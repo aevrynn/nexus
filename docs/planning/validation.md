@@ -48,7 +48,7 @@
 
 > **发布策略**：GitHub 上的 `v0.1.0` Draft 发布草稿保持草稿态，仅在显式人工放行后正式发布。以下检查项作为最终出包前的硬门禁：
 
-- [x] **跨平台构建门禁**：`Nexus Cross-Platform CI` 8/8 全绿（Repo Audits、Web Dashboard Lit+Vite 8、Android `arm64-v8a` APK 与单测、Windows x64 Clang-MSVC Core + Desktop Bridge、Apple Swift 6 `NexusCoreBridge` + macOS `arm64` Core、Linux `x86_64` 静态 `musl + mimalloc + io_uring/epoll` Core、Linux Desktop Slint GUI + 双 `.deb`/`.rpm`、Arch 拆分包 `nexus` + `nexus-desktop`）。
+- [x] **跨平台构建门禁**：`Nexus Cross-Platform CI` 9/9 全绿（Repo Audits、Web Dashboard Lit+Vite 8、Android `arm64-v8a` APK 与单测、Windows x64 Clang-MSVC Core + Desktop Bridge、Apple Swift 6 `NexusCoreBridge` + macOS `arm64` Core、Linux `x86_64` 静态 `musl + mimalloc + io_uring/epoll` Core 含 `quic_active_migration.py`、Linux Desktop Slint GUI + 双 `.deb`/`.rpm`、Arch 拆分包 `nexus` + `nexus-desktop`、以及 `Linux Quality Gates` `nexus-tidy` 8/8 AST 门禁 + 全工作区 `libFuzzer` ASan/UBSan/LSan）。
 - [x] **架构与代码洁净度门禁**：`./scripts/check-source-lines.sh` 全部手写源码 `<= 500` 行；`src/` 与 `desktop/src/` 零 OS `#if`、零 `Impl` Pimpl、零虚继承；`tests/mcpp_sidecar_isolation.py` 验证 Layer 2 `net-core` / `dns` / `rules` 100% 无代理依赖解耦。
 - [x] **现代抗封锁与后量子协议闭环**：REALITY `ML-DSA-65`、`VLESS Encryption`（`mlkem768x25519plus`）、`FinalMask`（VLESS / Trojan / AnyTLS / TUIC QUIC）与 Provider URI/Clash/sing-box/Workspace v2 全部通过双进程 E2E、对抗性 Fuzz 回归与真实 `sing-box` 互通验证（`tests/vless_pq_finalmask_e2e.py`、`tests/provider_pq_vless_unit.cpp`、`tests/protocol/{reality_mldsa65,vless_encryption,finalmask,pq_finalmask_fuzz}.cpp`、`tests/interop_singbox_xray.py`）。
 - [x] **上游对照与弱网边界清零**：Round 1–4 全部高信号缺陷与候选项已落地（Tailscale 多 Home DERP 抖动抑制、ACME P-384 轮换、Apple NE & Android Doze 唤醒恢复、FakeIP WAL 故障回滚、无上限 SBO 嗅探）。
