@@ -20,7 +20,7 @@
 | `src/base/platform/`（`platform.*`） | OS 文件、IP 地址、进程归属、Unix Socket、网络选择、Netlink/resolved 与平台后端 |
 | `src/base/crypto/`（`crypto`） | BoringSSL `libcrypto` AEAD / ECDH / HKDF / ML-KEM-768 / ML-DSA-65 原语包装 |
 | `src/net/rules/`（`policy`） | 独立规则语义模型、KDL/BEVE/SRS 解码、`NXMM` 零拷贝 mmap 规则集、DNS 策略与 `rulefile` 原子 I/O（零代理/应用依赖） |
-| `src/net/core/`（`net-core`） | 独立 C++26 协程异步网络框架：Coro/Socket、TLS 1.3/1.2（+ uTLS/ECH/mTLS/kTLS）、HTTP/1.1 & HTTP/2、QUIC & 独立 HTTP/3 客户端（`http3-client`）、WebSocket/gRPC/HTTPUpgrade/XHTTP/Mux、`FinalMask` 正交 TCP/UDP 流量遮罩（`finalmask`）、SBO 协议嗅探与 Logging/Memory/State（100% 零代理/应用依赖） |
+| `src/net/core/`（`net-core`） | 独立 C++26 协程异步网络框架：Coro/Socket、TLS 1.3/1.2（+ uTLS/ECH/mTLS/kTLS）、HTTP/1.1 & HTTP/2、QUIC & 独立 HTTP/3（`http3-client`、`http3-client-profile`、RFC 9297/9298 `http3-datagram` 与 `connect-udp` 模板解析）、WebSocket/gRPC/HTTPUpgrade/XHTTP/Mux、`FinalMask` 正交 TCP/UDP 流量遮罩（`finalmask`）、SBO 协议嗅探与 Logging/Memory/State（100% 零代理/应用依赖） |
 | `src/net/dns/`（`dns`）与 `src/net/dns-shared/`（`dns-group-core`） | 100% 零代理依赖的独立异步 DNS 引擎（DoU/DoT/DoH/DoQ/DoH3/DHCP/mDNS/FakeIP/乐观缓存/单飞去重/共享视图） |
 | `src/net/tun/`（`tun`） | 独立零宏跨平台系统 TUN 与用户态 L3/L4 TCP/UDP/ICMP 协议栈（零代理/应用依赖） |
 | `src/protocols/`（`protocols`） | Layer 3 代理、VPN 与运维协议状态机（SOCKS5、UoT、VLESS/REALITY(+ML-DSA-65)/Vision/XUDP/VLESS Encryption、SS-2022、Trojan、AnyTLS、Hy2、TUIC、MASQUE、WireGuard、Tailscale、OpenVPN、OpenConnect、SSH、Naive、Snell、ShadowTLS、ACME、NTP） |
@@ -42,4 +42,4 @@
 
 1. 项目自有 C++ 接口通过命名模块导出，内部实现拆分为模块实现单元或私有分片（`module :private;`），保持依赖图严格无环。
 2. 第三方头文件和宏仅进入对应封装模块的 Global Module Fragment，不向外泄露给业务消费者。
-3. 业务可失败操作优先返回 `std::expected`，正常缺失优先返回 `std::optional`；构建期通过原生 `mcpp --locked` 与 `tests/mcpp_sidecar_isolation.py` 核验依赖裁剪与模块边界。
+3. 业务可失败操作优先返回 `std::expected`，正常缺失优先返回 `std::optional`；构建期通过原生 `mcpp --locked` 与 `tests/mcpp_sidecar_isolation.py` 核验依赖裁剪、Layer 2 零代理污染以及 Layer 3 协议间零横向依赖（MASQUE、NaiveProxy、XHTTP、Hysteria2 等仅垂直依赖 `net-core`，互不引用）。

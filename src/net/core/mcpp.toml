@@ -105,20 +105,21 @@ quic-core = { sources = ["../quic/varint.cppm"] }
 quic-crypto = { implies = ["quic-core"], sources = ["../quic/packet_keys.cppm", "../quic/packet_keys.cpp"] }
 quic-sniff = { implies = ["quic-crypto"], sources = ["../sniff/quic.cppm", "../sniff/udp_quic_enabled.cppm", "../sniff/udp_quic_enabled.cpp", "!../sniff/udp_quic_stub.cppm"] }
 quic-native = { sources = ["../../../3rdparty/modules/ngtcp2.cppm"] }
-quic-transport = { implies = ["quic-native", "quic-crypto", "memory-budget"], sources = ["../quic/packet_protection.cppm", "../quic/connection.cppm", "../quic/transport_parameters.cppm", "../quic/transport_parameters.cpp", "../quic/transport_memory.cppm"] }
+quic-transport = { implies = ["quic-native", "quic-crypto", "memory-budget"], sources = ["../quic/packet_protection.cppm", "../quic/connection.cppm", "../quic/transport_parameters.cppm", "../quic/transport_parameters.cpp", "../quic/transport_memory.cppm", "../quic/transport_options.cppm"] }
 quic-tls-client = { implies = ["quic-transport", "tls"], sources = ["../quic/tls_common.cppm", "../quic/tls_client.cppm", "../quic/optional_client_resumption_disabled.cppm"] }
 quic-tls-server = { implies = ["quic-tls-client"], sources = ["../quic/tls_server.cppm"] }
 quic-tls = ["quic-tls-server"]
 quic-resumption-client = { implies = ["quic-tls-client", "tls-resumption-client"], defines = ["NEXUS_QUIC_RESUMPTION"], sources = ["../quic/client_resumption.cppm", "../quic/optional_client_resumption_client.cppm", "!../quic/optional_client_resumption_disabled.cppm"] }
 quic-resumption = { implies = ["quic-resumption-client", "quic-tls-server", "tls-resumption"], sources = ["../quic/resumption.cppm", "../quic/server_early_data.cppm", "../quic/optional_client_resumption.cppm", "!../quic/optional_client_resumption_client.cppm", "!../quic/optional_client_resumption_disabled.cppm"] }
 http3-core = { implies = ["quic-core"], sources = ["../../../3rdparty/modules/nghttp3.cppm", "../quic/http3.cppm", "../quic/http3_headers.cppm"] }
+http3-datagram-wire = { implies = ["quic-core"], sources = ["../quic/h3_datagram.cppm", "../quic/h3_datagram_boundary.cppm", "../quic/connect_udp_target.cppm", "../quic/connect_udp_target.cpp"] }
+http3-datagram = { implies = ["http3-datagram-wire", "http3-core", "quic-transport"], sources = ["../quic/h3_datagram_session.cppm"] }
 quic-native-memory = { implies = ["http3-core", "quic-transport"], sources = ["../quic/native_memory.cppm"] }
 quic-shared-port = { implies = ["quic-transport", "datagram-driver"], sources = ["../quic/cid_registry.cppm", "../quic/endpoint_path.cppm", "../quic/pmtud_native.cppm", "../quic/datagram_session.cppm", "../quic/datagram_port.cppm"] }
 quic-retry = { implies = ["quic-shared-port"], sources = ["../quic/retry_token.cppm", "../quic/retry_packet.cppm", "../quic/retry_admission.cppm"] }
-http3-client = { implies = ["quic-tls-client", "quic-shared-port", "quic-native-memory"], sources = [
-    "../quic/transport_options.cppm",
+http3-client-profile = { implies = ["quic-tls-client"], sources = ["../quic/http3_client_profile.cppm", "../quic/http3_client_profile.cpp"] }
+http3-client = { implies = ["http3-client-profile", "quic-shared-port", "quic-native-memory"], sources = [
     "../quic/http3_session.cppm",
-    "../quic/http3_client_profile.cppm", "../quic/http3_client_profile.cpp",
     "../quic/http3_client_hooks.cppm",
     "../quic/http3_client.cppm",
 ] }

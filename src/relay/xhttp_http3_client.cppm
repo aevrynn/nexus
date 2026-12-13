@@ -2,9 +2,9 @@ module relay:xhttp_http3_client;
 import std;
 import crypto;
 import http2.client_types;
-import hysteria2.transport_options;
-import masque.client_profile;
-import masque.session;
+import quic.transport_options;
+import quic.http3_client_profile;
+import quic.h3_datagram_session;
 import net.datagram_driver;
 import net.udp_connect;
 import platform.socket_options;
@@ -33,8 +33,8 @@ namespace relay::vless_xhttp {
     class Http3Carrier {
         static constexpr std::size_t capacity = 3 * 256;
         using Registry = quic::CidRegistry<1, 8>;
-        using Tls = masque::ClientProfile::Tls;
-        using Application = masque::Session<Tls, Http3Streams<Registry, false, capacity>, false>;
+        using Tls = quic::Http3ClientProfile::Tls;
+        using Application = quic::Http3DatagramSession<Tls, Http3Streams<Registry, false, capacity>, false>;
         using Native = quic::DatagramSession<Tls, Application>;
         struct Bundle {
             std::unique_ptr<Tls> tls;
@@ -66,7 +66,7 @@ namespace relay::vless_xhttp {
         std::optional<std::size_t> bootstrap_;
         DnsSlot ech_dns_;
         platform::SocketBinding binding_;
-        masque::ClientProfile profile_;
+        quic::Http3ClientProfile profile_;
         corosio::io_context& context_;
         corosio::udp_socket socket_;
         corosio::endpoint local_;
@@ -90,9 +90,9 @@ namespace relay::vless_xhttp {
             }
             carrier->driver_.finish();
         }
-        static auto options() noexcept -> hysteria2::TransportOptions {
-            hysteria2::TransportOptions result;
-            result.udp = false;
+        static auto options() noexcept -> quic::TransportOptions {
+            quic::TransportOptions result;
+            result.enable_datagrams = false;
             return result;
         }
         auto start(corosio::endpoint peer, Clock::time_point deadline, quic::EchConfig const* ech) -> bool {
@@ -107,8 +107,8 @@ namespace relay::vless_xhttp {
                 ~Unattached() { if (active) port.registry().release(owner); }
             } release{port_, *owner};
             auto tls = profile_.tls_client(peer, ech);
-            auto settings = hysteria2::TransportProfile<16, h3_window>::settings(profile_.transport());
-            auto params = hysteria2::TransportProfile<16, h3_window>::parameters(profile_.transport());
+            auto settings = quic::TransportProfile<16, h3_window>::settings(profile_.transport());
+            auto params = quic::TransportProfile<16, h3_window>::parameters(profile_.transport());
             if (!tls || !settings || !params) return false;
             std::array<std::uint8_t, 8> src_bytes;
             std::array<std::uint8_t, 16> dst_bytes;
@@ -135,7 +135,7 @@ namespace relay::vless_xhttp {
             std::optional<std::size_t> bootstrap, TcpSocketOptions const& options_)
             : dns_(session, context), resolver_{dns_.session, context, peer, bootstrap}, peer_cfg_(peer), bootstrap_(bootstrap),
               binding_(options_.binding),
-              profile_(masque::ClientProfile::for_http(peer.tls->profile(), peer.endpoint.authority, options(), peer.tls->fingerprint())),
+              profile_(quic::Http3ClientProfile::create(peer.tls->profile(), peer.endpoint.authority, options(), peer.tls->fingerprint())),
               context_(context), socket_(context) {}
         auto connect(std::shared_ptr<Http3Carrier> owner, corosio::io_context& context, Clock::time_point until)
             -> capy::task<bool> {

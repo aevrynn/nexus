@@ -4,10 +4,10 @@ import naive.padding;
 import http.header;
 import http2.headers;
 import http2.client_types;
-import masque.http3;
-import masque.session;
-import masque.datagram;
-import masque.client_profile;
+import quic.h3_datagram_boundary;
+import quic.h3_datagram_session;
+import quic.h3_datagram;
+import quic.http3_client_profile;
 import quic.cid_registry;
 import quic.connection;
 import quic.http3;
@@ -17,7 +17,7 @@ import quic.datagram_session;
 import quic.tls_client;
 import net.datagram_driver;
 import net.udp_connect;
-import hysteria2.transport_options;
+import quic.transport_options;
 import platform.socket_options;
 import containers.flat_id_map;
 import crypto;
@@ -136,14 +136,14 @@ export namespace naive {
             return {};
         }
 
-        auto stream_state(std::uint64_t id) noexcept -> masque::Http3StreamState {
+        auto stream_state(std::uint64_t id) noexcept -> quic::Http3StreamState {
             if constexpr (!EnableDatagrams) {
                 (void)id;
                 return {};
             } else {
                 auto* s = find(static_cast<std::int64_t>(id));
                 if (!s || !s->is_datagram || s->failed || s->closed || s->retired) return {};
-                return {masque::Http3StreamKind::datagram, !s->remote_end, !s->fin_requested};
+                return {quic::Http3StreamKind::datagram, !s->remote_end, !s->fin_requested};
             }
         }
         auto datagram(std::uint64_t id, std::span<std::uint8_t const> pkt) -> int {
@@ -153,7 +153,7 @@ export namespace naive {
             } else {
                 auto* s = find(static_cast<std::int64_t>(id));
                 if (!s || !s->is_datagram || s->failed || s->closed || s->retired) return 0;
-                auto parsed = masque::parse_proxy_datagram(pkt, true);
+                auto parsed = quic::parse_proxy_datagram(pkt, true);
                 if (!parsed) {
                     fail(*s);
                     return 0;
@@ -435,7 +435,7 @@ export namespace naive {
             auto* s = state();
             if (!s || !s->is_datagram || s->failed || s->closed || s->retired || bundle_.hooks.dead)
                 return false;
-            if (bundle_.hooks.tx_dgrams.size() >= kH3MaxDatagramQueue || payload.size() > masque::max_udp_payload)
+            if (bundle_.hooks.tx_dgrams.size() >= kH3MaxDatagramQueue || payload.size() > quic::max_udp_payload)
                 return false;
             if (1 + payload.size() > bundle_.hooks.datagram_budget())
                 return true;

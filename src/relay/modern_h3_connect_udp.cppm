@@ -1,7 +1,7 @@
 module relay:modern_h3_connect_udp;
 import std;
 import naive.h3_connect;
-import masque.target;
+import quic.connect_udp_target;
 import net.datagram_frame;
 import net.udp_connect;
 import platform.ip_address;
@@ -32,7 +32,7 @@ namespace relay::naive_in_detail {
 
     template<class H3H>
     auto run_connect_udp_direct(Session& child, Session& parent, corosio::io_context& context,
-                                H3H& h, masque::UdpTarget const& target, Clock::time_point until) -> capy::task<> {
+                                H3H& h, quic::UdpTarget const& target, Clock::time_point until) -> capy::task<> {
         std::stop_callback sc_parent(parent.stop.get_token(), [&]() noexcept { child.close(); });
         corosio::endpoint peer;
         if (auto ip = platform::parse_ip_address(target.host)) {
@@ -93,7 +93,7 @@ namespace relay::naive_in_detail {
 
     template<class H3H>
     auto run_connect_udp_tunnel(Session& child, Session& parent, corosio::io_context& context, std::size_t outbound,
-                                H3H& h, masque::UdpTarget const& target, Clock::time_point until) -> capy::task<> {
+                                H3H& h, quic::UdpTarget const& target, Clock::time_point until) -> capy::task<> {
         std::stop_callback sc_parent(parent.stop.get_token(), [&]() noexcept { child.close(); });
         std::stop_callback sc_child(child.stop.get_token(), [&]() noexcept {
             if (child.tunnel) child.tunnel->cancel();
@@ -176,7 +176,7 @@ namespace relay::naive_in_detail {
     auto serve_connect_udp_stream(Server& server, Session& parent, corosio::io_context& context,
                                   H3H& h, std::string_view path,
                                   std::optional<std::string_view> auth_user, Clock::time_point until) -> capy::task<> {
-        auto target = masque::parse_well_known_udp_target(path);
+        auto target = quic::parse_well_known_udp_target(path);
         if (!target) { co_await send_h3_status(h, "400", {}, until); co_return; }
         auto lease = parent.quota ? parent.quota->try_acquire() : std::nullopt;
         if (parent.quota && !lease) { co_await send_h3_status(h, "503", {}, until); co_return; }

@@ -8,7 +8,7 @@ import masque.connect_ip;
 import masque.ip_control;
 import masque.ip_packet;
 import tls.fingerprint;
-import hysteria2.transport_options;
+import quic.transport_options;
 import net.datagram_frame;
 import net.packet_stream_socket;
 import net.unified_datagram;
@@ -350,7 +350,7 @@ namespace relay {
         }
         auto fp = tls::parse_fingerprint(config::tls_fingerprint_name(fingerprint));
         if (!fp) return std::unexpected("invalid MASQUE TLS fingerprint");
-        hysteria2::TransportOptions opts{
+        quic::TransportOptions opts{
             std::chrono::milliseconds(handshake_ms), std::chrono::milliseconds(idle_ms), native_bytes, true};
         if (ip.enabled) opts.max_udp_payload_size = std::clamp<std::size_t>(static_cast<std::size_t>(ip.mtu) + 64, 1200, 1452);
         if (!remote_public_key_spki.empty() && (ech.dns || !ech.config_file.empty() || !ech.query_server_name.empty()))

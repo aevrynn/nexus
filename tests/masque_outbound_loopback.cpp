@@ -3,7 +3,7 @@ import cli.outbounds;
 import config;
 import crypto;
 import dns.local_config;
-import hysteria2.transport_options;
+import quic.transport_options;
 import masque.bearer;
 import masque.capsule;
 import masque.client_session;
@@ -155,7 +155,7 @@ auto main() -> int {
         {
             auto prof = m::ClientProfile::load(
                 "localhost", tmp->cert_file, "localhost", tmp->bearer_file,
-                0x001d, false, hysteria2::TransportOptions{}, tls::Fingerprint::firefox);
+                0x001d, false, quic::TransportOptions{.enable_datagrams = true}, tls::Fingerprint::firefox);
             if (!prof) { result = 10; co_return; }
             m::Client<> client(ctx, **prof);
             if (!client.start(*bound)) { result = 11; co_return; }
@@ -179,7 +179,7 @@ auto main() -> int {
         {
             auto prof = m::ClientProfile::load(
                 "localhost", tmp->cert_file, "localhost", tmp->bad_bearer_file,
-                0x001d, false, hysteria2::TransportOptions{}, tls::Fingerprint::chrome);
+                0x001d, false, quic::TransportOptions{.enable_datagrams = true}, tls::Fingerprint::chrome);
             if (!prof) { result = 15; co_return; }
             m::Client<> bad_client(ctx, **prof);
             if (!bad_client.start(*bound)) { result = 16; co_return; }
@@ -397,10 +397,10 @@ auto main() -> int {
             auto admit(n::ngtcp2_pkt_hd const&, io::endpoint const&, Clock::time_point) const noexcept -> bool { return true; }
             auto create(q::SessionHandle owner, Registry& reg, std::span<std::uint8_t const> src, n::ngtcp2_pkt_hd const& init,
                         io::endpoint const& peer, Clock::time_point now) noexcept -> std::expected<Session*, int> {
-                hysteria2::TransportOptions opts;
+                quic::TransportOptions opts{.enable_datagrams = true};
                 opts.native_bytes = 262144;
-                auto settings = hysteria2::TransportProfile<4, 16384>::settings(opts);
-                auto params = hysteria2::TransportProfile<4, 16384>::parameters(opts);
+                auto settings = quic::TransportProfile<4, 16384>::settings(opts);
+                auto params = quic::TransportProfile<4, 16384>::parameters(opts);
                 if (!settings || !params) return std::unexpected(n::err_invalid_argument);
                 params->max_datagram_frame_size = 1200;
                 params->original_dcid = init.dcid;
@@ -432,8 +432,8 @@ auto main() -> int {
         fac.ev = &srv_drv.changed();
 
         auto prof = use_spki_pin
-            ? m::ClientProfile::load("spoofed-ip.example", "", "localhost", tmp->bearer_file, 0x001d, false, hysteria2::TransportOptions{}, tls::Fingerprint::chrome, {}, *ip_server_spki)
-            : m::ClientProfile::load("localhost", tmp->cert_file, "localhost", tmp->bearer_file, 0x001d, false, hysteria2::TransportOptions{}, tls::Fingerprint::chrome);
+            ? m::ClientProfile::load("spoofed-ip.example", "", "localhost", tmp->bearer_file, 0x001d, false, quic::TransportOptions{.enable_datagrams = true}, tls::Fingerprint::chrome, {}, *ip_server_spki)
+            : m::ClientProfile::load("localhost", tmp->cert_file, "localhost", tmp->bearer_file, 0x001d, false, quic::TransportOptions{.enable_datagrams = true}, tls::Fingerprint::chrome);
         if (!prof) return 19;
         m::Client<> ip_client(ip_ctx, **prof);
         if (!ip_client.start(srv_ep)) return 20;

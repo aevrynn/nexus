@@ -21,7 +21,7 @@ import quic.datagram_port;
 import quic.datagram_session;
 import net.datagram_driver;
 import net.udp_connect;
-import hysteria2.transport_options;
+import quic.transport_options;
 import platform.socket_options;
 import ngtcp2;
 import nghttp3;
@@ -147,8 +147,8 @@ export namespace masque {
                 return std::unexpected("cannot create MASQUE QUIC CIDs");
             auto tls=profile_.tls_client(peer,ech);
             if (!tls) return std::unexpected(tls.error());
-            auto settings = hysteria2::TransportProfile<4, stream_window>::settings(profile_.transport());
-            auto params = hysteria2::TransportProfile<4, stream_window>::parameters(profile_.transport());
+            auto settings = quic::TransportProfile<4, stream_window>::settings(profile_.transport());
+            auto params = quic::TransportProfile<4, stream_window>::parameters(profile_.transport());
             if (!settings || !params) return std::unexpected("invalid MASQUE QUIC options");
             if (deadline!=Clock::time_point::max()) {
                 auto now=Clock::now();

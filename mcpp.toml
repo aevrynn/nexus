@@ -142,7 +142,7 @@ masque-session = ["masque-core", "http3-core", "quic-transport", "protocols/masq
 masque-server = ["masque-session", "protocols/masque-server"]
 masque-cli = { implies = ["masque-host"], defines = ["NEXUS_ENABLE_MASQUE"], sources = ["src/app/tools/masque_cli.cppm", "src/app/tools/masque_cli.cpp", "src/app/tools/masque_ip_server.cppm", "src/app/tools/masque_ip_server_userspace.cpp", "src/app/tools/masque_ip_server_disabled.cpp", "!src/app/tools/masque_cli_enabled_disabled.cppm"] }
 masque-ip-server = { implies = ["masque-cli"], sources = ["src/app/tools/masque_ip_server.cpp", "!src/app/tools/masque_ip_server_disabled.cpp"] }
-masque-host = { implies = ["masque-server", "quic-shared-port", "quic-tls", "protocols/hysteria2-support", "hysteria2-core", "net-core/quic-retry"], sources = ["src/protocols/vpn/masque/config.cppm", "src/protocols/vpn/masque/host.cppm", "src/protocols/vpn/masque/listener.cppm"] }
+masque-host = { implies = ["masque-server", "quic-shared-port", "quic-tls", "net-core/quic-native-memory", "net-core/quic-retry"], sources = ["src/protocols/vpn/masque/config.cppm", "src/protocols/vpn/masque/host.cppm", "src/protocols/vpn/masque/listener.cppm"] }
 test-masque-listener-start = { implies = ["masque-host"], defines = ["NEXUS_TEST_MASQUE_LISTENER_START"] }
 test-masque-host-lifetime = { implies = ["masque-host", "protocols/test-masque-host-lifetime"], defines = ["NEXUS_TEST_MASQUE_HOST_LIFETIME"] }
 grpc = ["http2-client", "net-core/grpc"]
@@ -181,7 +181,7 @@ masque-outbound = { implies = ["quic-tls-client", "quic-shared-port", "protocols
 wireguard-outbound = { implies = ["wireguard", "endpoint-system-tun", "relay-runtime/wireguard"], defines = ["NEXUS_ENABLE_WIREGUARD"] }
 ssh = { implies = ["crypto", "protocols/ssh", "relay-runtime/ssh"], defines = ["NEXUS_ENABLE_SSH"] }
 naive-client = { implies = ["tls", "http2-client", "quic-tls-client", "quic-shared-port", "packet-stream-socket", "protocols/naive-client", "relay-runtime/naive-outbound"], defines = ["NEXUS_ENABLE_NAIVE"] }
-naive = { implies = ["tls", "http2", "quic-tls", "quic-retry", "quic-shared-port", "packet-stream-socket", "masque-server", "protocols/naive", "relay-runtime/naive"], defines = ["NEXUS_ENABLE_NAIVE"] }
+naive = { implies = ["tls", "http2", "quic-tls", "quic-retry", "quic-shared-port", "packet-stream-socket", "protocols/naive", "relay-runtime/naive"], defines = ["NEXUS_ENABLE_NAIVE"] }
 test-source-route = { implies = ["relay-runtime/test-source-route"], defines = ["NEXUS_TEST_SOURCE_ROUTE"] }
 memory-budget = { implies = ["net-core/memory-budget"], sources = ["src/app/tools/svc_watchdog.cpp", "!src/app/tools/svc_watchdog_disabled.cpp"] }
 acme = { implies = ["tls", "protocols/acme"], sources = ["src/app/tools/svc_acme_dns01.cppm", "src/app/tools/svc_acme.cpp", "!src/app/tools/svc_acme_disabled.cpp"] }

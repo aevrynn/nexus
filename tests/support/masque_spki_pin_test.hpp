@@ -258,7 +258,7 @@ routing {{ final "mq-pin"; }}
                 ~Shutdown() { s = true; u.close(); l.stop(); } } sh{stop_echo, echo_sock, ed_listener};
             auto prof = m::ClientProfile::load(
                 "spoofed-ed25519.example", "", "localhost", tmp.bearer_file,
-                0x001d, false, hysteria2::TransportOptions{}, tls::Fingerprint::safari, {}, *ed_spki);
+                0x001d, false, quic::TransportOptions{.enable_datagrams = true}, tls::Fingerprint::safari, {}, *ed_spki);
             if (!prof || (*prof)->resumption_enabled()) { rc = 51; co_return; }
             m::Client<> ed_client(ed_ctx, **prof);
             if (!ed_client.start(*ed_bound)) { rc = 52; co_return; }
@@ -322,16 +322,16 @@ routing {{ final "mq-pin"; }}
             std::array<std::array<std::uint8_t, 32>, 1> fake_pin{};
             std::array<std::uint8_t, 4> bad_der{0x30, 0x02, 0x05, 0x00};
             auto r1 = m::ClientProfile::load("localhost", tmp.cert_file, "localhost", tmp.bearer_file,
-                0x001d, false, hysteria2::TransportOptions{}, tls::Fingerprint::chrome, {}, *server_spki);
+                0x001d, false, quic::TransportOptions{.enable_datagrams = true}, tls::Fingerprint::chrome, {}, *server_spki);
             if (r1 || !r1.error().contains("cannot be combined with ca-file")) co_return 32;
             auto r2 = m::ClientProfile::load("localhost", "", "localhost", tmp.bearer_file,
-                0x001d, false, hysteria2::TransportOptions{}, tls::Fingerprint::chrome, fake_pin, *server_spki);
+                0x001d, false, quic::TransportOptions{.enable_datagrams = true}, tls::Fingerprint::chrome, fake_pin, *server_spki);
             if (r2 || !r2.error().contains("cannot be combined with certificate-sha256")) co_return 33;
             auto r3 = m::ClientProfile::load("localhost", "", "localhost", tmp.bearer_file,
-                0x001d, false, hysteria2::TransportOptions{}, tls::Fingerprint::chrome, {}, bad_der);
+                0x001d, false, quic::TransportOptions{.enable_datagrams = true}, tls::Fingerprint::chrome, {}, bad_der);
             if (r3 || !r3.error().contains("invalid MASQUE remote-public-key")) co_return 34;
             auto unpinned = m::ClientProfile::load("localhost", tmp.cert_file, "localhost", tmp.bearer_file,
-                0x001d, false, hysteria2::TransportOptions{}, tls::Fingerprint::chrome);
+                0x001d, false, quic::TransportOptions{.enable_datagrams = true}, tls::Fingerprint::chrome);
             if (!unpinned || (*unpinned)->resumption_enabled() != m::http_ticket_recovery) co_return 47;
             auto unpinned_tls = (*unpinned)->tls_client(bound, nullptr);
             if (!unpinned_tls || (*unpinned_tls)->enable_ech(probe_ech) != !m::http_ticket_recovery) co_return 47;
@@ -343,7 +343,7 @@ routing {{ final "mq-pin"; }}
             auto deadline = Clock::now() + std::chrono::seconds(5);
             auto prof = m::ClientProfile::load(
                 "spoofed.example", "", "localhost", tmp.bearer_file,
-                0x001d, false, hysteria2::TransportOptions{}, tls::Fingerprint::chrome, {}, *server_spki);
+                0x001d, false, quic::TransportOptions{.enable_datagrams = true}, tls::Fingerprint::chrome, {}, *server_spki);
             if (!prof || (*prof)->resumption_enabled()) co_return 35;
             auto pinned_tls = (*prof)->tls_client(bound, nullptr);
             if (!pinned_tls || !(*pinned_tls)->enable_ech(probe_ech)) co_return 46;
@@ -377,7 +377,7 @@ routing {{ final "mq-pin"; }}
         {
             auto prof = m::ClientProfile::load(
                 "spoofed.example", "", "localhost", tmp.bearer_file,
-                0x001d, false, hysteria2::TransportOptions{}, tls::Fingerprint::chrome, {}, *other_spki);
+                0x001d, false, quic::TransportOptions{.enable_datagrams = true}, tls::Fingerprint::chrome, {}, *other_spki);
             if (!prof) co_return 40;
             m::Client<> bad_pin_client(ctx, **prof);
             if (!bad_pin_client.start(bound)) co_return 41;

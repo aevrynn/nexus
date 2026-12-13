@@ -43,14 +43,14 @@ Nexus/
 
 ### Layer 2 · `src/net/`（零代理依赖的可复用 C++26 网络、包栈与规则框架）
 全部子包均为 `src/net/` 下的同级目录（严禁互相嵌套），可独立于代理协议、KDL 应用配置与转发运行时单独构建与复用：
-- **`src/net/core/`（`net-core`）**：纯 C++26 协程异步网络框架，100% 零代理/VPN/应用层依赖。编排 `../socket/`、`../tls/`（自研 TLS 1.3/1.2 + uTLS + ECH + mTLS + kTLS）、`../http/`、`../http2/`、`../quic/`（QUIC + 独立 HTTP/3 客户端 `http3-client` + BBR + 共享端口 + Retry）、`../transport/`（`websocket`/`grpc`/`httpupgrade`/`xhttp`/`mux`/`finalmask` 正交 TCP/UDP 遮罩）、`../sniff/`（SBO 零堆分配流式嗅探），以及 `../../base/{coro,logging,memory,state}` 运行时基础原语与 `3rdparty/modules/{capy,corosio,nghttp2,ngtcp2,nghttp3,blake3}` 封装。
+- **`src/net/core/`（`net-core`）**：纯 C++26 协程异步网络框架，100% 零代理/VPN/应用层依赖。编排 `../socket/`、`../tls/`（自研 TLS 1.3/1.2 + uTLS + ECH + mTLS + kTLS）、`../http/`、`../http2/`、`../quic/`（QUIC + 独立 HTTP/3 客户端 `http3-client`/`http3-client-profile` + RFC 9297/9298 `http3-datagram` 会话/边界/目标解析 + BBR + 共享端口 + Retry）、`../transport/`（`websocket`/`grpc`/`httpupgrade`/`xhttp`/`mux`/`finalmask` 正交 TCP/UDP 遮罩）、`../sniff/`（SBO 零堆分配流式嗅探），以及 `../../base/{coro,logging,memory,state}` 运行时基础原语与 `3rdparty/modules/{capy,corosio,nghttp2,ngtcp2,nghttp3,blake3}` 封装。
 - **`src/net/rules/`（`policy`）**：纯规则编译、`RouteProgram` 求值、`NXMM` 只读零拷贝 mmap 规则集、SRS 解码、DNS 策略与 `../rulefile/` 原子文件 I/O 引擎；仅依赖 `src/base/*` 与 `glaze-kdl`（可选 `zlib`）。
 - **`src/net/tun/`（`tun`）**：零业务宏跨平台系统 TUN 与用户态 L3/L4 包栈，编排 `../packet`、`../tcp`、`../udp`，含 `EndpointSystemTunDevice`（`endpoint_tun*.cpp`）。
 - **`src/net/dns/`（`dns`）** 与 **`src/net/dns-shared/`（`dns-group-core`）**：100% 零代理依赖的异步 DNS 引擎（DoU/DoT/DoH/DoQ/DoH3/DHCP/mDNS/泛型 FakeIP/乐观缓存/单飞去重/共享视图），仅单向依赖 `net-core`、`policy` 与 `src/base/*`（由 `tests/net-core-consumer/` 独立消费者与 `tests/mcpp_sidecar_isolation.py` 门禁守护）。
 - **`src/net/udp-shared/`（`dns-group-udp`）** 与 **`src/net/udp-runtime/`（`ss-udp-runtime`）**：保持兄弟关系，承担 SS-2022 UDP 运行时与共享 DNS 协调。
 
 ### Layer 3 · `src/protocols/`（协议状态机，按家族内聚）
-由 `src/protocols/mcpp.toml`（`protocols` 包）按特性按需裁剪编译，单向依赖 `net-core`、`policy` 与 `src/base/*`（仅 `vless-client` 通过 `[feature-deps.vless-client]` 按需引入 `app-config`）：
+由 `src/protocols/mcpp.toml`（`protocols` 包）按特性按需裁剪编译，协议家族间**零横向依赖**（共用 QUIC/HTTP3/RFC 9297/9298 能力均垂直下沉至 `net-core`），单向依赖 `net-core`、`policy` 与 `src/base/*`（仅 `vless-client` 通过 `[feature-deps.vless-client]` 按需引入 `app-config`）：
 - **`src/protocols/proxy/`**：`socks5/`、`shadowsocks/`、`uot/`、`trojan/`、`anytls/`、`shadowtls/`、`naive/`、`snell/`、`ssh/`、`hysteria2/`、`tuic/`，以及 `vless/`（其私有子协议内聚于 `vless/reality/`、`vless/encryption/`、`vless/vision/`、`vless/xudp/`）。
 - **`src/protocols/vpn/`**：`wireguard/`、`tailscale/`（含跨平台 `NetlinkWorker`）、`openvpn/`、`openconnect/`、`masque/`。
 - **`src/protocols/service/`**：`acme/`、`ntp/`。

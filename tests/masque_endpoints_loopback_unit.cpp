@@ -21,7 +21,7 @@ import cli.proxy_control_operations;
 import cli.proxy_services;
 import cli.tailscale_outbound;
 import cli.tun_enabled;
-import hysteria2.transport_options;
+import quic.transport_options;
 #include "masque_r2_b2_tests.hpp"
 
 namespace {
@@ -327,7 +327,7 @@ namespace {
         // 4) real IPv4 ICMP Echo Request -> Server UserspaceIpServerPort -> ICMP Echo Reply roundtrip!
         auto run_session = [&](std::uint16_t seq, std::array<std::uint8_t, 4>& leased_v4_out) {
             io::io_context ctx;
-            hysteria2::TransportOptions topts{};
+            quic::TransportOptions topts{.enable_datagrams = true};
             topts.idle_timeout = std::chrono::milliseconds(150);
             auto prof = masque::ClientProfile::load("localhost", env.cert_file, "localhost", env.bearer_file,
                 0x001d, false, topts, tls::Fingerprint::native);

@@ -4,7 +4,7 @@ import proxy.v4;
 import crypto;
 import naive.h3_connect;
 import naive.h3_client;
-import masque.client_profile;
+import quic.http3_client_profile;
 import quic.ech_config;
 import net.connection_pool;
 import net.operation_token;
@@ -124,7 +124,7 @@ namespace relay::naive_out_detail {
 
         OutboundContext environment; std::string host; std::uint16_t port;
         std::optional<std::size_t> bootstrap;
-        masque::ClientProfile const& client_profile;
+        quic::Http3ClientProfile const& client_profile;
         quic_ech::Profile const& ech;
         TcpSocketOptions options; TunnelFactory const* detour; bool enable_datagrams;
         Pool pool;
@@ -134,7 +134,7 @@ namespace relay::naive_out_detail {
         bool stopped = false, reaper_active_ = false;
 
         H3Worker(OutboundContext const& env, std::string h, std::uint16_t p,
-                 std::optional<std::size_t> bs, masque::ClientProfile const& mp, quic_ech::Profile const& e,
+                 std::optional<std::size_t> bs, quic::Http3ClientProfile const& mp, quic_ech::Profile const& e,
                  TcpSocketOptions opts, TunnelFactory const* lower, std::size_t max_sessions, bool dgram)
             : environment(env), host(std::move(h)), port(p), bootstrap(bs),
               client_profile(mp), ech(e), options(std::move(opts)), detour(lower), enable_datagrams(dgram),
@@ -229,7 +229,7 @@ namespace relay::naive_out_detail {
         std::uint32_t timeout_ms = 10000;
         std::size_t max_sessions = 0;
         TcpSocketOptions options;
-        std::unique_ptr<masque::ClientProfile> client_profile;
+        std::unique_ptr<quic::Http3ClientProfile> client_profile;
         quic_ech::Profile ech;
         WorkerEpoch workers_epoch{};
         std::mutex mutex;
@@ -240,7 +240,7 @@ namespace relay::naive_out_detail {
                   std::vector<std::pair<std::string, std::string>> eh,
                   bool pad, std::optional<std::size_t> bs, std::uint32_t tms,
                   std::size_t ms, TcpSocketOptions opts,
-                  std::unique_ptr<masque::ClientProfile> cp, quic_ech::Profile ech_in = {})
+                  std::unique_ptr<quic::Http3ClientProfile> cp, quic_ech::Profile ech_in = {})
             : host(std::move(h)), port(p), auth_header(std::move(auth)),
               extra_headers(std::move(eh)), padding(pad), bootstrap(bs),
               timeout_ms(tms), max_sessions(ms), options(std::move(opts)),

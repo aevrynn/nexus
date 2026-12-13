@@ -19,7 +19,7 @@ import quic.native_memory;
 import quic.retry_admission;
 import quic.retry_token;
 import quic.tls_server;
-import hysteria2.transport_options;
+import quic.transport_options;
 import dns.local_config;
 import tls.ech_server;
 import tls.server_credential;
@@ -123,9 +123,9 @@ export namespace masque {
                         dyn_cred.emplace(std::move(*cur));
                     } else if(!listener.credential_)return std::unexpected(n::err_callback_failure);
                     entry=std::make_unique<Bundle>(listener,registry,owner,peer,std::move(dyn_cred));
-                    hysteria2::TransportOptions options;options.native_bytes=listener.config_.native_bytes;
-                    auto params=hysteria2::TransportProfile<Streams,Window>::parameters(options);
-                    auto settings=hysteria2::TransportProfile<Streams,Window>::settings(options);
+                    quic::TransportOptions options;options.native_bytes=listener.config_.native_bytes;options.enable_datagrams=true;
+                    auto params=quic::TransportProfile<Streams,Window>::parameters(options);
+                    auto settings=quic::TransportProfile<Streams,Window>::settings(options);
                     if(!params || !settings){entry.reset();return std::unexpected(n::err_invalid_argument);}
                     n::ngtcp2_cid_init(&params->original_dcid,verified.original.data.data(),verified.original.size);params->original_dcid_present=1;
                     params->retry_scid=initial.dcid;params->retry_scid_present=1;

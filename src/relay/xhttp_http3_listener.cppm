@@ -1,7 +1,7 @@
 module relay:xhttp_http3_listener;
 import std;
-import hysteria2.transport_options;
-import masque.session;
+import quic.transport_options;
+import quic.h3_datagram_session;
 import net.datagram_driver;
 import platform.socket_options;
 import platform.udp_batch;
@@ -33,7 +33,7 @@ namespace relay {
         using Registry = quic::CidRegistry<32, 8>;
         using Hooks = vless_xhttp::Http3Streams<Registry, true, 16>;
         using Tls = quic::TlsServer;
-        using Application = masque::Session<Tls, Hooks, false>;
+        using Application = quic::Http3DatagramSession<Tls, Hooks, false>;
         using Native = quic::DatagramSession<Tls, Application>;
         using Endpoint = corosio::endpoint;
         static constexpr std::size_t capacity = 32;
@@ -173,7 +173,7 @@ namespace relay {
             auto failed(quic::SessionHandle id, int) noexcept -> void { if (auto& slot = sessions[id.slot]) slot->stop(); }
             auto destroy(quic::SessionHandle id, Session&) noexcept -> void { sessions[id.slot].reset(); }
         };
-        using Transport = hysteria2::TransportProfile<Hooks::stream_capacity(), vless_xhttp::h3_window>;
+        using Transport = quic::TransportProfile<Hooks::stream_capacity(), vless_xhttp::h3_window>;
         using Port = quic::DatagramPort<Factory, capacity, 8, 8, true>;
         using Driver = net::DatagramDriver<Port>;
 
@@ -183,7 +183,7 @@ namespace relay {
         std::optional<tls::ServerCredential> credential_;
         std::shared_ptr<tls::AtomicServerCredential> atomic_credential_;
         std::string alpn_{"h3"};
-        hysteria2::TransportOptions transport_;
+        quic::TransportOptions transport_;
         corosio::udp_socket socket_;
         Endpoint local_;
         Factory factory_{*this};
@@ -216,7 +216,7 @@ namespace relay {
                       std::shared_ptr<tls::AtomicServerCredential> atomic_credential = {}, std::string alpn = "h3")
             : server_(server), context_(server.executor_context()), profile_(std::move(profile)),
               credential_(std::move(credential)), atomic_credential_(std::move(atomic_credential)),
-              alpn_(alpn.empty() ? "h3" : std::move(alpn)), socket_(context_) { transport_.udp = false; }
+              alpn_(alpn.empty() ? "h3" : std::move(alpn)), socket_(context_) { transport_.enable_datagrams = false; }
         ~Xhttp3Inbound() { stop(); }
         auto restart_owner() -> std::shared_ptr<Xhttp3Inbound> {
             if (!stopped_) return {};

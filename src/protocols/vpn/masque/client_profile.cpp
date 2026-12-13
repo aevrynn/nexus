@@ -12,10 +12,10 @@ import corosio;
 
 namespace masque {
     ClientProfile::ClientProfile(tls::ClientProfile tls,std::string authority,std::string bearer_header,
-        hysteria2::TransportOptions options,tls::Fingerprint fingerprint,std::shared_ptr<HttpTicketCache> tickets,
+        quic::TransportOptions options,tls::Fingerprint fingerprint,std::shared_ptr<HttpTicketCache> tickets,
         std::optional<tls::PinnedSpki> remote_public_key_spki)
         :tls_(std::move(tls)),authority_(std::move(authority)),bearer_header_(std::move(bearer_header)),
-         options_(options),fingerprint_(fingerprint),remote_public_key_spki_(std::move(remote_public_key_spki))
+         options_(std::move(options)),fingerprint_(fingerprint),remote_public_key_spki_(std::move(remote_public_key_spki))
 #ifdef NEXUS_QUIC_RESUMPTION
         ,tickets_(std::move(tickets))
 #endif
@@ -63,10 +63,11 @@ namespace masque {
         std::string_view bearer_file,
         std::uint16_t key_share,
         bool hybrid_only,
-        hysteria2::TransportOptions options,
+        quic::TransportOptions options,
         tls::Fingerprint fingerprint,
         std::span<std::array<std::uint8_t,32> const> pins,
         std::span<std::uint8_t const> remote_public_key_spki) -> std::expected<std::unique_ptr<ClientProfile>, std::string> {
+        options.enable_datagrams = true;
         if (!options.valid() || authority.empty() || authority.size() > 255 ||
             static_cast<std::uint8_t>(fingerprint) > static_cast<std::uint8_t>(tls::Fingerprint::random))
             return std::unexpected("invalid MASQUE client options");
@@ -110,15 +111,8 @@ namespace masque {
         auto auth_header = "Bearer " + *token;
         crypto::cleanse(std::span(reinterpret_cast<std::uint8_t*>(token->data()), token->size()));
         return std::unique_ptr<ClientProfile>(new ClientProfile(
-            std::move(tls_profile), std::string(authority), std::move(auth_header), options, fingerprint,
+            std::move(tls_profile), std::string(authority), std::move(auth_header), std::move(options), fingerprint,
             std::move(tickets), std::move(spki_pin)));
-    }
-
-    auto ClientProfile::for_http(tls::ClientProfile const& tls, std::string_view authority,
-                         hysteria2::TransportOptions options,
-                         tls::Fingerprint fingerprint,
-                         std::shared_ptr<HttpTicketCache> tickets) -> ClientProfile {
-        return ClientProfile(tls,std::string(authority),{},options,fingerprint,std::move(tickets));
     }
 
     auto ClientProfile::tls_client(corosio::endpoint const& peer,quic::EchConfig const* ech) const

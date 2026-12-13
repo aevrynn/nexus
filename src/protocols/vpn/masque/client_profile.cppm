@@ -3,7 +3,7 @@ import std;
 import quic.tls_client;
 import quic.optional_client_resumption;
 import quic.ech_config;
-import hysteria2.transport_options;
+import quic.transport_options;
 import tls.profiles;
 import tls.fingerprint;
 import tls.certificate_trust;
@@ -23,7 +23,7 @@ export namespace masque {
         tls::ClientProfile tls_;
         std::string authority_;
         std::string bearer_header_;
-        hysteria2::TransportOptions options_;
+        quic::TransportOptions options_;
         tls::Fingerprint fingerprint_ = tls::Fingerprint::native;
         std::optional<tls::PinnedSpki> remote_public_key_spki_;
 #ifdef NEXUS_QUIC_RESUMPTION
@@ -32,7 +32,7 @@ export namespace masque {
 #endif
 
         ClientProfile(tls::ClientProfile tls, std::string authority, std::string bearer_header,
-                      hysteria2::TransportOptions opts,tls::Fingerprint fp,
+                      quic::TransportOptions opts,tls::Fingerprint fp,
                       std::shared_ptr<HttpTicketCache> tickets={},
                       std::optional<tls::PinnedSpki> remote_public_key_spki={});
 
@@ -64,22 +64,17 @@ export namespace masque {
             std::string_view bearer_file,
             std::uint16_t key_share = 0x001d,
             bool hybrid_only = false,
-            hysteria2::TransportOptions options = {},
+            quic::TransportOptions options = {.enable_datagrams = true},
             tls::Fingerprint fingerprint = tls::Fingerprint::native,
             std::span<std::array<std::uint8_t,32> const> pins = {},
             std::span<std::uint8_t const> remote_public_key_spki = {}) -> std::expected<std::unique_ptr<ClientProfile>, std::string>;
-
-        static auto for_http(tls::ClientProfile const& tls, std::string_view authority,
-                             hysteria2::TransportOptions options,
-                             tls::Fingerprint fingerprint=tls::Fingerprint::native,
-                             std::shared_ptr<HttpTicketCache> tickets={}) -> ClientProfile;
 
         [[nodiscard]] auto tls_client(corosio::endpoint const& peer,quic::EchConfig const* ech) const
             -> std::expected<std::unique_ptr<Tls>,std::string>;
 
         auto authority() const noexcept -> std::string_view { return authority_; }
         auto authorization() const noexcept -> std::string_view { return bearer_header_; }
-        auto transport() const noexcept -> hysteria2::TransportOptions const& { return options_; }
+        auto transport() const noexcept -> quic::TransportOptions const& { return options_; }
         [[nodiscard]] auto resumption_enabled() const noexcept -> bool {
 #ifdef NEXUS_QUIC_RESUMPTION
             return static_cast<bool>(tickets_) && tls_.certificate_pins.empty() && !remote_public_key_spki_;

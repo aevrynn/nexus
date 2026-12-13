@@ -7,9 +7,9 @@ import naive.padding;
 import naive.h2_connect;
 import naive.h3_connect;
 import naive.h3_client;
-import masque.client_profile;
-import masque.session;
-import masque.datagram;
+import quic.http3_client_profile;
+import quic.h3_datagram_session;
+import quic.h3_datagram;
 import quic.cid_registry;
 import quic.native_memory;
 import quic.datagram_port;
@@ -26,7 +26,7 @@ import net.udp_connect;
 import net.datagram_frame;
 import platform.ip_address;
 import platform.socket_options;
-import hysteria2.transport_options;
+import quic.transport_options;
 import http.connect;
 import http.header;
 import rulefile;
@@ -205,10 +205,10 @@ namespace relay::naive_out_detail {
         }
 
         auto make_h3_client_profile(tls::ClientProfile const& tls_id, std::string_view host, std::uint16_t port,
-                                    hysteria2::TransportOptions opts, tls::Fingerprint fp)
-            -> std::unique_ptr<masque::ClientProfile> {
-            return std::unique_ptr<masque::ClientProfile>(new masque::ClientProfile(
-                masque::ClientProfile::for_http(tls_id, format_domain_authority(host, port), opts, fp)));
+                                    quic::TransportOptions opts, tls::Fingerprint fp)
+            -> std::unique_ptr<quic::Http3ClientProfile> {
+            return std::unique_ptr<quic::Http3ClientProfile>(new quic::Http3ClientProfile(
+                quic::Http3ClientProfile::create(tls_id, format_domain_authority(host, port), std::move(opts), fp)));
         }
     }
 }
@@ -249,8 +249,8 @@ namespace relay {
             .fallback_delay_ms = cfg.tls_fragment.fallback_delay_ms,
         };
         if (cfg.protocol == config::NaiveProtocol::h3) {
-            hysteria2::TransportOptions opts{std::chrono::milliseconds(cfg.handshake_timeout_ms),
-                                            std::chrono::milliseconds(cfg.idle_timeout_ms), cfg.native_bytes, false};
+            quic::TransportOptions opts{std::chrono::milliseconds(cfg.handshake_timeout_ms),
+                                        std::chrono::milliseconds(cfg.idle_timeout_ms), cfg.native_bytes, false};
             auto mp = make_h3_client_profile(*tls_id, cfg.server_name, cfg.port, opts, *fp);
             auto owner = std::make_unique<H3Profile>(
                 cfg.host, cfg.port, std::move(auth), cfg.extra_headers, cfg.padding,
@@ -302,8 +302,8 @@ namespace relay {
             .fallback_delay_ms = cfg.tls->tls_fragment.fallback_delay_ms,
         };
         if (cfg.http_version == config::HttpProxyVersion::h3) {
-            hysteria2::TransportOptions opts{std::chrono::milliseconds(cfg.handshake_timeout_ms),
-                                            std::chrono::milliseconds(cfg.idle_timeout_ms), cfg.native_bytes, cfg.udp};
+            quic::TransportOptions opts{std::chrono::milliseconds(cfg.handshake_timeout_ms),
+                                        std::chrono::milliseconds(cfg.idle_timeout_ms), cfg.native_bytes, cfg.udp};
             auto mp = make_h3_client_profile(*tls_id, cfg.tls->server_name, cfg.port, opts, *fp);
             auto owner = std::make_unique<H3Profile>(
                 cfg.host, cfg.port, std::move(auth), std::vector<std::pair<std::string, std::string>>{}, false,

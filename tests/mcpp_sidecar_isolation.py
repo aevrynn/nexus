@@ -248,10 +248,38 @@ def check_layer2_proxy_isolation() -> None:
     print("Layer 2 proxy-free isolation ok (net-core, policy, tun, dns + net-core-consumer)")
 
 
+def check_protocol_horizontal_isolation() -> None:
+    cases = (
+        ("masque-outbound", ("hysteria2",)),
+        ("masque-host", ("hysteria2",)),
+        ("naive-client", ("masque", "hysteria2")),
+        ("naive", ("masque", "hysteria2")),
+        ("xhttp-vless-client", ("masque", "hysteria2")),
+        ("xhttp-vless", ("masque", "hysteria2")),
+    )
+    for feature, forbidden_prefixes in cases:
+        proc = subprocess.run(
+            ["mcpp", "why", "features", "--format", "json", "--offline", "--locked", "--features", feature],
+            cwd=ROOT, check=True, capture_output=True, text=True,
+        )
+        payload = json.loads(proc.stdout)
+        pkgs = payload.get("data", {}).get("packages", [])
+        leaked = []
+        for pkg in pkgs:
+            pkg_name = pkg.get("name", "")
+            for active in pkg.get("features", {}).get("active", []):
+                if any(active.startswith(prefix) for prefix in forbidden_prefixes):
+                    leaked.append(f"{pkg_name}/{active}")
+        if leaked:
+            raise SystemExit(f"horizontal protocol coupling under --features {feature}: {sorted(leaked)}")
+    print(f"protocol horizontal isolation ok ({len(cases)} feature graphs)")
+
+
 if __name__ == "__main__":
     check_sidecar_features()
     check_assignable_defines()
     check_layer2_proxy_isolation()
+    check_protocol_horizontal_isolation()
     check_subproject_opt_profiles()
     check_index_descriptors()
     check_portable_sources()

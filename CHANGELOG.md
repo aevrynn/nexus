@@ -5,7 +5,7 @@ All notable changes to Nexus are documented in this file.
 ## [0.1.0] - Unreleased (Release Candidate)
 
 ### Core Architecture & Performance
-- **C++26 Modular Zero-Overhead Architecture**: Clean 5-layer layout (`src/base/` → proxy-protocol-free Layer 2 `net-core`/`dns`/`rules`/`tun` → `protocols` → `relay` → `app`), built with `mcpp 2026.12.13.2` + Clang `llvm@23.1.6` (`llvm@23.1.3` on macOS/iOS) + static `libc++` + `capy 0.2.23` (`run_sync`/`sync_context`/`immediate`) / `corosio 0.3.24` (hardened local endpoints, io_uring limits, payload-preserving `timeout`) / `BoringSSL 0.1.11` (P-384 `nistz` assembly).
+- **C++26 Modular Zero-Overhead Architecture**: Clean 5-layer layout (`src/base/` → proxy-protocol-free Layer 2 `net-core`/`dns`/`rules`/`tun` → zero-horizontal-coupling `protocols` → `relay` → `app`), built with `mcpp 2026.12.13.2` + Clang `llvm@23.1.6` (`llvm@23.1.3` on macOS/iOS) + static `libc++` + `capy 0.2.23` (`run_sync`/`sync_context`/`immediate`) / `corosio 0.3.24` (hardened local endpoints, io_uring limits, payload-preserving `timeout`) / `BoringSSL 0.1.11` (P-384 `nistz` assembly).
 - **Dual Linux I/O Engine**: Native `io_uring` + `epoll` dual backend with runtime `NEXUS_IO_BACKEND=epoll` fallback, Linux `splice` + per-worker pipe pool, UDP GSO/GRO batch I/O, and static 32-byte `LowerOps` dispatch tables (16-byte non-owning handle pair in `UnifiedStreamSocket`; zero virtual inheritance, zero Pimpl `Impl`, zero OS `#if` in core logic).
 - **Unbounded SBO Protocol Sniffing**: Inline small-buffer-optimized TLS ClientHello and QUIC Initial reassembly with configurable caps (defaults aligned with upstream limits; `0` removes upper cap).
 

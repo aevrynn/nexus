@@ -2,16 +2,16 @@ export module naive.h3_client;
 import std;
 import naive.padding;
 export import naive.h3_connect;
-import masque.client_profile;
-import masque.session;
-import masque.datagram;
+import quic.http3_client_profile;
+import quic.h3_datagram_session;
+import quic.h3_datagram;
 import quic.cid_registry;
 import quic.native_memory;
 import quic.datagram_port;
 import quic.datagram_session;
 import quic.ech_config;
 import net.datagram_driver;
-import hysteria2.transport_options;
+import quic.transport_options;
 import crypto;
 import ngtcp2;
 import nghttp3;
@@ -23,9 +23,9 @@ export namespace naive {
     class OwnedH3ConnectClient {
     public:
         using Registry = quic::CidRegistry<1, 8>;
-        using Tls = masque::ClientProfile::Tls;
+        using Tls = quic::Http3ClientProfile::Tls;
         using Hooks = H3ConnectHooks<Registry, false, kH3StreamCapacity, true>;
-        using App = masque::Session<Tls, Hooks, true>;
+        using App = quic::Http3DatagramSession<Tls, Hooks, true>;
         using QuicSession = quic::DatagramSession<Tls, App>;
 
         struct Bundle {
@@ -67,7 +67,7 @@ export namespace naive {
 
     private:
         Connector connector_;
-        masque::ClientProfile const& profile_;
+        quic::Http3ClientProfile const& profile_;
         bool enable_datagrams_ = false;
         Socket socket_;
         corosio::endpoint local_;
@@ -137,7 +137,7 @@ export namespace naive {
 
     public:
         template<class... Args>
-        OwnedH3ConnectClient(masque::ClientProfile const& profile, bool enable_datagrams, corosio::io_context& ctx, Args&&... args)
+        OwnedH3ConnectClient(quic::Http3ClientProfile const& profile, bool enable_datagrams, corosio::io_context& ctx, Args&&... args)
             : connector_(ctx, std::forward<Args>(args)...), profile_(profile), enable_datagrams_(enable_datagrams), socket_(ctx) {}
 
         ~OwnedH3ConnectClient() {
@@ -217,8 +217,8 @@ export namespace naive {
             quic::EchConfig const* ech_cfg = nullptr;
             if constexpr (requires { connector_.resolved_ech(); }) ech_cfg = connector_.resolved_ech();
             auto tls = profile_.tls_client(*peer, ech_cfg);
-            auto settings = hysteria2::TransportProfile<kH3StreamCapacity, kH3Window>::settings(profile_.transport());
-            auto params = hysteria2::TransportProfile<kH3StreamCapacity, kH3Window>::parameters(profile_.transport());
+            auto settings = quic::TransportProfile<kH3StreamCapacity, kH3Window>::settings(profile_.transport());
+            auto params = quic::TransportProfile<kH3StreamCapacity, kH3Window>::parameters(profile_.transport());
             if (!crypto::random_bytes(src_bytes) || !crypto::random_bytes(dst_bytes) ||
                 !port_.registry().insert(*reserved, src_bytes) || !tls || !settings || !params) {
                 (void)port_.registry().release(*reserved);

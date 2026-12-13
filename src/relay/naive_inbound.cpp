@@ -30,10 +30,10 @@ import quic.tls_server;
 import net.datagram_driver;
 import net.datagram_frame;
 import net.udp_connect;
-import hysteria2.transport_options;
-import masque.session;
-import masque.datagram;
-import masque.target;
+import quic.transport_options;
+import quic.h3_datagram_session;
+import quic.h3_datagram;
+import quic.connect_udp_target;
 import platform.ip_address;
 import rulefile;
 import rules;
@@ -298,8 +298,8 @@ namespace relay {
         }
         auto users = naive_in_detail::load_naive_users(cfg.users);
         if (!users) return std::unexpected(users.error());
-        hysteria2::TransportOptions opts{std::chrono::milliseconds(cfg.handshake_timeout_ms),
-                                        std::chrono::milliseconds(cfg.idle_timeout_ms), cfg.native_bytes, true};
+        quic::TransportOptions opts{std::chrono::milliseconds(cfg.handshake_timeout_ms),
+                                    std::chrono::milliseconds(cfg.idle_timeout_ms), cfg.native_bytes, true};
         if (!opts.valid()) return std::unexpected("invalid NaiveProxy H3 transport options");
         std::string alpn = !cfg.alpn.empty() ? cfg.alpn.front()
                          : !inbound_tls_runtime.alpn.empty() ? inbound_tls_runtime.alpn.front() : "h3";
@@ -321,8 +321,8 @@ namespace relay {
             if (!cred) return std::unexpected("HTTP/3 TLS credential: " + cred.error());
             static_cred.emplace(std::move(*cred));
         }
-        hysteria2::TransportOptions opts{std::chrono::milliseconds(cfg.handshake_timeout_ms),
-                                        std::chrono::milliseconds(cfg.idle_timeout_ms), cfg.native_bytes, cfg.connect_udp};
+        quic::TransportOptions opts{std::chrono::milliseconds(cfg.handshake_timeout_ms),
+                                    std::chrono::milliseconds(cfg.idle_timeout_ms), cfg.native_bytes, cfg.connect_udp};
         if (!opts.valid()) return std::unexpected("invalid HTTP/3 transport options");
         std::string alpn = !cfg.alpn.empty() ? cfg.alpn.front()
                          : !inbound_tls_runtime.alpn.empty() ? inbound_tls_runtime.alpn.front() : "h3";

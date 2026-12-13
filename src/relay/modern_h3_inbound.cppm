@@ -16,8 +16,8 @@ import quic.tls_server;
 import net.datagram_driver;
 import platform.socket_options;
 import platform.udp_batch;
-import hysteria2.transport_options;
-import masque.session;
+import quic.transport_options;
+import quic.h3_datagram_session;
 import rules;
 import socks5;
 import relay.stream_relay;
@@ -37,7 +37,7 @@ namespace relay {
         using Registry = quic::CidRegistry<32, 8>;
         using Hooks = naive::H3ConnectHooks<Registry, true, naive::kH3StreamCapacity, true>;
         using Tls = quic::TlsServer;
-        using Application = masque::Session<Tls, Hooks, true>;
+        using Application = quic::Http3DatagramSession<Tls, Hooks, true>;
         using Native = quic::DatagramSession<Tls, Application>;
         using Endpoint = corosio::endpoint;
         static constexpr std::size_t capacity = 32;
@@ -58,7 +58,7 @@ namespace relay {
                 : owner(listener), parent(owner.context_), dynamic_credential(std::move(dyn_cred)),
                   tls(dynamic_credential ? *dynamic_credential : *owner.credential_, owner.alpn_),
                   hooks(reg, id, owner.driver_.changed()), memory(owner.transport_.native_bytes),
-                  app(tls, hooks, true, memory.http3()), session(tls, app, owner.local_) {
+                  app(tls, hooks, true, memory.http3(), owner.transport_.enable_datagrams), session(tls, app, owner.local_) {
                 owner.server_.attach_session(parent, std::move(lease));
                 parent.relaying = true;
                 parent.datagram_source = traffic_endpoint(peer);
@@ -106,7 +106,7 @@ namespace relay {
             auto destroy(quic::SessionHandle id, Session&) noexcept -> void { sessions[id.slot].reset(); }
         };
 
-        using Transport = hysteria2::TransportProfile<naive::kH3StreamCapacity, naive::kH3Window>;
+        using Transport = quic::TransportProfile<naive::kH3StreamCapacity, naive::kH3Window>;
         using Port = quic::DatagramPort<Factory, capacity, 8, 8, true>;
         using Driver = net::DatagramDriver<Port>;
 
@@ -115,7 +115,7 @@ namespace relay {
         std::optional<tls::ServerCredential> credential_;
         std::shared_ptr<tls::AtomicServerCredential> atomic_credential_;
         std::string alpn_{"h3"};
-        hysteria2::TransportOptions transport_;
+        quic::TransportOptions transport_;
         std::vector<naive::UserCredential> users_;
         naive::UserIndex user_index_;
         std::optional<Credentials> http_creds_;
@@ -130,7 +130,7 @@ namespace relay {
 
         ModernHttp3Inbound(Server& s, std::optional<tls::ServerCredential> cred,
                            std::shared_ptr<tls::AtomicServerCredential> atomic_cred, std::string alpn,
-                           hysteria2::TransportOptions opts,
+                           quic::TransportOptions opts,
                            std::vector<naive::UserCredential> users, std::optional<Credentials> http_creds,
                            bool is_naive, bool padding, bool connect_udp, std::uint16_t fallback_status)
             : server_(s), context_(s.executor_context()), credential_(std::move(cred)),

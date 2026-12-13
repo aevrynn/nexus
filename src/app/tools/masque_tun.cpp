@@ -3,7 +3,7 @@ module cli.masque_tun;
 import std;
 import config;
 import cli.masque_tun_policy;
-import hysteria2.transport_options;
+import quic.transport_options;
 import masque.client_session;
 import masque.connect_ip;
 import masque.ip_control;
@@ -252,7 +252,7 @@ namespace cli::tun_enabled {
         if (options_.socket_mark) outbound_.tcp_options.binding.routing_mark = options_.socket_mark;
         auto fp = tls::parse_fingerprint(config::tls_fingerprint_name(outbound_.fingerprint));
         if (!fp) return std::unexpected("CONNECT-IP TUN TLS fingerprint is invalid");
-        hysteria2::TransportOptions transport{std::chrono::milliseconds(outbound_.handshake_timeout_ms), std::chrono::milliseconds(outbound_.idle_timeout_ms), outbound_.native_bytes};
+        quic::TransportOptions transport{std::chrono::milliseconds(outbound_.handshake_timeout_ms), std::chrono::milliseconds(outbound_.idle_timeout_ms), outbound_.native_bytes, true};
         transport.max_udp_payload_size = std::min<std::size_t>(1452, options_.mtu + 64);
         auto group = outbound_.key_exchange == config::TlsKeyExchange::x25519 ? 0x001d : 0x11ec;
         auto loaded = masque::ClientProfile::load(outbound_.server_name, outbound_.ca_file, outbound_.authority, outbound_.bearer_file,
