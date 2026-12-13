@@ -17,7 +17,7 @@ Version:        %{pkg_version}
 Release:        %{pkg_release}
 Summary:        Nexus C++26 modular network proxy core (static musl + mimalloc + PGO)
 License:        Apache-2.0
-URL:            https://github.com/hiykhello/Nexus
+URL:            https://github.com/hiykhello/nexus
 AutoReqProv:    no
 Recommends:     ca-certificates
 Suggests:       systemd
