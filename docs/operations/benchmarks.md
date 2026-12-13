@@ -42,6 +42,17 @@
 | `soak_handover_stability_e2e.py`（`io_uring`, 15.0s） | `67,165 TCP` + `86,024 UDP` + `741 DNS` + `144 SSE` + **`32` 次在线热重载** + `32` 次健康探测 | `VmRSS 13.77 → 15.16 → 15.11 MiB`（稳态持平） | `FD 24 → 71 → 24`（**`delta = 0`**） |
 | `soak_handover_stability_e2e.py`（`epoll`, 15.0s） | `65,557 TCP` + `84,556 UDP` + `741 DNS` + `144 SSE` + **`32` 次在线热重载** + `32` 次健康探测 | `VmRSS 13.96 → 15.32 → 15.23 MiB`（稳态持平） | `FD 28 → 76 → 28`（**`delta = 0`**） |
 
+### 4. 全 QUIC 主动路径迁移、Tailscale Detour 与热路径 `FlatHashMap` 全面收敛后复核（`0c3ecea7`）
+
+在引入 MASQUE / Naive H3 / XHTTP H3 主动 QUIC 路径迁移与 H3 TLS Ticket 复用、Tailscale 端点全模式 `detour` 以及全仓剩余热路径 `FlatHashMap` 收敛后，全量 `profile-linux,tailscale-outbound` Release 产物为 **`18.17 MiB`**（`19,050,968` 字节，`+52.3 KiB`），复核结果如下（仅 Nexus 自身）：
+
+| 套件 / 后端 | 核心吞吐 / 验证项 | 延迟与内存稳态 | 句柄排空 |
+| --- | --- | --- | --- |
+| `bench_protocols.py`（8 MiB × 3） | `socks5` **`24,947`** / `http-connect` **`15,266`** / `mixed-socks5` **`14,160 Mbps`** | `P50 0.249–0.477 ms`；`VmRSS 11.11 → 11.29 MiB`（较前次 **`-0.82 MiB`**） | `FD 15 → 15`（**`delta = 0`**） |
+| `quic_active_migration.py`（`epoll` & `io_uring`） | Hysteria 2 + TUIC v5 各连续 2 次在途 UDP 换绑切换（零断流、零丢字节） | 双后端 4/4 全通过 | 无句柄泄漏 |
+| `soak_handover_stability_e2e.py`（`io_uring`, 15.0s） | `57,264 TCP` + `74,040 UDP` + `739 DNS` + `144 SSE` + `32` 热重载 + `32` 探测 | `VmRSS 13.18 → 14.42 → 14.34 MiB`（较前次 **`-0.77 MiB`**） | `FD 24 → 70 → 24`（**`delta = 0`**） |
+| `soak_handover_stability_e2e.py`（`epoll`, 15.0s） | `65,526 TCP` + `84,396 UDP` + `741 DNS` + `144 SSE` + `32` 热重载 + `32` 探测 | `VmRSS 13.16 → 14.44 → 14.35 MiB`（较前次 **`-0.88 MiB`**） | `FD 28 → 75 → 28`（**`delta = 0`**） |
+
 ---
 
 ## 2026-12-09 — `capy 0.2.22` / `LowerOps` 16B 静态表 / Layer 2 解耦 / 后量子 VLESS & `FinalMask` 全协议基线（`c8d193a`）
