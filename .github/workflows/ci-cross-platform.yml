@@ -232,9 +232,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: apple/.build
-          key: apple-swiftpm-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-env.outputs.id }}-${{ hashFiles('apple/Package.swift', 'apple/Sources/**', 'apple/Tests/**') }}
+          key: apple-swiftpm-v2-${{ github.repository }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-env.outputs.id }}-${{ hashFiles('apple/Package.swift', 'apple/Sources/**', 'apple/Tests/**') }}
           restore-keys: |
-            apple-swiftpm-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-env.outputs.id }}-
+            apple-swiftpm-v2-${{ github.repository }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-env.outputs.id }}-
       - name: Build & test NexusCoreBridge (Swift 6 strict concurrency)
         working-directory: apple
         run: |

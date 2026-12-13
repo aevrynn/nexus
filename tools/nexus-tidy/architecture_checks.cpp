@@ -53,6 +53,20 @@ private:
     SourceManager const& sm_;
 };
 
+bool parse_bool_option(
+    clang::tidy::ClangTidyCheck::OptionsView const& opts,
+    llvm::StringRef key, bool fallback) {
+    auto val = opts.get(key);
+    if (!val) return fallback;
+    if (val->equals_insensitive("false") || *val == "0" || val->equals_insensitive("no")) {
+        return false;
+    }
+    if (val->equals_insensitive("true") || *val == "1" || val->equals_insensitive("yes")) {
+        return true;
+    }
+    return fallback;
+}
+
 } // namespace
 
 void NoVirtualDispatchCheck::registerMatchers(MatchFinder* finder) {
@@ -118,10 +132,10 @@ void NoStdFunctionCheck::check(MatchFinder::MatchResult const& result) {
 NoNodeHashMapCheck::NoNodeHashMapCheck(
     llvm::StringRef name, clang::tidy::ClangTidyContext* context)
     : ClangTidyCheck(name, context),
-      hot_path_only_(Options.get("HotPathOnly", true)) {}
+      hot_path_only_(parse_bool_option(Options, "HotPathOnly", true)) {}
 
 void NoNodeHashMapCheck::storeOptions(clang::tidy::ClangTidyOptions::OptionMap& opts) {
-    Options.store(opts, "HotPathOnly", hot_path_only_);
+    Options.store(opts, "HotPathOnly", llvm::StringRef(hot_path_only_ ? "true" : "false"));
 }
 
 void NoNodeHashMapCheck::registerMatchers(MatchFinder* finder) {
