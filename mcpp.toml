@@ -1,5 +1,5 @@
 [workspace]
-members = ["3rdparty/mcpp-corosio", "tests/dns-flight-copy", "tests/wireguard-endpoint", "tests/wireguard-reverse-fault", "src/net/core", "src/net/rules", "src/net/dns", "src/protocols", "src/relay", "src/app/config", "src/app/provider", "src/base/crypto", "src/base/containers", "src/base/functional", "src/base/utility", "src/base/encoding", "src/base/platform", "src/net/tun", "src/net/udp-runtime", "tests/protocol", "tests/dns", "tests/fakeip", "tests/http2", "tests/http2-client", "tests/tls", "tests/platform", "tests/deps", "tests/proxy-faults", "tests/proxy-preload", "tests/shims/proxy-start", "tests/shims/slow-resolver", "tests/shims/clock-fault", "tests/shims/dns-system-guard", "tests/shims/ss-udp-observe", "tests/tun", "tests/udp-faults", "tests/udp-runtime", "tests/udp-owner-faults", "tests/uot-client", "tests/chain-client", "tests/net-core-consumer", "src/net/dns-shared", "src/net/udp-shared", "tests/fixtures"]
+members = ["3rdparty/mcpp-corosio", "tests/dns-flight-copy", "tests/wireguard-endpoint", "tests/wireguard-reverse-fault", "src/net/core", "src/net/rules", "src/net/dns", "src/protocols", "src/relay", "src/app/config", "src/app/provider", "src/base/crypto", "src/base/containers", "src/base/functional", "src/base/utility", "src/base/encoding", "src/base/platform", "src/net/tun", "src/net/udp-runtime", "tests/protocol", "tests/fuzz", "tests/dns", "tests/fakeip", "tests/http2", "tests/http2-client", "tests/tls", "tests/platform", "tests/deps", "tests/proxy-faults", "tests/proxy-preload", "tests/shims/proxy-start", "tests/shims/slow-resolver", "tests/shims/clock-fault", "tests/shims/dns-system-guard", "tests/shims/ss-udp-observe", "tests/tun", "tests/udp-faults", "tests/udp-runtime", "tests/udp-owner-faults", "tests/uot-client", "tests/chain-client", "tests/net-core-consumer", "src/net/dns-shared", "src/net/udp-shared", "tests/fixtures"]
 
 [workspace.package]
 standard = "c++26"
@@ -368,3 +368,9 @@ opt = 1
 debug = true
 cxxflags = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
 ldflags = ["-fsanitize=address,undefined"]
+
+[workspace.profile.fuzz]
+opt = 1
+debug = true
+cxxflags = ["-DNEXUS_LIBFUZZER=1", "-fsanitize=fuzzer-no-link,address,undefined", "-fno-omit-frame-pointer"]
+ldflags = ["-fsanitize=fuzzer,address,undefined"]

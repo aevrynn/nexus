@@ -21,6 +21,18 @@ inline auto normalize_slashes(std::string_view raw) -> std::string {
 inline auto apply(Options const& opts = {}) -> int {
     mcpp::rerun_if_env_changed("NEXUS_PGO_GENERATE");
     mcpp::rerun_if_env_changed("NEXUS_PGO_USE");
+    mcpp::rerun_if_env_changed("NEXUS_FUZZ_INSTRUMENT");
+
+    std::string_view fuzz = mcpp::env_or("NEXUS_FUZZ_INSTRUMENT");
+    if (fuzz == "1") {
+        std::string_view cc = mcpp::compiler();
+        if (cc.empty() || cc.contains("clang") || cc.contains("llvm")) {
+            mcpp::cxxflag("-fsanitize=fuzzer-no-link,address,undefined");
+            mcpp::cxxflag("-fno-omit-frame-pointer");
+            mcpp::cflag("-fsanitize=fuzzer-no-link,address,undefined");
+            mcpp::cflag("-fno-omit-frame-pointer");
+        }
+    }
 
     std::string_view gen = mcpp::env_or("NEXUS_PGO_GENERATE");
     std::string_view use = mcpp::env_or("NEXUS_PGO_USE");

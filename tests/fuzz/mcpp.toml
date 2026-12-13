@@ -1,0 +1,21 @@
+[package]
+name = "fuzz-tests"
+version = "0.1.0"
+
+[dependencies]
+nexus = { path = "../..", features = ["profile-linux"] }
+
+[build]
+sources = []
+
+[targets.fuzz-wire]
+kind = "bin"
+main = "fuzz_wire.cpp"
+
+[targets.fuzz-tls-http]
+kind = "bin"
+main = "fuzz_tls_http.cpp"
+
+[targets.fuzz-config-provider]
+kind = "bin"
+main = "fuzz_config_provider.cpp"
