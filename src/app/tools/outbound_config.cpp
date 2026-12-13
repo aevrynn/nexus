@@ -328,14 +328,12 @@ namespace cli {
         config::TorServiceConfig const* tor_service, std::uint64_t config_generation) -> std::expected<relay::SharedOutboundsHandle, std::string> {
         auto builder = relay::Server::create_routing_only();
         if (!builder) return std::unexpected("cannot initialize shared outbound builder: " + builder.error().message());
+        cli::tailscale_outbound::ScopedDetourSlot ts_slot;
         if (auto ok = configure_outbounds(**builder, config, protection, config_generation); !ok) return std::unexpected(std::move(ok.error()));
-        if (tor_service) {
-            if (auto added = (*builder)->add_tor(*tor_service); !added)
-                return std::unexpected("tor outbound registration failed: " + added.error());
-        }
+        if (tor_service) if (auto added = (*builder)->add_tor(*tor_service); !added) return std::unexpected("tor outbound registration failed: " + added.error());
         auto shared = (*builder)->share_outbounds();
         if (!shared) return std::unexpected(std::move(shared.error()));
-        record_outbounds_generation(*shared, config_generation);
+        ts_slot.publish(*shared); record_outbounds_generation(*shared, config_generation);
         return *shared;
     }
 

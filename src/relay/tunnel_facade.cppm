@@ -132,6 +132,7 @@ namespace relay {
         functional::move_only_function<pro::proxy<TunnelFacade>(Session&, io::io_context&, TunnelFactory const&, bool) const> through;
         std::optional<std::size_t> detour;
         bool requires_direct_socket = false;
+        bool self_detour = false;
         bool detour_direct = false;
         bool packet_dual_family = false;
         bool packet_fixed_peer = false;

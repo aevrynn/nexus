@@ -132,6 +132,7 @@ namespace relay {
             },
             10000
         };
+        factory.self_detour = true;
         factory.stop_context=[profile](io::io_context& context) noexcept {
             std::lock_guard lock(profile->mutex);
             if(auto found=profile->hosts.find(&context);found!=profile->hosts.end()&&found->second){found->second->stop();profile->workers_epoch.bump();}

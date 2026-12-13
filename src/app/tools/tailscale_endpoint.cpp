@@ -1,5 +1,3 @@
-module;
-#include <csignal>
 module cli.tailscale_endpoint;
 import std;
 import containers.inplace_vector;
@@ -44,7 +42,7 @@ namespace cli::tailscale_endpoint {
         using runner_detail::MapSink;
         using runner_detail::PreparedRelay;
         using runner_detail::RelayState;
-        using Connector = tls::detail::PhysicalConnector<DynamicResolver, tls::ClientProfile>;
+        using Connector = bootstrap_detail::TailscaleConnector;
         using Connection = tailscale::control_connection::Connection<Connector, 4>;
         using Device = tailscale::wireguard_tun::Device;
 
@@ -86,7 +84,6 @@ namespace cli::tailscale_endpoint {
             Connector* active_key_conn = nullptr;
             std::stop_source* active_wait_stop = nullptr;
             bool registered = false, done = false, fatal = false;
-            int standalone_sig = 0;
             RelayState relay_state;
             std::shared_ptr<Dns01WakeBridge> dns01_bridge = std::make_shared<Dns01WakeBridge>();
 
@@ -100,7 +97,8 @@ namespace cli::tailscale_endpoint {
                   node_identity(nid), shutdown(std::move(st)), userspace(us), services(std::move(svc)),
                   relay_state(config, device, context, relays, node_identity, services, fatal) {
                 relay_state.userspace = (us != nullptr);
-                if (!bootstrap_guard_.init(config, context)) fatal = true;
+                if (!bootstrap_guard_.init(config, context, shutdown)) fatal = true;
+                relay_state.detour_server = bootstrap_guard_.detour_server();
             }
             PktWaiter pkt_wait_;
             auto notify_pkt() noexcept -> void { pkt_wait_.notify(); }
@@ -115,10 +113,8 @@ namespace cli::tailscale_endpoint {
                 device.set_tun_wake(nullptr, nullptr);
                 pkt_wait_.close();
             }
-            auto stopping() const noexcept -> bool {
-                return shutdown.stop_requested() ||
-                    (!userspace && !shutdown.stop_possible() && standalone_sig != 0);
-            }
+            auto stopping() const noexcept -> bool { return shutdown.stop_requested(); }
+            auto is_detoured() const noexcept -> bool { return relay_state.detour_server && config.detour_index && *config.detour_index >= 2; }
 
             auto make_control_resolver() -> DynamicResolver {
                 DynamicResolver r; r.context = &context;
@@ -126,9 +122,11 @@ namespace cli::tailscale_endpoint {
                 r.port = config.control_port ? config.control_port : parsed_url.port;
                 r.bootstrap_server = config.bootstrap_server; r.custom_lookup = config.bootstrap_dns;
                 if (config.control) r.static_ep = to_corosio_endpoint(*config.control);
-                r.on_resolved = [this](std::vector<io::endpoint>& eps) -> bool {
-                    return runner_detail::protect_and_filter_endpoints(relay_state, eps);
-                };
+                if (!is_detoured()) {
+                    r.on_resolved = [this](std::vector<io::endpoint>& eps) -> bool {
+                        return runner_detail::protect_and_filter_endpoints(relay_state, eps);
+                    };
+                }
                 return r;
             }
             auto advertised(std::optional<net::UdpEndpoint> mapping) const -> containers::inplace_vector<cm::Endpoint, 2> {
@@ -204,7 +202,7 @@ namespace cli::tailscale_endpoint {
             }
 
             auto protect_control(Clock::time_point deadline) -> capy::task<bool> {
-                if (!config.control) co_return true;
+                if (is_detoured() || !config.control) co_return true;
                 if (!device.add_protected_endpoint(*config.control, false, false)) co_return false;
                 if (userspace) co_return true;
                 (void)runner_detail::sync_system_dns_tun_state(relay_state);
@@ -216,15 +214,19 @@ namespace cli::tailscale_endpoint {
             }
             auto attempt(std::uint64_t generation) -> capy::task<> {
                 struct Complete { Runtime& r; ~Complete() { r.active = nullptr; r.active_key_conn = nullptr; if (r.services) r.services->set_control_connected(false); r.done = true; r.context.stop(); } } complete{*this};
-                auto deadline = Clock::now() + std::chrono::seconds(10); platform::TcpSocketOptions binding;
+                auto deadline = Clock::now() + std::chrono::seconds(10);
                 if (!co_await protect_control(deadline)) co_return;
                 std::optional<noise::ControlPublic> control_pin = static_pin;
                 if (!control_pin) {
-                    Connector key_conn(context, make_control_resolver(), tls_profile, binding);
+                    std::optional<Connector> key_conn;
+                    if (is_detoured())
+                        key_conn.emplace(context, tls_profile, std::in_place, *relay_state.detour_server, *config.detour_index, make_control_resolver());
+                    else
+                        key_conn.emplace(tls::detail::TransportMode::physical, context, make_control_resolver(), tls_profile, config.tcp_options);
                     struct ClearKey { Runtime& r; ~ClearKey() { r.active_key_conn = nullptr; } } clear_key{*this};
-                    active_key_conn = &key_conn;
+                    active_key_conn = &*key_conn;
                     if (stopping()) co_return;
-                    auto fetched = co_await ckf::fetch_control_key(key_conn, parsed_url, deadline);
+                    auto fetched = co_await ckf::fetch_control_key(*key_conn, parsed_url, deadline);
                     if (!fetched || stopping()) co_return;
                     if (!machine.agree(fetched->public_key)) { std::cerr << "Tailscale endpoint: invalid control public key from /key\n"; fatal = true; co_return; }
                     control_pin = fetched->public_key; if (services) services->set_control_key_discovered(true);
@@ -232,8 +234,9 @@ namespace cli::tailscale_endpoint {
                 }
                 auto budget = std::make_shared<memory::Budget>(16u << 20);
                 http2::ClientLimits limits; limits.shared_bytes = budget->limit();
-                auto connection = std::make_unique<Connection>(machine, *control_pin, budget, 131072, context,
-                    make_control_resolver(), tls_profile, binding);
+                auto connection = is_detoured()
+                    ? std::make_unique<Connection>(machine, *control_pin, budget, 131072, context, tls_profile, std::in_place, *relay_state.detour_server, *config.detour_index, make_control_resolver())
+                    : std::make_unique<Connection>(machine, *control_pin, budget, 131072, tls::detail::TransportMode::physical, context, make_control_resolver(), tls_profile, config.tcp_options);
                 struct ClearActive { Runtime& r; ~ClearActive() { r.active = nullptr; } } clear{*this};
                 active = connection.get();
                 if (stopping()) co_return;
@@ -268,33 +271,6 @@ namespace cli::tailscale_endpoint {
                     pkt_wait_.cancel();
                     try { capy::post_work(context.get_executor(), [&cancel_all]() noexcept { cancel_all(); }); } catch (...) {}
                 });
-                bool const standalone = !userspace && !shutdown.stop_possible();
-                std::stop_source sig_stop; bool sig_waiting = false;
-                std::optional<io::signal_set> sig_set;
-                struct SigGuard {
-                    io::io_context& ctx; std::stop_source& stop; std::optional<io::signal_set>& sigs; bool& waiting;
-                    ~SigGuard() {
-                        stop.request_stop();
-                        if (sigs) sigs->cancel();
-                        while (waiting) { ctx.restart(); if (!ctx.run_one()) break; }
-                    }
-                } sig_guard{context, sig_stop, sig_set, sig_waiting};
-                if (standalone) {
-                    standalone_sig = 0;
-                    sig_set.emplace(context);
-                    (void)sig_set->add(SIGINT);
-                    (void)sig_set->add(SIGTERM);
-#ifdef SIGHUP
-                    (void)sig_set->add(SIGHUP);
-#endif
-                    auto done_sig = [&]() noexcept { sig_waiting = false; };
-                    capy::run_async(context.get_executor(), sig_stop.get_token(), done_sig, [done_sig](std::exception_ptr) noexcept { done_sig(); })(
-                        [](Runtime& r, io::signal_set& s) -> capy::task<> {
-                            auto [ec, signum] = co_await s.wait();
-                            if (!ec && signum != 0) { r.standalone_sig = signum; r.context.stop(); }
-                        }(*this, *sig_set));
-                    sig_waiting = true;
-                }
                 auto drive_until = [&](bool const& flag, auto&& on_cancel) {
                     bool canceled = false;
                     while (!flag) { context.restart(); if (stopping() && !canceled) { canceled = true; on_cancel(); } context.run(); }
@@ -344,7 +320,7 @@ namespace cli::tailscale_endpoint {
             net::UdpEndpoint bound{};
         };
 
-        auto prepare_endpoint(Config config, bool check, bool userspace_mode)
+        auto prepare_endpoint(Config config, bool userspace_mode)
             -> std::expected<PreparedEndpoint, std::string> {
             if (userspace_mode && config.system)
                 return std::unexpected("system TUN mode is not supported by userspace Tailscale host");
@@ -374,14 +350,13 @@ namespace cli::tailscale_endpoint {
                 if (!profile) return std::unexpected(profile.error());
                 out.relays.push_back({&relay, std::move(*profile)});
             }
-            auto keys = tailscale_identity::load(out.config->state_dir, out.config->ephemeral, check);
+            auto keys = tailscale_identity::load(out.config->state_dir, out.config->ephemeral, false);
             if (!keys) return std::unexpected(keys.error());
             if (out.config->pin) {
                 auto parsed_pin = noise::ControlPublic::from_bytes(*out.config->pin);
                 if (!parsed_pin) return std::unexpected("invalid control pin");
                 out.static_pin = *parsed_pin;
             }
-            if (check) return out;
             auto mach = noise::MachinePrivate::from_bytes(keys->machine.view()); keys->machine.clear();
             auto node_priv = noise::NodePrivate::from_bytes(keys->node.view());
             if (!mach || !node_priv) return std::unexpected("invalid identity keys");
@@ -392,31 +367,33 @@ namespace cli::tailscale_endpoint {
             out.public_node = *pub_node;
             auto nid = crypto::X25519Private::from_bytes(keys->node.view()); if (!nid) return fail_err("invalid DERP node key");
             out.node_identity.emplace(std::move(*nid));
+            bool const detoured = out.config->detour_index && *out.config->detour_index >= 2;
             std::vector<net::UdpEndpoint> protected_endpoints{out.config->listen};
             if (out.config->bootstrap_server)
                 protected_endpoints.push_back({static_cast<std::uint8_t>(out.config->bootstrap_server->ipv6 ? 6 : 4), out.config->bootstrap_server->address, out.config->bootstrap_server->port});
-            if (out.config->control) protected_endpoints.push_back(*out.config->control);
-            if (out.config->stun_server) protected_endpoints.push_back(*out.config->stun_server);
+            if (!detoured && out.config->control) protected_endpoints.push_back(*out.config->control);
+            if (!detoured && out.config->stun_server) protected_endpoints.push_back(*out.config->stun_server);
             for (auto const& relay : relay_options) {
                 if (relay.pin && !out.node_identity->agree(*relay.pin)) return fail_err("invalid DERP server pin");
-                if (relay.server) protected_endpoints.push_back(*relay.server);
+                if (!detoured && relay.server) protected_endpoints.push_back(*relay.server);
             }
             auto adv = parse_prefixes(out.config->advertise_routes);
             tailscale::wireguard_tun::Options dev_opts{userspace_mode ? std::string_view{} : std::string_view(out.config->interface),
-                out.config->listen, protected_endpoints, out.config->mtu, out.config->accept_routes, 0, out.config->discover_paths, out.config->stun_server};
-            dev_opts.exit_node_name = out.config->exit_node_name; dev_opts.exit_node_allow_lan_access = out.config->exit_node_allow_lan_access; dev_opts.advertise_routes = adv;
+                out.config->listen, protected_endpoints, out.config->mtu, out.config->accept_routes, 0,
+                detoured ? false : out.config->discover_paths, detoured ? std::nullopt : out.config->stun_server};
+            dev_opts.exit_node_name = out.config->exit_node_name; dev_opts.exit_node_allow_lan_access = out.config->exit_node_allow_lan_access;
+            dev_opts.force_relay_only = detoured; dev_opts.advertise_routes = adv;
             out.device = std::make_unique<Device>(keys->node.view(), dev_opts); keys->node.clear();
             out.identity_lock.emplace(std::move(*keys));
             if (!out.device->open()) return std::unexpected(std::format("cannot bind Tailscale UDP listener on port {}", out.config->listen.port));
             auto bound = out.device->local_endpoint(); if (!bound) return fail_err("cannot inspect UDP listener");
             out.bound = *bound; return out;
         }
-        auto run_impl(Config const& config, bool check, std::stop_token stop, UserspaceLink* userspace,
+        auto run_impl(Config const& config, std::stop_token stop, UserspaceLink* userspace,
                       std::shared_ptr<EndpointServices> services) -> int {
             auto reject = [](std::string_view reason) { std::cerr << "Tailscale endpoint: " << reason << '\n'; return 1; };
-            auto prepared = prepare_endpoint(config, check, userspace != nullptr);
+            auto prepared = prepare_endpoint(config, userspace != nullptr);
             if (!prepared) { if (services) services->mark_startup_failed(prepared.error()); return reject(prepared.error()); }
-            if (check) { std::cout << "Tailscale endpoint configuration valid\n"; return 0; }
             EndpointRegistry::Registration local_reg;
             if (!services) {
                 auto tag = config.tag.empty() ? config.name : config.tag;
@@ -429,9 +406,6 @@ namespace cli::tailscale_endpoint {
             runtime.relay_state.selector.set_options({.allow_insecure_for_tests = config.allow_insecure_derp_for_tests});
             services->mark_startup_ready();
             if (!runtime.run()) return reject("control or data plane failed");
-#ifdef SIGHUP
-            if (!userspace && runtime.standalone_sig == SIGHUP) return reject("SIGHUP reload is unsupported");
-#endif
             return 0;
         }
         class LiveSystemService final {
@@ -466,7 +440,6 @@ namespace cli::tailscale_endpoint {
             }
         };
     }
-    auto run(Config const& config, bool check, bool) -> int { return run_impl(config, check, {}, nullptr, {}); }
 
     auto make_userspace(Config config) -> relay::MeshLink {
         auto tag = config.tag.empty() ? config.name : config.tag;
@@ -481,7 +454,7 @@ namespace cli::tailscale_endpoint {
         auto services = std::make_shared<EndpointServices>(tag, config.state_dir); services->expect_startup();
         auto reg = std::make_shared<EndpointRegistry::Registration>(EndpointRegistry::instance().register_endpoint(tag, services, config.config_generation));
         auto owned = std::make_shared<OutboundLink>([config = std::move(config), services, reg = std::move(reg)](std::stop_token stop, UserspaceLink& link) mutable {
-            try { return run_impl(config, false, stop, &link, services); }
+            try { return run_impl(config, stop, &link, services); }
             catch (...) { services->mark_startup_failed("Tailscale endpoint worker threw during startup"); throw; }
         });
         if (config.config_generation != 0 && !fp.empty()) LiveUserspaceTable::instance().record(tag, std::move(fp), owned, services);
@@ -490,7 +463,7 @@ namespace cli::tailscale_endpoint {
     auto make_system_service(Config config) -> std::expected<SystemService, std::string> {
         if (!config.system) return std::unexpected("Tailscale system service requires system = true");
         auto tag = config.tag.empty() ? config.name : config.tag;
-        auto prepared = prepare_endpoint(config, false, false);
+        auto prepared = prepare_endpoint(config, false);
         if (!prepared) return std::unexpected(prepared.error());
         auto services = std::make_shared<EndpointServices>(tag, config.state_dir); services->set_system_mode(true);
         auto reg = EndpointRegistry::instance().register_endpoint(tag, services, config.config_generation);

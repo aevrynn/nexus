@@ -302,7 +302,18 @@ namespace config {
         }
         auto ep_idx = tcp_base + config.tcp_proxy_outbounds.size();
         for (auto& ep : config.endpoints) {
-            if (!ep.is_routable()) continue;
+            if (!ep.is_routable()) {
+                if (auto* ts = std::get_if<TailscaleEndpoint>(&ep.config); ts && ts->detour) {
+                    if (auto const* g = find_selector(config, *ts->detour);
+                        g && (g->uses_probe || g->uses_balance))
+                        return std::unexpected("invalid endpoint detour or socket settings on " + ep.name);
+                    auto target = outbound_index(config, direct, block, *ts->detour);
+                    if (!target || *target == 1 || (*target >= 2 && ts->tcp_options.configured()))
+                        return std::unexpected("invalid endpoint detour or socket settings on " + ep.name);
+                    ts->detour_index = *target;
+                }
+                continue;
+            }
             auto ok = std::visit([&](auto& c) {
                 if constexpr (requires { c.detour; c.detour_index; c.bootstrap_index; c.tcp_options; })
                     return bind(c, ep_idx);
@@ -340,11 +351,6 @@ namespace config {
             if(entry.config.detour && !packet_capable(*entry.config.detour))
                 return std::unexpected("MASQUE detour requires a datagram-capable outbound");
         for (auto const& ep : config.endpoints) {
-            if (auto const* ts = std::get_if<TailscaleEndpoint>(&ep.config); ts && ts->detour) {
-                auto target = outbound_index(config, direct, block, *ts->detour);
-                if (!target || *target != 0)
-                    return std::unexpected("Tailscale endpoint detour '" + *ts->detour + "' is unsupported (only direct dialing is supported)");
-            }
             if (auto const* mc = std::get_if<MasqueClientEndpoint>(&ep.config); mc && mc->detour && !packet_capable(*mc->detour))
                 return std::unexpected("MASQUE client endpoint detour requires a datagram-capable outbound");
             if (auto const* oc = std::get_if<OpenConnectEndpoint>(&ep.config); oc && oc->dtls && !oc->dtls_fallback && oc->detour_index && *oc->detour_index != 0)

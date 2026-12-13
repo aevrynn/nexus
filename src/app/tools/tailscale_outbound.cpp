@@ -84,6 +84,8 @@ namespace cli::tailscale_outbound {
             if (cfg.ca_file) out.ca_file = *cfg.ca_file;
             out.auth_key_file = cfg.auth_key_file;
             out.state_dir = cfg.state_dir;
+            out.detour_index = cfg.detour_index;
+            out.tcp_options = cfg.tcp_options;
             out.bootstrap_server = extract_bootstrap(cfg, dns);
 
             auto url_text = ckf::normalize_control_url(cfg.control_url);
@@ -199,6 +201,25 @@ namespace cli::tailscale_outbound {
         }
     }
 
+    namespace {
+        inline auto active_detour_slot() noexcept -> std::shared_ptr<tailscale_endpoint::DetourRelaySlot>& {
+            static thread_local std::shared_ptr<tailscale_endpoint::DetourRelaySlot> slot;
+            return slot;
+        }
+    }
+
+    ScopedDetourSlot::ScopedDetourSlot()
+        : slot(std::make_shared<tailscale_endpoint::DetourRelaySlot>()), prev(std::move(active_detour_slot())) {
+        active_detour_slot() = slot;
+    }
+    ScopedDetourSlot::~ScopedDetourSlot() {
+        if (slot && !published) slot->publish({});
+        active_detour_slot() = std::move(prev);
+    }
+    auto ScopedDetourSlot::publish(relay::SharedOutboundsHandle h) noexcept -> void {
+        if (slot) { slot->publish(std::move(h)); published = true; }
+    }
+
     auto prepare_one(relay::Server& server, config::TailscaleEndpoint const& cfg, std::string_view tag,
                      config::DnsRouting const* dns, std::uint64_t config_generation) -> std::expected<void, std::string> {
         if (cfg.l3.system)
@@ -207,6 +228,11 @@ namespace cli::tailscale_outbound {
         if (!opts) return std::unexpected(opts.error());
         if (cfg.bootstrap_index && !opts->bootstrap_server)
             return std::unexpected("userspace Tailscale bootstrap resolver requires a direct IP DNS server");
+        if (cfg.detour_index && *cfg.detour_index >= 2) {
+            auto slot = active_detour_slot();
+            if (!slot) return std::unexpected("userspace Tailscale detour requires shared outbound table");
+            opts->detour_relay_slot = std::move(slot);
+        }
         opts->config_generation = config_generation;
         auto mtu = opts->mtu;
         relay::MeshLink link = tailscale_endpoint::make_userspace(std::move(*opts));
@@ -225,8 +251,13 @@ namespace cli::tailscale_outbound {
         if (cfg.bootstrap_index && !opts->bootstrap_server) {
             if (!endpoint_server)
                 return std::unexpected("Tailscale bootstrap resolver requires runtime DNS server");
-            opts->bootstrap_relay_server = std::move(endpoint_server);
+            opts->bootstrap_relay_server = endpoint_server;
             opts->bootstrap_relay_index = *cfg.bootstrap_index;
+        }
+        if (cfg.detour_index && *cfg.detour_index >= 2) {
+            if (!endpoint_server)
+                return std::unexpected("Tailscale system detour requires runtime endpoint server");
+            opts->detour_relay_server = std::move(endpoint_server);
         }
         opts->config_generation = config_generation;
         return tailscale_endpoint::make_system_service(std::move(*opts));

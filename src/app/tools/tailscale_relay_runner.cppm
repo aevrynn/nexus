@@ -4,6 +4,7 @@ import std;
 import capy;
 import corosio;
 import crypto;
+import functional;
 import cli.tailscale_bootstrap;
 import cli.tailscale_endpoint;
 import cli.tailscale_mesh_link;
@@ -11,6 +12,7 @@ import cli.tailscale_registry;
 import packet.endpoint_tun;
 import platform.ip_address;
 import platform.socket_options;
+import relay;
 import tailscale.cert_client;
 import tailscale.control;
 import tailscale.derp_connection;
@@ -30,7 +32,7 @@ export namespace cli::tailscale_endpoint::runner_detail {
     using Clock = std::chrono::steady_clock;
     using bootstrap_detail::DynamicResolver;
     using bootstrap_detail::to_corosio_endpoint;
-    using Connector = tls::detail::PhysicalConnector<DynamicResolver, tls::ClientProfile>;
+    using Connector = bootstrap_detail::TailscaleConnector;
     using Relay = tailscale::derp::Connection<Connector>;
     using Device = tailscale::wireguard_tun::Device;
 
@@ -67,6 +69,7 @@ export namespace cli::tailscale_endpoint::runner_detail {
         std::vector<PreparedRelay const*> authorized_static{};
         std::optional<ds::DerpTarget> selected_dynamic, home_dynamic;
         Relay* active_relay = nullptr;
+        relay::Server* detour_server = nullptr;
         bool& fatal;
         std::uint64_t derp_map_generation = 0, synced_tun_ver = 0; std::uint16_t pinned_exit_derp_region = 0; bool userspace = false;
         capy::async_event tx_wake, sel_wake, stop_wake, probe_wake;
@@ -300,7 +303,7 @@ export namespace cli::tailscale_endpoint::runner_detail {
 
     template<class StoppingFn>
     auto run_relay_probe(RelayState& st, bool& finished, StoppingFn stopping) -> capy::task<capy::results<>> {
-        if (!st.relays.empty()) co_return capy::results<>{};
+        if (!st.relays.empty() || (st.config.detour_index && *st.config.detour_index >= 2)) co_return capy::results<>{};
         while (!finished && !st.fatal && !stopping()) {
             st.probe_wake.clear();
             if (st.selector.probe_targets().size() >= 2) {
@@ -336,19 +339,25 @@ export namespace cli::tailscale_endpoint::runner_detail {
                     continue;
                 }
                 auto const& opt = *selected->config;
+                bool const detoured = st.detour_server && st.config.detour_index && *st.config.detour_index >= 2;
                 DynamicResolver rr{&st.context, opt.server ? std::optional(to_corosio_endpoint(*opt.server)) : std::nullopt,
                                    opt.host, opt.port, st.config.bootstrap_server, st.config.bootstrap_dns,
-                                   [&st](std::vector<io::endpoint>& eps) -> bool { return protect_and_filter_endpoints(st, eps); }};
+                                   detoured ? functional::copyable_function<bool(std::vector<io::endpoint>&)>{}
+                                            : functional::copyable_function<bool(std::vector<io::endpoint>&)>{
+                                                  [&st](std::vector<io::endpoint>& eps) -> bool { return protect_and_filter_endpoints(st, eps); }}};
                 std::vector<io::endpoint> static_eps;
                 if (rr.static_ep) static_eps.push_back(*rr.static_ep);
-                if (!rr.static_ep || protect_and_filter_endpoints(st, static_eps)) {
-                    platform::TcpSocketOptions binding;
-                    Relay conn(opt.authority, st.node_identity, opt.pin, st.context, std::move(rr), selected->tls, binding);
+                if (detoured || !rr.static_ep || protect_and_filter_endpoints(st, static_eps)) {
+                    std::optional<Relay> conn;
+                    if (detoured)
+                        conn.emplace(opt.authority, st.node_identity, opt.pin, st.context, selected->tls, std::in_place, *st.detour_server, *st.config.detour_index, std::move(rr));
+                    else
+                        conn.emplace(opt.authority, st.node_identity, opt.pin, tls::detail::TransportMode::physical, st.context, std::move(rr), selected->tls, st.config.tcp_options);
                     struct Clear { RelayState& s; ~Clear() { s.active_relay = nullptr; s.device.relay_ready(false); } } clear{st};
-                    st.active_relay = &conn;
-                    if (co_await conn.start(Clock::now() + std::chrono::seconds(10)) && !finished && !stopping() && st.selected_static == selected) {
+                    st.active_relay = &*conn;
+                    if (co_await conn->start(Clock::now() + std::chrono::seconds(10)) && !finished && !stopping() && st.selected_static == selected) {
                         st.stop_wake.clear(); st.device.relay_ready(true);
-                        (void)co_await capy::when_all(run_relay_read(st, conn), run_relay_write(st, conn, stopping));
+                        (void)co_await capy::when_all(run_relay_read(st, *conn), run_relay_write(st, *conn, stopping));
                     }
                     st.device.relay_ready(false);
                 }
@@ -381,24 +390,28 @@ export namespace cli::tailscale_endpoint::runner_detail {
                 continue;
             }
             consecutive_tls_failures = 0; tls_backoff = std::chrono::milliseconds(250);
+            bool const detoured = st.detour_server && st.config.detour_index && *st.config.detour_index >= 2;
             auto rr = bootstrap_detail::make_derp_resolver(st.context, *target, st.config.bootstrap_server, st.config.bootstrap_dns);
-            rr.on_resolved = [&st](std::vector<io::endpoint>& eps) -> bool { return protect_and_filter_endpoints(st, eps); };
+            if (!detoured) rr.on_resolved = [&st](std::vector<io::endpoint>& eps) -> bool { return protect_and_filter_endpoints(st, eps); };
             std::vector<io::endpoint> static_eps;
             if (rr.static_ep) static_eps.push_back(*rr.static_ep);
-            bool const protected_ok = !rr.static_ep || protect_and_filter_endpoints(st, static_eps);
+            bool const protected_ok = detoured || !rr.static_ep || protect_and_filter_endpoints(st, static_eps);
             bool relay_started = false;
             if (protected_ok) {
-                platform::TcpSocketOptions binding;
-                Relay conn(target->authority, st.node_identity, std::nullopt, st.context, std::move(rr), *derp_tls, binding);
+                std::optional<Relay> conn;
+                if (detoured)
+                    conn.emplace(target->authority, st.node_identity, std::nullopt, st.context, *derp_tls, std::in_place, *st.detour_server, *st.config.detour_index, std::move(rr));
+                else
+                    conn.emplace(target->authority, st.node_identity, std::nullopt, tls::detail::TransportMode::physical, st.context, std::move(rr), *derp_tls, st.config.tcp_options);
                 struct Clear { RelayState& s; ~Clear() { s.active_relay = nullptr; s.device.relay_ready(false); } } clear{st};
-                st.active_relay = &conn; auto t0 = Clock::now();
-                if (co_await conn.start(t0 + std::chrono::seconds(10)) && !finished && !stopping() && same_dynamic_target(st.selected_dynamic, target)) {
+                st.active_relay = &*conn; auto t0 = Clock::now();
+                if (co_await conn->start(t0 + std::chrono::seconds(10)) && !finished && !stopping() && same_dynamic_target(st.selected_dynamic, target)) {
                     relay_started = true;
                     auto rtt = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - t0);
                     st.selector.record_probe_rtt(target->region_id, target->node_name, std::max(rtt, std::chrono::microseconds(1)));
                     st.selector.record_success(target->region_id, target->node_name);
                     st.stop_wake.clear(); st.device.relay_ready(true);
-                    (void)co_await capy::when_all(run_relay_read(st, conn), run_relay_write(st, conn, stopping));
+                    (void)co_await capy::when_all(run_relay_read(st, *conn), run_relay_write(st, *conn, stopping));
                 }
             }
             if (!relay_started && !finished && !stopping()) {

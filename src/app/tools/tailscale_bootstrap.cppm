@@ -11,10 +11,12 @@ import encoding.hex;
 import net.udp_socket;
 import platform.ip_address;
 import platform.os_fs;
+import platform.socket_options;
 import relay;
 import rulefile;
 import tailscale.derp_selector;
 import tailscale.stun;
+import tls.connector;
 import tls.profiles;
 
 export namespace cli::tailscale_endpoint::bootstrap_detail {
@@ -71,42 +73,60 @@ export namespace cli::tailscale_endpoint::bootstrap_detail {
         std::shared_ptr<relay::Server> routing_server;
         Config* owner = nullptr;
         ~BootstrapRoutingGuard() { stop(); }
+        auto detour_server() const noexcept -> relay::Server* { return routing_server.get(); }
         auto stop() noexcept -> void {
             if (alive) alive->store(false, std::memory_order_release);
-            if (owner) { owner->bootstrap_dns.reset(); owner->bootstrap_relay_server.reset(); owner = nullptr; }
+            if (owner) {
+                owner->bootstrap_dns.reset(); owner->bootstrap_relay_server.reset();
+                owner->detour_relay_server.reset(); owner->detour_relay_slot.reset(); owner = nullptr;
+            }
             if (routing_server) { routing_server->stop(); routing_server.reset(); }
         }
-        auto init(Config& cfg, io::io_context& ctx) -> bool {
+        auto init(Config& cfg, io::io_context& ctx, std::stop_token const& stop_tok = {}) -> bool {
             stop();
             alive = std::make_shared<std::atomic_bool>(true);
             owner = &cfg;
-            if (cfg.bootstrap_dns || !cfg.bootstrap_relay_server || !cfg.bootstrap_relay_index) return true;
+            bool const need_bootstrap = !cfg.bootstrap_dns && cfg.bootstrap_relay_server && cfg.bootstrap_relay_index;
+            bool const need_detour = cfg.detour_index && *cfg.detour_index >= 2 && (cfg.detour_relay_server || cfg.detour_relay_slot);
+            if (!need_bootstrap && !need_detour) return true;
             auto fail_closed = [&] {
-                cfg.bootstrap_dns = std::make_shared<BootstrapLookupFn>(
-                    [](io::io_context&, std::string_view, std::uint16_t, Clock::time_point)
-                        -> capy::task<std::expected<std::vector<io::endpoint>, int>> { co_return std::unexpected(1); });
+                if (need_bootstrap) {
+                    cfg.bootstrap_dns = std::make_shared<BootstrapLookupFn>(
+                        [](io::io_context&, std::string_view, std::uint16_t, Clock::time_point)
+                            -> capy::task<std::expected<std::vector<io::endpoint>, int>> { co_return std::unexpected(1); });
+                }
                 return false;
             };
             auto created = relay::Server::create_shared(ctx);
             if (!created) return fail_closed();
-            (*created)->inherit_routing(*cfg.bootstrap_relay_server, 0, 1, std::nullopt, true);
+            if (auto src = cfg.bootstrap_relay_server ? cfg.bootstrap_relay_server : cfg.detour_relay_server) {
+                (*created)->inherit_routing(*src, 0, 1, std::nullopt, true);
+            } else if (cfg.detour_relay_slot) {
+                auto shared = cfg.detour_relay_slot->wait(stop_tok);
+                if (!shared || !(*created)->use_shared_outbounds(std::move(shared))) {
+                    (*created)->stop();
+                    return fail_closed();
+                }
+            }
             if (!(*created)->prepare_routing(1) || !(*created)->activate_context()) {
                 (*created)->stop();
                 return fail_closed();
             }
             routing_server = std::shared_ptr<relay::Server>(std::move(*created));
-            std::weak_ptr<relay::Server> weak_srv = routing_server;
-            auto idx = *cfg.bootstrap_relay_index;
-            auto flag = alive;
-            cfg.bootstrap_dns = std::make_shared<BootstrapLookupFn>(
-                [weak_srv, idx, flag](io::io_context&, std::string_view host, std::uint16_t port,
-                    Clock::time_point deadline) -> capy::task<std::expected<std::vector<io::endpoint>, int>> {
-                    auto srv = weak_srv.lock();
-                    if (!srv || !flag->load(std::memory_order_acquire)) co_return std::unexpected(1);
-                    auto eps = co_await srv->resolve_bootstrap_host(idx, std::string(host), port, deadline);
-                    if (!flag->load(std::memory_order_acquire) || !eps || eps->empty()) co_return std::unexpected(1);
-                    co_return std::move(*eps);
-                });
+            if (need_bootstrap) {
+                std::weak_ptr<relay::Server> weak_srv = routing_server;
+                auto idx = *cfg.bootstrap_relay_index;
+                auto flag = alive;
+                cfg.bootstrap_dns = std::make_shared<BootstrapLookupFn>(
+                    [weak_srv, idx, flag](io::io_context&, std::string_view host, std::uint16_t port,
+                        Clock::time_point deadline) -> capy::task<std::expected<std::vector<io::endpoint>, int>> {
+                        auto srv = weak_srv.lock();
+                        if (!srv || !flag->load(std::memory_order_acquire)) co_return std::unexpected(1);
+                        auto eps = co_await srv->resolve_bootstrap_host(idx, std::string(host), port, deadline);
+                        if (!flag->load(std::memory_order_acquire) || !eps || eps->empty()) co_return std::unexpected(1);
+                        co_return std::move(*eps);
+                    });
+            }
             return true;
         }
     };
@@ -206,6 +226,57 @@ export namespace cli::tailscale_endpoint::bootstrap_detail {
         }
     };
 
+    struct DetourLower {
+        relay::Server& server;
+        std::size_t outbound;
+        DynamicResolver resolver;
+        std::optional<relay::Session> session;
+        bool attached = false;
+        DetourLower(relay::Server& srv, std::size_t out, DynamicResolver res)
+            : server(srv), outbound(out), resolver(std::move(res)) {}
+        DetourLower(DetourLower const&) = delete;
+        auto operator=(DetourLower const&) -> DetourLower& = delete;
+        ~DetourLower() { cancel(); }
+        struct Candidates { std::vector<io::endpoint> endpoints; std::size_t next = 0; bool resolved = false; };
+        auto connect(Clock::time_point deadline, Candidates& c) -> capy::task<tls::detail::ConnectResult> {
+            using Result = tls::detail::ConnectResult;
+            if (!attached) {
+                if (!resolver.context) co_return Result::failed;
+                auto lease = server.acquire_session();
+                if (!lease) co_return Result::failed;
+                session.emplace(*resolver.context);
+                server.attach_session(*session, std::move(*lease));
+                attached = true;
+            }
+            if (!c.resolved) {
+                c.resolved = true;
+                auto eps = co_await resolver(deadline);
+                if (!eps) co_return Clock::now() >= deadline ? Result::timeout : Result::failed;
+                c.endpoints = std::move(*eps);
+            }
+            if (c.next == c.endpoints.size()) co_return Result::retryable;
+            switch (co_await server.open_stream(*session, outbound, c.endpoints[c.next++], deadline)) {
+            case relay::PacketConnectResult::connected: co_return Result::connected;
+            case relay::PacketConnectResult::retryable: co_return Result::retryable;
+            case relay::PacketConnectResult::timeout: co_return Result::timeout;
+            case relay::PacketConnectResult::failed: co_return Result::failed;
+            }
+            co_return Result::failed;
+        }
+        auto retry() noexcept -> bool {
+            if (!session) return false;
+            if (session->tunnel) session->tunnel->cancel();
+            session->tunnel = {};
+            return !session->closed;
+        }
+        auto cancel() noexcept -> void { resolver.cancel(); if (session) session->close(); }
+        auto read(std::span<std::uint8_t> bytes) { return session->tunnel->read(bytes); }
+        auto send(std::span<std::uint8_t const> bytes) { return session->tunnel->send(bytes); }
+        auto close_output() { return session->tunnel->close_output(); }
+    };
+
+    using TailscaleConnector = tls::detail::UnifiedConnector<DynamicResolver, DetourLower, tls::ClientProfile>;
+
     inline auto build_derp_tls_profile(tailscale::derp_selector::DerpTarget const& target, std::string_view ca_file)
         -> std::expected<tls::ClientProfile, std::string> {
         constexpr std::array<std::string_view, 1> alpn{"http/1.1"};
@@ -291,6 +362,7 @@ export namespace cli::tailscale_endpoint::bootstrap_detail {
     }
 
     inline auto userspace_config_fingerprint(Config const& cfg) -> std::string {
+        if (cfg.detour_index && *cfg.detour_index >= 2) return {};
         auto ctx = crypto::DigestContext::create(crypto::Hash::sha256);
         if (!ctx) return {};
         auto feed_bytes = [&](std::span<std::uint8_t const> b) -> bool {

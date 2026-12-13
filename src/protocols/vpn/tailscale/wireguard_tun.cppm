@@ -29,6 +29,7 @@ export namespace tailscale::wireguard_tun {
         std::optional<control::NodePublic> exit_node;
         std::string_view exit_node_name;
         bool exit_node_allow_lan_access = true;
+        bool force_relay_only = false;
         std::span<const control_messages::Prefix> advertise_routes;
         std::shared_ptr<magic_dns::Resolver> magic_dns;
     };

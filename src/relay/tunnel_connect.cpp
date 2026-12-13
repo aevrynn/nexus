@@ -86,7 +86,8 @@ namespace relay {
             if (outbound<2 || outbound-2>=outbounds.size() || detour==1 || (detour>=2 && detour-2>=outbounds.size()))
                 return std::unexpected("invalid outbound detour index");
             auto index=outbound-2;
-            if (seen[index] || outbounds[index].requires_direct_socket || (detour && !outbounds[index].through))
+            if (seen[index] || outbounds[index].requires_direct_socket ||
+                (detour && !outbounds[index].through && !outbounds[index].self_detour))
                 return std::unexpected("invalid or duplicate outbound detour, or socket settings on a layered node");
             seen[index]=true;
             if (detour) edges.push_back({index,detour-2});

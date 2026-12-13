@@ -113,5 +113,39 @@ outbounds { direct { display-name 42; }; }
 routing { final "direct"; })kdl").has_value()) return 16;
     if (config::parse_kdl("schema-version 1\nrole \"client\"\ninbounds { socks5 \"in\" { listen \"127.0.0.1:1080\"; authentication \"none\"; }; }\noutbounds { direct { display-name \"bad\\nname\"; }; }\nrouting { final \"direct\"; }\n").has_value()) return 17;
 
+    // Tailscale endpoint detour (userspace & system mode)
+    auto ts_user = config::parse_kdl(R"kdl(
+        schema-version 1
+        role "client"
+        inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }; }
+        outbounds { direct; socks5 "hop" { server "127.0.0.1:1089"; }; }
+        endpoints { tailscale "ts-u" { hostname "ts-u"; detour "hop"; }; }
+        routing { final "ts-u"; }
+    )kdl");
+    if (!ts_user || ts_user->endpoints.size() != 1) return 18;
+    auto const* ts_u_ep = std::get_if<config::TailscaleEndpoint>(&ts_user->endpoints[0].config);
+    if (!ts_u_ep || !ts_u_ep->detour_index || *ts_u_ep->detour_index < 2) return 19;
+
+    auto ts_sys = config::parse_kdl(R"kdl(
+        schema-version 1
+        role "client"
+        inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }; }
+        outbounds { direct; socks5 "hop" { server "127.0.0.1:1089"; }; }
+        endpoints { tailscale "ts-s" { system #true; interface-name "ts0"; hostname "ts-s"; detour "hop"; }; }
+        routing { final "direct"; }
+    )kdl");
+    if (!ts_sys || ts_sys->endpoints.size() != 1) return 20;
+    auto const* ts_s_ep = std::get_if<config::TailscaleEndpoint>(&ts_sys->endpoints[0].config);
+    if (!ts_s_ep || !ts_s_ep->detour_index || *ts_s_ep->detour_index < 2) return 21;
+
+    if (config::parse_kdl(R"kdl(
+        schema-version 1
+        role "client"
+        inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }; }
+        outbounds { direct; block; }
+        endpoints { tailscale "ts-bad" { system #true; interface-name "ts0"; detour "block"; }; }
+        routing { final "direct"; }
+    )kdl").has_value()) return 22;
+
     std::println("Detour configuration references, display-name hoisting, global-outbound and reload identities passed");
 }

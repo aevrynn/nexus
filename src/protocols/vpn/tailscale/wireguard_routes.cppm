@@ -35,6 +35,7 @@ export namespace tailscale::wireguard_routes {
         std::string_view exit_node_name;
         std::optional<packet::TunCidr> exit_node_ip;
         bool exit_node_allow_lan_access = true;
+        bool force_relay_only = false;
         std::span<cm::Prefix const> advertise_routes{};
     };
     struct Plan {
@@ -229,13 +230,15 @@ export namespace tailscale::wireguard_routes {
         for (auto const& remote : state.peers()) {
             if (!usable(remote, now)) continue;
             std::optional<net::UdpEndpoint> direct;
-            if (discovery) direct = (*discovery)(remote.key);
-            else if (!remote.endpoints.empty()) {
-                for (auto const& endpoint : remote.endpoints) {
-                    net::UdpEndpoint candidate{endpoint.family, endpoint.address, endpoint.port};
-                    if (!endpoint_reachable || (*endpoint_reachable)(candidate)) {
-                        direct = candidate;
-                        break;
+            if (!policy.force_relay_only) {
+                if (discovery) direct = (*discovery)(remote.key);
+                else if (!remote.endpoints.empty()) {
+                    for (auto const& endpoint : remote.endpoints) {
+                        net::UdpEndpoint candidate{endpoint.family, endpoint.address, endpoint.port};
+                        if (!endpoint_reachable || (*endpoint_reachable)(candidate)) {
+                            direct = candidate;
+                            break;
+                        }
                     }
                 }
             }

@@ -10,6 +10,10 @@ import utility;
 export namespace cli::tailscale_outbound {
     using SystemService = tailscale_endpoint::SystemService;
 
+    struct ScopedDetourSlot {
+        auto publish(relay::SharedOutboundsHandle) noexcept -> void {}
+    };
+
     inline auto prepare_one(relay::Server&, config::TailscaleEndpoint const&, std::string_view,
                             config::DnsRouting const* = nullptr, std::uint64_t = 0)
         -> std::expected<void, std::string> {

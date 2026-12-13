@@ -11,6 +11,17 @@ import utility;
 export namespace cli::tailscale_outbound {
     using SystemService = tailscale_endpoint::SystemService;
 
+    struct ScopedDetourSlot {
+        std::shared_ptr<tailscale_endpoint::DetourRelaySlot> slot;
+        std::shared_ptr<tailscale_endpoint::DetourRelaySlot> prev;
+        bool published = false;
+        ScopedDetourSlot();
+        ~ScopedDetourSlot();
+        ScopedDetourSlot(ScopedDetourSlot const&) = delete;
+        auto operator=(ScopedDetourSlot const&) -> ScopedDetourSlot& = delete;
+        auto publish(relay::SharedOutboundsHandle h) noexcept -> void;
+    };
+
     auto prepare_one(relay::Server&, config::TailscaleEndpoint const&, std::string_view tag,
                      config::DnsRouting const* dns = nullptr, std::uint64_t config_generation = 0)
         -> std::expected<void, std::string>;

@@ -6,6 +6,7 @@ import capy;
 import corosio;
 import functional;
 import net.udp_socket;
+import platform.socket_options;
 import proxy.v4;
 import relay;
 
@@ -29,6 +30,10 @@ export namespace cli::tailscale_endpoint {
         std::optional<net::UdpEndpoint> server;
         std::optional<std::array<std::uint8_t, 32>> pin;
         std::uint16_t region = 0;
+    };
+
+    struct DetourRelaySlot {
+        auto publish(relay::SharedOutboundsHandle) noexcept -> void {}
     };
 
     struct Config {
@@ -56,6 +61,10 @@ export namespace cli::tailscale_endpoint {
         std::shared_ptr<BootstrapLookupFn> bootstrap_dns;
         std::shared_ptr<relay::Server> bootstrap_relay_server;
         std::optional<std::size_t> bootstrap_relay_index;
+        std::optional<std::size_t> detour_index;
+        std::shared_ptr<relay::Server> detour_relay_server;
+        std::shared_ptr<DetourRelaySlot> detour_relay_slot;
+        platform::TcpSocketOptions tcp_options{};
         std::uint64_t config_generation = 0;
     };
 
@@ -73,7 +82,6 @@ export namespace cli::tailscale_endpoint {
         ::build {};
     using SystemService = pro::proxy<SystemServiceFacade>;
 
-    inline auto run(Config const&, bool, bool) -> int { return 1; }
     inline auto make_userspace(Config) -> relay::MeshLink { return {}; }
     inline auto make_system_service(Config) -> std::expected<SystemService, std::string> {
         return std::unexpected("Tailscale endpoint is unavailable in this build");

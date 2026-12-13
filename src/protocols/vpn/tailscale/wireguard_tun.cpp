@@ -266,7 +266,7 @@ namespace tailscale::wireguard_tun {
         wireguard_routes::Policy policy{
             .accept_routes = options_.accept_routes, .exit_node = options_.exit_node,
             .exit_node_name = exit_node_name_owned_, .exit_node_allow_lan_access = options_.exit_node_allow_lan_access,
-            .advertise_routes = advertise_routes_owned_,
+            .force_relay_only = options_.force_relay_only, .advertise_routes = advertise_routes_owned_,
         };
         auto next = wireguard_routes::plan(state, policy, options_.mtu, protected_endpoints_owned_,
                                            Wall::now(), options_.relay_region, verified, optional_protected_endpoints_owned_, reach_cb);
@@ -328,13 +328,15 @@ namespace tailscale::wireguard_tun {
             if (!wireguard_routes::usable(p, now) || !p.offers_exit_node() ||
                 !wireguard_routes::detail::matches_exit_node(p, pol) || p.home_derp <= 0 || p.home_derp > 65535) continue;
             bool has_direct = false;
-            if (options_.discover_paths) {
-                if (next_state) has_direct = paths_.would_keep_verified(p, next_state->peers(), now);
-                else { discovery::Key k; std::ranges::copy(p.key.view(), k.begin()); has_direct = paths_.verified(k).has_value(); }
-            } else {
-                has_direct = std::ranges::any_of(p.endpoints, [&](auto const& ep) {
-                    return options_.interface.empty() || netlink_.cached_underlay_reachable(ep.family, ep.address).value_or(true);
-                });
+            if (!options_.force_relay_only) {
+                if (options_.discover_paths) {
+                    if (next_state) has_direct = paths_.would_keep_verified(p, next_state->peers(), now);
+                    else { discovery::Key k; std::ranges::copy(p.key.view(), k.begin()); has_direct = paths_.verified(k).has_value(); }
+                } else {
+                    has_direct = std::ranges::any_of(p.endpoints, [&](auto const& ep) {
+                        return options_.interface.empty() || netlink_.cached_underlay_reachable(ep.family, ep.address).value_or(true);
+                    });
+                }
             }
             return has_direct ? 0 : static_cast<std::uint16_t>(p.home_derp);
         }
