@@ -5,7 +5,7 @@ import struct
 import subprocess
 import sys
 
-from tailscale_endpoint_network import ip, line, process
+from e2e_harness import ip, line, process
 
 
 def check_udp_policy(nexus_bin, root, prefix, baseline):

@@ -12,9 +12,7 @@ import threading
 import time
 from pathlib import Path
 
-from dns_rule_support import exact, free_port, wire_name
-from proxy_listener_reload_network import reload as reload_signal
-from tailscale_endpoint_network import eventually, ip, line, process
+from e2e_harness import eventually, exact, free_port, ip, line, process, reload_signal, wire_name
 from tun_inbound_e2e import start_tcp_echo, start_udp_echo
 
 

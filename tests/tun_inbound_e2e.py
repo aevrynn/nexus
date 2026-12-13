@@ -11,10 +11,9 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from tailscale_endpoint_network import eventually, ip, line, process
+from e2e_harness import check_group_probe, eventually, ip, line, process
 from tun_dns_support import check_crash_recovery, check_kernel_bypass, check_strict_dns
 from tun_udp_policy_support import check_udp_policy
-from outbound_group_health_network import routed_tun as check_group_probe
 
 
 def free_port(kind=socket.SOCK_STREAM):

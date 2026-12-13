@@ -1,24 +1,55 @@
-"""Local DNS and echo peers for question-policy network tests."""
-import base64
+"""Shared loopback / netns / DNS / reload test harness for Nexus E2E suites."""
 import contextlib
 import errno
-import json
+import http.server
 import select
+import signal
 import socket
 import struct
 import subprocess
 import threading
 import time
+from pathlib import Path
 
 
-def exact(sock, size):
-    result = bytearray()
-    while len(result) < size:
-        chunk = sock.recv(size - len(result))
-        if not chunk:
-            raise RuntimeError("unexpected EOF")
-        result.extend(chunk)
-    return bytes(result)
+def ip(*args, prefix=()):
+    return subprocess.check_output([*prefix, "ip", *args], text=True, timeout=3)
+
+
+def eventually(predicate, timeout=8):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.05)
+    raise RuntimeError("state did not converge")
+
+
+@contextlib.contextmanager
+def process(args, **kwargs):
+    child = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs)
+    try:
+        yield child
+    finally:
+        if child.poll() is None:
+            child.terminate()
+        try:
+            out, err = child.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            out, err = child.communicate(timeout=3)
+            raise RuntimeError(f"child failed to drain: {args[0]}, {out!r}, {err!r}")
+        if child.returncode not in (0, -15):
+            raise RuntimeError(f"child exit {child.returncode}: {out!r}, {err!r}")
+
+
+def line(child):
+    if not select.select([child.stdout], [], [], 10)[0]:
+        raise RuntimeError("child startup deadline")
+    value = child.stdout.readline()
+    if not value:
+        raise RuntimeError("child exited before ready")
+    return value
 
 
 def free_port():
@@ -27,15 +58,17 @@ def free_port():
         return sock.getsockname()[1]
 
 
-def connect(port):
-    deadline = time.monotonic() + 5
-    while True:
-        try:
-            return socket.create_connection(("127.0.0.1", port), timeout=3)
-        except ConnectionRefusedError:
-            if time.monotonic() >= deadline:
-                raise
-            time.sleep(.01)
+reserve = free_port
+
+
+def exact(sock, size):
+    result = bytearray()
+    while len(result) < size:
+        chunk = sock.recv(size - len(result))
+        if not chunk:
+            raise RuntimeError(f"unexpected EOF after {len(result)}/{size} bytes")
+        result.extend(chunk)
+    return bytes(result)
 
 
 def question(packet):
@@ -100,8 +133,8 @@ class DnsPeer:
             (self.family, socket.SOCK_DGRAM, self.host), (self.family, socket.SOCK_STREAM, self.host),
         ), port)
         self.tcp.listen(32)
-        self.udp.settimeout(.1)
-        self.tcp.settimeout(.1)
+        self.udp.settimeout(0.1)
+        self.tcp.settimeout(0.1)
         self.threads = [threading.Thread(target=self.serve_udp), threading.Thread(target=self.serve_tcp)]
 
     def reply(self, packet, transport):
@@ -116,7 +149,7 @@ class DnsPeer:
         if (name, kind) in self.drop or (mode == "pending" and kind == 28):
             return None
         if mode == "coalesce":
-            time.sleep(.1)
+            time.sleep(0.1)
         nx = mode == "nx" or (mode == "conflict" and kind == 28)
         nodata = (name, kind) in self.no_data or (name == "upstream.test" and kind == 28) or (mode == "no-a" and kind == 1) or \
             (mode == "no-b" and kind == 28) or (mode == "conflict" and kind == 1)
@@ -198,7 +231,7 @@ class Echo:
             for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM)
         ], ipv6_only=True)
         for sock in self.sockets:
-            sock.settimeout(.1)
+            sock.settimeout(0.1)
             if sock.type == socket.SOCK_STREAM:
                 sock.listen(64)
             self.threads.append(threading.Thread(target=self.serve, args=(sock, sock.type)))
@@ -241,107 +274,107 @@ class Echo:
 
 @contextlib.contextmanager
 def nexus_process(binary, config, listeners=1):
-    process = subprocess.Popen(["stdbuf", "-oL", binary, "run", "--config", config],
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+    proc = subprocess.Popen(["stdbuf", "-oL", binary, "run", "--config", config],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
     try:
         for _ in range(listeners):
-            if not select.select([process.stdout], [], [], 5)[0] or b"listening" not in process.stdout.readline():
+            if not select.select([proc.stdout], [], [], 5)[0] or b"listening" not in proc.stdout.readline():
                 raise RuntimeError("Nexus listener did not start")
-        yield process
+        yield proc
     finally:
-        if process.poll() is None:
-            process.terminate()
-        _, diagnostics = process.communicate(timeout=5)
-        if process.returncode:
-            raise RuntimeError(f"Nexus exit {process.returncode}: {diagnostics!r}")
+        if proc.poll() is None:
+            proc.terminate()
+        _, diagnostics = proc.communicate(timeout=5)
+        if proc.returncode:
+            raise RuntimeError(f"Nexus exit {proc.returncode}: {diagnostics!r}")
 
 
-def stream_request(front, origin, name, success=True, http=False, code=None):
-    with connect(front) as client:
-        if http:
-            client.sendall(f"CONNECT {name}:{origin} HTTP/1.1\r\nHost: {name}:{origin}\r\n\r\n".encode())
-            response = bytearray()
-            while not response.endswith(b"\r\n\r\n"):
-                response.extend(exact(client, 1))
-            accepted = response.startswith(b"HTTP/1.1 200")
-            if code is not None and not response.startswith(f"HTTP/1.1 {code} ".encode()):
-                raise RuntimeError(f"{name}: unexpected HTTP response {response!r}")
-        else:
-            client.sendall(b"\x05\x01\x00")
-            if exact(client, 2) != b"\x05\x00":
-                raise RuntimeError("SOCKS greeting failed")
-            raw = name.encode()
-            client.sendall(b"\x05\x01\x00\x03" + bytes([len(raw)]) + raw + struct.pack("!H", origin))
-            header = exact(client, 4)
-            accepted = header[1] == 0
-            if code is not None and header[1] != code:
-                raise RuntimeError(f"{name}: unexpected SOCKS response {header!r}")
-            if header[3] not in (1, 4):
-                raise RuntimeError(f"invalid SOCKS reply: {header!r}")
-            exact(client, 6 if header[3] == 1 else 18)
-        if accepted != success:
-            raise RuntimeError(f"{name}: accepted={accepted}, expected={success}")
-        if accepted:
-            client.sendall(b"question-policy")
-            response = exact(client, 15)
-            if response != b"question-policy":
-                raise RuntimeError(f"{name}: stream response mismatch {response!r}")
+def reload_signal(proc, failure=None):
+    proc.send_signal(signal.SIGHUP)
+    deadline = time.monotonic() + 8
+    diagnostics = []
+    while time.monotonic() < deadline:
+        if not select.select([proc.stderr], [], [], max(0, deadline - time.monotonic()))[0]:
+            break
+        raw = proc.stderr.readline()
+        if not raw:
+            break
+        diagnostics.append(raw)
+        _, _, message = raw.partition(b" generation=")
+        if message:
+            _, _, raw = message.partition(b" ")
+        if raw == b"traffic rules reloaded\n" and failure is None:
+            return
+        if raw.startswith(b"listeners reloaded generation=") and failure is None:
+            return int(raw.removeprefix(b"listeners reloaded generation="))
+        if raw.startswith(b"traffic rule reload failed:") and failure is not None and failure in raw:
+            return
+        if raw.startswith((b"traffic rules reloaded", b"listeners reloaded", b"traffic rule reload failed:")):
+            break
+    raise AssertionError(f"unexpected reload result: {diagnostics!r}")
 
 
-@contextlib.contextmanager
-def udp_client(front):
-    with connect(front) as control, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
-        client.bind(("127.0.0.1", 0))
-        client.settimeout(3)
-        control.sendall(b"\x05\x01\x00")
-        if exact(control, 2) != b"\x05\x00":
-            raise RuntimeError("UDP greeting failed")
-        control.sendall(b"\x05\x03\x00\x01\x7f\x00\x00\x01" + struct.pack("!H", client.getsockname()[1]))
-        response = exact(control, 10)
-        if response[:4] != b"\x05\x00\x00\x01":
-            raise RuntimeError("UDP association failed")
-        yield client, (socket.inet_ntoa(response[4:8]), int.from_bytes(response[8:10], "big"))
+class Probe(http.server.BaseHTTPRequestHandler):
+    def do_HEAD(self):
+        assert self.path == "/health"
+        status = self.server.reply
+        if status is None:
+            self.server.asked.set()
+            self.server.release.wait(2)
+            status = 204
+        self.send_response(status)
+        self.end_headers()
+
+    def log_message(self, *_):
+        pass
 
 
-def datagram_request(client, relay, origin, name, success=True):
-    raw = name.encode()
-    packet = b"\x00\x00\x00\x03" + bytes([len(raw)]) + raw + struct.pack("!H", origin) + b"question-datagram"
-    client.sendto(packet, relay)
-    client.settimeout(3 if success else .25)
-    try:
-        response, _ = client.recvfrom(65535)
-        if not success or not response.endswith(b"question-datagram"):
-            raise RuntimeError(f"{name}: unexpected UDP response")
-    except TimeoutError:
-        if success:
-            raise
-
-
-@contextlib.contextmanager
-def proxy_client(root, outbound):
-    client_port = free_port()
-    path = root / "sing-box.json"
-    path.write_text(json.dumps({
-        "log": {"level": "warn"},
-        "inbounds": [{"type": "socks", "listen": "127.0.0.1", "listen_port": client_port}],
-        "outbounds": [dict(outbound, tag="edge")],
-        "route": {"final": "edge"},
-    }))
-    box = subprocess.Popen(["sing-box", "run", "-c", path], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    try:
-        yield client_port
-    finally:
-        box.terminate()
-        _, diagnostics = box.communicate(timeout=5)
-        if box.returncode:
-            raise RuntimeError(f"sing-box exit {box.returncode}: {diagnostics!r}")
-
-
-@contextlib.contextmanager
-def ss_client(root, port, key):
-    outbound = {"type": "shadowsocks", "server": "127.0.0.1", "server_port": port,
-                "method": "2022-blake3-aes-128-gcm", "password": base64.b64encode(key).decode()}
-    with proxy_client(root, outbound) as client_port, udp_client(client_port) as client:
-        yield client
-
-
+def check_group_probe(binary, root, prefix):
+    address = "192.0.2.2"
+    command = [*prefix, "ip", "addr", "show", "dev", "nxpeer"]
+    assert address in subprocess.check_output(command, text=True)
+    relay = f"""import http.server, sys
+sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})
+from e2e_harness import Probe
+with http.server.ThreadingHTTPServer(({address!r}, 0), Probe) as server:
+    server.reply = 204
+    print(server.server_port, flush=True)
+    server.serve_forever()
+"""
+    config, control = root / "tun-group.kdl", root / "tun-group.sock"
+    with process([*prefix, "python3", "-c", relay]) as sample:
+        port = int(line(sample))
+        config.write_text(f'''schema-version 1
+role "client"
+control socket="{control}"
+inbounds {{
+  inbound "input" type="tun" {{
+    interface-name "nx-strict"
+    inet4-address "198.51.100.1/32"
+    inet6-address "2001:db8:2::1/128"
+    auto-route #true
+    strict-route #true
+  }}
+}}
+outbounds {{
+  outbound "direct" type="direct"
+  outbound "blocked" type="block"
+  outbound "backup" type="fallback" {{
+      member "direct"
+      member "blocked"
+      probe-url "http://{address}:{port}/health"
+      probe-interval-ms 500
+      probe-timeout-ms 1700
+  }}
+  outbound "manual" type="selector" {{ member "backup"; }}
+}}
+routing {{ final "manual"; }}
+''')
+        with process(["stdbuf", "-oL", binary, "run", "--config", config]) as nexus:
+            assert b"TUN listening on nx-strict" in line(nexus)
+            def checked():
+                result = subprocess.run([binary, "control", control, "group-health", "backup"],
+                                        capture_output=True, text=True, timeout=4)
+                return result.returncode == 0 and "member=direct state=up" in result.stdout
+            eventually(checked)
+    print("Outbound group probe uses routed TUN's marked socket and executor")

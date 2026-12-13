@@ -16,8 +16,7 @@ import threading
 import time
 from pathlib import Path
 
-from detour_network import exact, reserve
-from dns_rule_support import Echo, nexus_process
+from e2e_harness import Echo, exact, nexus_process, reserve
 
 
 def socks5_connect(socks_port: int, host: str, dst_port: int) -> socket.socket:

@@ -6,13 +6,12 @@ import subprocess
 import sys
 from pathlib import Path
 
-from dns_rule_support import dns_request, exact, free_port, wire_name
-from tailscale_endpoint_network import eventually, ip, line, process
+from e2e_harness import dns_request, eventually, exact, free_port, ip, line, process, wire_name
 
 
 def check_strict_dns(nexus_bin, root, prefix, config):
     peer = """import sys
-from dns_rule_support import DnsPeer
+from e2e_harness import DnsPeer
 with DnsPeer(host="192.0.2.2") as ipv4, DnsPeer(ipv6=True, host="2001:db8:1::2") as ipv6:
     print(ipv4.port, ipv6.port)
     sys.stdin.buffer.read(1)
