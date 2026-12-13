@@ -1,5 +1,6 @@
 export module vless.client_profile;
 import std;
+import containers.flat_hash_map;
 import utility;
 import config;
 import rulefile;
@@ -262,8 +263,8 @@ export namespace vless::detail {
         }
 
         struct LoadCache {
-            std::unordered_map<std::string, std::array<std::uint8_t, 16>> uuids;
-            std::unordered_map<std::string, tls::SharedTrustAnchors> anchors;
+            containers::FlatStringMap<std::array<std::uint8_t, 16>> uuids;
+            containers::FlatStringMap<tls::SharedTrustAnchors> anchors;
             ~LoadCache() {
                 for (auto& [_, u] : uuids) utility::secure_zero(u.data(), u.size());
             }

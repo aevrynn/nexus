@@ -1,5 +1,6 @@
 export module dns.dhcp_upstream;
 import std;
+import containers.flat_hash_map;
 import containers.inplace_vector;
 import platform.ip_address;
 
@@ -25,7 +26,7 @@ export namespace dns {
     // A->B->A sequences or backward clock jumps cannot extend or rearm an expired lease.
     struct DhcpRetentionState {
         std::vector<DhcpRetentionEntry> active;
-        std::unordered_map<std::uint64_t, std::chrono::steady_clock::time_point> stamp_deadlines;
+        containers::FlatHashMap<std::uint64_t, std::chrono::steady_clock::time_point> stamp_deadlines;
         std::deque<std::uint64_t> stamp_order;
         std::int64_t max_observed_utc = 0;
     };

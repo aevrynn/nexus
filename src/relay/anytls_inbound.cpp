@@ -3,6 +3,7 @@ module;
 
 module relay;
 import std;
+import containers.flat_hash_set;
 import proxy.v4;
 import anytls;
 import anytls.auth;
@@ -436,7 +437,7 @@ namespace relay {
         if (passwords.empty() || passwords.size() > max_tunnel_outbounds || (!names.empty() && names.size() != passwords.size()))
             return std::unexpected("invalid AnyTLS users");
         if (transport && grpc_cfg) return std::unexpected("AnyTLS inbound accepts at most one transport");
-        std::unordered_set<std::string_view> seen_names;
+        containers::FlatHashSet<std::string_view> seen_names;
         seen_names.reserve(names.size());
         for (auto const& n : names)
             if (n.empty() || n.size() > 255 || n.find('\0') != std::string::npos || !seen_names.insert(n).second)

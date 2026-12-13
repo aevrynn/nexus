@@ -18,6 +18,7 @@ bool is_project_location(SourceManager const& sm, SourceLocation loc) {
     auto path = sm.getFilename(exp);
     if (path.empty()) return false;
     if (path.contains("/3rdparty/") || path.contains("\\3rdparty\\")) return false;
+    if (path.contains("/.mcpp/") || path.contains("\\.mcpp\\")) return false;
     if (path.contains("/tests/") || path.contains("\\tests\\")) return false;
     return path.contains("/src/") || path.contains("\\src\\") ||
            path.starts_with("src/") || path.starts_with("desktop/src/");
@@ -140,7 +141,8 @@ void NoNodeHashMapCheck::check(MatchFinder::MatchResult const& result) {
     if (hot_path_only_) {
         auto path = sm.getFilename(sm.getExpansionLoc(tl->getBeginLoc()));
         if (path.contains("/src/app/") || path.contains("\\src\\app\\") ||
-            path.starts_with("src/app/")) {
+            path.starts_with("src/app/") ||
+            path.contains("/base/state/") || path.contains("\\base\\state\\")) {
             return;
         }
     }

@@ -1,5 +1,6 @@
 module relay;
 import std;
+import containers.flat_hash_set;
 import corosio;
 import coro.quitter;
 import proxy.v4;
@@ -295,7 +296,7 @@ namespace relay {
             auto profile=std::make_unique<IdentityProfile>(key);
             profile->users.reserve(users.size());
             profile->names.reserve(users.size());
-            std::unordered_set<std::string_view> seen_names;
+            containers::FlatHashSet<std::string_view> seen_names;
             seen_names.reserve(users.size());
             std::set<shadowsocks::IdentityBlock> seen_hashes;
             for (auto const& user:users) {

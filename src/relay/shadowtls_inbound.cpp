@@ -214,7 +214,7 @@ namespace relay {
         profile->strict_tls13 = strict_tls13;
         profile->wildcard_sni = *mode;
         profile->handshake_for_server_name.reserve(handshake_for_server_name.size());
-        std::unordered_set<std::string> seen_sni;
+        containers::FlatStringSet seen_sni;
         seen_sni.reserve(handshake_for_server_name.size());
         for (auto const& [sni, target] : handshake_for_server_name) {
             if (sni.empty() || sni.size() > 253 || target.host.empty() || target.host.size() > 253 || !target.port)

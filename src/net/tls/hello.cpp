@@ -78,6 +78,7 @@ namespace tls {
         e.pos=0;
         while (e.pos < e.bytes.size()) {
             auto type=e.u16(); auto data=e.vector16();
+            if (!type || !data) return std::unexpected(HelloError::invalid_extensions);
             result.extensions.push_back({*type,std::vector<std::uint8_t>(data->begin(),data->end())});
         }
         if (r.pos != body.size()) return std::unexpected(HelloError::invalid_length);

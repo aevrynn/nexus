@@ -487,4 +487,12 @@ export namespace containers {
         }
     };
     template<class Value> using FlatStringMap = FlatHashMap<std::string, Value, FlatStringHash, std::equal_to<>>;
+    template<class K, class V, class H, class E, class Pred>
+    auto erase_if(FlatHashMap<K, V, H, E>& map, Pred pred) -> std::size_t {
+        std::size_t removed = 0;
+        for (auto it = map.begin(); it != map.end(); ) {
+            if (pred(*it)) { it = map.erase(it); ++removed; } else ++it;
+        }
+        return removed;
+    }
 }

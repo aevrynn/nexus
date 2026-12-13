@@ -1,6 +1,8 @@
 export module packet.tun_default_policy;
 import std;
 import containers.inplace_vector;
+import containers.flat_hash_map;
+import containers.flat_hash_set;
 import platform.netlink_abi;
 import platform.netlink_codec;
 import platform.netlink_socket;
@@ -13,7 +15,6 @@ import packet.tun_network_types;
 import packet.tun_network_records;
 import packet.tun_network_requests;
 import packet.tun_network_view;
-
 export namespace packet {
     namespace tun_policy_detail {
         namespace a=platform::netlink_abi; namespace n=platform::netlink; namespace r=platform::routing; namespace t=tun_network_detail;
@@ -76,7 +77,7 @@ export namespace packet {
         template<class Record> using Entry=tun_policy_detail::Entry<Record>;
         TunDefaultOptions options_; Socket socket_; platform::netlink::Watch watch_; platform::routing::IPv4ReversePathLease reverse_;
         tun_policy_detail::SmallList<Entry<Route>,66> routes_; tun_policy_detail::SmallList<Entry<Rule>,160> rules_;
-        std::unordered_map<tun_policy_detail::RouteKey,std::size_t,tun_policy_detail::RouteKeyHash> route_index_;
+        containers::FlatHashMap<tun_policy_detail::RouteKey,std::size_t,tun_policy_detail::RouteKeyHash> route_index_;
         containers::inplace_vector<TunAddress,32> local_destinations_;
         std::array<bool,2> enabled_{}, blocked_{}; std::array<std::optional<std::array<std::uint8_t,16>>,2> tun_source_{};
         std::uint32_t capture_priority_=0,last_priority_=0; std::int32_t index_=0;
@@ -175,11 +176,11 @@ export namespace packet {
             if(*after!=(add?1u:0u))return fail(TunPolicyError::readback);
             obs=observe(); return !obs ? obs : (add && (!entry.owned || drift_)) ? std::expected<void,TunPolicyFailure>(fail(TunPolicyError::ownership)) : std::expected<void,TunPolicyFailure>{};
         }
-        auto dump_route_table(Clock::time_point deadline) -> std::expected<std::unordered_map<tun_policy_detail::RouteKey,std::pair<Route,std::size_t>,tun_policy_detail::RouteKeyHash>,TunPolicyFailure> {
-            namespace d=tun_policy_detail; std::unordered_map<d::RouteKey,std::pair<Route,std::size_t>,d::RouteKeyHash> table;
+        auto dump_route_table(Clock::time_point deadline) -> std::expected<containers::FlatHashMap<tun_policy_detail::RouteKey,std::pair<Route,std::size_t>,tun_policy_detail::RouteKeyHash>,TunPolicyFailure> {
+            namespace d=tun_policy_detail; containers::FlatHashMap<d::RouteKey,std::pair<Route,std::size_t>,d::RouteKeyHash> table;
             for (std::uint8_t fam:{4,6}) if (enabled_[fam==4?0:1]) {
                 auto sc=d::t::View(socket_,index_,deadline).template routes<Route>(fam,[&](Route r)->std::expected<void,d::n::Failure> {
-                    if (r.table==options_.route_table) { auto [it,ins]=table.try_emplace(d::route_key(r),std::move(r),std::size_t{1}); if (!ins) ++it->second.second; } return {};
+                    if (r.table==options_.route_table) { auto [it,ins]=table.try_emplace(d::route_key(r),std::pair{std::move(r),std::size_t{1}}); if (!ins) ++it->second.second; } return {};
                 });
                 if (!sc) return failure(sc.error());
             }
@@ -224,7 +225,7 @@ export namespace packet {
         }
         auto build_route_table_entries(std::span<TunAddress const> excludes,std::span<TunAddress const> includes,auto&& emit) const -> void {
             namespace d=tun_policy_detail; d::PrefixIndex const exc_index(excludes);
-            std::unordered_set<TunAddress,d::AddrHash> exc_seen, inc_seen; exc_seen.reserve(excludes.size()); inc_seen.reserve(includes.size());
+            containers::FlatHashSet<TunAddress,d::AddrHash> exc_seen, inc_seen; exc_seen.reserve(excludes.size()); inc_seen.reserve(includes.size());
             for (std::uint8_t fam:{4,6}) if (enabled_[fam==4?0:1]) {
                 bool has_fam=std::ranges::any_of(includes,[fam](auto const& p){return p.family==fam;});
                 if (!has_fam) emit(make_tun_route(fam,options_.route_table));
@@ -369,12 +370,12 @@ export namespace packet {
             if(excludes.size()>max_tun_excludes || includes.size()>max_tun_excludes) return fail(TunPolicyError::configuration);
             for (auto const& p : excludes) if (!d::valid_policy_prefix(p,false) || !enabled_[p.family==4 ? 0 : 1]) return fail(TunPolicyError::configuration);
             for (auto const& p : includes) if (!d::valid_policy_prefix(p,true) || !enabled_[p.family==4 ? 0 : 1]) return fail(TunPolicyError::configuration);
-            std::unordered_map<d::RouteKey,Route,d::RouteKeyHash> desired, pre_table;
+            containers::FlatHashMap<d::RouteKey,Route,d::RouteKeyHash> desired, pre_table;
             build_route_table_entries(excludes,includes,[&](Route r){desired.emplace(d::route_key(r),std::move(r));});
             std::vector<d::RouteKey> rem_uni, rem_thr, add_uni, add_thr_safe, add_thr_carve; std::vector<TunAddress> pre_uni, pre_thr;
             struct AddUndo { d::RouteKey key; Route route; bool attempted=false, cleared=false, guarded=false; };
             struct RemUndo { d::RouteKey key; Route route; bool attempted=false, restored=false; };
-            std::vector<AddUndo> undo_adds; std::vector<RemUndo> undo_rems; std::unordered_map<d::RouteKey,std::size_t,d::RouteKeyHash> rem_undo_pos, add_undo_pos;
+            std::vector<AddUndo> undo_adds; std::vector<RemUndo> undo_rems; containers::FlatHashMap<d::RouteKey,std::size_t,d::RouteKeyHash> rem_undo_pos, add_undo_pos;
             routes_.for_each([&](auto const& e) {
                 if (e.value.table!=options_.route_table || !e.owned) return;
                 auto k=d::route_key(e.value); pre_table.emplace(k,e.value); (e.value.type==d::kRtnThrow ? pre_thr : pre_uni).push_back(e.value.destination);

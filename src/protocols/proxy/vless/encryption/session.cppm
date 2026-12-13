@@ -1,6 +1,8 @@
 export module vless.encryption_session;
 import std;
 import capy;
+import containers.flat_hash_map;
+import containers.flat_hash_set;
 import corosio;
 import crypto;
 import crypto.mlkem;
@@ -134,7 +136,7 @@ export namespace vless::encryption {
         struct SessionEntry {
             std::array<std::uint8_t, 64> pfs_key{};
             Clock::time_point expires_at{};
-            std::unordered_set<std::array<std::uint8_t, 32>, Key32Hash> seen_nfs;
+            containers::FlatHashSet<std::array<std::uint8_t, 32>, Key32Hash> seen_nfs;
             ~SessionEntry() { crypto::cleanse(pfs_key); }
         };
 
@@ -146,11 +148,11 @@ export namespace vless::encryption {
         PaddingPolicy padding_;
 
         mutable std::mutex mutex_;
-        std::unordered_map<std::array<std::uint8_t, 16>, std::unique_ptr<SessionEntry>, TicketHash> sessions_;
+        containers::FlatHashMap<std::array<std::uint8_t, 16>, std::unique_ptr<SessionEntry>, TicketHash> sessions_;
         static constexpr std::size_t kMaxSessions = 4096;
 
         auto prune_locked(Clock::time_point now) -> void {
-            std::erase_if(sessions_, [now](auto const& kv) { return now >= kv.second->expires_at; });
+            containers::erase_if(sessions_, [now](auto const& kv) { return now >= kv.second->expires_at; });
         }
 
         ServerContext() = default;

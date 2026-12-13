@@ -1,5 +1,6 @@
 module relay;
 import std;
+import containers.flat_hash_set;
 import proxy.v4;
 import rules;
 import sniff.tcp;
@@ -210,7 +211,7 @@ namespace relay {
         std::span<std::string const> names,GrpcTransport transport,InboundTlsRuntime const& tls_rt) -> std::expected<InboundFactory,std::string> {
         namespace v=grpc_vless_inbound;
         if (!names.empty() && names.size()!=users.size()) return std::unexpected("VLESS user names do not match UUIDs");
-        std::unordered_set<std::string_view> seen_names;
+        containers::FlatHashSet<std::string_view> seen_names;
         seen_names.reserve(names.size());
         for (auto const& n : names) if (n.empty() || n.size()>255 || n.contains('\0') || !seen_names.insert(n).second)
             return std::unexpected("invalid or duplicate VLESS user name");

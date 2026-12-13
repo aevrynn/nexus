@@ -1,6 +1,7 @@
 // Portable route-plan builder, validation, and factory dispatch for EndpointSystemTunDevice.
 module packet.endpoint_tun;
 import std;
+import containers.flat_hash_set;
 import platform.ip_address;
 
 namespace packet {
@@ -51,7 +52,7 @@ namespace packet {
         auto family_enabled = [&](std::uint8_t fam) noexcept {
             return (fam == 4 && has_v4) || (fam == 6 && has_v6);
         };
-        std::unordered_set<TunCidr, TunCidrHash> seen_exc, seen_rt;
+        containers::FlatHashSet<TunCidr, TunCidrHash> seen_exc, seen_rt;
         seen_exc.reserve(cfg.exclude_routes.size() + 7);
         auto push_exc = [&](TunCidr const& c) {
             if (seen_exc.insert(c).second) plan.excludes.push_back(c);
@@ -73,7 +74,7 @@ namespace packet {
         }
 
         TunPrefixIndex const hard_exc_index(plan.excludes);
-        std::unordered_set<TunCidr, TunCidrHash> seen_opt;
+        containers::FlatHashSet<TunCidr, TunCidrHash> seen_opt;
         auto push_opt = [&](std::string_view raw, std::string_view err_prefix) -> std::expected<void, std::string> {
             auto parsed = parse_endpoint_address_cidr(raw);
             if (!parsed) return std::unexpected(std::string(err_prefix) + std::string(raw));

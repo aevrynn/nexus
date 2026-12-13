@@ -14,6 +14,7 @@ public:
         factories.registerCheck<NoCAssertCheck>("nexus-no-c-assert");
         factories.registerCheck<NoCoroNestedTryCheck>("nexus-no-coro-nested-try");
         factories.registerCheck<NoCrossModuleMemberPtrCheck>("nexus-no-cross-module-member-ptr");
+        factories.registerCheck<UncheckedExpectedAccessCheck>("nexus-unchecked-expected-access");
     }
 };
 

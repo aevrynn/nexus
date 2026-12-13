@@ -1,5 +1,6 @@
 module relay;
 import std;
+import containers.flat_hash_set;
 import proxy.v4;
 import crypto;
 import http.connect;
@@ -148,7 +149,7 @@ namespace relay {
             transport.mode!=xhttp::Mode::automatic && transport.mode!=xhttp::Mode::packet_up)
             return std::unexpected("VLESS XHTTP HTTP/1.1 requires packet-up");
         if (!names.empty() && names.size()!=users.size()) return std::unexpected("VLESS user names do not match UUIDs");
-        std::unordered_set<std::string_view> seen_names;
+        containers::FlatHashSet<std::string_view> seen_names;
         seen_names.reserve(names.size());
         for (auto const& n : names)
             if (n.empty() || n.size()>255 || n.contains('\0') || !seen_names.insert(n).second)

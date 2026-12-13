@@ -77,6 +77,7 @@ export namespace tailscale::derp {
             if (header_bytes_<header_size) return {amount};
             if (!parsed_) {
                 auto parsed=parse_header(header_);
+                if (!parsed) { failure_=parsed.error(); return {amount,failure_}; }
                 parsed_=*parsed;
                 if (parsed_->length>std::min(limit_,payload_limit(parsed_->type))) {
                     failure_=Error::too_large; return {amount,failure_};

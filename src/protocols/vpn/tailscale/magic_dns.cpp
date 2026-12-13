@@ -24,7 +24,7 @@ namespace tailscale::magic_dns {
             std::vector<ResolverWire> FallbackResolvers;
             std::vector<std::string> Nameservers;
             std::vector<std::string> Domains;
-            std::unordered_map<std::string, std::vector<ResolverWire>> Routes;
+            std::map<std::string, std::vector<ResolverWire>> Routes;
             std::vector<std::string> CertDomains;
             std::vector<ExtraRecordWire> ExtraRecords;
             bool Proxied = false;

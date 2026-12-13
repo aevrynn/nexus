@@ -1,5 +1,6 @@
 export module packet.tun_network_plan;
 import std;
+import containers.flat_hash_set;
 import platform.ip_address;
 
 export namespace packet {
@@ -136,7 +137,7 @@ export namespace packet {
                 return std::unexpected("invalid IPv6 TUN address");
             push_unique(plan.addresses, *input.inet6);
         }
-        std::unordered_set<TunCidr, TunCidrHash> seen_exc, seen_rt;
+        containers::FlatHashSet<TunCidr, TunCidrHash> seen_exc, seen_rt;
         seen_exc.reserve(input.excludes.size() + 7);
         seen_rt.reserve(input.includes.size() + 4);
         auto push_exc = [&](TunCidr const& val) {

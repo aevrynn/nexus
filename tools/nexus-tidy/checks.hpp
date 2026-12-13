@@ -61,4 +61,11 @@ public:
     void check(clang::ast_matchers::MatchFinder::MatchResult const& result) override;
 };
 
+class UncheckedExpectedAccessCheck final : public clang::tidy::ClangTidyCheck {
+public:
+    using ClangTidyCheck::ClangTidyCheck;
+    void registerMatchers(clang::ast_matchers::MatchFinder* finder) override;
+    void check(clang::ast_matchers::MatchFinder::MatchResult const& result) override;
+};
+
 } // namespace nexus::tidy

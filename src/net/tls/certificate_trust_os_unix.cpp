@@ -5,6 +5,7 @@ module;
 #include <unistd.h>
 
 module tls.certificate_trust;
+import containers.flat_hash_map;
 import crypto;
 import platform.ip_address;
 import platform.platform_defaults;
@@ -37,8 +38,8 @@ namespace tls {
         struct TrustBundleCache {
             static constexpr std::size_t kPinnedSlots = 4;
             std::mutex mutex;
-            std::unordered_map<StatKey, StatEntry, StatKeyHash> by_stat;
-            std::unordered_map<std::array<std::uint8_t, 32>, ContentEntry, DigestHash> by_content;
+            containers::FlatHashMap<StatKey, StatEntry, StatKeyHash> by_stat;
+            containers::FlatHashMap<std::array<std::uint8_t, 32>, ContentEntry, DigestHash> by_content;
             std::array<SharedTrustAnchors, kPinnedSlots> recent_pins{};
             SharedTrustAnchors os_system_pin;
             DirCacheStamp os_dir_stamp{};
@@ -50,8 +51,8 @@ namespace tls {
                 recent_pins[0] = value;
             }
             auto prune_if_needed() -> void {
-                if (by_stat.size() > 64) std::erase_if(by_stat, [](auto const& kv) { return kv.second.anchors.expired(); });
-                if (by_content.size() > 64) std::erase_if(by_content, [](auto const& kv) { return kv.second.anchors.expired(); });
+                if (by_stat.size() > 64) containers::erase_if(by_stat, [](auto const& kv) { return kv.second.anchors.expired(); });
+                if (by_content.size() > 64) containers::erase_if(by_content, [](auto const& kv) { return kv.second.anchors.expired(); });
             }
         };
         auto trust_cache() -> TrustBundleCache& { static TrustBundleCache cache; return cache; }

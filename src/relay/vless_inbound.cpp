@@ -1,5 +1,6 @@
 module relay;
 import std;
+import containers.flat_hash_set;
 import proxy.v4;
 import socks5;
 import rules;
@@ -318,7 +319,7 @@ namespace relay {
         if (transport && (vision || reality_config)) return std::unexpected("HTTPUpgrade requires ordinary VLESS TLS");
         if (vision && multiplex && multiplex->enabled) return std::unexpected("VLESS Vision cannot be combined with multiplex");
         if (!names.empty() && names.size()!=users.size()) return std::unexpected("VLESS user names do not match UUIDs");
-        std::unordered_set<std::string_view> seen_names;
+        containers::FlatHashSet<std::string_view> seen_names;
         seen_names.reserve(names.size());
         for (auto const& n : names) {
             if (n.empty() || n.size()>255 || n.find('\0')!=std::string::npos || !seen_names.insert(n).second)

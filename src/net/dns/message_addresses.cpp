@@ -43,9 +43,11 @@ namespace dns {
                 return std::unexpected(MessageError::mismatch);
         }
         auto encoded = encode_name(expected.name);
+        if (!encoded) return std::unexpected(encoded.error());
         std::size_t offset = 0;
         NameBoundaries expected_boundaries;
         auto initial = name_at(*encoded, offset, expected_boundaries);
+        if (!initial) return std::unexpected(initial.error());
         AddressAnswer result{std::move(*initial), {}, {}, {}};
         std::vector<std::string> visited;
         auto add_ttl = [&](std::uint32_t ttl) {

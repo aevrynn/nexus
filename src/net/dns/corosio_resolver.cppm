@@ -68,10 +68,11 @@ export namespace dns::detail {
                     if (first && *first) {
                         auto& wire=(**first).wire;
                         if (wire.size()<2) co_return std::unexpected(ResolveError::protocol);
-                        id=static_cast<std::uint16_t>((std::uint16_t(wire[0])<<8)|wire[1]);
+                        auto const wire_id=static_cast<std::uint16_t>((std::uint16_t(wire[0])<<8)|wire[1]);
+                        id=wire_id;
                         // Preserve the prevalidated response owner only if it
                         // still matches this exact question and transaction.
-                        auto verified=parse_owned_response(std::move(wire),*id,question);
+                        auto verified=parse_owned_response(std::move(wire),wire_id,question);
                         first->reset();
                         if (!verified) co_return std::unexpected(ResolveError::protocol);
                         // ResponseQuery may have legitimately retried an

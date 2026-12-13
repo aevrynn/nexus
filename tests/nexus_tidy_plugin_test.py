@@ -14,6 +14,7 @@ RUNNER = ROOT / "scripts" / "run-clang-tidy.sh"
 BAD_CPP = r"""
 #include <cassert>
 #include <coroutine>
+#include <expected>
 #include <functional>
 #include <unordered_map>
 
@@ -56,10 +57,17 @@ Task bad_coro() {
         co_await std::suspend_always{};
     } catch (...) {}
 }
+
+std::expected<int, int> make_exp();
+int bad_expected() {
+    auto res = make_exp();
+    return *res;
+}
 """
 
 CLEAN_CPP = r"""
 #include <coroutine>
+#include <expected>
 
 struct CleanType {
     int x = 0;
@@ -87,6 +95,15 @@ Task clean_coro() {
         inner_helper();
         co_await std::suspend_always{};
     } catch (...) {}
+}
+
+std::expected<int, int> make_exp();
+int clean_expected() {
+    auto res = make_exp();
+    if (!res) return -1;
+    auto res2 = make_exp();
+    if (res2 && *res2 > 0) return *res2;
+    return *res;
 }
 """
 
@@ -145,6 +162,7 @@ def main() -> int:
             "nexus-no-node-hash-map",
             "nexus-no-c-assert",
             "nexus-no-coro-nested-try",
+            "nexus-unchecked-expected-access",
         ]
         for chk in expected_checks:
             if chk not in out_bad:
@@ -200,7 +218,7 @@ def main() -> int:
             print(f"FAIL: expected nexus-no-cross-module-member-ptr on mod_b.cppm:\n{out_mod}", file=sys.stderr)
             return 1
 
-    print("PASS: all 7 nexus-tidy plugin checks verified (negative + clean + cross-module).")
+    print("PASS: all 8 nexus-tidy plugin checks verified (negative + clean + cross-module).")
     return 0
 
 

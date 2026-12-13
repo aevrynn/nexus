@@ -1,5 +1,6 @@
 export module ss_udp.inbounds;
 import std;
+import containers.flat_hash_set;
 import platform.socket_options;
 import config;
 import dns.tls_query;
@@ -229,7 +230,7 @@ export namespace relay::udp_runtime {
             }
             if (g.dynamic_revisions.size() != g.dynamic_bases.size())
                 g.dynamic_revisions.assign(g.dynamic_bases.size(), std::numeric_limits<std::uint64_t>::max());
-            std::unordered_set<void const*> active_ptrs;
+            containers::FlatHashSet<void const*> active_ptrs;
             bool built_active = false;
             for (std::size_t i = 0; i < g.dynamic_bases.size(); ++i) {
                 auto const& base = g.dynamic_bases[i];

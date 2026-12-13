@@ -1,5 +1,6 @@
 module relay;
 import std;
+import containers.flat_hash_set;
 import trojan;
 import trojan.auth;
 import trojan.stream;
@@ -132,14 +133,14 @@ namespace relay {
             return std::unexpected("invalid Trojan fallback target");
         if (fallback_for_alpn.size() > 1024)
             return std::unexpected("Trojan fallback-for-alpn accepts at most 1024 entries");
-        std::unordered_set<std::string_view> seen_alpn;
+        containers::FlatHashSet<std::string_view> seen_alpn;
         seen_alpn.reserve(fallback_for_alpn.size());
         for (auto const& [alpn, target] : fallback_for_alpn) {
             if (alpn.empty() || alpn.size() > 255 || target.host.empty() || target.host.size() > 253 || !target.port ||
                 !seen_alpn.insert(alpn).second)
                 return std::unexpected("invalid or duplicate Trojan fallback-for-alpn entry");
         }
-        std::unordered_set<std::string_view> seen_names;
+        containers::FlatHashSet<std::string_view> seen_names;
         seen_names.reserve(names.size());
         for (auto const& n : names)
             if (n.empty() || n.size() > 255 || n.find('\0') != std::string::npos || !seen_names.insert(n).second)
