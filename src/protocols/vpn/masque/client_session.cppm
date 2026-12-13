@@ -73,9 +73,10 @@ export namespace masque {
         using Driver = net::DatagramDriver<Port, Socket>;
 
     private:
+        corosio::io_context& context_;
         ClientProfile const& profile_;
         Socket socket_;
-        corosio::endpoint local_;
+        corosio::endpoint local_{}, peer_{};
         Factory factory_;
         Port port_{factory_};
         Driver driver_{socket_, port_};
@@ -99,10 +100,21 @@ export namespace masque {
         }
 
     public:
-        Client(corosio::io_context& ctx, ClientProfile const& p) : profile_(p), socket_(ctx) {}
+        Client(corosio::io_context& ctx, ClientProfile const& p) : context_(ctx), profile_(p), socket_(ctx) {}
         Client(Client const&) = delete;
         auto operator=(Client const&) -> Client& = delete;
         auto socket() noexcept -> Socket& { return socket_; }
+        [[nodiscard]] auto peer_endpoint() const noexcept -> corosio::endpoint { return peer_; }
+        [[nodiscard]] auto can_active_migrate() const noexcept -> bool {
+            if constexpr (requires { socket_.is_layered(); }) if (socket_.is_layered()) return false;
+            return started_ && driver_.running() && factory_.bundle && !factory_.bundle->app.stopping() &&
+                   !factory_.bundle->hooks.conn_closed && !factory_.bundle->hooks.http_goaway &&
+                   factory_.bundle->session.can_active_migrate();
+        }
+        auto migrate(platform::SocketBinding const* binding = nullptr,
+                     platform::SocketDeadline deadline = platform::SocketDeadline::max()) -> std::expected<void, std::string> {
+            return detail::ClientHttpOps::migrate(*this, binding, deadline);
+        }
 
         auto start(corosio::endpoint peer, platform::SocketBinding const* binding = nullptr,
                    quic::EchConfig const* ech = nullptr, std::chrono::nanoseconds keep_alive = {},
@@ -166,6 +178,7 @@ export namespace masque {
             if (keep_alive.count() > 0)
                 ngtcp2_abi::ngtcp2_conn_set_keep_alive_timeout(factory_.bundle->session.transport().native(),
                     static_cast<std::uint64_t>(keep_alive.count()));
+            peer_ = peer;
             owner_ = *reserved;
             started_ = true;
             reservation.committed = true;

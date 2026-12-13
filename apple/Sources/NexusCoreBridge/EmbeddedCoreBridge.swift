@@ -138,6 +138,7 @@ public struct EmbeddedCoreHooks: Sendable {
     public let checkConfig: @Sendable (String) -> Int32
     public let requestStop: @Sendable () -> Void
     public let requestReload: @Sendable () -> Void
+    public let requestNetworkChange: (@Sendable () -> Void)?
     public let isRunning: @Sendable () -> Bool
     public let composeWorkspace: ComposeWorkspaceHook?
     public let refreshSubscription: RefreshSubscriptionHook?
@@ -155,6 +156,7 @@ public struct EmbeddedCoreHooks: Sendable {
         requestStop: @escaping @Sendable () -> Void,
         requestReload: @escaping @Sendable () -> Void,
         isRunning: @escaping @Sendable () -> Bool,
+        requestNetworkChange: (@Sendable () -> Void)? = nil,
         composeWorkspace: ComposeWorkspaceHook? = nil,
         refreshSubscription: RefreshSubscriptionHook? = nil,
         composeRawKdlOverride: ComposeRawKdlOverrideHook? = nil,
@@ -169,6 +171,7 @@ public struct EmbeddedCoreHooks: Sendable {
         self.checkConfig = checkConfig
         self.requestStop = requestStop
         self.requestReload = requestReload
+        self.requestNetworkChange = requestNetworkChange
         self.isRunning = isRunning
         self.composeWorkspace = composeWorkspace
         self.refreshSubscription = refreshSubscription
@@ -290,6 +293,11 @@ public actor EmbeddedCoreBridge {
     public func requestReload() throws {
         guard state == .running else { throw EmbeddedCoreError.notRunning }
         hooks.requestReload()
+    }
+
+    public func requestNetworkChange() throws {
+        guard state == .running else { throw EmbeddedCoreError.notRunning }
+        hooks.requestNetworkChange?()
     }
 
     @discardableResult

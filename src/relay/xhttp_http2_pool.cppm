@@ -89,8 +89,17 @@ namespace relay::vless_xhttp {
         HttpPool(corosio::io_context& context, xhttp::MuxLimits limits)
             : context_(context), mux_(limits), slots_(limits.connections) {}
         auto tick() noexcept -> void { sweep(Clock::now()); }
-        auto reap() noexcept -> void {
-            for (auto& slot : slots_) if (slot) mux_.retire(slot->ticket);
+        auto reap(bool force = false) noexcept -> void {
+            for (auto& slot : slots_) {
+                if (!slot) continue;
+                if (force && !mux_.idle(slot->ticket)) {
+                    if constexpr (requires { slot->carrier->can_active_migrate(); slot->carrier->migrate(); }) {
+                        if (slot->carrier->can_active_migrate() && slot->carrier->migrate()) continue;
+                    }
+                    slot->carrier->cancel();
+                }
+                mux_.retire(slot->ticket);
+            }
             sweep(Clock::now());
         }
         auto stop() noexcept -> void {
@@ -183,7 +192,7 @@ namespace relay::vless_xhttp {
             capy::run_async(worker->context.get_executor(), [worker] {}, [worker](std::exception_ptr) { worker->active_ = false; worker->stop(); })(worker->run());
         }
         [[nodiscard]] auto drained() const noexcept -> bool { return !active_; }
-        auto reap() noexcept -> void { up.reap(); down.reap(); }
+        auto reap(bool force = false) noexcept -> void { up.reap(force); down.reap(force); }
         auto stop() noexcept -> void {
             stopped_ = true;
             stopping_.set();

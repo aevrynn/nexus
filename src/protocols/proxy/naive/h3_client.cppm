@@ -11,6 +11,8 @@ import quic.datagram_port;
 import quic.datagram_session;
 import quic.ech_config;
 import net.datagram_driver;
+import net.udp_connect;
+import platform.socket_options;
 import quic.transport_options;
 import crypto;
 import ngtcp2;
@@ -66,11 +68,12 @@ export namespace naive {
         using StreamHandle = H3StreamHandle<Bundle, Driver>;
 
     private:
+        corosio::io_context& context_;
         Connector connector_;
         quic::Http3ClientProfile const& profile_;
         bool enable_datagrams_ = false;
         Socket socket_;
-        corosio::endpoint local_;
+        corosio::endpoint local_{}, peer_{};
         Factory factory_;
         Port port_{factory_};
         Driver driver_{socket_, port_};
@@ -138,7 +141,7 @@ export namespace naive {
     public:
         template<class... Args>
         OwnedH3ConnectClient(quic::Http3ClientProfile const& profile, bool enable_datagrams, corosio::io_context& ctx, Args&&... args)
-            : connector_(ctx, std::forward<Args>(args)...), profile_(profile), enable_datagrams_(enable_datagrams), socket_(ctx) {}
+            : context_(ctx), connector_(ctx, std::forward<Args>(args)...), profile_(profile), enable_datagrams_(enable_datagrams), socket_(ctx) {}
 
         ~OwnedH3ConnectClient() {
             if (starting_ || running_ || leased_ || active_calls_) std::terminate();
@@ -177,6 +180,34 @@ export namespace naive {
             driver_.finish();
             driver_.changed().set();
         }
+        [[nodiscard]] auto peer_endpoint() const noexcept -> corosio::endpoint { return peer_; }
+        [[nodiscard]] auto can_active_migrate() const noexcept -> bool {
+            if constexpr (requires { socket_.is_layered(); }) if (socket_.is_layered()) return false;
+            return usable() && !starting_ && running_ && factory_.bundle->session.can_active_migrate();
+        }
+        auto migrate(platform::SocketBinding const* binding = nullptr,
+                     platform::SocketDeadline deadline = platform::SocketDeadline::max()) -> std::expected<void, std::string> {
+            if (!can_active_migrate()) return std::unexpected("Naive H3 connection cannot actively migrate");
+            auto commit = [&](corosio::endpoint const& nl) -> std::expected<void, std::string> {
+                if (auto r = factory_.bundle->session.migrate_immediate(nl, peer_, H3Clock::now()); !r)
+                    return std::unexpected("ngtcp2 migration rejected");
+                local_ = nl;
+                return {};
+            };
+            if constexpr (std::same_as<Socket, corosio::udp_socket>) {
+                corosio::udp_socket fresh(context_);
+                if (auto err = net::prepare_udp_socket(fresh, peer_, binding, deadline)) return std::unexpected(err.message());
+                if (auto r = commit(fresh.local_endpoint()); !r) { fresh.close(); return r; }
+                socket_ = std::move(fresh);
+            } else if constexpr (requires { socket_.prepare_fresh_physical(peer_, binding, deadline); }) {
+                auto fresh = socket_.prepare_fresh_physical(peer_, binding, deadline);
+                if (!fresh) return std::unexpected(fresh.error().message());
+                if (auto r = commit(fresh->local_endpoint()); !r) { fresh->close(); return r; }
+                socket_.commit_physical(std::move(*fresh));
+            } else { return std::unexpected("Naive H3 socket does not support physical migration"); }
+            driver_.notify_rebind();
+            return {};
+        }
         auto usable() const noexcept -> bool {
             return !canceled_ && !stopped_ && driver_.running() && factory_.bundle &&
                    factory_.bundle->app.can_request() && !factory_.bundle->hooks.dead &&
@@ -206,6 +237,7 @@ export namespace naive {
                 abort_start();
                 co_return H3Clock::now() >= deadline ? StartResult::timeout : StartResult::failed;
             }
+            peer_ = *peer;
             local_ = socket_.local_endpoint();
             auto reserved = port_.registry().reserve();
             if (!reserved) {

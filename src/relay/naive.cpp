@@ -174,19 +174,32 @@ namespace relay::naive_out_detail {
             f.reap_context = [raw](corosio::io_context& ctx) noexcept {
                 bool const force = network_change_reap_active();
                 std::lock_guard lock(raw->mutex);
-                auto reap_one = [&](auto& arr) noexcept {
+                auto reap_one = [&](auto& arr, bool allow_migrate) noexcept {
                     for (auto& w : arr) {
                         if (!w || &w->environment.context != &ctx) continue;
                         if (force) {
                             if (auto* active = w->starting_conn) active->stop();
-                            w->pool.retire_all();
+                            if (allow_migrate) {
+                                w->pool.retire_or_keep([&](auto& conn) noexcept -> bool {
+                                    if (!conn.can_active_migrate()) return false;
+                                    auto physical = w->options.binding;
+                                    if (physical.network) {
+                                        auto paths = (*physical.network)(conn.peer_endpoint().is_v6());
+                                        physical.network = {};
+                                        if (!paths.indices.empty()) physical.interface_index = paths.indices.front();
+                                    }
+                                    return conn.migrate(&physical).has_value();
+                                });
+                            } else {
+                                w->pool.retire_all();
+                            }
                         } else {
                             w->pool.reap(Clock::time_point::max());
                         }
                     }
                 };
-                reap_one(raw->physical);
-                reap_one(raw->layered);
+                reap_one(raw->physical, true);
+                reap_one(raw->layered, false);
             };
             f.quiesced_context = [raw](corosio::io_context& ctx) noexcept {
                 std::lock_guard lock(raw->mutex);
@@ -208,7 +221,8 @@ namespace relay::naive_out_detail {
                                     quic::TransportOptions opts, tls::Fingerprint fp)
             -> std::unique_ptr<quic::Http3ClientProfile> {
             return std::unique_ptr<quic::Http3ClientProfile>(new quic::Http3ClientProfile(
-                quic::Http3ClientProfile::create(tls_id, format_domain_authority(host, port), std::move(opts), fp)));
+                quic::Http3ClientProfile::create(tls_id, format_domain_authority(host, port), std::move(opts), fp,
+                    std::make_shared<quic::Http3TicketCache>())));
         }
     }
 }

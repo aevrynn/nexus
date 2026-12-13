@@ -233,12 +233,13 @@ class NexusControlClient(
             sendUnix("probe", group)
         }
 
-    suspend fun notifyNetworkChange(generation: Long): ControlReply =
+    suspend fun notifyNetworkChange(generation: Long): ControlReply {
         if (resolvedBaseUrl() != null) {
-            sendHttp("POST", "/v1/network-change", JSONObject().put("generation", generation.toString()).toString())
-        } else {
-            sendUnix("network-change", generation.toString())
+            val httpReply = sendHttp("POST", "/v1/network-change", JSONObject().put("generation", generation.toString()).toString())
+            if (httpReply.ok) return httpReply
         }
+        return sendUnix("network-change", generation.toString())
+    }
 
     suspend fun clearCache(target: String = "all"): ControlReply =
         sendHttp("POST", "/v1/state/clear-cache", JSONObject().put("target", target).toString())

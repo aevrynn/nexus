@@ -164,6 +164,15 @@ export namespace net {
             }
             std::erase_if(entries_,[](auto const& entry) { return !entry->leased && entry->retiring && entry->connection->drained(); });
         }
+        template<class Fn>
+        auto retire_or_keep(Fn&& keep_active) noexcept -> void {
+            for (auto& entry:entries_) {
+                if (!entry->retiring && entry->leased && keep_active(*entry->connection)) continue;
+                if constexpr (requires(Connection& connection) {{connection.stop()} noexcept;}) entry->connection->stop();
+                retire(*entry);
+            }
+            std::erase_if(entries_,[](auto const& entry) { return !entry->leased && entry->retiring && entry->connection->drained(); });
+        }
         auto retire_all() noexcept -> void {
             for (auto& entry:entries_) {
                 if constexpr (requires(Connection& connection) {{connection.stop()} noexcept;}) entry->connection->stop();

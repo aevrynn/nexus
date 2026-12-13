@@ -135,8 +135,34 @@ namespace relay::vless_xhttp {
             std::optional<std::size_t> bootstrap, TcpSocketOptions const& options_)
             : dns_(session, context), resolver_{dns_.session, context, peer, bootstrap}, peer_cfg_(peer), bootstrap_(bootstrap),
               binding_(options_.binding),
-              profile_(quic::Http3ClientProfile::create(peer.tls->profile(), peer.endpoint.authority, options(), peer.tls->fingerprint())),
+              profile_(quic::Http3ClientProfile::create(peer.tls->profile(), peer.endpoint.authority, options(), peer.tls->fingerprint(), peer.h3_tickets)),
               context_(context), socket_(context) {}
+        [[nodiscard]] auto can_active_migrate() const noexcept -> bool {
+            return !stopped_ && !connecting_ && driver_.running() && peer_ && bundle_ &&
+                   bundle_->app.can_request() && !bundle_->hooks.dead && !bundle_->hooks.goaway &&
+                   bundle_->session.can_active_migrate();
+        }
+        auto migrate(platform::SocketBinding const* binding = nullptr,
+                     platform::SocketDeadline deadline = platform::SocketDeadline::max()) -> std::expected<void, std::string> {
+            if (!can_active_migrate()) return std::unexpected("XHTTP H3 connection cannot actively migrate");
+            auto effective = binding ? *binding : binding_;
+            if (effective.network) {
+                auto paths = (*effective.network)(peer_->is_v6());
+                effective.network = {};
+                if (!paths.indices.empty()) effective.interface_index = paths.indices.front();
+            }
+            corosio::udp_socket fresh(context_);
+            if (auto err = net::prepare_udp_socket(fresh, *peer_, &effective, deadline)) return std::unexpected(err.message());
+            auto const nl = fresh.local_endpoint();
+            if (auto r = bundle_->session.migrate_immediate(nl, *peer_, Clock::now()); !r) {
+                fresh.close();
+                return std::unexpected("ngtcp2 migration rejected");
+            }
+            socket_ = std::move(fresh);
+            local_ = nl;
+            driver_.notify_rebind();
+            return {};
+        }
         auto connect(std::shared_ptr<Http3Carrier> owner, corosio::io_context& context, Clock::time_point until)
             -> capy::task<bool> {
             struct Signal {

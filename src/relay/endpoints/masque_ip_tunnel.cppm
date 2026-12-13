@@ -214,6 +214,18 @@ namespace relay::masque_detail {
             co_return started;
         }
 
+        auto try_active_migrate() noexcept -> bool {
+            if (lower || stopped || connecting || !started || !connection || !connection->client.can_active_migrate())
+                return false;
+            auto physical = binding;
+            if (physical.network) {
+                auto paths = (*physical.network)(connection->client.peer_endpoint().is_v6());
+                physical.network = {};
+                if (!paths.indices.empty()) physical.interface_index = paths.indices.front();
+            }
+            return connection->client.migrate(&physical).has_value();
+        }
+
         auto stop() noexcept -> void {
             if (stopped) return;
             stopped = true;

@@ -446,21 +446,28 @@ namespace relay {
             }
             if (pool) pool->stop_all();
         };
-        factory.reap_context = [profile,visit_hosts](io::io_context& ctx) noexcept {
+        factory.reap_context = [profile](io::io_context& ctx) noexcept {
             bool const force = network_change_reap_active();
+            std::vector<std::shared_ptr<MasqueIpHost>> hosts;
             std::shared_ptr<MasqueUdpPool> pool;
             {
                 std::lock_guard lock(profile->mutex);
                 if (force) {
-                    (void)visit_hosts(*profile,ctx,[](auto const& host) {host->stop();return true;});
-                    profile->workers_epoch.bump();
+                    auto collect = [&](auto const& map) {
+                        if (auto it = map.find(&ctx); it != map.end())
+                            for (auto const& h : it->second) if (h) hosts.push_back(h);
+                    };
+                    collect(profile->physical_hosts);
+                    collect(profile->packet_hosts);
                 }
                 if (auto it = profile->udp_pools.find(&ctx); it != profile->udp_pools.end()) pool = it->second;
             }
-            if (!pool) return;
-            if (!force) { pool->reap(); return; }
-            for (auto& e : pool->entries) if (e) { e->retired = true; e->failed = true; if (e->conn) e->conn->stop(); }
-            std::erase_if(pool->entries, [](auto const& e) { return !e || !e->active_streams; });
+            if (force) {
+                bool stopped_any = false;
+                for (auto const& h : hosts) if (!h->try_active_migrate()) { h->stop(); stopped_any = true; }
+                if (stopped_any) { std::lock_guard lock(profile->mutex); profile->workers_epoch.bump(); }
+            }
+            if (pool) pool->reap(force);
         };
         factory.quiesced_context = [profile,visit_hosts](io::io_context& ctx) noexcept -> bool {
             std::lock_guard lock(profile->mutex);

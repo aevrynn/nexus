@@ -60,6 +60,9 @@ public extension EmbeddedCoreHooks {
         case "nexus_core_request_reload":
             let fn: @convention(c) () -> Void = NexusCoreC.nexus_core_request_reload
             return cFuncPtr(fn)
+        case "nexus_core_request_network_change":
+            let fn: @convention(c) () -> Void = NexusCoreC.nexus_core_request_network_change
+            return cFuncPtr(fn)
         case "nexus_core_is_running":
             let fn: @convention(c) () -> Int32 = NexusCoreC.nexus_core_is_running
             return cFuncPtr(fn)
@@ -244,6 +247,10 @@ public extension EmbeddedCoreHooks {
             isRunning: {
                 guard let sym = symbolResolver("nexus_core_is_running") else { return false }
                 return unsafeBitCast(sym, to: IsRunningFn.self)() != 0
+            },
+            requestNetworkChange: {
+                guard let sym = symbolResolver("nexus_core_request_network_change") else { return }
+                unsafeBitCast(sym, to: VoidFn.self)()
             },
             composeWorkspace: { wsJSON, hostJSON, secretsDir, activeProfileID in
                 guard let sym = symbolResolver("nexus_core_compose_workspace") else {

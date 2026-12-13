@@ -418,7 +418,10 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true) -> int 
         handle_network_generation_change(listeners, dns_messages, reverse_cache, group_health, control_operations, network, network_reset, reload_config);
         if (network_change_requested.exchange(false, std::memory_order_relaxed)) {
             auto snap = network ? network->get() : nullptr;
+            if (group_health) group_health->invalidate_network();
+            if (reverse_cache) (void)reverse_cache->clear();
             notify_manual_network_change(listeners, listener_reload.retired_tcp, host.endpoint_server.get(), snap.get());
+            control_operations.published(); control_operations.record(cli::run_detail::ControlOperations::EventKind::network_changed);
         }
         control.poll([&](cli::ControlRole r, std::span<std::string_view const> a) { return manage(r, a, false); });
         if (http_control.active()) {

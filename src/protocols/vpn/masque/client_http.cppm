@@ -6,8 +6,10 @@ import corosio;
 import http.header;
 import net.datagram_driver;
 import net.operation_token;
+import net.udp_connect;
 import nghttp3;
 import ngtcp2;
+import platform.socket_options;
 export import masque.client_hooks;
 
 export namespace masque::detail {
@@ -334,6 +336,32 @@ export namespace masque::detail {
                 if (err || !client.driver_.running()) co_return std::nullopt;
             }
             co_return std::nullopt;
+        }
+
+        template<class Client>
+        static auto migrate(Client& client, platform::SocketBinding const* binding,
+                            platform::SocketDeadline deadline) -> std::expected<void, std::string> {
+            if (!client.can_active_migrate()) return std::unexpected("MASQUE connection cannot actively migrate");
+            auto commit = [&](corosio::endpoint const& nl) -> std::expected<void, std::string> {
+                if (auto r = client.factory_.bundle->session.migrate_immediate(nl, client.peer_, Clock::now()); !r)
+                    return std::unexpected("ngtcp2 migration rejected");
+                client.local_ = nl;
+                return {};
+            };
+            using Sock = std::remove_cvref_t<decltype(client.socket_)>;
+            if constexpr (std::same_as<Sock, corosio::udp_socket>) {
+                corosio::udp_socket fresh(client.context_);
+                if (auto err = net::prepare_udp_socket(fresh, client.peer_, binding, deadline)) return std::unexpected(err.message());
+                if (auto r = commit(fresh.local_endpoint()); !r) { fresh.close(); return r; }
+                client.socket_ = std::move(fresh);
+            } else if constexpr (requires { client.socket_.prepare_fresh_physical(client.peer_, binding, deadline); }) {
+                auto fresh = client.socket_.prepare_fresh_physical(client.peer_, binding, deadline);
+                if (!fresh) return std::unexpected(fresh.error().message());
+                if (auto r = commit(fresh->local_endpoint()); !r) { fresh->close(); return r; }
+                client.socket_.commit_physical(std::move(*fresh));
+            } else { return std::unexpected("MASQUE socket does not support physical migration"); }
+            client.driver_.notify_rebind();
+            return {};
         }
     };
 }

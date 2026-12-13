@@ -182,12 +182,17 @@ open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendabl
         }
 
         let counter = generationCounter
-        watchTask = Task { [weak self, pathWatcher, client, counter] in
+        let embedded = embeddedCore
+        watchTask = Task { [weak self, pathWatcher, client, embedded, counter] in
             for await snapshot in pathWatcher.updates() {
                 if Task.isCancelled { break }
                 if snapshot.hasConnectivity {
-                    let nextGen = await counter.next()
-                    try? await client.notifyNetworkChange(generation: nextGen)
+                    if let embedded, (try? await embedded.requestNetworkChange()) != nil {
+                        _ = await counter.next()
+                    } else {
+                        let nextGen = await counter.next()
+                        try? await client.notifyNetworkChange(generation: nextGen)
+                    }
                 }
                 _ = await self?.enforceMemoryWatermark()
             }
@@ -211,11 +216,17 @@ open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendabl
     }
 
     open override func wake() {
-        guard let client = activeControlClient else { return }
+        let embedded = embeddedCore
+        let client = activeControlClient
+        guard embedded != nil || client != nil else { return }
         let counter = generationCounter
-        Task { [weak self, client, counter] in
+        Task { [weak self, embedded, client, counter] in
             let nextGen = await counter.next()
-            try? await client.notifyNetworkChange(generation: nextGen)
+            if let embedded, (try? await embedded.requestNetworkChange()) != nil {
+                // Triggered directly via C FFI without loopback HTTP overhead
+            } else if let client {
+                try? await client.notifyNetworkChange(generation: nextGen)
+            }
             _ = await self?.enforceMemoryWatermark()
         }
     }
@@ -237,6 +248,15 @@ open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendabl
                 return Data("ok".utf8)
             } catch {
                 return Data("error".utf8)
+            }
+        }
+        if command == "network-change", let embedded = embeddedCore {
+            do {
+                try await embedded.requestNetworkChange()
+                _ = await generationCounter.next()
+                return Data("ok".utf8)
+            } catch {
+                // Fall back to HTTP control client if embedded core is not running
             }
         }
         guard let client = activeControlClient else { return nil }

@@ -237,10 +237,22 @@ namespace relay::masque_detail {
             }
             entries.clear();
         }
-        auto reap() noexcept -> void {
-            for (auto& e : entries) if (e) {
+        auto reap(bool force = false) noexcept -> void {
+            for (auto& e : entries) {
+                if (!e) continue;
+                if (force && e->active_streams && e->ready && !e->retired && !e->failed &&
+                    e->conn && !e->conn->lower && e->conn->client.can_active_migrate()) {
+                    auto physical = e->key_binding;
+                    if (physical.network) {
+                        auto paths = (*physical.network)(e->key_peer.is_v6());
+                        physical.network = {};
+                        if (!paths.indices.empty()) physical.interface_index = paths.indices.front();
+                    }
+                    if (e->conn->client.migrate(&physical).has_value()) continue;
+                }
                 e->retired = true;
-                if (!e->active_streams && e->conn) e->conn->stop();
+                if (force) e->failed = true;
+                if ((force || !e->active_streams) && e->conn) e->conn->stop();
             }
             std::erase_if(entries, [](auto const& e) { return !e || !e->active_streams; });
         }

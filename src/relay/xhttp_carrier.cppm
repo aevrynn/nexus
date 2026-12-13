@@ -52,6 +52,18 @@ namespace relay::vless_xhttp {
         auto cancel() noexcept -> void {
             std::visit([](auto const& carrier) { carrier->cancel(); }, connection_);
         }
+        [[nodiscard]] auto can_active_migrate() const noexcept -> bool {
+            return std::visit([](auto const& carrier) noexcept -> bool {
+                if constexpr (requires { carrier->can_active_migrate(); }) return carrier->can_active_migrate();
+                else return false;
+            }, connection_);
+        }
+        auto migrate() noexcept -> bool {
+            return std::visit([](auto const& carrier) noexcept -> bool {
+                if constexpr (requires { carrier->migrate(); }) return carrier->migrate().has_value();
+                else return false;
+            }, connection_);
+        }
         auto retire() noexcept -> void {
             std::visit([](auto const& carrier) {
                 if constexpr (requires { carrier->retire(carrier); }) carrier->retire(carrier);

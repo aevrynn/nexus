@@ -9,6 +9,7 @@ import tls.corosio_application;
 import tls.fingerprint;
 import tls.profiles;
 import quic.ech_config;
+import quic.http3_client_profile;
 import vless;
 import vless.client_profile;
 import xhttp.config;
@@ -29,6 +30,7 @@ namespace relay::vless_xhttp {
         std::optional<tls::ShapedClientProfile> tls;
         std::optional<vless::detail::ClientProfile> reality;
         quic_ech::Profile ech{};
+        std::shared_ptr<quic::Http3TicketCache> h3_tickets = std::make_shared<quic::Http3TicketCache>();
         auto secure() const noexcept -> bool { return tls.has_value() || reality.has_value(); }
         auto handshake(std::uint64_t now, std::uint64_t until, std::int64_t time,
             std::span<std::uint8_t const> target = {}, quic::EchConfig const* ech_cfg = nullptr) const {

@@ -365,6 +365,10 @@ jobs:
             --profraw-dir "$TMP_SMOKE" --client-only --allow-empty-profraw
           rm -rf "$TMP_SMOKE"
           python3 tests/corpus_cli_replay.py dist-musl/nexus
+          NEXUS_IO_BACKEND=epoll python3 tests/quic_active_migration.py dist-musl/nexus
+          if dist-musl/nexus --version --json | grep -q '"backend":"io_uring"'; then
+            python3 tests/quic_active_migration.py dist-musl/nexus
+          fi
           (cd dist-musl && sha256sum nexus nexus-client > SHA256SUMS)
           ls -lh dist-musl/nexus dist-musl/nexus-client
           cat dist-musl/SHA256SUMS
@@ -571,3 +575,62 @@ jobs:
           path: |
             dist-arch/*.pkg.tar.zst
             dist-arch/SHA256SUMS
+
+  linux-quality-gates:
+    name: Linux Quality Gates (nexus-tidy AST + libFuzzer ASan/UBSan)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: archlinux:base-devel
+    steps:
+      - name: Install Arch clang-tidy / LLVM plugin toolchain & utilities
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel git curl tar python clang llvm pkgconf
+          git config --system --add safe.directory '*'
+          clang-tidy --version
+      - uses: actions/checkout@v7
+      - name: Build & self-test nexus-tidy AST plugin
+        run: python3 tests/nexus_tidy_plugin_test.py
+      - name: Install pinned mcpp
+        run: |
+          MCPP_URL="https://github.com/mcpp-community/mcpp/releases/download/v${MCPP_VER}/mcpp-${MCPP_VER}-linux-x86_64.tar.gz"
+          TMP_TGZ="/tmp/mcpp-${MCPP_VER}.tar.gz"
+          curl -fsSL -o "$TMP_TGZ" "$MCPP_URL"
+          echo "${MCPP_LINUX_X64_SHA256}  ${TMP_TGZ}" | sha256sum -c -
+          rm -rf /opt/mcpp && mkdir -p /opt/mcpp
+          tar -xzf "$TMP_TGZ" --strip-components=1 -C /opt/mcpp
+          rm -f "$TMP_TGZ"
+          cat >/usr/local/bin/mcpp <<'EOF'
+          #!/bin/sh
+          set -eu
+          MCPP_OPT="/opt/mcpp"
+          export MCPP_HOME="${MCPP_HOME:-$HOME/.mcpp}"
+          export MCPP_VENDORED_XLINGS="${MCPP_VENDORED_XLINGS:-$MCPP_OPT/registry/bin/xlings}"
+          exec "$MCPP_OPT/bin/mcpp" "$@"
+          EOF
+          chmod 0755 /usr/local/bin/mcpp
+          mcpp --version
+      - name: Cache mcpp toolchain & registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.mcpp/registry
+            ~/.mcpp/cache
+            ~/.mcpp/indices
+          key: quality-mcpp-v${{ env.MCPP_VER }}-${{ hashFiles('mcpp.lock', '3rdparty/mcpp-index/**/*.lua', '3rdparty/patches/**') }}
+          restore-keys: |
+            quality-mcpp-v${{ env.MCPP_VER }}-
+      - name: Cache fuzz & clang-tidy incremental build
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.mcpp/build-cache
+            target
+          key: quality-build-v1-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/pgo-plugin/**', 'src/**', 'tests/fuzz/**') }}
+          restore-keys: |
+            quality-build-v1-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
+      - name: Run full-workspace libFuzzer + ASan/UBSan/LSan seeded smoke campaign
+        run: NEXUS_FUZZ_SECONDS=5 bash scripts/run-libfuzzer.sh
+      - name: Run nexus-tidy AST architecture & compiler-guard scan
+        run: bash scripts/run-clang-tidy.sh --plugin-only --warnings-as-errors
