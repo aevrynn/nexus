@@ -364,6 +364,7 @@ jobs:
           NEXUS_IO_BACKEND=epoll python3 scripts/pgo-train-loopback.py dist-musl/nexus-client \
             --profraw-dir "$TMP_SMOKE" --client-only --allow-empty-profraw
           rm -rf "$TMP_SMOKE"
+          python3 tests/corpus_cli_replay.py dist-musl/nexus
           (cd dist-musl && sha256sum nexus nexus-client > SHA256SUMS)
           ls -lh dist-musl/nexus dist-musl/nexus-client
           cat dist-musl/SHA256SUMS

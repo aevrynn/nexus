@@ -321,6 +321,7 @@ discover = [
     "tests/multi_worker_handoff_unit.cpp",
     "tests/socket_fast_io_unit.cpp",
     "tests/tcp_handoff_audit_unit.cpp",
+    "tests/parser_corpus_fuzz_unit.cpp",
 ]
 
 [target.'cfg(not(os = "linux"))'.test]
