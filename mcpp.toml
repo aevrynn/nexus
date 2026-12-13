@@ -3,7 +3,7 @@ members = ["3rdparty/mcpp-corosio", "tests/dns-flight-copy", "tests/wireguard-en
 
 [workspace.package]
 standard = "c++26"
-mcpp = ">=2026.12.9.1"
+mcpp = ">=2026.12.13.2"
 
 [workspace.build]
 # Stack protector mode must match between the shared std BMI and every workspace member.

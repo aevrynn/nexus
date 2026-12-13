@@ -203,7 +203,7 @@
 
 | 服务器类型 | 说明 | 所需编译特性 |
 | --- | --- | --- |
-| `local` / `hosts` | 操作系统解析器 / 静态域名到 IP 映射表 | 基础图 |
+| `local` / `hosts` | 操作系统解析器（可选 `bridge-socket="/abs/path/d.sock"` 异步桥接 Android `AndroidDnsBridge`）/ 静态域名到 IP 映射表 | 基础图 |
 | `udp` / `tcp` | 传统 UDP/53 或 TCP/53 上游，可配置 `detour` | 基础图 |
 | `tls` / `https` | DoT（RFC 7858）与 DoH H1.1/H2（RFC 8484） | `dns-tls` / `dns-https` |
 | `quic` / `https3` | DoQ（RFC 9250，支持 1-RTT 恢复）与 DoH3 | `dns-quic` / `dns-https3` |

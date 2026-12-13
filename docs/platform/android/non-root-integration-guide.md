@@ -63,8 +63,8 @@ Android 免 Root 沙箱既没有 `/etc/resolv.conf`，又在 VPN 启动后面临
 | **Android 10+（API 29+，主力）** | `DnsResolver.getInstance().rawQuery(underlyingNetwork, wireBytes, flags, executor, cancelSignal, callback)` | **官方最优解**：直接收发原始 RFC 1035 wire 报文（完整支持 A/AAAA/HTTPS/SVCB/TXT/SRV），显式绑定到 **`underlyingNetwork`（非 VPN 物理网）** 天然防回环，自动继承 Captive Portal、企业内网搜索域、DNS64/NAT64，且支持 `CancellationSignal` 透传超时取消。 |
 | **Android 9 及以下（API ≤ 28，兼容）** | `underlyingNetwork.getAllByName(domain)` | 仅支持 A/AAAA，封装标准响应报文返回给内核。 |
 
-- **Kotlin 侧 DNS 桥接协议（`AndroidDnsBridge` / `d.sock`）**：
-  - `AndroidDnsBridge` 在私有 UDS `d.sock` 上实现长度前缀帧：`[4B req_id][4B timeout_ms][2B wire_len][wire_bytes]` → 回包 `[4B req_id][1B status][4B err_code][2B resp_len][resp_bytes]`，将查询透传至底层物理网 `DnsResolver.rawQuery`；日常加密上游（DoH/DoT/DoQ/DoH3）仍由 Nexus 原生直连（经 `protect(fd)`），不经过 Kotlin 层。
+- **Kotlin 与 C++ 内核双向 DNS 桥接协议（`AndroidDnsBridge` / `d.sock`）**：
+  - `AndroidDnsBridge` 在私有 UDS `d.sock` 上实现长度前缀帧：`[4B req_id][4B timeout_ms][2B wire_len][wire_bytes]` → 回包 `[4B req_id][1B status][4B err_code][2B resp_len][resp_bytes]`，将查询透传至底层物理网 `DnsResolver.rawQuery`；C++ 内核通过 `dns { servers { server "<name>" type="local" bridge-socket="/abs/path/d.sock" } }` 异步连接 `d.sock`（Workspace v2 编译器在 `platform="android"` 且 `android.dns_bridge_socket_path` 非空时自动注入 `bridge-socket`），日常加密上游（DoH/DoT/DoQ/DoH3）仍由 Nexus 原生直连（经 `protect(fd)`），不经过 Kotlin 层。
   - **额外补充 `LinkProperties` 推送**：Kotlin 侧在 `onLinkPropertiesChanged` 中把底层物理网的 `linkProperties.dnsServers` 与 `linkProperties.domains`（搜索域）同步给运行时状态，供诊断展示与切网去重判断。
 
 ### 2.3 Android Private DNS（DoT / TCP 853）的现实边界与打磨

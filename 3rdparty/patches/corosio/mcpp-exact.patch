@@ -1,5 +1,5 @@
---- a/corosio-835606d8e41809b3f5797d41b92eb5beb9e6ea3c/include/boost/corosio/detail/thread_local_ptr.hpp
-+++ b/corosio-835606d8e41809b3f5797d41b92eb5beb9e6ea3c/include/boost/corosio/detail/thread_local_ptr.hpp
+--- a/corosio-99f70fa6d08ae14fb893aafc9064e2b5cbaa5ab8/include/boost/corosio/detail/thread_local_ptr.hpp
++++ b/corosio-99f70fa6d08ae14fb893aafc9064e2b5cbaa5ab8/include/boost/corosio/detail/thread_local_ptr.hpp
 @@ -79,7 +79,7 @@
  template<class T>
  class thread_local_ptr
@@ -38,8 +38,8 @@
  
  #endif
  
---- a/corosio-835606d8e41809b3f5797d41b92eb5beb9e6ea3c/include/boost/corosio/native/detail/uring/uring_types.hpp
-+++ b/corosio-835606d8e41809b3f5797d41b92eb5beb9e6ea3c/include/boost/corosio/native/detail/uring/uring_types.hpp
+--- a/corosio-99f70fa6d08ae14fb893aafc9064e2b5cbaa5ab8/include/boost/corosio/native/detail/uring/uring_types.hpp
++++ b/corosio-99f70fa6d08ae14fb893aafc9064e2b5cbaa5ab8/include/boost/corosio/native/detail/uring/uring_types.hpp
 @@ -105,7 +105,9 @@
      uring_read_op rd_;
      uring_write_op wr_;
@@ -140,7 +140,7 @@
          family_ = AF_UNSPEC;
          spec_.reset();
      }
-@@ -1236,7 +1249,9 @@
+@@ -1229,7 +1242,9 @@
      uring_read_op rd_;
      uring_write_op wr_;
      uring_local_connect_op conn_;
@@ -151,7 +151,7 @@
  
      mutable detail::speculative_state spec_;
  
-@@ -1647,29 +1662,34 @@
+@@ -1640,29 +1655,34 @@
          std::stop_token token,
          std::error_code* ec) override
      {
@@ -191,7 +191,7 @@
          return std::noop_coroutine();
      }
  
-@@ -1692,9 +1712,11 @@
+@@ -1685,9 +1705,11 @@
          // A connect completing after this belongs to the descriptor
          // the caller takes; see close_socket().
          conn_.request_cancel();
@@ -205,7 +205,7 @@
          int fd           = fd_;
          fd_              = -1;
          family_          = AF_UNSPEC;
-@@ -1708,7 +1730,7 @@
+@@ -1701,7 +1723,7 @@
      void cancel() noexcept override
      {
          if (fd_ >= 0)
@@ -214,7 +214,7 @@
      }
  
      /// Cancel in-flight ops, close the fd, and reset cached endpoints.
-@@ -1718,10 +1740,12 @@
+@@ -1711,10 +1733,12 @@
          // A connect completing after this must not write endpoints into
          // a closed impl that may be recycled.
          conn_.request_cancel();
@@ -229,7 +229,7 @@
              ::close(fd_);
              fd_ = -1;
          }
-@@ -1753,7 +1777,9 @@
+@@ -1746,7 +1770,9 @@
          BOOST_COROSIO_ASSERT(!rd_.stop_cb);
          BOOST_COROSIO_ASSERT(!wr_.stop_cb);
          BOOST_COROSIO_ASSERT(!conn_.stop_cb);
@@ -240,7 +240,7 @@
          spec_.reset();
      }
  
-@@ -2286,7 +2312,9 @@
+@@ -2274,7 +2300,9 @@
      uring_connect_op conn_;
      uring_dgram_send_op send_;
      uring_dgram_recv_op recv_;
@@ -251,7 +251,7 @@
  
      mutable detail::speculative_state spec_;
  
-@@ -2424,29 +2452,34 @@
+@@ -2412,29 +2440,34 @@
          std::stop_token token,
          std::error_code* ec) override
      {
@@ -291,7 +291,7 @@
          return std::noop_coroutine();
      }
  
-@@ -2468,10 +2501,12 @@
+@@ -2456,10 +2489,12 @@
          // A connect completing after this belongs to the descriptor
          // the caller takes; see close_socket().
          conn_.request_cancel();
@@ -306,7 +306,7 @@
          int fd           = fd_;
          fd_              = -1;
          family_          = AF_UNSPEC;
-@@ -2483,7 +2518,7 @@
+@@ -2471,7 +2506,7 @@
      void cancel() noexcept override
      {
          if (fd_ >= 0)
@@ -315,7 +315,7 @@
      }
  
      /// Cancel in-flight ops, close the fd, and reset cached endpoints.
-@@ -2493,11 +2528,13 @@
+@@ -2481,11 +2516,13 @@
          // A connect completing after this must not write endpoints into
          // a closed impl that may be recycled.
          conn_.request_cancel();
@@ -331,7 +331,7 @@
              ::close(fd_);
              fd_ = -1;
          }
-@@ -2529,7 +2566,9 @@
+@@ -2517,7 +2554,9 @@
          BOOST_COROSIO_ASSERT(!conn_.stop_cb);
          BOOST_COROSIO_ASSERT(!send_.stop_cb);
          BOOST_COROSIO_ASSERT(!recv_.stop_cb);
@@ -342,7 +342,7 @@
          family_ = AF_UNSPEC;
          spec_.reset();
      }
-@@ -2922,7 +2961,9 @@
+@@ -2912,7 +2951,9 @@
      uring_local_connect_op conn_;
      uring_dgram_send_op send_;
      uring_dgram_recv_op recv_;
@@ -353,7 +353,7 @@
  
      mutable detail::speculative_state spec_;
  
-@@ -3060,29 +3101,34 @@
+@@ -3050,29 +3091,34 @@
          std::stop_token token,
          std::error_code* ec) override
      {
@@ -393,7 +393,7 @@
          return std::noop_coroutine();
      }
  
-@@ -3105,10 +3151,12 @@
+@@ -3095,10 +3141,12 @@
          // A connect completing after this belongs to the descriptor
          // the caller takes; see close_socket().
          conn_.request_cancel();
@@ -408,7 +408,7 @@
          int fd           = fd_;
          fd_              = -1;
          family_          = AF_UNSPEC;
-@@ -3120,7 +3168,7 @@
+@@ -3110,7 +3158,7 @@
      void cancel() noexcept override
      {
          if (fd_ >= 0)
@@ -417,7 +417,7 @@
      }
  
      /// Cancel in-flight ops, close the fd, and reset cached endpoints.
-@@ -3130,11 +3178,13 @@
+@@ -3120,11 +3168,13 @@
          // A connect completing after this must not write endpoints into
          // a closed impl that may be recycled.
          conn_.request_cancel();
@@ -433,7 +433,7 @@
              ::close(fd_);
              fd_ = -1;
          }
-@@ -3162,7 +3212,9 @@
+@@ -3152,7 +3202,9 @@
          BOOST_COROSIO_ASSERT(!conn_.stop_cb);
          BOOST_COROSIO_ASSERT(!send_.stop_cb);
          BOOST_COROSIO_ASSERT(!recv_.stop_cb);

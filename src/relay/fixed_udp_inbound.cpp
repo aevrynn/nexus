@@ -213,7 +213,7 @@ namespace relay {
                     dst = {io::ipv4_address(b), target_port_};
                 }
                 flow->resolved_target = dst; flow->upstream.emplace(ctx);
-                if (net::prepare_udp_socket(*flow->upstream, dst, flow->session.direct_tcp_options ? &flow->session.direct_tcp_options->binding : nullptr, deadline)) co_return;
+                if (net::prepare_udp_socket(*flow->upstream, dst, flow->session.direct_tcp_options ? &flow->session.direct_tcp_options->binding : nullptr, deadline, flow->client.port())) co_return;
                 flow->session.select_traffic_path(ConnectPath::direct);
                 flow->connected = true;
                 auto writer = [&]() -> capy::task<capy::results<>> {

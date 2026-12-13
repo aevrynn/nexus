@@ -1,5 +1,7 @@
 #include <boost/capy/ex/async_waker.hpp>
+#include <boost/capy/ex/immediate.hpp>
 #include <boost/capy/ex/run_async.hpp>
+#include <boost/capy/ex/run_sync.hpp>
 #include <boost/capy/concept/context_runnable.hpp>
 #include <boost/capy/when_all.hpp>
 #include <boost/corosio/backend.hpp>
@@ -388,7 +390,17 @@ template<unsigned Mode> auto acquisition_test(bool use_uring,bool pre_stopped) -
         state.touched==!pre_stopped && state.resumed==!pre_stopped && state.delivered==!pre_stopped;
 }
 
+auto sync_and_immediate_test() -> bool {
+    auto work = []() -> capy::task<int> {
+        co_await capy::immediate<void>{};
+        int const x = co_await capy::immediate<int>{42};
+        co_return x;
+    };
+    return capy::run_sync()(work()) == 42;
+}
+
 auto main() -> int {
+    if (!sync_and_immediate_test()) return 17;
     if (!test(false)) return 1;
 #if BOOST_COROSIO_HAVE_LIBURING
     if (!test(true)) return 2;

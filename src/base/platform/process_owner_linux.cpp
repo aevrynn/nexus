@@ -172,7 +172,7 @@ namespace platform {
             return name;
         }
 
-        auto owner_from_inode(std::uint64_t inode) -> std::optional<ProcessOwner> {
+        auto owner_from_inode_uncached(std::uint64_t inode) -> std::optional<ProcessOwner> {
             std::string target = std::format("socket:[{}]", inode);
             DIR* proc_dir = ::opendir("/proc");
             if (!proc_dir) return std::nullopt;
@@ -262,6 +262,33 @@ namespace platform {
                 out->executables = std::move(real_paths);
             }
             return out;
+        }
+
+        // Serialize concurrent /proc scans across worker threads and serve rapid
+        // repeated lookups for the same socket inode from a tiny 2-second cache.
+        auto owner_from_inode(std::uint64_t inode) -> std::optional<ProcessOwner> {
+            struct Entry {
+                std::uint64_t inode = 0;
+                std::optional<ProcessOwner> owner;
+                std::chrono::steady_clock::time_point expiry{};
+                bool occupied = false;
+            };
+            static std::mutex mu;
+            static std::array<Entry, 32> cache{};
+            static std::size_t cursor = 0;
+            std::lock_guard lk(mu);
+            auto const now = std::chrono::steady_clock::now();
+            for (auto const& e : cache) {
+                if (e.occupied && e.inode == inode && now < e.expiry) return e.owner;
+            }
+            auto scanned = owner_from_inode_uncached(inode);
+            std::size_t slot = cache.size();
+            for (std::size_t i = 0; i < cache.size(); ++i) {
+                if (!cache[i].occupied || now >= cache[i].expiry) { slot = i; break; }
+            }
+            if (slot == cache.size()) slot = cursor++ % cache.size();
+            cache[slot] = Entry{inode, scanned, now + std::chrono::seconds(2), true};
+            return scanned;
         }
     }
 

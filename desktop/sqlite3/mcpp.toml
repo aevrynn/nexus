@@ -4,7 +4,7 @@ version = "3.0.0"
 standard = "c++26"
 c_standard = "c11"
 import_std = false
-mcpp = ">=2026.12.9.1"
+mcpp = ">=2026.12.13.2"
 
 [defines.SQLITE_THREADSAFE]
 type    = "integer"

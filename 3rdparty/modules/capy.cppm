@@ -8,6 +8,8 @@ module;
 #include <boost/capy/when_any.hpp>
 #include <boost/capy/ex/run.hpp>
 #include <boost/capy/ex/run_async.hpp>
+#include <boost/capy/ex/run_sync.hpp>
+#include <boost/capy/ex/immediate.hpp>
 #include <boost/capy/ex/execution_context.hpp>
 #include <boost/capy/ex/async_waker.hpp>
 #include <boost/capy/ex/async_event.hpp>
@@ -49,6 +51,10 @@ export namespace capy {
     using ::boost::capy::make_error_condition;
     using ::boost::capy::run;
     using ::boost::capy::run_async;
+    using ::boost::capy::run_sync;
+    using ::boost::capy::sync_context;
+    using ::boost::capy::sync_executor;
+    using ::boost::capy::immediate;
     using ::boost::capy::async_waker;
     using ::boost::capy::async_event;
     using ::boost::capy::async_mutex;

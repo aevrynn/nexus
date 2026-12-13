@@ -1,6 +1,6 @@
 # mcpp 工作区与构建参考
 
-Nexus 使用 `mcpp`（`>= 2026.12.9.1`）多包工作区统一组织全部 C++26 Modules、跨平台构建视图、原生 `build.mcpp` 构建插件、两阶段 LLVM PGO 流水线、特性裁剪与离线锁定依赖。包边界与可选 API 约定见[模块与可选功能](../development/module-feature-policy.md)，源码目录结构见[源码目录规划](../architecture/source-tree.md)。
+Nexus 使用 `mcpp`（`>= 2026.12.13.2`）多包工作区统一组织全部 C++26 Modules、跨平台构建视图、原生 `build.mcpp` 构建插件、两阶段 LLVM PGO 流水线、特性裁剪与离线锁定依赖。包边界与可选 API 约定见[模块与可选功能](../development/module-feature-policy.md)，源码目录结构见[源码目录规划](../architecture/source-tree.md)。
 
 ## 1. 工具链、统一优化档位与两阶段 LLVM PGO
 

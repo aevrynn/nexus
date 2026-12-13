@@ -76,6 +76,6 @@ Nexus 将指纹命名、浏览器线特征数据与握手编排彻底解耦为�
 - **TrustAnchors（`0xca34`）**：按 `draft-ietf-tls-trust-anchor-ids` 在 Chrome/Edge ClientHello 通告 Chrome Root Store ID 列表，并在 `EncryptedExtensions` 校验解析服务端回传列表（拒绝畸形或未通告的扩展），证书链校验仍严格以本地配置信任锚为准。
 - **GREASE（[RFC 8701](https://www.rfc-editor.org/rfc/rfc8701)）**：由 CSPRNG 采样，保证首尾扩展 GREASE 互异且不与其他扩展冲突；不通过静默移除 GREASE 重试来掩盖互操作失败。
 - **证书压缩（[RFC 8879](https://www.rfc-editor.org/rfc/rfc8879.html)）**：启用 `tls-certificate-compression` 特性时支持 zlib、Brotli 与 Zstandard 解压；压缩消息原文进入 transcript，解压后长度须与声明严格一致并走完整 PKI 校验。关闭特性时各 profile 自动省略扩展 `27`。
-- **ALPS、GREASE ECH 与委托凭据**：Chrome/Edge 的 TCP `h2` ALPS 以 EncryptedExtensions 进入 Finished transcript；显式启用真实 ECH 时自动抑制 GREASE ECH；Firefox 委托凭据当前覆盖 ClientHello 声明，服务端选用委托凭据时的验签仍属独立待实现项。
+- **ALPS、GREASE ECH 与委托凭据（[RFC 9345](https://www.rfc-editor.org/rfc/rfc9345.html)）**：Chrome/Edge 的 TCP `h2` ALPS 以 EncryptedExtensions 进入 Finished transcript；显式启用真实 ECH 时自动抑制 GREASE ECH；Firefox 委托凭据（扩展 `34`）已完整覆盖 ClientHello 声明与服务端叶证书 DC 验签（校验 `digitalSignature` KeyUsage、非关键空 `delegationUsage` OID `1.3.6.1.4.1.44363.44`、`valid_time <= 7 天`、RFC 9345 §4 叶证书签名与 DC 公钥 `CertificateVerify`，拒绝非叶/未声明扩展）。
 - **同连接 TLS 1.3/1.2 与 1-RTT 恢复**：浏览器 TCP 形状由同一 ClientHello 协商 TLS 1.3 或 TLS 1.2（四个 ECDHE AES-GCM + 两个 ECDHE ChaCha20-Poly1305）；QUIC 形状仅协商 TLS 1.3 并写入真实 transport parameters。普通物理 TCP 出站维护 32 张按目的端点、验证身份、信任锚与 ALPN 隔离的恢复票据，详见 [TLS 会话恢复](tls-resumption.md)。
 - **不可仅凭 JA3/JA4 断言拟真**：ALPN 仅通告真实支持的协议（未实现 HTTP/2 时不可宣称 `h2`），SNI、主机名校验与信任根完全独立于 fingerprint 配置。

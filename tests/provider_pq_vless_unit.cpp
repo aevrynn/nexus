@@ -226,6 +226,26 @@ auto main() -> int {
         }
     }
 
+    // 6. Hysteria2 URI IPv6 port-hopping, bracketed IPv6 default port, and percent-decoded userinfo (#3610, #3575, #1743).
+    {
+        auto hop = provider::parse_share_uri("hysteria2://letmein@[2001:db8::1]:443,5000-6000/?sni=example.com#hop");
+        check(hop && hop->host == "2001:db8::1" && hop->port == 443 && hop->hy2_ports == "443,5000-6000",
+              "hy2 IPv6 port-hopping list parsed");
+        auto rng = provider::parse_share_uri("hysteria2://letmein@[2001:db8::1]:5000-6000/?sni=example.com#range");
+        check(rng && rng->host == "2001:db8::1" && rng->port == 5000 && rng->hy2_ports == "5000-6000",
+              "hy2 IPv6 port-hopping range parsed");
+        auto zone = provider::parse_share_uri("hysteria2://letmein@[fe80::1%25eth0]:443,5000-6000/?sni=example.com#zone");
+        check(zone && zone->host == "fe80::1%eth0" && zone->port == 443 && zone->hy2_ports == "443,5000-6000",
+              "hy2 IPv6 zone + port-hopping parsed");
+        auto def443 = provider::parse_share_uri("hysteria2://letmein@[2001:db8::1]/?sni=example.com#def443");
+        check(def443 && def443->host == "2001:db8::1" && def443->port == 443,
+              "hy2 bracketed IPv6 without port defaults to 443");
+        auto esc = provider::parse_share_uri("hysteria2://test%20%2B%2F%3A%40%23%3F%25@192.0.2.1:443/#hy2");
+        check(esc && esc->secret == "test +/:@#?%", "hy2 percent-decoded userinfo preserved");
+        auto plus = provider::parse_share_uri("hy2://test+value@192.0.2.1:443/#hy2");
+        check(plus && plus->secret == "test+value", "hy2 literal plus in userinfo preserved");
+    }
+
     if (g_failures > 0) {
         std::cerr << g_failures << " failure(s)\n";
         return 1;

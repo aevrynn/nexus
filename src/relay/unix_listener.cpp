@@ -18,38 +18,18 @@ namespace relay {
     namespace {
         namespace unix_stream=platform::unix_stream;
 
-        auto open_local(io::local_stream_socket& destination,io::io_context& context,
+        auto open_local(io::local_stream_socket& destination,io::io_context&,
             std::string_view path,Clock::time_point deadline) -> capy::task<bool> {
-            auto endpoint=unix_stream::address(path);
-            if (!endpoint) co_return false;
+            if (!unix_stream::address(path)) co_return false;
             std::string wire(path);
             if (wire.front() == '@') wire[0] = '\0';
-            if (auto [ep_ec, ep] = io::make_local_endpoint(wire); !ep_ec) {
-                destination.open();
-                auto [ec] = co_await io::timeout(destination.connect(ep), deadline);
-                if (!ec) co_return true;
-                destination.close();
-                co_return false;
-            }
-            unix_stream::Fd socket=unix_listener_detail::open_unix_socket();
-            if (!socket) co_return false;
-            if (::connect(socket.get(),reinterpret_cast<sockaddr*>(&endpoint->value),endpoint->size)<0) {
-                if (errno!=EINPROGRESS) co_return false;
-                io::posix_stream_descriptor pending(context);
-                if (pending.assign(socket.get())) co_return false;
-                (void)socket.release();
-                auto [ec]=co_await io::timeout(pending.wait(io::wait_type::write),deadline);
-                if (ec) co_return false;
-                int status=0;
-                socklen_t size=sizeof(status);
-                if (::getsockopt(pending.native_handle(),SOL_SOCKET,SO_ERROR,&status,&size)<0 || status) co_return false;
-                auto [released,fd]=pending.release();
-                if (released) co_return false;
-                socket.reset(fd);
-            }
-            if (destination.assign(socket.get())) co_return false;
-            (void)socket.release();
-            co_return true;
+            auto [ep_ec, ep] = io::make_local_endpoint(wire);
+            if (ep_ec) co_return false;
+            destination.open();
+            auto [ec] = co_await io::timeout(destination.connect(ep), deadline);
+            if (!ec) co_return true;
+            destination.close();
+            co_return false;
         }
 
         template<class Source,class Destination>
