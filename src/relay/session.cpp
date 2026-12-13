@@ -16,17 +16,8 @@ import dns.message;
 import relay.request_backend;
 
 
-#ifdef NEXUS_TEST_SESSION_THROW
-extern "C" void nexus_test_session_throw(std::uint8_t);
-#endif
 #ifdef NEXUS_TEST_FAKEIP
 extern "C" void nexus_test_fakeip_session_release(bool);
-#endif
-#ifdef NEXUS_TEST_FAKEIP_ABANDON
-extern "C" void nexus_test_fakeip_owner_check(bool);
-#endif
-#ifdef NEXUS_TEST_DNS_OWNER
-extern "C" void nexus_test_handshake_borrowed_state(bool);
 #endif
 
 namespace relay {
@@ -41,9 +32,6 @@ namespace relay {
         }
 #ifdef NEXUS_ENABLE_FAKEIP
         // Failure leaves the pool pin held, preventing unsafe reuse.
-#ifdef NEXUS_TEST_FAKEIP_ABANDON
-        nexus_test_fakeip_owner_check(fakeip && fakeip->sealed());
-#endif
 #ifdef NEXUS_TEST_FAKEIP
         nexus_test_fakeip_session_release(static_cast<bool>(fakeip_target));
 #endif
@@ -418,9 +406,6 @@ namespace relay {
                 if (!co_await reader.read_byte(first)) {
                     session.close(); session.done = true; co_return false;
                 }
-#ifdef NEXUS_TEST_SESSION_THROW
-                nexus_test_session_throw(first);
-#endif
                 if (first==5 && mode!=ProxyHandshake::http)
                     co_return co_await socks_admit(session,context,policy,credentials,reader);
                 if (first!=5 && first!=4 && mode!=ProxyHandshake::socks5) {
@@ -435,20 +420,6 @@ namespace relay {
 
     auto handshake(Session& session, io::io_context& context,
                        rules::RouteProgram const& policy, ProxyHandshake mode, std::optional<Credentials> const& credentials) -> capy::task<> {
-#ifdef NEXUS_TEST_DNS_OWNER
-            struct BorrowProbe {
-                rules::RouteProgram const& policy;
-                std::optional<Credentials> const& credentials;
-                ~BorrowProbe() {
-                    bool valid=false;
-                    try {
-                        auto result=policy.match({{},"127.0.0.1"});
-                        valid=result && *result==1 && credentials && credentials->username_size==4 && credentials->username[0]=='u';
-                    } catch (...) {}
-                    nexus_test_handshake_borrowed_state(valid);
-                }
-            } probe{policy,credentials};
-#endif
             // HandshakeReader (1 KiB) and SOCKS5 scratch frame destroy before relay_pair begins.
             if (co_await session_detail::handshake_admit(session,context,policy,mode,credentials)) {
                 session.relaying = true;

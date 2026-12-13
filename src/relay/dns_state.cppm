@@ -4,9 +4,6 @@ import relay.dns_backend;
 import relay.dns_routing;
 import dns.message_cache;
 import corosio;
-#ifdef NEXUS_TEST_DNS_OWNER
-extern "C" void nexus_test_dns_owner_destroy();
-#endif
 
 export namespace relay {
     // Workers borrow the root server's cache, which outlives their shutdown.
@@ -33,9 +30,6 @@ export namespace relay {
             : routing(std::move(value)),cache(shared,group) {
             if (reader_index) reader.emplace(shared.reader(*reader_index));
         }
-#ifdef NEXUS_TEST_DNS_OWNER
-        ~DnsState() { nexus_test_dns_owner_destroy(); }
-#endif
         inline auto select(std::string_view domain,std::uint16_t type,policy::DnsContext const& input={}) const noexcept -> policy::DnsDecision {
             return policy::select_question_dns_action(routing.rules,domain,type,routing.final,routing.disable_cache,input);
         }

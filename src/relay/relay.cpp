@@ -213,14 +213,6 @@ namespace relay {
         return set_indexed_routes(indexed,static_cast<std::size_t>(fallback));
     }
 
-#ifdef NEXUS_TEST_SOURCE_ROUTE
-    auto Server::set_source_policy_for_test(rules::RouteProgram replacement) -> bool {
-        if (running || (listener && listener->is_open()) || !sessions.empty() || !workers.empty()) return false;
-        policy=std::move(replacement);
-        return true;
-    }
-#endif
-
     auto Server::set_socks5_credentials(std::string_view username, std::string_view password)
         -> std::expected<void, std::string> {
         if (this->running || (this->listener && this->listener->is_open()) || !this->sessions.empty() || !this->workers.empty())

@@ -367,9 +367,6 @@ export namespace relay {
         [[nodiscard]] auto set_route_snapshots(std::shared_ptr<RouteSnapshots>, std::size_t index) -> bool;
         auto set_runtime_mode(std::shared_ptr<rules::RuntimeRouteMode const>) noexcept -> void;
         [[nodiscard]] auto get_runtime_mode() const noexcept -> std::shared_ptr<rules::RuntimeRouteMode const> const& { return runtime_mode; }
-#ifdef NEXUS_TEST_SOURCE_ROUTE
-        [[nodiscard]] auto set_source_policy_for_test(rules::RouteProgram policy) -> bool;
-#endif
         // Opt-in ordered TCP path, limited to SOCKS/Mixed CONNECT. Unknown
         // predicates may be skipped only when explicitly selected by caller.
         [[nodiscard]] auto set_ordered_tcp(std::span<rules::ProgramRule const>, std::size_t fallback,

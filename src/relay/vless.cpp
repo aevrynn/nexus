@@ -26,67 +26,17 @@ import net.unified_stream;
 import net.finalmask_tcp;
 import quic.ech_config;
 import :quic_ech;
-#ifdef NEXUS_TEST_TUNNEL_PROFILE
-extern "C" void nexus_test_tunnel_profile_created();
-extern "C" void nexus_test_tunnel_profile_released();
-extern "C" void nexus_test_tunnel_profile_destroy();
-#endif
+import :vless_outbound_common;
 
 namespace relay {
     namespace {
         using Profile = vless::detail::ClientProfile;
         using Mode = tls::detail::TransportMode;
-        auto domain_request(Profile const& profile, std::string_view domain, std::uint16_t port) -> vless::TcpRequest {
-            return {.user = profile.user, .kind = vless::AddressKind::domain, .port = port,
-                .address = {domain.begin(), domain.end()}};
-        }
-        auto fixed_request(Profile const& profile, net::ProxyAddress const& peer) -> std::optional<vless::TcpRequest> {
-            if (!profile.fixed_udp || !net::valid_proxy_address(peer) || !peer.port ||
-                peer.family == net::ProxyAddressFamily::domain) return {};
-            auto kind = peer.family == net::ProxyAddressFamily::ipv4 ? vless::AddressKind::ipv4 : vless::AddressKind::ipv6;
-            return vless::TcpRequest{.user = profile.user, .kind = kind, .port = peer.port,
-                .address = {peer.bytes.begin(), peer.bytes.begin() + peer.length}, .command = vless::TargetCommand::udp};
-        }
-        auto packet_format(Profile const& profile) noexcept -> net::PacketTransport {
-            if (profile.fixed_udp) return {net::PacketTransportKind::framed, {.connected = true}};
-            if (profile.packetaddr) return {net::PacketTransportKind::framed, {net::AddressWire::packetaddr}};
-            return {net::PacketTransportKind::xudp};
-        }
-        struct OwnedProfile {
-            static constexpr std::uint32_t kNoBootstrap = ~std::uint32_t{0};
-            Profile value;
-            std::unique_ptr<quic_ech::Profile> ech;
-            std::unique_ptr<TcpSocketOptions> tcp_options;
-            std::uint32_t bootstrap_idx = kNoBootstrap;
-            std::uint32_t timeout_ms = 0;
-            [[nodiscard]] auto bootstrap() const noexcept -> std::optional<std::size_t> {
-                return bootstrap_idx == kNoBootstrap ? std::nullopt : std::optional<std::size_t>{bootstrap_idx};
-            }
-            [[nodiscard]] auto effective_tcp_options() const noexcept -> TcpSocketOptions const& {
-                static TcpSocketOptions const kDefault{};
-                return tcp_options ? *tcp_options : kDefault;
-            }
-            OwnedProfile(Profile&& profile, std::optional<std::size_t> bootstrap_, std::uint32_t timeout, TcpSocketOptions options = {}, quic_ech::Profile ech_ = {})
-                : value(std::move(profile)),
-                  ech((!ech_.dns_name.empty() || ech_.config.has_value()) ? std::make_unique<quic_ech::Profile>(std::move(ech_)) : nullptr),
-                  tcp_options(options.configured() ? std::make_unique<TcpSocketOptions>(std::move(options)) : nullptr),
-                  bootstrap_idx(bootstrap_ ? static_cast<std::uint32_t>(*bootstrap_) : kNoBootstrap),
-                  timeout_ms(timeout) {
-#ifdef NEXUS_TEST_TUNNEL_PROFILE
-                nexus_test_tunnel_profile_created();
-#endif
-            }
-#ifdef NEXUS_TEST_TUNNEL_PROFILE
-            ~OwnedProfile() { nexus_test_tunnel_profile_released(); }
-#endif
-        };
-        struct LowerStream {
-            pro::proxy<TunnelFacade>& lower;
-            auto read(std::span<std::uint8_t> bytes) { return lower->read(bytes); }
-            auto send(std::span<std::uint8_t const> bytes) { return lower->send(bytes); }
-            auto close_output() { return lower->close_output(); }
-            auto cancel() noexcept -> void { if (lower) lower->cancel(); }
-        };
+        using vless_out_detail::domain_request;
+        using vless_out_detail::fixed_request;
+        using vless_out_detail::packet_format;
+        using OwnedProfile = vless_out_detail::OwnedVlessProfile;
+        using LowerStream = vless_out_detail::DetourStreamAdapter;
 
         class VlessTunnel {
             using Socket = net::UnifiedStreamSocket;
@@ -327,9 +277,6 @@ namespace relay {
                 : session_(session), context_(context), profile_(profile), ech_(ech), mode_(Mode::layered),
                   bootstrap_(bootstrap), relay_local_(relay_local),
                   lower_{{}, &context, &detour, profile.host, profile.port, bootstrap} {}
-#ifdef NEXUS_TEST_TUNNEL_PROFILE
-            ~VlessTunnel() { nexus_test_tunnel_profile_destroy(); }
-#endif
             auto cancel() noexcept -> void {
                 stop_.request_stop(); local_dns_.cancel(); ech_dns_.cancel();
                 if (relay_) relay_->cancel();

@@ -13,12 +13,6 @@ import platform.socket_options;
 import relay.dns_backend;
 import capy;
 import corosio;
-#ifdef NEXUS_TEST_DNS_LIFETIME
-extern "C" void nexus_test_dns_registered();
-#endif
-#ifdef NEXUS_TEST_DNS_OWNER
-extern "C" void nexus_test_dns_registration_destroy();
-#endif
 namespace relay {
     namespace {
         auto coordinated_strategy(dns::detail::AddressStrategy value) -> dns_shared::CoordinatedStrategy {
@@ -60,18 +54,10 @@ namespace relay {
                 session.direct_tcp_options ? session.direct_tcp_options->binding : platform::SocketBinding{});
             struct Registration {
                 void*& operation; void (*&cancel)(void*) noexcept;
-                ~Registration() {
-                    cancel=nullptr; operation=nullptr;
-#ifdef NEXUS_TEST_DNS_OWNER
-                    nexus_test_dns_registration_destroy();
-#endif
-                }
+                ~Registration() { cancel=nullptr; operation=nullptr; }
             } registration{dns_operation,cancel_dns};
             dns_operation=&operation;
             cancel_dns=[](void* pointer) noexcept { static_cast<LocalResolver*>(pointer)->cancel(); };
-#ifdef NEXUS_TEST_DNS_LIFETIME
-            nexus_test_dns_registered();
-#endif
             auto addresses=co_await [&] {
                 if constexpr (Full) return operation.resolve_answer(std::move(name),deadline);
                 else return operation.resolve(std::move(name),deadline);
@@ -87,10 +73,6 @@ namespace relay {
         auto try_resolve_cached(Session& session, std::size_t server_index, std::span<corosio::endpoint const> servers,
             std::string_view name, std::uint16_t port, dns::detail::AddressStrategy family, CachePolicy cache_policy,
             std::optional<dns::ClientSubnet> const& subnet, std::uint32_t rule_scope) -> std::optional<DnsValueResult<Full>> {
-#if defined(NEXUS_TEST_DNS_LIFETIME) || defined(NEXUS_TEST_DNS_OWNER)
-            (void)session; (void)server_index; (void)servers; (void)name; (void)port; (void)family; (void)cache_policy; (void)subnet; (void)rule_scope;
-            return std::nullopt;
-#else
             auto const* rp = dns_detail::active_dns_routing(session);
             if (!session.dns || !rp || session.closed || server_index >= rp->servers.size() || !rp->servers[server_index].port) return std::nullopt;
             if (subnet && !dns::valid_client_subnet(*subnet)) return std::unexpected(dns::detail::ResolveError::state);
@@ -125,7 +107,6 @@ namespace relay {
             if (!finished) return std::unexpected(finished.error());
             if constexpr (Full) return std::move(*finished);
             else return endpoints(*finished, port);
-#endif
         }
 
         template<bool Full>
@@ -167,17 +148,10 @@ namespace relay {
                     bypass_cache,routing.edns,opt,effective_policy,subnet,protection);
                 struct Registration {
                     void*& operation; void (*&cancel)(void*) noexcept;
-                    ~Registration() { cancel=nullptr; operation=nullptr;
-#ifdef NEXUS_TEST_DNS_OWNER
-                        nexus_test_dns_registration_destroy();
-#endif
-                    }
+                    ~Registration() { cancel=nullptr; operation=nullptr; }
                 } registration{dns_operation,cancel_dns};
                 dns_operation=&operation;
                 cancel_dns=[](void* pointer) noexcept { static_cast<Resolver*>(pointer)->cancel(); };
-#ifdef NEXUS_TEST_DNS_LIFETIME
-                nexus_test_dns_registered();
-#endif
                 auto resolved=co_await [&] {
                     if constexpr (Full) return operation.resolve_answer(upstream,active_view,name,deadline);
                     else return operation.resolve_native(upstream,active_view,name,deadline);

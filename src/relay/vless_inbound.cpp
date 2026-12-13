@@ -34,20 +34,6 @@ import httpupgrade;
 import config;
 import mux.sing_wire;
 import :mux_inbound;
-#ifdef NEXUS_TEST_VLESS_RELAY_THROW
-extern "C" void nexus_test_vless_relay_throw(unsigned);
-#endif
-#ifdef NEXUS_TEST_VLESS_PROFILE_LIFETIME
-extern "C" void nexus_test_vless_profile_enter();
-#endif
-#ifdef NEXUS_TEST_VLESS_ABANDON
-extern "C" void nexus_test_vless_profile_created();
-extern "C" void nexus_test_vless_profile_destroyed();
-extern "C" void nexus_test_vless_profile_frame_enter();
-extern "C" void nexus_test_vless_profile_frame_exit();
-extern "C" void nexus_test_vless_relay_frame_enter();
-extern "C" void nexus_test_vless_relay_frame_exit();
-#endif
 import :reality_tcp_server;
 
 namespace relay {
@@ -77,25 +63,9 @@ namespace relay {
             std::optional<RealityTcpProfile> reality;
             std::optional<httpupgrade::Profile> transport;
             std::optional<config::InboundMultiplexConfig> multiplex;
-            explicit OwnedProfile(vless::ServerProfile&& profile) : value(std::move(profile)) {
-#ifdef NEXUS_TEST_VLESS_ABANDON
-                nexus_test_vless_profile_created();
-#endif
-            }
-#ifdef NEXUS_TEST_VLESS_ABANDON
-            ~OwnedProfile() { nexus_test_vless_profile_destroyed(); }
-#endif
+            explicit OwnedProfile(vless::ServerProfile&& profile) : value(std::move(profile)) {}
         };
-        struct RelayHooks {
-#ifdef NEXUS_TEST_VLESS_RELAY_THROW
-            static auto upload() -> void { nexus_test_vless_relay_throw(3); }
-            static auto download() -> void { nexus_test_vless_relay_throw(4); }
-#endif
-#ifdef NEXUS_TEST_VLESS_ABANDON
-            RelayHooks() { nexus_test_vless_relay_frame_enter(); }
-            ~RelayHooks() { nexus_test_vless_relay_frame_exit(); }
-#endif
-        };
+        struct RelayHooks {};
         struct MuxStream {
             Session& session; Incoming* incoming; VisionIncoming* vision;
             auto read(std::span<std::uint8_t> bytes) -> capy::task<std::expected<std::size_t,int>> {
@@ -191,13 +161,6 @@ namespace relay {
         }
         auto serve(Session& session,corosio::io_context& context,rules::RouteProgram const& policy,
                    OwnedProfile const& owned,bool vision) -> capy::task<> {
-#ifdef NEXUS_TEST_VLESS_ABANDON
-            struct FrameProbe { ~FrameProbe() { nexus_test_vless_profile_frame_exit(); } } probe;
-            nexus_test_vless_profile_frame_enter();
-#endif
-#ifdef NEXUS_TEST_VLESS_PROFILE_LIFETIME
-            nexus_test_vless_profile_enter();
-#endif
             auto fail=[&] { session.close(); session.done=true; };
             auto ms=[](Clock::time_point time) { return std::chrono::duration_cast<std::chrono::milliseconds>(time.time_since_epoch()).count(); };
             auto start=ms(session.started), deadline=ms(session.started+std::chrono::seconds(10));
@@ -282,14 +245,8 @@ namespace relay {
             }
             session.relaying=true; session.touched=Clock::now();
             try {
-#ifdef NEXUS_TEST_VLESS_RELAY_THROW
-                nexus_test_vless_relay_throw(1);
-#endif
                 auto first=stream_relay::direction<RelayHooks>(session,vision ?
                     stream_relay::upload<RelayHooks>(session,*vision_incoming) : stream_relay::upload<RelayHooks>(session,*incoming));
-#ifdef NEXUS_TEST_VLESS_RELAY_THROW
-                nexus_test_vless_relay_throw(2);
-#endif
                 auto second=stream_relay::direction<RelayHooks>(session,vision ?
                     stream_relay::download<RelayHooks>(session,*vision_incoming) : stream_relay::download<RelayHooks>(session,*incoming));
                 (void)co_await capy::when_all(std::move(first),std::move(second));

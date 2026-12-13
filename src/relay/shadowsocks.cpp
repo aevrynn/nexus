@@ -19,11 +19,6 @@ import net.tcp_connect;
 import net.tcp_fast_open_stream;
 import uot;
 import :shadowsocks_native;
-#ifdef NEXUS_TEST_TUNNEL_PROFILE
-extern "C" void nexus_test_tunnel_profile_created();
-extern "C" void nexus_test_tunnel_profile_released();
-extern "C" void nexus_test_tunnel_profile_destroy();
-#endif
 namespace relay {
     namespace {
         using AddressBuf = containers::inplace_vector<std::uint8_t, 264>;
@@ -40,11 +35,7 @@ namespace relay {
                     shadowsocks::CipherMethod cipher=shadowsocks::CipherMethod::aes,bool native=false)
                 : host(host_),port(port_),static_endpoint(bootstrap_ ? std::nullopt : parse_static_endpoint(host_,port_)),
                   key(key_.begin(),key_.end()),udp_over_tcp(uot),udp_native(native),bootstrap(bootstrap_),
-                  timeout_ms(timeout),tcp_options(options),identities(identity_keys.begin(),identity_keys.end()),method(cipher) {
-#ifdef NEXUS_TEST_TUNNEL_PROFILE
-                nexus_test_tunnel_profile_created();
-#endif
-            }
+                  timeout_ms(timeout),tcp_options(options),identities(identity_keys.begin(),identity_keys.end()),method(cipher) {}
             auto packet_transport() const noexcept -> net::PacketTransport {
                 if (udp_native) return {net::PacketTransportKind::framed,{net::AddressWire::socks},false};
                 if (udp_over_tcp) return {net::PacketTransportKind::framed,{},true};
@@ -53,9 +44,6 @@ namespace relay {
             ~Profile() {
                 crypto::cleanse(key);
                 for (auto& identity:identities) crypto::cleanse(identity);
-#ifdef NEXUS_TEST_TUNNEL_PROFILE
-                nexus_test_tunnel_profile_released();
-#endif
             }
         };
         using NativeShadowsocksPackets = ss_detail::NativeShadowsocksPackets<Profile>;
@@ -169,9 +157,6 @@ namespace relay {
         public:
             ShadowsocksTunnel(Session& session,io::io_context& context,Profile const& profile,std::optional<std::size_t> bootstrap,bool relay_local,TcpSocketOptions const& options)
                 : session_(session),context_(context),profile_(profile),bootstrap_(bootstrap),relay_local_(relay_local),tcp_options_(options) {}
-#ifdef NEXUS_TEST_TUNNEL_PROFILE
-            ~ShadowsocksTunnel() { nexus_test_tunnel_profile_destroy(); }
-#endif
             auto cancel() noexcept -> void {
                 stop_.request_stop(); local_dns_.cancel(); if (packets_) packets_->cancel(); if (relay_) relay_->cancel(); if (remote_) remote_->cancel();
             }

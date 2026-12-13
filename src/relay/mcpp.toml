@@ -73,7 +73,7 @@ fakeip = { implies = ["dns/fakeip"], defines = ["NEXUS_ENABLE_FAKEIP"], sources 
 io-uring = ["net-core/io-uring", "platform/io-uring"]
 h2mux = { implies = ["net-core/h2mux"], defines = ["NEXUS_ENABLE_H2MUX"], sources = ["mux_h2_outbound.cpp"] }
 mux-inbound = { implies = ["protocols/stream-datagrams", "h2mux"], sources = ["mux_inbound.cppm"] }
-vless-outbound = { implies = ["quic-ech", "net-core/finalmask", "protocols/vless-client", "protocols/stream-datagrams"], defines = ["NEXUS_ENABLE_VLESS"], sources = ["vless.cpp", "vless_enc_outbound.cpp", "vless_inbound_disabled.cpp"] }
+vless-outbound = { implies = ["quic-ech", "net-core/finalmask", "protocols/vless-client", "protocols/stream-datagrams"], defines = ["NEXUS_ENABLE_VLESS"], sources = ["vless_outbound_common.cppm", "vless.cpp", "vless_enc_outbound.cpp", "vless_inbound_disabled.cpp"] }
 vless = { implies = ["vless-outbound", "mux-inbound", "protocols/vless"], sources = ["reality_tcp_server.cppm", "vless_inbound.cpp", "vless_enc_inbound.cpp", "vless_mux.cppm", "!vless_inbound_disabled.cpp"] }
 grpc-vless-outbound = { implies = ["vless-outbound", "grpc-pool", "net-core/grpc-tls"], defines = ["NEXUS_ENABLE_GRPC_VLESS"], sources = ["grpc_vless.cpp"] }
 grpc-vless = { implies = ["grpc-vless-outbound", "vless"], sources = ["grpc_vless_inbound.cpp"] }

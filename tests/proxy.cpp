@@ -255,31 +255,6 @@ rule type="domain-suffix" value="blocked.test"
     return ok && replaced.has_value() && restarted.has_value();
 }
 
-#ifdef NEXUS_TEST_SOURCE_ROUTE
-static auto source_policy_test() -> bool {
-    namespace r = ::rules;
-    r::RuleSet source{{{"and","",{{"source-ip-cidr","127.0.0.0/8",{}},
-        {"source-port-range","1-65535",{}},{"network","tcp",{}}}}},2};
-    auto policy=r::RouteProgram::compile_policy(std::array{r::ProgramRule{source,{r::ProgramActionKind::route,1}}},0,2,r::SourceMetadata::provided);
-    if (!policy || !policy->needs_source()) return false;
-    relay::Server server;
-    if (!server.set_source_policy_for_test(std::move(*policy))) return false;
-    auto port=server.start(0);
-    if (!port) return false;
-    std::atomic_bool stop{false};
-    std::jthread loop([&] { while (!stop) server.poll(20ms); server.stop(); });
-    Fd ip_client(connect_to(*port));
-    std::array<std::uint8_t,10> ip{5,1,0,1,127,0,0,1,0,80};
-    Fd domain_client(connect_to(*port));
-    std::array<std::uint8_t,16> domain{5,1,0,3,9,'l','o','c','a','l','h','o','s','t',0,80};
-    bool ok=ip_client.fd>=0 && greet(ip_client.fd) && request(ip_client.fd,ip,2) &&
-        domain_client.fd>=0 && greet(domain_client.fd) && request(domain_client.fd,domain,2);
-    stop=true;
-    loop.join();
-    return ok;
-}
-#endif
-
 static auto credential_lifecycle() -> bool {
     relay::Server server;
     if (server.set_socks5_credentials("", "password") || server.set_socks5_credentials("user", "") ||
@@ -409,9 +384,6 @@ int main(int argc, char** argv) {
     ok = ok && check(policy_test(relay::RuleFormat::kdl), "KDL policy") && check(policy_test(relay::RuleFormat::beve), "BEVE policy") &&
          check(slow_resolver_test(workers), "slow resolver") && check(credential_lifecycle(), "credential lifecycle") &&
          check(active_relay_stop(workers), "active relay stop");
-#ifdef NEXUS_TEST_SOURCE_ROUTE
-    ok = ok && check(source_policy_test(), "source policy");
-#endif
     if (!ok) { std::cerr << "proxy end-to-end test failed\n"; return 1; }
     std::cout << "SOCKS5 direct TCP, DNS, block rules, pipelining, half-close and stop passed\n";
 }

@@ -9,9 +9,6 @@ import platform.socket_options;
 export import capy;
 export import corosio;
 
-#ifdef NEXUS_TEST_DNS_RECEIVE
-extern "C" void nexus_test_dns_received();
-#endif
 #ifdef NEXUS_TEST_FAKEIP
 extern "C" void nexus_test_fakeip_dns_received();
 #endif
@@ -108,9 +105,6 @@ export namespace dns::detail {
                 if (error || std::chrono::steady_clock::now() >= deadline)
                     co_return finish(error == dns_capy::cond::timeout || std::chrono::steady_clock::now() >= deadline ?
                                      UdpError::timeout : UdpError::transport);
-#ifdef NEXUS_TEST_DNS_RECEIVE
-                nexus_test_dns_received();
-#endif
 #ifdef NEXUS_TEST_FAKEIP
                 nexus_test_fakeip_dns_received();
 #endif

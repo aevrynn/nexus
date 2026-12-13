@@ -25,60 +25,21 @@ import net.unified_stream;
 import net.finalmask_tcp;
 import quic.ech_config;
 import :quic_ech;
+import :vless_outbound_common;
 
 namespace relay {
     namespace {
         using Profile = vless::detail::ClientProfile;
         using Mode = tls::detail::TransportMode;
         using Socket = net::UnifiedStreamSocket;
-
-        auto enc_domain_request(Profile const& profile, std::string_view domain, std::uint16_t port) -> vless::TcpRequest {
-            return {.user = profile.user, .kind = vless::AddressKind::domain, .port = port,
-                .address = {domain.begin(), domain.end()}};
-        }
-        auto enc_fixed_request(Profile const& profile, net::ProxyAddress const& peer) -> std::optional<vless::TcpRequest> {
-            if (!profile.fixed_udp || !net::valid_proxy_address(peer) || !peer.port ||
-                peer.family == net::ProxyAddressFamily::domain) return {};
-            auto kind = peer.family == net::ProxyAddressFamily::ipv4 ? vless::AddressKind::ipv4 : vless::AddressKind::ipv6;
-            return vless::TcpRequest{.user = profile.user, .kind = kind, .port = peer.port,
-                .address = {peer.bytes.begin(), peer.bytes.begin() + peer.length}, .command = vless::TargetCommand::udp};
-        }
-        auto enc_packet_format(Profile const& profile) noexcept -> net::PacketTransport {
-            if (profile.fixed_udp) return {net::PacketTransportKind::framed, {.connected = true}};
-            if (profile.packetaddr) return {net::PacketTransportKind::framed, {net::AddressWire::packetaddr}};
-            return {net::PacketTransportKind::xudp};
-        }
-
-        struct OwnedEncProfile {
-            static constexpr std::uint32_t kNoBootstrap = ~std::uint32_t{0};
-            Profile value;
-            std::unique_ptr<quic_ech::Profile> ech;
-            std::unique_ptr<TcpSocketOptions> tcp_options;
-            std::uint32_t bootstrap_idx = kNoBootstrap;
-            std::uint32_t timeout_ms = 0;
-            [[nodiscard]] auto bootstrap() const noexcept -> std::optional<std::size_t> {
-                return bootstrap_idx == kNoBootstrap ? std::nullopt : std::optional<std::size_t>{bootstrap_idx};
-            }
-            [[nodiscard]] auto effective_tcp_options() const noexcept -> TcpSocketOptions const& {
-                static TcpSocketOptions const kDefault{};
-                return tcp_options ? *tcp_options : kDefault;
-            }
-            OwnedEncProfile(Profile&& profile, std::optional<std::size_t> bootstrap_, std::uint32_t timeout,
-                            TcpSocketOptions options = {}, quic_ech::Profile ech_ = {})
-                : value(std::move(profile)),
-                  ech((!ech_.dns_name.empty() || ech_.config.has_value()) ? std::make_unique<quic_ech::Profile>(std::move(ech_)) : nullptr),
-                  tcp_options(options.configured() ? std::make_unique<TcpSocketOptions>(std::move(options)) : nullptr),
-                  bootstrap_idx(bootstrap_ ? static_cast<std::uint32_t>(*bootstrap_) : kNoBootstrap),
-                  timeout_ms(timeout) {}
-        };
-
-        struct EncDetourStream {
-            pro::proxy<TunnelFacade>& lower;
-            auto read(std::span<std::uint8_t> bytes) { return lower->read(bytes); }
-            auto send(std::span<std::uint8_t const> bytes) { return lower->send(bytes); }
-            auto close_output() { return lower->close_output(); }
-            auto cancel() noexcept -> void { if (lower) lower->cancel(); }
-        };
+        using vless_out_detail::domain_request;
+        using vless_out_detail::fixed_request;
+        using vless_out_detail::packet_format;
+        using OwnedEncProfile = vless_out_detail::OwnedVlessProfile;
+        using EncDetourStream = vless_out_detail::DetourStreamAdapter;
+        inline auto enc_domain_request(Profile const& p, std::string_view d, std::uint16_t port) { return domain_request(p, d, port); }
+        inline auto enc_fixed_request(Profile const& p, net::ProxyAddress const& peer) { return fixed_request(p, peer); }
+        inline auto enc_packet_format(Profile const& p) noexcept { return packet_format(p); }
 
         struct EncLower {
             net::SocketByteStream<Socket>* raw = nullptr;

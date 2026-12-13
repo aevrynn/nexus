@@ -1,7 +1,3 @@
-module;
-#ifdef NEXUS_TEST_MASQUE_LISTENER_START
-extern "C" void nexus_test_masque_listener_start(unsigned);
-#endif
 export module masque.listener;
 import std;
 import relay;
@@ -225,15 +221,9 @@ export namespace masque {
             bool monitor_launched=false;
             try {
                 monitor_=true;
-#ifdef NEXUS_TEST_MASQUE_LISTENER_START
-                nexus_test_masque_listener_start(0);
-#endif
                 capy::run_async(context_.get_executor(),[this]() noexcept {monitor_=false;changed_.set();signal_wake();},
                     [this](std::exception_ptr) noexcept {monitor_=false;failed_=true;stop();signal_wake();})(monitor());
                 monitor_launched=true;
-#ifdef NEXUS_TEST_MASQUE_LISTENER_START
-                nexus_test_masque_listener_start(1);
-#endif
                 capy::run_async(context_.get_executor(),stop_.get_token(),[guard=Root(*this)](auto) noexcept {},
                     [this](std::exception_ptr) noexcept {failed_=true;stop();})(driver_.run());
             }catch(...) {if(!monitor_launched)monitor_=false;stop();if(!root_)port_.stop();changed_.set();signal_wake();throw;}

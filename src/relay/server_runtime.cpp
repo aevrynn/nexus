@@ -10,10 +10,6 @@ import platform.network_state;
 import platform.socket_options;
 import corosio;
 
-#if defined(NEXUS_TEST_VLESS_ABANDON) || defined(NEXUS_TEST_SS_ABANDON) || defined(NEXUS_TEST_TUNNEL_PROFILE) || defined(NEXUS_TEST_DNS_OWNER) || defined(NEXUS_TEST_FAKEIP_ABANDON)
-extern "C" bool nexus_test_skip_server_stop();
-#endif
-
 namespace relay {
     using namespace std::chrono_literals;
 
@@ -74,10 +70,6 @@ namespace relay {
             if (parent_traffic) { if (traffic) parent_traffic->detach_child(traffic.get()); parent_traffic.reset(); }
             return;
         }
-#if defined(NEXUS_TEST_VLESS_ABANDON) || defined(NEXUS_TEST_SS_ABANDON) || defined(NEXUS_TEST_TUNNEL_PROFILE) || defined(NEXUS_TEST_DNS_OWNER) || defined(NEXUS_TEST_FAKEIP_ABANDON)
-        // Exercise member destruction with suspended tasks in the test target.
-        if (nexus_test_skip_server_stop()) return;
-#endif
         stop();
     }
     auto make_shared_io_context() -> std::expected<std::unique_ptr<io::io_context>, std::error_code> {

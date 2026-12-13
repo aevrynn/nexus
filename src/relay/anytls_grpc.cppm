@@ -193,21 +193,14 @@ namespace relay::anytls_grpc {
 
     inline auto initialize(Profile& profile, Mode mode, OutboundContext const& environment,
                            TunnelFactory const* detour, bool direct) -> bool {
-        std::lock_guard lock(profile.mutex);
-        if (grpc_pool::find(profile, mode, environment.context)) return false;
-        auto& entries = grpc_pool::slots(profile, mode);
-        auto slot = std::ranges::find_if(entries, [](auto const& w) { return !w; });
-        auto padding = a::PaddingScheme::parse(a::default_padding_scheme);
-        if (!padding || (direct && !environment.direct_options)) return false;
-        bool append = slot == entries.end();
-        if (append) entries.reserve(entries.size() + 1);
-        auto w = std::make_unique<Worker>(environment, profile, detour,
-                                          direct ? *environment.direct_options : profile.options, mode, std::move(*padding));
-        w->grpc.start_reaper();
-        w->client.start();
-        if (!append) *slot = std::move(w); else entries.push_back(std::move(w));
-        profile.workers_epoch.bump();
-        return true;
+        return grpc_pool::install_worker(profile, mode, environment, direct, [&](TcpSocketOptions const& opts) -> std::unique_ptr<Worker> {
+            auto padding = a::PaddingScheme::parse(a::default_padding_scheme);
+            if (!padding) return nullptr;
+            auto w = std::make_unique<Worker>(environment, profile, detour, opts, mode, std::move(*padding));
+            w->grpc.start_reaper();
+            w->client.start();
+            return w;
+        });
     }
 
     class Tunnel {
@@ -292,27 +285,11 @@ namespace relay::anytls_grpc {
 
     inline auto make_factory(std::unique_ptr<Profile> profile) -> TunnelFactory {
         auto timeout = profile->timeout;
-        auto need_direct = profile->options.configured() || profile->fast_open;
-        auto* borrowed = profile.get();
-        TunnelFactory factory{[profile = std::move(profile)](Session& session, corosio::io_context& context, bool local, TcpSocketOptions const*) -> pro::proxy<TunnelFacade> {
-            if (auto* fast = grpc_pool::find_cached(*profile, Mode::fast_open, context))
-                return pro::make_proxy<TunnelFacade, Tunnel>(session, fast->client, local);
-            auto* worker = grpc_pool::find_cached(*profile, Mode::physical, context);
-            return worker ? pro::make_proxy<TunnelFacade, Tunnel>(session, worker->client, local) : pro::proxy<TunnelFacade>{};
-        }, timeout, [borrowed](Session& session, corosio::io_context& context, TunnelFactory const&, bool local) -> pro::proxy<TunnelFacade> {
-            auto* worker = grpc_pool::find_cached(*borrowed, Mode::layered, context);
-            return worker ? pro::make_proxy<TunnelFacade, Tunnel>(session, worker->client, local) : pro::proxy<TunnelFacade>{};
-        }, std::nullopt, need_direct};
-        factory.pinned_egress = PinnedEgress::from(borrowed->options.binding);
-        factory.start_context = [borrowed](OutboundContext const& environment, TunnelFactory const* detour, bool direct) {
-            auto fast = direct && environment.direct_options ? environment.direct_options->tcp_fast_open.value_or(false) : borrowed->fast_open;
-            return detour ? initialize(*borrowed, Mode::layered, environment, detour, direct)
-                : initialize(*borrowed, fast ? Mode::fast_open : Mode::physical, environment, nullptr, direct);
-        };
-        factory.stop_context = [borrowed](corosio::io_context& context) noexcept { grpc_pool::stop(*borrowed, context); };
-        factory.reap_context = [borrowed](corosio::io_context& context) noexcept { grpc_pool::reap(*borrowed, context); };
-        factory.quiesced_context = [borrowed](corosio::io_context& context) noexcept { return grpc_pool::drained(*borrowed, context); };
-        factory.finish_context = [borrowed](corosio::io_context& context) noexcept { grpc_pool::finish(*borrowed, context); };
-        return factory;
+        return grpc_pool::make_tunnel_factory(
+            std::move(profile), timeout,
+            [](Session& session, Worker& worker, Profile const&, bool local) {
+                return pro::make_proxy<TunnelFacade, Tunnel>(session, worker.client, local);
+            },
+            &initialize);
     }
 }

@@ -180,30 +180,6 @@ namespace dns_shared {
         return index ? index->entries : 0;
     }
 
-#ifdef NEXUS_TEST_DNS_GROUP_INSPECT
-    auto GroupSnapshot::page_count(std::size_t group) -> std::size_t {
-        check_group(group);
-        std::lock_guard lock(mutex_);
-        auto* index = current_.load()->groups[group];
-        return index ? index->count : 0;
-    }
-    auto GroupSnapshot::contains_member(std::size_t group, Key const& key) -> bool {
-        check_group(group);
-        std::lock_guard lock(mutex_);
-        return find(current_.load()->groups[group], key) != nullptr;
-    }
-    auto GroupSnapshot::total_members() -> std::size_t {
-        std::lock_guard lock(mutex_);
-        return memberships(*current_.load());
-    }
-    auto GroupSnapshot::directory_slots(std::size_t group) -> std::size_t {
-        check_group(group);
-        std::lock_guard lock(mutex_);
-        auto* index = current_.load()->groups[group];
-        return index ? index->pages.size() : 0;
-    }
-#endif
-
     namespace {
         // Zero-allocation canonicalization matching dns::canonicalize_name bit-for-bit.
         auto canonicalize_view(std::string_view src, std::array<char, 254>& scratch) noexcept

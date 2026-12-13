@@ -240,12 +240,6 @@ export namespace dns_shared {
         [[nodiscard]] auto charged_bytes() -> std::size_t;
         [[nodiscard]] auto peak_charged_bytes() -> std::size_t;
         [[nodiscard]] auto size(std::size_t group) -> std::size_t;
-#ifdef NEXUS_TEST_DNS_GROUP_INSPECT
-        [[nodiscard]] auto page_count(std::size_t group) -> std::size_t;
-        [[nodiscard]] auto contains_member(std::size_t group, Key const& key) -> bool;
-        [[nodiscard]] auto total_members() -> std::size_t;
-        [[nodiscard]] auto directory_slots(std::size_t group) -> std::size_t;
-#endif
         [[nodiscard]] auto begin_query(std::size_t group, std::uint64_t view, std::string_view name, std::uint16_t type)
             -> std::expected<Token, Error>;
         [[nodiscard]] auto begin_query(std::size_t group, Key const& key) -> std::expected<Token, Error>;

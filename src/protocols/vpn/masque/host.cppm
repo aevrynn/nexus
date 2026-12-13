@@ -48,10 +48,6 @@ export namespace masque {
         std::stop_source stop_;
         std::size_t active_=0;
         bool started_=false,stopped_=false,monitor_=false,failed_=false;
-#ifdef NEXUS_TEST_MASQUE_HOST_LIFETIME
-        bool hold_lookup_=false,lookup_waiting_=false;
-        capy::async_event lookup_gate_;
-#endif
         auto wake_watches() noexcept -> void {
             for(auto& w:watches_)if(w && !w->done && !w->canceled && w->paused &&
                 server_.socket_watch_state(w->handle,w->original)!=SocketWatchState::paused) {
@@ -82,10 +78,6 @@ export namespace masque {
             }
         }
         auto resolve(Lookup& lookup) -> capy::task<> {
-#ifdef NEXUS_TEST_MASQUE_HOST_LIFETIME
-            if(hold_lookup_) {lookup_waiting_=true;auto [ignored]=co_await lookup_gate_.wait();(void)ignored;lookup_waiting_=false;}
-            if(stopped_ || lookup.canceled)co_return;
-#endif
             lookup.snapshot=snapshots_.acquire();
             if(!lookup.snapshot) {server_.resolve_failed(lookup.route.handle);changed();co_return;}
             lookup.resolver=std::make_unique<dns::detail::DirectLocalResolver>(context_,lookup.snapshot->config,lookup.snapshot->hosts,config_.family);
@@ -185,21 +177,11 @@ export namespace masque {
             for(auto& w:watches_)if(w && !w->done){w->canceled=true;w->stop.request_stop();w->socket.cancel();w->resume.set();}
             for(auto& l:lookups_)if(l && !l->done){l->canceled=true;if(l->resolver)l->resolver->cancel();}
             work_.set();
-#ifdef NEXUS_TEST_MASQUE_HOST_LIFETIME
-            lookup_gate_.set();
-#endif
         }
         auto drained() const noexcept -> bool {return stopped_ && !monitor_ && !active_;}
         auto joined() noexcept -> void {server_.joined();}
         auto drain() noexcept -> void {server_.drain();}
         auto clean() const noexcept -> bool {return drained() && server_.clean();}
         auto failed() const noexcept -> bool {return failed_;}
-#ifdef NEXUS_TEST_MASQUE_HOST_LIFETIME
-        auto hold_lookup(bool value) noexcept -> void {hold_lookup_=value;if(!value)lookup_gate_.set();}
-        auto lookup_waiting() const noexcept -> bool {return lookup_waiting_;}
-        auto watching(UdpHandle handle) const noexcept -> bool {
-            return handle.slot<Streams && watches_[handle.slot] && !watches_[handle.slot]->done && watches_[handle.slot]->handle==handle && watches_[handle.slot]->socket.is_open();
-        }
-#endif
     };
 }

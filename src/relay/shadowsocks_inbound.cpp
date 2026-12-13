@@ -29,12 +29,6 @@ import xudp.client_io;
 import config;
 import mux.sing_wire;
 import :mux_inbound;
-#ifdef NEXUS_TEST_SS_ABANDON
-extern "C" void nexus_test_ss_profile_created();
-extern "C" void nexus_test_ss_profile_released();
-extern "C" void nexus_test_ss_profile_frame_enter();
-extern "C" void nexus_test_ss_profile_frame_exit();
-#endif
 namespace relay {
     namespace {
         using Incoming=shadowsocks::detail::InboundStream<io::tcp_socket>;
@@ -57,16 +51,8 @@ namespace relay {
         struct Profile {
             std::vector<std::uint8_t> key;
             shadowsocks::ReplayTable replay{65536};
-            explicit Profile(std::span<std::uint8_t const> value) : key(value.begin(),value.end()) {
-#ifdef NEXUS_TEST_SS_ABANDON
-                nexus_test_ss_profile_created();
-#endif
-            }
-            ~Profile() { crypto::cleanse(key);
-#ifdef NEXUS_TEST_SS_ABANDON
-                nexus_test_ss_profile_released();
-#endif
-            }
+            explicit Profile(std::span<std::uint8_t const> value) : key(value.begin(),value.end()) {}
+            ~Profile() { crypto::cleanse(key); }
         };
         struct IdentityProfile {
             std::vector<std::uint8_t> key;
@@ -173,10 +159,6 @@ namespace relay {
                    std::span<std::uint8_t const> key,shadowsocks::ReplayTable* replay,
                    shadowsocks::CipherMethod method,IdentityProfile const* identity=nullptr,
                    std::optional<config::InboundMultiplexConfig> multiplex={}) -> capy::task<> {
-#ifdef NEXUS_TEST_SS_ABANDON
-            struct FrameProbe { ~FrameProbe() { nexus_test_ss_profile_frame_exit(); } } probe;
-            nexus_test_ss_profile_frame_enter();
-#endif
             auto fail=[&] { session.close(); session.done=true; };
             std::shared_ptr<DynamicTable const> dyn_table;
             std::span<shadowsocks::detail::TcpIdentityUser const> users;

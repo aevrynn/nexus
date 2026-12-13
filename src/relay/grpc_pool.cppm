@@ -334,4 +334,56 @@ namespace relay::grpc_pool {
                     break;
                 }
     }
+
+    template<class Profile, class MakeWorker>
+    auto install_worker(Profile& profile, Mode mode, OutboundContext const& environment,
+                        bool direct, MakeWorker&& make_worker) -> bool {
+        std::lock_guard lock(profile.mutex);
+        if (find(profile, mode, environment.context) || (direct && !environment.direct_options)) return false;
+        auto& entries = slots(profile, mode);
+        auto slot = std::ranges::find_if(entries, [](auto const& value) { return !value; });
+        auto worker = make_worker(direct ? *environment.direct_options : profile.options);
+        if (!worker) return false;
+        bool append = slot == entries.end();
+        if (append) entries.reserve(entries.size() + 1);
+        if (!append) *slot = std::move(worker);
+        else entries.push_back(std::move(worker));
+        profile.workers_epoch.bump();
+        return true;
+    }
+
+    template<class Profile, class MakeTunnel, class InitWorker>
+    auto make_tunnel_factory(std::unique_ptr<Profile> profile, std::uint32_t timeout,
+                             MakeTunnel make_tunnel, InitWorker init_worker) -> TunnelFactory {
+        auto need_direct = profile->options.configured() || profile->fast_open;
+        auto* borrowed = profile.get();
+        TunnelFactory factory{
+            [profile = std::move(profile), make_tunnel](Session& session, corosio::io_context& context,
+                                                        bool local, TcpSocketOptions const*) -> pro::proxy<TunnelFacade> {
+                if (auto* fast = find_cached(*profile, Mode::fast_open, context))
+                    return make_tunnel(session, *fast, *profile, local);
+                auto* worker = find_cached(*profile, Mode::physical, context);
+                return worker ? make_tunnel(session, *worker, *profile, local) : pro::proxy<TunnelFacade>{};
+            },
+            timeout,
+            [borrowed, make_tunnel](Session& session, corosio::io_context& context,
+                                    TunnelFactory const&, bool local) -> pro::proxy<TunnelFacade> {
+                auto* worker = find_cached(*borrowed, Mode::layered, context);
+                return worker ? make_tunnel(session, *worker, *borrowed, local) : pro::proxy<TunnelFacade>{};
+            },
+            std::nullopt, need_direct};
+        factory.pinned_egress = PinnedEgress::from(borrowed->options.binding);
+        factory.start_context = [borrowed, init_worker](OutboundContext const& environment,
+                                                        TunnelFactory const* detour, bool direct) {
+            auto fast = direct && environment.direct_options
+                ? environment.direct_options->tcp_fast_open.value_or(false) : borrowed->fast_open;
+            return detour ? init_worker(*borrowed, Mode::layered, environment, detour, direct)
+                          : init_worker(*borrowed, fast ? Mode::fast_open : Mode::physical, environment, nullptr, direct);
+        };
+        factory.stop_context = [borrowed](corosio::io_context& context) noexcept { stop(*borrowed, context); };
+        factory.reap_context = [borrowed](corosio::io_context& context) noexcept { reap(*borrowed, context); };
+        factory.quiesced_context = [borrowed](corosio::io_context& context) noexcept { return drained(*borrowed, context); };
+        factory.finish_context = [borrowed](corosio::io_context& context) noexcept { finish(*borrowed, context); };
+        return factory;
+    }
 }

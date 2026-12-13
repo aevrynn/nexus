@@ -162,11 +162,6 @@ export namespace masque {
         // Host registrations must carry this generation-bearing handle.
         // Revalidate it after readiness; descriptor reuse alone is not identity.
         auto socket_handle(UdpHandle handle) noexcept -> std::optional<int> {return owner_.native_handle(handle);}
-#ifdef NEXUS_TEST_MASQUE_HOST_LIFETIME
-        auto close_for_test(UdpHandle handle) noexcept -> void {
-            for(auto& state:states_)if(state && state->handle==handle){revoke(*state,0x10c);(void)application_.flush_pending();return;}
-        }
-#endif
         auto stream_capacity() const noexcept -> std::size_t {return Streams;}
         auto changed() noexcept -> void {static_assert(noexcept(policy_.changed()));policy_.changed();}
         auto pending(std::size_t slot) -> std::optional<Route> {

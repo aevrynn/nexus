@@ -10,13 +10,6 @@ import platform.worker_affinity;
 import corosio;
 import :tcp_listener_helpers;
 
-#ifdef NEXUS_TEST_START_THROW
-extern "C" void nexus_test_start_throw();
-#endif
-#ifdef NEXUS_TEST_ROOT_LAUNCH
-extern "C" void nexus_test_root_launch(unsigned);
-extern "C" std::pmr::memory_resource* nexus_test_root_resource();
-#endif
 namespace relay {
     using namespace tcp_listener_detail;
     using namespace std::chrono_literals;
@@ -85,16 +78,7 @@ namespace relay {
         auto session = std::make_unique<Session>(context); session->client = std::move(accepted);
         tune_accepted_tcp_low_latency(session->client.native_handle());
         session->udp_advertise = udp_advertise; attach_session(*session, std::move(*lease));
-#ifdef NEXUS_TEST_ROOT_LAUNCH
-        nexus_test_root_launch(0);
-#endif
-        auto launch = [&]() -> capy::task<> {
-#ifdef NEXUS_TEST_ROOT_LAUNCH
-            struct RestoreFrameAllocator { std::pmr::memory_resource* previous; ~RestoreFrameAllocator() { capy::set_current_frame_allocator(previous); } } restore{capy::get_current_frame_allocator()};
-            nexus_test_root_launch(1);
-#endif
-            return serve_session(std::move(session));
-        };
+        auto launch = [&]() -> capy::task<> { return serve_session(std::move(session)); };
         bool custom_inbound = false;
 #ifdef NEXUS_ENABLE_SNELL
         custom_inbound |= inbound_type == Inbound::snell;
@@ -118,11 +102,7 @@ namespace relay {
         custom_inbound |= inbound_type == Inbound::naive || (inbound_type == Inbound::http && http_modern_tcp_enabled);
 #endif
         if (custom_inbound) { capy::run_async(context.get_executor(), [] {}, session_error(*session))(launch()); return; }
-#ifdef NEXUS_TEST_ROOT_LAUNCH
-        capy::run_async(context.get_executor(), session->stop.get_token(), nexus_test_root_resource(), [] {}, session_error(*session))(launch());
-#else
         capy::run_async(context.get_executor(), session->stop.get_token(), [] {}, session_error(*session))(launch());
-#endif
     }
 
     auto Server::accept_loop() -> capy::task<> {
@@ -316,9 +296,6 @@ namespace relay {
         this->running = true; publish_detour(true);
         sessions.reserve(64);
         try {
-#ifdef NEXUS_TEST_START_THROW
-            nexus_test_start_throw();
-#endif
             launch_accept_loop();
         } catch (...) {
             this->running=false; publish_detour(false); accepting=false; accept_task_active=false; close_listener(); throw;
