@@ -15,7 +15,6 @@ net-core = { path = "../core" }
 
 [features]
 dns-response = { defines = ["NEXUS_DNS_RESPONSE"], sources = ["response_coordinator.cpp"] }
-test-inspect = { defines = ["NEXUS_TEST_DNS_GROUP_INSPECT"] }
 
 [build]
 sources = [
@@ -27,17 +26,3 @@ sources = [
 
 [targets.dns-group-core]
 kind = "lib"
-
-[targets.shared-capacity-test]
-kind = "bin"
-main = "../../../tests/dns/group_shared_capacity_test.cpp"
-required_features = ["test-inspect"]
-
-[targets.shared-capacity-stress-test]
-kind = "bin"
-main = "../../../tests/dns/group_shared_capacity_stress_test.cpp"
-required_features = ["test-inspect"]
-
-[targets.coordinator-module-test]
-kind = "bin"
-main = "../../../tests/dns/group_coordinator_module_test.cpp"

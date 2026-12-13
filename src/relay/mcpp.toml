@@ -46,7 +46,7 @@ dns-group-core = { path = "../net/dns-shared" }
 [features]
 default = ["request-standard"]
 hy2-inbound = { implies = ["protocols/hysteria2-listener", "protocols/stream-datagrams"], sources = ["hysteria2_masquerade.cppm", "hysteria2_business.cppm", "hysteria2_business.cpp", "hysteria2_host.cppm", "hysteria2_host.cpp"] }
-snell-outbound = { implies = ["protocols/snell"], defines = ["NEXUS_ENABLE_SNELL"], sources = ["snell_common.cppm", "snell.cpp", "snell_v6.cpp", "snell_inbound.cpp", "snell_v6_inbound.cpp"] }
+snell-outbound = { implies = ["protocols/snell"], defines = ["NEXUS_ENABLE_SNELL"], sources = ["snell_common.cppm", "snell_outbound_core.cppm", "snell_inbound_core.cppm", "snell.cpp", "snell_v6.cpp", "snell_inbound.cpp", "snell_v6_inbound.cpp"] }
 hy2-outbound = { implies = ["quic-ech", "protocols/hysteria2-client"], defines = ["NEXUS_ENABLE_HY2_CLIENT"], sources = ["hysteria2_outbound_pool.cppm", "hysteria2_outbound.cpp"] }
 shadowtls = { implies = ["protocols/shadowtls-runtime"], defines = ["NEXUS_ENABLE_SHADOWTLS"], sources = ["shadowtls.cpp", "shadowtls_inbound.cpp"] }
 tuic-outbound = { implies = ["quic-ech", "protocols/tuic-client", "protocols/stream-datagrams", "protocols/packet-stream-socket"], defines = ["NEXUS_ENABLE_TUIC"], sources = ["tuic.cpp"] }
@@ -70,9 +70,6 @@ tproxy-udp = { implies = ["protocols/stream-datagrams"], defines = ["NEXUS_TPROX
 http-connect-tls = { implies = ["quic-ech", "net-core/tls"], sources = ["tcp_proxy_tls.cpp", "!tcp_proxy.cpp", "probe_h2_tls.cpp", "!probe_h2.cpp"] }
 request-standard = { sources = ["request_backend_default.cppm"] }
 fakeip = { implies = ["dns/fakeip"], defines = ["NEXUS_ENABLE_FAKEIP"], sources = ["request_backend_fakeip.cppm", "!request_backend_default.cppm"] }
-test-fakeip = { implies = ["fakeip", "dns/test-fakeip"], defines = ["NEXUS_TEST_FAKEIP"] }
-test-fakeip-lifetime = { implies = ["test-fakeip"], sources = ["../../tests/proxy_fakeip_lifetime_impl.cpp"] }
-test-fakeip-abandon = { implies = ["test-fakeip"], defines = ["NEXUS_TEST_FAKEIP_ABANDON"] }
 io-uring = ["net-core/io-uring", "platform/io-uring"]
 h2mux = { implies = ["net-core/h2mux"], defines = ["NEXUS_ENABLE_H2MUX"], sources = ["mux_h2_outbound.cpp"] }
 mux-inbound = { implies = ["protocols/stream-datagrams", "h2mux"], sources = ["mux_inbound.cppm"] }
@@ -82,33 +79,12 @@ grpc-vless-outbound = { implies = ["vless-outbound", "grpc-pool", "net-core/grpc
 grpc-vless = { implies = ["grpc-vless-outbound", "vless"], sources = ["grpc_vless_inbound.cpp"] }
 xhttp-vless-outbound = { implies = ["vless-outbound", "net-core/http2-client", "net-core/http3-client-profile", "net-core/http3-datagram", "net-core/quic-shared-port", "net-core/quic-native-memory"], defines = ["NEXUS_ENABLE_XHTTP_VLESS"], sources = ["xhttp_http1.cppm", "xhttp_http3_streams.cppm", "xhttp_http3_channel.cppm", "xhttp_http1_dial.cppm", "xhttp_http1_client.cppm", "xhttp_http2_client.cppm", "xhttp_http3_client.cppm", "xhttp_carrier.cppm", "xhttp_http2_pool.cppm", "xhttp_stream_client.cppm", "xhttp_vless.cpp", "xhttp_vless_inbound_disabled.cpp"] }
 xhttp-vless = { implies = ["xhttp-vless-outbound", "vless", "net-core/http2-server", "net-core/quic-tls-server", "net-core/quic-retry"], sources = ["xhttp_inbound_types.cppm", "xhttp_http1_ingress.cppm", "xhttp_http2_server.cppm", "xhttp_http3_server.cppm", "xhttp_http3_listener.cppm", "xhttp_vless_inbound.cpp", "!xhttp_vless_inbound_disabled.cpp"] }
-test-grpc-runtime = { implies = ["grpc-vless"], sources = ["../../tests/grpc_runtime_impl.cpp"] }
-test-grpc-startup = { implies = ["test-grpc-runtime"], sources = ["../../tests/grpc_startup_impl.cpp"] }
-test-grpc-lifecycle = { implies = ["test-grpc-runtime"], sources = ["../../tests/grpc_lifecycle_impl.cpp"] }
 trojan-outbound = { implies = ["quic-ech", "transport-helpers", "grpc-pool", "protocols/trojan"], defines = ["NEXUS_ENABLE_TROJAN"], sources = ["trojan_grpc.cppm", "trojan.cpp", "trojan_inbound_disabled.cpp"] }
 trojan = { implies = ["trojan-outbound", "mux-inbound"], sources = ["trojan_inbound_common.cppm", "trojan_inbound_common.cpp", "trojan_inbound_grpc.cpp", "trojan_fallback.cppm", "trojan_inbound.cpp", "!trojan_inbound_disabled.cpp"] }
 anytls-outbound = { implies = ["quic-ech", "transport-helpers", "grpc-pool", "protocols/anytls"], defines = ["NEXUS_ENABLE_ANYTLS"], sources = ["anytls_grpc.cppm", "anytls.cpp", "anytls_inbound_disabled.cpp"] }
 anytls = { implies = ["anytls-outbound"], sources = ["anytls_inbound.cpp", "!anytls_inbound_disabled.cpp"] }
 ss2022-outbound = { implies = ["protocols/ss2022-client", "protocols/packet-stream-socket"], defines = ["NEXUS_ENABLE_SS2022"], sources = ["shadowsocks_native.cppm", "shadowsocks.cpp", "shadowsocks_inbound_disabled.cpp"] }
 ss2022 = { implies = ["ss2022-outbound", "protocols/ss2022", "mux-inbound"], sources = ["shadowsocks_inbound.cpp", "!shadowsocks_inbound_disabled.cpp"] }
-test-dns-lifetime = { implies = ["dns/test-dns-lifetime"], defines = ["NEXUS_TEST_DNS_LIFETIME"], sources = ["../../tests/proxy_dns_lifetime_impl.cpp"] }
-test-dns-owner = { defines = ["NEXUS_TEST_DNS_OWNER"] }
-# The low-level client adds an implementation unit to relay. It and the
-# write gate are compiled only in explicitly selected integration test graphs.
-test-uot-fixture = { implies = ["ss2022"], sources = ["../../tests/proxy_uot_fixture_impl.cpp"] }
-test-xudp-fixture = { implies = ["vless"], sources = ["../../tests/proxy_xudp_fixture_impl.cpp"] }
-test-chain-deadline = { implies = ["ss2022", "vless"], sources = ["../../tests/proxy_chain_deadline_impl.cpp", "../../tests/proxy_chain_ss_impl.cpp", "../../tests/proxy_chain_vless_impl.cpp"] }
-test-detour-factory = { implies = ["ss2022", "vless"], sources = ["../../tests/proxy_detour_factory_impl.cpp"] }
-test-vless-relay-throw = { implies = ["vless"], defines = ["NEXUS_TEST_VLESS_RELAY_THROW"] }
-test-vless-abandon = { implies = ["vless"], defines = ["NEXUS_TEST_VLESS_ABANDON"] }
-test-ss-abandon = { implies = ["ss2022"], defines = ["NEXUS_TEST_SS_ABANDON"] }
-test-tunnel-profile = { implies = ["vless", "ss2022"], defines = ["NEXUS_TEST_TUNNEL_PROFILE"] }
-test-ss-tunnel-profile = { implies = ["test-tunnel-profile"], sources = ["../../tests/proxy_ss_tunnel_profile_impl.cpp"] }
-test-root-launch = { defines = ["NEXUS_TEST_ROOT_LAUNCH"] }
-test-vless-profile-lifetime = { implies = ["vless"], defines = ["NEXUS_TEST_VLESS_PROFILE_LIFETIME"] }
-test-start-throw = { defines = ["NEXUS_TEST_START_THROW"] }
-test-session-throw = { defines = ["NEXUS_TEST_SESSION_THROW"] }
-test-source-route = { defines = ["NEXUS_TEST_SOURCE_ROUTE"] }
 sni-demux = { sources = ["sni_demux.cppm", "sni_demux.cpp"] }
 reverse-tunnel = { sources = ["reverse_tunnel.cppm", "reverse_tunnel.cpp"] }
 tor = { defines = ["NEXUS_ENABLE_TOR"], sources = ["tor_outbound.cppm", "tor_outbound.cpp", "tor_tunnel.cpp"] }
@@ -142,7 +118,7 @@ sources = [
 sources = ["unix_readiness_posix.cppm", "relay_platform_posix.cpp", "unix_listener.cpp"]
 
 [target.'cfg(os = "windows")'.build]
-sources = ["unix_readiness_windows.cppm", "relay_platform_windows.cpp", "socket_uid_windows.cpp", "unix_listener_stub.cpp"]
+sources = ["unix_readiness_windows.cppm", "relay_platform_windows.cpp", "unix_listener_stub.cpp"]
 
 [target.'cfg(os = "linux")'.build]
 sources = [
@@ -151,79 +127,14 @@ sources = [
 ]
 
 [target.'cfg(all(not(os = "linux"), not(os = "windows")))'.build]
-sources = ["socket_uid_posix.cpp", "relay_platform_posix_other.cpp", "unix_listener_posix.cpp"]
+sources = ["relay_platform_posix_other.cpp", "unix_listener_posix.cpp"]
 
 [target.'cfg(not(os = "linux"))'.build]
 sources = [
-    "session_splice_stub.cpp", "process_owner_stub.cpp",
+    "session_splice_stub.cpp", "socket_uid_other.cpp", "process_owner_stub.cpp",
     "!tproxy_reply_cache.cppm", "!tproxy_reply_cache_linux.cpp", "!tproxy_udp_linux.cpp",
     "!endpoints/host_dns_types.cppm", "!endpoints/resolved_dns.cppm",
 ]
 
 [targets.relay-runtime]
 kind = "lib"
-
-[targets.dns-lifetime-fault]
-kind = "bin"
-main = "../../tests/proxy_dns_lifetime.cpp"
-required_features = ["test-dns-lifetime"]
-
-[targets.dns-owner-fault]
-kind = "bin"
-main = "../../tests/proxy_dns_owner.cpp"
-required_features = ["test-dns-owner"]
-
-[targets.borrowed-state-fault]
-kind = "bin"
-main = "../../tests/proxy_borrowed_state.cpp"
-required_features = ["test-dns-owner"]
-
-[targets.launch-throw-fault]
-kind = "bin"
-main = "../../tests/proxy_launch_throw.cpp"
-required_features = ["test-start-throw"]
-
-[targets.session-throw-fault]
-kind = "bin"
-main = "../../tests/proxy_session_throw.cpp"
-required_features = ["test-session-throw"]
-
-[targets.ss-feature-api]
-kind = "bin"
-main = "../../tests/proxy_feature_api.cpp"
-required_features = ["ss2022"]
-
-[targets.shadowsocks-proxy-fixture]
-kind = "bin"
-main = "../../tests/shadowsocks_proxy_fixture.cpp"
-required_features = ["ss2022"]
-
-[targets.shadowsocks-inbound-fixture]
-kind = "bin"
-main = "../../tests/shadowsocks_inbound_proxy_fixture.cpp"
-required_features = ["ss2022"]
-
-[targets.nexus-shadowsocks-replay-wire]
-kind = "bin"
-main = "../../tests/shadowsocks_replay_wire.cpp"
-required_features = ["ss2022"]
-
-[targets.uot-proxy-fixture]
-kind = "bin"
-main = "../../tests/uot_proxy_server_fixture.cpp"
-required_features = ["ss2022"]
-
-[targets.nexus-uot-fault-server]
-kind = "bin"
-main = "../../tests/uot_fault_server.cpp"
-required_features = ["test-uot-fixture"]
-
-[targets.nexus-proxy-xudp-fixture]
-kind = "bin"
-main = "../../tests/proxy_xudp_fixture.cpp"
-required_features = ["test-xudp-fixture"]
-
-[targets.mixed-outbounds-fixture]
-kind = "bin"
-main = "../../tests/proxy_mixed_outbounds.cpp"
-required_features = ["ss2022", "vless"]

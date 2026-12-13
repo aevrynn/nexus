@@ -65,14 +65,9 @@ masque-session = ["nexus/masque-session", "masque-core", "http3-core", "quic-tra
 masque-server = ["nexus/masque-server", "masque-session"]
 masque-cli = ["nexus/masque-cli", "masque-host"]
 masque-host = ["nexus/masque-host", "masque-server", "quic-shared-port", "quic-tls", "quic-retry"]
-test-masque-listener-start = ["nexus/test-masque-listener-start", "masque-host"]
-test-masque-host-lifetime = ["nexus/test-masque-host-lifetime", "masque-host"]
 grpc = ["nexus/grpc"]
 grpc-vless = ["nexus/grpc-vless", "grpc", "vless"]
 xhttp-vless = ["nexus/xhttp-vless", "vless"]
-test-grpc-runtime = ["nexus/test-grpc-runtime", "grpc-vless"]
-test-grpc-startup = ["nexus/test-grpc-startup", "grpc-vless"]
-test-grpc-lifecycle = ["nexus/test-grpc-lifecycle", "grpc-vless"]
 quic-retry = ["nexus/quic-retry", "crypto-primitives"]
 hysteria2-listener = ["nexus/hysteria2-listener", "crypto-primitives"]
 snell = ["nexus/snell", "snell-core"]
@@ -134,7 +129,6 @@ tuic-client = ["nexus/tuic-client"]
 masque-ip-endpoint = ["nexus/masque-ip-endpoint"]
 wireguard-outbound = ["nexus/wireguard-outbound"]
 naive-client = ["nexus/naive-client"]
-test-source-route = ["nexus/test-source-route"]
 test-http3-fixture = { implies = ["http3-core", "hysteria2-core", "quic-tls"], sources = ["../support/quic_tls_link.cppm", "../support/http3_link.cppm"] }
 test-datagram-fixture = { implies = ["datagram-driver", "test-http3-fixture"], sources = ["../support/quic_datagram_link.cppm"] }
 test-hy2-production = { implies = ["test-hy2-retry-fixture", "hysteria2-listener"], sources = ["../support/hy2_production_resource_link.cppm", "../support/hy2_production_resource_link.cpp"] }

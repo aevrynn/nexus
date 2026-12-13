@@ -214,5 +214,4 @@ sources = [
 sources = [
     "!proxy/vless/xudp/server_activity_wait_linux.cppm", "!proxy/vless/xudp/server_activity_wait_linux.cpp",
     "!vpn/tailscale/netlink_worker_linux.cpp",
-    "!vpn/wireguard/packet_link.cppm", "!vpn/wireguard/tun.cppm",
 ]
