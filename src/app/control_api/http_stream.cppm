@@ -423,6 +423,8 @@ export namespace control_api::http_detail {
             if (e.peers) out += std::format(",\"peers\":{}", *e.peers);
             if (!e.addresses.empty()) out += std::format(",\"addresses\":{}", render_string_array_json(e.addresses));
             if (!e.detail.empty()) out += std::format(",\"detail\":{}", json_escape(e.detail));
+            if (e.needs_login) out += ",\"needs_login\":true";
+            if (!e.auth_url.empty()) out += std::format(",\"auth_url\":{}", json_escape(e.auth_url));
             out.push_back('}');
         }
         out.push_back(']');

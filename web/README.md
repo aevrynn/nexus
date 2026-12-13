@@ -1,6 +1,6 @@
 # Nexus Web Console
 
-Lightweight control-plane dashboard built with **pnpm + TypeScript 7 + Vite 8 + Lit** (native History API routing, zero runtime router bloat).
+Lightweight control-plane dashboard built with **pnpm + TypeScript 7 + Vite 8 + Lit + `@elelcode/lit-router`** (Navigation API + URLPattern + View Transitions API).
 Static build artifacts (`web/dist/`) can be embedded directly into the Nexus Core binary (enabled explicitly via `dashboard-root="embedded"`) or served from a custom directory via `control dashboard-root="/abs/path"` with zero runtime Node dependency.
 
 ## Features

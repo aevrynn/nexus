@@ -364,6 +364,7 @@ export namespace provider {
 
     struct AndroidHostConfig {
         std::string protect_socket_path;
+        std::string dns_bridge_socket_path;
         std::string dns_listen;
     };
 

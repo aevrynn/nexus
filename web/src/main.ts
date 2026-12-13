@@ -1,5 +1,7 @@
-import { LitElement, html, nothing } from 'lit';
+import { LitElement, html } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import '@elelcode/lit-router';
+import { Router, routerLink, type RouteDefinition, type RouterChangeDetail } from '@elelcode/lit-router';
 import { formatRate, paletteShortcutLabel, type ThemePreference } from './api.ts';
 import './auth-modal.ts';
 import './components/command-palette.ts';
@@ -51,9 +53,24 @@ function normalizeRoutePath(pathname: string): string {
   return NAV_ITEMS.some((item) => item.path === clean) ? clean : '/';
 }
 
+const ROUTES: RouteDefinition[] = [
+  { id: 'overview', path: '', component: 'nexus-overview-page', title: () => `${t('nav.overview')} · Nexus` },
+  { id: 'outbounds', path: 'outbounds', component: 'nexus-outbounds-page', title: () => `${t('nav.outbounds')} · Nexus` },
+  { id: 'connections', path: 'connections', component: 'nexus-connections-page', title: () => `${t('nav.connections')} · Nexus` },
+  { id: 'routing', path: 'routing', component: 'nexus-rules-services-page', title: () => `${t('nav.rules')} · Nexus` },
+  { id: 'dns', path: 'dns', component: 'nexus-dns-page', title: () => `${t('nav.dns')} · Nexus` },
+  { id: 'logs', path: 'logs', component: 'nexus-logs-page', title: () => `${t('nav.logs')} · Nexus` },
+  { id: 'diagnostics', path: 'diagnostics', component: 'nexus-diagnostics-page', title: () => `${t('nav.diagnostics')} · Nexus` },
+  { path: 'services', guard: () => ({ to: '/routing', replace: true }) },
+  { path: 'rules', guard: () => ({ to: '/routing', replace: true }) },
+  { path: '*', guard: () => ({ to: '/', replace: true }) },
+];
+
 @customElement('nexus-app')
 export class NexusApp extends LitElement {
   static styles = [themeVarsCss, sharedStyles, runtimeHealthStyles, shellStyles];
+
+  private readonly router = new Router({ routes: ROUTES, autoStart: false });
 
   @state() private routePath = normalizeRoutePath(window.location.pathname);
   @state() private authModalOpen = false;
@@ -69,6 +86,9 @@ export class NexusApp extends LitElement {
     super.connectedCallback();
     appStore.start();
     this.syncHostTheme();
+    this.router.addEventListener('route-change', this.handleRouteChange);
+    this.router.start();
+    this.routePath = normalizeRoutePath(this.router.current.pathname);
     this.syncTitle();
     this.unsubs.push(
       appStore.subscribe(() => {
@@ -99,7 +119,6 @@ export class NexusApp extends LitElement {
       }),
     );
     window.addEventListener('keydown', this.handleKeydown);
-    window.addEventListener('popstate', this.handlePopState);
   }
 
   disconnectedCallback(): void {
@@ -109,7 +128,8 @@ export class NexusApp extends LitElement {
       this.toastTimer = null;
     }
     window.removeEventListener('keydown', this.handleKeydown);
-    window.removeEventListener('popstate', this.handlePopState);
+    this.router.removeEventListener('route-change', this.handleRouteChange);
+    this.router.stop();
     for (const u of this.unsubs) u();
     this.unsubs = [];
     appStore.stop();
@@ -124,21 +144,15 @@ export class NexusApp extends LitElement {
     document.title = `${t(cur.labelKey)} · Nexus`;
   }
 
-  private handlePopState = (): void => {
-    this.routePath = normalizeRoutePath(window.location.pathname);
+  private handleRouteChange = (ev: CustomEvent<RouterChangeDetail>): void => {
+    this.routePath = normalizeRoutePath(ev.detail.pathname);
     this.syncTitle();
   };
 
-  private navigate(path: string, ev?: MouseEvent): void {
-    if (ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0)) {
-      return;
-    }
-    ev?.preventDefault();
+  private navigate(path: string): void {
     const target = normalizeRoutePath(path);
     if (target !== this.routePath) {
-      window.history.pushState(null, '', target);
-      this.routePath = target;
-      this.syncTitle();
+      this.router.push(target);
     }
   }
 
@@ -161,7 +175,8 @@ export class NexusApp extends LitElement {
   }
 
   private focusActiveSearch(): void {
-    const page = this.shadowRoot?.querySelector<HTMLElement>('[data-active-page]');
+    const view = this.shadowRoot?.querySelector('router-view');
+    const page = view?.shadowRoot?.querySelector<HTMLElement>('.viewport > *');
     const input = page?.shadowRoot?.querySelector<HTMLInputElement>('[data-search-input]');
     if (input) {
       input.focus();
@@ -210,25 +225,6 @@ export class NexusApp extends LitElement {
     }
   };
 
-  private renderPage() {
-    switch (this.routePath) {
-      case '/outbounds':
-        return html`<nexus-outbounds-page data-active-page></nexus-outbounds-page>`;
-      case '/connections':
-        return html`<nexus-connections-page data-active-page></nexus-connections-page>`;
-      case '/routing':
-        return html`<nexus-rules-services-page data-active-page></nexus-rules-services-page>`;
-      case '/dns':
-        return html`<nexus-dns-page data-active-page></nexus-dns-page>`;
-      case '/logs':
-        return html`<nexus-logs-page data-active-page></nexus-logs-page>`;
-      case '/diagnostics':
-        return html`<nexus-diagnostics-page data-active-page></nexus-diagnostics-page>`;
-      default:
-        return html`<nexus-overview-page data-active-page></nexus-overview-page>`;
-    }
-  }
-
   render() {
     const st = appStore.streamState;
     const connected = st === 'live' || st === 'polling';
@@ -242,6 +238,7 @@ export class NexusApp extends LitElement {
       <a
         class="skip-link"
         href="#main"
+        data-router-ignore
         @click=${(e: MouseEvent) => {
           e.preventDefault();
           this.shadowRoot?.querySelector<HTMLElement>('#main')?.focus();
@@ -321,20 +318,20 @@ export class NexusApp extends LitElement {
           </button>
 
           <nav aria-label=${t('nav.mainLabel')}>
-            ${NAV_ITEMS.map((item) => {
-              const active = this.routePath === item.path;
-              return html`
+            ${NAV_ITEMS.map(
+              (item) => html`
                 <a
-                  href=${item.path}
-                  class=${active ? 'active' : ''}
-                  aria-current=${active ? 'page' : nothing}
+                  ${routerLink(this.router, item.path, {
+                    exact: item.path === '/',
+                    activeClass: 'active',
+                    ariaCurrent: 'page',
+                  })}
                   title="${t(item.labelKey)} (${item.key})"
-                  @click=${(e: MouseEvent) => this.navigate(item.path, e)}
                 >
                   ${item.icon()}<span>${t(item.labelKey)}</span>
                 </a>
-              `;
-            })}
+              `,
+            )}
           </nav>
 
           <div class="sidebar-foot">
@@ -420,7 +417,7 @@ export class NexusApp extends LitElement {
                 </div>
               `
             : ''}
-          ${this.renderPage()}
+          <router-view .router=${this.router}></router-view>
         </main>
       </div>
 

@@ -63,7 +63,10 @@ namespace provider::ws_detail {
         auto emit_dns_server_node(ComposeContext& ctx, std::ostringstream& os, std::string_view name,
                                   ParsedDnsServer srv, std::string_view detour, std::string_view bootstrap_name) -> void {
             if (srv.type == "local" || srv.type == "dhcp" || srv.type == "mdns") {
-                os << "    server " << kdl_quote(name) << " type=" << kdl_quote(srv.type) << '\n';
+                os << "    server " << kdl_quote(name) << " type=" << kdl_quote(srv.type);
+                if (srv.type == "local" && ctx.host.platform == "android" && !ctx.host.android.dns_bridge_socket_path.empty())
+                    os << " bridge-socket=" << kdl_quote(ctx.host.android.dns_bridge_socket_path);
+                os << '\n';
                 return;
             }
             if (!detour.empty() && detour != "direct" && !ctx.datagram_capable_tags.contains(std::string(detour))) {

@@ -25,6 +25,8 @@ namespace cli {
         -> std::expected<dns::detail::ProtectedQuery,std::string>;
     auto prepare_mdns_transport(config::DnsServer const&)
         -> std::expected<dns::detail::ProtectedQuery,std::string>;
+    auto prepare_local_bridge_dns_transport(config::DnsServer const&)
+        -> std::expected<dns::detail::ProtectedQuery,std::string>;
     auto bind_mdns_ipv4_interface(std::uintptr_t native_socket, std::string const& iface) noexcept -> bool;
     auto prepare_proxy_plain_dns(bool tcp,std::size_t outbound,dns::detail::TransportSnapshotRef,
         std::weak_ptr<relay::SharedOutbounds const> outbounds = {},bool require_outbounds = false)

@@ -67,7 +67,7 @@ export namespace packet {
         };
     }
     inline constexpr std::size_t max_tun_excludes=65536;
-    struct TunDefaultOptions { std::uint32_t capture_table=60000,bypass_table=60001,priority=10000,mark=0x6e780001; std::optional<platform::RoutingMarkFilter> include_mark, exclude_mark; std::uint32_t route_table=60002; bool dynamic_route_table=false; std::uint32_t mark_mask=0xffffffffU; };
+    struct TunDefaultOptions { std::uint32_t capture_table=60000,bypass_table=60001,priority=10000,mark=0x6e780001; std::optional<platform::RoutingMarkFilter> include_mark, exclude_mark; std::uint32_t route_table=60002; bool dynamic_route_table=false; std::uint32_t mark_mask=0xffffffffU; bool block_disabled_family=false; };
     enum class TunPolicyError { configuration,state,conflict,unsupported,netlink,ownership,readback,drift };
     struct TunPolicyFailure { TunPolicyError code; std::optional<platform::netlink::Failure> netlink; };
     struct TunPolicyCleanup {std::size_t removed=0,preserved=0,uncertain=0,settings_restored=0,settings_preserved=0;bool descriptors_closed=false;};
@@ -78,7 +78,7 @@ export namespace packet {
         tun_policy_detail::SmallList<Entry<Route>,66> routes_; tun_policy_detail::SmallList<Entry<Rule>,160> rules_;
         std::unordered_map<tun_policy_detail::RouteKey,std::size_t,tun_policy_detail::RouteKeyHash> route_index_;
         containers::inplace_vector<TunAddress,32> local_destinations_;
-        std::array<bool,2> enabled_{}; std::array<std::optional<std::array<std::uint8_t,16>>,2> tun_source_{};
+        std::array<bool,2> enabled_{}, blocked_{}; std::array<std::optional<std::array<std::uint8_t,16>>,2> tun_source_{};
         std::uint32_t capture_priority_=0,last_priority_=0; std::int32_t index_=0;
         bool starting_=false,started_=false,stopped_=false,drift_=false,uncertain_=false,watch_local_=false,use_route_table_=false,route_index_valid_=false;
         struct Pending {std::uint16_t type=0;std::uint32_t sequence=0;bool seen=false;};
@@ -236,13 +236,14 @@ export namespace packet {
             namespace d=tun_policy_detail;
             for(std::size_t i=0;i<network.address_count;++i) { auto idx=network.addresses[i].family==4?0:1; enabled_[idx]=true; if (!tun_source_[idx]) tun_source_[idx]=network.addresses[i].bytes; }
             for (auto const& prefix : excludes) if (!d::valid_policy_prefix(prefix,false) || !enabled_[prefix.family==4 ? 0 : 1]) return fail(TunPolicyError::configuration);
-            for(std::uint8_t family:{4,6}) if(enabled_[family==4?0:1]) {
+            for(std::uint8_t family:{4,6}) {
+                bool const active = enabled_[family==4?0:1]; if (!active && !options_.block_disabled_family) continue;
                 auto scanned=rules(family,deadline,[&](Rule const& rule)->std::expected<void,d::n::Failure> {
                     bool local=rule.priority==0 && rule.table==d::a::RT_TABLE_LOCAL && rule.action==d::a::FR_ACT_TO_TBL && !rule.destination && !rule.complex && !rule.flags && !rule.mask && !rule.mark && !rule.ip_protocol && !rule.destination_ports && !rule.uid_range && !rule.iifname;
-                    if((rule.priority<=last_priority_ && !local) || ((rule.mask&options_.mark_mask) && ((rule.mark^options_.mark)&rule.mask&options_.mark_mask)==0) || owns_table(rule.table)) return d::n::fail(d::n::Error::configuration);
-                    return {};
+                    return ((rule.priority<=last_priority_ && !local) || ((rule.mask&options_.mark_mask) && ((rule.mark^options_.mark)&rule.mask&options_.mark_mask)==0) || owns_table(rule.table)) ? d::n::fail(d::n::Error::configuration) : std::expected<void,d::n::Failure>{};
                 });
-                if(!scanned) return scanned.error().code==d::n::Error::configuration ? fail(TunPolicyError::conflict) : failure(scanned.error());
+                if(!scanned) { if (!active && (scanned.error().system==std::errc::address_family_not_supported || scanned.error().system==std::errc::operation_not_supported)) continue; return scanned.error().code==d::n::Error::configuration ? fail(TunPolicyError::conflict) : failure(scanned.error()); }
+                if (!active) { blocked_[family==4?0:1]=true; continue; }
                 TunPolicyError rejected=TunPolicyError::conflict;
                 scanned=d::t::View(socket_,index_,deadline).template routes<Route>(family,[&](Route route)->std::expected<void,d::n::Failure> {
                     if(owns_table(route.table))return d::n::fail(d::n::Error::configuration);
@@ -310,6 +311,7 @@ export namespace packet {
                     for (auto const& ifn : std::span(redirect.include_interfaces).first(redirect.include_if_count)) emit_capture(std::nullopt,ifn);
                 }
             }
+            for(std::uint8_t family:{4,6}) if (blocked_[family==4?0:1]) rules_.push_back({Rule{.family=family,.action=d::a::FR_ACT_UNREACHABLE,.protocol=d::a::RTPROT_STATIC,.table=0,.priority=capture_priority_,.mark=options_.mark,.mask=options_.mark_mask,.flags=d::a::FIB_RULE_INVERT}});
             if (use_route_table_) { build_route_table_entries(excludes,includes,[&](Route r){routes_.push_back({std::move(r)});}); rebuild_route_index(); }
             auto observed=observe(); return !observed ? observed : drift_ ? std::expected<void,TunPolicyFailure>(fail(TunPolicyError::drift)) : std::expected<void,TunPolicyFailure>{};
         }

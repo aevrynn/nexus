@@ -51,7 +51,8 @@ export namespace http::detail {
             upstreams.reserve(config.servers.size());
             for (auto const& entry : config.servers) {
                 dns::MessageUpstream upstream{};
-                if (!entry.upstream) upstream.local = &local;
+                if (entry.kind != config::DnsServerKind::standard) { upstream.port = 53; upstream.endpoint = endpoint({127, 0, 0, 1}, false, 53); }
+                else if (!entry.upstream) upstream.local = &local;
                 else {
                     auto const& source = *entry.upstream;
                     upstream.tcp = source.tcp;

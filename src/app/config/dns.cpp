@@ -120,8 +120,16 @@ namespace config {
                     return error("invalid or duplicate DNS server name");
                 std::optional<DnsUpstream> upstream;
                 DnsServer server_entry{*name, std::nullopt};
-                if (*type=="local" && child.properties.size()==1) {
-                    // The existing system resolver is the local server.
+                if (*type=="local") {
+                    auto bridge=text_property(child,"bridge-socket");
+                    if (property(child,"bridge-socket") && (!bridge || !absolute_path(*bridge) || bridge->size()>=104 || bridge->contains('\0')))
+                        return error("DNS local bridge-socket requires a valid absolute socket path");
+                    if (child.properties.size() != 1u + unsigned(bool(bridge)))
+                        return error("invalid DNS local server properties");
+                    if (bridge) {
+                        server_entry.kind = DnsServerKind::local_bridge;
+                        server_entry.bridge_socket = *bridge;
+                    }
                 } else if (*type=="hosts") {
                     auto file=text_property(child,"file");
                     if (property(child,"file") && (!file || !absolute_path(*file)))

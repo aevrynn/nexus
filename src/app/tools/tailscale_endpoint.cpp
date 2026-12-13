@@ -156,9 +156,14 @@ namespace cli::tailscale_endpoint {
                 auto endpoints = advertised(device.mapping());
                 auto adv = parse_prefixes(config.advertise_routes);
                 app::Options options{effective_authority(), {node, auth_key, config.name, platform::host_os_name(), "Nexus", config.ephemeral, adv}, endpoints, generation};
-                options.registered = &registered; options.disco = device.discovery_key();
-                auto stop_fn = [this]() noexcept { return stopping(); };
-                if (auto result = co_await app::run(*ch, options, sink, budget, deadline, stop_fn); !result && !stopping()) {
+                options.registered = &registered; options.disco = device.discovery_key(); options.on_registration_ctx = this;
+                options.on_registration = [](void* c, cm::RegistrationState st, std::string_view url, std::string_view) {
+                    auto* s = static_cast<Runtime*>(c); if (!s->services) return;
+                    bool need = (st == cm::RegistrationState::pending || st == cm::RegistrationState::expired);
+                    s->services->set_auth_state(need, need ? std::string(url) : std::string{});
+                    if (need && !url.empty()) std::cerr << "Tailscale endpoint: interactive login required: " << url << "\n";
+                };
+                if (auto result = co_await app::run(*ch, options, sink, budget, deadline, [this]() noexcept { return stopping(); }); !result && !stopping()) {
                     if (result.error() == app::Error::register_denied) { std::cerr << "Tailscale endpoint: Control registration failed or was denied\n"; fatal = true; }
                     else if (result.error() == app::Error::map_policy) { std::cerr << "Tailscale endpoint: Control Map update could not be authorized\n"; fatal = true; }
                 }

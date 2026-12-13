@@ -66,6 +66,7 @@ export namespace boringssl {
     using ::ASN1_OCTET_STRING_set;
     using ::ASN1_STRING_get0_data;
     using ::ASN1_STRING_get_length;
+    using ::ASN1_TIME_to_posix;
     using ::BIGNUM;
     using ::BN_bin2bn;
     using ::BN_bn2bin;
@@ -244,15 +245,20 @@ export namespace boringssl {
     using ::X509_EXTENSION;
     using ::X509_EXTENSION_create_by_OBJ;
     using ::X509_EXTENSION_free;
+    using ::X509_EXTENSION_get_critical;
     using ::X509_EXTENSION_get_data;
     using ::X509_free;
+    using ::X509_get0_notBefore;
     using ::X509_get0_signature;
     using ::X509_get_ext;
+    using ::X509_get_ext_by_NID;
+    using ::X509_get_ext_by_OBJ;
     using ::X509_get_ext_count;
     using ::X509_get_key_usage;
     using ::X509_get_pubkey;
     using ::X509_verify_cert;
     using ::d2i_AutoPrivateKey;
+    using ::d2i_PUBKEY;
     using ::d2i_X509;
     using ::hmac_ctx_st;
     using ::evp_pkey_st;
@@ -271,6 +277,7 @@ export namespace boringssl {
     inline constexpr auto evp_pkey_ml_dsa_65 = EVP_PKEY_ML_DSA_65;
     inline constexpr auto evp_pkey_ml_dsa_87 = EVP_PKEY_ML_DSA_87;
     inline constexpr auto evp_pkey_rsa = EVP_PKEY_RSA;
+    inline constexpr auto nid_key_usage = NID_key_usage;
     inline constexpr auto nid_x9_62_prime256v1 = NID_X9_62_prime256v1;
     inline constexpr auto nid_secp384r1 = NID_secp384r1;
     inline constexpr auto nid_secp521r1 = NID_secp521r1;

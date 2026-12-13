@@ -88,7 +88,9 @@ namespace cli::run_detail {
             case config::EndpointKind::tailscale: {
                 auto const& t = std::get<config::TailscaleEndpoint>(ep.config);
                 auto ts = cli::tailscale_outbound::endpoint_status(ep.name);
-                item.state = !ts.registered ? "stopped" : (ts.control_connected ? "running" : "disconnected");
+                item.state = !ts.registered ? "stopped" : (ts.needs_login ? "needs_login" : (ts.control_connected ? "running" : "disconnected"));
+                item.needs_login = ts.needs_login;
+                item.auth_url = std::move(ts.auth_url);
                 auto base = t.hostname.empty() ? t.control_url : t.hostname;
                 item.detail = ts.home_derp ? std::format("{} derp={}", base, ts.home_derp) : std::move(base);
                 apply_system_status(item, ep.name);

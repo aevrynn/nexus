@@ -224,6 +224,7 @@ export namespace cli::tun_enabled {
                 request.policy.include_mark = cfg.include_routing_mark;
                 request.policy.exclude_mark = cfg.exclude_routing_mark;
                 request.policy.dynamic_route_table = !cfg.route_address_sets.empty() || !cfg.route_exclude_address_sets.empty();
+                request.policy.block_disabled_family = true;
                 if (auto ok = detail::collect_linux_route_cidrs(cfg, false, request.excludes, request.includes); !ok)
                     return std::unexpected(std::move(ok.error()));
             } else if (auto ok = detail::populate_non_strict_routes(cfg, nopts); !ok) {

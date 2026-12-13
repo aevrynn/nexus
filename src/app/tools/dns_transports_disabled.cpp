@@ -31,6 +31,7 @@ namespace cli {
         switch (server.kind) {
         case config::DnsServerKind::dhcp: return prepare_dhcp_dns_transport(server);
         case config::DnsServerKind::mdns: return prepare_mdns_transport(server);
+        case config::DnsServerKind::local_bridge: return prepare_local_bridge_dns_transport(server);
         case config::DnsServerKind::hosts:
             return std::unexpected("DNS hosts transport requires dns-tls build feature");
         case config::DnsServerKind::tailscale:

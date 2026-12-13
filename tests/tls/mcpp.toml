@@ -19,7 +19,7 @@ io-uring = ["net-core/io-uring"]
 sources = []
 
 [test]
-discover = ["byte_stream_adapter.cpp", "hello_auth.cpp", "pending_verifier.cpp", "server_negotiation.cpp", "client_handshake.cpp", "atomic_server_credential.cpp", "mtls_tls13.cpp", "mtls_tls12.cpp", "mtls_edge_cases.cpp"]
+discover = ["byte_stream_adapter.cpp", "hello_auth.cpp", "pending_verifier.cpp", "server_negotiation.cpp", "client_handshake.cpp", "atomic_server_credential.cpp", "mtls_tls13.cpp", "mtls_tls12.cpp", "mtls_edge_cases.cpp", "delegated_credentials.cpp"]
 
 [targets.tls-server-flight]
 kind = "bin"

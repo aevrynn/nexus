@@ -104,7 +104,7 @@ export namespace cli::rule_fetch_detail {
                 config.dns->final, int(config.dns->edns), config.dns->servers.size());
             for (auto const& s : config.dns->servers) {
                 raw += std::format("k={};", static_cast<unsigned>(s.kind));
-                push(s.name); push(s.hosts_file); push(s.interface_name);
+                push(s.name); push(s.hosts_file); push(s.interface_name); push(s.bridge_socket);
                 if (s.upstream) {
                     auto const& u = *s.upstream;
                     raw += std::format("v6={};p={};t={};r={};", int(u.ipv6), u.port, int(u.tcp),

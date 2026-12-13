@@ -31,8 +31,16 @@ export namespace tls {
             auth_.emplace(ClientAuth::resumed(keys_->hash,std::move(keys_->transcript),std::move(keys_->client_traffic),std::move(keys_->server_traffic)));
             state_=State::finished;return {};
         }
+        std::vector<std::uint16_t> dc_offered;
+        if (auto const* dc_ext = hello_.extension(34); dc_ext && dc_ext->data.size() >= 4 &&
+            ((std::size_t{dc_ext->data[0]} << 8) | dc_ext->data[1]) == dc_ext->data.size() - 2 &&
+            (dc_ext->data.size() - 2) % 2 == 0) {
+            dc_offered.reserve((dc_ext->data.size() - 2) / 2);
+            for (std::size_t i = 2; i < dc_ext->data.size(); i += 2)
+                dc_offered.push_back(static_cast<std::uint16_t>((std::uint16_t{dc_ext->data[i]} << 8) | dc_ext->data[i + 1]));
+        }
         auth_.emplace(keys_->hash,std::move(keys_->transcript),std::move(keys_->client_traffic),std::move(keys_->server_traffic),
-            hello_.extension(5)!=nullptr,hello_.extension(18)!=nullptr);
+            hello_.extension(5)!=nullptr,hello_.extension(18)!=nullptr,std::move(dc_offered));
         state_=State::certificate; return {};
         }
     public:

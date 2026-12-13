@@ -251,7 +251,7 @@ export namespace config {
     };
     struct DnsServer {
         std::string name; std::optional<DnsUpstream> upstream;
-        DnsServerKind kind=DnsServerKind::standard; std::string hosts_file, interface_name;
+        DnsServerKind kind=DnsServerKind::standard; std::string hosts_file, interface_name, bridge_socket;
         std::vector<DnsHostEntry> hosts_entries;
         std::string endpoint_tag;
         bool accept_default_resolvers = false, accept_search_domain = false;

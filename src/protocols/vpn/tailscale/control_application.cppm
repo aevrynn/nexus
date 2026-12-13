@@ -11,7 +11,7 @@ import capy;
 export namespace tailscale::control_application {
     namespace cm = control_messages;
     using Clock = std::chrono::steady_clock;
-    enum class Error { allocation, register_encoding, register_denied, endpoint_update, map_request,
+    enum class Error { allocation, register_encoding, register_denied, needs_login, endpoint_update, map_request,
                        map_stream, map_policy, timeout, ended };
 
     struct Options {
@@ -22,6 +22,8 @@ export namespace tailscale::control_application {
         std::chrono::seconds map_idle = std::chrono::seconds(90);
         bool* registered = nullptr;
         std::optional<cm::DiscoKey> disco;
+        void(*on_registration)(void*, cm::RegistrationState, std::string_view auth_url, std::string_view error) = nullptr;
+        void* on_registration_ctx = nullptr;
     };
 
     namespace detail {
@@ -160,7 +162,40 @@ export namespace tailscale::control_application {
                 if (is_stopping(stopping)) co_return std::unexpected(Error::ended);
                 if (!reply) co_return std::unexpected(Error::register_denied);
                 auto decision = cm::parse_register(reply->status, reply->body);
-                if (!decision || decision->state != cm::RegistrationState::authorized)
+                if (!decision) co_return std::unexpected(Error::register_denied);
+                if (options.on_registration) {
+                    auto unquote = [](cm::JsonField const& f) -> std::string {
+                        if (f.presence != cm::Presence::value || f.json.size() < 2 ||
+                            f.json.front() != '"' || f.json.back() != '"') return {};
+                        auto s = f.json.substr(1, f.json.size() - 2);
+                        std::string out;
+                        out.reserve(s.size());
+                        for (std::size_t i = 0; i < s.size(); ++i) {
+                            if (s[i] == '\\' && i + 1 < s.size()) {
+                                char c = s[++i];
+                                if (c == '"' || c == '\\' || c == '/') out.push_back(c);
+                                else if (c == 'n') out.push_back('\n');
+                                else if (c == 'r') out.push_back('\r');
+                                else if (c == 't') out.push_back('\t');
+                                else if (c == 'u' && i + 4 < s.size()) {
+                                    unsigned v = 0;
+                                    auto [e, ec] = std::from_chars(s.data() + i + 1, s.data() + i + 5, v, 16);
+                                    if (ec == std::errc{} && e == s.data() + i + 5 && v >= 0x20 && v < 0x7f) {
+                                        out.push_back(static_cast<char>(v));
+                                        i += 4;
+                                    }
+                                }
+                            } else out.push_back(s[i]);
+                        }
+                        return out;
+                    };
+                    auto url = unquote(decision->auth_url);
+                    auto err = unquote(decision->error);
+                    options.on_registration(options.on_registration_ctx, decision->state, url, err);
+                }
+                if (decision->state == cm::RegistrationState::pending || decision->state == cm::RegistrationState::expired)
+                    co_return std::unexpected(Error::needs_login);
+                if (decision->state != cm::RegistrationState::authorized)
                     co_return std::unexpected(Error::register_denied);
                 if (options.registered) *options.registered = true;
             }

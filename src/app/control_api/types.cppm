@@ -62,6 +62,8 @@ export namespace control_api {
         std::optional<std::uint32_t> peers;
         std::vector<std::string> addresses;
         std::string detail;
+        bool needs_login = false;
+        std::string auth_url;
     };
 
     struct GroupMetric {

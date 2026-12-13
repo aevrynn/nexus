@@ -16,6 +16,9 @@ export namespace tls {
         Transcript transcript_;
         Secret client_traffic_, server_traffic_;
         crypto::Bytes leaf_;
+        std::vector<std::uint16_t> dc_offered_;
+        crypto::Bytes pending_dc_extension_;
+        std::optional<std::int64_t> dc_verify_time_;
         bool status_requested_=false,sct_requested_=false,certificate_request_seen_=false;
         std::optional<ClientFinished> finished_;
         auto certificate_chain(std::span<std::uint8_t const> message)
@@ -24,7 +27,8 @@ export namespace tls {
             -> std::expected<void,ClientAuthError>;
     public:
         ClientAuth(crypto::Hash hash, Transcript&& transcript, Secret&& client, Secret&& server,
-            bool status_requested=false,bool sct_requested=false) noexcept;
+            bool status_requested=false,bool sct_requested=false,std::vector<std::uint16_t> dc_offered={}) noexcept;
+        auto set_verification_time(std::int64_t time) noexcept -> void { dc_verify_time_ = time; }
         // Requires a validated selected PSK and matching handshake keys. Peer
         // possession is proved by Finished; no certificate flight is accepted.
         [[nodiscard]] static auto resumed(crypto::Hash hash,Transcript&& transcript,Secret&& client,Secret&& server) noexcept -> ClientAuth;

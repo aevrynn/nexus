@@ -109,6 +109,8 @@ export namespace cli::tailscale_outbound {
         bool registered = false;
         bool control_connected = false;
         std::uint16_t home_derp = 0;
+        bool needs_login = false;
+        std::string auth_url;
     };
     [[nodiscard]] auto endpoint_status(std::string_view endpoint_tag) noexcept -> EndpointStatus;
     [[nodiscard]] auto endpoint_generation(std::string_view endpoint_tag) noexcept -> std::uint64_t;

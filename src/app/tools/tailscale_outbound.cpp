@@ -307,7 +307,8 @@ namespace cli::tailscale_outbound {
         try {
             auto svc = tailscale_endpoint::EndpointRegistry::instance().find(endpoint_tag);
             if (!svc) return {};
-            return EndpointStatus{true, svc->control_connected(), svc->home_derp()};
+            auto [needs_login, auth_url] = svc->auth_state();
+            return EndpointStatus{true, svc->control_connected(), svc->home_derp(), needs_login, std::move(auth_url)};
         } catch (...) {
             return {};
         }

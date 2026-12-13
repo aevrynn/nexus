@@ -62,6 +62,17 @@ namespace cli::tailscale_endpoint {
         if (changed) registry_epoch_detail::notify_metadata_change();
     }
 
+    auto EndpointServices::set_auth_state(bool needs_login, std::string auth_url) -> void {
+        std::lock_guard lk(auth_mu_);
+        needs_login_ = needs_login;
+        auth_url_ = needs_login ? std::move(auth_url) : std::string{};
+    }
+
+    auto EndpointServices::auth_state() const -> std::pair<bool, std::string> {
+        std::lock_guard lk(auth_mu_);
+        return {needs_login_, auth_url_};
+    }
+
     auto EndpointServices::set_system_tun_state(bool ready, std::string device_name,
                                                 std::vector<packet::TunCidr> routes,
                                                 std::vector<packet::TunCidr> excludes) -> void {
@@ -101,6 +112,7 @@ namespace cli::tailscale_endpoint {
         home_derp_.store(0, std::memory_order_release);
         control_connected_.store(false, std::memory_order_release);
         key_discovered_.store(false, std::memory_order_release);
+        set_auth_state(false, {});
         set_system_tun_state(false, {}, {}, {});
         fail_pending_set_dns(cert_client::Failure{cert_client::Error::transport});
         bool changed = false;

@@ -107,9 +107,11 @@ namespace tls {
         } catch (...) { cancel(); throw; }
     }
     auto RawClientFlight::certificate(std::span<std::uint8_t const> message,std::span<std::span<std::uint8_t const> const> anchors,PeerNameKind kind,std::span<std::uint8_t const> name,std::int64_t time) -> std::expected<void,RawClientError> {
+        if (auth_) auth_->set_verification_time(time);
         return certificate_with(message,[&](std::span<std::span<std::uint8_t const> const> chain) { return verify_server_certificate_chain(chain,anchors,kind,name,time); });
     }
     auto RawClientFlight::certificate(std::span<std::uint8_t const> message,SharedTrustAnchors const& anchors,PeerNameKind kind,std::span<std::uint8_t const> name,std::int64_t time) -> std::expected<void,RawClientError> {
+        if (auth_) auth_->set_verification_time(time);
         return certificate_with(message,[&](std::span<std::span<std::uint8_t const> const> chain) { return verify_server_certificate_chain(chain,anchors,kind,name,time); });
     }
     auto RawClientFlight::certificate(std::span<std::uint8_t const> message,CertificateVerifier const& verifier) -> std::expected<void,RawClientError> {

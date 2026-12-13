@@ -4,7 +4,7 @@ import std;
 import platform.ip_address;
 
 export namespace config {
-    enum class DnsServerKind : std::uint8_t { standard, hosts, dhcp, mdns, tailscale, openvpn, openconnect };
+    enum class DnsServerKind : std::uint8_t { standard, hosts, dhcp, mdns, tailscale, openvpn, openconnect, local_bridge };
     struct DnsHostEntry {
         std::string domain;
         std::vector<platform::IpAddress> addresses;

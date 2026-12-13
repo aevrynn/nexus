@@ -64,6 +64,10 @@ export namespace cli::tailscale_endpoint {
         std::vector<std::string> last_dns_servers_;
         std::vector<std::string> last_dns_search_;
 
+        mutable std::mutex auth_mu_;
+        bool needs_login_ = false;
+        std::string auth_url_;
+
         mutable std::mutex tun_meta_mu_;
         bool tun_ready_ = false;
         std::string tun_device_name_;
@@ -99,6 +103,8 @@ export namespace cli::tailscale_endpoint {
         [[nodiscard]] auto control_connected() const noexcept -> bool { return control_connected_.load(std::memory_order_acquire); }
         auto set_system_mode(bool v) noexcept -> void { system_mode_.store(v, std::memory_order_release); }
         [[nodiscard]] auto is_system_mode() const noexcept -> bool { return system_mode_.load(std::memory_order_acquire); }
+        auto set_auth_state(bool needs_login, std::string auth_url) -> void;
+        [[nodiscard]] auto auth_state() const -> std::pair<bool, std::string>;
 
         auto expect_startup() noexcept -> void;
         auto mark_startup_ready() noexcept -> void;
