@@ -32,6 +32,7 @@ namespace cli::tun_enabled {
 
     auto TunEventWait::arm_one(std::size_t idx) -> void {
         if (!state_ || state_->stopped.load(std::memory_order_acquire) || !io_) return;
+        if (idx == 3 && state_->uring_stopped.load(std::memory_order_acquire)) return;
         auto& w = state_->watchers[idx];
         if (!w.desc || w.in_flight) return;
         w.in_flight = true;
@@ -39,14 +40,16 @@ namespace cli::tun_enabled {
         auto wait_once = [](std::shared_ptr<SharedState> s, std::size_t i) -> capy::task<> {
             auto& entry = s->watchers[i];
             if (entry.desc) (void)co_await entry.desc->wait(corosio::wait_type::read);
-            if (!s->stopped.load(std::memory_order_acquire)) {
+            if (!s->stopped.load(std::memory_order_acquire) &&
+                !(i == 3 && s->uring_stopped.load(std::memory_order_acquire))) {
                 if (i == 0) s->wake_pipe_ready.store(true, std::memory_order_release);
                 if (s->io) s->io->stop();
             }
         };
         auto finish = [st, idx]() noexcept {
             st->watchers[idx].in_flight = false;
-            if (st->stopped.load(std::memory_order_acquire))
+            if (st->stopped.load(std::memory_order_acquire) ||
+                (idx == 3 && st->uring_stopped.load(std::memory_order_acquire)))
                 st->watchers[idx].desc.reset();
         };
         try {
@@ -59,7 +62,7 @@ namespace cli::tun_enabled {
     TunEventWait::TunEventWait() noexcept = default;
     TunEventWait::~TunEventWait() { stop(); }
 
-    auto TunEventWait::start(corosio::io_context& io, int tun_fd, int, void*) -> void {
+    auto TunEventWait::start(corosio::io_context& io, int tun_fd, int uring_fd, void*) -> void {
         if (state_ || io_) stop();
         io_ = &io;
         state_ = std::make_shared<SharedState>();
@@ -82,6 +85,7 @@ namespace cli::tun_enabled {
                 tun_dup_ = dup_raw;
             }
         }
+        start_platform_watchers(uring_fd);
     }
 
     auto TunEventWait::notify_async() const noexcept -> void {
@@ -113,6 +117,7 @@ namespace cli::tun_enabled {
 
     auto TunEventWait::stop() noexcept -> void {
         auto st = std::move(state_);
+        bool const had_state = static_cast<bool>(st);
         if (st) st->stopped.store(true, std::memory_order_release);
         {
             std::lock_guard lock(wake_mu_);
@@ -142,6 +147,7 @@ namespace cli::tun_enabled {
             if (wake_rd_ >= 0) ::close(wake_rd_);
             if (tun_dup_ >= 0) ::close(tun_dup_);
         }
+        stop_platform_watchers(had_state);
         wake_rd_ = -1;
         wake_written_.store(false, std::memory_order_relaxed);
         tun_dup_ = -1;

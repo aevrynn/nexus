@@ -4,6 +4,10 @@ import cli.control_types;
 import platform.unique_fd;
 
 namespace cli::control_detail {
+    inline constexpr std::string_view kControlVersion = "NEXUS/1";
+    inline constexpr std::size_t kControlMaxRequest = 1024;
+    inline constexpr std::size_t kControlMaxReply = 65536;
+
     auto dispatch_control_request(std::string_view wire, ControlRole role, ControlHandler handler)
         -> std::expected<std::string, std::string>;
     auto send_control_once(std::string_view path, std::uint32_t owner_uid, std::span<std::string const> tokens)
@@ -11,6 +15,16 @@ namespace cli::control_detail {
     auto validate_control_socket_path(std::string_view path) noexcept -> bool;
     auto control_peer_uid(int fd) noexcept -> std::optional<std::uint32_t>;
     auto fill_control_random(std::span<std::uint8_t> out) noexcept -> bool;
+
+    auto control_system_error(std::string_view action, int err) -> std::string;
+    auto format_control_response(std::string_view req, bool oversized, ControlRole role, ControlHandler handler) -> std::string;
+    auto encode_control_request(std::span<std::string const> tokens) -> std::expected<std::string, std::pair<int, std::string>>;
+    auto decode_control_reply(std::string_view wire) -> std::expected<std::string, std::pair<int, std::string>>;
+    auto prepare_control_directory(std::string_view path, bool shared_reader,
+                                   platform::UniqueFd& directory, std::string& entry, std::string& instance)
+        -> std::expected<void, std::string>;
+    auto publish_control_socket(int directory_fd, std::string const& entry, int listener_fd, bool shared_reader,
+                                std::uint64_t& device, std::uint64_t& inode) -> std::expected<void, std::string>;
 }
 
 export namespace cli {
