@@ -7,7 +7,7 @@
 ## 一、仓库顶层结构
 
 ```text
-Nexus/
+nexus/
 ├── mcpp.toml                  # 根工作区与主二进制/核心库包（nexus）
 ├── include/nexus/core_c_api.h # Thin C ABI 头文件（Apple Extension / 嵌入式宿主）
 ├── 3rdparty/                  # 第三方无前缀 C++26 模块（modules/）、补丁与本地包索引
@@ -17,7 +17,8 @@ Nexus/
 │   ├── protocols/             # Layer 3：按家族组织的代理/VPN/服务协议状态机（protocols 包）
 │   ├── relay/                 # Layer 4：统一转发内核与 L3 Endpoints 运行时（relay-runtime 包）
 │   └── app/                   # Layer 5：配置（app-config）、订阅/Workspace（app-provider）、控制面与 CLI/C ABI
-├── tests/                     # 单元/夹具/E2E 验证套件与 mcpp 隔离测试
+├── tools/nexus-tidy/          # 自定义 clang-tidy AST 架构与编译器护栏插件（libnexus-tidy.so）
+├── tests/                     # 单元/夹具/E2E/libFuzzer 验证套件与 mcpp 隔离测试
 ├── mcpp/                      # 目标平台视图、共享 PGO 构建插件（pgo-plugin/）与嵌入式消费者包
 ├── scripts/                   # 行数门禁、代码生成、Web 嵌入与多端打包脚本
 ├── desktop/                   # Linux/macOS/Windows Slint C++26 桌面端（零虚派发 / 零 Pimpl / 零 OS 宏）
@@ -57,7 +58,7 @@ Nexus/
 
 ### Layer 4 · `src/relay/`（转发内核与 L3 Endpoints）
 - 保持于 `src/relay/`（独立 `relay-runtime` mcpp 包，单向依赖 `tun`、`dns`、`policy`、`net-core`、`protocols`、`app-config`、`platform` 与 `base/*`）。
-- `src/relay/endpoints/` 统一承载 7 类 L3 端点状态机（`wireguard`、`tailscale`、`openvpn-client`、`openvpn-server`、`openconnect`、`masque-client`、`masque-server`）、`vpn_dns_registry` 与系统态 TUN 原生包桥接契约。
+- `src/relay/endpoints/` 统一承载 6 类 L3 端点转发运行时（`wireguard`、`openvpn-client`、`openvpn-server`、`openconnect`、`masque-client`、`masque-server`）、`mesh_outbound`、`vpn_dns_registry` 与系统态 TUN 原生包桥接契约；Tailscale 控制面与系统/用户态运行时位于 `src/app/tools/tailscale_*` 与 `src/protocols/vpn/tailscale/`。
 
 ### Layer 5 · `src/app/`（应用配置、订阅转换、控制面与宿主入口）
 - **`src/app/config/`（`app-config` 包）**：主配置 KDL 2.0 解析与严格校验（`schema-version 1`），仅单向依赖 `policy`、`net-core`、`glaze-kdl` 与 `base/*`。

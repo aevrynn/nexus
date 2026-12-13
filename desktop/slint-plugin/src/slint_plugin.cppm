@@ -56,12 +56,6 @@ inline auto normalize_sdk_root(fs::path candidate) -> std::optional<fs::path> {
     std::error_code ec;
     candidate = fs::weakly_canonical(candidate, ec);
     if (ec) ec.clear();
-
-    // Accept legacy CMake Slint_DIR (<prefix>/lib/cmake/Slint).
-    if (candidate.filename() == "Slint" && candidate.parent_path().filename() == "cmake" &&
-        candidate.parent_path().parent_path().filename() == "lib") {
-        candidate = candidate.parent_path().parent_path().parent_path();
-    }
     if (is_valid_sdk_root(candidate)) return candidate;
 
     // Accept unstripped archive root containing one Slint-cpp-* child directory.

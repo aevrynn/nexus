@@ -6,7 +6,7 @@ set -euo pipefail
 # Usage:
 #   ./scripts/build-desktop.sh [--ui] [--profile dev|release] [--out-dir <dir>] [--offline] [--skip-tests]
 #
-# Environment variables (backward-compatible):
+# Environment variables:
 #   NEXUS_DESKTOP_BUILD_UI=ON|OFF      Build Slint 1.19.1 nexus-desktop GUI (default: OFF)
 #   NEXUS_DESKTOP_BUILD_DIR=<dir>      Stage directory for built nexus-desktop + libslint_cpp (default: target/desktop-build)
 #   NEXUS_DESKTOP_PROFILE=dev|release  mcpp build profile (default: release)
