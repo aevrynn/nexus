@@ -76,7 +76,8 @@ namespace http {
         auto consumed = end + 4;
         if (max_bytes != 0 && consumed > max_bytes) return {HeaderStatus::too_large};
         auto first_end = input.find("\r\n");
-        auto const line_cap = max_bytes == 0 ? std::size_t{0} : std::max(max_header_line_bytes, max_bytes);
+        auto const line_cap = max_bytes == 0 ? std::size_t{0}
+            : (max_bytes > max_header_bytes ? max_bytes : max_header_line_bytes);
         if (line_cap != 0 && first_end > line_cap) return {HeaderStatus::malformed};
         auto fields_start = first_end + 2;
         return {HeaderStatus::complete, input.substr(0, first_end),

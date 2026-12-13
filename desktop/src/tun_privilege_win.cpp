@@ -15,7 +15,6 @@ module;
 module desktop.tun_privilege;
 
 import std;
-import desktop.service_installer;
 import desktop.tun_helper_protocol;
 
 #include "win_utf_detail.hpp"

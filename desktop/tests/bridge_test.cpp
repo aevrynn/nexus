@@ -12,11 +12,11 @@ import std;
 import desktop.async_worker;
 import desktop.core_supervisor;
 import desktop.http_control;
-import desktop.service_installer;
 import desktop.share_link;
 import desktop.single_instance;
 import desktop.system_proxy;
 import desktop.tray_controller;
+import desktop.tun_privilege;
 
 namespace {
     auto expect(bool cond, std::string_view msg) -> void {

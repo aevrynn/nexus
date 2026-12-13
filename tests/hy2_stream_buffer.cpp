@@ -1,6 +1,5 @@
 import std;
 import hysteria2.stream_buffer;
-import containers.byte_ring;
 
 auto main() -> int {
     using hysteria2::StreamBuffer;
@@ -29,13 +28,5 @@ auto main() -> int {
         if (!ring.append(bytes) || !ring.accept(10) || ring.available()!=3 || ring.offset()!=offset+10) return 11;
         if (!ring.acknowledge(offset,10)) return 12; offset+=10;
     }
-    containers::ByteRing<5> storage;
-    static_assert(sizeof(storage)==5);
-    std::array<std::uint8_t,5> input_bytes{1,2,3,4,5}, output_bytes{};
-    storage.write(4,input_bytes);
-    auto split=storage.view(4,input_bytes.size());
-    if (split[0].size()!=1 || split[1].size()!=4 || split[0].data()!=split[1].data()+4) return 14;
-    storage.read(4,output_bytes);
-    if (output_bytes!=input_bytes) return 15;
     std::println("Hy2 stream buffers: retained ACK prefix, split ring wrap, backpressure, receive pull, 100000 wraps passed");
 }

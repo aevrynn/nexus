@@ -57,6 +57,9 @@ export namespace desktop {
         std::string_view name,
         std::span<std::string_view const> fallback_dirs = {}) -> std::optional<std::filesystem::path>;
 
+    [[nodiscard]] auto detect_wintun_dll(std::filesystem::path const& search_dir)
+        -> std::optional<std::filesystem::path>;
+
     [[nodiscard]] auto probe_tun_privilege(std::filesystem::path const& core_binary) -> TunPrivilegeProbe;
 
     [[nodiscard]] auto grant_persistent_tun_privilege(

@@ -5,7 +5,6 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "check": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
     "build": "vite build",
     "build:embedded": "vite build && python3 ../scripts/embed-web-dashboard.py",

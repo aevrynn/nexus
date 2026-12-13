@@ -310,25 +310,17 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
-      - name: Install mcpp toolchain on macOS arm64
+      - name: Install pinned mcpp toolchain on macOS arm64
         run: |
-          if ! command -v mcpp >/dev/null 2>&1; then
-            TMP_TGZ="/tmp/mcpp-${MCPP_VER}-macos.tar.gz"
-            if curl -fsSL -o "$TMP_TGZ" "https://github.com/mcpp-community/mcpp/releases/download/v${MCPP_VER}/mcpp-${MCPP_VER}-macosx-arm64.tar.gz"; then
-              echo "${MCPP_MACOS_ARM64_SHA256}  ${TMP_TGZ}" | shasum -a 256 -c -
-              mkdir -p "$HOME/.local/opt/mcpp"
-              tar -xzf "$TMP_TGZ" --strip-components=1 -C "$HOME/.local/opt/mcpp"
-              rm -f "$TMP_TGZ"
-              echo "$HOME/.local/opt/mcpp/bin" >> "$GITHUB_PATH"
-              if [ -x "$HOME/.local/opt/mcpp/registry/bin/xlings" ]; then
-                echo "MCPP_VENDORED_XLINGS=$HOME/.local/opt/mcpp/registry/bin/xlings" >> "$GITHUB_ENV"
-              fi
-            else
-              curl -fsSL https://raw.githubusercontent.com/openxlings/xlings/main/tools/other/quick_install.sh | bash
-              export PATH="$HOME/.xlings_data/bin:$HOME/.local/bin:$PATH"
-              xlings install mcpp -y
-              echo "$HOME/.xlings_data/bin" >> "$GITHUB_PATH"
-            fi
+          TMP_TGZ="/tmp/mcpp-${MCPP_VER}-macos.tar.gz"
+          curl -fsSL -o "$TMP_TGZ" "https://github.com/mcpp-community/mcpp/releases/download/v${MCPP_VER}/mcpp-${MCPP_VER}-macosx-arm64.tar.gz"
+          echo "${MCPP_MACOS_ARM64_SHA256}  ${TMP_TGZ}" | shasum -a 256 -c -
+          rm -rf "$HOME/.local/opt/mcpp" && mkdir -p "$HOME/.local/opt/mcpp"
+          tar -xzf "$TMP_TGZ" --strip-components=1 -C "$HOME/.local/opt/mcpp"
+          rm -f "$TMP_TGZ"
+          echo "$HOME/.local/opt/mcpp/bin" >> "$GITHUB_PATH"
+          if [ -x "$HOME/.local/opt/mcpp/registry/bin/xlings" ]; then
+            echo "MCPP_VENDORED_XLINGS=$HOME/.local/opt/mcpp/registry/bin/xlings" >> "$GITHUB_ENV"
           fi
       - name: Cache mcpp toolchain & upstream sources
         uses: actions/cache@v6

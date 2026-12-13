@@ -101,12 +101,18 @@ _nexus_completions() {
         workspace)
             if [[ $COMP_CWORD -eq 2 ]]; then
                 COMPREPLY=( $(compgen -W "$workspace_cmds" -- "$cur") )
+            elif [[ "$prev" == "--format" ]]; then
+                COMPREPLY=( $(compgen -W "auto uri base64 clash sing-box sip008 ovpn" -- "$cur") )
             else
-                COMPREPLY=( $(compgen -W "--workspace --host --out --secrets-dir --help" -- "$cur") $(compgen -f -- "$cur") )
+                COMPREPLY=( $(compgen -W "--workspace --host --out --secrets-dir --format --help" -- "$cur") $(compgen -f -- "$cur") )
             fi
             ;;
         convert-config)
-            COMPREPLY=( $(compgen -W "--from --output -o --emit-nodes-json --secrets-dir --inline-placeholders --ca-file --inbound-listen --inbound-type --default-group --include --exclude --tag-prefix --help" -- "$cur") $(compgen -f -- "$cur") )
+            if [[ "$prev" == "--from" ]]; then
+                COMPREPLY=( $(compgen -W "auto uri base64 clash sing-box sip008 ovpn" -- "$cur") )
+            else
+                COMPREPLY=( $(compgen -W "--from --output -o --emit-nodes-json --secrets-dir --inline-placeholders --ca-file --inbound-listen --inbound-type --default-group --include --exclude --tag-prefix --help" -- "$cur") $(compgen -f -- "$cur") )
+            fi
             ;;
         provider)
             if [[ $COMP_CWORD -eq 2 ]]; then

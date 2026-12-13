@@ -9,6 +9,7 @@ nexus-pgo-plugin = { path = "../../../mcpp/pgo-plugin", host-module = true }
 [dependencies]
 policy = { path = "../../net/rules" }
 net-core = { path = "../../net/core" }
+crypto = { path = "../../base/crypto" }
 glaze-kdl = "=0.1.2"
 containers = { path = "../../base/containers" }
 functional = { path = "../../base/functional" }

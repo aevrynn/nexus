@@ -52,5 +52,5 @@
 - [x] **架构与代码洁净度门禁**：`./scripts/check-source-lines.sh` 全部手写源码 `<= 500` 行；`src/` 与 `desktop/src/` 零 OS `#if`、零 `Impl` Pimpl、零虚继承；`tests/mcpp_sidecar_isolation.py` 验证 Layer 2 `net-core` / `dns` / `rules` 100% 无代理依赖解耦。
 - [x] **现代抗封锁与后量子协议闭环**：REALITY `ML-DSA-65`、`VLESS Encryption`（`mlkem768x25519plus`）、`FinalMask`（VLESS / Trojan / AnyTLS / TUIC QUIC）与 Provider URI/Clash/sing-box/Workspace v2 全部通过双进程 E2E、对抗性 Fuzz 回归与真实 `sing-box` 互通验证（`tests/vless_pq_finalmask_e2e.py`、`tests/provider_pq_vless_unit.cpp`、`tests/protocol/{reality_mldsa65,vless_encryption,finalmask,pq_finalmask_fuzz}.cpp`、`tests/interop_singbox_xray.py`）。
 - [x] **上游对照与弱网边界清零**：Round 1–4 全部高信号缺陷与候选项已落地（Tailscale 多 Home DERP 抖动抑制、ACME P-384 轮换、Apple NE & Android Doze 唤醒恢复、FakeIP WAL 故障回滚、无上限 SBO 嗅探）。
-- [x] **独立内核性能基线归档**：在 `docs/operations/benchmarks.md` 完成最新工具链（`llvm@23.1.6`、`capy 0.2.22`、`corosio 0.3.23`、`BoringSSL 0.1.10`）下 Nexus 自身实机吞吐、CPS、延迟与 RSS 基线核验。
+- [x] **独立内核性能基线归档**：在 `docs/operations/benchmarks.md` 归档了基准基线（历史采样于 `c8d193a` / `llvm@23.1.6`、`capy 0.2.22`、`corosio 0.3.23`、`BoringSSL 0.1.10`；当前主线已继续升级至 `mcpp 2026.12.13.2`、`capy 0.2.23`、`corosio 0.3.24`、`BoringSSL 0.1.11`）。
 - [ ] **人工最终签核（发版前执行）**：实机核对 Linux / macOS / Windows 桌面安装包与 Android / iOS 签名包，确认 `CHANGELOG` 与 Release Notes 后将 Draft 转为正式 Release。

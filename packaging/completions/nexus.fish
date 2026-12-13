@@ -60,9 +60,10 @@ complete -c nexus -n "__fish_seen_subcommand_from state" -l confirm -d "Confirm 
 complete -c nexus -n "__fish_seen_subcommand_from generate; and not __fish_seen_subcommand_from uuid reality-keypair mldsa65 vless-enc wg-keypair ss2022-key tls-selfsigned ech-keypair" -a "uuid reality-keypair mldsa65 vless-enc wg-keypair ss2022-key tls-selfsigned ech-keypair"
 complete -c nexus -n "__fish_seen_subcommand_from tools; and not __fish_seen_subcommand_from fetch connect stun udp-probe" -a "fetch connect stun udp-probe"
 complete -c nexus -n "__fish_seen_subcommand_from workspace; and not __fish_seen_subcommand_from compose refresh-subscription export-share import-share seal-sync open-sync" -a "compose refresh-subscription export-share import-share seal-sync open-sync"
+complete -c nexus -n "__fish_seen_subcommand_from workspace; and __fish_seen_subcommand_from refresh-subscription" -l format -r -a "auto uri base64 clash sing-box sip008 ovpn" -d "Subscription format"
 
 # convert-config, provider, system-proxy, service, version
-complete -c nexus -n "__fish_seen_subcommand_from convert-config" -l from -r -d "Source format"
+complete -c nexus -n "__fish_seen_subcommand_from convert-config" -l from -r -a "auto uri base64 clash sing-box sip008 ovpn" -d "Source format"
 complete -c nexus -n "__fish_seen_subcommand_from convert-config" -s o -l output -r -F -d "Output KDL path"
 complete -c nexus -n "__fish_seen_subcommand_from convert-config" -l emit-nodes-json -d "Emit portable nodes JSON"
 complete -c nexus -n "__fish_seen_subcommand_from convert-config" -l secrets-dir -r -d "Secrets directory"

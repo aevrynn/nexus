@@ -1,5 +1,5 @@
-// Privileged binary staging & restricted DACL helpers for desktop/src/tun_helper_win.cpp.
-// Included only inside tun_helper_win.cpp under #ifdef _WIN32.
+// Privileged binary staging & restricted DACL helpers for desktop/src/tun_helper_win_impl.hpp.
+// Included only by tun_helper_win_impl.hpp (compiled exclusively via Windows target sources).
 #pragma once
 
 namespace {

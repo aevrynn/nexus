@@ -253,10 +253,6 @@ auto main(int argc, char** argv) -> int {
             ui->get_tun_elevate_persistent(), en);
     });
 
-    ui->global<nexus_ui::ToastState>().set_has_endpoint_formatter(true);
-    ui->global<nexus_ui::ToastState>().on_format_endpoint_cb([](slint::SharedString h, slint::SharedString p) {
-        return slint::SharedString(desktop::format_host_port(std::string_view(h), std::string_view(p)));
-    });
     ui->on_copy_text([&](slint::SharedString text) {
         worker.post([s = std::string(text)] { (void)desktop_ui_helpers::copy_text_to_clipboard(s); });
     });

@@ -182,10 +182,10 @@
 | 维度 | Desktop（Slint · Win / Linux） | macOS（SwiftUI） | iOS（SwiftUI） | Android（Compose M3 Adaptive） | Web（Lit 3） |
 | --- | --- | --- | --- | --- | --- |
 | **设计语言基底** | Fluent 2 4px 栅格 + Border-first | macOS HIG 统一工具栏 + `.sidebar` 毛玻璃 | iOS HIG + `.insetGrouped` + Dynamic Type | Material 3 Adaptive + Material You 动态取色（静谧灰绿兜底） | 同 Desktop 极简骨架，零外链资源 |
-| **主导航结构** | 左侧可折叠窄轨 8 域（`概览/出站/入站/路由/DNS/连接/日志/设置`）+ 全局 `Ctrl+K` | `NavigationSplitView` 原生侧栏 8 域（同 Desktop）+ 标准菜单栏（`Cmd+,` 设置） | 底部原生 `TabView` 5 项（`概览/出站/路由/监控/设置`），iPad 侧栏展开 8 域 | 手机 `NavigationBar` 5 项（`概览/出站/路由/监控/设置`）/ 平板与桌面侧栏自适应 | 桌面窄轨 7 域（`概览/出站/连接/路由/DNS/日志/诊断`）/ 窄视口底栏；产物严格 `<= 62 KiB gzip` |
+| **主导航结构** | 左侧可折叠窄轨 8 域（`概览/出站/入站/路由/DNS/连接/日志/设置`）+ 全局 `Ctrl+K` | `NavigationSplitView` 原生侧栏 8 域（同 Desktop）+ 标准菜单栏（`Cmd+,` 设置） | 底部原生 `TabView` 5 项（`概览/出站/路由/监控/设置`），iPad 侧栏展开 8 域 | 手机 `NavigationBar` 5 项（`概览/出站/路由/监控/设置`）/ 平板与桌面侧栏自适应 | 桌面窄轨 7 域（`概览/出站/连接/路由/DNS/日志/诊断`）/ 窄视口底栏；产物严格 `<= 80 KiB gzip` |
 | **首页断点重排** | `>= 840px`：`1 + 2`（`62:38`）；`< 840px`：下方双卡纵向堆叠 | `OverviewGoldenSplitLayout`（`62:38` 等高分割，`< 840pt` 或辅助大字号自动堆叠） | 纵向三段式：紧凑英雄卡 → 实时双波形 → 概况与 TUN 按钮 | Compact 纵向流 + 拇指区主控；Expanded 呈现 `1 + 2` 等高双栏 | `>= 840px`：`1 + 2`（整卡点击切出站，规则直达 `/routing`）；`< 840px` 纵向单栏 |
 | **TUN / 入站详情承载** | 首页一键直达独立「入站」页的 `TUN 模式` / `本地入站` 子页 | 首页一键直达独立「入站」侧栏页（`TUN` / `本地入站`） | 跳转「设置」并平滑滚动至 `"tun"` 锚点 | 跳转「设置」并平滑滚动至 `TUN` / `LOCAL_INBOUNDS` 区块（完整 IME Insets 与预测返回） | 轻量右侧滑出抽屉或直达对应分区，支持 `Esc` 关闭 |
-| **热区、持久化与动效** | 键盘焦点环、逐行日志复制、统一品牌图标与托盘徽章；零 `animate drop-shadow-blur` | 偏好落盘本地 `host_kv`（严禁 `UserDefaults`/`@AppStorage`）、自动生成 `AppIcon.icns`；遵循系统减弱动态 | 最小 `44×44pt` 触控热区、逐行日志复制、200% 字号缩放、关键切换轻触觉反馈 | 最小 `48×48dp` 热区、全部断开二次确认、自适应单色图标、遵循系统减弱动态、1Hz 零堆分配 | 严格 CSP、逐行日志复制、`~59.8 KiB <= 62 KiB gzip` 内置产物、仅用轻量 CSS `opacity/transform` |
+| **热区、持久化与动效** | 键盘焦点环、逐行日志复制、统一品牌图标与托盘徽章；零 `animate drop-shadow-blur` | 偏好落盘本地 `host_kv`（严禁 `UserDefaults`/`@AppStorage`）、自动生成 `AppIcon.icns`；遵循系统减弱动态 | 最小 `44×44pt` 触控热区、逐行日志复制、200% 字号缩放、关键切换轻触觉反馈 | 最小 `48×48dp` 热区、全部断开二次确认、自适应单色图标、遵循系统减弱动态、1Hz 零堆分配 | 严格 CSP、逐行日志复制、`~76.4 KiB <= 80 KiB` 内置 gzip 产物、仅用轻量 CSS `opacity/transform` |
 
 ---
 

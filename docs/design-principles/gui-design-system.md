@@ -32,7 +32,7 @@
   - **Desktop（Slint v1.19.1 + C++26）**：保持硬件加速与统一 Release 优化（`-Oz` + LTO，即 `opt = "z"`）；`desktop/src/` 严禁 OS `#if`、`struct/class Impl` 与自有虚函数分发（采用 48 字节 SBO `AsyncWorker` 与非虚 `NativeTraySession` 平台钩子）。
   - **Apple（Swift 6 + SwiftUI）**：最低目标 macOS 14 / iOS 17；严禁 `UserDefaults` / `@AppStorage`（偏好落盘本地 `host_kv`）与滥用 `.compositingGroup()`。
   - **Android（Compose M3 Adaptive）**：全链路 Edge-to-Edge 与 IME Insets，避免在 1Hz 渲染/组合热路径中产生堆分配。
-  - **Web（Lit 3）**：内置产物总大小严格 **`<= 62 KiB gzip`**，严格 CSP（`script-src 'self'; object-src 'none'; frame-ancestors 'none'`）。
+  - **Web（Lit 3 + `@elelcode/lit-router`）**：内置产物总大小严格 **`<= 80 KiB gzip`**（当前约 `76.4 KiB`），严格 CSP（`script-src 'self'; object-src 'none'; frame-ancestors 'none'`）。
 - **真实私有内存采集与空闲回收**：Linux 读 `smaps_rollup`（`Private_Dirty + SwapPss`）、Windows 读 `PrivateUsage`、Apple 读 `ri_phys_footprint`；退至托盘/后台时执行 SQLite `PRAGMA shrink_memory; PRAGMA wal_checkpoint(PASSIVE);` 并归还空闲堆页。
 
 ## 4. 四端统一运行能力基线

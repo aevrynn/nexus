@@ -82,7 +82,6 @@ profile-client-only = [
     "control-http-json", "ktls",
 ]
 client-only = { defines = ["NEXUS_CLIENT_ONLY"] }
-logging = ["net-core/logging"]
 log-journald = ["net-core/log-journald"]
 ntp = { implies = ["protocols/ntp"], defines = ["NEXUS_ENABLE_NTP"], sources = ["src/app/tools/proxy_ntp.cppm", "src/app/tools/proxy_ntp_enabled.cpp", "!src/app/tools/proxy_ntp_disabled.cppm"] }
 control-http-json = { implies = ["crypto"], defines = ["NEXUS_ENABLE_CONTROL_HTTP"], sources = ["src/app/control_api/http_socket.cppm", "src/app/control_api/http_socket_linux.cpp", "src/app/control_api/http_socket_posix.cpp", "src/app/control_api/http_socket_windows.cpp", "src/app/control_api/http_format.cppm", "src/app/control_api/http_stream.cppm", "src/app/control_api/http_extra_routes.cppm", "src/app/control_api/dashboard_static_disabled.cppm", "src/app/control_api/http_ws.cppm", "src/app/control_api/http_server.cppm", "src/app/control_api/http_server.cpp", "!src/app/control_api/control_api_disabled.cppm"] }
@@ -115,7 +114,6 @@ trojan = { implies = ["tls", "relay-runtime/trojan"], defines = ["NEXUS_ENABLE_T
 anytls-client = { implies = ["tls", "relay-runtime/anytls-outbound"], defines = ["NEXUS_ENABLE_ANYTLS"] }
 anytls = { implies = ["tls", "relay-runtime/anytls"], defines = ["NEXUS_ENABLE_ANYTLS"] }
 wireguard-endpoint = { implies = ["wireguard", "endpoint-system-tun", "relay-runtime/endpoints-system"] }
-wireguard-host-dns = ["wireguard-endpoint"]
 tun-host-dns = { implies = ["tun-inbound", "relay-runtime/host-dns"], defines = ["NEXUS_TUN_HOST_DNS=1"], sources = ["src/app/tools/tun_resolved.cpp", "!src/app/tools/tun_resolved_disabled.cpp"] }
 wireguard = ["crypto", "protocols/wireguard"]
 tailscale = ["crypto", "protocols/tailscale"]

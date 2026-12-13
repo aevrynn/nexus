@@ -33,7 +33,7 @@ Nexus/
 
 ### Layer 1 · `src/base/`（基础设施与平台原语）
 - **独立 mcpp 叶子包**：
-  - `src/base/containers/`（`containers`）：`inplace_vector`、`byte_ring`、`ring_queue`、`swiss_group`、`flat_hash_map`（`FlatHashMap` / `FlatStringMap`）、`flat_hash_set`、`flat_id_map`、`lru_slab`、`cache_index`、`containers::erase`。
+  - `src/base/containers/`（`containers`）：`inplace_vector`、`ring_queue`、`swiss_group`、`flat_hash_map`（`FlatHashMap` / `FlatStringMap`）、`flat_hash_set`、`flat_id_map`、`lru_slab`、`cache_index`、`containers::erase`。
   - `src/base/functional/`（`functional`）：`function_ref`、`move_only_function`、`copyable_function`。
   - `src/base/utility/`（`utility`）：`atomic_shared_ptr`、`scope_exit`、`secure_zero`、`tls_fingerprint`。
   - `src/base/encoding/`（`encoding`）：`base64`、`base64_key`、`endian`、`hex`、`json`。

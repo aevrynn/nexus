@@ -231,7 +231,7 @@ class CoreProcessSupervisor(
                     }
                 }
             }
-        }, "nexus-cli-drain").apply {
+        }, "nexus-core-drain").apply {
             isDaemon = true
             start()
         }

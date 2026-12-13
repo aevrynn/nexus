@@ -24,10 +24,9 @@ capy-corosio = { path = "../../3rdparty/mcpp-corosio" }
 default = ["io-uring"]
 profile-embedded = ["nexus/profile-embedded", "http-connect-tls", "quic-sniff", "vless", "trojan", "ss2022", "anytls", "hy2-cli", "tuic", "wireguard-outbound", "tls-resumption", "quic-resumption", "dns-https", "dns-quic-resumption", "dns-fakeip", "dns-response-ss", "http-client-h2", "http2", "srs"]
 profile-sidecar = ["nexus/profile-sidecar", "profile-embedded", "tls-certificate-compression", "dns-https3", "http-client-h3", "xhttp-vless", "grpc-vless", "masque-ip-endpoint", "snell", "shadowtls-proxy", "ssh", "naive", "control-http", "metrics-openmetrics", "ntp"]
-profile-linux = ["nexus/profile-linux", "profile-sidecar", "io-uring", "masque-ip-server", "log-journald", "tun-host-dns", "wireguard-host-dns", "tproxy-udp", "ktls", "memory-budget", "acme", "derp-server", "sni-demux", "ssmapi", "reverse-tunnel", "bridge", "tor", "dns-dhcp", "dns-mdns", "openvpn", "openconnect"]
+profile-linux = ["nexus/profile-linux", "profile-sidecar", "io-uring", "masque-ip-server", "log-journald", "tun-host-dns", "tproxy-udp", "ktls", "memory-budget", "acme", "derp-server", "sni-demux", "ssmapi", "reverse-tunnel", "bridge", "tor", "dns-dhcp", "dns-mdns", "openvpn", "openconnect"]
 profile-client-only = ["nexus/profile-client-only", "http-connect-tls", "quic-sniff", "vless-client", "xhttp-vless-client", "grpc-vless-client", "trojan-client", "ss2022-client", "anytls-client", "hy2-client", "tuic-client", "masque-ip-endpoint", "wireguard-outbound", "snell", "shadowtls-proxy", "ssh", "naive-client", "openvpn", "openconnect", "tls-resumption-client", "quic-resumption-client", "tls-certificate-compression", "dns-https", "dns-quic-resumption", "dns-https3", "dns-fakeip", "dns-response", "http-client-h2", "http-client-h3", "srs", "control-http-json", "ktls"]
 test-bins = []
-logging = ["nexus/logging"]
 ntp = ["nexus/ntp"]
 control-http = ["nexus/control-http", "control-http-json"]
 srs = ["nexus/srs"]
@@ -122,7 +121,6 @@ http-client-h3 = ["nexus/http-client-h3"]
 vless-client = ["nexus/vless-client"]
 trojan-client = ["nexus/trojan-client"]
 anytls-client = ["nexus/anytls-client"]
-wireguard-host-dns = ["nexus/wireguard-host-dns"]
 tun-host-dns = ["nexus/tun-host-dns"]
 tailscale-outbound = ["nexus/tailscale-outbound"]
 quic-tls-client = ["nexus/quic-tls-client"]
@@ -143,7 +141,7 @@ test-datagram-fixture = { implies = ["datagram-driver", "test-http3-fixture"], s
 test-hy2-production = { implies = ["test-hy2-retry-fixture", "hysteria2-listener"], sources = ["../support/hy2_production_resource_link.cppm", "../support/hy2_production_resource_link.cpp"] }
 test-hy2-retry-fixture = { implies = ["test-hy2-fixture", "quic-retry"], sources = ["../support/hy2_retry_port_link.cppm"] }
 test-hy2-retry-resource = { implies = ["test-hy2-retry-fixture"], sources = ["../support/hy2_retry_resource_link.cppm", "../support/hy2_retry_resource_link.cpp"] }
-test-hy2-fixture = { implies = ["test-datagram-fixture", "hysteria2-application", "quic-shared-port", "net-core/byte-ring"], sources = ["../support/hysteria2_application_link.cppm", "../support/hy2_port_link.cppm", "../support/hy2_native_memory.cppm"] }
+test-hy2-fixture = { implies = ["test-datagram-fixture", "hysteria2-application", "quic-shared-port"], sources = ["../support/hysteria2_application_link.cppm", "../support/hy2_port_link.cppm", "../support/hy2_native_memory.cppm"] }
 test-hy2-resource = { implies = ["test-hy2-fixture"], sources = ["../support/hy2_resource_link.cppm", "../support/hy2_resource_link.cpp"] }
 
 [feature-deps.crypto-primitives]
@@ -207,7 +205,7 @@ required_features = ["test-bins"]
 [targets.logging-unit]
 kind = "bin"
 main = "../logging_unit.cpp"
-required_features = ["logging"]
+required_features = ["test-bins"]
 
 [targets.tcp-fast-open-fixture]
 kind = "bin"
@@ -1740,7 +1738,7 @@ required_features = ["tun-inbound", "test-bins"]
 [targets.ssh-rekey-xhttp-log-audit-unit]
 kind = "bin"
 main = "../ssh_rekey_xhttp_log_audit_unit.cpp"
-required_features = ["ssh", "xhttp-vless", "logging", "test-bins"]
+required_features = ["ssh", "xhttp-vless", "test-bins"]
 
 [targets.dhcp-tcp-ntp-async-audit-unit]
 kind = "bin"

@@ -54,7 +54,6 @@ capy-corosio = { path = "../../../3rdparty/mcpp-corosio" }
 [features]
 android-sidecar = { defines = ["NEXUS_ANDROID_SIDECAR"] }
 io-uring = ["capy-corosio/io-uring"]
-byte-ring = ["containers/byte-ring"]
 blake3 = { sources = ["../../../3rdparty/modules/blake3.cppm"] }
 logging = { sources = [
     "../../base/logging/core.cppm", "../../base/logging/core.cpp",

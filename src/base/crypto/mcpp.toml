@@ -16,7 +16,7 @@ hpke = { sources = ["hpke_sender.cppm"] }
 [build]
 sources = [
     "../../../3rdparty/modules/boringssl.cppm",
-    "crypto.cppm", "crypto.cpp", "poly1305.cpp", "aead_context.cppm", "mlkem.cppm", "mlkem.cpp", "mldsa.cppm", "mldsa.cpp",
+    "crypto.cppm", "crypto.cpp", "poly1305.cpp", "aead_context.cppm", "mlkem.cppm", "mlkem.cpp", "mldsa.cppm", "mldsa.cpp", "spki.cppm", "spki.cpp",
 ]
 
 [target.'cfg(os = "linux")'.build]
