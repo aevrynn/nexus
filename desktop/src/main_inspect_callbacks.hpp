@@ -35,7 +35,6 @@ namespace desktop_ui_helpers {
         std::thread stream_thread;
         bool stream_active = false;
         std::atomic<bool> ws_connected{false};
-        std::atomic<bool> ws_rejected{false};
         std::atomic<std::uint64_t> last_endpoint_gen{0};
         std::atomic<std::uint64_t> last_ctrl_gen{0};
         std::atomic<bool> logs_stream_enabled{true};
@@ -48,7 +47,6 @@ namespace desktop_ui_helpers {
         }
 
         auto reset_ws_fallback() -> void {
-            ws_rejected.store(false, std::memory_order_release);
             last_ctrl_gen.store(0, std::memory_order_release);
             last_endpoint_gen.store(http_ctrl.endpoint_generation(), std::memory_order_release);
         }
@@ -157,17 +155,12 @@ namespace desktop_ui_helpers {
             auto const prev_gen = last_endpoint_gen.exchange(cur_gen, std::memory_order_acq_rel);
             bool const endpoint_changed = (cur_gen != prev_gen);
             if (!core_up) {
-                ws_rejected.store(false, std::memory_order_release);
                 stop_log_stream();
                 return;
             }
             if (endpoint_changed) {
-                ws_rejected.store(false, std::memory_order_release);
                 stop_log_stream();
             }
-            bool const should_run = !ws_rejected.load(std::memory_order_acquire)
-                                 || logs_stream_enabled.load(std::memory_order_acquire);
-            if (!should_run) { stop_log_stream(); return; }
             std::lock_guard lk(stream_mu);
             if (stream_active) return;
             if (stream_thread.joinable()) stream_thread.join();
@@ -178,18 +171,15 @@ namespace desktop_ui_helpers {
                 int backoff_ms = 1000;
                 while (!stoken.stop_requested()) {
                     auto since = last_log_seq.load(std::memory_order_acquire);
-                    bool connected_this_round = false;
-                    if (!ws_rejected.load(std::memory_order_acquire)) {
-                        auto on_ws_up = [&] {
-                            connected_this_round = true;
-                            backoff_ms = 1000;
-                            ws_connected.store(true, std::memory_order_release);
-                            on_ui_thread(weak_ui, [this](auto& s) {
-                                s->template global<nexus_ui::ControlInspectState>().set_logs_stream_connected(true);
-                                refresh_groups_and_mode_async(!cached_rules.empty() || s->get_rule_modal_open());
-                            });
-                        };
-                        auto ws_res = http_ctrl.stream_ws({"logs", "connections", "metrics"}, [&](desktop::WsEvent const& ev) -> bool {
+                    auto on_ws_up = [&] {
+                        backoff_ms = 1000;
+                        ws_connected.store(true, std::memory_order_release);
+                        on_ui_thread(weak_ui, [this](auto& s) {
+                            s->template global<nexus_ui::ControlInspectState>().set_logs_stream_connected(true);
+                            refresh_groups_and_mode_async(!cached_rules.empty() || s->get_rule_modal_open());
+                        });
+                    };
+                    (void)http_ctrl.stream_ws({"logs", "connections", "metrics"}, [&](desktop::WsEvent const& ev) -> bool {
                             if (stoken.stop_requested()) return false;
                             if (ev.type == "log" && logs_stream_enabled.load(std::memory_order_acquire)) {
                                 if (auto entry = desktop::parse_log_entry_json(ev.data_json)) ingest_live_log(std::move(*entry));
@@ -224,28 +214,7 @@ namespace desktop_ui_helpers {
                             }
                             return !stoken.stop_requested();
                         }, stoken, since, 1000, std::chrono::milliseconds{3000}, std::chrono::milliseconds{100}, on_ws_up);
-                        ws_connected.store(false, std::memory_order_release);
-                        if (!ws_res && !connected_this_round &&
-                            (ws_res.error().contains("404") || ws_res.error().contains("426") || ws_res.error().contains("405"))) {
-                            ws_rejected.store(true, std::memory_order_release);
-                        }
-                    }
-                    if (ws_rejected.load(std::memory_order_acquire) && !stoken.stop_requested()) {
-                        if (!logs_stream_enabled.load(std::memory_order_acquire)) break;
-                        auto on_sse_up = [&] {
-                            backoff_ms = 1000;
-                            on_ui_thread(weak_ui, [](auto& s) {
-                                s->template global<nexus_ui::ControlInspectState>().set_logs_stream_connected(true);
-                            });
-                        };
-                        (void)http_ctrl.stream_logs_sse([&](desktop::SseEvent const& ev) -> bool {
-                            if (stoken.stop_requested()) return false;
-                            if ((ev.event == "log" || ev.event == "message") && logs_stream_enabled.load(std::memory_order_acquire)) {
-                                if (auto entry = desktop::parse_log_entry_json(ev.data)) ingest_live_log(std::move(*entry));
-                            }
-                            return !stoken.stop_requested();
-                        }, stoken, {}, {}, {}, since, on_sse_up);
-                    }
+                    ws_connected.store(false, std::memory_order_release);
                     on_ui_thread(weak_ui, [](auto& s) {
                         s->template global<nexus_ui::ControlInspectState>().set_logs_stream_connected(false);
                     });

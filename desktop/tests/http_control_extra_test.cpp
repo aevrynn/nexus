@@ -184,11 +184,6 @@ auto main() -> int {
 
         auto mode = desktop::parse_mode_json(R"({"mode":"global","outbound":"ob_hk_12345678","outbound_display_name":"HK Edge"})");
         check(mode.mode == "global" && mode.outbound_label() == "HK Edge", "parse_mode_json outbound_display_name");
-
-        auto ev = desktop::parse_events_json(
-            R"({"next":12,"latest":12,"gap":false,"events":[{"id":12,"event":"selector-changed","control_generation":9}]})");
-        check(ev.latest == 12 && ev.events.size() == 1 && ev.events[0].event == "selector-changed" && ev.events[0].control_generation == 9,
-              "parse_events_json selector-changed");
     }
 
     // 3. Live DNS query JSON parser (NOERROR + error payload)
@@ -228,33 +223,6 @@ auto main() -> int {
         check(logs.latest_seq == 12 && logs.entries.size() == 2, "parse_logs_json count");
         check(logs.entries[0].event_code == 402, "parse_logs_json Core 'event' field 0");
         check(logs.entries[1].event_code == 501, "parse_logs_json Core 'event' field 1");
-    }
-
-    // 5. Incremental SSE frame parser (comments, CRLF, split chunks, multi-line data, 256 KiB cap + recovery)
-    {
-        desktop::SseFrameParser parser;
-        std::vector<desktop::SseEvent> evs;
-        auto cb = [&](desktop::SseEvent const& e) { evs.push_back(e); return true; };
-        check(parser.feed(": keepalive\r\n\r\nevent: lo", cb), "sse chunk 1");
-        check(parser.feed("g\r\ndata: {\"seq\":7,\"level\":\"warn\",\"domain\":\"dns\",", cb), "sse chunk 2");
-        check(parser.feed("\"message\":\"cache miss\"}\r\n\r\n", cb), "sse chunk 3");
-        check(parser.feed("data: line1\ndata: line2\n\n", cb), "sse chunk 4");
-        check(evs.size() == 2, "sse parsed 2 events");
-        check(evs[0].event == "log", "sse event 0 name");
-        auto log_e = desktop::parse_log_entry_json(evs[0].data);
-        check(log_e && log_e->seq == 7 && log_e->level == "warn" && log_e->domain == "dns", "sse log entry parsed");
-        check(evs[1].event == "message" && evs[1].data == "line1\nline2", "sse multi-line default event");
-
-        // Oversized multi-line frame (> 256 KiB) must be dropped cleanly while preserving subsequent frames
-        std::string kb_line = "data: " + std::string(1024, 'x') + "\n";
-        for (int i = 0; i < 270; ++i) check(parser.feed(kb_line, cb), "sse oversized multi-line feed");
-        check(parser.feed("\nevent: log\ndata: after-multi\n\n", cb), "sse recovery after multi-line oversize");
-        // Oversized single line (> 256 KiB) must also be dropped cleanly while preserving subsequent frames
-        std::string huge_line = "data: " + std::string(300u * 1024u, 'y') + "\n\n";
-        check(parser.feed(huge_line, cb), "sse oversized single-line feed");
-        check(parser.feed("event: log\ndata: after-single\n\n", cb), "sse recovery after single-line oversize");
-        check(evs.size() == 4 && evs[2].data == "after-multi" && evs[3].data == "after-single",
-              "sse oversized frames dropped cleanly and subsequent frames preserved");
     }
 
     // 5b. Runtime health (/v1/status & /v1/health) & explicit hot-reload (/v1/reload) JSON parsers
@@ -373,31 +341,6 @@ auto main() -> int {
 
         auto r_lvl = cli.set_log_level("debug", "dns");
         check(r_lvl.ok, "POST /v1/log-level with domain live");
-
-        std::vector<desktop::LogEntrySnapshot> streamed;
-        bool sse_connected = false;
-        auto sse_res = cli.stream_logs_sse([&](desktop::SseEvent const& ev) {
-            if (ev.event == "log") {
-                if (auto e = desktop::parse_log_entry_json(ev.data)) streamed.push_back(std::move(*e));
-            }
-            return streamed.size() < 2;
-        }, {}, {}, {}, {}, 0, [&] { sse_connected = true; });
-        check(sse_res.has_value() && sse_connected, "SSE stream_logs_sse succeeded + on_connected fired");
-        check(streamed.size() == 2 && streamed[0].seq == 101 && streamed[1].level == "error", "SSE received 2 live logs");
-
-        // Quiet keepalive-only 200 OK stream still fires on_connected immediately
-        bool quiet_connected = false;
-        int quiet_events = 0;
-        auto quiet_res = cli.stream_logs_sse([&](desktop::SseEvent const&) { ++quiet_events; return true; },
-                                             {}, {}, {}, {}, 500, [&] { quiet_connected = true; });
-        check(quiet_res.has_value() && quiet_connected && quiet_events == 0, "SSE keepalive-only fires on_connected on 200 OK");
-
-        // Valid chunked SSE succeeds & oversized chunk header fails closed
-        std::string chunked_payload;
-        auto ch_ok = cli.stream_sse("/v1/sse-chunked-ok", [&](desktop::SseEvent const& ev) { chunked_payload = ev.data; return true; });
-        check(ch_ok.has_value() && chunked_payload == "chunked-ok", "SSE valid chunked transfer decoded");
-        auto ch_bad = cli.stream_sse("/v1/sse-chunked-oversize", [](desktop::SseEvent const&) { return true; });
-        check(!ch_bad.has_value(), "SSE oversized chunk header fails closed");
 
         std::lock_guard lk(mock.mu);
         bool saw_domain_payload = false;

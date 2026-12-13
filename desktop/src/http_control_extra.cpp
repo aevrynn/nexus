@@ -190,28 +190,6 @@ namespace desktop {
         return out;
     }
 
-    auto parse_events_json(std::string_view json) -> ControlEventsSnapshot {
-        ControlEventsSnapshot out{};
-        auto parsed = json_parse(json);
-        if (!parsed || !parsed->is_object()) return out;
-        auto const& root = std::get<JsonObject>(parsed->data);
-        out.next = parse_u64_field(root, "next");
-        out.latest = parse_u64_field(root, "latest");
-        out.gap = json_get_bool(root, "gap", false);
-        if (auto const* arr = json_find(root, "events"); arr && arr->is_array()) {
-            for (auto const& elem : std::get<JsonArray>(arr->data)) {
-                if (!elem.is_object()) continue;
-                auto const& eo = std::get<JsonObject>(elem.data);
-                out.events.push_back({
-                    parse_u64_field(eo, "id"),
-                    json_get_string(eo, "event"),
-                    parse_u64_field(eo, "control_generation"),
-                });
-            }
-        }
-        return out;
-    }
-
     auto parse_dns_query_json(std::string_view json) -> DnsQueryResult {
         DnsQueryResult out{};
         auto parsed = json_parse(json);

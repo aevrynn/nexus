@@ -1,6 +1,6 @@
 # Nexus Desktop 外壳（Slint v1.19.1 · C++26 Modules + `mcpp` + SQLite 3 WAL）
 
-本目录是 Nexus 面向 **Linux + macOS + Windows 桌面端**的原生轻量 GUI 外壳工程，统一采用 **`mcpp` + 仓内 Slint `build.mcpp` 插件（`desktop/slint-plugin/`）+ `llvm@23.1.6`（`libc++`）+ C++26 `import std;` 标准模块**构建，并内置公共领域 **SQLite 3 (WAL)** 统一客户端存储，通过本机 HTTP `/v1` + 多路复用 RFC 6455 WebSocket `/v1/ws`（透明回退 SSE）控制面（`127.0.0.1` + 0600 Bearer Token 请求头）与 `nexus` 核心进程通信。
+本目录是 Nexus 面向 **Linux + macOS + Windows 桌面端**的原生轻量 GUI 外壳工程，统一采用 **`mcpp` + 仓内 Slint `build.mcpp` 插件（`desktop/slint-plugin/`）+ `llvm@23.1.6`（`libc++`）+ C++26 `import std;` 标准模块**构建，并内置公共领域 **SQLite 3 (WAL)** 统一客户端存储，通过本机 HTTP `/v1` + 多路复用 RFC 6455 WebSocket `/v1/ws` 控制面（`127.0.0.1` + 0600 Bearer Token 请求头）与 `nexus` 核心进程通信。
 
 ## 设计原则
 

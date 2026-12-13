@@ -10,7 +10,7 @@
   - `UdsServerSocket` / `bridge.vpn.ProtectSocketServer`：`noBackupFilesDir` 文件系统 UDS（`< 108B` 校验、零 JNI `SCM_RIGHTS` + `SO_PEERCRED` 同 UID 校验、强制关闭 FD 防泄漏）
   - `AndroidDnsBridge`：Android 10+ `DnsResolver.getInstance().rawQuery(underlyingNetwork, ...)` 原始 DNS wire 透传桥
   - `ConnectionOwnerResolver`：API 29+ `ConnectivityManager.getConnectionOwnerUid` + UID→包名 LRU 缓存
-  - `NexusControlClient` / `NexusWsClient` / `NexusSseClient`：AF_UNIX `NEXUS/1` 控制与本地 HTTP `/v1/` + `/metrics`、多路复用 `/v1/ws` WebSocket 及 SSE 自动回退客户端
+  - `NexusControlClient` / `NexusWsClient`：AF_UNIX `NEXUS/1` 控制与本地 HTTP `/v1/` + `/metrics`、多路复用 `/v1/ws` WebSocket 客户端
   - `CoreProcessSupervisor`：`nativeLibraryDir/libnexus.so` 原生子进程托管、配置预校验、滚动日志缓冲与指数退避重启
   - `NexusClientDatabase`（SQLite 3 WAL Schema v2，零第三方依赖）：统一持久化 `subscriptions`、`outbounds` + `outbound_payloads`（垂直拆分 `ON DELETE CASCADE`）、`groups`、`routing_schemes`、`raw_configs`、`workspace_meta`、`node_telemetry`、`traffic_ledger` 与 `host_kv`；`0600` 权限锁定并支持 `shrinkMemory()` 低内存回收
   - `SecretFileIO` / `ShareLinkParser` / `WorkspaceSyncBridge` / `WebDavSyncClient`：`0600` 凭据与同步密钥隔离（WebDAV 密码与 E2EE 同步口令绝不落入 SQLite 或 `workspace.json`）、`nexus://share/v1/` 便携分享与 E2EE WebDAV 同步

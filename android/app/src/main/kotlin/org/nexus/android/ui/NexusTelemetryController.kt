@@ -208,7 +208,7 @@ internal fun rememberNexusTelemetryState(
 
     // Primary lifecycle-aware telemetry loop:
     // 1. Prefers single multiplexed RFC 6455 WebSocket (/v1/ws) for metrics + active tab channels
-    // 2. Falls back transparently to existing NexusSseClient (/v1/status + /v1/logs) on upgrade rejection
+    // 2. Falls back to HTTP polling on WebSocket upgrade rejection
     // 3. Preserves throttled 4s polling when powerSave is enabled
     LaunchedEffect(running, powerSave, startedAtMs, onLogsTab, onConnectionsTab, lifecycleOwner, previewMetrics) {
         if (previewMetrics != null) return@LaunchedEffect

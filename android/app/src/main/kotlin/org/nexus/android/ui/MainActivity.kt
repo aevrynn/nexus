@@ -34,7 +34,6 @@ import kotlinx.coroutines.withContext
 import org.nexus.android.bridge.core.CoreProcessSupervisor
 import org.nexus.android.bridge.ipc.CachedTokenReader
 import org.nexus.android.bridge.ipc.NexusControlClient
-import org.nexus.android.bridge.ipc.NexusSseClient
 import org.nexus.android.bridge.ipc.NexusWsClient
 import org.nexus.android.bridge.ipc.OutboundJsonParser
 import org.nexus.android.bridge.model.AndroidStoragePaths
@@ -58,7 +57,6 @@ class MainActivity : ComponentActivity() {
     private lateinit var db: NexusClientDatabase
     private lateinit var supervisor: CoreProcessSupervisor
     private lateinit var controlClient: NexusControlClient
-    private lateinit var sseClient: NexusSseClient
     private lateinit var wsClient: NexusWsClient
     private val tunnelCoordinator = MainTunnelCoordinator()
     private lateinit var workspaceCoordinator: WorkspaceCoordinator
@@ -147,7 +145,6 @@ class MainActivity : ComponentActivity() {
             httpBaseUrlProvider = { controlHttpBaseUrl },
             bearerTokenProvider = { tokenReader.read() },
         )
-        sseClient = controlClient.createSseClient()
         wsClient = controlClient.createWsClient()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ownerResolver = ConnectionOwnerResolver(applicationContext).apply { start() }
@@ -421,9 +418,6 @@ class MainActivity : ComponentActivity() {
                     onSetCoreLogLevel = { level -> controlClient.setLogLevel(level).ok },
                     commandShortcutNonce = commandShortcutNonce,
                     wsStream = { channels, since, intervalMs -> wsClient.stream(channels = channels, since = since, intervalMs = intervalMs) },
-                    statusStream = { sseClient.streamStatus(1_000) },
-                    connectionsStream = { sseClient.streamConnections(1_500) },
-                    logsStream = { since, level, search -> sseClient.streamLogs(since = since, level = level, search = search) },
                     onFetchLogs = { level, search ->
                         val reply = controlClient.fetchLogsJson(level = level, search = search, limit = 128)
                         if (reply.ok) OutboundJsonParser.parseLogs(reply.body).entries.map { e ->

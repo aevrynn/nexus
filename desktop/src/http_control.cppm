@@ -149,19 +149,6 @@ export namespace desktop {
         }
     };
 
-    struct ControlEventItem {
-        std::uint64_t id = 0;
-        std::string event;
-        std::uint64_t control_generation = 0;
-    };
-
-    struct ControlEventsSnapshot {
-        std::uint64_t next = 0;
-        std::uint64_t latest = 0;
-        bool gap = false;
-        std::vector<ControlEventItem> events;
-    };
-
     struct DnsAnswerSnapshot {
         std::string name;
         std::string type;
@@ -188,11 +175,6 @@ export namespace desktop {
         std::string error;
     };
 
-    struct SseEvent {
-        std::string event;
-        std::string data;
-    };
-
     struct WsEvent {
         std::string type;
         std::string data_json;
@@ -207,23 +189,6 @@ export namespace desktop {
     // Parses /v1/status or /v1/ws metrics JSON payload into MetricsSnapshot.
     [[nodiscard]] auto parse_status_metrics_json(std::string_view json) -> std::optional<MetricsSnapshot>;
 
-    // Incremental text/event-stream (SSE) frame decoder supporting CRLF/LF, comments, and multi-line data.
-    class SseFrameParser {
-        std::string line_buf_;
-        std::string cur_event_;
-        std::string cur_data_;
-        bool has_data_ = false;
-        bool line_overflow_ = false;
-        bool frame_overflow_ = false;
-
-    public:
-        static constexpr std::size_t kMaxFrameBytes = 256u * 1024u;
-        auto feed(this SseFrameParser& self, std::string_view chunk,
-                  std::function<bool(SseEvent const&)> const& on_event) -> bool;
-        auto finish(this SseFrameParser& self,
-                    std::function<bool(SseEvent const&)> const& on_event) -> bool;
-    };
-
     [[nodiscard]] auto parse_openmetrics_summary(std::string_view text) -> MetricsSnapshot;
     [[nodiscard]] auto parse_outbound_probe_json(std::string_view json) -> OutboundProbeResult;
     [[nodiscard]] auto parse_outbounds_json(std::string_view json) -> std::vector<OutboundGroupSnapshot>;
@@ -234,7 +199,6 @@ export namespace desktop {
     [[nodiscard]] auto parse_log_entry_json(std::string_view json) -> std::optional<LogEntrySnapshot>;
     [[nodiscard]] auto parse_rules_json(std::string_view json) -> std::vector<RuleEntrySnapshot>;
     [[nodiscard]] auto parse_mode_json(std::string_view json) -> ModeSnapshot;
-    [[nodiscard]] auto parse_events_json(std::string_view json) -> ControlEventsSnapshot;
     [[nodiscard]] auto parse_dns_query_json(std::string_view json) -> DnsQueryResult;
     [[nodiscard]] auto parse_fakeip_flush_json(std::string_view json) -> FakeIpFlushResult;
     [[nodiscard]] auto parse_reload_json(std::string_view json, int status_code = 200) -> ReloadResult;
@@ -381,32 +345,6 @@ export namespace desktop {
         }
         [[nodiscard]] auto flush_fakeip(this HttpControlClient const& self) -> HttpReply {
             return self.request("POST", "/v1/cache/fakeip/flush", "{}");
-        }
-        // Opens a persistent text/event-stream SSE connection until on_event returns false, EOF, error, or stop is requested.
-        [[nodiscard]] auto stream_sse(this HttpControlClient const& self,
-                                      std::string_view path,
-                                      std::function<bool(SseEvent const&)> on_event,
-                                      std::stop_token stop = {},
-                                      std::chrono::milliseconds connect_timeout = std::chrono::milliseconds{3000},
-                                      std::chrono::milliseconds poll_interval = std::chrono::milliseconds{100},
-                                      std::function<void()> on_connected = {})
-            -> std::expected<void, std::string>;
-        [[nodiscard]] auto stream_logs_sse(this HttpControlClient const& self,
-                                           std::function<bool(SseEvent const&)> on_event,
-                                           std::stop_token stop = {},
-                                           std::string_view level = {},
-                                           std::string_view domain = {},
-                                           std::string_view search = {},
-                                           std::uint64_t since = 0,
-                                           std::function<void()> on_connected = {}) -> std::expected<void, std::string> {
-            std::string path = "/v1/logs?stream=1";
-            if (since > 0) path += std::format("&since={}", since);
-            if (!level.empty() && level != "all") path += std::format("&level={}", url_encode(level));
-            if (!domain.empty() && domain != "all") path += std::format("&domain={}", url_encode(domain));
-            if (!search.empty()) path += std::format("&search={}", url_encode(search));
-            return self.stream_sse(path, std::move(on_event), std::move(stop),
-                                   std::chrono::milliseconds{3000}, std::chrono::milliseconds{100},
-                                   std::move(on_connected));
         }
         // Opens a loopback-only RFC 6455 multiplexed WebSocket stream to GET /v1/ws (Authorization: Bearer header only).
         [[nodiscard]] auto stream_ws(this HttpControlClient const& self,

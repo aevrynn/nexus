@@ -11,36 +11,6 @@ import java.nio.file.Files
 
 class ControlToolsAndSseTest {
     @Test
-    fun sseParserHandlesMultilineDataKeepaliveCommentsAndCrLf() {
-        val rawLines = sequenceOf(
-            ": keepalive",
-            "",
-            "event: status\r",
-            "id: 42\r",
-            "data: {\"state\":\"running\",\"active_sessions\":7}\r",
-            "\r",
-            ": another keepalive comment",
-            "event: log",
-            "data: line-one",
-            "data: line-two",
-            "",
-        )
-        val events = NexusSseClient.parseSseLines(rawLines)
-        assertEquals(2, events.size)
-        assertEquals("status", events[0].event)
-        assertEquals("42", events[0].id)
-        assertEquals("{\"state\":\"running\",\"active_sessions\":7}", events[0].data)
-        assertEquals("log", events[1].event)
-        assertEquals("line-one\nline-two", events[1].data)
-
-        val streamPath = NexusSseClient.buildLogsStreamPath(since = 99L, level = "warn", search = "quic timeout")
-        assertTrue(streamPath.startsWith("/v1/logs?stream=1"))
-        assertTrue(streamPath.contains("since=99"))
-        assertTrue(streamPath.contains("level=warn"))
-        assertTrue(streamPath.contains("search=quic%20timeout"))
-    }
-
-    @Test
     fun controlToolsParsersHandleRulesDnsQueryFakeIp409AndOutboundProbe() {
         val rules = ControlToolsJsonParser.parseRules(
             """{"rules":[{"index":0,"type":"domain-suffix","action":"route","target":"Auto","summary":"openai.com"}]}""",
@@ -200,27 +170,6 @@ class ControlToolsAndSseTest {
         assertEquals("http://127.0.0.1:9090", NexusControlClient.httpUrlFromListen("https://127.0.0.1:9090"))
         assertEquals("http://127.0.0.1:9090", NexusControlClient.httpUrlFromListen("http://192.168.1.10:9090"))
         assertEquals("http://127.0.0.1:9090", NexusControlClient.httpUrlFromListen("http://127.0.0.1@evil.example:9090"))
-    }
-
-    @Test
-    fun sseAccumulatorCapsOversizedFrameAndRecoversForSubsequentEvents() {
-        val chunk = "x".repeat(70 * 1024)
-        val rawLines = sequenceOf(
-            "event: oversized",
-            "data: $chunk",
-            "data: $chunk",
-            "data: $chunk",
-            "data: $chunk", // 280 KiB > 256 KiB cap
-            "",
-            "event: status",
-            "data: {\"state\":\"running\"}",
-            "",
-        )
-        val events = NexusSseClient.parseSseLines(rawLines)
-        assertEquals(256 * 1024, NexusSseClient.MAX_FRAME_BYTES)
-        assertEquals(1, events.size)
-        assertEquals("status", events[0].event)
-        assertEquals("{\"state\":\"running\"}", events[0].data)
     }
 
     @Test

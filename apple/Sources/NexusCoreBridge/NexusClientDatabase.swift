@@ -147,7 +147,7 @@ public actor NexusClientDatabase {
                             return existing
                         }
                         let previousAccounts = secretVault.referencedAccounts(in: existing)
-                        let migrated = try secretVault.migrateTrustedSQLiteDocument(existing)
+                        let migrated = try secretVault.stageSecrets(in: existing)
                         stagedAccounts = migrated.stagedAccounts
                         try SQLiteCore.writeWorkspaceLocked(
                             db,
@@ -157,7 +157,6 @@ public actor NexusClientDatabase {
                         )
                         retiredAfterCommit = previousAccounts
                             .subtracting(migrated.referencedAccounts)
-                            .union(migrated.retiredLegacyAccounts)
                         return migrated.document
                     }
                     let staged = try secretVault.stageSecrets(in: doc)
@@ -195,7 +194,7 @@ public actor NexusClientDatabase {
                         return current
                     }
                     let previousAccounts = secretVault.referencedAccounts(in: current)
-                    let migrated = try secretVault.migrateTrustedSQLiteDocument(current)
+                    let migrated = try secretVault.stageSecrets(in: current)
                     stagedAccounts = migrated.stagedAccounts
                     try SQLiteCore.writeWorkspaceLocked(
                         db,
@@ -205,7 +204,6 @@ public actor NexusClientDatabase {
                     )
                     retiredAfterCommit = previousAccounts
                         .subtracting(migrated.referencedAccounts)
-                        .union(migrated.retiredLegacyAccounts)
                     return migrated.document
                 }
             } catch {

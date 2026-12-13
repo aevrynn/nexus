@@ -72,13 +72,6 @@ class NexusControlClient(
     private fun resolvedToken(): String? =
         bearerTokenProvider?.invoke()?.takeIf { it.isNotEmpty() } ?: bearerToken?.takeIf { it.isNotEmpty() }
 
-    fun createSseClient(readTimeoutMs: Int = NexusSseClient.DEFAULT_SSE_READ_TIMEOUT_MS): NexusSseClient =
-        NexusSseClient(
-            httpBaseUrlProvider = { resolvedBaseUrl() },
-            bearerTokenProvider = { resolvedToken() },
-            readTimeoutMs = readTimeoutMs,
-        )
-
     fun createWsClient(readTimeoutMs: Int = NexusWsClient.DEFAULT_WS_READ_TIMEOUT_MS): NexusWsClient =
         NexusWsClient(
             httpBaseUrlProvider = { resolvedBaseUrl() },

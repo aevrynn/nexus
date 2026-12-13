@@ -80,7 +80,6 @@ sources = [
     "src/desktop_paths_ops.cpp",
     "src/http_control.cpp",
     "src/http_control_extra.cpp",
-    "src/http_sse.cpp",
     "src/http_ws.cpp",
     "src/mini_json.cpp",
     "src/regex_filter.cpp",

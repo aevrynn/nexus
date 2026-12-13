@@ -153,62 +153,14 @@ final class AuditFixesPassR3Tests: XCTestCase {
         XCTAssertTrue(recordedFields.contains("raw_config:raw_secret_1:kdl"))
     }
 
-    func testH2LegacyV1OpenVpnKeychainRefsMigrateOnLoadAndRetireAfterCommit() async throws {
+    func testH2ForgedCrossOutboundKeychainRefRejected() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let backing = InMemorySecretBacking()
-        let oid = "ob_ovpn_legacy"
-        let legacyKeyAcc = "\(oid).tls.client_key_pem"
-        let legacyStaticAcc = "\(oid).ovpn.static_key_pem"
-        let legacyPassAcc = "\(oid).ovpn.password"
-        XCTAssertTrue(backing.saveSecret("LEGACY_CLIENT_KEY", account: legacyKeyAcc))
-        XCTAssertTrue(backing.saveSecret("LEGACY_STATIC_KEY", account: legacyStaticAcc))
-        XCTAssertTrue(backing.saveSecret("LEGACY_OVPN_PASS", account: legacyPassAcc))
-
-        let legacyOb = WorkspaceOutbound(
-            id: oid,
-            name: "Legacy OVPN",
-            node: WorkspaceNodeConfig(
-                protocolName: "openvpn-client",
-                server: "vpn.legacy.example",
-                port: 1194,
-                username: "alice",
-                password: WorkspaceSecretVault.makeReference(account: legacyPassAcc),
-                tls: WorkspaceTlsConfig(
-                    enabled: true,
-                    clientCertPem: "CLIENT_CERT",
-                    clientKeyPem: WorkspaceSecretVault.makeReference(account: legacyKeyAcc)
-                ),
-                extra: WorkspaceNodeExtraConfig(
-                    ovpnTlsAuthMode: "tls-crypt",
-                    ovpnStaticKeyPem: WorkspaceSecretVault.makeReference(account: legacyStaticAcc)
-                )
-            )
-        )
-
-        // Seed trusted SQLite DB directly without vaulting (simulating pre-upgrade DB).
-        let seedDB = NexusClientDatabase(rootDirectory: dir, secretVault: nil)
-        try await seedDB.saveWorkspace(WorkspaceDocument(outbounds: [legacyOb]))
-        try await seedDB.checkpointAndClose()
-
         let vault = WorkspaceSecretVault(backing: backing, workspaceID: "ws_r3_h2")
-        let upgradedDB = NexusClientDatabase(rootDirectory: dir, secretVault: vault)
-        let migratedOpt = try await upgradedDB.loadWorkspace()
-        let migrated = try XCTUnwrap(migratedOpt)
 
-        XCTAssertFalse(vault.hasLegacyV1References(in: migrated))
-        XCTAssertFalse(vault.hasPlaintextSecrets(in: migrated))
-        XCTAssertNil(backing.loadSecret(account: legacyKeyAcc))
-        XCTAssertNil(backing.loadSecret(account: legacyStaticAcc))
-        XCTAssertNil(backing.loadSecret(account: legacyPassAcc))
-
-        let resolved = try vault.resolveSecrets(in: migrated)
-        XCTAssertEqual(resolved.outbounds.first?.node.password, "LEGACY_OVPN_PASS")
-        XCTAssertEqual(resolved.outbounds.first?.node.tls.clientKeyPem, "LEGACY_CLIENT_KEY")
-        XCTAssertEqual(resolved.outbounds.first?.node.extra.ovpnStaticKeyPem, "LEGACY_STATIC_KEY")
-
-        // Forged cross-outbound legacy ref MUST be rejected, never migrated.
+        // Forged cross-outbound ref MUST be rejected, never migrated or resolved.
         XCTAssertTrue(backing.saveSecret("VICTIM_SECRET", account: "ob_victim.ovpn.password"))
         let forgedOb = WorkspaceOutbound(
             id: "ob_attacker",
