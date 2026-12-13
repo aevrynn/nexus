@@ -119,8 +119,10 @@ namespace config {
                 auto& members=result->groups[index];
                 if (group.mode==OutboundGroupMode::load_balance) {
                     for (auto const& member:group.members)
-                        members.push_back(*distribution_index(config,direct,block,member));
-                } else members.push_back(*distribution_index(config,direct,block,group.selected));
+                        if (auto idx=distribution_index(config,direct,block,member)) members.push_back(*idx);
+                } else if (auto idx=distribution_index(config,direct,block,group.selected)) {
+                    members.push_back(*idx);
+                }
             }
             return result;
         }

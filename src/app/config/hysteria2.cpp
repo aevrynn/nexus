@@ -341,6 +341,7 @@ namespace config {
         auto parsed=parse_password_tls_inbound(filtered,"hysteria2",Inbound::hysteria2,"quic");if(!parsed)return std::unexpected(parsed.error());
         auto options=parse_quic_options(node,true);if(!options)return std::unexpected(options.error());
         auto masq=parse_masquerade(node);if(!masq)return std::unexpected(masq.error());
+        if (!parsed->hysteria2) return kdl::error("Hysteria2 inbound payload missing");
         parsed->hysteria2->transport=*options;
         parsed->hysteria2->masquerade=std::move(*masq);
         return parsed;

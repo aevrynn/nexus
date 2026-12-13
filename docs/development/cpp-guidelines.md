@@ -132,4 +132,12 @@ auto buffer_size(Sized auto const& value) -> std::size_t {
 - **发布优化**：工作区默认发布档 `[profile.release]` 统一采用 `-Oz`（`opt = "z"`）+ `LTO`（`lto = true`）+ `strip = true`，发行构建配合两阶段 LLVM PGO（`scripts/build-core-pgo.sh` / `.ps1`）兼顾极致体积与热路径吞吐。
 - **Linux Profile**：Linux 旗舰全功能配置统一为单一 `profile-linux`（运行期支持 `io_uring -> epoll` 自动回退），跨端精简配置为 `profile-sidecar`、`profile-embedded` 与 `profile-client-only`。
 
+## 静态检查与自定义 Clang-Tidy 插件
+
+仓库根目录提供 [.clang-tidy](../../.clang-tidy) 与自定义 Clang-Tidy AST 插件 [tools/nexus-tidy/](../../tools/nexus-tidy/)（通过 [scripts/run-clang-tidy.sh](../../scripts/run-clang-tidy.sh) 自动编译 `target/nexus-tidy/libnexus-tidy.so` 并按 `mcpp` 生成的 `compile_commands.json` 并行扫描 C++26 模块与源码）：
+
+- **内置高信噪比检查**：`bugprone-unchecked-optional-access`、`bugprone-use-after-move`、`bugprone-dangling-handle`、`bugprone-virtual-near-miss`、`cppcoreguidelines-avoid-capturing-lambda-coroutines`、`cppcoreguidelines-avoid-reference-coroutine-parameters`、`cppcoreguidelines-noexcept-destructor`、`cppcoreguidelines-noexcept-swap`。
+- **自定义 `nexus-*` AST 规则**：`nexus-no-virtual-dispatch`、`nexus-no-pimpl-impl`、`nexus-no-std-function`、`nexus-no-node-hash-map`（默认仅限热路径子系统，可用 `HotPathOnly: false` 扩展到 `src/app/`）、`nexus-no-c-assert`、`nexus-no-coro-nested-try`（拦截 `llvm/llvm-project#226735`）、`nexus-no-cross-module-member-ptr`（拦截 `llvm/llvm-project#167638`）。
+- 运行方式：`./scripts/run-clang-tidy.sh --changed --warnings-as-errors`（增量检查）或 `./scripts/run-clang-tidy.sh --all --warnings-as-errors`（全量检查）；插件回归测试见 [tests/nexus_tidy_plugin_test.py](../../tests/nexus_tidy_plugin_test.py)。
+
 参见[决策 0003](../decisions/0003-cpp-error-handling.md)、[决策 0004](../decisions/0004-modern-cpp.md)、[Modules 组织](../architecture/modules.md)与[工作区构建](../build/mcpp-workspace.md)。
