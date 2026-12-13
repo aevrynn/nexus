@@ -31,9 +31,14 @@ namespace dns::detail {
             data.append(chunk.data(), count);
         }
         struct stat after{};
-        auto same_times = [](struct stat const& a, struct stat const& b) noexcept -> bool {
-            return a.st_mtim.tv_sec == b.st_mtim.tv_sec && a.st_mtim.tv_nsec == b.st_mtim.tv_nsec &&
-                   a.st_ctim.tv_sec == b.st_ctim.tv_sec && a.st_ctim.tv_nsec == b.st_ctim.tv_nsec;
+        auto same_times = [](auto const& a, auto const& b) noexcept -> bool {
+            if constexpr (requires { a.st_mtim; a.st_ctim; }) {
+                return a.st_mtim.tv_sec == b.st_mtim.tv_sec && a.st_mtim.tv_nsec == b.st_mtim.tv_nsec &&
+                       a.st_ctim.tv_sec == b.st_ctim.tv_sec && a.st_ctim.tv_nsec == b.st_ctim.tv_nsec;
+            } else {
+                return a.st_mtimespec.tv_sec == b.st_mtimespec.tv_sec && a.st_mtimespec.tv_nsec == b.st_mtimespec.tv_nsec &&
+                       a.st_ctimespec.tv_sec == b.st_ctimespec.tv_sec && a.st_ctimespec.tv_nsec == b.st_ctimespec.tv_nsec;
+            }
         };
         if (::fstat(fd, &after) != 0 || status.st_size != after.st_size || !same_times(status, after))
             return std::unexpected(LocalConfigError::io_error);

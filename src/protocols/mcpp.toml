@@ -110,7 +110,6 @@ derp-server = { implies = ["tailscale"], sources = ["vpn/tailscale/derp_server.c
 masque-core = { implies = ["net-core/http3-datagram-wire"], sources = ["vpn/masque/datagram.cppm", "vpn/masque/capsule.cppm", "vpn/masque/ip_control.cppm", "vpn/masque/ip_receiver.cppm", "vpn/masque/ip_packet.cppm", "vpn/masque/ip_packet.cpp", "vpn/masque/connect_ip.cppm", "vpn/masque/http3.cppm"] }
 masque-session = { implies = ["masque-core", "net-core/http3-datagram"], sources = ["vpn/masque/udp_session.cppm", "vpn/masque/session.cppm"] }
 masque-server = { implies = ["masque-session"], sources = ["vpn/masque/connect_udp.cppm", "vpn/masque/connect_udp.cpp", "vpn/masque/target.cppm", "vpn/masque/udp_owner.cppm", "vpn/masque/bearer.cppm", "vpn/masque/ip_server.cppm", "vpn/masque/ip_server.cpp", "vpn/masque/server.cppm"] }
-test-masque-host-lifetime = { implies = ["masque-server"], defines = ["NEXUS_TEST_MASQUE_HOST_LIFETIME"] }
 
 hysteria2-core = { implies = ["net-core/quic-core"], sources = ["proxy/hysteria2/wire.cppm", "proxy/hysteria2/wire.cpp", "proxy/hysteria2/auth.cppm", "proxy/hysteria2/udp.cppm", "proxy/hysteria2/sessions.cppm", "proxy/hysteria2/fragments.cppm", "proxy/hysteria2/dispatch.cppm"] }
 hysteria2-support = { implies = ["hysteria2-core", "net-core/quic-native-memory"], sources = ["proxy/hysteria2/credential.cppm", "proxy/hysteria2/transport_options.cppm"] }

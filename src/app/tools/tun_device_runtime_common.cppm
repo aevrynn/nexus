@@ -1,4 +1,4 @@
-// Shared non-platform TUN route plan parsing and pump failure classification helpers.
+// Shared non-platform TUN route plan parsing, pump failure classification, and non-Linux runtime template.
 export module cli.tun_device_runtime_common;
 import std;
 import config;
@@ -7,6 +7,7 @@ import packet.fd;
 import packet.tun_network_plan;
 import packet.tun_pump;
 import platform.tun_bridge;
+import cli.tun_redirect_config;
 
 export namespace cli::tun_enabled {
     struct PumpStepSummary {
@@ -78,5 +79,88 @@ export namespace cli::tun_enabled {
             else if (s.output_error && classify_tun_failure(*s.output_error, out.error_detail)) out.fatal_error = true;
             return out;
         }
+
+        template<class Traits>
+        struct PlatformTunDeviceRuntime {
+            using Device = typename Traits::Device;
+            std::optional<Device> platform_tun;
+            std::shared_ptr<platform::ExternalTunBridge> bridge;
+            std::optional<packet::TunDevicePump<platform::ExternalTunBridge>> bridge_pump;
+            std::optional<packet::TunDevicePump<Device>> dev_pump;
+            std::optional<typename Traits::Network> network;
+            std::string active_name;
+
+            [[nodiscard]] auto device_name() const noexcept -> std::string_view { return active_name; }
+            [[nodiscard]] auto native_fd() const noexcept -> int { return Traits::native_fd(platform_tun); }
+            [[nodiscard]] auto read_wait_handle() const noexcept -> void* { return Traits::read_wait_handle(platform_tun); }
+            [[nodiscard]] auto uring_fd() const noexcept -> int { return -1; }
+            [[nodiscard]] auto has_uring_rx() const noexcept -> bool { return false; }
+            [[nodiscard]] auto has_policy_health() const noexcept -> bool { return false; }
+
+            [[nodiscard]] auto start_bridge(std::shared_ptr<platform::ExternalTunBridge> b,
+                packet::MemoryLink& link, std::uint16_t mtu) -> std::expected<std::string, std::string> {
+                if (!b) return std::unexpected("TUN bridge handle is null");
+                auto p = packet::TunDevicePump<platform::ExternalTunBridge>::create(*b, link, mtu);
+                if (!p) return std::unexpected("failed initializing TUN bridge pump");
+                bridge = std::move(b); bridge_pump.emplace(std::move(*p));
+                return active_name = std::string(bridge->device_name());
+            }
+
+            [[nodiscard]] auto start_other_device(config::TunInbound const& cfg, packet::MemoryLink& link,
+                std::optional<Device> supplied) -> std::expected<std::string, std::string> {
+                if (supplied) platform_tun.emplace(std::move(*supplied));
+                else {
+                    auto t = Traits::open_device(cfg.interface_name, cfg.mtu);
+                    if (!t) return std::unexpected("failed creating platform TUN device " + cfg.interface_name);
+                    platform_tun.emplace(std::move(*t));
+                }
+                active_name = Traits::device_info_name(*platform_tun, cfg.mtu);
+                if (cfg.auto_route || cfg.inet4_address || cfg.inet6_address) {
+                    auto plan = Traits::build_plan(cfg);
+                    if (!plan) return std::unexpected(plan.error());
+                    network.emplace();
+                    if (auto st = Traits::start_network(*network, *platform_tun, active_name, *plan); !st)
+                        return std::unexpected(std::string(Traits::kStartErrorPrefix) + st.error().message());
+                }
+                auto p = packet::TunDevicePump<Device>::create(*platform_tun, link, cfg.mtu);
+                if (!p) return std::unexpected("failed initializing platform TUN pump");
+                dev_pump.emplace(std::move(*p));
+                return active_name;
+            }
+
+            template<class Server>
+            [[nodiscard]] auto start_platform_device(Server& routing, Server& parent, config::TunInbound const& cfg,
+                TunRedirectConfig const&, packet::MemoryLink& link, bool,
+                std::optional<Device> supplied) -> std::expected<std::string, std::string> {
+                routing.inherit_routing(parent, 0, 1, cfg.socket_mark);
+                if (auto ok = routing.prepare_routing(1, false); !ok) return std::unexpected(ok.error().message());
+                if (auto ok = routing.activate_context(); !ok) return std::unexpected(ok.error().message());
+                return start_other_device(cfg, link, std::move(supplied));
+            }
+
+            [[nodiscard]] auto activate_strict_policy() -> std::expected<void, std::string> { return {}; }
+
+            [[nodiscard]] auto update_route_sets(config::TunInbound const& next_cfg) -> std::expected<void, std::string> {
+                if (bridge_pump) return {};
+                if (network || next_cfg.auto_route || next_cfg.inet4_address || next_cfg.inet6_address)
+                    return std::unexpected(Traits::kLiveUpdateUnsupported);
+                return {};
+            }
+
+            template<class Validator> [[nodiscard]] auto step(Validator validator, void* ctx) -> PumpStepSummary {
+                if (bridge_pump) return summarize_step(bridge_pump->step(validator, ctx));
+                if (dev_pump) return summarize_step(dev_pump->step(validator, ctx));
+                return {};
+            }
+
+            [[nodiscard]] auto check_policy_health() -> bool { return true; }
+
+            auto release(std::string&, bool&) noexcept -> void {
+                bridge_pump.reset(); bridge.reset();
+                dev_pump.reset();
+                if (network) { network->stop(); network.reset(); }
+                if (platform_tun) { platform_tun->close(); platform_tun.reset(); }
+            }
+        };
     }
 }

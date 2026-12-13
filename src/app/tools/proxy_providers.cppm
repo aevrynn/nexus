@@ -1,6 +1,7 @@
 export module cli.proxy_providers;
 import std;
 import config;
+import config.rule_set_parse;
 import logging;
 import logging.cli;
 import provider;
@@ -30,41 +31,7 @@ export namespace cli {
         -> std::expected<ManagedProviderFetchResult, std::string>;
 
     [[nodiscard]] inline auto canonical_provider_url(std::string_view raw) -> std::string {
-        auto hash = raw.find('#');
-        if (hash != raw.npos) raw = raw.substr(0, hash);
-        auto scheme_end = raw.find("://");
-        if (scheme_end == raw.npos) return std::string(raw);
-        std::string scheme(raw.substr(0, scheme_end));
-        for (auto& ch : scheme)
-            if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
-        auto rest = raw.substr(scheme_end + 3);
-        auto sep = rest.find_first_of("/?");
-        auto authority = rest.substr(0, sep);
-        std::string_view target = sep == rest.npos ? std::string_view{} : rest.substr(sep);
-        std::string host, port;
-        if (authority.starts_with('[')) {
-            auto close = authority.find(']');
-            if (close != authority.npos) {
-                host = std::string(authority.substr(0, close + 1));
-                if (close + 1 < authority.size() && authority[close + 1] == ':')
-                    port = std::string(authority.substr(close + 2));
-            } else host = std::string(authority);
-        } else {
-            auto colon = authority.rfind(':');
-            if (colon != authority.npos) {
-                host = std::string(authority.substr(0, colon));
-                port = std::string(authority.substr(colon + 1));
-            } else host = std::string(authority);
-        }
-        for (auto& ch : host)
-            if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
-        if ((scheme == "https" && port == "443") || (scheme == "http" && port == "80")) port.clear();
-        std::string out = scheme + "://" + host;
-        if (!port.empty()) out += ":" + port;
-        if (target.empty()) out += '/';
-        else if (target.starts_with('?')) { out += '/'; out.append(target); }
-        else out.append(target);
-        return out;
+        return config::kdl::normalize_remote_url(raw);
     }
 
     [[nodiscard]] auto provider_cache_paths(std::filesystem::path const& cache_root, std::string_view name, std::string_view url)
