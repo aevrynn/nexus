@@ -170,11 +170,11 @@ discover = [
     "tests/workspace_sync_test.cpp",
     "tests/client_db_test.cpp",
     "tests/paths_and_live_v2_test.cpp",
-    "tests/r2_c2_fixes_test.cpp",
-    "tests/r3_c2_staging_test.cpp",
+    "tests/security_hardening_test.cpp",
+    "tests/helper_staging_test.cpp",
     "tests/http_control_extra_test.cpp",
     "tests/http_ws_test.cpp",
-    "tests/r2_gui_polish_test.cpp",
+    "tests/gui_polish_test.cpp",
 ]
 
 [targets.nexus-desktop-bridge]

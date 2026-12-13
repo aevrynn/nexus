@@ -1,5 +1,5 @@
 #pragma once
-#include "openvpn_r3_oc_tests.hpp"
+#include "openconnect_regression_tests.hpp"
 
 namespace ovpn_r3_runtime_tests {
     namespace io = ::corosio;

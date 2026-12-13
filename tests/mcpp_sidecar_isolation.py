@@ -16,7 +16,7 @@ REQUIRED_SIDECAR = (REQUIRED_EMBEDDED - {"profile-embedded"}) | {
     "profile-sidecar", "ssh", "naive", "control-http", "ntp", "xhttp-vless", "grpc-vless",
 }
 FORBIDDEN_SIDECAR = {
-    "io-uring", "ktls", "log-journald", "tproxy-udp", "tun-host-dns", "wireguard-endpoint",
+    "io-uring", "ktls", "log-journald", "tproxy-udp", "tun-host-dns",
     "acme", "sni-demux", "dns-dhcp", "dns-mdns", "derp-server", "ssmapi",
     "openvpn", "openconnect", "reverse-tunnel", "bridge", "tor", "masque-ip-server",
 }

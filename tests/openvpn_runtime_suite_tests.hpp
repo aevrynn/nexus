@@ -1,7 +1,7 @@
 #pragma once
-#include "openvpn_r2_oc_runtime_tests.hpp"
-#include "openvpn_r3_runtime_tests.hpp"
-#include "openvpn_r2_runtime_tests.hpp"
+#include "openconnect_runtime_edge_tests.hpp"
+#include "openvpn_runtime_regression_tests.hpp"
+#include "openvpn_runtime_edge_tests.hpp"
 
 namespace ovpn_pass_a_tests {
     namespace io = ::corosio;

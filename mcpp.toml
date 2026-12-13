@@ -113,7 +113,6 @@ trojan-client = { implies = ["tls", "relay-runtime/trojan-outbound"], defines = 
 trojan = { implies = ["tls", "relay-runtime/trojan"], defines = ["NEXUS_ENABLE_TROJAN"] }
 anytls-client = { implies = ["tls", "relay-runtime/anytls-outbound"], defines = ["NEXUS_ENABLE_ANYTLS"] }
 anytls = { implies = ["tls", "relay-runtime/anytls"], defines = ["NEXUS_ENABLE_ANYTLS"] }
-wireguard-endpoint = { implies = ["wireguard", "endpoint-system-tun", "relay-runtime/endpoints-system"] }
 tun-host-dns = { implies = ["tun-inbound", "relay-runtime/host-dns"], defines = ["NEXUS_TUN_HOST_DNS=1"], sources = ["src/app/tools/tun_resolved.cpp", "!src/app/tools/tun_resolved_disabled.cpp"] }
 wireguard = ["crypto", "protocols/wireguard"]
 tailscale = ["crypto", "protocols/tailscale"]

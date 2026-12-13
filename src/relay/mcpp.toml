@@ -61,8 +61,6 @@ wireguard = { implies = ["l3-tunnel", "protocols/wireguard", "protocols/packet-s
 openvpn = { implies = ["l3-tunnel", "protocols/openvpn", "protocols/packet-stream-socket"], defines = ["NEXUS_ENABLE_OPENVPN"], sources = ["endpoints/vpn_dns_registry.cppm", "endpoints/openvpn_rekey.cppm", "endpoints/openvpn_transport.cppm", "endpoints/openvpn_rekey.cpp", "endpoints/openvpn_transport.cpp", "endpoints/openvpn_outbound.cpp", "!endpoints/raw_l3_ovpn_disabled.cpp", "endpoints/openvpn_server_pool.cppm", "endpoints/openvpn_server_pool.cpp", "endpoints/openvpn_server_session.cppm", "endpoints/openvpn_server_session.cpp", "endpoints/openvpn_server.cppm", "endpoints/openvpn_server.cpp"] }
 openconnect = { implies = ["l3-tunnel", "protocols/openconnect"], defines = ["NEXUS_ENABLE_OPENCONNECT"], sources = ["endpoints/vpn_dns_registry.cppm", "endpoints/openconnect_otp.cppm", "endpoints/openconnect_dtls.cppm", "endpoints/openconnect_helpers.cppm", "endpoints/openconnect_outbound.cpp", "!endpoints/raw_l3_oc_disabled.cpp"] }
 host-dns = { sources = ["endpoints/host_dns_types.cppm", "endpoints/resolved_dns.cppm"] }
-endpoints-signals = { sources = ["endpoints/process_signals.cppm"] }
-endpoints-system = { implies = ["host-dns", "endpoints-signals", "wireguard", "protocols/wireguard-tun"], sources = ["endpoints/wireguard_spec.cppm", "endpoints/wireguard_spec.cpp", "endpoints/credentials.cppm", "endpoints/route_probe.cppm", "endpoints/owner.cppm", "endpoints/owner_linux.cpp", "endpoints/bootstrap.cppm", "endpoints/bootstrap.cpp"] }
 ssh = { implies = ["protocols/ssh"], defines = ["NEXUS_ENABLE_SSH"], sources = ["ssh.cpp"] }
 naive-outbound = { implies = ["quic-ech", "protocols/naive-client"], defines = ["NEXUS_ENABLE_NAIVE"], sources = ["naive_outbound_h3.cppm", "naive_outbound_h2.cppm", "naive.cpp", "naive_inbound_disabled.cpp"] }
 naive = { implies = ["naive-outbound", "protocols/naive"], sources = ["naive_inbound_helpers.cppm", "http_modern_h1.cppm", "modern_h3_connect_udp.cppm", "modern_h3_inbound.cppm", "naive_inbound.cpp", "http_modern_inbound.cpp", "!naive_inbound_disabled.cpp"] }
@@ -121,9 +119,6 @@ tun = { path = "../net/tun", default-features = false }
 [target.'cfg(os = "linux")'.feature-deps.host-dns]
 tun = { path = "../net/tun", features = ["network"] }
 
-[target.'cfg(os = "linux")'.feature-deps.endpoints-system]
-tun = { path = "../net/tun", features = ["network", "default-network"] }
-
 [build]
 defines = ["BOOST_CAPY_NO_LIB", "BOOST_CAPY_STATIC_LINK",
            "BOOST_COROSIO_NO_LIB", "BOOST_COROSIO_STATIC_LINK"]
@@ -139,7 +134,7 @@ sources = [
     "dns_internal.cppm", "dns.cpp",
     "dial.cpp", "route_resolve.cpp", "redirect_tcp_dns.cpp", "route_resolve_udp.cpp", "tunnel_connect.cpp",
     "probe_h2_wire.cppm", "tcp_proxy_udp.cppm", "tcp_proxy_handshake.cppm", "tcp_proxy_impl.cppm",
-    "probe_h2.cpp", "tcp_proxy.cpp", "http_forward.cpp", "trojan_api.cpp", "anytls_api.cpp", "hysteria2_outbound_api.cpp", "snell_api.cpp", "shadowtls_api.cpp", "tuic_api.cpp", "endpoints/masque_outbound_api.cpp", "endpoints/wireguard_api.cpp", "ssh_api.cpp", "naive_api.cpp", "endpoints/openvpn_api.cpp", "endpoints/openconnect_api.cpp", "tor_api.cpp", "outbound_context.cpp", "mux_outbound.cpp",
+    "probe_h2.cpp", "tcp_proxy.cpp", "http_forward.cpp", "trojan_api.cpp", "anytls_api.cpp", "hysteria2_outbound_api.cpp", "snell_api.cpp", "shadowtls_api.cpp", "tuic_api.cpp", "endpoints/masque_outbound_api.cpp", "endpoints/wireguard_api.cpp", "ssh_api.cpp", "naive_api.cpp", "endpoints/openvpn_api.cpp", "endpoints/openconnect_api.cpp", "tor_api.cpp", "outbound_context.cpp", "mux_outbound_pool.cppm", "mux_outbound.cpp",
     "endpoints/raw_l3_host.cppm", "endpoints/raw_l3_wg_disabled.cpp", "endpoints/raw_l3_ovpn_disabled.cpp", "endpoints/raw_l3_oc_disabled.cpp",
 ]
 
@@ -162,10 +157,7 @@ sources = ["socket_uid_posix.cpp", "relay_platform_posix_other.cpp", "unix_liste
 sources = [
     "session_splice_stub.cpp", "process_owner_stub.cpp",
     "!tproxy_reply_cache.cppm", "!tproxy_reply_cache_linux.cpp", "!tproxy_udp_linux.cpp",
-    "!endpoints/host_dns_types.cppm", "!endpoints/resolved_dns.cppm", "!endpoints/process_signals.cppm",
-    "!endpoints/wireguard_spec.cppm", "!endpoints/wireguard_spec.cpp", "!endpoints/credentials.cppm",
-    "!endpoints/route_probe.cppm", "!endpoints/owner.cppm", "!endpoints/owner_linux.cpp",
-    "!endpoints/bootstrap.cppm", "!endpoints/bootstrap.cpp",
+    "!endpoints/host_dns_types.cppm", "!endpoints/resolved_dns.cppm",
 ]
 
 [targets.relay-runtime]

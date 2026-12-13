@@ -399,8 +399,8 @@ namespace {
     }
 }
 
-#include "workspace_c1_audit_tests.hpp"
-#include "workspace_r2_audit_tests.hpp"
+#include "workspace_security_audit_tests.hpp"
+#include "workspace_edge_audit_tests.hpp"
 
 auto main() -> int {
     test_h2mux_preservation();

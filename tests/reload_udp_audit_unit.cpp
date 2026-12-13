@@ -44,7 +44,7 @@ import relay;
 import relay.endpoints.vpn_dns_registry;
 import rules;
 import ss_udp.inbounds;
-#include "f3_reload_r2_b2_tests.hpp"
+#include "reload_audit_ext_tests.hpp"
 
 namespace {
     int g_failures = 0;

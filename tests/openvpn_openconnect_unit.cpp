@@ -19,7 +19,7 @@ import rulefile;
 #include "openvpn_v2_crypto_tests.hpp"
 #include "openvpn_v2_proto_tests.hpp"
 #include "openvpn_otp_dns_tests.hpp"
-#include "openvpn_r2_proto_tests.hpp"
+#include "openvpn_proto_edge_tests.hpp"
 
 namespace {
     auto require(bool cond, std::string_view msg) -> void {

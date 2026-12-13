@@ -478,7 +478,7 @@ namespace {
 }
 #include "openvpn_server_mtls_tests.hpp"
 #include "openconnect_mtls_otp_tests.hpp"
-#include "openvpn_pass_a_tests.hpp"
+#include "openvpn_runtime_suite_tests.hpp"
 int main(int argc, char** argv) {
     fs::path tmp = fs::canonical(fs::temp_directory_path()) / ("nexus-vpn-unit-" + std::to_string(::getpid()));
     fs::create_directories(tmp); struct Clean { fs::path p; ~Clean() { std::error_code ec; fs::remove_all(p, ec); } } clean{tmp};

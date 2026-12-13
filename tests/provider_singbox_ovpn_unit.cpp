@@ -446,9 +446,9 @@ corp-secret-pass
     }
 }
 
-#include "provider_c1_audit_tests.hpp"
-#include "provider_r2_audit_tests.hpp"
-#include "provider_r3_audit_tests.hpp"
+#include "provider_security_audit_tests.hpp"
+#include "provider_edge_audit_tests.hpp"
+#include "provider_regression_audit_tests.hpp"
 
 int main() {
     TempDir tmp("nexus-provider-sb-ovpn");

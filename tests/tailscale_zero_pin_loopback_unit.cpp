@@ -41,7 +41,7 @@ import cli.proxy_services;
 import cli.tailscale_outbound;
 import cli.tailscale_registry;
 import cli.tailscale_relay_runner;
-#include "tailscale_r2_b2_tests.hpp"
+#include "tailscale_edge_case_tests.hpp"
 
 namespace {
     namespace io = ::corosio;

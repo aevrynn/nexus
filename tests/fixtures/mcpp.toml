@@ -44,13 +44,12 @@ http-client = ["nexus/http-client", "tls"]
 vless = ["nexus/vless", "tls"]
 trojan = ["nexus/trojan", "tls"]
 anytls = ["nexus/anytls", "tls"]
-wireguard-endpoint = ["nexus/wireguard-endpoint"]
 wireguard = ["nexus/wireguard", "crypto-primitives"]
 tailscale = ["nexus/tailscale", "crypto-primitives"]
 tailscale-control = ["nexus/tailscale-control", "tailscale", "tls", "http2"]
 tailscale-policy = ["nexus/tailscale-policy"]
 tailscale-map-projection = ["nexus/tailscale-map-projection", "tailscale-control", "tailscale-policy"]
-tailscale-endpoint = ["nexus/tailscale-endpoint", "wireguard-endpoint"]
+tailscale-endpoint = ["nexus/tailscale-endpoint", "wireguard"]
 hysteria2-core = ["nexus/hysteria2-core"]
 quic-crypto = ["nexus/quic-crypto", "crypto-primitives"]
 quic-sniff = ["nexus/quic-sniff", "quic-crypto"]
@@ -1698,7 +1697,7 @@ required_features = ["dns-response", "tun-inbound", "test-bins"]
 [targets.tailscale-wg-unit]
 kind = "bin"
 main = "../tailscale_wg_unit.cpp"
-required_features = ["tailscale-endpoint", "wireguard-endpoint", "test-bins"]
+required_features = ["tailscale-endpoint", "wireguard", "test-bins"]
 
 [targets.openvpn-openconnect-unit]
 kind = "bin"
@@ -1800,9 +1799,9 @@ kind = "bin"
 main = "../route_program_perf_unit.cpp"
 required_features = ["test-bins"]
 
-[targets.f3-reload-udp-audit-unit]
+[targets.reload-udp-audit-unit]
 kind = "bin"
-main = "../f3_reload_udp_audit_unit.cpp"
+main = "../reload_udp_audit_unit.cpp"
 required_features = ["ss2022", "tun-inbound", "dns-fakeip", "test-bins"]
 
 [targets.multi-worker-handoff-unit]
@@ -1810,9 +1809,9 @@ kind = "bin"
 main = "../multi_worker_handoff_unit.cpp"
 required_features = ["hy2-cli", "tuic", "quic-resumption", "test-bins"]
 
-[targets.wave4-cli-glue-unit]
+[targets.cli-dns-glue-unit]
 kind = "bin"
-main = "../wave4_cli_glue_unit.cpp"
+main = "../cli_dns_glue_unit.cpp"
 required_features = ["snell", "openvpn", "openconnect", "test-bins"]
 
 [targets.endpoint-system-tun-unit]

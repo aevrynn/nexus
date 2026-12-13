@@ -23,7 +23,7 @@ import platform.ip_address;
 import relay;
 import relay.endpoints.vpn_dns_registry;
 import relay.principal_limits;
-#include "dns_r2_b2_tests.hpp"
+#include "dns_edge_case_tests.hpp"
 
 namespace {
     namespace io = ::corosio;

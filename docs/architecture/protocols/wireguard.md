@@ -30,7 +30,7 @@ WireGuard 协议核心、L3 TUN 端点、用户态 TCP/UDP 出站（含 Cloudfla
 - **TAI64N 防重放**：Initiation 携带 12 字节网络序 TAI64N 时间戳；响应方串行比较并记录每个 peer 的最新认证时间戳，拒绝不大于历史最大值的握手，所有密钥与 endpoint 更新均须在完整认证后执行。
 - **高负载保护与漫游**：负载高时先验 MAC1 并按规范签发 Cookie Reply / 校验 MAC2，避免未认证流量耗尽状态。已认证报文允许触发合法 endpoint roaming；域名 endpoint 通过显式 bootstrap 路径解析并遵守防环回约束。
 - **双模式接入**：
-  - `wireguard-endpoint`：作为独立 L3 隧道端点（可结合 `tun-host-dns`）直接桥接系统或内存 TUN；
+  - `endpoint-system-tun`（由 `wireguard-outbound` 自动引入）：作为顶层 `endpoints` 下的 L3 隧道端点（`system #true` 时可结合 `tun-host-dns`）直接桥接 Linux/macOS/Windows 系统 TUN；
   - `wireguard-outbound`：通过内置用户态 TCP/IP/UDP 栈作为普通代理出站，无需宿主特权或创建系统 TUN 设备；
   - `tailscale-*` / `derp-server`：在 WireGuard 协议核心之上集成控制面快照、私域 DNS、直连穿透与 DERP 中继回退。
 

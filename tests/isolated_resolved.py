@@ -161,11 +161,6 @@ def inner(a):
     report['lease']['removed_link']=True
    finally:
     if probe.poll() is None:probe.kill();probe.communicate(timeout=3)
-  if a.network_binary:
-   if not a.peer:raise RuntimeError('supply fixed independently built DNS peer')
-   command=[sys.executable,str(Path(__file__).with_name('host_dns_network.py')),str(a.network_binary),'--peer',str(a.peer),'--family',str(a.family),'--role',a.role,'--mode',a.network_mode,'--evidence',str(root/'network.json'),'--inner','--parent-net',str(parent['net']),'--parent-user',str(parent['user']),*(['--parent-mount',str(parent['mnt'])] if a.hostname else []),*(['--default-route'] if a.default_route else []),*(['--hostname'] if a.hostname else [])]
-   done=subprocess.run(command,capture_output=True,text=True,timeout=170,env=network_env);(root/'network.log').write_text(done.stdout+done.stderr);report['network']={'exit':done.returncode,'command':command}
-   if done.returncode:raise RuntimeError(done.stderr+'\n'+done.stdout)
   if a.native_probe:
    manager=['busctl','--system','call','org.freedesktop.resolve1','/org/freedesktop/resolve1','org.freedesktop.resolve1.Manager']
    child_env=dict(env,LD_PRELOAD=str(a.preload))

@@ -22,7 +22,7 @@ import cli.proxy_services;
 import cli.tailscale_outbound;
 import cli.tun_enabled;
 import quic.transport_options;
-#include "masque_r2_b2_tests.hpp"
+#include "masque_edge_case_tests.hpp"
 
 namespace {
     namespace io = ::corosio;

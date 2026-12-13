@@ -23,7 +23,7 @@ import dns.message;
 import logging.cli;
 import platform.unique_fd;
 import provider;
-#include "control_r2_b2_tests.hpp"
+#include "control_security_tests.hpp"
 
 namespace {
     auto test_rules_endpoint() -> void {

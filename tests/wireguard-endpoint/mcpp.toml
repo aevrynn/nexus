@@ -3,7 +3,8 @@ name = "wireguard-endpoint-tests"
 version = "0.1.0"
 
 [dependencies]
-relay-runtime = { path = "../../src/relay", features = ["endpoints-system"] }
+relay-runtime = { path = "../../src/relay", features = ["host-dns", "wireguard"] }
+tun = { path = "../../src/net/tun", features = ["network", "default-network"] }
 containers = { path = "../../src/base/containers" }
 capy-corosio = { path = "../../3rdparty/mcpp-corosio" }
 
@@ -14,37 +15,13 @@ io-uring = ["capy-corosio/io-uring", "relay-runtime/io-uring"]
 [build]
 sources = ["../lease_support.cppm"]
 
-[targets.endpoint-owner]
-kind = "bin"
-main = "../endpoint_owner.cpp"
-
 [targets.endpoint-bounds]
 kind = "bin"
 main = "../endpoint_bounds.cpp"
 
-[targets.endpoint-config]
-kind = "bin"
-main = "../endpoint_config.cpp"
-
-[targets.endpoint-bootstrap]
-kind = "bin"
-main = "../endpoint_bootstrap.cpp"
-
-[targets.endpoint-bootstrap-allocation]
-kind = "bin"
-main = "../endpoint_bootstrap_allocation.cpp"
-
 [targets.endpoint-outer-policy]
 kind = "bin"
 main = "../endpoint_outer_policy.cpp"
-
-[targets.endpoint-signal-wake]
-kind = "bin"
-main = "../endpoint_signal_wake.cpp"
-
-[targets.endpoint-startup-cancel]
-kind = "bin"
-main = "../endpoint_startup_cancel.cpp"
 
 [targets.netlink-codec]
 kind = "bin"
@@ -70,18 +47,6 @@ main = "../tun_network_allocation.cpp"
 kind = "bin"
 main = "../tun_network_fixture.cpp"
 
-[targets.wireguard-packet-link]
-kind = "bin"
-main = "../wireguard_packet_link.cpp"
-
-[targets.wireguard-tun-allocation]
-kind = "bin"
-main = "../wireguard_tun_allocation.cpp"
-
-[targets.wireguard-tun-fixture]
-kind = "bin"
-main = "../wireguard_tun_fixture.cpp"
-
 [targets.default-rule-codec]
 kind = "bin"
 main = "../default_rule_codec.cpp"
@@ -102,17 +67,9 @@ main = "../default_policy_fault.cpp"
 kind = "bin"
 main = "../default_policy_allocation.cpp"
 
-[targets.default-endpoint-layout]
-kind = "bin"
-main = "../default_endpoint_layout.cpp"
-
 [targets.wireguard-provider-port]
 kind = "bin"
 main = "../wireguard_provider_port.cpp"
-
-[targets.wireguard-provider-owner]
-kind = "bin"
-main = "../wireguard_provider_owner.cpp"
 
 [targets.host-dns-lease]
 kind = "bin"

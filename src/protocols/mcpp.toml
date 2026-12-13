@@ -84,7 +84,6 @@ wireguard = { sources = [
     "vpn/wireguard/registry.cppm", "vpn/wireguard/host.cppm", "vpn/wireguard/routing.cppm",
     "vpn/wireguard/port_types.cppm", "vpn/wireguard/port.cppm", "vpn/wireguard/multi_peer_outbound.cppm", "vpn/wireguard/multi_peer_outbound.cpp",
 ] }
-wireguard-tun = { implies = ["wireguard"], sources = ["vpn/wireguard/packet_link.cppm", "vpn/wireguard/tun.cppm"] }
 
 tailscale = { sources = ["vpn/tailscale/derp.cppm", "vpn/tailscale/derp_messages.cppm", "vpn/tailscale/stun.cppm", "vpn/tailscale/stun_queries.cppm", "vpn/tailscale/box.cppm", "vpn/tailscale/derp_info.cppm", "vpn/tailscale/derp_info.cpp", "vpn/tailscale/derp_handshake.cppm", "vpn/tailscale/control.cppm"] }
 tailscale-policy = { sources = ["vpn/tailscale/packet_filter.cppm", "vpn/tailscale/packet_filter.cpp"] }
@@ -158,9 +157,6 @@ crypto = { path = "../base/crypto" }
 [feature-deps.snell]
 crypto = { path = "../base/crypto" }
 argon2 = { version = "=20190702", embed = true }
-
-[target.'cfg(os = "linux")'.feature-deps.wireguard-tun]
-tun = { path = "../net/tun" }
 
 [target.'cfg(os = "linux")'.feature-deps.tailscale-wireguard-tun]
 tun = { path = "../net/tun", default-features = false, features = ["network"] }
