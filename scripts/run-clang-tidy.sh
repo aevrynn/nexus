@@ -162,4 +162,4 @@ if (( WERROR == 1 )); then
 fi
 
 printf 'Running clang-tidy (%s jobs) on %d files using %s\n' "$JOBS" "${#FILES[@]}" "$COMPDB" >&2
-printf '%s\0' "${FILES[@]}" | xargs -0 -n 1 -P "$JOBS" clang-tidy "${TIDY_ARGS[@]}"
+printf '%s\0' "${FILES[@]}" | xargs -0 -n 16 -P "$JOBS" clang-tidy "${TIDY_ARGS[@]}"

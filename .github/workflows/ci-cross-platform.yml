@@ -579,7 +579,7 @@ jobs:
   linux-quality-gates:
     name: Linux Quality Gates (nexus-tidy AST + libFuzzer ASan/UBSan)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 55
     container:
       image: archlinux:base-devel
     steps:
