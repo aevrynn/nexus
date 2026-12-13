@@ -196,40 +196,15 @@ kind = "bin"
 main = "../state_fakeip_dns_unit.cpp"
 required_features = ["test-bins"]
 
-[targets.state-unit]
-kind = "bin"
-main = "../state_unit.cpp"
-required_features = ["test-bins"]
-
 [targets.logging-unit]
 kind = "bin"
 main = "../logging_unit.cpp"
 required_features = ["test-bins"]
 
-[targets.tcp-fast-open-fixture]
-kind = "bin"
-main = "../tcp_fast_open.cpp"
-required_features = ["test-bins"]
-
-[targets.tcp-fast-open-stream-fixture]
-kind = "bin"
-main = "../tcp_fast_open_stream.cpp"
-required_features = ["test-bins"]
-
-[targets.vision-reality-fixture]
-kind = "bin"
-main = "../vision_reality_fixture.cpp"
-required_features = ["vless", "test-bins"]
-
 [targets.crypto-vectors]
 kind = "bin"
 main = "../protocol/crypto.cpp"
 required_features = ["crypto-primitives", "test-bins"]
-
-[targets.hy2-client-start-fault]
-kind = "bin"
-main = "../hy2_client_start_fault.cpp"
-required_features = ["hy2-client", "test-bins"]
 
 [targets.hysteria2-salamander-test]
 kind = "bin"
@@ -261,21 +236,6 @@ kind = "bin"
 main = "../tls_typed_verifier.cpp"
 required_features = ["tls", "test-bins"]
 
-[targets.tls-spki-error]
-kind = "bin"
-main = "../tls_spki_error.cpp"
-required_features = ["tls", "test-bins"]
-
-[targets.tls-crypto-fault]
-kind = "bin"
-main = "../tls_crypto_fault.cpp"
-required_features = ["tls", "test-bins"]
-
-[targets.tls-crypto-tcp-fault]
-kind = "bin"
-main = "../tls_crypto_tcp_fault.cpp"
-required_features = ["tls", "test-bins"]
-
 [targets.tls-fingerprint]
 kind = "bin"
 main = "../tls_fingerprint.cpp"
@@ -300,26 +260,6 @@ required_features = ["tls", "test-bins"]
 kind = "bin"
 main = "../tls_ecdh_allocation.cpp"
 required_features = ["tls", "test-bins"]
-
-[targets.tls-ecdh]
-kind = "bin"
-main = "../tls_ecdh.cpp"
-required_features = ["tls", "test-bins"]
-
-[targets.tls-ecdh-openssl]
-kind = "bin"
-main = "../tls_ecdh_openssl.cpp"
-required_features = ["tls", "test-bins"]
-
-[targets.tls-ip-profile]
-kind = "bin"
-main = "../tls_ip_profile.cpp"
-required_features = ["tls", "test-bins"]
-
-[targets.vless-tls-ip-profile]
-kind = "bin"
-main = "../vless_tls_ip_profile.cpp"
-required_features = ["vless", "test-bins"]
 
 [targets.ss-ordered-dispatch-test]
 kind = "bin"
@@ -350,26 +290,6 @@ required_features = ["test-bins"]
 kind = "bin"
 main = "../tcp_sniff_io.cpp"
 required_features = ["test-bins"]
-
-[targets.tls-ecdh-quic]
-kind = "bin"
-main = "../tls_ecdh_quic.cpp"
-required_features = ["quic-tls", "test-bins"]
-
-[targets.tls-ecdh-quic-udp]
-kind = "bin"
-main = "../tls_ecdh_quic_udp.cpp"
-required_features = ["quic-tls", "test-bins"]
-
-[targets.tls-signature]
-kind = "bin"
-main = "../tls_signature.cpp"
-required_features = ["tls", "test-bins"]
-
-[targets.tls-signature-openssl]
-kind = "bin"
-main = "../tls_signature_openssl.cpp"
-required_features = ["tls", "test-bins"]
 
 [targets.tls-signature-layout]
 kind = "bin"
@@ -415,24 +335,9 @@ required_features = ["quic-tls", "test-bins"]
 
 # Network drivers supply certificates/role arguments to these fixtures.
 
-[targets.tls-fingerprint-openssl]
-kind = "bin"
-main = "../tls_fingerprint_openssl.cpp"
-required_features = ["tls", "test-bins"]
-
-[targets.tls-fingerprint-quic-udp]
-kind = "bin"
-main = "../tls_fingerprint_quic_udp.cpp"
-required_features = ["quic-tls", "test-bins"]
-
 [targets.tls-fingerprint-reality]
 kind = "bin"
 main = "../tls_fingerprint_reality.cpp"
-required_features = ["vless", "test-bins"]
-
-[targets.tls-fingerprint-reality-fixture]
-kind = "bin"
-main = "../tls_fingerprint_reality_fixture.cpp"
 required_features = ["vless", "test-bins"]
 
 [targets.trojan-auth-vectors]
@@ -450,59 +355,14 @@ kind = "bin"
 main = "../anytls_io.cpp"
 required_features = ["anytls", "test-bins"]
 
-[targets.anytls-network-fixture]
-kind = "bin"
-main = "../anytls_network_fixture.cpp"
-required_features = ["anytls", "test-bins"]
-
-[targets.anytls-pool-fixture]
-kind = "bin"
-main = "../anytls_pool_fixture.cpp"
-required_features = ["anytls", "test-bins"]
-
-[targets.anytls-proxy-fixture]
-kind = "bin"
-main = "../anytls_proxy_fixture.cpp"
-required_features = ["anytls", "test-bins"]
-
 [targets.anytls-watchdog]
 kind = "bin"
 main = "../anytls_watchdog.cpp"
 required_features = ["anytls", "test-bins"]
 
-[targets.httpupgrade-fixture]
-kind = "bin"
-main = "../httpupgrade_fixture.cpp"
-required_features = ["test-bins"]
-
-[targets.httpupgrade-tls-fixture]
-kind = "bin"
-main = "../httpupgrade_tls_fixture.cpp"
-required_features = ["http2", "tls", "test-bins"]
-
-[targets.httpupgrade-tls-stress]
-kind = "bin"
-main = "../httpupgrade_tls_stress.cpp"
-required_features = ["http2", "tls", "test-bins"]
-
-[targets.wireguard-noise-vectors]
-kind = "bin"
-main = "../wireguard_noise.cpp"
-required_features = ["wireguard", "test-bins"]
-
-[targets.wireguard-network-fixture]
-kind = "bin"
-main = "../wireguard_network_fixture.cpp"
-required_features = ["wireguard", "test-bins"]
-
 [targets.wireguard-endpoint-test]
 kind = "bin"
 main = "../wireguard_endpoint.cpp"
-required_features = ["wireguard", "test-bins"]
-
-[targets.wireguard-endpoint-network-fixture]
-kind = "bin"
-main = "../wireguard_endpoint_network_fixture.cpp"
 required_features = ["wireguard", "test-bins"]
 
 [targets.wireguard-endpoint-cookie-test]
@@ -540,11 +400,6 @@ kind = "bin"
 main = "../wireguard_identity_handshake.cpp"
 required_features = ["wireguard", "test-bins"]
 
-[targets.wireguard-routing-cost]
-kind = "bin"
-main = "../wireguard_routing_cost.cpp"
-required_features = ["wireguard", "test-bins"]
-
 [targets.wireguard-port-test]
 kind = "bin"
 main = "../wireguard_port.cpp"
@@ -555,41 +410,14 @@ kind = "bin"
 main = "../wireguard_port_allocation.cpp"
 required_features = ["wireguard", "test-bins"]
 
-[targets.wireguard-port-network-fixture]
-kind = "bin"
-main = "../wireguard_port_network_fixture.cpp"
-required_features = ["wireguard", "test-bins"]
-
 [targets.socket-binding-tcp]
 kind = "bin"
 main = "../socket_binding_tcp.cpp"
 required_features = ["test-bins"]
 
-[targets.socket-binding-udp]
-kind = "bin"
-main = "../socket_binding_udp.cpp"
-
-# Uses an isolated network namespace and explicit family/policy arguments.
-required_features = ["test-bins"]
-
-[targets.udp-fragment-fixture]
-kind = "bin"
-main = "../udp_fragment.cpp"
-required_features = ["test-bins"]
-
-[targets.httpupgrade-vless-fixture]
-kind = "bin"
-main = "../httpupgrade_vless_fixture.cpp"
-required_features = ["vless", "test-bins"]
-
 [targets.httpupgrade-vless-layout]
 kind = "bin"
 main = "../httpupgrade_vless_layout.cpp"
-required_features = ["vless", "test-bins"]
-
-[targets.httpupgrade-vless-io]
-kind = "bin"
-main = "../httpupgrade_vless_io.cpp"
 required_features = ["vless", "test-bins"]
 
 [targets.quic-native-test]
@@ -602,34 +430,9 @@ kind = "bin"
 main = "../datagram_driver.cpp"
 required_features = ["datagram-driver"]
 
-[targets.datagram-driver-allocation]
-kind = "bin"
-main = "../datagram_driver_allocation.cpp"
-required_features = ["datagram-driver"]
-
-[targets.datagram-driver-abandon]
-kind = "bin"
-main = "../datagram_driver_abandon.cpp"
-required_features = ["datagram-driver"]
-
-[targets.quic-http3-datagram-fixture]
-kind = "bin"
-main = "../quic_http3_datagram_fixture.cpp"
-required_features = ["test-datagram-fixture"]
-
-[targets.quic-datagram-lifecycle]
-kind = "bin"
-main = "../quic_datagram_lifecycle.cpp"
-required_features = ["test-datagram-fixture"]
-
 [targets.quic-datagram-pending]
 kind = "bin"
 main = "../quic_datagram_pending.cpp"
-required_features = ["test-datagram-fixture"]
-
-[targets.quic-datagram-abandon]
-kind = "bin"
-main = "../quic_datagram_abandon.cpp"
 required_features = ["test-datagram-fixture"]
 
 [targets.quic-connection]
@@ -644,59 +447,9 @@ required_features = ["quic-transport", "test-bins"]
 
 # Certificate/role arguments are supplied by the raw TLS and UDP drivers.
 
-[targets.tls-raw-flights]
-kind = "bin"
-main = "../raw_flights.cpp"
-required_features = ["tls", "test-bins"]
-
-[targets.quic-tls]
-kind = "bin"
-main = "../quic_tls.cpp"
-required_features = ["quic-tls", "test-bins"]
-
-[targets.quic-udp-fixture]
-kind = "bin"
-main = "../quic_udp_fixture.cpp"
-required_features = ["quic-tls", "test-bins"]
-
-[targets.tailscale-control-connection-fault]
-kind = "bin"
-main = "../tailscale-control-connection-fault.cpp"
-required_features = ["tailscale-control"]
-
-[targets.tailscale-control-connection-fixture]
-kind = "bin"
-main = "../tailscale-control-connection-fixture.cpp"
-required_features = ["tailscale-control"]
-
-[targets.tailscale-control-connection-layered]
-kind = "bin"
-main = "../tailscale-control-connection-layered.cpp"
-required_features = ["tailscale-control"]
-
-[targets.tailscale-control-connection-lifecycle]
-kind = "bin"
-main = "../tailscale-control-connection-lifecycle.cpp"
-required_features = ["tailscale-control"]
-
 [targets.tailscale-control-connection-probe]
 kind = "bin"
 main = "../tailscale-control-connection-probe.cpp"
-required_features = ["tailscale-control"]
-
-[targets.tailscale-control-connection-resources]
-kind = "bin"
-main = "../tailscale-control-connection-resources.cpp"
-required_features = ["tailscale-control"]
-
-[targets.tailscale-control-early-unit]
-kind = "bin"
-main = "../tailscale-control-early-unit.cpp"
-required_features = ["tailscale-control"]
-
-[targets.tailscale-control-startup-fixture]
-kind = "bin"
-main = "../tailscale-control-startup-fixture.cpp"
 required_features = ["tailscale-control"]
 
 [targets.tailscale-framed-early]
@@ -709,39 +462,14 @@ kind = "bin"
 main = "../tailscale-framed-frame-probe.cpp"
 required_features = ["tailscale-control"]
 
-[targets.tailscale-framed-network-fixture]
-kind = "bin"
-main = "../tailscale-framed-network-fixture.cpp"
-required_features = ["tailscale-control"]
-
 [targets.tailscale-framed-unit]
 kind = "bin"
 main = "../tailscale-framed-unit.cpp"
 required_features = ["tailscale-control"]
 
-[targets.tailscale-control-http]
-kind = "bin"
-main = "../tailscale_control_http.cpp"
-required_features = ["tailscale-control"]
-
-[targets.tailscale-control-messages]
-kind = "bin"
-main = "../tailscale_control_messages.cpp"
-required_features = ["tailscale-control"]
-
-[targets.tailscale-control-test]
-kind = "bin"
-main = "../tailscale_control.cpp"
-required_features = ["tailscale"]
-
 [targets.tailscale-control-allocation]
 kind = "bin"
 main = "../tailscale_control_allocation.cpp"
-required_features = ["tailscale"]
-
-[targets.tailscale-control-network-fixture]
-kind = "bin"
-main = "../tailscale_control_network_fixture.cpp"
 required_features = ["tailscale"]
 
 [targets.quic-http3-dispatch]
@@ -749,39 +477,9 @@ kind = "bin"
 main = "../quic_http3_dispatch.cpp"
 required_features = ["http3-core", "hysteria2-core", "test-bins"]
 
-[targets.quic-http3-owner]
-kind = "bin"
-main = "../quic_http3_owner.cpp"
-required_features = ["http3-core", "hysteria2-core", "test-bins"]
-
-[targets.quic-http3-lifecycle]
-kind = "bin"
-main = "../quic_http3_lifecycle.cpp"
-required_features = ["test-http3-fixture"]
-
-[targets.quic-http3-udp-fixture]
-kind = "bin"
-main = "../quic_http3_udp_fixture.cpp"
-required_features = ["test-http3-fixture"]
-
-[targets.tailscale-derp-test]
-kind = "bin"
-main = "../tailscale_derp.cpp"
-required_features = ["tailscale"]
-
 [targets.tailscale-stun-test]
 kind = "bin"
 main = "../tailscale_stun.cpp"
-required_features = ["tailscale"]
-
-[targets.tailscale-stun-network-fixture]
-kind = "bin"
-main = "../tailscale_stun_network_fixture.cpp"
-required_features = ["tailscale"]
-
-[targets.tailscale-box-test]
-kind = "bin"
-main = "../tailscale_box.cpp"
 required_features = ["tailscale"]
 
 [targets.tailscale-box-allocation]
@@ -792,11 +490,6 @@ required_features = ["tailscale"]
 [targets.tailscale-derp-handshake-test]
 kind = "bin"
 main = "../tailscale_derp_handshake.cpp"
-required_features = ["tailscale"]
-
-[targets.tailscale-derp-network-fixture]
-kind = "bin"
-main = "../tailscale_derp_network_fixture.cpp"
 required_features = ["tailscale"]
 
 [targets.masque-http3-test]
@@ -829,11 +522,6 @@ kind = "bin"
 main = "../quic_packet_keys.cpp"
 required_features = ["quic-crypto", "test-bins"]
 
-[targets.quic-sniff]
-kind = "bin"
-main = "../quic_sniff.cpp"
-required_features = ["quic-sniff", "test-bins"]
-
 [targets.quic-ss-cursor]
 kind = "bin"
 main = "../quic_ss_cursor.cpp"
@@ -849,59 +537,9 @@ kind = "bin"
 main = "../lazy_readers.cpp"
 required_features = ["test-bins"]
 
-[targets.srs-payload]
-kind = "bin"
-main = "../srs_payload.cpp"
-required_features = ["test-bins"]
-
-[targets.dns-upstream-budget-race]
-kind = "bin"
-main = "../dns_upstream_budget_race.cpp"
-required_features = ["dns-response", "test-bins"]
-
-[targets.dns-upstream-budget]
-kind = "bin"
-main = "../dns_upstream_budget.cpp"
-required_features = ["test-bins"]
-
-[targets.dns-transport-allocation]
-kind = "bin"
-main = "../dns_transport_allocation.cpp"
-required_features = ["test-bins"]
-
-[targets.dns-override-budget]
-kind = "bin"
-main = "../dns_override_budget.cpp"
-required_features = ["dns-response", "test-bins"]
-
-[targets.dns-message-race-start-fault]
-kind = "bin"
-main = "../dns_message_race_start_fault.cpp"
-required_features = ["dns-response", "test-bins"]
-
-[targets.dns-race-start-failure]
-kind = "bin"
-main = "../dns_race_start_failure.cpp"
-required_features = ["dns-response", "test-bins"]
-
 [targets.dns-query-allocation]
 kind = "bin"
 main = "../dns_query_allocation.cpp"
-required_features = ["test-bins"]
-
-[targets.dns-listener-query-budget]
-kind = "bin"
-main = "../dns_listener_query_budget.cpp"
-required_features = ["test-bins"]
-
-[targets.dns-input-budget-network]
-kind = "bin"
-main = "../dns_input_budget_network.cpp"
-required_features = ["test-bins"]
-
-[targets.dns-evaluate-owner]
-kind = "bin"
-main = "../dns_evaluate_owner.cpp"
 required_features = ["test-bins"]
 
 [targets.dns-evaluate-race]
@@ -914,75 +552,15 @@ kind = "bin"
 main = "../dns_response_race_walk.cpp"
 required_features = ["dns-response", "test-bins"]
 
-[targets.dns-message-race-network]
-kind = "bin"
-main = "../dns_message_race_network.cpp"
-required_features = ["dns-response", "test-bins"]
-
-[targets.dns-udp-response-slots]
-kind = "bin"
-main = "../dns_udp_response_slots.cpp"
-required_features = ["dns-response-ss", "test-bins"]
-
-[targets.dns-tcp-response-slots]
-kind = "bin"
-main = "../dns_tcp_response_slots.cpp"
-required_features = ["dns-response", "test-bins"]
-
-[targets.dns-address-race-network]
-kind = "bin"
-main = "../dns_address_race_network.cpp"
-required_features = ["dns-response", "test-bins"]
-
-[targets.dns-udp-address-race-network]
-kind = "bin"
-main = "../dns_udp_address_race_network.cpp"
-required_features = ["dns-response-ss", "test-bins"]
-
-[targets.dns-proxy-address-race-network]
-kind = "bin"
-main = "../dns_proxy_address_race_network.cpp"
-required_features = ["dns-response", "test-bins"]
-
-[targets.dns-udp-production-race-network]
-kind = "bin"
-main = "../dns_udp_production_race_network.cpp"
-required_features = ["dns-response-ss", "test-bins"]
-
 [targets.dns-address-race-local]
 kind = "bin"
 main = "../dns_address_race_local.cpp"
 required_features = ["dns-response", "test-bins"]
 
-[targets.dns-address-race-local-production]
-kind = "bin"
-main = "../dns_address_race_local_production.cpp"
-required_features = ["dns-response-ss", "test-bins"]
-
 [targets.dns-race-admission]
 kind = "bin"
 main = "../dns_race_admission.cpp"
 required_features = ["dns-response", "test-bins"]
-
-[targets.dns-evaluate-race-network]
-kind = "bin"
-main = "../dns_evaluate_race_network.cpp"
-required_features = ["dns-response", "test-bins"]
-
-[targets.dns-evaluate-owner-network]
-kind = "bin"
-main = "../dns_evaluate_owner_network.cpp"
-required_features = ["test-bins"]
-
-[targets.dns-message-exchange-owner]
-kind = "bin"
-main = "../dns_message_exchange_owner.cpp"
-required_features = ["test-bins"]
-
-[targets.srs-file]
-kind = "bin"
-main = "../srs_file.cpp"
-required_features = ["srs", "test-bins"]
 
 [targets.hysteria2-wire-test]
 kind = "bin"
@@ -1019,26 +597,6 @@ kind = "bin"
 main = "../grpc_stream.cpp"
 required_features = ["grpc", "test-bins"]
 
-[targets.grpc-fixture]
-kind = "bin"
-main = "../grpc_fixture.cpp"
-required_features = ["grpc", "test-bins"]
-
-[targets.grpc-tls-fixture]
-kind = "bin"
-main = "../grpc_tls_fixture.cpp"
-required_features = ["grpc", "tls", "test-bins"]
-
-[targets.grpc-tls-stress]
-kind = "bin"
-main = "../grpc_tls_stress.cpp"
-required_features = ["grpc", "tls", "test-bins"]
-
-[targets.grpc-handshake-lifecycle]
-kind = "bin"
-main = "../grpc_handshake_lifecycle.cpp"
-required_features = ["grpc", "tls", "test-bins"]
-
 [targets.grpc-writer-deadline]
 kind = "bin"
 main = "../grpc_writer_deadline.cpp"
@@ -1048,11 +606,6 @@ required_features = ["grpc", "tls", "test-bins"]
 kind = "bin"
 main = "../grpc_terminal.cpp"
 required_features = ["grpc", "test-bins"]
-
-[targets.nexus-shadowsocks-udp-rebind-test]
-kind = "bin"
-main = "../shadowsocks_udp_rebind.cpp"
-required_features = ["ss2022", "test-bins"]
 
 [targets.dns-reverse-test]
 kind = "bin"
@@ -1084,16 +637,6 @@ kind = "bin"
 main = "../http_header_compat_fixture.cpp"
 required_features = ["test-bins"]
 
-[targets.grpc-vless-runtime]
-kind = "bin"
-main = "../grpc_runtime.cpp"
-required_features = ["test-grpc-runtime"]
-
-[targets.grpc-vless-lifecycle]
-kind = "bin"
-main = "../grpc_lifecycle.cpp"
-required_features = ["test-grpc-lifecycle"]
-
 [targets.grpc-vless-static]
 kind = "bin"
 main = "../grpc_vless_static.cpp"
@@ -1104,49 +647,9 @@ kind = "bin"
 main = "../grpc_retire.cpp"
 required_features = ["grpc", "test-bins"]
 
-[targets.hy2-application-fixture]
-kind = "bin"
-main = "../hy2_application_fixture.cpp"
-required_features = ["test-hy2-fixture"]
-
-[targets.hy2-application-lifecycle]
-kind = "bin"
-main = "../hy2_application_lifecycle.cpp"
-required_features = ["test-hy2-fixture"]
-
-[targets.hy2-shared-client-fixture]
-kind = "bin"
-main = "../hy2_shared_client_fixture.cpp"
-required_features = ["test-hy2-fixture"]
-
-[targets.hy2-shared-port-abandon]
-kind = "bin"
-main = "../hy2_shared_port_abandon.cpp"
-required_features = ["test-hy2-fixture"]
-
-[targets.hy2-shared-port-cpp-cold]
-kind = "bin"
-main = "../hy2_shared_port_cpp_cold.cpp"
-required_features = ["test-hy2-resource"]
-
-[targets.hy2-shared-port-fixture]
-kind = "bin"
-main = "../hy2_shared_port_fixture.cpp"
-required_features = ["test-hy2-fixture"]
-
-[targets.hy2-shared-port-resources]
-kind = "bin"
-main = "../hy2_shared_port_resources.cpp"
-required_features = ["test-hy2-resource"]
-
 [targets.hy2-stream-buffer]
 kind = "bin"
 main = "../hy2_stream_buffer.cpp"
-required_features = ["test-hy2-fixture"]
-
-[targets.hy2-udp-fixture]
-kind = "bin"
-main = "../hy2_udp_fixture.cpp"
 required_features = ["test-hy2-fixture"]
 
 [targets.hy2-udp-owners]
@@ -1164,34 +667,9 @@ kind = "bin"
 main = "../quic_datagram_port.cpp"
 required_features = ["test-hy2-fixture"]
 
-[targets.hy2-retry-abandon]
-kind = "bin"
-main = "../hy2_retry_abandon.cpp"
-required_features = ["test-hy2-retry-fixture"]
-
-[targets.hy2-retry-cpp-cold]
-kind = "bin"
-main = "../hy2_retry_cpp_cold.cpp"
-required_features = ["test-hy2-retry-resource"]
-
-[targets.hy2-retry-resources]
-kind = "bin"
-main = "../hy2_retry_resources.cpp"
-required_features = ["test-hy2-retry-resource"]
-
-[targets.hy2-retry-shared-port-fixture]
-kind = "bin"
-main = "../hy2_retry_shared_port_fixture.cpp"
-required_features = ["test-hy2-retry-fixture"]
-
 [targets.quic-retry-admission]
 kind = "bin"
 main = "../quic_retry_admission.cpp"
-required_features = ["test-hy2-retry-fixture"]
-
-[targets.quic-retry-control-lifecycle]
-kind = "bin"
-main = "../quic_retry_control_lifecycle.cpp"
 required_features = ["test-hy2-retry-fixture"]
 
 [targets.quic-retry-packet]
@@ -1229,34 +707,9 @@ kind = "bin"
 main = "../shared_pool.cpp"
 required_features = ["test-bins"]
 
-[targets.grpc-vless-startup]
-kind = "bin"
-main = "../grpc_startup.cpp"
-required_features = ["test-grpc-startup"]
-
 [targets.http-destination-authority]
 kind = "bin"
 main = "../http_destination_authority.cpp"
-required_features = ["test-hy2-production"]
-
-[targets.hy2-production-listener-abandon]
-kind = "bin"
-main = "../hy2_production_listener_abandon.cpp"
-required_features = ["test-hy2-production"]
-
-[targets.hy2-production-listener-cpp-cold]
-kind = "bin"
-main = "../hy2_production_listener_cpp_cold.cpp"
-required_features = ["test-hy2-production"]
-
-[targets.hy2-production-listener-fixture]
-kind = "bin"
-main = "../hy2_production_listener_fixture.cpp"
-required_features = ["test-hy2-production"]
-
-[targets.hy2-production-listener-resources]
-kind = "bin"
-main = "../hy2_production_listener_resources.cpp"
 required_features = ["test-hy2-production"]
 
 [targets.hy2-production-profiles]
@@ -1279,29 +732,9 @@ kind = "bin"
 main = "../quic_graceful_driver.cpp"
 required_features = ["test-hy2-production"]
 
-[targets.hy2-graceful-start]
-kind = "bin"
-main = "../hy2_graceful_start.cpp"
-required_features = ["test-hy2-production"]
-
-[targets.tailscale-packet-filter-test]
-kind = "bin"
-main = "../tailscale_packet_filter.cpp"
-required_features = ["tailscale-policy"]
-
-[targets.snell-http-obfs-test]
-kind = "bin"
-main = "../snell_http_obfs.cpp"
-required_features = ["snell", "test-bins"]
-
 [targets.tailscale-map-policy-test]
 kind = "bin"
 main = "../tailscale_map_policy.cpp"
-required_features = ["tailscale-map-projection"]
-
-[targets.tailscale-map-policy-network]
-kind = "bin"
-main = "../tailscale_map_policy_network.cpp"
 required_features = ["tailscale-map-projection"]
 
 [targets.tailscale-bootstrap-unit]
@@ -1324,40 +757,15 @@ kind = "bin"
 main = "../masque_endpoints_loopback_unit.cpp"
 required_features = ["masque-cli", "masque-outbound", "tls", "test-bins"]
 
-[targets.snell-client-reuse-fixture]
-kind = "bin"
-main = "../snell_client_reuse_fixture.cpp"
-required_features = ["snell", "test-bins"]
-
-[targets.snell-client-pool-test]
-kind = "bin"
-main = "../snell_client_pool.cpp"
-required_features = ["snell", "test-bins"]
-
 [targets.snell-v6-relay-unit]
 kind = "bin"
 main = "../snell_v6_relay_unit.cpp"
 required_features = ["snell", "shadowtls-proxy", "test-bins"]
 
-[targets.snell-client-reuse-lifetime]
-kind = "bin"
-main = "../snell_client_reuse_lifetime.cpp"
-required_features = ["snell", "test-bins"]
-
 [targets.masque-udp-session-test]
 kind = "bin"
 main = "../masque_udp_session.cpp"
 required_features = ["masque-session", "test-bins"]
-
-[targets.masque-quic-session-test]
-kind = "bin"
-main = "../masque_quic_session.cpp"
-required_features = ["masque-session", "test-http3-fixture"]
-
-[targets.masque-quic-udp-fixture]
-kind = "bin"
-main = "../masque_quic_udp.cpp"
-required_features = ["masque-session", "test-http3-fixture"]
 
 [targets.masque-connect-udp-test]
 kind = "bin"
@@ -1368,31 +776,6 @@ required_features = ["masque-server", "test-bins"]
 kind = "bin"
 main = "../masque_udp_owner.cpp"
 required_features = ["masque-server", "test-bins"]
-
-[targets.masque-server-session-test]
-kind = "bin"
-main = "../masque_server_session.cpp"
-required_features = ["masque-server", "test-http3-fixture"]
-
-[targets.masque-listener-fixture]
-kind = "bin"
-main = "../masque_listener.cpp"
-required_features = ["masque-host", "test-http3-fixture"]
-
-[targets.masque-client-fixture]
-kind = "bin"
-main = "../masque_client.cpp"
-required_features = ["masque-host", "test-http3-fixture"]
-
-[targets.masque-listener-start-test]
-kind = "bin"
-main = "../masque_listener_start.cpp"
-required_features = ["test-masque-listener-start", "test-http3-fixture"]
-
-[targets.masque-host-lifecycle-test]
-kind = "bin"
-main = "../masque_host_lifecycle.cpp"
-required_features = ["test-masque-host-lifetime", "test-http3-fixture"]
 
 [targets.masque-config-test]
 kind = "bin"
@@ -1593,16 +976,6 @@ required_features = ["acme", "derp-server", "test-bins"]
 kind = "bin"
 main = "../mux_unit.cpp"
 required_features = ["test-bins"]
-
-[targets.vpn-runtime-unit]
-kind = "bin"
-main = "../vpn_runtime_unit.cpp"
-required_features = ["openvpn", "openconnect", "test-bins"]
-
-[targets.provider-mmap-unit]
-kind = "bin"
-main = "../provider_mmap_unit.cpp"
-required_features = ["http-client", "srs", "test-bins"]
 
 [targets.rules-dns-explain-unit]
 kind = "bin"

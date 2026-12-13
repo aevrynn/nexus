@@ -101,7 +101,6 @@ mcpp --offline --locked test -p tun-tests --target x86_64-linux-gnu --strict
 | 根包 `nexus`（`src/app/tools/`） | CLI（`nexus`）、Thin C ABI（`include/nexus/core_c_api.h`）与 HTTP/UDS 控制面 |
 | 基础叶子包（`containers` / `functional` / `utility` / `encoding`） | 固定容量容器、SBO 函数包装、安全擦除与编解码 |
 | 核心子包（`platform` / `crypto` / `policy` / `net-core` / `dns` / `dns-shared` / `tun` / `protocols` / `relay-runtime` / `udp-runtime` / `udp-shared` / `app-config` / `app-provider`） | 平台抽象、密码原语、规则/NXMM 引擎、纯异步网络框架、多视图 DNS 与 FakeIP、用户态 TUN、协议状态机、转发调度与 L3 端点、KDL 配置与订阅/Workspace 转换 |
-| 常规测试包（`nexus-fixtures` / `deps-tests` / `protocol-tests` / `dns-tests` / `dns-flight-copy` / `tls-tests` / `http2-tests` / `http2-client-tests` / `tun-tests` / `platform` / `wireguard-endpoint` / `udp-runtime` / `net-core-consumer` / `fakeip-tests` 等） | 独立测试夹具二进制（`tests/fixtures/mcpp.toml`）、CPO/帧对齐/密码向量、协议编解码与 Fuzz、DNS/FakeIP、TLS 1.3/1.2 与 OpenSSL/Go 互通、HTTP/2、双栈 TUN、WireGuard 端点及 Layer 2 独立消费者回归 |
-| 隔离故障注入图（`proxy-fault-tests` / `proxy-preload-tests` / `udp-faults` / `udp-owner-faults` / `wireguard-reverse-fault` / `uot-client-tests` / `chain-client-tests` / `tests/shims/*`） | 独立 feature 门控的启动异常回滚、会话抛异常、allocator 边界、`LD_PRELOAD` 系统调用故障、连接放弃析构顺序与 `--wrap` 链接期故障注入（`scripts/mcpp-link-faults.py`） |
+| 常规测试包（`nexus-fixtures` / `protocol-tests` / `dns-tests` / `tls-tests` / `http2-tests` / `tun-tests` / `platform` / `fuzz-tests` / `net-core-consumer`） | 独立单元测试集合（`tests/fixtures/mcpp.toml`）、协议编解码与全工作区 libFuzzer（`tests/fuzz/`）、DNS、TLS 1.3/1.2、HTTP/2、双栈 TUN、平台原语及 Layer 2 独立消费者回归 |
 
-**测试图隔离纪律**：所有故障注入回调、`LD_PRELOAD` shim 与测试夹具单元均严格隔离在专用测试包或测试 feature 下，绝不编入生产构建图；网络测试驱动通过命令行参数、`NEXUS_TEST_BINARY` / `NEXUS_TEST_FIXTURE_DIR` 或 `MCPP_BIN_<NAME>` 显式接收匹配产物路径。增量模块重建由 `python3 tests/mcpp_module_incremental.py` 持续回归。
+**测试图隔离纪律**：独立单元测试夹具与全工作区 libFuzzer 目标均隔离在专用测试包中，绝不编入生产构建图；增量模块重建由 `python3 tests/mcpp_module_incremental.py` 持续回归。

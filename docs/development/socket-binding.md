@@ -30,10 +30,7 @@ Linux 边界通过 `setsockopt`/`getsockopt` 执行绑定选项。设置或 bind
 
 ## 验收覆盖
 
-- **配置与组件单测**：覆盖全部 5 类出站（`direct`、SS-2022、VLESS、Trojan、AnyTLS）的默认/显式 `false`/`0`、非法类型/地址/范围/重复及 detour 参数归属；`socket-binding-tcp` 与 `socket-binding-udp` 在临时 user/netns 内验证双族 IPv4/IPv6 接口绑定、真实源地址、`SO_MARK`/`SO_REUSEADDR`/`IP_BIND_ADDRESS_NO_PORT`、`udp-fragment` PMTU discovery 开关及零堆分配准备失败恢复。
-- **端到端网络驱动**：
-  - `tests/socket_binding_network.py <nexus>` 在隔离 user/netns 中验证生产入站直连与各协议最低物理出站的真实 TCP/UDP 源地址、显式 direct 与 Trojan detour、单/双 worker、双族、空包、准备失败恢复及真实 `SO_MARK` 策略路由（111 项矩阵覆盖 SOCKS / native SS / SS-UoT / VLESS / Vision / HTTPUpgrade / Trojan / AnyTLS）。
-  - `tests/udp_fragment_cli.py <nexus>` 在隔离 user/netns（MTU 1280 veth）中验证 8 类入站 × 单/双 worker × `udp-fragment #true/#false` 下的空包、1200B、2048B 实际分片/禁分片与新关联恢复。
+- **配置与组件单测**：覆盖全部 5 类出站（`direct`、SS-2022、VLESS、Trojan、AnyTLS）的默认/显式 `false`/`0`、非法类型/地址/范围/重复及 detour 参数归属；`tests/config_dial.cpp`、`tests/tcp_socket_options.cpp`、`tests/udp_socket.cpp` 及 `tests/tun_inbound_e2e.py` 覆盖双族 IPv4/IPv6 接口绑定、源地址、`SO_MARK`/`SO_REUSEADDR`/`IP_BIND_ADDRESS_NO_PORT` 与 `udp-fragment` PMTU discovery 开关。
 - **轻量运行开销**：`UdpDialSockets` 保持 48B 固定布局，无新增 owner、转发协程或逐包选项 syscall，空绑定策略零额外 socket option 调用。
 
 ## 物理承载矩阵

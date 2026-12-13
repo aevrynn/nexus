@@ -113,7 +113,7 @@ flowchart LR
 | 传输协议 | TCP 状态机、UDP 流处理与超时 |
 | 流与策略集成 | 预判、L3/L4 分派、NAT、返回路径与统计 |
 
-包设备接口支持内存实现。先在不操作系统网络配置的环境下验证包序列与状态，再在隔离网络命名空间通过 `tests/tcp_kernel_tun.py`（配合 `tun-tests` 的 `tcp-kernel-tun` 与 `packet-tun-linux` / `nexus-packet-tun-helper`）验证真实内核 TCP 客户端与自研栈的握手、丢包重传与双向半关闭。
+包设备接口支持内存实现。先在不操作系统网络配置的环境下验证包序列与状态，再在隔离网络命名空间通过 `tun-tests`（`tests/tun/`）与 `tests/tun_inbound_e2e.py` / `tests/tun_hot_reload_e2e.py` 验证真实内核客户端与自研栈的握手、重传、热重载与双向半关闭。
 
 `packet`（`src/net/packet/tun_linux.cppm`）提供的 `LinuxTun` 独占所有者在调用方当前网络命名空间通过 `IFF_TUN | IFF_NO_PI | IFF_TUN_EXCL` 创建非持久 TUN（或通过 `attach` 借用/接管外部 FD），描述符设为非阻塞和 close-on-exec。接口地址、MTU、路由、DNS 与防环回由 `TunHost` 及独立网络所有者统一编排。
 
