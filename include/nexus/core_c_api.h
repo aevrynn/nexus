@@ -34,6 +34,9 @@ NEXUS_CORE_EXPORT void nexus_core_request_stop(void);
 /// Requests configuration reload of an active embedded core loop.
 NEXUS_CORE_EXPORT void nexus_core_request_reload(void);
 
+/// Signals an OS network-path change (e.g. Wi-Fi <-> cellular handoff) to trigger QUIC path migration and DNS/egress refresh.
+NEXUS_CORE_EXPORT void nexus_core_request_network_change(void);
+
 /// Returns 1 while `nexus_core_run_args` is active, 0 otherwise.
 NEXUS_CORE_EXPORT int nexus_core_is_running(void);
 

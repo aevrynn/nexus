@@ -99,6 +99,13 @@ extern "C" {
         } catch (...) {}
     }
 
+    void nexus_core_request_network_change(void) {
+        try {
+            std::lock_guard lk(g_lifecycle_mu);
+            cli::request_proxy_network_change();
+        } catch (...) {}
+    }
+
     int nexus_core_check_config(const char* config_path) {
         try {
             if (!config_path || config_path[0] == '\0') return 2;

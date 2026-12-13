@@ -108,7 +108,7 @@ export namespace quic {
             result.max_idle_timeout = static_cast<std::uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(options.idle_timeout).count());
             result.max_datagram_frame_size = options.enable_datagrams ? 65535 : 0;
-            result.disable_active_migration = 1;
+            result.disable_active_migration = 0;
             return result;
         }
     };

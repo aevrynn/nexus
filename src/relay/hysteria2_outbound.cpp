@@ -449,7 +449,17 @@ namespace relay {
                         if (force || !node->auth_ready) node->abort();
                         node->release();
                     } else if (force) {
-                        node->abort();
+                        bool migrated = false;
+                        if (!is_layered && node->auth_ready && node->active_streams > 0 && node->client.can_active_migrate()) {
+                            auto physical = worker->options.binding;
+                            if (physical.network) {
+                                auto paths = (*physical.network)(node->key_peer.is_v6());
+                                if (!paths.indices.empty()) physical.interface_index = paths.indices.front();
+                                physical.network.reset();
+                            }
+                            migrated = node->client.migrate(&physical).has_value();
+                        }
+                        if (!migrated) node->abort();
                     }
                 }
                 worker->collect();

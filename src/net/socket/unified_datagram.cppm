@@ -60,6 +60,20 @@ export namespace net {
             return net::prepare_udp_socket(udp_, peer, binding, deadline);
         }
 
+        auto prepare_fresh_physical(corosio::endpoint peer, platform::SocketBinding const* binding,
+                                    platform::SocketDeadline deadline)
+            -> std::expected<corosio::udp_socket, std::error_code> {
+            if (layered_) return std::unexpected(std::make_error_code(std::errc::operation_not_supported));
+            corosio::udp_socket fresh(context_);
+            if (auto err = net::prepare_udp_socket(fresh, peer, binding, deadline)) return std::unexpected(err);
+            return fresh;
+        }
+
+        auto commit_physical(corosio::udp_socket&& fresh) noexcept -> void {
+            if (layered_) return;
+            udp_ = std::move(fresh);
+        }
+
         template<class Lower>
         auto attach_detour(Lower& lower, PacketTransport transport, corosio::endpoint peer) -> bool {
             erased_.view = pro::make_proxy_view<PacketLowerFacade>(lower);

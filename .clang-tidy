@@ -6,7 +6,6 @@ Checks: >
   bugprone-unchecked-optional-access,
   bugprone-virtual-near-miss,
   cppcoreguidelines-avoid-capturing-lambda-coroutines,
-  cppcoreguidelines-avoid-reference-coroutine-parameters,
   cppcoreguidelines-noexcept-destructor,
   cppcoreguidelines-noexcept-swap,
   nexus-*

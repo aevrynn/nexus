@@ -471,7 +471,18 @@ namespace relay {
             bool const force = network_change_reap_active();
             std::shared_ptr<TuicWorker> w;
             { std::lock_guard lock(borrowed->mutex); w = worker_slot(*borrowed, ctx); if (w) borrowed->workers_epoch.bump(); }
-            if (w && (force || w->current)) { w->retire_when_idle = true; if (force || (!w->active_tunnels && !w->starting)) w->stop(); }
+            if (!w || (!force && !w->current)) return;
+            if (force && !w->lower && w->current && w->active_tunnels > 0 && !w->starting && !w->stopping && w->current->client.can_active_migrate()) {
+                auto physical = w->binding;
+                if (physical.network) {
+                    auto paths = (*physical.network)(w->current->key_peer.is_v6());
+                    if (!paths.indices.empty()) physical.interface_index = paths.indices.front();
+                    physical.network.reset();
+                }
+                if (w->current->client.migrate(&physical).has_value()) return;
+            }
+            w->retire_when_idle = true;
+            if (force || (!w->active_tunnels && !w->starting)) w->stop();
         };
         factory.quiesced_context = [borrowed](io::io_context& ctx) noexcept {
             std::lock_guard lock(borrowed->mutex);

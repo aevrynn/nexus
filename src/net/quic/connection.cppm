@@ -171,6 +171,14 @@ export namespace quic {
             result.get_path_challenge_data2=[](Native*,ngtcp2_path_challenge_data* data,void*) noexcept -> int {
                 return crypto::random_bytes(data->data) ? 0 : err_callback_failure;
             };
+            result.path_validation=[](Native*,std::uint32_t flags,ngtcp2_path const* path,ngtcp2_path const* old_path,
+                ngtcp2_path_validation_result res,void* owner) noexcept -> int {
+                auto& self=*static_cast<Connection*>(owner);
+                if constexpr (requires { self.application_.path_validation(self,flags,*path,old_path,res); }) {
+                    return guarded([&] { return self.application_.path_validation(self,flags,*path,old_path,res); });
+                }
+                return 0;
+            };
             result.update_key=[](Native*,std::uint8_t* rx_secret,std::uint8_t* tx_secret,ngtcp2_crypto_aead_ctx* rx,std::uint8_t* rx_iv,ngtcp2_crypto_aead_ctx* tx,std::uint8_t* tx_iv,
                 std::uint8_t const* old_rx,std::uint8_t const* old_tx,std::size_t size,void* owner) noexcept -> int {
                 return static_cast<Connection*>(owner)->protection_.update(rx_secret,tx_secret,*rx,rx_iv,*tx,tx_iv,{old_rx,size},{old_tx,size});
@@ -231,6 +239,16 @@ export namespace quic {
         auto native() const noexcept -> Native* { return connection_; }
         [[nodiscard]] auto max_data_left() const noexcept -> std::uint64_t {
             return connection_ ? ngtcp2::ngtcp2_conn_get_max_data_left_write_thresh(connection_) : 0;
+        }
+        [[nodiscard]] auto can_active_migrate() const noexcept -> bool {
+            if (!active() || server_ || !ngtcp2::ngtcp2_conn_get_handshake_completed2(connection_)) return false;
+            auto const* remote = ngtcp2::ngtcp2_conn_get_remote_transport_params2(connection_);
+            return remote && !remote->disable_active_migration;
+        }
+        auto migrate_immediate(ngtcp2::ngtcp2_path const& path, std::uint64_t time) -> int {
+            if (!begin_call(time)) return ngtcp2::err_invalid_argument;
+            Call call{*this};
+            return ngtcp2::ngtcp2_conn_initiate_immediate_migration(connection_, &path, time);
         }
         auto read(ngtcp2::ngtcp2_path const& path,ngtcp2::ngtcp2_pkt_info const* info,std::span<std::uint8_t const> packet,std::uint64_t time) -> int {
             if (!begin_call(time)) return ngtcp2::err_invalid_argument;

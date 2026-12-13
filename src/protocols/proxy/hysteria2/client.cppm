@@ -119,8 +119,9 @@ export namespace hysteria2 {
         using Channel=TcpChannel<ApplicationType,Driver>;
     private:
         ClientProfile const& profile_;
+        corosio::io_context& context_;
         Socket socket_;
-        corosio::endpoint local_;
+        corosio::endpoint local_{}, peer_{};
         Factory factory_;
         Port port_{factory_};
         SalamanderPort<Port> wire_{port_,profile_.transport().salamander_password};
@@ -128,10 +129,43 @@ export namespace hysteria2 {
         std::optional<quic::SessionHandle> owner_;
         bool started_=false;
     public:
-        BasicClient(corosio::io_context& context,ClientProfile const& profile):profile_(profile),socket_(context) {}
+        BasicClient(corosio::io_context& context,ClientProfile const& profile):profile_(profile),context_(context),socket_(context) {}
         BasicClient(BasicClient const&)=delete;
         auto operator=(BasicClient const&) -> BasicClient& = delete;
         auto socket() noexcept -> Socket& {return socket_;}
+        [[nodiscard]] auto local_endpoint() const noexcept -> corosio::endpoint {return local_;}
+        [[nodiscard]] auto can_active_migrate() const noexcept -> bool {
+            if constexpr (requires { socket_.is_layered(); }) { if (socket_.is_layered()) return false; }
+            return started_ && driver_.running() && factory_.bundle && factory_.bundle->application.authenticated()
+                && factory_.bundle->session.can_active_migrate();
+        }
+        auto migrate(platform::SocketBinding const* binding = nullptr,
+                     platform::SocketDeadline deadline = platform::SocketDeadline::max()) -> std::expected<void,std::string> {
+            if (!can_active_migrate()) return std::unexpected("Hysteria2 connection cannot actively migrate");
+            if constexpr (std::same_as<Socket,corosio::udp_socket>) {
+                corosio::udp_socket fresh(context_);
+                if (auto err=net::prepare_udp_socket(fresh,peer_,binding,deadline)) return std::unexpected(err.message());
+                auto const new_local=fresh.local_endpoint();
+                if (auto r=factory_.bundle->session.migrate_immediate(new_local,peer_,Clock::now()); !r)
+                    return std::unexpected("ngtcp2 immediate migration rejected");
+                socket_=std::move(fresh);
+                local_=new_local;
+                driver_.notify_rebind();
+                return {};
+            } else if constexpr (requires { socket_.prepare_fresh_physical(peer_,binding,deadline); }) {
+                auto fresh=socket_.prepare_fresh_physical(peer_,binding,deadline);
+                if (!fresh) return std::unexpected(fresh.error().message());
+                auto const new_local=fresh->local_endpoint();
+                if (auto r=factory_.bundle->session.migrate_immediate(new_local,peer_,Clock::now()); !r)
+                    return std::unexpected("ngtcp2 immediate migration rejected");
+                socket_.commit_physical(std::move(*fresh));
+                local_=new_local;
+                driver_.notify_rebind();
+                return {};
+            } else {
+                return std::unexpected("Hysteria2 transport does not support physical socket rebind");
+            }
+        }
         [[nodiscard]] auto ech_retry_configs() const noexcept -> std::span<std::uint8_t const> {
             if (factory_.bundle && factory_.bundle->tls) {
                 auto rc=factory_.bundle->tls->ech_retry_configs();
@@ -203,7 +237,7 @@ export namespace hysteria2 {
                 wire_.configure_hopping(peer.port(),ranges,profile_.transport().hop_interval,now,profile_.transport().hop_interval_max);
             }
             reservation.committed=true;
-            owner_=*reserved;started_=true;driver_.notify();return {};
+            peer_=peer; owner_=*reserved;started_=true;driver_.notify();return {};
         }
         auto run() -> capy::task<capy::results<>> {return driver_.run();}
         auto ready(Clock::time_point deadline) -> capy::task<bool> {

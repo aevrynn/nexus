@@ -192,8 +192,9 @@ export namespace tuic {
 
     private:
         ClientProfile const& profile_;
+        corosio::io_context& context_;
         Socket socket_;
-        corosio::endpoint local_;
+        corosio::endpoint local_{}, peer_{};
         Factory factory_;
         Port port_{factory_};
         net::finalmask::UdpMaskPipeline udp_mask_;
@@ -203,12 +204,35 @@ export namespace tuic {
         bool started_ = false;
 
     public:
-        Client(corosio::io_context& ctx, ClientProfile const& profile) : profile_(profile), socket_(ctx) {}
+        Client(corosio::io_context& ctx, ClientProfile const& profile) : profile_(profile), context_(ctx), socket_(ctx) {}
         Client(Client const&) = delete;
         auto operator=(Client const&) -> Client& = delete;
 
         auto socket() noexcept -> Socket& { return socket_; }
         auto driver() noexcept -> Driver& { return driver_; }
+        [[nodiscard]] auto local_endpoint() const noexcept -> corosio::endpoint { return local_; }
+        [[nodiscard]] auto can_active_migrate() const noexcept -> bool {
+            if constexpr (requires { socket_.is_layered(); }) { if (socket_.is_layered()) return false; }
+            return started_ && driver_.running() && factory_.bundle && factory_.bundle->app.authenticated()
+                && factory_.bundle->session.can_active_migrate();
+        }
+        auto migrate(platform::SocketBinding const* binding = nullptr,
+                     platform::SocketDeadline deadline = platform::SocketDeadline::max()) -> std::expected<void, std::string> {
+            if (!can_active_migrate()) return std::unexpected("TUIC connection cannot actively migrate");
+            if constexpr (std::same_as<Socket, corosio::udp_socket>) {
+                corosio::udp_socket fresh(context_);
+                if (auto err = net::prepare_udp_socket(fresh, peer_, binding, deadline)) return std::unexpected(err.message());
+                auto const nl = fresh.local_endpoint();
+                if (!factory_.bundle->session.migrate_immediate(nl, peer_, Clock::now())) return std::unexpected("ngtcp2 migration rejected");
+                socket_ = std::move(fresh); local_ = nl; driver_.notify_rebind(); return {};
+            } else if constexpr (requires { socket_.prepare_fresh_physical(peer_, binding, deadline); }) {
+                auto fresh = socket_.prepare_fresh_physical(peer_, binding, deadline);
+                if (!fresh) return std::unexpected(fresh.error().message());
+                auto const nl = fresh->local_endpoint();
+                if (!factory_.bundle->session.migrate_immediate(nl, peer_, Clock::now())) return std::unexpected("ngtcp2 migration rejected");
+                socket_.commit_physical(std::move(*fresh)); local_ = nl; driver_.notify_rebind(); return {};
+            } else { return std::unexpected("TUIC transport does not support physical socket rebind"); }
+        }
         [[nodiscard]] auto ech_retry_configs() const noexcept -> std::span<std::uint8_t const> {
             if (factory_.bundle && factory_.bundle->tls) {
                 auto rc = factory_.bundle->tls->ech_retry_configs();
@@ -289,6 +313,7 @@ export namespace tuic {
             auto heartbeat=std::chrono::duration_cast<std::chrono::nanoseconds>(profile_.transport().heartbeat).count();
             ngtcp2_abi::ngtcp2_conn_set_keep_alive_timeout(factory_.bundle->session.transport().native(),
                 static_cast<std::uint64_t>(heartbeat));
+            peer_ = peer;
             owner_ = *reserved;
             started_ = true;
             driver_.notify();

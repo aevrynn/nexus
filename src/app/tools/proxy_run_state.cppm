@@ -54,6 +54,8 @@ export namespace cli::run_detail {
     inline std::atomic<bool> traffic_requested{false};
     extern "C" inline auto handle_traffic(int) -> void { traffic_requested.store(true, std::memory_order_release); notify_proxy_wakeup(); }
 
+    inline std::atomic<bool> network_change_requested{false};
+
     inline auto wait_proxy_wakeup(std::chrono::milliseconds wait) noexcept -> void {
         if (wait <= std::chrono::milliseconds::zero()) return;
         auto const observed = wake_seq.load(std::memory_order_acquire);
@@ -61,6 +63,7 @@ export namespace cli::run_detail {
             return stopped.load(std::memory_order_acquire) ||
                    reload_requested.load(std::memory_order_acquire) ||
                    traffic_requested.load(std::memory_order_acquire) ||
+                   network_change_requested.load(std::memory_order_acquire) ||
                    wake_seq.load(std::memory_order_acquire) != observed;
         };
         if (has_event()) return;

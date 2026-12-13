@@ -21,6 +21,8 @@ export namespace quic {
         Transport transport_;
         std::uint64_t token_=0,pending_=0;
         std::size_t pending_size_=0,burst_bytes_=0;
+        struct DeferredPacket { corosio::endpoint peer; std::vector<std::uint8_t> bytes; std::size_t path_limit=0; };
+        std::optional<DeferredPacket> deferred_;
         bool stopped_=false,shaping_=true,pmtud_=true,mtu_fallback_=false,brutal_active_=false;
         std::size_t pending_path_limit_=0,recovery_goal_=0;
         net::DatagramDeadline reprobe_;
@@ -37,6 +39,22 @@ export namespace quic {
         auto operator=(DatagramSession const&) -> DatagramSession& = delete;
         ~DatagramSession(){stop();drain();}
         auto transport() noexcept -> Transport& {return transport_;}
+        [[nodiscard]] auto can_active_migrate() const noexcept -> bool {
+            return !stopping() && transport_.can_active_migrate();
+        }
+        auto migrate_immediate(corosio::endpoint const& new_local, corosio::endpoint const& peer,
+                               net::DatagramClock::time_point now) -> std::expected<void, int> {
+            if (!can_active_migrate()) return std::unexpected(ngtcp2::err_invalid_state);
+            flush_pacing(now);
+            EndpointPath path(new_local, peer);
+            auto err = transport_.migrate_immediate(path.native(), time(now));
+            if (err) return std::unexpected(err);
+            mtu_fallback_ = false;
+            reprobe_.reset();
+            recovery_goal_ = 0;
+            if (pmtud_ && transport_.native()) (void)nexus_ngtcp2_restart_pmtud(transport_.native(), 1);
+            return {};
+        }
         auto start(bool server,ngtcp2::ngtcp2_cid const& destination,ngtcp2::ngtcp2_cid const& source,corosio::endpoint const& peer,ngtcp2::ngtcp2_settings settings,ngtcp2::ngtcp2_transport_params const& parameters,ngtcp2::ngtcp2_mem const& memory,net::DatagramClock::time_point now) -> int {
             EndpointPath path(local_,peer);settings.initial_ts=time(now);shaping_=!settings.no_tx_udp_payload_size_shaping;pmtud_=!settings.no_pmtud;
             return transport_.start(server,destination,source,path.native(),settings,parameters,memory);
@@ -45,7 +63,7 @@ export namespace quic {
         auto stopping() const noexcept -> bool {return stopped_ || application_.stopping();}
         // Call only after native callbacks, borrowed packets and business roots
         // have drained. The port enforces this for all of its concrete owners.
-        auto stop() noexcept -> void {application_.joined();transport_.stop();pending_=0;pending_size_=0;burst_bytes_=0;brutal_active_=false;}
+        auto stop() noexcept -> void {application_.joined();transport_.stop();deferred_.reset();pending_=0;pending_size_=0;burst_bytes_=0;brutal_active_=false;}
         auto drain() noexcept -> void {application_.drain();}
         auto next_expiry() const noexcept -> net::DatagramDeadline {
             if(stopping())return {};
@@ -92,6 +110,13 @@ export namespace quic {
             namespace n = ::ngtcp2;
             if(stopping())return std::optional<net::DatagramOutput>{};
             if(pending_ || token_==std::numeric_limits<std::uint64_t>::max())return std::unexpected(n::err_invalid_argument);
+            if(deferred_) {
+                auto pkt=std::move(*deferred_);deferred_.reset();
+                if(pkt.bytes.size()>bytes.size())return std::unexpected(n::err_invalid_argument);
+                std::memcpy(bytes.data(),pkt.bytes.data(),pkt.bytes.size());
+                pending_path_limit_=pkt.path_limit;pending_size_=pkt.bytes.size();pending_=++token_;
+                return net::DatagramOutput{pkt.peer,pkt.bytes.size(),pending_,shaping_ && pkt.bytes.size()>pkt.path_limit,shaping_ && pkt.bytes.size()>1200};
+            }
             if constexpr(requires {application_.take_congestion();}) {
                 if(auto selected=application_.take_congestion();selected && selected->first) {
                     flush_pacing(now);
@@ -114,6 +139,14 @@ export namespace quic {
             namespace n = ::ngtcp2;
             if(stopping())return std::optional<net::DatagramBatchOutput>{};
             if(pending_ || token_==std::numeric_limits<std::uint64_t>::max())return std::unexpected(n::err_invalid_argument);
+            if(deferred_) {
+                auto pkt=std::move(*deferred_);deferred_.reset();
+                if(pkt.bytes.size()>slab.size())return std::unexpected(n::err_invalid_argument);
+                std::memcpy(slab.data(),pkt.bytes.data(),pkt.bytes.size());
+                pending_path_limit_=pkt.path_limit;pending_size_=pkt.bytes.size();pending_=++token_;
+                return net::DatagramBatchOutput{pkt.peer,pkt.bytes.size(),static_cast<std::uint16_t>(pkt.bytes.size()),pending_,
+                    shaping_ && pkt.bytes.size()>pkt.path_limit,shaping_ && pkt.bytes.size()>1200};
+            }
             if constexpr(requires {application_.take_congestion();}) {
                 if(auto selected=application_.take_congestion();selected && selected->first) {
                     flush_pacing(now);
@@ -142,7 +175,11 @@ export namespace quic {
                     if(!next)return std::unexpected(next.error());
                     if(!*next)break;
                     auto next_peer=EndpointPath::endpoint(next_path.path.remote);
-                    if(!next_peer || *next_peer!=*peer)return std::unexpected(n::err_invalid_argument);
+                    if(!next_peer)return std::unexpected(n::err_invalid_argument);
+                    if(*next_peer!=*peer) {
+                        deferred_.emplace(*next_peer,std::vector<std::uint8_t>(slab.data()+total,slab.data()+total+*next),path_limit);
+                        break;
+                    }
                     total+=*next;
                     ++segments;
                     if(*next!=seg_size)break;

@@ -28,7 +28,8 @@
       "ngtcp2_sockaddr_in6",
       "ngtcp2_sockaddr_union",
       "ngtcp2_stateless_reset_token",
-      "ngtcp2_path_challenge_data"
+      "ngtcp2_path_challenge_data",
+      "ngtcp2_path_validation_result"
     ],
     "functions": [
       "ngtcp2_cid_init",
@@ -86,7 +87,11 @@
       "ngtcp2_conn_set_retry_aead",
       "ngtcp2_err_is_fatal",
       "ngtcp2_conn_get_crypto_ctx2",
-      "ngtcp2_conn_get_max_data_left_write_thresh"
+      "ngtcp2_conn_get_max_data_left_write_thresh",
+      "ngtcp2_conn_initiate_immediate_migration",
+      "ngtcp2_conn_initiate_migration",
+      "ngtcp2_conn_get_path2",
+      "ngtcp2_conn_get_active_dcid3"
     ],
     "enum_values": [
       "NGTCP2_PKT_INITIAL",
@@ -97,7 +102,10 @@
       "NGTCP2_ENCRYPTION_LEVEL_0RTT",
       "NGTCP2_CC_ALGO_RENO",
       "NGTCP2_CC_ALGO_CUBIC",
-      "NGTCP2_CC_ALGO_BBR"
+      "NGTCP2_CC_ALGO_BBR",
+      "NGTCP2_PATH_VALIDATION_RESULT_SUCCESS",
+      "NGTCP2_PATH_VALIDATION_RESULT_FAILURE",
+      "NGTCP2_PATH_VALIDATION_RESULT_ABORTED"
     ],
     "macro_exports": {
       "proto_ver_v1": "NGTCP2_PROTO_VER_V1",
@@ -129,7 +137,10 @@
       "err_closing": "NGTCP2_ERR_CLOSING",
       "err_retry": "NGTCP2_ERR_RETRY",
       "err_drop_conn": "NGTCP2_ERR_DROP_CONN",
-      "err_handshake_timeout": "NGTCP2_ERR_HANDSHAKE_TIMEOUT"
+      "err_handshake_timeout": "NGTCP2_ERR_HANDSHAKE_TIMEOUT",
+      "err_invalid_state": "NGTCP2_ERR_INVALID_STATE",
+      "err_conn_id_blocked": "NGTCP2_ERR_CONN_ID_BLOCKED",
+      "path_validation_flag_none": "NGTCP2_PATH_VALIDATION_FLAG_NONE"
     }
   },
   "nghttp3": {

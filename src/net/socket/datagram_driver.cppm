@@ -90,6 +90,7 @@ export namespace net {
         capy::async_event write_work_,expiry_work_,changed_;
         std::optional<Failure> failure_;
         platform::UdpGsoSender gso_sender_;
+        std::uint64_t rebind_epoch_=0;
         bool started_=false,running_=false,stopped_=false,finalized_=false,gro_enabled_=false;
         struct RunGuard {
             // One explicit activation bit shares the aligned owner pointer.
@@ -183,6 +184,7 @@ export namespace net {
             return true;
         }
         auto reader() -> capy::task<capy::results<>> {
+            std::uint64_t seen_rebind=rebind_epoch_;
             if constexpr (requires(Socket& s) { { s.native_handle() } -> std::same_as<int>; s.wait(corosio::wait_type::read); }) {
                 if (datagram_detail::supports_udp_gro()) {
                     if (int const fd=socket_.native_handle();
@@ -190,12 +192,19 @@ export namespace net {
                         gro_enabled_=true;
                         // Once UDP_GRO is enabled on fd, NEVER call recv_from() or recv_udp_batch() on it.
                         while (!stopped_) {
+                            if (seen_rebind!=rebind_epoch_) {
+                                seen_rebind=rebind_epoch_;
+                                int const next_fd=socket_.native_handle();
+                                if (next_fd<0 || !platform::enable_udp_gro(next_fd)) { gro_enabled_=false; break; }
+                            }
                             int const cur_fd=socket_.native_handle();
                             if (cur_fd<0) { fail({DatagramError::receive,std::make_error_code(std::errc::bad_file_descriptor)}); break; }
                             if (!drain_gro_batch(cur_fd) || stopped_) break;
+                            if (seen_rebind!=rebind_epoch_) continue;
                             if (socket_.native_handle()<0) { fail({DatagramError::receive,std::make_error_code(std::errc::bad_file_descriptor)}); break; }
                             auto [werr]=co_await socket_.wait(corosio::wait_type::read);
                             if (stopped_ || expired(DatagramClock::now())) break;
+                            if (seen_rebind!=rebind_epoch_) continue;
                             if (werr) {
                                 if (werr==capy::cond::canceled || werr==std::errc::operation_canceled) {
                                     fail({DatagramError::canceled,werr}); break;
@@ -204,16 +213,18 @@ export namespace net {
                                 fail({DatagramError::receive,werr}); break;
                             }
                         }
-                        co_return capy::results<>{};
+                        if (gro_enabled_ || stopped_) co_return capy::results<>{};
                     }
                 }
             }
             std::array<std::uint8_t,ReceiveCapacity> bytes;
             while (!stopped_) {
+                seen_rebind=rebind_epoch_;
                 corosio::endpoint source;
                 auto [error,size]=co_await socket_.recv_from(capy::mutable_buffer(bytes.data(),bytes.size()),source);
                 auto now=DatagramClock::now();
                 if (stopped_ || expired(now)) break;
+                if (seen_rebind!=rebind_epoch_) continue;
                 if (error) {
                     if (unconnected_socket() && is_transient_unconnected_recv_error(error)) continue;
                     fail({DatagramError::receive, error}); break;
@@ -257,6 +268,7 @@ export namespace net {
             std::size_t sync_burst=0;
             auto flush_signals=[&]() noexcept { wake_expiry(); if (dirty) { changed_.set(); dirty=false; } };
             while (!stopped_) {
+                auto const seen_rebind=rebind_epoch_;
                 if (sync_burst==0) write_work_.clear();
                 if (expired(now)) break;
                 if (datagram_detail::supports_sync_udp_batch()) {
@@ -322,7 +334,7 @@ export namespace net {
                                         dirty=true; flush_signals(); continue;
                                     }
                                 }
-                                bool const drop_peer_error=error && ((batch->mtu_probe && is_message_size_error(error)) || (unconnected_socket() && is_transient_peer_send_error(error)));
+                                bool const drop_peer_error=error && ((seen_rebind!=rebind_epoch_) || (batch->mtu_probe && is_message_size_error(error)) || (unconnected_socket() && is_transient_peer_send_error(error)));
                                 if (error && !drop_peer_error) { fail({DatagramError::send,error}); break; }
                                 if (!invoke([&] { return protocol_.transmitted(batch->token,now); })) break;
                                 dirty=true; if (!sent_sync || error) flush_signals();
@@ -369,7 +381,7 @@ export namespace net {
                     }
                 }
                 // Drop local PMTU probe rejections and per-peer transient errors on unconnected sockets.
-                bool const drop_peer_error=error && ((packet->mtu_probe && is_message_size_error(error)) || (unconnected_socket() && is_transient_peer_send_error(error)));
+                bool const drop_peer_error=error && ((seen_rebind!=rebind_epoch_) || (packet->mtu_probe && is_message_size_error(error)) || (unconnected_socket() && is_transient_peer_send_error(error)));
                 if (error && !drop_peer_error) { fail({DatagramError::send,error}); break; }
                 if (error) {
                     if (!invoke([&] { return protocol_.transmitted(packet->token,now); })) break;
@@ -415,6 +427,7 @@ export namespace net {
         DatagramDriver(DatagramDriver const&)=delete; auto operator=(DatagramDriver const&) -> DatagramDriver& = delete;
         DatagramDriver(DatagramDriver&&)=delete; auto operator=(DatagramDriver&&) -> DatagramDriver& = delete;
         auto notify() noexcept -> void { write_work_.set(); wake_expiry(); changed_.set(); }
+        auto notify_rebind() noexcept -> void { ++rebind_epoch_; gso_sender_=platform::UdpGsoSender{}; notify(); }
         auto finish() noexcept -> void { request_stop(); }
         auto cancel() noexcept -> void { if (!stopped_) fail({DatagramError::canceled}); }
         auto running() const noexcept -> bool { return running_ && !stopped_; }

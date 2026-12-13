@@ -75,6 +75,6 @@ export namespace tuic {
         params.max_idle_timeout = static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(opts.idle_timeout).count());
         params.max_datagram_frame_size = 65535;
-        params.disable_active_migration = 1;
+        params.disable_active_migration = 0;
     }
 }

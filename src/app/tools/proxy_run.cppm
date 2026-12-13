@@ -59,7 +59,8 @@ export import cli.proxy_http_control;
 export namespace cli {
     inline auto request_proxy_stop() noexcept -> void { run_detail::stopped.store(true, std::memory_order_relaxed); run_detail::notify_proxy_control_wakeup(); }
     inline auto request_proxy_reload() noexcept -> void { run_detail::reload_requested.store(true, std::memory_order_relaxed); run_detail::notify_proxy_control_wakeup(); }
-    inline auto reset_proxy_signals() noexcept -> void { run_detail::stopped.store(false, std::memory_order_relaxed); run_detail::reload_requested.store(false, std::memory_order_relaxed); run_detail::traffic_requested.store(false, std::memory_order_relaxed); }
+    inline auto request_proxy_network_change() noexcept -> void { run_detail::network_change_requested.store(true, std::memory_order_relaxed); run_detail::notify_proxy_control_wakeup(); }
+    inline auto reset_proxy_signals() noexcept -> void { run_detail::stopped.store(false, std::memory_order_relaxed); run_detail::reload_requested.store(false, std::memory_order_relaxed); run_detail::traffic_requested.store(false, std::memory_order_relaxed); run_detail::network_change_requested.store(false, std::memory_order_relaxed); }
 }
 
 using namespace cli::run_detail;
@@ -415,6 +416,10 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true) -> int 
     while (!stopped.load(std::memory_order_relaxed) && !win_stop.signaled() && host.healthy()) {
         refresh_network();
         handle_network_generation_change(listeners, dns_messages, reverse_cache, group_health, control_operations, network, network_reset, reload_config);
+        if (network_change_requested.exchange(false, std::memory_order_relaxed)) {
+            auto snap = network ? network->get() : nullptr;
+            notify_manual_network_change(listeners, listener_reload.retired_tcp, host.endpoint_server.get(), snap.get());
+        }
         control.poll([&](cli::ControlRole r, std::span<std::string_view const> a) { return manage(r, a, false); });
         if (http_control.active()) {
             http_control.poll(
