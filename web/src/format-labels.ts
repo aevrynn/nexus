@@ -113,6 +113,7 @@ export function formatNodeState(
   if (k === 'running') return tr('state.running');
   if (k === 'timeout') return tr('state.timeout');
   if (k === 'pending') return tr('state.pending');
+  if (k === 'needs_login' || k === 'needs-login') return tr('state.needsLogin');
   if (k === 'disconnected') return tr('state.disconnected');
   if (k === 'stopped') return tr('state.stopped');
   if (k === 'down' || k === 'unreachable' || k === 'error' || k === 'failed' || k === 'degraded') {

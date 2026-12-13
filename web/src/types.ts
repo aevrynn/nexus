@@ -95,6 +95,8 @@ export interface EndpointStatusItem {
   peers?: number;
   addresses?: string[];
   detail?: string;
+  needs_login?: boolean;
+  auth_url?: string;
 }
 
 export interface OutboundMember {

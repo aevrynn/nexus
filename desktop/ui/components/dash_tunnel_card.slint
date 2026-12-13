@@ -243,7 +243,13 @@ export component DashboardTunnelCard inherits Rectangle {
                     Text {
                         text: root.is-error ? I18n.t("连接异常", "Connection Error")
                             : root.core-toggling ? I18n.t("切换中", "Switching")
-                            : root.is-degraded ? I18n.t("运行降级", "Degraded")
+                            : (root.is-degraded && ControlInspectState.endpoints-detail == "tailscale-needs_login")
+                                ? I18n.t("Tailscale 待登录授权", "Tailscale Login Required")
+                            : root.is-degraded
+                                ? (ControlInspectState.endpoints-detail != "" ? ControlInspectState.endpoints-detail
+                                    : ControlInspectState.tun-detail != "" ? ControlInspectState.tun-detail
+                                    : ControlInspectState.dns-detail != "" ? ControlInspectState.dns-detail
+                                    : I18n.t("运行降级", "Degraded"))
                             : root.core-running ? I18n.t("已连接", "Connected")
                             : I18n.t("已停止", "Stopped");
                         font-size: 12.5px;
@@ -253,6 +259,13 @@ export component DashboardTunnelCard inherits Rectangle {
                             : root.core-running ? Theme.text-secondary
                             : Theme.text-muted;
                         vertical-alignment: center;
+                    }
+
+                    if root.core-running && ControlInspectState.tailscale-auth-url != "" : NexusButton {
+                        btn-height: 22px;
+                        warn: true;
+                        label: I18n.t("复制授权链接", "Copy Login URL");
+                        clicked => { ControlInspectState.copy-tailscale-auth-url(); }
                     }
 
                     if root.needs-restart : NexusButton {

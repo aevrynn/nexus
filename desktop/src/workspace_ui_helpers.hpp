@@ -251,6 +251,7 @@ namespace desktop_ui_helpers {
         item.node.password = parsed.secret;
         item.node.method = parsed.method;
         item.node.flow = parsed.flow;
+        item.node.encryption = parsed.vless_encryption;
         bool const inherent_tls = parsed.scheme == desktop::OutboundScheme::trojan ||
                                   parsed.scheme == desktop::OutboundScheme::anytls ||
                                   parsed.scheme == desktop::OutboundScheme::hysteria2 ||
@@ -264,6 +265,9 @@ namespace desktop_ui_helpers {
         if (!parsed.certificate_sha256.empty()) item.node.tls.cert_sha256 = {parsed.certificate_sha256};
         item.node.tls.reality_public_key = parsed.reality_public_key;
         item.node.tls.reality_short_id = parsed.reality_short_id;
+        item.node.tls.reality_mldsa65_verify = parsed.reality_mldsa65_verify;
+        item.node.extra.finalmask_type = parsed.finalmask_type;
+        item.node.extra.finalmask_param = parsed.finalmask_param;
         item.node.transport.type = normalize_node_transport_type(parsed.transport);
         if (item.node.transport.type == "grpc") {
             item.node.transport.service_name = parsed.path;

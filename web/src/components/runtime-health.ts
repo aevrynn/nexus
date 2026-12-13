@@ -35,8 +35,12 @@ const COMP_DETAIL_KEYS: Record<string, I18nKey> = {
   'endpoint-failed': 'health.detail.endpointFailed',
   'wireguard-failed': 'health.detail.wireguardFailed',
   'tailscale-failed': 'health.detail.tailscaleFailed',
+  'tailscale-needs_login': 'health.detail.tailscaleNeedsLogin',
   'openvpn-failed': 'health.detail.openvpnFailed',
+  'openvpn-server-failed': 'health.detail.openvpnServerFailed',
   'openconnect-failed': 'health.detail.openconnectFailed',
+  'masque-server-failed': 'health.detail.masqueServerFailed',
+  'masque-tun-failed': 'health.detail.masqueTunFailed',
 };
 
 const RESTART_REASON_KEYS: Record<string, I18nKey> = {
@@ -116,7 +120,30 @@ export function formatComponentDetail(
   const clean = detail.trim();
   if (!clean) return '';
   const key = COMP_DETAIL_KEYS[clean];
-  return key ? tr(key) : clean;
+  if (key) return tr(key);
+  const idx = clean.lastIndexOf('-');
+  if (idx > 0 && idx + 1 < clean.length) {
+    const prefix = clean.slice(0, idx);
+    const suffix = clean.slice(idx + 1);
+    const stateMap: Record<string, I18nKey> = {
+      needs_login: 'state.needsLogin',
+      disconnected: 'state.disconnected',
+      stopped: 'state.stopped',
+      degraded: 'health.state.degraded',
+    };
+    const stateKey = stateMap[suffix];
+    if (stateKey) {
+      const nameMap: Record<string, string> = {
+        tailscale: 'Tailscale',
+        wireguard: 'WireGuard',
+        openvpn: 'OpenVPN',
+        openconnect: 'OpenConnect',
+        masque: 'MASQUE',
+      };
+      return `${nameMap[prefix] ?? prefix} · ${tr(stateKey)}`;
+    }
+  }
+  return clean;
 }
 
 export function formatRestartReason(

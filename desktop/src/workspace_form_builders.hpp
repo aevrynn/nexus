@@ -153,15 +153,12 @@ namespace desktop_ui_helpers {
             return std::unexpected("SSH host SHA-256 required");
         if (proto == "wireguard" && (secret.empty() || trim_ascii_ws(d.wg_peer_pbk).empty()))
             return std::unexpected("WireGuard keys required");
-        if (proto == "tailscale" && trim_ascii_ws(d.ts_auth_key).empty() && trim_ascii_ws(d.ts_control_url).empty() &&
-            trim_ascii_ws(d.ts_hostname).empty() && host.empty())
-            return std::unexpected("Tailscale auth key or control URL required");
 
         desktop::OutboundItem item{};
         auto sub = trim_ascii_ws(d.sub_id);
         item.subscription_id = sub.empty() ? "manual" : std::string(sub);
         item.kind = "protocol";
-        item.detour_target = (proto == "tailscale") ? std::string{} : std::string(trim_ascii_ws(d.detour_target));
+        item.detour_target = std::string(trim_ascii_ws(d.detour_target));
         std::string name(trim_ascii_ws(d.tag));
         if (name.empty()) name = proto + "-" + std::to_string(current_count + 1);
         item.name = name;

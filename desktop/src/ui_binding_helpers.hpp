@@ -79,8 +79,9 @@ namespace desktop_ui_helpers {
         return st == "timeout" || st == "unreachable" || st == "error" || st == "failed" || st == "unhealthy" || st == "down";
     }
 
-    inline auto compact_live_proto_badge(std::string_view proto) -> std::string {
+    inline auto compact_live_proto_badge(std::string_view proto, int version = 0) -> std::string {
         if (proto.empty()) return {};
+        if (proto == "snell" && version >= 4 && version <= 6) return std::format("SNELL{}", version);
         if (proto == "hysteria2") return "HY2";
         if (proto == "shadowsocks") return "SS";
         if (proto == "shadowtls") return "STLS";
@@ -262,7 +263,7 @@ namespace desktop_ui_helpers {
                 ui_members.push_back({
                     slint::SharedString(m.name),
                     slint::SharedString(m.label()),
-                    slint::SharedString(compact_live_proto_badge(m.protocol)),
+                    slint::SharedString(compact_live_proto_badge(m.protocol, m.version)),
                     slint::SharedString(m.state),
                     static_cast<int>(m.latency_ms),
                     static_cast<int>(m.ewma_ms),
@@ -329,14 +330,21 @@ namespace desktop_ui_helpers {
             }
             std::optional<std::vector<desktop::OutboundGroupSnapshot>> grp_snap;
             std::optional<desktop::ModeSnapshot> mode_snap;
+            std::optional<std::vector<desktop::EndpointStatusSnapshot>> ep_snap;
+            bool const want_endpoints = refresh_groups_too ||
+                (m && m->components.has_components && (!m->components.endpoints.healthy || m->components.endpoints.detail == "tailscale-needs_login"));
             if (refresh_groups_too) {
                 if (auto gr = http_ctrl.groups(); gr.ok) grp_snap = desktop::parse_outbounds_json(gr.body);
                 if (auto md = http_ctrl.mode(); md.ok) mode_snap = desktop::parse_mode_json(md.body);
             }
+            if (want_endpoints) {
+                if (auto er = http_ctrl.endpoints(); er.ok) ep_snap = desktop::parse_endpoints_json(er.body);
+            }
             in_flight.store(false, std::memory_order_release);
-            if (!m && !grp_snap) return;
+            if (!m && !grp_snap && !ep_snap) return;
             on_ui_thread(weak_ui, [&cached_groups, &pinned_members, &member_models, &rate_tracker,
                                    m = std::move(m), grp_snap = std::move(grp_snap), mode_snap = std::move(mode_snap),
+                                   ep_snap = std::move(ep_snap),
                                    on_tray_sync = std::move(on_tray_sync),
                                    on_traffic_totals = std::move(on_traffic_totals),
                                    on_groups_synced = std::move(on_groups_synced)](auto& s) mutable {
@@ -350,6 +358,19 @@ namespace desktop_ui_helpers {
                         (!cs.get_listeners_healthy() || !cs.get_dns_healthy() || !cs.get_tun_healthy() || !cs.get_endpoints_healthy());
                     health_changed = (prev_deg != next_deg);
                     if (on_traffic_totals) on_traffic_totals(m->upload_bytes, m->download_bytes);
+                }
+                if (ep_snap) {
+                    auto const& cs = s->template global<nexus_ui::ControlInspectState>();
+                    std::string auth_url, auth_ep;
+                    for (auto const& ep : *ep_snap) {
+                        if (ep.needs_login && (ep.auth_url.starts_with("https://") || ep.auth_url.starts_with("http://"))) {
+                            auth_url = ep.auth_url;
+                            auth_ep = std::string(ep.label());
+                            break;
+                        }
+                    }
+                    cs.set_tailscale_auth_url(slint::SharedString(auth_url));
+                    cs.set_tailscale_auth_endpoint(slint::SharedString(auth_ep));
                 }
                 if (mode_snap && !mode_snap->mode.empty()) {
                     s->set_outbound_mode(slint::SharedString(mode_snap->mode));

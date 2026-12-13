@@ -221,8 +221,13 @@ namespace desktop {
         out.fingerprint = qget({"fp"});
         out.certificate_sha256 = qget({"host-key-sha256", "host_key_sha256", "certificate-sha256", "pinSHA256", "pcs"});
         out.flow = qget({"flow"});
+        auto enc = qget({"encryption"});
+        if (!enc.empty() && enc != "none") out.vless_encryption = std::move(enc);
         out.reality_public_key = qget({"pbk"});
         out.reality_short_id = qget({"sid"});
+        out.reality_mldsa65_verify = qget({"pqv", "mldsa65verify", "mldsa65-verify", "mldsa65_verify"});
+        out.finalmask_type = qget({"finalmask", "finalmask-type", "finalmask_type", "fm"});
+        out.finalmask_param = qget({"finalmask-param", "finalmask_param", "fm-param", "fm_param"});
         auto raw_t = qget({"type"});
         if (raw_t == "ws") out.transport = "websocket";
         else if (raw_t == "splithttp") out.transport = "xhttp";

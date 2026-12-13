@@ -288,15 +288,28 @@ function renderEndpointCard(p: {
   const info = classifyEndpoint(ep);
   const label = endpointLabel(ep);
   const st = (p.liveProbe?.state ?? ep.state ?? 'unknown').toLowerCase();
-  const isUp = st === 'up' || st === 'running' || st === 'active' || st === 'ok';
+  const isNeedsLogin = ep.needs_login === true || st === 'needs_login';
+  const isUp = !isNeedsLogin && (st === 'up' || st === 'running' || st === 'active' || st === 'ok');
   const isDown =
-    st === 'down' || st === 'timeout' || st === 'error' || st === 'failed' || st === 'degraded' || st === 'disconnected';
-  const isStopped = st === 'stopped';
+    !isNeedsLogin &&
+    (st === 'down' || st === 'timeout' || st === 'error' || st === 'failed' || st === 'degraded' || st === 'disconnected');
+  const isStopped = !isNeedsLogin && st === 'stopped';
+  const safeAuthUrl =
+    typeof ep.auth_url === 'string' && /^https?:\/\//i.test(ep.auth_url.trim()) ? ep.auth_url.trim() : '';
   const ms =
     p.liveProbe && p.liveProbe.latency_ms !== undefined && p.liveProbe.latency_ms !== null
       ? p.liveProbe.latency_ms
       : (ep.latency_ms ?? null);
-  const tier = ms !== null && ms > 0 ? getLatencyTier(ms, st) : isUp ? 'fast' : isDown ? 'down' : 'unprobed';
+  const tier =
+    isNeedsLogin
+      ? 'mid'
+      : ms !== null && ms > 0
+        ? getLatencyTier(ms, st)
+        : isUp
+          ? 'fast'
+          : isDown
+            ? 'down'
+            : 'unprobed';
   const modeLabel =
     ep.system === true
       ? t('outbounds.endpoint.system')
@@ -313,17 +326,48 @@ function renderEndpointCard(p: {
       <div class="row" style="gap:6px">
         <span
           class="badge lat-${tier}"
-          title=${formatNodeState(st)}
-          aria-label=${ms !== null ? `${ms} ms` : formatNodeState(st)}
+          title=${formatNodeState(isNeedsLogin ? 'needs_login' : st)}
+          aria-label=${isNeedsLogin ? formatNodeState('needs_login') : ms !== null ? `${ms} ms` : formatNodeState(st)}
         >
           <span class="dot" aria-hidden="true"></span>
-          ${ms !== null ? `${ms} ms` : isUp ? t('state.up') : (isDown || isStopped) ? formatNodeState(st) : t('outbounds.unprobed')}
+          ${isNeedsLogin
+            ? t('state.needsLogin')
+            : ms !== null
+              ? `${ms} ms`
+              : isUp
+                ? t('state.up')
+                : (isDown || isStopped)
+                  ? formatNodeState(st)
+                  : t('outbounds.unprobed')}
         </span>
         <span class="badge">
           ${info.isServer ? t('outbounds.endpoint.server') : t('outbounds.endpoint.client')}
         </span>
         ${modeLabel ? html`<span class="badge">${modeLabel}</span>` : ''}
       </div>
+      ${safeAuthUrl
+        ? html`
+            <div class="row between nowrap" style="gap:6px">
+              <a
+                class="probe-pill"
+                href=${safeAuthUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                title=${safeAuthUrl}
+              >
+                ${t('outbounds.endpoint.login')}
+              </a>
+              <button
+                type="button"
+                class="probe-pill"
+                @click=${() => void navigator.clipboard?.writeText(safeAuthUrl)}
+                title=${safeAuthUrl}
+              >
+                ${t('outbounds.endpoint.copyAuthUrl')}
+              </button>
+            </div>
+          `
+        : ''}
       <div class="row between nowrap">
         <span
           class="muted tabular truncate"

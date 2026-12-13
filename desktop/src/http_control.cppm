@@ -10,10 +10,19 @@ export namespace desktop {
     };
 
     struct OutboundMemberSnapshot {
-        std::string name, display_name, state, protocol, kind;
+        std::string name, display_name, state, protocol, kind, interface_name;
         std::int64_t latency_ms = -1, ewma_ms = -1;
-        int last_status = 0;
-        bool selected = false, overridden = false, breaker_open = false;
+        int last_status = 0, version = 0;
+        bool selected = false, overridden = false, breaker_open = false, has_system = false, system = false;
+        [[nodiscard]] auto label() const noexcept -> std::string_view {
+            return display_name.empty() ? std::string_view(name) : std::string_view(display_name);
+        }
+    };
+    struct EndpointStatusSnapshot {
+        std::string name, display_name, type, state, role, interface_name, detail, auth_url;
+        std::int64_t latency_ms = -1, peers = -1;
+        bool has_system = false, system = false, needs_login = false;
+        std::vector<std::string> addresses;
         [[nodiscard]] auto label() const noexcept -> std::string_view {
             return display_name.empty() ? std::string_view(name) : std::string_view(display_name);
         }
@@ -215,43 +224,19 @@ export namespace desktop {
                     std::function<bool(SseEvent const&)> const& on_event) -> bool;
     };
 
-    // Parses OpenMetrics /metrics output emitted by Nexus.
     [[nodiscard]] auto parse_openmetrics_summary(std::string_view text) -> MetricsSnapshot;
-
-    // Parses JSON emitted by POST /v1/outbounds/{tag}/probe.
     [[nodiscard]] auto parse_outbound_probe_json(std::string_view json) -> OutboundProbeResult;
-
-    // Parses JSON emitted by GET /v1/outbounds.
     [[nodiscard]] auto parse_outbounds_json(std::string_view json) -> std::vector<OutboundGroupSnapshot>;
-
-    // Parses JSON emitted by GET /v1/connections.
+    [[nodiscard]] auto parse_endpoints_json(std::string_view json) -> std::vector<EndpointStatusSnapshot>;
     [[nodiscard]] auto parse_connections_json(std::string_view json) -> std::vector<ActiveConnectionSnapshot>;
-
-    // Parses JSON emitted by GET /v1/connections/{id}.
     [[nodiscard]] auto parse_connection_detail_json(std::string_view json) -> std::optional<ActiveConnectionSnapshot>;
-
-    // Parses JSON emitted by GET /v1/logs.
     [[nodiscard]] auto parse_logs_json(std::string_view json) -> LogsSnapshot;
-
-    // Parses a single log entry JSON object (emitted by SSE GET /v1/logs?stream=1).
     [[nodiscard]] auto parse_log_entry_json(std::string_view json) -> std::optional<LogEntrySnapshot>;
-
-    // Parses JSON emitted by GET /v1/rules.
     [[nodiscard]] auto parse_rules_json(std::string_view json) -> std::vector<RuleEntrySnapshot>;
-
-    // Parses JSON emitted by GET /v1/mode.
     [[nodiscard]] auto parse_mode_json(std::string_view json) -> ModeSnapshot;
-
-    // Parses JSON emitted by GET /v1/events.
     [[nodiscard]] auto parse_events_json(std::string_view json) -> ControlEventsSnapshot;
-
-    // Parses JSON emitted by GET /v1/dns/query.
     [[nodiscard]] auto parse_dns_query_json(std::string_view json) -> DnsQueryResult;
-
-    // Parses JSON emitted by POST /v1/cache/fakeip/flush.
     [[nodiscard]] auto parse_fakeip_flush_json(std::string_view json) -> FakeIpFlushResult;
-
-    // Parses JSON emitted by POST /v1/reload (200/202/409 including restart_required & restart_reasons).
     [[nodiscard]] auto parse_reload_json(std::string_view json, int status_code = 200) -> ReloadResult;
 
     [[nodiscard]] inline auto url_encode(std::string_view input) -> std::string {

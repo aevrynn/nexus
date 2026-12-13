@@ -243,7 +243,11 @@ namespace desktop_ui_helpers {
             auto d_it = delays.find(ob.id);
             bool const is_sel = (ob.id == proxy_sel);
             if (is_sel) {
-                std::string proto_sum = !ob.node.tls.reality_public_key.empty() ? (badge + " · REALITY") : badge;
+                std::string proto_sum = badge;
+                if (!ob.node.tls.reality_public_key.empty()) proto_sum += " · REALITY";
+                if (!ob.node.tls.reality_mldsa65_verify.empty()) proto_sum += " · ML-DSA-65";
+                if (!ob.node.encryption.empty() && ob.node.encryption != "none") proto_sum += " · PQ";
+                if (!ob.node.extra.finalmask_type.empty() && ob.node.extra.finalmask_type != "none") proto_sum += " · MASK";
                 active_proto = det_name.empty() ? std::move(proto_sum) : (proto_sum + " → " + det_name);
             }
             nexus_ui::WorkspaceProfileRow row{

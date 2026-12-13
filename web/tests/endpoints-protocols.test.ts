@@ -154,6 +154,12 @@ test('AppStore caches endpoints and runtime-health maps optional endpoints compo
 
   assert.equal(formatComponentDetail('openvpn-failed', (k) => EN[k]), EN['health.detail.openvpnFailed']);
   assert.equal(formatComponentDetail('tailscale-failed', (k) => ZH[k]), ZH['health.detail.tailscaleFailed']);
+  assert.equal(formatComponentDetail('tailscale-needs_login', (k) => EN[k]), EN['health.detail.tailscaleNeedsLogin']);
+  assert.equal(formatComponentDetail('tailscale-needs_login', (k) => ZH[k]), ZH['health.detail.tailscaleNeedsLogin']);
+  assert.equal(formatComponentDetail('openvpn-server-failed', (k) => EN[k]), EN['health.detail.openvpnServerFailed']);
+  assert.equal(formatComponentDetail('wireguard-degraded', (k) => EN[k]), `WireGuard · ${EN['health.state.degraded']}`);
+  assert.equal(formatNodeState('needs_login', false, (k) => EN[k]), EN['state.needsLogin']);
+  assert.equal(formatNodeState('needs_login', false, (k) => ZH[k]), ZH['state.needsLogin']);
   assert.equal(formatRestartReason('endpoints', (k) => EN[k]), EN['restart.reason.endpoints']);
   assert.equal(formatRestartReason('certificate-provider', (k) => ZH[k]), ZH['restart.reason.certProvider']);
 });

@@ -210,6 +210,41 @@ namespace {
         auto err_en = desktop_ui_helpers::apply_outbound_form_edit(custom, changed, ids, 1, true);
         expect(!err_en && err_en.error().contains("subscription") && !err_en.error().contains("group"),
             "EN custom node edit error uses subscription and forbids group");
+
+        // 5. Control-plane parity: /v1/endpoints (Tailscale needs_login/auth_url), Snell v6 version, PQ/FinalMask URI, interactive Tailscale form
+        auto eps = desktop::parse_endpoints_json(
+            R"({"endpoints":[{"name":"ts-main","display_name":"Tailscale","type":"tailscale","state":"needs_login","needs_login":true,"auth_url":"https://login.tailscale.com/a/abc123","system":true,"interface_name":"ts0","peers":2,"addresses":["100.64.0.2/32"]}]})");
+        expect(eps.size() == 1 && eps[0].needs_login && eps[0].auth_url == "https://login.tailscale.com/a/abc123"
+            && eps[0].has_system && eps[0].system && eps[0].interface_name == "ts0" && eps[0].peers == 2
+            && eps[0].addresses.size() == 1,
+            "parse_endpoints_json extracts Tailscale needs_login, auth_url, system, interface_name, peers, addresses");
+
+        auto snell_grps = desktop::parse_outbounds_json(
+            R"({"groups":[{"name":"proxy","mode":"selector","selected":"sn6","members":[{"name":"sn6","state":"up","protocol":"snell","version":6,"system":false,"interface_name":"tun0","latency_ms":19}]}]})");
+        expect(snell_grps.size() == 1 && snell_grps[0].members.size() == 1
+            && snell_grps[0].members[0].version == 6 && snell_grps[0].members[0].has_system
+            && !snell_grps[0].members[0].system && snell_grps[0].members[0].interface_name == "tun0",
+            "parse_outbounds_json preserves Snell version, system, and interface_name");
+
+        auto pq = desktop::parse_share_link(
+            "vless://11111111-1111-1111-1111-111111111111@example.com:443?security=reality&sni=example.com&pbk=PUBKEY&sid=0102&pqv=MLDSA65KEY&encryption=mlkem768x25519plus.native.0rtt&finalmask=http&finalmask-param=cdn.example.com#pq-node");
+        expect(pq.has_value() && pq->vless_encryption == "mlkem768x25519plus.native.0rtt"
+            && pq->reality_mldsa65_verify == "MLDSA65KEY"
+            && pq->finalmask_type == "http" && pq->finalmask_param == "cdn.example.com",
+            "parse_share_link preserves VLESS PQ encryption, ML-DSA-65 pqv, and FinalMask");
+        desktop::OutboundItem pq_item{};
+        desktop_ui_helpers::populate_outbound_from_parsed_share_link(pq_item, *pq);
+        expect(pq_item.node.encryption == "mlkem768x25519plus.native.0rtt"
+            && pq_item.node.tls.reality_mldsa65_verify == "MLDSA65KEY"
+            && pq_item.node.extra.finalmask_type == "http" && pq_item.node.extra.finalmask_param == "cdn.example.com",
+            "populate_outbound_from_parsed_share_link preserves PQ, ML-DSA-65, and FinalMask");
+
+        desktop_ui_helpers::OutboundFormDraft ts_draft{};
+        ts_draft.proto = "tailscale"; ts_draft.tag = "ts-interactive"; ts_draft.detour_target = "ob-upstream";
+        std::unordered_set<std::string> empty_ids{};
+        auto ts_item = desktop_ui_helpers::build_outbound_from_form(ts_draft, empty_ids, 0);
+        expect(ts_item.has_value() && ts_item->detour_target == "ob-upstream",
+            "Tailscale form allows interactive login without auth key and preserves detour_target");
     }
 }
 

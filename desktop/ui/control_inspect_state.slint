@@ -34,6 +34,8 @@ export global ControlInspectState {
     in property <bool> endpoints-healthy: true;
     in property <int> endpoints-count: 0;
     in property <string> endpoints-detail: "";
+    in property <string> tailscale-auth-url: "";
+    in property <string> tailscale-auth-endpoint: "";
     in property <int> conn-proxy-count: 0;
     in property <int> conn-direct-count: 0;
 
@@ -78,6 +80,7 @@ export global ControlInspectState {
 
     callback refresh-live-rules();
     callback filter-live-rules(string);
+    callback copy-tailscale-auth-url();
     callback run-dns-query();
     callback flush-fakeip();
     callback clear-dns-cache();

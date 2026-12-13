@@ -67,6 +67,12 @@ namespace desktop {
                     m.protocol = json_get_string(mobj, "protocol");
                     if (m.protocol.empty()) m.protocol = json_get_string(mobj, "type");
                     m.kind = json_get_string(mobj, "kind");
+                    m.interface_name = json_get_string(mobj, "interface_name");
+                    m.version = static_cast<int>(json_get_i64(mobj, "version", 0));
+                    if (auto const* sys = json_find(mobj, "system"); sys && std::holds_alternative<bool>(sys->data)) {
+                        m.has_system = true;
+                        m.system = std::get<bool>(sys->data);
+                    }
                     m.latency_ms = json_get_i64(mobj, "latency_ms", -1);
                     m.ewma_ms = json_get_i64(mobj, "ewma_ms", -1);
                     m.last_status = static_cast<int>(json_get_i64(mobj, "last_status", 0));
@@ -79,6 +85,42 @@ namespace desktop {
             if (!grp.tag.empty()) groups.push_back(std::move(grp));
         }
         return groups;
+    }
+
+    auto parse_endpoints_json(std::string_view json) -> std::vector<EndpointStatusSnapshot> {
+        std::vector<EndpointStatusSnapshot> endpoints;
+        auto parsed = json_parse(json);
+        if (!parsed || !parsed->is_object()) return endpoints;
+        auto const& root = std::get<JsonObject>(parsed->data);
+        auto const* arr = json_find(root, "endpoints");
+        if (!arr || !arr->is_array()) return endpoints;
+        for (auto const& elem : std::get<JsonArray>(arr->data)) {
+            if (!elem.is_object()) continue;
+            auto const& obj = std::get<JsonObject>(elem.data);
+            EndpointStatusSnapshot ep{};
+            ep.name = json_get_string(obj, "name");
+            ep.display_name = json_get_string(obj, "display_name");
+            ep.type = json_get_string(obj, "type");
+            ep.state = json_get_string(obj, "state");
+            ep.role = json_get_string(obj, "role");
+            ep.interface_name = json_get_string(obj, "interface_name");
+            ep.detail = json_get_string(obj, "detail");
+            ep.auth_url = json_get_string(obj, "auth_url");
+            ep.needs_login = json_get_bool(obj, "needs_login", false) || ep.state == "needs_login";
+            ep.latency_ms = json_get_i64(obj, "latency_ms", -1);
+            ep.peers = json_get_i64(obj, "peers", -1);
+            if (auto const* sys = json_find(obj, "system"); sys && std::holds_alternative<bool>(sys->data)) {
+                ep.has_system = true;
+                ep.system = std::get<bool>(sys->data);
+            }
+            if (auto const* addrs = json_find(obj, "addresses"); addrs && addrs->is_array()) {
+                for (auto const& a : std::get<JsonArray>(addrs->data)) {
+                    if (auto const* s = std::get_if<std::string>(&a.data); s && !s->empty()) ep.addresses.push_back(*s);
+                }
+            }
+            if (!ep.name.empty()) endpoints.push_back(std::move(ep));
+        }
+        return endpoints;
     }
 
     auto parse_outbound_probe_json(std::string_view json) -> OutboundProbeResult {

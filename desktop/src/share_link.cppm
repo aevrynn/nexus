@@ -19,8 +19,12 @@ export namespace desktop {
         std::string fingerprint;
         std::string certificate_sha256;
         std::string flow;
+        std::string vless_encryption;
         std::string reality_public_key;
         std::string reality_short_id;
+        std::string reality_mldsa65_verify;
+        std::string finalmask_type;
+        std::string finalmask_param;
         std::string transport;
         std::string path;
         std::string host_header;

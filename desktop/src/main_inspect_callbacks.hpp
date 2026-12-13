@@ -422,6 +422,22 @@ namespace desktop_ui_helpers {
                 logs_stream_enabled.store(enabled, std::memory_order_release);
                 if (!ws_live()) sync_log_stream(supervisor.running());
             });
+
+            g.on_copy_tailscale_auth_url([this] {
+                bool const en = is_en_ui(ui);
+                auto const& cs = ui.global<nexus_ui::ControlInspectState>();
+                std::string url(cs.get_tailscale_auth_url());
+                if (url.empty()) return;
+                worker.post([weak_ui = this->weak_ui, en, url = std::move(url)] {
+                    bool copied = copy_text_to_clipboard(url);
+                    on_ui_thread(weak_ui, [en, copied](auto& s) {
+                        push_toast(*s, copied
+                            ? tr(en, "已复制 Tailscale 授权链接，请在浏览器中打开", "Copied Tailscale login URL — open in browser")
+                            : tr(en, "复制授权链接失败", "Failed to copy login URL"),
+                            copied ? "success" : "warn");
+                    });
+                });
+            });
         }
     };
 }
