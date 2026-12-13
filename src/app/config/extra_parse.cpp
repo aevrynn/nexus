@@ -168,21 +168,4 @@ namespace config {
         out = parsed;
         return {};
     }
-
-    auto parse_alpn_list(Node const& node, std::vector<std::string>& out) -> std::expected<void, std::string> {
-        if (node.tag || !node.properties.empty() || !node.children.empty() || node.arguments.empty())
-            return error("alpn requires 1..16 protocol string arguments");
-        for (auto const& arg : node.arguments) {
-            auto text = string(arg);
-            if (!text || text->empty() || text->size() > 255 || text->find('\0') != std::string::npos ||
-                std::ranges::any_of(*text, [](unsigned char c) { return c < 33 || c > 126; }))
-                return error("alpn protocol must be 1..255 printable ASCII bytes");
-            if (std::ranges::contains(out, *text))
-                return error("duplicate alpn protocol: " + *text);
-            if (out.size() >= 16)
-                return error("at most 16 alpn protocols are allowed");
-            out.push_back(*text);
-        }
-        return {};
-    }
 }

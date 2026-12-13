@@ -12,7 +12,6 @@ namespace config {
     auto parse_quic_ech_field(glaze::KdlNode const&, QuicEchOptions&) -> bool;
     auto validate_quic_ech(QuicEchOptions const&, std::string_view, bool) -> std::expected<void, std::string>;
     auto parse_outbound_tls_fragment(glaze::KdlNode const&, OutboundTlsFragment&) -> std::expected<void, std::string>;
-    auto parse_alpn_list(glaze::KdlNode const&, std::vector<std::string>&) -> std::expected<void, std::string>;
     auto parse_vless_transport(glaze::KdlNode const&,bool)
         -> std::expected<std::variant<HttpUpgradeTransport,GrpcTransport,xhttp::Profile>,std::string>;
     auto parse_outbound_multiplex(glaze::KdlNode const&) -> std::expected<MultiplexConfig,std::string>;
@@ -45,20 +44,13 @@ namespace config {
         auto endpoint(std::string_view value) -> bool {
             return !value.empty() && value.size()<=253 && std::ranges::all_of(value,[](unsigned char c) { return c>=33 && c<=126; });
         }
-        auto parse_host_port_target(std::string_view spec) -> std::optional<FallbackTarget> {
-            if (spec.empty() || spec.size()>260) return {};
-            for (unsigned char c : spec) if (c<33 || c>126) return {};
-            auto parsed=platform::split_host_port(spec,true);
-            if (!parsed || !endpoint(parsed->host) || !parsed->port) return {};
-            return FallbackTarget{std::string(parsed->host),parsed->port};
-        }
         auto parse_fallback_node(Node const& node,std::size_t arg_idx,std::string_view label) -> std::expected<FallbackTarget,std::string> {
             if (node.tag || !node.children.empty()) return error("invalid "+std::string(label));
             if (node.properties.empty() && node.arguments.size()==arg_idx+1) {
                 auto raw=text(node.arguments[arg_idx]);
-                auto parsed=raw ? parse_host_port_target(*raw) : std::nullopt;
+                auto parsed=raw ? kdl::parse_host_port_endpoint(*raw) : std::nullopt;
                 if (!parsed) return error("invalid "+std::string(label)+" endpoint");
-                return *parsed;
+                return FallbackTarget{std::move(parsed->first),parsed->second};
             }
             if (node.arguments.size()==arg_idx && node.properties.size()==2) {
                 auto host=string_property(node,"host"); auto pv=property(node,"port");
@@ -125,7 +117,7 @@ namespace config {
                 bool reload_seen=false;
                 for (auto const& field:child.children) {
                     if (field.name=="alpn") {
-                        if (auto ok=parse_alpn_list(field,config.alpn); !ok) return std::unexpected(ok.error());
+                        if (auto ok=kdl::parse_alpn_list(field,config.alpn); !ok) return std::unexpected(ok.error());
                     } else if (field.name=="cert-hot-reload") {
                         auto flag=boolean(field);
                         if (reload_seen || !flag) return error("invalid "+label+" TLS cert-hot-reload");
@@ -215,7 +207,7 @@ namespace config {
                     if (field.name=="server-name" && result.server_name.empty() && value && endpoint(*value)) result.server_name=*value;
                     else if (field.name=="ca-file" && result.ca_file.empty() && value && path(*value)) result.ca_file=*value;
                     else if (field.name=="alpn") {
-                        if (auto ok=parse_alpn_list(field,result.alpn); !ok) return std::unexpected(ok.error());
+                        if (auto ok=kdl::parse_alpn_list(field,result.alpn); !ok) return std::unexpected(ok.error());
                     } else if (field.name=="tls-fragment") {
                         if (kind=="Hysteria2") return error("tls-fragment is not valid for Hysteria2 QUIC");
                         if (std::exchange(frag,true)) return error("duplicate "+label+" tls-fragment");

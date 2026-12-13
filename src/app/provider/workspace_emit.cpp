@@ -5,7 +5,7 @@ import encoding.base64;
 import encoding.hex;
 import glaze;
 import platform.ip_address;
-import utility.tls_fingerprint;
+import provider.kdl_emit_common;
 import :detail;
 
 namespace provider::ws_detail {
@@ -20,131 +20,56 @@ namespace provider::ws_detail {
             return normalize_sha256(s);
         }
 
-        auto leading_slash(std::string_view p) -> std::string {
-            if (p.empty()) return "/";
-            return p.front() == '/' ? std::string(p) : "/" + std::string(p);
-        }
-
-        auto is_ss2022(std::string_view m) noexcept -> bool {
-            return m == "2022-blake3-aes-128-gcm" || m == "2022-blake3-aes-256-gcm" || m == "2022-blake3-chacha20-poly1305";
-        }
-
-        auto emit_physical_socket_opts(ComposeContext const& ctx, std::ostringstream& os,
-                                       std::string_view server, std::string_view detour) -> void {
-            if (!detour.empty() || is_loopback_host(server)) return;
-            if (ctx.host.platform == "android") {
-                if (!ctx.host.android.protect_socket_path.empty())
-                    os << "    protect-path " << kdl_quote(ctx.host.android.protect_socket_path) << '\n';
-            } else if (ctx.host.platform.starts_with("desktop-")) {
-                if (!ctx.host.desktop.bind_interface.empty())
-                    os << "    bind-interface " << kdl_quote(ctx.host.desktop.bind_interface) << '\n';
-                if (!ctx.host.desktop.inet4_bind_address.empty())
-                    os << "    inet4-bind-address " << kdl_quote(ctx.host.desktop.inet4_bind_address) << '\n';
-                if (!ctx.host.desktop.inet6_bind_address.empty())
-                    os << "    inet6-bind-address " << kdl_quote(ctx.host.desktop.inet6_bind_address) << '\n';
-            }
+        auto make_ws_secret_sink(ComposeContext& ctx) noexcept -> kdl_emit::SecretSink {
+            return {&ctx, [](void* raw, std::string_view hint, std::string_view content, std::string_view ext)
+                              -> std::expected<std::string, std::string> {
+                return static_cast<ComposeContext*>(raw)->write_hashed_secret(hint, content, ext);
+            }};
         }
 
         auto emit_tls(ComposeContext& ctx, std::ostringstream& os, WorkspaceNode const& n, std::string_view tag,
                       bool allow_reality, bool allow_tls12, bool allow_kx, bool allow_ech, bool allow_fragment,
-                      bool allow_rpk = false)
-            -> std::expected<void, std::string> {
+                      bool allow_rpk = false) -> std::expected<void, std::string> {
             auto const& t = n.tls;
-            std::string sni = t.sni.empty() ? n.server : t.sni;
-            os << "    tls {\n";
-            os << "      server-name " << kdl_quote(sni) << '\n';
-            bool using_reality = allow_reality && !t.reality_public_key.empty();
-            if (using_reality) {
-                auto pbk = normalize_reality_pbk(t.reality_public_key);
-                if (!pbk) return std::unexpected("invalid Reality public_key on " + std::string(tag));
-                os << "      reality {\n        public-key " << kdl_quote(*pbk) << '\n';
-                if (!t.reality_short_id.empty()) {
-                    auto sid = lower_ascii(t.reality_short_id);
-                    if (sid.size() > 16 || sid.size() % 2 != 0 ||
-                        !std::ranges::all_of(sid, [](char c) { return encoding::hex_value(c) >= 0; }))
-                        return std::unexpected("invalid Reality short_id on " + std::string(tag));
-                    os << "        short-id " << kdl_quote(sid) << '\n';
-                }
-                if (!t.reality_mldsa65_verify.empty())
-                    os << "        mldsa65-verify " << kdl_quote(t.reality_mldsa65_verify) << '\n';
-                os << "      }\n";
-            } else if (allow_rpk && !n.extra.masque_remote_public_key.empty()) {
-                os << "      verify #true\n";
-                os << "      remote-public-key " << kdl_quote(n.extra.masque_remote_public_key) << '\n';
-            } else {
-                os << "      verify #true\n";
-                if (!t.ca_pem.empty()) {
-                    auto ca_path = ctx.write_hashed_secret("ca", t.ca_pem, ".pem");
-                    if (!ca_path) return std::unexpected(ca_path.error());
-                    os << "      ca-file " << kdl_quote(*ca_path) << '\n';
-                } else if (!ctx.resolved_ca_file.empty()) {
-                    os << "      ca-file " << kdl_quote(ctx.resolved_ca_file) << '\n';
-                }
-                std::vector<std::string> pins;
+            bool const using_reality = allow_reality && !t.reality_public_key.empty();
+            bool const using_rpk = !using_reality && allow_rpk && !n.extra.masque_remote_public_key.empty();
+            std::vector<std::string> pins;
+            if (!using_reality && !using_rpk) {
                 for (auto const& raw_pin : t.cert_sha256) {
                     if (auto pin = normalize_sha256(raw_pin)) pins.push_back(std::move(*pin));
                     else return std::unexpected("invalid cert_sha256 pin on " + std::string(tag));
                 }
-                if (!pins.empty()) {
-                    os << "      certificate-sha256";
-                    for (auto const& pin : pins) os << ' ' << kdl_quote(pin);
-                    os << '\n';
-                }
             }
-            if (allow_kx && !t.key_exchange.empty()) {
-                if (auto kx = normalize_kx(t.key_exchange); !kx.empty())
-                    os << "      key-exchange " << kdl_quote(kx) << '\n';
-            }
-            bool using_tls12 = false;
-            if (!t.fingerprint.empty()) {
-                auto norm = utility::normalize_external_tls_fingerprint(t.fingerprint);
-                if (!norm.empty() && (allow_tls12 || norm != "tls12")) {
-                    os << "      fingerprint " << kdl_quote(norm) << '\n';
-                    using_tls12 = (norm == "tls12");
-                }
-            }
-            if (!t.alpn.empty() && lower_ascii(n.protocol) != "tuic") {
-                std::vector<std::string_view> valid_alpn;
-                for (auto const& a : t.alpn) {
-                    if (!a.empty() && a.size() <= 255 && valid_alpn.size() < 16 &&
-                        std::ranges::all_of(a, [](unsigned char c) { return c >= 33 && c <= 126; }) &&
-                        !std::ranges::contains(valid_alpn, std::string_view(a)))
-                        valid_alpn.push_back(a);
-                }
-                if (!valid_alpn.empty()) {
-                    os << "      alpn";
-                    for (auto a : valid_alpn) os << ' ' << kdl_quote(a);
-                    os << '\n';
-                }
-            }
-            if (t.fragment || t.record_fragment) {
-                if (!allow_fragment) {
-                    ctx.warnings.push_back("tls.fragment ignored on non-TCP outbound " + std::string(tag));
-                } else if (!t.record_fragment) {
-                    os << "      tls-fragment #true\n";
-                } else {
-                    os << "      tls-fragment {\n";
-                    if (!t.fragment) os << "        enabled #false\n";
-                    os << "        record-fragment #true\n      }\n";
-                }
-            }
-            if (allow_ech && !using_reality && !using_tls12 && is_valid_hostname(sni) && !platform::parse_ip_address(sni)) {
-                auto em = lower_ascii(t.ech_mode);
-                if (em == "dns") {
-                    os << "      ech-dns #true\n";
-                    if (auto qsn = trim(t.ech_query_server_name); !qsn.empty()) {
-                        if (qsn.size() <= 253 && is_valid_hostname(qsn) && !platform::parse_ip_address(qsn))
-                            os << "      ech-query-server-name " << kdl_quote(qsn) << '\n';
-                        else ctx.warnings.push_back("ignored invalid ech_query_server_name on " + std::string(tag));
-                    }
-                } else if (!t.ech_config.empty() && (em.empty() || em == "config")) {
-                    auto ef = ctx.write_hashed_secret("ech", t.ech_config, ".ech");
-                    if (!ef) return std::unexpected(ef.error());
-                    os << "      ech-config-file " << kdl_quote(*ef) << '\n';
-                }
-            }
-            os << "    }\n";
-            return {};
+            auto const em = lower_ascii(t.ech_mode);
+            bool const ech_dns = (em == "dns");
+            std::string_view const ech_cfg = (!ech_dns && (em.empty() || em == "config")) ? std::string_view(t.ech_config) : std::string_view{};
+            kdl_emit::TlsBlockParams params{
+                .tag = tag,
+                .sni = t.sni.empty() ? n.server : t.sni,
+                .ca_pem = t.ca_pem,
+                .fallback_ca = ctx.resolved_ca_file,
+                .normalized_pins = pins,
+                .reality_public_key = t.reality_public_key,
+                .reality_short_id = t.reality_short_id,
+                .reality_mldsa65_verify = t.reality_mldsa65_verify,
+                .remote_public_key = n.extra.masque_remote_public_key,
+                .key_exchange = t.key_exchange,
+                .fingerprint = t.fingerprint,
+                .alpn = lower_ascii(n.protocol) == "tuic" ? std::span<std::string const>{} : std::span<std::string const>(t.alpn),
+                .fragment = t.fragment,
+                .record_fragment = t.record_fragment,
+                .ech_dns = ech_dns,
+                .ech_config_pem = ech_cfg,
+                .ech_query_server_name = t.ech_query_server_name,
+                .allow_reality = allow_reality,
+                .allow_rpk = allow_rpk,
+                .allow_kx = allow_kx,
+                .allow_tls12 = allow_tls12,
+                .allow_ech = allow_ech,
+                .allow_fragment = allow_fragment,
+                .warn_ignored_fragment = true,
+            };
+            return kdl_emit::emit_tls_block(os, params, make_ws_secret_sink(ctx), &ctx.warnings);
         }
 
         auto emit_finalmask(ComposeContext& ctx, std::ostringstream& os, WorkspaceNodeExtra const& ex,
@@ -179,70 +104,33 @@ namespace provider::ws_detail {
 
         auto emit_transport(ComposeContext& ctx, std::ostringstream& os, WorkspaceTransport const& tr,
                             std::string_view tag, bool allow_xhttp) -> void {
-            auto kind = lower_ascii(tr.type);
-            if (kind == "ws") kind = "websocket";
-            if (kind == "splithttp") kind = "xhttp";
-            if (kind == "websocket" || kind == "httpupgrade") {
-                os << "    transport " << kdl_quote(kind) << " {\n";
-                if (!tr.host.empty()) os << "      host " << kdl_quote(tr.host) << '\n';
-                if (!tr.path.empty()) os << "      path " << kdl_quote(leading_slash(tr.path)) << '\n';
-                if (kind == "websocket") {
-                    if (tr.max_early_data > 0)
-                        os << "      max-early-data " << std::min<std::uint32_t>(tr.max_early_data, 8192u) << '\n';
-                    if (auto hdr = trim(tr.early_data_header_name); !hdr.empty()) {
-                        if (valid_ws_early_header(hdr)) os << "      early-data-header-name " << kdl_quote(hdr) << '\n';
-                        else ctx.warnings.push_back("ignored invalid early_data_header_name on " + std::string(tag));
-                    }
-                }
-                for (auto const& [k, v] : tr.headers)
-                    if (!k.empty()) os << "      header " << kdl_quote(k) << ' ' << kdl_quote(v) << '\n';
-                os << "    }\n";
-            } else if (kind == "grpc") {
-                os << "    transport \"grpc\" {\n";
-                auto sn = !tr.service_name.empty() ? tr.service_name : tr.path;
-                if (!sn.empty() && sn.front() == '/') sn.erase(sn.begin());
-                if (!sn.empty()) os << "      service-name " << kdl_quote(sn) << '\n';
-                auto auth = !tr.authority.empty() ? tr.authority : tr.host;
-                if (!auth.empty()) os << "      authority " << kdl_quote(auth) << '\n';
-                if (tr.grpc_idle_timeout_ms > 0)
-                    os << "      idle-timeout-ms " << std::min<std::uint32_t>(tr.grpc_idle_timeout_ms, 3600000u) << '\n';
-                if (tr.grpc_ping_timeout_ms > 0)
-                    os << "      ping-timeout-ms " << std::min<std::uint32_t>(tr.grpc_ping_timeout_ms, 3600000u) << '\n';
-                if (tr.grpc_permit_without_stream) os << "      permit-without-stream #true\n";
-                os << "    }\n";
-            } else if (kind == "xhttp" && allow_xhttp) {
-                os << "    transport \"xhttp\" {\n";
-                if (!tr.host.empty()) os << "      host " << kdl_quote(tr.host) << '\n';
-                if (!tr.path.empty()) os << "      path " << kdl_quote(leading_slash(tr.path)) << '\n';
-                auto xm = lower_ascii(tr.xhttp_mode);
-                if (xm == "auto" || xm == "stream-one" || xm == "packet-up" || xm == "stream-up")
-                    os << "      mode " << kdl_quote(xm) << '\n';
-                auto xp = lower_ascii(tr.xhttp_protocol);
-                if (xp == "h1" || xp == "h2" || xp == "h3")
-                    os << "      protocol " << kdl_quote(xp) << '\n';
-                for (auto const& [k, v] : tr.headers) {
-                    auto lk = lower_ascii(k);
-                    if (!lk.empty() && lk != "content-type")
-                        os << "      header " << kdl_quote(lk) << ' ' << kdl_quote(v) << '\n';
-                }
-                os << "    }\n";
-            }
+            kdl_emit::TransportBlockParams params{
+                .type = tr.type,
+                .host = tr.host,
+                .path = tr.path,
+                .service_name = tr.service_name,
+                .authority = tr.authority,
+                .max_early_data = tr.max_early_data,
+                .early_data_header_name = tr.early_data_header_name,
+                .validate_early_header = true,
+                .grpc_idle_timeout_ms = tr.grpc_idle_timeout_ms,
+                .grpc_ping_timeout_ms = tr.grpc_ping_timeout_ms,
+                .grpc_permit_without_stream = tr.grpc_permit_without_stream,
+                .xhttp_mode = tr.xhttp_mode,
+                .xhttp_protocol = tr.xhttp_protocol,
+                .headers = &tr.headers,
+            };
+            kdl_emit::emit_transport_block(os, params, allow_xhttp, &ctx.warnings, tag);
         }
 
         auto emit_multiplex(std::ostringstream& os, WorkspaceMultiplex const& mux, std::string_view tag)
             -> std::expected<void, std::string> {
-            if (!mux.enabled) return {};
-            auto mp = lower_ascii(mux.protocol);
-            std::string_view proto;
-            if (mp.empty() || mp == "smux" || mp == "smux-v2") proto = "smux-v2";
-            else if (mp == "h2mux") proto = "h2mux";
-            else return std::unexpected("unsupported multiplex protocol '" + mp + "' on " + std::string(tag));
-            os << "    multiplex {\n      enabled #true\n      protocol " << kdl_quote(proto) << '\n';
-            if (mux.max_connections >= 1 && mux.max_connections <= 4096)
-                os << "      max-connections " << mux.max_connections << '\n';
-            if (mux.padding) os << "      padding #true\n";
-            os << "    }\n";
-            return {};
+            return kdl_emit::emit_multiplex_block(os, {
+                .enabled = mux.enabled,
+                .protocol = mux.protocol,
+                .max_connections = mux.max_connections,
+                .padding = mux.padding,
+            }, tag);
         }
     }
 
@@ -341,7 +229,7 @@ namespace provider::ws_detail {
             }
             if (auto ok = emit_finalmask(ctx, os, n.extra, tag, false); !ok) return std::unexpected(ok.error());
         } else if (proto == "shadowsocks") {
-            if (!is_ss2022(n.method))
+            if (!kdl_emit::is_ss2022_method(n.method))
                 return std::unexpected("unsupported legacy Shadowsocks cipher '" + n.method + "' on " + std::string(tag));
             if (n.password.empty()) return std::unexpected("Shadowsocks missing key on " + std::string(tag));
             auto kf = ctx.write_hashed_secret("sskey", n.password);
@@ -414,7 +302,7 @@ namespace provider::ws_detail {
                     if ((obfs == "http" || obfs == "tls") && !n.extra.snell_obfs_host.empty())
                         os << "    obfs-host " << kdl_quote(n.extra.snell_obfs_host) << '\n';
                     if (obfs == "http" && !n.extra.snell_obfs_uri.empty())
-                        os << "    obfs-uri " << kdl_quote(leading_slash(n.extra.snell_obfs_uri)) << '\n';
+                        os << "    obfs-uri " << kdl_quote(kdl_emit::leading_slash_default(n.extra.snell_obfs_uri)) << '\n';
                 }
             }
             if (auto ok = emit_multiplex(os, n.multiplex, tag); !ok) return std::unexpected(ok.error());

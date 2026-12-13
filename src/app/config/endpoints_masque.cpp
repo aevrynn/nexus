@@ -11,7 +11,6 @@ namespace config {
     auto dns_ipv6(std::string_view) -> std::optional<std::array<std::uint8_t, 16>>;
     auto parse_tcp_dial_option(g::KdlNode const&, TcpSocketOptions&) -> std::expected<bool, std::string>;
     auto parse_quic_ech_field(g::KdlNode const&, QuicEchOptions&) -> bool;
-    auto parse_alpn_list(g::KdlNode const&, std::vector<std::string>&) -> std::expected<void, std::string>;
     auto parse_shared_inbound_tls_field(g::KdlNode const&, std::string&, std::string&,
         std::vector<std::string>&, bool&, bool&) -> std::expected<bool, std::string>;
     auto valid_ep_cidr(std::string_view, bool = false, bool = true) -> bool;

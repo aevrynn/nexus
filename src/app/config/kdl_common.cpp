@@ -2,6 +2,7 @@ module config.kdl_common;
 import std;
 import encoding.hex;
 import glaze;
+import platform.ip_address;
 import platform.platform_defaults;
 
 namespace config::kdl {
@@ -211,5 +212,31 @@ namespace config::kdl {
         return RulesBlockOptions{static_cast<std::uint32_t>(*number), unknown == "skip", !udp_value || *udp,
             static_cast<std::uint32_t>(*max_pkt), static_cast<std::uint32_t>(*max_byt),
             static_cast<std::uint32_t>(*max_flw), std::move(skip_ports)};
+    }
+
+    auto parse_alpn_list(Node const& node, std::vector<std::string>& out) -> std::expected<void, std::string> {
+        if (node.tag || !node.properties.empty() || !node.children.empty() || node.arguments.empty())
+            return error("alpn requires 1..16 protocol string arguments");
+        for (auto const& arg : node.arguments) {
+            auto text = string(arg);
+            if (!text || text->empty() || text->size() > 255 || text->find('\0') != std::string::npos ||
+                std::ranges::any_of(*text, [](unsigned char c) { return c < 33 || c > 126; }))
+                return error("alpn protocol must be 1..255 printable ASCII bytes");
+            if (std::ranges::contains(out, *text))
+                return error("duplicate alpn protocol: " + *text);
+            if (out.size() >= 16)
+                return error("at most 16 alpn protocols are allowed");
+            out.push_back(*text);
+        }
+        return {};
+    }
+
+    auto parse_host_port_endpoint(std::string_view spec) -> std::optional<std::pair<std::string, std::uint16_t>> {
+        if (spec.empty() || spec.size() > 260) return {};
+        for (unsigned char c : spec)
+            if (c < 33 || c > 126) return {};
+        auto parsed = platform::split_host_port(spec, true);
+        if (!parsed || !endpoint_name(parsed->host) || !parsed->port) return {};
+        return std::pair{std::string(parsed->host), parsed->port};
     }
 }

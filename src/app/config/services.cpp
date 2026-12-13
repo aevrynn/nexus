@@ -287,8 +287,6 @@ namespace config {
         return {};
     }
 
-    auto parse_alpn_list(g::KdlNode const&, std::vector<std::string>&) -> std::expected<void, std::string>;
-
     auto parse_shared_inbound_tls_field(g::KdlNode const& field, std::string& provider, std::string& ech_key,
         std::vector<std::string>& alpn, bool& cert_hot_reload, bool& reload_seen) -> std::expected<bool, std::string> {
         if (field.name == "certificate-provider") {

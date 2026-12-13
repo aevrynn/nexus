@@ -27,6 +27,8 @@ export namespace config::kdl {
     auto read_document(std::string_view input, std::size_t limit = 1024 * 1024) -> std::expected<glaze::KdlDocument, std::string>;
     auto parse_certificate_sha256(Node const& field, std::vector<std::array<std::uint8_t, 32>>& out)
         -> std::expected<void, std::string>;
+    auto parse_alpn_list(Node const& node, std::vector<std::string>& out) -> std::expected<void, std::string>;
+    auto parse_host_port_endpoint(std::string_view spec) -> std::optional<std::pair<std::string, std::uint16_t>>;
     auto parse_hex_bytes(std::string_view text, std::span<std::uint8_t> out) -> std::optional<std::size_t>;
     auto parse_duration_ms(std::string_view text) -> std::optional<std::uint32_t>;
     auto parse_port_list(std::string_view text) -> std::optional<std::vector<std::uint16_t>>;

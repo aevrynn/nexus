@@ -11,7 +11,6 @@ namespace config {
     auto parse_tcp_dial_option(Node const&,TcpSocketOptions&) -> std::expected<bool,std::string>;
     auto parse_quic_ech_field(Node const&,QuicEchOptions&) -> bool;
     auto parse_outbound_tls_fragment(Node const&,OutboundTlsFragment&) -> std::expected<void,std::string>;
-    auto parse_alpn_list(Node const&,std::vector<std::string>&) -> std::expected<void,std::string>;
     auto parse_vless_transport(Node const&,bool) -> std::expected<std::variant<HttpUpgradeTransport,GrpcTransport,xhttp::Profile>,std::string>;
     auto parse_outbound_multiplex(Node const&) -> std::expected<MultiplexConfig,std::string>;
     auto parse_finalmask(Node const&) -> std::expected<net::finalmask::Config,std::string>;

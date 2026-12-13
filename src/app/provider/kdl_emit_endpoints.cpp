@@ -1,37 +1,26 @@
 // L3 endpoint KDL emission (WireGuard, Tailscale, OpenVPN, OpenConnect, MASQUE).
 module provider;
 import std;
-import utility.tls_fingerprint;
+import provider.kdl_emit_common;
 import provider.secret_file;
 import :detail;
 
 namespace provider::detail {
     namespace {
-        auto normalize_path_slash(std::string_view p) -> std::string {
-            if (p.empty()) return {};
-            return p.front() == '/' ? std::string(p) : "/" + std::string(p);
-        }
-
         auto emit_l3_common(std::ostringstream& os, ParsedProxy const& p,
                             std::uint16_t mtu, std::uint16_t min_mtu, std::uint16_t max_mtu,
                             bool allow_on_demand) -> std::expected<void, std::string> {
-            if (p.ep_system) os << "    system #true\n";
-            if (!p.ep_interface_name.empty())
-                os << "    interface-name " << kdl_escape(p.ep_interface_name) << '\n';
-            if (mtu >= min_mtu && mtu <= max_mtu) os << "    mtu " << mtu << '\n';
-            if (p.ep_on_demand && allow_on_demand) os << "    on-demand #true\n";
-            if (!p.l3_udp_mapping.empty()) {
-                auto um = lower_ascii(trim(p.l3_udp_mapping));
-                if (um != "endpoint-independent" && um != "address-dependent" && um != "address-port-dependent")
-                    return std::unexpected("invalid l3_udp_mapping '" + p.l3_udp_mapping + "' on " + p.tag);
-                os << "    udp-mapping " << kdl_escape(um) << '\n';
-            }
-            if (p.l3_idle_timeout_s > 0) {
-                if (p.l3_idle_timeout_s < 10 || p.l3_idle_timeout_s > 86400)
-                    return std::unexpected("l3_idle_timeout_s must be in 10..86400 on " + p.tag);
-                os << "    idle-timeout-s " << p.l3_idle_timeout_s << '\n';
-            }
-            return {};
+            return kdl_emit::emit_l3_common_block(os, {
+                .system = p.ep_system,
+                .interface_name = p.ep_interface_name,
+                .mtu = mtu,
+                .min_mtu = min_mtu,
+                .max_mtu = max_mtu,
+                .on_demand = p.ep_on_demand,
+                .allow_on_demand = allow_on_demand,
+                .udp_mapping = p.l3_udp_mapping,
+                .idle_timeout_s = p.l3_idle_timeout_s,
+            }, p.tag);
         }
 
         auto resolve_secret_or_abs(DetailSecretWriter& write_secret, std::string_view hint,
@@ -52,77 +41,53 @@ namespace provider::detail {
                          std::string_view fallback_ca, bool allow_mtls, bool allow_ech,
                          bool allow_rpk, bool allow_frag, bool allow_tls12)
             -> std::expected<void, std::string> {
-            auto sni = !p.sni.empty() ? p.sni : p.host;
-            os << "    tls {\n";
-            if (!sni.empty()) os << "      server-name " << kdl_escape(sni) << '\n';
-            os << "      verify #true\n";
-            bool has_rpk = allow_rpk && !p.masque_remote_public_key.empty();
-            if (has_rpk) {
-                os << "      remote-public-key " << kdl_escape(p.masque_remote_public_key) << '\n';
-            } else {
-                auto ca = resolve_secret_or_abs(write_secret, p.tag + "-ca", p.ca_pem, p.ca_file, "ca-file", p.tag);
-                if (!ca) return std::unexpected(ca.error());
-                if (!ca->empty()) os << "      ca-file " << kdl_escape(*ca) << '\n';
-                else if (!fallback_ca.empty()) os << "      ca-file " << kdl_escape(fallback_ca) << '\n';
-                if (!p.certificate_sha256.empty()) {
-                    auto pins = normalize_sha256_pins(p.certificate_sha256, p.tag, "certificate-sha256");
-                    if (!pins) return std::unexpected(pins.error());
-                    os << "      certificate-sha256";
-                    for (auto const& pin : *pins) os << ' ' << kdl_escape(pin);
-                    os << '\n';
-                }
+            bool const has_rpk = allow_rpk && !p.masque_remote_public_key.empty();
+            std::vector<std::string> pins;
+            if (!has_rpk && !p.certificate_sha256.empty()) {
+                auto norm = normalize_sha256_pins(p.certificate_sha256, p.tag, "certificate-sha256");
+                if (!norm) return std::unexpected(norm.error());
+                pins = std::move(*norm);
             }
-            if (allow_mtls) {
-                auto cert = resolve_secret_or_abs(write_secret, p.tag + "-cert", p.client_cert_pem, p.client_cert_file, "client-cert-file", p.tag);
-                if (!cert) return std::unexpected(cert.error());
-                auto key = resolve_secret_or_abs(write_secret, p.tag + "-key", p.client_key_pem, p.client_key_file, "client-key-file", p.tag);
-                if (!key) return std::unexpected(key.error());
-                if (cert->empty() != key->empty())
-                    return std::unexpected("client-cert-file and client-key-file must be set together on " + p.tag);
-                if (!cert->empty()) {
-                    os << "      client-cert-file " << kdl_escape(*cert) << '\n';
-                    os << "      client-key-file " << kdl_escape(*key) << '\n';
-                }
-            }
-            if (!p.fingerprint.empty()) {
-                auto norm = utility::normalize_external_tls_fingerprint(p.fingerprint);
-                if (!norm.empty() && (allow_tls12 || norm != "tls12"))
-                    os << "      fingerprint " << kdl_escape(norm) << '\n';
-            }
-            if (!p.alpn.empty()) {
-                std::vector<std::string_view> valid_alpn;
-                for (auto const& a : p.alpn) {
-                    if (!a.empty() && a.size() <= 255 && valid_alpn.size() < 16 &&
-                        std::ranges::all_of(a, [](unsigned char c) { return c >= 33 && c <= 126; }) &&
-                        !std::ranges::contains(valid_alpn, std::string_view(a)))
-                        valid_alpn.push_back(a);
-                }
-                if (!valid_alpn.empty()) {
-                    os << "      alpn";
-                    for (auto a : valid_alpn) os << ' ' << kdl_escape(a);
-                    os << '\n';
-                }
-            }
-            if (allow_frag && (p.tls_fragment || p.tls_record_fragment)) {
-                if (!p.tls_record_fragment) os << "      tls-fragment #true\n";
-                else {
-                    os << "      tls-fragment {\n";
-                    if (!p.tls_fragment) os << "        enabled #false\n";
-                    os << "        record-fragment #true\n      }\n";
-                }
-            }
-            if (allow_ech && !has_rpk && is_domain_hostname(sni)) {
-                auto ech = resolve_secret_or_abs(write_secret, p.tag + "-ech", p.ech_config_pem, p.ech_config_file, "ech-config-file", p.tag);
-                if (!ech) return std::unexpected(ech.error());
-                if (!ech->empty()) os << "      ech-config-file " << kdl_escape(*ech) << '\n';
-                else if (p.ech_dns) {
-                    os << "      ech-dns #true\n";
-                    if (!p.ech_query_server_name.empty() && is_domain_hostname(p.ech_query_server_name))
-                        os << "      ech-query-server-name " << kdl_escape(p.ech_query_server_name) << '\n';
-                }
-            }
-            os << "    }\n";
-            return {};
+            kdl_emit::SecretSink sink{&write_secret, [](void* raw, std::string_view hint, std::string_view content, std::string_view)
+                                                         -> std::expected<std::string, std::string> {
+                return (*static_cast<DetailSecretWriter*>(raw))(hint, content);
+            }};
+            auto const ca_hint = p.tag + "-ca";
+            auto const cert_hint = p.tag + "-cert";
+            auto const key_hint = p.tag + "-key";
+            auto const ech_hint = p.tag + "-ech";
+            kdl_emit::TlsBlockParams params{
+                .tag = p.tag,
+                .sni = !p.sni.empty() ? p.sni : p.host,
+                .omit_empty_sni = true,
+                .ca_pem = p.ca_pem,
+                .ca_file = p.ca_file,
+                .fallback_ca = fallback_ca,
+                .normalized_pins = pins,
+                .remote_public_key = p.masque_remote_public_key,
+                .client_cert_pem = p.client_cert_pem,
+                .client_cert_file = p.client_cert_file,
+                .client_key_pem = p.client_key_pem,
+                .client_key_file = p.client_key_file,
+                .fingerprint = p.fingerprint,
+                .alpn = p.alpn,
+                .fragment = p.tls_fragment,
+                .record_fragment = p.tls_record_fragment,
+                .ech_dns = p.ech_dns,
+                .ech_config_pem = p.ech_config_pem,
+                .ech_config_file = p.ech_config_file,
+                .ech_query_server_name = p.ech_query_server_name,
+                .allow_rpk = allow_rpk,
+                .allow_mtls = allow_mtls,
+                .allow_tls12 = allow_tls12,
+                .allow_ech = allow_ech,
+                .allow_fragment = allow_frag,
+                .ca_hint = ca_hint,
+                .cert_hint = cert_hint,
+                .key_hint = key_hint,
+                .ech_hint = ech_hint,
+            };
+            return kdl_emit::emit_tls_block(os, params, sink);
         }
 
         auto emit_wg_endpoint(std::ostringstream& os, ParsedProxy const& p,
@@ -370,7 +335,7 @@ namespace provider::detail {
             if (p.masque_version >= 1 && p.masque_version <= 3)
                 os << "    version " << unsigned(p.masque_version) << '\n';
             if (p.masque_disable_version_fallback) os << "    disable-version-fallback #true\n";
-            if (!p.masque_path.empty()) os << "    path " << kdl_escape(normalize_path_slash(p.masque_path)) << '\n';
+            if (!p.masque_path.empty()) os << "    path " << kdl_escape(kdl_emit::leading_slash_opt(p.masque_path)) << '\n';
             if (!p.masque_protocol.empty()) os << "    protocol " << kdl_escape(p.masque_protocol) << '\n';
             if (!p.username.empty() && !p.secret.empty()) {
                 auto pf = write_secret(p.tag + "-masque-pass", p.secret);

@@ -7,7 +7,6 @@ namespace config {
     auto parse_tcp_dial_option(kdl::Node const&,TcpSocketOptions&) -> std::expected<bool,std::string>;
     auto parse_quic_ech_field(kdl::Node const&,QuicEchOptions&) -> bool;
     auto parse_outbound_tls_fragment(kdl::Node const&,OutboundTlsFragment&) -> std::expected<void,std::string>;
-    auto parse_alpn_list(kdl::Node const&,std::vector<std::string>&) -> std::expected<void,std::string>;
 
     namespace {
         auto parse_http_proxy_tls(kdl::Node const& node) -> std::optional<TcpProxyTls> {

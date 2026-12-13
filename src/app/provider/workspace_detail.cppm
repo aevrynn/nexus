@@ -422,6 +422,22 @@ namespace provider::ws_detail {
     auto emit_ruleset_decl(ComposeContext const& ctx, std::ostringstream& os, WorkspaceRuleSetAsset const& a,
                            bool is_dns, bool& has_remote) -> void;
 
+    inline auto emit_physical_socket_opts(ComposeContext const& ctx, std::ostringstream& os,
+                                          std::string_view server, std::string_view detour) -> void {
+        if (!detour.empty() || (!server.empty() && is_loopback_host(server))) return;
+        if (ctx.host.platform == "android") {
+            if (!ctx.host.android.protect_socket_path.empty())
+                os << "    protect-path " << kdl_quote(ctx.host.android.protect_socket_path) << '\n';
+        } else if (ctx.host.platform.starts_with("desktop-")) {
+            if (!ctx.host.desktop.bind_interface.empty())
+                os << "    bind-interface " << kdl_quote(ctx.host.desktop.bind_interface) << '\n';
+            if (!ctx.host.desktop.inet4_bind_address.empty())
+                os << "    inet4-bind-address " << kdl_quote(ctx.host.desktop.inet4_bind_address) << '\n';
+            if (!ctx.host.desktop.inet6_bind_address.empty())
+                os << "    inet6-bind-address " << kdl_quote(ctx.host.desktop.inet6_bind_address) << '\n';
+        }
+    }
+
     // Implemented in workspace_dns.cpp & workspace_route_dns.cpp
     auto emit_dns_block(ComposeContext& ctx, WorkspaceRoutingScheme const& scheme,
                         std::string_view resolved_default_tag,

@@ -8,7 +8,6 @@ namespace config {
     using namespace config::kdl;
     auto parse_tcp_dial_option(g::KdlNode const&, TcpSocketOptions&) -> std::expected<bool, std::string>;
     auto parse_outbound_tls_fragment(g::KdlNode const&, OutboundTlsFragment&) -> std::expected<void, std::string>;
-    auto parse_alpn_list(g::KdlNode const&, std::vector<std::string>&) -> std::expected<void, std::string>;
     auto parse_ep_ip_or_cidr(std::string_view, std::array<std::uint8_t, 4>&, bool&,
                              std::array<std::uint8_t, 16>&, bool&, bool&, bool&,
                              std::uint8_t* = nullptr, std::uint8_t* = nullptr) -> std::expected<void, std::string>;

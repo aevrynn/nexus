@@ -21,7 +21,7 @@ platform = { path = "../../base/platform" }
 
 [build]
 sources = [
-    "kdl_escape.cppm", "secret_file.cppm", "detail.cppm", "provider.cppm",
+    "kdl_escape.cppm", "secret_file.cppm", "kdl_emit_common.cppm", "detail.cppm", "provider.cppm",
     "uri_parser.cpp", "yaml_dom.cpp", "clash_yaml.cpp",
     "singbox_validate.cpp", "singbox_endpoints.cpp", "singbox_json.cpp", "singbox_route.cpp",
     "ovpn_import.cpp", "kdl_emit_endpoints.cpp", "kdl_emit.cpp", "kdl_convert.cpp", "kdl_expand.cpp",

@@ -1,169 +1,91 @@
 // Outbound KDL emitter (ordinary proxy protocols + delegation to L3 endpoint emitter).
 module provider;
 import std;
-import utility.tls_fingerprint;
+import provider.kdl_emit_common;
 import provider.secret_file;
 import :detail;
 
 namespace provider::detail {
     namespace {
-        auto is_ss2022_method(std::string_view m) noexcept -> bool {
-            return m == "2022-blake3-aes-128-gcm" || m == "2022-blake3-aes-256-gcm" ||
-                   m == "2022-blake3-chacha20-poly1305";
-        }
+        using kdl_emit::is_ss2022_method;
 
-        auto normalize_path_leading(std::string_view p) -> std::string {
-            if (p.empty()) return {};
-            return p.front() == '/' ? std::string(p) : "/" + std::string(p);
+        auto make_secret_sink(DetailSecretWriter& writer) noexcept -> kdl_emit::SecretSink {
+            return {&writer, [](void* raw, std::string_view hint, std::string_view content, std::string_view)
+                                 -> std::expected<std::string, std::string> {
+                return (*static_cast<DetailSecretWriter*>(raw))(hint, content);
+            }};
         }
 
         auto emit_tls_block(std::ostringstream& os, ParsedProxy const& p, DetailSecretWriter& write_secret,
                             std::string_view fallback_ca, bool allow_reality, bool allow_tls12,
                             bool allow_ech, bool allow_frag) -> std::expected<void, std::string> {
-            auto sni = p.sni.empty() ? p.host : p.sni;
-            os << "    tls {\n";
-            os << "      server-name " << kdl_escape(sni) << '\n';
-            bool using_reality = allow_reality && !p.reality_public_key.empty();
-            if (using_reality) {
-                if (!p.certificate_sha256.empty())
-                    return std::unexpected("cannot combine Reality with certificate-sha256 on " + p.tag);
-                auto pbk = normalize_reality_pbk(p.reality_public_key);
-                if (!pbk) return std::unexpected("invalid Reality public-key on " + p.tag);
-                os << "      reality {\n        public-key " << kdl_escape(*pbk) << '\n';
-                if (!p.reality_short_id.empty()) {
-                    auto sid = lower_ascii(p.reality_short_id);
-                    if (sid.size() > 16 || sid.size() % 2 != 0 ||
-                        !std::ranges::all_of(sid, [](char c) { return hex_val(c) >= 0; }))
-                        return std::unexpected("invalid Reality short-id on " + p.tag);
-                    os << "        short-id " << kdl_escape(sid) << '\n';
-                }
-                if (!p.reality_mldsa65_verify.empty())
-                    os << "        mldsa65-verify " << kdl_escape(p.reality_mldsa65_verify) << '\n';
-                os << "      }\n";
-            } else {
-                os << "      verify #true\n";
-                if (!p.ca_pem.empty()) {
-                    auto caf = write_secret(p.tag + "-ca", p.ca_pem);
-                    if (!caf) return std::unexpected(caf.error());
-                    os << "      ca-file " << kdl_escape(*caf) << '\n';
-                } else if (!p.ca_file.empty()) {
-                    if (!is_host_absolute_path(p.ca_file))
-                        return std::unexpected("ca-file path must be absolute on " + p.tag + ": " + p.ca_file);
-                    os << "      ca-file " << kdl_escape(p.ca_file) << '\n';
-                } else if (!fallback_ca.empty()) {
-                    os << "      ca-file " << kdl_escape(fallback_ca) << '\n';
-                }
-                if (!p.certificate_sha256.empty()) {
-                    auto pins = normalize_sha256_pins(p.certificate_sha256, p.tag, "certificate-sha256");
-                    if (!pins) return std::unexpected(pins.error());
-                    os << "      certificate-sha256";
-                    for (auto const& pin : *pins) os << ' ' << kdl_escape(pin);
-                    os << '\n';
-                }
+            bool const using_reality = allow_reality && !p.reality_public_key.empty();
+            if (using_reality && !p.certificate_sha256.empty())
+                return std::unexpected("cannot combine Reality with certificate-sha256 on " + p.tag);
+            std::vector<std::string> pins;
+            if (!using_reality && !p.certificate_sha256.empty()) {
+                auto norm = normalize_sha256_pins(p.certificate_sha256, p.tag, "certificate-sha256");
+                if (!norm) return std::unexpected(norm.error());
+                pins = std::move(*norm);
             }
-            bool using_tls12 = false;
-            if (!p.fingerprint.empty()) {
-                auto norm = utility::normalize_external_tls_fingerprint(p.fingerprint);
-                if (!norm.empty() && (allow_tls12 || norm != "tls12")) {
-                    os << "      fingerprint " << kdl_escape(norm) << '\n';
-                    using_tls12 = (norm == "tls12");
-                }
-            }
-            if (!p.alpn.empty() && p.protocol != ProxyProtocol::tuic) {
-                std::vector<std::string_view> valid_alpn;
-                for (auto const& a : p.alpn) {
-                    if (!a.empty() && a.size() <= 255 && valid_alpn.size() < 16 &&
-                        std::ranges::all_of(a, [](unsigned char c) { return c >= 33 && c <= 126; }) &&
-                        !std::ranges::contains(valid_alpn, std::string_view(a)))
-                        valid_alpn.push_back(a);
-                }
-                if (!valid_alpn.empty()) {
-                    os << "      alpn";
-                    for (auto a : valid_alpn) os << ' ' << kdl_escape(a);
-                    os << '\n';
-                }
-            }
-            if (allow_frag && (p.tls_fragment || p.tls_record_fragment)) {
-                if (!p.tls_record_fragment) os << "      tls-fragment #true\n";
-                else {
-                    os << "      tls-fragment {\n";
-                    if (!p.tls_fragment) os << "        enabled #false\n";
-                    os << "        record-fragment #true\n      }\n";
-                }
-            }
-            if (allow_ech && !using_reality && !using_tls12 && is_domain_hostname(sni)) {
-                if (!p.ech_config_pem.empty()) {
-                    auto ef = write_secret(p.tag + "-ech", p.ech_config_pem);
-                    if (!ef) return std::unexpected(ef.error());
-                    os << "      ech-config-file " << kdl_escape(*ef) << '\n';
-                } else if (!p.ech_config_file.empty()) {
-                    if (!is_host_absolute_path(p.ech_config_file))
-                        return std::unexpected("ech-config-file path must be absolute on " + p.tag + ": " + p.ech_config_file);
-                    os << "      ech-config-file " << kdl_escape(p.ech_config_file) << '\n';
-                } else if (p.ech_dns) {
-                    os << "      ech-dns #true\n";
-                    if (!p.ech_query_server_name.empty() && is_domain_hostname(p.ech_query_server_name))
-                        os << "      ech-query-server-name " << kdl_escape(p.ech_query_server_name) << '\n';
-                }
-            }
-            os << "    }\n";
-            return {};
+            auto const ca_hint = p.tag + "-ca";
+            auto const ech_hint = p.tag + "-ech";
+            kdl_emit::TlsBlockParams params{
+                .tag = p.tag,
+                .sni = p.sni.empty() ? p.host : p.sni,
+                .ca_pem = p.ca_pem,
+                .ca_file = p.ca_file,
+                .fallback_ca = fallback_ca,
+                .normalized_pins = pins,
+                .reality_public_key = p.reality_public_key,
+                .reality_short_id = p.reality_short_id,
+                .reality_mldsa65_verify = p.reality_mldsa65_verify,
+                .fingerprint = p.fingerprint,
+                .alpn = p.protocol == ProxyProtocol::tuic ? std::span<std::string const>{} : std::span<std::string const>(p.alpn),
+                .fragment = p.tls_fragment,
+                .record_fragment = p.tls_record_fragment,
+                .ech_dns = p.ech_dns,
+                .ech_config_pem = p.ech_config_pem,
+                .ech_config_file = p.ech_config_file,
+                .ech_query_server_name = p.ech_query_server_name,
+                .allow_reality = allow_reality,
+                .allow_tls12 = allow_tls12,
+                .allow_ech = allow_ech,
+                .allow_fragment = allow_frag,
+                .ca_hint = ca_hint,
+                .ech_hint = ech_hint,
+            };
+            return kdl_emit::emit_tls_block(os, params, make_secret_sink(write_secret));
         }
 
         auto emit_transport_block(std::ostringstream& os, ParsedProxy const& p, bool allow_xhttp) -> void {
-            if (p.transport == "websocket" || p.transport == "httpupgrade") {
-                os << "    transport " << kdl_escape(p.transport) << " {\n";
-                if (!p.host_header.empty()) os << "      host " << kdl_escape(p.host_header) << '\n';
-                if (!p.path.empty()) os << "      path " << kdl_escape(normalize_path_leading(p.path)) << '\n';
-                if (p.transport == "websocket") {
-                    if (p.ws_max_early_data > 0)
-                        os << "      max-early-data " << std::min<std::uint32_t>(p.ws_max_early_data, 8192u) << '\n';
-                    if (!p.ws_early_data_header_name.empty())
-                        os << "      early-data-header-name " << kdl_escape(p.ws_early_data_header_name) << '\n';
-                }
-                os << "    }\n";
-            } else if (p.transport == "grpc") {
-                os << "    transport \"grpc\" {\n";
-                auto sn = !p.service_name.empty() ? p.service_name : p.path;
-                if (!sn.empty() && sn.front() == '/') sn.erase(sn.begin());
-                if (!sn.empty()) os << "      service-name " << kdl_escape(sn) << '\n';
-                if (!p.host_header.empty()) os << "      authority " << kdl_escape(p.host_header) << '\n';
-                if (p.grpc_idle_timeout_ms > 0)
-                    os << "      idle-timeout-ms " << std::min<std::uint32_t>(p.grpc_idle_timeout_ms, 3600000u) << '\n';
-                if (p.grpc_ping_timeout_ms > 0)
-                    os << "      ping-timeout-ms " << std::min<std::uint32_t>(p.grpc_ping_timeout_ms, 3600000u) << '\n';
-                if (p.grpc_permit_without_stream) os << "      permit-without-stream #true\n";
-                os << "    }\n";
-            } else if (p.transport == "xhttp" && allow_xhttp) {
-                os << "    transport \"xhttp\" {\n";
-                if (!p.host_header.empty()) os << "      host " << kdl_escape(p.host_header) << '\n';
-                if (!p.path.empty()) os << "      path " << kdl_escape(normalize_path_leading(p.path)) << '\n';
-                if (p.xhttp_mode == "auto" || p.xhttp_mode == "stream-one" ||
-                    p.xhttp_mode == "packet-up" || p.xhttp_mode == "stream-up")
-                    os << "      mode " << kdl_escape(p.xhttp_mode) << '\n';
-                os << "    }\n";
-            }
+            kdl_emit::TransportBlockParams params{
+                .type = p.transport,
+                .host = p.host_header,
+                .path = p.path,
+                .service_name = p.service_name,
+                .authority = p.host_header,
+                .max_early_data = p.ws_max_early_data,
+                .early_data_header_name = p.ws_early_data_header_name,
+                .grpc_idle_timeout_ms = p.grpc_idle_timeout_ms,
+                .grpc_ping_timeout_ms = p.grpc_ping_timeout_ms,
+                .grpc_permit_without_stream = p.grpc_permit_without_stream,
+                .xhttp_mode = p.xhttp_mode,
+            };
+            kdl_emit::emit_transport_block(os, params, allow_xhttp);
         }
 
         auto emit_multiplex_block(std::ostringstream& os, ParsedProxy const& p)
             -> std::expected<void, std::string> {
-            if (!p.mux_enabled) return {};
-            auto mp = lower_ascii(p.mux_protocol);
-            std::string_view proto;
-            if (mp.empty() || mp == "smux" || mp == "smux-v2") proto = "smux-v2";
-            else if (mp == "h2mux") proto = "h2mux";
-            else return std::unexpected("unsupported multiplex protocol '" + mp + "' on " + p.tag);
-            os << "    multiplex {\n      enabled #true\n      protocol " << kdl_escape(proto) << '\n';
-            if (p.mux_max_connections >= 1 && p.mux_max_connections <= 4096)
-                os << "      max-connections " << p.mux_max_connections << '\n';
-            if (p.mux_min_streams >= 1 && p.mux_min_streams <= 65535)
-                os << "      min-streams " << p.mux_min_streams << '\n';
-            if (p.mux_max_streams >= 1 && p.mux_max_streams <= 65535)
-                os << "      max-streams " << p.mux_max_streams << '\n';
-            if (p.mux_padding) os << "      padding #true\n";
-            if (p.mux_only_tcp) os << "      only-tcp #true\n";
-            os << "    }\n";
-            return {};
+            return kdl_emit::emit_multiplex_block(os, {
+                .enabled = p.mux_enabled,
+                .protocol = p.mux_protocol,
+                .max_connections = p.mux_max_connections,
+                .min_streams = p.mux_min_streams,
+                .max_streams = p.mux_max_streams,
+                .padding = p.mux_padding,
+                .only_tcp = p.mux_only_tcp,
+            }, p.tag);
         }
     }
 
@@ -305,7 +227,7 @@ namespace provider::detail {
                     if ((obfs == "http" || obfs == "tls") && !p.host_header.empty())
                         os << "    obfs-host " << kdl_escape(p.host_header) << '\n';
                     if (obfs == "http" && !p.obfs_uri.empty())
-                        os << "    obfs-uri " << kdl_escape(normalize_path_leading(p.obfs_uri)) << '\n';
+                        os << "    obfs-uri " << kdl_escape(kdl_emit::leading_slash_opt(p.obfs_uri)) << '\n';
                 }
             }
             if (p.snell_reuse) os << "    reuse " << (*p.snell_reuse ? "#true" : "#false") << '\n';

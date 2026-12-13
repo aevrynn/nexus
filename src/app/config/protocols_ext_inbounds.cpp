@@ -37,15 +37,6 @@ namespace config {
             return {};
         }
 
-        auto parse_host_port_spec(std::string_view spec) -> std::optional<FallbackTarget> {
-            if (spec.empty() || spec.size() > 260) return {};
-            for (unsigned char c : spec)
-                if (c < 33 || c > 126) return {};
-            auto parsed = platform::split_host_port(spec, true);
-            if (!parsed || !endpoint_name(parsed->host) || !parsed->port) return {};
-            return FallbackTarget{std::string(parsed->host), parsed->port};
-        }
-
         auto parse_sni_target(Node const& node, std::string_view sni_raw, std::size_t target_arg_idx,
                               std::vector<std::pair<std::string, FallbackTarget>>& out)
             -> std::expected<void, std::string> {
@@ -59,9 +50,9 @@ namespace config {
             FallbackTarget target{};
             if (node.properties.empty() && node.arguments.size() == target_arg_idx + 1) {
                 auto raw = string(node.arguments[target_arg_idx]);
-                auto parsed = raw ? parse_host_port_spec(*raw) : std::nullopt;
+                auto parsed = raw ? parse_host_port_endpoint(*raw) : std::nullopt;
                 if (!parsed) return error("invalid ShadowTLS handshake-for-server-name endpoint");
-                target = std::move(*parsed);
+                target = {std::move(parsed->first), parsed->second};
             } else if (node.arguments.size() == target_arg_idx && node.properties.size() == 2) {
                 auto h = text_property(node, "host");
                 auto pv = property(node, "port");
@@ -89,21 +80,6 @@ namespace config {
             else return error(std::string(label) + " listen requires numeric IP without zone");
             if (out_host) *out_host = *host;
             return static_cast<std::uint16_t>(*port);
-        }
-
-        auto parse_alpn_node(Node const& field, std::vector<std::string>& out, std::string_view label)
-            -> std::expected<void, std::string> {
-            if (field.tag || !field.properties.empty() || !field.children.empty() || field.arguments.empty())
-                return error("invalid " + std::string(label) + " alpn");
-            for (auto const& arg : field.arguments) {
-                auto tok = string(arg);
-                if (!tok || tok->empty() || tok->size() > 255 ||
-                    !std::ranges::all_of(*tok, [](unsigned char c) { return c >= 33 && c <= 126; }) ||
-                    out.size() >= 16 || std::ranges::contains(out, *tok))
-                    return error("invalid or duplicate " + std::string(label) + " alpn");
-                out.push_back(*tok);
-            }
-            return {};
         }
 
         auto parse_cc_name(std::string_view v) -> bool {
@@ -233,7 +209,7 @@ namespace config {
                 bool reload_seen = false;
                 for (auto const& f : child.children) {
                     if (f.name == "alpn") {
-                        if (auto ok = parse_alpn_node(f, cfg.alpn, "TUIC TLS"); !ok) return std::unexpected(ok.error());
+                        if (auto ok = parse_alpn_list(f, cfg.alpn); !ok) return std::unexpected(ok.error());
                     } else if (f.name == "cert-hot-reload") {
                         auto v = boolean(f);
                         if (reload_seen || !v) return error("invalid TUIC TLS cert-hot-reload");
