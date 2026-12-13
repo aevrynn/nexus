@@ -72,7 +72,18 @@ export namespace tls {
             for (auto& e:second.extensions) if (e.type==51) e.data=std::move(*encoded);
         }
         auto cookie=std::ranges::find(extensions,std::uint16_t{44},[](auto const& x) noexcept { return x.type; });
-        if (cookie!=extensions.end()) second.extensions.push_back(*cookie);
+        if (cookie!=extensions.end()) {
+            // Insert cookie before trailing pre_shared_key (41), padding (21), and trailing GREASE2
+            // to match RFC 8446 §4.2.11 and BoringSSL/Chrome HRR ClientHello layout.
+            auto pos=second.extensions.end();
+            while (pos!=second.extensions.begin()) {
+                auto prev=std::prev(pos);
+                bool trailing_grease=(prev!=second.extensions.begin() && is_grease(prev->type));
+                if (prev->type==41 || prev->type==21 || trailing_grease) pos=prev;
+                else break;
+            }
+            second.extensions.insert(pos,*cookie);
+        }
         if (!second.validate_encoding()) return std::unexpected(ServerHelloError::invalid_length);
         return second;
         }

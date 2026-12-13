@@ -22,12 +22,12 @@ Nexus 将指纹命名、浏览器线特征数据与握手编排彻底解耦为�
 
 | 家族短名 | 当前基线 | 兼容别名 | 核心线特征（全部由真实 TLS 状态机支撑） |
 | --- | --- | --- | --- |
-| `chrome` | `chrome-158` | `chrome-133`, `chrome-155`, `chrome-158` | 对照 Chromium `main`（`ssl_client_socket_impl.cc` 与 `root_store.textproto`）核验：套件/组/版本/KeyShare/扩展首尾/`signature_algorithms` GREASE、后量子签名 `ML-DSA-44/65/87`、28 项 `trust_anchors (0xca34)`、Brotli 证书压缩、ALPS `0x44cd`（TCP h2）、GREASE ECH、扩展内部随机乱序、TCP 最小 517B padding |
-| `edge` | `edge-158` | `edge-133`, `edge-155`, `edge-158` | 对齐 Chromium 158 BoringSSL 栈（与 `chrome-158` 一致） |
-| `firefox` | `firefox-161` | `firefox-135`, `firefox-148`, `firefox-161` | 对照实机 Mozilla Firefox 161.0 核验：无 GREASE、3 槽初始 KeyShare（`X25519MLKEM768 + X25519 + P256`）、`X25519MLKEM768 / X25519 / P256 / P384 / P521`（已不含 FFDHE）、`zlib/brotli/zstd` 三算法证书压缩、ChaCha 优先套件序、`record_size_limit=16385`、`delegated_credentials`、GREASE ECH 与 17 项固定扩展序 |
-| `safari` | `safari-26.3` | `safari-18`, `safari-26`, `safari-26.3` | AES-256-GCM 优先 TLS 1.3/1.2 套件序、GREASE、`X25519MLKEM768 + P-521`、zlib 证书压缩、5 项 TLS 1.3 签名与 Apple 15 项固定扩展序 |
-| `ios` | `ios-26.3` | `ios-14`, `ios-18`, `ios-26`, `ios-26.3` | 对齐 iOS 26 WebKit / `Network.framework`（与 Safari 26.3 TLS 栈一致） |
-| `android` | `android-16` | `android-11`, `android-16` | 现代 Conscrypt TLS 1.3 + AEAD TLS 1.2 套件序、PQ 混合曲线支持与固定扩展序 |
+| `chrome` | `chrome-159` | `chrome-133`, `chrome-155`, `chrome-158`, `chrome-159` | 对照 Chromium `main`（159–161 `ssl_client_socket_impl.cc` 与 `root_store.textproto`）核验：套件/组/版本/KeyShare/扩展首尾/`signature_algorithms` GREASE、后量子签名 `ML-DSA-44/65/87`、BoringSSL 交错 PKCS#1 签名序（`0804→0401`, `0805→0501`, `0806→0601`）、28 项 `trust_anchors (0xca34)`、Brotli 证书压缩、ALPS `0x44cd`（TCP h2）、GREASE ECH、扩展内部随机乱序、HRR `cookie` 位于尾部 GREASE/padding 之前、TCP 最小 517B padding |
+| `edge` | `edge-159` | `edge-133`, `edge-155`, `edge-158`, `edge-159` | 对齐 Chromium 159 BoringSSL 栈（与 `chrome-159` 一致） |
+| `firefox` | `firefox-162` | `firefox-135`, `firefox-148`, `firefox-161`, `firefox-162` | 对照实机 Mozilla Firefox 162.0 抓包核验（0 数据漂移）：无 GREASE、3 槽初始 KeyShare（`X25519MLKEM768 + X25519 + P256`）、`X25519MLKEM768 / X25519 / P256 / P384 / P521`（已不含 FFDHE）、`zlib/brotli/zstd` 三算法证书压缩、ChaCha 优先套件序、尾部 PKCS#1 签名序、`record_size_limit=16385`、`delegated_credentials`、GREASE ECH 与 17 项固定扩展序 |
+| `safari` | `safari-26.3` | `safari-18`, `safari-26`, `safari-26.3`, `safari-27` | AES-256-GCM 优先 TLS 1.3/1.2 套件序、GREASE、`X25519MLKEM768 + P-521`、zlib 证书压缩、交错 PKCS#1 签名序与 Apple 15 项固定扩展序 |
+| `ios` | `ios-26.3` | `ios-14`, `ios-18`, `ios-26`, `ios-26.3`, `ios-27` | 对齐 iOS WebKit / `Network.framework`（与 Safari 26.3 TLS 栈一致） |
+| `android` | `android-17` | `android-11`, `android-16`, `android-17` | 对照上游 `google/conscrypt` `master` 核验：现代 Conscrypt TLS 1.3 + ECDSA 优先 AEAD TLS 1.2 套件序（`c02b, c02c, cca9, c02f, c030, cca8`）、PQ 混合曲线 `X25519MLKEM768`、`ML-DSA-44/65/87` + 交错 PKCS#1 签名序与固定扩展序 |
 
 另有非浏览器策略：`native`、`tls13-grease`、`tls13-randomized`、`random`（从各浏览器与随机形态池中按 CSPRNG 抽样）以及显式 `tls12`（仅限支持的 TCP 出站）。当出站或 L3 端点配置上述浏览器/随机指纹（`chrome`/`edge`/`firefox`/`safari`/`ios`/`android`/`random`）且未显式指定 `key-exchange` 时，配置层通过 `config::fingerprint_defaults_pq()` 自动将 `key-exchange` 默认设为 `X25519MLKEM768`（显式 `key-exchange "x25519"` 可覆盖），且 HTTP 代理（`tcp_proxy_tls.cpp`）与 NaiveProxy（`naive.cpp`）TLS 均按该配置驱动密钥交换。
 
@@ -71,7 +71,7 @@ Nexus 将指纹命名、浏览器线特征数据与握手编排彻底解耦为�
 
 ## 4. 关键协议语义与实现边界
 
-- **混合后量子与多槽 KeyShare**：`X25519MLKEM768`（`0x11ec`）按 [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html) 编码（客户端 ML-KEM-768 公钥 1184B 在前、X25519 32B 在后；服务端密文 1088B 在前、X25519 32B 在后）。`ClientHelloExchange` 支持最多 3 个初始真实 KeyShare（覆盖 Firefox 161 的 `X25519MLKEM768 + X25519 + P-256`），HRR 保持随机数与扩展顺序并按新 share 重算 padding。
+- **混合后量子与多槽 KeyShare**：`X25519MLKEM768`（`0x11ec`）按 [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html) 编码（客户端 ML-KEM-768 公钥 1184B 在前、X25519 32B 在后；服务端密文 1088B 在前、X25519 32B 在后）。`ClientHelloExchange` 支持最多 3 个初始真实 KeyShare（覆盖 Firefox 162 的 `X25519MLKEM768 + X25519 + P-256`），HRR 保持随机数与扩展顺序、将 `cookie (44)` 插入尾部 GREASE2/`padding`/`pre_shared_key` 之前，并按新 share 重算 padding。
 - **后量子签名（ML-DSA-44/65/87）**：基于 BoringSSL `libcrypto` 内置的 `EVP_PKEY_ML_DSA_{44,65,87}` 完整支持 TLS 1.3 `0x0904`/`0x0905`/`0x0906` 的 `CertificateVerify` 签发与验签。
 - **TrustAnchors（`0xca34`）**：按 `draft-ietf-tls-trust-anchor-ids` 在 Chrome/Edge ClientHello 通告 Chrome Root Store ID 列表，并在 `EncryptedExtensions` 校验解析服务端回传列表（拒绝畸形或未通告的扩展），证书链校验仍严格以本地配置信任锚为准。
 - **GREASE（[RFC 8701](https://www.rfc-editor.org/rfc/rfc8701)）**：由 CSPRNG 采样，保证首尾扩展 GREASE 互异且不与其他扩展冲突；不通过静默移除 GREASE 重试来掩盖互操作失败。

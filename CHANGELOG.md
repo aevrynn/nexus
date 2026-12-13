@@ -11,7 +11,7 @@ All notable changes to Nexus are documented in this file.
 
 ### Protocols, Anti-Censorship & Post-Quantum Security
 - **Post-Quantum TLS & VLESS**:
-  - Default hybrid post-quantum `X25519MLKEM768` key exchange across modern uTLS browser fingerprints (`Chrome 158`, `Edge 158`, `Firefox 161`, `Safari 26.3`, `iOS 26.3`, `Android 16`).
+  - Default hybrid post-quantum `X25519MLKEM768` key exchange across modern uTLS browser fingerprints (`Chrome 159`, `Edge 159`, `Firefox 162`, `Safari 26.3` / `safari-27`, `iOS 26.3` / `ios-27`, `Android 17` Conscrypt with ML-DSA-44/65/87 + ECDSA-first TLS 1.2 order, exact BoringSSL/Conscrypt/Apple interleaved PKCS#1 signature order, and BoringSSL-parity HRR `cookie` placement).
   - **REALITY `ML-DSA-65`** post-quantum server signature verification (`mldsa65-verify` / `pqv`).
   - **VLESS Encryption** (`mlkem768x25519plus`, `0rtt`/`1rtt`, native/xorpub/random padding, supporting zero-TLS transport).
 - **Orthogonal `FinalMask` Pipeline**:

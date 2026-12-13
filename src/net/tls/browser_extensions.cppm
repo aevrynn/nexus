@@ -31,7 +31,7 @@ export namespace tls::detail {
     };
 
     inline auto chrome_trust_anchors_payload() -> std::vector<std::uint8_t> {
-        // Chrome 155 Root Store Trust Anchor IDs in lexicographic order (draft-ietf-tls-trust-anchor-ids).
+        // Chrome 159-161 Root Store Trust Anchor IDs in lexicographic order (draft-ietf-tls-trust-anchor-ids).
         constexpr std::array<std::uint8_t, 8> prefix_a_tails{0x01, 0x06, 0x0d, 0x0e, 0x0f, 0x12, 0x13, 0x14};
         constexpr std::array<std::uint8_t, 9> prefix_b_tails{0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x12, 0x13};
         constexpr std::array<std::uint8_t, 11> prefix_c_tails{0x01, 0x04, 0x05, 0x06, 0x07, 0x08, 0x0a, 0x0b, 0x0c, 0x0d, 0x0f};

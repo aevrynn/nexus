@@ -65,13 +65,13 @@ def compare_profile(family: str, nexus: dict, ref: dict, cert_comp_enabled: bool
     unsup_sigs = [s for s in ref["sigalgs"] if s not in NEXUS_ALL_SIGS]
     if unsup_sigs:
         cap_gaps.append(f"unsupported signature_algorithms omitted: {fmt_hex_list(unsup_sigs)}")
-    nx_t13_sigs = [s for s in nexus["sigalgs"] if s in NEXUS_TLS13_SIGS]
-    ref_t13_sigs: list[int] = []
+    nx_sigs = [s for s in nexus["sigalgs"] if s in NEXUS_ALL_SIGS]
+    ref_sigs: list[int] = []
     for s in ref["sigalgs"]:
-        if s in NEXUS_TLS13_SIGS and s not in ref_t13_sigs:
-            ref_t13_sigs.append(s)
-    if ref_t13_sigs and nx_t13_sigs != ref_t13_sigs:
-        data_drift.append(f"tls13 sigalgs mismatch: nexus={fmt_hex_list(nx_t13_sigs)} ref={fmt_hex_list(ref_t13_sigs)}")
+        if s in NEXUS_ALL_SIGS and s not in ref_sigs:
+            ref_sigs.append(s)
+    if ref_sigs and nx_sigs != ref_sigs:
+        data_drift.append(f"sigalgs mismatch: nexus={fmt_hex_list(nx_sigs)} ref={fmt_hex_list(ref_sigs)}")
 
     if cert_comp_enabled:
         if nexus["cert_comp"] != ref["cert_comp"]:

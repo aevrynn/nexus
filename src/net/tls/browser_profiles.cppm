@@ -25,6 +25,7 @@ export namespace tls {
         bool trust_anchors = false;
         bool include_p521 = false;
         bool third_key_share_p256 = false;
+        bool interleave_pkcs1_sigs = false;
         std::uint16_t tcp_min_pad = 0;
         std::optional<std::uint16_t> default_rsl{};
         std::array<std::uint16_t, 3> ciphers{0x1301, 0x1302, 0x1303};
@@ -57,14 +58,14 @@ export namespace tls {
                 .cert_comp = {CC::zlib, CC::brotli, CC::zstd}, .cert_comp_count = 3,
             };
         case Fingerprint::chrome:
-            // Baseline: Chrome 158 (verified against Chromium main ssl_client_socket_impl.cc &
-            // chrome_root_store/root_store.textproto: GREASE sigalgs, ML-DSA-44/65/87, 28 TrustAnchors 0xca34,
-            // Brotli cert compression, ALPS 0x44cd, GREASE ECH, interior extension shuffle).
+            // Baseline: Chrome 159 (verified against Chromium main 159-161 ssl_client_socket_impl.cc &
+            // chrome_root_store/root_store.textproto: GREASE sigalgs, ML-DSA-44/65/87, interleaved PKCS#1 sigs,
+            // 28 TrustAnchors 0xca34, Brotli cert compression, ALPS 0x44cd, GREASE ECH, interior extension shuffle).
             return BrowserPresetSpec{
-                .valid = true, .browser = true, .baseline = "chrome-158",
+                .valid = true, .browser = true, .baseline = "chrome-159",
                 .grease = true, .grease_sigalgs = true, .permute = true,
                 .psk_kex_modes = true, .compat_sid = true, .grease_ech = true, .alps_h2 = true,
-                .trust_anchors = true,
+                .trust_anchors = true, .interleave_pkcs1_sigs = true,
                 .tcp_min_pad = 517,
                 .ciphers = {0x1301, 0x1302, 0x1303}, .cipher_count = 3,
                 .tls12_ciphers = {0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8},
@@ -72,12 +73,12 @@ export namespace tls {
                 .cert_comp = {CC::brotli}, .cert_comp_count = 1,
             };
         case Fingerprint::edge:
-            // Baseline: Chromium Edge 158 (aligned with Chromium 158 BoringSSL stack).
+            // Baseline: Chromium Edge 159 (aligned with Chromium 159 BoringSSL stack).
             return BrowserPresetSpec{
-                .valid = true, .browser = true, .baseline = "edge-158",
+                .valid = true, .browser = true, .baseline = "edge-159",
                 .grease = true, .grease_sigalgs = true, .permute = true,
                 .psk_kex_modes = true, .compat_sid = true, .grease_ech = true, .alps_h2 = true,
-                .trust_anchors = true,
+                .trust_anchors = true, .interleave_pkcs1_sigs = true,
                 .tcp_min_pad = 517,
                 .ciphers = {0x1301, 0x1302, 0x1303}, .cipher_count = 3,
                 .tls12_ciphers = {0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8},
@@ -85,11 +86,11 @@ export namespace tls {
                 .cert_comp = {CC::brotli}, .cert_comp_count = 1,
             };
         case Fingerprint::firefox:
-            // Baseline: Firefox 161 (verified against live Mozilla Firefox 161.0:
+            // Baseline: Firefox 162 (verified against live Mozilla Firefox 162.0:
             // 3 initial key shares X25519MLKEM768+X25519+P256, zlib/brotli/zstd cert comp,
             // P-521 group without FFDHE, ChaCha-before-AES256, SCT before KeyShare, delegated_credentials, GREASE ECH, RSL 16385).
             return BrowserPresetSpec{
-                .valid = true, .browser = true, .baseline = "firefox-161",
+                .valid = true, .browser = true, .baseline = "firefox-162",
                 .psk_kex_modes = true, .compat_sid = true, .grease_ech = true,
                 .delegated_credentials = true, .include_p521 = true, .third_key_share_p256 = true,
                 .default_rsl = std::uint16_t{16385},
@@ -102,10 +103,11 @@ export namespace tls {
             };
         case Fingerprint::safari:
             // Baseline: Safari 26.3 (AES-256-GCM first, P-521 group, zlib cert compression,
-            // Apple SecureTransport/BoringSSL extension layout with GREASE bookends).
+            // interleaved PKCS#1 sigs, Apple BoringSSL extension layout with GREASE bookends).
             return BrowserPresetSpec{
                 .valid = true, .browser = true, .baseline = "safari-26.3",
                 .grease = true, .psk_kex_modes = true, .compat_sid = true, .include_p521 = true,
+                .interleave_pkcs1_sigs = true,
                 .tcp_min_pad = 517,
                 .ciphers = {0x1302, 0x1303, 0x1301}, .cipher_count = 3,
                 .tls12_ciphers = {0xc02c, 0xc02b, 0xcca9, 0xc030, 0xc02f, 0xcca8},
@@ -119,6 +121,7 @@ export namespace tls {
             return BrowserPresetSpec{
                 .valid = true, .browser = true, .baseline = "ios-26.3",
                 .grease = true, .psk_kex_modes = true, .compat_sid = true, .include_p521 = true,
+                .interleave_pkcs1_sigs = true,
                 .tcp_min_pad = 517,
                 .ciphers = {0x1302, 0x1303, 0x1301}, .cipher_count = 3,
                 .tls12_ciphers = {0xc02c, 0xc02b, 0xcca9, 0xc030, 0xc02f, 0xcca8},
@@ -128,13 +131,15 @@ export namespace tls {
                 .ext_count = 15,
             };
         case Fingerprint::android:
-            // Baseline: Android 16 Conscrypt/OkHttp (TLS 1.3 + modern AEAD TLS 1.2 + PQ hybrid curves).
+            // Baseline: Android 17 Conscrypt/OkHttp (verified against google/conscrypt master:
+            // PQ hybrid curves X25519MLKEM768, ML-DSA-44/65/87 + interleaved PKCS#1 sigs,
+            // ECDSA-first AEAD TLS 1.2 cipher order).
             return BrowserPresetSpec{
-                .valid = true, .browser = true, .baseline = "android-16",
-                .psk_kex_modes = true, .compat_sid = true,
+                .valid = true, .browser = true, .baseline = "android-17",
+                .psk_kex_modes = true, .compat_sid = true, .interleave_pkcs1_sigs = true,
                 .ciphers = {0x1301, 0x1302, 0x1303}, .cipher_count = 3,
-                .tls12_ciphers = {0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8},
-                .signatures = {0x0403, 0x0804, 0x0503, 0x0805, 0x0806}, .sig_count = 5,
+                .tls12_ciphers = {0xc02b, 0xc02c, 0xcca9, 0xc02f, 0xc030, 0xcca8},
+                .signatures = {0x0904, 0x0905, 0x0906, 0x0403, 0x0804, 0x0503, 0x0805, 0x0806}, .sig_count = 8,
                 .ext_order = {0, 23, 0xff01, 10, 11, 35, 16, 5, 13, 18, 51, 45, 43, 0x39},
                 .ext_count = 14,
             };

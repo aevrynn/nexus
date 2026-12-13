@@ -85,10 +85,10 @@ namespace {
 
     auto profiles() -> void {
         constexpr std::array names{
-            "chrome","chrome-133","chrome-155","chrome-158","edge","edge-133","edge-155","edge-158",
-            "firefox","firefox-135","firefox-148","firefox-161",
-            "safari","safari-18","safari-26","safari-26.3",
-            "ios","ios-18","ios-26.3","android","android-11","android-16"};
+            "chrome","chrome-133","chrome-155","chrome-158","chrome-159","edge","edge-133","edge-155","edge-158","edge-159",
+            "firefox","firefox-135","firefox-148","firefox-161","firefox-162",
+            "safari","safari-18","safari-26","safari-26.3","safari-27",
+            "ios","ios-18","ios-26.3","ios-27","android","android-11","android-16","android-17"};
         constexpr std::array<std::uint16_t,6> legacy{0xc02b,0xc02f,0xc02c,0xc030,0xcca8,0xcca9};
         for (auto name:names) {
             auto preset=tls::parse_fingerprint(name);
@@ -134,21 +134,27 @@ namespace {
         require(tls::parse_fingerprint("chrome")==tls::parse_fingerprint("chrome-133") &&
             tls::parse_fingerprint("chrome")==tls::parse_fingerprint("chrome-155") &&
             tls::parse_fingerprint("chrome")==tls::parse_fingerprint("chrome-158") &&
+            tls::parse_fingerprint("chrome")==tls::parse_fingerprint("chrome-159") &&
             tls::parse_fingerprint("edge")==tls::parse_fingerprint("edge-155") &&
             tls::parse_fingerprint("edge")==tls::parse_fingerprint("edge-158") &&
+            tls::parse_fingerprint("edge")==tls::parse_fingerprint("edge-159") &&
             tls::parse_fingerprint("firefox")==tls::parse_fingerprint("firefox-135") &&
             tls::parse_fingerprint("firefox")==tls::parse_fingerprint("firefox-148") &&
             tls::parse_fingerprint("firefox")==tls::parse_fingerprint("firefox-161") &&
+            tls::parse_fingerprint("firefox")==tls::parse_fingerprint("firefox-162") &&
             tls::parse_fingerprint("safari")==tls::parse_fingerprint("safari-18") &&
             tls::parse_fingerprint("safari")==tls::parse_fingerprint("safari-26.3") &&
+            tls::parse_fingerprint("safari")==tls::parse_fingerprint("safari-27") &&
             tls::parse_fingerprint("ios")==tls::parse_fingerprint("ios-26.3") &&
-            tls::parse_fingerprint("android")==tls::parse_fingerprint("android-16"),"versioned aliases");
-        require(tls::fingerprint_baseline(tls::Fingerprint::chrome)=="chrome-158" &&
-            tls::fingerprint_baseline(tls::Fingerprint::edge)=="edge-158" &&
-            tls::fingerprint_baseline(tls::Fingerprint::firefox)=="firefox-161" &&
+            tls::parse_fingerprint("ios")==tls::parse_fingerprint("ios-27") &&
+            tls::parse_fingerprint("android")==tls::parse_fingerprint("android-16") &&
+            tls::parse_fingerprint("android")==tls::parse_fingerprint("android-17"),"versioned aliases");
+        require(tls::fingerprint_baseline(tls::Fingerprint::chrome)=="chrome-159" &&
+            tls::fingerprint_baseline(tls::Fingerprint::edge)=="edge-159" &&
+            tls::fingerprint_baseline(tls::Fingerprint::firefox)=="firefox-162" &&
             tls::fingerprint_baseline(tls::Fingerprint::safari)=="safari-26.3" &&
             tls::fingerprint_baseline(tls::Fingerprint::ios)=="ios-26.3" &&
-            tls::fingerprint_baseline(tls::Fingerprint::android)=="android-16","baseline metadata");
+            tls::fingerprint_baseline(tls::Fingerprint::android)=="android-17","baseline metadata");
 
         auto index_of=[](tls::ClientHello const& h,std::uint16_t type) -> std::size_t {
             for (std::size_t i=0;i<h.extensions.size();++i) if (h.extensions[i].type==type) return i;
@@ -161,34 +167,42 @@ namespace {
             return out;
         };
 
-        // Chrome 155: GREASE + ML-DSA-44/65/87 in signature_algorithms and TrustAnchors (0xca34).
+        // Chrome 159: GREASE + ML-DSA-44/65/87 + BoringSSL interleaved PKCS#1 sigalgs and TrustAnchors (0xca34).
         auto chrome_tcp=hello(tls::Fingerprint::chrome,tls::HandshakeTransport::tcp);
         auto chrome_sigs=u16_list(chrome_tcp.extension(13)->data);
-        require(chrome_sigs.size()>=4 && tls::is_grease(chrome_sigs[0]) &&
-            chrome_sigs[1]==0x0904 && chrome_sigs[2]==0x0905 && chrome_sigs[3]==0x0906,
-            "Chrome 155 GREASE + ML-DSA sigalgs");
+        constexpr std::array<std::uint16_t,11> expected_bssl_pqc_sigs{
+            0x0904,0x0905,0x0906,0x0403,0x0804,0x0401,0x0503,0x0805,0x0501,0x0806,0x0601};
+        require(chrome_sigs.size()==12 && tls::is_grease(chrome_sigs[0]) &&
+            std::ranges::equal(std::span(chrome_sigs).subspan(1),expected_bssl_pqc_sigs),
+            "Chrome 159 GREASE + ML-DSA + interleaved PKCS#1 sigalgs");
         auto* chrome_ta=chrome_tcp.extension(0xca34);
         require(chrome_ta && chrome_ta->data.size()==186 &&
-            ((std::size_t{chrome_ta->data[0]}<<8)|chrome_ta->data[1])==184,"Chrome 155 TrustAnchors");
+            ((std::size_t{chrome_ta->data[0]}<<8)|chrome_ta->data[1])==184,"Chrome 159 TrustAnchors");
 
-        // Firefox 148: P-521 group, ChaCha before AES-256-GCM, SCT before KeyShare, zlib/brotli/zstd cert comp.
+        // Firefox 162: P-521 group, ChaCha before AES-256-GCM, SCT before KeyShare, trailing PKCS#1 sigs, zlib/brotli/zstd cert comp.
         auto ff_tcp=hello(tls::Fingerprint::firefox,tls::HandshakeTransport::tcp);
         auto ff_groups=u16_list(ff_tcp.extension(10)->data);
-        require(std::ranges::contains(ff_groups,std::uint16_t{25}),"Firefox 148 P-521 group");
-        require(index_of(ff_tcp,18)<index_of(ff_tcp,51) && index_of(ff_tcp,28)<index_of(ff_tcp,0xfe0d),"Firefox 148 extension order");
+        require(std::ranges::contains(ff_groups,std::uint16_t{25}),"Firefox 162 P-521 group");
+        require(index_of(ff_tcp,18)<index_of(ff_tcp,51) && index_of(ff_tcp,28)<index_of(ff_tcp,0xfe0d),"Firefox 162 extension order");
+        auto ff_sigs=u16_list(ff_tcp.extension(13)->data);
+        constexpr std::array<std::uint16_t,9> expected_ff_sigs{0x0403,0x0503,0x0603,0x0804,0x0805,0x0806,0x0401,0x0501,0x0601};
+        require(std::ranges::equal(ff_sigs,expected_ff_sigs),"Firefox 162 trailing PKCS#1 sigalgs");
         auto ff_chacha=std::ranges::find(ff_tcp.cipher_suites,std::uint16_t{0xcca9});
         auto ff_aes256=std::ranges::find(ff_tcp.cipher_suites,std::uint16_t{0xc02c});
-        require(ff_chacha<ff_aes256,"Firefox 148 TLS 1.2 ChaCha order");
+        require(ff_chacha<ff_aes256,"Firefox 162 TLS 1.2 ChaCha order");
         if constexpr (tls::certificate_compression_enabled()) {
             auto* ff_cc=ff_tcp.extension(27);
-            require(ff_cc && ff_cc->data==std::vector<std::uint8_t>{6,0,1,0,2,0,3},"Firefox 148 cert compression");
+            require(ff_cc && ff_cc->data==std::vector<std::uint8_t>{6,0,1,0,2,0,3},"Firefox 162 cert compression");
         }
 
-        // Safari 26.3: AES-256-GCM first, P-521 group, Apple extension layout, zlib cert comp.
+        // Safari 26.3: AES-256-GCM first, P-521 group, interleaved PKCS#1 sigs, Apple extension layout, zlib cert comp.
         auto saf_tcp=hello(tls::Fingerprint::safari,tls::HandshakeTransport::tcp);
         require(saf_tcp.cipher_suites.size()>=4 && tls::is_grease(saf_tcp.cipher_suites[0]) &&
             saf_tcp.cipher_suites[1]==0x1302 && saf_tcp.cipher_suites[2]==0x1303 && saf_tcp.cipher_suites[3]==0x1301,
             "Safari 26.3 TLS 1.3 cipher order");
+        auto saf_sigs=u16_list(saf_tcp.extension(13)->data);
+        constexpr std::array<std::uint16_t,8> expected_saf_sigs{0x0403,0x0804,0x0401,0x0503,0x0805,0x0501,0x0806,0x0601};
+        require(std::ranges::equal(saf_sigs,expected_saf_sigs),"Safari 26.3 interleaved PKCS#1 sigalgs");
         auto saf_groups=u16_list(saf_tcp.extension(10)->data);
         require(std::ranges::contains(saf_groups,std::uint16_t{25}),"Safari 26.3 P-521 group");
         require(index_of(saf_tcp,0)<index_of(saf_tcp,23) && index_of(saf_tcp,13)<index_of(saf_tcp,18) &&
@@ -197,6 +211,14 @@ namespace {
             auto* saf_cc=saf_tcp.extension(27);
             require(saf_cc && saf_cc->data==std::vector<std::uint8_t>{2,0,1},"Safari 26.3 zlib cert compression");
         }
+
+        // Android 17 Conscrypt: ECDSA-first TLS 1.2 cipher order + ML-DSA-44/65/87 + interleaved PKCS#1 sigs.
+        auto and_tcp=hello(tls::Fingerprint::android,tls::HandshakeTransport::tcp);
+        constexpr std::array<std::uint16_t,9> expected_and_ciphers{
+            0x1301,0x1302,0x1303,0xc02b,0xc02c,0xcca9,0xc02f,0xc030,0xcca8};
+        require(std::ranges::equal(and_tcp.cipher_suites,expected_and_ciphers),"Android 17 Conscrypt ECDSA-first cipher order");
+        auto and_sigs=u16_list(and_tcp.extension(13)->data);
+        require(std::ranges::equal(and_sigs,expected_bssl_pqc_sigs),"Android 17 Conscrypt ML-DSA + interleaved PKCS#1 sigalgs");
 
         // Single-source external subscription fingerprint normalization.
         require(utility::normalize_external_tls_fingerprint("chrome_120")=="chrome" &&
@@ -300,6 +322,21 @@ namespace {
         require(!tls::validate_encrypted_extensions(chrome_client,ee_bad),"TrustAnchors rejects empty ID");
         auto ff_client=hello(tls::Fingerprint::firefox,tls::HandshakeTransport::tcp);
         require(!tls::validate_encrypted_extensions(ff_client,ee_valid),"TrustAnchors rejects unoffered extension");
+
+        // 4. HRR cookie (44) placement: inserted before trailing GREASE2 / padding (BoringSSL parity).
+        tls::ServerHello hrr;
+        hrr.random={0xcf,0x21,0xad,0x74,0xe5,0x9a,0x61,0x11,0xbe,0x1d,0x8c,0x02,0x1e,0x65,0xb8,0x91,
+                    0xc2,0xa2,0x11,0x16,0x7a,0xbb,0x8c,0x5e,0x07,0x9e,0x09,0xe2,0xc8,0xa8,0x33,0x9c};
+        hrr.session_id_echo=chrome_client.session_id;
+        hrr.cipher_suite=0x1301;
+        hrr.extensions={{43,{3,4}},{44,{0,4,0xaa,0xbb,0xcc,0xdd}}};
+        auto ch2=hrr.retry_client_hello(chrome_client,{});
+        require(ch2.has_value(),"HRR cookie-only retry_client_hello");
+        auto idx_cookie=std::size_t{0};
+        while (idx_cookie<ch2->extensions.size() && ch2->extensions[idx_cookie].type!=44) ++idx_cookie;
+        require(idx_cookie<ch2->extensions.size() && idx_cookie+1<ch2->extensions.size(),"HRR cookie is not trailing");
+        auto const& after_cookie=ch2->extensions[idx_cookie+1];
+        require(tls::is_grease(after_cookie.type) || after_cookie.type==21,"HRR cookie placed before trailing GREASE2/padding");
     }
 }
 

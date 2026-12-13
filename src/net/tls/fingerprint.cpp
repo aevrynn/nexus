@@ -209,12 +209,28 @@ namespace tls {
                 config.allow_tls12,random)) return std::unexpected(E::random_error);
         auto legacy_signatures=spec.browser && transport==HandshakeTransport::tcp && config.allow_tls12;
         for (auto& extension:h.extensions) if (extension.type==13) {
-            extension.data={0,static_cast<std::uint8_t>(2*signatures.size()+(legacy_signatures ? 6 : 0))};
+            extension.data={0,0};
+            auto push_sig=[&](std::uint16_t sig) {
+                extension.data.push_back(static_cast<std::uint8_t>(sig>>8));
+                extension.data.push_back(static_cast<std::uint8_t>(sig&0xff));
+            };
+            bool added_0401=false, added_0501=false, added_0601=false;
             for (auto signature:signatures) {
-                extension.data.push_back(static_cast<std::uint8_t>(signature>>8)); extension.data.push_back(static_cast<std::uint8_t>(signature));
+                push_sig(signature);
+                if (legacy_signatures && spec.interleave_pkcs1_sigs) {
+                    if (signature==0x0804) { push_sig(0x0401); added_0401=true; }
+                    else if (signature==0x0805) { push_sig(0x0501); added_0501=true; }
+                    else if (signature==0x0806) { push_sig(0x0601); added_0601=true; }
+                }
             }
-            if (legacy_signatures)
-                extension.data.append_range(std::array<std::uint8_t,6>{4,1,5,1,6,1});
+            if (legacy_signatures) {
+                if (!added_0401) push_sig(0x0401);
+                if (!added_0501) push_sig(0x0501);
+                if (!added_0601) push_sig(0x0601);
+            }
+            auto sig_bytes=extension.data.size()-2;
+            extension.data[0]=static_cast<std::uint8_t>(sig_bytes>>8);
+            extension.data[1]=static_cast<std::uint8_t>(sig_bytes&0xff);
         }
         if (parameters) h.extensions.push_back({0x39,{parameters->begin(),parameters->end()}});
         if (config.group_count) {
