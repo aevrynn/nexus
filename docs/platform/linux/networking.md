@@ -20,7 +20,7 @@ flowchart LR
 ```
 
 - **实例隔离与位掩码保留**：按实例管理独立 nftables 表、链和集合，IPv4/IPv6 独立建链；`nftables_encode.cpp` 使用 `NFT_EXPR_BITWISE` 非零掩码读写 `fwmark`（并与 `tun_default_policy.cppm` 中的 `FRA_FWMASK` 对齐），保留宿主或其他服务占用的外部 mark 位，绝不粗暴覆盖全字。
-- **防环回与规则顺序**：本机代理出口 mark、TUN 返回路径、回环与 link-local 地址、代理服务器外层地址以及 `include-uid`/`exclude-uid` 和非 output 排除网段均前置在 53 端口 DNS 劫持之前，避免自环与误接管。
+- **防环回与规则顺序**：本机代理出口 mark、TUN 返回路径、回环与 link-local 地址、代理服务器外层地址、本机目标保护及 `include-uid`/`exclude-uid` 守卫前置在 53 端口 TCP/UDP DNS 劫持之前，避免自环与误接管；而 `route-exclude` / `route-address` 目标网段过滤置于 53 端口 DNS 劫持之后（与 `sing-tun` 对齐），确保指向排除网段的 53 端口 DNS 查询仍先由本地透明 DNS 劫持接管。
 - **结构化 Netlink 批提交**：全部 nftables 与 rtnetlink 对象通过二进制 Netlink 批次提交与 ACK/扩展错误校验完成，不拼接 shell 命令。
 
 ## 配置变更与恢复

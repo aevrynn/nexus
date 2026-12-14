@@ -60,7 +60,7 @@ dns {
 
 ### 网络 `workers`
 
-顶层 `workers` 默认为 `1`，支持显式正整数（超过宿主可用并行度 `H` 时自动夹紧并记录告警）及表达式 `"auto"`、`"max"`、`"max-<K>"`、`"auto-<K>"`（可附 `max=<M>` 上限属性）。Linux 上 `H` 取 `sched_getaffinity`、cgroup v2/v1 CPU 配额与 `hardware_concurrency()` 的正值最小值（下限 1）。含 `tailscale` 端点时 `workers` 上限为 `16`；部分特殊入站（VLESS XHTTP、MASQUE 等）要求解析结果为 `workers == 1`。详见[并发架构](../../architecture/concurrency.md)。
+顶层 `workers` 默认为 `1`，支持显式正整数（超过宿主可用并行度 `H` 时自动夹紧并记录告警）及表达式 `"auto"`、`"max"`、`"max-<K>"`、`"auto-<K>"`（可附 `max=<M>` 上限属性）。Linux 上 `H` 取 `sched_getaffinity`、cgroup v2/v1 CPU 配额与 `hardware_concurrency()` 的正值最小值（下限 1）。含 `tailscale` 端点时 `workers` 上限为 `16`；部分特殊入站（如 VLESS XHTTP 入站）要求解析结果为 `workers == 1`。详见[并发架构](../../architecture/concurrency.md)。
 
 ### SOCKS5 用户名/密码认证
 

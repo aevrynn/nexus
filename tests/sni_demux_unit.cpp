@@ -1,7 +1,11 @@
-#include <cassert>
 
 import std;
 import relay.sni_demux;
+
+template <class T>
+inline auto require(T const& cond, std::source_location loc = std::source_location::current()) -> void {
+    if (!static_cast<bool>(cond)) { std::cerr << "FAIL " << loc.file_name() << ":" << loc.line() << "\n"; std::exit(1); }
+}
 
 namespace {
     auto build_client_hello(std::string_view sni, std::initializer_list<std::string_view> alpns) -> std::vector<std::uint8_t> {
@@ -58,28 +62,28 @@ int main() {
     router.set_fallback(relay::DemuxRole::https_site, "127.0.0.1:8443");
 
     auto d1 = router.route(proxy_hello);
-    assert(d1.matched_rule && d1.role == relay::DemuxRole::proxy_inbound && d1.target_upstream == "127.0.0.1:10443");
-    assert(d1.selected_alpn == "h2" && d1.passthrough_bytes.size() == proxy_hello.size());
+    require(d1.matched_rule && d1.role == relay::DemuxRole::proxy_inbound && d1.target_upstream == "127.0.0.1:10443");
+    require(d1.selected_alpn == "h2" && d1.passthrough_bytes.size() == proxy_hello.size());
 
     auto d2 = router.route(web_hello);
-    assert(d2.matched_rule && d2.role == relay::DemuxRole::web_console && d2.target_upstream == "127.0.0.1:9090");
+    require(d2.matched_rule && d2.role == relay::DemuxRole::web_console && d2.target_upstream == "127.0.0.1:9090");
 
     auto d3 = router.route(site_hello);
-    assert(!d3.matched_rule && d3.role == relay::DemuxRole::https_site && d3.target_upstream == "127.0.0.1:8443");
+    require(!d3.matched_rule && d3.role == relay::DemuxRole::https_site && d3.target_upstream == "127.0.0.1:8443");
 
     // Partial ClientHello -> incomplete
     auto partial = relay::inspect_client_hello(std::span(proxy_hello).first(proxy_hello.size() - 4));
-    assert(partial.status == relay::SniPeekStatus::incomplete);
+    require(partial.status == relay::SniPeekStatus::incomplete);
 
     // Non-TLS HTTP -> non_tls & fallback
     std::vector<std::uint8_t> http_get{'G', 'E', 'T', ' ', '/', ' ', 'H', 'T', 'T', 'P'};
     auto d4 = router.route(http_get);
-    assert(!d4.matched_rule && d4.role == relay::DemuxRole::https_site && d4.passthrough_bytes.size() == http_get.size());
-    assert(relay::inspect_client_hello(http_get).status == relay::SniPeekStatus::non_tls);
+    require(!d4.matched_rule && d4.role == relay::DemuxRole::https_site && d4.passthrough_bytes.size() == http_get.size());
+    require(relay::inspect_client_hello(http_get).status == relay::SniPeekStatus::non_tls);
 
     // Malformed TLS record length -> malformed & safe
     std::vector<std::uint8_t> bad{0x16, 0x03, 0x01, 0xff, 0xff, 0x01};
-    assert(relay::inspect_client_hello(bad).status == relay::SniPeekStatus::malformed);
+    require(relay::inspect_client_hello(bad).status == relay::SniPeekStatus::malformed);
 
     std::println("L4 SNI demux unit tests passed");
     return 0;

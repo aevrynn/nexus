@@ -232,7 +232,8 @@ routing {
     }
 
     auto test_working_dir_and_config_dir() -> void {
-        auto root = std::filesystem::temp_directory_path() / "nexus-config-reverse-unit-tmp";
+        auto root = std::filesystem::temp_directory_path() / std::format("nexus-config-reverse-unit-tmp-{}-{}",
+            std::chrono::steady_clock::now().time_since_epoch().count(), std::random_device{}());
         std::filesystem::remove_all(root);
         auto wd = root / "work";
         auto cfgd = root / "conf.d";
@@ -278,7 +279,8 @@ routing {
     }
 
     auto test_host_override_ast_merge() -> void {
-        auto root = std::filesystem::temp_directory_path() / "nexus_host_override_test";
+        auto root = std::filesystem::temp_directory_path() / std::format("nexus_host_override_test_{}_{}",
+            std::chrono::steady_clock::now().time_since_epoch().count(), std::random_device{}());
         std::filesystem::remove_all(root);
         std::filesystem::create_directories(root);
 

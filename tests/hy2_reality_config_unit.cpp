@@ -64,7 +64,9 @@ routing {{ final "hy"; }}
         check(config_windows("init-stream-receive-window 67108864; max-stream-receive-window 67108864; "
             "init-conn-receive-window 67108864; max-conn-receive-window 67108864; native-bytes 134217728").has_value(),"64 MiB windows");
         auto reuse_default=config_windows("udp #true");
-        check(reuse_default && reuse_default->hysteria2_outbounds.front().config.transport.connection_reuse,"default connection-reuse true");
+        check(reuse_default && reuse_default->hysteria2_outbounds.front().config.transport.connection_reuse &&
+            reuse_default->hysteria2_outbounds.front().config.transport.congestion_control=="bbr",
+            "default connection-reuse true and default CC bbr");
         auto reuse_off=config_windows("connection-reuse #false; max-streams-per-connection 32; pool-idle-timeout-ms 120000; congestion-control \"bbr\"");
         check(reuse_off && !reuse_off->hysteria2_outbounds.front().config.transport.connection_reuse &&
             reuse_off->hysteria2_outbounds.front().config.transport.max_streams_per_connection==32 &&
@@ -116,7 +118,9 @@ inbounds {
 outbounds { outbound "direct" type="direct"; }
 routing { final "direct"; }
 )kdl");
-        check(inbound_unlimited && inbound_unlimited->inbounds.front().hysteria2->transport.retry_rate_per_second==0,"inbound retry unlimited config");
+        check(inbound_unlimited && inbound_unlimited->inbounds.front().hysteria2->transport.retry_rate_per_second==0 &&
+            inbound_unlimited->inbounds.front().hysteria2->transport.congestion_control=="bbr",
+            "inbound retry unlimited config and default CC bbr");
         check(!config::parse_kdl(R"kdl(schema-version 1
 role "server"
 inbounds {

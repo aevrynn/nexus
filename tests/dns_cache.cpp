@@ -7,10 +7,13 @@ import dns.message_cache;
 namespace d=dns;
 
 namespace {
-    auto make_a_response(std::string_view domain,std::uint16_t id,std::uint8_t last_octet) -> d::Response {
+    auto make_a_response(std::string_view domain,std::uint16_t id,std::uint8_t last_octet,std::uint32_t ttl=60) -> d::Response {
         auto wire=*d::make_query(id,{std::string(domain),1});
         wire[2]=0x81; wire[3]=0x80; wire[7]=1;
-        wire.insert(wire.end(),{0xc0,0x0c,0,1,0,1,0,0,0,60,0,4,192,0,2,last_octet});
+        wire.insert(wire.end(),{0xc0,0x0c,0,1,0,1,
+            static_cast<std::uint8_t>(ttl>>24),static_cast<std::uint8_t>(ttl>>16),
+            static_cast<std::uint8_t>(ttl>>8),static_cast<std::uint8_t>(ttl),
+            0,4,192,0,2,last_octet});
         return *d::parse_response(wire,id,{std::string(domain),1});
     }
 
@@ -82,6 +85,14 @@ namespace {
         if (!rcache.publish(rk,resp1,1000,*e1)) return 126;
         auto hit0=rcache.lookup(rk,1000,7,false), hit1=rcache.lookup(rk,1000,8,true);
         if (!hit0 || !*hit0 || !hit1 || !*hit1) return 127;
+        // Sing-box parity: ResponseCache preserves upstream TTL > 600s without clamping to 600s.
+        d::CacheKey long_rk{1,"long-ttl.test",1};
+        auto long_tok=rcache.begin(long_rk,false);
+        if (!long_tok || !rcache.publish(long_rk,make_a_response("long-ttl.test",9,12,3600),1000,*long_tok)) return 127;
+        auto long_hit=rcache.lookup(long_rk,1000+2000ULL*1000ULL,9,false);
+        if (!long_hit || !*long_hit || (**long_hit).records.empty() || (**long_hit).records.front().ttl!=1600) return 127;
+        auto long_expired=rcache.lookup(long_rk,1000+3600ULL*1000ULL,9,false);
+        if (!long_expired || *long_expired) return 127;
         for (auto t:extra) if (!rcache.cancel(t)) return 128;
 
         // 4. MessageCache explicit max_pending=256, rekey_query overwrite, cancel & publish + uncapped defaults.

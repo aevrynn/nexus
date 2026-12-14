@@ -226,7 +226,8 @@ namespace {
                !platform::normalize_windows_pipe_name("").has_value(),
             "150C: reject unsafe/remote pipe names");
 
-        auto dir = std::filesystem::temp_directory_path() / "nexus-ssh-osfs";
+        auto dir = std::filesystem::temp_directory_path() / std::format("nexus-ssh-osfs-{}-{}",
+            std::chrono::steady_clock::now().time_since_epoch().count(), std::random_device{}());
         std::error_code ec;
         std::filesystem::remove_all(dir, ec);
         std::filesystem::create_directories(dir);

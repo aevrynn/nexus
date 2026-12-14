@@ -6,7 +6,7 @@
 
 ## 目录
 
-- [1. KDL 2.0 语法基线、解析限额与多文件加载](#1-kdl-20-语法基线解析限额与多文件加载)
+- [1. KDL 2.0 语法基线、容量策略与多文件加载](#1-kdl-20-语法基线容量策略与多文件加载)
 - [2. 顶层结构与进程级选项](#2-顶层结构与进程级选项)
 - [3. 自动脱糖与语法糖](#3-自动脱糖与语法糖)
 - [4. `inbounds` 入站参考](#4-inbounds-入站参考)
@@ -28,7 +28,7 @@
 - **UTF-8 KDL 2.0**：解析器锁定为 `glaze-kdl`；布尔与空值使用 `#true` / `#false` / `#null`；支持 `//`、`/* ... */` 与 `/-` 注释。
 - **严格校验与零历史兼容**：重复属性按 KDL 2.0 以最后值为准；语义层拒绝未知节点、未知属性、重复标签、悬空引用及已移除的废弃字段。敏感凭据优先使用 `*-file` 指向 `0600` 私有文件；`-D <dir>` 决定相对路径解析基准。
 - **加载管线**：读取文件/目录合并（`-C <dir>` 词典序合并 + 可选 `--host-override <file>`）→ 脱糖 → 解析 → 语义与交叉引用校验 → 原子装配。`nexus check -c config.kdl [--print-merged]` 可离线校验。
-- **无硬上限配置容量（默认对齐 `sing-box`）**：主配置文件与目录合并体积、以及 `inbounds`、`outbounds`、`endpoints`、策略组、各协议 `users`、路由/DNS 规则与规则集引用、`dns.servers` / `dns.view`、`http-clients`、REALITY `server-name` / `short-id`、WireGuard `peer` 等运维配置实体与运行期会话/子流容器（QUIC、XUDP、SS-2022 UDP、Hysteria 2 UDP、AnyTLS、gRPC、WireGuard 多 peer）均**不设人为硬编码数量上限**（仅受宿主内存与操作系统句柄约束）；运行期资源阈值（如 `sessions-per-listener`、`sniff-max-*`、连接池 `max-sessions`、`max-concurrent-streams`、`user-limits`）及协议默认值（REALITY `max-time-difference-seconds` 默认 `0`、Hysteria 2 默认 `congestion-control "bbr"`、DNS 响应缓存保留上游 TTL）均默认对齐 `sing-box` 并支持 `0` 解除上限。外部二进制/远程规则集（KDL/BEVE/SRS）保留防 zip-bomb 解析保护（单文件 `256 MiB`）。
+- **无硬上限配置容量（默认对齐 `sing-box`）**：主配置文件与目录合并体积、以及 `inbounds`、`outbounds`、`endpoints`、策略组、各协议 `users`、路由/DNS 规则与规则集引用、`dns.servers` / `dns.view`、`http-clients`、REALITY `server-name` / `short-id`、WireGuard `peer` 等运维配置实体与运行期会话/子流容器（QUIC、XUDP、SS-2022 UDP、Hysteria 2 UDP、AnyTLS、gRPC、WireGuard 多 peer）均**不设人为硬编码数量上限**（仅受宿主内存与操作系统句柄约束）；运行期资源阈值（如 `sessions-per-listener`、`sniff-max-*`、连接池 `max-sessions`、`max-concurrent-streams`）及协议默认值（REALITY `max-time-difference-seconds` 默认 `0`、Hysteria 2 默认 `congestion-control "bbr"`、DNS 响应缓存保留上游 TTL）均默认对齐 `sing-box` 并支持 `0` 解除上限（按用户细粒度限额见下方 `user-limits` 语义）。外部二进制/远程规则集（KDL/BEVE/SRS）保留防 zip-bomb 解析保护（单文件 `256 MiB`）。
 
 ---
 
@@ -88,12 +88,12 @@
 | `masque` | HTTP/3 `CONNECT-UDP` | `authority`、`authentication { bearer-file ... }`、`allow`（L3 `CONNECT-IP` 服务端已统一至顶层 `endpoints { masque-server }`） | `masque-cli` |
 | `naive` | H2 / H3 `CONNECT` + `CONNECT-UDP` | Basic 认证、`tls`、双向 `padding` 抗流量分析填充 | `naive` |
 | `shadowtls` | ShadowTLS v3 TCP | 外层伪装 TLS 握手（`handshake` cover 服务）+ 内层载荷透传 | `shadowtls-proxy` |
-| `tuic` | TUIC v5 QUIC | UUID + 密码认证、原生数据报或流式 UDP、`congestion-control`、`finalmask`（UDP 遮罩） | `tuic` |
+| `tuic` | TUIC v5 QUIC | UUID + 密码认证、原生数据报或流式 UDP、`congestion-control`（默认 `cubic`）、`finalmask`（UDP 遮罩） | `tuic` |
 | `redirect` | Linux 透明 TCP | 基于 `SO_ORIGINAL_DST` 获取原始目的地址 | 基础图（Linux） |
 | `tproxy` | Linux 透明 TCP + UDP | `IP_TRANSPARENT`，`udp #true` 开启透明 UDP（支持源/网关 MAC 与 DSCP 识别） | 基础图 / `tproxy-udp` |
 | `tun` | 用户态 L4 Routed TUN | 详见 [§8 `tun` 虚拟网卡与透明路由](#8-tun-虚拟网卡与透明路由) | `tun-inbound` |
 
-- **共享监听与配额**：`bind-interface`、`routing-mark`、`netns`、`tcp-fast-open`、`multipath-tcp`、`reuse-addr`、`udp-fragment`、`udp-timeout-ms`、`detour`、`tcp-keepalive`；多用户入站支持 `user-limits { connections; streams; byte-quota; bytes-per-second; burst-bytes; }`。
+- **共享监听与配额**：`bind-interface`、`routing-mark`、`netns`、`tcp-fast-open`、`multipath-tcp`、`reuse-addr`、`udp-fragment`、`udp-timeout-ms`、`detour`、`tcp-keepalive`；多用户入站支持 `user-limits { connections; streams; byte-quota; bytes-per-second; burst-bytes; }`（省略某字段表示不限；对 `connections` / `streams`（上限 `65536`）或 `byte-quota` 显式设为 `0` 表示零配额即拒绝全部流量；`bytes-per-second` 与 `burst-bytes` 须为正整数）。
 - **共享服务端 TLS**：`certificate-file` + `private-key-file`（支持 `cert-hot-reload`），或互斥的 `certificate-provider "<tag>"`（引用 `acme` 或顶层 `certificate-providers` 声明的 `tailscale` 证书提供者）；另支持 `ech-key-file`、`alpn` 及服务端 mTLS `client-ca-file` / `verify-client-certificate`。
 
 ---
@@ -112,8 +112,8 @@
 | `shadowsocks` | SS-2022 TCP + 原生 UDP / UoT v2 | `server`、`method`（`2022-blake3-{aes-128-gcm,aes-256-gcm,chacha20-poly1305}`）、`password-file`/`key-file`、`identity-key-file`（EIH）、`udp-over-tcp "v2"`、`udp-mode "native"`、`multiplex` | `ss2022` |
 | `trojan` | TLS TCP + 流内 UDP | `server`、`password-file`、`tls`、`finalmask`（TCP）、可选 `ws`/`httpupgrade`/`grpc` | `trojan` |
 | `anytls` | TLS 子流池复用 | `server`、`password-file`、`tls`、`finalmask`（TCP）、`max-sessions`（默认 `0` 不限）、`min-idle`（默认 `0`）、`idle-timeout-ms`、`check-interval-ms` | `anytls` |
-| `hysteria2` | QUIC TCP + UDP | `server`、`password-file`、`obfs "salamander"`、`up-mbps`/`down-mbps`、端口跳跃（`ports`/`hop-interval-ms`/`hop-interval-max-ms`）、`lazy-tcp-response`、`connection-reuse`、`quic` 窗口、`tls`（含 ECH） | `hy2-cli` |
-| `tuic` | TUIC v5 QUIC | `server`、`uuid-file`、`password-file`、`udp-over-stream`、`congestion-control`、`zero-rtt-handshake`、`heartbeat-ms`、`tls`（含 ECH）、`finalmask`（UDP） | `tuic` |
+| `hysteria2` | QUIC TCP + UDP | `server`、`password-file`、`obfs "salamander"`、`up-mbps`/`down-mbps`、`congestion-control`（默认 `bbr`）、端口跳跃（`ports`/`hop-interval-ms`/`hop-interval-max-ms`）、`lazy-tcp-response`、`connection-reuse`、`quic` 窗口、`tls`（含 ECH） | `hy2-cli` |
+| `tuic` | TUIC v5 QUIC | `server`、`uuid-file`、`password-file`、`udp-over-stream`、`congestion-control`（默认 `cubic`）、`zero-rtt-handshake`、`heartbeat-ms`、`tls`（含 ECH）、`finalmask`（UDP） | `tuic` |
 | `naive` | H2 / H3 `CONNECT` + 双向 padding | `server`、`username`/`password-file`、`protocol "h2"\|"h3"\|"both"`、`padding #true`、`extra-header`、`tls` | `naive` |
 | `snell` | Snell **v4 / v6** TCP + UDP | `server`、`version 4\|6`、`psk-file`、`user-file`/`userkey-file`；v4 支持 `obfs-mode`/`obfs "none"\|"http"\|"tls"` + `obfs-host` + `obfs-uri`（仅 HTTP）；v6 支持 `mode "default"\|"unshaped"\|"unsafe-raw"`（禁止 `obfs-*`）；`reuse`、`tcp-fast-open`、`multiplex` | `snell` |
 | `shadowtls` | ShadowTLS v3 TCP 承载 | `server`、`password-file`、`strict-tls13`、`tls`（常作为下层 `detour`） | `shadowtls-proxy` |

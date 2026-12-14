@@ -353,7 +353,8 @@ routing { rules { - domain "b.test" to="proxy"; }; final "direct"; })kdl");
 int main() {
     // 1. Lightweight services KDL parsing (and verify non-wired services stay excluded).
     {
-        auto tmp_dir = std::filesystem::temp_directory_path() / "nexus_services_cli_acme";
+        auto tmp_dir = std::filesystem::temp_directory_path() / std::format("nexus_services_cli_acme_{}_{}",
+            std::chrono::steady_clock::now().time_since_epoch().count(), std::random_device{}());
         std::filesystem::create_directories(tmp_dir);
         std::string kdl = std::format(R"kdl(
 schema-version 1

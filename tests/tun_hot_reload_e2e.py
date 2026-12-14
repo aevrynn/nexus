@@ -444,7 +444,7 @@ dns {{
 }}
 '''
         cfg.write_text(base_cfg + 'routing { final "direct"; }\n')
-        echo_script = Path(__file__).with_name("tailscale_endpoint_network.py")
+        echo_script = Path(__file__).with_name("e2e_harness.py")
         with process([*prefix, sys.executable, str(echo_script), "--echo"], stdin=subprocess.PIPE) as target:
             assert line(target) == b"ready\n"
             with process(["stdbuf", "-oL", binary, "run", "--config", str(cfg)], bufsize=0) as nexus:

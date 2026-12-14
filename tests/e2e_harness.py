@@ -1,12 +1,15 @@
 """Shared loopback / netns / DNS / reload test harness for Nexus E2E suites."""
+import argparse
 import contextlib
 import errno
 import http.server
+import os
 import select
 import signal
 import socket
 import struct
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -378,3 +381,71 @@ routing {{ final "manual"; }}
                 return result.returncode == 0 and "member=direct state=up" in result.stdout
             eventually(checked)
     print("Outbound group probe uses routed TUN's marked socket and executor")
+
+
+def run_echo_server():
+    sockets = []
+    workers = []
+    connections = []
+    stopping = threading.Event()
+
+    def reply_tcp(client):
+        with client:
+            client.settimeout(0.25)
+            while not stopping.is_set():
+                try:
+                    data = client.recv(4096)
+                    if not data:
+                        return
+                    client.sendall(data)
+                except TimeoutError:
+                    continue
+                except (BrokenPipeError, ConnectionResetError):
+                    return
+
+    for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
+        for port in (18080, 18081):
+            sock = socket.socket(socket.AF_INET6, kind)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+            sock.bind(("::", port))
+            sock.settimeout(0.1)
+            if kind == socket.SOCK_STREAM:
+                sock.listen(4)
+            sockets.append(sock)
+
+            def reply(sock=sock, kind=kind):
+                while not stopping.is_set():
+                    try:
+                        if kind == socket.SOCK_DGRAM:
+                            data, remote = sock.recvfrom(4096)
+                            sock.sendto(data, remote)
+                        else:
+                            client, _ = sock.accept()
+                            conn = threading.Thread(target=reply_tcp, args=(client,))
+                            connections.append(conn)
+                            conn.start()
+                    except TimeoutError:
+                        continue
+
+            worker = threading.Thread(target=reply)
+            worker.start()
+            workers.append(worker)
+    try:
+        os.write(sys.stdout.fileno(), b"ready\n")
+        sys.stdin.buffer.read(1)
+    finally:
+        stopping.set()
+        for worker in workers:
+            worker.join()
+        for conn in connections:
+            conn.join()
+        for sock in sockets:
+            sock.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Shared E2E helper")
+    parser.add_argument("--echo", action="store_true")
+    if parser.parse_args().echo:
+        run_echo_server()

@@ -14,7 +14,7 @@ Nexus 采用**用户态、无网络 I/O 的通用 QUIC / HTTP/3 核心**（静�
 - **HTTP/3 认证**：建立标准 QUIC + TLS 1.3 连接并验证证书/身份，协商 `h3` 与 DATAGRAM 能力；认证完成前不处理代理业务。客户端发送 HTTP/3 `POST /auth`（authority `hysteria`），携带 `Hysteria-Auth`、`Hysteria-CC-RX` 与可选 `Hysteria-Padding`；服务端认证成功返回状态码 `233` 与 `Hysteria-UDP`、`Hysteria-CC-RX`；认证失败按配置返回普通 HTTP/3 伪装内容或回落伪装站而不泄露错误细节。
 - **TCP 双向流**：每条 TCP 代理请求打开新的双向 QUIC stream，编码依次为 QUIC varint `0x401`、地址长度、`host:port`、填充长度与随机填充；服务端回复单字节状态、消息与填充，成功后进入双向转发，失败关闭该流。varint 与各字段长度严格有界并支持分片到达。
 - **UDP 数据报与分片重组**：通过 QUIC DATAGRAM 承载，格式为 32 位大端 session ID、16 位 packet ID、8 位 fragment ID、8 位 fragment count、varint 地址长度、地址与载荷。服务端单连接 UDP 会话表按需动态扩容无硬上限（受 `SessionQuota` 与 `user-limits` 约束），分片按同 session/packet、地址与方向有界重组，容忍乱序并对缺片超时整体丢弃。
-- **客户端数据报内存预算**：客户端每连接最多缓存 8 个完成的数据报（首个随连接内联，其余按需复用并在排空/关闭时释放）；所有 Hysteria 2 入出站共享 32 MiB 动态数据报载荷逻辑预算，满队或超限时丢弃新数据报而不破坏已有在途分片。
+- **客户端数据报内存预算**：客户端每连接最多缓存 64 个完成的数据报（首个随连接内联，其余按需复用并在排空/关闭时释放）；所有 Hysteria 2 入出站共享 32 MiB 动态数据报载荷逻辑预算，满队或超限时丢弃新数据报而不破坏已有在途分片。
 - **1-RTT 会话恢复**：启用 `quic-resumption` 特性时，每个具名出站的执行器保留最多 8 张单次提取的 TLS 1.3 恢复票据（按 peer 端点、证书信任、验证身份与 ALPN 严格隔离）；每次连接仍在 TLS 完成后执行 `POST /auth` 认证，所有请求保持 1-RTT。
 
 ## Brutal 拥塞控制

@@ -1,6 +1,6 @@
 # Nexus Android 免 Root 系统交互与工程落地指南
 
-更新：2026-12-08。本文面向 **Android 10–16（API 29–36，无 Root）**，结合 Android 系统网络栈机制，系统性梳理 Nexus 以 **Kotlin 2.x + Gradle（Wrapper / Kotlin DSL / Version Catalog）外壳 + `aarch64-linux-musl` 静态原生 Sidecar** 形态落地时，在 **DNS、VpnService、网络切换、分应用路由、UDS 桥接、省电保活与工程构建** 各层面的详细方案与避坑清单。
+更新：2026-12-14。本文面向 **Android 10–16（API 29–36，无 Root）**，结合 Android 系统网络栈机制，系统性梳理 Nexus 以 **Kotlin 2.x + Gradle（Wrapper / Kotlin DSL / Version Catalog）外壳 + `aarch64-linux-musl` 静态原生 Sidecar** 形态落地时，在 **DNS、VpnService、网络切换、分应用路由、UDS 桥接、省电保活与工程构建** 各层面的详细方案与避坑清单。
 
 ---
 

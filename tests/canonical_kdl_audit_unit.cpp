@@ -275,7 +275,8 @@ routing {
         require(std::ranges::contains(parsed_child->log_protected_paths, std::string("rules/blocked.kdl")),
             "log_protected_paths collects path from child-node rulesets block");
 
-        auto tmp = std::filesystem::temp_directory_path() / "nexus_canonical_kdl_wd_test";
+        auto tmp = std::filesystem::temp_directory_path() / std::format("nexus_canonical_kdl_wd_test_{}_{}",
+            std::chrono::steady_clock::now().time_since_epoch().count(), std::random_device{}());
         std::error_code ec;
         std::filesystem::remove_all(tmp, ec);
         std::filesystem::create_directories(tmp / "rules", ec);

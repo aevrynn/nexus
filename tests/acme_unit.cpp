@@ -1,4 +1,3 @@
-#include <cassert>
 #include <openssl/bio.h>
 #include <openssl/pem.h>
 #include <openssl/x509.h>
@@ -9,6 +8,11 @@ import acme.types;
 import acme.jws;
 import acme.store;
 import acme.client;
+
+template <class T>
+inline auto require(T const& cond, std::source_location loc = std::source_location::current()) -> void {
+    if (!static_cast<bool>(cond)) { std::cerr << "FAIL " << loc.file_name() << ":" << loc.line() << "\n"; std::exit(1); }
+}
 
 namespace {
     using namespace boringssl;
@@ -26,22 +30,22 @@ namespace {
         auto const* p = csr_der.data();
         std::unique_ptr<X509_REQ, decltype(&X509_REQ_free)> req(
             d2i_X509_REQ(nullptr, &p, static_cast<long>(csr_der.size())), X509_REQ_free);
-        assert(req != nullptr);
+        require(req != nullptr);
         std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> pub(X509_REQ_get_pubkey(req.get()), EVP_PKEY_free);
-        assert(pub != nullptr);
+        require(pub != nullptr);
         std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> ca_key(
             EVP_PKEY_generate_from_alg(EVP_pkey_ed25519()), EVP_PKEY_free);
-        assert(ca_key != nullptr);
+        require(ca_key != nullptr);
         std::unique_ptr<X509, decltype(&X509_free)> cert(X509_new(), X509_free);
-        assert(cert && X509_set_version(cert.get(), 2) == 1 && ASN1_INTEGER_set_uint64(X509_get_serialNumber(cert.get()), 7) == 1);
-        assert(X509_gmtime_adj(X509_getm_notBefore(cert.get()), -60) &&
+        require(cert && X509_set_version(cert.get(), 2) == 1 && ASN1_INTEGER_set_uint64(X509_get_serialNumber(cert.get()), 7) == 1);
+        require(X509_gmtime_adj(X509_getm_notBefore(cert.get()), -60) &&
                X509_gmtime_adj(X509_getm_notAfter(cert.get()), 86400 * 90));
-        assert(X509_set_pubkey(cert.get(), pub.get()) == 1);
-        assert(X509_set_subject_name(cert.get(), X509_REQ_get_subject_name(req.get())) == 1);
-        assert(X509_set_issuer_name(cert.get(), X509_REQ_get_subject_name(req.get())) == 1);
-        assert(X509_sign(cert.get(), ca_key.get(), nullptr) > 0);
+        require(X509_set_pubkey(cert.get(), pub.get()) == 1);
+        require(X509_set_subject_name(cert.get(), X509_REQ_get_subject_name(req.get())) == 1);
+        require(X509_set_issuer_name(cert.get(), X509_REQ_get_subject_name(req.get())) == 1);
+        require(X509_sign(cert.get(), ca_key.get(), nullptr) > 0);
         std::unique_ptr<BIO, decltype(&BIO_free)> bio(BIO_new(BIO_s_mem()), BIO_free);
-        assert(bio && PEM_write_bio_X509(bio.get(), cert.get()) == 1);
+        require(bio && PEM_write_bio_X509(bio.get(), cert.get()) == 1);
         char* data = nullptr;
         auto len = BIO_get_mem_data(bio.get(), &data);
         return std::string(data, static_cast<std::size_t>(len));
@@ -84,12 +88,12 @@ namespace {
             if (req.url == "https://mock.acme/fin/1") {
                 ++finalize_calls;
                 finalized = true;
-                assert(req.body.contains("signature") && req.body.contains("protected"));
+                require(req.body.contains("signature") && req.body.contains("protected"));
                 auto pay = acme::base64url_decode(extract_json_str(req.body, "payload"));
-                assert(pay.has_value());
+                require(pay.has_value());
                 auto csr_der = acme::base64url_decode(
                     extract_json_str({reinterpret_cast<char const*>(pay->data()), pay->size()}, "csr"));
-                assert(csr_der.has_value());
+                require(csr_der.has_value());
                 issued_cert_pem = override_cert_pem.empty() ? sign_cert_from_csr_der(*csr_der) : override_cert_pem;
                 if (processing_polls_before_valid == 0) {
                     order_status = "valid";
@@ -130,21 +134,22 @@ namespace {
 
 int main() {
     auto key = acme::EcAccountKey::generate_p256();
-    assert(key.has_value());
+    require(key.has_value());
     auto reloaded = acme::EcAccountKey::from_pem(key->to_pem());
-    assert(reloaded.has_value() && *reloaded->jwk_thumbprint() == *key->jwk_thumbprint());
+    require(reloaded.has_value() && *reloaded->jwk_thumbprint() == *key->jwk_thumbprint());
 
     auto alpn_dig = key->tls_alpn01_digest("tokALPN");
-    assert(alpn_dig.has_value());
+    require(alpn_dig.has_value());
     auto sample_cert = acme::generate_alpn01_cert("edge.example.com", *alpn_dig);
-    assert(sample_cert.has_value() && sample_cert->cert_pem.contains("BEGIN CERTIFICATE"));
-    assert(acme::verify_cert_key_pair(sample_cert->cert_pem, sample_cert->key_pem).has_value());
+    require(sample_cert.has_value() && sample_cert->cert_pem.contains("BEGIN CERTIFICATE"));
+    require(acme::verify_cert_key_pair(sample_cert->cert_pem, sample_cert->key_pem).has_value());
     auto sample_cert2 = acme::generate_alpn01_cert("edge.example.com", *alpn_dig);
-    assert(sample_cert2.has_value());
-    assert(!acme::verify_cert_key_pair(sample_cert->cert_pem, sample_cert2->key_pem).has_value());
+    require(sample_cert2.has_value());
+    require(!acme::verify_cert_key_pair(sample_cert->cert_pem, sample_cert2->key_pem).has_value());
     auto now_ep = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 
-    auto tmp_dir = std::filesystem::temp_directory_path() / "nexus_acme_unit_test";
+    auto tmp_dir = std::filesystem::temp_directory_path() / std::format("nexus_acme_unit_test_{}_{}",
+        std::chrono::steady_clock::now().time_since_epoch().count(), std::random_device{}());
     for (auto ch_type : {acme::ChallengeType::http01, acme::ChallengeType::tls_alpn01, acme::ChallengeType::dns01}) {
         MockAcmeServer srv{};
         acme::CertificateStore store;
@@ -161,22 +166,22 @@ int main() {
             .publish_alpn01 = [&](std::string_view, std::string_view cp, std::string_view) { srv.alpn_cert_pem = cp; return true; },
             .publish_dns01 = [&](std::string_view d, std::string_view txt) { srv.dns_domain = d; srv.dns_txt = txt; return true; },
             .publish_certificate = [&](acme::CertificateBundle const& b) -> std::expected<void, std::string> {
-                assert(acme::verify_cert_key_pair(b.cert_pem, b.key_pem).has_value());
+                require(acme::verify_cert_key_pair(b.cert_pem, b.key_pem).has_value());
                 published = true;
                 return {};
             },
         };
         auto ok = acme::ensure_certificate(cfg, store, *key,
             [&](acme::HttpRequest const& req) { return srv.exchange(req); }, hooks, now_ep);
-        assert(ok.has_value() && *ok && srv.finalized && srv.challenge_acks == 1 && published);
+        require(ok.has_value() && *ok && srv.finalized && srv.challenge_acks == 1 && published);
         auto cur = store.current();
-        assert(cur && cur->cert_pem == srv.issued_cert_pem && !cur->key_pem.empty());
-        assert(acme::verify_cert_key_pair(cur->cert_pem, cur->key_pem).has_value());
-        assert(!store.needs_renewal(now_ep, 3600));
-        assert(store.needs_renewal(cur->not_after_epoch - 100, 3600));
+        require(cur && cur->cert_pem == srv.issued_cert_pem && !cur->key_pem.empty());
+        require(acme::verify_cert_key_pair(cur->cert_pem, cur->key_pem).has_value());
+        require(!store.needs_renewal(now_ep, 3600));
+        require(store.needs_renewal(cur->not_after_epoch - 100, 3600));
 
         auto disk = acme::CertificateStore::load_from_dir(tmp_dir);
-        assert(disk.has_value() && disk->cert_pem == srv.issued_cert_pem && disk->key_pem == cur->key_pem);
+        require(disk.has_value() && disk->cert_pem == srv.issued_cert_pem && disk->key_pem == cur->key_pem);
         std::filesystem::remove_all(tmp_dir);
     }
 
@@ -200,9 +205,9 @@ int main() {
         };
         auto res = acme::ensure_certificate(cfg, store, *key,
             [&](acme::HttpRequest const& req) { return bad_srv.exchange(req); }, hooks, now_ep);
-        assert(!res.has_value() && res.error().contains("does not match private key"));
-        assert(!published && !store.current() && store.needs_renewal(now_ep, 3600));
-        assert(!acme::CertificateStore::load_from_dir(tmp_dir).has_value());
+        require(!res.has_value() && res.error().contains("does not match private key"));
+        require(!published && !store.current() && store.needs_renewal(now_ep, 3600));
+        require(!acme::CertificateStore::load_from_dir(tmp_dir).has_value());
     }
 
     // R6 P1-3: Live publish failure propagates and prevents disk commit or advancing renewal state.
@@ -223,9 +228,9 @@ int main() {
         };
         auto res = acme::ensure_certificate(cfg, store, *key,
             [&](acme::HttpRequest const& req) { return srv.exchange(req); }, hooks, now_ep);
-        assert(!res.has_value() && res.error().contains("live TLS swap rejected"));
-        assert(!store.current() && store.needs_renewal(now_ep, 3600));
-        assert(!acme::CertificateStore::load_from_dir(tmp_dir).has_value());
+        require(!res.has_value() && res.error().contains("live TLS swap rejected"));
+        require(!store.current() && store.needs_renewal(now_ep, 3600));
+        require(!acme::CertificateStore::load_from_dir(tmp_dir).has_value());
     }
 
     // R6 P1-3: Cold-start load_from_dir only reads paired credential.pem (split files are ignored)
@@ -235,10 +240,10 @@ int main() {
         std::filesystem::create_directories(tmp_dir);
         write_file_mode(tmp_dir / "fullchain.pem", sample_cert->cert_pem, false);
         write_file_mode(tmp_dir / "privkey.pem", sample_cert->key_pem, true);
-        assert(!acme::CertificateStore::load_from_dir(tmp_dir).has_value());
+        require(!acme::CertificateStore::load_from_dir(tmp_dir).has_value());
 
         write_file_mode(tmp_dir / "credential.pem", sample_cert2->key_pem + "\n" + sample_cert->cert_pem, true);
-        assert(!acme::CertificateStore::load_from_dir(tmp_dir).has_value());
+        require(!acme::CertificateStore::load_from_dir(tmp_dir).has_value());
 
         std::filesystem::remove_all(tmp_dir);
         MockAcmeServer gen1_srv{};
@@ -251,18 +256,18 @@ int main() {
         acme::ChallengeHooks hooks{.publish_http01 = [&](std::string_view, std::string_view) { return true; }};
         auto r1 = acme::ensure_certificate(cfg, store, *key,
             [&](acme::HttpRequest const& req) { return gen1_srv.exchange(req); }, hooks, now_ep);
-        assert(r1.has_value() && *r1);
+        require(r1.has_value() && *r1);
         auto gen1 = store.current();
-        assert(gen1 != nullptr);
+        require(gen1 != nullptr);
 
         // Renew near expiry with a mismatched gen 2 cert -> must fail and preserve gen 1 on disk & in store.
         MockAcmeServer gen2_bad{.override_cert_pem = sample_cert->cert_pem};
         auto r2 = acme::ensure_certificate(cfg, store, *key,
             [&](acme::HttpRequest const& req) { return gen2_bad.exchange(req); }, hooks, gen1->not_after_epoch - 60);
-        assert(!r2.has_value());
-        assert(store.current() && store.current()->cert_pem == gen1->cert_pem && store.current()->key_pem == gen1->key_pem);
+        require(!r2.has_value());
+        require(store.current() && store.current()->cert_pem == gen1->cert_pem && store.current()->key_pem == gen1->key_pem);
         auto reloaded_gen1 = acme::CertificateStore::load_from_dir(tmp_dir);
-        assert(reloaded_gen1 && reloaded_gen1->cert_pem == gen1->cert_pem && reloaded_gen1->key_pem == gen1->key_pem);
+        require(reloaded_gen1 && reloaded_gen1->cert_pem == gen1->cert_pem && reloaded_gen1->key_pem == gen1->key_pem);
         std::filesystem::remove_all(tmp_dir);
     }
 
@@ -280,7 +285,7 @@ int main() {
         acme::ChallengeHooks hooks{.publish_http01 = [&](std::string_view, std::string_view) { return true; }};
         auto ok = acme::ensure_certificate(cfg, store, *key,
             [&](acme::HttpRequest const& req) { return slow_srv.exchange(req); }, hooks, now_ep);
-        assert(ok.has_value() && *ok && slow_srv.finalize_calls == 1 && slow_srv.order_polls >= 16 &&
+        require(ok.has_value() && *ok && slow_srv.finalize_calls == 1 && slow_srv.order_polls >= 16 &&
                store.current() && acme::verify_cert_key_pair(store.current()->cert_pem, store.current()->key_pem).has_value());
         std::filesystem::remove_all(tmp_dir);
     }
@@ -297,24 +302,24 @@ int main() {
         acme::ChallengeHooks hooks{.publish_http01 = [&](std::string_view, std::string_view) { return true; }};
         auto res = acme::ensure_certificate(cfg, store, *key,
             [&](acme::HttpRequest const& req) { return stuck_srv.exchange(req); }, hooks, now_ep);
-        assert(!res.has_value() && !stuck_srv.finalized && !store.current());
+        require(!res.has_value() && !stuck_srv.finalized && !store.current());
     }
 
     // Phase 4: ACME P-384 account key (ES384 JWS) & P-384 leaf CSR rotation end-to-end.
     {
         auto p384 = acme::EcAccountKey::generate_p384();
-        assert(p384.has_value() && p384->key_type() == acme::KeyType::p384 && p384->jws_alg() == "ES384");
-        assert(p384->jwk_json().contains("\"crv\":\"P-384\""));
+        require(p384.has_value() && p384->key_type() == acme::KeyType::p384 && p384->jws_alg() == "ES384");
+        require(p384->jwk_json().contains("\"crv\":\"P-384\""));
         auto reloaded = acme::EcAccountKey::from_pem(p384->to_pem());
-        assert(reloaded.has_value() && reloaded->key_type() == acme::KeyType::p384 &&
+        require(reloaded.has_value() && reloaded->key_type() == acme::KeyType::p384 &&
                reloaded->jwk_json() == p384->jwk_json());
         auto sig = reloaded->sign_raw({reinterpret_cast<std::uint8_t const*>("es384-test"), 10});
-        assert(sig.has_value() && sig->size() == 96);
+        require(sig.has_value() && sig->size() == 96);
         auto jws = acme::sign_jws(*reloaded, "https://mock.acme/order", "n-p384", "{}");
-        assert(jws.has_value() && jws->contains("\"protected\""));
+        require(jws.has_value() && jws->contains("\"protected\""));
         std::vector<std::string> p384_domains{"p384.example.com"};
         auto csr384 = acme::generate_csr_p384(p384_domains);
-        assert(csr384.has_value() && !csr384->csr_der_base64url.empty() && !csr384->key_pem.empty());
+        require(csr384.has_value() && !csr384->csr_der_base64url.empty() && !csr384->key_pem.empty());
 
         std::filesystem::remove_all(tmp_dir);
         MockAcmeServer p384_srv{};
@@ -328,8 +333,8 @@ int main() {
         acme::ChallengeHooks hooks{.publish_http01 = [&](std::string_view, std::string_view) { return true; }};
         auto issued = acme::ensure_certificate(cfg, store, *reloaded,
             [&](acme::HttpRequest const& req) { return p384_srv.exchange(req); }, hooks, now_ep);
-        assert(issued.has_value() && *issued && store.current() != nullptr);
-        assert(acme::verify_cert_key_pair(store.current()->cert_pem, store.current()->key_pem).has_value());
+        require(issued.has_value() && *issued && store.current() != nullptr);
+        require(acme::verify_cert_key_pair(store.current()->cert_pem, store.current()->key_pem).has_value());
         std::filesystem::remove_all(tmp_dir);
     }
 

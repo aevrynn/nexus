@@ -115,7 +115,8 @@ namespace {
             platform::validate_service_spec({.name = "org.nexus.core.daemon", .binary_path = "/bin/x", .config_path = "/c.kdl"}).has_value(),
             "accept mixed-case, dotted, and default launchd service names");
 
-        auto tmp = std::filesystem::temp_directory_path() / "nexus-sys-integration-svc-test";
+        auto tmp = std::filesystem::temp_directory_path() / std::format("nexus-sys-integration-svc-test-{}-{}",
+            std::chrono::steady_clock::now().time_since_epoch().count(), std::random_device{}());
         std::filesystem::remove_all(tmp);
         std::filesystem::create_directories(tmp);
         auto written = platform::install_service(sys_spec, tmp.string(), false);

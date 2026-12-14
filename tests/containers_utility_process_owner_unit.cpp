@@ -1,5 +1,4 @@
 #include <arpa/inet.h>
-#include <cassert>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -11,6 +10,11 @@ import utility;
 import platform.ip_address;
 import platform.os_fs;
 import platform.process_owner;
+
+template <class T>
+inline auto require(T const& cond, std::source_location loc = std::source_location::current()) -> void {
+    if (!static_cast<bool>(cond)) { std::cerr << "FAIL " << loc.file_name() << ":" << loc.line() << "\n"; std::exit(1); }
+}
 
 static_assert(sizeof(functional::function_ref<void()>) == 2 * sizeof(void*));
 static_assert(std::is_trivially_copyable_v<functional::function_ref<int(int)>>);
@@ -37,47 +41,47 @@ namespace {
 int main() {
     {
         containers::inplace_vector<Tracked, 4> vec;
-        assert(vec.empty() && vec.max_size() == 4 && vec.capacity() == 4);
-        assert(vec.try_emplace_back("a") != nullptr);
-        assert(vec.try_emplace_back("b") != nullptr);
-        assert(vec.try_emplace_back("c") != nullptr);
-        assert(vec.try_emplace_back("d") != nullptr);
-        assert(vec.try_emplace_back("overflow") == nullptr);
-        assert(vec.size() == 4);
+        require(vec.empty() && vec.max_size() == 4 && vec.capacity() == 4);
+        require(vec.try_emplace_back("a") != nullptr);
+        require(vec.try_emplace_back("b") != nullptr);
+        require(vec.try_emplace_back("c") != nullptr);
+        require(vec.try_emplace_back("d") != nullptr);
+        require(vec.try_emplace_back("overflow") == nullptr);
+        require(vec.size() == 4);
 
         auto copy = vec;
-        assert(copy == vec && Tracked::live == 8);
+        require(copy == vec && Tracked::live == 8);
         containers::erase_if(copy, [](Tracked const& t) { return t.label == "b" || t.label == "c"; });
-        assert(copy.size() == 2 && copy[0].label == "a" && copy[1].label == "d");
+        require(copy.size() == 2 && copy[0].label == "a" && copy[1].label == "d");
         copy.resize(3);
-        assert(copy.size() == 3 && copy[2].label == "default");
+        require(copy.size() == 3 && copy[2].label == "default");
         auto moved = std::move(copy);
-        assert(moved.size() == 3);
+        require(moved.size() == 3);
     }
-    assert(Tracked::live == 0);
+    require(Tracked::live == 0);
 
     {
         int factor = 3;
         functional::function_ref<int(int)> mul = [&](int x) { return x * factor; };
-        assert(mul(7) == 21);
+        require(mul(7) == 21);
         functional::function_ref<int(int) const> cmul = [&](int x) { return x * factor; };
-        assert(cmul(5) == 15);
+        require(cmul(5) == 15);
         int accum = 10;
         functional::function_ref<int(int)> mut = [&](int x) mutable { accum += x; return accum; };
-        assert(mut(4) == 14 && accum == 14);
+        require(mut(4) == 14 && accum == 14);
         functional::function_ref<int(int, int) noexcept> add = &sum_via_ref;
-        assert(add(19, 23) == 42);
+        require(add(19, 23) == 42);
     }
 
     {
         functional::move_only_function<int(int)> empty_mv;
-        assert(!empty_mv && empty_mv == nullptr);
+        require(!empty_mv && empty_mv == nullptr);
 
         auto up = std::make_unique<int>(10);
         functional::move_only_function<int(int) const> sbo_mv = [p = std::move(up)](int x) { return *p + x; };
-        assert(static_cast<bool>(sbo_mv) && sbo_mv(5) == 15);
+        require(static_cast<bool>(sbo_mv) && sbo_mv(5) == 15);
         auto moved_sbo = std::move(sbo_mv);
-        assert(!sbo_mv && moved_sbo(7) == 17);
+        require(!sbo_mv && moved_sbo(7) == 17);
 
         struct BigMove {
             std::array<std::uint64_t, 8> pad{};
@@ -85,19 +89,19 @@ int main() {
             auto operator()(int x) const noexcept -> int { return *ptr + x; }
         };
         functional::move_only_function<int(int) const noexcept> big_mv = BigMove{{}, std::make_unique<int>(30)};
-        assert(big_mv(12) == 42);
+        require(big_mv(12) == 42);
         big_mv.reset();
-        assert(big_mv == nullptr);
+        require(big_mv == nullptr);
 
         functional::copyable_function<int(int)> empty_cp = nullptr;
-        assert(!empty_cp);
+        require(!empty_cp);
         int (*null_fn)(int) = nullptr;
         functional::copyable_function<int(int)> null_target_cp = null_fn;
-        assert(!null_target_cp);
+        require(!null_target_cp);
 
         functional::copyable_function<int(int) const> sbo_cp = [base = 100](int x) { return base + x; };
         auto sbo_cp2 = sbo_cp;
-        assert(sbo_cp(1) == 101 && sbo_cp2(2) == 102);
+        require(sbo_cp(1) == 101 && sbo_cp2(2) == 102);
 
         struct BigCopy {
             std::array<std::uint64_t, 8> pad{};
@@ -106,27 +110,27 @@ int main() {
         };
         functional::copyable_function<int(int)> big_cp = BigCopy{{}, 50};
         auto big_cp2 = big_cp;
-        assert(big_cp(5) == 55);
-        assert(big_cp2(10) == 60);
-        assert(big_cp(1) == 56);
+        require(big_cp(5) == 55);
+        require(big_cp2(10) == 60);
+        require(big_cp(1) == 56);
     }
 
     {
         utility::atomic_shared_ptr<int> ptr(std::make_shared<int>(42));
         auto loaded = ptr.load();
-        assert(loaded && *loaded == 42);
+        require(loaded && *loaded == 42);
         auto prev = ptr.exchange(std::make_shared<int>(99));
-        assert(prev && *prev == 42);
-        assert(*ptr.load() == 99);
+        require(prev && *prev == 42);
+        require(*ptr.load() == 99);
 
         auto expected = std::make_shared<int>(10);
         auto desired = std::make_shared<int>(77);
-        assert(!ptr.compare_exchange_strong(expected, desired));
-        assert(expected && *expected == 99);
-        assert(ptr.compare_exchange_strong(expected, desired));
-        assert(*ptr.load() == 77);
+        require(!ptr.compare_exchange_strong(expected, desired));
+        require(expected && *expected == 99);
+        require(ptr.compare_exchange_strong(expected, desired));
+        require(*ptr.load() == 77);
         ptr.store(nullptr);
-        assert(!ptr.load());
+        require(!ptr.load());
     }
 
     {
@@ -136,47 +140,47 @@ int main() {
             auto moved = std::move(guard);
             (void)moved;
         }
-        assert(calls == 1);
+        require(calls == 1);
         {
             utility::scope_exit dismissed([&]() { ++calls; });
             dismissed.release();
         }
-        assert(calls == 1);
+        require(calls == 1);
     }
 
     {
         std::array<std::uint8_t, 32> secret{};
         secret.fill(0xA5);
         utility::secure_zero(std::span(secret));
-        assert(std::ranges::all_of(secret, [](std::uint8_t b) { return b == 0; }));
+        require(std::ranges::all_of(secret, [](std::uint8_t b) { return b == 0; }));
         std::string pw = "super-secret-password";
         utility::secure_zero(pw.data(), pw.size());
-        assert(std::ranges::all_of(pw, [](char c) { return c == '\0'; }));
+        require(std::ranges::all_of(pw, [](char c) { return c == '\0'; }));
     }
 
-    assert(platform::normalize_windows_pipe_name("nexus-ctrl") == "\\\\.\\pipe\\nexus-ctrl");
-    assert(platform::normalize_windows_pipe_name("\\\\.\\PIPE\\my_pipe") == "\\\\.\\pipe\\my_pipe");
-    assert(!platform::normalize_windows_pipe_name("bad/name").has_value());
-    assert(!platform::normalize_windows_pipe_name("\\\\server\\pipe\\x").has_value());
+    require(platform::normalize_windows_pipe_name("nexus-ctrl") == "\\\\.\\pipe\\nexus-ctrl");
+    require(platform::normalize_windows_pipe_name("\\\\.\\PIPE\\my_pipe") == "\\\\.\\pipe\\my_pipe");
+    require(!platform::normalize_windows_pipe_name("bad/name").has_value());
+    require(!platform::normalize_windows_pipe_name("\\\\server\\pipe\\x").has_value());
 
     int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    assert(fd >= 0);
+    require(fd >= 0);
     sockaddr_in sin{};
     sin.sin_family = AF_INET;
     sin.sin_addr.s_addr = ::htonl(INADDR_LOOPBACK);
     sin.sin_port = 0;
-    assert(::bind(fd, reinterpret_cast<sockaddr*>(&sin), sizeof(sin)) == 0);
-    assert(::listen(fd, 1) == 0);
+    require(::bind(fd, reinterpret_cast<sockaddr*>(&sin), sizeof(sin)) == 0);
+    require(::listen(fd, 1) == 0);
     socklen_t slen = sizeof(sin);
-    assert(::getsockname(fd, reinterpret_cast<sockaddr*>(&sin), &slen) == 0);
+    require(::getsockname(fd, reinterpret_cast<sockaddr*>(&sin), &slen) == 0);
     auto port = ntohs(sin.sin_port);
     auto ip = *platform::parse_ip_address("127.0.0.1");
     auto owner = platform::lookup_socket_owner({.is_udp = false, .local_ip = ip, .local_port = port});
     ::close(fd);
-    assert(owner.has_value());
-    assert(owner->pid == static_cast<std::uint32_t>(::getpid()));
-    assert(owner->uid == static_cast<std::uint32_t>(::geteuid()));
-    assert(!owner->executable.empty());
+    require(owner.has_value());
+    require(owner->pid == static_cast<std::uint32_t>(::getpid()));
+    require(owner->uid == static_cast<std::uint32_t>(::geteuid()));
+    require(!owner->executable.empty());
 
     std::println("containers-utility-process-owner-unit passed (pid={}, exe={})", owner->pid, owner->executable);
     return 0;

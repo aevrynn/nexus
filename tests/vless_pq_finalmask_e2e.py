@@ -431,7 +431,7 @@ routing {{ final "r-out"; }}""",
             p_srv, p_cli = free_tcp_port(), free_tcp_port()
             run_pair(
                 nexus, tmp, "reality_mldsa65_tampered_reject",
-                reality_srv_kdl.replace(f"port={p_srv - 0}", f"port={p_srv}") if False else f"""schema-version 1
+                f"""schema-version 1
 role "server"
 workers 1
 inbounds {{

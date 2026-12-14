@@ -4,6 +4,7 @@ import argparse
 import base64
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -118,8 +119,6 @@ def udp_echo_check(family, host, port, payload):
         if rx != payload:
             raise RuntimeError(f"TUN UDP echo mismatch: {rx!r}")
 
-
-
 def run_strict_route(nexus_bin):
     ip("link", "set", "lo", "up")
     with tempfile.TemporaryDirectory(prefix="nexus-tun-strict-") as tmp, \
@@ -157,7 +156,7 @@ routing { final "direct"; }
             return [ip(family, "rule", "show") for family in ("-4", "-6")]
 
         saved_rules = rules()
-        echo = Path(__file__).with_name("tailscale_endpoint_network.py")
+        echo = Path(__file__).with_name("e2e_harness.py")
         with process([*prefix, sys.executable, echo, "--echo"], stdin=subprocess.PIPE) as target:
             if line(target) != b"ready\n":
                 raise RuntimeError("strict-route echo peer did not start")
@@ -205,8 +204,12 @@ routing { final "direct"; }
             }))
             proxy = root / "proxy.kdl"
             proxy.write_text(config.read_text().replace(
-                'routing { final "direct"; }',
+                '''outbounds {
+  outbound "direct" type="direct"
+}
+routing { final "direct"; }''',
                 f'''outbounds {{
+  outbound "direct" type="direct"
   outbound "ss" type="shadowsocks" {{
       server host="192.0.2.2" port=18082
       method "2022-blake3-aes-128-gcm"
@@ -215,7 +218,10 @@ routing { final "direct"; }
   }}
 }}
 routing {{ final "ss"; }}'''))
-            with process([*prefix, "/usr/bin/sing-box", "run", "-c", server]):
+            sing_box = shutil.which("sing-box")
+            if not sing_box:
+                raise RuntimeError("sing-box binary not found in PATH")
+            with process([*prefix, sing_box, "run", "-c", server]):
                 eventually(lambda: "192.0.2.2:18082" in subprocess.check_output([*prefix, "ss", "-nlt"], text=True))
                 with process(["stdbuf", "-oL", nexus_bin, "run", "--config", proxy]) as nexus:
                     if b"TUN listening on nx-strict" not in line(nexus):

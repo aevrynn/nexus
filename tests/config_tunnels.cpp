@@ -181,6 +181,20 @@ routing { final "edge"; }
         inbound_reality.fallback_port != 443 || inbound_reality.max_time_difference_seconds != 120 ||
         inbound_reality.server_names.size() != 2 || inbound_reality.short_ids.size() != 2 ||
         inbound_reality.short_ids[0][0] != 1 || inbound_reality.short_ids[0][1] != 2 || inbound_reality.short_ids[0][2] != 0) return 1;
+    // Sing-box parity: omitted max-time-difference defaults to 0 (disabled) and >64 server-names/short-ids are allowed.
+    auto reality_default_td = config::parse_kdl(replace(reality_in_config, "max-time-difference 120;", ""));
+    if (!reality_default_td || !reality_default_td->inbounds[0].vless->reality ||
+        reality_default_td->inbounds[0].vless->reality->max_time_difference_seconds != 0) return 1;
+    std::string many_reality_entries;
+    for (int i = 0; i < 70; ++i) {
+        many_reality_entries += std::format("server-name \"s{}.cover.test\"; short-id \"{:04x}\"; ", i, i + 1);
+    }
+    auto reality_many = config::parse_kdl(replace(reality_in_config,
+        "server-name \"cover.test\"; server-name \"other.test\"; short-id \"0102\"; short-id \"\";",
+        many_reality_entries));
+    if (!reality_many || !reality_many->inbounds[0].vless->reality ||
+        reality_many->inbounds[0].vless->reality->server_names.size() != 70 ||
+        reality_many->inbounds[0].vless->reality->short_ids.size() != 70) return 1;
     for (auto bad : {replace(reality_in_config, "max-time-difference 120", "max-time-difference -1"),
                      replace(reality_in_config, "fallback host=\"cover.test\" port=443;", ""),
                      replace(reality_in_config, "short-id \"0102\"", "short-id \"xyz\""),

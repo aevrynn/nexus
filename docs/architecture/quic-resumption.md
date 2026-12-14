@@ -41,7 +41,7 @@ TLS 失败、异常和 `Connection::stop()` 均清理已启用的恢复材料；
   - TUIC `Authenticate` 帧固定长度为 `authenticate_size = 50` 字节（`src/protocols/proxy/tuic/wire.cppm`），由 `static_assert(kTuicPreAuthMaxData > authenticate_size && kTuicPreAuthMaxStreamDataUni >= authenticate_size)` 编译期校验。
   - 客户端 `UniInput::flush_stream()` / `flush_one_stream()` 在发送 0-RTT 早期应用流前，从 `ngtcp2_conn_get_max_data_left2` 中严格保留 `authenticate_size` 字节额度；同时 `tuic::Application::output()` 在握手完成而认证帧尚未刷出前优先刷出 `auth_stream_id_`（严格早于数据报与排队应用流），避免突发 0-RTT 载荷耗尽初始连接窗口导致认证死锁。
 - **0-RTT 下的 Retry 准入、未认证会话上界与 ECH 拒绝回退**：
-  - `tuic::Listener::Factory`（`src/protocols/proxy/tuic/server.cppm`）维护未认证会话硬上限 `kMaxUnauthenticatedSessions`（`clamp(Sessions / 4, min(Sessions, 4), 32)`）与自动 Retry 触发阈值 `kAutoRetryThreshold`（`min(kMaxUnauthenticatedSessions, 4)`）。
+  - `tuic::Listener::Factory`（`src/protocols/proxy/tuic/server.cppm`）维护未认证会话硬上限 `kMaxUnauthenticatedSessions`（动态无上限监听器即 `Sessions == 0`，如 `TuicHost` 实例化时默认为 `32`；有界模板实例化使用 `clamp(Sessions / 4, min(Sessions, 4), 32)`）与自动 Retry 触发阈值 `kAutoRetryThreshold`（`min(kMaxUnauthenticatedSessions, 4)`）。
   - 开启 0-RTT 时不绕过 Retry 准入保护：超出阈值或存在挂起 Retry 时须经 `quic::RetryAdmission` 验证地址令牌后方可建连，令牌校验通过后的 TUIC 路径继续将 `zero_rtt_handshake` 配置传入服务端 TLS；独立于 Retry 路径，当客户端提供了 ECH 但服务端拒绝该 ECH 协商（`ech_.rejected_offered()`）时，`EarlyDataTlsServer`（`src/net/quic/server_early_data.cppm`）自动调用 `recovery_.disallow_early()` 拒绝 0-RTT early data 并安全回退至 1-RTT 握手。
 
 ## 验证与隔离边界

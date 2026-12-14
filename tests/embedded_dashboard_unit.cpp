@@ -1,5 +1,4 @@
 // Wave 33 Track 33E-3 unit tests: embedded Web Dashboard & custom dashboard-root precedence.
-#include <cassert>
 #include <unistd.h>
 
 import std;
@@ -8,10 +7,15 @@ import control_api;
 import control_api.dashboard_static;
 import control_api.types;
 
+template <class T>
+inline auto require(T const& cond, std::source_location loc = std::source_location::current()) -> void {
+    if (!static_cast<bool>(cond)) { std::cerr << "FAIL " << loc.file_name() << ":" << loc.line() << "\n"; std::exit(1); }
+}
+
 namespace {
     auto split_http(std::string_view resp) -> std::pair<std::string_view, std::string_view> {
         auto pos = resp.find("\r\n\r\n");
-        assert(pos != std::string_view::npos);
+        require(pos != std::string_view::npos);
         return {resp.substr(0, pos), resp.substr(pos + 4)};
     }
 
@@ -34,15 +38,15 @@ namespace {
             };
             auto r_root = req("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
             auto [h_root, b_root] = split_http(r_root);
-            assert(h_root.starts_with("HTTP/1.1 404 Not Found\r\n"));
-            assert(h_root.contains("Content-Type: application/json\r\n"));
-            assert(b_root.contains("\"code\":\"not-found\""));
-            assert(!b_root.contains("<nexus-app>"));
-            assert(req("HEAD / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").starts_with("HTTP/1.1 404 Not Found\r\n"));
-            assert(req("GET /outbounds HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").starts_with("HTTP/1.1 404 Not Found\r\n"));
+            require(h_root.starts_with("HTTP/1.1 404 Not Found\r\n"));
+            require(h_root.contains("Content-Type: application/json\r\n"));
+            require(b_root.contains("\"code\":\"not-found\""));
+            require(!b_root.contains("<nexus-app>"));
+            require(req("HEAD / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").starts_with("HTTP/1.1 404 Not Found\r\n"));
+            require(req("GET /outbounds HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").starts_with("HTTP/1.1 404 Not Found\r\n"));
             auto r_health = req("GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
-            assert(r_health.starts_with("HTTP/1.1 200 OK\r\n"));
-            assert(r_health.contains("\"status\":\"ok\""));
+            require(r_health.starts_with("HTTP/1.1 200 OK\r\n"));
+            require(r_health.contains("\"status\":\"ok\""));
         }
 
         // 2. Server started with http-listen and omitted dashboard_root returns 404 JSON on /.
@@ -51,15 +55,15 @@ namespace {
             cfg.host = "127.0.0.1";
             cfg.port = 0;
             control_api::HttpControlServer srv;
-            assert(srv.start(cfg).has_value());
+            require(srv.start(cfg).has_value());
             auto req = [&](std::string_view raw) {
                 return srv.handle_direct_http_for_test(raw, make_snap, dummy_cmd);
             };
             auto r_root = req("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
-            assert(r_root.starts_with("HTTP/1.1 404 Not Found\r\n"));
-            assert(r_root.contains("\"code\":\"not-found\""));
-            assert(!r_root.contains("<nexus-app>"));
-            assert(req("GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").starts_with("HTTP/1.1 200 OK\r\n"));
+            require(r_root.starts_with("HTTP/1.1 404 Not Found\r\n"));
+            require(r_root.contains("\"code\":\"not-found\""));
+            require(!r_root.contains("<nexus-app>"));
+            require(req("GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").starts_with("HTTP/1.1 200 OK\r\n"));
             srv.stop();
         }
 
@@ -83,17 +87,17 @@ namespace {
             cfg.port = 0;
             cfg.bearer_token_file = tok_path.string();
             control_api::HttpControlServer srv;
-            assert(srv.start(cfg).has_value());
+            require(srv.start(cfg).has_value());
             auto req = [&](std::string_view raw) {
                 return srv.handle_direct_http_for_test(raw, make_snap, dummy_cmd);
             };
-            assert(req("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").starts_with("HTTP/1.1 401 Unauthorized\r\n"));
+            require(req("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").starts_with("HTTP/1.1 401 Unauthorized\r\n"));
             auto r_authed = req(
                 "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer 0123456789abcdef-secret-token\r\n\r\n");
-            assert(r_authed.starts_with("HTTP/1.1 404 Not Found\r\n"));
-            assert(r_authed.contains("\"code\":\"not-found\""));
-            assert(!r_authed.contains("<nexus-app>"));
-            assert(req(
+            require(r_authed.starts_with("HTTP/1.1 404 Not Found\r\n"));
+            require(r_authed.contains("\"code\":\"not-found\""));
+            require(!r_authed.contains("<nexus-app>"));
+            require(req(
                 "GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer 0123456789abcdef-secret-token\r\n\r\n")
                 .starts_with("HTTP/1.1 200 OK\r\n"));
             srv.stop();
@@ -110,8 +114,8 @@ outbounds { outbound "direct" type="direct"; }
 routing { final "direct"; }
 )";
             auto parsed = config::parse_kdl(kOmitted);
-            assert(parsed.has_value() && parsed->control_http.has_value());
-            assert(parsed->control_http->dashboard_root.empty());
+            require(parsed.has_value() && parsed->control_http.has_value());
+            require(parsed->control_http->dashboard_root.empty());
 
             constexpr std::string_view kEmbedded = R"(
 schema-version 1
@@ -122,8 +126,8 @@ outbounds { outbound "direct" type="direct"; }
 routing { final "direct"; }
 )";
             auto parsed_emb = config::parse_kdl(kEmbedded);
-            assert(parsed_emb.has_value() && parsed_emb->control_http.has_value());
-            assert(parsed_emb->control_http->dashboard_root == "embedded");
+            require(parsed_emb.has_value() && parsed_emb->control_http.has_value());
+            require(parsed_emb->control_http->dashboard_root == "embedded");
 
             constexpr std::string_view kEmpty = R"(
 schema-version 1
@@ -133,20 +137,20 @@ inbounds { inbound "in" type="socks5" { listen host="127.0.0.1" port=1080; authe
 outbounds { outbound "direct" type="direct"; }
 routing { final "direct"; }
 )";
-            assert(!config::parse_kdl(kEmpty).has_value());
+            require(!config::parse_kdl(kEmpty).has_value());
         }
     }
 
     auto test_explicit_embedded_and_assets() -> void {
-        assert(control_api::http_detail::has_embedded_dashboard());
-        assert(control_api::http_detail::embedded_dashboard_asset_count() >= 2);
+        require(control_api::http_detail::has_embedded_dashboard());
+        require(control_api::http_detail::embedded_dashboard_asset_count() >= 2);
 
         config::ControlHttpConfig cfg{};
         cfg.host = "127.0.0.1";
         cfg.port = 0;
         cfg.dashboard_root = "embedded";
         control_api::HttpControlServer srv;
-        assert(srv.start(cfg).has_value());
+        require(srv.start(cfg).has_value());
         auto req = [&](std::string_view raw) {
             return srv.handle_direct_http_for_test(raw, make_snap, dummy_cmd);
         };
@@ -154,88 +158,88 @@ routing { final "direct"; }
         // 1. GET / serves embedded index.html with strict CSP and no-cache.
         auto r_root = req("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
         auto [h_root, b_root] = split_http(r_root);
-        assert(h_root.starts_with("HTTP/1.1 200 OK\r\n"));
-        assert(h_root.contains("Content-Type: text/html; charset=utf-8\r\n"));
-        assert(h_root.contains("Cache-Control: no-cache\r\n"));
-        assert(h_root.contains("X-Content-Type-Options: nosniff\r\n"));
-        assert(h_root.contains("X-Frame-Options: DENY\r\n"));
-        assert(h_root.contains("Referrer-Policy: no-referrer\r\n"));
-        assert(h_root.contains("Content-Security-Policy: default-src 'self';"));
-        assert(!h_root.contains("Content-Encoding: gzip"));
-        assert(b_root.contains("<nexus-app></nexus-app>"));
+        require(h_root.starts_with("HTTP/1.1 200 OK\r\n"));
+        require(h_root.contains("Content-Type: text/html; charset=utf-8\r\n"));
+        require(h_root.contains("Cache-Control: no-cache\r\n"));
+        require(h_root.contains("X-Content-Type-Options: nosniff\r\n"));
+        require(h_root.contains("X-Frame-Options: DENY\r\n"));
+        require(h_root.contains("Referrer-Policy: no-referrer\r\n"));
+        require(h_root.contains("Content-Security-Policy: default-src 'self';"));
+        require(!h_root.contains("Content-Encoding: gzip"));
+        require(b_root.contains("<nexus-app></nexus-app>"));
 
         // 2. HEAD / returns headers with matching Content-Length and empty body.
         auto r_head = req("HEAD / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
         auto [h_head, b_head] = split_http(r_head);
-        assert(h_head.starts_with("HTTP/1.1 200 OK\r\n"));
-        assert(h_head.contains(std::format("Content-Length: {}\r\n", b_root.size())));
-        assert(b_head.empty());
+        require(h_head.starts_with("HTTP/1.1 200 OK\r\n"));
+        require(h_head.contains(std::format("Content-Length: {}\r\n", b_root.size())));
+        require(b_head.empty());
 
         // 3. Static JS asset referenced by index.html serves with immutable cache & gzip header.
         std::string js_route;
         for (std::size_t i = 0; i < control_api::http_detail::embedded_dashboard_asset_count(); ++i) {
             auto asset = control_api::http_detail::embedded_dashboard_asset_at(i);
-            assert(asset.has_value());
+            require(asset.has_value());
             if (asset->route.starts_with("/assets/") && asset->route.ends_with(".js")) {
                 js_route = std::string(asset->route);
                 break;
             }
         }
-        assert(!js_route.empty());
-        assert(b_root.contains(js_route));
+        require(!js_route.empty());
+        require(b_root.contains(js_route));
 
         auto r_js = req(std::format("GET {} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", js_route));
         auto [h_js, b_js] = split_http(r_js);
-        assert(h_js.starts_with("HTTP/1.1 200 OK\r\n"));
-        assert(h_js.contains("Content-Type: text/javascript; charset=utf-8\r\n"));
-        assert(h_js.contains("Content-Encoding: gzip\r\n"));
-        assert(h_js.contains("Vary: Accept-Encoding\r\n"));
-        assert(h_js.contains("Cache-Control: public, max-age=31536000, immutable\r\n"));
-        assert(h_js.contains("Content-Security-Policy: default-src 'self';"));
-        assert(b_js.size() > 1000);
-        assert(static_cast<unsigned char>(b_js[0]) == 0x1fu && static_cast<unsigned char>(b_js[1]) == 0x8bu);
+        require(h_js.starts_with("HTTP/1.1 200 OK\r\n"));
+        require(h_js.contains("Content-Type: text/javascript; charset=utf-8\r\n"));
+        require(h_js.contains("Content-Encoding: gzip\r\n"));
+        require(h_js.contains("Vary: Accept-Encoding\r\n"));
+        require(h_js.contains("Cache-Control: public, max-age=31536000, immutable\r\n"));
+        require(h_js.contains("Content-Security-Policy: default-src 'self';"));
+        require(b_js.size() > 1000);
+        require(static_cast<unsigned char>(b_js[0]) == 0x1fu && static_cast<unsigned char>(b_js[1]) == 0x8bu);
 
         auto r_js_head = req(std::format("HEAD {} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", js_route));
         auto [h_js_head, b_js_head] = split_http(r_js_head);
-        assert(h_js_head.starts_with("HTTP/1.1 200 OK\r\n"));
-        assert(h_js_head.contains(std::format("Content-Length: {}\r\n", b_js.size())));
-        assert(b_js_head.empty());
+        require(h_js_head.starts_with("HTTP/1.1 200 OK\r\n"));
+        require(h_js_head.contains(std::format("Content-Length: {}\r\n", b_js.size())));
+        require(b_js_head.empty());
 
         // 3b. Accept-Encoding negotiation on gzipped JS vs raw index.html.
         auto r_js_gzip = req(std::format("GET {} HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept-Encoding: br, gzip;q=0.8\r\n\r\n", js_route));
-        assert(r_js_gzip.starts_with("HTTP/1.1 200 OK\r\n"));
+        require(r_js_gzip.starts_with("HTTP/1.1 200 OK\r\n"));
         auto r_js_star = req(std::format("GET {} HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept-Encoding: *\r\n\r\n", js_route));
-        assert(r_js_star.starts_with("HTTP/1.1 200 OK\r\n"));
+        require(r_js_star.starts_with("HTTP/1.1 200 OK\r\n"));
         for (std::string_view deny : {"identity", "gzip;q=0, identity", "br, deflate", "*;q=0"}) {
             auto r_406 = req(std::format("GET {} HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept-Encoding: {}\r\n\r\n", js_route, deny));
-            assert(r_406.starts_with("HTTP/1.1 406 Not Acceptable\r\n"));
-            assert(r_406.contains("Vary: Accept-Encoding\r\n"));
+            require(r_406.starts_with("HTTP/1.1 406 Not Acceptable\r\n"));
+            require(r_406.contains("Vary: Accept-Encoding\r\n"));
         }
         auto r_html_id = req("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept-Encoding: identity\r\n\r\n");
-        assert(r_html_id.starts_with("HTTP/1.1 200 OK\r\n"));
+        require(r_html_id.starts_with("HTTP/1.1 200 OK\r\n"));
 
         // 4. SPA routes fall back to embedded index.html.
         for (std::string_view spa : {"/outbounds", "/connections", "/services", "/logs", "/diagnostics"}) {
             auto r_spa = req(std::format("GET {} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", spa));
             auto [h_spa, b_spa] = split_http(r_spa);
-            assert(h_spa.starts_with("HTTP/1.1 200 OK\r\n"));
-            assert(h_spa.contains("Cache-Control: no-cache\r\n"));
-            assert(b_spa == b_root);
+            require(h_spa.starts_with("HTTP/1.1 200 OK\r\n"));
+            require(h_spa.contains("Cache-Control: no-cache\r\n"));
+            require(b_spa == b_root);
         }
 
         // 5. Missing static files with extensions return 404; traversal/hidden return 400; writes return 405.
-        assert(req("GET /assets/missing.js HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").starts_with("HTTP/1.1 404 Not Found\r\n"));
-        assert(req("GET /missing.css HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").starts_with("HTTP/1.1 404 Not Found\r\n"));
-        assert(req("GET /../etc/passwd HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").starts_with("HTTP/1.1 400 Bad Request\r\n"));
-        assert(req("GET /%2e%2e/etc/passwd HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").starts_with("HTTP/1.1 400 Bad Request\r\n"));
-        assert(req("GET /.env HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").starts_with("HTTP/1.1 400 Bad Request\r\n"));
-        assert(req("PUT /index.html HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").starts_with("HTTP/1.1 405 Method Not Allowed\r\n"));
-        assert(req("POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n").starts_with("HTTP/1.1 405 Method Not Allowed\r\n"));
+        require(req("GET /assets/missing.js HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").starts_with("HTTP/1.1 404 Not Found\r\n"));
+        require(req("GET /missing.css HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").starts_with("HTTP/1.1 404 Not Found\r\n"));
+        require(req("GET /../etc/passwd HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").starts_with("HTTP/1.1 400 Bad Request\r\n"));
+        require(req("GET /%2e%2e/etc/passwd HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").starts_with("HTTP/1.1 400 Bad Request\r\n"));
+        require(req("GET /.env HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").starts_with("HTTP/1.1 400 Bad Request\r\n"));
+        require(req("PUT /index.html HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").starts_with("HTTP/1.1 405 Method Not Allowed\r\n"));
+        require(req("POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n").starts_with("HTTP/1.1 405 Method Not Allowed\r\n"));
 
         // 6. Control API /v1/* routes still dispatch normally.
         auto r_health = req("GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
-        assert(r_health.starts_with("HTTP/1.1 200 OK\r\n"));
-        assert(r_health.contains("\"status\":\"ok\""));
+        require(r_health.starts_with("HTTP/1.1 200 OK\r\n"));
+        require(r_health.contains("\"status\":\"ok\""));
         srv.stop();
     }
 
@@ -247,7 +251,7 @@ routing { final "direct"; }
             bad.port = 0;
             bad.dashboard_root = "/nonexistent/nexus-missing-dashboard";
             control_api::HttpControlServer srv;
-            assert(!srv.start(bad).has_value());
+            require(!srv.start(bad).has_value());
         }
 
         // Custom dashboard_root directory takes precedence over embedded assets.
@@ -274,7 +278,7 @@ routing { final "direct"; }
         cfg.port = 0;
         cfg.dashboard_root = tmp.string();
         control_api::HttpControlServer srv;
-        assert(srv.start(cfg).has_value());
+        require(srv.start(cfg).has_value());
 
         auto req = [&](std::string_view raw) {
             return srv.handle_direct_http_for_test(raw, make_snap, dummy_cmd);
@@ -282,21 +286,21 @@ routing { final "direct"; }
 
         auto r_root = req("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
         auto [h_root, b_root] = split_http(r_root);
-        assert(h_root.starts_with("HTTP/1.1 200 OK\r\n"));
-        assert(b_root.contains("<custom-dashboard-override/>"));
-        assert(!b_root.contains("<nexus-app>"));
+        require(h_root.starts_with("HTTP/1.1 200 OK\r\n"));
+        require(b_root.contains("<custom-dashboard-override/>"));
+        require(!b_root.contains("<nexus-app>"));
 
         auto r_spa = req("GET /outbounds HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
-        assert(split_http(r_spa).second == b_root);
+        require(split_http(r_spa).second == b_root);
 
         auto r_css = req("GET /assets/custom.css HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
         auto [h_css, b_css] = split_http(r_css);
-        assert(h_css.starts_with("HTTP/1.1 200 OK\r\n"));
-        assert(h_css.contains("Content-Type: text/css; charset=utf-8\r\n"));
-        assert(h_css.contains("Cache-Control: public, max-age=31536000, immutable\r\n"));
-        assert(b_css.contains("#123456"));
+        require(h_css.starts_with("HTTP/1.1 200 OK\r\n"));
+        require(h_css.contains("Content-Type: text/css; charset=utf-8\r\n"));
+        require(h_css.contains("Cache-Control: public, max-age=31536000, immutable\r\n"));
+        require(b_css.contains("#123456"));
 
-        assert(req("GET /assets/missing.js HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").starts_with("HTTP/1.1 404 Not Found\r\n"));
+        require(req("GET /assets/missing.js HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").starts_with("HTTP/1.1 404 Not Found\r\n"));
         srv.stop();
     }
 }

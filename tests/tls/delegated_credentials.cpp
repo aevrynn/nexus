@@ -233,8 +233,9 @@ int main() {
     auto dc_nonempty_oid = build_dc_extension_body(leaf_nonempty_oid, dc_key.get(), 86400, 0x0807, 0x0403);
     if (t::verify_server_delegated_credential(leaf_nonempty_oid.cert_der, dc_nonempty_oid, dc_offered, offered_sig, now)) return 14;
 
-    // 5. Reject valid_time > 7 days, expired time, and time before notBefore
-    auto dc_too_long = build_dc_extension_body(leaf, dc_key.get(), 7 * 86400 + 1, 0x0807, 0x0403);
+    // 5. Reject remaining TTL > 7 days, expired time, and time before notBefore
+    // Note: make_dc_leaf sets notBefore = now - 3600, so 8 days exceeds 7d remaining TTL.
+    auto dc_too_long = build_dc_extension_body(leaf, dc_key.get(), 8 * 86400, 0x0807, 0x0403);
     if (t::verify_server_delegated_credential(leaf.cert_der, dc_too_long, dc_offered, offered_sig, now)) return 15;
     if (t::verify_server_delegated_credential(leaf.cert_der, valid_dc, dc_offered, offered_sig, now + 86400 * 4)) return 16;
     if (t::verify_server_delegated_credential(leaf.cert_der, valid_dc, dc_offered, offered_sig, now - 7200)) return 17;

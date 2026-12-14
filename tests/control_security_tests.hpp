@@ -1,6 +1,11 @@
 // Round-2 Pass B2 regression tests for L-3 (/v1/endpoints runtime health & components.endpoints aggregation).
 #pragma once
 
+template <class T>
+inline auto require(T const& cond, std::source_location loc = std::source_location::current()) -> void {
+    if (!static_cast<bool>(cond)) { std::cerr << "FAIL " << loc.file_name() << ":" << loc.line() << "\n"; std::exit(1); }
+}
+
 namespace control_r2_b2_detail {
     struct MockHealthRuntime {
         bool ok = true;
@@ -50,10 +55,10 @@ namespace control_r2_b2_detail {
         health_ok.masque_server_ports = {8443};
         health_ok.masque_tun_healthy = {true};
         auto rows_stopped = cli::run_detail::build_endpoints_snapshot(cfg, health_ok);
-        assert(rows_stopped.size() == 3);
-        assert(rows_stopped[0].name == "ep-ts" && rows_stopped[0].state == "stopped");
-        assert(rows_stopped[1].name == "ep-msrv" && rows_stopped[1].state == "running");
-        assert(rows_stopped[2].name == "ep-msys" && rows_stopped[2].state == "running");
+        require(rows_stopped.size() == 3);
+        require(rows_stopped[0].name == "ep-ts" && rows_stopped[0].state == "stopped");
+        require(rows_stopped[1].name == "ep-msrv" && rows_stopped[1].state == "running");
+        require(rows_stopped[2].name == "ep-msys" && rows_stopped[2].state == "running");
 
         // 2) Per-endpoint MASQUE server & TUN degradation reflected in /v1/endpoints rows.
         cli::run_detail::EndpointRuntimeHealth health_bad{};
@@ -63,7 +68,7 @@ namespace control_r2_b2_detail {
         health_bad.masque_runtime_healthy = false;
         health_bad.tun_runtime_healthy = false;
         auto rows_bad = cli::run_detail::build_endpoints_snapshot(cfg, health_bad);
-        assert(rows_bad.size() == 3 && rows_bad[1].state == "degraded" && rows_bad[2].state == "degraded");
+        require(rows_bad.size() == 3 && rows_bad[1].state == "degraded" && rows_bad[2].state == "degraded");
 
         // 3) build_runtime_components derives components.endpoints from the exact same runtime health rows.
         logging::Runtime logs;
@@ -81,22 +86,22 @@ namespace control_r2_b2_detail {
         std::optional<config::Config> opt_masque = masque_only;
         auto comp_ok = cli::run_detail::build_runtime_components(
             listeners, opt_masque, dns_rt, udp_ok, hy2_ok, masque_ok, tuic_ok, tun_ok);
-        assert(comp_ok.endpoints.state == "running" && comp_ok.endpoints.healthy && comp_ok.endpoints.count == 2);
+        require(comp_ok.endpoints.state == "running" && comp_ok.endpoints.healthy && comp_ok.endpoints.count == 2);
 
         auto comp_msrv_bad = cli::run_detail::build_runtime_components(
             listeners, opt_masque, dns_rt, udp_ok, hy2_ok, masque_bad, tuic_ok, tun_ok);
-        assert(comp_msrv_bad.endpoints.state == "degraded" && !comp_msrv_bad.endpoints.healthy &&
+        require(comp_msrv_bad.endpoints.state == "degraded" && !comp_msrv_bad.endpoints.healthy &&
                comp_msrv_bad.endpoints.detail == "masque-server-failed");
 
         auto comp_mtun_bad = cli::run_detail::build_runtime_components(
             listeners, opt_masque, dns_rt, udp_ok, hy2_ok, masque_ok, tuic_ok, tun_bad);
-        assert(comp_mtun_bad.endpoints.state == "degraded" && !comp_mtun_bad.endpoints.healthy &&
+        require(comp_mtun_bad.endpoints.state == "degraded" && !comp_mtun_bad.endpoints.healthy &&
                comp_mtun_bad.endpoints.detail == "masque-tun-failed");
 
         std::optional<config::Config> opt_all = cfg;
         auto comp_ts_stopped = cli::run_detail::build_runtime_components(
             listeners, opt_all, dns_rt, udp_ok, hy2_ok, masque_ok, tuic_ok, tun_ok);
-        assert(comp_ts_stopped.endpoints.state == "degraded" && !comp_ts_stopped.endpoints.healthy &&
+        require(comp_ts_stopped.endpoints.state == "degraded" && !comp_ts_stopped.endpoints.healthy &&
                comp_ts_stopped.endpoints.detail == "tailscale-stopped");
         logs.shutdown();
     }

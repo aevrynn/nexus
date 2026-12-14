@@ -447,7 +447,8 @@ routing { final "v" }
 )kdl";
         check(!config::parse_kdl(kdl_bad), "reject tls-fragment min > max");
 
-        auto tmp_ca = std::filesystem::temp_directory_path() / "nexus_tls_ech_frag_ca.pem";
+        auto tmp_ca = std::filesystem::temp_directory_path() / std::format("nexus_tls_ech_frag_ca_{}_{}.pem",
+            std::chrono::steady_clock::now().time_since_epoch().count(), std::random_device{}());
         { std::ofstream f(tmp_ca, std::ios::binary); f << cert.cert_pem; }
         corosio::io_context rctx;
         relay::Server srv(rctx);

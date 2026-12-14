@@ -114,7 +114,8 @@ auto main() -> int {
     auto srv_pub = srv_x->public_key();
     if (!srv_pub) return 8;
 
-    auto tmp_dir = std::filesystem::temp_directory_path() / "nexus_reality_mldsa65_test";
+    auto tmp_dir = std::filesystem::temp_directory_path() / std::format("nexus_reality_mldsa65_test_{}_{}",
+        std::chrono::steady_clock::now().time_since_epoch().count(), std::random_device{}());
     std::error_code ec;
     std::filesystem::create_directories(tmp_dir, ec);
     struct Cleanup {
@@ -123,8 +124,10 @@ auto main() -> int {
     } cleanup{tmp_dir};
 
     auto x_file = tmp_dir / "x25519.key";
+    auto x_b64url_file = tmp_dir / "x25519_b64url.key";
     auto seed_file = tmp_dir / "mldsa65.seed";
     if (!write_private_temp(x_file, hex_encode(x_seed))) return 9;
+    if (!write_private_temp(x_b64url_file, encoding::encode_base64url(x_seed, false))) return 9;
     if (!write_private_temp(seed_file, encoding::encode_base64url(kp->seed.view(), false))) return 10;
 
     std::array<std::string, 1> names{"example.com"};
@@ -132,6 +135,10 @@ auto main() -> int {
     auto profile_pq = reality::ServerProfile::load(
         x_file.string(), {}, {}, names, short_ids, 60, seed_file.string());
     if (!profile_pq) return 11;
+    // Sing-box/Xray parity: Base64URL private key & default max_time_difference == 0 (no clock skew rejection).
+    auto profile_b64url = reality::ServerProfile::load(
+        x_b64url_file.string(), {}, {}, names, short_ids, 0, seed_file.string());
+    if (!profile_b64url) return 11;
     auto profile_plain = reality::ServerProfile::load(
         x_file.string(), {}, {}, names, short_ids, 60);
     if (!profile_plain) return 12;
@@ -149,7 +156,8 @@ auto main() -> int {
 
     auto run_pair = [&](reality::ServerProfile const& srv_profile,
                         std::shared_ptr<crypto::Mldsa65Public const> cli_verify,
-                        std::uint32_t ts) -> bool {
+                        std::uint32_t ts, std::uint32_t srv_ts = 0) -> bool {
+        if (srv_ts == 0) srv_ts = ts;
         std::array<std::string_view, 1> alpn{"h2"};
         std::array<std::uint16_t, 1> groups{0x001d};
         auto hello = tls::make_client_hello("example.com", alpn, groups);
@@ -160,7 +168,7 @@ auto main() -> int {
         auto init = cli->initial_record();
         if (!init || init->size() <= 5) return false;
         auto ch_raw = std::span(*init).subspan(5);
-        auto auth = reality::authenticate_server_hello(ch_raw, srv_profile.private_key(), srv_profile.policy(), ts);
+        auto auth = reality::authenticate_server_hello(ch_raw, srv_profile.private_key(), srv_profile.policy(), srv_ts);
         if (!auth) return false;
         auto srv = srv_profile.handshake(auth->key, now_ms, deadline_ms);
         if (!srv) return false;
@@ -169,6 +177,10 @@ auto main() -> int {
 
     // Case A: ML-DSA-65 server + matching ML-DSA-65 verify client -> MUST succeed.
     if (!run_pair(*profile_pq, verify_shared, ts_sec)) return 15;
+    // Case A2: Base64URL private key profile with max_time_difference == 0 allows large clock skew,
+    // while profile_pq (max_time_difference == 60) rejects the same skew.
+    if (!run_pair(*profile_b64url, verify_shared, ts_sec, ts_sec + 86400)) return 15;
+    if (run_pair(*profile_pq, verify_shared, ts_sec, ts_sec + 86400)) return 15;
     // Case B: ML-DSA-65 server + legacy client (no mldsa65-verify) -> MUST succeed (Xray compatibility).
     if (!run_pair(*profile_pq, nullptr, ts_sec + 1)) return 16;
     // Case C: ML-DSA-65 server + wrong ML-DSA-65 verify key -> MUST fail.

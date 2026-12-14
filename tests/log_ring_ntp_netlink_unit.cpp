@@ -23,7 +23,8 @@ namespace {
     }
 
     auto test_log_ring() -> void {
-        auto tmp = std::filesystem::temp_directory_path() / "nexus-log-ring-sink.log";
+        auto tmp = std::filesystem::temp_directory_path() / std::format("nexus-log-ring-sink-{}-{}.log",
+            std::chrono::steady_clock::now().time_since_epoch().count(), std::random_device{}());
         std::error_code ec;
         std::filesystem::remove(tmp, ec);
         logging::set_level(logging::Level::warn);
