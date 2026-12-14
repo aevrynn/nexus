@@ -7,19 +7,13 @@ module cli.tailscale_pkt_wait;
 import std;
 import capy;
 import corosio;
+import cli.posix_pipe;
 
 namespace cli::tailscale_endpoint {
     namespace io = ::corosio;
 
     namespace {
         using WaitTask = capy::task<capy::results<>>;
-
-        auto set_cloexec_nonblock(int fd) noexcept -> bool {
-            int fl = ::fcntl(fd, F_GETFD);
-            if (fl < 0 || ::fcntl(fd, F_SETFD, fl | FD_CLOEXEC) != 0) return false;
-            int status = ::fcntl(fd, F_GETFL);
-            return status >= 0 && ::fcntl(fd, F_SETFL, status | O_NONBLOCK) == 0;
-        }
 
         auto dup_cloexec(int fd) noexcept -> int {
             if (fd < 0) return -1;
@@ -43,10 +37,7 @@ namespace cli::tailscale_endpoint {
         std::lock_guard lk(wake_mu_);
         if (wake_desc_ || closed_.load(std::memory_order_acquire)) return;
         int pfds[2]{-1, -1};
-        if (::pipe(pfds) != 0) return;
-        if (!set_cloexec_nonblock(pfds[0]) || !set_cloexec_nonblock(pfds[1])) {
-            ::close(pfds[0]); ::close(pfds[1]); return;
-        }
+        if (!cli::create_nonblock_cloexec_pipe(pfds)) return;
         wake_rd_ = pfds[0]; wake_wr_ = pfds[1];
         wake_desc_.emplace(ctx);
         if (wake_desc_->assign(wake_rd_)) {

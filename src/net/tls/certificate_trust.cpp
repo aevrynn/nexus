@@ -354,4 +354,9 @@ namespace tls {
         -> std::expected<void, CertificateTrustError> {
         return verify_server_certificate_chain_impl(chain, trust_anchor_views(anchors), &anchors, kind, name, now, pins);
     }
+
+    auto load_trust_bundle(std::string_view path) -> std::expected<std::vector<std::vector<std::uint8_t>>, TrustBundleError> {
+        auto loaded = load_shared_trust_bundle(path);
+        return loaded ? std::expected<std::vector<std::vector<std::uint8_t>>, TrustBundleError>((*loaded)->certificates) : std::unexpected(loaded.error());
+    }
 }

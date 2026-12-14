@@ -29,13 +29,13 @@ sources = [
     "system_proxy.cppm", "service_manager.cppm", "ip_address.cppm", "ip_address.cpp",
     "stream_peer.cppm", "os_fs.cppm", "unique_fd.cppm",
     "network_state.cppm", "network_state_common.cpp", "network_selection.cppm",
-    "uring_buf_ring_disabled.cppm", "worker_affinity.cppm",
+    "uring_buf_ring_disabled.cppm", "worker_affinity.cppm", "udp_batch_common.cpp",
 ]
 
 [target.'cfg(not(os = "windows"))'.build]
 sources = [
     "os_fs_posix.cpp", "os_socket_posix.cpp", "socket_fast_io_posix.cpp",
-    "udp_batch_posix.cppm", "unix_socket.cppm", "unix_socket_posix.cpp",
+    "udp_batch_posix.cppm", "udp_batch_posix_common.cpp", "unix_socket.cppm", "unix_socket_posix.cpp",
     "unique_fd_posix.cpp", "service_manager_posix.cpp", "system_proxy_posix.cpp",
 ]
 

@@ -1,9 +1,9 @@
-export module cli.tun_disabled;
+export module cli.tun_enabled;
 import std;
 import config;
 import relay;
 
-export namespace cli::tun_disabled {
+export namespace cli::tun_enabled {
     class Runtime {
     public:
         auto resize(std::size_t) noexcept -> void {}
@@ -32,4 +32,8 @@ export namespace cli::tun_disabled {
         [[nodiscard]] auto drained() const noexcept -> bool { return true; }
         auto stop() noexcept -> void {}
     };
+
+    inline auto run_strict_tun_owner() -> int { return 2; }
+    [[nodiscard]] inline auto update_active_tun_route_sets(relay::Server const*, config::TunInbound const&)
+        -> std::expected<bool, std::string> { return false; }
 }

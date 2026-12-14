@@ -8,7 +8,6 @@ import cli.masque_disabled;
 import cli.tuic_enabled;
 import cli.tuic_disabled;
 import cli.tun_enabled;
-import cli.tun_disabled;
 namespace cli {
 #ifdef NEXUS_CLIENT_ONLY
 using SelectedUdpRuntime = cli::UdpRuntime;
@@ -30,11 +29,7 @@ using SelectedTuicRuntime = tuic_enabled::Runtime;
 #else
 using SelectedTuicRuntime = tuic_disabled::Runtime;
 #endif
-#ifdef NEXUS_ENABLE_TUN
 using SelectedTunRuntime = tun_enabled::Runtime;
-#else
-using SelectedTunRuntime = tun_disabled::Runtime;
-#endif
 }
 
 auto nexus_run(int argc, char** argv) -> int {

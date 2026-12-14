@@ -6,7 +6,6 @@ import cli.masque_disabled;
 import cli.tuic_enabled;
 import cli.tuic_disabled;
 import cli.tun_enabled;
-import cli.tun_disabled;
 namespace cli {
 #if defined(NEXUS_ENABLE_MASQUE) && !defined(NEXUS_CLIENT_ONLY)
 using SelectedMasqueRuntime=masque_enabled::Runtime;
@@ -23,11 +22,7 @@ using SelectedTuicRuntime=tuic_enabled::Runtime;
 #else
 using SelectedTuicRuntime=tuic_disabled::Runtime;
 #endif
-#ifdef NEXUS_ENABLE_TUN
 using SelectedTunRuntime=tun_enabled::Runtime;
-#else
-using SelectedTunRuntime=tun_disabled::Runtime;
-#endif
 }
 import cli.udp;
 

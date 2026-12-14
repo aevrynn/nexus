@@ -5,57 +5,22 @@ module;
 #include <unistd.h>
 
 module tls.certificate_trust;
-import containers.flat_hash_map;
 import crypto;
 import platform.ip_address;
 import platform.platform_defaults;
 import std;
+import tls.certificate_trust_cache;
 
 namespace tls {
     namespace {
-        struct StatKey {
-            std::uint64_t dev = 0, ino = 0, size = 0;
-            std::int64_t mtime_sec = 0, mtime_nsec = 0, ctime_sec = 0, ctime_nsec = 0;
-            auto operator<=>(StatKey const&) const = default;
-            auto operator==(StatKey const&) const -> bool = default;
-        };
-        struct StatKeyHash {
-            auto operator()(StatKey const& k) const noexcept -> std::size_t {
-                std::size_t h = std::hash<std::uint64_t>{}(k.dev);
-                auto mix = [&](std::uint64_t v) noexcept { h ^= std::hash<std::uint64_t>{}(v) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2); };
-                mix(k.ino); mix(k.size); mix(static_cast<std::uint64_t>(k.mtime_sec)); mix(static_cast<std::uint64_t>(k.mtime_nsec)); mix(static_cast<std::uint64_t>(k.ctime_sec)); mix(static_cast<std::uint64_t>(k.ctime_nsec));
-                return h;
-            }
-        };
-        struct DigestHash { auto operator()(std::array<std::uint8_t, 32> const& d) const noexcept -> std::size_t { std::size_t v = 0; std::memcpy(&v, d.data(), sizeof(v)); return v; } };
-        struct StatEntry { std::weak_ptr<TrustAnchors const> anchors; std::array<std::uint8_t, 32> sha256{}; bool had_duplicates = false; };
-        struct ContentEntry { std::weak_ptr<TrustAnchors const> anchors; bool had_duplicates = false; };
+        using detail::StatKey;
+        using detail::is_small_and_recent_sec;
         struct DirCacheStamp {
             std::string dir, rem_dir; StatKey dir_st{}, rem_st{}; bool has_dir = false, has_rem = false, has_recent = false;
             std::array<std::uint8_t, 32> entries_sha{};
             auto operator==(DirCacheStamp const&) const -> bool = default;
         };
-        struct TrustBundleCache {
-            static constexpr std::size_t kPinnedSlots = 4;
-            std::mutex mutex;
-            containers::FlatHashMap<StatKey, StatEntry, StatKeyHash> by_stat;
-            containers::FlatHashMap<std::array<std::uint8_t, 32>, ContentEntry, DigestHash> by_content;
-            std::array<SharedTrustAnchors, kPinnedSlots> recent_pins{};
-            SharedTrustAnchors os_system_pin;
-            DirCacheStamp os_dir_stamp{};
-            auto pin_recent(SharedTrustAnchors const& value) noexcept -> void {
-                if (!value) return;
-                std::size_t pos = kPinnedSlots - 1;
-                for (std::size_t i = 0; i < kPinnedSlots; ++i) if (recent_pins[i].get() == value.get()) { pos = i; break; }
-                for (std::size_t i = pos; i > 0; --i) recent_pins[i] = std::move(recent_pins[i - 1]);
-                recent_pins[0] = value;
-            }
-            auto prune_if_needed() -> void {
-                if (by_stat.size() > 64) containers::erase_if(by_stat, [](auto const& kv) { return kv.second.anchors.expired(); });
-                if (by_content.size() > 64) containers::erase_if(by_content, [](auto const& kv) { return kv.second.anchors.expired(); });
-            }
-        };
-        auto trust_cache() -> TrustBundleCache& { static TrustBundleCache cache; return cache; }
+        auto dir_cache_stamp() -> DirCacheStamp& { static DirCacheStamp stamp; return stamp; }
         auto read_regular_fd(int fd) -> std::expected<std::string, TrustBundleError> {
             constexpr std::size_t max_bytes = 4194304;
             std::string bytes; std::array<char, 8192> chunk{};
@@ -75,40 +40,15 @@ namespace tls {
             key.ctime_sec = static_cast<std::int64_t>(st.st_ctim.tv_sec); key.ctime_nsec = static_cast<std::int64_t>(st.st_ctim.tv_nsec);
             return key;
         }
-        auto is_small_and_recent(StatKey const& key, bool ignore_size = false) noexcept -> bool {
-            if (!ignore_size && key.size > 16384) return false;
-            auto now_sec = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-            auto diff = [](std::int64_t a, std::int64_t b) noexcept -> std::int64_t { return a >= b ? (a - b) : (b - a); };
-            return diff(now_sec, key.mtime_sec) <= 2 || diff(now_sec, key.ctime_sec) <= 2;
-        }
         auto load_shared_file(std::string_view path, bool skip_duplicates) -> std::expected<SharedTrustAnchors, TrustBundleError> {
             if (path.empty() || path.find('\0') != std::string_view::npos) return std::unexpected(TrustBundleError::invalid_input);
             std::string name(path); int fd = ::open(name.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
             if (fd < 0) return std::unexpected(TrustBundleError::io_error);
             struct Fd { int value; ~Fd() { ::close(value); } } guard{fd};
             struct stat st{}; if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) return std::unexpected(TrustBundleError::io_error);
-            auto const skey = stat_key_from(st); auto& cache = trust_cache();
-            SharedTrustAnchors stat_hit; std::array<std::uint8_t, 32> stat_sha256{}; bool stat_matched = false;
-            { std::lock_guard lock(cache.mutex);
-              if (auto it = cache.by_stat.find(skey); it != cache.by_stat.end())
-                  if (auto locked = it->second.anchors.lock(); locked && (!it->second.had_duplicates || skip_duplicates)) { stat_hit = std::move(locked); stat_sha256 = it->second.sha256; stat_matched = true; cache.pin_recent(stat_hit); } }
-            if (stat_matched && !is_small_and_recent(skey)) return stat_hit;
-            auto bytes = read_regular_fd(fd); if (!bytes) return std::unexpected(bytes.error());
-            auto digest = crypto::digest(crypto::Hash::sha256, std::span(reinterpret_cast<std::uint8_t const*>(bytes->data()), bytes->size()));
-            if (!digest || digest->size() != 32) return std::unexpected(TrustBundleError::io_error);
-            std::array<std::uint8_t, 32> sha256{}; std::ranges::copy(*digest, sha256.begin());
-            if (stat_matched && sha256 == stat_sha256) return stat_hit;
-            auto lookup_content = [&]() -> SharedTrustAnchors {
-                if (auto it = cache.by_content.find(sha256); it != cache.by_content.end())
-                    if (auto locked = it->second.anchors.lock(); locked && (!it->second.had_duplicates || skip_duplicates)) { cache.by_stat[skey] = StatEntry{locked, sha256, it->second.had_duplicates}; cache.pin_recent(locked); cache.prune_if_needed(); return locked; }
-                return {};
-            };
-            { std::lock_guard lock(cache.mutex); if (auto hit = lookup_content()) return hit; }
-            auto parsed = detail::parse_trust_bundle_raw(*bytes, skip_duplicates); if (!parsed) return std::unexpected(parsed.error());
-            auto created = make_shared_trust_anchors(std::move(parsed->certificates)); bool const had_dups = parsed->had_duplicates;
-            std::lock_guard lock(cache.mutex);
-            if (auto hit = lookup_content()) return hit;
-            cache.by_content[sha256] = ContentEntry{created, had_dups}; cache.by_stat[skey] = StatEntry{created, sha256, had_dups}; cache.pin_recent(created); cache.prune_if_needed(); return created;
+            auto const skey = stat_key_from(st);
+            return detail::load_cached_trust_file(detail::trust_bundle_cache(), skey, is_small_and_recent_sec(skey),
+                skip_duplicates, [&] { return read_regular_fd(fd); });
         }
         auto stat_dir_key(std::string_view dir, StatKey& out) noexcept -> bool { struct stat st{}; if (dir.empty() || ::stat(std::string(dir).c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) return false; out = stat_key_from(st); return true; }
         auto android_removed_certs_dir(std::string_view dir) -> std::string {
@@ -202,7 +142,7 @@ namespace tls {
                         ++n; struct stat fst{}; auto fp = it->path().string();
                         if (::stat(fp.c_str(), &fst) != 0) { st.has_recent = true; continue; }
                         if (!S_ISREG(fst.st_mode)) continue;
-                        auto sk = stat_key_from(fst); if (is_small_and_recent(sk, true)) st.has_recent = true;
+                        auto sk = stat_key_from(fst); if (is_small_and_recent_sec(sk, true)) st.has_recent = true;
                         items.push_back({tag, it->path().filename().string(), sk});
                     }
                     if (ec || n >= 2048) st.has_recent = true;
@@ -224,12 +164,13 @@ namespace tls {
             };
             auto try_dir = [&](std::string_view d) -> std::optional<SharedTrustAnchors> {
                 auto stamp = make_stamp(d); if (!stamp.has_dir) return std::nullopt;
-                auto& cache = trust_cache();
-                if (!stamp.has_recent && !is_small_and_recent(stamp.dir_st, true) && (!stamp.has_rem || !is_small_and_recent(stamp.rem_st, true))) {
-                    std::lock_guard lock(cache.mutex); if (cache.os_system_pin && cache.os_dir_stamp == stamp) return cache.os_system_pin;
+                auto& cache = detail::trust_bundle_cache();
+                auto& dir_stamp = dir_cache_stamp();
+                if (!stamp.has_recent && !is_small_and_recent_sec(stamp.dir_st, true) && (!stamp.has_rem || !is_small_and_recent_sec(stamp.rem_st, true))) {
+                    std::lock_guard lock(cache.mutex); if (cache.os_system_pin && dir_stamp == stamp) return cache.os_system_pin;
                 }
                 auto loaded = load_shared_cert_dir(stamp.dir, stamp.rem_dir); if (!loaded) return std::nullopt;
-                std::lock_guard lock(cache.mutex); cache.os_dir_stamp = std::move(stamp); cache.os_system_pin = *loaded; return cache.os_system_pin;
+                std::lock_guard lock(cache.mutex); dir_stamp = std::move(stamp); cache.os_system_pin = *loaded; return cache.os_system_pin;
             };
             if (char const* env_dir = std::getenv("SSL_CERT_DIR"); env_dir && env_dir[0] == '/') if (auto hit = try_dir(env_dir)) return *hit;
             for (std::string_view d : {"/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts"}) if (auto hit = try_dir(d)) return *hit;
@@ -248,11 +189,6 @@ namespace tls {
             if (auto loaded = load_dirs()) return loaded;
         }
         return std::unexpected(TrustBundleError::io_error);
-    }
-
-    auto load_trust_bundle(std::string_view path) -> std::expected<std::vector<std::vector<std::uint8_t>>, TrustBundleError> {
-        auto loaded = load_shared_trust_bundle(path);
-        return loaded ? std::expected<std::vector<std::vector<std::uint8_t>>, TrustBundleError>((*loaded)->certificates) : std::unexpected(loaded.error());
     }
 
     auto load_system_trust_bundle() -> std::expected<std::vector<std::vector<std::uint8_t>>, TrustBundleError> {
