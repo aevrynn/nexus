@@ -37,4 +37,4 @@ strip = true
 
 [targets.host-consumer]
 kind = "bin"
-main = "../../tests/proxy_host_embedding.cpp"
+main = "main.cpp"

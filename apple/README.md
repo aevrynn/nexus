@@ -29,7 +29,10 @@
 ## 在 macOS 上运行单测、构建与打包
 
 ```bash
-./scripts/build-apple.sh
+# 运行 Swift 6 单元测试并构建 Release 产物：
+(cd apple && swift test --parallel && swift build -c release)
+# 构建 iOS/macOS 嵌入式核心 XCFramework：
+./scripts/build-apple-xcframework.sh
 # 打包 macOS 发行包时自动生成 AppIcon.icns：
 ./scripts/package-macos-release.sh
 ```

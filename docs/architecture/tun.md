@@ -6,7 +6,7 @@ Nexus 自研用户态双栈 IPv4/IPv6 包层、TCP 状态机、UDP 映射桥接�
 
 CLI 与嵌入式调用共用 `relay.host` 的启动、轮询、排空及停止。宿主按登记顺序启动服务，失败时倒序停止所有已尝试的服务。同一个宿主实例只尝试启动一次，`stop()` 可重复调用。注册项借用的对象须存活到宿主停止。
 
-需要使用外部 TUN 时，先用 `LinuxTun::attach(fd, TunFdOwnership::borrow)` 取得关闭时自动释放的副本，或用 `adopt` 在成功后转移原描述符的所有权。描述符必须以读写、非阻塞模式提供无 PI 或 virtio 头的 TUN IP 包。同一个队列由一个数据泵驱动。嵌入方准备接口地址、路由和链路状态，再将设备移动给 `TunHost::start`。启动回滚和停机先排空数据泵，再关闭它持有的描述符。构建入口和完整调用见[独立消费者](../../mcpp/host-consumer/mcpp.toml)与[验证程序](../../tests/proxy_host_embedding.cpp)。
+需要使用外部 TUN 时，先用 `LinuxTun::attach(fd, TunFdOwnership::borrow)` 取得关闭时自动释放的副本，或用 `adopt` 在成功后转移原描述符的所有权。描述符必须以读写、非阻塞模式提供无 PI 或 virtio 头的 TUN IP 包。同一个队列由一个数据泵驱动。嵌入方准备接口地址、路由和链路状态，再将设备移动给 `TunHost::start`。启动回滚和停机先排空数据泵，再关闭它持有的描述符。构建入口和完整调用见[独立消费者](../../mcpp/host-consumer/mcpp.toml)与[验证程序](../../mcpp/host-consumer/main.cpp)。
 
 ## 核心组件与协议实现细节
 

@@ -88,6 +88,6 @@ export namespace boringssl {
 
 ## 4. 持续验收纪律
 
-1. **独立模块消费**：所有业务与测试消费者仅经命名模块导入所需表面，并由 `deps-tests` 与各子包单测验证跨 TU 类型身份、CPO 导出与协程帧对齐。
+1. **独立模块消费**：所有业务与测试消费者仅经命名模块导入所需表面，并由 `nexus-net-core-consumer` 与各子包单测验证跨 TU 类型身份、CPO 导出与协程帧对齐。
 2. **依赖与裁剪审计**：通过 `mcpp --locked` 与 `tests/mcpp_sidecar_isolation.py` 核验特性裁剪（例如未开启 `http2`/`quic` 时不链接对应库；全仓任何构建均不引入第三方 `libssl` 或系统 OpenSSL）。
 3. **增量重建回归**：接口或依赖补丁调整后运行 `python3 tests/mcpp_module_incremental.py` 验证模块增量重建与空构建；BMI 绑定具体工具链与编译配置，不跨编译器版本复用。

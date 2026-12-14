@@ -18,7 +18,7 @@
 
 - **来源**：[cppalliance/corosio](https://github.com/cppalliance/corosio)（`0.3.25`）与 [cppalliance/capy](https://github.com/cppalliance/capy)（`0.2.24`，零补丁）。
 - **职责**：提供跨平台 C++ 协程任务模型（`capy::task`、`capy::run_sync`/`sync_context`/`immediate`）、事件循环、定时器与异步网络原语（Linux 支持静态 `liburing 2.15.0` 的 `io_uring` 与 `epoll` 双后端，运行期默认自动探测 `io_uring -> epoll` 回退）。
-- **约束**：仅引入其 I/O 与协程核心，不引入任何第三方 TLS 适配层；配合精确模块导出补丁（见[上游问题与补丁边界](../development/upstream-issues.md)）。
+- **约束**：仅引入其 I/O 与协程核心，不引入任何第三方 TLS 适配层；`capy 0.2.24` 保持零本地补丁，`corosio 0.3.25` 仅保留 `io_uring` 并发 `wait_op_` 三槽拆分补丁（见[上游问题与补丁边界](../development/upstream-issues.md)）。
 
 ## 密码学原语：BoringSSL libcrypto 与独立辅助原语
 

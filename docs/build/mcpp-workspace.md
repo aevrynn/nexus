@@ -101,6 +101,6 @@ mcpp --offline --locked test -p tun-tests --target x86_64-linux-gnu --strict
 | 根包 `nexus`（`src/app/tools/`） | CLI（`nexus`）、Thin C ABI（`include/nexus/core_c_api.h`）与 HTTP/UDS 控制面 |
 | 基础叶子包（`containers` / `functional` / `utility` / `encoding`） | 固定容量容器、SBO 函数包装、安全擦除与编解码 |
 | 核心子包（`platform` / `crypto` / `policy` / `net-core` / `dns` / `dns-shared` / `tun` / `protocols` / `relay-runtime` / `udp-runtime` / `udp-shared` / `app-config` / `app-provider`） | 平台抽象、密码原语、规则/NXMM 引擎、纯异步网络框架、多视图 DNS 与 FakeIP、用户态 TUN、协议状态机、转发调度与 L3 端点、KDL 配置与订阅/Workspace 转换 |
-| 常规测试包（`nexus-fixtures` / `protocol-tests` / `dns-tests` / `tls-tests` / `http2-tests` / `tun-tests` / `platform` / `fuzz-tests` / `net-core-consumer`） | 独立单元测试集合（`tests/fixtures/mcpp.toml`）、协议编解码与全工作区 libFuzzer（`tests/fuzz/`）、DNS、TLS 1.3/1.2、HTTP/2、双栈 TUN、平台原语及 Layer 2 独立消费者回归 |
+| 常规测试包（`nexus-fixtures` / `protocol-tests` / `dns-tests` / `tls-tests` / `http2-tests` / `tun-tests` / `platform-tests` / `fuzz-tests` / `nexus-net-core-consumer`） | 独立单元测试集合（`tests/fixtures/mcpp.toml`）、协议编解码与全工作区 libFuzzer（`tests/fuzz/`）、DNS、TLS 1.3/1.2、HTTP/2、双栈 TUN、平台原语及 Layer 2 独立消费者回归 |
 
 **测试图隔离纪律**：独立单元测试夹具与全工作区 libFuzzer 目标均隔离在专用测试包中，绝不编入生产构建图；增量模块重建由 `python3 tests/mcpp_module_incremental.py` 持续回归。
