@@ -44,7 +44,7 @@ export namespace relay {
     }
 
     [[nodiscard]] inline auto effective_udp_timeout_ms(config::ListenOptions const& opt,
-        std::uint32_t fallback_ms = 60000) noexcept -> std::uint32_t {
+        std::uint32_t fallback_ms = 300000) noexcept -> std::uint32_t {
         return opt.udp_timeout_ms.value_or(fallback_ms);
     }
 

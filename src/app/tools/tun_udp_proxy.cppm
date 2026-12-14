@@ -20,7 +20,6 @@ import uot;
 export namespace cli::tun_enabled {
     struct TunUdpProxyOps {
         using Clock = std::chrono::steady_clock;
-        static constexpr std::size_t kMaxDirectUdpFlows = 4096;
         static constexpr std::size_t kMaxUdpReplies = 2048;
 
         template<class Impl>

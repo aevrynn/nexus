@@ -45,11 +45,13 @@ namespace config {
             auto allowed_v6 = [](std::array<std::uint8_t, 16> const& net, unsigned len) noexcept {
                 if (len > 96) return false;
                 if (len >= 7 && (net[0] & 0xfe) == 0xfc) return true;
+                if (len >= 48 && net[0] == 0x20 && net[1] == 0x01 && net[2] == 0x00 && net[3] == 0x02 && net[4] == 0 && net[5] == 0)
+                    return true;
                 return len >= 64 && net[0] == 0x01 &&
                     std::ranges::all_of(std::span(net).subspan(1, 7), [](std::uint8_t b) noexcept { return b == 0; });
             };
             if (!network || status != std::errc{} || finish != width.data() + width.size() || !allowed_v6(*network, length))
-                return error("fake-ip ipv6-pool must be a unique-local (fc00::/7, /7../96) or RFC 6666 discard (100::/64, /64../96) CIDR");
+                return error("fake-ip ipv6-pool must be a unique-local (fc00::/7), RFC 5180 benchmarking (2001:2::/48), or RFC 6666 discard (100::/64) CIDR");
             for (auto bit = length; bit < 128; ++bit)
                 if ((*network)[bit / 8] & (0x80u >> (bit % 8))) return error("fake-ip ipv6-pool has host bits");
             std::array<std::uint8_t, 12> high{};

@@ -34,7 +34,7 @@ pwsh -File scripts/build-core-pgo.ps1 -Profile release -Out target/windows-x64/n
 
 | 软件包 | 安装路径与内容 | Systemd 服务单元 | 是否拥有 `/usr/bin/nexus` |
 | --- | --- | --- | --- |
-| **`nexus`**（独立内核） | `/usr/bin/nexus`（全量静态 PGO 内核）、`/usr/include/nexus/core_c_api.h`、`/usr/lib/sysusers.d/nexus.conf`（静态 `User=nexus`）、Bash/Zsh/Fish 补全、文档 | **包含** `/usr/lib/systemd/system/nexus.service` 与 `nexus@.service` | **是** |
+| **`nexus`**（独立内核） | `/usr/bin/nexus`（全量静态 PGO 内核）、`/usr/include/nexus/core_c_api.h`、`/usr/lib/sysusers.d/nexus.conf`（静态 `User=nexus`）、`/usr/share/polkit-1/rules.d/50-nexus.rules`（`systemd-resolved` 授权）、Bash/Zsh/Fish 补全、文档 | **包含** `/usr/lib/systemd/system/nexus.service` 与 `nexus@.service` | **是** |
 | **`nexus-desktop`**（桌面 GUI） | `/usr/bin/nexus-desktop`、`/usr/lib/nexus-desktop/nexus`（私有 `--client-only` 静态 PGO 内核）、可选 `/usr/lib/nexus-desktop/libslint_cpp.so`、`/usr/share/applications/nexus-desktop.desktop`、`/usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg`、文档 | **严格不包含** | **否** |
 
 桌面资源固定维护于 [desktop/nexus-desktop.desktop](desktop/nexus-desktop.desktop) 与 [desktop/nexus-desktop.svg](desktop/nexus-desktop.svg)。
@@ -79,7 +79,7 @@ bash scripts/package-linux-arch.sh \
 
 ## 3. Linux `systemd` 单元与 OpenWrt `procd`
 
-- **systemd**：[systemd/nexus.service](systemd/nexus.service)（读取 `/etc/nexus/config.kdl`）、[systemd/nexus@.service](systemd/nexus@.service)（多实例隔离 `/etc/nexus/%i.kdl` 与 `StateDirectory`/`CacheDirectory`/`RuntimeDirectory`）及 [systemd/nexus-sysusers.conf](systemd/nexus-sysusers.conf)（安装至 `/usr/lib/sysusers.d/nexus.conf` 自动创建静态 `nexus` 系统用户，确保 `/etc/nexus/` 下 `0600` 凭据文件满足属主校验）。启用 `User=nexus`、`Group=nexus`、`CAP_NET_BIND_SERVICE`、`CAP_NET_ADMIN`、`ProtectSystem=strict` 与原生 `ExecStartPre`/`ExecReload` 配置预检。仅由 `nexus` 独立内核包与 Linux Core 压缩包分发。
+- **systemd**：[systemd/nexus.service](systemd/nexus.service)（读取 `/etc/nexus/config.kdl`）、[systemd/nexus@.service](systemd/nexus@.service)（多实例隔离 `/etc/nexus/%i.kdl` 与 `StateDirectory`/`CacheDirectory`/`RuntimeDirectory`）、[systemd/nexus-sysusers.conf](systemd/nexus-sysusers.conf)（安装至 `/usr/lib/sysusers.d/nexus.conf` 自动创建静态 `nexus` 系统用户，确保 `/etc/nexus/` 下 `0600` 凭据文件满足属主校验）及 [systemd/nexus.rules](systemd/nexus.rules)（安装至 `/usr/share/polkit-1/rules.d/50-nexus.rules` 授予 `nexus` 用户调用 `systemd-resolved` D-Bus 的权限）。启用 `User=nexus`、`Group=nexus`、`CAP_NET_BIND_SERVICE`、`CAP_NET_ADMIN`、`ProtectSystem=strict`、`ProtectKernelTunables=no`（保障 `strict-route`/`auto-redirect` 调整 `rp_filter`）、`ProtectKernelLogs=yes` 与原生 `ExecStartPre`/`ExecReload` 配置预检。仅由 `nexus` 独立内核包与 Linux Core 压缩包分发。
 - **OpenWrt**：[openwrt/nexus.init](openwrt/nexus.init)（`USE_PROCD=1`、`respawn 3600 5 5`、易失状态隔离至 `/tmp/nexus`）与 [openwrt/Makefile](openwrt/Makefile)（兼容 `.apk`/`.ipk`，推荐搭配静态 `musl` 内核）。
 - **压缩包组装**：[scripts/package-linux-release.sh](../scripts/package-linux-release.sh) 可分别产出 `nexus-<ver>-linux-<arch>.tar.gz`（含 systemd）与 `nexus-desktop-<ver>-linux-<arch>.tar.gz`（含 `lib/nexus-desktop/nexus`，无 systemd）。
 

@@ -154,7 +154,7 @@
 | `url-test` | 选用最低有效延迟的健康成员 | `tolerance-ms <ms>` + 共享探活参数 |
 | `load-balance` | 在健康成员间均衡分发新会话 | 共享探活参数 |
 
-共享字段：`member` / `members`（支持引用叶出站与可路由端点）、`use "<provider>"`、`display-name`；自动组探活参数支持 `probe-url`、`probe-mode "http"|"h2-ping"`、`probe-expected-status`、`probe-ca-file`、`probe-server-name`、`probe-interval-ms`（`500..3600000`）、`probe-timeout-ms`（`100..10000`）、`idle-timeout-ms`（`0..86400000`）、`probe-concurrency`（`1..1024`）。
+共享字段：`member` / `members`（支持引用叶出站与可路由端点）、`use "<provider>"`、`display-name`；自动组探活参数支持 `probe-url`、`probe-mode "http"|"h2-ping"`、`probe-expected-status`、`probe-ca-file`、`probe-server-name`、`probe-interval-ms`（`500..3600000`，默认 `180000` / `3m`）、`probe-timeout-ms`（`100..30000`，默认 `5000`）、`tolerance-ms`（`0..10000`，默认 `50`）、`idle-timeout-ms`（`0..86400000`，默认 `1800000` / `30m`）、`probe-concurrency`（`1..1024`）。
 
 ---
 
@@ -209,7 +209,7 @@
 
 - **默认、视图与监听**：`default "<server>"`（拨号默认解析器）、`final "<server>"`（规则兜底）、`view "<name>" final="<server>" { ... }`、`listen host="127.0.0.1" port=5353`。
 - **FakeIP（`dns-fakeip`）**：`fake-ip server="<upstream-server>" ipv4-pool="198.18.0.0/16" ipv6-pool="fc00::/18" ttl-seconds=60`（`server` 引用 `dns.servers` 中已声明的真实上游服务器，须配合 `listen` 启用；IPv4 前缀须在 `/16../30`，IPv6 须为 ULA `fc00::/7` 或 RFC 6666 `100::/64` 且前缀不长于 `/96`；接受 `AD`/`CD` 标志、下划线标签、`DO=1` 与入站 EDNS0 选项；省略 `ipv6-pool` 时对 `AAAA` 查询直接返回合成 `NOERROR/NODATA` 以防双栈客户端泄露或超时）。
-- **策略与缓存**：`strategy "prefer_ipv4"|"prefer_ipv6"|"ipv4_only"|"ipv6_only"`（双栈 `CoalescedDualResolver` 通过 `capy::when_all` 并发查询 `A`/`AAAA`）、`optimistic-cache-seconds`（`1..3600`）、`disable-cache #bool`、`edns #bool`（允许常见标准服务端 EDNS0 选项 `COOKIE=10`/`PADDING=12`/`EDE=15` 与 `DO=1` 并拒绝未知选项及错配 ECS；`hosts`/`mdns`/本地 `tailscale` 回显最小 OPT 记录；`hosts` 跳过合法带作用域的链路本地 IPv6 如 `fe80::1%lo0`；DoH 校验自动剥离 `Content-Type` 附加参数）、`cache-flush-interval-ms`（`1000..3600000`）、`reverse-mapping #bool`。（`independent-cache` 已彻底移除。）
+- **策略与缓存**：`strategy "prefer_ipv4"|"prefer_ipv6"|"ipv4_only"|"ipv6_only"`（双栈 `CoalescedDualResolver` 通过 `capy::when_all` 并发查询 `A`/`AAAA`，内部默认超时 `10s`）、`optimistic-cache-seconds`（`1..2592000` / 最长 30 天）、`disable-cache #bool`、`edns #bool`（允许常见标准服务端 EDNS0 选项 `COOKIE=10`/`PADDING=12`/`EDE=15` 与 `DO=1` 并拒绝未知选项及错配 ECS；`hosts`/`mdns`/本地 `tailscale` 回显最小 OPT 记录；`hosts` 跳过合法带作用域的链路本地 IPv6 如 `fe80::1%lo0`；DoH 校验自动剥离 `Content-Type` 附加参数）、`cache-flush-interval-ms`（`1000..3600000`）、`reverse-mapping #bool`。（`independent-cache` 已彻底移除。）
 - **DNS 规则（`dns.rules`）**：支持 `route`（简写 `to="<server>"`）、`reject`、`predefined`、`route-options`（`client-subnet`/`rewrite-ttl`/`timeout-ms`）、`evaluate` + `match-response=#true`（`dns-response`）、`race` / `speculative` 竞速与 `mode="logical"` 复合逻辑；规则谓词额外支持 **`dns-server-address`** 与 **`dns-search-domain`**。
 
 ---
@@ -225,7 +225,7 @@
 | **策略路由与 DNS** | `auto-route #true`、`strict-route #true`、`host-dns "resolved"`（Linux `systemd-resolved`，需 `tun-host-dns`）、`route-address`、`route-exclude`、`route-exclude-private #true`、`route-address-set`、`route-exclude-address-set`。 |
 | **Linux 原生重定向** | `auto-redirect #true`（要求 `auto-route #true` 且隐式启用 `strict-route`；使用专属 nftables 表）、`auto-redirect-input-mark` / `auto-redirect-output-mark` / `auto-redirect-reset-mark` / `auto-redirect-tproxy-mark` / `auto-redirect-tproxy-port`、`exclude-mptcp #true`。 |
 | **精细过滤** | `include-routing-mark` / `exclude-routing-mark`（支持 `mask=`）、`include-mac-address` / `exclude-mac-address`、`include-uid` / `exclude-uid`、`include-android-user`、`include-interface` / `exclude-interface`、`include-package` / `exclude-package`。 |
-| **L4 栈与 NAT** | `tcp-flows`（`1..65535`，默认 `4096`）、`tcp-buffer`（`4096..16MiB`）、`udp-idle-ms`（`1000..3600000`）、`socket-mark`、**`udp-mapping`** 与 **`udp-filtering`**（均为 `"endpoint-independent"` / `"address-dependent"` / `"address-port-dependent"`）、`dns-hijack-tcp #bool`、`udp-reply-fragment #bool`、`udp-reject "drop"\|"icmp"`、`multi-queue #bool`。 |
+| **L4 栈与 NAT** | `mtu`（`0` 或省略自动采用平台安全默认值：Linux/Android `9000`、macOS/iOS `4064`、Windows `1500`，或显式 `68..65535`）、`tcp-flows`（`1..65535`，默认 `4096`）、`tcp-buffer`（`4096..16MiB`）、`udp-idle-ms`（`1000..3600000`，默认 `300000` / `5m`）、`socket-mark`、**`udp-mapping`** 与 **`udp-filtering`**（均为 `"endpoint-independent"` / `"address-dependent"` / `"address-port-dependent"`）、`dns-hijack-tcp #bool`、`udp-reply-fragment #bool`、`udp-reject "drop"\|"icmp"`、`multi-queue #bool`。 |
 
 > **Linux 网关提示**：网关启用 `auto-redirect #true` 时，宿主机须自行开启 `net.ipv4.ip_forward=1`（及 IPv6 `forwarding=1`），Nexus 不会修改全局内核转发参数。
 

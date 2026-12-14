@@ -161,10 +161,10 @@ export namespace dns_shared {
             ~DirectLease() { if (owner_) owner_->release_direct(); }
         };
         FlightGroup(std::size_t flights, std::size_t waiters, std::chrono::milliseconds retry_delay = std::chrono::seconds(1))
-            : max_flights_(std::min<std::size_t>(flights, 256)), max_waiters_(std::min<std::size_t>(waiters, 4096)),
+            : max_flights_(std::max<std::size_t>(flights, 1)), max_waiters_(std::max<std::size_t>(waiters, 1)),
               backoff_(std::make_unique<Backoff[]>(max_flights_)),
               retry_delay_(std::clamp(retry_delay, std::chrono::milliseconds(1), std::chrono::milliseconds(30000))) {
-            active_.reserve(max_flights_);
+            active_.reserve(std::min<std::size_t>(max_flights_, 256));
         }
         FlightGroup(FlightGroup const&) = delete;
         ~FlightGroup() { if (!active_.empty() || waiters_ || direct_) std::terminate(); }

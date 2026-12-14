@@ -58,7 +58,7 @@ namespace platform {
         (void)::WSAIoctl(s, SIO_UDP_CONNRESET, &connreset, sizeof(connreset),
                          nullptr, 0, &returned, nullptr, nullptr);
         if (target_bytes == 0) return;
-        int val = static_cast<int>(std::min<std::size_t>(target_bytes, 4 * 1024 * 1024));
+        int val = static_cast<int>(std::min<std::size_t>(target_bytes, 8 * 1024 * 1024));
         (void)::setsockopt(s, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<char const*>(&val), sizeof(val));
         (void)::setsockopt(s, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<char const*>(&val), sizeof(val));
     }

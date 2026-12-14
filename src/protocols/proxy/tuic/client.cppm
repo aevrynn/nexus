@@ -146,7 +146,7 @@ export namespace tuic {
         };
 
     public:
-        using App = Application<ClientProfile::Tls, Hooks, 64, 262144>;
+        using App = Application<ClientProfile::Tls, Hooks, 0, 262144>;
         using Session = quic::DatagramSession<ClientProfile::Tls, App>;
 
     private:
@@ -292,7 +292,7 @@ export namespace tuic {
             }
             ngtcp2::ngtcp2_settings settings{};
             ngtcp2::ngtcp2_transport_params params{};
-            apply_tuic_quic_config(profile_.transport(), 64, 262144, settings, params);
+            apply_tuic_quic_config(profile_.transport(), App::initial_max_streams, 262144, settings, params);
             if (deadline!=Clock::time_point::max()) {
                 auto remaining=std::chrono::duration_cast<std::chrono::nanoseconds>(deadline-now).count();
                 settings.handshake_timeout=std::min(settings.handshake_timeout,static_cast<std::uint64_t>(remaining));

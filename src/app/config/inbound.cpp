@@ -425,8 +425,9 @@ namespace config {
                                 reality.short_ids.push_back(id);
                             } else return error("unsupported or duplicate inbound Reality field");
                         }
+                        if (reality.short_ids.empty()) reality.short_ids.push_back(std::array<std::uint8_t, 8>{});
                         if (reality.private_key_file.empty() || (reality.certificate_file.empty() != reality.signing_key_file.empty()) ||
-                            reality.fallback_host.empty() || reality.server_names.empty() || reality.short_ids.empty())
+                            reality.fallback_host.empty() || reality.server_names.empty())
                             return error("inbound Reality missing required fields");
                         vless.reality = std::move(reality);
                         continue;

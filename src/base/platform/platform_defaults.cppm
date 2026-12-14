@@ -33,6 +33,14 @@ export namespace platform {
         return 1500;
     }
 
+    [[nodiscard]] constexpr auto host_default_tun_mtu() noexcept -> std::uint16_t {
+        auto os = host_os_name();
+        if (os == "windows") return default_tun_mtu(TargetPlatform::windows_wintun);
+        if (os == "darwin") return default_tun_mtu(TargetPlatform::macos_native);
+        if (os == "android") return default_tun_mtu(TargetPlatform::android_vpn);
+        return default_tun_mtu(TargetPlatform::linux_native);
+    }
+
     [[nodiscard]] constexpr auto clamp_tun_mtu(TargetPlatform target, std::uint16_t requested) noexcept -> std::uint16_t {
         if (requested == 0) return default_tun_mtu(target);
         std::uint16_t clamped = requested < 1280 ? std::uint16_t{1280} : requested;

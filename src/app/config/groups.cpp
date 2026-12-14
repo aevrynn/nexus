@@ -215,7 +215,7 @@ namespace config {
                     return error("invalid outbound probe-interval-ms");
             } else if (can_probe && child.name == "probe-timeout-ms" && !timeout) {
                 timeout = integer(child);
-                if (!timeout || *timeout < 100 || *timeout > 10000)
+                if (!timeout || *timeout < 100 || *timeout > 30000)
                     return error("invalid outbound probe-timeout-ms");
             } else if (can_probe && child.name == "idle-timeout-ms" && !idle_timeout) {
                 idle_timeout = integer(child);

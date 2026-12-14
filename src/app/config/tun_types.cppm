@@ -39,7 +39,7 @@ export namespace config {
         bool host_dns_resolved = false;
         std::string host_dns_server;
         std::size_t tcp_flows = 4096, tcp_buffer = 262144;
-        std::uint32_t udp_idle_ms = 60000;
+        std::uint32_t udp_idle_ms = 300000;
         std::optional<std::uint32_t> socket_mark;
         UdpNatBehavior udp_mapping = UdpNatBehavior::endpoint_independent;
         UdpNatBehavior udp_filtering = UdpNatBehavior::address_port_dependent;

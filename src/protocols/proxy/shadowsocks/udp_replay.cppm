@@ -7,7 +7,7 @@ export namespace shadowsocks {
     // One owner serializes access. Each instance belongs to exactly one peer
     // session ID and direction. Packet IDs never wrap within a session.
     class UdpReplayWindow {
-        static constexpr std::size_t width_=1024;
+        static constexpr std::size_t width_=8192;
         std::bitset<width_> seen_;
         std::uint64_t highest_=0;
         bool initialized_=false;

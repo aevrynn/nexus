@@ -314,6 +314,7 @@ outbounds {
         probe-url "http://127.0.0.1:80/ping";
         probe-interval-ms 500;
         idle-timeout-ms 100;
+        tolerance-ms 0;
         probe-concurrency 4;
         interrupt-exist-connections #true;
     }

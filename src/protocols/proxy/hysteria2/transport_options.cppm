@@ -11,7 +11,7 @@ export namespace hysteria2 {
     using quic::PortRange;
 
     struct TransportOptions {
-        std::chrono::milliseconds handshake_timeout{10000}, idle_timeout{300000};
+        std::chrono::milliseconds handshake_timeout{10000}, idle_timeout{30000};
         std::size_t native_bytes = 8 * 1024 * 1024;
         bool udp = true;
         // Borrowed immutable secret; its owner must outlive the transport.

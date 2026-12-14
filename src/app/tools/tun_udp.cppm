@@ -295,8 +295,8 @@ export namespace cli::tun_enabled {
             }
             auto it = direct;
             if (it == direct_map.end()) {
-                if (direct_map.size() >= TunUdpProxyOps::kMaxDirectUdpFlows || TunUdpProxyOps::is_self_loop_udp(source, dial_ep, std::nullopt)) {
-                    if (TunUdpProxyOps::is_self_loop_udp(source, dial_ep, std::nullopt)) ++host.udp_self_loop_drops;
+                if (TunUdpProxyOps::is_self_loop_udp(source, dial_ep, std::nullopt)) {
+                    ++host.udp_self_loop_drops;
                     complete_all(false); return;
                 }
                 auto traffic = host.routing.track_traffic(relay::TrafficProtocol::tun_udp, relay::ConnectPath::direct, source, client_ep.port, true);

@@ -52,8 +52,8 @@ export namespace config {
         std::uint16_t mtu = 1420;
         UdpNatBehavior udp_mapping = UdpNatBehavior::endpoint_independent;
         UdpNatBehavior udp_filtering = UdpNatBehavior::address_port_dependent;
-        std::size_t udp_nat_max = 4096;
-        std::uint32_t udp_timeout_ms = 60000;
+        std::size_t udp_nat_max = 16384;
+        std::uint32_t udp_timeout_ms = 300000;
         bool on_demand = false;
         std::uint32_t idle_timeout_s = 120;
         std::string tag;

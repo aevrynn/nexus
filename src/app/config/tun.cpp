@@ -156,8 +156,8 @@ namespace config {
             } else if (child.name == "mtu") {
                 auto v = child.arguments.size() == 1 ? integer(child.arguments.front()) : std::nullopt;
                 if (mtu_seen || child.tag || !child.properties.empty() || !child.children.empty() ||
-                    !v || *v < 68 || *v > 65535)
-                    return error("TUN mtu must be 68..65535");
+                    !v || (*v != 0 && (*v < 68 || *v > 65535)))
+                    return error("TUN mtu must be 0 (auto) or 68..65535");
                 cfg.mtu = static_cast<std::uint16_t>(*v); mtu_seen = true;
             } else if (child.name=="auto-redirect") {
                 auto value=boolean(child);
@@ -346,6 +346,7 @@ namespace config {
             return error("TUN route-exclude requires an address in the same family");
         for (auto const& p : cfg.route_includes) if (!(p.contains(':') ? cfg.inet6_address : cfg.inet4_address))
             return error("TUN route-address requires an address in the same family");
+        if (!mtu_seen || cfg.mtu == 0) cfg.mtu = platform::host_default_tun_mtu();
         if (cfg.auto_route && !cfg.inet4_address && !cfg.inet6_address) return error("TUN auto-route requires inet4-address or inet6-address");
         if (cfg.inet6_address && cfg.mtu < 88) return error("TUN IPv6 mtu must be 88..65535");
         result.tun = std::move(cfg);

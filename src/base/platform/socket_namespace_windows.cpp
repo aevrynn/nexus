@@ -171,8 +171,8 @@ namespace platform {
         if (need_fallback && enabled) {
             tcp_keepalive ka{};
             ka.onoff = 1;
-            auto const idle_s = options.keepalive_idle_seconds.value_or(7200u);
-            auto const intvl_s = options.keepalive_interval_seconds.value_or(1u);
+            auto const idle_s = options.keepalive_idle_seconds.value_or(300u);
+            auto const intvl_s = options.keepalive_interval_seconds.value_or(75u);
             ka.keepalivetime = idle_s > (0xffffffffu / 1000u) ? 0xffffffffu : static_cast<ULONG>(idle_s * 1000u);
             ka.keepaliveinterval = intvl_s > (0xffffffffu / 1000u) ? 0xffffffffu : static_cast<ULONG>(intvl_s * 1000u);
             DWORD returned = 0;

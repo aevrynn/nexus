@@ -21,7 +21,7 @@ export namespace tuic {
 
     struct ClientTransportOptions {
         std::chrono::milliseconds handshake_timeout{10000};
-        std::chrono::milliseconds idle_timeout{60000};
+        std::chrono::milliseconds idle_timeout{30000};
         std::chrono::milliseconds heartbeat{10000};
         std::size_t native_bytes = 8 * 1024 * 1024;
         CongestionControl cc = CongestionControl::cubic;

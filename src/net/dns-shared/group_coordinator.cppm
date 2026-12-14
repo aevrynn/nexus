@@ -98,7 +98,7 @@ export namespace dns_shared {
         friend class ResponseCoordinatorQuery;
     public:
         ResponseCoordinatorOwner(corosio::io_context&,dns::ResponseCache&,Coordinator&,
-                                 std::chrono::milliseconds timeout=std::chrono::seconds(5));
+                                 std::chrono::milliseconds timeout=std::chrono::seconds(10));
         ~ResponseCoordinatorOwner();
         ResponseCoordinatorOwner(ResponseCoordinatorOwner const&)=delete;
         auto stop() noexcept -> void;
@@ -135,7 +135,7 @@ export namespace dns_shared {
         // All methods, completions and queries on this owner run on the same
         // serialized executor. The coordinator and cache outlive the owner.
         CoordinatorOwner(corosio::io_context&,GroupBinding&,Coordinator&,
-                         std::chrono::milliseconds timeout=std::chrono::seconds(5));
+                         std::chrono::milliseconds timeout=std::chrono::seconds(10));
         ~CoordinatorOwner();
         CoordinatorOwner(CoordinatorOwner const&)=delete;
         auto operator=(CoordinatorOwner const&) -> CoordinatorOwner& = delete;

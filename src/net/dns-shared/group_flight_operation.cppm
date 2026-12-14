@@ -118,7 +118,7 @@ export namespace dns_shared {
             group_.finish(flight);
         }
     public:
-        FlightOwner(io::io_context& context, Cache& cache, FlightGroup& group, std::chrono::milliseconds timeout = std::chrono::seconds(5))
+        FlightOwner(io::io_context& context, Cache& cache, FlightGroup& group, std::chrono::milliseconds timeout = std::chrono::seconds(10))
             : context_(context), cache_(cache), group_(group),
               network_timeout_(std::clamp(timeout, std::chrono::milliseconds(1), std::chrono::milliseconds(30000))) {}
         FlightOwner(FlightOwner const&) = delete;

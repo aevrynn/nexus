@@ -48,7 +48,7 @@ export namespace hysteria2 {
             quic::SessionHandle owner;
             capy::async_event& changed_event;
             UdpTransmitter transmitter;
-            UdpReceiver<Hooks,64,16,64> receiver;
+            UdpReceiver<Hooks,0,16,64> receiver;
             std::optional<UdpSessionHandle> sending;
             Hooks(Registry& r,quic::SessionHandle h,capy::async_event& event)
                 :registry(r),owner(h),changed_event(event),receiver(*this,false) {}
@@ -75,7 +75,7 @@ export namespace hysteria2 {
             }
         };
     public:
-        static constexpr std::size_t max_streams=64;
+        static constexpr std::size_t max_streams=0;
         static constexpr std::size_t default_window=262144;
         using ApplicationType=Application<ClientProfile::Tls,Hooks,max_streams,default_window>;
         using Session=quic::DatagramSession<ClientProfile::Tls,ApplicationType>;
@@ -230,6 +230,9 @@ export namespace hysteria2 {
                     std::chrono::duration_cast<std::chrono::nanoseconds>(deadline-now).count()));
             auto error=factory_.bundle->session.start(false,destination,source,peer,*settings,*parameters,factory_.bundle->memory.transport(),now);
             if (error || !port_.attach(*reserved,factory_.bundle->session)) return std::unexpected("cannot initialize Hysteria2 QUIC connection");
+            constexpr auto kKeepAliveNs = static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::seconds(10)).count());
+            ngtcp2_abi::ngtcp2_conn_set_keep_alive_timeout(factory_.bundle->session.transport().native(), kKeepAliveNs);
             if (!profile_.transport().port_ranges.empty()) {
                 std::vector<std::pair<std::uint16_t,std::uint16_t>> ranges;
                 ranges.reserve(profile_.transport().port_ranges.size());
