@@ -6,7 +6,6 @@ import coro.quitter;
 import proxy.v4;
 import socks5;
 import rules;
-import http.connect;
 import crypto;
 import shadowsocks.replay;
 import shadowsocks.identity;

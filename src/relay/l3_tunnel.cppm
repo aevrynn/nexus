@@ -7,6 +7,7 @@ import platform.linux_random;
 import capy;
 import corosio;
 import :types;
+import :relay_pool;
 import :tunnel_facade;
 import :route_interface;
 import :session_interface;
@@ -48,6 +49,7 @@ namespace relay::l3_detail {
     template<class Host>
     class L3Tunnel {
         Session& session_;
+        std::shared_ptr<void> owner_;
         std::shared_ptr<Host> host_;
         DnsSlot dns_;
         std::shared_ptr<L3Mux::TcpFlow> tcp_;
@@ -57,9 +59,14 @@ namespace relay::l3_detail {
         bool relay_local_ = true;
         bool canceled_ = false;
 
+        auto sync_host_control() -> void {
+            if constexpr (requires { host_->apply_ip_control(); }) host_->apply_ip_control();
+        }
+
     public:
-        L3Tunnel(Session& session, std::shared_ptr<Host> host, std::uint32_t, bool relay_local)
-            : session_(session), host_(std::move(host)), relay_local_(relay_local) {}
+        L3Tunnel(Session& session, std::shared_ptr<Host> host, std::uint32_t, bool relay_local,
+                 std::shared_ptr<void> owner = {})
+            : session_(session), owner_(std::move(owner)), host_(std::move(host)), relay_local_(relay_local) {}
 
         ~L3Tunnel() { cancel(); }
 
@@ -73,6 +80,7 @@ namespace relay::l3_detail {
         auto connect_until(io::endpoint dst, Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
             if (!co_await host_->ensure_started(session_, dns_, deadline))
                 co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
+            sync_host_control();
             record_host_physical_peer(session_, *host_);
             std::uint32_t iss = 0;
             if (!platform::secure_random(std::as_writable_bytes(std::span(&iss, 1)))) co_return TunnelConnectResult::failed;
@@ -93,7 +101,9 @@ namespace relay::l3_detail {
 
         auto send(std::span<std::uint8_t const> bytes) -> capy::task<bool> {
             if (canceled_ || session_.closed) co_return false;
+            sync_host_control();
             if (udp_) {
+                if (udp_->closed) co_return false;
                 auto f = net::parse_datagram({}, {}, bytes);
                 if (f.status != net::DatagramStatus::accepted || f.consumed != bytes.size()) co_return false;
                 if (f.destination.family != net::ProxyAddressFamily::ipv4 &&
@@ -195,11 +205,35 @@ namespace relay::l3_detail {
         auto connect_packets(Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
             if (!co_await host_->ensure_started(session_, dns_, deadline))
                 co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
+            sync_host_control();
             record_host_physical_peer(session_, *host_);
             udp_ = host_->mux.open_udp();
             co_return udp_ ? TunnelConnectResult::connected : TunnelConnectResult::failed;
         }
     };
+
+    template<class Host, class Profile, class MakeHost>
+    inline auto get_or_create_l3_host(Profile& profile, io::io_context& ctx, MakeHost&& make_host) -> std::shared_ptr<Host> {
+        return cached_worker_weak<Host>(profile.hosts_epoch, profile.mutex, &ctx, 0, [&]() {
+            std::erase_if(profile.retired, [&](auto const& e) {
+                return e.first == &ctx && (!e.second || (!e.second->loop_active && !e.second->connecting));
+            });
+            auto is_stopping = [&]() noexcept {
+                if constexpr (requires { profile.stopping; }) return profile.stopping.contains(&ctx);
+                else return profile.stopped_contexts.contains(&ctx);
+            };
+            if (auto it = profile.hosts.find(&ctx); it != profile.hosts.end() && it->second) {
+                if (!it->second->stopped) return std::pair{it->second, profile.hosts_epoch.load_locked()};
+                if (it->second->loop_active || it->second->connecting) profile.retired.emplace_back(&ctx, std::move(it->second));
+                profile.hosts.erase(it);
+                profile.hosts_epoch.bump();
+            }
+            if (is_stopping()) return std::pair{std::shared_ptr<Host>{}, profile.hosts_epoch.load_locked()};
+            auto h = make_host();
+            profile.hosts.insert_or_assign(&ctx, h);
+            return std::pair{std::move(h), profile.hosts_epoch.bump()};
+        }, [](Host const& h) noexcept { return !h.stopped; });
+    }
 
     template<class Profile>
     inline auto attach_l3_factory_lifecycle(TunnelFactory& factory, std::shared_ptr<Profile> const& profile) -> void {
@@ -215,6 +249,7 @@ namespace relay::l3_detail {
             } catch (...) {}
             if (auto it = profile->hosts.find(&ctx); it != profile->hosts.end() && it->second) it->second->stop();
             for (auto const& [c, h] : profile->retired) if (c == &ctx && h) h->stop();
+            if constexpr (requires { profile->hosts_epoch; }) profile->hosts_epoch.bump();
         };
         factory.reap_context = [profile](io::io_context& ctx) noexcept {
             if (!relay::network_change_reap_active()) return;
@@ -231,6 +266,7 @@ namespace relay::l3_detail {
                         try { profile->retired.emplace_back(&ctx, std::move(active)); } catch (...) {}
                     }
                 }
+                if constexpr (requires { profile->hosts_epoch; }) profile->hosts_epoch.bump();
             }
         };
         factory.quiesced_context = [profile](io::io_context& ctx) noexcept -> bool {
@@ -246,6 +282,7 @@ namespace relay::l3_detail {
             else profile->stopped_contexts.erase(&ctx);
             profile->hosts.erase(&ctx);
             std::erase_if(profile->retired, [&](auto const& e) { return e.first == &ctx; });
+            if constexpr (requires { profile->hosts_epoch; }) profile->hosts_epoch.bump();
         };
     }
 }

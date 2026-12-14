@@ -197,6 +197,7 @@ export namespace relay::raw_l3_detail {
                             self.profile_->hosts.erase(self.ctx_);
                             std::erase_if(self.profile_->retired, [&](auto const& e) { return e.first == self.ctx_; });
                         }
+                        if constexpr (requires { self.profile_->hosts_epoch; }) self.profile_->hosts_epoch.bump();
                     }
                     self.drained_.store(all_drained, std::memory_order_release);
                 }

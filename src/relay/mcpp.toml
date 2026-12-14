@@ -51,7 +51,7 @@ hy2-outbound = { implies = ["quic-ech", "protocols/hysteria2-client"], defines =
 shadowtls = { implies = ["protocols/shadowtls-runtime"], defines = ["NEXUS_ENABLE_SHADOWTLS"], sources = ["shadowtls.cpp", "shadowtls_inbound.cpp"] }
 tuic-outbound = { implies = ["quic-ech", "protocols/tuic-client", "protocols/stream-datagrams", "protocols/packet-stream-socket"], defines = ["NEXUS_ENABLE_TUIC"], sources = ["tuic.cpp"] }
 tuic = { implies = ["tuic-outbound", "protocols/tuic"], sources = ["tuic_inbound_hooks.cppm", "tuic_host.cppm", "tuic_inbound.cpp"] }
-masque-outbound = { implies = ["quic-ech", "l3-mux", "protocols/masque-client", "protocols/packet-stream-socket"], defines = ["NEXUS_ENABLE_MASQUE_OUTBOUND"], sources = ["endpoints/masque_ip_addresses.cppm", "endpoints/masque_common.cppm", "endpoints/masque_ip_tunnel.cppm", "endpoints/masque_outbound.cpp"] }
+masque-outbound = { implies = ["quic-ech", "l3-tunnel", "protocols/masque-client", "protocols/packet-stream-socket"], defines = ["NEXUS_ENABLE_MASQUE_OUTBOUND"], sources = ["endpoints/masque_ip_addresses.cppm", "endpoints/masque_common.cppm", "endpoints/masque_ip_tunnel.cppm", "endpoints/masque_outbound.cpp"] }
 quic-ech = { implies = ["net-core/tls"], sources = ["quic_ech.cppm", "quic_ech.cpp"] }
 transport-helpers = { implies = ["net-core/websocket", "net-core/grpc-tls"], sources = ["transport_helpers.cppm"] }
 grpc-pool = { implies = ["quic-ech", "net-core/grpc-tls"], sources = ["grpc_pool.cppm"] }
@@ -62,7 +62,7 @@ openvpn = { implies = ["l3-tunnel", "protocols/openvpn", "protocols/packet-strea
 openconnect = { implies = ["l3-tunnel", "protocols/openconnect"], defines = ["NEXUS_ENABLE_OPENCONNECT"], sources = ["endpoints/vpn_dns_registry.cppm", "endpoints/openconnect_otp.cppm", "endpoints/openconnect_dtls.cppm", "endpoints/openconnect_helpers.cppm", "endpoints/openconnect_outbound.cpp", "!endpoints/raw_l3_oc_disabled.cpp"] }
 host-dns = { sources = ["endpoints/host_dns_types.cppm", "endpoints/resolved_dns.cppm"] }
 ssh = { implies = ["protocols/ssh"], defines = ["NEXUS_ENABLE_SSH"], sources = ["ssh.cpp"] }
-naive-outbound = { implies = ["quic-ech", "protocols/naive-client"], defines = ["NEXUS_ENABLE_NAIVE"], sources = ["naive_outbound_h3.cppm", "naive_outbound_h2.cppm", "naive.cpp", "naive_inbound_disabled.cpp"] }
+naive-outbound = { implies = ["quic-ech", "protocols/naive-client"], defines = ["NEXUS_ENABLE_NAIVE"], sources = ["naive_outbound_common.cppm", "naive_outbound_h3.cppm", "naive_outbound_h2.cppm", "naive.cpp", "naive_inbound_disabled.cpp"] }
 naive = { implies = ["naive-outbound", "protocols/naive"], sources = ["naive_inbound_helpers.cppm", "http_modern_h1.cppm", "modern_h3_connect_udp.cppm", "modern_h3_inbound.cppm", "naive_inbound.cpp", "http_modern_inbound.cpp", "!naive_inbound_disabled.cpp"] }
 mesh-outbound = { implies = ["l3-tunnel", "protocols/wireguard"], sources = ["endpoints/mesh_outbound.cpp"] }
 dns-response = { implies = ["dns-group-core/dns-response", "app-config/dns-response"], defines = ["NEXUS_DNS_RESPONSE"], sources = ["dns_response_transport.cpp", "dns_response_program.cpp"] }
@@ -70,7 +70,6 @@ tproxy-udp = { implies = ["protocols/stream-datagrams"], defines = ["NEXUS_TPROX
 http-connect-tls = { implies = ["quic-ech", "net-core/tls"], sources = ["tcp_proxy_tls.cpp", "!tcp_proxy.cpp", "probe_h2_tls.cpp", "!probe_h2.cpp"] }
 request-standard = { sources = ["request_backend_default.cppm"] }
 fakeip = { implies = ["dns/fakeip"], defines = ["NEXUS_ENABLE_FAKEIP"], sources = ["request_backend_fakeip.cppm", "!request_backend_default.cppm"] }
-io-uring = ["net-core/io-uring", "platform/io-uring"]
 h2mux = { implies = ["net-core/h2mux"], defines = ["NEXUS_ENABLE_H2MUX"], sources = ["mux_h2_outbound.cpp"] }
 mux-inbound = { implies = ["protocols/stream-datagrams", "h2mux"], sources = ["mux_inbound.cppm"] }
 vless-outbound = { implies = ["quic-ech", "net-core/finalmask", "protocols/vless-client", "protocols/stream-datagrams"], defines = ["NEXUS_ENABLE_VLESS"], sources = ["vless_outbound_common.cppm", "vless.cpp", "vless_enc_outbound.cpp", "vless_inbound_disabled.cpp"] }
@@ -110,7 +109,7 @@ sources = [
     "dns_internal.cppm", "dns.cpp",
     "dial.cpp", "route_resolve.cpp", "redirect_tcp_dns.cpp", "route_resolve_udp.cpp", "tunnel_connect.cpp",
     "probe_h2_wire.cppm", "tcp_proxy_udp.cppm", "tcp_proxy_handshake.cppm", "tcp_proxy_impl.cppm",
-    "probe_h2.cpp", "tcp_proxy.cpp", "http_forward.cpp", "trojan_api.cpp", "anytls_api.cpp", "hysteria2_outbound_api.cpp", "snell_api.cpp", "shadowtls_api.cpp", "tuic_api.cpp", "endpoints/masque_outbound_api.cpp", "endpoints/wireguard_api.cpp", "ssh_api.cpp", "naive_api.cpp", "endpoints/openvpn_api.cpp", "endpoints/openconnect_api.cpp", "tor_api.cpp", "outbound_context.cpp", "mux_outbound_pool.cppm", "mux_outbound.cpp",
+    "probe_h2.cpp", "tcp_proxy.cpp", "http_forward.cpp", "outbound_api.cpp", "outbound_context.cpp", "mux_outbound_pool.cppm", "mux_outbound.cpp",
     "endpoints/raw_l3_host.cppm", "endpoints/raw_l3_wg_disabled.cpp", "endpoints/raw_l3_ovpn_disabled.cpp", "endpoints/raw_l3_oc_disabled.cpp",
 ]
 

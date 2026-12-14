@@ -12,15 +12,11 @@ import quic.transport_options;
 import net.datagram_frame;
 import net.packet_stream_socket;
 import net.unified_datagram;
-import net.stream_relay;
-import packet;
-import tcp.send;
-import tcp.receive;
 import capy;
 import corosio;
 import relay.l3_mux;
-import relay.masque_ip_addresses;
 import :quic_ech;
+import :l3_tunnel;
 import :masque_common;
 import :masque_ip_tunnel;
 
@@ -370,7 +366,8 @@ namespace relay {
             [profile](Session& s, io::io_context& ctx, bool relay_local, TcpSocketOptions const* direct) -> pro::proxy<TunnelFacade> {
                 auto const& binding = direct ? direct->binding : profile->options.binding;
                 if (profile->ip.enabled)
-                    return pro::make_proxy<TunnelFacade, MasqueIpTunnel>(s, profile, profile->get_host(ctx, binding), relay_local);
+                    return pro::make_proxy<TunnelFacade, l3_detail::L3Tunnel<MasqueIpHost>>(
+                        s, profile->get_host(ctx, binding), profile->timeout, relay_local, profile);
                 return pro::make_proxy<TunnelFacade, MasqueTunnel>(s, ctx, *profile, binding);
             },
             timeout_ms, {}, std::nullopt, options.configured()};
@@ -423,8 +420,8 @@ namespace relay {
         factory.through = [profile](Session& session, io::io_context& context, TunnelFactory const& lower,
                                     bool relay_local) -> pro::proxy<TunnelFacade> {
             if (profile->ip.enabled)
-                return pro::make_proxy<TunnelFacade, MasqueIpTunnel>(session, profile,
-                    profile->get_host(context, {}, &lower), relay_local);
+                return pro::make_proxy<TunnelFacade, l3_detail::L3Tunnel<MasqueIpHost>>(
+                    session, profile->get_host(context, {}, &lower), profile->timeout, relay_local, profile);
             return pro::make_proxy<TunnelFacade, MasqueTunnel>(session, context, *profile, platform::SocketBinding{}, &lower);
         };
         auto visit_hosts = [](MasqueOutProfile& owner, io::io_context& ctx, auto&& visit) {

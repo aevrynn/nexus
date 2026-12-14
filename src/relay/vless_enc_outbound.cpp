@@ -4,7 +4,6 @@ import std;
 import capy;
 import corosio;
 import coro.quitter;
-import config;
 import vless;
 import vless.client_profile;
 import vless.corosio_client;

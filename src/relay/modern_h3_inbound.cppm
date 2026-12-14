@@ -18,8 +18,6 @@ import platform.socket_options;
 import platform.udp_batch;
 import quic.transport_options;
 import quic.h3_datagram_session;
-import rules;
-import socks5;
 import relay.stream_relay;
 import nghttp3;
 import ngtcp2;

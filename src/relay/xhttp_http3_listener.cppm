@@ -12,7 +12,6 @@ import quic.native_memory;
 import quic.retry_admission;
 import quic.retry_token;
 import quic.tls_server;
-import rules;
 import tls.server_credential;
 import ngtcp2;
 import capy;

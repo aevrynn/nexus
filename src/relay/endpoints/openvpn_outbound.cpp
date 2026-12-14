@@ -429,6 +429,7 @@ namespace relay {
             std::optional<openvpn::TlsCryptV2ClientKey> v2_key;
             std::uint64_t dns_config_gen = 0;
             std::atomic<std::size_t> remote_cursor{0};
+            WorkerEpoch hosts_epoch{};
             std::mutex mutex;
             containers::FlatHashMap<io::io_context*, std::shared_ptr<OpenVpnHost>> hosts;
             std::vector<std::pair<io::io_context*, std::shared_ptr<OpenVpnHost>>> retired;
@@ -446,20 +447,9 @@ namespace relay {
 
             auto get_host(io::io_context& ctx, platform::SocketBinding const& binding, TunnelFactory const* via)
                 -> std::shared_ptr<OpenVpnHost> {
-                std::lock_guard lock(mutex);
-                std::erase_if(retired, [&](auto const& e) {
-                    return e.first == &ctx && (!e.second || (!e.second->loop_active && !e.second->connecting));
+                return l3_detail::get_or_create_l3_host<OpenVpnHost>(*this, ctx, [&] {
+                    return std::make_shared<OpenVpnHost>(ctx, cfg, tls, password, static_key, v2_key, binding, via, &remote_cursor, dns_config_gen);
                 });
-                if (stopped_contexts.contains(&ctx)) return nullptr;
-                auto it = hosts.find(&ctx);
-                if (it != hosts.end() && it->second) {
-                    if (!it->second->stopped) return it->second;
-                    if (it->second->loop_active || it->second->connecting) retired.emplace_back(&ctx, std::move(it->second));
-                    hosts.erase(it);
-                }
-                auto h = std::make_shared<OpenVpnHost>(ctx, cfg, tls, password, static_key, v2_key, binding, via, &remote_cursor, dns_config_gen);
-                hosts[&ctx] = h;
-                return h;
             }
         };
 

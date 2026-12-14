@@ -40,7 +40,6 @@ platform = { path = "../base/platform" }
 capy-corosio = { path = "../../3rdparty/mcpp-corosio" }
 
 [features]
-io-uring = ["net-core/io-uring"]
 packet-stream-socket = { implies = ["net-core/unified-datagram"], sources = ["../net/socket/packet_stream_socket.cppm"] }
 stream-datagrams = { implies = ["net-core/stream-datagram-base"], sources = ["../net/socket/stream_datagrams.cppm"] }
 ntp = { sources = ["service/ntp/sntp.cppm", "service/ntp/sntp.cpp", "service/ntp/sntp_posix.cpp", "service/ntp/sntp_windows.cpp"] }

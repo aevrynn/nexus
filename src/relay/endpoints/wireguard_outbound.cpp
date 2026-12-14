@@ -6,13 +6,7 @@ import config;
 import crypto;
 import encoding.base64_key;
 import rulefile;
-import packet;
-import tcp.send;
-import tcp.receive;
 import net.udp_socket;
-import net.datagram_frame;
-import net.packet_stream_socket;
-import net.stream_relay;
 import platform.ip_address;
 import platform.socket_options;
 import wireguard;
@@ -330,6 +324,7 @@ namespace relay {
                 }
             };
 
+            WorkerEpoch hosts_epoch{};
             std::mutex mutex;
             containers::FlatHashMap<io::io_context*, std::shared_ptr<Host>> hosts;
             std::vector<std::pair<io::io_context*, std::shared_ptr<Host>>> retired;
@@ -338,19 +333,9 @@ namespace relay {
             ~WgProfile() { private_key.clear(); }
 
             auto get_host(io::io_context& ctx, platform::SocketBinding const& binding, TunnelFactory const* via) -> std::shared_ptr<Host> {
-                std::lock_guard lock(mutex);
-                std::erase_if(retired, [&](auto const& e) {
-                    return e.first == &ctx && (!e.second || (!e.second->loop_active && !e.second->connecting));
+                return l3_detail::get_or_create_l3_host<Host>(*this, ctx, [&] {
+                    return std::make_shared<Host>(ctx, *this, binding, via);
                 });
-                if (auto it = hosts.find(&ctx); it != hosts.end() && it->second) {
-                    if (!it->second->stopped) return it->second;
-                    if (it->second->loop_active || it->second->connecting) retired.emplace_back(&ctx, std::move(it->second));
-                    hosts.erase(it);
-                }
-                if (stopping.contains(&ctx)) return nullptr;
-                auto h = std::make_shared<Host>(ctx, *this, binding, via);
-                hosts.emplace(&ctx, h);
-                return h;
             }
         };
 

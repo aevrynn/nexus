@@ -1,7 +1,6 @@
 module relay:naive_outbound_h3;
 import std;
 import proxy.v4;
-import crypto;
 import naive.h3_connect;
 import naive.h3_client;
 import quic.http3_client_profile;
@@ -12,7 +11,6 @@ import net.packet_stream_socket;
 import net.unified_datagram;
 import net.stream_relay;
 import net.datagram_frame;
-import platform.ip_address;
 import platform.socket_options;
 import capy;
 import corosio;
@@ -24,6 +22,7 @@ import :route_interface;
 import :session_interface;
 import :internal_decls;
 import :quic_ech;
+import :naive_outbound_common;
 
 namespace relay::naive_out_detail {
     struct NaiveQuicDetour {
@@ -118,54 +117,24 @@ namespace relay::naive_out_detail {
         }
     };
 
-    struct H3Worker {
+    struct H3Worker : NaivePoolBase<naive::OwnedH3ConnectClient<UnifiedH3Connector>> {
         using Conn = naive::OwnedH3ConnectClient<UnifiedH3Connector>;
-        using Pool = net::ConnectionPool<Conn, true>;
+        using Base = NaivePoolBase<Conn>;
+        using Pool = typename Base::Pool;
 
-        OutboundContext environment; std::string host; std::uint16_t port;
+        std::string host; std::uint16_t port;
         std::optional<std::size_t> bootstrap;
         quic::Http3ClientProfile const& client_profile;
         quic_ech::Profile const& ech;
         TcpSocketOptions options; TunnelFactory const* detour; bool enable_datagrams;
-        Pool pool;
-        capy::async_mutex starting; capy::async_event stop_ev_;
-        Conn* starting_conn = nullptr;
         std::size_t retiring_ = 0;
-        bool stopped = false, reaper_active_ = false;
 
         H3Worker(OutboundContext const& env, std::string h, std::uint16_t p,
                  std::optional<std::size_t> bs, quic::Http3ClientProfile const& mp, quic_ech::Profile const& e,
                  TcpSocketOptions opts, TunnelFactory const* lower, std::size_t max_sessions, bool dgram)
-            : environment(env), host(std::move(h)), port(p), bootstrap(bs),
-              client_profile(mp), ech(e), options(std::move(opts)), detour(lower), enable_datagrams(dgram),
-              pool(net::PoolOptions{.max_sessions = max_sessions, .min_idle = 0,
-                                    .idle_timeout = std::chrono::seconds(120), .max_leases = std::size_t{0}}) {}
+            : Base(env, max_sessions), host(std::move(h)), port(p), bootstrap(bs),
+              client_profile(mp), ech(e), options(std::move(opts)), detour(lower), enable_datagrams(dgram) {}
 
-        auto reap_loop() -> capy::task<> {
-            struct Done { bool& flag; ~Done() { flag = false; } } done{reaper_active_};
-            while (!stopped) {
-                stop_ev_.clear();
-                if (stopped) break;
-                auto [ec] = co_await corosio::timeout(stop_ev_.wait(), Clock::now() + std::chrono::seconds(10));
-                if (stopped || ec != capy::cond::timeout) break;
-                pool.reap(Clock::now());
-            }
-        }
-
-        auto start_reaper() -> void {
-            if (stopped || reaper_active_) return;
-            reaper_active_ = true;
-            capy::run_async(environment.context.get_executor(), [] {}, [this](std::exception_ptr) noexcept {
-                reaper_active_ = false;
-            })(reap_loop());
-        }
-
-        auto stop() noexcept -> void {
-            stopped = true;
-            stop_ev_.set();
-            if (auto* active = starting_conn) active->stop();
-            pool.stop();
-        }
         auto retire_conn(std::unique_ptr<Conn> conn) noexcept -> void {
             ++retiring_;
             Conn::retire(std::move(conn), [](void* p) noexcept { --static_cast<H3Worker*>(p)->retiring_; }, this);
@@ -181,41 +150,28 @@ namespace relay::naive_out_detail {
 
         auto acquire(std::stop_source& caller_stop, Clock::time_point deadline, bool allow_reuse = true,
             std::uint64_t exclude_seq = 0) -> capy::task<AcquireResult> {
-            if (stopped || caller_stop.stop_requested()) co_return AcquireResult{.error = TunnelConnectResult::failed};
-            if (Clock::now() >= deadline) co_return AcquireResult{.error = TunnelConnectResult::timeout};
-            pool.reap(Clock::now());
-            if (allow_reuse) {
-                if (auto reused = pool.acquire(exclude_seq)) co_return AcquireResult{.lease = std::move(*reused), .reused = true};
-            }
-            auto wait = corosio::timeout(starting.scoped_lock(), deadline);
-            auto [lock_ec, lock] = co_await net::OperationToken(std::move(wait), caller_stop);
-            if (lock_ec || caller_stop.stop_requested() || stopped || Clock::now() >= deadline)
-                co_return AcquireResult{.error = Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed};
-            if (allow_reuse) {
-                if (auto reused = pool.acquire(exclude_seq)) co_return AcquireResult{.lease = std::move(*reused), .reused = true};
-            }
-            pool.reap(Clock::now());
-            auto slot = pool.reserve();
-            if (!slot) co_return AcquireResult{.error = TunnelConnectResult::failed};
-            auto conn = std::make_unique<Conn>(client_profile, enable_datagrams, environment.context,
-                environment, host, port, bootstrap, options, detour, ech);
-            struct Reg {
-                H3Worker& w; std::unique_ptr<Conn>& conn;
-                Reg(H3Worker& owner, std::unique_ptr<Conn>& c) noexcept : w(owner), conn(c) { w.starting_conn = c.get(); }
-                ~Reg() { w.starting_conn = nullptr; if (conn) w.retire_conn(std::move(conn)); }
-            } reg(*this, conn);
-            typename Conn::StartResult started;
-            {
-                std::stop_callback cb(caller_stop.get_token(), [p = conn.get()]() noexcept { p->stop(); });
-                started = co_await conn->start(environment.context, deadline);
-            }
-            if (started != Conn::StartResult::connected || caller_stop.stop_requested() || stopped) {
-                co_return AcquireResult{.error = started == Conn::StartResult::timeout || Clock::now() >= deadline
-                    ? TunnelConnectResult::timeout : TunnelConnectResult::failed};
-            }
-            auto lease = slot->commit(std::move(conn));
-            if (!lease) co_return AcquireResult{.error = TunnelConnectResult::failed};
-            co_return AcquireResult{.lease = std::move(*lease), .reused = false};
+            co_return co_await acquire_pooled_connection<AcquireResult>(*this, caller_stop, deadline, allow_reuse, exclude_seq,
+                [&](auto& slot) -> capy::task<AcquireResult> {
+                    auto conn = std::make_unique<Conn>(client_profile, enable_datagrams, environment.context,
+                        environment, host, port, bootstrap, options, detour, ech);
+                    struct Reg {
+                        H3Worker& w; std::unique_ptr<Conn>& conn;
+                        Reg(H3Worker& owner, std::unique_ptr<Conn>& c) noexcept : w(owner), conn(c) { w.starting_conn = c.get(); }
+                        ~Reg() { w.starting_conn = nullptr; if (conn) w.retire_conn(std::move(conn)); }
+                    } reg(*this, conn);
+                    typename Conn::StartResult started;
+                    {
+                        std::stop_callback cb(caller_stop.get_token(), [p = conn.get()]() noexcept { p->stop(); });
+                        started = co_await conn->start(environment.context, deadline);
+                    }
+                    if (started != Conn::StartResult::connected || caller_stop.stop_requested() || stopped) {
+                        co_return AcquireResult{.error = started == Conn::StartResult::timeout || Clock::now() >= deadline
+                            ? TunnelConnectResult::timeout : TunnelConnectResult::failed};
+                    }
+                    auto lease = slot.commit(std::move(conn));
+                    if (!lease) co_return AcquireResult{.error = TunnelConnectResult::failed};
+                    co_return AcquireResult{.lease = std::move(*lease), .reused = false};
+                });
         }
     };
 
@@ -246,24 +202,8 @@ namespace relay::naive_out_detail {
               timeout_ms(tms), max_sessions(ms), options(std::move(opts)),
               client_profile(std::move(cp)), ech(std::move(ech_in)) {}
 
-        ~H3Profile() {
-            if (!auth_header.empty())
-                crypto::cleanse(std::span<std::uint8_t>(reinterpret_cast<std::uint8_t*>(auth_header.data()), auth_header.size()));
-        }
+        ~H3Profile() { cleanse_secret(auth_header); }
     };
-
-    inline auto format_authority(corosio::endpoint const& ep) -> std::string {
-        return ep.is_v6()
-            ? "[" + ep.address().to_v6().to_string() + "]:" + std::to_string(ep.port())
-            : ep.address().to_v4().to_string() + ":" + std::to_string(ep.port());
-    }
-
-    inline auto format_domain_authority(std::string_view host, std::uint16_t port) -> std::string {
-        auto ip = platform::parse_ip_address(host);
-        if (ip && ip->size == 16 && !host.starts_with('['))
-            return "[" + std::string(host) + "]:" + std::to_string(port);
-        return std::string(host) + ":" + std::to_string(port);
-    }
 
     class H3Tunnel {
         using Worker = H3Worker;
@@ -287,30 +227,8 @@ namespace relay::naive_out_detail {
         capy::async_event udp_opened_event_;
 
         auto connect_auth(std::string authority, Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
-            if (ready_ || canceled_ || session_.closed) co_return TunnelConnectResult::failed;
-            std::uint64_t skip_seq = 0;
-            for (int attempt = 0; attempt < 2; ++attempt) {
-                auto res = co_await worker_.acquire(stop_, deadline, true, skip_seq);
-                if (!res.lease) co_return res.error;
-                lease_.emplace(std::move(*res.lease));
-                auto open_dl = (attempt == 0 && res.reused) ? std::min(deadline, Clock::now() + std::chrono::seconds(3)) : deadline;
-                auto open_op = lease_->connection().open_connect(
-                    authority, profile_.auth_header, profile_.extra_headers, profile_.padding, open_dl);
-                auto st = co_await net::OperationToken(std::move(open_op), stop_);
-                if (st && !canceled_ && !session_.closed) { stream_ = std::move(*st); ready_ = true; co_return TunnelConnectResult::connected; }
-                if (st) (*st)->release();
-                bool const retry = !st && attempt == 0 && res.reused &&
-                    (!lease_->connection().usable() || Clock::now() >= open_dl) && !canceled_ && !session_.closed && Clock::now() < deadline;
-                skip_seq = 0;
-                if (retry) {
-                    if (!lease_->connection().usable() || lease_->connection().leased_count() <= 1) lease_->connection().stop();
-                    else skip_seq = lease_->sequence();
-                }
-                lease_.reset();
-                if (retry) continue;
-                co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
-            }
-            co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
+            co_return co_await connect_auth_pooled(worker_, profile_, session_, stop_, canceled_, ready_, lease_, stream_,
+                authority, deadline, [](auto) {});
         }
 
     public:

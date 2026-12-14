@@ -15,7 +15,6 @@ import net.udp_direct;
 import net.udp_route;
 import net.udp_socket;
 import quic.cid_registry;
-import rules;
 import ngtcp2;
 import capy;
 import corosio;

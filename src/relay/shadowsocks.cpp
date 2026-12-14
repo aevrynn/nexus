@@ -14,7 +14,6 @@ import net.unified_datagram;
 import net.datagram_frame;
 import capy;
 import shadowsocks.corosio_relay;
-import net.stream_relay;
 import net.tcp_connect;
 import net.tcp_fast_open_stream;
 import uot;
