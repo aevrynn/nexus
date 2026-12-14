@@ -163,6 +163,17 @@ export namespace wireguard::routing {
             if (!valid(peer)) return std::unexpected(RouteError::stale_peer);
             erase_slot(peer.slot); peers_[peer.slot].live=false; return {};
         }
+        // Transfers only routes currently owned by old_peer to new_peer without disturbing prefixes owned by other peers.
+        [[nodiscard]] auto rebind_peer(PeerHandle old_peer,PeerHandle new_peer) noexcept -> std::expected<void,RouteError> {
+            if (!valid(old_peer)) return std::unexpected(RouteError::stale_peer);
+            if (old_peer==new_peer) return {};
+            auto activated=activate(new_peer);
+            if (!activated) return activated;
+            for (std::size_t i=0;i<v4_count_;++i) if (v4_[i].peer()==old_peer) { v4_[i].slot=new_peer.slot; v4_[i].generation=new_peer.generation; }
+            for (std::size_t i=0;i<v6_count_;++i) if (v6_[i].peer()==old_peer) { v6_[i].slot=new_peer.slot; v6_[i].generation=new_peer.generation; }
+            peers_[old_peer.slot].live=false;
+            return {};
+        }
         [[nodiscard]] auto assign(PeerHandle peer,Prefix const& prefix) noexcept -> std::expected<void,RouteError> {
             if (!valid(peer)) return std::unexpected(RouteError::stale_peer);
             if (!valid_prefix(prefix)) return std::unexpected(RouteError::invalid_prefix);

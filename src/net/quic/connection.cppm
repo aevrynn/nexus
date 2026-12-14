@@ -312,6 +312,7 @@ export namespace quic {
         }
         auto install_client_early_data(PacketSuite suite,std::span<std::uint8_t const> secret,
             std::span<std::uint8_t const> parameters) -> int {
+            if (!connection_) return ngtcp2::err_invalid_argument;
             auto error=ngtcp2_abi::ngtcp2_conn_decode_and_set_0rtt_transport_params(
                 connection_,parameters.data(),parameters.size());
             if (!error) error=protection_.install_client_early_secret(*connection_,suite,secret);
@@ -328,6 +329,7 @@ export namespace quic {
             return error;
         }
         auto resolve_client_early_data(bool accepted) -> int {
+            if (!connection_) return ngtcp2::err_invalid_argument;
             if (accepted) {
                 if constexpr (requires { application_.accept_early_data(); }) application_.accept_early_data();
                 return 0;
@@ -337,6 +339,7 @@ export namespace quic {
             return error;
         }
         auto early_transport_parameters(std::span<std::uint8_t> output) -> std::span<std::uint8_t const> {
+            if (!connection_) return {};
             auto size=ngtcp2_abi::ngtcp2_conn_encode_0rtt_transport_params2(connection_,output.data(),output.size());
             return size>0 ? output.first(static_cast<std::size_t>(size)) : std::span<std::uint8_t>{};
         }

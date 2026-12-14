@@ -21,8 +21,8 @@ export namespace naive {
             : name(std::move(n)), username(std::move(u)), password(std::move(p)) {}
         UserCredential(UserCredential const&) = default;
         UserCredential(UserCredential&&) noexcept = default;
-        auto operator=(UserCredential const&) -> UserCredential& = default;
-        auto operator=(UserCredential&&) noexcept -> UserCredential& = default;
+        auto operator=(UserCredential const&) -> UserCredential&;
+        auto operator=(UserCredential&&) noexcept -> UserCredential&;
     };
 
     // Generates a 16..32 byte printable ASCII value using non-Huffman-compressible header chars.
@@ -35,10 +35,18 @@ export namespace naive {
     class UserIndex {
         static constexpr std::uint32_t kEmpty = 0xffffffffu;
         std::vector<std::uint32_t> buckets_;
+        std::vector<std::array<std::uint8_t, 32>> user_tags_;
+        std::vector<std::array<std::uint8_t, 32>> pw_tags_;
+        std::array<std::uint8_t, 32> hmac_key_{};
         std::uint64_t seed_ = 0;
     public:
         UserIndex() = default;
         explicit UserIndex(std::span<UserCredential const> users);
+        ~UserIndex();
+        UserIndex(UserIndex const&) = delete;
+        auto operator=(UserIndex const&) -> UserIndex& = delete;
+        UserIndex(UserIndex&& other) noexcept;
+        auto operator=(UserIndex&& other) noexcept -> UserIndex&;
         [[nodiscard]] auto empty() const noexcept -> bool { return buckets_.empty(); }
         [[nodiscard]] auto verify(std::span<UserCredential const> users,
                                   std::span<std::uint8_t const> username,

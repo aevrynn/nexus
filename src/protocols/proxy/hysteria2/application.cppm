@@ -67,7 +67,7 @@ export namespace hysteria2 {
                 std::uint32_t slot=0;
                 if constexpr (kDynamicStreams) {
                     if (!free_slots_.empty()) { slot=free_slots_.back(); free_slots_.pop_back(); }
-                    else { slot=static_cast<std::uint32_t>(streams_.size()); streams_.emplace_back(); active_slots_.resize(streams_.size()); free_slots_.reserve(streams_.size()); }
+                    else { auto const next=streams_.size()+1; if (active_slots_.size()<next) active_slots_.resize(next); free_slots_.reserve(next); streams_.emplace_back(); slot=static_cast<std::uint32_t>(next-1); }
                 } else {
                     auto it=std::ranges::find_if(streams_,[](auto const& p){ return !p; });
                     if (it==streams_.end()) return nullptr;

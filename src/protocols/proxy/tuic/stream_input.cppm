@@ -216,7 +216,7 @@ export namespace tuic::detail {
                             if (st->pending_connect) {
                                 st->pending_connect = false;
                                 st->accepted_connect = true;
-                                app.hooks_.connect_stream({static_cast<std::uint16_t>(idx), st->generation}, st->target);
+                                app.hooks_.connect_stream({static_cast<std::uint32_t>(idx), st->generation}, st->target);
                             }
                         }
                     }

@@ -104,10 +104,9 @@ export namespace hysteria2 {
             explicit Factory(Listener& listener) noexcept:listener(listener){}
             auto ensure_slot(std::size_t slot) -> void {
                 if constexpr (kDynamicSessions) {
-                    if (slot >= bundles.size()) {
-                        bundles.resize(slot + 1);
-                        active_bundles.resize(bundles.size());
-                    }
+                    auto const needed = std::max(slot + 1, bundles.size());
+                    if (active_bundles.size() < needed) active_bundles.resize(needed);
+                    if (bundles.size() < needed) bundles.resize(needed);
                 }
             }
             auto activate_bundle(std::size_t slot) noexcept -> void {

@@ -118,20 +118,8 @@ export namespace vless::encryption {
             std::array<std::uint8_t, 32> hash32{};
         };
 
-        struct TicketHash {
-            auto operator()(std::array<std::uint8_t, 16> const& k) const noexcept -> std::size_t {
-                std::size_t h = 0;
-                std::memcpy(&h, k.data(), sizeof(h));
-                return h;
-            }
-        };
-        struct Key32Hash {
-            auto operator()(std::array<std::uint8_t, 32> const& k) const noexcept -> std::size_t {
-                std::size_t h = 0;
-                std::memcpy(&h, k.data(), sizeof(h));
-                return h;
-            }
-        };
+        struct TicketHash { auto operator()(std::array<std::uint8_t, 16> const& k) const noexcept -> std::size_t { std::size_t h = 0; std::memcpy(&h, k.data(), sizeof(h)); return h; } };
+        struct Key32Hash { auto operator()(std::array<std::uint8_t, 32> const& k) const noexcept -> std::size_t { std::size_t h = 0; std::memcpy(&h, k.data(), sizeof(h)); return h; } };
 
         struct SessionEntry {
             std::array<std::uint8_t, 64> pfs_key{};
@@ -150,6 +138,7 @@ export namespace vless::encryption {
         mutable std::mutex mutex_;
         containers::FlatHashMap<std::array<std::uint8_t, 16>, std::unique_ptr<SessionEntry>, TicketHash> sessions_;
         static constexpr std::size_t kMaxSessions = 4096;
+        static constexpr std::size_t kMaxSeenNfsPerSession = 512;
 
         auto prune_locked(Clock::time_point now) -> void {
             containers::erase_if(sessions_, [now](auto const& kv) { return now >= kv.second->expires_at; });
@@ -239,7 +228,9 @@ export namespace vless::encryption {
             prune_locked(now);
             auto it = sessions_.find(ticket);
             if (it == sessions_.end() || now >= it->second->expires_at) return TicketStatus::expired;
-            if (!it->second->seen_nfs.insert(nfs_key).second) return TicketStatus::replay;
+            if (it->second->seen_nfs.contains(nfs_key)) return TicketStatus::replay;
+            if (it->second->seen_nfs.size() >= kMaxSeenNfsPerSession) { sessions_.erase(it); return TicketStatus::expired; }
+            it->second->seen_nfs.insert(nfs_key);
             out_pfs_key = it->second->pfs_key;
             return TicketStatus::ok;
         }
@@ -336,10 +327,7 @@ export namespace vless::encryption {
             std::ranges::copy(united_key, united_key_.begin());
         }
 
-        auto cancel() noexcept -> void {
-            failed_ = true;
-            if (lower_) lower_->cancel();
-        }
+        auto cancel() noexcept -> void { failed_ = true; if (lower_) lower_->cancel(); }
 
         auto send(std::span<std::uint8_t const> input, tls::detail::ApplicationDeadline deadline = {})
             -> capy::task<bool> {
@@ -378,7 +366,7 @@ export namespace vless::encryption {
         }
 
         auto read(std::span<std::uint8_t> output, tls::detail::ApplicationDeadline deadline = {},
-            tls::detail::ReadTimeoutPolicy = tls::detail::ReadTimeoutPolicy::cancel_connection)
+            tls::detail::ReadTimeoutPolicy policy = tls::detail::ReadTimeoutPolicy::cancel_connection)
             -> capy::task<std::expected<std::size_t, tls::detail::ByteStreamError>> {
             using Err = tls::detail::ByteStreamError;
             if (failed_ || !lower_) co_return std::unexpected(Err::state);
@@ -430,13 +418,26 @@ export namespace vless::encryption {
 
             std::array<std::uint8_t, kHeaderBytes> hdr{};
             {
-                auto first = co_await lower_->read(hdr, deadline);
-                if (!first) { failed_ = true; co_return std::unexpected(Err::io); }
-                if (*first == 0) co_return std::size_t{0};
-                if (xor_wire_) xor_wire_->unmask_inbound(std::span(hdr).first(*first));
-                if (*first < hdr.size() && !co_await read_wire_exact(std::span(hdr).subspan(*first), deadline)) {
-                    failed_ = true;
-                    co_return std::unexpected(Err::io);
+                constexpr bool has_policy = requires { lower_->read(std::span<std::uint8_t>(hdr), deadline, policy); };
+                auto first = [&]() {
+                    if constexpr (has_policy) return lower_->read(hdr, deadline, policy);
+                    else return lower_->read(hdr, deadline);
+                }();
+                auto r = co_await std::move(first);
+                if (!r) {
+                    auto is_to = [&]() noexcept {
+                        if constexpr (std::same_as<std::remove_cvref_t<decltype(r.error())>, Err>) return r.error() == Err::timeout;
+                        else if constexpr (std::same_as<std::remove_cvref_t<decltype(r.error())>, std::error_code>) return r.error() == std::errc::timed_out;
+                        else return false;
+                    }();
+                    if (has_policy && policy == tls::detail::ReadTimeoutPolicy::preserve_connection && is_to && !failed_)
+                        co_return std::unexpected(Err::timeout);
+                    failed_ = true; co_return std::unexpected(Err::io);
+                }
+                if (*r == 0) co_return std::size_t{0};
+                if (xor_wire_) xor_wire_->unmask_inbound(std::span(hdr).first(*r));
+                if (*r < hdr.size() && !co_await read_wire_exact(std::span(hdr).subspan(*r), deadline)) {
+                    failed_ = true; co_return std::unexpected(Err::io);
                 }
             }
 
@@ -446,7 +447,6 @@ export namespace vless::encryption {
                 failed_ = true;
                 co_return std::unexpected(Err::protocol);
             }
-            client_ctx_.reset();
 
             raw_in_.resize(*payload_len);
             if (!co_await read_wire_exact(raw_in_, deadline)) {
@@ -471,13 +471,21 @@ export namespace vless::encryption {
             if (plain_len <= output.size()) {
                 auto opened = read_aead_->open_to(output.first(plain_len), raw_in_, hdr);
                 if (next_aead) read_aead_ = std::move(next_aead);
-                if (!opened || *opened != plain_len) { failed_ = true; co_return std::unexpected(Err::protocol); }
+                if (!opened || *opened != plain_len) {
+                    if (client_ctx_) client_ctx_->invalidate_ticket(united_key_);
+                    failed_ = true; co_return std::unexpected(Err::protocol);
+                }
+                client_ctx_.reset();
                 co_return plain_len;
             }
             plain_buf_.resize(plain_len);
             auto opened = read_aead_->open_to(plain_buf_, raw_in_, hdr);
             if (next_aead) read_aead_ = std::move(next_aead);
-            if (!opened || *opened != plain_len) { failed_ = true; co_return std::unexpected(Err::protocol); }
+            if (!opened || *opened != plain_len) {
+                if (client_ctx_) client_ctx_->invalidate_ticket(united_key_);
+                failed_ = true; co_return std::unexpected(Err::protocol);
+            }
+            client_ctx_.reset();
             std::copy_n(plain_buf_.begin(), output.size(), output.begin());
             plain_off_ = output.size();
             co_return output.size();

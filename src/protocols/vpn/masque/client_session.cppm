@@ -216,12 +216,15 @@ export namespace masque {
             return detail::ClientHttpOps::post(*this, path, body, limit, deadline, stop);
         }
 
-        static auto encode_udp_path(std::string_view target_host, std::uint16_t target_port) -> std::string {
-            std::string encoded_host;
-            encoded_host.reserve(target_host.size() * 3);
+        static auto encode_udp_path(std::string_view target_host, std::uint16_t target_port) -> std::optional<std::string> {
+            if (target_host.empty() || target_host.size() > 255 || target_host == "." || target_host == "..") return std::nullopt;
+            static constexpr char kHex[] = "0123456789ABCDEF";
+            std::string encoded_host; encoded_host.reserve(target_host.size() * 3);
             for (unsigned char c : target_host) {
-                if (c == ':') encoded_host += "%3A";
-                else encoded_host.push_back(static_cast<char>(c));
+                bool const unreserved = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~';
+                if (unreserved) encoded_host.push_back(static_cast<char>(c));
+                else if (c == ':') { encoded_host.push_back('%'); encoded_host.push_back(kHex[(c >> 4) & 0x0fu]); encoded_host.push_back(kHex[c & 0x0fu]); }
+                else return std::nullopt;
             }
             return std::format("/.well-known/masque/udp/{}/{}/", encoded_host, target_port);
         }
@@ -291,15 +294,15 @@ export namespace masque {
         }
 
         auto connect_udp(std::string_view target_host, std::uint16_t target_port, Clock::time_point deadline) -> capy::task<bool> {
-            if (!co_await wait_can_open(deadline)) co_return false;
+            auto path = encode_udp_path(target_host, target_port);
+            if (!path || !co_await wait_can_open(deadline)) co_return false;
             std::int64_t id = -1;
             if (ngtcp2::ngtcp2_conn_open_bidi_stream(factory_.bundle->session.transport().native(), &id, nullptr))
                 co_return false;
             factory_.bundle->hooks.stream = id;
-            auto path = encode_udp_path(target_host, target_port);
             std::array req{
                 field(":method", "CONNECT"), field(":protocol", "connect-udp"), field(":scheme", "https"),
-                field(":authority", profile_.authority()), field(":path", path),
+                field(":authority", profile_.authority()), field(":path", *path),
                 field("proxy-authorization", profile_.authorization()), field("capsule-protocol", "?1")
             };
             if (factory_.bundle->app.h3().request(id, req, true)) co_return false;

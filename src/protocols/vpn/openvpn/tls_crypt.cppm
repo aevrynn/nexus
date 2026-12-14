@@ -22,13 +22,15 @@ export namespace openvpn {
 
     // 64-bit sliding anti-replay window for OpenVPN tls-auth / tls-crypt control packets.
     class ControlReplayWindow {
+        static constexpr std::uint32_t kTimeBacktrackSeconds = 15;
+        std::uint32_t epoch_time_ = 0;
         std::uint32_t max_time_ = 0;
         std::uint32_t max_id_ = 0;
         std::uint64_t bitmap_ = 0;
         bool initialized_ = false;
     public:
         [[nodiscard]] auto check_and_record(std::uint32_t packet_id, std::uint32_t timestamp) noexcept -> bool;
-        auto reset() noexcept -> void { max_time_ = 0; max_id_ = 0; bitmap_ = 0; initialized_ = false; }
+        auto reset() noexcept -> void { epoch_time_ = 0; max_time_ = 0; max_id_ = 0; bitmap_ = 0; initialized_ = false; }
     };
 
     // OpenVPN --tls-auth (v1) static-key HMAC packet authenticator for control packets.

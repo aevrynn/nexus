@@ -207,6 +207,7 @@ export namespace masque::detail {
         static auto open_udp_stream(Client& client, std::string_view target_host, std::uint16_t target_port,
             Clock::time_point deadline) -> capy::task<std::expected<std::int64_t, UdpOpenError>> {
             auto path = Client::encode_udp_path(target_host, target_port);
+            if (!path) co_return std::unexpected(UdpOpenError::refused);
             if (!co_await client.wait_can_open(deadline) || !client.reusable_udp())
                 co_return std::unexpected(UdpOpenError::transport);
             auto stop = co_await capy::this_coro::stop_token;
@@ -246,7 +247,7 @@ export namespace masque::detail {
             if (!u) co_return std::unexpected(UdpOpenError::transport);
             std::array req{Client::field(":method", "CONNECT"), Client::field(":protocol", "connect-udp"),
                 Client::field(":scheme", "https"), Client::field(":authority", client.profile_.authority()),
-                Client::field(":path", path), Client::field("proxy-authorization", client.profile_.authorization()),
+                Client::field(":path", *path), Client::field("proxy-authorization", client.profile_.authorization()),
                 Client::field("capsule-protocol", "?1")};
             if (client.factory_.bundle->app.h3().request(id, req, true, u)) co_return std::unexpected(UdpOpenError::transport);
             guard.in_h3 = true;

@@ -337,7 +337,6 @@ export namespace tuic {
             factory_.retry.set_cid_worker(worker_index_, worker_count_);
             port_.set_cid_worker(worker_index_, worker_count_);
             if (auto err = socket_.open(local.address().family())) return std::unexpected(err);
-            platform::tune_udp_buffers_native(static_cast<std::uintptr_t>(socket_.native_handle()), 0);
             if (local.address().is_v6())
                 if (auto err = socket_.set_option(corosio::socket_option::v6_only(true))) { socket_.close(); return std::unexpected(err); }
             if (reuse)

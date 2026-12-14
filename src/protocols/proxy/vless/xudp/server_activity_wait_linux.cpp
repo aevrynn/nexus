@@ -11,6 +11,7 @@ import corosio;
 namespace xudp::detail {
     ServerActivityWait::~ServerActivityWait() {
         if (ep_desc_) { ep_desc_->close(); ep_desc_.reset(); }
+        ep_ = -1;
         if (wake_rd_ >= 0) ::close(wake_rd_);
         if (wake_wr_ >= 0) ::close(wake_wr_);
     }
@@ -26,7 +27,8 @@ namespace xudp::detail {
     auto ServerActivityWait::close() noexcept -> void {
         closed_ = true;
         notify();
-        if (ep_desc_) ep_desc_->close();
+        if (ep_desc_) { ep_desc_->close(); ep_desc_.reset(); }
+        ep_ = -1;
         watched_fds_.clear();
         if (wake_rd_ >= 0) { ::close(wake_rd_); wake_rd_ = -1; }
         if (wake_wr_ >= 0) { ::close(wake_wr_); wake_wr_ = -1; }
@@ -40,15 +42,23 @@ namespace xudp::detail {
                 return false;
             }
             int pfds[2]{-1, -1};
-            if (::pipe2(pfds, O_NONBLOCK | O_CLOEXEC) == 0) {
-                wake_rd_ = pfds[0];
-                wake_wr_ = pfds[1];
-                epoll_event ev{.events = EPOLLIN, .data = {.fd = wake_rd_}};
-                if (::epoll_ctl(ep_, EPOLL_CTL_ADD, wake_rd_, &ev) != 0) {
-                    ::close(wake_rd_);
-                    ::close(wake_wr_);
-                    wake_rd_ = wake_wr_ = -1;
-                }
+            if (::pipe2(pfds, O_NONBLOCK | O_CLOEXEC) != 0) {
+                ::close(ep_);
+                ep_ = -1;
+                epoll_failed_ = true;
+                return false;
+            }
+            wake_rd_ = pfds[0];
+            wake_wr_ = pfds[1];
+            epoll_event ev{.events = EPOLLIN, .data = {.fd = wake_rd_}};
+            if (::epoll_ctl(ep_, EPOLL_CTL_ADD, wake_rd_, &ev) != 0) {
+                ::close(wake_rd_);
+                ::close(wake_wr_);
+                wake_rd_ = wake_wr_ = -1;
+                ::close(ep_);
+                ep_ = -1;
+                epoll_failed_ = true;
+                return false;
             }
             ep_desc_.emplace(ctx);
             if (ep_desc_->assign(ep_)) {

@@ -82,6 +82,7 @@ namespace openvpn {
         if (packet_id == 0) return false;
         if (!initialized_) {
             initialized_ = true;
+            epoch_time_ = timestamp;
             max_time_ = timestamp;
             max_id_ = packet_id;
             bitmap_ = 1;
@@ -93,12 +94,13 @@ namespace openvpn {
                 auto shift = packet_id - max_id_;
                 bitmap_ = (shift >= 64) ? std::uint64_t{1} : ((bitmap_ << shift) | std::uint64_t{1});
             } else {
+                epoch_time_ = timestamp;
                 bitmap_ = 1;
             }
             max_id_ = packet_id;
             return true;
         }
-        if (timestamp < max_time_) return false;
+        if (timestamp < epoch_time_ || (max_time_ - timestamp) > kTimeBacktrackSeconds) return false;
         if (packet_id > max_id_) {
             auto shift = packet_id - max_id_;
             bitmap_ = (shift >= 64) ? std::uint64_t{1} : ((bitmap_ << shift) | std::uint64_t{1});

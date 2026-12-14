@@ -28,49 +28,57 @@ export namespace quic {
     // and atomic single-use 0-RTT anti-replay consumption across listener workers.
     template<std::size_t Capacity = 64>
     class EarlyDataTicketStore {
+        static_assert(Capacity > 0 && Capacity <= 1024);
+        struct Record { tls::ServerTicketEntry entry; std::uint16_t cipher_suite = 0; bool early_used = false; };
         mutable std::mutex mu_;
-        tls::ServerTicketStore<Capacity> store_;
-        std::deque<std::pair<std::array<std::uint8_t, 32>, std::uint16_t>> suites_;
-        std::deque<std::array<std::uint8_t, 32>> used_early_;
-        static constexpr std::size_t max_suites = Capacity * 2;
-        static constexpr std::size_t max_replay = Capacity * 4;
-        auto consume_locked(std::span<std::uint8_t const> id) -> bool {
-            for (auto const& used : used_early_) if (std::ranges::equal(used, id)) return false;
-            if (used_early_.size() >= max_replay) used_early_.pop_front();
+        containers::inplace_vector<Record, Capacity> entries_;
+        std::deque<std::array<std::uint8_t, 32>> used_orphan_;
+        static constexpr std::size_t max_orphan = Capacity * 4;
+        auto find_record_locked(std::span<std::uint8_t const> id) noexcept -> Record* {
+            for (auto& r : entries_) if (std::ranges::equal(r.entry.identity, id)) return &r;
+            return nullptr;
+        }
+        auto consume_orphan_locked(std::span<std::uint8_t const> id) -> bool {
+            for (auto const& used : used_orphan_) if (std::ranges::equal(used, id)) return false;
+            if (used_orphan_.size() >= max_orphan) used_orphan_.pop_front();
             std::array<std::uint8_t, 32> copy{}; std::ranges::copy(id, copy.begin());
-            used_early_.push_back(copy); return true;
-        }
-        auto record_suite_locked(std::array<std::uint8_t, 32> const& id, std::uint16_t suite) -> void {
-            if (suites_.size() >= max_suites) suites_.pop_front();
-            suites_.emplace_back(id, suite);
-        }
-        auto find_suite_locked(std::span<std::uint8_t const> id) const noexcept -> std::optional<std::uint16_t> {
-            for (auto it = suites_.rbegin(); it != suites_.rend(); ++it) if (std::ranges::equal(it->first, id)) return it->second;
-            return {};
+            used_orphan_.push_back(copy); return true;
         }
     public:
-        [[nodiscard]] auto size() const noexcept -> std::size_t { std::lock_guard lk(mu_); return store_.size(); }
-        auto clear() noexcept -> void { std::lock_guard lk(mu_); store_.clear(); suites_.clear(); used_early_.clear(); }
-        [[nodiscard]] auto contains(std::span<std::uint8_t const> identity) const noexcept -> bool { std::lock_guard lk(mu_); return store_.contains(identity); }
+        [[nodiscard]] auto size() const noexcept -> std::size_t { std::lock_guard lk(mu_); return entries_.size(); }
+        auto clear() noexcept -> void { std::lock_guard lk(mu_); entries_.clear(); used_orphan_.clear(); }
+        [[nodiscard]] auto contains(std::span<std::uint8_t const> identity) const noexcept -> bool {
+            std::lock_guard lk(mu_); return std::ranges::any_of(entries_, [&](auto const& r) { return std::ranges::equal(identity, r.entry.identity); });
+        }
         [[nodiscard]] auto find_copy(std::span<std::uint8_t const> identity, tls::ServerTicketBinding const& binding,
             crypto::Hash hash, std::uint64_t now) -> std::optional<tls::Secret> {
             std::lock_guard lk(mu_);
-            auto m = store_.find(identity, binding, hash, now);
-            return m ? std::optional<tls::Secret>(std::in_place, crypto::Bytes(m->secret.begin(), m->secret.end())) : std::nullopt;
+            containers::erase_if(entries_, [&](auto const& r) { return r.entry.expired(now); });
+            for (auto const& r : entries_)
+                if (r.entry.usable(now) && r.entry.hash == hash && r.entry.binding == binding && std::ranges::equal(identity, r.entry.identity))
+                    return tls::Secret(crypto::Bytes(r.entry.secret.view().begin(), r.entry.secret.view().end()));
+            return std::nullopt;
         }
-        [[nodiscard]] auto publish(tls::ServerTicketEntry&& entry, std::uint64_t now) -> bool { std::lock_guard lk(mu_); return store_.publish(std::move(entry), now); }
+        [[nodiscard]] auto publish(tls::ServerTicketEntry&& entry, std::uint64_t now) -> bool { return publish_with_suite(std::move(entry), now, 0); }
         [[nodiscard]] auto publish_with_suite(tls::ServerTicketEntry&& entry, std::uint64_t now, std::uint16_t suite) -> bool {
-            std::lock_guard lk(mu_); auto const id = entry.identity;
-            if (!store_.publish(std::move(entry), now)) return false;
-            record_suite_locked(id, suite); return true;
+            std::lock_guard lk(mu_);
+            containers::erase_if(entries_, [&](auto const& r) { return r.entry.expired(now); });
+            if (!entry.usable(now) || find_record_locked(entry.identity)) return false;
+            if (entries_.size() == Capacity) entries_.erase(entries_.begin());
+            entries_.push_back(Record{std::move(entry), suite, false}); return true;
         }
         [[nodiscard]] auto try_consume_early(std::span<std::uint8_t const> id) -> bool {
             if (id.size() != 32) return false;
-            std::lock_guard lk(mu_); return consume_locked(id);
+            std::lock_guard lk(mu_);
+            if (auto* r = find_record_locked(id)) return !std::exchange(r->early_used, true);
+            return consume_orphan_locked(id);
         }
         [[nodiscard]] auto try_consume_early_for_suite(std::span<std::uint8_t const> id, std::uint16_t suite) -> bool {
             if (id.size() != 32) return false;
-            std::lock_guard lk(mu_); return find_suite_locked(id) == suite && consume_locked(id);
+            std::lock_guard lk(mu_);
+            auto* r = find_record_locked(id);
+            if (!r || r->cipher_suite != suite || r->early_used) return false;
+            r->early_used = true; return true;
         }
     };
 
@@ -136,15 +144,9 @@ export namespace quic {
             }
             return psk;
         }
-        auto retain_master(tls::Secret&& master, crypto::Hash hash) -> std::expected<void, tls::PskError> {
-            return base_.retain_master(std::move(master), hash);
-        }
-        auto client_finished(std::span<std::uint8_t const> transcript_hash) -> std::expected<void, tls::PskError> {
-            return base_.client_finished(transcript_hash);
-        }
-        [[nodiscard]] auto take_issuer() -> std::expected<tls::ServerTicketIssuer<Store, Clock>, tls::PskError> {
-            return base_.take_issuer();
-        }
+        auto retain_master(tls::Secret&& master, crypto::Hash hash) -> std::expected<void, tls::PskError> { return base_.retain_master(std::move(master), hash); }
+        auto client_finished(std::span<std::uint8_t const> transcript_hash) -> std::expected<void, tls::PskError> { return base_.client_finished(transcript_hash); }
+        [[nodiscard]] auto take_issuer() -> std::expected<tls::ServerTicketIssuer<Store, Clock>, tls::PskError> { return base_.take_issuer(); }
     };
 
     template<class Store = EarlyDataTicketStore<64>, class Clock = tls::PskSteadyClock>
@@ -279,8 +281,9 @@ export namespace quic {
                     ? quic_server_handshake_secrets(effective_wire, schemes, ech_ok, recovery_)
                     : quic_server_handshake_secrets_retry(first_, retry_, effective_wire, schemes, ech_ok, recovery_));
             if (!raw) {
-                if (state_ != State::hello || raw.error() != tls::ServerKeyError::retry_required || has_early_ext)
+                if (state_ != State::hello || raw.error() != tls::ServerKeyError::retry_required)
                     return fail(connection, raw.error() == tls::ServerKeyError::crypto_error ? 80 : 40);
+                if (has_early_ext) recovery_.disallow_early();
                 auto hrr = quic_server_retry_hello(effective_wire, schemes, ech_ok, recovery_);
                 if (!hrr) return fail(connection, 40);
                 first_.assign(effective_wire.begin(), effective_wire.end()); retry_ = std::move(*hrr);

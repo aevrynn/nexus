@@ -61,8 +61,10 @@ export namespace reality {
                 }
             } else {
                 auto decoded=encoding::decode_base64url(std::string_view(text.data(),text.size()),true,32);
-                if (!decoded || decoded->size()!=32)
+                if (!decoded || decoded->size()!=32) {
+                    if (decoded) crypto::cleanse(*decoded);
                     return std::unexpected("Reality private key must be 32 bytes (base64url or 64 hex)");
+                }
                 std::ranges::copy(*decoded,raw.begin());
                 crypto::cleanse(*decoded);
             }
@@ -84,8 +86,10 @@ export namespace reality {
                     }
                 } else {
                     auto decoded=encoding::decode_base64url(std::string_view(seed_text.data(),seed_text.size()),true,32);
-                    if (!decoded || decoded->size()!=32)
+                    if (!decoded || decoded->size()!=32) {
+                        if (decoded) crypto::cleanse(*decoded);
                         return std::unexpected("Reality ML-DSA-65 seed must be 32 bytes (base64url or 64 hex)");
+                    }
                     std::ranges::copy(*decoded,seed_raw.begin());
                     crypto::cleanse(*decoded);
                 }

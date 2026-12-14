@@ -10,18 +10,20 @@ import tuic.stream_input;
 import tuic.early_data;
 
 export namespace tuic {
-    struct UserCredential { std::array<std::uint8_t, 16> uuid{}; std::string password; std::string name; };
-    struct StreamHandle {
-        std::uint32_t slot = 0;
-        std::uint64_t generation = 0;
-        auto operator==(StreamHandle const&) const noexcept -> bool = default;
+    struct UserCredential {
+        std::array<std::uint8_t, 16> uuid{}; std::string password; std::string name;
+        UserCredential() = default;
+        UserCredential(std::array<std::uint8_t, 16> u, std::string p, std::string n = {}) : uuid(u), password(std::move(p)), name(std::move(n)) {}
+        UserCredential(UserCredential const&) = default;
+        UserCredential(UserCredential&& o) noexcept : uuid(o.uuid), password(std::move(o.password)), name(std::move(o.name)) { crypto::cleanse(o.uuid); }
+        auto operator=(UserCredential const& o) -> UserCredential& { if (this != &o) { cleanse(); uuid = o.uuid; password = o.password; name = o.name; } return *this; }
+        auto operator=(UserCredential&& o) noexcept -> UserCredential& { if (this != &o) { cleanse(); uuid = o.uuid; password = std::move(o.password); name = std::move(o.name); crypto::cleanse(o.uuid); } return *this; }
+        ~UserCredential() { cleanse(); }
+    private:
+        auto cleanse() noexcept -> void { crypto::cleanse(uuid); if (!password.empty()) crypto::cleanse({reinterpret_cast<std::uint8_t*>(password.data()), password.size()}); }
     };
-    struct IncomingUdpPacket {
-        std::uint16_t assoc_id = 0;
-        TargetAddress destination{};
-        std::vector<std::uint8_t> payload;
-        bool over_stream = false;
-    };
+    struct StreamHandle { std::uint32_t slot = 0; std::uint64_t generation = 0; auto operator==(StreamHandle const&) const noexcept -> bool = default; };
+    struct IncomingUdpPacket { std::uint16_t assoc_id = 0; TargetAddress destination{}; std::vector<std::uint8_t> payload; bool over_stream = false; };
 
     template<class Tls, class Hooks, std::size_t Streams = 64, std::size_t Window = 32768>
     class Application {
@@ -112,7 +114,7 @@ export namespace tuic {
                 std::uint32_t i = 0;
                 if constexpr (kDynamicStreams) {
                     if (!free_slots_.empty()) { i = free_slots_.back(); free_slots_.pop_back(); }
-                    else { i = static_cast<std::uint32_t>(streams_.size()); streams_.emplace_back(); active_slots_.resize(streams_.size()); free_slots_.reserve(streams_.size()); }
+                    else { auto const next = streams_.size() + 1; if (active_slots_.size() < next) active_slots_.resize(next); free_slots_.reserve(next); streams_.emplace_back(); i = static_cast<std::uint32_t>(next - 1); }
                 } else {
                     auto it = std::ranges::find_if(streams_, [](auto const& p) { return !p; });
                     if (it == streams_.end()) return {};
@@ -200,13 +202,8 @@ export namespace tuic {
             if (!auth_expired()) return false;
             auth_failed_ = true; early_datagrams_.clear(); early_.server_early_uni_packets.clear(); return true;
         }
-        auto expire(std::uint64_t now_ns) noexcept -> int {
-            time_ = now_ns;
-            return fail_auth_if_expired() ? ngtcp2::err_callback_failure : 0;
-        }
-        auto stamp_connection_id(std::span<std::uint8_t> cid) noexcept -> void {
-            if constexpr (requires { hooks_.stamp_connection_id(cid); }) hooks_.stamp_connection_id(cid);
-        }
+        auto expire(std::uint64_t now_ns) noexcept -> int { time_ = now_ns; return fail_auth_if_expired() ? ngtcp2::err_callback_failure : 0; }
+        auto stamp_connection_id(std::span<std::uint8_t> cid) noexcept -> void { if constexpr (requires { hooks_.stamp_connection_id(cid); }) hooks_.stamp_connection_id(cid); }
         auto request_stop() noexcept -> void { if (!std::exchange(stopping_, true)) { hooks_.transport_closed(); signal(); } }
         auto stopping() const noexcept -> bool { return stopping_; }
         auto joined() noexcept -> void { joined_ = true; }
@@ -230,7 +227,7 @@ export namespace tuic {
         auto max_udp_payload() const noexcept -> std::uint16_t { return max_udp_payload_; }
 
         auto open_uni_write(std::span<std::uint8_t const> wire, std::int64_t* out_id = nullptr, bool for_auth = false) -> bool {
-            if (!server_ && !authenticated_ && !for_auth && (active_count_ + 1 >= Streams || ngtcp2_abi::ngtcp2_conn_get_streams_uni_left2(transport_->native()) <= 1)) return false;
+            if (!server_ && !authenticated_ && !for_auth && ((!kDynamicStreams && active_count_ + 1 >= Streams) || ngtcp2_abi::ngtcp2_conn_get_streams_uni_left2(transport_->native()) <= 1)) return false;
             auto slot = allocate_slot(-1, true, true, Phase::ready);
             if (!slot) return false;
             auto* s = get(*slot);
@@ -264,7 +261,7 @@ export namespace tuic {
             bool const can_early = !server_ && early_.client_can_send();
             if (server_ || (!authenticated_ && !can_early) || stopping_ || !transport_ || !transport_->active())
                 return std::unexpected(ngtcp2::err_callback_failure);
-            if (!authenticated_ && active_count_ + 1 >= Streams) return std::unexpected(ngtcp2::err_nomem);
+            if constexpr (!kDynamicStreams) if (!authenticated_ && active_count_ + 1 >= Streams) return std::unexpected(ngtcp2::err_nomem);
             auto hdr = encode_connect(target);
             if (!hdr) return std::unexpected(ngtcp2::err_invalid_argument);
             auto slot = allocate_slot(-1, false, true, Phase::ready);
@@ -316,7 +313,7 @@ export namespace tuic {
             if (!count) return false;
             if (over_stream) {
                 std::size_t const reserve = (!server_ && !authenticated_) ? 1u : 0u;
-                if (ngtcp2_abi::ngtcp2_conn_get_streams_uni_left2(transport_->native()) < *count + reserve || Streams - active_count_ < *count + reserve) return false;
+                if (ngtcp2_abi::ngtcp2_conn_get_streams_uni_left2(transport_->native()) < *count + reserve || (!kDynamicStreams && (active_count_ >= Streams || Streams - active_count_ < *count + reserve))) return false;
                 if (auto r = for_each_udp_fragment(assoc_id, pkt_id, addr, payload, max_sz, [&](std::span<std::uint8_t const> f) { return open_uni_write(f); }); !r || !*r) return false;
             } else {
                 if (datagrams_.size() + *count > max_datagram_queue) return false;
@@ -331,12 +328,8 @@ export namespace tuic {
             signal(); return true;
         }
 
-        auto early_stream_data(Transport& t, std::uint32_t flags, std::int64_t id, std::uint64_t off, std::span<std::uint8_t const> bytes, void* p) -> int {
-            return (!server_ || !early_.server_early_accepted) ? ngtcp2::err_callback_failure : stream_data_impl(t, flags, id, off, bytes, p, true);
-        }
-        auto stream_data(Transport& t, std::uint32_t flags, std::int64_t id, std::uint64_t off, std::span<std::uint8_t const> bytes, void* p) -> int {
-            return stream_data_impl(t, flags, id, off, bytes, p, false);
-        }
+        auto early_stream_data(Transport& t, std::uint32_t flags, std::int64_t id, std::uint64_t off, std::span<std::uint8_t const> bytes, void* p) -> int { return (!server_ || !early_.server_early_accepted) ? ngtcp2::err_callback_failure : stream_data_impl(t, flags, id, off, bytes, p, true); }
+        auto stream_data(Transport& t, std::uint32_t flags, std::int64_t id, std::uint64_t off, std::span<std::uint8_t const> bytes, void* p) -> int { return stream_data_impl(t, flags, id, off, bytes, p, false); }
         auto stream_data_impl(Transport&, std::uint32_t flags, std::int64_t id, std::uint64_t off, std::span<std::uint8_t const> bytes, void* owner, bool is_early) -> int {
             if (stopping_ || (!handshake_ && !is_early) || auth_failed_ || fail_auth_if_expired()) return ngtcp2::err_callback_failure;
             auto* s = resolve(id, owner);

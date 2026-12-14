@@ -39,7 +39,7 @@ namespace openconnect {
         return out;
     }
 
-    auto decode_cstp_frame_view(std::span<std::uint8_t const> buffer) noexcept
+    auto decode_cstp_frame_view(std::span<std::uint8_t const> buffer)
         -> std::expected<std::pair<CstpFrameView, std::size_t>, std::string> {
         if (buffer.size() < 8) return std::unexpected("incomplete");
         if (buffer[0] != 'S' || buffer[1] != 'T' || buffer[2] != 'F' || buffer[3] != 0x01) {

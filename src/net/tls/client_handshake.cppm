@@ -122,9 +122,12 @@ export namespace tls {
                 }
                 cert_request_seen_=true;
             } else if (state_==State::certificate && (msg.type==11 || msg.type==compressed_certificate_message)) {
-                if (!pins_.empty()) verifier_=[&](std::span<std::span<std::uint8_t const> const> chain) {
-                    return bool(verify_server_certificate_chain(chain,anchors_,kind_,name_,time_,pins_));
-                };
+                if (!pins_.empty()) {
+                    flight_.set_verification_time(time_);
+                    verifier_=[&](std::span<std::span<std::uint8_t const> const> chain) {
+                        return bool(verify_server_certificate_chain(chain,anchors_,kind_,name_,time_,pins_));
+                    };
+                }
                 auto accepted=verifier_ ? flight_.certificate(*wire,verifier_) : flight_.certificate(*wire,anchors_,kind_,name_,time_);
                 verifier_=nullptr;
                 anchors_.reset();

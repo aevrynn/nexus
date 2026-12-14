@@ -387,16 +387,17 @@ export namespace naive {
                               std::uint16_t target_port, std::string_view auth_header,
                               H3Clock::time_point deadline)
             -> capy::task<std::optional<std::unique_ptr<StreamHandle>>> {
+            auto path = build_connect_udp_path(target_host, target_port);
+            if (!path) co_return std::nullopt;
             auto handle = co_await open_stream_handle(true, deadline);
             if (!handle) co_return std::nullopt;
             auto id = handle->id();
-            auto path = build_connect_udp_path(target_host, target_port);
             std::vector<h3::nghttp3_nv> fields{
                 h3_nv(":method", "CONNECT"),
                 h3_nv(":protocol", "connect-udp"),
                 h3_nv(":scheme", "https"),
                 h3_nv(":authority", proxy_authority),
-                h3_nv(":path", path),
+                h3_nv(":path", *path),
                 h3_nv("capsule-protocol", "?1"),
             };
             if (!auth_header.empty()) fields.push_back(h3_nv("proxy-authorization", auth_header));

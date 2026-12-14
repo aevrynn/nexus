@@ -25,7 +25,8 @@ export namespace quic {
         std::optional<tls::ClientHello> template_;
         CertificatePolicy policy_;
         std::string_view alpn_;
-        std::array<std::uint16_t,2> groups_{};
+        static constexpr std::size_t kMaxGroups = 5;
+        std::array<std::uint16_t, kMaxGroups> groups_{};
         std::uint8_t group_count_=0;
         std::optional<tls::ClientHelloExchange> exchange_;
         std::optional<tls::RawClientFlight> flight_;
@@ -129,6 +130,12 @@ export namespace quic {
                 return 0;
             }
             if (type==11 || compressed) {
+                if constexpr (requires(CertificatePolicy const& p) { { p.verification_time() } -> std::convertible_to<std::int64_t>; }) {
+                    flight_->set_verification_time(static_cast<std::int64_t>(policy_.verification_time()));
+                } else {
+                    flight_->set_verification_time(std::chrono::duration_cast<std::chrono::seconds>(
+                        std::chrono::system_clock::now().time_since_epoch()).count());
+                }
                 auto result=[&] {
                     if constexpr (requires(CertificatePolicy const& p,std::span<std::span<std::uint8_t const> const> c,std::string_view n) { p.verify_outer_dns(c,n); }) {
                         if (ech_rejected_) {
@@ -167,10 +174,10 @@ export namespace quic {
         }
     public:
         TlsClient(tls::ClientHello hello,std::uint16_t group,CertificatePolicy policy,std::string_view required_alpn)
-            : template_(std::move(hello)),policy_(std::move(policy)),alpn_(required_alpn),groups_{group,0},group_count_(group ? 1 : 0) {}
+            : template_(std::move(hello)),policy_(std::move(policy)),alpn_(required_alpn),groups_{group},group_count_(group ? 1 : 0) {}
         TlsClient(tls::ClientHello hello,std::span<std::uint16_t const> groups,CertificatePolicy policy,std::string_view required_alpn)
-            : template_(std::move(hello)),policy_(std::move(policy)),alpn_(required_alpn),group_count_(groups.size()>2 ? 3 : static_cast<std::uint8_t>(groups.size())) {
-            if (group_count_<=2) std::ranges::copy(groups,groups_.begin());
+            : template_(std::move(hello)),policy_(std::move(policy)),alpn_(required_alpn),group_count_(groups.size()>kMaxGroups ? static_cast<std::uint8_t>(kMaxGroups+1) : static_cast<std::uint8_t>(groups.size())) {
+            if (group_count_<=kMaxGroups) std::ranges::copy(groups,groups_.begin());
         }
         TlsClient(TlsClient const&)=delete;
         auto operator=(TlsClient const&) -> TlsClient& = delete;
@@ -206,7 +213,7 @@ export namespace quic {
                     if (!binding || *binding!=tls::recovery_policy(recovery...).binding()) return fail(connection,
                         !binding && Resumption::local_error(binding.error()) ? 80 : 47,ngtcp2::err_crypto,recovery...);
                 }
-                if (group_count_>2 || !hello.session_id.empty() || hello.cipher_suites.empty() ||
+                if (group_count_>kMaxGroups || !hello.session_id.empty() || hello.cipher_suites.empty() ||
                     !std::ranges::all_of(hello.cipher_suites,[](auto suite) { return std::ranges::contains(tls_packet_ciphers,suite) || tls::is_grease(suite); })) return fail(connection,47,ngtcp2::err_crypto,recovery...);
                 auto template_size=hello.encoding_size(); if (!template_size) return fail(connection,47,ngtcp2::err_crypto,recovery...);
                 auto parameters=local_quic_parameters(connection); if (!parameters) return fail(connection,80,parameters.error(),recovery...);

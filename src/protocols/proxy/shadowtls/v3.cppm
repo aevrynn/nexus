@@ -269,34 +269,32 @@ export namespace shadowtls {
             if (!rec_len) { failed_ = true; return {ServerHelloStatus::malformed, {}}; }
             auto payload = record.subspan(tls_header_size, rec_len);
             std::size_t off = 0;
-            for (;;) {
+            if (off < payload.size() && hs_buf_.size() < max_bytes) {
+                auto take = std::min(payload.size() - off, max_bytes - hs_buf_.size());
+                hs_buf_.insert(hs_buf_.end(), payload.begin() + static_cast<std::ptrdiff_t>(off),
+                               payload.begin() + static_cast<std::ptrdiff_t>(off + take));
+                off += take;
+            }
+            if (hs_buf_.size() < 4) return {ServerHelloStatus::incomplete, {}};
+            if (hs_buf_[0] != tls_handshake_server_hello) { failed_ = true; return {ServerHelloStatus::malformed, {}}; }
+            std::size_t const hs_len = (static_cast<std::size_t>(hs_buf_[1]) << 16) |
+                                       (static_cast<std::size_t>(hs_buf_[2]) << 8) | hs_buf_[3];
+            std::size_t const msg_len = 4 + hs_len;
+            if (msg_len > max_bytes) { failed_ = true; return {ServerHelloStatus::malformed, {}}; }
+            if (hs_buf_.size() < msg_len) return {ServerHelloStatus::incomplete, {}};
+            auto parsed = parse_server_hello_handshake(std::span(hs_buf_).first(msg_len));
+            if (!parsed) { failed_ = true; return {ServerHelloStatus::malformed, {}}; }
+            if (parsed->is_retry) {
+                hs_buf_.erase(hs_buf_.begin(), hs_buf_.begin() + static_cast<std::ptrdiff_t>(msg_len));
                 if (off < payload.size() && hs_buf_.size() < max_bytes) {
                     auto take = std::min(payload.size() - off, max_bytes - hs_buf_.size());
                     hs_buf_.insert(hs_buf_.end(), payload.begin() + static_cast<std::ptrdiff_t>(off),
                                    payload.begin() + static_cast<std::ptrdiff_t>(off + take));
-                    off += take;
                 }
-                if (hs_buf_.size() < 4) return {ServerHelloStatus::incomplete, {}};
-                if (hs_buf_[0] != tls_handshake_server_hello) { failed_ = true; return {ServerHelloStatus::malformed, {}}; }
-                std::size_t const hs_len = (static_cast<std::size_t>(hs_buf_[1]) << 16) |
-                                           (static_cast<std::size_t>(hs_buf_[2]) << 8) | hs_buf_[3];
-                std::size_t const msg_len = 4 + hs_len;
-                if (msg_len > max_bytes) { failed_ = true; return {ServerHelloStatus::malformed, {}}; }
-                if (hs_buf_.size() < msg_len) return {ServerHelloStatus::incomplete, {}};
-                auto parsed = parse_server_hello_handshake(std::span(hs_buf_).first(msg_len));
-                if (!parsed) { failed_ = true; return {ServerHelloStatus::malformed, {}}; }
-                if (parsed->is_retry) {
-                    hs_buf_.erase(hs_buf_.begin(), hs_buf_.begin() + static_cast<std::ptrdiff_t>(msg_len));
-                    if (off < payload.size() && hs_buf_.size() < max_bytes) {
-                        auto take = std::min(payload.size() - off, max_bytes - hs_buf_.size());
-                        hs_buf_.insert(hs_buf_.end(), payload.begin() + static_cast<std::ptrdiff_t>(off),
-                                       payload.begin() + static_cast<std::ptrdiff_t>(off + take));
-                    }
-                    return {ServerHelloStatus::hello_retry_request, ServerHelloInfo{parsed->server_random, parsed->is_tls13}};
-                }
-                hs_buf_.clear();
-                return {ServerHelloStatus::complete, ServerHelloInfo{parsed->server_random, parsed->is_tls13}};
+                return {ServerHelloStatus::hello_retry_request, ServerHelloInfo{parsed->server_random, parsed->is_tls13}};
             }
+            hs_buf_.clear();
+            return {ServerHelloStatus::complete, ServerHelloInfo{parsed->server_random, parsed->is_tls13}};
         }
     };
 

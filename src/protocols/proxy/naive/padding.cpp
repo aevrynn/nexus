@@ -21,9 +21,9 @@ namespace naive {
             if (pad_len) std::fill_n(out.begin() + static_cast<std::ptrdiff_t>(old + 3 + chunk.size()), pad_len, 0);
         }
 
-        auto random_pad_len(std::size_t payload_len) -> std::uint8_t {
+        auto random_pad_len(std::size_t payload_len) -> std::optional<std::uint8_t> {
             std::array<std::uint8_t, 2> r{};
-            (void)crypto::random_bytes(r);
+            if (!crypto::random_bytes(r)) return std::nullopt;
             if (payload_len < kPaddingThreshold) {
                 std::size_t lo = 255 - payload_len;
                 std::size_t span = 255 - lo + 1;
@@ -31,18 +31,65 @@ namespace naive {
             }
             return static_cast<std::uint8_t>(r[0] % 65u);
         }
+
+        auto cleanse_string(std::string& s) noexcept -> void {
+            if (!s.empty())
+                crypto::cleanse(std::span<std::uint8_t>(reinterpret_cast<std::uint8_t*>(s.data()), s.size()));
+        }
+
+        auto hmac_tag32(std::span<std::uint8_t const, 32> key, std::span<std::uint8_t const> msg)
+            -> std::optional<std::array<std::uint8_t, 32>> {
+            auto mac = crypto::hmac(crypto::Hash::sha256, key, msg);
+            if (!mac || mac->size() != 32) return std::nullopt;
+            std::array<std::uint8_t, 32> out{};
+            std::ranges::copy(*mac, out.begin());
+            crypto::cleanse(*mac);
+            return out;
+        }
     }
 
     UserCredential::~UserCredential() {
-        if (!username.empty())
-            crypto::cleanse(std::span<std::uint8_t>(reinterpret_cast<std::uint8_t*>(username.data()), username.size()));
-        if (!password.empty())
-            crypto::cleanse(std::span<std::uint8_t>(reinterpret_cast<std::uint8_t*>(password.data()), password.size()));
+        cleanse_string(username);
+        cleanse_string(password);
+    }
+
+    auto UserCredential::operator=(UserCredential const& other) -> UserCredential& {
+        if (this != &other) {
+            cleanse_string(username);
+            cleanse_string(password);
+            name = other.name;
+            username = other.username;
+            password = other.password;
+        }
+        return *this;
+    }
+
+    auto UserCredential::operator=(UserCredential&& other) noexcept -> UserCredential& {
+        if (this != &other) {
+            cleanse_string(username);
+            cleanse_string(password);
+            name = std::move(other.name);
+            username = std::move(other.username);
+            password = std::move(other.password);
+        }
+        return *this;
     }
 
     auto generate_padding_header() -> std::string {
         std::array<std::uint8_t, 33> rnd{};
-        (void)crypto::random_bytes(rnd);
+        if (!crypto::random_bytes(rnd)) {
+            static std::atomic<std::uint64_t> seq{0};
+            auto st = static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count())
+                ^ reinterpret_cast<std::uintptr_t>(rnd.data())
+                ^ (seq.fetch_add(1, std::memory_order_relaxed) * 0x9e3779b97f4a7c15ULL);
+            for (auto& b : rnd) {
+                st += 0x9e3779b97f4a7c15ULL;
+                auto z = st;
+                z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+                z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+                b = static_cast<std::uint8_t>(z ^ (z >> 31));
+            }
+        }
         std::size_t len = 16 + (rnd[0] % 17u);
         std::string out;
         out.reserve(len);
@@ -96,22 +143,57 @@ namespace naive {
             auto u = payload.first(static_cast<std::size_t>(colon - payload.begin()));
             auto p = payload.subspan(u.size() + 1);
             if (index && !index->empty()) return index->verify(users, u, p);
-            std::optional<std::string_view> matched;
-            for (auto const& user : users) {
-                auto eu = std::span<std::uint8_t const>(reinterpret_cast<std::uint8_t const*>(user.username.data()), user.username.size());
-                auto ep = std::span<std::uint8_t const>(reinterpret_cast<std::uint8_t const*>(user.password.data()), user.password.size());
-                bool u_ok = (u.size() == eu.size()) && crypto::constant_time_equal(u, eu);
-                bool p_ok = (p.size() == ep.size()) && crypto::constant_time_equal(p, ep);
-                if (u_ok && p_ok && !matched) matched = user.name;
+            try {
+                std::array<std::uint8_t, 32> key{};
+                struct KeyClean { std::array<std::uint8_t, 32>& k; ~KeyClean() { crypto::cleanse(k); } } kc{key};
+                if (!crypto::random_bytes(key)) return std::nullopt;
+                auto got_u = hmac_tag32(key, u);
+                auto got_p = hmac_tag32(key, p);
+                if (!got_u || !got_p) return std::nullopt;
+                std::optional<std::string_view> matched;
+                for (auto const& user : users) {
+                    auto eu = std::span<std::uint8_t const>(reinterpret_cast<std::uint8_t const*>(user.username.data()), user.username.size());
+                    auto ep = std::span<std::uint8_t const>(reinterpret_cast<std::uint8_t const*>(user.password.data()), user.password.size());
+                    auto exp_u = hmac_tag32(key, eu);
+                    auto exp_p = hmac_tag32(key, ep);
+                    if (!exp_u || !exp_p) return std::nullopt;
+                    bool const u_ok = crypto::constant_time_equal(*got_u, *exp_u);
+                    bool const p_ok = crypto::constant_time_equal(*got_p, *exp_p);
+                    if (u_ok && p_ok && !matched) matched = user.name;
+                }
+                return matched;
+            } catch (...) {
+                return std::nullopt;
             }
-            return matched;
         }
+    }
+
+    UserIndex::~UserIndex() { crypto::cleanse(hmac_key_); }
+    UserIndex::UserIndex(UserIndex&& other) noexcept
+        : buckets_(std::move(other.buckets_)), user_tags_(std::move(other.user_tags_)),
+          pw_tags_(std::move(other.pw_tags_)), hmac_key_(other.hmac_key_), seed_(std::exchange(other.seed_, 0)) {
+        crypto::cleanse(other.hmac_key_);
+    }
+    auto UserIndex::operator=(UserIndex&& other) noexcept -> UserIndex& {
+        if (this != &other) {
+            crypto::cleanse(hmac_key_);
+            buckets_ = std::move(other.buckets_);
+            user_tags_ = std::move(other.user_tags_);
+            pw_tags_ = std::move(other.pw_tags_);
+            hmac_key_ = other.hmac_key_;
+            seed_ = std::exchange(other.seed_, 0);
+            crypto::cleanse(other.hmac_key_);
+        }
+        return *this;
     }
 
     UserIndex::UserIndex(std::span<UserCredential const> users) {
         if (users.empty()) return;
-        seed_ = 0x517cc1b727220a95ULL;
-        (void)crypto::random_bytes(std::span<std::uint8_t>(reinterpret_cast<std::uint8_t*>(&seed_), sizeof(seed_)));
+        if (!crypto::random_bytes(std::span<std::uint8_t>(reinterpret_cast<std::uint8_t*>(&seed_), sizeof(seed_))) ||
+            !crypto::random_bytes(hmac_key_))
+            throw std::runtime_error("NaiveProxy UserIndex RNG failure");
+        user_tags_.reserve(users.size());
+        pw_tags_.reserve(users.size());
         std::size_t cap = 4;
         while (cap < users.size() * 2) cap <<= 1;
         buckets_.assign(cap, kEmpty);
@@ -119,6 +201,13 @@ namespace naive {
         for (std::size_t i = 0; i < users.size(); ++i) {
             auto eu = std::span<std::uint8_t const>(
                 reinterpret_cast<std::uint8_t const*>(users[i].username.data()), users[i].username.size());
+            auto ep = std::span<std::uint8_t const>(
+                reinterpret_cast<std::uint8_t const*>(users[i].password.data()), users[i].password.size());
+            auto ut = hmac_tag32(hmac_key_, eu);
+            auto pt = hmac_tag32(hmac_key_, ep);
+            if (!ut || !pt) throw std::runtime_error("NaiveProxy UserIndex HMAC failure");
+            user_tags_.push_back(*ut);
+            pw_tags_.push_back(*pt);
             auto slot = static_cast<std::size_t>(hash_username(eu, seed_)) & mask;
             while (buckets_[slot] != kEmpty) slot = (slot + 1) & mask;
             buckets_[slot] = static_cast<std::uint32_t>(i);
@@ -129,25 +218,36 @@ namespace naive {
                            std::span<std::uint8_t const> username,
                            std::span<std::uint8_t const> password) const noexcept
         -> std::optional<std::string_view> {
-        if (buckets_.empty() || users.empty()) return std::nullopt;
-        std::size_t const mask = buckets_.size() - 1;
-        auto slot = static_cast<std::size_t>(hash_username(username, seed_)) & mask;
-        std::optional<std::string_view> matched;
-        while (buckets_[slot] != kEmpty) {
-            auto const idx = buckets_[slot];
-            if (idx < users.size()) {
-                auto const& user = users[idx];
-                auto eu = std::span<std::uint8_t const>(
-                    reinterpret_cast<std::uint8_t const*>(user.username.data()), user.username.size());
-                auto ep = std::span<std::uint8_t const>(
-                    reinterpret_cast<std::uint8_t const*>(user.password.data()), user.password.size());
-                bool u_ok = (username.size() == eu.size()) && crypto::constant_time_equal(username, eu);
-                bool p_ok = (password.size() == ep.size()) && crypto::constant_time_equal(password, ep);
-                if (u_ok && p_ok && !matched) matched = user.name;
+        if (buckets_.empty() || users.empty() || users.size() != pw_tags_.size() || users.size() != user_tags_.size())
+            return std::nullopt;
+        try {
+            auto got_u = hmac_tag32(hmac_key_, username);
+            auto got_p = hmac_tag32(hmac_key_, password);
+            if (!got_u || !got_p) return std::nullopt;
+            std::size_t const mask = buckets_.size() - 1;
+            auto slot = static_cast<std::size_t>(hash_username(username, seed_)) & mask;
+            std::optional<std::string_view> matched;
+            bool compared = false;
+            while (buckets_[slot] != kEmpty) {
+                auto const idx = buckets_[slot];
+                if (idx < users.size()) {
+                    bool const u_ok = crypto::constant_time_equal(user_tags_[idx], *got_u);
+                    bool const p_ok = crypto::constant_time_equal(pw_tags_[idx], *got_p);
+                    if (u_ok && p_ok && !matched) matched = users[idx].name;
+                    compared = true;
+                }
+                slot = (slot + 1) & mask;
             }
-            slot = (slot + 1) & mask;
+            if (!compared) {
+                static constexpr std::array<std::uint8_t, 32> kDummy{};
+                volatile bool sink = crypto::constant_time_equal(kDummy, *got_u) &
+                                     crypto::constant_time_equal(kDummy, *got_p);
+                (void)sink;
+            }
+            return matched;
+        } catch (...) {
+            return std::nullopt;
         }
-        return matched;
     }
 
     auto verify_basic_auth(std::string_view header, std::span<UserCredential const> users) noexcept
@@ -212,13 +312,17 @@ namespace naive {
             return true;
         }
         if (payload.empty()) {
-            append_frame(out, {}, random_pad_len(0));
+            auto pad = random_pad_len(0);
+            if (!pad) return false;
+            append_frame(out, {}, *pad);
             ++frames_sent_;
             return true;
         }
         while (!payload.empty() && frames_sent_ < kFirstPaddings) {
             auto chunk = payload.first(std::min(payload.size(), kMaxPaddingPayload));
-            append_frame(out, chunk, random_pad_len(chunk.size()));
+            auto pad = random_pad_len(chunk.size());
+            if (!pad) return false;
+            append_frame(out, chunk, *pad);
             ++frames_sent_;
             payload = payload.subspan(chunk.size());
         }

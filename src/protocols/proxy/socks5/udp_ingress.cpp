@@ -328,7 +328,7 @@ namespace socks5 {
     auto UdpIngress::defer_route() -> bool {
         if(closed_ || association_.closed() || replaying_ || collecting_ || !route_pending_ || !input_pending_ ||
            (deferred_limit_!=0 && deferred_.size()>=deferred_limit_) ||
-           (deferred_byte_limit_!=0 && input_size_>deferred_byte_limit_-deferred_bytes_)) return false;
+           (deferred_byte_limit_!=0 && (deferred_bytes_>deferred_byte_limit_ || input_size_>deferred_byte_limit_-deferred_bytes_))) return false;
         DeferredRoute item{{input_bytes_.begin(),input_bytes_.begin()+input_size_},input_source_,input_metadata_};
         deferred_.push_back(std::move(item)); deferred_bytes_+=input_size_;
         route_pending_=false;input_pending_=false;input_size_=0;input_metadata_={};

@@ -1,5 +1,6 @@
 export module vless.encryption_config;
 import std;
+import crypto;
 import encoding.base64;
 
 export namespace vless::encryption {
@@ -29,6 +30,30 @@ export namespace vless::encryption {
         std::int64_t seconds_to = 0;
         PaddingPolicy padding;
         std::vector<std::vector<std::uint8_t>> nfs_private_keys;
+        ServerConfig() = default;
+        ServerConfig(ServerConfig const&) = default;
+        ServerConfig(ServerConfig&&) noexcept = default;
+        auto operator=(ServerConfig const& other) -> ServerConfig& {
+            if (this != &other) {
+                cleanse_keys();
+                xor_mode = other.xor_mode; seconds_from = other.seconds_from; seconds_to = other.seconds_to;
+                padding = other.padding; nfs_private_keys = other.nfs_private_keys;
+            }
+            return *this;
+        }
+        auto operator=(ServerConfig&& other) noexcept -> ServerConfig& {
+            if (this != &other) {
+                cleanse_keys();
+                xor_mode = other.xor_mode; seconds_from = other.seconds_from; seconds_to = other.seconds_to;
+                padding = std::move(other.padding); nfs_private_keys = std::move(other.nfs_private_keys);
+            }
+            return *this;
+        }
+        ~ServerConfig() { cleanse_keys(); }
+    private:
+        auto cleanse_keys() noexcept -> void {
+            for (auto& key : nfs_private_keys) crypto::cleanse(key);
+        }
     };
 
     namespace detail {
@@ -43,7 +68,8 @@ export namespace vless::encryption {
         inline auto parse_padding_policy(std::string_view padding) -> std::expected<PaddingPolicy, std::string> {
             PaddingPolicy out;
             if (padding.empty()) return out;
-            int max_len = 0;
+            std::int64_t max_len = 0;
+            constexpr std::int64_t kMaxTotalPadding = 18 + 65535;
             std::size_t seg_idx = 0;
             std::size_t pos = 0;
             while (pos <= padding.size()) {
@@ -63,7 +89,10 @@ export namespace vless::encryption {
                 PaddingSpec spec{*p0, *p1, *p2};
                 if ((seg_idx % 2) == 0) {
                     out.lens.push_back(spec);
-                    max_len += std::max(spec.min_value, spec.max_value);
+                    auto const seg_max = static_cast<std::int64_t>(std::max(spec.min_value, spec.max_value));
+                    if (seg_max > kMaxTotalPadding - max_len)
+                        return std::unexpected("VLESS encryption total padding length exceeds 65553");
+                    max_len += seg_max;
                 } else {
                     out.gaps.push_back(spec);
                 }
@@ -71,8 +100,6 @@ export namespace vless::encryption {
                 if (dot == std::string_view::npos) break;
                 pos = dot + 1;
             }
-            if (max_len > 18 + 65535)
-                return std::unexpected("VLESS encryption total padding length exceeds 65553");
             return out;
         }
 
@@ -183,8 +210,10 @@ export namespace vless::encryption {
 
         for (std::size_t i = key_start; i < parts.size(); ++i) {
             auto decoded = encoding::decode_base64url(parts[i], false, 64);
-            if (!decoded || (decoded->size() != 32 && decoded->size() != 64))
+            if (!decoded || (decoded->size() != 32 && decoded->size() != 64)) {
+                if (decoded) crypto::cleanse(*decoded);
                 return std::unexpected("invalid VLESS decryption private key segment");
+            }
             out.nfs_private_keys.push_back(std::move(*decoded));
         }
         return std::optional<ServerConfig>{std::move(out)};

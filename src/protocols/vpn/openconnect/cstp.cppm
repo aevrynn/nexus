@@ -12,7 +12,7 @@ export namespace openconnect {
                                               std::span<std::uint8_t const> payload) -> std::expected<void, std::string>;
     [[nodiscard]] auto encode_cstp_frame(CstpType type, std::span<std::uint8_t const> payload)
         -> std::expected<std::vector<std::uint8_t>, std::string>;
-    [[nodiscard]] auto decode_cstp_frame_view(std::span<std::uint8_t const> buffer) noexcept
+    [[nodiscard]] auto decode_cstp_frame_view(std::span<std::uint8_t const> buffer)
         -> std::expected<std::pair<CstpFrameView, std::size_t>, std::string>;
     [[nodiscard]] auto decode_cstp_frame(std::span<std::uint8_t const> buffer)
         -> std::expected<std::pair<CstpFrame, std::size_t>, std::string>;

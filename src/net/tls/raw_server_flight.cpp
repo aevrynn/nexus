@@ -79,10 +79,10 @@ namespace tls {
             }
             if (chain.empty()) return fail({ServerFlightError::invalid_certificate,50});
             auto const& cfg=client_auth_->config;
+            auto const verify_time=cfg.verification_time.value_or(
+                std::chrono::duration_cast<std::chrono::seconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count());
             if (cfg.client_ca_anchors) {
-                auto const verify_time=cfg.verification_time.value_or(
-                    std::chrono::duration_cast<std::chrono::seconds>(
-                        std::chrono::system_clock::now().time_since_epoch()).count());
                 auto trusted=verify_client_certificate_chain(
                     chain,trust_anchor_views(cfg.client_ca_anchors),verify_time,cfg.certificate_pins);
                 if (!trusted) {
@@ -91,7 +91,7 @@ namespace tls {
                         static_cast<std::uint8_t>(crypto_err ? 80 : 42)});
                 }
             } else if (!cfg.certificate_pins.empty()) {
-                auto pinned=verify_client_certificate_pins(std::span{chain}.first(1),cfg.certificate_pins);
+                auto pinned=verify_client_certificate_pins(std::span{chain}.first(1),cfg.certificate_pins,verify_time);
                 if (!pinned) {
                     bool const crypto_err=pinned.error()==CertificateTrustError::crypto_error;
                     return fail({crypto_err ? ServerFlightError::crypto_error : ServerFlightError::invalid_certificate,

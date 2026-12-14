@@ -378,7 +378,9 @@ namespace tls {
                 std::string bytes;
                 std::array<char, 8192> chunk{};
                 DWORD got = 0;
-                while (::ReadFile(fh.h, chunk.data(), static_cast<DWORD>(chunk.size()), &got, nullptr)) {
+                for (;;) {
+                    BOOL const ok = ::ReadFile(fh.h, chunk.data(), static_cast<DWORD>(chunk.size()), &got, nullptr);
+                    if (!ok) return std::unexpected(TrustBundleError::io_error);
                     if (got == 0) break;
                     if (static_cast<std::size_t>(got) > max_bytes - bytes.size())
                         return std::unexpected(TrustBundleError::limit_exceeded);

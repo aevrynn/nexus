@@ -32,12 +32,12 @@ export namespace tls {
             return false;
         }
     }
-    template<bool AllowPsk=false>
+    template<bool AllowPsk=false,bool AllowEarly=false>
     inline auto negotiate_server(ClientHello const& hello, std::span<std::uint16_t const> certificate_schemes, PeerSignaturePolicy policy,std::span<std::uint16_t const> permitted_ciphers,HandshakeTransport transport)
         -> std::expected<ServerSelection,ServerNegotiationError>{
         if (!hello.validate_tls13() || !hello.validate_encoding()) return std::unexpected(ServerNegotiationError::invalid_hello);
         if (!validate_handshake_transport(hello,transport)) return std::unexpected(ServerNegotiationError::unsupported_transport_parameters);
-        if ((!AllowPsk && hello.extension(41)) || hello.extension(42)) return std::unexpected(ServerNegotiationError::unsupported_psk);
+        if ((!AllowPsk && hello.extension(41)) || (!AllowEarly && hello.extension(42))) return std::unexpected(ServerNegotiationError::unsupported_psk);
         constexpr std::array<std::uint16_t,3> ciphers{0x1301,0x1303,0x1302};
         auto cipher=std::ranges::find_if(ciphers,[&](auto x) { return std::ranges::contains(hello.cipher_suites,x) && (permitted_ciphers.empty() || std::ranges::contains(permitted_ciphers,x)); });
         if (cipher==ciphers.end()) return std::unexpected(ServerNegotiationError::no_cipher);

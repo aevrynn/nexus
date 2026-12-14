@@ -321,7 +321,7 @@ export namespace vless::detail {
                 auto secret=rulefile::read_password_file(config.uuid_file);
                 if (!secret) return std::unexpected("UUID file: " + secret.error());
                 auto parsed=parse_user_id(*secret);
-                std::fill(secret->begin(),secret->end(),'\0');
+                crypto::cleanse(std::span<std::uint8_t>(reinterpret_cast<std::uint8_t*>(secret->data()), secret->size()));
                 if (!parsed) return std::unexpected("UUID file must contain a canonical UUID");
                 user_bytes = *parsed;
                 if (batch) batch->uuids.emplace(config.uuid_file.str(), user_bytes);

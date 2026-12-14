@@ -56,7 +56,19 @@ export namespace ssh {
         std::uint32_t keepalive_interval_ms = 30000;
         ClientAuth() = default;
         ClientAuth(ClientAuth&&) noexcept = default;
-        auto operator=(ClientAuth&&) noexcept -> ClientAuth& = default;
+        auto operator=(ClientAuth&& other) noexcept -> ClientAuth& {
+            if (this != &other) {
+                if (password && !password->empty())
+                    crypto::cleanse(std::span<std::uint8_t>(reinterpret_cast<std::uint8_t*>(password->data()), password->size()));
+                user = std::move(other.user);
+                password = std::move(other.password);
+                private_key = std::move(other.private_key);
+                host_key_sha256 = std::move(other.host_key_sha256);
+                preferred_cipher = std::move(other.preferred_cipher);
+                keepalive_interval_ms = other.keepalive_interval_ms;
+            }
+            return *this;
+        }
         ~ClientAuth() {
             if (password && !password->empty())
                 crypto::cleanse(std::span<std::uint8_t>(reinterpret_cast<std::uint8_t*>(password->data()), password->size()));
@@ -105,8 +117,23 @@ export namespace ssh {
         ~SessionKeys();
         SessionKeys(SessionKeys const&) = delete;
         auto operator=(SessionKeys const&) -> SessionKeys& = delete;
-        SessionKeys(SessionKeys&&) noexcept = default;
-        auto operator=(SessionKeys&&) noexcept -> SessionKeys& = default;
+        SessionKeys(SessionKeys&& other) noexcept
+            : c_cs(other.c_cs), c_sc(other.c_sc), exchange_hash(other.exchange_hash),
+              iv_cs(std::move(other.iv_cs)), iv_sc(std::move(other.iv_sc)),
+              k_cs(std::move(other.k_cs)), k_sc(std::move(other.k_sc)) {
+            crypto::cleanse(other.exchange_hash);
+        }
+        auto operator=(SessionKeys&& other) noexcept -> SessionKeys& {
+            if (this != &other) {
+                crypto::cleanse(exchange_hash); crypto::cleanse(iv_cs); crypto::cleanse(iv_sc);
+                crypto::cleanse(k_cs); crypto::cleanse(k_sc);
+                c_cs = other.c_cs; c_sc = other.c_sc; exchange_hash = other.exchange_hash;
+                iv_cs = std::move(other.iv_cs); iv_sc = std::move(other.iv_sc);
+                k_cs = std::move(other.k_cs); k_sc = std::move(other.k_sc);
+                crypto::cleanse(other.exchange_hash);
+            }
+            return *this;
+        }
     };
 
     struct KexNegotiation {
@@ -192,8 +219,21 @@ export namespace ssh {
         ~PacketCipher();
         PacketCipher(PacketCipher const&) = delete;
         auto operator=(PacketCipher const&) -> PacketCipher& = delete;
-        PacketCipher(PacketCipher&&) noexcept = default;
-        auto operator=(PacketCipher&&) noexcept -> PacketCipher& = default;
+        PacketCipher(PacketCipher&& other) noexcept
+            : kind_(std::exchange(other.kind_, CipherKind::none)), key_(other.key_), iv_(other.iv_),
+              packets_(std::exchange(other.packets_, 0)) {
+            crypto::cleanse(other.key_); crypto::cleanse(other.iv_);
+        }
+        auto operator=(PacketCipher&& other) noexcept -> PacketCipher& {
+            if (this != &other) {
+                crypto::cleanse(key_); crypto::cleanse(iv_);
+                kind_ = std::exchange(other.kind_, CipherKind::none);
+                key_ = other.key_; iv_ = other.iv_;
+                packets_ = std::exchange(other.packets_, 0);
+                crypto::cleanse(other.key_); crypto::cleanse(other.iv_);
+            }
+            return *this;
+        }
 
         auto activate(CipherKind kind, std::span<std::uint8_t const> key, std::span<std::uint8_t const> iv) -> bool;
         [[nodiscard]] auto kind() const noexcept -> CipherKind { return kind_; }

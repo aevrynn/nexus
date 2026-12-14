@@ -82,6 +82,7 @@ export namespace tls {
         [[nodiscard]] auto complete() const noexcept -> bool;
         auto cancel() noexcept -> void;
         auto set_client_credential(SharedClientCredential credential) noexcept -> void { client_credential_=std::move(credential); }
+        auto set_verification_time(std::int64_t time) noexcept -> void { if (auth_) auth_->set_verification_time(time); }
         [[nodiscard]] auto certificate_request(std::span<std::uint8_t const> message) -> std::expected<void,RawClientError>;
         [[nodiscard]] auto certificate(std::span<std::uint8_t const> message,std::span<std::span<std::uint8_t const> const> anchors,
             PeerNameKind kind,std::span<std::uint8_t const> name,std::int64_t time) -> std::expected<void,RawClientError>;

@@ -40,6 +40,7 @@ export namespace quic {
         Registry registry_;
         SlotStorage slots_{};
         ActiveStorage active_slots_{};
+        ActiveStorage retiring_slots_{};
         std::size_t active_count_=0,retiring_count_=0;
         std::optional<Pending> pending_;
         [[no_unique_address]] GracefulFailureState<typename Session::Failure,Graceful> shutdown_failure_;
@@ -54,10 +55,12 @@ export namespace quic {
         };
         auto ensure_slot(std::size_t idx) noexcept -> bool {
             if constexpr (kDynamic) {
-                if (idx >= slots_.size()) {
+                auto const needed = std::max(idx + 1, slots_.size());
+                if (idx >= slots_.size() || active_slots_.size() < needed || retiring_slots_.size() < needed) {
                     try {
-                        slots_.resize(idx + 1);
-                        active_slots_.resize(slots_.size());
+                        if (active_slots_.size() < needed) active_slots_.resize(needed);
+                        if (retiring_slots_.size() < needed) retiring_slots_.resize(needed);
+                        if (slots_.size() < needed) slots_.resize(needed);
                     } catch (...) {
                         return false;
                     }
@@ -85,7 +88,7 @@ export namespace quic {
         auto retire(Slot& entry) noexcept -> void {
             if(std::exchange(entry.retiring,true))return;
             deactivate_slot(entry);
-            ++retiring_count_;
+            retiring_slots_[retiring_count_++]=static_cast<std::uint32_t>(&entry-slots_.data());
             static_assert(noexcept(entry.session->request_stop()));entry.session->request_stop();
         }
         auto failed(Slot& entry,typename Session::Failure failure) noexcept -> void {
@@ -122,14 +125,17 @@ export namespace quic {
         auto maintain() noexcept -> void {
             if(!retiring_count_ || busy_ || (stopped_ && !joined_))return;
             busy_=true;struct Guard{bool& busy;~Guard(){busy=false;}}guard{busy_};
-            for(auto& entry:slots_)if(entry.session && entry.retiring && !pinned(entry.owner)){
+            for(std::size_t i=0;i<retiring_count_;){
+                auto& entry=slots_[retiring_slots_[i]];
+                if(!entry.session || !entry.retiring){retiring_slots_[i]=retiring_slots_[--retiring_count_];continue;}
+                if(pinned(entry.owner)){++i;continue;}
                 static_assert(noexcept(factory_.application_drained(entry.owner,*entry.session)));
-                if(!factory_.application_drained(entry.owner,*entry.session))continue;
+                if(!factory_.application_drained(entry.owner,*entry.session)){++i;continue;}
                 static_assert(noexcept(entry.session->stop()) && noexcept(entry.session->drain()) && noexcept(factory_.destroy(entry.owner,*entry.session)));
                 entry.session->stop();entry.session->drain();
                 // Invalid routing/generation state precedes object reuse.
                 registry_.release(entry.owner);auto* session=std::exchange(entry.session,nullptr);factory_.destroy(entry.owner,*session);entry={};
-                if(--retiring_count_==0)break;
+                retiring_slots_[i]=retiring_slots_[--retiring_count_];
             }
         }
         // Graceful shutdown keeps the UDP driver alive until one authenticated

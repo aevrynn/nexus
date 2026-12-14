@@ -1,6 +1,5 @@
 export module shadowsocks.udp_client;
 import std;
-import containers.cache_index;
 import crypto.aead_context;
 import shadowsocks.udp_replay;
 import shadowsocks.key;

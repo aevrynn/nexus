@@ -93,7 +93,6 @@ namespace tls {
         if (der.empty() || der.size()>1048576) return std::unexpected(CertificateVerifyError::invalid_certificate);
         if (dc_ext.size()<14 || dc_ext.size()>65535) return std::unexpected(CertificateVerifyError::invalid_message);
         std::uint32_t const valid_time = (std::uint32_t{dc_ext[0]}<<24)|(std::uint32_t{dc_ext[1]}<<16)|(std::uint32_t{dc_ext[2]}<<8)|dc_ext[3];
-        if (valid_time > kMaxValidSeconds) return std::unexpected(CertificateVerifyError::invalid_certificate);
         auto const expected_alg = static_cast<std::uint16_t>((std::uint16_t{dc_ext[4]}<<8)|dc_ext[5]);
         auto const spki_len = (std::size_t{dc_ext[6]}<<16)|(std::size_t{dc_ext[7]}<<8)|dc_ext[8];
         if (spki_len == 0 || spki_len > kMaxSpkiBytes || 9 + spki_len + 4 > dc_ext.size())
@@ -133,13 +132,16 @@ namespace tls {
         if (!du_ext || X509_EXTENSION_get_critical(du_ext) != 0 || !du_data || ASN1_STRING_get_length(du_data) != 0)
             return std::unexpected(CertificateVerifyError::invalid_certificate);
 
-        if (verification_time) {
-            std::int64_t not_before = 0;
-            if (ASN1_TIME_to_posix(X509_get0_notBefore(cert.get()), &not_before) != 1)
-                return std::unexpected(CertificateVerifyError::invalid_certificate);
-            if (*verification_time < not_before || *verification_time - not_before > static_cast<std::int64_t>(valid_time))
-                return std::unexpected(CertificateVerifyError::invalid_certificate);
-        }
+        if (!verification_time) return std::unexpected(CertificateVerifyError::invalid_certificate);
+        std::int64_t not_before = 0;
+        if (ASN1_TIME_to_posix(X509_get0_notBefore(cert.get()), &not_before) != 1)
+            return std::unexpected(CertificateVerifyError::invalid_certificate);
+        if (*verification_time < not_before)
+            return std::unexpected(CertificateVerifyError::invalid_certificate);
+        std::uint64_t const elapsed = static_cast<std::uint64_t>(*verification_time) - static_cast<std::uint64_t>(not_before);
+        if (elapsed > static_cast<std::uint64_t>(valid_time) ||
+            static_cast<std::uint64_t>(valid_time) - elapsed > static_cast<std::uint64_t>(kMaxValidSeconds))
+            return std::unexpected(CertificateVerifyError::invalid_certificate);
 
         auto const* spki_cur = spki.data();
         std::unique_ptr<EVP_PKEY,decltype(&EVP_PKEY_free)> dc_key(d2i_PUBKEY(nullptr, &spki_cur, static_cast<long>(spki.size())), EVP_PKEY_free);

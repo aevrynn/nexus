@@ -72,6 +72,7 @@ export namespace tailscale::wireguard_tun {
 
         mutable std::mutex mutex_;
         Options options_;
+        std::string interface_owned_;
         std::vector<net::UdpEndpoint> protected_endpoints_owned_, optional_protected_endpoints_owned_;
         std::string exit_node_name_owned_;
         std::vector<control_messages::Prefix> advertise_routes_owned_, lan_bypass_routes_;

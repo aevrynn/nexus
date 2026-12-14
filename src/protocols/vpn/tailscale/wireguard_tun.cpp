@@ -178,14 +178,14 @@ namespace tailscale::wireguard_tun {
 
     auto Device::attach_locked(wireguard_routes::Plan const& plan, bool paths_only) -> bool {
         auto const& network = plan.network;
-        if (options_.interface.empty()) {
+        if (interface_owned_.empty()) {
             std::array<unsigned, 2> counts{};
             for (auto const& item : network.addresses) if (++counts[item.family == 6] > 1) return false;
             if (userspace_network_ != network) ++userspace_revision_;
             userspace_network_ = network; return true;
         }
         if (netlink_.failed()) return false;
-        auto next_cfg = wireguard_routes::to_endpoint_tun_config(options_.interface, plan);
+        auto next_cfg = wireguard_routes::to_endpoint_tun_config(interface_owned_, plan);
         if (!netlink_.pending() && applied_tun_cfg_ && *applied_tun_cfg_ == next_cfg && tun_ready_ &&
             (paths_only || !netlink_.needs_reconfigure_when_unchanged())) {
             desired_tun_cfg_ = std::move(next_cfg); return true;
@@ -196,7 +196,7 @@ namespace tailscale::wireguard_tun {
     }
 
     auto Device::sync_netlink_locked() -> bool {
-        if (options_.interface.empty()) return true;
+        if (interface_owned_.empty()) return true;
         auto status = netlink_.sync(netlink_sync_ver_);
         if (status.failed) return fail_locked();
         netlink_sync_ver_ = status.version;
@@ -259,10 +259,10 @@ namespace tailscale::wireguard_tun {
         std::optional<wireguard_routes::DiscoveryLookup> verified;
         if (options_.discover_paths) verified.emplace(lookup_verified);
         auto underlay_ok = [this](net::UdpEndpoint const& ep) noexcept -> bool {
-            return options_.interface.empty() || netlink_.cached_underlay_reachable(ep.family, ep.address).value_or(true);
+            return interface_owned_.empty() || netlink_.cached_underlay_reachable(ep.family, ep.address).value_or(true);
         };
         std::optional<wireguard_routes::EndpointReachable> reach_cb;
-        if (!options_.interface.empty()) reach_cb.emplace(underlay_ok);
+        if (!interface_owned_.empty()) reach_cb.emplace(underlay_ok);
         wireguard_routes::Policy policy{
             .accept_routes = options_.accept_routes, .exit_node = options_.exit_node,
             .exit_node_name = exit_node_name_owned_, .exit_node_allow_lan_access = options_.exit_node_allow_lan_access,
@@ -321,7 +321,7 @@ namespace tailscale::wireguard_tun {
 
     auto Device::exit_node_relay_region_locked(map_session::State const* next_state) const noexcept -> std::uint16_t {
         auto const* st = next_state ? next_state : state_;
-        if (!st || (options_.exit_node_name.empty() && !options_.exit_node)) return 0;
+        if (!st || (exit_node_name_owned_.empty() && !options_.exit_node)) return 0;
         wireguard_routes::Policy pol{.exit_node = options_.exit_node, .exit_node_name = exit_node_name_owned_};
         auto now = Wall::now();
         for (auto const& p : st->peers()) {
@@ -334,7 +334,7 @@ namespace tailscale::wireguard_tun {
                     else { discovery::Key k; std::ranges::copy(p.key.view(), k.begin()); has_direct = paths_.verified(k).has_value(); }
                 } else {
                     has_direct = std::ranges::any_of(p.endpoints, [&](auto const& ep) {
-                        return options_.interface.empty() || netlink_.cached_underlay_reachable(ep.family, ep.address).value_or(true);
+                        return interface_owned_.empty() || netlink_.cached_underlay_reachable(ep.family, ep.address).value_or(true);
                     });
                 }
             }
@@ -344,12 +344,18 @@ namespace tailscale::wireguard_tun {
     }
 
     Device::Device(std::span<const std::uint8_t> node_private, Options options)
-        : options_(options), protected_endpoints_owned_(options.protected_endpoints.begin(), options.protected_endpoints.end()),
+        : options_(options), interface_owned_(options.interface),
+          protected_endpoints_owned_(options.protected_endpoints.begin(), options.protected_endpoints.end()),
           exit_node_name_owned_(options.exit_node_name), advertise_routes_owned_(options.advertise_routes.begin(), options.advertise_routes.end()),
           magic_dns_(options.magic_dns ? options.magic_dns : std::make_shared<magic_dns::Resolver>()),
           paths_(node_private, options.discover_paths, options.stun_server),
           port_(Port::create(node_private, wireguard::PortOptions{.auto_cookie = true}, Outer{this})),
-          netlink_(options.interface) {}
+          netlink_(interface_owned_) {
+        options_.interface = interface_owned_;
+        options_.exit_node_name = exit_node_name_owned_;
+        options_.protected_endpoints = {};
+        options_.advertise_routes = {};
+    }
 
     Device::~Device() {
         { std::lock_guard lock(mutex_); closed_ = true; revoke_locked(); }
@@ -380,12 +386,12 @@ namespace tailscale::wireguard_tun {
             auto same_ep = [&](auto const& x) { return x.family == ep.family && x.address == ep.address; };
             bool const known = std::ranges::any_of(protected_endpoints_owned_, same_ep) ||
                 (optional && std::ranges::any_of(optional_protected_endpoints_owned_, same_ep));
-            if (known) need_flush = !options_.interface.empty() && (state_ != nullptr || netlink_.pending());
+            if (known) need_flush = !interface_owned_.empty() && (state_ != nullptr || netlink_.pending());
             else {
                 if (optional) optional_protected_endpoints_owned_.push_back(ep);
                 else { std::erase_if(optional_protected_endpoints_owned_, same_ep); protected_endpoints_owned_.push_back(ep); }
-                if (state_) { if (!install_locked(*state_, true)) return false; need_flush = !options_.interface.empty(); }
-                else need_flush = !options_.interface.empty() && netlink_.pending();
+                if (state_) { if (!install_locked(*state_, true)) return false; need_flush = !interface_owned_.empty(); }
+                else need_flush = !interface_owned_.empty() && netlink_.pending();
             }
         }
         if (!need_flush || !flush) return true;
@@ -398,15 +404,15 @@ namespace tailscale::wireguard_tun {
     auto Device::applied_tun_excludes() const -> std::optional<std::vector<packet::TunCidr>> { return netlink_.applied_excludes(); }
 
     auto Device::flush_tun_sync(std::chrono::milliseconds timeout) noexcept -> bool {
-        if (options_.interface.empty()) return true;
+        if (interface_owned_.empty()) return true;
         if (!netlink_.flush_sync(timeout)) return false;
         std::lock_guard lock(mutex_); return sync_netlink_locked() && !failed_ && (!state_ || tun_ready_);
     }
 
-    auto Device::tun_sync_pending() const noexcept -> bool { return !options_.interface.empty() && netlink_.pending(); }
+    auto Device::tun_sync_pending() const noexcept -> bool { return !interface_owned_.empty() && netlink_.pending(); }
     auto Device::sync_tun_state() noexcept -> bool {
         std::lock_guard lock(mutex_);
-        return sync_netlink_locked() && !failed_ && (!state_ || options_.interface.empty() || tun_ready_);
+        return sync_netlink_locked() && !failed_ && (!state_ || interface_owned_.empty() || tun_ready_);
     }
     auto Device::applied_tun_config() const -> std::optional<packet::EndpointTunConfig> { std::lock_guard lock(mutex_); return applied_tun_cfg_; }
     auto Device::applied_tun_snapshot() const -> std::pair<std::uint64_t, std::optional<packet::EndpointTunConfig>> { std::lock_guard lock(mutex_); return {applied_tun_version_, tun_ready_ ? applied_tun_cfg_ : std::nullopt}; }
@@ -466,7 +472,7 @@ namespace tailscale::wireguard_tun {
             [this](auto const& peer_key, auto wire) { return send_relay_node_locked(peer_key, wire); },
             local_eps);
         bool routes_dirty = paths_.changed();
-        if (!options_.interface.empty()) { if (auto uv = netlink_.underlay_version(); uv != last_underlay_ver_) { last_underlay_ver_ = uv; routes_dirty = true; } }
+        if (!interface_owned_.empty()) { if (auto uv = netlink_.underlay_version(); uv != last_underlay_ver_) { last_underlay_ver_ = uv; routes_dirty = true; } }
         if (routes_dirty) { auto state = state_; if (!install_locked(*state, true)) return false; }
         return pump_tun_locked() || fail_locked();
     }

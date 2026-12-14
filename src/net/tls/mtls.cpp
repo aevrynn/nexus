@@ -312,7 +312,8 @@ namespace tls {
 
     auto verify_client_certificate_pins(
         std::span<std::span<std::uint8_t const> const> chain,
-        std::span<std::array<std::uint8_t, 32> const> pins)
+        std::span<std::array<std::uint8_t, 32> const> pins,
+        std::optional<std::int64_t> verification_time)
         -> std::expected<void, CertificateTrustError> {
         if (pins.empty()) return {};
         constexpr std::size_t max_cert = 1048576;
@@ -337,6 +338,12 @@ namespace tls {
         if (backend_errors.allocation_failed()) return std::unexpected(CertificateTrustError::crypto_error);
         if (!cert || cursor != leaf.data() + leaf.size())
             return std::unexpected(CertificateTrustError::invalid_certificate);
+        auto const now = verification_time.value_or(
+            std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count());
+        if (X509_cmp_time_posix(X509_get0_notBefore(cert.get()), now) >= 0 ||
+            X509_cmp_time_posix(X509_get0_notAfter(cert.get()), now) <= 0)
+            return std::unexpected(CertificateTrustError::verification_failed);
         if (!match_hash(i2d_X509, cert.get()) || !match_hash(i2d_X509_PUBKEY, X509_get_X509_PUBKEY(cert.get())))
             return std::unexpected(CertificateTrustError::crypto_error);
         if (!matched) return std::unexpected(CertificateTrustError::verification_failed);

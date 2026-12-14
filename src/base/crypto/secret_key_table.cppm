@@ -55,14 +55,14 @@ export namespace crypto {
         SecretKeyTable() = default;
         [[nodiscard]] static auto create(std::vector<KeyT> users, std::string_view label)
             -> std::expected<SecretKeyTable, std::string> {
-            if (users.empty() || users.size() > 65535u)
+            if (users.empty() || users.size() >= static_cast<std::size_t>(kEmpty) ||
+                users.size() > std::numeric_limits<std::size_t>::max() / 4)
                 return std::unexpected("invalid " + std::string(label) + " users");
             SecretKeyTable out;
             std::uint64_t seed = 0;
             if (!crypto::random_bytes(std::span<std::uint8_t>(reinterpret_cast<std::uint8_t*>(&seed), sizeof(seed))))
                 return std::unexpected(std::string(label) + " user table RNG failure");
-            std::size_t cap = 4;
-            while (cap < users.size() * 2) cap <<= 1;
+            std::size_t const cap = std::max<std::size_t>(4, std::bit_ceil(users.size() * 2));
             out.seed_ = seed;
             out.buckets_.assign(cap, kEmpty);
             std::size_t const mask = cap - 1;

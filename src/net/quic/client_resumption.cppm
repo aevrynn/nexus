@@ -55,6 +55,7 @@ export namespace quic {
             -> std::expected<void,tls::CertificateTrustError> {
             return tls::verify_server_certificate_chain(chain,anchors_,kind_,name_,verification_time_);
         }
+        [[nodiscard]] auto verification_time() const noexcept -> std::int64_t { return verification_time_; }
         auto resumption_binding(tls::ClientHello const& hello,std::span<std::uint8_t const> alpn) const
             -> std::expected<tls::TicketBinding,tls::PskError> {
             return tls::make_ticket_binding(hello,anchors_,kind_,name_,alpn,scope_);
@@ -65,8 +66,9 @@ export namespace quic {
     class ClientResumptionSetup {
         friend class ResumingTlsClient<Cache,Clock>;
         using Policy=tls::PskClientPolicy<typename Cache::Ticket,Clock,Cache&>;
+        static constexpr std::size_t kMaxGroups = 5;
         tls::ClientHello hello_;
-        std::array<std::uint16_t,2> groups_{};
+        std::array<std::uint16_t, kMaxGroups> groups_{};
         std::uint8_t count_;
         ResumptionPki identity_;
         std::string_view alpn_;
@@ -85,7 +87,7 @@ export namespace quic {
             std::int64_t verification_time,std::string_view alpn,Cache& cache,std::span<std::uint8_t const> application_scope={},
                 bool early=false)
             -> std::expected<ClientResumptionSetup,tls::PskError> {
-            if (groups.size()>2 || alpn.empty() || alpn.size()>255)return std::unexpected(tls::PskError::invalid_input);
+            if (groups.size()>kMaxGroups || alpn.empty() || alpn.size()>255)return std::unexpected(tls::PskError::invalid_input);
             auto scope=detail::resumption_scope(application_scope);if (!scope)return std::unexpected(scope.error());
             ResumptionPki identity(anchors,kind,name,verification_time,*scope);
             auto binding=identity.resumption_binding(hello,std::span(reinterpret_cast<std::uint8_t const*>(alpn.data()),alpn.size()));

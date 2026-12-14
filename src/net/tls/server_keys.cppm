@@ -124,14 +124,15 @@ export namespace tls {
     inline auto server_retry_hello(std::span<std::uint8_t const> first_wire,std::span<std::uint16_t const> schemes,std::span<std::uint16_t const> permitted_ciphers,HandshakeTransport transport,Recovery&... recovery)
         -> std::expected<crypto::Bytes,ServerKeyError>{
         using PskPolicy=RecoveryPolicy<Recovery...>;
+        constexpr bool AllowEarly=EarlyDataPolicy<PskPolicy>;
         auto input=detail::server_key_message_body(first_wire,1); if (!input) return std::unexpected(ServerKeyError::invalid_hello);
         auto first=ClientHello::parse(*input,65535); if (!first) return std::unexpected(ServerKeyError::invalid_hello);
-        auto selection=negotiate_server<PskPolicy::enabled>(*first,schemes,PeerSignaturePolicy::require_offered,permitted_ciphers,transport); if (!selection) return std::unexpected(ServerKeyError::negotiation_failed);
+        auto selection=negotiate_server<PskPolicy::enabled,AllowEarly>(*first,schemes,PeerSignaturePolicy::require_offered,permitted_ciphers,transport); if (!selection) return std::unexpected(ServerKeyError::negotiation_failed);
         if (selection->x25519_share || selection->hybrid_share || selection->ec_share) return std::unexpected(ServerKeyError::invalid_hello);
         ServerHello retry; retry.random={0xcf,0x21,0xad,0x74,0xe5,0x9a,0x61,0x11,0xbe,0x1d,0x8c,0x02,0x1e,0x65,0xb8,0x91,0xc2,0xa2,0x11,0x16,0x7a,0xbb,0x8c,0x5e,0x07,0x9e,0x09,0xe2,0xc8,0xa8,0x33,0x9c};
         retry.session_id_echo=first->session_id; retry.cipher_suite=selection->cipher_suite;
         retry.extensions={{43,{3,4}},{51,KeyShare::encode_retry(selection->group)}};
-        if (!retry.template validate_retry_request<PskPolicy::enabled>(*first)) return std::unexpected(ServerKeyError::invalid_hello);
+        if (!retry.template validate_retry_request<PskPolicy::enabled,AllowEarly>(*first)) return std::unexpected(ServerKeyError::invalid_hello);
         auto encoded=retry.encode(); if (!encoded) return std::unexpected(ServerKeyError::crypto_error);
         auto wire=HandshakeDecoder::encode(2,*encoded,65535); if (!wire) return std::unexpected(ServerKeyError::crypto_error);
         return std::move(*wire);

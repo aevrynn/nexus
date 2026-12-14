@@ -1,5 +1,6 @@
 export module quic.cid_registry;
 import std;
+import crypto;
 
 export namespace quic {
     struct SessionHandle {
@@ -34,6 +35,7 @@ export namespace quic {
         std::size_t size_=0;
         std::size_t live_ids_=0;
         std::size_t next_alloc_=0;
+        std::uint64_t seed_=0,seed2_=0;
         Index free_head_=kEmpty;
         Index free_slot_head_=kEmpty;
 
@@ -44,33 +46,35 @@ export namespace quic {
         auto bucket_mask() const noexcept -> std::size_t { return bucket_count() - 1; }
 
         static auto mix64(std::uint64_t x) noexcept -> std::uint64_t {
-            x^=x>>33;
-            x*=0xff51afd7ed558ccdULL;
-            return x^(x>>32);
+            x^=x>>30;
+            x*=0xbf58476d1ce4e5b9ULL;
+            x^=x>>27;
+            x*=0x94d049bb133111ebULL;
+            return x^(x>>31);
         }
-        static auto hash_cid(std::span<std::uint8_t const> id) noexcept -> std::size_t {
+        auto hash_cid(std::span<std::uint8_t const> id) const noexcept -> std::size_t {
             auto const n=id.size();
             auto const* p=id.data();
             if (n==8) [[likely]] {
                 std::uint64_t v=0;
                 std::memcpy(&v,p,8);
-                return static_cast<std::size_t>(mix64(v));
+                return static_cast<std::size_t>(mix64(mix64(v^seed_)^seed2_));
             }
-            std::uint64_t h=0x9e3779b97f4a7c15ULL^n;
+            std::uint64_t h=seed_^(0x9e3779b97f4a7c15ULL*(n+1));
             if (n>8) {
                 std::size_t off=0;
                 while (n-off>=8) {
                     std::uint64_t w=0;
                     std::memcpy(&w,p+off,8);
-                    h=mix64(h^w);
+                    h=mix64(h^w^seed2_);
                     off+=8;
                 }
                 if (off<n) {
                     std::uint64_t tail=0;
                     std::memcpy(&tail,p+n-8,8);
-                    h=mix64(h^tail);
+                    h=mix64(h^tail^seed2_);
                 }
-                return static_cast<std::size_t>(h);
+                return static_cast<std::size_t>(mix64(h^seed_));
             }
             std::uint64_t v=0;
             if (n>=4) {
@@ -83,7 +87,7 @@ export namespace quic {
                     |(static_cast<std::uint64_t>(p[n>>1])<<8)
                     |(static_cast<std::uint64_t>(p[n-1])<<16);
             }
-            return static_cast<std::size_t>(mix64(h^v));
+            return static_cast<std::size_t>(mix64(mix64(h^v)^seed2_));
         }
         static auto same(Entry const& entry,std::span<std::uint8_t const> id) noexcept -> bool {
             if (entry.size!=id.size()) return false;
@@ -141,6 +145,15 @@ export namespace quic {
     public:
         CidRegistry() noexcept {
             if constexpr (!kDynamic) buckets_.fill(kEmpty);
+            std::array<std::uint64_t,2> keys{};
+            if (crypto::random_bytes({reinterpret_cast<std::uint8_t*>(keys.data()),sizeof(keys)})) {
+                seed_=keys[0]; seed2_=keys[1];
+            } else {
+                static std::atomic<std::uint64_t> seq{0};
+                auto now=static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+                seed_=mix64(now^reinterpret_cast<std::uintptr_t>(this)^seq.fetch_add(1,std::memory_order_relaxed));
+                seed2_=mix64(seed_^0x9e3779b97f4a7c15ULL);
+            }
         }
 
         auto live(SessionHandle owner) const noexcept -> bool {

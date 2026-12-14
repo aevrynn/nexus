@@ -90,23 +90,40 @@ namespace wireguard {
         auto ih = registry_.add();
         if (!ih) return std::unexpected(MultiPeerError::full);
         if (!routes_.activate(*ih) || !keys_.activate(*ih, slot.spec.peer_public)) {
-            (void)routes_.erase(*ih);
-            (void)keys_.erase(*ih);
-            (void)registry_.erase(*ih);
+            (void)routes_.erase(*ih); (void)keys_.erase(*ih); (void)registry_.erase(*ih);
             return std::unexpected(MultiPeerError::full);
         }
         for (auto const& prefix : slot.spec.allowed_ips) {
             if (!routes_.assign(*ih, prefix)) {
-                (void)routes_.erase(*ih);
-                (void)keys_.erase(*ih);
-                (void)registry_.erase(*ih);
+                (void)routes_.erase(*ih); (void)keys_.erase(*ih); (void)registry_.erase(*ih);
                 return std::unexpected(MultiPeerError::full);
             }
         }
-        if (ih->slot >= internal_to_slot_.size())
-            internal_to_slot_.resize(static_cast<std::size_t>(ih->slot) + 1);
-        slot.internal_handle = *ih;
-        internal_to_slot_[ih->slot] = slot.handle.slot;
+        if (ih->slot >= internal_to_slot_.size()) internal_to_slot_.resize(static_cast<std::size_t>(ih->slot) + 1);
+        slot.internal_handle = *ih; internal_to_slot_[ih->slot] = slot.handle.slot;
+        return {};
+    }
+
+    auto MultiPeerOutbound::rotate_internal_handle(Slot& slot) -> std::expected<void, MultiPeerError> {
+        auto const old_ih = slot.internal_handle;
+        auto ih = registry_.add();
+        if (!ih) return std::unexpected(MultiPeerError::full);
+        if (ih->slot >= internal_to_slot_.size()) {
+            try { internal_to_slot_.resize(static_cast<std::size_t>(ih->slot) + 1); }
+            catch (...) { (void)registry_.erase(*ih); return std::unexpected(MultiPeerError::full); }
+        }
+        (void)keys_.erase(old_ih);
+        if (!keys_.activate(*ih, slot.spec.peer_public)) {
+            (void)keys_.activate(old_ih, slot.spec.peer_public); (void)registry_.erase(*ih);
+            return std::unexpected(MultiPeerError::full);
+        }
+        if (!routes_.rebind_peer(old_ih, *ih)) {
+            (void)keys_.erase(*ih); (void)keys_.activate(old_ih, slot.spec.peer_public); (void)registry_.erase(*ih);
+            return std::unexpected(MultiPeerError::full);
+        }
+        if (old_ih.slot < internal_to_slot_.size()) internal_to_slot_[old_ih.slot].reset();
+        (void)registry_.erase(old_ih);
+        slot.internal_handle = *ih; internal_to_slot_[ih->slot] = slot.handle.slot;
         return {};
     }
 
@@ -119,12 +136,8 @@ namespace wireguard {
     auto MultiPeerOutbound::create_endpoint_for(Slot& slot) -> std::expected<void, MultiPeerError> {
         auto id = crypto::X25519Private::from_bytes(private_bytes_.view());
         if (!id) return std::unexpected(MultiPeerError::protocol);
-        EndpointConfig cfg{};
-        cfg.peer_public = slot.spec.peer_public;
-        cfg.allowed_ips = slot.spec.allowed_ips;
-        cfg.peer = slot.spec.endpoint;
-        cfg.mtu = slot.spec.mtu;
-        cfg.persistent_keepalive = slot.spec.persistent_keepalive;
+        EndpointConfig cfg{}; cfg.peer_public = slot.spec.peer_public; cfg.allowed_ips = slot.spec.allowed_ips;
+        cfg.peer = slot.spec.endpoint; cfg.mtu = slot.spec.mtu; cfg.persistent_keepalive = slot.spec.persistent_keepalive;
         auto psk = slot.spec.psk ? std::span<std::uint8_t const>(slot.spec.psk->view()) : std::span<std::uint8_t const>{};
         auto created = Endpoint::emplace_into(slot.endpoint, std::move(*id), std::move(cfg), psk);
         if (!created) return std::unexpected(MultiPeerError::configuration);
@@ -136,35 +149,20 @@ namespace wireguard {
         if (!slot.occupied || slot.state == PeerActivationState::asleep) return;
         slot.pending_tx.reset();
         if (slot.endpoint) {
-            auto ts = slot.endpoint->last_initiation_timestamp();
-            if (ts > slot.saved_timestamp) slot.saved_timestamp = ts;
-            slot.endpoint->close();
-            slot.endpoint.reset();
+            if (auto ts = slot.endpoint->last_initiation_timestamp(); ts > slot.saved_timestamp) slot.saved_timestamp = ts;
+            slot.endpoint->close(); slot.endpoint.reset();
         }
-        // Release all active receiver indexes while keeping routes & public key active
-        // so outbound packets still match this peer and wake it transparently.
-        if (auto lat = registry_.latest(slot.internal_handle)) {
-            (void)registry_.sync(slot.internal_handle, ReceiverIndexes{}, *lat);
-        }
-        slot.state = PeerActivationState::asleep;
-        ++stats_.sleeps;
+        // Keep routes & public key active so outbound packets wake this peer transparently.
+        if (auto lat = registry_.latest(slot.internal_handle)) (void)registry_.sync(slot.internal_handle, ReceiverIndexes{}, *lat);
+        slot.state = PeerActivationState::asleep; ++stats_.sleeps;
     }
 
     auto MultiPeerOutbound::wake_slot(Slot& slot, Clock::time_point now) -> std::expected<void, MultiPeerError> {
-        // Rotate internal registry handle so a freshly created Endpoint starts cleanly at attempt 0.
-        if (auto lat = registry_.latest(slot.internal_handle); lat && *lat > 0) {
-            unbind_internal_handle(slot);
-            if (auto bound = bind_internal_handle(slot); !bound) return bound;
-        }
-        if (!slot.endpoint) {
-            if (auto created = create_endpoint_for(slot); !created) return created;
-        }
-        slot.state = PeerActivationState::waking;
-        slot.last_activity = now;
-        ++stats_.wakes;
-        auto req = slot.endpoint->request_handshake(now);
-        if (!req) return std::unexpected(MultiPeerError::protocol);
-        return {};
+        if (auto lat = registry_.latest(slot.internal_handle); lat && *lat > 0)
+            if (auto rotated = rotate_internal_handle(slot); !rotated) return rotated;
+        if (!slot.endpoint) if (auto created = create_endpoint_for(slot); !created) return created;
+        slot.state = PeerActivationState::waking; slot.last_activity = now; ++stats_.wakes;
+        return slot.endpoint->request_handshake(now) ? std::expected<void, MultiPeerError>{} : std::unexpected(MultiPeerError::protocol);
     }
 
     auto MultiPeerOutbound::add_peer(OutboundPeerSpec spec, Clock::time_point now)
@@ -196,29 +194,14 @@ namespace wireguard {
             slots_[*free_idx] = std::make_unique<Slot>();
         }
         auto& slot = *slots_[*free_idx];
-        slot.occupied = true;
-        slot.handle = PeerHandle{*free_idx, next_public_gen_++};
-        slot.internal_handle = {};
-        slot.saved_timestamp = {};
-        slot.spec = std::move(spec);
-        slot.last_activity = now;
-        slot.pending_tx.reset();
-        if (auto bound = bind_internal_handle(slot); !bound) {
-            slot.occupied = false;
-            return std::unexpected(bound.error());
-        }
-        if (slot.spec.on_demand) {
-            slot.endpoint.reset();
-            slot.state = PeerActivationState::asleep;
-        } else {
-            if (auto created = create_endpoint_for(slot); !created) {
-                unbind_internal_handle(slot);
-                slot.occupied = false;
-                return std::unexpected(created.error());
-            }
-            slot.state = PeerActivationState::waking;
-            (void)slot.endpoint->request_handshake(now);
-            sync_registry(slot);
+        slot.occupied = true; slot.handle = PeerHandle{*free_idx, next_public_gen_++};
+        slot.internal_handle = {}; slot.saved_timestamp = {}; slot.spec = std::move(spec);
+        slot.last_activity = now; slot.pending_tx.reset();
+        if (auto bound = bind_internal_handle(slot); !bound) { slot.occupied = false; return std::unexpected(bound.error()); }
+        if (slot.spec.on_demand) { slot.endpoint.reset(); slot.state = PeerActivationState::asleep; }
+        else {
+            if (auto created = create_endpoint_for(slot); !created) { unbind_internal_handle(slot); slot.occupied = false; return std::unexpected(created.error()); }
+            slot.state = PeerActivationState::waking; (void)slot.endpoint->request_handshake(now); sync_registry(slot);
         }
         return slot.handle;
     }
@@ -346,23 +329,28 @@ namespace wireguard {
             auto ih = rec->selected->peer();
             auto* slot = find_by_internal(ih);
             if (!slot) return false;
-            if (slot->state == PeerActivationState::asleep) {
-                if (auto lat = registry_.latest(slot->internal_handle); lat && *lat > 0) {
-                    unbind_internal_handle(*slot);
-                    if (auto bound = bind_internal_handle(*slot); !bound) return std::unexpected(bound.error());
-                    // Re-select against rotated generation for strict PeerKeyView match.
-                    rec = ingress_->receive(canonical, source, true, now, keys_.view(), false, false);
-                    if (!rec || !rec->selected) return false;
-                    ih = rec->selected->peer();
-                }
+            bool const was_asleep = (slot->state == PeerActivationState::asleep);
+            if (was_asleep) {
                 if (auto created = create_endpoint_for(*slot); !created) return std::unexpected(created.error());
+            }
+            auto res = slot->endpoint->receive_selected(std::move(*rec->selected), keys_.view(), now, routes_.view(ih));
+            if (!res) {
+                if (was_asleep) { slot->endpoint->close(); slot->endpoint.reset(); }
+                else sync_registry(*slot);
+                return false;
+            }
+            if (was_asleep) {
+                if (auto lat = registry_.latest(slot->internal_handle); lat && *lat > 0) {
+                    if (auto rotated = rotate_internal_handle(*slot); !rotated) {
+                        slot->endpoint->close(); slot->endpoint.reset();
+                        return std::unexpected(rotated.error());
+                    }
+                }
                 slot->state = PeerActivationState::waking;
                 slot->last_activity = now;
                 ++stats_.wakes;
             }
-            auto res = slot->endpoint->receive_selected(std::move(*rec->selected), keys_.view(), now, routes_.view(ih));
             sync_registry(*slot);
-            if (!res) return false;
             if (res->key_confirmed) slot->state = PeerActivationState::active;
             return true;
         }

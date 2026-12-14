@@ -158,18 +158,10 @@ namespace openconnect::detail {
         }
     }
 
-    auto append_supported_versions_ch(std::vector<std::uint8_t>& body, DtlsVersion version) -> void {
-        (void)body; (void)version;
-    }
-
-    auto append_supported_versions_sh(std::vector<std::uint8_t>& body, DtlsVersion version) -> void {
-        (void)body; (void)version;
-    }
-
     auto validate_client_hello_version(std::span<std::uint8_t const> body,
                                        std::size_t after_session_id,
                                        DtlsVersion expected,
-                                       std::uint16_t expected_cipher_suite) noexcept -> std::expected<void, std::string> {
+                                       std::uint16_t expected_cipher_suite) -> std::expected<void, std::string> {
         if (expected != DtlsVersion::dtls1_2)
             return std::unexpected("unsupported DTLS version (DTLS 1.2 only)");
         if (body.size() < 2u || read_u16(body, 0) != kDtlsLegacy12)
@@ -228,7 +220,7 @@ namespace openconnect::detail {
     auto validate_server_hello_version(std::span<std::uint8_t const> body,
                                        std::size_t after_session_id,
                                        DtlsVersion expected,
-                                       std::uint16_t expected_cipher_suite) noexcept -> std::expected<void, std::string> {
+                                       std::uint16_t expected_cipher_suite) -> std::expected<void, std::string> {
         if (expected != DtlsVersion::dtls1_2)
             return std::unexpected("unsupported DTLS version (DTLS 1.2 only)");
         if (body.size() < 2u || read_u16(body, 0) != kDtlsLegacy12)

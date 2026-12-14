@@ -53,13 +53,24 @@ export namespace naive {
                 key.size(), value.size(), static_cast<std::uint8_t>(sensitive ? h3::nv_flag_never_index : h3::nv_flag_none)};
     }
 
-    inline auto build_connect_udp_path(std::string_view host, std::uint16_t port) -> std::string {
+    inline auto build_connect_udp_path(std::string_view host, std::uint16_t port) -> std::optional<std::string> {
+        if (host.empty() || host.size() > 255 || host == "." || host == "..") return std::nullopt;
+        static constexpr char kHex[] = "0123456789ABCDEF";
         std::string encoded;
         encoded.reserve(host.size() * 3 + 32);
         encoded += "/.well-known/masque/udp/";
         for (unsigned char c : host) {
-            if (c == ':') encoded += "%3A";
-            else encoded.push_back(static_cast<char>(c));
+            bool const unreserved = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~';
+            if (unreserved) {
+                encoded.push_back(static_cast<char>(c));
+            } else if (c == ':') {
+                encoded.push_back('%');
+                encoded.push_back(kHex[(c >> 4) & 0x0fu]);
+                encoded.push_back(kHex[c & 0x0fu]);
+            } else {
+                return std::nullopt;
+            }
         }
         encoded.push_back('/');
         encoded += std::to_string(port);
@@ -149,7 +160,7 @@ export namespace naive {
         }
         auto datagram_accepted() -> void { if (!tx_dgrams.empty()) { tx_dgrams.pop_front(); changed(); } }
         auto datagram_rejected() -> void { if (!tx_dgrams.empty()) { tx_dgrams.pop_front(); changed(); } }
-        auto datagram_budget() const noexcept -> std::size_t { return 1200; }
+        auto datagram_budget() const noexcept -> std::size_t { return quic::max_udp_payload + 1; }
     };
 
     template<class Bundle, class Driver>
@@ -294,8 +305,12 @@ export namespace naive {
                 return false;
             if (bundle_.hooks.tx_dgrams.size() >= kH3MaxDatagramQueue || payload.size() > quic::max_udp_payload)
                 return false;
-            if (1 + payload.size() > bundle_.hooks.datagram_budget())
-                return true;
+            if constexpr (requires { bundle_.app.datagram_fits(static_cast<std::uint64_t>(id_), 1 + payload.size()); }) {
+                if (!bundle_.app.datagram_fits(static_cast<std::uint64_t>(id_), 1 + payload.size()))
+                    return false;
+            } else if (1 + payload.size() > bundle_.hooks.datagram_budget()) {
+                return false;
+            }
             std::vector<std::uint8_t> prefixed;
             prefixed.reserve(1 + payload.size());
             prefixed.push_back(0x00); // RFC 9298 context-id = 0

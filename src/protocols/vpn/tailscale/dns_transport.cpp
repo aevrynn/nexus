@@ -87,7 +87,7 @@ namespace tailscale::dns_transport {
         }
     }
 
-    auto parse_reverse_ip(std::string_view qname) noexcept -> std::optional<ReverseIp> {
+    auto parse_reverse_ip(std::string_view qname) -> std::optional<ReverseIp> {
         auto norm = md::normalize_name(qname);
         constexpr std::string_view v4_suffix = ".in-addr.arpa";
         constexpr std::string_view v6_suffix = ".ip6.arpa";

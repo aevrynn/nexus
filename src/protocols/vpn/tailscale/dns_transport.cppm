@@ -52,7 +52,7 @@ export namespace tailscale::dns_transport {
     };
 
     // Parses an RFC 1035 / RFC 3596 reverse DNS name (*.in-addr.arpa or *.ip6.arpa).
-    [[nodiscard]] auto parse_reverse_ip(std::string_view qname) noexcept -> std::optional<ReverseIp>;
+    [[nodiscard]] auto parse_reverse_ip(std::string_view qname) -> std::optional<ReverseIp>;
 
     // Reports whether an IP falls in Tailscale's CGNAT (100.64.0.0/10) or ULA (fd7a:115c:a1e0::/48) space.
     [[nodiscard]] auto is_tailscale_ip(ReverseIp const& ip) noexcept -> bool;

@@ -15,7 +15,7 @@ export namespace shadowsocks::udp_detail {
         return static_cast<std::size_t>(x);
     }
 
-    // Append-only flat open-addressed uint64_t set (zero per-key node mallocs).
+    // Flat open-addressed uint64_t set with backward-shift erase (zero per-key node mallocs).
     class FlatU64Set {
         std::vector<std::uint64_t> table_;
         std::size_t size_=0;

@@ -42,7 +42,7 @@ export namespace quic::detail {
             std::size_t limit;
             std::optional<std::uint64_t> length;
             Http3Response result;
-            std::size_t received = 0, uncredited = 0;
+            std::size_t received = 0, uncredited = 0, header_bytes = 0;
             std::vector<std::pair<std::string, std::string>> fields;
             bool streaming = false, reset = false, reset_sent = false, rejected = false, closed = false, returned = false;
             std::optional<std::vector<std::uint8_t>> request;
@@ -92,6 +92,7 @@ export namespace quic::detail {
         auto begin_headers(std::int64_t id, bool) -> int {
             if (auto* entry = http_response(id)) {
                 (*entry)->fields.clear();
+                (*entry)->header_bytes = 0;
                 return 0;
             }
             return nghttp3::err_callback_failure;
@@ -104,8 +105,10 @@ export namespace quic::detail {
             auto& target = (*entry)->fields;
             auto a = nghttp3::nghttp3_rcbuf_get_buf(k);
             auto b = nghttp3::nghttp3_rcbuf_get_buf(v);
-            if (target.size() >= 16 || a.len > 1024 || b.len > 1024 - a.len)
+            auto const available = http::max_header_bytes - (*entry)->header_bytes;
+            if (target.size() >= 100 || a.len > available || b.len > available - a.len)
                 return reject_http(**entry);
+            (*entry)->header_bytes += a.len + b.len;
             target.emplace_back(std::string(reinterpret_cast<char const*>(a.base), a.len),
                                 std::string(reinterpret_cast<char const*>(b.base), b.len));
             return 0;

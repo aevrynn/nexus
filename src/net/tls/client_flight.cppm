@@ -235,6 +235,7 @@ export namespace tls {
         [[nodiscard]] auto take_handshake_overflow_alert() -> std::expected<crypto::Bytes,ClientFlightError>;
 
         auto set_client_credential(SharedClientCredential credential) noexcept -> void { raw_.set_client_credential(std::move(credential)); }
+        auto set_verification_time(std::int64_t time) noexcept -> void { raw_.set_verification_time(time); }
         [[nodiscard]] auto certificate_request(std::span<std::uint8_t const> message) -> std::expected<void,ClientFlightError>;
         [[nodiscard]] auto certificate(std::span<std::uint8_t const> message, std::span<std::span<std::uint8_t const> const> anchors,
             PeerNameKind kind, std::span<std::uint8_t const> name, std::int64_t time) -> std::expected<void,ClientFlightError>;

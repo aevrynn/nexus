@@ -34,11 +34,11 @@ namespace tls {
         if (alpn.size()>255 || (quic_parameters && alpn.empty())) return std::unexpected(E::invalid_alpn);
         auto extension_size=alpn.empty() ? std::size_t{0} : alpn.size()+7;
         if (quic_parameters) {
-            if (quic_parameters->size()>65535-4-extension_size) return std::unexpected(E::too_large);
+            if (extension_size>65535-4 || quic_parameters->size()>65535-4-extension_size) return std::unexpected(E::too_large);
             extension_size+=4+quic_parameters->size();
         }
         if (!ech_retry_configs.empty()) {
-            if (ech_retry_configs.size()<2 || ech_retry_configs.size()>65535-4-extension_size) return std::unexpected(E::too_large);
+            if (ech_retry_configs.size()<2 || extension_size>65535-4 || ech_retry_configs.size()>65535-4-extension_size) return std::unexpected(E::too_large);
             extension_size+=4+ech_retry_configs.size();
         }
         std::vector<std::uint8_t> message(6+extension_size);

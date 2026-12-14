@@ -107,7 +107,7 @@ export namespace masque::detail {
             std::size_t limit;
             std::optional<std::uint64_t> length;
             HttpResponse result;
-            std::size_t received = 0, uncredited = 0;
+            std::size_t received = 0, uncredited = 0, header_bytes = 0;
             std::vector<std::pair<std::string, std::string>> fields;
             bool streaming = false, reset = false, reset_sent = false, rejected = false, closed = false, returned = false;
             std::optional<std::vector<std::uint8_t>> request;
@@ -118,7 +118,7 @@ export namespace masque::detail {
             std::uint16_t slot = 0, status = 0;
             std::uint32_t waiters = 0;
             capy::async_event event;
-            std::vector<std::pair<std::string, std::string>> fields;
+            std::vector<std::pair<std::string, std::string>> fields; std::size_t header_bytes = 0;
             std::deque<std::vector<std::uint8_t>> rx_dgrams;
             CapsuleQueue tx_capsules;
             UdpCapsules<65527> capsules;
@@ -133,7 +133,7 @@ export namespace masque::detail {
         std::optional<std::int64_t> goaway_id;
         std::size_t max_budget = 1200;
         std::int64_t stream = -1;
-        std::vector<std::pair<std::string, std::string>> fields;
+        std::vector<std::pair<std::string, std::string>> fields; std::size_t header_bytes = 0;
         std::deque<OutboundPacket> tx_dgrams;
         std::deque<std::vector<std::uint8_t>> rx_dgrams;
         CapsuleQueue udp_tx_capsules;
@@ -270,10 +270,10 @@ export namespace masque::detail {
         }
         auto send_closed(std::int64_t id, std::uint64_t code) noexcept -> void { receive_closed(id, code); }
         auto begin_headers(std::int64_t id, bool trailers, void* user = nullptr) -> int {
-            if (auto* entry = http_response(id)) { (*entry)->fields.clear(); return 0; }
-            if (auto* u = resolve_udp(id, user)) { if (!trailers && !u->canceled && !u->released) u->fields.clear(); return 0; }
+            if (auto* entry = http_response(id)) { (*entry)->fields.clear(); (*entry)->header_bytes = 0; return 0; }
+            if (auto* u = resolve_udp(id, user)) { if (!trailers && !u->canceled && !u->released) { u->fields.clear(); u->header_bytes = 0; } return 0; }
             if (id != stream || trailers) return nghttp3::err_callback_failure;
-            fields.clear();
+            fields.clear(); header_bytes = 0;
             return 0;
         }
         auto header(std::int64_t id, nghttp3::nghttp3_rcbuf* k, nghttp3::nghttp3_rcbuf* v, bool trailers, void* user = nullptr) -> int {
@@ -283,13 +283,15 @@ export namespace masque::detail {
             if (u && (u->canceled || u->released || u->rejected || trailers)) return 0;
             if (!entry && !u && id != stream) return nghttp3::err_callback_failure;
             auto& target = entry ? (*entry)->fields : (u ? u->fields : fields);
-            auto a = nghttp3::nghttp3_rcbuf_get_buf(k);
-            auto b = nghttp3::nghttp3_rcbuf_get_buf(v);
-            if (target.size() >= 16 || a.len > 1024 || b.len > 1024 - a.len) {
+            auto& hbytes = entry ? (*entry)->header_bytes : (u ? u->header_bytes : header_bytes);
+            auto a = nghttp3::nghttp3_rcbuf_get_buf(k); auto b = nghttp3::nghttp3_rcbuf_get_buf(v);
+            auto const avail = http::max_header_bytes - hbytes;
+            if (target.size() >= 100 || a.len > avail || b.len > avail - a.len) {
                 if (entry) return reject_http(**entry);
                 if (u) { u->rejected = true; queue_udp_abort(*u, nghttp3::h3_request_cancelled); return 0; }
                 return nghttp3::err_callback_failure;
             }
+            hbytes += a.len + b.len;
             target.emplace_back(std::string(reinterpret_cast<char const*>(a.base), a.len),
                                 std::string(reinterpret_cast<char const*>(b.base), b.len));
             return 0;
@@ -337,7 +339,7 @@ export namespace masque::detail {
             if (auto* u = resolve_udp(id, user)) {
                 if (u->canceled || u->released || u->rejected || trailers) return 0;
                 auto kind = classify_connect_udp_response(u->fields, u->status);
-                if (kind == ConnectUdpStatus::informational && !fin) { u->fields.clear(); return 0; }
+                if (kind == ConnectUdpStatus::informational && !fin) { u->fields.clear(); u->header_bytes = 0; return 0; }
                 if (kind == ConnectUdpStatus::accepted && !fin && !u->ready) {
                     u->ready = true;
                     u->capsule_negotiated = parse_capsule_protocol(u->fields);
@@ -353,13 +355,13 @@ export namespace masque::detail {
                 auto status = std::ranges::find_if(fields, [](auto const& header) { return header.first == ":status"; });
                 if (status != fields.end() && status->second.size() == 3 &&
                     status->second[0] == '1' && status->second != "101") return 0;
-                std::array<http::HeaderField, 16> headers{};
-                for (std::size_t i = 0; i < fields.size(); ++i) headers[i] = {fields[i].first, fields[i].second};
-                ready = !fin && parse_connect_ip_response(std::span(headers).first(fields.size())).has_value();
+                std::vector<http::HeaderField> headers; headers.reserve(fields.size());
+                for (auto const& [k, v] : fields) headers.push_back({k, v});
+                ready = !fin && parse_connect_ip_response(headers).has_value();
                 rejected = !ready; changed(); return 0;
             }
             auto kind = classify_connect_udp_response(fields, connect_status);
-            if (kind == ConnectUdpStatus::informational && !fin) { fields.clear(); return 0; }
+            if (kind == ConnectUdpStatus::informational && !fin) { fields.clear(); header_bytes = 0; return 0; }
             if (kind == ConnectUdpStatus::accepted && !fin && !ready) {
                 ready = true;
                 udp_capsule_negotiated = parse_capsule_protocol(fields);

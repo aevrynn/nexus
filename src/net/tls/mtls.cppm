@@ -105,10 +105,11 @@ export namespace tls {
         std::span<std::array<std::uint8_t, 32> const> pins = {})
         -> std::expected<void, CertificateTrustError>;
 
-    // Verifies that the leaf certificate (chain[0]) DER or SPKI matches one of the SHA-256 pins.
+    // Verifies that the leaf certificate (chain[0]) is time-valid and its DER or SPKI matches one of the SHA-256 pins.
     [[nodiscard]] auto verify_client_certificate_pins(
         std::span<std::span<std::uint8_t const> const> chain,
-        std::span<std::array<std::uint8_t, 32> const> pins)
+        std::span<std::array<std::uint8_t, 32> const> pins,
+        std::optional<std::int64_t> verification_time = std::nullopt)
         -> std::expected<void, CertificateTrustError>;
 
     // Logical retained byte size of a decoded VerifiedPeerCertificate for memory budget accounting.

@@ -28,7 +28,7 @@ namespace shadowsocks {
             traffic_.admitted(traffic_.owner,{packet->packet.session_id,packet->generation,packet->owner},packet->source);
         if (preflight && !server_.preflight(*packet,policy,allow_tunnel)) return std::unexpected(UdpDispatchError::route);
         auto size=packet->packet.address.size()+packet->packet.payload.size();
-        if ((count_limit_>0 && pending_.size()>=count_limit_) || size>byte_limit_-bytes_) return std::unexpected(UdpDispatchError::full);
+        if ((count_limit_>0 && pending_.size()>=count_limit_) || (byte_limit_>0 && (bytes_>byte_limit_ || size>byte_limit_-bytes_))) return std::unexpected(UdpDispatchError::full);
         if (exhausted_) return std::unexpected(UdpDispatchError::exhausted);
         auto token=next_;
         // Copy before inserting; failed allocation leaves counters unchanged.

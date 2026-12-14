@@ -47,6 +47,13 @@ namespace acme {
             });
         }
 
+        auto valid_acme_token(std::string_view s) noexcept -> bool {
+            return !s.empty() && s.size() <= 256 && std::ranges::all_of(s, [](unsigned char c) {
+                return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                       (c >= '0' && c <= '9') || c == '-' || c == '_';
+            });
+        }
+
         auto iequal_ascii(std::string_view a, std::string_view b) noexcept -> bool {
             if (a.size() != b.size()) return false;
             for (std::size_t i = 0; i < a.size(); ++i) {
@@ -119,19 +126,26 @@ namespace acme {
         auto post_jws(EcAccountKey const& key, std::string_view url, std::string_view payload,
                       std::string_view kid, AcmeDirectory const& dir, std::string& nonce, HttpExchangeFn http)
             -> std::expected<HttpResponse, std::string> {
-            if (nonce.empty()) {
-                if (dir.new_nonce.empty()) return std::unexpected("ACME missing Replay-Nonce and directory newNonce");
-                auto fresh = fetch_nonce(dir.new_nonce, http);
-                if (!fresh) return std::unexpected(fresh.error());
-                nonce = std::move(*fresh);
+            for (int attempt = 0; attempt < 2; ++attempt) {
+                if (nonce.empty()) {
+                    if (dir.new_nonce.empty()) return std::unexpected("ACME missing Replay-Nonce and directory newNonce");
+                    auto fresh = fetch_nonce(dir.new_nonce, http);
+                    if (!fresh) return std::unexpected(fresh.error());
+                    nonce = std::move(*fresh);
+                }
+                auto body = sign_jws(key, url, nonce, payload, kid);
+                if (!body) return std::unexpected(body.error());
+                nonce.clear();
+                auto resp = http({"POST", url, "application/jose+json", *body});
+                if (!resp) return std::unexpected(resp.error());
+                if (!resp->replay_nonce.empty()) nonce = resp->replay_nonce;
+                if (attempt == 0 && resp->status == 400 &&
+                    resp->body.find("urn:ietf:params:acme:error:badNonce") != std::string::npos) {
+                    continue;
+                }
+                return resp;
             }
-            auto body = sign_jws(key, url, nonce, payload, kid);
-            if (!body) return std::unexpected(body.error());
-            nonce.clear();
-            auto resp = http({"POST", url, "application/jose+json", *body});
-            if (!resp) return std::unexpected(resp.error());
-            if (!resp->replay_nonce.empty()) nonce = resp->replay_nonce;
-            return resp;
+            return std::unexpected("ACME badNonce retry exhausted");
         }
 
         auto prepare_challenges_with_dir(AcmeDirectory const& dir, UrlOrigin const& origin, AcmeOrder const& order,
@@ -154,6 +168,8 @@ namespace acme {
                     return std::unexpected(std::format("ACME authz {} lacks {}", authz->identifier.value, want));
                 if (auto ok = check_same_origin(origin, it->url, "challenge URL"); !ok)
                     return std::unexpected(ok.error());
+                if (!valid_acme_token(it->token))
+                    return std::unexpected("ACME challenge token contains invalid characters");
                 auto ka = key.key_authorization(it->token);
                 if (!ka) return std::unexpected(ka.error());
                 out.emplace_back(authz->identifier.value,
@@ -289,7 +305,7 @@ namespace acme {
                 if (!(*hooks.publish_dns01)(domain, *txt)) return std::unexpected("DNS-01 hook failed");
             }
             auto ack = post_jws(key, ch.url, "{}", *kid, *dir, nonce, http);
-            if (!ack || ack->status >= 300) return std::unexpected("ACME challenge trigger failed");
+            if (!ack || ack->status < 200 || ack->status >= 300) return std::unexpected("ACME challenge trigger failed");
         }
 
         auto csr = generate_csr(cfg.domains, cfg.key_type);
@@ -306,7 +322,7 @@ namespace acme {
         for (std::uint32_t attempt = 0; attempt < max_attempts; ++attempt) {
             if (stop.stop_requested()) return std::unexpected("ACME order poll canceled");
             auto poll = post_jws(key, order->url, {}, *kid, *dir, nonce, http);
-            if (!poll || poll->status >= 300) return std::unexpected("ACME order poll failed");
+            if (!poll || poll->status < 200 || poll->status >= 300) return std::unexpected("ACME order poll failed");
             auto parsed = parse_json<OrderWire>(poll->body);
             if (!parsed) return std::unexpected(parsed.error());
             cur = std::move(*parsed);
@@ -323,7 +339,7 @@ namespace acme {
                         return std::unexpected(ok.error());
                     auto fin = post_jws(key, fin_url, std::format("{{\"csr\":\"{}\"}}", csr->csr_der_base64url),
                                         *kid, *dir, nonce, http);
-                    if (!fin || fin->status >= 300) return std::unexpected("ACME finalize failed");
+                    if (!fin || fin->status < 200 || fin->status >= 300) return std::unexpected("ACME finalize failed");
                     auto fin_parsed = parse_json<OrderWire>(fin->body);
                     if (!fin_parsed) return std::unexpected(fin_parsed.error());
                     cur = std::move(*fin_parsed);

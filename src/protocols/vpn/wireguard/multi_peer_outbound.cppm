@@ -109,6 +109,7 @@ export namespace wireguard {
         auto find_by_internal(PeerHandle internal) noexcept -> Slot*;
         auto find_by_internal(PeerHandle internal) const noexcept -> Slot const*;
         auto bind_internal_handle(Slot& slot) -> std::expected<void, MultiPeerError>;
+        auto rotate_internal_handle(Slot& slot) -> std::expected<void, MultiPeerError>;
         auto unbind_internal_handle(Slot& slot) noexcept -> void;
 
         auto observe(Clock::time_point now) noexcept -> std::expected<void, MultiPeerError>;

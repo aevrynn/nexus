@@ -306,14 +306,14 @@ export namespace quic {
             if (bundle.app.h3().request(response.id, request_fields, post.has_value()))
                 co_return std::unexpected(Http3Error::transport);
             driver_.notify();
-            while (!linked.stop_requested() && !response.rejected && !hooks.conn_closed &&
-                   !bundle.app.stopping() && Clock::now() < deadline) {
-                if (observe && response.headers) {
+            for (;;) {
+                if (linked.stop_requested()) break;
+                if (observe && response.headers && !response.rejected) {
                     for (auto const& [name, value] : response.result.fields)
                         if (!name.starts_with(':')) (*observe)(name, value);
                     observe.reset();
                 }
-                if (sink && !response.result.body.empty()) {
+                if (sink && !response.result.body.empty() && !response.rejected) {
                     auto chunk = std::exchange(response.result.body, std::string{});
                     if (!co_await (*sink)(chunk, deadline) || linked.stop_requested() || Clock::now() >= deadline)
                         break;
@@ -324,12 +324,18 @@ export namespace quic {
                     driver_.notify();
                     continue;
                 }
-                if (response.complete) co_return std::move(response.result);
+                if (response.complete && !response.rejected) co_return std::move(response.result);
+                if (response.rejected || hooks.conn_closed || bundle.app.stopping() || Clock::now() >= deadline)
+                    break;
                 driver_.changed().clear();
                 if (linked.stop_requested()) break;
                 auto [error] = co_await net::OperationToken(
                     corosio::timeout(driver_.changed().wait(), deadline), linked);
-                if (error || !driver_.running()) break;
+                if (error || !driver_.running()) {
+                    if (response.complete && !response.rejected && !linked.stop_requested() && Clock::now() < deadline)
+                        continue;
+                    break;
+                }
             }
             co_return std::unexpected(response.rejected ? Http3Error::response : Http3Error::transport);
         }

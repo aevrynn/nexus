@@ -39,7 +39,7 @@ namespace wireguard {
         -> std::expected<Key,EndpointFailure> {
         if ((!psk.empty() && psk.size()!=32) || config.mtu<68 || config.mtu>endpoint_max_inner_mtu ||
             !config.queue_packets || config.queue_packets>1024 || config.queue_bytes<config.mtu || config.queue_bytes>16*1024*1024 ||
-            config.persistent_keepalive.count()<0 || config.persistent_keepalive.count()>65535 || config.allowed_ips.size()>1024 ||
+            config.persistent_keepalive.count()<0 || config.persistent_keepalive.count()>65535 ||
             (config.peer && (config.relay_only || !valid_address(*config.peer)))) return failure(EndpointError::configuration);
         for (auto const& prefix:config.allowed_ips) if (!valid_prefix(prefix)) return failure(EndpointError::configuration);
         std::ranges::sort(config.allowed_ips);

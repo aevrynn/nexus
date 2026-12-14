@@ -168,7 +168,6 @@ namespace openconnect {
         body.push_back(0); // empty cookie
         append_be16(body, 2); append_be16(body, cipher_suite_id(cipher_));
         body.push_back(1); body.push_back(0);
-        detail::append_supported_versions_ch(body, version_);
         auto hs = build_dtls_handshake_msg(kHsClientHello, 0, body);
         handshake_transcript_.assign(hs.begin(), hs.end());
         client_hello_hs_len_ = handshake_transcript_.size();
@@ -247,7 +246,6 @@ namespace openconnect {
                     sh_body.push_back(static_cast<std::uint8_t>(session_id_.size()));
                     sh_body.insert(sh_body.end(), session_id_.begin(), session_id_.end());
                     append_be16(sh_body, expected_cs); sh_body.push_back(0);
-                    detail::append_supported_versions_sh(sh_body, version_);
                     auto sh = build_dtls_handshake_msg(kHsServerHello, 0, sh_body);
                     handshake_transcript_.insert(handshake_transcript_.end(), sh.begin(), sh.end());
                     replies.push_back(build_dtls_plaintext_record(kCtHandshake, kDtls12WireVer, 0, tx_seq_++, sh));
