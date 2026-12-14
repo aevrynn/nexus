@@ -62,6 +62,7 @@ install -Dm0644 "%{repo_root}/include/nexus/core_c_api.h" "%{buildroot}/usr/incl
 install -Dm0644 "%{repo_root}/packaging/systemd/nexus.service" "%{buildroot}/usr/lib/systemd/system/nexus.service"
 install -Dm0644 "%{repo_root}/packaging/systemd/nexus@.service" "%{buildroot}/usr/lib/systemd/system/nexus@.service"
 install -Dm0644 "%{repo_root}/packaging/systemd/nexus-sysusers.conf" "%{buildroot}/usr/lib/sysusers.d/nexus.conf"
+install -Dm0644 "%{repo_root}/packaging/systemd/nexus.rules" "%{buildroot}/usr/share/polkit-1/rules.d/50-nexus.rules"
 install -Dm0644 "%{repo_root}/packaging/completions/nexus.bash" "%{buildroot}/usr/share/bash-completion/completions/nexus"
 install -Dm0644 "%{repo_root}/packaging/completions/_nexus" "%{buildroot}/usr/share/zsh/site-functions/_nexus"
 install -Dm0644 "%{repo_root}/packaging/completions/nexus.fish" "%{buildroot}/usr/share/fish/vendor_completions.d/nexus.fish"
@@ -102,6 +103,7 @@ fi
 /usr/lib/systemd/system/nexus.service
 /usr/lib/systemd/system/nexus@.service
 /usr/lib/sysusers.d/nexus.conf
+/usr/share/polkit-1/rules.d/50-nexus.rules
 /usr/share/bash-completion/completions/nexus
 /usr/share/zsh/site-functions/_nexus
 /usr/share/fish/vendor_completions.d/nexus.fish

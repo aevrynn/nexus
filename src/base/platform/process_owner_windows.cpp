@@ -17,11 +17,19 @@ import std;
 namespace platform {
     namespace {
         auto pid_executable(std::uint32_t pid) -> std::string {
+            if (pid == 0) return ":System Idle Process";
+            if (pid == 4) return ":System";
             HANDLE h = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
             if (!h) return {};
             std::wstring wbuf(1024, L'\0');
             DWORD wlen = static_cast<DWORD>(wbuf.size());
-            bool ok = ::QueryFullProcessImageNameW(h, 0, wbuf.data(), &wlen) != 0;
+            bool ok = false;
+            for (int tries = 0; tries < 4; ++tries) {
+                wlen = static_cast<DWORD>(wbuf.size());
+                if (::QueryFullProcessImageNameW(h, 0, wbuf.data(), &wlen) != 0) { ok = true; break; }
+                if (::GetLastError() != ERROR_INSUFFICIENT_BUFFER || wbuf.size() >= 32768) break;
+                wbuf.resize(wbuf.size() * 2, L'\0');
+            }
             ::CloseHandle(h);
             if (!ok || wlen == 0) return {};
             int u8len = ::WideCharToMultiByte(CP_UTF8, 0, wbuf.data(), static_cast<int>(wlen), nullptr, 0, nullptr, nullptr);
@@ -29,6 +37,26 @@ namespace platform {
             std::string out(static_cast<std::size_t>(u8len), '\0');
             ::WideCharToMultiByte(CP_UTF8, 0, wbuf.data(), static_cast<int>(wlen), out.data(), u8len, nullptr, nullptr);
             return out;
+        }
+        auto fetch_tcp_table(ULONG af, std::vector<std::byte>& buf) -> bool {
+            DWORD size = 0;
+            DWORD rc = ::GetExtendedTcpTable(nullptr, &size, FALSE, af, TCP_TABLE_OWNER_PID_ALL, 0);
+            for (int tries = 0; tries < 6 && rc == ERROR_INSUFFICIENT_BUFFER && size > 0; ++tries) {
+                buf.resize(size);
+                rc = ::GetExtendedTcpTable(buf.data(), &size, FALSE, af, TCP_TABLE_OWNER_PID_ALL, 0);
+                if (rc == NO_ERROR) return true;
+            }
+            return false;
+        }
+        auto fetch_udp_table(ULONG af, std::vector<std::byte>& buf) -> bool {
+            DWORD size = 0;
+            DWORD rc = ::GetExtendedUdpTable(nullptr, &size, FALSE, af, UDP_TABLE_OWNER_PID, 0);
+            for (int tries = 0; tries < 6 && rc == ERROR_INSUFFICIENT_BUFFER && size > 0; ++tries) {
+                buf.resize(size);
+                rc = ::GetExtendedUdpTable(buf.data(), &size, FALSE, af, UDP_TABLE_OWNER_PID, 0);
+                if (rc == NO_ERROR) return true;
+            }
+            return false;
         }
         auto port_host(DWORD net_port) noexcept -> std::uint16_t {
             return ntohs(static_cast<std::uint16_t>(net_port & 0xffffu));
@@ -45,14 +73,10 @@ namespace platform {
     auto lookup_socket_owner(SocketTuple const& tuple) -> std::optional<ProcessOwner> {
         if (tuple.local_port == 0) return std::nullopt;
         ULONG af = (tuple.local_ip.size == 16) ? AF_INET6 : AF_INET;
-        DWORD size = 0;
+        std::vector<std::byte> buf;
         std::optional<std::uint32_t> best_pid;
         if (!tuple.is_udp) {
-            (void)::GetExtendedTcpTable(nullptr, &size, FALSE, af, TCP_TABLE_OWNER_PID_ALL, 0);
-            if (size == 0) return std::nullopt;
-            std::vector<std::byte> buf(size);
-            if (::GetExtendedTcpTable(buf.data(), &size, FALSE, af, TCP_TABLE_OWNER_PID_ALL, 0) != NO_ERROR)
-                return std::nullopt;
+            if (!fetch_tcp_table(af, buf)) return std::nullopt;
             if (af == AF_INET) {
                 auto const* tbl = reinterpret_cast<MIB_TCPTABLE_OWNER_PID const*>(buf.data());
                 for (DWORD i = 0; i < tbl->dwNumEntries; ++i) {
@@ -75,11 +99,7 @@ namespace platform {
                 }
             }
         } else {
-            (void)::GetExtendedUdpTable(nullptr, &size, FALSE, af, UDP_TABLE_OWNER_PID, 0);
-            if (size == 0) return std::nullopt;
-            std::vector<std::byte> buf(size);
-            if (::GetExtendedUdpTable(buf.data(), &size, FALSE, af, UDP_TABLE_OWNER_PID, 0) != NO_ERROR)
-                return std::nullopt;
+            if (!fetch_udp_table(af, buf)) return std::nullopt;
             if (af == AF_INET) {
                 auto const* tbl = reinterpret_cast<MIB_UDPTABLE_OWNER_PID const*>(buf.data());
                 for (DWORD i = 0; i < tbl->dwNumEntries; ++i) {

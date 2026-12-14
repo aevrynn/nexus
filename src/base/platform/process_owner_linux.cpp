@@ -172,12 +172,13 @@ namespace platform {
             return name;
         }
 
-        auto owner_from_inode_uncached(std::uint64_t inode) -> std::optional<ProcessOwner> {
+        auto owner_from_inode_pass(std::uint64_t inode, std::optional<std::uint32_t> filter_uid) -> std::optional<ProcessOwner> {
             std::string target = std::format("socket:[{}]", inode);
             DIR* proc_dir = ::opendir("/proc");
             if (!proc_dir) return std::nullopt;
             auto close_dir = [](DIR* d) { ::closedir(d); };
             std::unique_ptr<DIR, decltype(close_dir)> proc_guard(proc_dir, close_dir);
+            int const proc_fd = ::dirfd(proc_dir);
 
             std::optional<ProcessOwner> out;
             containers::inplace_vector<std::string, 8> real_paths;
@@ -187,6 +188,11 @@ namespace platform {
                 if (pid_sv.empty() || !std::ranges::all_of(pid_sv, [](unsigned char c) { return c >= '0' && c <= '9'; }))
                     continue;
                 if (++scanned_pids > 8192) break;
+                if (filter_uid) {
+                    struct stat pst{};
+                    if (::fstatat(proc_fd, ent->d_name, &pst, AT_SYMLINK_NOFOLLOW) != 0 || pst.st_uid != *filter_uid)
+                        continue;
+                }
                 std::uint32_t pid = 0;
                 auto [pp, pec] = std::from_chars(pid_sv.data(), pid_sv.data() + pid_sv.size(), pid);
                 if (pec != std::errc{} || pp != pid_sv.data() + pid_sv.size()) continue;
@@ -215,6 +221,7 @@ namespace platform {
                 std::string exe_link = proc_path + "/exe";
                 ssize_t exe_n = readlink_eintr(exe_link.c_str(), exe_buf, sizeof(exe_buf));
                 std::string_view exe_sv = exe_n > 0 ? std::string_view(exe_buf, static_cast<std::size_t>(exe_n)) : std::string_view{};
+                if (exe_sv.ends_with(" (deleted)")) exe_sv.remove_suffix(10);
                 bool const zygote = !exe_sv.empty() && platform::is_android_zygote_noise(exe_sv);
 
                 std::string pkg;
@@ -264,9 +271,16 @@ namespace platform {
             return out;
         }
 
+        auto owner_from_inode_uncached(std::uint64_t inode, std::optional<std::uint32_t> hint_uid) -> std::optional<ProcessOwner> {
+            if (hint_uid) {
+                if (auto fast = owner_from_inode_pass(inode, hint_uid)) return fast;
+            }
+            return owner_from_inode_pass(inode, std::nullopt);
+        }
+
         // Serialize concurrent /proc scans across worker threads and serve rapid
         // repeated lookups for the same socket inode from a tiny 2-second cache.
-        auto owner_from_inode(std::uint64_t inode) -> std::optional<ProcessOwner> {
+        auto owner_from_inode(std::uint64_t inode, std::optional<std::uint32_t> hint_uid = std::nullopt) -> std::optional<ProcessOwner> {
             struct Entry {
                 std::uint64_t inode = 0;
                 std::optional<ProcessOwner> owner;
@@ -281,7 +295,7 @@ namespace platform {
             for (auto const& e : cache) {
                 if (e.occupied && e.inode == inode && now < e.expiry) return e.owner;
             }
-            auto scanned = owner_from_inode_uncached(inode);
+            auto scanned = owner_from_inode_uncached(inode, hint_uid);
             std::size_t slot = cache.size();
             for (std::size_t i = 0; i < cache.size(); ++i) {
                 if (!cache[i].occupied || now >= cache[i].expiry) { slot = i; break; }
@@ -462,7 +476,7 @@ namespace platform {
         if (tuple.local_port == 0) return std::nullopt;
         if (auto diag = find_netlink_socket(tuple)) {
             if (!tuple.need_process) return fill_user_from_uid(diag->uid);
-            return owner_from_inode(diag->inode);
+            return owner_from_inode(diag->inode, diag->uid);
         }
         std::optional<std::uint64_t> inode;
         if (tuple.is_udp) {

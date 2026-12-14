@@ -28,16 +28,13 @@ import :raw_l3_runner;
 
 namespace relay {
     namespace {
-        using wg_detail::WireGuardDetour;
-        using wg_detail::WireGuardOuterSocket;
+        using wg_detail::WireGuardDetour; using wg_detail::WireGuardOuterSocket;
+        using wg_detail::to_io_endpoint; using wg_detail::to_udp_endpoint;
         using WgPort = wireguard::UdpPort<32, 64, 2048, 1024, wireguard::PortNoHooks,
             wireguard::PortOuterAllowAll, wireguard::ReservedProfile, WireGuardOuterSocket>;
-
         auto now_ms() noexcept -> std::uint64_t {
-            return static_cast<std::uint64_t>(
-                std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count());
+            return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count());
         }
-
         auto parse_allowed_prefix(std::string_view text) -> std::optional<wireguard::AllowedPrefix> {
             auto slash = text.find('/'); if (slash == std::string_view::npos) return std::nullopt;
             auto ip = platform::parse_ip_address(text.substr(0, slash));
@@ -47,8 +44,6 @@ namespace relay {
             wireguard::AllowedPrefix out{static_cast<std::uint8_t>(ip->size == 4 ? 4 : 6), ip->bytes, static_cast<std::uint8_t>(bits)};
             return wireguard::valid_prefix(out) ? std::optional(out) : std::nullopt;
         }
-        using wg_detail::to_io_endpoint;
-        using wg_detail::to_udp_endpoint;
 
         struct WgPeerConfig {
             std::string host; std::uint16_t port = 51820; wireguard::Key peer_public{};
@@ -110,20 +105,23 @@ namespace relay {
                 Host(io::io_context& ctx, WgProfile const& p, platform::SocketBinding selected, TunnelFactory const* lower)
                     : context(ctx), profile(p), binding(std::move(selected)), via(lower), mux(p.l3, &Host::send_ip, this) {}
 
+                static auto is_transient_udp_error(std::error_code ec) noexcept -> bool {
+                    return ec == std::errc::resource_unavailable_try_again || ec == std::errc::interrupted ||
+                           ec == std::errc::connection_reset || ec == std::errc::connection_refused ||
+                           ec == std::errc::message_size || ec == std::errc::network_unreachable ||
+                           ec == std::errc::host_unreachable || ec == std::errc::no_buffer_space;
+                }
                 static auto multi_rx_loop(Host* h, io::udp_socket* sock) -> capy::task<capy::results<>> {
                     if (!sock) co_return capy::results<>{};
                     std::array<std::uint8_t, 4096> buf{};
                     while (!h->stopped && !h->stop_src.stop_requested() && h->multi) {
                         io::endpoint src{};
                         auto [ec, n] = co_await sock->recv_from(capy::mutable_buffer(buf.data(), buf.size()), src);
-                        if (ec || h->stopped || !h->multi) break;
-                        if (n > 0) {
-                            (void)h->multi->receive_udp(std::span(buf).first(n), to_udp_endpoint(src), Clock::now());
-                            h->wake_event.set();
-                        }
+                        if (h->stopped || h->stop_src.stop_requested() || !h->multi) break;
+                        if (ec) { if (is_transient_udp_error(ec)) continue; break; }
+                        if (n > 0) { (void)h->multi->receive_udp(std::span(buf).first(n), to_udp_endpoint(src), Clock::now()); h->wake_event.set(); }
                     }
-                    h->stop();
-                    co_return capy::results<>{};
+                    h->stop(); co_return capy::results<>{};
                 }
 
                 static auto clamp_mux_wake(L3Mux const& mux, Clock::time_point now, std::uint64_t ms, Clock::time_point wake_at) noexcept -> Clock::time_point {

@@ -257,6 +257,17 @@ export namespace platform::resolved {
             return {};
         }
 
+        template<bool ObserveCancellation = true>
+        [[nodiscard]] auto flush_caches(Clock::time_point deadline) -> std::expected<void, Failure> {
+            if (!index_ || revoked_) return fail(revoked_ ? Error::ownership : Error::state);
+            auto request = bus_.message(owner_.data(), manager, manager_interface, "FlushCaches");
+            if (!request) return std::unexpected(request.error());
+            auto reply = invoke<ObserveCancellation>(*request, deadline);
+            if (!reply) return std::unexpected(reply.error());
+            if (!reply->signature().empty()) return fail(Error::protocol, 0, true);
+            return {};
+        }
+
         [[nodiscard]] auto process(Clock::time_point deadline) -> std::expected<bool, Failure> {
             return bus_.process(deadline);
         }

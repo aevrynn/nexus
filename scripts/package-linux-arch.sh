@@ -219,6 +219,7 @@ if [ "$ONLY" = "both" ] || [ "$ONLY" = "core" ]; then
         /usr/include/nexus/core_c_api.h \
         /usr/lib/systemd/system/nexus.service \
         /usr/lib/systemd/system/nexus@.service \
+        /usr/share/polkit-1/rules.d/50-nexus.rules \
         /usr/share/bash-completion/completions/nexus \
         /usr/share/zsh/site-functions/_nexus \
         /usr/share/fish/vendor_completions.d/nexus.fish; do

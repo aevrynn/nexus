@@ -291,7 +291,8 @@ namespace cli::tun_enabled {
                 } else {
                     if (!device.has_uring_rx()) events.stop_uring();
                     events.arm();
-                    bool no_tcp = tcp4_flows.empty() && tcp6_flows.empty();
+                    bool no_tcp = tcp4_flows.empty() && tcp6_flows.empty() &&
+                                  (!table4 || table4->size() == 0) && (!table6 || table6->size() == 0);
                     bool has_udp_or_policy = !udp4_direct.empty() || !udp6_direct.empty() ||
                         !udp4_proxy.empty() || !udp6_proxy.empty() ||
 #ifdef NEXUS_ENABLE_FAKEIP

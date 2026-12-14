@@ -285,7 +285,8 @@ namespace packet {
         if (!ifindex_) return std::unexpected(std::make_error_code(std::errc::no_such_device));
 
         int rtm = -1;
-        if (!plan.routes.empty() || !plan.excludes.empty() || !plan.optional_excludes.empty()) {
+        bool const need_v6_pfx = std::ranges::any_of(plan.addresses, [](auto const& a) { return a.family == 6 && a.prefix > 0 && a.prefix < 128; });
+        if (!plan.routes.empty() || !plan.excludes.empty() || !plan.optional_excludes.empty() || need_v6_pfx) {
             rtm = open_cloexec_socket(PF_ROUTE, SOCK_RAW, 0);
             if (rtm < 0) return std::unexpected(std::error_code{errno, std::generic_category()});
         }
@@ -345,7 +346,14 @@ namespace packet {
                     std::strncpy(a6.ifra_name, ifname_.c_str(), IFNAMSIZ - 1);
                     a6.ifra_addr.sin6_len = sizeof(sockaddr_in6); a6.ifra_addr.sin6_family = AF_INET6;
                     std::memcpy(&a6.ifra_addr.sin6_addr, addr.address.data(), 16);
+                    if (addr.prefix == 128) {
+                        auto peer = addr.address;
+                        for (int b = 15; b >= 0; --b) { if (++peer[static_cast<std::size_t>(b)] != 0) break; }
+                        a6.ifra_dstaddr.sin6_len = sizeof(sockaddr_in6); a6.ifra_dstaddr.sin6_family = AF_INET6;
+                        std::memcpy(&a6.ifra_dstaddr.sin6_addr, peer.data(), 16);
+                    }
                     mask_from_prefix6(addr.prefix, a6.ifra_prefixmask);
+                    a6.ifra_flags = IN6_IFF_NODAD | IN6_IFF_SECURED;
                     constexpr std::uint32_t kNd6InfiniteLifetime = 0xffffffffU;
                     a6.ifra_lifetime.ia6t_vltime = kNd6InfiniteLifetime;
                     a6.ifra_lifetime.ia6t_pltime = kNd6InfiniteLifetime;
@@ -393,6 +401,14 @@ namespace packet {
         register_darwin_tun(ifindex_);
         auto applied = apply_tun_route_plan(plan, resolve_exclude, configure_interface, install_exclude, install_capture, [&]() noexcept { stop(); });
         if (!applied) return std::unexpected(applied.error());
+        for (auto const& addr : installed_v6_) {
+            if (addr.prefix == 0 || addr.prefix >= 128) continue;
+            TunCidr pfx{.family = 6, .address = addr.address, .prefix = addr.prefix};
+            for (unsigned i = addr.prefix; i < 128; ++i) pfx.address[i / 8] &= static_cast<std::uint8_t>(~(0x80u >> (i % 8)));
+            if (!std::ranges::contains(plan.routes, pfx)) {
+                if (auto err = install_capture(pfx)) { stop(); return std::unexpected(err); }
+            }
+        }
         active_ = true; return {};
     }
 
@@ -414,7 +430,7 @@ namespace packet {
                 int seq = 100;
                 for (auto it = installed_routes_.end(); it != installed_routes_.begin();) {
                     --it;
-                    if (it->is_capture && !route_msg(rtm, RTM_DELETE, it->dst, it->gw, seq++)) it = installed_routes_.erase(it);
+                    if (it->is_capture && (!route_matches(rtm, it->dst, it->gw, ifindex_, seq) || !route_msg(rtm, RTM_DELETE, it->dst, it->gw, seq++))) it = installed_routes_.erase(it);
                 }
                 if (std::ranges::none_of(installed_routes_, [](auto const& r) { return r.is_capture; })) {
                     unregister_darwin_tun(ifindex_);
@@ -425,7 +441,7 @@ namespace packet {
                         auto eit = find_darwin_bypass(entries, it->dst, it->gw);
                         if (eit == entries.end()) { it = installed_routes_.erase(it); continue; }
                         if (eit->refs > 1) { --eit->refs; it = installed_routes_.erase(it); continue; }
-                        if (!eit->owned || !route_msg(rtm, RTM_DELETE, it->dst, it->gw, seq++)) { entries.erase(eit); it = installed_routes_.erase(it); }
+                        if (!eit->owned || !route_matches(rtm, it->dst, it->gw, it->gw.ifindex, seq) || !route_msg(rtm, RTM_DELETE, it->dst, it->gw, seq++)) { entries.erase(eit); it = installed_routes_.erase(it); }
                         else if (final_destroy && !final_dropped_) { eit->refs = 0; leak_observed_ = true; it = installed_routes_.erase(it); }
                         else ++it;
                     }

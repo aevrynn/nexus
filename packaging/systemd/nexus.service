@@ -23,8 +23,10 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
-ProtectKernelTunables=yes
+# Keep /proc/sys/net/ipv4/conf/*/rp_filter writable for TUN strict-route / auto-redirect
+ProtectKernelTunables=no
 ProtectKernelModules=yes
+ProtectKernelLogs=yes
 ProtectControlGroups=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 RestrictNamespaces=yes

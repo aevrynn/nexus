@@ -122,6 +122,7 @@ export namespace endpoint {
             current=client_.snapshot(deadline);if(!current)return abort(current.error());
             if(*current!=desired_){cleanup_.preserved=true;return abort(Failure{Error::ownership});}
             owner=identity(deadline);if(!owner)return abort(owner.error());
+            (void)client_.flush_caches(deadline);
             client_.mark_clean();next_check_=Clock::now()+std::chrono::milliseconds(250);started_=true;return {};
         }
         [[nodiscard]] auto poll_events(Clock::time_point deadline) -> std::expected<bool,Failure> {
@@ -176,6 +177,7 @@ export namespace endpoint {
                             (void)client_.template set_dns_over_tls<false>("",deadline);
                             dot_attempted_=false;
                         }
+                        if(!cleanup_.preserved && !cleanup_.uncertain) (void)client_.template flush_caches<false>(deadline);
                     }
                 }
             } else cleanup_.restored=true;

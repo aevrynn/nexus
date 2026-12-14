@@ -77,7 +77,8 @@ namespace relay {
                 ::fstatat(process,"ns/mnt",&mount,0)<0 || mount.st_dev!=mount_namespace.st_dev ||
                 mount.st_ino!=mount_namespace.st_ino) return {};
             auto path=read_link(process,"exe",path_bytes);
-            if (!path.starts_with('/') || path.ends_with(" (deleted)") ||
+            if (path.ends_with(" (deleted)")) path.remove_suffix(10);
+            if (!path.starts_with('/') ||
                 platform::is_android_zygote_noise(path) ||
                 read_link(descriptors,slot,socket_bytes)!=socket ||
                 ::fstatat(process,"exe",&after,0)<0 || before.st_dev!=after.st_dev ||
@@ -127,9 +128,10 @@ namespace relay {
     auto local_process_details(std::uint32_t inode, std::uint32_t uid,
         std::optional<std::uint32_t>& gid_out, std::string& package_out,
         containers::inplace_vector<std::string, 8>& paths_out) -> void {
-        // Restrict the observation to same-UID process leaders visible in
-        // the proxy's procfs. A TCP socket does not carry a peer PID.
-        if (uid!=::geteuid()) return;
+        // When running unprivileged, restrict procfs inspection to same-UID
+        // process leaders; root (euid 0) may inspect cross-UID local owners.
+        auto const self_euid=::geteuid();
+        if (self_euid!=0 && uid!=self_euid) return;
         auto proc=open_directory(AT_FDCWD,"/proc");
         if (!proc) return;
         auto proc_fd=::dirfd(proc.get());

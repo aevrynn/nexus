@@ -298,23 +298,27 @@ namespace relay {
                         endpoints::AuthFormHints last_hints{};
                         std::string opaque;
                         for (int step = 0; step < 4 && cookie.empty(); ++step) {
+                            bool const init_only = (step == 0);
                             openconnect::AuthRequest req{profile.cfg.username, profile.password, profile.cfg.group, opaque,
                                 profile.cfg.user_agent, profile.has_client_cert, profile.client_cert_fp_hex};
                             std::string otp_code; StrWipe otp_wipe{otp_code};
                             bool const has_otp = profile.otp && profile.otp->active();
-                            bool const send_otp_as_pw = has_otp && !last_hints.has_secondary_password && !last_hints.has_answer &&
-                                (profile.password.empty() || (step > 0 && (last_hints.looks_like_otp_prompt || sent_primary_pw)));
-                            if (has_otp && (send_otp_as_pw || last_hints.has_secondary_password || last_hints.has_answer)) {
+                            bool const send_otp_as_pw = !init_only && has_otp && !last_hints.has_secondary_password && !last_hints.has_answer &&
+                                (profile.password.empty() || last_hints.looks_like_otp_prompt || sent_primary_pw);
+                            if (!init_only && sent_primary_pw && !send_otp_as_pw &&
+                                !last_hints.has_secondary_password && !last_hints.has_answer)
+                                co_return false;
+                            if (!init_only && has_otp && (send_otp_as_pw || last_hints.has_secondary_password || last_hints.has_answer)) {
                                 auto gen = co_await generate_otp_async(s, deadline);
                                 if (!gen) co_return false;
                                 otp_code = std::move(*gen);
                                 if (send_otp_as_pw) req.password = otp_code;
                             }
-                            std::string wire_req = (!otp_code.empty() && (last_hints.has_secondary_password || last_hints.has_answer))
+                            std::string wire_req = (!init_only && !otp_code.empty() && (last_hints.has_secondary_password || last_hints.has_answer))
                                 ? endpoints::build_otp_http_auth_request(profile.cfg.server_name, req, otp_code, last_hints)
-                                : openconnect::build_http_auth_request(profile.cfg.server_name, req, false);
+                                : openconnect::build_http_auth_request(profile.cfg.server_name, req, init_only);
                             StrWipe wire_wipe{wire_req};
-                            if (step > 0 && !profile.password.empty() && !send_otp_as_pw) sent_primary_pw = true;
+                            if (!init_only && !profile.password.empty() && !send_otp_as_pw) sent_primary_pw = true;
                             auto res = co_await authenticate_wire(s, wire_req, deadline);
                             if (!res) co_return false;
                             if (res->parsed.authenticated) { cookie = std::move(res->parsed.cookie); break; }

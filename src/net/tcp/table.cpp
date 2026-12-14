@@ -206,7 +206,15 @@ namespace tcp {
         TupleKey key{syn.source, syn.destination, syn.source_port, syn.destination_port};
         auto h = hash_tuple(key);
         if (bucket_find(key, h) != kNull) return std::unexpected(TableError::duplicate);
-        if (active_count_ >= limit_) return std::unexpected(TableError::full);
+        if (active_count_ >= limit_) {
+            // Reclaim expired / detached / reset slots on demand before reporting exhaustion.
+            for (auto cur = active_head_; cur != kNull && active_count_ >= limit_;) {
+                auto const id = slots_[cur].id;
+                cur = slots_[cur].next_active;
+                (void)reclaim(id, now);
+            }
+            if (active_count_ >= limit_) return std::unexpected(TableError::full);
+        }
         if (next_gen_ > kMaxGen) return std::unexpected(TableError::id_exhausted);
         auto connection = Connection::accept(syn, iss, buffer_capacity_, now);
         if (!connection) return std::unexpected(TableError::invalid_syn);
