@@ -1,23 +1,54 @@
 # 上游问题与补丁边界
 
-本文件记录 Nexus 在固定工具链（Clang `llvm@23.1.6`，macOS/iOS 固定 `llvm@23.1.3`；静态 `libc++` + C++26 Modules）下针对第三方依赖保留的精确补丁、背景原因及升级复查要点。具体上游源码版本与校验和以 `3rdparty/mcpp-index/` 及 `mcpp.lock` 为准。
+本文跟踪 Nexus 在固定工具链（Clang `llvm@23.1.6`，macOS/iOS 固定 `llvm@23.1.3`；静态 `libc++` + C++26 Modules）下保留的**本地最小补丁**、**编译器已知上游缺陷与自动门禁**，以及**已随上游修复清零的归档项**。
 
-## 现保留上游补丁清单
+- 上游源码归档 URL 与 SHA-256 见 `3rdparty/mcpp-index/` 及 `mcpp.lock`。
+- 代理 / VPN 内核行为对照（`sing-box` / `sing-tun` / `Xray-core` / `mihomo` / `Tailscale` / `Hysteria 2`）见[多内核上游对照台账](../planning/upstream-parity-watch.md)。
 
-| 补丁文件 | 目标依赖 | 目的与边界 |
+---
+
+## 一、现保留本地补丁（4 份）
+
+除下列 4 份精确补丁外，其余全部第三方依赖（含 `capy 0.2.24`、`glaze-kdl`、`nghttp2`、`nghttp3`、`liburing` 等）均**零本地补丁**直用：
+
+| 补丁文件 | 目标依赖与版本 | 修改边界 | 移除条件 |
+| --- | --- | --- | --- |
+| [corosio/mcpp-exact.patch](../../3rdparty/patches/corosio/mcpp-exact.patch) | `cppalliance/corosio` `0.3.25` | 将 `io_uring` 4 类 socket 的单槽 `wait_op_` 拆分为 `wait_rd_` / `wait_wr_` / `wait_er_`，防止 kTLS 等场景并发 `wait(read)` 与 `wait(write)` 互覆死锁。 | 上游 `uring_types.hpp` 原生拆分 `wait_op_` 为读写错三槽并通过 `io_uring` / `epoll` 双后端回归。 |
+| [boringssl/mcpp-exact.patch](../../3rdparty/patches/boringssl/mcpp-exact.patch) | `BoringSSL libcrypto` `0.1.11` | 在 `crypto/x509/x_pubkey.cc`（`x509_pubkey_changed`）清理不支持的 SPKI 算法错误时保留 `ERR_R_MALLOC_FAILURE`，使调用方可区分本地 OOM 与不支持算法。 | 上游在 `x509_pubkey_changed` 中不再清空分配失败错误码。 |
+| [proxy/mcpp-exact.patch](../../3rdparty/patches/proxy/mcpp-exact.patch) | `ngcpp/proxy` `4.1.0` | 仅在 `defined(__clang__) && defined(_MSC_VER)` 下生效：① 对 `reflection_meta` / `inplace_ptr` / `alloc_aware` 的空非 `final` 基类改用 `__declspec(empty_bases)` EBO，规避 `llvm#143245`；② 关闭 `PRO4D_DEBUG` 避免 `&accessor::fn` 跨模块触发 `llvm#167638`。 | Windows Clang 工具链包含 `llvm#143245` 与 `llvm#167638` 两项修复（或上游 `proxy` 原生内置对应兼容）。 |
+| [ngtcp2/mcpp-exact.patch](../../3rdparty/patches/ngtcp2/mcpp-exact.patch) | `ngtcp2` `1.26.0` | 项目专属扩展：① 在 `ngtcp2_conn` 内置 Hysteria 2 Brutal 拥塞控制钩子与运行时切换 `nexus_ngtcp2_set_brutal`；② 暴露 `nexus_ngtcp2_restart_pmtud`，支持 `EMSGSIZE` 后重置路径确认 MTU 并重启 PMTUD。 | 长期自持扩展（非上游缺陷）；每次升级 `ngtcp2` 时同步 rebase 并跑通 QUIC / Hy2 回归。 |
+
+---
+
+## 二、Clang + MSVC ABI（Windows）编译器上游缺陷跟踪
+
+下表仅记录直接影响 `x86_64-pc-windows-msvc` + C++26 Modules 的 LLVM/Clang 上游缺陷（状态复核日期：**2026-12-14**）：
+
+| 上游 Issue / PR | 当前状态 | 问题根因 | Nexus 侧规避与自动门禁 | 解除条件 |
+| --- | --- | --- | --- | --- |
+| [llvm/llvm-project#143245](https://github.com/llvm/llvm-project/issues/143245) | `open` | Clang-MSVC 下基类字段使用 `[[msvc::no_unique_address]]` 时布局计算错误。 | [proxy/mcpp-exact.patch](../../3rdparty/patches/proxy/mcpp-exact.patch) 改用 `__declspec(empty_bases)` EBO 继承。 | 升级至修复 `#143245` 的 LLVM 后移除补丁对应段落。 |
+| [llvm/llvm-project#167638](https://github.com/llvm/llvm-project/issues/167638)（归属 [#174067](https://github.com/llvm/llvm-project/issues/174067)） | `open` | 跨 C++26 模块的 `available_externally` 内联/成员函数使用 `&Struct::field` / `&Struct::fn` 时，源模块未序列化 `MSInheritanceAttr` 导致 Clang-MSVC 空指针崩溃（`0xC0000005`）。 | ① `.cppm` 中 `std::ranges::*` 投影统一使用 lambda，由 `nexus-tidy` 规则 **`nexus-no-cross-module-member-ptr`** 自动拦截；② `proxy` 补丁关闭 `PRO4D_DEBUG`。 | 升级至修复 `#167638` 的 LLVM 后用三模块复现用例验证并移除规避。 |
+| [llvm/llvm-project#226735](https://github.com/llvm/llvm-project/issues/226735) · 修复 PR [#252003](https://github.com/llvm/llvm-project/pull/252003) | `open`（PR 审阅中） | WinEH 协程含嵌套 `try/catch` 时，`CoroSplitPass`（`rewritePHIsForCleanupPad`）生成非支配 `.corodispatch` PHI，在后续 `correlated-propagation` 崩溃。 | 含 `co_await` 的外层 `try` 内禁止嵌套同步 `try/catch`（拆为 `[[gnu::noinline]] noexcept` 辅助函数），由 `nexus-tidy` 规则 **`nexus-no-coro-nested-try`** 自动拦截。 | `#252003` 合并并升级至包含该修复的 LLVM 版本。 |
+| [llvm/llvm-project#246162](https://github.com/llvm/llvm-project/issues/246162) · 修复 PR [#248767](https://github.com/llvm/llvm-project/pull/248767) | `closed`（`main` 已合入，待发布） | `-fmodules-reduced-bmi` 在菱形模块导入隐式合成跨模块成员析构函数时缺失 `CXXDestructorDecl*`，触发 `MicrosoftCXXABI::EmitDestructorCall` 空指针崩溃。 | Windows 构建通过 `mcpp/windows-x64/mcpp.toml` 与 `scripts/build-core-pgo.ps1` 启用 `-fno-modules-reduced-bmi`。 | 升级至 LLVM 24（或含 `#248767` 回移的 `23.1.8+`）后恢复默认 reduced BMI。 |
+
+---
+
+## 三、已随上游吸收清零的历史补丁与问题
+
+| 上游仓库与追踪单 | 解决版本 / 提交 | 清理结果 |
 | --- | --- | --- |
-| [corosio/mcpp-exact.patch](../../3rdparty/patches/corosio/mcpp-exact.patch) | Corosio `0.3.25` | 将 `io_uring` 4 类 socket 的单槽 `wait_op_` 拆分为 `wait_rd_`/`wait_wr_`/`wait_er_`，避免 kTLS 等场景并发 `wait(read)` 与 `wait(write)` 互覆死锁（原 0 字节 UDP 发送补丁已于上游 `91f68f0c2a` / #455 吸收；原 `thread_local_ptr` 补丁已于上游 `9ca7f4e0` 吸收；原 Capy `mcpp-exact.patch` 已于上游 `a93423ac` + `e65fb9b7` 全部吸收删除，Capy `0.2.24` 现已零补丁直用）。 |
-| [boringssl/mcpp-exact.patch](../../3rdparty/patches/boringssl/mcpp-exact.patch) | BoringSSL `libcrypto`（`0.1.11`） | 在 `x509_pubkey_changed` 清理不支持的 SPKI 算法错误时保留本地内存分配失败错误码（`ERR_R_MALLOC_FAILURE`），确保调用方能够区分不支持算法与本地分配失败。 |
-| [proxy/mcpp-exact.patch](../../3rdparty/patches/proxy/mcpp-exact.patch) | ngcpp/proxy `4.1.0` | 在 Clang + MSVC ABI（`defined(__clang__) && defined(_MSC_VER)`）下：① 为 `reflection_meta`、`inplace_ptr` 与 `alloc_aware` 的空非 final 类型改用 `__declspec(empty_bases)` EBO 继承，规避 `llvm/llvm-project#143245` 对基类 `[[msvc::no_unique_address]]` 的布局计算错误；② 在 `proxy_macros.h` 关闭 `PRO4D_DEBUG`（仅用于在未定义 `NDEBUG` 时保留 `&accessor::fn` 调试符号），避免跨 C++26 模块的成员函数指针触发 Clang-MSVC `MSInheritanceAttr` 空指针崩溃（`llvm/llvm-project#167638`，归属 `#174067`）。 |
-| [ngtcp2/mcpp-exact.patch](../../3rdparty/patches/ngtcp2/mcpp-exact.patch) | ngtcp2 `1.26.0` | 单份合并精确补丁：① 在 `ngtcp2_conn` 内部集成 Hysteria 2 Brutal 拥塞控制器钩子（丢包观察、cwnd 计算、pacing 节奏与运行时切换 `nexus_ngtcp2_set_brutal`）；② 暴露 `nexus_ngtcp2_restart_pmtud`，支持在本地发送返回 `EMSGSIZE` 后重置路径确认 MTU 并重启 PMTUD 探测。 |
+| `cppalliance/capy`：[#562](https://github.com/cppalliance/capy/issues/562) / [#563](https://github.com/cppalliance/capy/pull/563) | `capy 0.2.24`（`a93423ac` 缓冲 CPO 具名化 + `e65fb9b7` `ConstBufferSequence` 约束顺序） | 删除全部 `3rdparty/patches/capy/`，实现 **Capy 零本地补丁**。 |
+| `cppalliance/corosio`：[#487](https://github.com/cppalliance/corosio/issues/487) / [#488](https://github.com/cppalliance/corosio/pull/488) | `corosio 0.3.25`（`9ca7f4e0` 原生 `thread_local` 替换 `thread_local_ptr`） | 从 `corosio/mcpp-exact.patch` 删除 `thread_local_ptr` 补丁段。 |
+| `cppalliance/corosio`：#455 | `corosio 0.3.24+`（`91f68f0c2a` 0 字节 UDP 发送修复） | 从 `corosio/mcpp-exact.patch` 删除 0 字节 UDP 发送补丁段。 |
+| `mcpp-community/mcpp`：[#527](https://github.com/mcpp-community/mcpp/issues/527)、[#1063](https://github.com/mcpp-community/mcpp/issues/1063) | `mcpp 2026.12.13.2` | 解决 `build.mcpp` 宿主模式与 `mcpp.lock` 补丁路径归一化（仓库零本机绝对路径）。 |
 
-## 升级复查要点
+---
 
-1. **Capy 零补丁保持**：Capy `0.2.24`（`7c807613`）已吸收缓冲 CPO 具名化（`a93423ac`，对应 `cppalliance/capy#562`/`#563`）与 `ConstBufferSequence` 约束顺序修复（`e65fb9b7`），现保持零本地补丁；后续升级时继续通过独立模块消费者验证跨 TU 身份。
-2. **Corosio `io_uring` 并发等待**：`thread_local_ptr` 已于 Corosio `0.3.25`（`9ca7f4e0`，对应 `cppalliance/corosio#487`/`#488`）直接替换为 `thread_local` 并移除补丁；后续升级 Corosio 时仅需核对 `uring_types.hpp` 是否已将 `wait_op_` 拆分为读写错三槽，并在 `io_uring` 与 `epoll` 双后端下验证双栈 0 字节 UDP/local datagram 送达与错误传播。
-3. **BoringSSL SPKI 解析错误传播**：升级 BoringSSL 时核对 `crypto/x509/x_pubkey.cc` 在不支持的算法路径下是否仍会清除分配错误。
-4. **ngtcp2 Brutal 与 PMTUD 钩子**：升级 ngtcp2 时复核 `ngtcp2_conn` 内部拥塞控制与 PMTUD 状态结构变更，并复跑 QUIC / Hysteria 2 互通与 PMTUD 回归测试。
-5. **增量模块重建回归**：依赖或模块布局变更后，通过 `python3 tests/mcpp_module_incremental.py` 验证跨包模块接口变更的增量重建与空构建。
-6. **Clang + MSVC ABI 跨模块成员指针（`llvm/llvm-project#167638`，归属 `#174067`）**：Clang `23.1.6`（`23.1.7` 仍未修）在 `x86_64-pc-windows-msvc` 下对跨模块 `available_externally` 内联/成员函数中的 `&Struct::field` / `&Struct::fn` 会因源模块未序列化 `MSInheritanceAttr` 触发空指针解引用（`0xC0000005`）；所有 `.cppm` 模块接口中的 `std::ranges::*` 投影统一改用 lambda，升级 LLVM 后可用三模块复现用例复测是否已修复。
-7. **Clang + MSVC ABI WinEH 协程嵌套 `try/catch`（`llvm/llvm-project#226735`，已提上游修复 PR `#252003`）**：Clang `23.1.6`/`23.1.7` 在 `x86_64-pc-windows-msvc` 下对包含嵌套 `try/catch` 的协程会在 `CoroSplitPass`（`rewritePHIsForCleanupPad`）生成非支配 `.corodispatch` PHI，并在后续 `correlated-propagation`（`LazyValueInfoImpl::solveBlockValueNonLocal`）崩溃；在升级到包含 `#252003` 的 LLVM 前，涉及 `co_await` 的外层 `try` 中禁止再嵌套内层同步 `try/catch`（由 `nexus-no-coro-nested-try` clang-tidy 规则自动拦截），应抽离为 `[[gnu::noinline]] noexcept` 辅助函数。
-8. **Clang + MSVC ABI 精简 BMI 菱形模块析构合成崩溃（`llvm/llvm-project#246162`，`main` PR `#248767` 已修）**：Clang `23.1.6`/`23.1.7` 在 `x86_64-pc-windows-msvc` 下默认启用 `-fmodules-reduced-bmi`（通过 `-fmodule-output`），当菱形模块导入隐式合成跨模块成员析构函数（如 `tuic::PacketView::~PacketView` 销毁 `PacketHeader`）时，缺失的 `CXXDestructorDecl*` 会在 `MicrosoftCXXABI::EmitDestructorCall` 触发空指针崩溃；Windows 构建在升级到包含 `#248767` 的 LLVM 24（或若回移至 `23.1.8`）前，统一通过 `dialect_cxxflags` / `cxxflags` 启用 `-fno-modules-reduced-bmi`。
+## 四、依赖与工具链升级复查清单
+
+每次升级第三方依赖或 LLVM 工具链时，按以下清单逐项复验：
+
+1. **检查可删除补丁**：对照上表第一、二节核对目标版本是否已吸收对应修复，能删则删，保持零冗余补丁。
+2. **模块与跨 TU 身份回归**：执行 `python3 tests/mcpp_module_incremental.py` 与 `python3 tests/mcpp_sidecar_isolation.py`，验证跨包模块接口变更的增量重建与 Layer 2/3 零耦合。
+3. **关键数据面回归**：升级 `corosio` 后验证 `io_uring` / `epoll` 双后端并发 `wait(read)`/`wait(write)` 与 0 字节 datagram；升级 `ngtcp2` 后复跑 `tests/quic_active_migration.py` 与 Hysteria 2 / TUIC 回归。
+4. **AST 门禁联动**：升级 LLVM 解除某条 Clang-MSVC 缺陷后，同步评估精简 `tools/nexus-tidy/` 对应编译器护栏规则并更新本文档。
