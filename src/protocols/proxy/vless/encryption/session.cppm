@@ -263,8 +263,7 @@ export namespace vless::encryption {
         std::unique_ptr<VlessAead> read_aead_;
         std::size_t pending_peer_padding_ = 0;
         std::optional<XorWireState> xor_wire_;
-        std::vector<std::uint8_t> raw_in_;
-        std::vector<std::uint8_t> plain_buf_;
+        std::vector<std::uint8_t> raw_in_, plain_buf_, tx_frame_;
         std::size_t plain_off_ = 0;
         bool failed_ = false;
 
@@ -289,8 +288,7 @@ export namespace vless::encryption {
               read_aead_(std::move(other.read_aead_)),
               pending_peer_padding_(std::exchange(other.pending_peer_padding_, 0)),
               xor_wire_(std::move(other.xor_wire_)),
-              raw_in_(std::move(other.raw_in_)),
-              plain_buf_(std::move(other.plain_buf_)),
+              raw_in_(std::move(other.raw_in_)), plain_buf_(std::move(other.plain_buf_)), tx_frame_(std::move(other.tx_frame_)),
               plain_off_(std::exchange(other.plain_off_, 0)),
               failed_(std::exchange(other.failed_, true)) {
             crypto::cleanse(other.united_key_);
@@ -307,8 +305,7 @@ export namespace vless::encryption {
                 read_aead_ = std::move(other.read_aead_);
                 pending_peer_padding_ = std::exchange(other.pending_peer_padding_, 0);
                 xor_wire_ = std::move(other.xor_wire_);
-                raw_in_ = std::move(other.raw_in_);
-                plain_buf_ = std::move(other.plain_buf_);
+                raw_in_ = std::move(other.raw_in_); plain_buf_ = std::move(other.plain_buf_); tx_frame_ = std::move(other.tx_frame_);
                 plain_off_ = std::exchange(other.plain_off_, 0);
                 failed_ = std::exchange(other.failed_, true);
                 crypto::cleanse(other.united_key_);
@@ -333,7 +330,7 @@ export namespace vless::encryption {
             -> capy::task<bool> {
             if (failed_ || !lower_ || !write_aead_) co_return false;
             if (input.empty()) co_return true;
-            std::vector<std::uint8_t> frame;
+            auto& frame = tx_frame_;
             while (!input.empty()) {
                 auto chunk = input.first(std::min(input.size(), kMaxChunkPlaintext));
                 input = input.subspan(chunk.size());

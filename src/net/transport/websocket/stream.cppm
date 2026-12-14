@@ -45,8 +45,27 @@ export namespace websocket {
             return true;
         }
 
+        inline auto xor_mask(std::span<std::uint8_t> bytes,std::array<std::uint8_t,4> mask,std::uint64_t offset=0) noexcept -> void {
+            if (bytes.empty()) return;
+            std::size_t const n=bytes.size();
+            auto const rot=static_cast<std::size_t>(offset&3u);
+            std::array<std::uint8_t,8> pat{};
+            for (std::size_t i=0;i<8;++i) pat[i]=mask[(rot+i)&3u];
+            std::uint64_t m64=0;
+            std::memcpy(&m64,pat.data(),8);
+            std::size_t i=0;
+            for (;i+8<=n;i+=8) {
+                std::uint64_t w=0;
+                std::memcpy(&w,bytes.data()+i,8);
+                w^=m64;
+                std::memcpy(bytes.data()+i,&w,8);
+            }
+            for (;i<n;++i) bytes[i]^=pat[i&7u];
+        }
+
         template<class Lower>
         class BinaryFrames {
+            static constexpr std::size_t kRxChunkSize=16640; // >= tls::ApplicationStreamReader::kMinDirectReadBuffer (16624)
             using Result=std::expected<std::size_t,ByteStreamError>;
             Lower& lower_;
             capy::async_mutex writer_;
@@ -55,11 +74,14 @@ export namespace websocket {
             Clock::time_point deferred_deadline_{};
             std::vector<std::uint8_t> early_rx_;
             std::size_t early_rx_pos_=0;
+            std::vector<std::uint8_t> rx_buf_;
+            std::size_t rx_pos_=0,rx_len_=0;
+            std::vector<std::uint8_t> tx_buf_;
             bool client_;
             bool pending_upgrade_=false,upgrading_=false,upgrade_failed_=false;
             std::uint64_t remaining_=0,position_=0;
             std::array<std::uint8_t,4> mask_{};
-            bool fragmented_=false,output_closed_=false,input_closed_=false,reading_=false;
+            bool masked_=false,fragmented_=false,output_closed_=false,input_closed_=false,reading_=false;
 
             auto fail(ByteStreamError error) -> std::unexpected<ByteStreamError> {
                 lower_.cancel();
@@ -122,17 +144,31 @@ export namespace websocket {
                 co_return !upgrade_failed_;
             }
 
+            auto fill_rx(ApplicationDeadline deadline,ReadTimeoutPolicy policy) -> capy::task<Result> {
+                if (rx_buf_.size()<kRxChunkSize) rx_buf_.resize(kRxChunkSize);
+                auto received=co_await lower_.read(std::span(rx_buf_),deadline,policy);
+                if (!received) co_return std::unexpected(received.error());
+                rx_pos_=0; rx_len_=*received;
+                co_return *received;
+            }
+
             auto exact(std::span<std::uint8_t> bytes,ApplicationDeadline deadline,ReadTimeoutPolicy policy)
                 -> capy::task<Result> {
                 std::size_t count=0;
                 while (count<bytes.size()) {
-                    auto received=co_await lower_.read(bytes.subspan(count),deadline,policy);
+                    if (rx_pos_<rx_len_) {
+                        auto const avail=std::min(bytes.size()-count,rx_len_-rx_pos_);
+                        std::memcpy(bytes.data()+count,rx_buf_.data()+rx_pos_,avail);
+                        rx_pos_+=avail;
+                        count+=avail;
+                        continue;
+                    }
+                    auto received=co_await fill_rx(deadline,policy);
                     if (!received) {
                         if (!count) co_return std::unexpected(received.error());
                         co_return fail(received.error());
                     }
                     if (!*received) co_return fail(ByteStreamError::protocol);
-                    count+=*received;
                 }
                 co_return count;
             }
@@ -169,23 +205,30 @@ export namespace websocket {
                 -> capy::task<bool> {
                 // Callers hold the writer. The frame remains contiguous at
                 // the lower stream even when writes or control replies yield.
-                std::vector<std::uint8_t> wire;
-                wire.reserve(8+payload.size());
-                wire.push_back(static_cast<std::uint8_t>(0x80|opcode));
-                auto masked=static_cast<std::uint8_t>(client_ ? 0x80 : 0);
-                if (payload.size()<126) wire.push_back(static_cast<std::uint8_t>(masked|payload.size()));
+                std::size_t const hdr_len=(payload.size()<126 ? 2u : 4u)+(client_ ? 4u : 0u);
+                tx_buf_.resize(hdr_len+payload.size());
+                auto* p=tx_buf_.data();
+                p[0]=static_cast<std::uint8_t>(0x80|opcode);
+                auto const masked=static_cast<std::uint8_t>(client_ ? 0x80 : 0);
+                std::size_t off=2;
+                if (payload.size()<126) p[1]=static_cast<std::uint8_t>(masked|payload.size());
                 else {
-                    wire.push_back(static_cast<std::uint8_t>(masked|126));
-                    wire.push_back(static_cast<std::uint8_t>(payload.size()>>8));
-                    wire.push_back(static_cast<std::uint8_t>(payload.size()));
+                    p[1]=static_cast<std::uint8_t>(masked|126);
+                    p[2]=static_cast<std::uint8_t>(payload.size()>>8);
+                    p[3]=static_cast<std::uint8_t>(payload.size());
+                    off=4;
                 }
                 std::array<std::uint8_t,4> mask{};
                 if (client_) {
                     if (!crypto::random_bytes(mask)) {lower_.cancel();co_return false;}
-                    wire.insert(wire.end(),mask.begin(),mask.end());
+                    std::memcpy(p+off,mask.data(),4);
+                    off+=4;
                 }
-                for (std::size_t index=0;index<payload.size();++index) wire.push_back(payload[index]^mask[index%4]);
-                co_return co_await lower_.send(wire,deadline);
+                if (!payload.empty()) {
+                    std::memcpy(p+off,payload.data(),payload.size());
+                    if (client_) xor_mask(std::span(p+off,payload.size()),mask,0);
+                }
+                co_return co_await lower_.send(tx_buf_,deadline);
             }
 
             auto control(unsigned opcode,std::span<std::uint8_t const> payload,ApplicationDeadline deadline)
@@ -279,6 +322,7 @@ export namespace websocket {
                         remaining_=frame->length;
                         position_=0;
                         mask_=frame->mask;
+                        masked_=!client_;
                         continue;
                     }
                     if (frame->opcode<8 || frame->opcode>10) co_return fail(ByteStreamError::protocol);
@@ -287,7 +331,7 @@ export namespace websocket {
                     if (!payload.empty()) {
                         auto read=co_await exact(payload,deadline,policy);
                         if (!read) co_return fail(read.error());
-                        for (std::size_t index=0;index<payload.size();++index) payload[index]^=frame->mask[index%4];
+                        if (!client_) xor_mask(payload,frame->mask,0);
                     }
                     auto ctrl_deadline=(policy==ReadTimeoutPolicy::preserve_connection && deadline)
                         ? ApplicationDeadline{std::max(*deadline,std::chrono::steady_clock::now()+std::chrono::seconds(5))}
@@ -303,13 +347,29 @@ export namespace websocket {
                         if (!answered) co_return fail(ByteStreamError::io);
                     }
                 }
-                auto read=co_await lower_.read(output.first(std::min<std::uint64_t>(remaining_,output.size())),deadline,policy);
-                if (!read) co_return std::unexpected(read.error());
-                if (!*read) co_return fail(ByteStreamError::protocol);
-                for (std::size_t index=0;index<*read;++index) output[index]^=mask_[(position_+index)%4];
-                position_+=*read;
-                remaining_-=*read;
-                co_return *read;
+                auto const want=static_cast<std::size_t>(std::min<std::uint64_t>(remaining_,output.size()));
+                std::size_t got=0;
+                if (rx_pos_<rx_len_) {
+                    got=std::min(want,rx_len_-rx_pos_);
+                    std::memcpy(output.data(),rx_buf_.data()+rx_pos_,got);
+                    rx_pos_+=got;
+                } else if (want>=kRxChunkSize) {
+                    auto read=co_await lower_.read(output.first(want),deadline,policy);
+                    if (!read) co_return std::unexpected(read.error());
+                    if (!*read) co_return fail(ByteStreamError::protocol);
+                    got=*read;
+                } else {
+                    auto filled=co_await fill_rx(deadline,policy);
+                    if (!filled) co_return std::unexpected(filled.error());
+                    if (!*filled) co_return fail(ByteStreamError::protocol);
+                    got=std::min(want,rx_len_-rx_pos_);
+                    std::memcpy(output.data(),rx_buf_.data()+rx_pos_,got);
+                    rx_pos_+=got;
+                }
+                if (masked_) xor_mask(output.first(got),mask_,position_);
+                position_+=got;
+                remaining_-=got;
+                co_return got;
             }
         };
     }

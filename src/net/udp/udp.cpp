@@ -119,7 +119,78 @@ namespace udp {
     }
 
     template <typename Endpoint>
+    auto BasicFlowTable<Endpoint>::heap_swap(std::size_t i, std::size_t j) noexcept -> void {
+        auto const a = custom_heap_[i], b = custom_heap_[j];
+        custom_heap_[i] = b;
+        custom_heap_[j] = a;
+        slots_[b].heap_pos = static_cast<std::uint32_t>(i);
+        slots_[a].heap_pos = static_cast<std::uint32_t>(j);
+    }
+
+    template <typename Endpoint>
+    auto BasicFlowTable<Endpoint>::heap_sift_up(std::size_t i) noexcept -> void {
+        while (i > 0) {
+            auto const p = (i - 1) / 2;
+            if (custom_expiry(slots_[custom_heap_[i]]) >= custom_expiry(slots_[custom_heap_[p]])) break;
+            heap_swap(i, p);
+            i = p;
+        }
+    }
+
+    template <typename Endpoint>
+    auto BasicFlowTable<Endpoint>::heap_sift_down(std::size_t i) noexcept -> void {
+        auto const n = custom_heap_.size();
+        for (;;) {
+            auto const l = 2 * i + 1, r = l + 1;
+            auto best = i;
+            if (l < n && custom_expiry(slots_[custom_heap_[l]]) < custom_expiry(slots_[custom_heap_[best]])) best = l;
+            if (r < n && custom_expiry(slots_[custom_heap_[r]]) < custom_expiry(slots_[custom_heap_[best]])) best = r;
+            if (best == i) break;
+            heap_swap(i, best);
+            i = best;
+        }
+    }
+
+    template <typename Endpoint>
+    auto BasicFlowTable<Endpoint>::heap_remove(std::uint32_t idx) noexcept -> void {
+        auto const pos = slots_[idx].heap_pos;
+        if (pos == kNull || pos >= custom_heap_.size()) return;
+        auto const last = custom_heap_.back();
+        custom_heap_.pop_back();
+        slots_[idx].heap_pos = kNull;
+        if (pos < custom_heap_.size()) {
+            custom_heap_[pos] = last;
+            slots_[last].heap_pos = pos;
+            heap_sift_up(pos);
+            heap_sift_down(slots_[last].heap_pos);
+        }
+    }
+
+    template <typename Endpoint>
+    auto BasicFlowTable<Endpoint>::heap_upsert(std::uint32_t idx) noexcept -> bool {
+        auto const pos = slots_[idx].heap_pos;
+        if (pos != kNull && pos < custom_heap_.size()) {
+            heap_sift_up(pos);
+            heap_sift_down(slots_[idx].heap_pos);
+            return true;
+        }
+        try {
+            slots_[idx].heap_pos = static_cast<std::uint32_t>(custom_heap_.size());
+            custom_heap_.push_back(idx);
+        } catch (...) {
+            slots_[idx].heap_pos = kNull;
+            return false;
+        }
+        heap_sift_up(slots_[idx].heap_pos);
+        return true;
+    }
+
+    template <typename Endpoint>
     auto BasicFlowTable<Endpoint>::lru_touch(std::uint32_t idx) noexcept -> void {
+        if (slots_[idx].idle_override_ms) {
+            (void)heap_upsert(idx);
+            return;
+        }
         if (idx == lru_tail_) return;
         lru_unlink(idx);
         lru_link_tail(idx);
@@ -128,13 +199,14 @@ namespace udp {
     template <typename Endpoint>
     auto BasicFlowTable<Endpoint>::erase_slot(std::uint32_t idx) noexcept -> void {
         auto& flow = slots_[idx];
-        if (flow.idle_override_ms) --custom_idle_count_;
         local_erase(idx);
-        lru_unlink(idx);
+        if (flow.idle_override_ms) heap_remove(idx);
+        else lru_unlink(idx);
         flow.id = 0;
         flow.used = false;
         flow.sent = false;
         flow.idle_override_ms = 0;
+        flow.heap_pos = kNull;
         flow.pending.reset();
         flow.inline_peers.clear();
         std::vector<Endpoint>{}.swap(flow.extra_peers);
@@ -150,24 +222,18 @@ namespace udp {
         initialized_ = true;
         now_ = now;
         std::size_t removed = 0;
-        if (custom_idle_count_ == 0) {
-            while (lru_head_ != kNull && now - slots_[lru_head_].touched >= limits_.idle_ms) {
-                auto cur = lru_head_;
-                if (retirement_.notify) retirement_.notify(retirement_.context, slots_[cur].id);
-                erase_slot(cur);
-                ++removed;
-            }
-            return removed;
+        while (lru_head_ != kNull && now - slots_[lru_head_].touched >= limits_.idle_ms) {
+            auto cur = lru_head_;
+            if (retirement_.notify) retirement_.notify(retirement_.context, slots_[cur].id);
+            erase_slot(cur);
+            ++removed;
         }
-        for (auto cur = lru_head_; cur != kNull; ) {
-            auto nxt = slots_[cur].lru_next;
-            auto idle = slots_[cur].idle_override_ms ? slots_[cur].idle_override_ms : limits_.idle_ms;
-            if (now - slots_[cur].touched >= idle) {
-                if (retirement_.notify) retirement_.notify(retirement_.context, slots_[cur].id);
-                erase_slot(cur);
-                ++removed;
-            }
-            cur = nxt;
+        while (!custom_heap_.empty()) {
+            auto const cur = custom_heap_.front();
+            if (now - slots_[cur].touched < slots_[cur].idle_override_ms) break;
+            if (retirement_.notify) retirement_.notify(retirement_.context, slots_[cur].id);
+            erase_slot(cur);
+            ++removed;
         }
         return removed;
     }
@@ -177,8 +243,14 @@ namespace udp {
         if (!idle_ms) return false;
         auto* flow = lookup_slot(id);
         if (!flow) return false;
-        if (flow->idle_override_ms == 0) ++custom_idle_count_;
+        auto const idx = slot_index(id);
+        auto const prev_override = flow->idle_override_ms;
         flow->idle_override_ms = idle_ms;
+        if (!heap_upsert(idx)) {
+            flow->idle_override_ms = prev_override;
+            return false;
+        }
+        if (prev_override == 0) lru_unlink(idx);
         return true;
     }
 
@@ -190,8 +262,7 @@ namespace udp {
     }
 
     template <typename Endpoint>
-    auto BasicFlowTable<Endpoint>::open(Endpoint local, Endpoint remote, std::uint64_t now) -> std::expected<FlowId, Error> {
-        if (auto result = advance(now); !result) return std::unexpected(result.error());
+    auto BasicFlowTable<Endpoint>::open_unchecked(Endpoint local, Endpoint remote, std::uint64_t now) -> std::expected<FlowId, Error> {
         auto const h = hash_endpoint(local);
         for (auto cur = local_find_head(local, h); cur != kNull; cur = slots_[cur].local_next) {
             if (compatible(slots_[cur], remote)) return slots_[cur].id;
@@ -214,6 +285,7 @@ namespace udp {
         flow.mapped_remote = remote;
         flow.touched = now;
         flow.idle_override_ms = 0;
+        flow.heap_pos = kNull;
         flow.sent = false;
         flow.pending.reset();
         flow.inline_peers.clear();
@@ -226,25 +298,30 @@ namespace udp {
     }
 
     template <typename Endpoint>
+    auto BasicFlowTable<Endpoint>::open(Endpoint local, Endpoint remote, std::uint64_t now) -> std::expected<FlowId, Error> {
+        if (auto result = advance(now); !result) return std::unexpected(result.error());
+        return open_unchecked(local, remote, now);
+    }
+
+    template <typename Endpoint>
     auto BasicFlowTable<Endpoint>::open_send(Endpoint local, Endpoint remote, std::uint64_t now)
         -> std::expected<std::pair<FlowId, std::uint64_t>, Error> {
         if (auto result = advance(now); !result) return std::unexpected(result.error());
         auto previous = active_count_;
-        auto id = open(local, remote, now);
+        auto id = open_unchecked(local, remote, now);
         if (!id) return std::unexpected(id.error());
         bool created = active_count_ != previous;
         utility::scope_exit rollback([&] {
             if (created) (void)close(*id, now);
         });
-        auto token = begin_send(*id, remote, now);
+        auto token = begin_send_unchecked(*id, remote);
         if (!token) return std::unexpected(token.error());
         rollback.release();
         return std::pair{*id, *token};
     }
 
     template <typename Endpoint>
-    auto BasicFlowTable<Endpoint>::begin_send(FlowId id, Endpoint remote, std::uint64_t now) -> std::expected<std::uint64_t, Error> {
-        if (auto result = advance(now); !result) return std::unexpected(result.error());
+    auto BasicFlowTable<Endpoint>::begin_send_unchecked(FlowId id, Endpoint remote) -> std::expected<std::uint64_t, Error> {
         auto* flow = lookup_slot(id);
         if (!flow) return std::unexpected(Error::no_flow);
         if (!compatible(*flow, remote)) return std::unexpected(Error::remote_mismatch);
@@ -259,6 +336,12 @@ namespace udp {
         auto token = next_send_++;
         flow->pending = std::pair{token, key};
         return token;
+    }
+
+    template <typename Endpoint>
+    auto BasicFlowTable<Endpoint>::begin_send(FlowId id, Endpoint remote, std::uint64_t now) -> std::expected<std::uint64_t, Error> {
+        if (auto result = advance(now); !result) return std::unexpected(result.error());
+        return begin_send_unchecked(id, remote);
     }
 
     template <typename Endpoint>
@@ -306,6 +389,11 @@ namespace udp {
         auto count = *expired + active_count_;
         while (lru_head_ != kNull) {
             auto cur = lru_head_;
+            if (retirement_.notify) retirement_.notify(retirement_.context, slots_[cur].id);
+            erase_slot(cur);
+        }
+        while (!custom_heap_.empty()) {
+            auto cur = custom_heap_.front();
             if (retirement_.notify) retirement_.notify(retirement_.context, slots_[cur].id);
             erase_slot(cur);
         }

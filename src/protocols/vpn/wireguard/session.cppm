@@ -10,12 +10,37 @@ export namespace wireguard {
     // generations, timers and routing; decrypted bytes still include padding.
     // Only successful open permits endpoint roaming or key confirmation.
     class Session {
+        struct CachedAead {
+            crypto::AeadContext send,receive;
+            bool send_ready=false,receive_ready=false;
+        };
         SecretKey send_,receive_;
+        std::unique_ptr<CachedAead> aead_;
         SendCounter counter_;
         ReplayWindow replay_;
         std::uint32_t local_,remote_;
         Clock::time_point born_;
         bool initiator_,confirmed_,closed_=false;
+        auto ensure_send_aead() noexcept -> crypto::AeadContext* {
+            if (!aead_) {
+                try { aead_=std::make_unique<CachedAead>(); } catch (...) { return nullptr; }
+            }
+            if (!aead_->send_ready) {
+                if (!aead_->send.reset(crypto::Aead::chacha20_poly1305,send_.view())) return nullptr;
+                aead_->send_ready=true;
+            }
+            return &aead_->send;
+        }
+        auto ensure_receive_aead() noexcept -> crypto::AeadContext* {
+            if (!aead_) {
+                try { aead_=std::make_unique<CachedAead>(); } catch (...) { return nullptr; }
+            }
+            if (!aead_->receive_ready) {
+                if (!aead_->receive.reset(crypto::Aead::chacha20_poly1305,receive_.view())) return nullptr;
+                aead_->receive_ready=true;
+            }
+            return &aead_->receive;
+        }
         auto active(Clock::time_point now) noexcept -> bool {
             if (closed_) return false;
             if (now<born_ || now-born_>=reject_after_time) { close(); return false; }
@@ -30,15 +55,15 @@ export namespace wireguard {
             -> std::expected<std::size_t,Error> {
             auto total=transport_header_size+padded+16;
             if (output.size()<total || overlaps(output.first(total),plaintext)) return std::unexpected(Error::invalid_length);
-            crypto::AeadContext aead;
-            if (!aead.reset(crypto::Aead::chacha20_poly1305,send_.view())) return std::unexpected(Error::backend);
+            auto* aead=ensure_send_aead();
+            if (!aead) return std::unexpected(Error::backend);
             auto counter=counter_.take(); if (!counter) return std::unexpected(counter.error());
             auto header=transport_header(remote_,*counter);
             std::ranges::copy(header,output.begin());
             auto dst=output.subspan(transport_header_size,padded+16);
             if (!plaintext.empty()) std::ranges::copy(plaintext,dst.begin());
             if (padded>plaintext.size()) std::fill_n(dst.begin()+plaintext.size(),padded-plaintext.size(),std::uint8_t{0});
-            auto sealed=aead.seal_to(dst,transport_nonce(*counter),dst.first(padded));
+            auto sealed=aead->seal_to(dst,transport_nonce(*counter),dst.first(padded));
             if (!sealed) { crypto::cleanse(output.first(total)); return std::unexpected(Error::backend); }
             return total;
         }
@@ -46,9 +71,9 @@ export namespace wireguard {
             -> std::expected<std::size_t,Error> {
             auto plain_size=transport.ciphertext.size()-16;
             if (output.size()<plain_size) return std::unexpected(Error::invalid_length);
-            crypto::AeadContext aead;
-            if (!aead.reset(crypto::Aead::chacha20_poly1305,receive_.view())) return std::unexpected(Error::backend);
-            auto opened=aead.open_to(output.first(plain_size),transport_nonce(transport.counter),transport.ciphertext);
+            auto* aead=ensure_receive_aead();
+            if (!aead) return std::unexpected(Error::backend);
+            auto opened=aead->open_to(output.first(plain_size),transport_nonce(transport.counter),transport.ciphertext);
             if (!opened) return std::unexpected(detail::open_error(opened.error()));
             auto committed=replay_.commit_authenticated(transport.counter);
             if (!committed) { crypto::cleanse(output.first(*opened)); return std::unexpected(committed.error()); }
@@ -60,18 +85,18 @@ export namespace wireguard {
         ~Session() { close(); }
         Session(Session const&)=delete;
         auto operator=(Session const&) -> Session& = delete;
-        Session(Session&& other) noexcept : send_(std::move(other.send_)),receive_(std::move(other.receive_)),counter_(other.counter_),
+        Session(Session&& other) noexcept : send_(std::move(other.send_)),receive_(std::move(other.receive_)),aead_(std::move(other.aead_)),counter_(other.counter_),
             replay_(other.replay_),local_(other.local_),remote_(other.remote_),born_(other.born_),initiator_(other.initiator_),
             confirmed_(other.confirmed_),closed_(other.closed_) { other.close(); }
         auto operator=(Session&& other) noexcept -> Session& {
             if (this!=&other) {
-                close(); send_=std::move(other.send_); receive_=std::move(other.receive_); counter_=other.counter_; replay_=other.replay_;
+                close(); send_=std::move(other.send_); receive_=std::move(other.receive_); aead_=std::move(other.aead_); counter_=other.counter_; replay_=other.replay_;
                 local_=other.local_; remote_=other.remote_; born_=other.born_; initiator_=other.initiator_;
                 confirmed_=other.confirmed_; closed_=other.closed_; other.close();
             }
             return *this;
         }
-        auto close(this Session& self) noexcept -> void { self.send_.clear(); self.receive_.clear(); self.closed_=true; }
+        auto close(this Session& self) noexcept -> void { self.send_.clear(); self.receive_.clear(); self.aead_.reset(); self.closed_=true; }
         // The input is one complete inner packet, or empty for keepalive.
         // Padding is capped by the configured inner MTU, as in wireguard-go.
         auto seal_to(std::span<std::uint8_t> output,std::span<std::uint8_t const> plaintext,Clock::time_point now,

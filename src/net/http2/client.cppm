@@ -167,6 +167,7 @@ export namespace http2 {
                 }
                 state.pending_charge=capacity+body.bytes.size();
                 state.slots[selected].stream.emplace(capacity,body);
+                state.add_charge(state.slots[selected].stream->charge());
                 state.pending_charge=0;
             } catch (...) {
                 state.pending_charge=0;
@@ -179,12 +180,14 @@ export namespace http2 {
             auto provider=core_.provider(&stream);
             auto id=nghttp2::nghttp2_submit_request2(core_.native(),nullptr,headers.data(),fields.size(),body.bytes.empty() && body.end_stream ? nullptr : &provider,&stream);
             if (id<0) {
+                state.sub_charge(state.slots[selected].stream->charge());
                 state.slots[selected].stream.reset();
                 if (!reused) state.slots.pop_back();
                 if (nghttp2::nghttp2_is_fatal(id)) {state.core_fail(detail::CoreError::http2,id);stop_native(*core_.failure());}
                 return std::unexpected(ClientFailure{ClientError::http2,id});
             }
             if (!(id&1) || id<=state.last_id) {
+                state.sub_charge(state.slots[selected].stream->charge());
                 state.slots[selected].stream.reset();
                 if (!reused) state.slots.pop_back();
                 state.core_fail(detail::CoreError::state);stop_native(*core_.failure());return std::unexpected(*failure());
@@ -204,7 +207,7 @@ export namespace http2 {
             auto total=stream->provided+body.bytes.size();
             if (stream->request_length && (total>*stream->request_length || (body.end_stream && total!=*stream->request_length)))
                 return std::unexpected(ClientFailure{ClientError::headers});
-            stream->body=body.bytes; stream->body_offset=0; stream->body_reserved=body.bytes.size(); stream->end_requested=body.end_stream; stream->provided=total;
+            stream->body=body.bytes; stream->body_offset=0; state.set_stream_body_reserved(*stream,body.bytes.size()); stream->end_requested=body.end_stream; stream->provided=total;
             if (stream->deferred) {
                 auto rc=nghttp2::nghttp2_session_resume_data(core_.native(),stream->id);
                 if (rc) { state.core_fail(detail::CoreError::http2,rc);stop_native(*core_.failure());return std::unexpected(*failure()); }

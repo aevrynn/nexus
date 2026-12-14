@@ -39,6 +39,8 @@ export namespace mux::h2mux {
             std::deque<std::int32_t> accepted;
             std::optional<int> failure_code;
             std::uint64_t send_seq = 0;
+            std::size_t open_count_ = 0;
+            std::size_t active_user_streams_ = 0;
             bool draining = false;
             capy::async_event* rx_ev = nullptr;
             capy::async_event* tx_ev = nullptr;
@@ -56,22 +58,26 @@ export namespace mux::h2mux {
             }
             auto failure() const noexcept -> std::optional<int> { return failure_code; }
             auto memory_charge() const noexcept -> std::size_t { return 0; }
-            auto cleanup() noexcept -> void { streams.clear(); accepted.clear(); }
+            auto cleanup() noexcept -> void { streams.clear(); accepted.clear(); open_count_ = 0; active_user_streams_ = 0; }
+            auto track_stream_inserted() noexcept -> void { ++open_count_; ++active_user_streams_; }
+            auto mark_closed(StreamState& st) noexcept -> void {
+                if (st.closed) return;
+                st.closed = true;
+                if (!st.released && open_count_ > 0) --open_count_;
+            }
+            auto mark_released(StreamState& st) noexcept -> void {
+                if (st.released) return;
+                st.released = true;
+                if (active_user_streams_ > 0) --active_user_streams_;
+                if (!st.closed && open_count_ > 0) --open_count_;
+            }
 
             auto find(std::int32_t id) noexcept -> StreamState* {
                 auto it = streams.find(id);
                 return it == streams.end() ? nullptr : it->second.get();
             }
-            auto open_count() const noexcept -> std::size_t {
-                std::size_t n = 0;
-                for (auto const& [_, s] : streams) if (s && !s->closed && !s->released) ++n;
-                return n;
-            }
-            auto active_user_streams() const noexcept -> std::size_t {
-                std::size_t n = 0;
-                for (auto const& [_, s] : streams) if (s && !s->released) ++n;
-                return n;
-            }
+            auto open_count() const noexcept -> std::size_t { return open_count_; }
+            auto active_user_streams() const noexcept -> std::size_t { return active_user_streams_; }
             auto accepts_header(std::int32_t id) noexcept -> bool {
                 auto* st = find(id);
                 return st && !st->failed && !st->released;
@@ -80,7 +86,7 @@ export namespace mux::h2mux {
             auto reject_headers(Core& core, std::int32_t id, http2::detail::CoreError) noexcept -> int {
                 if (auto* st = find(id)) {
                     st->failed = true;
-                    if (!client && !st->response_ready) st->released = true;
+                    if (!client && !st->response_ready) mark_released(*st);
                 }
                 auto rc = h2::nghttp2_submit_rst_stream(core.native(), 0, id, h2::NGHTTP2_CANCEL);
                 return rc ? core_fail(http2::detail::CoreError::http2, rc) : 0;
@@ -99,6 +105,7 @@ export namespace mux::h2mux {
                         st->id = frame.hd.stream_id;
                         auto* raw = st.get();
                         streams.emplace(frame.hd.stream_id, std::move(st));
+                        track_stream_inserted();
                         (void)h2::nghttp2_session_set_stream_user_data(core.native(), frame.hd.stream_id, raw);
                     } catch (...) {
                         return core_fail(http2::detail::CoreError::allocation, h2::NGHTTP2_ERR_NOMEM);
@@ -132,7 +139,7 @@ export namespace mux::h2mux {
                             if (f.name == ":method" && (f.value == "CONNECT" || f.value == "POST")) valid_method = true;
                         if (!valid_method) {
                             st->failed = true;
-                            st->released = true;
+                            mark_released(*st);
                             auto rc = h2::nghttp2_submit_rst_stream(core.native(), 0, st->id, h2::NGHTTP2_PROTOCOL_ERROR);
                             return rc ? core_fail(http2::detail::CoreError::http2, rc) : 0;
                         }
@@ -209,9 +216,9 @@ export namespace mux::h2mux {
             template<class Core>
             auto closed(Core&, std::int32_t id, std::uint32_t code) noexcept -> int {
                 if (auto* st = find(id)) {
-                    st->closed = true;
+                    mark_closed(*st);
                     st->remote_end = true;
-                    if (!client && !st->response_ready) st->released = true;
+                    if (!client && !st->response_ready) mark_released(*st);
                     if (code != h2::NGHTTP2_NO_ERROR) st->failed = true;
                     st->tx.clear();
                     st->tx_off = st->tx_bytes = 0;

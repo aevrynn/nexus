@@ -59,6 +59,7 @@ export namespace http2 {
                         this->slots.emplace_back(Slot{.generation=this->base_generation});
                     }
                     this->slots[selected].stream.emplace(capacity,BodyView{{},false});
+                    this->add_charge(this->slots[selected].stream->charge());
                 } catch (...) {
                     if (!reused && selected<this->slots.size()) this->slots.pop_back();
                     return this->core_fail(CoreError::allocation);
@@ -91,7 +92,8 @@ export namespace http2 {
                         if (!end) return this->reject(core,*stream,ClientError::headers);
                     } else {
                         auto fields=core.headers().fields();
-                        if (header_charge(fields)>core.available()) return this->reject(core,*stream,ClientError::limit,h2::NGHTTP2_REFUSED_STREAM);
+                        auto const hcharge=header_charge(fields);
+                        if (hcharge>core.available()) return this->reject(core,*stream,ClientError::limit,h2::NGHTTP2_REFUSED_STREAM);
                         for (auto const& field:fields) if (field.name=="content-length") {
                             std::size_t length=0;
                             if (stream->response_length || !Parent::unsigned_field(field.value,length))
@@ -100,6 +102,9 @@ export namespace http2 {
                         }
                         try {
                             stream->headers.assign(fields.begin(),fields.end());
+                            this->sub_charge(stream->headers_charge);
+                            stream->headers_charge=hcharge;
+                            this->add_charge(hcharge);
                             ready_accept.push_back(StreamTicket{*idx,slot.generation,stream->id});
                         } catch (...) {return this->reject(core,*stream,ClientError::allocation,h2::NGHTTP2_INTERNAL_ERROR);}
                         stream->status=200;
@@ -305,17 +310,17 @@ export namespace http2 {
             if (!stream->body.empty()) return false;
             if (data.bytes.size()>core_.available() || data.bytes.size()>state().limits.max_body_chunk) return error(ClientError::limit);
             if (!data.bytes.empty()) {
-                try {stream->owned_body=std::make_unique_for_overwrite<std::uint8_t[]>(data.bytes.size());}
-                catch (...) {return error(ClientError::allocation);}
-                std::ranges::copy(data.bytes,stream->owned_body.get());
-                stream->body={stream->owned_body.get(),data.bytes.size()};
-                stream->body_reserved=data.bytes.size();
+                try {
+                    stream->owned_body.assign(data.bytes.begin(),data.bytes.end());
+                } catch (...) {return error(ClientError::allocation);}
+                stream->body={stream->owned_body.data(),stream->owned_body.size()};
+                state().set_stream_body_reserved(*stream,stream->owned_body.size());
             }
             stream->end_requested=data.end_stream;
             if (stream->deferred) {
                 auto rc=detail::h2::nghttp2_session_resume_data(core_.native(),ticket.id);
                 if (rc) {
-                    stream->release_body();
+                    state().release_stream_body(*stream);
                     stream->end_requested=false;
                     state().core_fail(detail::CoreError::http2,rc);
                     stop_native(*core_.failure());

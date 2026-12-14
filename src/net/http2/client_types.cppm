@@ -55,9 +55,9 @@ export namespace http2 {
             std::int32_t id=0;
             InputRing input;
             std::vector<Header> headers,trailers;
-            std::unique_ptr<std::uint8_t[]> owned_body;
+            std::vector<std::uint8_t> owned_body;
             std::span<std::uint8_t const> body;
-            std::size_t body_offset=0,body_reserved=0,received=0,provided=0;
+            std::size_t body_offset=0,body_reserved=0,headers_charge=0,trailers_charge=0,received=0,provided=0;
             std::optional<std::size_t> request_length,response_length;
             std::optional<ClientFailure> failure;
             unsigned status=0,hints=0;
@@ -65,8 +65,12 @@ export namespace http2 {
             bool local_end=false,remote_end=false,closed=false,cancel_requested=false;
             ClientStream(std::size_t capacity,BodyView initial)
                 : input(capacity),body(initial.bytes),body_reserved(initial.bytes.size()),provided(initial.bytes.size()),end_requested(initial.end_stream) {}
-            auto release_body() noexcept -> void { body={}; body_offset=body_reserved=0; owned_body.reset(); }
-            auto charge() const noexcept -> std::size_t { return input.capacity()+header_charge(headers)+header_charge(trailers)+body_reserved; }
+            auto release_body() noexcept -> void {
+                body={}; body_offset=body_reserved=0;
+                owned_body.clear();
+                if (owned_body.capacity()>input.capacity()) std::vector<std::uint8_t>{}.swap(owned_body);
+            }
+            auto charge() const noexcept -> std::size_t { return input.capacity()+headers_charge+trailers_charge+body_reserved; }
         };
     }
 }

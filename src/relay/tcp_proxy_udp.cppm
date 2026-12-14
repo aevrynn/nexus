@@ -80,9 +80,7 @@ namespace relay::tcp_proxy_detail {
                 address.bytes = packet->address;
                 address.length = packet->address_length;
                 address.port = packet->port;
-                auto frame = net::encode_datagram({}, address, packet->data);
-                if (!frame) continue;
-                response_ = std::move(*frame);
+                if (!net::encode_datagram_into(response_, {}, address, packet->data)) continue;
                 sent_ = 0;
             }
             if (stopped_) co_return std::unexpected("SOCKS5 UDP relay closed");

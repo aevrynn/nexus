@@ -30,8 +30,10 @@ export namespace quic {
         struct Slot {
             Session* session=nullptr;
             SessionHandle owner;
+            net::DatagramDeadline expiry{};
             bool retiring=false,close_started=false;
             std::uint32_t active_pos=kNoPos;
+            std::uint32_t heap_pos=kNoPos;
         };
         struct Pending { SessionHandle owner;std::uint64_t session_token,token; };
         using SlotStorage = std::conditional_t<kDynamic, std::vector<Slot>, std::array<Slot, Capacity ? Capacity : 1>>;
@@ -41,7 +43,9 @@ export namespace quic {
         SlotStorage slots_{};
         ActiveStorage active_slots_{};
         ActiveStorage retiring_slots_{};
-        std::size_t active_count_=0,retiring_count_=0;
+        ActiveStorage expiry_heap_{};
+        ActiveStorage due_scratch_{};
+        std::size_t active_count_=0,retiring_count_=0,expiry_count_=0;
         std::optional<Pending> pending_;
         [[no_unique_address]] GracefulFailureState<typename Session::Failure,Graceful> shutdown_failure_;
         std::uint64_t token_=0;
@@ -56,10 +60,13 @@ export namespace quic {
         auto ensure_slot(std::size_t idx) noexcept -> bool {
             if constexpr (kDynamic) {
                 auto const needed = std::max(idx + 1, slots_.size());
-                if (idx >= slots_.size() || active_slots_.size() < needed || retiring_slots_.size() < needed) {
+                if (idx >= slots_.size() || active_slots_.size() < needed || retiring_slots_.size() < needed ||
+                    expiry_heap_.size() < needed || due_scratch_.size() < needed) {
                     try {
                         if (active_slots_.size() < needed) active_slots_.resize(needed);
                         if (retiring_slots_.size() < needed) retiring_slots_.resize(needed);
+                        if (expiry_heap_.size() < needed) expiry_heap_.resize(needed);
+                        if (due_scratch_.size() < needed) due_scratch_.resize(needed);
                         if (slots_.size() < needed) slots_.resize(needed);
                     } catch (...) {
                         return false;
@@ -70,11 +77,66 @@ export namespace quic {
                 return idx < Capacity;
             }
         }
+        auto heap_swap(std::size_t i,std::size_t j) noexcept -> void {
+            auto const a=expiry_heap_[i],b=expiry_heap_[j];
+            expiry_heap_[i]=b;expiry_heap_[j]=a;
+            slots_[b].heap_pos=static_cast<std::uint32_t>(i);
+            slots_[a].heap_pos=static_cast<std::uint32_t>(j);
+        }
+        auto heap_sift_up(std::size_t i) noexcept -> void {
+            while(i>0){
+                auto const p=(i-1)/2;
+                if(!(*slots_[expiry_heap_[i]].expiry<*slots_[expiry_heap_[p]].expiry))break;
+                heap_swap(i,p);i=p;
+            }
+        }
+        auto heap_sift_down(std::size_t i) noexcept -> void {
+            for(;;){
+                auto const l=2*i+1,r=l+1;auto best=i;
+                if(l<expiry_count_ && *slots_[expiry_heap_[l]].expiry<*slots_[expiry_heap_[best]].expiry)best=l;
+                if(r<expiry_count_ && *slots_[expiry_heap_[r]].expiry<*slots_[expiry_heap_[best]].expiry)best=r;
+                if(best==i)break;
+                heap_swap(i,best);i=best;
+            }
+        }
+        auto heap_remove(std::uint32_t idx) noexcept -> void {
+            auto const pos=slots_[idx].heap_pos;
+            if(pos>=expiry_count_)return;
+            auto const last=expiry_heap_[--expiry_count_];
+            slots_[idx].heap_pos=kNoPos;
+            slots_[idx].expiry={};
+            if(pos<expiry_count_){
+                expiry_heap_[pos]=last;
+                slots_[last].heap_pos=pos;
+                heap_sift_up(pos);
+                heap_sift_down(slots_[last].heap_pos);
+            }
+        }
+        auto sync_expiry(std::uint32_t idx) noexcept -> void {
+            auto& entry=slots_[idx];
+            if(!entry.session || entry.retiring || entry.active_pos>=active_count_){heap_remove(idx);return;}
+            auto const next=entry.session->next_expiry();
+            if(!next){heap_remove(idx);return;}
+            if(entry.heap_pos<expiry_count_){
+                auto const prev=*entry.expiry;
+                entry.expiry=next;
+                if(*next<prev)heap_sift_up(entry.heap_pos);
+                else if(*next>prev)heap_sift_down(entry.heap_pos);
+            } else {
+                entry.expiry=next;
+                entry.heap_pos=static_cast<std::uint32_t>(expiry_count_);
+                expiry_heap_[expiry_count_++]=idx;
+                heap_sift_up(entry.heap_pos);
+            }
+        }
         auto activate_slot(std::size_t idx) noexcept -> void {
             slots_[idx].active_pos=static_cast<std::uint32_t>(active_count_);
             active_slots_[active_count_++]=static_cast<std::uint32_t>(idx);
+            sync_expiry(static_cast<std::uint32_t>(idx));
         }
         auto deactivate_slot(Slot& entry) noexcept -> void {
+            auto const idx=static_cast<std::uint32_t>(&entry-slots_.data());
+            heap_remove(idx);
             if(entry.active_pos>=active_count_)return;
             auto const pos=entry.active_pos;
             auto const last_idx=active_slots_[--active_count_];
@@ -111,7 +173,7 @@ export namespace quic {
         // use the same shared socket and native CID routing as admitted peers.
         auto attach(SessionHandle owner,Session& session) noexcept -> bool {
             if(stopped_ || (Graceful && quiescing_) || busy_ || !registry_.live(owner) || !ensure_slot(owner.slot) || slots_[owner.slot].session)return false;
-            slots_[owner.slot]={&session,owner,false,false,kNoPos};
+            slots_[owner.slot]={&session,owner,{},false,false,kNoPos,kNoPos};
             activate_slot(owner.slot);
             return true;
         }
@@ -198,12 +260,13 @@ export namespace quic {
                 static_assert(noexcept(factory_.create(*owner,registry_,source,initial,peer,now)));
                 auto created=factory_.create(*owner,registry_,source,initial,peer,now);
                 if(!created || !*created){registry_.release(*owner);return {};}
-                entry=&slots_[owner->slot];*entry={*created,*owner,false,false,kNoPos};
+                entry=&slots_[owner->slot];*entry={*created,*owner,{},false,false,kNoPos,kNoPos};
                 activate_slot(owner->slot);
             }
             if(entry->retiring)return {};
+            auto const idx=static_cast<std::uint32_t>(entry-slots_.data());
             auto result=entry->session->receive(peer,bytes,now);
-            if(!result)failed(*entry,result.error());else if(entry->session->stopping())retire(*entry);
+            if(!result)failed(*entry,result.error());else if(entry->session->stopping())retire(*entry);else sync_expiry(idx);
             return {};
         }
         auto output(std::span<std::uint8_t> bytes,net::DatagramClock::time_point now) -> std::expected<std::optional<net::DatagramOutput>,Failure> {
@@ -214,13 +277,15 @@ export namespace quic {
                     std::size_t remaining=active_count_,pos=cursor_%active_count_;
                     while(remaining && active_count_){
                         if(pos>=active_count_)pos=0;
-                        auto& entry=slots_[active_slots_[pos]];
+                        auto const idx=active_slots_[pos];
+                        auto& entry=slots_[idx];
                         --remaining;
                         if(entry.close_started){++pos;continue;}
                         auto const before=active_count_;
                         entry.close_started=true;auto packet=entry.session->close_output(bytes,now);
                         if(!packet){if(!shutdown_failure_.failure)shutdown_failure_.failure=packet.error();failed(entry,packet.error());continue;}
                         if(!*packet){shutdown_unsent_=true;retire(entry);continue;}
+                        sync_expiry(idx);
                         cursor_=pos+1;
                         if(active_count_==before)++pos;
                         if((**packet).size>bytes.size())return std::unexpected(Failure{DatagramPortError::invalid_output});
@@ -245,12 +310,14 @@ export namespace quic {
                 std::size_t remaining=active_count_,pos=cursor_%active_count_;
                 while(remaining && active_count_){
                     if(pos>=active_count_)pos=0;
-                    auto& entry=slots_[active_slots_[pos]];
+                    auto const idx=active_slots_[pos];
+                    auto& entry=slots_[idx];
                     auto const before=active_count_;
                     --remaining;
                     auto packet=entry.session->output(bytes,now);
                     if(!packet){failed(entry,packet.error());continue;}
                     if(entry.session->stopping()){retire(entry);continue;}
+                    sync_expiry(idx);
                     cursor_=pos+1;
                     if(active_count_==before)++pos;
                     if(!*packet)continue;
@@ -286,13 +353,15 @@ export namespace quic {
                 std::size_t remaining=active_count_,pos=cursor_%active_count_;
                 while(remaining && active_count_){
                     if(pos>=active_count_)pos=0;
-                    auto& entry=slots_[active_slots_[pos]];
+                    auto const idx=active_slots_[pos];
+                    auto& entry=slots_[idx];
                     auto const before=active_count_;
                     --remaining;
                     if constexpr(requires{entry.session->output_batch(slab,now);}){
                         auto batch=entry.session->output_batch(slab,now);
                         if(!batch){failed(entry,batch.error());continue;}
                         if(entry.session->stopping()){retire(entry);continue;}
+                        sync_expiry(idx);
                         cursor_=pos+1;if(active_count_==before)++pos;
                         if(!*batch)continue;
                         if((**batch).total_size>slab.size())return std::unexpected(Failure{DatagramPortError::invalid_output});
@@ -303,6 +372,7 @@ export namespace quic {
                         auto packet=entry.session->output(slab.first(std::min<std::size_t>(slab.size(),1500)),now);
                         if(!packet){failed(entry,packet.error());continue;}
                         if(entry.session->stopping()){retire(entry);continue;}
+                        sync_expiry(idx);
                         cursor_=pos+1;if(active_count_==before)++pos;
                         if(!*packet)continue;
                         if((**packet).size>slab.size())return std::unexpected(Failure{DatagramPortError::invalid_output});
@@ -324,8 +394,9 @@ export namespace quic {
             auto* entry=slot(pending.owner);if(!entry)return std::unexpected(Failure{DatagramPortError::invalid_token});
             // Clear the pin only after entering this synchronous callback;
             // maintenance remains barred until the native commit returns.
+            auto const idx=static_cast<std::uint32_t>(entry-slots_.data());
             pending_.reset();auto result=entry->session->transmitted(pending.session_token,now);
-            if(!result)failed(*entry,result.error());else if(entry->session->stopping() && (!Graceful || !quiescing_ || entry->close_started))retire(*entry);
+            if(!result)failed(*entry,result.error());else if(entry->session->stopping() && (!Graceful || !quiescing_ || entry->close_started))retire(*entry);else sync_expiry(idx);
             return {};
         }
         auto mtu_rejected(std::uint64_t token,net::DatagramClock::time_point now) -> std::expected<void,Failure> {
@@ -333,17 +404,18 @@ export namespace quic {
             auto pending=*pending_;auto* entry=slot(pending.owner);
             if(!entry)return std::unexpected(Failure{DatagramPortError::invalid_token});
             if constexpr(requires {entry->session->mtu_rejected(pending.session_token,now);}) {
+                auto const idx=static_cast<std::uint32_t>(entry-slots_.data());
                 pending_.reset();auto result=entry->session->mtu_rejected(pending.session_token,now);
-                if(!result)failed(*entry,result.error());else if(entry->session->stopping() && (!Graceful || !quiescing_ || entry->close_started))retire(*entry);
+                if(!result)failed(*entry,result.error());else if(entry->session->stopping() && (!Graceful || !quiescing_ || entry->close_started))retire(*entry);else sync_expiry(idx);
                 return {};
             } else return std::unexpected(Failure{DatagramPortError::invalid_token});
         }
         auto next_expiry() const noexcept -> net::DatagramDeadline {
             net::DatagramDeadline next;
             if constexpr(requires{factory_.control_next_expiry();})next=factory_.control_next_expiry();
-            for(std::size_t i=0;i<active_count_;++i){
-                auto expiry=slots_[active_slots_[i]].session->next_expiry();
-                if(expiry && (!next || *expiry<*next))next=expiry;
+            if(expiry_count_){
+                auto const top=slots_[expiry_heap_[0]].expiry;
+                if(top && (!next || *top<*next))next=top;
             }
             return next;
         }
@@ -351,11 +423,20 @@ export namespace quic {
             if(stopped_)return {};
             if(!enter())return std::unexpected(Failure{DatagramPortError::state});Call call{*this};
             if constexpr(requires{factory_.control_expire(now);}){auto result=factory_.control_expire(now);if(!result)return std::unexpected(Failure{result.error()});}
-            for(std::size_t i=active_count_;i>0;--i){
-                auto& entry=slots_[active_slots_[i-1]];
-                auto next=entry.session->next_expiry();if(!next || *next>now)continue;
-                auto result=entry.session->expire(now);if(!result)failed(entry,result.error());else if(entry.session->stopping())retire(entry);
-            }return {};
+            std::size_t due_count=0;
+            while(expiry_count_ && *slots_[expiry_heap_[0]].expiry<=now){
+                auto const idx=expiry_heap_[0];
+                heap_remove(idx);
+                due_scratch_[due_count++]=idx;
+            }
+            for(std::size_t i=0;i<due_count;++i){
+                auto const idx=due_scratch_[i];
+                auto& entry=slots_[idx];
+                if(!entry.session || entry.retiring)continue;
+                auto result=entry.session->expire(now);
+                if(!result)failed(entry,result.error());else if(entry.session->stopping())retire(entry);else sync_expiry(idx);
+            }
+            return {};
         }
     };
 }

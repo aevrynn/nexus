@@ -133,7 +133,7 @@ export namespace mux::h2mux {
             closed_ = true;
             for (auto& [_, st] : core_.policy().streams) {
                 if (st) {
-                    st->closed = true;
+                    core_.policy().mark_closed(*st);
                     if (!st->remote_end) st->failed = true;
                     st->tx.clear();
                     st->tx_off = st->tx_bytes = 0;
@@ -194,6 +194,7 @@ export namespace mux::h2mux {
             }
             raw->id = id;
             pol.streams.emplace(id, std::move(st));
+            pol.track_stream_inserted();
             write_ev_.set();
             co_return static_cast<std::uint32_t>(id);
         }
@@ -318,7 +319,7 @@ export namespace mux::h2mux {
             auto const id = static_cast<std::int32_t>(sid);
             auto* st = core_.policy().find(id);
             if (!st || st->released) return;
-            st->released = true;
+            core_.policy().mark_released(*st);
             st->tx.clear();
             st->tx_off = st->tx_bytes = 0;
             if (!st->closed && !closed_ && core_.usable() && core_.native()) {

@@ -182,9 +182,10 @@ namespace shadowsocks {
         -> std::expected<std::vector<std::array<std::uint8_t,8>>,UdpSessionError> {
         if (!advance(now,wall)) return std::unexpected(UdpSessionError::time_reversed);
         std::vector<std::array<std::uint8_t,8>> expired;
+        constexpr auto kNull=udp_detail::IntrusiveU64Table<Entry>::kNull;
+        if (entries_.tail()==kNull || now-entries_.at(entries_.tail()).last<std::chrono::seconds(62)) return expired;
         // Reserve first so allocation failure cannot remove sessions silently.
         expired.reserve(entries_.size());
-        constexpr auto kNull=udp_detail::IntrusiveU64Table<Entry>::kNull;
         for (auto cur=entries_.tail();cur!=kNull;) {
             auto prev=entries_.prev_of(cur);
             auto const& entry=entries_.at(cur);

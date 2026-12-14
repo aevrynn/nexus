@@ -15,25 +15,42 @@ export namespace vision::detail {
     // initial contains bytes already handed to the VLESS parser after the header.
     template<class Socket>
     class Reader {
+        struct Scratch {
+            std::array<std::uint8_t,16640> input{};
+            std::array<std::uint8_t,8192> decoded{};
+        };
+        static constexpr std::size_t kInputSize = 16640;
         Socket& socket_;
         tls::detail::ApplicationStreamReader<Socket>& tls_reader_;
         Writer<Socket>& writer_;
         TrafficFilter& filter_;
         Receiver receiver_;
-        std::array<std::uint8_t,16640> input_{};
-        std::array<std::uint8_t,8192> decoded_{};
+        std::unique_ptr<Scratch> scratch_;
         std::size_t begin_=0,end_=0,detached_offset_=0;
         std::size_t decoded_begin_=0,decoded_end_=0;
         tls::detail::DetachedStreamInput detached_;
         bool reading_=false, canceled_=false, eof_=false, direct_=false, valid_=true;
+        auto ensure_scratch() -> Scratch& {
+            if (!scratch_) scratch_=std::make_unique<Scratch>();
+            return *scratch_;
+        }
+        auto release_scratch_if_idle() noexcept -> void {
+            if (scratch_ && begin_==end_ && decoded_begin_==decoded_end_) {
+                begin_=end_=decoded_begin_=decoded_end_=0;
+                scratch_.reset();
+            }
+        }
         auto fail(ReadError error) -> std::unexpected<ReadError> { canceled_=true; writer_.cancel(); return std::unexpected(error); }
         auto drain(std::span<std::uint8_t> output,std::span<std::uint8_t const> input) -> std::size_t {
             auto count=std::min(output.size(),input.size()); std::copy_n(input.begin(),count,output.begin()); return count;
         }
     public:
         Reader(Socket& socket,tls::detail::ApplicationStreamReader<Socket>& tls_reader,Writer<Socket>& writer,TrafficFilter& filter,UserId user,std::span<std::uint8_t const> initial={})
-            : socket_(socket),tls_reader_(tls_reader),writer_(writer),filter_(filter),receiver_(user),valid_(initial.size()<=input_.size()) {
-            if (valid_) { std::copy(initial.begin(),initial.end(),input_.begin()); end_=initial.size(); }
+            : socket_(socket),tls_reader_(tls_reader),writer_(writer),filter_(filter),receiver_(user),valid_(initial.size()<=kInputSize) {
+            if (valid_ && !initial.empty()) {
+                auto& s=ensure_scratch();
+                std::copy(initial.begin(),initial.end(),s.input.begin()); end_=initial.size();
+            }
         }
         Reader(Reader const&)=delete;
         auto operator=(Reader const&) -> Reader& = delete;
@@ -50,12 +67,16 @@ export namespace vision::detail {
                 for (;;) {
                     if (canceled_) co_return fail(ReadError::transport);
                     if (decoded_begin_<decoded_end_) {
-                        auto n=drain(output,std::span(decoded_).subspan(decoded_begin_,decoded_end_-decoded_begin_));
+                        auto n=drain(output,std::span(scratch_->decoded).subspan(decoded_begin_,decoded_end_-decoded_begin_));
                         decoded_begin_+=n; co_return n;
                     }
                     decoded_begin_=decoded_end_=0;
                     if (direct_) {
-                        if (begin_<end_) { auto n=drain(output,std::span(input_).subspan(begin_,end_-begin_)); begin_+=n; co_return n; }
+                        if (begin_<end_) {
+                            auto n=drain(output,std::span(scratch_->input).subspan(begin_,end_-begin_));
+                            begin_+=n; release_scratch_if_idle(); co_return n;
+                        }
+                        release_scratch_if_idle();
                         if (detached_offset_<detached_.plaintext.size()) {
                             auto n=drain(output,std::span(detached_.plaintext).subspan(detached_offset_)); detached_offset_+=n; co_return n;
                         }
@@ -91,12 +112,12 @@ export namespace vision::detail {
                     }
                     if (receiver_.status()==ReceiveStatus::plain && !receiver_.has_buffered() && !eof_) {
                         if (begin_<end_) {
-                            auto n=drain(output,std::span(input_).subspan(begin_,end_-begin_));
-                            begin_+=n; if (begin_==end_) begin_=end_=0;
+                            auto n=drain(output,std::span(scratch_->input).subspan(begin_,end_-begin_));
+                            begin_+=n; release_scratch_if_idle();
                             if (filter_.remaining()>0) filter_.observe(output.first(n));
                             co_return n;
                         }
-                        begin_=end_=0;
+                        release_scratch_if_idle();
                         auto result=co_await tls_reader_.read_some(output,deadline);
                         if (!result || canceled_) co_return fail(ReadError::transport);
                         if (result->kind==tls::detail::AsyncStreamReadKind::data) {
@@ -117,22 +138,23 @@ export namespace vision::detail {
                         if (result->event && (result->event->kind==tls::ApplicationEventKind::fatal_alert || result->event->kind==tls::ApplicationEventKind::user_canceled)) co_return fail(ReadError::protocol);
                         continue;
                     }
-                    auto step=receiver_.feed(std::span(input_).subspan(begin_,end_-begin_),decoded_); begin_+=step.consumed;
+                    auto& scratch=ensure_scratch();
+                    auto step=receiver_.feed(std::span(scratch.input).subspan(begin_,end_-begin_),scratch.decoded); begin_+=step.consumed;
                     if (step.status==ReceiveStatus::invalid || step.status==ReceiveStatus::truncated) co_return fail(ReadError::protocol);
                     if (step.status==ReceiveStatus::direct) {
                         auto suffix=tls_reader_.detach_input();
                         if (!suffix) co_return fail(ReadError::protocol);
                         detached_=std::move(*suffix); direct_=true;
                     }
-                    if (step.written) { decoded_end_=step.written; filter_.observe(std::span(decoded_).first(decoded_end_)); continue; }
+                    if (step.written) { decoded_end_=step.written; filter_.observe(std::span(scratch.decoded).first(decoded_end_)); continue; }
                     if (direct_) continue;
                     if (step.status==ReceiveStatus::closed) co_return 0;
                     if (eof_ || begin_!=end_) co_return fail(ReadError::protocol);
                     begin_=end_=0;
-                    auto result=co_await tls_reader_.read_some(input_,deadline);
+                    auto result=co_await tls_reader_.read_some(scratch.input,deadline);
                     if (!result || canceled_) co_return fail(ReadError::transport);
                     if (result->kind==tls::detail::AsyncStreamReadKind::data) {
-                        if (result->size>input_.size()) co_return fail(ReadError::transport);
+                        if (result->size>scratch.input.size()) co_return fail(ReadError::transport);
                         end_=result->size; continue;
                     }
                     if (result->kind==tls::detail::AsyncStreamReadKind::backpressure || (result->event && result->event->kind==tls::ApplicationEventKind::key_update_requested)) {

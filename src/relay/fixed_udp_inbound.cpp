@@ -108,7 +108,7 @@ namespace relay {
             }
         };
         struct DownPacket { io::endpoint to; std::vector<std::uint8_t> data; };
-        static constexpr std::size_t kMaxFlows = 512, kMaxDownQueue = 512;
+        static constexpr std::size_t kMaxDownQueue = 512;
         Server& server_; io::udp_socket socket_; std::string target_host_;
         std::uint16_t target_port_; net::ProxyAddress target_addr_{};
         std::chrono::milliseconds idle_timeout_;
@@ -281,13 +281,14 @@ namespace relay {
             flow->session.select_traffic_path(ConnectPath::tunnel);
             flow->connected = true;
             auto writer = [&]() -> capy::task<capy::results<>> {
+                std::vector<std::uint8_t> wire;
                 while (!stopping_ && flow->active) {
                     if (flow->tx_queue.empty()) { flow->work.clear(); if (auto [ec] = co_await flow->work.wait(); ec) break; continue; }
                     auto pkt = std::move(flow->tx_queue.front()); flow->tx_queue.pop_front();
-                    auto wire = net::encode_datagram(flow->framing, target_addr_, pkt);
+                    auto ok = net::encode_datagram_into(wire, flow->framing, target_addr_, pkt);
                     auto const pkt_len = pkt.size();
                     buf_pool_.release(std::move(pkt));
-                    if (!wire || !co_await flow->tunnel->send(*wire)) break;
+                    if (!ok || !co_await flow->tunnel->send(wire)) break;
                     flow->session.touched = flow->last_active = Clock::now(); flow->session.count_traffic(true, pkt_len, true);
                 }
                 flow->cancel();
@@ -328,7 +329,7 @@ namespace relay {
             std::shared_ptr<Flow> flow;
             if (auto it = flows_.find(key); it != flows_.end() && it->second->active) flow = it->second;
             if (!flow) {
-                if (server_.shedding_memory() || flows_.size() >= kMaxFlows) return;
+                if (server_.shedding_memory()) return;
                 auto lease = server_.acquire_session();
                 if (!lease) return;
                 flow = std::make_shared<Flow>(server_.executor_context(), client, idle_timeout_);

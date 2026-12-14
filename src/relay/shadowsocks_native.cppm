@@ -228,9 +228,7 @@ namespace relay::ss_detail {
                         if (!packet) continue;
                         auto address = net::parse_proxy_address(packet->address, framing.address);
                         if (address.status != net::DatagramStatus::accepted || !address.address.port) break;
-                        auto frame = net::encode_datagram(framing, address.address, packet->payload);
-                        if (!frame) break;
-                        reply_ = std::move(*frame);
+                        if (!net::encode_datagram_into(reply_, framing, address.address, packet->payload)) break;
                         session_.touched = now;
                         break;
                     }

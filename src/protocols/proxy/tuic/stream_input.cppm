@@ -154,7 +154,7 @@ export namespace tuic::detail {
                 auto res = flush_one_stream(app, *opt, out, now, path,
                     (!app.server_ && opt->id == app.auth_stream_id_) ? std::nullopt : early_budget);
                 if (!res) return res;
-                if (*res) { app.cursor_ = pos; app.signal(); return res; }
+                if (*res) { app.cursor_ = pos; return res; }
             }
             return 0;
         }

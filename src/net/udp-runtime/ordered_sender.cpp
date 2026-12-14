@@ -211,6 +211,7 @@ namespace relay::udp_runtime {
             co_return co_await connect_slot(slot,*slot.active_deadline,std::move(sink));
         }
         auto write_loop(Slot& slot) -> capy::task<> {
+            std::vector<std::uint8_t> tx_frame;
             while(!stopped_ && !slot.closed && !slot.queue.empty()) {
                 auto job=std::move(slot.queue.front());slot.queue.pop_front();
                 struct Guard {OrderedUdpSender& owner;Dispatch& dispatcher;std::uint64_t token;~Guard(){(void)dispatcher.cancel(token);--owner.pending_;}} guard{*this,*slot.dispatcher,job.token};
@@ -242,10 +243,10 @@ namespace relay::udp_runtime {
                         if(result){slot.xudp_id=*result;sent=true;}
                     }
                 } else {
-                    auto frame=net::encode_datagram(slot.transport.framing,address(packet->target),packet->payload);
+                    auto frame_ok=net::encode_datagram_into(tx_frame,slot.transport.framing,address(packet->target),packet->payload);
                     auto transaction=slot.authorization.begin(endpoint(packet->target));
-                    if(frame && transaction) {
-                        sent=co_await slot.tunnel->send(*frame);
+                    if(frame_ok && transaction) {
+                        sent=co_await slot.tunnel->send(tx_frame);
                         if(!slot.authorization.finish(*transaction,sent))sent=false;
                         slot.auth_wake.set();
                     }

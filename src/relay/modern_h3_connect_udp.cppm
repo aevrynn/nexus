@@ -135,11 +135,11 @@ namespace relay::naive_in_detail {
         child.select_traffic_path(ConnectPath::tunnel);
         child.relaying = true;
         auto up = [&]() -> capy::task<capy::results<>> {
+            std::vector<std::uint8_t> wire;
             while (!child.closed && !parent.closed) {
                 auto pkt = co_await h.recv_datagram(Clock::now() + std::chrono::seconds(120));
                 if (!pkt) break;
-                auto wire = net::encode_datagram(framing, pa, *pkt);
-                if (!wire || !co_await child.tunnel->send(*wire)) break;
+                if (!net::encode_datagram_into(wire, framing, pa, *pkt) || !co_await child.tunnel->send(wire)) break;
                 child.touched = parent.touched = Clock::now();
                 child.count_traffic(true, pkt->size(), true);
             }

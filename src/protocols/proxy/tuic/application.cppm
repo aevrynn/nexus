@@ -469,7 +469,7 @@ export namespace tuic {
                 if (auto* auth = auth_stream_id_ >= 0 ? find(auth_stream_id_) : nullptr) {
                     auto first = flush_one_stream(*auth, out, now, path, std::nullopt);
                     if (!first) return first;
-                    if (*first) { signal(); return first; }
+                    if (*first) return first;
                 }
                 return transport_->write_packet(out, path, nullptr, now);
             }
