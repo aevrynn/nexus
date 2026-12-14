@@ -32,18 +32,18 @@ namespace desktop {
             return (!ec && !canon.empty()) ? canon : p;
         }
 
-        auto resolve_tun_helper_binary(std::filesystem::path const& core_binary) -> std::optional<std::filesystem::path> {
+        auto resolve_tun_helper_binary(std::filesystem::path const&) -> std::optional<std::filesystem::path> {
             auto check_dir = [](std::filesystem::path const& dir) -> std::optional<std::filesystem::path> {
                 if (dir.empty()) return std::nullopt;
                 std::error_code ec;
                 auto candidate = dir / "nexus-tun-helper.exe";
-                if (!std::filesystem::is_regular_file(candidate, ec)) return std::nullopt;
+                DWORD attr = ::GetFileAttributesW(candidate.c_str());
+                if (attr == INVALID_FILE_ATTRIBUTES || (attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) {
+                    return std::nullopt;
+                }
                 auto canon = std::filesystem::weakly_canonical(candidate, ec);
                 return (!ec && !canon.empty()) ? canon : candidate;
             };
-            if (!core_binary.empty()) {
-                if (auto found = check_dir(core_binary.parent_path())) return found;
-            }
             wchar_t self_buf[MAX_PATH]{};
             if (DWORD len = ::GetModuleFileNameW(nullptr, self_buf, MAX_PATH); len > 0 && len < MAX_PATH) {
                 if (auto found = check_dir(std::filesystem::path(self_buf).parent_path())) return found;

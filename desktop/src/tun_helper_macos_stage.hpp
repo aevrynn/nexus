@@ -104,7 +104,8 @@ inline auto secure_wipe_and_unlink_macos(std::filesystem::path const& path) noex
                 for (volatile char& ch : *bytes) ch = 0;
                 if (!ok) return std::unexpected("failed to write root-owned staged secret");
                 return dst.string();
-            });
+            },
+            cfg.workdir.empty() ? std::filesystem::path{} : std::filesystem::path(cfg.workdir));
         if (!rewritten) {
             wipe_macos_runtime_dir();
             return std::unexpected(rewritten.error());

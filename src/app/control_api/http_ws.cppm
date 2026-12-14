@@ -78,17 +78,9 @@ export namespace control_api::http_detail {
         return false;
     }
 
-    inline auto is_loopback_origin(std::string_view origin) noexcept -> bool {
-        if (origin.size() < 9 || origin.size() > 256) return false;
-        std::string_view rest = origin.starts_with("http://") ? origin.substr(7)
-            : (origin.starts_with("https://") ? origin.substr(8) : std::string_view{});
-        auto parsed = parse_host_authority(rest);
-        return parsed.has_value() && is_loopback_host(parsed->first);
-    }
-
     inline auto ws_origin_allowed(std::span<std::string const> cors_allow_origins, std::string_view origin,
         std::string_view host_hdr = {}) noexcept -> bool {
-        return origin.empty() || is_loopback_origin(origin) || is_same_origin(origin, host_hdr) ||
+        return origin.empty() || is_same_origin(origin, host_hdr) ||
                match_cors_origin(cors_allow_origins, origin).has_value();
     }
 

@@ -7,6 +7,7 @@ import org.nexus.android.bridge.model.RuntimeSocketPaths
 import org.nexus.android.bridge.profile.SecretFileIO
 import java.io.File
 import java.security.KeyStore
+import java.security.Security
 import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -201,8 +202,11 @@ class AndroidHostConfigStore(
                 put("iv", Base64.getEncoder().encodeToString(iv))
                 put("ciphertext", Base64.getEncoder().encodeToString(ct))
             }.toString(2) + "\n"
-        } else {
+        } else if (secretCipher === AndroidKeystoreSecretCipher && Security.getProvider("AndroidKeyStore") == null) {
+            // Non-Android host JVM unit tests without an injected HostSecretCipher.
             plainJson
+        } else {
+            throw IllegalStateException("Failed to encrypt host secrets with AndroidKeyStore")
         }
         SecretFileIO.atomicWriteSecret0600(secretFile, wirePayload)
     }

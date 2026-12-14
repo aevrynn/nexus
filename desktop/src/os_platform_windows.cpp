@@ -9,6 +9,8 @@ module;
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <aclapi.h>
+#include <bcrypt.h>
 #include <malloc.h>
 #include <sddl.h>
 #include <shellapi.h>
@@ -87,11 +89,72 @@ namespace desktop::os {
         return std::nullopt;
     }
 
+    namespace {
+        auto apply_owner_only_dacl_win(std::filesystem::path const& path) noexcept -> bool {
+            PSECURITY_DESCRIPTOR sd = nullptr;
+            if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;GA;;;OW)", SDDL_REVISION_1, &sd, nullptr) || !sd) {
+                return false;
+            }
+            BOOL present = FALSE, defaulted = FALSE;
+            PACL dacl = nullptr;
+            bool ok = ::GetSecurityDescriptorDacl(sd, &present, &dacl, &defaulted) != FALSE && present && dacl != nullptr;
+            if (ok) {
+                std::wstring w = path.wstring();
+                ok = ::SetNamedSecurityInfoW(w.data(), SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, nullptr, nullptr, dacl, nullptr) == ERROR_SUCCESS;
+            }
+            ::LocalFree(sd);
+            return ok;
+        }
+
+        auto verify_current_user_owns_handle(HANDLE h) noexcept -> bool {
+            HANDLE tok = nullptr;
+            if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &tok)) return false;
+            DWORD needed = 0;
+            (void)::GetTokenInformation(tok, TokenUser, nullptr, 0, &needed);
+            if (needed == 0 || needed > 4096) { ::CloseHandle(tok); return false; }
+            std::vector<std::byte> buf(needed);
+            bool ok = ::GetTokenInformation(tok, TokenUser, buf.data(), needed, &needed) != FALSE;
+            ::CloseHandle(tok);
+            if (!ok) return false;
+            PSID cur_sid = reinterpret_cast<TOKEN_USER const*>(buf.data())->User.Sid;
+            PSID owner_sid = nullptr;
+            PSECURITY_DESCRIPTOR sd = nullptr;
+            ok = false;
+            if (::GetSecurityInfo(h, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner_sid, nullptr, nullptr, nullptr, &sd) == ERROR_SUCCESS) {
+                ok = owner_sid && ::IsValidSid(owner_sid) && ::EqualSid(owner_sid, cur_sid) != FALSE;
+            }
+            if (sd) ::LocalFree(sd);
+            return ok;
+        }
+    }
+
     auto validate_executable_file_perms(std::filesystem::path const&) -> std::expected<void, std::string> { return {}; }
-    auto chmod_private_dir(std::filesystem::path const&) noexcept -> void {}
-    auto chmod_private_dir_if_needed(std::filesystem::path const&, bool) noexcept -> void {}
-    auto secure_verify_private_dir(std::filesystem::path const&, std::string_view) -> std::expected<void, std::string> { return {}; }
-    auto ensure_private_db_perms(std::filesystem::path const&) noexcept -> void {}
+    auto chmod_private_dir(std::filesystem::path const& dir) noexcept -> void { (void)apply_owner_only_dacl_win(dir); }
+    auto chmod_private_dir_if_needed(std::filesystem::path const& dir, bool created) noexcept -> void {
+        if (created) (void)apply_owner_only_dacl_win(dir);
+    }
+    auto secure_verify_private_dir(std::filesystem::path const& dir, std::string_view label) -> std::expected<void, std::string> {
+        DWORD attr = ::GetFileAttributesW(dir.c_str());
+        if (attr == INVALID_FILE_ATTRIBUTES) return std::unexpected(std::format("{} does not exist", label));
+        if ((attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || (attr & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+            return std::unexpected(std::format("{} must be a non-reparse directory", label));
+        }
+        HANDLE h = ::CreateFileW(dir.c_str(), READ_CONTROL, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return std::unexpected(std::format("failed to inspect {}", label));
+        bool const owned = verify_current_user_owns_handle(h);
+        ::CloseHandle(h);
+        if (!owned) return std::unexpected(std::format("{} is not owned by the current user", label));
+        (void)apply_owner_only_dacl_win(dir);
+        return {};
+    }
+    auto ensure_private_db_perms(std::filesystem::path const& path) noexcept -> void {
+        DWORD attr = ::GetFileAttributesW(path.c_str());
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
+            (void)apply_owner_only_dacl_win(path);
+        }
+    }
     auto precreate_private_file(std::filesystem::path const&) noexcept -> void {}
 
     auto write_file_atomic_0600(std::filesystem::path const& path, std::string_view content) -> bool {
@@ -174,7 +237,10 @@ namespace desktop::os {
         ::CloseHandle(hf);
     }
 
-    auto fill_random_bytes(std::span<unsigned char>) noexcept -> bool { return false; }
+    auto fill_random_bytes(std::span<unsigned char> out) noexcept -> bool {
+        if (out.empty()) return true;
+        return ::BCryptGenRandom(nullptr, out.data(), static_cast<ULONG>(out.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
+    }
 
     auto open_folder_in_os(std::filesystem::path const& dir) -> std::expected<void, std::string> {
         auto w = dir.wstring();

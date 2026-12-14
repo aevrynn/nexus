@@ -73,13 +73,23 @@ namespace {
             ::CloseServiceHandle(scm);
             return 9;
         }
+        std::string wintun_sha;
         std::error_code wintun_ec;
         if (auto wintun_src = bin.parent_path() / L"wintun.dll"; std::filesystem::is_regular_file(wintun_src, wintun_ec)) {
-            if (!stage_file_atomic_win(wintun_src, stage_dir / L"wintun.dll")) {
+            auto const staged_wintun = stage_dir / L"wintun.dll";
+            auto src_wintun_sha = desktop::sha256_file(wintun_src);
+            if (!src_wintun_sha || !stage_file_atomic_win(wintun_src, staged_wintun)) {
                 if (existing) ::CloseServiceHandle(existing);
                 ::CloseServiceHandle(scm);
                 return 10;
             }
+            auto dst_wintun_sha = desktop::sha256_file(staged_wintun);
+            if (!dst_wintun_sha || *dst_wintun_sha != *src_wintun_sha) {
+                if (existing) ::CloseServiceHandle(existing);
+                ::CloseServiceHandle(scm);
+                return 10;
+            }
+            wintun_sha = std::move(*dst_wintun_sha);
         }
         auto staged_sha = desktop::sha256_file(staged_core);
         if (!staged_sha || *staged_sha != *digest) {
@@ -91,6 +101,7 @@ namespace {
         TunHelperPinnedConfig pinned{
             wide_to_utf8(bin.wstring()), *digest, wide_to_utf8(cfg.wstring()),
             wide_to_utf8(wd.wstring()), owner_sid, wide_to_utf8(staged_core.wstring()),
+            std::move(wintun_sha),
         };
         if (!save_pinned_config_to_hklm(pinned)) {
             if (existing) ::CloseServiceHandle(existing);
@@ -191,9 +202,26 @@ namespace {
             if (refresh_locked()) return {true, true, pid, "RUNNING"};
             auto bin_path = std::filesystem::path(utf8_to_wide(cfg.staged_binary));
             if (bin_path.empty() || is_reparse_point_win(bin_path)) return {false, false, 0, "invalid staged core binary"};
+            if (!verify_privileged_owner_win(bin_path.parent_path()) || !verify_privileged_owner_win(bin_path)) {
+                return {false, false, 0, "staged core binary failed SYSTEM/Administrators ownership check"};
+            }
             auto actual_sha = desktop::sha256_file(bin_path);
             if (!actual_sha) return {false, false, 0, actual_sha.error()};
             if (*actual_sha != cfg.sha256) return {false, false, 0, "core binary SHA-256 mismatch; re-authorize TUN"};
+
+            auto const staged_wintun = bin_path.parent_path() / L"wintun.dll";
+            std::error_code wt_ec;
+            bool const wintun_present = std::filesystem::exists(staged_wintun, wt_ec) && !wt_ec;
+            if (wintun_present || !cfg.wintun_sha256.empty()) {
+                if (!wintun_present || cfg.wintun_sha256.empty() || is_reparse_point_win(staged_wintun) ||
+                    !verify_privileged_owner_win(staged_wintun)) {
+                    return {false, false, 0, "staged wintun.dll failed integrity check; re-authorize TUN"};
+                }
+                auto wt_sha = desktop::sha256_file(staged_wintun);
+                if (!wt_sha || *wt_sha != cfg.wintun_sha256) {
+                    return {false, false, 0, "staged wintun.dll SHA-256 mismatch; re-authorize TUN"};
+                }
+            }
 
             auto staged_cfg = stage_win_runtime_config(cfg);
             if (!staged_cfg) return {false, false, 0, staged_cfg.error()};

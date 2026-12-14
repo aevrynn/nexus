@@ -264,6 +264,8 @@ namespace desktop {
         std::string host;
         std::uint16_t port = 0;
         std::string bearer_token;
+        struct WipeStr { std::string& s; ~WipeStr() { for (volatile char& ch : s) ch = 0; } };
+        WipeStr wipe_token{bearer_token};
         std::chrono::milliseconds base_timeout{2000};
         {
             std::scoped_lock lk(self.mu_);
@@ -284,6 +286,7 @@ namespace desktop {
         std::string req = std::format(
             "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
             method, path, host_hdr);
+        WipeStr wipe_req{req};
         if (!bearer_token.empty()) {
             req += std::format("Authorization: Bearer {}\r\n", bearer_token);
         }

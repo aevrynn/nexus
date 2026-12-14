@@ -34,7 +34,6 @@ default = []
 gui-local = []
 gui = ["gui-local"]
 tun-helper = []
-tun-helper-win = ["tun-helper"]
 
 [target.'cfg(not(os = "windows"))'.feature-deps.gui]
 slint-cpp-sdk = "=1.19.1"
@@ -86,6 +85,7 @@ sources = [
     "src/share_link.cpp",
     "src/telemetry_store.cpp",
     "src/tray_controller.cpp",
+    "src/tun_helper_kdl_stage.cpp",
     "src/tun_helper_protocol.cpp",
     "src/tun_privilege.cpp",
     "src/ui_actions.cpp",

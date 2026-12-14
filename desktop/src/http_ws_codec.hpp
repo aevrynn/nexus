@@ -124,26 +124,22 @@ namespace desktop::ws_detail {
         return false;
     }
 
-    inline auto next_ws_random_u32() -> std::uint32_t {
-        thread_local std::mt19937 rng = [] {
-            std::random_device rd;
-            std::array<std::uint32_t, 8> seed{};
-            for (auto& s : seed) s = rd();
-            std::seed_seq seq(seed.begin(), seed.end());
-            return std::mt19937(seq);
-        }();
-        return rng();
+    inline auto fill_ws_random(std::span<std::uint8_t> out) -> void {
+        if (desktop::os::fill_random_bytes(std::span<unsigned char>(reinterpret_cast<unsigned char*>(out.data()), out.size()))) {
+            return;
+        }
+        std::random_device rd;
+        for (std::size_t i = 0; i < out.size(); i += 4) {
+            std::uint32_t v = rd();
+            for (std::size_t j = 0; j < 4 && i + j < out.size(); ++j) {
+                out[i + j] = static_cast<std::uint8_t>((v >> (j * 8)) & 0xffu);
+            }
+        }
     }
 
     inline auto generate_ws_key() -> std::string {
         std::array<std::uint8_t, 16> raw{};
-        for (std::size_t i = 0; i < 16; i += 4) {
-            std::uint32_t v = next_ws_random_u32();
-            raw[i + 0] = static_cast<std::uint8_t>(v & 0xffu);
-            raw[i + 1] = static_cast<std::uint8_t>((v >> 8) & 0xffu);
-            raw[i + 2] = static_cast<std::uint8_t>((v >> 16) & 0xffu);
-            raw[i + 3] = static_cast<std::uint8_t>((v >> 24) & 0xffu);
-        }
+        fill_ws_random(raw);
         return base64_encode(raw);
     }
 
@@ -162,11 +158,8 @@ namespace desktop::ws_detail {
             std::uint64_t n = static_cast<std::uint64_t>(payload.size());
             for (int shift = 56; shift >= 0; shift -= 8) out.push_back(static_cast<char>((n >> shift) & 0xffu));
         }
-        std::uint32_t r = next_ws_random_u32();
-        std::array<std::uint8_t, 4> mask{
-            static_cast<std::uint8_t>(r & 0xffu), static_cast<std::uint8_t>((r >> 8) & 0xffu),
-            static_cast<std::uint8_t>((r >> 16) & 0xffu), static_cast<std::uint8_t>((r >> 24) & 0xffu),
-        };
+        std::array<std::uint8_t, 4> mask{};
+        fill_ws_random(mask);
         for (auto m : mask) out.push_back(static_cast<char>(m));
         for (std::size_t i = 0; i < payload.size(); ++i) {
             out.push_back(static_cast<char>(static_cast<std::uint8_t>(payload[i]) ^ mask[i & 3u]));

@@ -45,10 +45,12 @@ export namespace platform {
 
     [[nodiscard]] inline auto validate_service_spec(ServiceSpec const& spec, bool require_paths = true)
         -> std::expected<void, std::string> {
-        if (spec.name.empty() || spec.name.size() > 64 ||
-            !std::ranges::all_of(spec.name, [](unsigned char c) {
-                return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                       (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == '@';
+        auto is_alnum = [](unsigned char c) noexcept -> bool {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+        };
+        if (spec.name.empty() || spec.name.size() > 64 || !is_alnum(static_cast<unsigned char>(spec.name.front())) ||
+            !std::ranges::all_of(spec.name, [&](unsigned char c) {
+                return is_alnum(c) || c == '.' || c == '_' || c == '-' || c == '@';
             }))
             return std::unexpected("invalid service name");
         auto bad_line = [](std::string_view s) noexcept -> bool {

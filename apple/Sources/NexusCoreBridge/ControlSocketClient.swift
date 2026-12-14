@@ -123,6 +123,13 @@ public struct ControlSocketClient: Sendable {
         }
         guard rc == 0 else { throw ControlSocketError.connectFailed(errno) }
 
+        var peerUid: uid_t = 0
+        var peerGid: gid_t = 0
+        guard Darwin.getpeereid(fd, &peerUid, &peerGid) == 0,
+              peerUid == Darwin.geteuid() || peerUid == 0 else {
+            throw ControlSocketError.connectFailed(EPERM)
+        }
+
         try frame.withUnsafeBytes { raw in
             var sent = 0
             while sent < raw.count {

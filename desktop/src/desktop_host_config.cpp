@@ -113,18 +113,27 @@ namespace desktop {
     auto ensure_control_bearer_token(std::filesystem::path const& token_path) -> bool {
         if (token_path.empty()) return false;
         std::error_code ec;
-        if (std::filesystem::is_regular_file(token_path, ec) && !ec &&
-            std::filesystem::file_size(token_path, ec) > 0 && !ec) {
+        auto is_valid_existing = [&](std::filesystem::path const& p) {
+            auto const st = std::filesystem::symlink_status(p, ec);
+            if (ec || std::filesystem::is_symlink(st) || !std::filesystem::is_regular_file(st)) return false;
+            auto const sz = std::filesystem::file_size(p, ec);
+            return !ec && sz > 0 && sz <= 4096;
+        };
+        if (is_valid_existing(token_path)) {
+            os::ensure_private_db_perms(token_path);
             return true;
         }
         if (!token_path.parent_path().empty()) {
             std::filesystem::create_directories(token_path.parent_path(), ec);
             os::chmod_private_dir(token_path.parent_path());
         }
-        auto const token = generate_random_hex_token();
+        auto token = generate_random_hex_token();
+        struct WipeToken {
+            std::string& s;
+            ~WipeToken() { for (volatile char& ch : s) ch = 0; }
+        } wipe{token};
         if (os::write_file_exclusive_0600(token_path, token, true)) return true;
-        return std::filesystem::is_regular_file(token_path, ec) && !ec &&
-               std::filesystem::file_size(token_path, ec) > 0 && !ec;
+        return is_valid_existing(token_path);
     }
 
     auto is_valid_workers_spec(std::string_view spec) noexcept -> bool {

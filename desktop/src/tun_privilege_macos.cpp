@@ -29,19 +29,17 @@ namespace desktop {
             return (!ec && !canon.empty()) ? canon : p;
         }
 
-        auto resolve_tun_helper_binary(std::filesystem::path const& core_binary) -> std::optional<std::filesystem::path> {
+        auto resolve_tun_helper_binary(std::filesystem::path const&) -> std::optional<std::filesystem::path> {
             auto check_dir = [](std::filesystem::path const& dir) -> std::optional<std::filesystem::path> {
                 if (dir.empty()) return std::nullopt;
                 std::error_code ec;
                 auto candidate = dir / "nexus-tun-helper";
-                if (!std::filesystem::is_regular_file(candidate, ec)) return std::nullopt;
+                auto const st = std::filesystem::symlink_status(candidate, ec);
+                if (ec || std::filesystem::is_symlink(st) || !std::filesystem::is_regular_file(st)) return std::nullopt;
                 if (::access(candidate.c_str(), X_OK) != 0) return std::nullopt;
                 auto canon = std::filesystem::weakly_canonical(candidate, ec);
                 return (!ec && !canon.empty()) ? canon : candidate;
             };
-            if (!core_binary.empty()) {
-                if (auto found = check_dir(core_binary.parent_path())) return found;
-            }
             std::uint32_t sz = 0;
             (void)::_NSGetExecutablePath(nullptr, &sz);
             if (sz > 0 && sz < 4096) {

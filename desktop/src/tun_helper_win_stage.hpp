@@ -3,6 +3,31 @@
 #pragma once
 
 namespace {
+    inline auto verify_privileged_owner_win(std::filesystem::path const& target) -> bool {
+        HANDLE h = ::CreateFileW(target.c_str(), READ_CONTROL, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        BY_HANDLE_FILE_INFORMATION fi{};
+        bool ok = ::GetFileInformationByHandle(h, &fi) != FALSE && (fi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+        if (ok) {
+            PSID owner_sid = nullptr;
+            PSECURITY_DESCRIPTOR sd = nullptr;
+            ok = false;
+            if (::GetSecurityInfo(h, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner_sid, nullptr, nullptr, nullptr, &sd) == ERROR_SUCCESS &&
+                owner_sid && ::IsValidSid(owner_sid)) {
+                std::array<std::byte, SECURITY_MAX_SID_SIZE> sys_buf{}, adm_buf{};
+                DWORD sys_sz = static_cast<DWORD>(sys_buf.size()), adm_sz = static_cast<DWORD>(adm_buf.size());
+                if ((::CreateWellKnownSid(WinLocalSystemSid, nullptr, sys_buf.data(), &sys_sz) && ::EqualSid(owner_sid, sys_buf.data())) ||
+                    (::CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, adm_buf.data(), &adm_sz) && ::EqualSid(owner_sid, adm_buf.data()))) {
+                    ok = true;
+                }
+            }
+            if (sd) ::LocalFree(sd);
+        }
+        ::CloseHandle(h);
+        return ok;
+    }
+
     inline auto apply_sddl_win(std::filesystem::path const& target, std::string_view sddl_sv) -> bool {
         PSECURITY_DESCRIPTOR sd = nullptr;
         auto sddl_w = utf8_to_wide(sddl_sv);
@@ -13,12 +38,28 @@ namespace {
         PACL dacl = nullptr;
         bool ok = ::GetSecurityDescriptorDacl(sd, &dacl_present, &dacl, &dacl_defaulted) != FALSE && dacl_present && dacl != nullptr;
         if (ok) {
+            std::array<std::byte, SECURITY_MAX_SID_SIZE> adm_buf{}, sys_buf{};
+            DWORD adm_sz = static_cast<DWORD>(adm_buf.size()), sys_sz = static_cast<DWORD>(sys_buf.size());
+            PSID priv_owner = nullptr;
+            if (::CreateWellKnownSid(WinLocalSystemSid, nullptr, sys_buf.data(), &sys_sz)) priv_owner = sys_buf.data();
+            else if (::CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, adm_buf.data(), &adm_sz)) priv_owner = adm_buf.data();
             std::wstring path_w = target.wstring();
-            DWORD rc = ::SetNamedSecurityInfoW(
-                path_w.data(), SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                nullptr, nullptr, dacl, nullptr);
-            ok = (rc == ERROR_SUCCESS);
+            DWORD rc = priv_owner
+                ? ::SetNamedSecurityInfoW(path_w.data(), SE_FILE_OBJECT,
+                      OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                      priv_owner, nullptr, dacl, nullptr)
+                : ERROR_ACCESS_DENIED;
+            if (rc != ERROR_SUCCESS && ::CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, adm_buf.data(), &adm_sz)) {
+                rc = ::SetNamedSecurityInfoW(path_w.data(), SE_FILE_OBJECT,
+                    OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    adm_buf.data(), nullptr, dacl, nullptr);
+            }
+            if (rc != ERROR_SUCCESS) {
+                rc = ::SetNamedSecurityInfoW(path_w.data(), SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    nullptr, nullptr, dacl, nullptr);
+            }
+            ok = (rc == ERROR_SUCCESS) && verify_privileged_owner_win(target);
         }
         ::LocalFree(sd);
         return ok;
@@ -222,7 +263,8 @@ namespace {
                 if (!bytes->empty()) ::SecureZeroMemory(bytes->data(), bytes->size());
                 if (!ok) return std::unexpected("failed to write SYSTEM-owned staged secret");
                 return wide_to_utf8(dst.wstring());
-            });
+            },
+            cfg.workdir.empty() ? std::filesystem::path{} : std::filesystem::path(utf8_to_wide(cfg.workdir)));
         if (!rewritten) {
             wipe_win_runtime_dir(stage_dir);
             return std::unexpected(rewritten.error());
@@ -281,12 +323,17 @@ namespace {
         auto cfg = read_reg_sz(key, L"Config");
         auto wd = read_reg_sz(key, L"Workdir");
         auto sid = read_reg_sz(key, L"OwnerSid");
+        auto wintun_sha = read_reg_sz(key, L"WintunSha256");
         ::RegCloseKey(key);
         if (!bin || !staged || staged->empty() || !sha || !cfg || !sid) return std::unexpected("incomplete HKLM pinned config");
         if (!desktop::is_valid_sha256_hex(*sha)) return std::unexpected("invalid pinned SHA-256");
+        if (wintun_sha && !wintun_sha->empty()) {
+            if (!desktop::is_valid_sha256_hex(*wintun_sha)) return std::unexpected("invalid pinned wintun SHA-256");
+            for (char& c : *wintun_sha) if (c >= 'A' && c <= 'F') c = static_cast<char>(c - 'A' + 'a');
+        }
         if (!desktop::validate_windows_sid(*sid)) return std::unexpected("invalid pinned owner SID");
         for (char& c : *sha) if (c >= 'A' && c <= 'F') c = static_cast<char>(c - 'A' + 'a');
-        return desktop::TunHelperPinnedConfig{std::move(*bin), std::move(*sha), std::move(*cfg), wd.value_or(std::string{}), std::move(*sid), std::move(*staged)};
+        return desktop::TunHelperPinnedConfig{std::move(*bin), std::move(*sha), std::move(*cfg), wd.value_or(std::string{}), std::move(*sid), std::move(*staged), wintun_sha.value_or(std::string{})};
     }
 
     inline auto save_pinned_config_to_hklm(desktop::TunHelperPinnedConfig const& cfg) -> bool {
@@ -301,7 +348,9 @@ namespace {
                && write_reg_sz(key, L"Sha256", cfg.sha256)
                && write_reg_sz(key, L"Config", cfg.config)
                && write_reg_sz(key, L"Workdir", cfg.workdir)
-               && write_reg_sz(key, L"OwnerSid", cfg.owner);
+               && write_reg_sz(key, L"OwnerSid", cfg.owner)
+               && (cfg.wintun_sha256.empty() || write_reg_sz(key, L"WintunSha256", cfg.wintun_sha256));
+        if (cfg.wintun_sha256.empty()) (void)::RegDeleteValueW(key, L"WintunSha256");
         ::RegCloseKey(key);
         return ok;
     }

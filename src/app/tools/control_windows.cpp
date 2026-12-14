@@ -3,6 +3,7 @@ module;
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <aclapi.h>
 #include <sddl.h>
 
 module cli.local_control;
@@ -150,6 +151,40 @@ namespace cli {
             }
         };
 
+        auto verify_pipe_server_owner(HANDLE pipe) -> bool {
+            HANDLE tok = nullptr;
+            if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &tok)) return false;
+            DWORD needed = 0;
+            (void)::GetTokenInformation(tok, TokenUser, nullptr, 0, &needed);
+            if (needed == 0 || needed > 4096) { ::CloseHandle(tok); return false; }
+            std::vector<std::byte> user_buf(needed);
+            bool tok_ok = ::GetTokenInformation(tok, TokenUser, user_buf.data(), needed, &needed) != FALSE;
+            ::CloseHandle(tok);
+            if (!tok_ok) return false;
+            PSID cur_sid = reinterpret_cast<TOKEN_USER const*>(user_buf.data())->User.Sid;
+
+            PSID owner_sid = nullptr;
+            PSECURITY_DESCRIPTOR sd = nullptr;
+            if (::GetSecurityInfo(pipe, SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION,
+                    &owner_sid, nullptr, nullptr, nullptr, &sd) != ERROR_SUCCESS) {
+                return false;
+            }
+            bool ok = false;
+            if (owner_sid && ::IsValidSid(owner_sid)) {
+                if (::EqualSid(owner_sid, cur_sid)) ok = true;
+                else {
+                    std::array<std::byte, SECURITY_MAX_SID_SIZE> sys_buf{}, adm_buf{};
+                    DWORD sys_sz = static_cast<DWORD>(sys_buf.size()), adm_sz = static_cast<DWORD>(adm_buf.size());
+                    if (::CreateWellKnownSid(WinLocalSystemSid, nullptr, sys_buf.data(), &sys_sz) &&
+                        ::EqualSid(owner_sid, sys_buf.data())) ok = true;
+                    else if (::CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, adm_buf.data(), &adm_sz) &&
+                        ::EqualSid(owner_sid, adm_buf.data())) ok = true;
+                }
+            }
+            if (sd) ::LocalFree(sd);
+            return ok;
+        }
+
         auto send_pipe_once(std::string_view pipe_utf8, std::span<std::string const> tokens)
             -> std::expected<std::string, std::pair<int, std::string>> {
             std::string req("NEXUS/1");
@@ -160,10 +195,26 @@ namespace cli {
                 req += tokens[i];
             }
             auto const wname = to_wide(pipe_utf8);
+            HANDLE pipe = INVALID_HANDLE_VALUE;
+            for (int attempt = 0; attempt < 2; ++attempt) {
+                pipe = ::CreateFileW(wname.c_str(), GENERIC_READ | GENERIC_WRITE | READ_CONTROL, 0, nullptr, OPEN_EXISTING,
+                    SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
+                if (pipe != INVALID_HANDLE_VALUE) break;
+                if (::GetLastError() != ERROR_PIPE_BUSY || !::WaitNamedPipeW(wname.c_str(), 3000)) break;
+            }
+            if (pipe == INVALID_HANDLE_VALUE) {
+                return std::unexpected(std::pair{1, std::string("open control named pipe failed")});
+            }
+            struct PipeGuard { HANDLE h; ~PipeGuard() { if (h != INVALID_HANDLE_VALUE) ::CloseHandle(h); } } guard{pipe};
+            if (!verify_pipe_server_owner(pipe)) {
+                return std::unexpected(std::pair{1, std::string("control named pipe owner verification failed")});
+            }
+            DWORD mode = PIPE_READMODE_MESSAGE;
+            (void)::SetNamedPipeHandleState(pipe, &mode, nullptr, nullptr);
             std::array<char, kAsyncPipeMaxReply> reply{};
             DWORD got = 0;
-            if (!::CallNamedPipeW(wname.c_str(), req.data(), static_cast<DWORD>(req.size()),
-                    reply.data(), static_cast<DWORD>(reply.size()), &got, 3000)) {
+            if (!::TransactNamedPipe(pipe, req.data(), static_cast<DWORD>(req.size()),
+                    reply.data(), static_cast<DWORD>(reply.size()), &got, nullptr)) {
                 return std::unexpected(std::pair{1, std::string("call control named pipe failed")});
             }
             std::string_view const wire(reply.data(), got);

@@ -355,6 +355,30 @@ namespace {
             [](std::filesystem::path const&, std::size_t) -> std::expected<std::string, std::string> { return "/bad"; });
         expect(!bad_unclosed.has_value(), "unterminated string literal must be rejected");
 
+        auto bad_raw = desktop::rewrite_kdl_secret_paths("outbound \"a\" { password-file #\"/etc/shadow\"# }\n", secrets,
+            [](std::filesystem::path const&, std::size_t) -> std::expected<std::string, std::string> { return "/bad"; });
+        expect(!bad_raw.has_value(), "raw KDL strings must be rejected in elevated TUN config");
+
+        auto bad_esc = desktop::rewrite_kdl_secret_paths("outbound \"a\" { password-file \"\\u{2f}etc/shadow\" }\n", secrets,
+            [](std::filesystem::path const&, std::size_t) -> std::expected<std::string, std::string> { return "/bad"; });
+        expect(!bad_esc.has_value(), "unicode escape sequences must be rejected in elevated TUN config");
+
+        auto bad_svc = desktop::rewrite_kdl_secret_paths("services { acme \"a\" { state-dir \"/tmp/pwn\" } }\n", secrets,
+            [](std::filesystem::path const&, std::size_t) -> std::expected<std::string, std::string> { return "/bad"; });
+        expect(!bad_svc.has_value(), "privileged services block must be rejected in elevated TUN config");
+
+        auto bad_log = desktop::rewrite_kdl_secret_paths("log { sink \"file\" path=\"/etc/cron.d/pwn\" }\n", secrets,
+            [](std::filesystem::path const&, std::size_t) -> std::expected<std::string, std::string> { return "/bad"; }, dir);
+        expect(!bad_log.has_value(), "log file outside workdir must be rejected in elevated TUN config");
+
+        auto bad_secret_outside = desktop::rewrite_kdl_secret_paths("outbound \"a\" { key-file \"/etc/shadow\" }\n", secrets,
+            [](std::filesystem::path const&, std::size_t) -> std::expected<std::string, std::string> { return "/bad"; }, dir);
+        expect(!bad_secret_outside.has_value(), "secret directive outside secrets_dir must be rejected");
+
+        auto ok_ws_path = desktop::rewrite_kdl_secret_paths("outbound \"a\" { transport \"ws\" { path \"/ws\" } }\n", secrets,
+            [](std::filesystem::path const&, std::size_t) -> std::expected<std::string, std::string> { return "/bad"; }, dir);
+        expect(ok_ws_path.has_value(), "HTTP/WS transport path '/ws' must still be permitted");
+
         std::filesystem::remove_all(dir, ec);
     }
 }

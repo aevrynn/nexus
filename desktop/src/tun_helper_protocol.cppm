@@ -41,6 +41,7 @@ export namespace desktop {
         std::string workdir;
         std::string owner;
         std::string staged_binary;
+        std::string wintun_sha256{};
     };
 
     [[nodiscard]] auto parse_tun_helper_request(std::string_view raw) noexcept -> std::optional<TunHelperCommand>;
@@ -50,7 +51,6 @@ export namespace desktop {
     [[nodiscard]] auto parse_tun_helper_reply(std::string_view raw) -> TunHelperReply;
 
     [[nodiscard]] auto is_valid_sha256_hex(std::string_view hex) noexcept -> bool;
-    [[nodiscard]] auto sha256_bytes(std::span<std::byte const> data) -> std::string;
     [[nodiscard]] auto sha256_bytes(std::string_view data) -> std::string;
     [[nodiscard]] auto sha256_file(std::filesystem::path const& path) -> std::expected<std::string, std::string>;
 
@@ -81,7 +81,8 @@ export namespace desktop {
     [[nodiscard]] auto rewrite_kdl_secret_paths(
         std::string_view kdl_text,
         std::filesystem::path const& secrets_root,
-        StageSecretCallback const& stage_secret) -> std::expected<StagedKdlSecretsResult, std::string>;
+        StageSecretCallback const& stage_secret,
+        std::filesystem::path const& allowed_workdir = {}) -> std::expected<StagedKdlSecretsResult, std::string>;
 
     [[nodiscard]] auto tun_helper_rpc(TunHelperCommand cmd, int timeout_ms = 5000) -> TunHelperReply;
     [[nodiscard]] auto run_tun_helper_main(int argc, char** argv) -> int;

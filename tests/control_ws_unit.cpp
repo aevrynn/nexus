@@ -91,16 +91,18 @@ namespace {
         require(!compute_ws_accept("too-short").has_value(), "reject short Sec-WebSocket-Key");
         require(!compute_ws_accept("!!!invalid-base64-key!!!").has_value(), "reject non-base64 key");
 
-        // CSWSH Origin protection.
+        // CSWSH Origin protection (strict same-origin or explicit CORS allowlist; no cross-port loopback bypass).
         std::vector<std::string> cors{"https://panel.trusted.example"};
-        require(ws_origin_allowed(cors, ""), "empty Origin allowed for native clients");
-        require(ws_origin_allowed(cors, "http://127.0.0.1:9090"), "IPv4 loopback allowed");
-        require(ws_origin_allowed(cors, "https://localhost:5173"), "localhost allowed");
-        require(ws_origin_allowed(cors, "http://[::1]:9090"), "IPv6 loopback allowed");
-        require(ws_origin_allowed(cors, "https://panel.trusted.example"), "configured CORS origin allowed");
-        require(!ws_origin_allowed(cors, "https://evil.example"), "cross-site origin rejected");
-        require(!ws_origin_allowed(cors, "http://localhost.evil.example"), "localhost suffix spoof rejected");
-        require(!ws_origin_allowed(cors, "http://127.0.0.1@evil.example"), "userinfo spoof rejected");
+        require(ws_origin_allowed(cors, "", "127.0.0.1:9090"), "empty Origin allowed for native clients");
+        require(ws_origin_allowed(cors, "http://127.0.0.1:9090", "127.0.0.1:9090"), "same-origin IPv4 loopback allowed");
+        require(ws_origin_allowed(cors, "https://localhost:5173", "localhost:5173"), "same-origin localhost allowed");
+        require(ws_origin_allowed(cors, "http://[::1]:9090", "[::1]:9090"), "same-origin IPv6 loopback allowed");
+        require(!ws_origin_allowed(cors, "http://127.0.0.1:3000", "127.0.0.1:9090"), "cross-port loopback origin rejected");
+        require(!ws_origin_allowed(cors, "http://localhost:3000", "127.0.0.1:9090"), "cross-host loopback origin rejected");
+        require(ws_origin_allowed(cors, "https://panel.trusted.example", "127.0.0.1:9090"), "configured CORS origin allowed");
+        require(!ws_origin_allowed(cors, "https://evil.example", "127.0.0.1:9090"), "cross-site origin rejected");
+        require(!ws_origin_allowed(cors, "http://localhost.evil.example", "127.0.0.1:9090"), "localhost suffix spoof rejected");
+        require(!ws_origin_allowed(cors, "http://127.0.0.1@evil.example", "127.0.0.1:9090"), "userinfo spoof rejected");
     }
 
     void test_upgrade_and_auth_rules() {
@@ -143,7 +145,7 @@ namespace {
 
         // 5. Browser upgrade (no Authorization header) with token configured -> 101 pending_auth.
         {
-            auto raw = std::format("GET /v1/ws HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://127.0.0.1:9090\r\n"
+            auto raw = std::format("GET /v1/ws HTTP/1.1\r\nHost: 127.0.0.1:9090\r\nOrigin: http://127.0.0.1:9090\r\n"
                 "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {}\r\n\r\n", kKey);
             auto r = evaluate_ws_upgrade(parse_raw_req(raw), tok, no_cors);
             require(r.upgraded && !r.authenticated && !r.auth_failed && r.http_response.starts_with("HTTP/1.1 101 "), "browser -> 101 pending_auth");
