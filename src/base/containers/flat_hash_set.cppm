@@ -27,6 +27,11 @@ export namespace containers {
         using iterator = const_iterator;
 
         FlatHashSet() = default;
+        ~FlatHashSet() noexcept = default;
+        FlatHashSet(FlatHashSet const&) = default;
+        auto operator=(FlatHashSet const&) -> FlatHashSet& = default;
+        FlatHashSet(FlatHashSet&&) noexcept = default;
+        auto operator=(FlatHashSet&&) noexcept -> FlatHashSet& = default;
         explicit FlatHashSet(std::size_t bucket_count) { map_.reserve(bucket_count); }
 
         [[nodiscard]] auto size() const noexcept -> std::size_t { return map_.size(); }

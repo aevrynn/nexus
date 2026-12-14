@@ -53,7 +53,6 @@ namespace relay::udp_runtime {
         capy::async_event timer_wake_;
         std::size_t pending_=0,active_=0;
         bool stopped_=false,timer_=false;
-        static constexpr std::size_t max_slots_=64,max_pending_=64;
         static auto address(Peer const& peer) -> net::ProxyAddress {
             net::ProxyAddress result;result.family=peer.family==4 ? net::ProxyAddressFamily::ipv4 : net::ProxyAddressFamily::ipv6;
             result.length=peer.family==4 ? 4 : 16;result.port=peer.port;
@@ -281,7 +280,6 @@ namespace relay::udp_runtime {
                 if(!dispatcher.complete_selected(token,candidates,Clock::now()))return std::unexpected(Error::dispatch);
                 return {};
             }
-            if(pending_>=max_pending_)return std::unexpected(Error::state);
             std::optional<shadowsocks::UdpTunnelTicket> ticket;
             for(auto const& candidate:candidates) {auto result=dispatcher.inspect_selected(token,candidate,Clock::now());if(result){ticket=*result;break;}}
             if(!ticket)return std::unexpected(Error::dispatch);
@@ -296,7 +294,6 @@ namespace relay::udp_runtime {
             }
             if(!selected) selected=mux_candidate;
             if(!selected) {
-                if(slots_.size()>=max_slots_)return std::unexpected(Error::state);
                 auto lease=server_.acquire_session();if(!lease)return std::unexpected(Error::state);
                 auto slot=std::make_unique<Slot>();slot->dispatcher=&dispatcher;slot->session=ticket->session;slot->target=ticket->target;
                 slot->source=ticket->source;slot->outbound=outbound;if(inbound)slot->inbound.emplace(*inbound);

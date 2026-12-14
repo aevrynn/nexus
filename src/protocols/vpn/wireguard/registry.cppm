@@ -29,7 +29,8 @@ export namespace wireguard {
     // and reservations contain values only: this class never borrows a peer,
     // Endpoint, packet or task. Endpoint owners remain stable in the host.
     template<std::size_t PeerCapacity=32> class PeerRegistry {
-        static_assert(PeerCapacity>0 && PeerCapacity<=4096);
+        static_assert(PeerCapacity<=4096);
+        static constexpr bool kDynamic=(PeerCapacity==0);
         static constexpr auto indexes_per_peer=std::tuple_size_v<ReceiverIndexes>;
         static_assert(indexes_per_peer<=std::numeric_limits<std::uint8_t>::max());
         struct Peer { bool live=false; std::uint8_t active_indexes=0; std::uint64_t generation=0,latest=0; };
@@ -38,8 +39,10 @@ export namespace wireguard {
             ReceiverBinding binding{};
             std::uint64_t serial=0;
         };
-        std::array<Peer,PeerCapacity> peers_{};
-        std::array<Entry,PeerCapacity*indexes_per_peer> indexes_{};
+        using PeerStorage=std::conditional_t<kDynamic,std::vector<Peer>,std::array<Peer,PeerCapacity ? PeerCapacity : 1>>;
+        using IndexStorage=std::conditional_t<kDynamic,std::vector<Entry>,std::array<Entry,(PeerCapacity ? PeerCapacity : 1)*indexes_per_peer>>;
+        PeerStorage peers_{};
+        IndexStorage indexes_{};
         std::uint64_t reservation_serial_=0;
         auto peer_indexes(std::size_t slot) noexcept -> std::span<Entry,indexes_per_peer> {
             return std::span<Entry,indexes_per_peer>(indexes_.data()+slot*indexes_per_peer,indexes_per_peer);
@@ -48,14 +51,14 @@ export namespace wireguard {
             return std::span<Entry const,indexes_per_peer>(indexes_.data()+slot*indexes_per_peer,indexes_per_peer);
         }
         auto find(std::uint32_t value) noexcept -> Entry* {
-            for (std::size_t p=0;p<PeerCapacity;++p) {
+            for (std::size_t p=0;p<peers_.size();++p) {
                 if (!peers_[p].active_indexes) continue;
                 for (auto& entry:peer_indexes(p)) if (entry.used && entry.binding.index==value) return &entry;
             }
             return nullptr;
         }
         auto find(std::uint32_t value) const noexcept -> Entry const* {
-            for (std::size_t p=0;p<PeerCapacity;++p) {
+            for (std::size_t p=0;p<peers_.size();++p) {
                 if (!peers_[p].active_indexes) continue;
                 for (auto const& entry:peer_indexes(p)) if (entry.used && entry.binding.index==value) return &entry;
             }
@@ -71,14 +74,27 @@ export namespace wireguard {
         PeerRegistry(PeerRegistry&&)=delete;
         auto operator=(PeerRegistry&&) -> PeerRegistry& = delete;
         [[nodiscard]] auto valid(PeerHandle peer) const noexcept -> bool {
-            return peer.slot<PeerCapacity && peers_[peer.slot].live && peer.generation && peers_[peer.slot].generation==peer.generation;
+            return peer.slot<peers_.size() && peers_[peer.slot].live && peer.generation && peers_[peer.slot].generation==peer.generation;
         }
         [[nodiscard]] auto add() noexcept -> std::expected<PeerHandle,HostFailure> {
-            for (std::size_t i=0;i<PeerCapacity;++i) {
+            for (std::size_t i=0;i<peers_.size();++i) {
                 auto& peer=peers_[i];
                 if (peer.live || peer.generation==std::numeric_limits<std::uint64_t>::max()) continue;
                 peer.live=true; peer.active_indexes=0; ++peer.generation; peer.latest=0;
                 return PeerHandle{static_cast<std::uint16_t>(i),peer.generation};
+            }
+            if constexpr (kDynamic) {
+                if (peers_.size()>=std::numeric_limits<std::uint16_t>::max())
+                    return host_detail::failure(HostError::peers_full);
+                auto const i=peers_.size();
+                try {
+                    indexes_.resize((i+1)*indexes_per_peer);
+                    peers_.push_back(Peer{true,0,1,0});
+                } catch (...) {
+                    indexes_.resize(peers_.size()*indexes_per_peer);
+                    return host_detail::failure(HostError::peers_full);
+                }
+                return PeerHandle{static_cast<std::uint16_t>(i),1};
             }
             return host_detail::failure(HostError::peers_full);
         }
@@ -174,7 +190,7 @@ export namespace wireguard {
         }
         [[nodiscard]] auto status() const noexcept -> RegistryStatus {
             RegistryStatus result;
-            for (std::size_t p=0;p<PeerCapacity;++p) {
+            for (std::size_t p=0;p<peers_.size();++p) {
                 result.peers+=peers_[p].live;
                 if (!peers_[p].active_indexes) continue;
                 for (auto const& entry:peer_indexes(p)) if (entry.used) { ++result.indexes; result.reservations+=entry.reserved; }

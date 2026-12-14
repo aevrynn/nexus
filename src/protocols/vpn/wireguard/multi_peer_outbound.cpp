@@ -49,36 +49,37 @@ namespace wireguard {
     }
 
     auto MultiPeerOutbound::find_by_public(PeerHandle handle) noexcept -> Slot* {
-        if (handle.slot >= peer_capacity || !handle.generation) return nullptr;
-        auto& s = slots_[handle.slot];
+        if (handle.slot >= slots_.size() || !handle.generation || !slots_[handle.slot]) return nullptr;
+        auto& s = *slots_[handle.slot];
         return (s.occupied && s.handle == handle) ? &s : nullptr;
     }
 
     auto MultiPeerOutbound::find_by_public(PeerHandle handle) const noexcept -> Slot const* {
-        if (handle.slot >= peer_capacity || !handle.generation) return nullptr;
-        auto const& s = slots_[handle.slot];
+        if (handle.slot >= slots_.size() || !handle.generation || !slots_[handle.slot]) return nullptr;
+        auto const& s = *slots_[handle.slot];
         return (s.occupied && s.handle == handle) ? &s : nullptr;
     }
 
     auto MultiPeerOutbound::find_by_internal(PeerHandle internal) noexcept -> Slot* {
-        if (internal.slot >= peer_capacity || !internal.generation) return nullptr;
+        if (internal.slot >= internal_to_slot_.size() || !internal.generation) return nullptr;
         auto idx = internal_to_slot_[internal.slot];
-        if (!idx) return nullptr;
-        auto& s = slots_[*idx];
+        if (!idx || *idx >= slots_.size() || !slots_[*idx]) return nullptr;
+        auto& s = *slots_[*idx];
         return (s.occupied && s.internal_handle == internal) ? &s : nullptr;
     }
 
     auto MultiPeerOutbound::find_by_internal(PeerHandle internal) const noexcept -> Slot const* {
-        if (internal.slot >= peer_capacity || !internal.generation) return nullptr;
+        if (internal.slot >= internal_to_slot_.size() || !internal.generation) return nullptr;
         auto idx = internal_to_slot_[internal.slot];
-        if (!idx) return nullptr;
-        auto const& s = slots_[*idx];
+        if (!idx || *idx >= slots_.size() || !slots_[*idx]) return nullptr;
+        auto const& s = *slots_[*idx];
         return (s.occupied && s.internal_handle == internal) ? &s : nullptr;
     }
 
     auto MultiPeerOutbound::unbind_internal_handle(Slot& slot) noexcept -> void {
         if (!slot.internal_handle.generation) return;
-        internal_to_slot_[slot.internal_handle.slot].reset();
+        if (slot.internal_handle.slot < internal_to_slot_.size())
+            internal_to_slot_[slot.internal_handle.slot].reset();
         (void)routes_.erase(slot.internal_handle);
         (void)keys_.erase(slot.internal_handle);
         (void)registry_.erase(slot.internal_handle);
@@ -102,6 +103,8 @@ namespace wireguard {
                 return std::unexpected(MultiPeerError::full);
             }
         }
+        if (ih->slot >= internal_to_slot_.size())
+            internal_to_slot_.resize(static_cast<std::size_t>(ih->slot) + 1);
         slot.internal_handle = *ih;
         internal_to_slot_[ih->slot] = slot.handle.slot;
         return {};
@@ -176,16 +179,23 @@ namespace wireguard {
             if (!valid_prefix(prefix)) return std::unexpected(MultiPeerError::invalid_prefix);
         }
         std::optional<std::uint16_t> free_idx;
-        for (std::uint16_t i = 0; i < peer_capacity; ++i) {
-            if (slots_[i].occupied) {
-                if (slots_[i].spec.peer_public == spec.peer_public)
+        for (std::size_t i = 0; i < slots_.size(); ++i) {
+            if (slots_[i] && slots_[i]->occupied) {
+                if (slots_[i]->spec.peer_public == spec.peer_public)
                     return std::unexpected(MultiPeerError::duplicate_peer);
             } else if (!free_idx) {
-                free_idx = i;
+                free_idx = static_cast<std::uint16_t>(i);
             }
         }
-        if (!free_idx) return std::unexpected(MultiPeerError::full);
-        auto& slot = slots_[*free_idx];
+        if (!free_idx) {
+            if (slots_.size() >= std::numeric_limits<std::uint16_t>::max())
+                return std::unexpected(MultiPeerError::full);
+            free_idx = static_cast<std::uint16_t>(slots_.size());
+            slots_.push_back(std::make_unique<Slot>());
+        } else if (!slots_[*free_idx]) {
+            slots_[*free_idx] = std::make_unique<Slot>();
+        }
+        auto& slot = *slots_[*free_idx];
         slot.occupied = true;
         slot.handle = PeerHandle{*free_idx, next_public_gen_++};
         slot.internal_handle = {};
@@ -386,9 +396,12 @@ namespace wireguard {
         -> std::expected<std::vector<OutboundDatagram>, MultiPeerError> {
         if (auto ok = observe(now); !ok) return std::unexpected(ok.error());
         std::vector<OutboundDatagram> out;
-        for (std::size_t step = 0; step < peer_capacity && out.size() < max_datagrams; ++step) {
-            std::size_t idx = (next_poll_slot_ + step) % peer_capacity;
-            auto& slot = slots_[idx];
+        auto const n = slots_.size();
+        if (!n) return out;
+        for (std::size_t step = 0; step < n && out.size() < max_datagrams; ++step) {
+            std::size_t idx = (next_poll_slot_ + step) % n;
+            if (!slots_[idx]) continue;
+            auto& slot = *slots_[idx];
             if (!slot.occupied) continue;
             if (slot.spec.on_demand && slot.state != PeerActivationState::asleep) {
                 bool idle_expired = now >= slot.last_activity &&
@@ -432,7 +445,7 @@ namespace wireguard {
                 ++stats_.tx_datagrams;
             }
         }
-        next_poll_slot_ = (next_poll_slot_ + 1) % peer_capacity;
+        next_poll_slot_ = (next_poll_slot_ + 1) % n;
         return out;
     }
 
@@ -452,8 +465,9 @@ namespace wireguard {
     auto MultiPeerOutbound::stats() const noexcept -> MultiPeerStats {
         MultiPeerStats s = stats_;
         s.peer_count = s.active_peers = s.waking_peers = s.asleep_peers = 0;
-        for (auto const& slot : slots_) {
-            if (!slot.occupied) continue;
+        for (auto const& sp : slots_) {
+            if (!sp || !sp->occupied) continue;
+            auto const& slot = *sp;
             ++s.peer_count;
             if (slot.state == PeerActivationState::active) ++s.active_peers;
             else if (slot.state == PeerActivationState::waking) ++s.waking_peers;
@@ -465,8 +479,9 @@ namespace wireguard {
     auto MultiPeerOutbound::close() noexcept -> void {
         if (closed_) return;
         closed_ = true;
-        for (auto& slot : slots_) {
-            if (!slot.occupied) continue;
+        for (auto& sp : slots_) {
+            if (!sp || !sp->occupied) continue;
+            auto& slot = *sp;
             slot.pending_tx.reset();
             if (slot.endpoint) { slot.endpoint->close(); slot.endpoint.reset(); }
             if (slot.spec.psk) slot.spec.psk->clear();

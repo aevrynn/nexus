@@ -60,7 +60,7 @@ auto main() -> int {
         ig.effective_max_concurrent_streams(false)!=0) return 9;
     auto incoming_default=parse(R"(transport "grpc" {authority "localhost";};)",true);
     if (!incoming_default || incoming_default->inbounds.front().vless->grpc->max_concurrent_streams.has_value() ||
-        incoming_default->inbounds.front().vless->grpc->effective_max_concurrent_streams(false)!=250) return 15;
+        incoming_default->inbounds.front().vless->grpc->effective_max_concurrent_streams(false)!=0) return 15;
     auto out_ka=parse(R"(transport "grpc" {service-name "nexus.Service";authority "localhost";idle-timeout-ms 30000;ping-timeout-ms 10000;permit-without-stream #false;input-window 4096;message-bytes 2052;hunk-bytes 2048;output-bytes 8192;output-messages 4;library-bytes 1048576;max-sessions 2;};)");
     if (!out_ka || !out_ka->vless_outbounds.front().config.grpc) return 10;
     auto const& og=*out_ka->vless_outbounds.front().config.grpc;

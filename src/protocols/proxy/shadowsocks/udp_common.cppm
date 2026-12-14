@@ -58,6 +58,34 @@ export namespace shadowsocks::udp_detail {
                 pos=(pos+1)&mask;
             }
         }
+        auto erase(std::uint64_t k) noexcept -> bool {
+            if (!k) { if (!has_zero_) return false; has_zero_=false; --size_; return true; }
+            if (table_.empty()) return false;
+            std::size_t const mask=table_.size()-1;
+            auto pos=hash_u64(k)&mask;
+            for (;;) {
+                auto cur=table_[pos];
+                if (!cur) return false;
+                if (cur==k) break;
+                pos=(pos+1)&mask;
+            }
+            --size_;
+            std::size_t hole=pos;
+            for (;;) {
+                std::size_t cur_pos=(hole+1)&mask;
+                for (;;) {
+                    auto cur=table_[cur_pos];
+                    if (!cur) { table_[hole]=0; return true; }
+                    auto ideal=hash_u64(cur)&mask;
+                    if (((hole-ideal)&mask)<((cur_pos-ideal)&mask)) {
+                        table_[hole]=cur;
+                        hole=cur_pos;
+                        break;
+                    }
+                    cur_pos=(cur_pos+1)&mask;
+                }
+            }
+        }
         auto swap(FlatU64Set& other) noexcept -> void {
             table_.swap(other.table_); std::swap(size_,other.size_); std::swap(has_zero_,other.has_zero_);
         }

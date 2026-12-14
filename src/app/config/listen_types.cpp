@@ -31,7 +31,7 @@ namespace config {
         return true;
     }
 
-    auto GrpcTransport::effective_max_concurrent_streams(bool client) const noexcept -> std::uint32_t {
-        return max_concurrent_streams.value_or(client ? 0u : 250u);
+    auto GrpcTransport::effective_max_concurrent_streams(bool) const noexcept -> std::uint32_t {
+        return max_concurrent_streams.value_or(0u);
     }
 }

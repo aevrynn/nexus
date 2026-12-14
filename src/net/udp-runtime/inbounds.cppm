@@ -251,10 +251,10 @@ export namespace relay::udp_runtime {
                     if (!st) {
                         shadowsocks::UdpListenerReplay rep;
                         if (g.ingress) {
-                            rep = {g.ingress->replay(entry->key_span(), 64, shadowsocks::CipherMethod::aes), g.generation};
+                            rep = {g.ingress->replay(entry->key_span(), 0, shadowsocks::CipherMethod::aes), g.generation};
                             if (!rep.sessions) { complete = false; continue; }
                         }
-                        auto created = g.registry.add(entry->key_span(), base.policy, 64, 64, 64, &g.binding, std::move(rep));
+                        auto created = g.registry.add(entry->key_span(), base.policy, 0, 0, 0, &g.binding, std::move(rep));
                         if (!created) { complete = false; continue; }
                         st = *created;
                     }
@@ -272,7 +272,7 @@ export namespace relay::udp_runtime {
                             entry->username, bp ? bp->find(entry->username) : nullptr, entry, false});
                     }
                     auto unused = udp_io::endpoint(udp_io::ipv4_address::loopback(), 0);
-                    auto lst = std::make_unique<Listener>(context_, *st, unused, 64, std::chrono::milliseconds(5),
+                    auto lst = std::make_unique<Listener>(context_, *st, unused, 0, std::chrono::milliseconds(5),
                         g.started_dns_config->options, g.started_dns_config->routing, &g.setup.cache(), g.setup.reader(),
                         g.setup.extra(), g.ordered, g.ingress, g.generation);
                     lst->set_stop_ordered(false); lst->set_reuse_port(g.reuse_port);
@@ -363,11 +363,11 @@ export namespace relay::udp_runtime {
             if (!state) {
                 shadowsocks::UdpListenerReplay replay;
                 if (g.ingress) {
-                    replay={g.ingress->replay(key,64,method),g.generation};
+                    replay={g.ingress->replay(key,0,method),g.generation};
                     if (!replay.sessions) return std::unexpected("native UDP replay owner capacity exhausted");
                 } else if (method!=shadowsocks::CipherMethod::aes)
-                    replay.sessions=std::make_shared<shadowsocks::UdpServerSessions>(64,method);
-                auto created=g.registry.add(key,policy,64,64,64,&g.binding,std::move(replay));
+                    replay.sessions=std::make_shared<shadowsocks::UdpServerSessions>(0,method);
+                auto created=g.registry.add(key,policy,0,0,0,&g.binding,std::move(replay));
                 if (!created) return std::unexpected("cannot create UDP key owner");
                 state=*created;
                 g.groups.push_back({state,{},{}});
@@ -424,7 +424,7 @@ export namespace relay::udp_runtime {
                 }
                 if (auto error=g.setup.start(context_,routing)) { (void)stop(); return error; }
                 for (auto const& group:g.groups) {
-                    g.listeners.push_back(std::make_unique<Listener>(context_,*group.state,unused,64,
+                    g.listeners.push_back(std::make_unique<Listener>(context_,*group.state,unused,0,
                         std::chrono::milliseconds(5),config->options,config->routing,&g.setup.cache(),g.setup.reader(),g.setup.extra(),g.ordered,g.ingress,g.generation));
                     g.listeners.back()->set_reuse_port(g.reuse_port);
                     if (auto error=g.listeners.back()->start(group.endpoints,group.policies,group.traffic_listeners,group.identities)) {

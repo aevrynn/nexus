@@ -25,7 +25,7 @@ namespace relay::quic_inbound_detail {
         using SessionStorage = std::conditional_t<kDynamic, std::vector<BundleStorage>, std::array<BundleStorage, Capacity ? Capacity : 1>>;
 
         Listener& listener;
-        quic::RetryAdmission<> retry;
+        quic::RetryAdmission<64> retry;
         std::optional<quic::RetryClaims> permit;
         std::optional<ControlFailure> failure;
         SessionStorage sessions{};
@@ -120,6 +120,7 @@ namespace relay::quic_inbound_detail {
                                 Driver& driver, corosio::endpoint& local, bool& running, bool const& stopped,
                                 StopFn&& stop_fn, corosio::endpoint ep, Failure failure)
         -> std::expected<corosio::endpoint, std::error_code> {
+        (void)retry.configure_rate_limit(quic::RetryRateLimit{0, 0, true});
         if (!retry.initialize()) return std::unexpected(std::make_error_code(std::errc::io_error));
         if (auto ec = socket.open(ep.address().family())) return std::unexpected(ec);
         platform::disable_udp_connreset(platform::to_socket_handle(socket.native_handle()));

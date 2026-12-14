@@ -72,11 +72,9 @@ export namespace shadowsocks {
             std::uint64_t next_packet=0; bool exhausted=false,retired=false;
         };
         udp_detail::IntrusiveU64Table<Entry> entries_;
-        // Never recycle IDs during this owner's lifetime, including after
-        // expiry. The fixed bound prevents unbounded attacker-driven growth.
+        // Active server session IDs for currently non-expired entries; pruned on
+        // expiry (>= 62s idle, outside the +/-30s SS-2022 timestamp window).
         udp_detail::FlatU64Set issued_server_ids_;
-        udp_detail::FlatU64Set known_client_ids_;
-        static constexpr std::size_t max_server_ids_=65536;
         std::size_t capacity_;
         CipherMethod method_;
         UdpPskState psk_state_{};

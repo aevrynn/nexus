@@ -94,7 +94,7 @@ export namespace masque {
             static constexpr bool kDynamicSessions = (Sessions == 0);
             using BundleStorage = std::conditional_t<kDynamicSessions, std::vector<std::unique_ptr<Bundle>>, std::array<std::unique_ptr<Bundle>, Sessions ? Sessions : 1>>;
             using OrphanStorage = std::conditional_t<kDynamicSessions, std::vector<std::uint8_t>, std::array<bool, Sessions ? Sessions : 1>>;
-            Listener& listener;quic::RetryAdmission<> retry;std::optional<quic::RetryClaims> permit;std::optional<ControlFailure> error;
+            Listener& listener;quic::RetryAdmission<64> retry;std::optional<quic::RetryClaims> permit;std::optional<ControlFailure> error;
             BundleStorage bundles{};
             OrphanStorage orphan{};
             explicit Factory(Listener& owner) noexcept:listener(owner) {}
@@ -204,7 +204,7 @@ export namespace masque {
         ~Listener(){stop();port_.drain();if(!drained())std::terminate();}
         auto process_traffic_closes() -> bool {
             if (stopped_) return true;
-            for (std::size_t i = 0; i < Sessions; ++i) {
+            for (std::size_t i = 0; i < factory_.bundles.size(); ++i) {
                 if (factory_.orphan[i]) continue;
                 auto& entry = factory_.bundles[i];
                 if (!entry || entry->session.stopping()) continue;
@@ -220,6 +220,7 @@ export namespace masque {
         }
         auto prepare(corosio::endpoint local,bool reuse=false) -> std::expected<corosio::endpoint,std::error_code> {
             if(prepared_ || stopped_)return std::unexpected(std::make_error_code(std::errc::operation_not_permitted));
+            (void)factory_.retry.configure_rate_limit(quic::RetryRateLimit{0,0,true});
             if(!factory_.retry.initialize()) {stop();return std::unexpected(std::make_error_code(std::errc::io_error));}
             if(auto error=socket_.open(local.address().family()))return std::unexpected(error);
             platform::disable_udp_connreset(platform::to_socket_handle(socket_.native_handle()));
@@ -249,7 +250,7 @@ export namespace masque {
         auto maintain() noexcept -> void {port_.maintain();}
         auto poll_ip() -> void {
             if(!ip_port_ || stopped_)return;
-            for(std::size_t i=0;i<Sessions;++i)if(!factory_.orphan[i] && factory_.bundles[i] && !factory_.bundles[i]->session.stopping()) {
+            for(std::size_t i=0;i<factory_.bundles.size();++i)if(!factory_.orphan[i] && factory_.bundles[i] && !factory_.bundles[i]->session.stopping()) {
                 auto& entry=factory_.bundles[i];
                 if(ip_withdrawing_)entry->host.server().withdraw_ip();
                 if(!entry->host.server().poll_ip())entry->session.request_stop();

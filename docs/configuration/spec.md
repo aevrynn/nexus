@@ -28,7 +28,7 @@
 - **UTF-8 KDL 2.0**：解析器锁定为 `glaze-kdl`；布尔与空值使用 `#true` / `#false` / `#null`；支持 `//`、`/* ... */` 与 `/-` 注释。
 - **严格校验与零历史兼容**：重复属性按 KDL 2.0 以最后值为准；语义层拒绝未知节点、未知属性、重复标签、悬空引用及已移除的废弃字段。敏感凭据优先使用 `*-file` 指向 `0600` 私有文件；`-D <dir>` 决定相对路径解析基准。
 - **加载管线**：读取文件/目录合并（`-C <dir>` 词典序合并 + 可选 `--host-override <file>`）→ 脱糖 → 解析 → 语义与交叉引用校验 → 原子装配。`nexus check -c config.kdl [--print-merged]` 可离线校验。
-- **无硬上限配置容量（默认对齐 `sing-box`）**：主配置文件与目录合并体积、以及 `inbounds`、`outbounds`、`endpoints`、策略组、各协议 `users`、路由/DNS 规则与规则集引用、`dns.servers` / `dns.view`、`http-clients`、REALITY `server-name` / `short-id`、WireGuard `peer` 等运维配置实体均**不设人为硬编码数量上限**（仅受宿主内存与操作系统句柄约束）；运行期资源阈值（如 `sessions-per-listener`、`sniff-max-*`、连接池 `max-sessions`、`user-limits`）均默认对齐 `sing-box` 并支持 `0` 解除上限。外部二进制/远程规则集（KDL/BEVE/SRS）保留防 zip-bomb 解析保护（单文件 `256 MiB`）。
+- **无硬上限配置容量（默认对齐 `sing-box`）**：主配置文件与目录合并体积、以及 `inbounds`、`outbounds`、`endpoints`、策略组、各协议 `users`、路由/DNS 规则与规则集引用、`dns.servers` / `dns.view`、`http-clients`、REALITY `server-name` / `short-id`、WireGuard `peer` 等运维配置实体与运行期会话/子流容器（QUIC、XUDP、SS-2022 UDP、Hysteria 2 UDP、AnyTLS、gRPC、WireGuard 多 peer）均**不设人为硬编码数量上限**（仅受宿主内存与操作系统句柄约束）；运行期资源阈值（如 `sessions-per-listener`、`sniff-max-*`、连接池 `max-sessions`、`max-concurrent-streams`、`user-limits`）及协议默认值（REALITY `max-time-difference-seconds` 默认 `0`、Hysteria 2 默认 `congestion-control "bbr"`、DNS 响应缓存保留上游 TTL）均默认对齐 `sing-box` 并支持 `0` 解除上限。外部二进制/远程规则集（KDL/BEVE/SRS）保留防 zip-bomb 解析保护（单文件 `256 MiB`）。
 
 ---
 
@@ -79,11 +79,11 @@
 | `http` | HTTP/1.1 / H2 / H3 | 明文 H1 或启用 `tls` 升级现代 H2/H3（含 `connect-udp`），Basic 认证与 16 KiB 头上限 | 基础图 / `naive` |
 | `fixed-tcp` | 固定目的 TCP | `listen`（TCP 或 Unix Socket `unix-path="/..."` / `"@abstract"`）、`target` | 基础图 |
 | `fixed-udp` | 固定目的 UDP | `listen`、`target`、`udp-timeout-ms` | 基础图 |
-| `vless` | TCP + UDP / XUDP | 多用户 `users`、`tls` / `reality`（`private-key-file` 同时支持 Base64URL 与 64 位 Hex，含 `mldsa65-seed-file`）、`decryption`（`mlkem768x25519plus.<native\|xorpub\|random>.<N>s.<base64url-keys>`，支持无 TLS 或叠层，不可与 `vision`/`grpc`/`xhttp` 混用）、`finalmask`（TCP `fragment`/`header`）、`flow "xtls-rprx-vision"`（与 `sing-box`/`Xray` 对齐：单连接带 Vision flow 走 Vision，无 flow 的普通 TCP/UDP/XUDP 自动平滑兼容）、传输 `httpupgrade`/`ws`/`grpc`/`xhttp`、`multiplex`（`smux-v2`/`h2mux`） | `vless` / `grpc-vless` / `xhttp-vless` |
+| `vless` | TCP + UDP / XUDP | 多用户 `users`、`tls` / `reality`（`private-key-file` 同时支持 Base64URL 与 64 位 Hex，`max-time-difference-seconds` 默认 `0` 关闭，含 `mldsa65-seed-file`）、`decryption`（`mlkem768x25519plus.<native\|xorpub\|random>.<N>s.<base64url-keys>`，支持无 TLS 或叠层，不可与 `vision`/`grpc`/`xhttp` 混用）、`finalmask`（TCP `fragment`/`header`）、`flow "xtls-rprx-vision"`（与 `sing-box`/`Xray` 对齐：单连接带 Vision flow 走 Vision，无 flow 的普通 TCP/UDP/XUDP 自动平滑兼容）、传输 `httpupgrade`/`ws`/`grpc`（`max-concurrent-streams` 默认 `0` 不限）/`xhttp`、`multiplex`（`smux-v2`/`h2mux`） | `vless` / `grpc-vless` / `xhttp-vless` |
 | `shadowsocks` | TCP + 原生 UDP + UoT v2 | 仅 SS-2022（`2022-blake3-{aes-128-gcm,aes-256-gcm,chacha20-poly1305}`）、多用户 EIH、`udp-over-tcp "v2"`、`multiplex` | `ss2022` |
 | `trojan` | TCP + 流内 UDP | 密码认证、`tls`、传输 `ws`/`httpupgrade`/`grpc`、`fallback`/`masquerade` | `trojan` |
-| `anytls` | TCP + 子流复用 | 密码认证、`tls`、支持叠加 `ws`/`httpupgrade`/`grpc` | `anytls` |
-| `hysteria2` | QUIC TCP + UDP | 密码认证、`obfs "salamander"`、`brutal` 带宽上限、`masquerade` | `hy2-cli` |
+| `anytls` | TCP + 子流复用 | 密码认证、`tls`、默认不限并发子流、支持叠加 `ws`/`httpupgrade`/`grpc` | `anytls` |
+| `hysteria2` | QUIC TCP + UDP | 密码认证、`obfs "salamander"`、`brutal` 带宽上限（常规拥塞控制默认 `bbr`）、`masquerade` | `hy2-cli` |
 | `snell` | Snell **v5 / v6** TCP + UDP | `version 5\|6`、`psk-file`、`user-file`/`userkey-file` 或多用户 `users { user "<name>" user-file="..." }`、`replay-window-seconds`；v5 支持 `obfs-mode "none"\|"http"\|"tls"`；v6 支持 `mode "default"\|"unshaped"\|"unsafe-raw"` | `snell` |
 | `masque` | HTTP/3 `CONNECT-UDP` | `authority`、`authentication { bearer-file ... }`、`allow`（L3 `CONNECT-IP` 服务端已统一至顶层 `endpoints { masque-server }`） | `masque-cli` |
 | `naive` | H2 / H3 `CONNECT` + `CONNECT-UDP` | Basic 认证、`tls`、双向 `padding` 抗流量分析填充 | `naive` |

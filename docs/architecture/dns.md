@@ -37,7 +37,7 @@ flowchart LR
 ## 4. 缓存键、TTL、负缓存与代次屏障
 
 - **多维缓存键**：缓存按规范化 `QNAME`、`QTYPE`、`QCLASS` 与解析视图身份分键（ECS 纳入前缀与作用域隔离）；不将事务 ID 或请求方特有传输字段混入可复用缓存。
-- **TTL 与负缓存（[RFC 2308](https://www.rfc-editor.org/rfc/rfc2308.html)）**：正缓存按 CNAME 链与目标 RRset 的最小 TTL 扣除解析耗时并随单调时钟递减，零 TTL 不缓存。具备覆盖终点的 authority SOA 时按 `min(SOA.TTL, SOA.MINIMUM)`（受链 TTL 与 600 秒上限约束）缓存 `NXDOMAIN`/`NODATA`；超时、`SERVFAIL`、`REFUSED` 等临时错误独立短期退避，绝不冒充 `NXDOMAIN`。
+- **TTL 与负缓存（[RFC 2308](https://www.rfc-editor.org/rfc/rfc2308.html)）**：正缓存按 CNAME 链与目标 RRset 的最小 TTL 扣除解析耗时并随单调时钟递减，完整保留上游有效 TTL（对齐 `sing-box`，不施加人为 600 秒截断），零 TTL 不缓存。具备覆盖终点的 authority SOA 时按 `min(SOA.TTL, SOA.MINIMUM)`（受链 TTL 约束）缓存 `NXDOMAIN`/`NODATA`；超时、`SERVFAIL`、`REFUSED` 等临时错误独立短期退避，绝不冒充 `NXDOMAIN`。
 - **防旧值复活屏障**：每次外部查询登记代次令牌；较新的正答复、确定否定答复、运行期切换路由模式（`rule`/`global`/`direct`）或显式 `global-outbound` 触发的缓存清空都会立即令同键更早的在途查询令牌失效，防止慢查询在更新或清空后将过期记录重新写回缓存。
 - **同键合并**：同语义键的前台未命中共享单次上游查询，同时每个等待者保留各自独立的 deadline 与取消语义；首个等待者取消不会中断其余等待者，服务停机时统一取消并排空在途查询。
 

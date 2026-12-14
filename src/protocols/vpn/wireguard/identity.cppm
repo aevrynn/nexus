@@ -72,8 +72,10 @@ export namespace wireguard {
     // Replacing a public identity requires a newer handle generation, so an
     // old selected token cannot survive key removal/reuse under the same ID.
     template<std::size_t PeerCapacity> class PeerKeys {
-        static_assert(PeerCapacity>0 && PeerCapacity<=4096);
-        std::array<identity::Entry,PeerCapacity> entries_{};
+        static_assert(PeerCapacity<=4096);
+        static constexpr bool kDynamic=(PeerCapacity==0);
+        using Storage=std::conditional_t<kDynamic,std::vector<identity::Entry>,std::array<identity::Entry,PeerCapacity ? PeerCapacity : 1>>;
+        Storage entries_{};
     public:
         PeerKeys()=default;
         PeerKeys(PeerKeys const&)=delete;
@@ -82,7 +84,15 @@ export namespace wireguard {
         auto operator=(PeerKeys&&) -> PeerKeys& = delete;
         [[nodiscard]] auto view() const noexcept -> PeerKeyView { return PeerKeyView(entries_); }
         [[nodiscard]] auto activate(identity::PeerHandle peer,Key const& public_key) noexcept -> std::expected<void,identity::Failure> {
-            if (peer.slot>=PeerCapacity || !peer.generation) return identity::failure(identity::ErrorCode::invalid_peer);
+            if (!peer.generation) return identity::failure(identity::ErrorCode::invalid_peer);
+            if constexpr (kDynamic) {
+                if (peer.slot>=entries_.size()) {
+                    try { entries_.resize(static_cast<std::size_t>(peer.slot)+1); }
+                    catch (...) { return identity::failure(identity::ErrorCode::invalid_peer); }
+                }
+            } else {
+                if (peer.slot>=PeerCapacity) return identity::failure(identity::ErrorCode::invalid_peer);
+            }
             if (std::ranges::all_of(public_key,[](auto c) { return c==0; })) return identity::failure(identity::ErrorCode::invalid_key);
             auto& entry=entries_[peer.slot];
             if (peer.generation<entry.generation || (peer.generation==entry.generation && !entry.live)) return identity::failure(identity::ErrorCode::stale_peer);
@@ -91,7 +101,7 @@ export namespace wireguard {
             entry={true,peer.generation,public_key}; return {};
         }
         [[nodiscard]] auto erase(identity::PeerHandle peer) noexcept -> std::expected<void,identity::Failure> {
-            if (peer.slot>=PeerCapacity || !peer.generation || !entries_[peer.slot].live || entries_[peer.slot].generation!=peer.generation) return identity::failure(identity::ErrorCode::stale_peer);
+            if (peer.slot>=entries_.size() || !peer.generation || !entries_[peer.slot].live || entries_[peer.slot].generation!=peer.generation) return identity::failure(identity::ErrorCode::stale_peer);
             auto& entry=entries_[peer.slot]; entry.live=false; crypto::cleanse(entry.public_key); return {};
         }
         [[nodiscard]] auto size() const noexcept -> std::size_t { return std::ranges::count(entries_,true,[](auto const& x) noexcept { return x.live; }); }

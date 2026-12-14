@@ -74,8 +74,6 @@ export namespace wireguard {
     // on-demand lazy handshake activation + automatic idle-sleep key cleansing.
     class MultiPeerOutbound {
     public:
-        static constexpr std::size_t peer_capacity = 64;
-        static constexpr std::size_t prefix_capacity = 1024;
         static constexpr std::size_t max_rx_queue = 512;
 
     private:
@@ -94,11 +92,11 @@ export namespace wireguard {
         SecretKey private_bytes_;
         std::optional<crypto::X25519Private> identity_;
         std::expected<IdentityIngress, identity::Failure> ingress_;
-        PeerRegistry<peer_capacity> registry_;
-        routing::RouteTable<peer_capacity, prefix_capacity> routes_;
-        PeerKeys<peer_capacity> keys_;
-        std::array<Slot, peer_capacity> slots_{};
-        std::array<std::optional<std::uint16_t>, peer_capacity> internal_to_slot_{};
+        PeerRegistry<0> registry_;
+        routing::RouteTable<0, 0> routes_;
+        PeerKeys<0> keys_;
+        std::vector<std::unique_ptr<Slot>> slots_;
+        std::vector<std::optional<std::uint16_t>> internal_to_slot_;
         std::uint64_t next_public_gen_ = 1;
         std::deque<InboundPacket> rx_queue_;
         std::optional<Clock::time_point> observed_;

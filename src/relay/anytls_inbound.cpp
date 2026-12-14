@@ -313,8 +313,7 @@ namespace relay {
             unsigned workers_n) -> capy::task<> {
             auto padding = anytls::PaddingScheme::parse(anytls::default_padding_scheme);
             if (!padding) co_return;
-            constexpr std::uint32_t kDefaultMaxAnytlsStreams = 256u;
-            unsigned const effective_workers = workers_n ? workers_n : kDefaultMaxAnytlsStreams;
+            unsigned const effective_workers = workers_n;
             Protocol protocol(lower, *padding, false, anytls::StreamLimits{.max_streams = effective_workers});
             auto accepted = co_await protocol.start_server(profile.users, deadline);
             if (!accepted || parent.closed || *accepted >= profile.users.size()) co_return;

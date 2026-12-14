@@ -399,7 +399,7 @@ export namespace shadowsocks::detail {
             };
             if (find_active(token)!=active_.end()) return std::unexpected(UdpResolveStartError::duplicate);
             if (stopped_) return reject(UdpResolveStartError::stopped);
-            if (active_.size()>=limit_) return reject(UdpResolveStartError::full);
+            if (limit_>0 && active_.size()>=limit_) return reject(UdpResolveStartError::full);
             if (deadline<=now) return reject(UdpResolveStartError::expired);
             std::unique_ptr<BasicUdpResolveOperation<Lookup>> operation;
             try { operation=std::make_unique<BasicUdpResolveOperation<Lookup>>(dispatcher_,context_,cache_,std::move(pending),tcp_only,strategy,disable_cache,edns,std::move(hops),local_source_ ? local_source_->acquire() : nullptr,local_rotation_,reader_,extra_,std::move(alternate),cache_policy

@@ -62,7 +62,7 @@ export namespace config {
         ResponsePolicy response_policy = ResponsePolicy::standard;
         std::size_t input_window = 2 * 1024 * 1024, message_bytes = 1024 * 1024 + 64, hunk_bytes = 1024 * 1024;
         std::size_t output_bytes = 2 * 1024 * 1024, output_messages = 64, library_bytes = 4 * 1024 * 1024, max_sessions = 0;
-        std::optional<std::uint32_t> max_concurrent_streams{}; // unset => client: 0 (unbounded), server: 250; explicit 0 = unbounded
+        std::optional<std::uint32_t> max_concurrent_streams{}; // unset or 0 => unbounded (aligned with sing-box / gRPC-go)
         bool tcp_fast_open = false;
         std::uint32_t idle_timeout_ms = 0, ping_timeout_ms = 0;
         bool permit_without_stream = false;
@@ -74,7 +74,7 @@ export namespace config {
             std::uint16_t fallback_port = 0;
             std::vector<std::string> server_names;
             std::vector<std::array<std::uint8_t, 8>> short_ids;
-            std::uint64_t max_time_difference_seconds = 60;
+            std::uint64_t max_time_difference_seconds = 0;
             std::optional<std::string> fallback_resolver;
             std::optional<std::size_t> fallback_resolver_index;
         };
@@ -142,7 +142,7 @@ export namespace config {
         std::vector<PortRange> port_ranges;
         std::uint32_t hop_interval_ms = 0, hop_interval_max_ms = 0;
         std::optional<std::uint32_t> retry_burst, retry_rate_per_second;
-        std::string stateless_retry = "auto", congestion_control = "cubic";
+        std::string stateless_retry = "auto", congestion_control = "bbr";
         std::optional<std::size_t> max_sessions, max_streams_per_connection;
         std::optional<std::uint32_t> pool_idle_timeout_ms;
     };

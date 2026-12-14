@@ -18,6 +18,12 @@ export namespace socks5 {
     class UdpTunnelAuthorization {
         net::UdpAuthorization authorization_;
     public:
+        UdpTunnelAuthorization() = default;
+        ~UdpTunnelAuthorization() noexcept = default;
+        UdpTunnelAuthorization(UdpTunnelAuthorization const&) = default;
+        auto operator=(UdpTunnelAuthorization const&) -> UdpTunnelAuthorization& = default;
+        UdpTunnelAuthorization(UdpTunnelAuthorization&&) noexcept = default;
+        auto operator=(UdpTunnelAuthorization&&) noexcept -> UdpTunnelAuthorization& = default;
         [[nodiscard]] auto begin(UdpPeer peer) noexcept -> std::expected<std::uint64_t,Status> {
             auto result=authorization_.begin(udp_endpoint(peer));
             if (!result) return std::unexpected(udp_authorization_status(result.error()));

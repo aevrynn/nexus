@@ -100,12 +100,14 @@ export namespace vless::detail {
             auto groups=key_exchange==config::TlsKeyExchange::x25519_mlkem768_only ? std::span<std::uint16_t const>{hybrid_only} :
                 use_hybrid ? std::span<std::uint16_t const>{hybrid} : std::span<std::uint16_t const>{classical};
             constexpr std::array<std::string_view,1> h1{"http/1.1"};
-            std::array<std::string_view,16> custom_alpn_views{};
             auto custom_alpn=custom_alpn_view();
-            std::size_t custom_alpn_count=std::min(custom_alpn.size(),custom_alpn_views.size());
-            for (std::size_t i=0;i<custom_alpn_count;++i) custom_alpn_views[i]=custom_alpn[i];
+            std::vector<std::string_view> custom_alpn_views;
+            if (!custom_alpn.empty()) {
+                custom_alpn_views.reserve(custom_alpn.size());
+                for (auto const& proto:custom_alpn) custom_alpn_views.push_back(proto);
+            }
             auto alpn=!application_protocols.empty() ? application_protocols :
-                custom_alpn_count ? std::span<std::string_view const>(custom_alpn_views).first(custom_alpn_count) :
+                !custom_alpn_views.empty() ? std::span<std::string_view const>(custom_alpn_views) :
                 transport ? std::span<std::string_view const>(h1) : std::span<std::string_view const>{};
             auto ip=reality ? std::optional<platform::IpAddress>{} : platform::parse_ip_address(server_name);
             if (ech && (reality || ip)) return std::unexpected("VLESS ECH requires ordinary TLS with a DNS server-name");
@@ -174,12 +176,14 @@ export namespace vless::detail {
             auto groups=key_exchange==config::TlsKeyExchange::x25519_mlkem768_only ? std::span<std::uint16_t const>{hybrid_only} :
                 use_hybrid ? std::span<std::uint16_t const>{hybrid} : std::span<std::uint16_t const>{classical};
             constexpr std::array<std::string_view,1> h1{"http/1.1"};
-            std::array<std::string_view,16> custom_alpn_views{};
             auto custom_alpn=custom_alpn_view();
-            std::size_t custom_alpn_count=std::min(custom_alpn.size(),custom_alpn_views.size());
-            for (std::size_t i=0;i<custom_alpn_count;++i) custom_alpn_views[i]=custom_alpn[i];
+            std::vector<std::string_view> custom_alpn_views;
+            if (!custom_alpn.empty()) {
+                custom_alpn_views.reserve(custom_alpn.size());
+                for (auto const& proto:custom_alpn) custom_alpn_views.push_back(proto);
+            }
             auto alpn=!application_protocols.empty() ? application_protocols :
-                custom_alpn_count ? std::span<std::string_view const>(custom_alpn_views).first(custom_alpn_count) :
+                !custom_alpn_views.empty() ? std::span<std::string_view const>(custom_alpn_views) :
                 transport ? std::span<std::string_view const>(h1) : std::span<std::string_view const>{};
             // Reality authenticates its cover name through SNI. Only ordinary
             // PKI TLS can use a numeric address as the certificate identity.

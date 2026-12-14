@@ -117,18 +117,25 @@ export namespace wireguard::routing {
     // remain after deletion; old handles cannot reactivate or clear a reused
     // peer slot. Exact-prefix reassignment does not retain an old-owner stack.
     template<std::size_t PeerCapacity,std::size_t PrefixCapacity> class RouteTable {
-        static_assert(PeerCapacity>0 && PeerCapacity<=4096 && PrefixCapacity>0 && PrefixCapacity<=65536);
-        std::array<PeerGeneration,PeerCapacity> peers_{};
-        std::array<detail::V4Entry,PrefixCapacity> v4_{};
-        std::array<detail::V6Entry,PrefixCapacity> v6_{};
+        static_assert(PeerCapacity<=4096 && PrefixCapacity<=65536);
+        static constexpr bool kDynamicPeers=(PeerCapacity==0);
+        static constexpr bool kDynamicPrefixes=(PrefixCapacity==0);
+        using PeerStorage=std::conditional_t<kDynamicPeers,std::vector<PeerGeneration>,std::array<PeerGeneration,PeerCapacity ? PeerCapacity : 1>>;
+        using V4Storage=std::conditional_t<kDynamicPrefixes,std::vector<detail::V4Entry>,std::array<detail::V4Entry,PrefixCapacity ? PrefixCapacity : 1>>;
+        using V6Storage=std::conditional_t<kDynamicPrefixes,std::vector<detail::V6Entry>,std::array<detail::V6Entry,PrefixCapacity ? PrefixCapacity : 1>>;
+        PeerStorage peers_{};
+        V4Storage v4_{};
+        V6Storage v6_{};
         std::size_t v4_count_=0,v6_count_=0;
         auto erase_slot(std::uint16_t slot) noexcept -> void {
             std::size_t w4=0;
             for (std::size_t r=0;r<v4_count_;++r) if (v4_[r].slot!=slot) v4_[w4++]=v4_[r];
             v4_count_=w4;
+            if constexpr (kDynamicPrefixes) v4_.resize(v4_count_);
             std::size_t w6=0;
             for (std::size_t r=0;r<v6_count_;++r) if (v6_[r].slot!=slot) v6_[w6++]=v6_[r];
             v6_count_=w6;
+            if constexpr (kDynamicPrefixes) v6_.resize(v6_count_);
         }
     public:
         RouteTable()=default;
@@ -138,7 +145,15 @@ export namespace wireguard::routing {
         auto operator=(RouteTable&&) -> RouteTable& = delete;
         [[nodiscard]] auto valid(PeerHandle peer) const noexcept -> bool { return detail::valid(peers_,peer); }
         [[nodiscard]] auto activate(PeerHandle peer) noexcept -> std::expected<void,RouteError> {
-            if (peer.slot>=PeerCapacity || !peer.generation) return std::unexpected(RouteError::invalid_peer);
+            if (!peer.generation) return std::unexpected(RouteError::invalid_peer);
+            if constexpr (kDynamicPeers) {
+                if (peer.slot>=peers_.size()) {
+                    try { peers_.resize(static_cast<std::size_t>(peer.slot)+1); }
+                    catch (...) { return std::unexpected(RouteError::full); }
+                }
+            } else {
+                if (peer.slot>=PeerCapacity) return std::unexpected(RouteError::invalid_peer);
+            }
             auto& slot=peers_[peer.slot];
             if (peer.generation<slot.generation || (peer.generation==slot.generation && !slot.live)) return std::unexpected(RouteError::stale_peer);
             if (peer.generation==slot.generation) return {};
@@ -160,11 +175,18 @@ export namespace wireguard::routing {
                         v4_[i].slot=peer.slot; v4_[i].generation=peer.generation; return {};
                     }
                 }
-                if (v4_count_+v6_count_>=PrefixCapacity) return std::unexpected(RouteError::full);
-                for (std::size_t i=v4_count_;i>pos;--i) v4_[i]=v4_[i-1];
-                v4_[pos]=detail::V4Entry{peer.generation,net,detail::v4_mask(prefix.bits),peer.slot,prefix.bits};
-                ++v4_count_;
-                return {};
+                if constexpr (kDynamicPrefixes) {
+                    try { v4_.insert(v4_.begin()+static_cast<std::ptrdiff_t>(pos),detail::V4Entry{peer.generation,net,detail::v4_mask(prefix.bits),peer.slot,prefix.bits}); }
+                    catch (...) { return std::unexpected(RouteError::full); }
+                    ++v4_count_;
+                    return {};
+                } else {
+                    if (v4_count_+v6_count_>=PrefixCapacity) return std::unexpected(RouteError::full);
+                    for (std::size_t i=v4_count_;i>pos;--i) v4_[i]=v4_[i-1];
+                    v4_[pos]=detail::V4Entry{peer.generation,net,detail::v4_mask(prefix.bits),peer.slot,prefix.bits};
+                    ++v4_count_;
+                    return {};
+                }
             }
             auto const hi=detail::load_be64(std::span(prefix.address).first<8>());
             auto const lo=detail::load_be64(std::span(prefix.address).subspan<8,8>());
@@ -175,11 +197,18 @@ export namespace wireguard::routing {
                     v6_[i].slot=peer.slot; v6_[i].generation=peer.generation; return {};
                 }
             }
-            if (v4_count_+v6_count_>=PrefixCapacity) return std::unexpected(RouteError::full);
-            for (std::size_t i=v6_count_;i>pos;--i) v6_[i]=v6_[i-1];
-            v6_[pos]=detail::V6Entry{hi,lo,peer.generation,peer.slot,prefix.bits};
-            ++v6_count_;
-            return {};
+            if constexpr (kDynamicPrefixes) {
+                try { v6_.insert(v6_.begin()+static_cast<std::ptrdiff_t>(pos),detail::V6Entry{hi,lo,peer.generation,peer.slot,prefix.bits}); }
+                catch (...) { return std::unexpected(RouteError::full); }
+                ++v6_count_;
+                return {};
+            } else {
+                if (v4_count_+v6_count_>=PrefixCapacity) return std::unexpected(RouteError::full);
+                for (std::size_t i=v6_count_;i>pos;--i) v6_[i]=v6_[i-1];
+                v6_[pos]=detail::V6Entry{hi,lo,peer.generation,peer.slot,prefix.bits};
+                ++v6_count_;
+                return {};
+            }
         }
         [[nodiscard]] auto unassign(PeerHandle peer,Prefix const& prefix) noexcept -> std::expected<void,RouteError> {
             if (!valid(peer)) return std::unexpected(RouteError::stale_peer);
@@ -192,6 +221,7 @@ export namespace wireguard::routing {
                         if (v4_[i].peer()!=peer) return std::unexpected(RouteError::not_owner);
                         for (std::size_t j=i+1;j<v4_count_;++j) v4_[j-1]=v4_[j];
                         --v4_count_;
+                        if constexpr (kDynamicPrefixes) v4_.resize(v4_count_);
                         return {};
                     }
                 }
@@ -205,6 +235,7 @@ export namespace wireguard::routing {
                     if (v6_[i].peer()!=peer) return std::unexpected(RouteError::not_owner);
                     for (std::size_t j=i+1;j<v6_count_;++j) v6_[j-1]=v6_[j];
                     --v6_count_;
+                    if constexpr (kDynamicPrefixes) v6_.resize(v6_count_);
                     return {};
                 }
             }

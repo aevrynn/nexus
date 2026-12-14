@@ -1,20 +1,39 @@
 export module net.udp_authorization;
 export import net.udp_socket;
+import containers.flat_hash_set;
 import std;
 
 export namespace net {
     enum class UdpAuthorizationError { closed, busy, invalid_address, stale, exhausted };
     enum class UdpReplyAuthorization { accepted, pending, rejected };
-    // One stream and executor own this bounded table. A target is committed
-    // only after its complete send succeeds; a failed replacement keeps the old entry.
+    // One stream and executor own this dynamically unbounded authorization table.
+    // A target is committed only after its complete send succeeds.
     class UdpAuthorization {
-        struct Entry { UdpEndpoint peer{}; std::uint64_t last=0; };
-        std::array<Entry,64> entries_{};
-        std::size_t count_=0, pending_index_=0;
+        struct EndpointHash {
+            [[nodiscard]] auto operator()(UdpEndpoint const& peer) const noexcept -> std::size_t {
+                std::uint64_t h = (std::uint64_t{peer.family} << 16) | peer.port;
+                std::uint64_t lo = 0, hi = 0;
+                std::memcpy(&lo, peer.address.data(), 8);
+                std::memcpy(&hi, peer.address.data() + 8, 8);
+                auto mix = [](std::uint64_t x) noexcept {
+                    x ^= x >> 30; x *= 0xbf58476d1ce4e5b9ULL;
+                    x ^= x >> 27; x *= 0x94d049bb133111ebULL;
+                    return x ^ (x >> 31);
+                };
+                return static_cast<std::size_t>(mix(h ^ mix(lo) ^ (mix(hi) * 0x9e3779b97f4a7c15ULL)));
+            }
+        };
+        containers::FlatHashSet<UdpEndpoint, EndpointHash> entries_{};
         UdpEndpoint pending_peer_{};
         std::uint64_t serial_=0, pending_token_=0;
         bool closed_=false;
     public:
+        UdpAuthorization() = default;
+        ~UdpAuthorization() noexcept = default;
+        UdpAuthorization(UdpAuthorization const&) = default;
+        auto operator=(UdpAuthorization const&) -> UdpAuthorization& = default;
+        UdpAuthorization(UdpAuthorization&&) noexcept = default;
+        auto operator=(UdpAuthorization&&) noexcept -> UdpAuthorization& = default;
         [[nodiscard]] auto begin(UdpEndpoint peer) noexcept -> std::expected<std::uint64_t,UdpAuthorizationError> {
             if (closed_) return std::unexpected(UdpAuthorizationError::closed);
             if (pending_token_) return std::unexpected(UdpAuthorizationError::busy);
@@ -23,10 +42,6 @@ export namespace net {
                 (peer.family==4 && std::ranges::any_of(std::span(peer.address).subspan(4),[](auto b){return b!=0;})))
                 return std::unexpected(UdpAuthorizationError::invalid_address);
             if (serial_==std::numeric_limits<std::uint64_t>::max()) return std::unexpected(UdpAuthorizationError::exhausted);
-            auto end=entries_.begin()+count_;
-            auto found=std::find_if(entries_.begin(),end,[&](auto const& entry){return entry.peer==peer;});
-            if (found==end && count_==entries_.size()) found=std::min_element(entries_.begin(),end,[](auto const& a,auto const& b){return a.last<b.last;});
-            pending_index_=static_cast<std::size_t>(found-entries_.begin());
             pending_peer_=peer; pending_token_=++serial_;
             return pending_token_;
         }
@@ -34,20 +49,19 @@ export namespace net {
             if (closed_) return std::unexpected(UdpAuthorizationError::closed);
             if (!token || token!=pending_token_) return std::unexpected(UdpAuthorizationError::stale);
             if (success) {
-                entries_[pending_index_]={pending_peer_,token};
-                if (pending_index_==count_) ++count_;
+                try { (void)entries_.insert(pending_peer_); }
+                catch (...) { pending_token_=0; pending_peer_={}; return std::unexpected(UdpAuthorizationError::exhausted); }
             }
             pending_token_=0; pending_peer_={};
             return {};
         }
         [[nodiscard]] auto classify(UdpEndpoint peer) const noexcept -> UdpReplyAuthorization {
             if (closed_) return UdpReplyAuthorization::rejected;
-            if (std::find_if(entries_.begin(),entries_.begin()+count_,[&](auto const& entry){return entry.peer==peer;})!=entries_.begin()+count_)
-                return UdpReplyAuthorization::accepted;
+            if (entries_.contains(peer)) return UdpReplyAuthorization::accepted;
             if (pending_token_ && pending_peer_==peer) return UdpReplyAuthorization::pending;
             return UdpReplyAuthorization::rejected;
         }
         [[nodiscard]] auto accepts(UdpEndpoint peer) const noexcept -> bool { return classify(peer)==UdpReplyAuthorization::accepted; }
-        auto close() noexcept -> void { closed_=true; count_=0; pending_token_=0; }
+        auto close() noexcept -> void { closed_=true; entries_.clear(); pending_token_=0; }
     };
 }

@@ -53,17 +53,17 @@ export namespace dns_shared {
 
         template<class Routing>
         static auto policy(Routing const& routing, std::size_t selected) -> std::expected<Policy, Error> {
-            if (routing.servers.empty() || routing.servers.size() > 64 || selected >= routing.servers.size())
+            if (routing.servers.empty() || selected >= routing.servers.size())
                 return std::unexpected(Error::invalid);
             Policy result;
             result.strategy = static_cast<std::uint32_t>(routing.strategy);
             result.edns = routing.edns;
             result.disable_cache = routing.disable_cache;
             result.chain.reserve(routing.servers.size());
-            std::array<bool, 64> visited{};
+            std::vector<std::uint8_t> visited(routing.servers.size(), 0);
             for (;;) {
                 if (visited[selected]) return std::unexpected(Error::invalid);
-                visited[selected] = true;
+                visited[selected] = 1;
                 auto const& server = routing.servers[selected];
                 if (server.host.size() > 254) return std::unexpected(Error::invalid);
                 Hop hop{server.address, std::string(server.host), server.port, server.ipv6, server.tcp};

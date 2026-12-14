@@ -116,7 +116,7 @@ namespace relay {
             auto session_closed(h::UdpSessionHandle handle,std::uint32_t) noexcept -> void {if(auto* slot=owner.get(handle))slot->stop();}
         } observer{*this};
         Hysteria2Business& parent;quic::SessionHandle physical;ConnectionState& connection;net::UdpEndpoint source;
-        std::size_t user=0;std::array<std::unique_ptr<Slot>,16> slots;h::UdpReceiver<Observer,16,16> receiver{observer,true,idle,256*1024};
+        std::size_t user=0;std::vector<std::unique_ptr<Slot>> slots;h::UdpReceiver<Observer,0,64> receiver{observer,true,idle,256*1024};
         h::UdpTransmitter outgoing;capy::async_mutex writer;capy::async_event outgoing_changed;std::uint16_t packet_id=0;bool stopping=false;
         net::ProxyAddress last_v6_addr{};std::string last_v6_host;bool has_last_v6=false;
         static constexpr auto idle=std::chrono::minutes(5);
@@ -127,8 +127,9 @@ namespace relay {
         auto get(h::UdpSessionHandle handle) noexcept -> Slot* {if(handle.slot>=slots.size())return nullptr;auto* slot=slots[handle.slot].get();return slot && slot->handle==handle ? slot : nullptr;}
         auto reap() noexcept -> void {for(auto& slot:slots)if(slot && !slot->active){(void)receiver.release(slot->handle,Clock::now());slot.reset();}}
         auto create(h::UdpSessionHandle handle,std::uint32_t id) noexcept -> bool {
-            if(stopping || handle.slot>=slots.size() || slots[handle.slot])return false;
+            if(stopping || (handle.slot<slots.size() && slots[handle.slot]))return false;
             try {
+                if(handle.slot>=slots.size()) slots.resize(handle.slot+1);
                 auto lease=connection.try_acquire();if(!lease)return false;
                 auto slot=std::make_unique<Slot>(*this,handle,id,std::move(*lease));
                 if (user<parent.names.size() && !slot->session.admit_principal(parent.names[user],PrincipalResource::stream)) return false;

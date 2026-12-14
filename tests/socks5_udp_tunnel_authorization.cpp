@@ -13,7 +13,7 @@ int main() {
         auto n=a.begin(peer); if (!n || !a.finish(*n,true)) return 4;
     }
     token=a.begin(second); if (!token || a.classify(first)!=s::UdpTunnelReply::accepted || a.classify(second)!=s::UdpTunnelReply::pending || !a.finish(*token,false) || !a.accepts(first) || a.accepts(second)) return 5;
-    token=a.begin(second); if (!token || !a.finish(*token,true) || a.accepts(first) || !a.accepts(second)) return 6;
+    token=a.begin(second); if (!token || !a.finish(*token,true) || !a.accepts(first) || !a.accepts(second)) return 6;
     if (a.begin({1,{},53}).error()!=s::Status::invalid_address) return 7;
     token=a.begin(first); if (!token) return 8;
     a.close(); if (a.accepts(second) || a.finish(*token,true).error()!=s::Status::association_closed || a.begin(first).error()!=s::Status::association_closed) return 9;

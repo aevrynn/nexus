@@ -13,6 +13,7 @@ export namespace shadowsocks::detail {
         };
         std::span<relay::Server* const> listeners_;
         std::vector<Flow> flows_;
+        std::size_t capacity_=0;
         UdpDispatcher& dispatcher_;
         std::shared_ptr<relay::ShadowsocksDynamicUser> dynamic_user_;
 
@@ -24,13 +25,17 @@ export namespace shadowsocks::detail {
         auto admit(UdpSessionHandle handle, UdpPeer peer) noexcept -> void {
             auto* listener = peer.ingress < listeners_.size() ? listeners_[peer.ingress] : nullptr;
             if ((!listener && !dynamic_user_) || find(handle) != flows_.end()) return;
-            if (flows_.size() == flows_.capacity()) prune();
-            if (flows_.size() == flows_.capacity()) return;
+            if (capacity_ > 0 && flows_.size() >= capacity_) prune();
+            if (capacity_ > 0 && flows_.size() >= capacity_) return;
             relay::TrafficRegistration traffic;
             if (listener) traffic = listener->track_traffic(relay::TrafficProtocol::shadowsocks_udp,
                 relay::ConnectPath::datagrams, net::UdpEndpoint{peer.family, peer.address, peer.port}, 0, true);
+            try {
+                flows_.push_back({handle, std::move(traffic)});
+            } catch (...) {
+                return;
+            }
             if (dynamic_user_) dynamic_user_->udp_sessions.fetch_add(1, std::memory_order_relaxed);
-            flows_.push_back({handle, std::move(traffic)});
         }
         auto deliver(UdpSessionHandle handle, bool upstream, std::size_t bytes, bool is_proxy) noexcept -> void {
             auto flow = find(handle);
@@ -40,8 +45,8 @@ export namespace shadowsocks::detail {
     public:
         UdpListenerTraffic(UdpDispatcher& dispatcher, std::span<relay::Server* const> listeners, std::size_t capacity,
             std::shared_ptr<relay::ShadowsocksDynamicUser> dynamic_user = {})
-            : listeners_(listeners), dispatcher_(dispatcher), dynamic_user_(std::move(dynamic_user)) {
-            flows_.reserve(capacity);
+            : listeners_(listeners), capacity_(capacity), dispatcher_(dispatcher), dynamic_user_(std::move(dynamic_user)) {
+            flows_.reserve(std::min<std::size_t>(capacity ? capacity : 16, 64));
             dispatcher_.observe_traffic({this,
                 [](void* self, UdpSessionHandle handle, UdpPeer peer) noexcept {
                     static_cast<UdpListenerTraffic*>(self)->admit(handle, peer);

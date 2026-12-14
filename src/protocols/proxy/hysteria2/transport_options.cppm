@@ -21,7 +21,7 @@ export namespace hysteria2 {
         bool disable_path_mtu_discovery = false;
         std::size_t write_stream_data_thresh = 0;
         CongestionPolicy congestion;
-        CongestionControl cc = CongestionControl::cubic;
+        CongestionControl cc = CongestionControl::bbr;
         StatelessRetry stateless_retry = StatelessRetry::always;
         quic::ReceiveWindows receive_windows;
         std::vector<PortRange> port_ranges;

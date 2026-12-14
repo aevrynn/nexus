@@ -73,7 +73,7 @@ export namespace dns {
                 ttl=ttl ? std::min(*ttl,*negative) : *negative;
             }
             if (!ttl || !*ttl) return {};
-            return std::min(*ttl,std::uint32_t{600});
+            return *ttl;
         }
         static constexpr std::size_t max_capacity = std::numeric_limits<std::uint32_t>::max() / 2;
         static constexpr std::size_t default_byte_capacity = 64ull * 1024u * 1024u;

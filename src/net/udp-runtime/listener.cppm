@@ -125,8 +125,7 @@ export namespace shadowsocks::detail {
         auto validate_dns() -> bool {
             if (!dns_routing_) return true;
             auto& routing=*dns_routing_;
-            if (routing.servers.empty() || routing.servers.size()>64 || routing.rules.size()>65535 ||
-                routing.fallback>=routing.servers.size()) return false;
+            if (routing.servers.empty() || routing.fallback>=routing.servers.size()) return false;
             for (auto& server:routing.servers) {
                 auto const& ep=server.endpoint;
                 if ((!ep.port() && (!server.host.empty() || server.resolver || server.tcp_only)) ||

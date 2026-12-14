@@ -74,8 +74,7 @@ namespace shadowsocks {
         bool fresh=!found.has_value();
         std::uint32_t idx=0;
         if (fresh) {
-            if (max_targets_==0) return std::unexpected(failure(UdpRelayError::target_limit));
-            if (sockets_.size()>=max_sessions_) return std::unexpected(failure(UdpRelayError::session_limit));
+            if (max_sessions_>0 && sockets_.size()>=max_sessions_) return std::unexpected(failure(UdpRelayError::session_limit));
             idx=sockets_.emplace_back(key,binding_);
         } else {
             idx=*found;
@@ -84,7 +83,7 @@ namespace shadowsocks {
         auto& targets=entry.targets;
         auto pos=std::ranges::lower_bound(targets,target);
         bool const exists=pos!=targets.end() && *pos==target;
-        if (!exists && targets.size()>=max_targets_) return std::unexpected(failure(UdpRelayError::target_limit));
+        if (max_targets_>0 && !exists && targets.size()>=max_targets_) return std::unexpected(failure(UdpRelayError::target_limit));
         if (!exists) {
             try { pos=targets.insert(pos,target); }
             catch (...) { if (fresh) close(session); throw; }

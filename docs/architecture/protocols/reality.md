@@ -6,7 +6,7 @@ REALITY 客户端/服务端（含 `X25519MLKEM768`、后量子 `ML-DSA-65` 证�
 
 ## 身份与承载
 
-客户端需要经授权配置服务端公钥、server name、short ID 和允许的 ClientHello profile；服务端保管对应私钥（`private-key-file` 统一兼容 32 字节 Base64URL 与 64 位 Hex，与 `nexus generate reality-keypair` 及 `sing-box`/`Xray-core` 对齐）、允许的 `server-name` / `short-id` 列表（无硬编码条目上限，含空串 `""` short ID）及受控 fallback 目标。密钥来源、解析、轮换及生命周期须显式定义。Reality 是外层握手/传输能力，VLESS 用户 UUID 是另一层身份；两者都需验证，不能仅凭观察到合法 SNI 就把请求当已认证用户。
+客户端需要经授权配置服务端公钥、server name、short ID 和允许的 ClientHello profile；服务端保管对应私钥（`private-key-file` 统一兼容 32 字节 Base64URL 与 64 位 Hex，与 `nexus generate reality-keypair` 及 `sing-box`/`Xray-core` 对齐）、允许的 `server-name` / `short-id` 列表（无硬编码条目上限，含空串 `""` short ID）、时间偏差阈值（`max-time-difference-seconds` 默认 `0` 关闭，与 `sing-box`/`Xray-core` 对齐，可显式配置正秒数开启）及受控 fallback 目标。密钥来源、解析、轮换及生命周期须显式定义。Reality 是外层握手/传输能力，VLESS 用户 UUID 是另一层身份；两者都需验证，不能仅凭观察到合法 SNI 就把请求当已认证用户。
 
 REALITY 客户端在 TLS ClientHello 及 session ID 中组织认证信息，并利用密钥交换、HKDF 和 AEAD 流程实现隐蔽认证；客户端必须执行 REALITY 特定的服务端签名/证书认证，而非简单借用目标站的普通证书完成代理身份验证。具体字段、transcript、KDF、附加数据、时间窗口、证书处理与混合后量子密钥交换均按线规逐字节核查。
 

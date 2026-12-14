@@ -96,16 +96,13 @@ namespace shadowsocks {
         if (!fresh && entries_.at(*found).retired) return std::unexpected(UdpSessionError::missing);
         std::uint32_t idx=0;
         if (fresh) {
-            if (entries_.size()>=capacity_) return std::unexpected(UdpSessionError::full);
+            if (capacity_>0 && entries_.size()>=capacity_) return std::unexpected(UdpSessionError::full);
             if (generations_exhausted_) return std::unexpected(UdpSessionError::exhausted);
-            if (!known_client_ids_.contains(sid_key) && known_client_ids_.size()>=max_server_ids_)
-                return std::unexpected(UdpSessionError::full);
             std::shared_ptr<void> lease;
             if (scope.identity && scope.identity->acquire) {
                 lease=scope.identity->acquire(scope.identity->principal);
                 if (!lease) return std::unexpected(UdpSessionError::admission);
             }
-            known_client_ids_.insert(sid_key);
             idx=entries_.emplace_front(sid_key);
             auto& entry=entries_.at(idx);
             entry.principal_lease=std::move(lease);
@@ -142,7 +139,8 @@ namespace shadowsocks {
             else ++*next_server_id_;
             std::array<std::uint8_t,8> id{};
             for (std::size_t i=0;i<8;++i) id[i]=static_cast<std::uint8_t>(value>>(56-8*i));
-            if (id!=client && !known_client_ids_.contains(udp_detail::id_to_u64(id))) return id;
+            auto const id_key=udp_detail::id_to_u64(id);
+            if (id!=client && !entries_.find(id_key) && !issued_server_ids_.contains(id_key)) return id;
         }
         return std::unexpected(UdpSessionError::exhausted);
     }
@@ -158,7 +156,6 @@ namespace shadowsocks {
         if (!entry.peer.port) return std::unexpected(UdpSessionError::missing);
         if (!advance(now,wall)) return std::unexpected(UdpSessionError::time_reversed);
         if (!entry.server_id) {
-            if (issued_server_ids_.size()>=max_server_ids_) return std::unexpected(UdpSessionError::full);
             auto id=allocate_server_id(client);
             if (!id) return std::unexpected(id.error());
             entry.server_id=*id;
@@ -195,6 +192,7 @@ namespace shadowsocks {
             bool owns=!listener_generation || entry.listener_generation==*listener_generation;
             if (owns || entry.retired) {
                 if (owns) expired.push_back(udp_detail::u64_to_id(entries_.key_of(cur)));
+                if (entry.server_id) (void)issued_server_ids_.erase(udp_detail::id_to_u64(*entry.server_id));
                 entries_.erase(cur);
             }
             cur=prev;
