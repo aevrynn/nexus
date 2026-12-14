@@ -196,6 +196,11 @@ final class WorkspaceEdgeCaseTests: XCTestCase {
         XCTAssertTrue(macHost.findProcess)
         XCTAssertEqual(macHost.maxEmittedOutbounds, 2048)
 
+        // Explicit 0 (unbounded) must be preserved across JSON decode/encode.
+        let unboundedJSON = Data(#"{"schema_version":2,"platform":"desktop-macos","max_emitted_outbounds":0}"#.utf8)
+        let unboundedHost = try JSONDecoder().decode(AppleHostConfig.self, from: unboundedJSON)
+        XCTAssertEqual(unboundedHost.maxEmittedOutbounds, 0)
+
         // Unsupported host schema_version (1 or > 2) must throw.
         let v1Host = Data(#"{"schema_version":1,"platform":"ios"}"#.utf8)
         XCTAssertThrowsError(try JSONDecoder().decode(AppleHostConfig.self, from: v1Host))

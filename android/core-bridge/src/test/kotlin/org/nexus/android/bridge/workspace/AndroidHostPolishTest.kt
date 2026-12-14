@@ -155,15 +155,13 @@ class AndroidHostPolishTest {
         )
         assertEquals(upgraded.inbounds, checkpointOnly.inbounds)
 
-        // Zero-legacy per-inbound credential strictness: global lanUsername/lanPassword never migrates onto explicit inbounds[].
+        // Per-inbound credential strictness: toggling allowLan never attaches credentials onto unauthenticated inbounds.
         val toggledAllowLan = AndroidHostConfig.clearStaleInboundsOnEdit(
             upgraded,
             upgraded.copy(
                 android = upgraded.android.copy(
                     allowLan = true,
                     localListen = "0.0.0.0:10808",
-                    lanUsername = "legacy-global-user",
-                    lanPassword = "legacy-global-pass",
                 ),
             ),
         )
@@ -263,11 +261,84 @@ class AndroidHostPolishTest {
                 enableLocalProxy = true,
                 localListen = "[0::1]:10808",
                 allowLan = false,
-                lanUsername = "u",
-                lanPassword = "p",
             ),
         )
         val inb = JSONObject(nonCanonLoopCfg.toCoreJson()).getJSONArray("inbounds").getJSONObject(0)
         assertFalse("[0::1] loopback must not attach LAN creds when allowLan=false", inb.has("username"))
+
+        // P0 #2: maxEmittedOutbounds == 0 (unbounded) and >8192 preserved without clamping
+        val unbounded = AndroidHostConfig(common = HostCommonConfig(maxEmittedOutbounds = 0))
+        assertEquals(0, AndroidHostConfig.fromJson(unbounded.toJson()).common.maxEmittedOutbounds)
+        assertEquals(0, JSONObject(unbounded.toCoreJson()).getInt("max_emitted_outbounds"))
+        val large = AndroidHostConfig(common = HostCommonConfig(maxEmittedOutbounds = 16_384))
+        assertEquals(16_384, AndroidHostConfig.fromJson(large.toJson()).common.maxEmittedOutbounds)
+        assertEquals(0, AndroidHostConfig.fromJson("""{"schema_version":2,"max_emitted_outbounds":-5}""").common.maxEmittedOutbounds)
+    }
+
+    @Test
+    fun hostSecretsEnvelopeEncryptsAtRestAndMigratesLegacyPlaintext() {
+        val dir = Files.createTempDirectory("nexus-secrets-enc-").toFile()
+        try {
+            val keyGen = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }
+            val testKey = keyGen.generateKey()
+            val jvmAesGcmCipher = object : HostSecretCipher {
+                override fun encrypt(plaintext: ByteArray, aad: ByteArray): Pair<ByteArray, ByteArray> {
+                    val iv = ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }
+                    val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+                    c.init(javax.crypto.Cipher.ENCRYPT_MODE, testKey, javax.crypto.spec.GCMParameterSpec(128, iv))
+                    c.updateAAD(aad)
+                    return iv to c.doFinal(plaintext)
+                }
+
+                override fun decrypt(iv: ByteArray, ciphertext: ByteArray, aad: ByteArray): ByteArray? = runCatching {
+                    val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+                    c.init(javax.crypto.Cipher.DECRYPT_MODE, testKey, javax.crypto.spec.GCMParameterSpec(128, iv))
+                    c.updateAAD(aad)
+                    c.doFinal(ciphertext)
+                }.getOrNull()
+            }
+
+            val db = NexusClientDatabase.inMemory(File(dir, "client.db"))
+            val store = AndroidHostConfigStore(
+                file = File(dir, "host.json"),
+                db = db,
+                secretFile = File(dir, ".sync-secrets.json"),
+                secretCipher = jvmAesGcmCipher,
+            )
+            val cfg = AndroidHostConfig(
+                android = AndroidHostSection(webdavPassword = "dav-pw-secret", syncPassphrase = "e2ee-passphrase-secret"),
+                inbounds = listOf(HostInboundConfig(tag = "lan-in", type = "mixed", listen = "0.0.0.0:10808", allowLan = true, username = "u1", password = "inb-pw-secret")),
+            )
+            store.save(cfg)
+            val rawOnDisk = store.secretFile.readText(Charsets.UTF_8)
+            assertFalse("Plaintext webdav password must not appear on disk", rawOnDisk.contains("dav-pw-secret"))
+            assertFalse("Plaintext sync passphrase must not appear on disk", rawOnDisk.contains("e2ee-passphrase-secret"))
+            assertFalse("Plaintext inbound password must not appear on disk", rawOnDisk.contains("inb-pw-secret"))
+            val env = JSONObject(rawOnDisk)
+            assertEquals(AndroidHostConfigStore.ENVELOPE_FORMAT, env.getString("format"))
+            assertEquals(AndroidHostConfigStore.ENVELOPE_VERSION, env.getInt("version"))
+
+            val loaded = store.load()
+            assertEquals("dav-pw-secret", loaded.android.webdavPassword)
+            assertEquals("e2ee-passphrase-secret", loaded.android.syncPassphrase)
+            assertEquals("inb-pw-secret", loaded.inbounds[0].password)
+
+            // Legacy plaintext read compatibility
+            store.secretFile.writeText("""{"webdav_password":"legacy-dav","sync_passphrase":"legacy-pass","inbound_passwords":{"lan-in":"legacy-inb"}}""", Charsets.UTF_8)
+            val migrated = store.load()
+            assertEquals("legacy-dav", migrated.android.webdavPassword)
+            assertEquals("legacy-pass", migrated.android.syncPassphrase)
+            assertEquals("legacy-inb", migrated.inbounds[0].password)
+
+            // Tampered ciphertext fails closed cleanly
+            val tampered = JSONObject(rawOnDisk).put("ciphertext", java.util.Base64.getEncoder().encodeToString(ByteArray(32) { 0x5A }))
+            store.secretFile.writeText(tampered.toString(), Charsets.UTF_8)
+            val afterTamper = store.load()
+            assertEquals("", afterTamper.android.webdavPassword)
+            assertEquals("", afterTamper.android.syncPassphrase)
+            assertEquals("", afterTamper.inbounds[0].password)
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

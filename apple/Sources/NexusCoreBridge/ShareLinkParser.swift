@@ -42,6 +42,14 @@ public struct ParsedOutbound: Sendable, Equatable {
     public let httpVersion: String
     public let padding: Bool
     public let udp: Bool
+    public let tlsEnabled: Bool
+    public let obfsPassword: String
+    public let hy2Ports: String
+    public let hy2HopIntervalMs: Int
+    public let hy2UpMbps: Int
+    public let hy2DownMbps: Int
+    public let vlessEncryption: String
+    public let realityMldsa65Verify: String
 
     /// Converts a parsed share URI into a canonical `WorkspaceOutbound`.
     public func toWorkspaceOutbound(id: String, sortOrder: Int = 0) -> WorkspaceOutbound {
@@ -52,6 +60,12 @@ public struct ParsedOutbound: Sendable, Equatable {
             extra.snellMode = snellMode.isEmpty ? "default" : snellMode
             extra.snellObfs = obfs
             extra.snellObfsHost = obfsHost
+        } else if scheme == .hysteria2 {
+            extra.hy2Ports = hy2Ports
+            extra.hy2HopIntervalMs = hy2HopIntervalMs
+            extra.hy2UpMbps = hy2UpMbps
+            extra.hy2DownMbps = hy2DownMbps
+            extra.hy2SalamanderPassword = obfsPassword
         } else if scheme == .tuic {
             extra.tuicCongestionControl = congestionControl
             extra.tuicUdpOverStream = udpRelayMode.lowercased() == "quic" ? false : (udpRelayMode.lowercased() == "stream")
@@ -69,13 +83,15 @@ public struct ParsedOutbound: Sendable, Equatable {
             password: secret,
             method: method,
             flow: flow,
+            encryption: vlessEncryption,
             tls: WorkspaceTlsConfig(
-                enabled: !sni.isEmpty || !realityPublicKey.isEmpty,
-                sni: sni,
-                fingerprint: fingerprint,
-                certSha256: certPins,
-                realityPublicKey: realityPublicKey,
-                realityShortId: realityShortId
+                enabled: tlsEnabled,
+                sni: tlsEnabled ? sni : "",
+                fingerprint: tlsEnabled ? fingerprint : "",
+                certSha256: tlsEnabled ? certPins : [],
+                realityPublicKey: tlsEnabled ? realityPublicKey : "",
+                realityShortId: tlsEnabled ? realityShortId : "",
+                realityMldsa65Verify: tlsEnabled ? realityMldsa65Verify : ""
             ),
             transport: WorkspaceTransportConfig(
                 type: transport,
@@ -116,7 +132,7 @@ public enum ShareLinkError: Error, LocalizedError, Sendable {
 }
 
 /// Parses standard proxy share URIs (vless://, trojan://, anytls://, hy2://, tuic://, snell://, ss://, ssh://)
-/// and renders Nexus KDL 2.0 outbound blocks referencing private secret files (never inline credentials).
+/// and converts them into canonical Layer 1 `WorkspaceOutbound` models.
 public enum ShareLinkParser {
     public static func parse(_ rawURI: String) throws -> ParsedOutbound {
         let trimmed = rawURI.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -156,7 +172,7 @@ public enum ShareLinkParser {
             rest = String(rest[..<q])
             for pair in queryStr.split(separator: "&") {
                 if let eq = pair.firstIndex(of: "=") {
-                    let k = String(pair[..<eq]).removingPercentEncoding ?? String(pair[..<eq])
+                    let k = (String(pair[..<eq]).removingPercentEncoding ?? String(pair[..<eq])).lowercased()
                     let v = String(pair[pair.index(after: eq)...]).removingPercentEncoding ?? ""
                     query[k] = v
                 }
@@ -166,12 +182,19 @@ public enum ShareLinkParser {
         let userinfo: String
         let host: String
         let port: UInt16
+        var authorityHy2Ports = ""
         if let at = rest.lastIndex(of: "@") {
             let rawUser = String(rest[..<at])
             userinfo = rawUser.removingPercentEncoding ?? rawUser
             var hpSlice = rest[rest.index(after: at)...]
             if let slash = hpSlice.firstIndex(of: "/") { hpSlice = hpSlice[..<slash] }
-            (host, port) = try splitHostPort(String(hpSlice))
+            if scheme == .hysteria2, let parsedHy2 = parseHy2Authority(String(hpSlice)) {
+                host = parsedHy2.host
+                port = parsedHy2.port
+                authorityHy2Ports = parsedHy2.ports
+            } else {
+                (host, port) = try splitHostPort(String(hpSlice))
+            }
         } else if scheme == .httpConnect {
             userinfo = ""
             var hpSlice = rest[...]
@@ -199,14 +222,20 @@ public enum ShareLinkParser {
                   colon > decoded.startIndex,
                   decoded.index(after: colon) < decoded.endIndex
             else { throw ShareLinkError.invalidCredential }
+            let method = String(decoded[..<colon]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard WorkspaceNodeProtocol.supportedSs2022Methods.contains(method) else {
+                throw ShareLinkError.unsupportedVersion(method)
+            }
             return ParsedOutbound(
                 scheme: scheme, tag: tag, host: host, port: port,
                 secret: String(decoded[decoded.index(after: colon)...]), username: "",
-                method: String(decoded[..<colon]), sni: "", fingerprint: "", certificateSha256: "",
+                method: method, sni: "", fingerprint: "", certificateSha256: "",
                 flow: "", realityPublicKey: "", realityShortId: "",
                 transport: "", path: "", hostHeader: "", xhttpMode: "",
                 snellVersion: 0, snellMode: "", obfs: "", obfsHost: "", congestionControl: "", udpRelayMode: "",
-                privateKeyFile: "", protocolName: "", httpVersion: "", padding: false, udp: false
+                privateKeyFile: "", protocolName: "", httpVersion: "", padding: false, udp: false,
+                tlsEnabled: false, obfsPassword: "", hy2Ports: "", hy2HopIntervalMs: 0,
+                hy2UpMbps: 0, hy2DownMbps: 0, vlessEncryption: "", realityMldsa65Verify: ""
             )
         }
 
@@ -217,7 +246,7 @@ public enum ShareLinkParser {
             username = String(userinfo[..<colon])
             secret = String(userinfo[userinfo.index(after: colon)...])
             guard !username.isEmpty, !secret.isEmpty else { throw ShareLinkError.invalidCredential }
-        } else if scheme == .naive {
+        } else if scheme == .tuic || scheme == .naive {
             throw ShareLinkError.invalidCredential
         } else if scheme == .ssh || scheme == .httpConnect {
             if !userinfo.isEmpty {
@@ -240,18 +269,17 @@ public enum ShareLinkParser {
         default: rawTransport
         }
         let certPin = query["host-key-sha256"] ?? query["host_key_sha256"]
-            ?? query["certificate-sha256"] ?? query["pinSHA256"] ?? query["pcs"] ?? ""
+            ?? query["certificate-sha256"] ?? query["certificate_sha256"]
+            ?? query["pinsha256"] ?? query["pcs"] ?? ""
         let snellVer: Int
         if scheme == .snell {
-            let rawVer = query["version"] ?? query["v"] ?? ""
+            let rawVer = (query["version"] ?? query["v"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if rawVer == "6" {
                 snellVer = 6
-            } else if rawVer.isEmpty || rawVer == "5" {
-                snellVer = 5
             } else if rawVer == "4" {
                 snellVer = 4
             } else {
-                throw ShareLinkError.unsupportedVersion(rawVer)
+                throw ShareLinkError.unsupportedVersion(rawVer.isEmpty ? "5" : rawVer)
             }
         } else {
             snellVer = 0
@@ -272,17 +300,56 @@ public enum ShareLinkParser {
             else { httpVer = "auto" }
             enableUdp = (query["udp"] == "1" || query["udp"] == "true") && httpVer == "h3"
         }
+        let secParam = (query["security"] ?? "").lowercased()
+        let tlsFlag = (query["tls"] ?? "").lowercased()
+        let isTlsCapable = (scheme != .snell && scheme != .ssh && scheme != .shadowsocks)
+        let tlsEnabled: Bool
+        if !isTlsCapable {
+            tlsEnabled = false
+        } else if secParam == "none" {
+            tlsEnabled = false
+        } else if secParam == "tls" || secParam == "reality" || tlsFlag == "1" || tlsFlag == "true" || tlsFlag == "yes" {
+            tlsEnabled = true
+        } else {
+            tlsEnabled = true
+        }
+        let resolvedSni: String
+        if tlsEnabled {
+            resolvedSni = (query["sni"]?.isEmpty == false ? query["sni"]! : (query["peer"]?.isEmpty == false ? query["peer"]! : host))
+        } else {
+            resolvedSni = ""
+        }
+        let hy2Ports = scheme == .hysteria2
+            ? ((query["mport"]?.isEmpty == false ? query["mport"]! : (query["ports"]?.isEmpty == false ? query["ports"]! : authorityHy2Ports)))
+            : ""
+        let hy2HopIntervalMs: Int
+        if scheme == .hysteria2 {
+            if let msStr = query["hop-interval-ms"] ?? query["hop_interval_ms"], let ms = Int(msStr), ms > 0 {
+                hy2HopIntervalMs = ms
+            } else if let secStr = query["hop-interval"] ?? query["hop_interval"], let sec = Int(secStr), sec > 0 {
+                hy2HopIntervalMs = min(sec * 1000, 86_400_000)
+            } else {
+                hy2HopIntervalMs = 0
+            }
+        } else {
+            hy2HopIntervalMs = 0
+        }
+        let hy2Up = scheme == .hysteria2 ? (Int(query["upmbps"] ?? query["up"] ?? "") ?? 0) : 0
+        let hy2Down = scheme == .hysteria2 ? (Int(query["downmbps"] ?? query["down"] ?? "") ?? 0) : 0
+        let rawEnc = (query["encryption"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let vlessEnc = (scheme == .vless && !rawEnc.isEmpty && rawEnc.lowercased() != "none") ? rawEnc : ""
+        let pqv = query["pqv"] ?? query["mldsa65verify"] ?? query["mldsa65-verify"] ?? ""
         return ParsedOutbound(
             scheme: scheme, tag: tag, host: host, port: port,
             secret: secret, username: username, method: cipher,
-            sni: (query["sni"]?.isEmpty == false ? query["sni"]! : (query["peer"] ?? host)),
+            sni: resolvedSni,
             fingerprint: query["fp"] ?? "",
             certificateSha256: certPin,
             flow: query["flow"] ?? "",
             realityPublicKey: query["pbk"] ?? "",
             realityShortId: query["sid"] ?? "",
             transport: transport,
-            path: query["path"] ?? query["serviceName"] ?? query["service-name"] ?? "",
+            path: query["path"] ?? query["servicename"] ?? query["service-name"] ?? "",
             hostHeader: query["host"] ?? query["authority"] ?? "",
             xhttpMode: scheme == .snell ? "" : (query["mode"] ?? ""),
             snellVersion: scheme == .snell ? snellVer : 0,
@@ -295,8 +362,35 @@ public enum ShareLinkParser {
             protocolName: naiveProto,
             httpVersion: httpVer,
             padding: paddingEnabled,
-            udp: enableUdp
+            udp: enableUdp,
+            tlsEnabled: tlsEnabled,
+            obfsPassword: query["obfs-password"] ?? "",
+            hy2Ports: hy2Ports,
+            hy2HopIntervalMs: hy2HopIntervalMs,
+            hy2UpMbps: max(0, hy2Up),
+            hy2DownMbps: max(0, hy2Down),
+            vlessEncryption: vlessEnc,
+            realityMldsa65Verify: pqv
         )
+    }
+
+    private static func parseHy2Authority(_ hp: String) -> (host: String, port: UInt16, ports: String)? {
+        let rbr = hp.lastIndex(of: "]")
+        guard let colon = hp.lastIndex(of: ":"), rbr == nil || colon > rbr! else {
+            let trimmed = (hp.hasPrefix("[") && hp.hasSuffix("]") && hp.count > 2)
+                ? String(hp.dropFirst().dropLast()) : hp
+            guard !trimmed.isEmpty else { return nil }
+            return (trimmed, 443, "")
+        }
+        let portPart = String(hp[hp.index(after: colon)...])
+        guard portPart.contains("-") || portPart.contains(",") else { return nil }
+        var hostPart = String(hp[..<colon])
+        if hostPart.hasPrefix("[") && hostPart.hasSuffix("]") && hostPart.count > 2 {
+            hostPart = String(hostPart.dropFirst().dropLast())
+        }
+        let firstTok = portPart.split(whereSeparator: { $0 == "-" || $0 == "," }).first.map(String.init) ?? ""
+        guard !hostPart.isEmpty, let firstPort = UInt16(firstTok), firstPort > 0 else { return nil }
+        return (hostPart, firstPort, portPart)
     }
 
     private static func splitHostPort(_ hp: String) throws -> (String, UInt16) {

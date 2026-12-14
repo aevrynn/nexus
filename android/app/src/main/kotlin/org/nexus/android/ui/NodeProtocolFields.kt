@@ -51,7 +51,7 @@ internal val ALL_NEXUS_PROTOCOLS = listOf(
     "masque" to "MASQUE",
 )
 
-private val SS_METHODS = listOf(
+internal val SS_METHODS = listOf(
     "2022-blake3-aes-128-gcm",
     "2022-blake3-aes-256-gcm",
     "2022-blake3-chacha20-poly1305",
@@ -96,7 +96,8 @@ internal fun NodeProtocolFields(
                 }
                 val nextServer = if (key == "tor" && node.server.isBlank()) "127.0.0.1" else node.server
                 val nextPort = if (node.port <= 0 || key == "tor" || key == "wireguard" || key == "openvpn-client") defaultPort else node.port
-                onChange(node.copy(protocol = key, server = nextServer, port = nextPort))
+                val nextMethod = if (key == "shadowsocks" && node.method.isBlank()) SS_METHODS.first() else node.method
+                onChange(node.copy(protocol = key, server = nextServer, port = nextPort, method = nextMethod))
             }
         }
     }

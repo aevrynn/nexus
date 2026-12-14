@@ -169,7 +169,20 @@ final class NexusAppModel {
 
     init(embeddedCoreHooks: EmbeddedCoreHooks? = nil) {
         let bootstrapDir = AppleStoragePaths.bootstrapConfigDirectory()
-        let loadedOverrides = AppleStoragePaths.loadOverrides(from: bootstrapDir)
+        let rawOverrides = AppleStoragePaths.loadOverrides(from: bootstrapDir)
+        let defaultPaths = AppleStoragePaths.resolve(overrides: ApplePathOverrides())
+        let loadedOverrides: ApplePathOverrides
+        if (try? AppleStoragePaths.validateOverrides(
+            rawOverrides,
+            platform: defaultPaths.platform,
+            isSandboxed: defaultPaths.isSandboxed,
+            privilegedTunActive: true,
+            defaultPaths: defaultPaths
+        )) != nil {
+            loadedOverrides = rawOverrides
+        } else {
+            loadedOverrides = ApplePathOverrides()
+        }
         let paths = AppleStoragePaths.resolve(overrides: loadedOverrides)
         let defaultURL = URL(string: "http://127.0.0.1:9090")!
         let vault = WorkspaceSecretVault.live(

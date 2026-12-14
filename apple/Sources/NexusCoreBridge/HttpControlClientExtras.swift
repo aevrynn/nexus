@@ -1,7 +1,7 @@
 import Foundation
 
 /// Extended Control API endpoints (`/v1/rules`, `/v1/dns/query`, `/v1/cache/fakeip/flush`,
-/// `/v1/outbounds/{tag}/probe`, `/v1/mode`, `/v1/health`, `/v1/reload`, `/v1/events`) and SSE streaming.
+/// `/v1/outbounds/{tag}/probe`, `/v1/mode`, `/v1/health`, `/v1/reload`, `/v1/events`) and WebSocket streaming.
 extension HttpControlClient {
     public func fetchRules() async throws -> [RuleMetric] {
         try Self.decodeRules(try await send(method: "GET", path: "/v1/rules"))

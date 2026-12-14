@@ -144,6 +144,7 @@ class MainActivity : ComponentActivity() {
             unixSocketPath = socketPaths.controlSocket.absolutePath,
             httpBaseUrlProvider = { controlHttpBaseUrl },
             bearerTokenProvider = { tokenReader.read() },
+            onTokenInvalidated = { tokenReader.invalidate() },
         )
         wsClient = controlClient.createWsClient()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -353,7 +354,7 @@ class MainActivity : ComponentActivity() {
                     },
                     onImportRawConfig = { raw ->
                         val (next, msg) = workspaceCoordinator.saveRawConfig(
-                            RawConfigItem(id = "", name = "原始配置", kdl = raw),
+                            RawConfigItem(id = "", name = "原始配置", untrusted = true, kdl = raw),
                             isEdit = false,
                             running = running,
                         )

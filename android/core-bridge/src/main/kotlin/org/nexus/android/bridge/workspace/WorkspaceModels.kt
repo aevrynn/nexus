@@ -181,7 +181,7 @@ data class SimpleDnsConfig(
     val blockAaaa: Boolean = false,
     val blockSvcbHttps: Boolean = false,
     val serveStaleSeconds: Int = 0,
-    val useSystemHosts: Boolean = true,
+    val useSystemHosts: Boolean = false,
     val hosts: Map<String, String> = emptyMap(),
     val strategy: String = "prefer_ipv4",
 )
@@ -400,6 +400,8 @@ object WorkspaceDefaults {
             password = parsed.secret,
             method = parsed.method,
             flow = parsed.flow,
+            encryption = parsed.vlessEncryption,
+            packetEncoding = if (parsed.scheme.kdlType == "shadowsocks" && parsed.udp) "v2" else "",
             tls = NodeTlsConfig(
                 enabled = parsed.scheme.kdlType != "tor" && (
                     parsed.sni.isNotEmpty() || parsed.realityPublicKey.isNotEmpty() ||
@@ -412,6 +414,7 @@ object WorkspaceDefaults {
                 certSha256 = listOfNotNull(parsed.certificateSha256.takeIf { it.isNotEmpty() }),
                 realityPublicKey = parsed.realityPublicKey,
                 realityShortId = parsed.realityShortId,
+                realityMldsa65Verify = parsed.realityMldsa65Verify,
             ),
             transport = NodeTransportConfig(
                 type = NodeTransportConfig.normalizeType(parsed.transport),
@@ -422,9 +425,21 @@ object WorkspaceDefaults {
                 xhttpMode = parsed.xhttpMode,
             ),
             extra = NodeExtraConfig(
+                hy2Ports = parsed.hy2Ports,
+                hy2HopIntervalMs = parsed.hy2HopIntervalMs,
+                hy2UpMbps = parsed.hy2UpMbps,
+                hy2DownMbps = parsed.hy2DownMbps,
+                hy2SalamanderPassword = if (parsed.obfs.equals("salamander", ignoreCase = true)) {
+                    parsed.obfsPassword
+                } else {
+                    ""
+                },
                 tuicCongestionControl = parsed.congestionControl,
                 tuicUdpOverStream = parsed.udpRelayMode.equals("quic", ignoreCase = true),
                 naiveProtocol = parsed.protocolName,
+                naivePadding = if (parsed.scheme.kdlType == "naive") parsed.padding else true,
+                httpVersion = if (parsed.scheme.kdlType == "http-connect") parsed.httpVersion else "",
+                httpUdp = if (parsed.scheme.kdlType == "http-connect") parsed.udp else false,
                 snellVersion = parsed.snellVersion,
                 snellMode = parsed.snellMode,
                 snellObfs = parsed.obfs,

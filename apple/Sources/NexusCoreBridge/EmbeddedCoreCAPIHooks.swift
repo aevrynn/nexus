@@ -29,6 +29,32 @@ private final class RegisteredEmbeddedHooksBox: @unchecked Sendable {
     }
 }
 
+private final class TunBridgeCallbackBox: @unchecked Sendable {
+    static let shared = TunBridgeCallbackBox()
+    private let lock = NSLock()
+    private var handler: (@Sendable (Data) -> Void)?
+
+    func set(_ value: (@Sendable (Data) -> Void)?) {
+        lock.lock()
+        handler = value
+        lock.unlock()
+    }
+
+    func dispatch(_ packet: Data) {
+        lock.lock()
+        let fn = handler
+        lock.unlock()
+        fn?(packet)
+    }
+}
+
+private let tunBridgeOutboundTrampoline: @convention(c) (
+    UnsafePointer<UInt8>?, Int, UnsafeMutableRawPointer?
+) -> Void = { ptr, len, _ in
+    guard let ptr, len > 0 else { return }
+    TunBridgeCallbackBox.shared.dispatch(Data(bytes: ptr, count: len))
+}
+
 #if canImport(NexusCoreC)
 private func cFuncPtr<T>(_ fn: T) -> UnsafeMutableRawPointer {
     unsafeBitCast(fn, to: UnsafeMutableRawPointer.self)
@@ -176,6 +202,9 @@ public extension EmbeddedCoreHooks {
         typealias CheckConfigFn = @convention(c) (UnsafePointer<CChar>?) -> Int32
         typealias VoidFn = @convention(c) () -> Void
         typealias IsRunningFn = @convention(c) () -> Int32
+        typealias PacketOutputFn = @convention(c) (UnsafePointer<UInt8>?, Int, UnsafeMutableRawPointer?) -> Void
+        typealias TunBridgeEnableFn = @convention(c) (Int32, UInt16, PacketOutputFn?, UnsafeMutableRawPointer?) -> Int32
+        typealias TunBridgeInjectFn = @convention(c) (UnsafePointer<UInt8>?, Int) -> Int32
         typealias RuntimeInfoFn = @convention(c) (UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?) -> Int32
         typealias ComposeWorkspaceFn = @convention(c) (
             UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?,
@@ -218,12 +247,13 @@ public extension EmbeddedCoreHooks {
             runArgs: { args in
                 guard let sym = symbolResolver("nexus_core_run_args") else { return -1 }
                 let fn = unsafeBitCast(sym, to: RunArgsFn.self)
-                let duped: [UnsafeMutablePointer<CChar>?] = args.map { str in
+                var duped: [UnsafeMutablePointer<CChar>?] = args.map { str in
                     let utf8 = Array(str.utf8CString)
                     let buf = UnsafeMutablePointer<CChar>.allocate(capacity: utf8.count)
                     buf.initialize(from: utf8, count: utf8.count)
                     return buf
                 }
+                duped.append(nil)
                 defer {
                     for p in duped { p?.deallocate() }
                 }
@@ -341,11 +371,15 @@ public extension EmbeddedCoreHooks {
                     return (-1, "", "Embedded symbol unavailable: nexus_core_workspace_seal_sync_v2")
                 }
                 let fn = unsafeBitCast(sym, to: FourStrSizedFn.self)
+                let initialCap = min(8 * 1024 * 1024, max(64 * 1024, wsJSON.utf8.count * 2 + 4096))
                 return wsJSON.withCString { wsPtr in
                     passphrase.withCString { passPtr in
                         deviceLabel.withCString { lblPtr in
                             secretsDir.withCString { secPtr in
-                                Self.callSizedCAPI(symbolName: "nexus_core_workspace_seal_sync_v2") { outB, outC, outL, errB, errC in
+                                Self.callSizedCAPI(
+                                    symbolName: "nexus_core_workspace_seal_sync_v2",
+                                    initialCapacity: initialCap
+                                ) { outB, outC, outL, errB, errC in
                                     fn(wsPtr, passPtr, lblPtr, secPtr, outB, outC, outL, errB, errC)
                                 }
                             }
@@ -371,22 +405,49 @@ public extension EmbeddedCoreHooks {
             runtimeInfoJSON: {
                 guard let sym = symbolResolver("nexus_core_runtime_info_json") else { return nil }
                 let fn = unsafeBitCast(sym, to: RuntimeInfoFn.self)
-                var needed: Int = 0
-                let rc1 = fn(nil, 0, &needed)
-                guard rc1 == -4, needed > 0, needed < 4 * 1024 * 1024 else { return nil }
-                var outBuf = [CChar](repeating: 0, count: needed + 1)
-                var actual = needed
-                let rc2 = outBuf.withUnsafeMutableBufferPointer { ptr in
-                    fn(ptr.baseAddress, ptr.count, &actual)
+                var cap = 4096
+                for _ in 0..<3 {
+                    var outBuf = [CChar](repeating: 0, count: cap)
+                    var actual: Int = 0
+                    let rc = outBuf.withUnsafeMutableBufferPointer { ptr in
+                        fn(ptr.baseAddress, ptr.count, &actual)
+                    }
+                    if rc == 0 {
+                        return Self.decodeCString(outBuf, maxBytes: actual)
+                    }
+                    guard rc == -4, actual > 0, actual < 4 * 1024 * 1024 else { return nil }
+                    cap = actual + 64
                 }
-                guard rc2 == 0 else { return nil }
-                return Self.decodeCString(outBuf, maxBytes: actual)
+                return nil
+            },
+            enableTunBridge: { enabled, mtu, onOutbound in
+                guard let sym = symbolResolver("nexus_core_tun_bridge_enable") else { return -1 }
+                let fn = unsafeBitCast(sym, to: TunBridgeEnableFn.self)
+                if enabled {
+                    TunBridgeCallbackBox.shared.set(onOutbound)
+                    let cb: PacketOutputFn? = onOutbound != nil ? tunBridgeOutboundTrampoline : nil
+                    let rc = fn(1, mtu, cb, nil)
+                    if rc != 0 { TunBridgeCallbackBox.shared.set(nil) }
+                    return rc
+                }
+                let rc = fn(0, 0, nil, nil)
+                TunBridgeCallbackBox.shared.set(nil)
+                return rc
+            },
+            injectTunPacket: { packet in
+                guard !packet.isEmpty, let sym = symbolResolver("nexus_core_tun_bridge_inject") else { return -1 }
+                let fn = unsafeBitCast(sym, to: TunBridgeInjectFn.self)
+                return packet.withUnsafeBytes { raw in
+                    guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return -1 }
+                    return fn(base, packet.count)
+                }
             }
         )
     }
 
     private static func callSizedCAPI(
         symbolName: String,
+        initialCapacity: Int = 0,
         _ invoke: (
             _ outBuf: UnsafeMutablePointer<CChar>?,
             _ outCap: Int,
@@ -395,26 +456,36 @@ public extension EmbeddedCoreHooks {
             _ errCap: Int
         ) -> Int32
     ) -> (code: Int32, resultJSON: String, errorMessage: String) {
-        var needed: Int = 0
-        var errBuf = [CChar](repeating: 0, count: 1024)
-        let rc1 = errBuf.withUnsafeMutableBufferPointer { errPtr in
-            invoke(nil, 0, &needed, errPtr.baseAddress!, errPtr.count)
-        }
-        if rc1 == -4 {
-            guard needed >= 0, needed < 32 * 1024 * 1024 else {
+        let maxCap = 32 * 1024 * 1024
+        var cap = max(0, min(initialCapacity, maxCap))
+        for _ in 0..<4 {
+            var needed: Int = 0
+            var errBuf = [CChar](repeating: 0, count: 1024)
+            let rc: Int32
+            let output: String
+            if cap == 0 {
+                rc = errBuf.withUnsafeMutableBufferPointer { errPtr in
+                    invoke(nil, 0, &needed, errPtr.baseAddress!, errPtr.count)
+                }
+                output = ""
+            } else {
+                var outBuf = [CChar](repeating: 0, count: cap)
+                rc = outBuf.withUnsafeMutableBufferPointer { outPtr in
+                    errBuf.withUnsafeMutableBufferPointer { errPtr in
+                        invoke(outPtr.baseAddress, outPtr.count, &needed, errPtr.baseAddress!, errPtr.count)
+                    }
+                }
+                output = rc == -4 ? "" : decodeCString(outBuf, maxBytes: needed)
+            }
+            if rc != -4 {
+                return (rc, output, decodeCString(errBuf))
+            }
+            guard needed >= 0, needed < maxCap else {
                 return (-1, "", "Invalid buffer size from \(symbolName): \(needed)")
             }
-            var outBuf = [CChar](repeating: 0, count: needed + 1)
-            errBuf = [CChar](repeating: 0, count: 1024)
-            var actual = needed
-            let rc2 = outBuf.withUnsafeMutableBufferPointer { outPtr in
-                errBuf.withUnsafeMutableBufferPointer { errPtr in
-                    invoke(outPtr.baseAddress, outPtr.count, &actual, errPtr.baseAddress!, errPtr.count)
-                }
-            }
-            return (rc2, decodeCString(outBuf, maxBytes: actual), decodeCString(errBuf))
+            cap = min(maxCap, max(cap + 64, needed + 64))
         }
-        return (rc1, "", decodeCString(errBuf))
+        return (-4, "", "Buffer sizing retries exhausted for \(symbolName)")
     }
 
     private static func decodeCString(_ buf: [CChar], maxBytes: Int? = nil) -> String {

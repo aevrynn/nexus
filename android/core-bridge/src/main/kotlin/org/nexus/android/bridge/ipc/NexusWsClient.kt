@@ -45,6 +45,7 @@ class NexusWsClient(
     private val connectTimeoutMs: Int = 3_000,
     private val readTimeoutMs: Int = DEFAULT_WS_READ_TIMEOUT_MS,
     private val maxFrameBytes: Int = MAX_FRAME_BYTES,
+    private val onTokenInvalidated: (() -> Unit)? = null,
 ) {
     private val random = SecureRandom()
 
@@ -171,6 +172,7 @@ class NexusWsClient(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (rej: WsUpgradeRejectedException) {
+                if (rej.statusCode == 401) onTokenInvalidated?.invoke()
                 throw rej
             } catch (tooBig: WsFrameTooLargeException) {
                 if (!reconnect) throw tooBig

@@ -54,6 +54,8 @@ extension NexusAppModel {
         cfg.timeoutIntervalForRequest = 15
         cfg.timeoutIntervalForResource = 25
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        let customHeaderNames = Set(resolvedSub.requestHeaders.keys.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        let redirectDelegate = SubscriptionRedirectDelegate(initialURL: url, customHeaderNames: customHeaderNames)
         let urlSession = URLSession(configuration: cfg)
         defer { urlSession.finishTasksAndInvalidate() }
 
@@ -71,7 +73,7 @@ extension NexusAppModel {
         let data: Data
         let httpResponse: HTTPURLResponse
         do {
-            let (respData, resp) = try await urlSession.data(for: request)
+            let (byteStream, resp) = try await urlSession.bytes(for: request, delegate: redirectDelegate)
             guard let http = resp as? HTTPURLResponse else {
                 actionErrorMessage = "订阅响应无效"
                 return
@@ -80,11 +82,20 @@ extension NexusAppModel {
                 actionErrorMessage = "订阅更新失败（HTTP \(http.statusCode)）"
                 return
             }
-            guard respData.count <= Self.maxSubscriptionPayloadBytes else {
+            if http.expectedContentLength > Int64(Self.maxSubscriptionPayloadBytes) {
                 actionErrorMessage = "订阅内容超过大小上限"
                 return
             }
-            data = respData
+            var buffer = Data()
+            buffer.reserveCapacity(min(Self.maxSubscriptionPayloadBytes, 64 * 1024))
+            for try await byte in byteStream {
+                buffer.append(byte)
+                if buffer.count > Self.maxSubscriptionPayloadBytes {
+                    actionErrorMessage = "订阅内容超过大小上限"
+                    return
+                }
+            }
+            data = buffer
             httpResponse = http
         } catch {
             actionErrorMessage = "拉取订阅失败：\(NexusDisplayCopy.friendlyErrorMessage(error))"
@@ -110,6 +121,10 @@ extension NexusAppModel {
             )
             updatedDoc = try WorkspaceDocument.decodeCanonicalJSON(refreshRes.workspaceJSON)
         } catch WorkspaceBridgeError.hookUnavailable {
+            guard existingSub.kind == .nodeList else {
+                actionErrorMessage = "完整配置订阅更新需要可用的 Core 解析能力"
+                return
+            }
             updatedDoc = fallbackRefreshSubscriptionNodes(
                 workspace: workspace,
                 subscription: existingSub,
@@ -287,6 +302,65 @@ extension NexusAppModel {
             lastProbeBanner = "测速失败 · \(title)"
         }
         await refreshGroupsAndMetrics()
+    }
+}
+
+private final class SubscriptionRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let initialScheme: String
+    private let initialHost: String
+    private let initialPort: Int?
+    private let initialIsLoopback: Bool
+    private let customHeaderNames: Set<String>
+
+    init(initialURL: URL, customHeaderNames: Set<String>) {
+        self.initialScheme = (initialURL.scheme ?? "").lowercased()
+        self.initialHost = (initialURL.host ?? "").lowercased()
+        self.initialPort = initialURL.port
+        self.initialIsLoopback = AppleHostInboundValidation.isLoopbackHost(initialURL.host ?? "")
+        self.customHeaderNames = customHeaderNames
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        guard let nextURL = request.url,
+              let nextScheme = nextURL.scheme?.lowercased(),
+              nextScheme == "https" || nextScheme == "http"
+        else {
+            completionHandler(nil)
+            return
+        }
+        // Reject HTTPS -> HTTP scheme downgrades and external -> loopback redirects.
+        if initialScheme == "https" && nextScheme != "https" {
+            completionHandler(nil)
+            return
+        }
+        let nextHost = (nextURL.host ?? "").lowercased()
+        if !initialIsLoopback && AppleHostInboundValidation.isLoopbackHost(nextHost) {
+            completionHandler(nil)
+            return
+        }
+        let sameOrigin = nextScheme == initialScheme && nextHost == initialHost && nextURL.port == initialPort
+        if sameOrigin {
+            completionHandler(request)
+            return
+        }
+        var sanitized = request
+        if let headers = sanitized.allHTTPHeaderFields {
+            for key in headers.keys {
+                let lower = key.lowercased()
+                if lower == "authorization" || lower == "proxy-authorization" || lower == "cookie"
+                    || customHeaderNames.contains(lower)
+                    || WorkspaceSecretVault.isSensitiveHeaderName(lower) {
+                    sanitized.setValue(nil, forHTTPHeaderField: key)
+                }
+            }
+        }
+        completionHandler(sanitized)
     }
 }
 #endif

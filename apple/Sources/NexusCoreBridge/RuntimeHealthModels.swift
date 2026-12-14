@@ -129,7 +129,7 @@ public struct ReloadOperationResult: Sendable, Equatable, Codable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case state, detail, error
+        case id, state, detail, reason, error
         case operationId = "operation_id"
         case restartRequired = "restart_required"
         case restartReasons = "restart_reasons"
@@ -186,9 +186,12 @@ public struct ReloadOperationResult: Sendable, Equatable, Codable {
             self.state = "succeeded"
         }
         self.operationId = try c.decodeIfPresent(UInt64.self, forKey: .operationId)
+            ?? (try c.decodeIfPresent(UInt64.self, forKey: .id))
         self.restartRequired = restartReq
         self.restartReasons = reasons
-        let rawDetail = try c.decodeIfPresent(String.self, forKey: .detail) ?? ""
+        let rawDetail = try c.decodeIfPresent(String.self, forKey: .detail)
+            ?? (try c.decodeIfPresent(String.self, forKey: .reason))
+            ?? ""
         self.detail = rawDetail.isEmpty ? (nestedErr?.message ?? "") : rawDetail
         self.errorCode = errCode
     }

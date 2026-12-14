@@ -1,6 +1,7 @@
 package org.nexus.android.bridge.core
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -23,15 +24,26 @@ class CoreProcessSupervisor(
 
     fun binaryFile(): File = File(nativeLibDirOverride?.absolutePath ?: context.applicationInfo.nativeLibraryDir, "libnexus.so")
 
+    fun hasExecutableBinary(): Boolean = runCatching {
+        val bin = binaryFile()
+        bin.isFile && bin.canExecute()
+    }.getOrDefault(false)
+
     fun isRunning(): Boolean = process?.isAlive == true
 
     private fun verifyCoreBinary(bin: File): CoreValidationResult? {
         if (!bin.isFile || !bin.canExecute()) {
             return CoreValidationResult(false, "Missing executable core binary: ${bin.absolutePath}")
         }
+        val isDebuggable = runCatching {
+            (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        }.getOrDefault(false)
         val expectedSha = try {
             context.assets.open(SHA256_ASSET_NAME).bufferedReader(Charsets.UTF_8).use { it.readText() }
         } catch (_: FileNotFoundException) {
+            if (!isDebuggable && nativeLibDirOverride == null) {
+                return CoreValidationResult(false, "Missing core checksum asset: $SHA256_ASSET_NAME")
+            }
             null
         } catch (err: Throwable) {
             return CoreValidationResult(

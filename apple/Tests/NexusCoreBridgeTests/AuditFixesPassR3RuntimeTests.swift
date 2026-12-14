@@ -169,13 +169,14 @@ final class AuditFixesPassR3RuntimeTests: XCTestCase {
             XCTAssertThrowsError(try OvpnImportParser.parse(bad), "Expected pin error for: \(bad)")
         }
 
-        // > 16 unique pins MUST be rejected matching Core's 16-pin limit.
+        // > 16 unique pins are accepted (matching Core's unbounded peer-fingerprint list).
         var seventeenLines = ["dev tun", "remote vpn.example 1194", "<peer-fingerprint>"]
         for i in 0..<17 {
             seventeenLines.append(String(format: "%02x", i) + String(repeating: "a", count: 62))
         }
         seventeenLines.append("</peer-fingerprint>")
-        XCTAssertThrowsError(try OvpnImportParser.parse(seventeenLines.joined(separator: "\n")))
+        let parsedSeventeen = try OvpnImportParser.parse(seventeenLines.joined(separator: "\n"))
+        XCTAssertEqual(parsedSeventeen.outbound.node.tls.certSha256.count, 17)
     }
 
     func testM2RawSelectionReplayRetryabilityAndPostReloadOrdering() async {

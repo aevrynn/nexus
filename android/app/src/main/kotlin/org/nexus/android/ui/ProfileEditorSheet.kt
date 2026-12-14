@@ -294,12 +294,16 @@ internal fun buildEditedOutbound(
         )
     }
     val proto = nodeDraft.protocol.trim().lowercase()
-    val normalizedNode = if (proto == "tor") {
-        nodeDraft.copy(
+    val normalizedNode = when (proto) {
+        "tor" -> nodeDraft.copy(
             server = nodeDraft.server.ifBlank { "127.0.0.1" },
             port = if (nodeDraft.port in 1..65535) nodeDraft.port else 9050,
         )
-    } else nodeDraft
+        "shadowsocks" -> nodeDraft.copy(
+            method = nodeDraft.method.trim().ifBlank { SS_METHODS.first() },
+        )
+        else -> nodeDraft
+    }
     val isWireGuardWithPeers = (proto == "wireguard" || proto == "wg") &&
         normalizedNode.extra.wgPeers.any { it.server.isNotBlank() && it.port in 1..65535 }
     val isTailscale = proto == "tailscale"

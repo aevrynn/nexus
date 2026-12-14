@@ -2,16 +2,8 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="file" path="nexus-app/" />
-        <exclude domain="file" path="secrets/" />
-        <exclude domain="file" path="control.sock" />
-        <exclude domain="file" path="nexus-client.db" />
-        <exclude domain="file" path=".sync-secrets.json" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="nexus-app/" />
-        <exclude domain="file" path="secrets/" />
-        <exclude domain="file" path="control.sock" />
-        <exclude domain="file" path="nexus-client.db" />
-        <exclude domain="file" path=".sync-secrets.json" />
     </device-transfer>
 </data-extraction-rules>

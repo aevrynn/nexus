@@ -178,7 +178,7 @@ class NexusWsClientTest {
             val client = NexusWsClient(httpBaseUrlProvider = { "http://127.0.0.1:${server.localPort}" })
             try {
                 client.stream(listOf("metrics"), reconnect = true).collect {}
-                fail("Expected WsUpgradeRejectedException(404) so caller falls back to SSE")
+                fail("Expected WsUpgradeRejectedException(404) so caller falls back to polling")
             } catch (ex: WsUpgradeRejectedException) {
                 assertEquals(404, ex.statusCode)
             }

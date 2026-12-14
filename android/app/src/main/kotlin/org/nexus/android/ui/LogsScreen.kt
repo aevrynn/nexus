@@ -72,7 +72,7 @@ fun LogsScreen(
     onShareLogs: (String) -> Unit,
     contentPadding: PaddingValues,
     running: Boolean = false,
-    sseStreaming: Boolean = false,
+    wsStreaming: Boolean = false,
     coreLogLevel: String = "info",
     onSetCoreLogLevel: (suspend (String) -> Boolean)? = null,
     modifier: Modifier = Modifier,
@@ -377,12 +377,12 @@ fun LogsScreen(
                             Modifier
                                 .size(6.dp)
                                 .background(
-                                    if (pauseAutoScroll) ext.warning else if (sseStreaming || running) ext.success else ext.muted,
+                                    if (pauseAutoScroll) ext.warning else if (wsStreaming || running) ext.success else ext.muted,
                                     CircleShape,
                                 ),
                         )
                         Text(
-                            text = if (pauseAutoScroll) nxT("已暂停跟随", "Paused") else if (sseStreaming) nxT("实时日志流", "Live stream") else nxT("本地缓冲", "Local buffer"),
+                            text = if (pauseAutoScroll) nxT("已暂停跟随", "Paused") else if (wsStreaming) nxT("实时日志流", "Live stream") else nxT("本地缓冲", "Local buffer"),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

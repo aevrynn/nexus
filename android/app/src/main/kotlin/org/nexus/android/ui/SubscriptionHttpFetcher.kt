@@ -1,8 +1,13 @@
 package org.nexus.android.ui
 
+import org.nexus.android.bridge.model.ShareLinkParser
 import org.nexus.android.bridge.profile.SecretFileIO
 import org.nexus.android.bridge.workspace.AndroidHostConfig
+import org.nexus.android.bridge.workspace.ParsedSubscriptionHeaders
+import org.nexus.android.bridge.workspace.ProfileReplacement
 import org.nexus.android.bridge.workspace.SubscriptionItem
+import org.nexus.android.bridge.workspace.WorkspaceDefaults
+import org.nexus.android.bridge.workspace.WorkspaceDocument
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -14,10 +19,17 @@ internal object SubscriptionHttpFetcher {
     fun fetchPayload(sub: SubscriptionItem): Pair<String, Map<String, List<String>>> {
         val initial = URL(sub.url.trim())
         val initialOrigin = urlOriginKey(initial)
+        val initialLoopback = AndroidHostConfig.isLoopbackHost(initial.host.orEmpty())
         var current = initial
         repeat(4) { hop ->
-            val loopback = AndroidHostConfig.isLoopbackHost(current.host.orEmpty())
-            require(current.protocol == "https" || (current.protocol == "http" && loopback)) {
+            val currentLoopback = AndroidHostConfig.isLoopbackHost(current.host.orEmpty())
+            require(
+                isAllowedHopUrl(
+                    protocol = current.protocol,
+                    currentLoopback = currentLoopback,
+                    initialLoopback = initialLoopback,
+                ),
+            ) {
                 "仅允许 HTTPS 订阅链接"
             }
             val sameOrigin = urlOriginKey(current) == initialOrigin
@@ -50,6 +62,13 @@ internal object SubscriptionHttpFetcher {
         error("订阅重定向超限")
     }
 
+    internal fun isAllowedHopUrl(
+        protocol: String,
+        currentLoopback: Boolean,
+        initialLoopback: Boolean,
+    ): Boolean = protocol.equals("https", ignoreCase = true) ||
+        (protocol.equals("http", ignoreCase = true) && currentLoopback && initialLoopback)
+
     fun urlOriginKey(url: URL): String {
         val port = if (url.port != -1) url.port else url.defaultPort
         return "${url.protocol.lowercase()}://${url.host.lowercase()}:$port"
@@ -57,6 +76,45 @@ internal object SubscriptionHttpFetcher {
 
     fun sanitizeHeaderValue(raw: String): String =
         raw.replace("\r", "").replace("\n", "").trim()
+
+    fun mergeSubscriptionHeaders(
+        subscriptions: List<SubscriptionItem>,
+        subId: String,
+        parsedHeaders: ParsedSubscriptionHeaders,
+        nowMs: Long,
+    ): List<SubscriptionItem> = subscriptions.map { s ->
+        if (s.id == subId) {
+            s.copy(
+                name = parsedHeaders.usage.profileTitle.ifBlank { s.name },
+                autoUpdateMinutes = if (parsedHeaders.updateIntervalMinutes > 0) parsedHeaders.updateIntervalMinutes else s.autoUpdateMinutes,
+                usage = parsedHeaders.usage,
+                updatedAtMs = nowMs,
+            )
+        } else s
+    }
+
+    fun applyFallbackRefresh(
+        doc: WorkspaceDocument,
+        sub: SubscriptionItem,
+        payload: String,
+        parsedHeaders: ParsedSubscriptionHeaders,
+        nowMs: Long,
+    ): Pair<WorkspaceDocument?, String> {
+        val lines = SecretFileIO.decodeSubscriptionLines(payload)
+        val parsedNodes = lines.mapNotNull { ShareLinkParser.parse(it).getOrNull() }
+            .mapIndexed { idx, p ->
+                WorkspaceDefaults.fromParsedOutbound(
+                    id = "${sub.id}_${idx + 1}_${SecretFileIO.sanitizeId(p.tag)}",
+                    parsed = p,
+                    subscriptionId = sub.id,
+                )
+            }
+        val filtered = ProfileReplacement.filterOutboundsByRegex(parsedNodes, sub.includeRegex, sub.excludeRegex)
+        val replaced = ProfileReplacement.replaceSubscriptionOutbounds(doc, sub.id, filtered)
+        if (replaced.abortedEmpty) return null to "订阅无有效出站"
+        val nextSubs = mergeSubscriptionHeaders(replaced.workspace.subscriptions, sub.id, parsedHeaders, nowMs)
+        return replaced.workspace.copy(subscriptions = nextSubs) to "已更新 · 保留 ${replaced.matchedCount} 新增 ${replaced.addedCount}"
+    }
 
     fun sanitizeRequestHeaders(headers: Map<String, String>): Map<String, String> =
         buildMap {

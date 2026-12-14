@@ -96,8 +96,6 @@ data class AndroidHostSection(
     val enableSocks: Boolean = false,
     val socksListen: String = "127.0.0.1:10806",
     val allowLan: Boolean = false,
-    val lanUsername: String = "",
-    val lanPassword: String = "",
     val dynamicLocalPort: Boolean = false,
     val tunMtu: Int = 1400,
     val tunFdFromEnv: Boolean = true,
@@ -195,7 +193,7 @@ data class AndroidHostConfig(
             if (common.dnsListen.isNotBlank()) put("dns_listen", common.dnsListen)
             put("auto_detect_interface", common.autoDetectInterface)
             put("find_process", common.findProcess)
-            put("max_emitted_outbounds", common.maxEmittedOutbounds.coerceIn(1, 8192))
+            put("max_emitted_outbounds", common.maxEmittedOutbounds.coerceAtLeast(0))
             if (includeCanonicalInbounds || inbounds.isNotEmpty()) {
                 put(
                     "inbounds",
@@ -215,8 +213,6 @@ data class AndroidHostConfig(
                 put("enable_socks", android.enableSocks)
                 put("socks_listen", android.socksListen)
                 put("allow_lan", android.allowLan)
-                if (android.lanUsername.isNotEmpty()) put("lan_username", android.lanUsername)
-                if (includeSyncSecrets && android.lanPassword.isNotEmpty()) put("lan_password", android.lanPassword)
                 put("dynamic_local_port", android.dynamicLocalPort)
                 put("tun_mtu", android.tunMtu.coerceIn(1280, 9000))
                 put("tun_fd_from_env", android.tunFdFromEnv)
@@ -297,7 +293,7 @@ data class AndroidHostConfig(
                     dnsListen = root.optString("dns_listen", ""),
                     autoDetectInterface = root.optBoolean("auto_detect_interface", false),
                     findProcess = root.optBoolean("find_process", false),
-                    maxEmittedOutbounds = root.optInt("max_emitted_outbounds", 2048).coerceIn(1, 8192),
+                    maxEmittedOutbounds = root.optInt("max_emitted_outbounds", 2048).coerceAtLeast(0),
                 ),
                 android = AndroidHostSection(
                     runMode = AndroidRunMode.fromWire(a.optString("run_mode", AndroidRunMode.VPN.wire)),
@@ -308,8 +304,6 @@ data class AndroidHostConfig(
                     enableSocks = a.optBoolean("enable_socks", false),
                     socksListen = a.optString("socks_listen", "127.0.0.1:10806"),
                     allowLan = a.optBoolean("allow_lan", false),
-                    lanUsername = a.optString("lan_username", ""),
-                    lanPassword = a.optString("lan_password", ""),
                     dynamicLocalPort = a.optBoolean("dynamic_local_port", false),
                     tunMtu = a.optInt("tun_mtu", 1400).coerceIn(1280, 9000),
                     tunFdFromEnv = a.optBoolean("tun_fd_from_env", true),
@@ -478,7 +472,7 @@ data class AndroidHostConfig(
             if (pa.enableLocalProxy != na.enableLocalProxy || pa.localListen != na.localListen ||
                 pa.enableHttp != na.enableHttp || pa.httpListen != na.httpListen ||
                 pa.enableSocks != na.enableSocks || pa.socksListen != na.socksListen ||
-                pa.allowLan != na.allowLan || pa.lanUsername != na.lanUsername || pa.lanPassword != na.lanPassword ||
+                pa.allowLan != na.allowLan ||
                 pa.udpMapping != na.udpMapping || pa.udpFiltering != na.udpFiltering ||
                 prev.inbounds != next.inbounds || pc.logLevel != nc.logLevel ||
                 pc.autoDetectInterface != nc.autoDetectInterface || pc.findProcess != nc.findProcess ||

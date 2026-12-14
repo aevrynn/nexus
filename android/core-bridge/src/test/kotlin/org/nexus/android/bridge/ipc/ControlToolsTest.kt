@@ -1,15 +1,22 @@
 package org.nexus.android.bridge.ipc
 
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.nexus.android.bridge.profile.SecretFileIO
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
 
-class ControlToolsAndSseTest {
+class ControlToolsTest {
     @Test
     fun controlToolsParsersHandleRulesDnsQueryFakeIp409AndOutboundProbe() {
         val rules = ControlToolsJsonParser.parseRules(
@@ -138,21 +145,29 @@ class ControlToolsAndSseTest {
     }
 
     @Test
-    fun cachedTokenReaderPicksUpRotationsAndHttpUrlHelperNormalizesListen() {
+    fun cachedTokenReaderPicksUpSameTickAtomicRotationAndInvalidateAndHttpUrlHelperNormalizesListen() {
         val dir = Files.createTempDirectory("nexus-token-cache").toFile()
         try {
             val f = File(dir, "control.token")
             val reader = CachedTokenReader(f)
             assertNull(reader.read())
 
-            f.writeText("token-alpha-123456\n", Charsets.UTF_8)
-            assertEquals("token-alpha-123456", reader.read())
-            assertEquals("token-alpha-123456", reader.read())
+            val fixedMtime = 1_700_000_000_000L
+            SecretFileIO.atomicWriteSecret0600(f, "0123456789abcdef0123456789abcdef0123456789abcdef\n")
+            f.setLastModified(fixedMtime)
+            assertEquals("0123456789abcdef0123456789abcdef0123456789abcdef", reader.read())
+            assertEquals("0123456789abcdef0123456789abcdef0123456789abcdef", reader.read())
 
-            // Rotate with different length / mtime
-            f.writeText("token-beta-rotated-987654321\n", Charsets.UTF_8)
-            f.setLastModified(System.currentTimeMillis() + 5_000L)
-            assertEquals("token-beta-rotated-987654321", reader.read())
+            // Same length (49 bytes) + identical mtime tick, rotated via atomic rename -> new inode
+            SecretFileIO.atomicWriteSecret0600(f, "fedcba9876543210fedcba9876543210fedcba9876543210\n")
+            f.setLastModified(fixedMtime)
+            assertEquals("fedcba9876543210fedcba9876543210fedcba9876543210", reader.read())
+
+            // In-place overwrite with identical length + mtime -> picked up immediately after invalidate()
+            f.writeText("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n", Charsets.UTF_8)
+            f.setLastModified(fixedMtime)
+            reader.invalidate()
+            assertEquals("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", reader.read())
         } finally {
             dir.deleteRecursively()
         }
@@ -173,6 +188,68 @@ class ControlToolsAndSseTest {
     }
 
     @Test
+    fun http401InvalidatesCachedTokenAndRetriesOnce() = runBlocking {
+        val dir = Files.createTempDirectory("nexus-token-401").toFile()
+        val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+        val attempts = AtomicInteger(0)
+        val serverThread = Thread {
+            repeat(2) {
+                server.accept().use { sock ->
+                    val input = BufferedInputStream(sock.getInputStream())
+                    val buf = ByteArrayOutputStream()
+                    var prev = -1
+                    var crlfCount = 0
+                    while (true) {
+                        val b = input.read()
+                        if (b < 0) break
+                        buf.write(b)
+                        if (prev == '\r'.code && b == '\n'.code) crlfCount++ else if (b != '\r'.code) crlfCount = 0
+                        if (crlfCount >= 2) break
+                        prev = b
+                    }
+                    val req = String(buf.toByteArray(), Charsets.US_ASCII)
+                    attempts.incrementAndGet()
+                    val resp = if (req.contains("Authorization: Bearer fresh-token-2222")) {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"
+                    } else {
+                        "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n"
+                    }
+                    sock.getOutputStream().write(resp.toByteArray(Charsets.US_ASCII))
+                    sock.getOutputStream().flush()
+                }
+            }
+        }
+        serverThread.start()
+        try {
+            val tokenFile = File(dir, "control.token")
+            val fixedMtime = 1_700_000_000_000L
+            tokenFile.writeText("stale-token-1111\n", Charsets.UTF_8)
+            tokenFile.setLastModified(fixedMtime)
+            val reader = CachedTokenReader(tokenFile)
+            assertEquals("stale-token-1111", reader.read())
+
+            // Overwrite in-place with identical length & mtime so cache is stale until 401 triggers invalidate()
+            tokenFile.writeText("fresh-token-2222\n", Charsets.UTF_8)
+            tokenFile.setLastModified(fixedMtime)
+
+            val client = NexusControlClient(
+                unixSocketPath = File(dir, "c.sock").absolutePath,
+                httpBaseUrl = "http://127.0.0.1:${server.localPort}",
+                bearerTokenProvider = { reader.read() },
+                onTokenInvalidated = { reader.invalidate() },
+            )
+            val reply = client.sendHttp("GET", "/v1/status")
+            assertTrue(reply.ok)
+            assertEquals(200, reply.statusCode)
+            assertEquals(2, attempts.get())
+        } finally {
+            server.close()
+            serverThread.join(2_000)
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun displayNameFieldsParseWithTagFallbackAcrossGroupsConnectionsModeAndRules() {
         val groupsJson = """
             {
@@ -183,7 +260,7 @@ class ControlToolsAndSseTest {
                   "mode": "selector",
                   "selected": "ob_hk_a1b2c3d4",
                   "selected_display_name": "香港 IEPL 01",
-                  "manual_override": true,
+                  "override": true,
                   "members": [
                     {"name": "ob_hk_a1b2c3d4", "display_name": "香港 IEPL 01", "state": "healthy", "latency_ms": 38, "selected": true},
                     {"name": "ob_sg_e5f60708", "state": "healthy", "latency_ms": 92, "selected": false}
@@ -197,6 +274,7 @@ class ControlToolsAndSseTest {
         assertEquals("proxy", groups[0].tag)
         assertEquals("默认代理", groups[0].label)
         assertEquals("香港 IEPL 01", groups[0].activeLabel)
+        assertTrue(groups[0].manualOverride)
         assertEquals("ob_hk_a1b2c3d4", groups[0].members[0].name)
         assertEquals("香港 IEPL 01", groups[0].members[0].label)
         assertEquals("ob_sg_e5f60708", groups[0].members[1].label)

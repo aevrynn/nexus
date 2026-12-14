@@ -12,7 +12,7 @@ internal struct NodeEndpointProtocolFieldsSection: View {
         Section {
             switch draft.proto {
             case .vless:
-                SecureField("UUID", text: $draft.password)
+                SecureField(draft.secretLabel("UUID", keys: ["password", "username"]), text: $draft.password)
                 Picker("Flow", selection: $draft.flow) {
                     Text("无").tag("")
                     Text("xtls-rprx-vision").tag("xtls-rprx-vision")
@@ -43,8 +43,8 @@ internal struct NodeEndpointProtocolFieldsSection: View {
                 TextField("端口跳跃", text: $draft.extra.hy2Ports)
                 SecureField("混淆密码", text: $draft.extra.hy2SalamanderPassword)
             case .tuic:
-                TextField("UUID", text: $draft.username)
-                SecureField("密码", text: $draft.password)
+                TextField(draft.secretLabel("UUID", keys: ["username"]), text: $draft.username)
+                SecureField(draft.secretLabel("密码", keys: ["password"]), text: $draft.password)
                 Picker("拥塞控制", selection: $draft.extra.tuicCongestionControl) {
                     Text("BBR").tag("bbr")
                     Text("Cubic").tag("cubic")
@@ -62,7 +62,7 @@ internal struct NodeEndpointProtocolFieldsSection: View {
                     Text("DNS").tag("dns")
                 }
                 if draft.extra.finalmaskType == "salamander" {
-                    SecureField("FinalMask 密码", text: $draft.extra.finalmaskParam)
+                    SecureField(draft.secretLabel("FinalMask 密码", keys: ["extra.finalmask_param"]), text: $draft.extra.finalmaskParam)
                 } else if draft.extra.finalmaskType == "dns" {
                     TextField("FinalMask DNS 域名", text: $draft.extra.finalmaskParam)
                 }
@@ -176,8 +176,12 @@ internal struct NodeEndpointProtocolFieldsSection: View {
                     Text("tls-auth").tag("tls-auth")
                 }
                 if !draft.extra.ovpnTlsAuthMode.isEmpty && draft.extra.ovpnTlsAuthMode != "none" {
-                    TextField("静态密钥", text: $draft.extra.ovpnStaticKeyPem, axis: .vertical)
-                        .lineLimit(2...4)
+                    TextField(
+                        draft.secretLabel("静态密钥", keys: ["extra.ovpn_static_key_pem"]),
+                        text: $draft.extra.ovpnStaticKeyPem,
+                        axis: .vertical
+                    )
+                    .lineLimit(2...4)
                 }
                 Toggle("忽略推送路由", isOn: $draft.extra.ovpnRouteNoPull)
             case .openconnect:
@@ -287,7 +291,11 @@ internal struct NodeEndpointTlsSection: View {
                 if draft.proto == .openvpnClient || draft.proto == .openconnect {
                     TextField("CA 证书", text: $draft.tls.caPem, axis: .vertical).lineLimit(2...4)
                     TextField("客户端证书", text: $draft.tls.clientCertPem, axis: .vertical).lineLimit(2...4)
-                    TextField("客户端私钥", text: $draft.tls.clientKeyPem, axis: .vertical).lineLimit(2...4)
+                    TextField(
+                        draft.secretLabel("客户端私钥", keys: ["tls.client_key_pem"]),
+                        text: $draft.tls.clientKeyPem,
+                        axis: .vertical
+                    ).lineLimit(2...4)
                 }
                 if supportsTlsFragment {
                     Toggle("TLS 分片", isOn: $draft.tls.fragment)

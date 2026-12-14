@@ -85,7 +85,7 @@ public struct AppleDesktopHostSection: Codable, Sendable, Equatable {
         enableTun: Bool = false,
         tunInterfaceName: String = "utun",
         tunMtu: Int = AppleTunnelProfile.maxSafeMtu,
-        tunInet4: String = "198.18.0.1/30",
+        tunInet4: String = "172.19.0.1/30",
         tunInet6: String = "",
         tunAutoRoute: Bool = true,
         tunStrictRoute: Bool = false,
@@ -144,7 +144,7 @@ public struct AppleDesktopHostSection: Codable, Sendable, Equatable {
         self.enableTun = try c.decodeIfPresent(Bool.self, forKey: .enableTun) ?? false
         self.tunInterfaceName = try c.decodeIfPresent(String.self, forKey: .tunInterfaceName) ?? "utun"
         self.tunMtu = Self.normalizeTunMtu(try c.decodeIfPresent(Int.self, forKey: .tunMtu) ?? AppleTunnelProfile.maxSafeMtu)
-        self.tunInet4 = try c.decodeIfPresent(String.self, forKey: .tunInet4) ?? "198.18.0.1/30"
+        self.tunInet4 = try c.decodeIfPresent(String.self, forKey: .tunInet4) ?? "172.19.0.1/30"
         self.tunInet6 = try c.decodeIfPresent(String.self, forKey: .tunInet6) ?? ""
         self.tunAutoRoute = try c.decodeIfPresent(Bool.self, forKey: .tunAutoRoute) ?? true
         self.tunStrictRoute = try c.decodeIfPresent(Bool.self, forKey: .tunStrictRoute) ?? false
@@ -208,16 +208,11 @@ public struct AppleHostConfig: Codable, Sendable, Equatable {
     }
 
     public static func clampMaxEmittedOutbounds(_ raw: Int?, platform: AppleHostPlatform) -> Int {
-        switch platform {
-        case .iOS:
-            let val = raw ?? defaultIOSMaxEmittedOutbounds
-            guard val > 0 else { return defaultIOSMaxEmittedOutbounds }
-            return min(max(64, val), maxIOSMaxEmittedOutbounds)
-        case .desktopMacOS:
-            let val = raw ?? defaultMacOSMaxEmittedOutbounds
-            guard val > 0 else { return defaultMacOSMaxEmittedOutbounds }
-            return min(max(64, val), 8192)
+        guard let val = raw else {
+            return platform == .iOS ? defaultIOSMaxEmittedOutbounds : defaultMacOSMaxEmittedOutbounds
         }
+        if val <= 0 { return 0 }
+        return platform == .iOS ? min(val, maxIOSMaxEmittedOutbounds) : val
     }
 
     public init(
@@ -338,20 +333,11 @@ public struct AppleHostConfig: Codable, Sendable, Equatable {
         }
         func makeProxyInbound(tag: String, type: String, listen: String, allowLan: Bool) -> AppleHostInboundConfig {
             let attachAuth = AppleHostInboundValidation.shouldAttachLanAuth(
-                tag: tag,
-                listen: listen,
-                allowLan: allowLan,
-                username: desktop.lanUsername,
-                password: desktop.lanPassword
+                tag: tag, listen: listen, allowLan: allowLan, username: desktop.lanUsername, password: desktop.lanPassword
             )
             return AppleHostInboundConfig(
-                tag: tag,
-                type: type,
-                enabled: true,
-                listen: listen,
-                allowLan: allowLan,
-                username: attachAuth ? desktop.lanUsername : "",
-                password: attachAuth ? desktop.lanPassword : ""
+                tag: tag, type: type, enabled: true, listen: listen, allowLan: allowLan,
+                username: attachAuth ? desktop.lanUsername : "", password: attachAuth ? desktop.lanPassword : ""
             )
         }
         var out: [AppleHostInboundConfig] = []
@@ -393,9 +379,7 @@ public struct AppleHostConfig: Codable, Sendable, Equatable {
     public func redactingPasswordsForPersistence() -> AppleHostConfig {
         var copy = self
         copy.desktop.lanPassword = ""
-        for idx in copy.inbounds.indices {
-            copy.inbounds[idx].password = ""
-        }
+        for idx in copy.inbounds.indices { copy.inbounds[idx].password = "" }
         return copy
     }
 
@@ -430,8 +414,7 @@ public actor HostConfigStore {
         let db = database
         let task = Task<AppleHostConfig, Error> {
             var loaded: AppleHostConfig
-            if let raw = try await db.getHostKV(Self.hostKVKey),
-               let data = raw.data(using: .utf8) {
+            if let raw = try await db.getHostKV(Self.hostKVKey), let data = raw.data(using: .utf8) {
                 loaded = try JSONDecoder().decode(AppleHostConfig.self, from: data)
             } else {
                 let initial = AppleHostConfig(platform: defaultPlatform)
@@ -442,17 +425,15 @@ public actor HostConfigStore {
             }
             if let vault = db.secretVault {
                 if loaded.desktop.lanPassword.isEmpty,
-                   let secret = vault.backing.loadSecret(account: Self.lanPasswordAccount(for: vault)),
-                   !secret.isEmpty {
+                   let secret = vault.backing.loadSecret(account: Self.lanPasswordAccount(for: vault)), !secret.isEmpty {
                     loaded.desktop.lanPassword = secret
                 }
                 for idx in loaded.inbounds.indices where loaded.inbounds[idx].password.isEmpty {
                     let tag = loaded.inbounds[idx].tag.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !tag.isEmpty else { continue }
-                    if let secret = vault.backing.loadSecret(account: Self.inboundPasswordAccount(for: vault, tag: tag)),
-                       !secret.isEmpty {
-                        loaded.inbounds[idx].password = secret
-                    }
+                    guard !tag.isEmpty,
+                          let secret = vault.backing.loadSecret(account: Self.inboundPasswordAccount(for: vault, tag: tag)),
+                          !secret.isEmpty else { continue }
+                    loaded.inbounds[idx].password = secret
                 }
             }
             return loaded
@@ -475,26 +456,41 @@ public actor HostConfigStore {
                 persisted.inbounds[idx].mtu = AppleHostInboundConfig.defaultMtu
             }
         }
+        var previousInboundTags: Set<String> = []
+        if let rawExisting = try? await database.getHostKV(Self.hostKVKey),
+           let existingData = rawExisting.data(using: .utf8),
+           let existing = try? JSONDecoder().decode(AppleHostConfig.self, from: existingData) {
+            previousInboundTags = Set(existing.inbounds.map { $0.tag.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+        }
+        var currentInboundTags: Set<String> = []
+        var accountsToDelete: [String] = []
         if let vault = database.secretVault {
-            let account = Self.lanPasswordAccount(for: vault)
+            let lanAccount = Self.lanPasswordAccount(for: vault)
             if persisted.desktop.lanPassword.isEmpty {
-                vault.backing.deleteSecret(account: account)
-            } else {
-                _ = vault.backing.saveSecret(persisted.desktop.lanPassword, account: account)
+                accountsToDelete.append(lanAccount)
+            } else if !vault.backing.saveSecret(persisted.desktop.lanPassword, account: lanAccount) {
+                throw WorkspaceSecretError.keychainStoreFailed(account: lanAccount)
             }
             for inbound in persisted.inbounds {
                 let tag = inbound.tag.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !tag.isEmpty else { continue }
+                currentInboundTags.insert(tag)
                 let ibAccount = Self.inboundPasswordAccount(for: vault, tag: tag)
                 if inbound.password.isEmpty {
-                    vault.backing.deleteSecret(account: ibAccount)
-                } else {
-                    _ = vault.backing.saveSecret(inbound.password, account: ibAccount)
+                    accountsToDelete.append(ibAccount)
+                } else if !vault.backing.saveSecret(inbound.password, account: ibAccount) {
+                    throw WorkspaceSecretError.keychainStoreFailed(account: ibAccount)
                 }
+            }
+            for removedTag in previousInboundTags.subtracting(currentInboundTags) {
+                accountsToDelete.append(Self.inboundPasswordAccount(for: vault, tag: removedTag))
             }
         }
         let json = try persisted.redactingPasswordsForPersistence().encodeCanonicalJSON(pretty: false)
         try await database.setHostKV(Self.hostKVKey, value: json)
+        if let vault = database.secretVault {
+            for account in accountsToDelete { vault.backing.deleteSecret(account: account) }
+        }
         return persisted
     }
 }

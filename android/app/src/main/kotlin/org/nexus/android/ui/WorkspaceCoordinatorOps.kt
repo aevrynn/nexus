@@ -1,7 +1,9 @@
 package org.nexus.android.ui
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.nexus.android.bridge.workspace.AndroidHostConfig
 import org.nexus.android.bridge.workspace.DnsConfig
 import org.nexus.android.bridge.workspace.RawConfigItem
 import org.nexus.android.bridge.workspace.RoutingRuleItem
@@ -347,12 +349,35 @@ suspend fun WorkspaceCoordinator.deleteRuleSetAsset(tag: String, running: Boolea
     loadInitialState() to "已删除 · @$tag"
 }
 
-suspend fun WorkspaceCoordinator.updateDns(dns: DnsConfig, running: Boolean): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
-    withContext(Dispatchers.IO) {
-        val doc = workspaceStore.loadOrInit()
-        workspaceStore.save(doc.copy(dns = dns))
+suspend fun WorkspaceCoordinator.updateDns(
+    dns: DnsConfig,
+    running: Boolean,
+    onRestartNeeded: (() -> Unit)? = null,
+): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
+    val needsTunRestart = withContext(Dispatchers.IO) {
+        workspaceMutex.withLock {
+            val prevDoc = workspaceStore.loadOrInit()
+            val nextDoc = prevDoc.copy(dns = dns)
+            val hostSection = hostStore.load(socketPaths).android
+            val prevFakeV6 = AndroidHostConfig.needsFakeIpv6Route(prevDoc, hostSection)
+            val nextFakeV6 = AndroidHostConfig.needsFakeIpv6Route(nextDoc, hostSection)
+            val prevPool = prevDoc.dns.simple.fakeIpV6Pool.trim()
+            val nextPool = nextDoc.dns.simple.fakeIpV6Pool.trim()
+            workspaceStore.save(nextDoc)
+            prevFakeV6 != nextFakeV6 || (nextFakeV6 && prevPool != nextPool)
+        }
     }
-    if (running) reloadCurrentRunning()
+    if (running) {
+        if (needsTunRestart) {
+            onRestartNeeded?.invoke()
+            return@guardWorkspaceMutation loadInitialState() to "DNS 已保存 · 正在重连"
+        }
+        val reload = reloadCurrentRunning()
+        if (reload?.restartRequired == true) {
+            onRestartNeeded?.invoke()
+            return@guardWorkspaceMutation loadInitialState() to "DNS 已保存 · 正在重连"
+        }
+    }
     loadInitialState() to "DNS 已保存"
 }
 
@@ -362,23 +387,25 @@ suspend fun WorkspaceCoordinator.saveRawConfig(
     running: Boolean,
 ): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
     if (rawConfig.kdl.isBlank()) return@guardWorkspaceMutation loadInitialState() to "配置内容为空"
-    val saved = withContext(Dispatchers.IO) {
-        val doc = workspaceStore.loadOrInit()
-        val exists = isEdit && doc.rawConfigs.any { it.id == rawConfig.id }
-        val resolved = if (exists) {
-            rawConfig
-        } else {
-            val uid = WorkspaceStore.makeUniqueId(
-                rawConfig.id.ifBlank { WorkspaceStore.newRawConfigId("raw") },
-                doc.rawConfigs.map { it.id }.toSet(),
-            )
-            rawConfig.copy(id = uid, name = rawConfig.name.ifBlank { uid })
+    val (saved, isActive) = withContext(Dispatchers.IO) {
+        workspaceMutex.withLock {
+            val doc = workspaceStore.loadOrInit()
+            val exists = isEdit && doc.rawConfigs.any { it.id == rawConfig.id }
+            val resolved = if (exists) {
+                rawConfig
+            } else {
+                val uid = WorkspaceStore.makeUniqueId(
+                    rawConfig.id.ifBlank { WorkspaceStore.newRawConfigId("raw") },
+                    doc.rawConfigs.map { it.id }.toSet(),
+                )
+                rawConfig.copy(id = uid, name = rawConfig.name.ifBlank { uid })
+            }
+            val next = if (exists) doc.rawConfigs.map { if (it.id == resolved.id) resolved else it } else doc.rawConfigs + resolved
+            workspaceStore.save(doc.copy(rawConfigs = next))
+            resolved to (doc.activeRawConfigId == resolved.id)
         }
-        val next = if (exists) doc.rawConfigs.map { if (it.id == resolved.id) resolved else it } else doc.rawConfigs + resolved
-        workspaceStore.save(doc.copy(rawConfigs = next))
-        resolved
     }
-    if (running && workspaceStore.loadOrInit().activeRawConfigId == saved.id) reloadCurrentRunning()
+    if (running && isActive) reloadCurrentRunning()
     loadInitialState() to "已保存 · ${saved.displayName}"
 }
 

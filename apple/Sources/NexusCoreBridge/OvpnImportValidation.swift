@@ -128,8 +128,6 @@ public extension OvpnImportParser {
 /// Validation, tokenization, and formatting helpers for `OvpnImportParser`,
 /// aligned 1:1 with `src/openvpn/ovpn_parser.cpp` and `src/provider/ovpn_import.cpp`.
 internal enum OvpnImportHelpers {
-    static let maxPeerFingerprints = 16
-
     /// Normalizes a SHA-256 certificate pin to lowercase 64-character hex, matching
     /// `src/provider/detail.cppm::normalize_sha256_pin` plus dash-separated hex pairs:
     /// - optional `sha256:`, `sha256/`, or `sha-256:` prefix (case-insensitive)

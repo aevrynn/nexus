@@ -2,6 +2,7 @@ package org.nexus.android.bridge.model
 
 import java.net.URLDecoder
 import java.util.Base64
+import java.util.Locale
 
 enum class OutboundScheme(val kdlType: String) {
     VLESS("vless"),
@@ -32,6 +33,8 @@ data class ParsedOutbound(
     val flow: String = "",
     val realityPublicKey: String = "",
     val realityShortId: String = "",
+    val realityMldsa65Verify: String = "",
+    val vlessEncryption: String = "",
     val transport: String = "",
     val path: String = "",
     val hostHeader: String = "",
@@ -40,7 +43,12 @@ data class ParsedOutbound(
     val snellMode: String = "",
     val snellUserkey: String = "",
     val obfs: String = "",
+    val obfsPassword: String = "",
     val obfsHost: String = "",
+    val hy2Ports: String = "",
+    val hy2HopIntervalMs: Int = 0,
+    val hy2UpMbps: Int = 0,
+    val hy2DownMbps: Int = 0,
     val strictTls13: Boolean = true,
     val congestionControl: String = "",
     val udpRelayMode: String = "",
@@ -52,14 +60,22 @@ data class ParsedOutbound(
 )
 
 /**
- * Parses standard proxy share URIs (vless://, trojan://, anytls://, hy2://, tuic://, snell://, ss://, ssh://).
+ * Parses standard proxy share URIs (vless://, trojan://, anytls://, hy2://, tuic://, snell://,
+ * ss:// [SS-2022 only], shadowtls://, ssh://, naive+https://, naive+quic://, https://, tor://)
+ * aligned with Core `src/app/provider/uri_parser.cpp`.
  */
 object ShareLinkParser {
+    private val SS2022_METHODS = setOf(
+        "2022-blake3-aes-128-gcm",
+        "2022-blake3-aes-256-gcm",
+        "2022-blake3-chacha20-poly1305",
+    )
+
     fun parse(rawUri: String): Result<ParsedOutbound> = runCatching {
         val trimmed = rawUri.trim()
         val sep = trimmed.indexOf("://")
         require(sep > 0) { "Missing URI scheme" }
-        val schemeStr = trimmed.substring(0, sep).lowercase()
+        val schemeStr = trimmed.substring(0, sep).lowercase(Locale.ROOT)
         var naiveProto = ""
         val scheme = when (schemeStr) {
             "vless" -> OutboundScheme.VLESS
@@ -105,11 +121,20 @@ object ShareLinkParser {
         val userinfo: String
         val host: String
         val port: Int
+        var authorityHy2Ports = ""
         if (at > 0) {
             userinfo = decodePercent(rest.substring(0, at))
-            val hp = splitHostPort(rest.substring(at + 1).substringBefore('/'))
-            host = hp.first
-            port = hp.second
+            val rawAuthority = rest.substring(at + 1).substringBefore('/')
+            val hy2Auth = if (scheme == OutboundScheme.HYSTERIA2) parseHy2Authority(rawAuthority) else null
+            if (hy2Auth != null) {
+                host = hy2Auth.first
+                port = hy2Auth.second
+                authorityHy2Ports = hy2Auth.third
+            } else {
+                val hp = splitHostPort(rawAuthority)
+                host = hp.first
+                port = hp.second
+            }
         } else {
             require(allowAnonymous) { "Missing userinfo@host:port" }
             userinfo = ""
@@ -129,13 +154,18 @@ object ShareLinkParser {
             val decoded = if (userinfo.contains(':')) userinfo else decodeBase64Url(userinfo)
             val colon = decoded.indexOf(':')
             require(colon > 0 && colon + 1 < decoded.length) { "Invalid ss:// method:key" }
+            val method = decoded.substring(0, colon)
+            require(method in SS2022_METHODS) {
+                "Unsupported legacy Shadowsocks cipher '$method' (Nexus supports SS-2022 only)"
+            }
             return@runCatching ParsedOutbound(
                 scheme = scheme,
                 tag = tag,
                 host = host,
                 port = port,
                 secret = decoded.substring(colon + 1),
-                method = decoded.substring(0, colon),
+                method = method,
+                udp = isTruthy(query["uot"].orEmpty()),
             )
         }
 
@@ -147,6 +177,8 @@ object ShareLinkParser {
             username = userinfo.substring(0, colon)
             secret = userinfo.substring(colon + 1)
             require(username.isNotEmpty() && secret.isNotEmpty()) { "Invalid user:password credential" }
+        } else if (scheme == OutboundScheme.TUIC) {
+            error("tuic:// requires uuid:password")
         } else if (scheme == OutboundScheme.NAIVE) {
             error("naive:// requires user:password")
         } else if (scheme == OutboundScheme.SSH || scheme == OutboundScheme.HTTP_CONNECT) {
@@ -162,7 +194,7 @@ object ShareLinkParser {
                 if (scheme == OutboundScheme.SSH) require(username.isNotEmpty()) { "Invalid ssh:// username" }
             }
         }
-        val rawTransport = query["type"].orEmpty().lowercase()
+        val rawTransport = query["type"].orEmpty().lowercase(Locale.ROOT)
         val transport = when (rawTransport) {
             "ws", "websocket" -> "websocket"
             "httpupgrade" -> "httpupgrade"
@@ -170,10 +202,19 @@ object ShareLinkParser {
             "xhttp", "splithttp" -> "xhttp"
             else -> rawTransport
         }
-        val certPin = query["host-key-sha256"] ?: query["host_key_sha256"]
-            ?: query["certificate-sha256"] ?: query["pinSHA256"] ?: query["pcs"] ?: ""
+        val certPin = firstQuery(
+            query,
+            "host-key-sha256",
+            "host_key_sha256",
+            "certificate-sha256",
+            "certificate_sha256",
+            "certificate-public-key-sha256",
+            "certificate_public_key_sha256",
+            "pinsha256",
+            "pcs",
+        )
         val snellVer = if (scheme == OutboundScheme.SNELL) {
-            when (val rawVer = query["version"] ?: query["v"] ?: "") {
+            when (val rawVer = firstQuery(query, "version", "v")) {
                 "", "5" -> 5
                 "4" -> 4
                 "6" -> 6
@@ -181,29 +222,50 @@ object ShareLinkParser {
             }
         } else 0
         val snellMode = if (scheme == OutboundScheme.SNELL) query["mode"].orEmpty() else ""
-        val snellUserkey = if (scheme == OutboundScheme.SNELL) (query["userkey"] ?: query["user-key"]).orEmpty() else ""
+        val snellUserkey = if (scheme == OutboundScheme.SNELL) firstQuery(query, "userkey", "user_key", "user-key") else ""
         val strictTls13 = if (scheme == OutboundScheme.SHADOWTLS) {
-            val st = (query["strict-tls13"] ?: query["strict_tls13"] ?: "").lowercase()
+            val st = firstQuery(query, "strict-tls13", "strict_tls13").lowercase(Locale.ROOT)
             st != "0" && st != "false" && st != "off"
         } else true
         // Reject untrusted filesystem paths from share URIs (prevents arbitrary local file disclosure via ssh://).
         val privateKeyFile = ""
         val cipher = if (scheme == OutboundScheme.SSH) query["cipher"].orEmpty() else ""
-        val padRaw = query["padding"]?.lowercase().orEmpty()
+        val padRaw = query["padding"]?.lowercase(Locale.ROOT).orEmpty()
         val paddingEnabled = if (scheme == OutboundScheme.NAIVE) {
             padRaw != "0" && padRaw != "false" && padRaw != "off"
         } else false
         var httpVer = ""
         var enableUdp = false
         if (scheme == OutboundScheme.HTTP_CONNECT) {
-            val hv = (query["http-version"] ?: query["ver"] ?: "").lowercase()
+            val hv = firstQuery(query, "http-version", "ver").lowercase(Locale.ROOT)
             httpVer = when {
-                hv == "h3" || hv == "3" || query["h3"] == "1" || query["h3"] == "true" -> "h3"
-                hv == "h2" || hv == "2" || query["h2"] == "1" || query["h2"] == "true" -> "h2"
+                hv == "h3" || hv == "3" || isTruthy(query["h3"].orEmpty()) -> "h3"
+                hv == "h2" || hv == "2" || isTruthy(query["h2"].orEmpty()) -> "h2"
                 hv == "h1" || hv == "1.1" -> "h1"
                 else -> "auto"
             }
-            enableUdp = (query["udp"] == "1" || query["udp"] == "true") && httpVer == "h3"
+            enableUdp = isTruthy(query["udp"].orEmpty()) && httpVer == "h3"
+        }
+        val vlessEncryption = if (scheme == OutboundScheme.VLESS) {
+            query["encryption"].orEmpty().takeIf { it.isNotEmpty() && !it.equals("none", ignoreCase = true) }.orEmpty()
+        } else ""
+        val realityMldsa65 = firstQuery(query, "pqv", "mldsa65verify", "mldsa65-verify")
+        val obfsPassword = firstQuery(query, "obfs-password", "obfs_password")
+        var hy2Ports = ""
+        var hy2HopIntervalMs = 0
+        var hy2UpMbps = 0
+        var hy2DownMbps = 0
+        if (scheme == OutboundScheme.HYSTERIA2) {
+            hy2Ports = firstQuery(query, "mport", "ports").ifEmpty { authorityHy2Ports }
+            val hiMs = parsePositiveInt(firstQuery(query, "hop-interval-ms", "hop_interval_ms"))
+            val hiSec = parsePositiveInt(firstQuery(query, "hop-interval", "hop_interval"))
+            hy2HopIntervalMs = when {
+                hiMs > 0 -> hiMs
+                hiSec > 0 -> (hiSec.toLong() * 1000L).coerceAtMost(86_400_000L).toInt()
+                else -> 0
+            }
+            hy2UpMbps = parsePositiveInt(firstQuery(query, "upmbps", "up"))
+            hy2DownMbps = parsePositiveInt(firstQuery(query, "downmbps", "down"))
         }
         ParsedOutbound(
             scheme = scheme,
@@ -213,23 +275,30 @@ object ShareLinkParser {
             secret = secret,
             username = username,
             method = cipher,
-            sni = query["sni"].orEmpty().ifEmpty { query["peer"].orEmpty().ifEmpty { host } },
+            sni = firstQuery(query, "sni", "peer").ifEmpty { host },
             fingerprint = query["fp"].orEmpty(),
             certificateSha256 = certPin,
             flow = query["flow"].orEmpty(),
             realityPublicKey = query["pbk"].orEmpty(),
             realityShortId = query["sid"].orEmpty(),
+            realityMldsa65Verify = realityMldsa65,
+            vlessEncryption = vlessEncryption,
             transport = transport,
-            path = query["path"] ?: query["serviceName"] ?: query["service-name"].orEmpty(),
-            hostHeader = query["host"] ?: query["authority"].orEmpty(),
+            path = firstQuery(query, "path", "servicename", "service-name"),
+            hostHeader = firstQuery(query, "host", "authority"),
             xhttpMode = query["mode"].orEmpty(),
             snellVersion = if (scheme == OutboundScheme.SNELL) snellVer else 0,
             snellMode = snellMode,
             snellUserkey = snellUserkey,
-            obfs = query["obfs"] ?: query["obfs-mode"].orEmpty(),
-            obfsHost = query["obfs-host"] ?: query["obfs_host"].orEmpty(),
+            obfs = firstQuery(query, "obfs", "obfs-mode"),
+            obfsPassword = obfsPassword,
+            obfsHost = firstQuery(query, "obfs-host", "obfs_host"),
+            hy2Ports = hy2Ports,
+            hy2HopIntervalMs = hy2HopIntervalMs,
+            hy2UpMbps = hy2UpMbps,
+            hy2DownMbps = hy2DownMbps,
             strictTls13 = strictTls13,
-            congestionControl = query["congestion_control"] ?: query["cc"].orEmpty(),
+            congestionControl = firstQuery(query, "congestion_control", "cc"),
             udpRelayMode = query["udp_relay_mode"].orEmpty(),
             privateKeyFile = privateKeyFile,
             protocolName = naiveProto,
@@ -237,6 +306,48 @@ object ShareLinkParser {
             padding = paddingEnabled,
             udp = enableUdp,
         )
+    }
+
+    private fun firstQuery(query: Map<String, String>, vararg keys: String): String {
+        for (k in keys) {
+            val v = query[k]
+            if (!v.isNullOrEmpty()) return v
+        }
+        return ""
+    }
+
+    private fun isTruthy(v: String): Boolean {
+        val l = v.trim().lowercase(Locale.ROOT)
+        return l == "1" || l == "true" || l == "yes"
+    }
+
+    private fun parsePositiveInt(raw: String): Int {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return 0
+        val digits = trimmed.takeWhile { it in '0'..'9' }
+        val v = digits.toLongOrNull() ?: return 0
+        return if (v > 0L) v.coerceAtMost(Int.MAX_VALUE.toLong()).toInt() else 0
+    }
+
+    private fun parseHy2Authority(authority: String): Triple<String, Int, String>? {
+        val rbr = authority.lastIndexOf(']')
+        val colon = authority.lastIndexOf(':')
+        if (colon >= 0 && (rbr < 0 || colon > rbr)) {
+            val portPart = authority.substring(colon + 1)
+            if (portPart.none { it == ',' || it == '-' }) return null
+            val rawHost = authority.substring(0, colon)
+            val isBracketed = rawHost.startsWith("[") && rawHost.endsWith("]") && rawHost.length >= 2
+            val host = if (isBracketed) rawHost.substring(1, rawHost.length - 1) else rawHost
+            validateHost(host, isBracketed)
+            val firstTok = portPart.substringBefore(',').substringBefore('-')
+            val firstPort = firstTok.toIntOrNull()
+            require(firstPort != null && firstPort in 1..65535) { "Invalid Hysteria2 host:ports" }
+            return Triple(host, firstPort, portPart)
+        }
+        val isBracketed = authority.startsWith("[") && authority.endsWith("]") && authority.length >= 2
+        val host = if (isBracketed) authority.substring(1, authority.length - 1) else authority
+        validateHost(host, isBracketed)
+        return Triple(host, 443, "")
     }
 
     private fun decodePercent(s: String): String = URLDecoder.decode(s.replace("+", "%2B"), Charsets.UTF_8.name())
@@ -251,9 +362,18 @@ object ShareLinkParser {
     private fun parseQuery(q: String): Map<String, String> = q.split('&')
         .mapNotNull { part ->
             val idx = part.indexOf('=')
-            if (idx <= 0) null else decodePercent(part.substring(0, idx)) to decodePercent(part.substring(idx + 1))
+            if (idx <= 0) null
+            else decodePercent(part.substring(0, idx)).lowercase(Locale.ROOT) to decodePercent(part.substring(idx + 1))
         }
         .toMap()
+
+    private fun validateHost(host: String, isBracketed: Boolean) {
+        require(host.isNotEmpty() && host.length <= 253) { "Invalid server host" }
+        for (ch in host) {
+            val valid = ch.isLetterOrDigit() || ch == '.' || ch == '-' || ch == '_' || (isBracketed && (ch == ':' || ch == '%'))
+            require(valid) { "Invalid character in server host" }
+        }
+    }
 
     private fun splitHostPort(hp: String): Pair<String, Int> {
         val isBracketed = hp.startsWith("[")
@@ -266,11 +386,7 @@ object ShareLinkParser {
             require(colon > 0) { "Missing server port" }
             hp.substring(0, colon) to hp.substring(colon + 1)
         }
-        require(host.isNotEmpty() && host.length <= 253) { "Invalid server host" }
-        for (ch in host) {
-            val valid = ch.isLetterOrDigit() || ch == '.' || ch == '-' || ch == '_' || (isBracketed && (ch == ':' || ch == '%'))
-            require(valid) { "Invalid character in server host" }
-        }
+        validateHost(host, isBracketed)
         val port = portStr.toIntOrNull()
         require(port != null && port in 1..65535) { "Invalid server port: $portStr" }
         return host to port

@@ -128,7 +128,7 @@ public struct WorkspaceSecretVault: Sendable {
         guard outbound.kind == .protocol else { return }
         let proto = outbound.node.protocolName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         try body("password", &outbound.node.password)
-        if proto == "vless" {
+        if proto == "vless" || proto == "tuic" {
             try body("username", &outbound.node.username)
         }
         try body("tls.client_key_pem", &outbound.node.tls.clientKeyPem)
@@ -142,6 +142,10 @@ public struct WorkspaceSecretVault: Sendable {
         try body("extra.oc_token_secret", &outbound.node.extra.ocTokenSecret)
         try body("extra.snell_userkey", &outbound.node.extra.snellUserKey)
         try body("extra.hy2_salamander_password", &outbound.node.extra.hy2SalamanderPassword)
+        let fmType = outbound.node.extra.finalmaskType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if fmType == "salamander" || Self.hasAnyKeychainScheme(outbound.node.extra.finalmaskParam) {
+            try body("extra.finalmask_param", &outbound.node.extra.finalmaskParam)
+        }
     }
 
     /// Single canonical credential-field traversal for a subscription's credential-bearing URLs

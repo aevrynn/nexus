@@ -39,7 +39,11 @@ public actor HttpControlClient {
         bearerToken: String? = nil,
         timeoutSeconds: TimeInterval = 2.0
     ) {
-        let url = URL(string: "http://\(host):\(port)") ?? URL(string: "http://127.0.0.1:9090")!
+        let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        let formattedHost = (trimmedHost.contains(":") && !trimmedHost.hasPrefix("["))
+            ? "[\(trimmedHost)]"
+            : trimmedHost
+        let url = URL(string: "http://\(formattedHost):\(port)") ?? URL(string: "http://127.0.0.1:9090")!
         self.init(baseURL: url, bearerToken: bearerToken, timeoutSeconds: timeoutSeconds)
     }
 
@@ -75,7 +79,7 @@ public actor HttpControlClient {
         since: UInt64 = 0,
         limit: Int = 128
     ) async throws -> LogsSnapshot {
-        let path = Self.buildLogsPath(level: level, domain: domain, search: search, since: since, limit: limit, stream: false)
+        let path = Self.buildLogsPath(level: level, domain: domain, search: search, since: since, limit: limit)
         return try Self.decodeLogs(try await send(method: "GET", path: path))
     }
 
@@ -206,11 +210,9 @@ public actor HttpControlClient {
         domain: String,
         search: String,
         since: UInt64,
-        limit: Int,
-        stream: Bool
+        limit: Int
     ) -> String {
         var items: [String] = []
-        if stream { items.append("stream=1") }
         if limit > 0 { items.append("limit=\(limit)") }
         if since > 0 { items.append("since=\(since)") }
         if !level.isEmpty && level != "all" { items.append("level=\(encodeQueryValue(level))") }

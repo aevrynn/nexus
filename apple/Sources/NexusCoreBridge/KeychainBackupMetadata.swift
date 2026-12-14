@@ -312,10 +312,18 @@ public extension WorkspaceSecretVault {
             missing.append("tls.client_key_pem")
         }
 
+        if ex.finalmaskType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "salamander"
+            && ex.finalmaskParam.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            missing.append("extra.finalmask_param")
+        }
+
         switch proto {
         case .vless:
             if n.password.isEmpty && n.username.isEmpty { missing.append("password") }
-        case .trojan, .anytls, .shadowsocks, .hysteria2, .snell, .shadowtls, .wireguard, .tuic, .naive, .ssh:
+        case .tuic:
+            if n.username.isEmpty { missing.append("username") }
+            if n.password.isEmpty { missing.append("password") }
+        case .trojan, .anytls, .shadowsocks, .hysteria2, .snell, .shadowtls, .wireguard, .naive, .ssh:
             if n.password.isEmpty { missing.append("password") }
         case .socks5, .http, .masque, .masqueClient:
             if !n.username.isEmpty && n.password.isEmpty { missing.append("password") }

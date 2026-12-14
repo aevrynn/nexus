@@ -151,7 +151,7 @@ private fun LogsLightPreview() {
             onShareLogs = {},
             contentPadding = PaddingValues(16.dp),
             running = true,
-            sseStreaming = true,
+            wsStreaming = true,
             onSetCoreLogLevel = { true },
         )
     }

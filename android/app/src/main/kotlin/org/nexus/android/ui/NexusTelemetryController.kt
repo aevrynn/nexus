@@ -79,7 +79,7 @@ internal class NexusTelemetryState(
     var cachedGroups by mutableStateOf(initialCachedGroups)
     var uptimeMs by mutableLongStateOf(initialUptimeMs)
     var ringLogs by mutableStateOf<List<UiLogLine>>(emptyList())
-    var logsSseActive by mutableStateOf(false)
+    var logsWsActive by mutableStateOf(false)
     var wsActive by mutableStateOf(false)
     var wsLiveConnections by mutableStateOf<List<ActiveConnectionSnapshot>?>(null)
     var liveStatus by mutableStateOf<LiveStatusSnapshot?>(null)
@@ -112,7 +112,7 @@ internal class NexusTelemetryState(
         onsetMarkers = emptyList()
         activeExit = ActiveExitSummary()
         cachedGroups = emptyList()
-        logsSseActive = false
+        logsWsActive = false
         wsActive = false
         wsLiveConnections = null
         liveStatus = null
@@ -200,11 +200,11 @@ internal fun rememberNexusTelemetryState(
 
     val onLogsTab = currentTab == NexusTab.TRAFFIC && trafficSubTab == "logs"
     val onConnectionsTab = currentTab == NexusTab.TRAFFIC && trafficSubTab != "logs"
-    var wsFallbackToSse by remember(running, powerSave) { mutableStateOf(false) }
+    var wsFallbackToPolling by remember(running, powerSave) { mutableStateOf(false) }
 
     // Primary lifecycle-aware telemetry loop:
     // 1. Prefers single multiplexed RFC 6455 WebSocket (/v1/ws) for metrics + active tab channels
-    // 2. Falls back to HTTP polling on WebSocket upgrade rejection
+    // 2. Falls back to HTTP polling (metrics + periodic logs) and retries WS with exponential backoff
     // 3. Preserves throttled 4s polling when powerSave is enabled
     LaunchedEffect(running, powerSave, startedAtMs, onLogsTab, onConnectionsTab, lifecycleOwner, previewMetrics) {
         if (previewMetrics != null) return@LaunchedEffect
@@ -240,7 +240,7 @@ internal fun rememberNexusTelemetryState(
             }
 
             if (powerSave) {
-                state.logsSseActive = false
+                state.logsWsActive = false
                 state.wsActive = false
                 state.wsLiveConnections = null
                 while (isActive) {
@@ -256,68 +256,87 @@ internal fun rememberNexusTelemetryState(
                 return@repeatOnLifecycle
             }
 
-            val wsFactory = latestWsStream
-            if (wsFactory != null && !wsFallbackToSse) {
-                val channels = buildList {
-                    add("metrics")
-                    if (onLogsTab) add("logs")
-                    if (onConnectionsTab) add("connections")
-                }
-                var sinceSeq = state.ringLogs.maxOfOrNull { it.seq } ?: 0L
-                if (onLogsTab) {
-                    val initial = latestFetchLogs(latestLogLevel, latestLogSearch)
-                    state.ringLogs = initial
-                    sinceSeq = initial.maxOfOrNull { it.seq } ?: sinceSeq
-                }
-                if (!onConnectionsTab) state.wsLiveConnections = null
-                try {
-                    wsFactory(channels, sinceSeq, 1_000).collect { ev ->
-                        when (ev) {
-                            is WsEvent.Connected -> {
-                                state.wsActive = true
-                                if (onLogsTab) state.logsSseActive = true
-                            }
-                            is WsEvent.Metrics -> {
-                                state.liveStatus = ev.status
-                                ingestSample(ev.status.toMetricsSummary())
-                            }
-                            is WsEvent.Log -> state.appendLogEntry(ev.entry)
-                            is WsEvent.Connections -> state.wsLiveConnections = ev.connections
-                        }
-                    }
-                    return@repeatOnLifecycle
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: WsUpgradeRejectedException) {
-                    wsFallbackToSse = true
-                } catch (_: Throwable) {
-                    wsFallbackToSse = true
-                } finally {
-                    if (wsFallbackToSse) state.wsActive = false
-                    if (!onLogsTab || wsFallbackToSse) state.logsSseActive = false
-                    if (!onConnectionsTab || wsFallbackToSse) state.wsLiveConnections = null
-                }
-            }
+            var wsRetryBackoffMs = 2_000L
+            var wsNextRetryAtMs = 0L
 
-            // Fallback path: 1s HTTP polling
-            state.wsActive = false
-            state.wsLiveConnections = null
-            state.logsSseActive = false
-            coroutineScope {
-                if (onLogsTab) {
-                    launch {
-                        state.ringLogs = latestFetchLogs(latestLogLevel, latestLogSearch)
+            while (isActive) {
+                val wsFactory = latestWsStream
+                if (wsFactory != null && !wsFallbackToPolling && System.currentTimeMillis() >= wsNextRetryAtMs) {
+                    val channels = buildList {
+                        add("metrics")
+                        if (onLogsTab) add("logs")
+                        if (onConnectionsTab) add("connections")
+                    }
+                    var sinceSeq = state.ringLogs.maxOfOrNull { it.seq } ?: 0L
+                    if (onLogsTab) {
+                        val initial = latestFetchLogs(latestLogLevel, latestLogSearch)
+                        state.ringLogs = initial
+                        sinceSeq = initial.maxOfOrNull { it.seq } ?: sinceSeq
+                    }
+                    if (!onConnectionsTab) state.wsLiveConnections = null
+                    try {
+                        wsFactory(channels, sinceSeq, 1_000).collect { ev ->
+                            when (ev) {
+                                is WsEvent.Connected -> {
+                                    wsRetryBackoffMs = 2_000L
+                                    state.wsActive = true
+                                    if (onLogsTab) state.logsWsActive = true
+                                }
+                                is WsEvent.Metrics -> {
+                                    state.liveStatus = ev.status
+                                    ingestSample(ev.status.toMetricsSummary())
+                                }
+                                is WsEvent.Log -> state.appendLogEntry(ev.entry)
+                                is WsEvent.Connections -> state.wsLiveConnections = ev.connections
+                            }
+                        }
+                        if (!isActive) return@repeatOnLifecycle
+                        // Clean EOF from WS stream: briefly back off before retrying
+                        wsNextRetryAtMs = System.currentTimeMillis() + wsRetryBackoffMs
+                        wsRetryBackoffMs = (wsRetryBackoffMs * 2L).coerceAtMost(30_000L)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (rej: WsUpgradeRejectedException) {
+                        if (rej.statusCode == 404 || rej.statusCode == 405 || rej.statusCode == 501) {
+                            wsFallbackToPolling = true
+                        }
+                        wsNextRetryAtMs = System.currentTimeMillis() + wsRetryBackoffMs
+                        wsRetryBackoffMs = (wsRetryBackoffMs * 2L).coerceAtMost(30_000L)
+                    } catch (_: Throwable) {
+                        wsNextRetryAtMs = System.currentTimeMillis() + wsRetryBackoffMs
+                        wsRetryBackoffMs = (wsRetryBackoffMs * 2L).coerceAtMost(30_000L)
+                    } finally {
+                        state.wsActive = false
+                        state.logsWsActive = false
+                        state.wsLiveConnections = null
                     }
                 }
-                while (isActive) {
-                    val snap = latestFetchStatus?.invoke()
-                    if (snap != null) {
-                        state.liveStatus = snap
-                        ingestSample(snap.toMetricsSummary())
-                    } else {
-                        ingestSample(latestRefreshMetrics())
+
+                // Fallback path: 1s HTTP metrics polling + periodic 2s logs polling until next WS retry
+                state.wsActive = false
+                state.wsLiveConnections = null
+                state.logsWsActive = false
+                var fallbackTick = 0
+                coroutineScope {
+                    while (isActive) {
+                        if (wsFactory != null && !wsFallbackToPolling && System.currentTimeMillis() >= wsNextRetryAtMs) {
+                            break
+                        }
+                        if (onLogsTab && fallbackTick % 2 == 0) {
+                            launch {
+                                state.ringLogs = latestFetchLogs(latestLogLevel, latestLogSearch)
+                            }
+                        }
+                        val snap = latestFetchStatus?.invoke()
+                        if (snap != null) {
+                            state.liveStatus = snap
+                            ingestSample(snap.toMetricsSummary())
+                        } else {
+                            ingestSample(latestRefreshMetrics())
+                        }
+                        fallbackTick++
+                        delay(1_000L)
                     }
-                    delay(1_000L)
                 }
             }
         }

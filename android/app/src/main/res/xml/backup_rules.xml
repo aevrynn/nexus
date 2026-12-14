@@ -1,8 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
     <exclude domain="file" path="nexus-app/" />
-    <exclude domain="file" path="secrets/" />
-    <exclude domain="file" path="control.sock" />
-    <exclude domain="file" path="nexus-client.db" />
-    <exclude domain="file" path=".sync-secrets.json" />
 </full-backup-content>

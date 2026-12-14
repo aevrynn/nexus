@@ -100,7 +100,7 @@ private struct ControlWsMetricsFrame: Decodable {
 /// Native RFC 6455 multiplexed Control WebSocket client (`GET /v1/ws`) using Foundation's
 /// `URLSessionWebSocketTask` (macOS 14+ / iOS 17+, zero external dependencies).
 extension HttpControlClient {
-    public static let maxWebSocketMessageBytes: Int = 256 * 1024
+    public static let maxWebSocketMessageBytes: Int = 16 * 1024 * 1024
 
     /// Builds a `ws://` / `wss://` `/v1/ws` request with `Authorization: Bearer <token>` in headers
     /// and strictly ZERO query parameters (never passes `?token=` or `?secret=` in the URL).

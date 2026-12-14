@@ -204,6 +204,9 @@ internal object WorkspaceJsonDecoder {
         masqueAdvertiseRoutes = readStringList(obj.optJSONArray("masque_advertise_routes")),
         masqueMtu = obj.optInt("masque_mtu", 0),
         naiveProtocol = obj.optString("naive_protocol", ""),
+        naivePadding = obj.optBoolean("naive_padding", true),
+        httpVersion = obj.optString("http_version", ""),
+        httpUdp = obj.optBoolean("http_udp", false),
         snellVersion = obj.optInt("snell_version", 0),
         snellMode = obj.optString("snell_mode", ""),
         snellObfs = obj.optString("snell_obfs", ""),
@@ -385,7 +388,7 @@ internal object WorkspaceJsonDecoder {
                 blockAaaa = sObj.optBoolean("block_aaaa", false),
                 blockSvcbHttps = sObj.optBoolean("block_svcb_https", false),
                 serveStaleSeconds = sObj.optInt("serve_stale_seconds", 0),
-                useSystemHosts = sObj.optBoolean("use_system_hosts", true),
+                useSystemHosts = sObj.optBoolean("use_system_hosts", false),
                 hosts = hostsMap,
                 strategy = sObj.optString("strategy", "prefer_ipv4"),
             )

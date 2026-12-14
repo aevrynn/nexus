@@ -201,23 +201,18 @@ internal class AndroidSqliteExecutor(
         }
 
     override fun replaceOutbounds(indexRows: List<OutboundIndexRow>, payloads: Map<String, String>) {
+        val seenIds = hashSetOf<String>()
+        val seenTags = hashSetOf<String>()
+        for (r in indexRows) {
+            require(seenIds.add(r.id)) { "Duplicate outbound id in replaceOutbounds: ${r.id}" }
+            require(seenTags.add(r.tag)) { "Duplicate outbound tag in replaceOutbounds: ${r.tag}" }
+        }
         val db = writableDb()
-        val existingIds = mutableListOf<String>()
-        db.rawQuery("SELECT id FROM outbounds", null).use { c ->
-            while (c.moveToNext()) existingIds.add(c.getString(0))
-        }
-        val keepIds = indexRows.mapTo(hashSetOf()) { it.id }
-        db.compileStatement("DELETE FROM outbounds WHERE id = ?").use { s ->
-            for (oldId in existingIds) {
-                if (oldId !in keepIds) {
-                    s.clearBindings(); s.bindString(1, oldId); s.executeUpdateDelete()
-                }
-            }
-        }
+        db.execSQL("DELETE FROM outbounds")
         db.compileStatement(
-            "INSERT OR REPLACE INTO outbounds(id, tag, name, subscription_id, kind, protocol, server, port, detour_target, detour_broken, pinned, sort_order, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO outbounds(id, tag, name, subscription_id, kind, protocol, server, port, detour_target, detour_broken, pinned, sort_order, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         ).use { os ->
-            db.compileStatement("INSERT OR REPLACE INTO outbound_payloads(outbound_id, payload_json) VALUES(?, ?)").use { ps ->
+            db.compileStatement("INSERT INTO outbound_payloads(outbound_id, payload_json) VALUES(?, ?)").use { ps ->
                 for (r in indexRows) {
                     os.clearBindings()
                     os.bindString(1, r.id); os.bindString(2, r.tag); os.bindString(3, r.name)

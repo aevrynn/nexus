@@ -459,7 +459,7 @@ class NexusVpnService : VpnService() {
         const val EXTRA_HOST_OVERRIDE_PATH = "org.nexus.android.extra.HOST_OVERRIDE_PATH"
         const val EXTRA_FAKE_IPV6_POOL = "org.nexus.android.extra.FAKE_IPV6_POOL"
 
-        private const val DESTROY_WAIT_TIMEOUT_MS = 250L
+        private const val DESTROY_WAIT_TIMEOUT_MS = 2_800L
         private const val TUN_DNS_V4 = "172.19.0.2"
         private const val TUN_DNS_V6 = "fdfe:dcba:9876::2"
 

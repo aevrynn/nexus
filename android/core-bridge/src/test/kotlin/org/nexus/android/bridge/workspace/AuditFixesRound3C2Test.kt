@@ -322,8 +322,8 @@ class AuditFixesRound3C2Test {
     }
 
     @Test
-    fun `M-6 generated inbounds never inherit legacy lanUsername or lanPassword while explicit inbounds keep their own`() {
-        val legacyAndroid = AndroidHostSection(
+    fun `M-6 generated inbounds never attach legacy credentials while explicit inbounds keep their own`() {
+        val baseAndroid = AndroidHostSection(
             runMode = AndroidRunMode.VPN,
             enableLocalProxy = true,
             localListen = "0.0.0.0:10808",
@@ -332,27 +332,24 @@ class AuditFixesRound3C2Test {
             enableSocks = true,
             socksListen = "[::]:10806",
             allowLan = true,
-            lanUsername = "legacy-user",
-            lanPassword = "legacy-password",
         )
 
         // Generated default inbounds (explicitInbounds empty) across VPN & PROXY_ONLY, allowLan true & false
         for (runMode in AndroidRunMode.entries) {
             for (allowLan in listOf(false, true)) {
                 val cfg = AndroidHostConfig(
-                    android = legacyAndroid.copy(runMode = runMode, allowLan = allowLan),
+                    android = baseAndroid.copy(runMode = runMode, allowLan = allowLan),
                     inbounds = emptyList(),
                 )
                 val coreJson = cfg.toCoreJson()
-                assertFalse("toCoreJson must never emit legacy lanPassword", coreJson.contains("legacy-password"))
                 val arr = JSONObject(coreJson).getJSONArray("inbounds")
                 val proxyInbounds = (0 until arr.length())
                     .map { arr.getJSONObject(it) }
                     .filter { it.getString("type") != "tun" }
                 assertEquals(3, proxyInbounds.size)
                 for (inb in proxyInbounds) {
-                    assertFalse("Generated ${inb.getString("tag")} must not inherit legacy username", inb.has("username"))
-                    assertFalse("Generated ${inb.getString("tag")} must not inherit legacy password", inb.has("password"))
+                    assertFalse("Generated ${inb.getString("tag")} must not attach username", inb.has("username"))
+                    assertFalse("Generated ${inb.getString("tag")} must not attach password", inb.has("password"))
                 }
             }
         }

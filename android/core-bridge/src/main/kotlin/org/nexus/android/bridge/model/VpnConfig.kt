@@ -1,6 +1,7 @@
 package org.nexus.android.bridge.model
 
 import java.io.File
+import java.util.Locale
 
 /**
  * Runtime paths inside context.noBackupFilesDir (for UDS sockets strictly below Linux's
@@ -99,44 +100,57 @@ object EndpointParser {
      * Pure-Kotlin RFC 4291 IPv6 literal parser returning 16 big-endian bytes without triggering DNS lookups.
      */
     fun parseIpv6Bytes(raw: String): ByteArray? {
-        val text = raw.trim().removePrefix("[").removeSuffix("]")
+        val trimmed = raw.trim()
+        val text = if (trimmed.startsWith('[') && trimmed.endsWith(']') && trimmed.length >= 2) {
+            trimmed.substring(1, trimmed.length - 1)
+        } else if (trimmed.startsWith('[') || trimmed.endsWith(']')) {
+            return null
+        } else {
+            trimmed
+        }
         if (text.isEmpty() || !text.contains(':') || text.contains('%')) return null
         val doubleColonIdx = text.indexOf("::")
         if (doubleColonIdx >= 0 && text.indexOf("::", doubleColonIdx + 2) >= 0) return null
 
-        fun parseGroups(segment: String): List<Int>? {
+        fun parseGroups(segment: String, allowIpv4Tail: Boolean): List<Int>? {
             if (segment.isEmpty()) return emptyList()
             val parts = segment.split(':')
+            if (parts.size > 8) return null
             val groups = ArrayList<Int>(parts.size + 1)
             for (i in parts.indices) {
                 val part = parts[i]
                 if (part.isEmpty()) return null
-                if (part.contains('.')) {
-                    if (i != parts.lastIndex) return null
+                if (allowIpv4Tail && i == parts.lastIndex && part.contains('.')) {
                     val v4 = part.split('.')
                     if (v4.size != 4) return null
-                    val octets = v4.map { it.toIntOrNull() ?: return null }
-                    if (octets.any { it !in 0..255 }) return null
+                    val octets = IntArray(4)
+                    for (j in 0 until 4) {
+                        val p = v4[j]
+                        if (p.isEmpty() || p.length > 3 || (p.length > 1 && p[0] == '0') || !p.all { it in '0'..'9' }) {
+                            return null
+                        }
+                        val oct = p.toIntOrNull() ?: return null
+                        if (oct !in 0..255) return null
+                        octets[j] = oct
+                    }
                     groups.add((octets[0] shl 8) or octets[1])
                     groups.add((octets[2] shl 8) or octets[3])
                 } else {
-                    if (part.length > 4) return null
-                    val v = part.toIntOrNull(16) ?: return null
-                    if (v !in 0..0xFFFF) return null
-                    groups.add(v)
+                    if (part.length > 4 || !part.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) return null
+                    groups.add(part.toInt(16))
                 }
             }
             return groups
         }
 
         val fullGroups: List<Int> = if (doubleColonIdx >= 0) {
-            val head = parseGroups(text.substring(0, doubleColonIdx)) ?: return null
-            val tail = parseGroups(text.substring(doubleColonIdx + 2)) ?: return null
+            val head = parseGroups(text.substring(0, doubleColonIdx), allowIpv4Tail = false) ?: return null
+            val tail = parseGroups(text.substring(doubleColonIdx + 2), allowIpv4Tail = true) ?: return null
             val missing = 8 - head.size - tail.size
             if (missing < 1) return null
             head + List(missing) { 0 } + tail
         } else {
-            val groups = parseGroups(text) ?: return null
+            val groups = parseGroups(text, allowIpv4Tail = true) ?: return null
             if (groups.size != 8) return null
             groups
         }
@@ -170,5 +184,22 @@ object EndpointParser {
             if (((bytes[bit / 8].toInt() and 0xFF) and (0x80 ushr (bit % 8))) != 0) return false
         }
         return true
+    }
+}
+
+object TrafficRateFormatter {
+    fun splitRate(bytesPerSec: Long): Pair<String, String> {
+        val safe = bytesPerSec.coerceAtLeast(0L)
+        return when {
+            safe >= 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f", safe / (1024.0 * 1024.0 * 1024.0)) to "GB/s"
+            safe >= 1024L * 1024L -> String.format(Locale.US, "%.1f", safe / (1024.0 * 1024.0)) to "MB/s"
+            safe >= 1024L -> String.format(Locale.US, "%.1f", safe / 1024.0) to "KB/s"
+            else -> "$safe" to "B/s"
+        }
+    }
+
+    fun formatRate(bytesPerSec: Long): String {
+        val (value, unit) = splitRate(bytesPerSec)
+        return "$value $unit"
     }
 }

@@ -89,7 +89,7 @@ internal fun buildMainWorkspaceActions(
         workspaceCoordinator.deleteRuleSetAsset(tag, running).let { (n, m) -> applyWorkspace(n, null); m }
     },
     onUpdateDns = { dns ->
-        workspaceCoordinator.updateDns(dns, running).let { (n, m) -> applyWorkspace(n, null); m }
+        workspaceCoordinator.updateDns(dns, running, onRestartNeeded).let { (n, m) -> applyWorkspace(n, null); m }
     },
     onSaveRawConfig = { rc, isEdit ->
         workspaceCoordinator.saveRawConfig(rc, isEdit, running).let { (n, m) -> applyWorkspace(n, null); m }

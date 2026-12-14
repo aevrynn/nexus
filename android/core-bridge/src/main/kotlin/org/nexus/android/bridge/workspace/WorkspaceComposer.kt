@@ -118,7 +118,7 @@ class WorkspaceComposer(
             )
             parseComposeResultJson(raw.output, fallbackOk = raw.ok)
         } finally {
-            WorkspaceSyncBridge.wipeAndDelete(tmpRaw)
+            SecretFileIO.wipeAndDeleteFile(tmpRaw)
         }
     }
 
@@ -145,7 +145,7 @@ class WorkspaceComposer(
             )
             parseRefreshSubscriptionJson(raw.output, fallbackOk = raw.ok)
         } finally {
-            WorkspaceSyncBridge.wipeAndDelete(payloadFile)
+            SecretFileIO.wipeAndDeleteFile(payloadFile)
         }
     }
 
@@ -164,7 +164,7 @@ class WorkspaceComposer(
             )
             OvpnImportBridge.parseConvertOvpnNodesJson(raw.output, fallbackOk = raw.ok)
         } finally {
-            WorkspaceSyncBridge.wipeAndDelete(tmpOvpn)
+            SecretFileIO.wipeAndDeleteFile(tmpOvpn)
         }
     }
 

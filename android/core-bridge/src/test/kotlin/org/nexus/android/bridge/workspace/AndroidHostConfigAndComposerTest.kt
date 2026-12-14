@@ -101,8 +101,6 @@ class AndroidHostConfigAndComposerTest {
                     enableSocks = true,
                     socksListen = "127.0.0.1:10806",
                     allowLan = true,
-                    lanUsername = "lanuser",
-                    lanPassword = "lan-secret",
                     webdavPassword = "dav-secret",
                     syncPassphrase = "sync-secret",
                     protectSocketPath = "/tmp/p.sock",
@@ -122,8 +120,8 @@ class AndroidHostConfigAndComposerTest {
             assertFalse(inbounds.getJSONObject(0).has("endpoint_independent_nat"))
             assertEquals("local-mixed", inbounds.getJSONObject(1).getString("tag"))
             assertEquals("mixed", inbounds.getJSONObject(1).getString("type"))
-            assertFalse("Generated inbounds must never inherit legacy lanUsername", inbounds.getJSONObject(1).has("username"))
-            assertFalse("Generated inbounds must never inherit legacy lanPassword", inbounds.getJSONObject(1).has("password"))
+            assertFalse("Generated inbounds must not attach username", inbounds.getJSONObject(1).has("username"))
+            assertFalse("Generated inbounds must not attach password", inbounds.getJSONObject(1).has("password"))
             assertEquals("local-http", inbounds.getJSONObject(2).getString("tag"))
             assertEquals("http", inbounds.getJSONObject(2).getString("type"))
             assertFalse(inbounds.getJSONObject(2).has("username"))
@@ -324,7 +322,7 @@ class AndroidHostConfigAndComposerTest {
     }
 
     @Test
-    fun lanPasswordSurvivesSaveToCoreHostFileAndLoopbackStaysUnauthenticatedWhenAllowLanFalse() {
+    fun explicitInboundPasswordsSurviveSaveToCoreHostFileAndGeneratedInboundsStayUnauthenticated() {
         val dir = Files.createTempDirectory("nexus-lan-auth-test").toFile()
         try {
             val storage = AndroidStoragePaths(
@@ -342,8 +340,6 @@ class AndroidHostConfigAndComposerTest {
                 android = AndroidHostSection(
                     runMode = AndroidRunMode.PROXY_ONLY,
                     allowLan = true,
-                    lanUsername = "legacy-lanuser",
-                    lanPassword = "legacy-lan-password",
                 ),
                 inbounds = listOf(
                     HostInboundConfig(
@@ -367,7 +363,6 @@ class AndroidHostConfigAndComposerTest {
             store.save(explicitLanCfg)
             val storedKv = db.getHostKv(NexusClientDatabase.KV_ANDROID_HOST_CONFIG).orEmpty()
             assertFalse("Inbound password must NEVER enter SQLite host_kv", storedKv.contains("inb-secret-password-1"))
-            assertFalse("lan_password must NEVER enter SQLite host_kv", storedKv.contains("legacy-lan-password"))
             assertTrue("0600 secret store must hold inbound passwords", store.secretFile.isFile)
             assertEquals("inb-secret-password-1", store.load(socketPaths).inbounds[0].password)
 
@@ -382,7 +377,7 @@ class AndroidHostConfigAndComposerTest {
             assertFalse(explicitInbs.getJSONObject(1).has("username"))
             assertFalse(explicitInbs.getJSONObject(1).has("password"))
 
-            // M-6 zero-legacy LAN auth: generated inbounds NEVER inherit android.lanUsername/lanPassword
+            // Generated inbounds have no global legacy credentials
             val generatedLanCfg = AndroidHostConfig(
                 android = AndroidHostSection(
                     runMode = AndroidRunMode.PROXY_ONLY,
@@ -393,21 +388,18 @@ class AndroidHostConfigAndComposerTest {
                     enableSocks = true,
                     socksListen = "[::1]:10806",
                     allowLan = true,
-                    lanUsername = "lanuser",
-                    lanPassword = "lan-secret-password",
                 ),
             )
             store.save(generatedLanCfg)
             store.writeCoreHostFile(coreFile, socketPaths)
             val generatedCoreText = coreFile.readText(Charsets.UTF_8)
-            assertFalse("Legacy lan_password must never be emitted into core-host.json", generatedCoreText.contains("lan-secret-password"))
             val genInbs = JSONObject(generatedCoreText).getJSONArray("inbounds")
             assertEquals(3, genInbs.length())
             for (i in 0 until genInbs.length()) {
                 val inb = genInbs.getJSONObject(i)
                 assertTrue(inb.getBoolean("allow_lan"))
-                assertFalse("Generated inbound must never inherit legacy lanUsername", inb.has("username"))
-                assertFalse("Generated inbound must never inherit legacy lanPassword", inb.has("password"))
+                assertFalse("Generated inbound must not attach username", inb.has("username"))
+                assertFalse("Generated inbound must not attach password", inb.has("password"))
             }
         } finally {
             dir.deleteRecursively()

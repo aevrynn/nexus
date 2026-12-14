@@ -61,7 +61,14 @@ extension NexusAppModel {
         #if os(iOS)
         let hooks = embeddedHooks ?? EmbeddedCoreHooks.embeddedCAPI()
         #else
-        let hooks = embeddedHooks ?? EmbeddedCoreHooks.cliBacked(coreBinaryPath: paths.coreBinaryPath)
+        let hooks: EmbeddedCoreHooks
+        if let embeddedHooks {
+            hooks = embeddedHooks
+        } else if EmbeddedCoreHooks.isEmbeddedCAPIAvailable() {
+            hooks = EmbeddedCoreHooks.embeddedCAPI()
+        } else {
+            hooks = EmbeddedCoreHooks.cliBacked(coreBinaryPath: paths.coreBinaryPath)
+        }
         #endif
         return WorkspaceComposerBridge(hooks: hooks, secretVault: secretVault)
     }
@@ -99,6 +106,7 @@ extension NexusAppModel {
         #if os(iOS)
         return EmbeddedCoreHooks.isEmbeddedCAPIAvailable()
         #elseif os(macOS)
+        if EmbeddedCoreHooks.isEmbeddedCAPIAvailable() { return true }
         if let bin = resolvedPaths.coreBinaryPath, !bin.isEmpty {
             return FileManager.default.isExecutableFile(atPath: bin)
         }

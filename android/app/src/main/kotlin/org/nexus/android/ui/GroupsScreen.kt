@@ -276,11 +276,12 @@ fun GroupsScreen(
                                 val isSel = activeGroup.mode.equals("selector", true) || activeGroup.mode.equals("select", true)
                                 val lbl = formatCanonicalGroupLabel(activeGroup.tag, activeGroup.displayName)
                                 if (isSel && onProbeOutbound != null && activeGroup.members.isNotEmpty()) {
-                                    emitFeedback("测速中…")
-                                    val probed = probeMembersSequentially(activeGroup.members.take(24), onProbeOutbound)
+                                    val targets = if (filteredMembers.isNotEmpty()) filteredMembers else activeGroup.members
+                                    emitFeedback("测速中 (${targets.size})…")
+                                    val probed = probeMembersSequentially(targets, onProbeOutbound)
                                     if (probed.isNotEmpty()) {
                                         groups = applyMemberProbeMap(groups, activeGroup.tag, probed)
-                                        emitFeedback("$lbl 测速完成")
+                                        emitFeedback("$lbl 测速完成 (${probed.size}/${targets.size})")
                                     } else emitFeedback("测速失败")
                                 } else {
                                     val ok = onProbeGroup(activeGroup.tag)

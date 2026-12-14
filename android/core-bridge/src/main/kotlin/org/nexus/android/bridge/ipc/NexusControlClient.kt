@@ -12,6 +12,8 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
+import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.Locale
 
 data class ControlReply(val ok: Boolean, val statusCode: Int, val body: String)
@@ -24,30 +26,45 @@ data class MetricsSummary(
 )
 
 /**
- * Caches a bearer-token secret file by `lastModified()` + `length()` so high-frequency HTTP/SSE
- * calls avoid re-reading flash storage on every request while immediately picking up rotated tokens.
+ * Caches a bearer-token secret file by `lastModified()`, `length()`, and POSIX inode (`fileKey()`)
+ * so high-frequency HTTP/WS calls avoid re-reading flash storage on every request while immediately
+ * picking up fast same-tick atomic token rotations and explicit HTTP 401 invalidation.
  */
 class CachedTokenReader(private val tokenFile: File) {
     private val lock = Any()
     private var cachedMtime: Long = -1L
     private var cachedLen: Long = -1L
+    private var cachedFileKey: Any? = null
     private var cachedToken: String? = null
+
+    fun invalidate() = synchronized(lock) {
+        cachedMtime = -1L
+        cachedLen = -1L
+        cachedFileKey = null
+        cachedToken = null
+    }
 
     fun read(): String? = synchronized(lock) {
         if (!tokenFile.isFile) {
             cachedMtime = -1L
             cachedLen = -1L
+            cachedFileKey = null
             cachedToken = null
             return null
         }
-        val mtime = tokenFile.lastModified()
-        val len = tokenFile.length()
-        if (mtime == cachedMtime && len == cachedLen && cachedToken != null) {
+        val attrs = runCatching {
+            Files.readAttributes(tokenFile.toPath(), BasicFileAttributes::class.java)
+        }.getOrNull()
+        val mtime = attrs?.lastModifiedTime()?.toMillis() ?: tokenFile.lastModified()
+        val len = attrs?.size() ?: tokenFile.length()
+        val fileKey = attrs?.fileKey()
+        if (mtime == cachedMtime && len == cachedLen && fileKey == cachedFileKey && cachedToken != null) {
             return cachedToken
         }
         val fresh = runCatching { tokenFile.readText(Charsets.UTF_8).trim() }.getOrNull()
         cachedMtime = mtime
         cachedLen = len
+        cachedFileKey = fileKey
         cachedToken = fresh?.takeIf { it.isNotEmpty() }
         cachedToken
     }
@@ -65,6 +82,7 @@ class NexusControlClient(
     private val bearerToken: String? = null,
     private val bearerTokenProvider: (() -> String?)? = null,
     private val timeoutMs: Int = 2_000,
+    private val onTokenInvalidated: (() -> Unit)? = null,
 ) {
     private fun resolvedBaseUrl(): String? =
         httpBaseUrlProvider?.invoke()?.takeIf { it.isNotBlank() } ?: httpBaseUrl?.takeIf { it.isNotBlank() }
@@ -77,6 +95,7 @@ class NexusControlClient(
             httpBaseUrlProvider = { resolvedBaseUrl() },
             bearerTokenProvider = { resolvedToken() },
             readTimeoutMs = readTimeoutMs,
+            onTokenInvalidated = onTokenInvalidated,
         )
 
     suspend fun status(): ControlReply = sendUnix("status")
@@ -293,34 +312,51 @@ class NexusControlClient(
         if (!isLoopbackHttpUrl(base)) {
             return@withContext ControlReply(false, 403, "refusing non-loopback control HTTP URL")
         }
-        runCatching {
-            val token = resolvedToken()
-            val conn = (URL(base.trimEnd('/') + path).openConnection() as HttpURLConnection).apply {
-                requestMethod = method
-                connectTimeout = timeoutMs
-                readTimeout = readTimeoutOverrideMs ?: timeoutMs
-                instanceFollowRedirects = false
-                useCaches = false
-                if (!token.isNullOrEmpty()) {
-                    setRequestProperty("Authorization", "Bearer $token")
-                }
-                if (body != null) {
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json")
-                    outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-                }
+        val firstToken = resolvedToken()
+        val firstReply = executeHttpOnce(base, method, path, body, readTimeoutOverrideMs, firstToken)
+        if (firstReply.statusCode == 401 && onTokenInvalidated != null) {
+            onTokenInvalidated.invoke()
+            val refreshedToken = resolvedToken()
+            if (!refreshedToken.isNullOrEmpty() && refreshedToken != firstToken) {
+                return@withContext executeHttpOnce(base, method, path, body, readTimeoutOverrideMs, refreshedToken)
             }
-            try {
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-                ControlReply(code in 200..299, code, text)
-            } finally {
-                conn.disconnect()
-            }
-        }.getOrElse { err ->
-            ControlReply(false, 0, err.message ?: "HTTP control error")
         }
+        firstReply
+    }
+
+    private fun executeHttpOnce(
+        base: String,
+        method: String,
+        path: String,
+        body: String?,
+        readTimeoutOverrideMs: Int?,
+        token: String?,
+    ): ControlReply = runCatching {
+        val conn = (URL(base.trimEnd('/') + path).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = timeoutMs
+            readTimeout = readTimeoutOverrideMs ?: timeoutMs
+            instanceFollowRedirects = false
+            useCaches = false
+            if (!token.isNullOrEmpty()) {
+                setRequestProperty("Authorization", "Bearer $token")
+            }
+            if (body != null) {
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            }
+        }
+        try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            ControlReply(code in 200..299, code, text)
+        } finally {
+            conn.disconnect()
+        }
+    }.getOrElse { err ->
+        ControlReply(false, 0, err.message ?: "HTTP control error")
     }
 
     companion object {

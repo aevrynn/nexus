@@ -167,7 +167,7 @@ private fun RawConfigEditorSheet(
     val editKey = editingRaw?.id ?: "__new__"
     var name by rememberSaveable(editKey) { mutableStateOf(editingRaw?.name ?: "") }
     var kdl by rememberSaveable(editKey) { mutableStateOf(editingRaw?.kdl ?: "") }
-    var untrusted by rememberSaveable(editKey) { mutableStateOf(editingRaw?.untrusted ?: false) }
+    var untrusted by rememberSaveable(editKey) { mutableStateOf(editingRaw?.untrusted ?: true) }
     var overrideDns by rememberSaveable(editKey) { mutableStateOf(editingRaw?.overrideDns ?: false) }
 
     ModalBottomSheet(
@@ -216,7 +216,14 @@ private fun RawConfigEditorSheet(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    EditorSwitchRow("未验证", untrusted) { untrusted = it }
+                    EditorSwitchRow("未验证（沙箱隔离）", untrusted) { untrusted = it }
+                    if (!untrusted) {
+                        Text(
+                            text = "关闭沙箱后允许原始 KDL 引用本地文件，仅对完全可信配置关闭。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ext.warning,
+                        )
+                    }
                     HorizontalDivider(color = ext.hairline)
                     EditorSwitchRow("覆盖 DNS", overrideDns) { overrideDns = it }
                 }

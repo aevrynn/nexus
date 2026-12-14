@@ -17,7 +17,6 @@ import org.nexus.android.bridge.workspace.AndroidHostConfigStore
 import org.nexus.android.bridge.workspace.ComposeResult
 import org.nexus.android.bridge.workspace.HostRuntimeAction
 import org.nexus.android.bridge.workspace.NexusClientDatabase
-import org.nexus.android.bridge.workspace.ProfileReplacement
 import org.nexus.android.bridge.workspace.RoutingRuleItem
 import org.nexus.android.bridge.workspace.SubscriptionInfoParser
 import org.nexus.android.bridge.workspace.SubscriptionItem
@@ -29,7 +28,6 @@ import org.nexus.android.bridge.workspace.WorkspaceDocument
 import org.nexus.android.bridge.workspace.WorkspaceJsonCodec
 import org.nexus.android.bridge.workspace.WorkspaceOutbound
 import org.nexus.android.bridge.workspace.WorkspaceStore
-import org.nexus.android.bridge.workspace.WorkspaceSyncBridge
 import org.nexus.android.bridge.workspace.WorkspaceTags
 import java.io.File
 import java.net.URL
@@ -57,6 +55,7 @@ class WorkspaceCoordinator(
     val telemetryStore = TelemetryStore(db)
     val composer = WorkspaceComposer(supervisor)
     private val hostMutex = Mutex()
+    internal val workspaceMutex = Mutex()
     internal val composeMutex = Mutex()
 
     @Volatile
@@ -169,8 +168,8 @@ class WorkspaceCoordinator(
                 rawResult.copy(activeInboundTag = inboundTag).also { if (updateLastCompose && it.ok) lastCompose = it }
             }
         } finally {
-            WorkspaceSyncBridge.wipeAndDelete(composeWsFile)
-            WorkspaceSyncBridge.wipeAndDelete(composeHostFile)
+            SecretFileIO.wipeAndDeleteFile(composeWsFile)
+            SecretFileIO.wipeAndDeleteFile(composeHostFile)
         }
     }
 
@@ -225,22 +224,24 @@ class WorkspaceCoordinator(
             return@guardWorkspaceMutation loadInitialState() to "解析失败: $singleErr"
         }
         val (lastItem, addedCount) = withContext(Dispatchers.IO) {
-            val doc = workspaceStore.loadOrInit()
-            val ids = doc.outbounds.map { it.id }.toMutableSet()
-            val baseOrder = doc.outbounds.size
-            val added = parsedList.mapIndexed { idx, parsed ->
-                val id = WorkspaceStore.makeUniqueId(WorkspaceStore.newOutboundId("ob"), ids)
-                ids.add(id)
-                WorkspaceDefaults.fromParsedOutbound(id = id, parsed = parsed, sortOrder = baseOrder + idx)
+            workspaceMutex.withLock {
+                val doc = workspaceStore.loadOrInit()
+                val ids = doc.outbounds.map { it.id }.toMutableSet()
+                val baseOrder = doc.outbounds.size
+                val added = parsedList.mapIndexed { idx, parsed ->
+                    val id = WorkspaceStore.makeUniqueId(WorkspaceStore.newOutboundId("ob"), ids)
+                    ids.add(id)
+                    WorkspaceDefaults.fromParsedOutbound(id = id, parsed = parsed, sortOrder = baseOrder + idx)
+                }
+                val last = added.last()
+                val nextGroups = doc.groups.map { g ->
+                    if (g.id == WorkspaceDefaults.CANONICAL_PROXY_GROUP_ID && g.selectedTarget.isBlank()) {
+                        g.copy(selectedTarget = last.id)
+                    } else g
+                }
+                workspaceStore.save(doc.copy(outbounds = doc.outbounds + added, groups = nextGroups))
+                last to added.size
             }
-            val last = added.last()
-            val nextGroups = doc.groups.map { g ->
-                if (g.id == WorkspaceDefaults.CANONICAL_PROXY_GROUP_ID && g.selectedTarget.isBlank()) {
-                    g.copy(selectedTarget = last.id)
-                } else g
-            }
-            workspaceStore.save(doc.copy(outbounds = doc.outbounds + added, groups = nextGroups))
-            last to added.size
         }
         if (running) reloadCurrentRunning()
         val msg = if (addedCount > 1) "已导入 $addedCount 个出站" else "已导入 · ${lastItem.displayName}"
@@ -253,37 +254,39 @@ class WorkspaceCoordinator(
         running: Boolean,
     ): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
         val savedItem = withContext(Dispatchers.IO) {
-            val doc = workspaceStore.loadOrInit()
-            if (outbound.detourTarget.isNotBlank() && doc.hasDetourCycle(outbound.id, outbound.detourTarget)) {
-                return@withContext null
+            workspaceMutex.withLock {
+                val doc = workspaceStore.loadOrInit()
+                if (outbound.detourTarget.isNotBlank() && doc.hasDetourCycle(outbound.id, outbound.detourTarget)) {
+                    return@withLock null
+                }
+                val exists = isEdit && doc.outbounds.any { it.id == outbound.id }
+                val resolved = if (exists) {
+                    outbound.copy(detourBroken = false)
+                } else {
+                    val uid = WorkspaceStore.makeUniqueId(
+                        outbound.id.ifBlank { WorkspaceStore.newOutboundId("ob") },
+                        doc.outbounds.map { it.id }.toSet(),
+                    )
+                    outbound.copy(
+                        id = uid,
+                        tag = WorkspaceTags.makeCollisionFreeTag("ob_", uid),
+                        detourBroken = false,
+                        sortOrder = doc.outbounds.size,
+                    )
+                }
+                val nextList = if (exists) {
+                    doc.outbounds.map { if (it.id == resolved.id) resolved else it }
+                } else {
+                    doc.outbounds + resolved
+                }
+                val nextGroups = doc.groups.map { g ->
+                    if (g.id == WorkspaceDefaults.CANONICAL_PROXY_GROUP_ID && g.selectedTarget.isBlank()) {
+                        g.copy(selectedTarget = resolved.id)
+                    } else g
+                }
+                workspaceStore.save(doc.copy(outbounds = nextList, groups = nextGroups))
+                resolved
             }
-            val exists = isEdit && doc.outbounds.any { it.id == outbound.id }
-            val resolved = if (exists) {
-                outbound.copy(detourBroken = false)
-            } else {
-                val uid = WorkspaceStore.makeUniqueId(
-                    outbound.id.ifBlank { WorkspaceStore.newOutboundId("ob") },
-                    doc.outbounds.map { it.id }.toSet(),
-                )
-                outbound.copy(
-                    id = uid,
-                    tag = WorkspaceTags.makeCollisionFreeTag("ob_", uid),
-                    detourBroken = false,
-                    sortOrder = doc.outbounds.size,
-                )
-            }
-            val nextList = if (exists) {
-                doc.outbounds.map { if (it.id == resolved.id) resolved else it }
-            } else {
-                doc.outbounds + resolved
-            }
-            val nextGroups = doc.groups.map { g ->
-                if (g.id == WorkspaceDefaults.CANONICAL_PROXY_GROUP_ID && g.selectedTarget.isBlank()) {
-                    g.copy(selectedTarget = resolved.id)
-                } else g
-            }
-            workspaceStore.save(doc.copy(outbounds = nextList, groups = nextGroups))
-            resolved
         } ?: return@guardWorkspaceMutation loadInitialState() to "前置出站存在环路"
         if (running) reloadCurrentRunning()
         loadInitialState() to "已保存 · ${savedItem.displayName}"
@@ -291,18 +294,20 @@ class WorkspaceCoordinator(
 
     suspend fun deleteOutbound(outboundId: String, running: Boolean): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
         withContext(Dispatchers.IO) {
-            val doc = workspaceStore.loadOrInit()
-            val nextOutbounds = doc.outbounds.filterNot { it.id == outboundId }.map { ob ->
-                if (ob.detourTarget == outboundId) ob.copy(detourBroken = true) else ob
+            workspaceMutex.withLock {
+                val doc = workspaceStore.loadOrInit()
+                val nextOutbounds = doc.outbounds.filterNot { it.id == outboundId }.map { ob ->
+                    if (ob.detourTarget == outboundId) ob.copy(detourBroken = true) else ob
+                }
+                val fallbackId = nextOutbounds.firstOrNull()?.id.orEmpty()
+                val nextGroups = doc.groups.map { g ->
+                    g.copy(
+                        staticMembers = g.staticMembers.filterNot { it == outboundId },
+                        selectedTarget = if (g.selectedTarget == outboundId) fallbackId else g.selectedTarget,
+                    )
+                }
+                workspaceStore.save(doc.copy(outbounds = nextOutbounds, groups = nextGroups))
             }
-            val fallbackId = nextOutbounds.firstOrNull()?.id.orEmpty()
-            val nextGroups = doc.groups.map { g ->
-                g.copy(
-                    staticMembers = g.staticMembers.filterNot { it == outboundId },
-                    selectedTarget = if (g.selectedTarget == outboundId) fallbackId else g.selectedTarget,
-                )
-            }
-            workspaceStore.save(doc.copy(outbounds = nextOutbounds, groups = nextGroups))
         }
         if (running) reloadCurrentRunning()
         loadInitialState() to "已删除出站"
@@ -343,76 +348,56 @@ class WorkspaceCoordinator(
 
     suspend fun refreshSubscription(subId: String, running: Boolean): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
         val (changed, msg) = withContext(Dispatchers.IO) {
-            val doc = workspaceStore.loadOrInit()
-            val sub = doc.subscriptions.firstOrNull { it.id == subId }
-                ?: return@withContext false to "未找到订阅"
+            val initialSub = workspaceMutex.withLock {
+                workspaceStore.loadOrInit().subscriptions.firstOrNull { it.id == subId }
+            } ?: return@withContext false to "未找到订阅"
             runCatching {
-                val (payload, headers) = SubscriptionHttpFetcher.fetchPayload(sub)
+                val (payload, headers) = SubscriptionHttpFetcher.fetchPayload(initialSub)
                 val parsedHeaders = SubscriptionInfoParser.parseHeaders(headers)
                 val now = System.currentTimeMillis()
-                // Primary path: single canonical Core parser & 5-tier matcher (URI/Base64/SIP008/Clash/Sing-Box).
-                val tmpWs = File(socketPaths.runtimeDir, ".refresh-in-${System.nanoTime()}.json")
-                val tmpOut = File(socketPaths.runtimeDir, ".refresh-out-${System.nanoTime()}.json")
-                val coreRes = try {
-                    workspaceStore.writeCoreInputFile(tmpWs, doc)
-                    composer.refreshSubscription(
-                        workspaceFile = tmpWs,
-                        subscriptionId = sub.id,
-                        payloadContent = payload,
-                        format = "auto",
-                        nowMs = now,
-                        outWorkspaceFile = tmpOut,
-                    )
-                } finally {
-                    WorkspaceSyncBridge.wipeAndDelete(tmpWs)
-                }
-                if (coreRes.ok) {
-                    val outJson = try {
-                        if (tmpOut.isFile) tmpOut.readText(Charsets.UTF_8) else coreRes.workspaceJson
-                    } finally {
-                        WorkspaceSyncBridge.wipeAndDelete(tmpOut)
-                    }
-                    val refreshedDoc = WorkspaceJsonCodec.decode(outJson)
-                    val mergedSubs = refreshedDoc.subscriptions.map { s ->
-                        if (s.id == sub.id) {
-                            s.copy(
-                                name = parsedHeaders.usage.profileTitle.ifBlank { s.name },
-                                autoUpdateMinutes = if (parsedHeaders.updateIntervalMinutes > 0) parsedHeaders.updateIntervalMinutes else s.autoUpdateMinutes,
-                                usage = parsedHeaders.usage,
-                                updatedAtMs = now,
-                            )
-                        } else s
-                    }
-                    workspaceStore.save(refreshedDoc.copy(subscriptions = mergedSubs), bumpRevision = false)
-                    val warn = if (coreRes.brokenDetourIds.isNotEmpty()) " · ${coreRes.brokenDetourIds.size} 前置失效" else ""
-                    true to "已更新 · 保留 ${coreRes.matchedNodes} 新增 ${coreRes.addedNodes}$warn"
-                } else {
-                    WorkspaceSyncBridge.wipeAndDelete(tmpOut)
-                    // Fallback for JVM test environments where arm64 `libnexus.so` cannot execute.
-                    val lines = SecretFileIO.decodeSubscriptionLines(payload)
-                    val parsedNodes = lines.mapNotNull { ShareLinkParser.parse(it).getOrNull() }
-                        .mapIndexed { idx, p ->
-                            WorkspaceDefaults.fromParsedOutbound(
-                                id = "${sub.id}_${idx + 1}_${SecretFileIO.sanitizeId(p.tag)}",
-                                parsed = p,
+                workspaceMutex.withLock {
+                    val doc = workspaceStore.loadOrInit()
+                    val sub = doc.subscriptions.firstOrNull { it.id == subId }
+                        ?: return@withLock false to "未找到订阅"
+                    if (supervisor.hasExecutableBinary()) {
+                        // Primary path: single canonical Core parser & 5-tier matcher (URI/Base64/SIP008/Clash/Sing-Box).
+                        val tmpWs = File(socketPaths.runtimeDir, ".refresh-in-${System.nanoTime()}.json")
+                        val tmpOut = File(socketPaths.runtimeDir, ".refresh-out-${System.nanoTime()}.json")
+                        val coreRes = try {
+                            workspaceStore.writeCoreInputFile(tmpWs, doc)
+                            composer.refreshSubscription(
+                                workspaceFile = tmpWs,
                                 subscriptionId = sub.id,
+                                payloadContent = payload,
+                                format = "auto",
+                                nowMs = now,
+                                outWorkspaceFile = tmpOut,
                             )
+                        } finally {
+                            SecretFileIO.wipeAndDeleteFile(tmpWs)
                         }
-                    val filtered = ProfileReplacement.filterOutboundsByRegex(parsedNodes, sub.includeRegex, sub.excludeRegex)
-                    val replaced = ProfileReplacement.replaceSubscriptionOutbounds(doc, sub.id, filtered)
-                    if (replaced.abortedEmpty) {
-                        val coreErr = coreRes.errors.firstOrNull().orEmpty()
-                        return@runCatching false to if (coreErr.isNotBlank()) "更新失败: $coreErr" else "订阅无有效出站"
+                        if (!coreRes.ok) {
+                            SecretFileIO.wipeAndDeleteFile(tmpOut)
+                            val coreErr = coreRes.errors.firstOrNull().orEmpty()
+                            return@withLock false to if (coreErr.isNotBlank()) "更新失败: $coreErr" else "订阅更新失败"
+                        }
+                        val outJson = try {
+                            if (tmpOut.isFile) tmpOut.readText(Charsets.UTF_8) else coreRes.workspaceJson
+                        } finally {
+                            SecretFileIO.wipeAndDeleteFile(tmpOut)
+                        }
+                        val refreshedDoc = WorkspaceJsonCodec.decode(outJson)
+                        val mergedSubs = SubscriptionHttpFetcher.mergeSubscriptionHeaders(refreshedDoc.subscriptions, sub.id, parsedHeaders, now)
+                        workspaceStore.save(refreshedDoc.copy(subscriptions = mergedSubs), bumpRevision = false)
+                        val warn = if (coreRes.brokenDetourIds.isNotEmpty()) " · ${coreRes.brokenDetourIds.size} 前置失效" else ""
+                        true to "已更新 · 保留 ${coreRes.matchedNodes} 新增 ${coreRes.addedNodes}$warn"
+                    } else {
+                        // Fallback strictly for environments where arm64 `libnexus.so` is absent/non-executable (e.g. JVM tests).
+                        val (nextDoc, msg) = SubscriptionHttpFetcher.applyFallbackRefresh(doc, sub, payload, parsedHeaders, now)
+                        if (nextDoc == null) return@withLock false to msg
+                        workspaceStore.save(nextDoc)
+                        true to msg
                     }
-                    val updatedSub = sub.copy(
-                        name = parsedHeaders.usage.profileTitle.ifBlank { sub.name },
-                        autoUpdateMinutes = if (parsedHeaders.updateIntervalMinutes > 0) parsedHeaders.updateIntervalMinutes else sub.autoUpdateMinutes,
-                        updatedAtMs = now,
-                        usage = parsedHeaders.usage,
-                    )
-                    val nextSubs = replaced.workspace.subscriptions.map { if (it.id == sub.id) updatedSub else it }
-                    workspaceStore.save(replaced.workspace.copy(subscriptions = nextSubs))
-                    true to "已更新 · 保留 ${replaced.matchedCount} 新增 ${replaced.addedCount}"
                 }
             }.getOrElse { err -> false to "订阅更新失败: ${err.message}" }
         }

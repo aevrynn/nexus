@@ -19,7 +19,6 @@ import org.nexus.android.bridge.workspace.NexusClientDatabase
 import org.nexus.android.bridge.workspace.TelemetryStore
 import org.nexus.android.bridge.workspace.WorkspaceComposer
 import org.nexus.android.bridge.workspace.WorkspaceStore
-import org.nexus.android.bridge.workspace.WorkspaceSyncBridge
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -179,9 +178,9 @@ class BootReceiver : BroadcastReceiver() {
             SecretFileIO.atomicWriteSecret0600(paths.composedConfigFile, bootOutFile.readText(Charsets.UTF_8))
             paths.composedConfigFile.isFile
         } finally {
-            WorkspaceSyncBridge.wipeAndDelete(bootWsFile)
-            WorkspaceSyncBridge.wipeAndDelete(bootHostFile)
-            WorkspaceSyncBridge.wipeAndDelete(bootOutFile)
+            SecretFileIO.wipeAndDeleteFile(bootWsFile)
+            SecretFileIO.wipeAndDeleteFile(bootHostFile)
+            SecretFileIO.wipeAndDeleteFile(bootOutFile)
         }
     }.getOrDefault(false)
 

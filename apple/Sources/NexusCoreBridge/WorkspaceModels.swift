@@ -283,7 +283,7 @@ public struct WorkspaceDocument: Codable, Sendable, Equatable {
         if targetId.isEmpty { return false }
         if targetId == outboundId { return true }
         guard outbounds.contains(where: { $0.id == targetId }) else { return true }
-        let byId = Dictionary(uniqueKeysWithValues: outbounds.map { ($0.id, $0) })
+        let byId = Dictionary(outbounds.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         var visited: Set<String> = [outboundId]
         var current = targetId
         while !current.isEmpty {

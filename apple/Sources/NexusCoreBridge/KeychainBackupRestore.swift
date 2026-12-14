@@ -56,6 +56,9 @@ public extension WorkspaceSecretVault {
             if hasAnyKeychainScheme(ob.node.tls.clientCertPem) {
                 throw WorkspaceSecretError.untrustedKeychainReference(field: "\(ob.id).tls.client_cert_pem")
             }
+            if hasAnyKeychainScheme(ob.node.extra.finalmaskParam) {
+                throw WorkspaceSecretError.untrustedKeychainReference(field: "\(ob.id).extra.finalmask_param")
+            }
             if ob.customKdl.lowercased().contains("keychain://") {
                 throw WorkspaceSecretError.untrustedKeychainReference(field: "\(ob.id).custom_kdl")
             }
@@ -106,8 +109,8 @@ public extension WorkspaceSecretVault {
         try Self.rejectExternalKeychainReferences(in: incoming)
 
         var merged = incoming.normalizedForRestore()
-        let existingOutboundsByID = Dictionary(uniqueKeysWithValues: existing.outbounds.map { ($0.id, $0) })
-        let existingSubsByID = Dictionary(uniqueKeysWithValues: existing.subscriptions.map { ($0.id, $0) })
+        let existingOutboundsByID = Dictionary(existing.outbounds.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        let existingSubsByID = Dictionary(existing.subscriptions.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
 
         var preservedOutboundIDs: [String] = []
         var restoredRecordKeys: Set<String> = []
@@ -280,7 +283,7 @@ public extension WorkspaceSecretVault {
               trim(incoming.detourTarget) == trim(local.detourTarget)
         else { return false }
 
-        if inProto == "vless" {
+        if inProto == "vless" || inProto == "tuic" {
             if !incoming.node.username.isEmpty && incoming.node.username != local.node.username { return false }
         } else if incoming.node.username != local.node.username {
             return false

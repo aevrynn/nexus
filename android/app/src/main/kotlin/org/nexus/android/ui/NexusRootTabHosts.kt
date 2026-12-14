@@ -135,7 +135,7 @@ internal fun OverviewTabHost(
 
 /**
  * Leaf host scoping Traffic telemetry reads (`wsLiveConnections`, `downloadRateBps`,
- * `uploadRateBps`, `ringLogs`, `logsSseActive`) strictly to the Traffic tab.
+ * `uploadRateBps`, `ringLogs`, `logsWsActive`) strictly to the Traffic tab.
  */
 @Composable
 internal fun TrafficTabHost(
@@ -193,7 +193,7 @@ internal fun TrafficTabHost(
         onLogLevelChange = onLogLevelChange,
         onRefreshLogs = { scope.launch { telemetry.ringLogs = onFetchLogs(logLevel, logSearch) } },
         onShareLogs = onShareLogs,
-        sseStreaming = telemetry.logsSseActive,
+        wsStreaming = telemetry.logsWsActive,
         coreLogLevel = coreLogLevel,
         onSetCoreLogLevel = onSetCoreLogLevel,
         windowSizeClass = windowSizeClass,

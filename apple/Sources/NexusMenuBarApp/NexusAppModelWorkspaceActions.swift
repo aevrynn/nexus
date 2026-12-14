@@ -367,10 +367,12 @@ extension NexusAppModel {
                 overrides: ApplePathOverrides(),
                 isSandboxed: resolvedPaths.isSandboxed
             )
+            let privilegedActive = hostConfig.desktop.enableTun || daemonState.isRegisteredOrPending
             try AppleStoragePaths.validateOverrides(
                 overrides,
                 platform: resolvedPaths.platform,
                 isSandboxed: resolvedPaths.isSandboxed,
+                privilegedTunActive: privilegedActive,
                 defaultPaths: defaults
             )
             let nextPaths = AppleStoragePaths.resolve(
@@ -384,6 +386,7 @@ extension NexusAppModel {
                 to: bootstrapConfigDir,
                 platform: resolvedPaths.platform,
                 isSandboxed: resolvedPaths.isSandboxed,
+                privilegedTunActive: privilegedActive,
                 defaultPaths: defaults
             )
             cancelPendingSelectionAndReplayTasks()

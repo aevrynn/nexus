@@ -211,11 +211,14 @@ struct SettingsTunSection: View {
             #if os(iOS)
             Stepper(
                 value: $model.hostConfig.maxEmittedOutbounds,
-                in: 64...AppleHostConfig.maxIOSMaxEmittedOutbounds,
+                in: 0...AppleHostConfig.maxIOSMaxEmittedOutbounds,
                 step: 64
             ) {
-                LabeledContent("出站上限", value: "\(model.hostConfig.maxEmittedOutbounds)")
-                    .monospacedDigit()
+                LabeledContent(
+                    "出站上限",
+                    value: model.hostConfig.maxEmittedOutbounds == 0 ? "无限制" : "\(model.hostConfig.maxEmittedOutbounds)"
+                )
+                .monospacedDigit()
             }
             #endif
 
@@ -288,7 +291,7 @@ struct SettingsTunSection: View {
     private func resetMacTunDefaults() {
         model.hostConfig.desktop.tunInterfaceName = "utun"
         model.hostConfig.desktop.tunMtu = AppleTunnelProfile.maxSafeMtu
-        model.hostConfig.desktop.tunInet4 = "198.18.0.1/30"
+        model.hostConfig.desktop.tunInet4 = "172.19.0.1/30"
         model.hostConfig.desktop.tunInet6 = ""
         model.hostConfig.desktop.tunAutoRoute = true
         model.hostConfig.desktop.tunStrictRoute = false

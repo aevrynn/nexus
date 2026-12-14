@@ -4,7 +4,7 @@ import Foundation
 /// subscription refresh, sandboxed `raw_kdl` `--host-override`, `nexus://share/v1/`, and E2EE sync.
 public actor WorkspaceComposerBridge {
     public static let shareURIPrefix = "nexus://share/v1/"
-    public static let maxShareURIBytes = 256 * 1024
+    public static let maxShareURIBytes = 384 * 1024
 
     private let hooks: EmbeddedCoreHooks
     private let secretVault: WorkspaceSecretVault
@@ -212,7 +212,8 @@ public actor WorkspaceComposerBridge {
         guard let hook = hooks.exportShare else {
             throw WorkspaceBridgeError.hookUnavailable("exportShare")
         }
-        let wsJSON = try workspace.encodeCanonicalJSON(pretty: false)
+        let resolvedWorkspace = try secretVault.resolveSecrets(in: workspace)
+        let wsJSON = try resolvedWorkspace.encodeCanonicalJSON(pretty: false)
         let raw = hook(wsJSON, entityIDs)
         guard !raw.resultJSON.isEmpty else {
             throw WorkspaceBridgeError.coreRejected(code: raw.code, message: raw.errorMessage)
@@ -232,7 +233,7 @@ public actor WorkspaceComposerBridge {
             throw WorkspaceBridgeError.invalidShareURI("前缀无效")
         }
         guard trimmed.utf8.count <= Self.maxShareURIBytes else {
-            throw WorkspaceBridgeError.invalidShareURI("超过 256 KiB")
+            throw WorkspaceBridgeError.invalidShareURI("超过 384 KiB")
         }
         guard let hook = hooks.importShare else {
             throw WorkspaceBridgeError.hookUnavailable("importShare")

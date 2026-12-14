@@ -41,7 +41,7 @@ public enum TunnelMemoryMonitor {
 
 /// Configuration payload passed via `NETunnelProviderProtocol.providerConfiguration`
 /// from the host app into the macOS/iOS `NEPacketTunnelProvider` extension.
-/// Enforces the iOS NE 50 MiB scale fuse (`maxEmittedOutbounds = 512`, configurable up to `1024`).
+/// Defaults iOS NE scale fuse to `512` (configurable up to `1024`, or `0` for unbounded).
 public struct PacketTunnelLaunchConfig: Sendable, Codable, Equatable {
     public let appGroupIdentifier: String
     public let configRelativePath: String
@@ -53,6 +53,7 @@ public struct PacketTunnelLaunchConfig: Sendable, Codable, Equatable {
     public let memoryBudgetMiB: Int
     public let maxEmittedOutbounds: Int
     public let httpProxy: AppleTunnelHttpProxyConfig?
+    public let tunnelProfile: AppleTunnelProfile?
 
     public init(
         appGroupIdentifier: String = AppleStoragePaths.appGroupIdentifier,
@@ -64,7 +65,8 @@ public struct PacketTunnelLaunchConfig: Sendable, Codable, Equatable {
         httpControlPort: UInt16 = 9090,
         memoryBudgetMiB: Int = 36,
         maxEmittedOutbounds: Int? = nil,
-        httpProxy: AppleTunnelHttpProxyConfig? = nil
+        httpProxy: AppleTunnelHttpProxyConfig? = nil,
+        tunnelProfile: AppleTunnelProfile? = nil
     ) {
         self.appGroupIdentifier = appGroupIdentifier
         self.configRelativePath = configRelativePath
@@ -79,6 +81,32 @@ public struct PacketTunnelLaunchConfig: Sendable, Codable, Equatable {
             platform: .iOS
         )
         self.httpProxy = httpProxy
+        self.tunnelProfile = tunnelProfile
+    }
+
+    public func effectiveTunnelProfile() -> AppleTunnelProfile {
+        if let configured = tunnelProfile {
+            if configured.httpProxy == nil, let fallbackProxy = httpProxy {
+                return AppleTunnelProfile(
+                    tunnelRemoteAddress: configured.tunnelRemoteAddress,
+                    ipv4Address: configured.ipv4Address,
+                    ipv4SubnetMask: configured.ipv4SubnetMask,
+                    ipv6Address: configured.ipv6Address,
+                    ipv6PrefixLength: configured.ipv6PrefixLength,
+                    dnsServers: configured.dnsServers,
+                    mtu: configured.mtu,
+                    excludePrivateNetworks: configured.excludePrivateNetworks,
+                    preserveMdnsBonjour: configured.preserveMdnsBonjour,
+                    httpProxy: fallbackProxy,
+                    fakeIpV4Pool: configured.fakeIpV4Pool,
+                    fakeIpV6Pool: configured.fakeIpV6Pool,
+                    includeFakeIpRoutes: configured.includeFakeIpRoutes,
+                    extraExcludedRoutes: configured.extraExcludedRoutes
+                )
+            }
+            return configured
+        }
+        return AppleTunnelProfile(mtu: AppleTunnelProfile.maxSafeMtu, httpProxy: httpProxy)
     }
 
     public func resolveContainerPaths(
@@ -107,9 +135,12 @@ public struct PacketTunnelLaunchConfig: Sendable, Codable, Equatable {
         let cacheDir = paths?.cacheDirectory.path ?? ""
         let logFile = paths?.logsDirectory.appendingPathComponent("core.log").path ?? ""
         let sock = paths?.controlSocket.path ?? ""
+        let fallbackSock = platform == .iOS
+            ? fileManager.temporaryDirectory.appendingPathComponent("c.sock").path
+            : AppleStoragePaths.macOSControlSocketPath
         let safeSock = (!sock.isEmpty && sock.utf8.count < ControlSocketClient.maxUnixPathBytes)
             ? sock
-            : AppleStoragePaths.macOSControlSocketPath
+            : fallbackSock
         return AppleHostConfig(
             platform: platform,
             logFile: logFile,
@@ -137,6 +168,57 @@ private actor GenerationCounter {
     }
 }
 
+private final class PacketPumpState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var active = false
+    private var flow: NEPacketTunnelFlow?
+
+    func start(flow: NEPacketTunnelFlow) {
+        lock.lock()
+        self.flow = flow
+        self.active = true
+        lock.unlock()
+    }
+
+    func stop() {
+        lock.lock()
+        self.active = false
+        self.flow = nil
+        lock.unlock()
+    }
+
+    var isActive: Bool {
+        lock.lock()
+        let v = active
+        lock.unlock()
+        return v
+    }
+
+    func writeOutbound(_ packet: Data) {
+        lock.lock()
+        let currentFlow = active ? flow : nil
+        lock.unlock()
+        guard let currentFlow, let firstByte = packet.first else { return }
+        let version = firstByte >> 4
+        let family: Int32 = (version == 6) ? AF_INET6 : AF_INET
+        currentFlow.writePackets([packet], withProtocols: [NSNumber(value: family)])
+    }
+
+    func scheduleReadLoop(embedded: EmbeddedCoreBridge) {
+        lock.lock()
+        let currentFlow = active ? flow : nil
+        lock.unlock()
+        guard let currentFlow else { return }
+        currentFlow.readPackets { [weak self] packets, _ in
+            guard let self, self.isActive else { return }
+            for packet in packets where !packet.isEmpty {
+                _ = embedded.injectTunPacket(packet)
+            }
+            self.scheduleReadLoop(embedded: embedded)
+        }
+    }
+}
+
 /// Production-ready `NEPacketTunnelProvider` base class for macOS System Extension & iOS Network Extension.
 open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     private let pathWatcher = NetworkPathWatcher()
@@ -145,6 +227,7 @@ open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendabl
     private var embeddedCore: EmbeddedCoreBridge?
     private var activeLaunchConfig = PacketTunnelLaunchConfig()
     private let generationCounter = GenerationCounter()
+    private let packetPumpState = PacketPumpState()
 
     public func attachEmbeddedCore(_ bridge: EmbeddedCoreBridge) {
         embeddedCore = bridge
@@ -167,7 +250,7 @@ open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendabl
     private func startTunnelSession() async throws {
         let launch = decodeLaunchConfig()
         activeLaunchConfig = launch
-        let profile = AppleTunnelProfile(mtu: AppleTunnelProfile.maxSafeMtu, httpProxy: launch.httpProxy)
+        let profile = launch.effectiveTunnelProfile()
         let settings = TunnelSettingsBuilder.build(from: profile)
         try await setTunnelNetworkSettings(settings)
 
@@ -181,13 +264,38 @@ open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendabl
             }
         }
 
+        let embedded: EmbeddedCoreBridge
+        if let attached = embeddedCore {
+            embedded = attached
+        } else {
+            let bridge = EmbeddedCoreBridge(hooks: .embeddedCAPI())
+            embeddedCore = bridge
+            embedded = bridge
+        }
+
+        let pumpState = packetPumpState
+        pumpState.start(flow: packetFlow)
+        try await embedded.enableTunBridge(mtu: UInt16(profile.mtu)) { packet in
+            pumpState.writeOutbound(packet)
+        }
+
+        do {
+            try await embedded.start(launchConfig: launch)
+        } catch {
+            pumpState.stop()
+            await embedded.disableTunBridge()
+            activeControlClient = nil
+            throw error
+        }
+
+        pumpState.scheduleReadLoop(embedded: embedded)
+
         let counter = generationCounter
-        let embedded = embeddedCore
         watchTask = Task { [weak self, pathWatcher, client, embedded, counter] in
             for await snapshot in pathWatcher.updates() {
                 if Task.isCancelled { break }
                 if snapshot.hasConnectivity {
-                    if let embedded, (try? await embedded.requestNetworkChange()) != nil {
+                    if (try? await embedded.requestNetworkChange()) != nil {
                         _ = await counter.next()
                     } else {
                         let nextGen = await counter.next()
@@ -200,10 +308,16 @@ open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendabl
     }
 
     open override func stopTunnel(with reason: NEProviderStopReason) async {
+        await stopTunnelSession()
+    }
+
+    private func stopTunnelSession() async {
         watchTask?.cancel()
         watchTask = nil
         pathWatcher.stop()
+        packetPumpState.stop()
         if let embedded = embeddedCore {
+            await embedded.disableTunBridge()
             await embedded.stop()
         }
         activeControlClient = nil

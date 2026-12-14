@@ -9,8 +9,8 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import org.nexus.android.bridge.R
+import org.nexus.android.bridge.model.TrafficRateFormatter
 import org.nexus.android.bridge.workspace.AndroidRunMode
-import java.util.Locale
 import org.nexus.android.bridge.ignoreFailure
 
 /**
@@ -145,13 +145,6 @@ internal class VpnNotificationController(private val service: Service) {
         private const val NOTIFICATION_ID = 9001
         private const val MIN_UPDATE_INTERVAL_MS = 2_000L
 
-        internal fun formatRate(bytesPerSec: Long): String {
-            val b = bytesPerSec.coerceAtLeast(0L)
-            return when {
-                b < 1_024L -> "${b} B/s"
-                b < 1_024L * 1_024L -> String.format(Locale.US, "%.1f KB/s", b / 1_024.0)
-                else -> String.format(Locale.US, "%.1f MB/s", b / (1_024.0 * 1_024.0))
-            }
-        }
+        internal fun formatRate(bytesPerSec: Long): String = TrafficRateFormatter.formatRate(bytesPerSec)
     }
 }

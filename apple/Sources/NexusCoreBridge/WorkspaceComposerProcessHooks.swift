@@ -71,6 +71,28 @@ public extension EmbeddedCoreHooks {
                     return (res.code, res.stdout, res.stderr)
                 }
             },
+            refreshSubscription: { wsJSON, subID, payload, format, nowMs in
+                guard !binaryPath.isEmpty, FileManager.default.isExecutableFile(atPath: binaryPath) else {
+                    return (-1, "", "Core binary unavailable: \(binaryPath)")
+                }
+                return withPrivateTempDirectory { tmpDir in
+                    let wsURL = tmpDir.appendingPathComponent("workspace.json")
+                    let payloadURL = tmpDir.appendingPathComponent("payload.txt")
+                    try WorkspaceStore.atomicWrite0600(data: Data(wsJSON.utf8), to: wsURL)
+                    try WorkspaceStore.atomicWrite0600(data: Data(payload.utf8), to: payloadURL)
+                    var args = [
+                        "workspace", "refresh-subscription",
+                        "--workspace", wsURL.path,
+                        "--subscription-id", subID,
+                        "--payload", payloadURL.path,
+                        "--format", format.isEmpty ? "auto" : format,
+                        "--json-result",
+                    ]
+                    if nowMs > 0 { args.append(contentsOf: ["--now-ms", String(nowMs)]) }
+                    let res = runCoreProcess(executablePath: binaryPath, arguments: args)
+                    return (res.code, res.stdout, res.stderr)
+                }
+            },
             composeRawKdlOverride: { rawKdl, hostJSON, secretsDir, wsJSON, untrusted, overrideDns in
                 guard !binaryPath.isEmpty, FileManager.default.isExecutableFile(atPath: binaryPath) else {
                     return (-1, "", "Core binary unavailable: \(binaryPath)")
@@ -97,6 +119,82 @@ public extension EmbeddedCoreHooks {
                     }
                     if untrusted { args.append("--untrusted") }
                     if overrideDns { args.append("--override-dns") }
+                    let res = runCoreProcess(executablePath: binaryPath, arguments: args)
+                    return (res.code, res.stdout, res.stderr)
+                }
+            },
+            exportShare: { wsJSON, entityIDs in
+                guard !binaryPath.isEmpty, FileManager.default.isExecutableFile(atPath: binaryPath) else {
+                    return (-1, "", "Core binary unavailable: \(binaryPath)")
+                }
+                return withPrivateTempDirectory { tmpDir in
+                    let wsURL = tmpDir.appendingPathComponent("workspace.json")
+                    try WorkspaceStore.atomicWrite0600(data: Data(wsJSON.utf8), to: wsURL)
+                    var args = ["workspace", "export-share", "--workspace", wsURL.path, "--json-result"]
+                    for entityID in entityIDs where !entityID.isEmpty {
+                        args.append(contentsOf: ["--id", entityID])
+                    }
+                    let res = runCoreProcess(executablePath: binaryPath, arguments: args)
+                    return (res.code, res.stdout, res.stderr)
+                }
+            },
+            importShare: { wsJSON, uri, subID in
+                guard !binaryPath.isEmpty, FileManager.default.isExecutableFile(atPath: binaryPath) else {
+                    return (-1, "", "Core binary unavailable: \(binaryPath)")
+                }
+                return withPrivateTempDirectory { tmpDir in
+                    let wsURL = tmpDir.appendingPathComponent("workspace.json")
+                    let uriURL = tmpDir.appendingPathComponent("share.uri")
+                    try WorkspaceStore.atomicWrite0600(data: Data(wsJSON.utf8), to: wsURL)
+                    try WorkspaceStore.atomicWrite0600(data: Data(uri.utf8), to: uriURL)
+                    var args = [
+                        "workspace", "import-share",
+                        "--workspace", wsURL.path,
+                        "--uri-file", uriURL.path,
+                        "--json-result",
+                    ]
+                    if !subID.isEmpty { args.append(contentsOf: ["--subscription-id", subID]) }
+                    let res = runCoreProcess(executablePath: binaryPath, arguments: args)
+                    return (res.code, res.stdout, res.stderr)
+                }
+            },
+            sealSync: { wsJSON, passphrase, deviceLabel, secretsDir in
+                guard !binaryPath.isEmpty, FileManager.default.isExecutableFile(atPath: binaryPath) else {
+                    return (-1, "", "Core binary unavailable: \(binaryPath)")
+                }
+                return withPrivateTempDirectory { tmpDir in
+                    let wsURL = tmpDir.appendingPathComponent("workspace.json")
+                    let passURL = tmpDir.appendingPathComponent("passphrase.secret")
+                    try WorkspaceStore.atomicWrite0600(data: Data(wsJSON.utf8), to: wsURL)
+                    try WorkspaceStore.atomicWrite0600(data: Data(passphrase.utf8), to: passURL)
+                    var args = [
+                        "workspace", "seal-sync",
+                        "--workspace", wsURL.path,
+                        "--passphrase-file", passURL.path,
+                        "--json-result",
+                    ]
+                    if !deviceLabel.isEmpty { args.append(contentsOf: ["--device-label", deviceLabel]) }
+                    if !secretsDir.isEmpty { args.append(contentsOf: ["--secrets-dir", secretsDir]) }
+                    let res = runCoreProcess(executablePath: binaryPath, arguments: args)
+                    return (res.code, res.stdout, res.stderr)
+                }
+            },
+            openSync: { envJSON, passphrase, secretsDir in
+                guard !binaryPath.isEmpty, FileManager.default.isExecutableFile(atPath: binaryPath) else {
+                    return (-1, "", "Core binary unavailable: \(binaryPath)")
+                }
+                return withPrivateTempDirectory { tmpDir in
+                    let envURL = tmpDir.appendingPathComponent("envelope.enc")
+                    let passURL = tmpDir.appendingPathComponent("passphrase.secret")
+                    try WorkspaceStore.atomicWrite0600(data: Data(envJSON.utf8), to: envURL)
+                    try WorkspaceStore.atomicWrite0600(data: Data(passphrase.utf8), to: passURL)
+                    var args = [
+                        "workspace", "open-sync",
+                        "--envelope", envURL.path,
+                        "--passphrase-file", passURL.path,
+                        "--json-result",
+                    ]
+                    if !secretsDir.isEmpty { args.append(contentsOf: ["--secrets-dir", secretsDir]) }
                     let res = runCoreProcess(executablePath: binaryPath, arguments: args)
                     return (res.code, res.stdout, res.stderr)
                 }

@@ -47,21 +47,40 @@ final class ApplePathsAndStorageTests: XCTestCase {
         XCTAssertTrue(iosPaths.cacheDir.path.hasSuffix("/cache"))
         XCTAssertTrue(iosPaths.logDir.path.hasSuffix("/logs"))
 
-        // iOS NE 50 MiB scale fuse: default 512, clamped [64, 1024]; macOS default 2048.
+        // iOS NE scale fuse: nil defaults to 512, explicit 0 is unbounded, positive capped at 1024; macOS default 2048 & unbounded/high values preserved.
         let iosHost = AppleHostConfig(platform: .iOS)
         XCTAssertEqual(iosHost.maxEmittedOutbounds, 512)
+        let iosUnbounded = AppleHostConfig(platform: .iOS, maxEmittedOutbounds: 0)
+        XCTAssertEqual(iosUnbounded.maxEmittedOutbounds, 0)
         let iosOver = AppleHostConfig(platform: .iOS, maxEmittedOutbounds: 4096)
         XCTAssertEqual(iosOver.maxEmittedOutbounds, 1024)
-        let iosUnder = AppleHostConfig(platform: .iOS, maxEmittedOutbounds: 10)
-        XCTAssertEqual(iosUnder.maxEmittedOutbounds, 64)
+        let iosSmall = AppleHostConfig(platform: .iOS, maxEmittedOutbounds: 10)
+        XCTAssertEqual(iosSmall.maxEmittedOutbounds, 10)
         let macHost = AppleHostConfig(platform: .desktopMacOS)
         XCTAssertEqual(macHost.maxEmittedOutbounds, 2048)
+        XCTAssertEqual(macHost.desktop.tunInet4, "172.19.0.1/30")
+        let macUnbounded = AppleHostConfig(platform: .desktopMacOS, maxEmittedOutbounds: 0)
+        XCTAssertEqual(macUnbounded.maxEmittedOutbounds, 0)
+        let macLarge = AppleHostConfig(platform: .desktopMacOS, maxEmittedOutbounds: 16384)
+        XCTAssertEqual(macLarge.maxEmittedOutbounds, 16384)
 
         let neLaunch = PacketTunnelLaunchConfig(maxEmittedOutbounds: 9999)
         XCTAssertEqual(neLaunch.maxEmittedOutbounds, 1024)
         let neHost = neLaunch.makeHostConfig(platform: .iOS)
         XCTAssertEqual(neHost.maxEmittedOutbounds, 1024)
         XCTAssertTrue(neHost.controlSocket.hasSuffix("c.sock"))
+        let neUnbounded = PacketTunnelLaunchConfig(maxEmittedOutbounds: 0)
+        XCTAssertEqual(neUnbounded.maxEmittedOutbounds, 0)
+        XCTAssertEqual(neUnbounded.makeHostConfig(platform: .iOS).maxEmittedOutbounds, 0)
+
+        // TunnelSettingsBuilder / AppleTunnelProfile must include FakeIP pools & TUN DNS routes so fc00::/7 & 172.16.0.0/12 never blackhole them.
+        let tunnelProfile = AppleTunnelProfile()
+        let v4Inc = tunnelProfile.ipv4IncludedRoutes()
+        let v6Inc = tunnelProfile.ipv6IncludedRoutes()
+        XCTAssertTrue(v4Inc.contains { $0.address == "172.19.0.2" && $0.mask == "255.255.255.255" })
+        XCTAssertTrue(v4Inc.contains { $0.address == "198.18.0.0" && $0.mask == "255.255.0.0" })
+        XCTAssertTrue(v6Inc.contains { $0.address == "fdfe:dcba:9876::2" && $0.prefix == 128 })
+        XCTAssertTrue(v6Inc.contains { $0.address == "fc00::" && $0.prefix == 18 })
     }
 
     func testFailClosedPathOverrideValidationAndBootstrapPersistence() throws {

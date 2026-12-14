@@ -280,9 +280,10 @@ public enum AppleStoragePaths {
             let cacheDir = root.appendingPathComponent("cache", isDirectory: true)
             let logDir = root.appendingPathComponent("logs", isDirectory: true)
             let sockCandidate = root.appendingPathComponent("c.sock").path
+            let sandboxTmpSock = fileManager.temporaryDirectory.appendingPathComponent("c.sock").path
             let socketPath = sockCandidate.utf8.count < ControlSocketClient.maxUnixPathBytes
                 ? sockCandidate
-                : "/tmp/nexus-ios.sock"
+                : sandboxTmpSock
             return AppleResolvedPaths(
                 platform: .iOS,
                 isSandboxed: true,
@@ -388,17 +389,16 @@ public enum AppleStoragePaths {
             guard fileManager.isExecutableFile(atPath: bin) else {
                 throw ApplePathValidationError.coreBinaryNotExecutable(bin)
             }
-            if privilegedTunActive {
-                if let vals = try? URL(fileURLWithPath: bin).resourceValues(forKeys: [.isSymbolicLinkKey]),
-                   vals.isSymbolicLink == true {
-                    throw ApplePathValidationError.symlinkRejected("core_binary_path")
-                }
-                if let attrs = try? fileManager.attributesOfItem(atPath: bin),
-                   let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue,
-                   (perms & 0o002) != 0 {
-                    throw ApplePathValidationError.unsafeWorldWritableBinary(bin)
-                }
+            if let vals = try? URL(fileURLWithPath: bin).resourceValues(forKeys: [.isSymbolicLinkKey]),
+               vals.isSymbolicLink == true {
+                throw ApplePathValidationError.symlinkRejected("core_binary_path")
             }
+            if let attrs = try? fileManager.attributesOfItem(atPath: bin),
+               let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue,
+               (perms & 0o002) != 0 {
+                throw ApplePathValidationError.unsafeWorldWritableBinary(bin)
+            }
+            _ = privilegedTunActive
         }
 
         let effData = (overrides.dataDir.isEmpty ? defaultPaths.dataDir : URL(fileURLWithPath: overrides.dataDir))

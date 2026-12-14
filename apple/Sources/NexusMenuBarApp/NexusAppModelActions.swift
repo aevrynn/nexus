@@ -275,7 +275,7 @@ extension NexusAppModel {
             actionErrorMessage = nil
         } catch {
             do {
-                _ = try await session.setLogLevel(level)
+                _ = try await session.setLogLevel(level, domain: domain)
                 guard gen == logLevelGeneration else { return }
                 actionErrorMessage = nil
             } catch {

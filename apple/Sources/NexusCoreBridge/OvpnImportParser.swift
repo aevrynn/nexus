@@ -61,9 +61,6 @@ public enum OvpnImportParser {
                 throw OvpnImportError.invalidDirective(directive: "peer-fingerprint", detail: "无效的 SHA-256 指纹：\(rawPin)")
             }
             if !peerFingerprints.contains(normalized) {
-                guard peerFingerprints.count < OvpnImportHelpers.maxPeerFingerprints else {
-                    throw OvpnImportError.invalidDirective(directive: "peer-fingerprint", detail: "证书指纹不能超过 16 个")
-                }
                 peerFingerprints.append(normalized)
             }
         }

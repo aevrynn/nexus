@@ -150,5 +150,61 @@ class ShareLinkParserTest {
             "ssh://alice@bastion.example.com:22?private-key-file=%2Fetc%2Fpasswd#SafeSSH"
         ).getOrThrow()
         assertEquals("", sshInjected.privateKeyFile)
+
+        // P1 #7: Enforce SS-2022 only & require :password on tuic://
+        assertTrue(
+            "Legacy Shadowsocks cipher must be rejected",
+            ShareLinkParser.parse("ss://aes-256-gcm:secret@1.2.3.4:8388#LegacySS").isFailure,
+        )
+        assertTrue(
+            "tuic:// without :password must be rejected",
+            ShareLinkParser.parse("tuic://11111111-2222-3333-4444-555555555555@t.example.com:8443#NoPassTuic").isFailure,
+        )
+    }
+
+    @Test
+    fun preservesHy2VlessPqNaivePaddingAndHttpsFieldsIntoWorkspaceOutbound() {
+        val hy2 = ShareLinkParser.parse(
+            "hy2://pass@hy.example.com:443?sni=hy.example.com&obfs=salamander&obfs-password=sal123&mport=20000-40000&hop-interval=30&upmbps=100&downmbps=200&cc=bbr#Hy2Full"
+        ).getOrThrow()
+        val hy2Ob = org.nexus.android.bridge.workspace.WorkspaceDefaults.fromParsedOutbound("ob_hy2", hy2)
+        assertEquals("20000-40000", hy2Ob.node.extra.hy2Ports)
+        assertEquals(30_000, hy2Ob.node.extra.hy2HopIntervalMs)
+        assertEquals(100, hy2Ob.node.extra.hy2UpMbps)
+        assertEquals(200, hy2Ob.node.extra.hy2DownMbps)
+        assertEquals("sal123", hy2Ob.node.extra.hy2SalamanderPassword)
+        assertEquals("bbr", hy2Ob.node.extra.tuicCongestionControl)
+
+        val hy2AuthRange = ShareLinkParser.parse("hy2://pass@hy.example.com:20000-40000#Hy2Range").getOrThrow()
+        assertEquals(20000, hy2AuthRange.port)
+        assertEquals("20000-40000", hy2AuthRange.hy2Ports)
+
+        val vlessPq = ShareLinkParser.parse(
+            "vless://11111111-2222-3333-4444-555555555555@edge.example.com:443?security=reality&pbk=pub1&pqv=mldsa65pub&encryption=mlkem768x25519plus.native.0rtt#VlessPQ"
+        ).getOrThrow()
+        val vlessOb = org.nexus.android.bridge.workspace.WorkspaceDefaults.fromParsedOutbound("ob_vl", vlessPq)
+        assertEquals("mldsa65pub", vlessOb.node.tls.realityMldsa65Verify)
+        assertEquals("mlkem768x25519plus.native.0rtt", vlessOb.node.encryption)
+
+        val naiveNoPad = ShareLinkParser.parse("naive+quic://u:p@nq.example.com:443?padding=0#NaiveNoPad").getOrThrow()
+        val naiveOb = org.nexus.android.bridge.workspace.WorkspaceDefaults.fromParsedOutbound("ob_nv", naiveNoPad)
+        assertFalse(naiveOb.node.extra.naivePadding)
+        val naiveRoundTrip = org.nexus.android.bridge.workspace.WorkspaceJsonCodec.decodeNodeConfig(
+            org.nexus.android.bridge.workspace.WorkspaceJsonCodec.encodeNodeConfig(naiveOb.node),
+        )
+        assertFalse(naiveRoundTrip.extra.naivePadding)
+
+        val h3Proxy = ShareLinkParser.parse("https://u:p@h3.example.com:443?h3=1&udp=1#H3Proxy").getOrThrow()
+        val h3Ob = org.nexus.android.bridge.workspace.WorkspaceDefaults.fromParsedOutbound("ob_h3", h3Proxy)
+        assertEquals("h3", h3Ob.node.extra.httpVersion)
+        assertTrue(h3Ob.node.extra.httpUdp)
+        val h3RoundTrip = org.nexus.android.bridge.workspace.WorkspaceJsonCodec.decodeNodeConfig(
+            org.nexus.android.bridge.workspace.WorkspaceJsonCodec.encodeNodeConfig(h3Ob.node),
+        )
+        assertEquals("h3", h3RoundTrip.extra.httpVersion)
+        assertTrue(h3RoundTrip.extra.httpUdp)
+
+        // P2 #14: Default SimpleDnsConfig.useSystemHosts aligns with Core (false)
+        assertFalse(org.nexus.android.bridge.workspace.SimpleDnsConfig().useSystemHosts)
     }
 }

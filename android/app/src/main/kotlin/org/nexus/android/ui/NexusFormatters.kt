@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
+import org.nexus.android.bridge.model.TrafficRateFormatter
 import org.nexus.android.bridge.workspace.WorkspaceSyncBridge
 
 enum class NexusWindowSizeClass {
@@ -40,20 +41,9 @@ fun formatTrafficBytes(bytes: Long): String {
 
 fun formatCompactBytes(bytes: Long): String = formatTrafficBytes(bytes)
 
-fun formatTrafficRate(bytesPerSec: Long): String {
-    val (value, unit) = splitTrafficRate(bytesPerSec)
-    return "$value $unit"
-}
+fun formatTrafficRate(bytesPerSec: Long): String = TrafficRateFormatter.formatRate(bytesPerSec)
 
-fun splitTrafficRate(bytesPerSec: Long): Pair<String, String> {
-    val safe = bytesPerSec.coerceAtLeast(0L)
-    return when {
-        safe >= 1024L * 1024L * 1024L -> "%.2f".format(safe / (1024.0 * 1024.0 * 1024.0)) to "GB/s"
-        safe >= 1024L * 1024L -> "%.1f".format(safe / (1024.0 * 1024.0)) to "MB/s"
-        safe >= 1024L -> "%.1f".format(safe / 1024.0) to "KB/s"
-        else -> "$safe" to "B/s"
-    }
-}
+fun splitTrafficRate(bytesPerSec: Long): Pair<String, String> = TrafficRateFormatter.splitRate(bytesPerSec)
 
 fun formatDurationClock(elapsedMs: Long): String {
     val totalSec = (elapsedMs / 1000L).coerceAtLeast(0L)

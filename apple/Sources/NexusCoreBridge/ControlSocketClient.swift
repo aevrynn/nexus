@@ -127,6 +127,10 @@ public struct ControlSocketClient: Sendable {
             var sent = 0
             while sent < raw.count {
                 let n = Darwin.send(fd, raw.baseAddress!.advanced(by: sent), raw.count - sent, 0)
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    throw ControlSocketError.ioFailed(errno)
+                }
                 guard n > 0 else { throw ControlSocketError.ioFailed(errno) }
                 sent += n
             }
@@ -138,7 +142,10 @@ public struct ControlSocketClient: Sendable {
         while true {
             let n = Darwin.recv(fd, &buf, buf.count, 0)
             if n == 0 { break }
-            guard n > 0 else { throw ControlSocketError.ioFailed(errno) }
+            if n < 0 {
+                if errno == EINTR { continue }
+                throw ControlSocketError.ioFailed(errno)
+            }
             if out.count + n > Self.maxReplyBytes { throw ControlSocketError.replyTooLarge }
             out.append(contentsOf: buf[0..<n])
         }
@@ -150,8 +157,9 @@ public struct ControlSocketClient: Sendable {
 
     public func status() throws -> String { try request(["status"]) }
     public func reload() throws -> String { try request(["reload"]) }
-    public func setLogLevel(_ level: String) throws -> String {
-        try Self.parseOKReply(try request(["log-level", level]))
+    public func setLogLevel(_ level: String, domain: String = "global") throws -> String {
+        let targetDomain = domain.trimmingCharacters(in: .whitespacesAndNewlines)
+        return try Self.parseOKReply(try request(["log-level", targetDomain.isEmpty ? "global" : targetDomain, level]))
     }
     public func selectOutbound(group: String, member: String) throws -> String {
         try Self.parseOKReply(try request(["select", group, member]))
@@ -190,9 +198,10 @@ public actor ControlSocketSession {
         return try transport(["reload"])
     }
 
-    public func setLogLevel(_ level: String) throws -> String {
+    public func setLogLevel(_ level: String, domain: String = "global") throws -> String {
         try Task.checkCancellation()
-        return try ControlSocketClient.parseOKReply(try transport(["log-level", level]))
+        let targetDomain = domain.trimmingCharacters(in: .whitespacesAndNewlines)
+        return try ControlSocketClient.parseOKReply(try transport(["log-level", targetDomain.isEmpty ? "global" : targetDomain, level]))
     }
 
     public func selectOutbound(group: String, member: String) throws -> String {

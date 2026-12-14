@@ -48,7 +48,7 @@ class WorkspaceSyncCoordinator(
                 null to "导出失败: ${res.errors.firstOrNull() ?: "不支持"}"
             }
         } finally {
-            WorkspaceSyncBridge.wipeAndDelete(tmpWs)
+            SecretFileIO.wipeAndDeleteFile(tmpWs)
         }
     }
 
@@ -85,8 +85,8 @@ class WorkspaceSyncCoordinator(
                 if (running) coordinator.reloadCurrentRunning()
                 coordinator.loadInitialState() to "已导入 ${res.importedIds.size} 项"
             } finally {
-                WorkspaceSyncBridge.wipeAndDelete(tmpWs)
-                WorkspaceSyncBridge.wipeAndDelete(tmpOut)
+                SecretFileIO.wipeAndDeleteFile(tmpWs)
+                SecretFileIO.wipeAndDeleteFile(tmpOut)
             }
         }
     }
@@ -148,8 +148,8 @@ class WorkspaceSyncCoordinator(
                 is SyncOutcome.Error -> Triple(state, null, outcome.message)
             }
         } finally {
-            WorkspaceSyncBridge.wipeAndDelete(tmpWs)
-            WorkspaceSyncBridge.wipeAndDelete(envFile)
+            SecretFileIO.wipeAndDeleteFile(tmpWs)
+            SecretFileIO.wipeAndDeleteFile(envFile)
         }
     }
 
@@ -231,8 +231,8 @@ class WorkspaceSyncCoordinator(
                     }
                     return Triple(nextState, null, "已下载")
                 } finally {
-                    WorkspaceSyncBridge.wipeAndDelete(envFile)
-                    WorkspaceSyncBridge.wipeAndDelete(wsOut)
+                    SecretFileIO.wipeAndDeleteFile(envFile)
+                    SecretFileIO.wipeAndDeleteFile(wsOut)
                 }
             }
         }

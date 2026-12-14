@@ -222,7 +222,7 @@ extension NexusAppModel {
         allowingSelectionKey: String? = nil
     ) {
         guard !Task.isCancelled, currentActiveConfigMode == configModeBefore else { return }
-        let currentByTag = Dictionary(uniqueKeysWithValues: groups.map { ($0.tag, $0) })
+        let currentByTag = Dictionary(groups.map { ($0.tag, $0) }, uniquingKeysWith: { _, last in last })
         groups = fetched.map { incoming in
             let key = selectionKey(for: incoming.tag, configMode: configModeBefore)
             let genChanged = groupSelectionGenerations[key] != generationsBefore[key]

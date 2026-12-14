@@ -6,6 +6,7 @@ public enum EmbeddedCoreError: Error, Equatable, Sendable {
     case invalidConfigurationPath
     case startFailed(code: Int32)
     case validationFailed(code: Int32)
+    case tunBridgeFailed(code: Int32)
 }
 
 public enum EmbeddedCoreState: String, Sendable, Equatable {
@@ -67,6 +68,16 @@ public typealias OpenSyncHook = @Sendable (
 ) -> (code: Int32, resultJSON: String, errorMessage: String)
 
 public typealias RuntimeInfoJSONHook = @Sendable () -> String?
+
+/// Maps to `nexus_core_tun_bridge_enable`.
+public typealias EnableTunBridgeHook = @Sendable (
+    _ enabled: Bool,
+    _ mtu: UInt16,
+    _ onOutboundPacket: (@Sendable (Data) -> Void)?
+) -> Int32
+
+/// Maps to `nexus_core_tun_bridge_inject`.
+public typealias InjectTunPacketHook = @Sendable (_ packet: Data) -> Int32
 
 /// Decoded payload of C-ABI `nexus_core_runtime_info_json` (`src/tools/core_c_api.cpp`).
 public struct EmbeddedRuntimeInfo: Sendable, Equatable, Codable {
@@ -148,6 +159,8 @@ public struct EmbeddedCoreHooks: Sendable {
     public let sealSync: SealSyncHook?
     public let openSync: OpenSyncHook?
     public let runtimeInfoJSON: RuntimeInfoJSONHook?
+    public let enableTunBridge: EnableTunBridgeHook?
+    public let injectTunPacket: InjectTunPacketHook?
 
     public init(
         version: @escaping @Sendable () -> String,
@@ -164,7 +177,9 @@ public struct EmbeddedCoreHooks: Sendable {
         importShare: ImportShareHook? = nil,
         sealSync: SealSyncHook? = nil,
         openSync: OpenSyncHook? = nil,
-        runtimeInfoJSON: RuntimeInfoJSONHook? = nil
+        runtimeInfoJSON: RuntimeInfoJSONHook? = nil,
+        enableTunBridge: EnableTunBridgeHook? = nil,
+        injectTunPacket: InjectTunPacketHook? = nil
     ) {
         self.version = version
         self.runArgs = runArgs
@@ -181,6 +196,8 @@ public struct EmbeddedCoreHooks: Sendable {
         self.sealSync = sealSync
         self.openSync = openSync
         self.runtimeInfoJSON = runtimeInfoJSON
+        self.enableTunBridge = enableTunBridge
+        self.injectTunPacket = injectTunPacket
     }
 }
 
@@ -298,6 +315,22 @@ public actor EmbeddedCoreBridge {
     public func requestNetworkChange() throws {
         guard state == .running else { throw EmbeddedCoreError.notRunning }
         hooks.requestNetworkChange?()
+    }
+
+    public func enableTunBridge(mtu: UInt16, onOutboundPacket: @escaping @Sendable (Data) -> Void) throws {
+        guard let enableHook = hooks.enableTunBridge else { return }
+        let rc = enableHook(true, mtu, onOutboundPacket)
+        guard rc == 0 else { throw EmbeddedCoreError.tunBridgeFailed(code: rc) }
+    }
+
+    public func disableTunBridge() {
+        _ = hooks.enableTunBridge?(false, 0, nil)
+    }
+
+    @discardableResult
+    public nonisolated func injectTunPacket(_ packet: Data) -> Int32 {
+        guard !packet.isEmpty, let injectHook = hooks.injectTunPacket else { return -2 }
+        return injectHook(packet)
     }
 
     @discardableResult

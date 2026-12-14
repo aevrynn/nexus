@@ -2,6 +2,7 @@ package org.nexus.android.bridge.workspace
 
 import org.json.JSONArray
 import org.json.JSONObject
+import org.nexus.android.bridge.model.EndpointParser
 
 data class HostInboundConfig(
     val tag: String = "",
@@ -32,67 +33,9 @@ internal object AndroidHostInbounds {
         "address-port-dependent",
     )
     fun isIpv6Loopback(rawHost: String): Boolean {
-        val trimmed = rawHost.trim()
-        val host = if (trimmed.startsWith('[') && trimmed.endsWith(']') && trimmed.length >= 2) {
-            trimmed.substring(1, trimmed.length - 1)
-        } else {
-            trimmed
-        }
-        if (host.isEmpty() || !host.contains(':')) return false
-        fun parseIpv4Tail(tok: String): Pair<Int, Int>? {
-            val parts = tok.split('.')
-            if (parts.size != 4) return null
-            val oct = IntArray(4)
-            for (i in 0 until 4) {
-                val p = parts[i]
-                if (p.isEmpty() || p.length > 3 || (p.length > 1 && p[0] == '0') || !p.all { it in '0'..'9' }) {
-                    return null
-                }
-                val v = p.toIntOrNull() ?: return null
-                if (v !in 0..255) return null
-                oct[i] = v
-            }
-            return ((oct[0] shl 8) or oct[1]) to ((oct[2] shl 8) or oct[3])
-        }
-        fun parseSide(side: String, allowIpv4Tail: Boolean): List<Int>? {
-            if (side.isEmpty()) return emptyList()
-            val parts = side.split(':')
-            if (parts.size > 8) return null
-            val out = ArrayList<Int>(parts.size + 1)
-            for (idx in parts.indices) {
-                val tok = parts[idx]
-                if (allowIpv4Tail && idx == parts.lastIndex && tok.contains('.')) {
-                    val (hi, lo) = parseIpv4Tail(tok) ?: return null
-                    if (out.size + 2 > 8) return null
-                    out.add(hi)
-                    out.add(lo)
-                } else {
-                    if (out.size >= 8 || tok.isEmpty() || tok.length > 4 ||
-                        !tok.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
-                    ) {
-                        return null
-                    }
-                    out.add(tok.toInt(16))
-                }
-            }
-            return out
-        }
-        val full = IntArray(8)
-        val dbl = host.indexOf("::")
-        if (dbl < 0) {
-            val groups = parseSide(host, allowIpv4Tail = true) ?: return false
-            if (groups.size != 8) return false
-            for (i in 0 until 8) full[i] = groups[i]
-        } else {
-            if (host.indexOf("::", dbl + 2) >= 0) return false
-            val left = parseSide(host.substring(0, dbl), allowIpv4Tail = false) ?: return false
-            val right = parseSide(host.substring(dbl + 2), allowIpv4Tail = true) ?: return false
-            if (left.size + right.size >= 8) return false
-            for (i in left.indices) full[i] = left[i]
-            for (i in right.indices) full[8 - right.size + i] = right[i]
-        }
-        for (i in 0 until 7) if (full[i] != 0) return false
-        return full[7] == 1
+        val bytes = EndpointParser.parseIpv6Bytes(rawHost) ?: return false
+        for (i in 0 until 15) if (bytes[i].toInt() != 0) return false
+        return bytes[15].toInt() == 1
     }
 
     fun isLoopbackHost(rawHost: String): Boolean {
