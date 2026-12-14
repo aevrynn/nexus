@@ -166,7 +166,7 @@ stage_darwin_client_only_pkg() {
 name = "nexus-darwin-arm64"
 version = "0.1.0"
 standard = "c++26"
-mcpp = ">=2026.12.9.1"
+mcpp = ">=2026.12.13.2"
 
 [toolchain]
 default = "llvm@23.1.3"
@@ -180,7 +180,7 @@ nexus = { path = "$ROOT", default-features = false, features = [
     "vless-client", "xhttp-vless-client", "grpc-vless-client",
     "trojan-client", "ss2022-client", "anytls-client",
     "hy2-client", "tuic-client", "masque-ip-endpoint",
-    "wireguard-outbound", "ssh", "naive-client",
+    "wireguard-outbound", "snell", "shadowtls-proxy", "ssh", "naive-client", "openvpn", "openconnect",
     "tls-resumption-client", "quic-resumption-client", "tls-certificate-compression",
     "dns-https", "dns-quic-resumption", "dns-https3", "dns-fakeip", "dns-response",
     "http-client-h2", "http-client-h3", "srs", "control-http-json",

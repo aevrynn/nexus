@@ -53,17 +53,18 @@ namespace desktop {
 
         auto write_telemetry_rows(sqlite3* db, TelemetryStoreData const& data) -> std::expected<void, std::string> {
             struct RichMeta { std::int64_t ewma_ms = -1; std::int64_t status_code = 0; std::string state; };
-            std::unordered_map<std::string, RichMeta> prev_meta;
+            std::vector<std::pair<std::string, RichMeta>> prev_meta;
             if (auto rd = prepare_stmt(db, "SELECT outbound_id, ewma_ms, status_code, state FROM node_telemetry;"); rd) {
                 int rc = SQLITE_OK;
                 while ((rc = ::sqlite3_step(rd->get())) == SQLITE_ROW) {
-                    prev_meta.emplace(col_text(rd->get(), 0), RichMeta{
+                    prev_meta.emplace_back(col_text(rd->get(), 0), RichMeta{
                         ::sqlite3_column_int64(rd->get(), 1), ::sqlite3_column_int64(rd->get(), 2), col_text(rd->get(), 3)});
                 }
                 if (rc != SQLITE_DONE) return std::unexpected(sqlite_err_msg(db, "read prev node_telemetry"));
             } else {
                 return std::unexpected(rd.error());
             }
+            std::ranges::sort(prev_meta, {}, &std::pair<std::string, RichMeta>::first);
 
             if (auto clr = exec_sql(db, "DELETE FROM node_telemetry;"); !clr) return std::unexpected(clr.error());
 
@@ -74,10 +75,11 @@ namespace desktop {
             if (!st) return std::unexpected(st.error());
             for (auto const& e : data.entries) {
                 if (e.profile_id.empty()) continue;
-                auto it = prev_meta.find(e.profile_id);
-                std::int64_t const ewma = (it != prev_meta.end() && it->second.ewma_ms >= 0) ? it->second.ewma_ms : e.delay_ms;
-                std::int64_t const code = (it != prev_meta.end()) ? it->second.status_code : 0;
-                std::string const state = (it != prev_meta.end() && !it->second.state.empty())
+                auto it = std::ranges::lower_bound(prev_meta, e.profile_id, {}, &std::pair<std::string, RichMeta>::first);
+                bool const found = (it != prev_meta.end() && it->first == e.profile_id);
+                std::int64_t const ewma = (found && it->second.ewma_ms >= 0) ? it->second.ewma_ms : e.delay_ms;
+                std::int64_t const code = found ? it->second.status_code : 0;
+                std::string const state = (found && !it->second.state.empty())
                     ? it->second.state : std::string(e.delay_ms > 0 ? "healthy" : (e.delay_ms == 0 ? "timeout" : ""));
                 ::sqlite3_reset(st->get());
                 bind_text(st->get(), 1, e.profile_id);

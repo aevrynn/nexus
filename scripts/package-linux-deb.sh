@@ -125,6 +125,7 @@ if [ "$ONLY" = "both" ] || [ "$ONLY" = "core" ]; then
     install -Dm0644 "$ROOT/include/nexus/core_c_api.h" "$CSTAGE/usr/include/nexus/core_c_api.h"
     install -Dm0644 "$ROOT/packaging/systemd/nexus.service" "$CSTAGE/usr/lib/systemd/system/nexus.service"
     install -Dm0644 "$ROOT/packaging/systemd/nexus@.service" "$CSTAGE/usr/lib/systemd/system/nexus@.service"
+    install -Dm0644 "$ROOT/packaging/systemd/nexus-sysusers.conf" "$CSTAGE/usr/lib/sysusers.d/nexus.conf"
     install -Dm0644 "$ROOT/packaging/completions/nexus.bash" "$CSTAGE/usr/share/bash-completion/completions/nexus"
     install -Dm0644 "$ROOT/packaging/completions/_nexus" "$CSTAGE/usr/share/zsh/site-functions/_nexus"
     install -Dm0644 "$ROOT/packaging/completions/nexus.fish" "$CSTAGE/usr/share/fish/vendor_completions.d/nexus.fish"

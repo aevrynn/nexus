@@ -237,7 +237,7 @@ _nexus() {
                             '--binary[Binary path]:file:_files' \
                             '--workdir[Working directory]:dir:_files -/' \
                             '--log[Log path]:file:_files' \
-                            '--user[Service user]:user:' \
+                            '--user[Use user-scope service manager]' \
                             '--output-dir[Output directory]:dir:_files -/' \
                             '--render-target[Preview target]:target:(systemd launchd windows native)' \
                             '--dry-run[Preview changes]' \

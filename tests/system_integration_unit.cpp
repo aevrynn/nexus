@@ -85,7 +85,8 @@ namespace {
             .user_scope = false,
         };
         auto unit = platform::render_systemd_unit(sys_spec);
-        require(unit.has_value() && unit->contains("DynamicUser=yes") &&
+        require(unit.has_value() && unit->contains("User=nexus") && unit->contains("Group=nexus") &&
+            unit->contains("StateDirectory=nexus") &&
             unit->contains("AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN") &&
             unit->contains("ExecStartPre=\"/usr/bin/nexus\" check --config \"/etc/nexus/config.kdl\"") &&
             unit->contains("WantedBy=multi-user.target"), "systemd system unit rendered");
@@ -93,7 +94,7 @@ namespace {
         auto user_spec = sys_spec;
         user_spec.user_scope = true;
         auto user_unit = platform::render_systemd_unit(user_spec);
-        require(user_unit.has_value() && !user_unit->contains("DynamicUser=yes") &&
+        require(user_unit.has_value() && !user_unit->contains("User=nexus") &&
             user_unit->contains("WantedBy=default.target"), "systemd user unit rendered");
 
         auto plist = platform::render_launchd_plist(sys_spec);

@@ -21,6 +21,20 @@ namespace relay::reverse_tunnel {
             crypto::cleanse({reinterpret_cast<std::uint8_t*>(expected_token_.data()), expected_token_.size()});
     }
 
+    auto TunnelSession::operator=(TunnelSession&& other) noexcept -> TunnelSession& {
+        if (this != &other) {
+            if (!expected_token_.empty())
+                crypto::cleanse({reinterpret_cast<std::uint8_t*>(expected_token_.data()), expected_token_.size()});
+            expected_token_ = std::move(other.expected_token_);
+            max_streams_ = other.max_streams_;
+            registered_ = other.registered_;
+            generation_ = other.generation_;
+            last_heartbeat_ms_ = other.last_heartbeat_ms_;
+            streams_ = std::move(other.streams_);
+        }
+        return *this;
+    }
+
     auto encode_frame(Frame const& f) -> std::expected<std::vector<std::uint8_t>, std::string> {
         if (f.payload.size() > max_frame_payload) return std::unexpected("reverse-tunnel payload exceeds 64KiB");
         std::vector<std::uint8_t> out(12 + f.payload.size());

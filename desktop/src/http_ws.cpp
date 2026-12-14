@@ -25,6 +25,7 @@ namespace desktop {
                                       std::function<void()> on_connected)
         -> std::expected<void, std::string> {
         std::string host, bearer_token;
+        struct WipeToken { std::string& s; ~WipeToken() { for (volatile char& c : s) c = '\0'; s.clear(); } } wipe_tok{bearer_token};
         std::uint16_t port = 0;
         {
             std::scoped_lock lk(self.mu_);

@@ -138,8 +138,9 @@ namespace config {
                             *hlp_s + *alp_s + *rbs_s + *cim_s;
                 if (child.properties.size() != expected || cfg.directory_url.empty() || cfg.state_dir.empty() ||
                     !absolute_path(cfg.state_dir) || (!cfg.ca_file.empty() && !absolute_path(cfg.ca_file)) ||
-                    hlp > 65535 || alp > 65535 || !cim)
-                    return error("acme requires directory-url and absolute state-dir/ca-file");
+                    hlp > 65535 || alp > 65535 || !cim ||
+                    rbs > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+                    return error("acme requires directory-url and valid ports/timers/paths");
                 if (cfg.challenge != "http-01" && cfg.challenge != "tls-alpn-01" && cfg.challenge != "dns-01")
                     return error("invalid acme challenge type");
                 if (cfg.key_type != "p256" && cfg.key_type != "p384")
@@ -215,7 +216,7 @@ namespace config {
                 if (!mode_s || !ch_s || !eh_s || !th_s || !ms_s || !hb_s || !cp_s || !ep_s || !tp_s)
                     return error("invalid reverse-tunnel properties");
                 std::size_t expected = 1u + *mode_s + *ch_s + *eh_s + *th_s + *ms_s + *hb_s + *cp_s + *ep_s + *tp_s;
-                if (child.properties.size() != expected || !hb ||
+                if (child.properties.size() != expected || !hb || hb > 86400000ULL ||
                     (cfg.mode != "server" && cfg.mode != "client") || cp > 65535 || ep > 65535 || tp > 65535)
                     return error("invalid reverse-tunnel properties");
                 cfg.max_streams = static_cast<std::size_t>(ms);

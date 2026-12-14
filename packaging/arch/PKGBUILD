@@ -272,6 +272,7 @@ package_nexus() {
     install -Dm644 "$src_dir/include/nexus/core_c_api.h" "$pkgdir/usr/include/nexus/core_c_api.h"
     install -Dm644 "$src_dir/packaging/systemd/nexus.service" "$pkgdir/usr/lib/systemd/system/nexus.service"
     install -Dm644 "$src_dir/packaging/systemd/nexus@.service" "$pkgdir/usr/lib/systemd/system/nexus@.service"
+    install -Dm644 "$src_dir/packaging/systemd/nexus-sysusers.conf" "$pkgdir/usr/lib/sysusers.d/nexus.conf"
     install -Dm644 "$src_dir/packaging/completions/nexus.bash" "$pkgdir/usr/share/bash-completion/completions/nexus"
     install -Dm644 "$src_dir/packaging/completions/_nexus" "$pkgdir/usr/share/zsh/site-functions/_nexus"
     install -Dm644 "$src_dir/packaging/completions/nexus.fish" "$pkgdir/usr/share/fish/vendor_completions.d/nexus.fish"

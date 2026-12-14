@@ -33,7 +33,7 @@ start_service() {
 	chmod 0700 "$RUNTIME_DIR" "$RUNTIME_DIR/cache" "$RUNTIME_DIR/state"
 
 	procd_open_instance nexus
-	procd_set_param command "$PROG" run --config "$CONF"
+	procd_set_param command "$PROG" -D "$RUNTIME_DIR" run --config "$CONF"
 	procd_set_param file "$CONF"
 	procd_set_param limits nofile="65536 65536"
 	procd_set_param respawn 3600 5 5

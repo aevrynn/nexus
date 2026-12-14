@@ -69,6 +69,7 @@ if [ -n "$CORE_BIN" ]; then
     install -m 0644 "$ROOT/include/nexus/core_c_api.h" "$P/include/nexus/core_c_api.h"
     install -m 0644 "$ROOT/packaging/systemd/nexus.service" "$P/systemd/nexus.service"
     install -m 0644 "$ROOT/packaging/systemd/nexus@.service" "$P/systemd/nexus@.service"
+    install -m 0644 "$ROOT/packaging/systemd/nexus-sysusers.conf" "$P/systemd/nexus-sysusers.conf"
     install -m 0755 "$ROOT/packaging/openwrt/nexus.init" "$P/openwrt/nexus.init"
     install -m 0644 "$ROOT/packaging/openwrt/Makefile" "$P/openwrt/Makefile"
     install -m 0644 "$ROOT/packaging/completions/nexus.bash" "$P/completions/nexus.bash"

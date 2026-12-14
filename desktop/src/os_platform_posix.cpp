@@ -92,16 +92,25 @@ namespace desktop::os {
 
     auto secure_verify_private_dir(std::filesystem::path const& dir, std::string_view label)
         -> std::expected<void, std::string> {
+        int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (fd < 0) {
+            return std::unexpected(std::string(label) + " must be a real directory (not a symlink)");
+        }
         struct stat st{};
-        if (::lstat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
+        bool const ok_stat = (::fstat(fd, &st) == 0 && S_ISDIR(st.st_mode));
+        if (!ok_stat) {
+            ::close(fd);
             return std::unexpected(std::string(label) + " must be a real directory (not a symlink)");
         }
         if (st.st_uid != ::geteuid()) {
+            ::close(fd);
             return std::unexpected(std::string(label) + " is not owned by current user");
         }
-        if (::chmod(dir.c_str(), 0700) != 0) {
+        if ((st.st_mode & 0077) != 0 && ::fchmod(fd, 0700) != 0) {
+            ::close(fd);
             return std::unexpected("failed to set 0700 on " + std::string(label));
         }
+        ::close(fd);
         return {};
     }
 

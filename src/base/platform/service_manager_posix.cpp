@@ -1,5 +1,6 @@
 module;
 #include <cerrno>
+#include <csignal>
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/stat.h>
@@ -72,7 +73,8 @@ namespace platform::service_manager_detail {
             }
         };
         auto hoist_fd = [](int& fd) noexcept -> bool {
-            if (fd < 0 || fd > 2) return true;
+            if (fd < 0) return true;
+            if (fd > 2) return ::fcntl(fd, F_SETFD, FD_CLOEXEC) == 0;
             int n = ::fcntl(fd, F_DUPFD_CLOEXEC, 3);
             if (n < 0) return false;
             ::close(fd);
@@ -145,7 +147,29 @@ namespace platform::service_manager_detail {
                     ::close(in_fd);
                     in_fd = -1;
                 } else if (fds[in_i].revents & POLLOUT) {
-                    auto n = ::write(in_fd, stdin_bytes.data() + in_off, stdin_bytes.size() - in_off);
+                    auto write_nosigpipe = [](int fd, char const* data, std::size_t len) noexcept -> ssize_t {
+#ifdef F_SETNOSIGPIPE
+                        return ::write(fd, data, len);
+#else
+                        sigset_t pipe_set{}, prev_set{}, pending{};
+                        sigemptyset(&pipe_set);
+                        sigaddset(&pipe_set, SIGPIPE);
+                        bool const already_pending = (::sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 1);
+                        bool const masked = (::pthread_sigmask(SIG_BLOCK, &pipe_set, &prev_set) == 0);
+                        auto n = ::write(fd, data, len);
+                        int const saved = errno;
+                        if (masked) {
+                            if (n < 0 && saved == EPIPE && !already_pending) {
+                                struct timespec zero{0, 0};
+                                (void)::sigtimedwait(&pipe_set, nullptr, &zero);
+                            }
+                            (void)::pthread_sigmask(SIG_SETMASK, &prev_set, nullptr);
+                        }
+                        errno = saved;
+                        return n;
+#endif
+                    };
+                    auto n = write_nosigpipe(in_fd, stdin_bytes.data() + in_off, stdin_bytes.size() - in_off);
                     if (n > 0) {
                         in_off += static_cast<std::size_t>(n);
                         if (in_off >= stdin_bytes.size()) { ::close(in_fd); in_fd = -1; }

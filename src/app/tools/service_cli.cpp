@@ -1,4 +1,5 @@
 import std;
+import encoding.json;
 import platform.service_manager;
 
 namespace {
@@ -97,8 +98,8 @@ auto nexus_service(int argc, char** argv) -> int {
             auto st = platform::query_service_status(name, user_scope);
             if (as_json) {
                 std::cout << std::format(
-                    "{{\"installed\":{},\"state\":\"{}\",\"backend\":\"{}\",\"unit_path\":\"{}\"}}\n",
-                    st.installed ? "true" : "false", state_name(st.state), st.backend, st.unit_path);
+                    "{{\"installed\":{},\"state\":\"{}\",\"backend\":\"{}\",\"unit_path\":{}}}\n",
+                    st.installed ? "true" : "false", state_name(st.state), st.backend, encoding::json_quote(st.unit_path));
             } else {
                 std::cout << std::format("installed: {}\nstate: {}\nbackend: {}\nunit: {}\n",
                     st.installed ? "yes" : "no", state_name(st.state), st.backend, st.unit_path);

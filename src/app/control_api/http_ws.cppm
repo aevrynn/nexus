@@ -80,30 +80,16 @@ export namespace control_api::http_detail {
 
     inline auto is_loopback_origin(std::string_view origin) noexcept -> bool {
         if (origin.size() < 9 || origin.size() > 256) return false;
-        if (std::ranges::any_of(origin, [](unsigned char c) { return c <= 0x20 || c >= 0x7f; })) return false;
         std::string_view rest = origin.starts_with("http://") ? origin.substr(7)
             : (origin.starts_with("https://") ? origin.substr(8) : std::string_view{});
-        if (rest.empty() || rest.contains('/') || rest.contains('@') || rest.contains('?') || rest.contains('#')) return false;
-        auto all_digits = [](std::string_view p) noexcept {
-            return !p.empty() && std::ranges::all_of(p, [](unsigned char c) { return c >= '0' && c <= '9'; });
-        };
-        if (rest.front() == '[') {
-            auto rb = rest.find(']');
-            if (rb == std::string_view::npos) return false;
-            auto tail = rest.substr(rb + 1);
-            if (!tail.empty() && (tail.front() != ':' || !all_digits(tail.substr(1)))) return false;
-            return rest.substr(0, rb + 1) == "[::1]";
-        }
-        std::string_view host = rest;
-        if (auto colon = rest.find(':'); colon != std::string_view::npos) {
-            if (!all_digits(rest.substr(colon + 1))) return false;
-            host = rest.substr(0, colon);
-        }
-        return host == "127.0.0.1" || ws_iequals(host, "localhost");
+        auto parsed = parse_host_authority(rest);
+        return parsed.has_value() && is_loopback_host(parsed->first);
     }
 
-    inline auto ws_origin_allowed(std::span<std::string const> cors_allow_origins, std::string_view origin) noexcept -> bool {
-        return origin.empty() || is_loopback_origin(origin) || match_cors_origin(cors_allow_origins, origin).has_value();
+    inline auto ws_origin_allowed(std::span<std::string const> cors_allow_origins, std::string_view origin,
+        std::string_view host_hdr = {}) noexcept -> bool {
+        return origin.empty() || is_loopback_origin(origin) || is_same_origin(origin, host_hdr) ||
+               match_cors_origin(cors_allow_origins, origin).has_value();
     }
 
     inline auto compute_ws_accept(std::string_view sec_ws_key) -> std::optional<std::string> {
@@ -126,7 +112,7 @@ export namespace control_api::http_detail {
             return {false, false, false, json_error(405, "Method Not Allowed", "method-not-allowed", "WebSocket requires GET")};
         if (query_has_forbidden_secret(req.query))
             return {false, false, true, json_error(400, "Bad Request", "url-token-forbidden", "token must not be passed in URL query")};
-        if (!ws_origin_allowed(cors_allow_origins, extract_header_value(req.headers, "origin")))
+        if (!ws_origin_allowed(cors_allow_origins, extract_header_value(req.headers, "origin"), extract_header_value(req.headers, "host")))
             return {false, false, false, json_error(403, "Forbidden", "origin-denied", "WebSocket origin is not allowed")};
         if (!header_has_token_ci(extract_header_value(req.headers, "upgrade"), "websocket") ||
             !header_has_token_ci(extract_header_value(req.headers, "connection"), "upgrade")) {
@@ -404,7 +390,10 @@ export namespace control_api::http_detail {
             if (st == WsDecodeStatus::protocol_error) { queue_ws_close(peer, 1002, "protocol error"); break; }
             peer.idle_deadline = now + kWsIdleTimeout;
             if (frame.opcode == 0x8) { queue_ws_close(peer, 1000); break; }
-            if (frame.opcode == 0x9) { peer.out += encode_ws_frame(0xA, frame.payload); continue; }
+            if (frame.opcode == 0x9) {
+                if (peer.auth == WsAuthState::authenticated && !append_ws_frame(peer, encode_ws_frame(0xA, frame.payload))) break;
+                continue;
+            }
             if (frame.opcode == 0xA) continue;
             if (frame.opcode == 0x2) { queue_ws_close(peer, 1003, "binary unsupported"); break; }
             if (frame.opcode == 0x0) {

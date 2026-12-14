@@ -3,6 +3,7 @@ import std;
 import platform.os_fs;
 import vless;
 import rulefile;
+import utility;
 import tls.server_handshake_io;
 export import memory.budget;
 export namespace vless {
@@ -43,6 +44,7 @@ export namespace vless {
             auto key=rulefile::read_private_file(key_path);
             if (!key) return std::unexpected("private key file: " + key.error());
             std::vector<UserId> users; users.reserve(user_paths.size());
+            struct WipeUsers { std::vector<UserId>& u; ~WipeUsers() { for (auto& id : u) utility::secure_zero(std::span{id}); } } wipe_u{users};
             for (auto const& path:user_paths) {
                 auto content=rulefile::read_private_file(path);
                 if (!content) return std::unexpected("UUID file: " + content.error());
@@ -77,6 +79,7 @@ export namespace vless {
         [[nodiscard]] static auto load_users(std::span<std::string const> paths) -> std::expected<ServerProfile,std::string> {
             if (paths.empty()) return std::unexpected("invalid VLESS users");
             std::vector<UserId> users; users.reserve(paths.size());
+            struct WipeUsers { std::vector<UserId>& u; ~WipeUsers() { for (auto& id : u) utility::secure_zero(std::span{id}); } } wipe_u{users};
             for (auto const& path:paths) {
                 auto content=rulefile::read_private_file(path); if (!content) return std::unexpected("UUID file: "+content.error());
                 auto bytes=content->bytes();

@@ -25,7 +25,7 @@ namespace control_api {
     }
 
     auto HttpControlServer::check_auth(std::string_view headers, std::string_view query) -> bool {
-        if (query.contains("token=")) { ++unauthorized_; return false; }
+        if (query_has_forbidden_secret(query)) { ++unauthorized_; return false; }
         if (token_.empty()) { ++authorized_; return true; }
         auto provided = extract_bearer_token(headers);
         auto bytes = std::span(reinterpret_cast<std::uint8_t const*>(provided.data()), provided.size());
@@ -466,7 +466,7 @@ namespace control_api {
             std::size_t pb = mp != self.peers_.end() ? queued(*mp) : 0, wb = mw != self.ws_peers_.end() ? queued(*mw) : 0;
             if (!pb && !wb) break;
             if (pb >= wb) { cleanse_string(mp->in); self.peers_.erase(mp); }
-            else { cleanse_string(mw->in); self.ws_peers_.erase(mw); }
+            else { cleanse_string(mw->in); cleanse_string(mw->frag_buf); self.ws_peers_.erase(mw); }
         }
     }
 
@@ -484,7 +484,7 @@ namespace control_api {
     auto HttpControlServer::stop(this HttpControlServer& self) noexcept -> void {
         self.listen_fd_.close();
         for (auto& p : self.peers_) cleanse_string(p.in);
-        for (auto& w : self.ws_peers_) cleanse_string(w.in);
+        for (auto& w : self.ws_peers_) { cleanse_string(w.in); cleanse_string(w.frag_buf); }
         self.peers_.clear(); self.ws_peers_.clear(); self.listen_host_.clear();
         if (!self.token_.empty()) { crypto::cleanse(self.token_); self.token_.clear(); }
         self.cors_allow_origins_.clear(); self.dashboard_root_.clear();

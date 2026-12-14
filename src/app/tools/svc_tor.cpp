@@ -106,26 +106,30 @@ namespace cli {
             co_return crep;
         }
 
+        auto timed_control_exchange(corosio::io_context& io, relay::tor::Config const& cfg, std::string_view command)
+            -> capy::task<std::expected<relay::tor::ControlReply, std::string>> {
+            auto work = [](corosio::io_context& ioc, relay::tor::Config const& c, std::string_view cmd)
+                -> capy::task<capy::results<std::expected<relay::tor::ControlReply, std::string>>> {
+                co_return capy::results<std::expected<relay::tor::ControlReply, std::string>>{
+                    {}, co_await control_exchange_coro(ioc, c, cmd)};
+            };
+            auto [ec, res] = co_await corosio::timeout(work(io, cfg, command), Clock::now() + std::chrono::seconds(3));
+            if (ec) co_return std::unexpected("tor control: exchange timed out");
+            co_return std::move(res);
+        }
+
         struct TorState {
             relay::tor::Config config;
             std::optional<std::size_t> outbound_index;
+            ~TorState() { config.cleanse(); }
 
             auto control_exchange(std::string_view command) -> std::expected<relay::tor::ControlReply, std::string> {
                 corosio::io_context io;
                 std::expected<relay::tor::ControlReply, std::string> out =
                     std::unexpected("tor control: exchange did not complete");
-                auto timed_exchange = [&]() -> capy::task<std::expected<relay::tor::ControlReply, std::string>> {
-                    auto work = [&]() -> capy::task<capy::results<std::expected<relay::tor::ControlReply, std::string>>> {
-                        co_return capy::results<std::expected<relay::tor::ControlReply, std::string>>{
-                            {}, co_await control_exchange_coro(io, config, command)};
-                    };
-                    auto [ec, res] = co_await corosio::timeout(work(), Clock::now() + std::chrono::seconds(3));
-                    if (ec) co_return std::unexpected("tor control: exchange timed out");
-                    co_return std::move(res);
-                };
                 capy::run_async(io.get_executor(),
                     [&](auto res) noexcept { out = std::move(res); },
-                    [](std::exception_ptr) noexcept {})(timed_exchange());
+                    [](std::exception_ptr) noexcept {})(timed_control_exchange(io, config, command));
                 io.run();
                 return out;
             }

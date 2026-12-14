@@ -6,7 +6,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-DynamicUser=yes
+User=nexus
+Group=nexus
 ConfigurationDirectory=nexus
 ConfigurationDirectoryMode=0750
 StateDirectory=nexus-%i
@@ -33,7 +34,8 @@ LimitNOFILE=1048576
 
 ExecStartPre=/usr/bin/nexus check --config /etc/nexus/%i.kdl
 ExecStart=/usr/bin/nexus run --config /etc/nexus/%i.kdl
-ExecReload=/bin/sh -c '/usr/bin/nexus check --config /etc/nexus/%i.kdl && kill -HUP $MAINPID'
+ExecReload=/usr/bin/nexus check --config /etc/nexus/%i.kdl
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=3s
 TimeoutStopSec=15s

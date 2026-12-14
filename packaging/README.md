@@ -79,7 +79,7 @@ bash scripts/package-linux-arch.sh \
 
 ## 3. Linux `systemd` 单元与 OpenWrt `procd`
 
-- **systemd**：[systemd/nexus.service](systemd/nexus.service)（读取 `/etc/nexus/config.kdl`）与 [systemd/nexus@.service](systemd/nexus@.service)（多实例隔离 `/etc/nexus/%i.kdl` 与 `StateDirectory`/`CacheDirectory`/`RuntimeDirectory`）。启用 `DynamicUser=yes`、`CAP_NET_BIND_SERVICE`、`CAP_NET_ADMIN`、`ProtectSystem=strict` 与 `ExecStartPre`/`ExecReload` 配置预检。仅由 `nexus` 独立内核包与 Linux Core 压缩包分发。
+- **systemd**：[systemd/nexus.service](systemd/nexus.service)（读取 `/etc/nexus/config.kdl`）、[systemd/nexus@.service](systemd/nexus@.service)（多实例隔离 `/etc/nexus/%i.kdl` 与 `StateDirectory`/`CacheDirectory`/`RuntimeDirectory`）及 [systemd/nexus-sysusers.conf](systemd/nexus-sysusers.conf)（安装至 `/usr/lib/sysusers.d/nexus.conf` 自动创建静态 `nexus` 系统用户，确保 `/etc/nexus/` 下 `0600` 凭据文件满足属主校验）。启用 `User=nexus`、`Group=nexus`、`CAP_NET_BIND_SERVICE`、`CAP_NET_ADMIN`、`ProtectSystem=strict` 与原生 `ExecStartPre`/`ExecReload` 配置预检。仅由 `nexus` 独立内核包与 Linux Core 压缩包分发。
 - **OpenWrt**：[openwrt/nexus.init](openwrt/nexus.init)（`USE_PROCD=1`、`respawn 3600 5 5`、易失状态隔离至 `/tmp/nexus`）与 [openwrt/Makefile](openwrt/Makefile)（兼容 `.apk`/`.ipk`，推荐搭配静态 `musl` 内核）。
 - **压缩包组装**：[scripts/package-linux-release.sh](../scripts/package-linux-release.sh) 可分别产出 `nexus-<ver>-linux-<arch>.tar.gz`（含 systemd）与 `nexus-desktop-<ver>-linux-<arch>.tar.gz`（含 `lib/nexus-desktop/nexus`，无 systemd）。
 

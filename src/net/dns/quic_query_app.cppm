@@ -15,7 +15,7 @@ export namespace dns::doq_detail {
     namespace capy = ::capy;
     using namespace std::chrono_literals;
 
-    constexpr std::size_t max_streams = 16;
+    constexpr std::size_t max_streams = 128;
     constexpr std::uint64_t protocol_error = 2, request_cancelled = 3;
 
     struct Frame {

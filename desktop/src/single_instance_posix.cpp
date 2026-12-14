@@ -58,18 +58,29 @@ namespace desktop {
 
     auto SingleInstanceGuard::acquire(std::string const& app_id, std::function<void()> on_wakeup)
         -> std::unique_ptr<SingleInstanceGuard> {
-        char const* xdg = std::getenv("XDG_RUNTIME_DIR");
-        std::filesystem::path dir;
-        if (xdg && *xdg) {
-            dir = std::filesystem::path(xdg);
-        } else {
+        if (app_id.empty() || app_id.size() > 64 ||
+            !std::ranges::all_of(app_id, [](unsigned char c) {
+                return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+            })) {
+            return nullptr;
+        }
+        auto make_fallback_dir = []() -> std::optional<std::filesystem::path> {
             std::error_code ec;
             auto tmp = std::filesystem::temp_directory_path(ec);
             if (ec || tmp.empty()) tmp = "/tmp";
-            dir = tmp / std::format("nexus-run-{}", ::geteuid());
-            auto created = os::create_private_dir_exclusive(dir);
-            if (!created) return nullptr;
-            if (!os::secure_verify_private_dir(dir, "single-instance runtime dir")) return nullptr;
+            auto d = tmp / std::format("nexus-run-{}", ::geteuid());
+            if (!os::create_private_dir_exclusive(d)) return std::nullopt;
+            if (!os::secure_verify_private_dir(d, "single-instance runtime dir")) return std::nullopt;
+            return d;
+        };
+        char const* xdg = std::getenv("XDG_RUNTIME_DIR");
+        std::filesystem::path dir;
+        if (xdg && *xdg && os::secure_verify_private_dir(std::filesystem::path(xdg), "XDG_RUNTIME_DIR")) {
+            dir = std::filesystem::path(xdg);
+        } else {
+            auto fb = make_fallback_dir();
+            if (!fb) return nullptr;
+            dir = std::move(*fb);
         }
         std::string path = (dir / (app_id + ".sock")).string();
 

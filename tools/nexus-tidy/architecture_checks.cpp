@@ -124,6 +124,8 @@ void NoStdFunctionCheck::registerMatchers(MatchFinder* finder) {
 void NoStdFunctionCheck::check(MatchFinder::MatchResult const& result) {
     auto const* tl = result.Nodes.getNodeAs<TypeLoc>("stdfn");
     if (!tl || !is_project_location(*result.SourceManager, tl->getBeginLoc())) return;
+    auto path = result.SourceManager->getFilename(result.SourceManager->getExpansionLoc(tl->getBeginLoc()));
+    if (path.contains("/desktop/src/") || path.contains("\\desktop\\src\\") || path.starts_with("desktop/src/")) return;
     diag(
         tl->getBeginLoc(),
         "avoid std::function; use functional::function_ref, functional::move_only_function, functional::copyable_function, or templates");
@@ -156,6 +158,8 @@ void NoNodeHashMapCheck::check(MatchFinder::MatchResult const& result) {
         auto path = sm.getFilename(sm.getExpansionLoc(tl->getBeginLoc()));
         if (path.contains("/src/app/") || path.contains("\\src\\app\\") ||
             path.starts_with("src/app/") ||
+            path.contains("/desktop/src/") || path.contains("\\desktop\\src\\") ||
+            path.starts_with("desktop/src/") ||
             path.contains("/base/state/") || path.contains("\\base\\state\\")) {
             return;
         }

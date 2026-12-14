@@ -141,7 +141,11 @@ namespace desktop::webdav_detail {
             auto esc_cfg = [](std::string_view sv) -> std::string {
                 std::string o;
                 o.reserve(sv.size() + 4);
-                for (char c : sv) { if (c == '\\' || c == '"') o.push_back('\\'); o.push_back(c); }
+                for (char c : sv) {
+                    if (c == '\r' || c == '\n' || c == '\0') continue;
+                    if (c == '\\' || c == '"') o.push_back('\\');
+                    o.push_back(c);
+                }
                 return o;
             };
             auto write_0600 = [](std::filesystem::path const& p, std::string_view data) -> bool {
@@ -160,8 +164,10 @@ namespace desktop::webdav_detail {
             std::string cfg = std::format("url = \"{}\"\nrequest = \"{}\"\n", esc_cfg(full_url), esc_cfg(method));
             if (!username.empty() || !password.empty()) {
                 std::string creds = std::string(username) + ":" + std::string(password);
-                cfg += "header = \"Authorization: Basic " + base64_encode(creds) + "\"\n";
+                std::string b64 = base64_encode(creds);
+                cfg += "header = \"Authorization: Basic " + b64 + "\"\n";
                 for (volatile char& ch : creds) ch = '\0';
+                for (volatile char& ch : b64) ch = '\0';
             }
             for (auto const& [k, v] : extra_headers) cfg += std::format("header = \"{}: {}\"\n", esc_cfg(k), esc_cfg(v));
             cfg_len = cfg.size();

@@ -115,7 +115,16 @@ export namespace platform {
         out += "[Service]\n";
         out += "Type=simple\n";
         if (!spec.user_scope) {
-            out += "DynamicUser=yes\n";
+            out += "User=nexus\n";
+            out += "Group=nexus\n";
+            out += "ConfigurationDirectory=nexus\n";
+            out += "ConfigurationDirectoryMode=0750\n";
+            out += "StateDirectory=nexus\n";
+            out += "StateDirectoryMode=0700\n";
+            out += "CacheDirectory=nexus\n";
+            out += "CacheDirectoryMode=0700\n";
+            out += "RuntimeDirectory=nexus\n";
+            out += "RuntimeDirectoryMode=0700\n";
             out += "AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN\n";
             out += "CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_ADMIN\n";
             out += "NoNewPrivileges=yes\n";

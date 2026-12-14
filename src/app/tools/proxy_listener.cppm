@@ -18,6 +18,7 @@ import platform.socket_options;
 import relay;
 import relay.principal_limits;
 import rulefile;
+import utility;
 
 export namespace cli::run_detail {
     struct Listener {
@@ -374,6 +375,7 @@ export namespace cli::run_detail {
         if (entry.password_auth) {
             auto password = ::rulefile::read_password_file(entry.password_auth->password_file);
             if (!password) { return std::unexpected("authentication: " + password.error()); }
+            auto wipe = utility::scope_exit([&]() noexcept { utility::secure_zero(std::span{*password}); });
             auto result = server.set_socks5_credentials(entry.password_auth->username, *password);
             if (!result) { return std::unexpected("authentication: " + result.error()); }
         }

@@ -1,5 +1,6 @@
 export module relay.tor_outbound;
 import std;
+import utility;
 
 export namespace relay::tor {
     struct Config {
@@ -11,6 +12,10 @@ export namespace relay::tor {
         std::string cookie_hex;
         bool isolate_streams = true;
         bool allow_remote_socks = false;
+        auto cleanse() noexcept -> void {
+            utility::secure_zero(std::span{control_password});
+            utility::secure_zero(std::span{cookie_hex});
+        }
     };
 
     struct ControlReply {
