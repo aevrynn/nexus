@@ -160,7 +160,7 @@ namespace relay {
                         if (moved || h->wake_event.is_set()) continue;
                         auto base = Clock::now();
                         auto wake_at = clamp_mux_wake(h->mux, base, ms,
-                            base + std::chrono::milliseconds(h->multi->stats().waking_peers > 0 ? 50 : 250));
+                            base + std::chrono::milliseconds(h->multi->stats().waking_peers > 0 ? 50 : 1000));
                         auto [ec] = co_await io::timeout(h->wake_event.wait(), wake_at);
                         if (ec && ec != capy::cond::timeout) break;
                     }
@@ -317,6 +317,7 @@ namespace relay {
                         }
                         wireguard::PortOptions popts{};
                         popts.business_bytes = 2 * 1024 * 1024;
+                        popts.tick = std::chrono::milliseconds(1000);
                         port_holder = std::make_unique<PortHolder>(profile.private_key.view(), popts, pc.reserved);
                         if (!port_holder->value) { port_holder.reset(); co_return false; }
                         port = &*port_holder->value;
