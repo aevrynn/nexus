@@ -4,7 +4,7 @@
 
 ---
 
-## 2026-12-13 — `mcpp 2026.12.13.2` / `capy 0.2.23` / `corosio 0.3.24` / `BoringSSL 0.1.11` / 协议零横向耦合与去重后全协议基线
+## 2026-12-14 — `mcpp 2026.12.13.2` / `capy 0.2.24` / `corosio 0.3.25` / `BoringSSL 0.1.11` / 灵活性保全零分配热路径与事件驱动 VPN 基线
 
 ### 1. 构建与测试环境
 
@@ -13,34 +13,41 @@
 | 宿主机 CPU | 13th Gen Intel Core i9-13900H（P-Core `0–5` 绑定 Nexus、`6–11` 绑定 6 线程 `SO_REUSEPORT` epoll Sink/Echo 压测桩） |
 | 操作系统与内核 | Linux `7.3.8-1-cachyos` (`x86_64`)，回环压测（单流 / 8 并发吞吐各 3s，32 线程 CPS/延迟 3s，排空等待 800 ms 后采 `RssAnon` 与 FD；每组协议使用独立 `unshare -Urn` 网络命名空间隔离 `TIME_WAIT` 端口池） |
 | 编译器与标准 | LLVM/Clang `23.1.6`（`mcpp 2026.12.13.2`），`-std=c++26` C++ Modules |
-| 构建形态 | 本机 `x86_64-linux-gnu`（glibc 2.44）+ `profile = release`（`opt = "z"`、ThinLTO、`strip`）+ `capy 0.2.23` / `corosio 0.3.24` / `BoringSSL 0.1.11` / `liburing 2.15.0` / `ngtcp2 1.26.0` |
-| 二进制体积 | 全量 `profile-linux,tailscale-outbound` 动态 glibc Release 版 **`18.17 MiB`**（`19,050,968` 字节） |
+| 构建形态 | 本机 `x86_64-linux-gnu`（glibc 2.44）+ `profile = release`（`opt = "z"`、ThinLTO、`strip`）+ `capy 0.2.24` / `corosio 0.3.25` / `BoringSSL 0.1.11` / `liburing 2.15.0` / `ngtcp2 1.26.0` |
+| 二进制体积 | 全量 `profile-linux,tailscale-outbound` 动态 glibc Release 版 **`18.19 MiB`**（`19,068,696` 字节） |
 
-### 2. 全协议含后量子、`FinalMask` 与去重 `h2mux` 实机基线（`workers 4`，仅 Nexus 自身）
+### 2. 全协议实机基线（默认 `workers 4`，仅 Nexus 自身）
 
 | 协议 / 场景 | 单流 (Gbps) | 8 流 (Gbps) | CPS (/s) | P50 / P95 延迟 (ms) | 排空匿名内存 `RssAnon` (MiB) | 排空总 FD |
 | --- | --- | --- | --- | --- | --- | --- |
-| Direct (SOCKS5, `io_uring`) | **`73.65`** | **`118.86`** | `15,917` | `0.56` / `12.23` | `4.12` | `24` |
-| Direct (SOCKS5, `epoll`) | **`73.00`** | **`114.98`** | `15,773` | `0.56` / `12.77` | `3.59` | `29` |
-| Shadowsocks 2022 (`2022-blake3-aes-128-gcm`) | **`26.88`** | **`44.42`** | `14,975` | `0.94` / `11.85` | `17.34` | `60` |
-| **SS2022 + `h2mux`**（共享 `mux_outbound_pool`） | **`12.69`** | **`21.74`** | **`16,011`** | **`0.63`** / `12.17` | `17.39` | `92` |
-| VLESS + TLS 1.3 | **`28.06`** | **`49.10`** | `8,519` | `3.53` / `6.89` | `17.90` | `48` |
-| **VLESS REALITY + `ML-DSA-65` (PQ)** | **`35.32`** | **`52.21`** | **`3,238`** | `8.44` / `22.61` | `25.87` | `48` |
-| **VLESS Encryption (`mlkem768x25519plus` PQ 零 TLS)** | **`14.29`** | **`30.12`** | **`14,367`** | **`1.66`** / `4.01` | `15.24` | `48` |
-| **VLESS Encryption (PQ) + `FinalMask` HTTP** | **`14.19`** | **`27.13`** | **`14,348`** | **`1.70`** / `4.16` | `16.73` | `48` |
-| Trojan + TLS 1.3 | **`34.40`** | **`54.31`** | **`9,520`** | **`3.15`** / `6.22` | `17.96` | `48` |
-| AnyTLS | `16.58` | **`31.79`** | **`15,973`** | **`0.64`** / `11.77` | `25.48` | `302` |
-| Hysteria 2 (QUIC, 共享 `TransportProfile`) | `10.24` | **`19.36`** | **`15,596`** | **`0.78`** / `11.48` | `19.43` | `48` |
-| TUIC v5 (QUIC, 无遮罩 GSO 直通) | **`11.71`** | **`20.76`** | **`15,814`** | **`0.66`** / `11.96` | `17.87` | `48` |
-| **TUIC v5 + `FinalMask` UDP (`salamander` + `dtls`, `w=1`)** | **`1.50`** | **`1.57`** | **`14,182`** | `1.65` / `4.52` | `6.14` | `23` |
+| Direct (SOCKS5, `io_uring`) | **`93.00`** | **`117.69`** | **`16,087`** | **`0.39`** / `13.21` | `3.97` | `24` |
+| Direct (SOCKS5, `epoll`) | **`94.97`** | **`114.70`** | **`15,998`** | **`0.39`** / `13.68` | `3.73` | `29` |
+| Shadowsocks 2022 (`2022-blake3-aes-128-gcm`) | **`33.90`** | **`52.05`** | `15,019` | **`0.72`** / `13.34` | `18.02` | `60` |
+| **SS2022 + `h2mux`**（共享 `mux_outbound_pool`） | **`12.33`** | **`18.63`** | **`15,791`** | **`0.64`** / `11.73` | `15.98` | `92` |
+| VLESS + TLS 1.3 | **`33.49`** | **`56.62`** | **`9,324`** | **`3.22`** / **`6.32`** | `17.02` | `48` |
+| **VLESS + XHTTP `stream-one`** (H2, `w=1`) | **`11.65`** | **`14.48`** | **`14,259`** | **`1.60`** / **`2.86`** | `10.82` | `30` |
+| **VLESS + XHTTP `packet-up`** (H2, `w=1`, 动态环形重组, `sc-min-posts-interval-ms=0`) | **`7.65`** | **`7.12`** | — | — | `16.07` | `38` |
+| **VLESS REALITY + `ML-DSA-65` (PQ)** | **`33.29`** | **`46.07`** | `3,222` | `8.67` / `22.26` | `28.80` | `48` |
+| **VLESS Encryption (`mlkem768x25519plus` PQ 零 TLS)** | **`13.76`** | **`29.92`** | **`14,357`** | **`1.66`** / **`3.89`** | `16.82` | `48` |
+| **VLESS Encryption (PQ) + `FinalMask` HTTP** | **`13.32`** | **`28.73`** | **`14,279`** | **`1.72`** / **`4.11`** | `17.32` | `48` |
+| Trojan + TLS 1.3 | **`35.12`** | **`49.36`** | **`9,380`** | **`3.20`** / **`6.24`** | `18.00` | `48` |
+| AnyTLS | **`24.26`** | **`35.96`** | **`15,787`** | **`0.65`** / `12.34` | `25.31` | `308` |
+| Hysteria 2 (QUIC, 共享 `TransportProfile`) | **`10.20`** | **`19.57`** | **`15,473`** | **`0.78`** / `11.78` | `19.59` | `48` |
+| TUIC v5 (QUIC, 无遮罩 GSO 直通) | **`11.31`** | **`20.41`** | **`15,654`** | **`0.66`** / `11.98` | `19.80` | `48` |
+| **TUIC v5 + `FinalMask` UDP (`salamander` + `dtls`, `w=1`)** | **`1.81`** | **`1.90`** | **`14,333`** | **`1.29`** / **`4.14`** | `6.12` | `23` |
 
-### 3. 全 QUIC 主动路径迁移、Tailscale Detour 与热路径 `FlatHashMap` 收敛后复核（`0c3ecea7`）
+> **本轮纵向变化要点（对比 2026-12-13 基线）**：
+> - 升级 `capy 0.2.24` / `corosio 0.3.25` 并完成 L3Mux / OpenConnect DTLS-CSTP / Datagram 帧编码 / XHTTP 动态环形重组等零堆分配热路径改造后：Direct 单流 **`73.65 → 93.00 Gbps (+26.3%)`**（`epoll` `73.00 → 94.97 Gbps`）、P50 延迟 **`0.56 → 0.39 ms (-30.4%)`**；Shadowsocks 2022 单流/8 流 **`+26.1% / +17.2%`**；VLESS + TLS 1.3 单流/8 流 **`+19.4% / +15.3%`**、CPS **`+9.4%`**；AnyTLS 单流 **`+46.3%`**；TUIC v5 + FinalMask UDP 吞吐 **`+20.7% / +21.0%`**、P50 **`1.65 → 1.29 ms (-21.8%)`**。
+> - XHTTP `packet-up` 改用按运行时 `sc-max-buffered-posts` 惰性分配的环形重组队列后，单 worker 无节流吞吐达到 **`7.65 Gbps`**，保留完整动态窗口灵活性且消除每包红黑树节点堆分配。
 
-在引入 MASQUE / Naive H3 / XHTTP H3 主动 QUIC 路径迁移与 H3 TLS Ticket 复用、Tailscale 端点全模式 `detour` 以及全仓剩余热路径 `FlatHashMap` 收敛后，全量 `profile-linux,tailscale-outbound` Release 产物复核结果如下（仅 Nexus 自身）：
+### 3. 稳态压测、主动路径迁移与事件驱动 VPN 空闲功耗复核
 
-| 套件 / 后端 | 核心吞吐 / 验证项 | 延迟与内存稳态 | 句柄排空 |
+在完成 L3Tunnel/Naive/平台层去重、零堆分配热路径及 WireGuard / Tailscale-Mesh 事件驱动唤醒改造后，全量 `profile-linux,tailscale-outbound` Release 产物复核结果如下（仅 Nexus 自身）：
+
+| 套件 / 场景 | 核心吞吐 / 验证项 | 延迟、CPU 与内存稳态 | 句柄排空 |
 | --- | --- | --- | --- |
-| `bench_protocols.py`（8 MiB × 3） | `socks5` **`24,947`** / `http-connect` **`15,266`** / `mixed-socks5` **`14,160 Mbps`** | `P50 0.249–0.477 ms`；`VmRSS 11.11 → 11.29 MiB` | `FD 15 → 15`（**`delta = 0`**） |
-| `quic_active_migration.py`（`epoll` & `io_uring`） | Hysteria 2 + TUIC v5 各连续 2 次在途 UDP 换绑切换（零断流、零丢字节） | 双后端 4/4 全通过 | 无句柄泄漏 |
-| `soak_handover_stability_e2e.py`（`io_uring`, 15.0s） | `57,264 TCP` + `74,040 UDP` + `739 DNS` + `144 SSE` + `32` 热重载 + `32` 探测 | `VmRSS 13.18 → 14.42 → 14.34 MiB` | `FD 24 → 70 → 24`（**`delta = 0`**） |
-| `soak_handover_stability_e2e.py`（`epoll`, 15.0s） | `65,526 TCP` + `84,396 UDP` + `741 DNS` + `144 SSE` + `32` 热重载 + `32` 探测 | `VmRSS 13.16 → 14.44 → 14.35 MiB` | `FD 28 → 75 → 28`（**`delta = 0`**） |
+| `bench_protocols.py`（8 MiB × 3，Python 单线程桩） | `socks5` `10,638` / `http-connect` `5,739` / `mixed-socks5` `12,522 Mbps` | `P50 0.385–0.547 ms`；`VmRSS 11.24 → 11.41 MiB` | `FD 15 → 15`（**`delta = 0`**） |
+| `quic_active_migration.py`（`io_uring` & `epoll`） | Hysteria 2 + TUIC v5 各连续 2 次在途 UDP 换绑切换（零断流、零丢字节） | 双后端 4/4 全通过 | 无句柄泄漏 |
+| `soak_handover_stability_e2e.py`（`io_uring`, 15.0s） | `52,073 TCP` + `66,592 UDP` + `740 DNS` + `144 SSE` + `32` 热重载 + `32` 探测 | `VmRSS 13.13 → 14.41 → 14.38 MiB` | `FD 24 → 72 → 24`（**`delta = 0`**） |
+| `soak_handover_stability_e2e.py`（`epoll`, 15.0s） | `54,690 TCP` + `70,088 UDP` + `740 DNS` + `144 SSE` + `32` 热重载 + `32` 探测 | `VmRSS 13.16 → 14.44 → 14.38 MiB` | `FD 28 → 73 → 28`（**`delta = 0`**） |
+| WireGuard 事件驱动空闲态（`workers 1`, 5.0s 稳态） | 已激活运行态空载仅 **`5.0 次/秒`** 自愿上下文切换（对比纯 `direct` 单核基线 `4.0 次/秒`；调整 `PortOptions::tick=1000ms` 前为 `104.0 次/秒` / `10.0 ms CPU`） | **`0.0 ms` CPU**；`RssAnon 1.26 MiB` | `FD 13`（稳态零增长） |
