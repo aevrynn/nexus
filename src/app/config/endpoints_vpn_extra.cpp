@@ -68,7 +68,7 @@ namespace config {
                 if (c.tag || !c.arguments.empty() || !c.properties.empty())
                     return error("invalid OpenVPN server users block");
                 for (auto const& uc : c.children) {
-                    if (uc.name != "user" || out.users.size() >= 1024) return error("invalid OpenVPN server user entry");
+                    if (uc.name != "user") return error("invalid OpenVPN server user entry");
                     auto un = argument(uc);
                     if (!un || un->empty() || un->size() > 255) return error("invalid OpenVPN server username");
                     std::string pf;

@@ -50,7 +50,8 @@ export namespace quic {
 
     template<std::size_t Streams, std::size_t Window>
     struct TransportProfile {
-        static_assert(Streams >= 4 && Streams <= 65535 && Window >= 512 && Window <= max_varint / Streams);
+        static constexpr std::size_t kEffectiveStreams = Streams ? Streams : std::size_t{1024};
+        static_assert((Streams == 0 || (Streams >= 4 && Streams <= 65535)) && Window >= 512 && Window <= max_varint / kEffectiveStreams);
 
         static auto auto_stream_window(TransportOptions const& options) noexcept -> std::size_t {
             if (options.receive_windows.configured()) return options.receive_windows.max_stream;
@@ -99,10 +100,10 @@ export namespace quic {
                 windows.configured() ? windows.initial_stream : Window;
             result.initial_max_stream_data_uni = 16384;
             auto const default_conn_window = std::min<std::size_t>(
-                Streams * Window + 3 * 16384,
+                kEffectiveStreams * Window + 3 * 16384,
                 std::max<std::size_t>(Window + 3 * 16384, options.native_bytes / 2));
             result.initial_max_data = windows.configured() ? windows.initial_connection : default_conn_window;
-            result.initial_max_streams_bidi = Streams;
+            result.initial_max_streams_bidi = kEffectiveStreams;
             result.initial_max_streams_uni = 3;
             result.active_connection_id_limit = 4;
             result.max_idle_timeout = static_cast<std::uint64_t>(

@@ -79,11 +79,13 @@ export namespace hysteria2 {
         };
         using App=Application<quic::TlsServer,Policy,Streams,Window>;
         using NativeSession=quic::DatagramSession<quic::TlsServer,App>;
+        static constexpr bool kDynamicSessions = (Sessions == 0);
+        static constexpr std::uint32_t kNoPos = std::numeric_limits<std::uint32_t>::max();
         struct Bundle {
             [[no_unique_address]] ConnectionState connection;
             quic::TlsServer tls;quic::NativeMemory<Heap> memory;Policy policy;App app;NativeSession session;
             corosio::endpoint peer;quic::SessionHandle owner;std::stop_source stop;
-            std::size_t business=0;std::uint16_t active_pos=static_cast<std::uint16_t>(Sessions);std::optional<int> failure;bool canceled=false,reported=false;
+            std::size_t business=0;std::uint32_t active_pos=kNoPos;std::optional<int> failure;bool canceled=false,reported=false;
             Bundle(Listener& listener,Registry& registry,quic::SessionHandle owner,corosio::endpoint const& peer,ConnectionState&& connection,std::optional<tls::ServerCredential>&& dynamic_credential)
                 :connection(std::move(connection)),tls(std::move(dynamic_credential),listener.credential_,"h3",listener.ech_keys_),memory(listener.options_.native_bytes),policy{listener.hooks_,registry,owner,listener.work_,{},listener.worker_index_,listener.worker_count_},
                 app(tls,policy,true,memory.http3(),{},ServerAuth{listener.options_.udp,true,0},
@@ -92,17 +94,28 @@ export namespace hysteria2 {
         struct Factory {
             using Session=NativeSession;using ControlFailure=quic::RetryFailure;
             static constexpr std::size_t kAutoRetryThreshold=16;
+            using BundleStorage = std::conditional_t<kDynamicSessions, std::vector<std::unique_ptr<Bundle>>, std::array<std::unique_ptr<Bundle>, Sessions ? Sessions : 1>>;
+            using ActiveStorage = std::conditional_t<kDynamicSessions, std::vector<std::uint32_t>, std::array<std::uint32_t, Sessions ? Sessions : 1>>;
             Listener& listener;quic::RetryAdmission<64> retry;
             std::optional<quic::RetryClaims> permit;std::optional<ControlFailure> error;
-            std::array<std::unique_ptr<Bundle>,Sessions> bundles;
-            std::array<std::uint16_t,Sessions> active_bundles{};
+            BundleStorage bundles{};
+            ActiveStorage active_bundles{};
             std::size_t active_bundle_count=0;
             explicit Factory(Listener& listener) noexcept:listener(listener){}
+            auto ensure_slot(std::size_t slot) -> void {
+                if constexpr (kDynamicSessions) {
+                    if (slot >= bundles.size()) {
+                        bundles.resize(slot + 1);
+                        active_bundles.resize(bundles.size());
+                    }
+                }
+            }
             auto activate_bundle(std::size_t slot) noexcept -> void {
-                bundles[slot]->active_pos=static_cast<std::uint16_t>(active_bundle_count);
-                active_bundles[active_bundle_count++]=static_cast<std::uint16_t>(slot);
+                bundles[slot]->active_pos=static_cast<std::uint32_t>(active_bundle_count);
+                active_bundles[active_bundle_count++]=static_cast<std::uint32_t>(slot);
             }
             auto release_bundle(std::size_t slot) noexcept -> void {
+                if (slot >= bundles.size()) return;
                 auto& entry=bundles[slot];
                 if(entry && entry->active_pos<active_bundle_count){
                     auto const pos=entry->active_pos;
@@ -143,6 +156,7 @@ export namespace hysteria2 {
                     if(verified && !std::ranges::equal(verified->retry.bytes(),std::span(initial.dcid.data).first(initial.dcid.datalen)))return std::unexpected(n::err_callback_failure);
                     if(!verified && listener.options_.stateless_retry==StatelessRetry::always)return std::unexpected(n::err_callback_failure);
                     if(listener.options_.max_sessions && *listener.options_.max_sessions>0 && listener.port_.size()>=*listener.options_.max_sessions)return static_cast<Session*>(nullptr);
+                    ensure_slot(owner.slot);
                     auto& entry=bundles[owner.slot];if(entry)return std::unexpected(n::err_callback_failure);
                     std::optional<ConnectionState> connection;
                     if constexpr(requires{listener.hooks_.admit(owner,peer);})connection=listener.hooks_.admit(owner,peer);
@@ -176,16 +190,16 @@ export namespace hysteria2 {
                 catch(...){if(!listener.initialization_failure_)listener.initialization_failure_=InitializationFailure{owner,n::err_callback_failure};release_bundle(owner.slot);listener.signal_wake();return std::unexpected(n::err_callback_failure);}
             }
             auto application_drained(quic::SessionHandle owner,Session const&) const noexcept -> bool {
-                if(!bundles[owner.slot] || bundles[owner.slot]->business)return false;
+                if(owner.slot>=bundles.size() || !bundles[owner.slot] || bundles[owner.slot]->business)return false;
                 if constexpr(requires{listener.hooks_.drained(owner);})return listener.hooks_.drained(owner);
                 return true;
             }
             // Native callbacks only close a gate and wake maintenance. Business
             // cancellation and native destruction happen after callbacks return.
-            auto failed(quic::SessionHandle owner,int code) noexcept -> void {auto& entry=bundles[owner.slot];if(entry && !entry->failure)entry->failure=code;listener.work_.set();listener.signal_wake();}
+            auto failed(quic::SessionHandle owner,int code) noexcept -> void {if(owner.slot<bundles.size()){auto& entry=bundles[owner.slot];if(entry && !entry->failure)entry->failure=code;}listener.work_.set();listener.signal_wake();}
             auto destroy(quic::SessionHandle owner,Session&) noexcept -> void {
-                auto& entry=bundles[owner.slot];listener.clean_&=entry && !entry->business && !entry->memory.used() && entry->app.clean() && !entry->session.transport().key_slots();
-                if constexpr(requires{listener.hooks_.closed(owner,entry->failure);}){static_assert(noexcept(listener.hooks_.closed(owner,entry->failure)));listener.hooks_.closed(owner,entry->failure);}
+                if(owner.slot<bundles.size()){auto& entry=bundles[owner.slot];listener.clean_&=entry && !entry->business && !entry->memory.used() && entry->app.clean() && !entry->session.transport().key_slots();
+                if constexpr(requires{listener.hooks_.closed(owner,entry->failure);}){static_assert(noexcept(listener.hooks_.closed(owner,entry->failure)));listener.hooks_.closed(owner,entry->failure);}}
                 release_bundle(owner.slot);listener.work_.set();listener.signal_wake();
             }
         };
@@ -388,7 +402,7 @@ export namespace hysteria2 {
         auto notify() noexcept -> void {driver_.notify();}
         auto physical_live(quic::SessionHandle owner) noexcept -> bool {return port_.active(owner);}
         auto datagram_budget(quic::SessionHandle owner) noexcept -> std::size_t {
-            if(owner.slot>=Sessions)return 0;auto& entry=factory_.bundles[owner.slot];
+            if(owner.slot>=factory_.bundles.size())return 0;auto& entry=factory_.bundles[owner.slot];
             return entry && entry->owner==owner ? entry->app.datagram_budget() : 0;
         }
         auto size() const noexcept -> std::size_t {return port_.size();}

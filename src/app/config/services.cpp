@@ -101,7 +101,7 @@ namespace config {
                 for (auto const& r : child.children) {
                     auto pat = argument(r), up = text_property(r, "upstream"), alpn = text_property(r, "alpn"), role = text_property(r, "role");
                     if (r.name != "rule" || r.tag || !r.children.empty() || !pat || pat->empty() || !up || up->empty() ||
-                        r.properties.size() != 1u + unsigned(bool(alpn)) + unsigned(bool(role)) || cfg.rules.size() >= 128)
+                        r.properties.size() != 1u + unsigned(bool(alpn)) + unsigned(bool(role)))
                         return error("invalid sni-demux rule");
                     cfg.rules.push_back({*pat, alpn ? *alpn : "", role ? *role : "proxy", *up});
                 }
@@ -150,7 +150,6 @@ namespace config {
                     auto val = scalar(d);
                     if (!val || val->empty()) return error("invalid acme child entry: " + d.name);
                     if (d.name == "domain") {
-                        if (cfg.domains.size() >= 32) return error("invalid acme domain entry");
                         cfg.domains.push_back(*val);
                     } else if (d.name == "dns01-provider" && cfg.dns01_provider.empty()) {
                         cfg.dns01_provider = *val;

@@ -45,14 +45,19 @@ export namespace xudp {
         // auth_user is borrowed for the lifetime of this stream owner.
         ServerDirect(::rules::RouteProgram const& policy,std::size_t limit,net::UdpEndpoint const* source=nullptr,
                      std::optional<std::string_view> auth_user={},::platform::SocketBinding const* binding=nullptr)
-            : policy_(policy),binding_(binding),source_(source ? std::optional(*source) : std::nullopt),auth_user_(auth_user),sessions_(limit) { slots_.reserve(std::min(limit,std::size_t{65535})); }
+            : policy_(policy),binding_(binding),source_(source ? std::optional(*source) : std::nullopt),auth_user_(auth_user),sessions_(limit) {
+            slots_.reserve(std::min<std::size_t>(limit ? limit : 16,16));
+        }
         ServerDirect(ServerDirect const&)=delete;
         auto operator=(ServerDirect const&) -> ServerDirect& = delete;
         [[nodiscard]] auto receive(Frame const& frame,Clock::time_point now=Clock::now()) -> ServerEvent {
-            // Allocate before mutating the table; push_back cannot allocate
-            // after the constructor reserves the full session capacity.
+            // Pre-allocate slot and vector storage before mutating sessions_ so
+            // push_back cannot throw after a session is opened.
             std::unique_ptr<Slot> created;
-            if (!closed_ && frame.kind==Kind::open) created=std::make_unique<Slot>(binding_);
+            if (!closed_ && frame.kind==Kind::open) {
+                slots_.reserve(slots_.size()+1);
+                created=std::make_unique<Slot>(binding_);
+            }
             auto event=sessions_.receive(frame);
             if (event.action==ServerAction::opened) { created->token=event.token; created->touched=now; slots_.push_back(std::move(created)); }
             else if (event.action==ServerAction::ended) {

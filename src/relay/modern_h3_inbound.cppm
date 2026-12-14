@@ -33,13 +33,13 @@ import :quic_retry_inbound;
 
 namespace relay {
     struct ModernHttp3Inbound {
-        using Registry = quic::CidRegistry<32, 8>;
+        using Registry = quic::CidRegistry<0, 8>;
         using Hooks = naive::H3ConnectHooks<Registry, true, naive::kH3StreamCapacity, true>;
         using Tls = quic::TlsServer;
         using Application = quic::Http3DatagramSession<Tls, Hooks, true>;
         using Native = quic::DatagramSession<Tls, Application>;
         using Endpoint = corosio::endpoint;
-        static constexpr std::size_t capacity = 32;
+        static constexpr std::size_t capacity = 0;
 
         struct Bundle {
             ModernHttp3Inbound& owner;
@@ -71,7 +71,7 @@ namespace relay {
 
         using Transport = quic::TransportProfile<naive::kH3StreamCapacity, naive::kH3Window>;
         using Factory = quic_inbound_detail::RetrySessionFactory<
-            ModernHttp3Inbound, Native, std::optional<Bundle>, Transport, capacity>;
+            ModernHttp3Inbound, Native, std::unique_ptr<Bundle>, Transport, capacity>;
         using Port = quic::DatagramPort<Factory, capacity, 8, 8, true>;
         using Driver = net::DatagramDriver<Port>;
 
@@ -89,10 +89,10 @@ namespace relay {
             }
             return dyn_cred;
         }
-        auto emplace_bundle(std::optional<Bundle>& entry, Registry& reg, quic::SessionHandle id,
+        auto emplace_bundle(std::unique_ptr<Bundle>& entry, Registry& reg, quic::SessionHandle id,
                             Endpoint const& peer, SessionQuota::Lease&& lease,
                             std::optional<tls::ServerCredential>&& dyn_cred) -> void {
-            entry.emplace(*this, reg, id, peer, std::move(lease), std::move(dyn_cred));
+            entry = std::make_unique<Bundle>(*this, reg, id, peer, std::move(lease), std::move(dyn_cred));
         }
         auto on_session_started(quic::SessionHandle id, Bundle& entry) -> void { start_bundle(id, entry); }
 
@@ -294,7 +294,7 @@ namespace relay {
         auto start_bundle(quic::SessionHandle id, Bundle& bundle) -> void {
             bundle.working = true;
             auto finished = [this, id]() noexcept {
-                if (auto& entry = factory_.sessions[id.slot]) {
+                if (id.slot < factory_.sessions.size()) if (auto& entry = factory_.sessions[id.slot]) {
                     entry->working = false;
                     entry->stop();
                 }
@@ -318,7 +318,7 @@ namespace relay {
             driver_.notify();
         }
         auto drained() const noexcept -> bool {
-            return !running_ && !driver_.running() && std::ranges::none_of(factory_.sessions, [](auto const& s) { return s.has_value(); });
+            return !running_ && !driver_.running() && std::ranges::none_of(factory_.sessions, [](auto const& s) { return static_cast<bool>(s); });
         }
         auto stop() noexcept -> void {
             if (std::exchange(stopped_, true)) return;

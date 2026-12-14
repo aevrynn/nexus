@@ -25,5 +25,18 @@ auto main() -> int {
     for(std::size_t i=0;i<4;++i)if(!dense.release(owners[i]))return 18;
     for(std::size_t i=0;i<32;++i)if(dense.find(make_cid(i%2?i:i+1000)))return 19;
     for(std::size_t i=32;i<64;++i)if(dense.find(make_cid(i%2?i:i+1000))!=owners[i/8])return 20;
-    std::println("bounded QUIC CID registry: collisions, per-owner/port limits, exact public IDs, retirement, 100000 nonreviving slot generations; owner={} bytes",sizeof(registry));
+    // Dynamic unbounded mode (Sessions == 0) scales past legacy 256 cap with automatic rehashing and slot reuse.
+    q::CidRegistry<0,8> dynamic_reg;
+    std::vector<q::SessionHandle> dyn_owners;
+    for(std::size_t i=0;i<500;++i){
+        auto h=dynamic_reg.reserve();if(!h)return 21;
+        if(!dynamic_reg.insert(*h,make_cid(i+5000))||!dynamic_reg.insert(*h,make_cid(i+15000)))return 22;
+        dyn_owners.push_back(*h);
+    }
+    if(dynamic_reg.size()!=500)return 23;
+    for(std::size_t i=0;i<500;++i)if(dynamic_reg.find(make_cid(i+5000))!=dyn_owners[i]||dynamic_reg.find(make_cid(i+15000))!=dyn_owners[i])return 24;
+    for(std::size_t i=0;i<250;++i)if(!dynamic_reg.release(dyn_owners[i]))return 25;
+    for(std::size_t i=0;i<250;++i){auto h=dynamic_reg.reserve();if(!h||!dynamic_reg.insert(*h,make_cid(i+25000))||dynamic_reg.find(make_cid(i+25000))!=*h)return 26;}
+    if(dynamic_reg.size()!=500)return 27;
+    std::println("bounded & dynamic QUIC CID registry: collisions, per-owner/port limits, dynamic rehash/reuse, 100000 nonreviving slot generations; owner={} bytes",sizeof(registry));
 }

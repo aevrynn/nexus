@@ -40,8 +40,8 @@ namespace config {
         auto parse_sni_target(Node const& node, std::string_view sni_raw, std::size_t target_arg_idx,
                               std::vector<std::pair<std::string, FallbackTarget>>& out)
             -> std::expected<void, std::string> {
-            if (node.tag || !node.children.empty() || out.size() >= 4096)
-                return error("invalid or excessive ShadowTLS handshake-for-server-name entry");
+            if (node.tag || !node.children.empty())
+                return error("invalid ShadowTLS handshake-for-server-name entry");
             auto sni = lower_ascii(sni_raw);
             if (!dns_hostname(sni) || dns_ipv4(sni))
                 return error("ShadowTLS handshake-for-server-name requires a valid DNS hostname");

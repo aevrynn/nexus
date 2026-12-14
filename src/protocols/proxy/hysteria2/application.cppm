@@ -11,20 +11,22 @@ import ngtcp2;
 import nghttp3;
 
 export namespace hysteria2 {
-    // One executor, borrowed immutable authentication profile and concrete
-    // notification/authentication hooks. Stream storage has a fixed budget.
-    // Host joins driver and application tasks before joined()/transport.stop().
+    // One executor, borrowed immutable auth profile and concrete hooks; Streams==0 grows dynamically.
     template<class Tls,class Hooks,std::size_t Streams=16,std::size_t Window=16384>
     class Application {
-        static_assert(Streams && Streams<=65535 && Window>=8192);
+        static_assert((Streams==0 || Streams<=65535) && Window>=8192);
+        static constexpr bool kDynamicStreams = (Streams == 0);
+        static constexpr std::size_t kInitialStreams = Streams ? Streams : std::size_t{1024};
         using State=StreamState<Window>;
+        using StreamStorage = std::conditional_t<kDynamicStreams, std::vector<std::unique_ptr<State>>, std::array<std::unique_ptr<State>, Streams ? Streams : 1>>;
+        using ActiveStorage = std::conditional_t<kDynamicStreams, std::vector<std::uint32_t>, std::array<std::uint32_t, Streams ? Streams : 1>>;
     public:
         using Transport=quic::Connection<Tls,Application>;
         using Http3=quic::Http3<Application>;
         static constexpr std::size_t stream_capacity=Streams,window_bytes=Window;
     private:
         Tls& tls_; Hooks& hooks_; nghttp3::nghttp3_mem memory_; Http3 http3_{*this}; Transport* transport_=nullptr;
-        std::array<std::unique_ptr<State>,Streams> streams_; std::array<std::uint16_t,Streams> active_slots_{};
+        StreamStorage streams_{}; ActiveStorage active_slots_{}; std::vector<std::uint32_t> free_slots_{};
         std::uint64_t next_generation_=1,time_=0;
         std::size_t active_count_=0,pending_requests_=0,pending_masquerades_=0,cursor_=0,receive_limit_;
         std::int64_t auth_stream_=-1; std::optional<ClientAuthHeaders> client_auth_;
@@ -51,33 +53,33 @@ export namespace hysteria2 {
             auto const pos=st->active_pos; auto const last=active_slots_[--active_count_];
             if (pos<active_count_) { active_slots_[pos]=last; streams_[last]->active_pos=pos; }
             st.reset();
+            if constexpr (kDynamicStreams) try { free_slots_.push_back(static_cast<std::uint32_t>(sl)); } catch (...) {}
         }
         auto find(std::int64_t id) noexcept -> State* { for (std::size_t i=0;i<active_count_;++i) if (auto& s=streams_[active_slots_[i]]; s->id==id) return &*s; return nullptr; }
         auto resolve(std::int64_t id,void* owner) noexcept -> State* { auto* s=static_cast<State*>(owner); return s && s->id==id ? s : ((id&2) ? nullptr : find(id)); }
         auto clear_user_data(std::int64_t id) noexcept -> void { if (transport_ && transport_->native() && id>=0) (void)ngtcp2::ngtcp2_conn_set_stream_user_data(transport_->native(),id,nullptr); }
         auto uses_http3(State const& state) const noexcept -> bool { return !state.tcp && (!server_ || state.dispatch.route()==StreamRoute::http3); }
-        auto get(StreamHandle handle) noexcept -> State* { return (handle.slot<Streams && streams_[handle.slot] && streams_[handle.slot]->generation==handle.generation) ? &*streams_[handle.slot] : nullptr; }
+        auto get(StreamHandle handle) noexcept -> State* { return (handle.slot<streams_.size() && streams_[handle.slot] && streams_[handle.slot]->generation==handle.generation) ? &*streams_[handle.slot] : nullptr; }
         auto create(std::int64_t id) -> State* {
             if (!next_generation_) return nullptr;
-            for (std::size_t i=0;i<Streams;++i) if (!streams_[i]) {
-                try { streams_[i]=std::make_unique<State>(id,next_generation_++,server_,memory_,receive_limit_); }
-                catch (std::bad_alloc const&) { return nullptr; }
-                streams_[i]->slot=static_cast<std::uint16_t>(i); streams_[i]->active_pos=static_cast<std::uint16_t>(active_count_);
-                active_slots_[active_count_++]=static_cast<std::uint16_t>(i);
-                return streams_[i].get();
-            }
-            return nullptr;
+            try {
+                auto created=std::make_unique<State>(id,next_generation_,server_,memory_,receive_limit_);
+                std::uint32_t slot=0;
+                if constexpr (kDynamicStreams) {
+                    if (!free_slots_.empty()) { slot=free_slots_.back(); free_slots_.pop_back(); }
+                    else { slot=static_cast<std::uint32_t>(streams_.size()); streams_.emplace_back(); active_slots_.resize(streams_.size()); free_slots_.reserve(streams_.size()); }
+                } else {
+                    auto it=std::ranges::find_if(streams_,[](auto const& p){ return !p; });
+                    if (it==streams_.end()) return nullptr;
+                    slot=static_cast<std::uint32_t>(it-streams_.begin());
+                }
+                ++next_generation_; created->slot=slot; created->active_pos=static_cast<std::uint32_t>(active_count_);
+                streams_[slot]=std::move(created); active_slots_[active_count_++]=slot; return streams_[slot].get();
+            } catch (std::bad_alloc const&) { return nullptr; }
         }
         auto handle(State const& state) const noexcept -> StreamHandle { return {state.slot,state.generation}; }
-        auto credit(std::int64_t id,std::size_t bytes) -> int {
-            auto error=ngtcp2::ngtcp2_conn_extend_max_stream_offset(transport_->native(),id,bytes);
-            if (!error) ngtcp2::ngtcp2_conn_extend_max_offset(transport_->native(),bytes);
-            return error;
-        }
-        auto reject(State& state,std::uint64_t code=0x100) -> int {
-            set_phase(state,StreamPhase::reset); state.reset_code=code; signal();
-            return ngtcp2::ngtcp2_conn_shutdown_stream(transport_->native(),0,state.id,code);
-        }
+        auto credit(std::int64_t id,std::size_t bytes) -> int { auto err=ngtcp2::ngtcp2_conn_extend_max_stream_offset(transport_->native(),id,bytes); if (!err) ngtcp2::ngtcp2_conn_extend_max_offset(transport_->native(),bytes); return err; }
+        auto reject(State& state,std::uint64_t code=0x100) -> int { set_phase(state,StreamPhase::reset); state.reset_code=code; signal(); return ngtcp2::ngtcp2_conn_shutdown_stream(transport_->native(),0,state.id,code); }
         auto tcp_input(State& state,std::span<std::uint8_t const> bytes,bool fin) -> int {
             if (state.phase==StreamPhase::reset || state.transport_closed) return 0;
             if (!state.header_done) {
@@ -162,7 +164,7 @@ export namespace hysteria2 {
             set_masquerade_pending(*state,false);state->business_owned=true;return true;
         }
         auto http3_request_headers(StreamHandle id) const noexcept -> std::span<http::HeaderField const> {
-            if (id.slot>=Streams || !streams_[id.slot] || streams_[id.slot]->generation!=id.generation) return {};
+            if (id.slot>=streams_.size() || !streams_[id.slot] || streams_[id.slot]->generation!=id.generation) return {};
             return streams_[id.slot]->headers.fields();
         }
         auto respond_http3(StreamHandle id,std::uint16_t status,std::span<std::pair<std::string,std::string> const> extra_headers,
@@ -279,15 +281,15 @@ export namespace hysteria2 {
         auto handshake_complete(Transport& transport) -> int {
             if (!tls_.complete() || &transport!=transport_ || stopping_) return ngtcp2::err_callback_failure;
             auto* parameters=ngtcp2::ngtcp2_conn_get_local_transport_params2(transport.native());
-            if (!parameters || parameters->initial_max_streams_bidi>Streams ||
+            if (!parameters || (!kDynamicStreams && parameters->initial_max_streams_bidi>Streams) ||
                 parameters->initial_max_stream_data_bidi_local>receive_limit_ ||
                 parameters->initial_max_stream_data_bidi_remote>receive_limit_) return ngtcp2::err_callback_failure;
             handshake_=true;
             nghttp3::nghttp3_settings settings{}; nghttp3::nghttp3_settings_default_versioned(nghttp3::settings_version,&settings);
-            settings.qpack_max_dtable_capacity=settings.qpack_encoder_max_dtable_capacity=4096; settings.qpack_blocked_streams=Streams;
+            settings.qpack_max_dtable_capacity=settings.qpack_encoder_max_dtable_capacity=4096; settings.qpack_blocked_streams=kInitialStreams;
             if (auto error=http3_.start(server_,settings,memory_)) return error;
-            if (server_) nghttp3::nghttp3_conn_set_max_client_streams_bidi(http3_.native(),Streams);
-            nghttp3::nghttp3_conn_set_max_concurrent_streams(http3_.native(),Streams);
+            if (server_) nghttp3::nghttp3_conn_set_max_client_streams_bidi(http3_.native(),kInitialStreams);
+            nghttp3::nghttp3_conn_set_max_concurrent_streams(http3_.native(),kInitialStreams);
             std::array<std::int64_t,3> ids{};
             for (auto& id:ids) if (auto error=ngtcp2::ngtcp2_conn_open_uni_stream(transport.native(),&id,nullptr)) return error;
             if (auto error=http3_.bind(ids[0],ids[1],ids[2])) return error;

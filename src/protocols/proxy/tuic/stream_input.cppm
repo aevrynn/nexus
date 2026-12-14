@@ -91,13 +91,13 @@ export namespace tuic::detail {
             app.auth_deadline_ns_ = 0;
             if (!app.transport_ || !app.transport_->active()) return;
             auto* conn = app.transport_->native();
-            std::uint64_t const full_data = static_cast<std::uint64_t>(App::max_streams) * App::stream_window +
+            std::uint64_t const full_data = static_cast<std::uint64_t>(App::initial_max_streams) * App::stream_window +
                 kTuicPostAuthMaxStreamsUni * 16384ull;
             std::uint64_t const add_data = (full_data > kTuicPreAuthMaxData ? full_data - kTuicPreAuthMaxData : 0) +
                 std::exchange(app.deferred_conn_credit_, 0);
             if (add_data) ngtcp2::ngtcp2_conn_extend_max_offset(conn, add_data);
-            std::uint64_t const pre_bidi = std::min<std::size_t>(App::max_streams, kTuicPreAuthMaxStreamsBidi);
-            std::uint64_t const add_bidi = (App::max_streams - pre_bidi) + std::exchange(app.pre_auth_freed_bidi_, 0);
+            std::uint64_t const pre_bidi = std::min<std::size_t>(App::initial_max_streams, kTuicPreAuthMaxStreamsBidi);
+            std::uint64_t const add_bidi = (App::initial_max_streams - pre_bidi) + std::exchange(app.pre_auth_freed_bidi_, 0);
             if (add_bidi) ngtcp2::ngtcp2_conn_extend_max_streams_bidi(conn, add_bidi);
             std::uint64_t const add_uni = (kTuicPostAuthMaxStreamsUni - kTuicPreAuthMaxStreamsUni) +
                 std::exchange(app.pre_auth_freed_uni_, 0);

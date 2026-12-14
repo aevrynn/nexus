@@ -84,10 +84,6 @@ namespace control_api::ssmapi {
             existing->byte_quota = user.byte_quota;
             return {};
         }
-        if (users_.size() >= max_users) {
-            cleanse_string(user.u_psk);
-            return std::unexpected("ssmapi user capacity reached");
-        }
         auto idx = users_.size();
         users_.push_back(std::move(user));
         try {

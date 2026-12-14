@@ -89,8 +89,7 @@ export namespace config::dns_detail {
                 if (node.tag || !node.arguments.empty() || !node.children.empty() ||
                     !section || !name || (bool(data) + bool(address) + bool(target) != 1) || !record_type || !*record_type || *record_type > 65535 ||
                     !record_class || !*record_class || *record_class > 65535 || !ttl || *ttl > 0xffffffffu ||
-                    node.properties.size() != 4u + bool(class_value) + bool(ttl_value) ||
-                    rule.predefined->records.size() >= 128) return error("invalid predefined DNS record");
+                    node.properties.size() != 4u + bool(class_value) + bool(ttl_value)) return error("invalid predefined DNS record");
                 policy::ResponseSection where;
                 if (*section == "answer") where = policy::ResponseSection::answer;
                 else if (*section == "authority") where = policy::ResponseSection::authority;

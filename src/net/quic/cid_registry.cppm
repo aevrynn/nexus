@@ -3,33 +3,45 @@ import std;
 
 export namespace quic {
     struct SessionHandle {
-        std::uint16_t slot=0;
+        std::uint32_t slot=0;
         std::uint64_t generation=0;
         auto operator==(SessionHandle const&) const noexcept -> bool = default;
     };
     enum class CidError { invalid_owner,invalid_cid,collision,capacity,exhausted };
-    // One executor owns this bounded shared-port routing table. Native CID
-    // callbacks copy public identifiers here; no connection or TLS object is
-    // erased into this registry. Reused slots always get a fresh generation.
+    // One executor owns this shared-port routing table. Sessions == 0 selects
+    // dynamic unbounded growth; Sessions > 0 keeps a fixed-capacity table.
+    // Reused slots always get a fresh generation.
     template<std::size_t Sessions=64,std::size_t IdsPerSession=8>
     class CidRegistry {
-        static_assert(Sessions && Sessions<=65536 && IdsPerSession>=2 && IdsPerSession<=32);
-        static constexpr std::size_t MaxIds = Sessions * IdsPerSession;
-        using Index = std::conditional_t<(MaxIds < 65535), std::uint16_t, std::uint32_t>;
+        static_assert((Sessions==0 || Sessions<=65536) && IdsPerSession>=2 && IdsPerSession<=32);
+        static constexpr bool kDynamic = (Sessions == 0);
+        static constexpr std::size_t StaticMaxIds = kDynamic ? 1 : Sessions * IdsPerSession;
+        using Index = std::conditional_t<(!kDynamic && StaticMaxIds < 65535), std::uint16_t, std::uint32_t>;
         static constexpr Index kEmpty = std::numeric_limits<Index>::max();
-        static constexpr std::size_t BucketCount = std::bit_ceil(MaxIds * 2);
-        static constexpr std::size_t BucketMask = BucketCount - 1;
+        static constexpr std::size_t StaticBucketCount = kDynamic ? 1 : std::bit_ceil(StaticMaxIds * 2);
 
-        struct Slot { std::uint64_t generation=0; Index head=kEmpty; std::uint8_t cid_count=0; bool active=false; };
+        struct Slot { std::uint64_t generation=0; Index head=kEmpty; Index next_free_slot=kEmpty; std::uint8_t cid_count=0; bool active=false; };
         struct Entry { std::array<std::uint8_t,20> bytes{}; SessionHandle owner{}; Index next_owner=kEmpty; Index next_free=kEmpty; std::uint8_t size=0; };
 
-        std::array<Slot,Sessions> slots_{};
-        std::array<Entry,MaxIds> ids_{};
-        std::array<Index,BucketCount> buckets_{};
+        using SlotStorage = std::conditional_t<kDynamic, std::vector<Slot>, std::array<Slot, Sessions ? Sessions : 1>>;
+        using EntryStorage = std::conditional_t<kDynamic, std::vector<Entry>, std::array<Entry, StaticMaxIds>>;
+        using BucketStorage = std::conditional_t<kDynamic, std::vector<Index>, std::array<Index, StaticBucketCount>>;
+
+        SlotStorage slots_{};
+        EntryStorage ids_{};
+        BucketStorage buckets_{};
         std::uint64_t next_=1;
         std::size_t size_=0;
+        std::size_t live_ids_=0;
         std::size_t next_alloc_=0;
         Index free_head_=kEmpty;
+        Index free_slot_head_=kEmpty;
+
+        auto bucket_count() const noexcept -> std::size_t {
+            if constexpr (kDynamic) return buckets_.size();
+            else return StaticBucketCount;
+        }
+        auto bucket_mask() const noexcept -> std::size_t { return bucket_count() - 1; }
 
         static auto mix64(std::uint64_t x) noexcept -> std::uint64_t {
             x^=x>>33;
@@ -84,50 +96,100 @@ export namespace quic {
             return entry.size==0 || std::memcmp(entry.bytes.data(),id.data(),entry.size)==0;
         }
         auto find_bucket(std::span<std::uint8_t const> id) const noexcept -> std::size_t {
-            auto pos=hash_cid(id)&BucketMask;
+            auto const count=bucket_count();
+            if (!count) return 0;
+            auto const mask=count-1;
+            auto pos=hash_cid(id)&mask;
             for (;;) {
                 auto idx=buckets_[pos];
-                if (idx==kEmpty) return BucketCount;
+                if (idx==kEmpty) return count;
                 if (same(ids_[idx],id)) return pos;
-                pos=(pos+1)&BucketMask;
+                pos=(pos+1)&mask;
             }
         }
         auto erase_bucket(std::size_t hole) noexcept -> void {
-            for (auto cur=(hole+1)&BucketMask;; cur=(cur+1)&BucketMask) {
+            auto const mask=bucket_mask();
+            for (auto cur=(hole+1)&mask;; cur=(cur+1)&mask) {
                 auto idx=buckets_[cur];
                 if (idx==kEmpty) { buckets_[hole]=kEmpty; return; }
                 auto const& e=ids_[idx];
-                auto ideal=hash_cid(std::span(e.bytes).first(e.size))&BucketMask;
-                if (((hole-ideal)&BucketMask)<((cur-ideal)&BucketMask)) {
+                auto ideal=hash_cid(std::span(e.bytes).first(e.size))&mask;
+                if (((hole-ideal)&mask)<((cur-ideal)&mask)) {
                     buckets_[hole]=idx;
                     hole=cur;
                 }
             }
         }
+        auto rehash_dynamic(std::size_t min_buckets) noexcept -> bool requires kDynamic {
+            try {
+                std::size_t next_cap = std::max<std::size_t>(64, std::bit_ceil(min_buckets));
+                std::vector<Index> next_buckets(next_cap, kEmpty);
+                auto const mask = next_cap - 1;
+                for (auto idx : buckets_) {
+                    if (idx == kEmpty) continue;
+                    auto const& e = ids_[idx];
+                    auto pos = hash_cid(std::span(e.bytes).first(e.size)) & mask;
+                    while (next_buckets[pos] != kEmpty) pos = (pos + 1) & mask;
+                    next_buckets[pos] = idx;
+                }
+                buckets_ = std::move(next_buckets);
+                return true;
+            } catch (...) {
+                return false;
+            }
+        }
     public:
-        CidRegistry() noexcept { buckets_.fill(kEmpty); }
+        CidRegistry() noexcept {
+            if constexpr (!kDynamic) buckets_.fill(kEmpty);
+        }
 
         auto live(SessionHandle owner) const noexcept -> bool {
-            return owner.slot<Sessions && owner.generation && slots_[owner.slot].active && slots_[owner.slot].generation==owner.generation;
+            return owner.slot<slots_.size() && owner.generation && slots_[owner.slot].active && slots_[owner.slot].generation==owner.generation;
         }
         auto reserve() noexcept -> std::expected<SessionHandle,CidError> {
             if (!next_) return std::unexpected(CidError::exhausted);
-            for (std::size_t i=0;i<Sessions;++i) if (!slots_[i].active) {
-                slots_[i]={next_++,kEmpty,0,true};
-                ++size_;
-                return SessionHandle{static_cast<std::uint16_t>(i),slots_[i].generation};
+            if constexpr (kDynamic) {
+                if (free_slot_head_ != kEmpty) {
+                    auto const idx = free_slot_head_;
+                    free_slot_head_ = slots_[idx].next_free_slot;
+                    slots_[idx] = {next_++, kEmpty, kEmpty, 0, true};
+                    ++size_;
+                    return SessionHandle{idx, slots_[idx].generation};
+                }
+                if (slots_.size() >= static_cast<std::size_t>(kEmpty)) return std::unexpected(CidError::capacity);
+                try {
+                    auto const idx = static_cast<std::uint32_t>(slots_.size());
+                    slots_.push_back({next_++, kEmpty, kEmpty, 0, true});
+                    ++size_;
+                    return SessionHandle{idx, slots_[idx].generation};
+                } catch (...) {
+                    --next_;
+                    return std::unexpected(CidError::capacity);
+                }
+            } else {
+                for (std::size_t i=0;i<Sessions;++i) if (!slots_[i].active) {
+                    slots_[i]={next_++,kEmpty,kEmpty,0,true};
+                    ++size_;
+                    return SessionHandle{static_cast<std::uint32_t>(i),slots_[i].generation};
+                }
+                return std::unexpected(CidError::capacity);
             }
-            return std::unexpected(CidError::capacity);
         }
         auto insert(SessionHandle owner,std::span<std::uint8_t const> id) noexcept -> std::expected<void,CidError> {
             if (!live(owner)) return std::unexpected(CidError::invalid_owner);
             if (id.empty() || id.size()>20) return std::unexpected(CidError::invalid_cid);
-            auto pos=hash_cid(id)&BucketMask;
+            if constexpr (kDynamic) {
+                if (buckets_.empty() || (live_ids_ + 1) * 2 > buckets_.size()) {
+                    if (!rehash_dynamic((live_ids_ + 1) * 4)) return std::unexpected(CidError::capacity);
+                }
+            }
+            auto const mask=bucket_mask();
+            auto pos=hash_cid(id)&mask;
             for (;;) {
                 auto idx=buckets_[pos];
                 if (idx==kEmpty) break;
                 if (same(ids_[idx],id)) return ids_[idx].owner==owner ? std::expected<void,CidError>{} : std::unexpected(CidError::collision);
-                pos=(pos+1)&BucketMask;
+                pos=(pos+1)&mask;
             }
             auto& slot=slots_[owner.slot];
             if (slot.cid_count>=IdsPerSession) return std::unexpected(CidError::capacity);
@@ -135,7 +197,16 @@ export namespace quic {
             if (free_head_!=kEmpty) {
                 idx=free_head_;
                 free_head_=ids_[idx].next_free;
-            } else if (next_alloc_<MaxIds) {
+            } else if constexpr (kDynamic) {
+                if (ids_.size() >= static_cast<std::size_t>(kEmpty)) return std::unexpected(CidError::capacity);
+                try {
+                    idx = static_cast<Index>(ids_.size());
+                    ids_.push_back({});
+                    next_alloc_ = ids_.size();
+                } catch (...) {
+                    return std::unexpected(CidError::capacity);
+                }
+            } else if (next_alloc_<StaticMaxIds) {
                 idx=static_cast<Index>(next_alloc_++);
             } else {
                 return std::unexpected(CidError::capacity);
@@ -148,24 +219,26 @@ export namespace quic {
             entry.size=static_cast<std::uint8_t>(id.size());
             slot.head=idx;
             ++slot.cid_count;
+            ++live_ids_;
             buckets_[pos]=idx;
             return {};
         }
         auto find(std::span<std::uint8_t const> id) const noexcept -> std::optional<SessionHandle> {
-            if (id.empty() || id.size()>20) return {};
-            auto pos=hash_cid(id)&BucketMask;
+            if (id.empty() || id.size()>20 || buckets_.empty()) return {};
+            auto const mask=bucket_mask();
+            auto pos=hash_cid(id)&mask;
             for (;;) {
                 auto idx=buckets_[pos];
                 if (idx==kEmpty) return {};
                 auto const& entry=ids_[idx];
                 if (same(entry,id)) return live(entry.owner) ? std::optional(entry.owner) : std::nullopt;
-                pos=(pos+1)&BucketMask;
+                pos=(pos+1)&mask;
             }
         }
         auto remove(SessionHandle owner,std::span<std::uint8_t const> id) noexcept -> bool {
-            if (!live(owner) || id.empty() || id.size()>20) return false;
+            if (!live(owner) || id.empty() || id.size()>20 || buckets_.empty()) return false;
             auto pos=find_bucket(id);
-            if (pos==BucketCount) return false;
+            if (pos==bucket_count()) return false;
             auto idx=buckets_[pos];
             if (ids_[idx].owner!=owner) return false;
             auto& slot=slots_[owner.slot];
@@ -173,6 +246,7 @@ export namespace quic {
             while (*link!=kEmpty && *link!=idx) link=&ids_[*link].next_owner;
             if (*link==idx) *link=ids_[idx].next_owner;
             --slot.cid_count;
+            --live_ids_;
             erase_bucket(pos);
             ids_[idx]={};
             ids_[idx].next_free=free_head_;
@@ -184,24 +258,37 @@ export namespace quic {
             auto& slot=slots_[owner.slot];
             for (Index idx=slot.head;idx!=kEmpty;) {
                 auto next=ids_[idx].next_owner;
-                if (auto pos=find_bucket(std::span(ids_[idx].bytes).first(ids_[idx].size)); pos!=BucketCount) erase_bucket(pos);
+                if (auto pos=find_bucket(std::span(ids_[idx].bytes).first(ids_[idx].size)); pos!=bucket_count()) erase_bucket(pos);
                 ids_[idx]={};
                 ids_[idx].next_free=free_head_;
                 free_head_=idx;
+                if (live_ids_) --live_ids_;
                 idx=next;
             }
             slot.head=kEmpty;
             slot.cid_count=0;
             slot.active=false;
+            if constexpr (kDynamic) {
+                slot.next_free_slot = free_slot_head_;
+                free_slot_head_ = owner.slot;
+            }
             --size_;
             return true;
         }
         auto clear() noexcept -> void {
-            buckets_.fill(kEmpty);
-            for (std::size_t i=0;i<next_alloc_;++i) ids_[i]={};
-            for (auto& slot:slots_) { slot.active=false; slot.head=kEmpty; slot.cid_count=0; }
+            if constexpr (kDynamic) {
+                buckets_.clear();
+                ids_.clear();
+                slots_.clear();
+                free_slot_head_=kEmpty;
+            } else {
+                buckets_.fill(kEmpty);
+                for (std::size_t i=0;i<next_alloc_;++i) ids_[i]={};
+                for (auto& slot:slots_) { slot.active=false; slot.head=kEmpty; slot.cid_count=0; }
+            }
             next_alloc_=0;
             free_head_=kEmpty;
+            live_ids_=0;
             size_=0;
         }
         auto size() const noexcept -> std::size_t { return size_; }

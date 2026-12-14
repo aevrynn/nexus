@@ -209,7 +209,7 @@ namespace relay {
                 session.relaying=true; session.touched=Clock::now();
                 MuxStream stream{session,incoming.get(),vision_incoming.get()}; MuxResolver resolver{session,context};
                 auto source=source_endpoint(session,policy);
-                MuxServer mux(stream,resolver,policy,256,65535,source ? &*source : nullptr,session.auth_user,
+                MuxServer mux(stream,resolver,policy,0,65535,source ? &*source : nullptr,session.auth_user,
                     session.direct_tcp_options ? &session.direct_tcp_options->binding : nullptr,vless_mux::FlowAccounting(session));
                 try { (void)co_await capy::when_all(vless_mux::read(session,mux),vless_mux::poll(session,mux),vless_mux::timeout(session,mux,resolver)); }
                 catch (...) { mux.cancel(); }

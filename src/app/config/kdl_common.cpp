@@ -102,8 +102,8 @@ namespace config::kdl {
     auto parse_certificate_sha256(Node const& field, std::vector<std::array<std::uint8_t, 32>>& out)
         -> std::expected<void, std::string> {
         if (field.tag || !field.properties.empty() || !field.children.empty() ||
-            field.arguments.empty() || field.arguments.size()>16-out.size())
-            return error("certificate-sha256 requires up to 16 hexadecimal fingerprints");
+            field.arguments.empty())
+            return error("certificate-sha256 requires at least one hexadecimal fingerprint");
         for (auto const& arg : field.arguments) {
             auto text=string(arg);
             if (!text || (text->size()!=64 && text->size()!=95))
@@ -216,7 +216,7 @@ namespace config::kdl {
 
     auto parse_alpn_list(Node const& node, std::vector<std::string>& out) -> std::expected<void, std::string> {
         if (node.tag || !node.properties.empty() || !node.children.empty() || node.arguments.empty())
-            return error("alpn requires 1..16 protocol string arguments");
+            return error("alpn requires at least one protocol string argument");
         for (auto const& arg : node.arguments) {
             auto text = string(arg);
             if (!text || text->empty() || text->size() > 255 || text->find('\0') != std::string::npos ||
@@ -224,8 +224,6 @@ namespace config::kdl {
                 return error("alpn protocol must be 1..255 printable ASCII bytes");
             if (std::ranges::contains(out, *text))
                 return error("duplicate alpn protocol: " + *text);
-            if (out.size() >= 16)
-                return error("at most 16 alpn protocols are allowed");
             out.push_back(*text);
         }
         return {};

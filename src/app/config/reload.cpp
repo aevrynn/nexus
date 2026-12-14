@@ -76,8 +76,6 @@ namespace config {
                 if (rest.empty() || rest.contains('/') || rest.contains('?') || rest.contains('#'))
                     return error("control cors-allow-origin must be an exact origin without path");
             }
-            if (cors_origins.size() >= 4096)
-                return error("control cors-allow-origin exceeds 4096 entries");
             if (seen_cors.insert(raw).second)
                 cors_origins.emplace_back(raw);
             return {};

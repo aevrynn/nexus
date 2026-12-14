@@ -36,5 +36,12 @@ int main() {
     if (sessions.accepts(zero.token,oldest) || !sessions.accepts(zero.token,newest) || sessions.accepts(second.token,newest)) return 15;
     sessions.close();
     if (sessions.sent(zero.token,a) || sessions.accepts(second.token,b) || sessions.receive({2,x::Kind::end}).action!=x::ServerAction::closed) return 13;
-    std::cout << "XUDP server bounded sessions, authorization and generation passed\n";
+    // Unbounded mode (limit=0) allows scaling beyond legacy 256 cap without cross-session auth eviction.
+    x::ServerSessions unbounded(0);
+    for (std::uint16_t sid=1;sid<=300;++sid) {
+        auto ev=unbounded.receive({sid,x::Kind::open,false,false,a});
+        if (ev.action!=x::ServerAction::opened || !unbounded.sent(ev.token,a)) return 16;
+    }
+    if (unbounded.size()!=300) return 17;
+    std::cout << "XUDP server bounded and unbounded sessions, authorization and generation passed\n";
 }

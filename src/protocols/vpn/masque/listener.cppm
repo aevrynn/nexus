@@ -27,7 +27,7 @@ export namespace masque {
     // Concrete per-executor production listener. A shared QUIC port handles
     // Retry/CID routing; each admitted connection owns its host and joins all
     // DNS/readiness roots before native QUIC and HTTP3 storage can retire.
-    template<std::size_t Sessions=32,std::size_t Streams=16,std::size_t Window=16384> class Listener {
+    template<std::size_t Sessions=0,std::size_t Streams=16,std::size_t Window=16384> class Listener {
         using Clock=std::chrono::steady_clock;
         using Registry=quic::CidRegistry<Sessions,8>;
         using Host=ServerHost<quic::TlsServer,Streams>;
@@ -91,9 +91,12 @@ export namespace masque {
         };
         struct Factory {
             using Session=NativeSession;using ControlFailure=quic::RetryFailure;
+            static constexpr bool kDynamicSessions = (Sessions == 0);
+            using BundleStorage = std::conditional_t<kDynamicSessions, std::vector<std::unique_ptr<Bundle>>, std::array<std::unique_ptr<Bundle>, Sessions ? Sessions : 1>>;
+            using OrphanStorage = std::conditional_t<kDynamicSessions, std::vector<std::uint8_t>, std::array<bool, Sessions ? Sessions : 1>>;
             Listener& listener;quic::RetryAdmission<> retry;std::optional<quic::RetryClaims> permit;std::optional<ControlFailure> error;
-            std::array<std::unique_ptr<Bundle>,Sessions> bundles;
-            std::array<bool,Sessions> orphan{};
+            BundleStorage bundles{};
+            OrphanStorage orphan{};
             explicit Factory(Listener& owner) noexcept:listener(owner) {}
             auto admit(ngtcp2::ngtcp2_pkt_hd const& initial,corosio::endpoint const& peer,Clock::time_point now,std::size_t bytes) noexcept -> bool {
                 permit.reset();auto result=retry.inspect(initial,peer,now,bytes);if(!result){if(!error)error=result.error();return false;}permit=*result;return permit.has_value();
@@ -111,7 +114,14 @@ export namespace masque {
                 namespace n = ::ngtcp2;
                 try {
                     if(!permit || !std::ranges::equal(permit->retry.bytes(),std::span(initial.dcid.data).first(initial.dcid.datalen)))return std::unexpected(n::err_callback_failure);
-                    auto verified=*permit;permit.reset();auto& entry=bundles[owner.slot];if(entry)return std::unexpected(n::err_callback_failure);
+                    auto verified=*permit;permit.reset();
+                    if constexpr (kDynamicSessions) {
+                        if (owner.slot >= bundles.size()) {
+                            bundles.resize(owner.slot + 1);
+                            orphan.resize(bundles.size(), 0);
+                        }
+                    }
+                    auto& entry=bundles[owner.slot];if(entry)return std::unexpected(n::err_callback_failure);
                     std::optional<tls::ServerCredential> dyn_cred;
                     if(listener.atomic_credential_) {
                         auto cur=listener.atomic_credential_->clone_current();
@@ -132,22 +142,25 @@ export namespace masque {
                     if(listener.ip_withdrawing_)entry->host.server().withdraw_ip();
                     entry->host.start();listener.notify();listener.signal_wake();return &entry->session;
                 }catch(...) {
-                    listener.failed_=true;auto& entry=bundles[owner.slot];
-                    if(entry){entry->host.stop();orphan[owner.slot]=true;listener.changed_.set();}
+                    listener.failed_=true;
+                    if (owner.slot < bundles.size()) {
+                        auto& entry=bundles[owner.slot];
+                        if(entry){entry->host.stop();orphan[owner.slot]=true;listener.changed_.set();}
+                    }
                     listener.signal_wake();
                     return std::unexpected(n::err_callback_failure);
                 }
             }
             auto maintain_orphans() noexcept -> void {
-                for(std::size_t i=0;i<Sessions;++i)if(orphan[i] && bundles[i] && bundles[i]->host.drained()) {
+                for(std::size_t i=0;i<bundles.size();++i)if(orphan[i] && bundles[i] && bundles[i]->host.drained()) {
                     auto& entry=*bundles[i];entry.session.stop();entry.session.drain();
                     listener.clean_&=entry.host.clean() && !entry.memory.used();bundles[i].reset();orphan[i]=false;listener.signal_wake();
                 }
             }
-            auto has_orphans() const noexcept -> bool {return std::ranges::any_of(orphan,[](bool value){return value;});}
-            auto application_drained(quic::SessionHandle owner,Session const&) const noexcept -> bool {auto const& e=bundles[owner.slot];return e && e->host.drained();}
-            auto failed(quic::SessionHandle owner,int) noexcept -> void {auto& e=bundles[owner.slot];if(e)e->host.stop();listener.notify();listener.signal_wake();}
-            auto destroy(quic::SessionHandle owner,Session&) noexcept -> void {auto& e=bundles[owner.slot];listener.clean_&=e && e->host.clean() && !e->memory.used();e.reset();listener.notify();listener.signal_wake();}
+            auto has_orphans() const noexcept -> bool {return std::ranges::any_of(orphan,[](auto value){return static_cast<bool>(value);});}
+            auto application_drained(quic::SessionHandle owner,Session const&) const noexcept -> bool {return owner.slot<bundles.size() && bundles[owner.slot] && bundles[owner.slot]->host.drained();}
+            auto failed(quic::SessionHandle owner,int) noexcept -> void {if(owner.slot<bundles.size()){auto& e=bundles[owner.slot];if(e)e->host.stop();}listener.notify();listener.signal_wake();}
+            auto destroy(quic::SessionHandle owner,Session&) noexcept -> void {if(owner.slot<bundles.size()){auto& e=bundles[owner.slot];listener.clean_&=e && e->host.clean() && !e->memory.used();e.reset();}listener.notify();listener.signal_wake();}
         };
         using Port=quic::DatagramPort<Factory,Sessions,8,8,true>;
         using Driver=net::DatagramDriver<Port>;

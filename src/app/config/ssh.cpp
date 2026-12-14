@@ -67,8 +67,8 @@ namespace config {
                 cfg.private_key_file = *v;
             } else if (child.name == "host-key-sha256") {
                 if (child.tag || !child.properties.empty() || !child.children.empty() ||
-                    child.arguments.empty() || child.arguments.size() > 16 - cfg.host_key_sha256.size())
-                    return error("SSH host-key-sha256 requires 1..16 fingerprints");
+                    child.arguments.empty())
+                    return error("SSH host-key-sha256 requires at least one fingerprint");
                 for (auto const& arg : child.arguments) {
                     auto t = string(arg);
                     auto fp = t ? parse_ssh_sha256_pin(*t) : std::nullopt;

@@ -4,8 +4,6 @@ import crypto;
 import std;
 
 export namespace control_api::ssmapi {
-    inline constexpr std::size_t max_users = 65535;
-
     struct UserRecord {
         std::string username;
         std::string u_psk;

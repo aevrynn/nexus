@@ -40,13 +40,13 @@ export namespace relay {
         auto authenticate(hysteria2::ClientAuthView request) noexcept -> std::optional<std::size_t> {
             return password_index.authenticate(passwords,request.credential);
         }
-        static constexpr std::size_t max_sessions=256;
-        static constexpr std::size_t max_streams=64;
+        static constexpr std::size_t max_sessions=0;
+        static constexpr std::size_t max_streams=0;
         static constexpr std::size_t default_window=262144;
         struct UdpOwner;
-        std::array<std::unique_ptr<UdpOwner>,max_sessions> udp;
+        std::vector<std::unique_ptr<UdpOwner>> udp;
         struct PeerState {quic::SessionHandle owner;ConnectionState* connection=nullptr;net::UdpEndpoint source;std::size_t user=0;bool authenticated=false;std::optional<SessionQuota::Lease> principal;};
-        std::array<PeerState,max_sessions> peers;
+        std::vector<PeerState> peers;
         using Listener=hysteria2::Listener<Hysteria2Business,max_sessions,max_streams,default_window>;
         Listener* listener=nullptr;
         auto maintain_udp() noexcept -> void;

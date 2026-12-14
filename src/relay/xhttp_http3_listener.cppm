@@ -30,13 +30,13 @@ import :quic_retry_inbound;
 namespace relay {
     class Xhttp3Inbound {
         using Profile = vless_xhttp::InboundProfile;
-        using Registry = quic::CidRegistry<32, 8>;
+        using Registry = quic::CidRegistry<0, 8>;
         using Hooks = vless_xhttp::Http3Streams<Registry, true, 16>;
         using Tls = quic::TlsServer;
         using Application = quic::Http3DatagramSession<Tls, Hooks, false>;
         using Native = quic::DatagramSession<Tls, Application>;
         using Endpoint = corosio::endpoint;
-        static constexpr std::size_t capacity = 32;
+        static constexpr std::size_t capacity = 0;
 
         struct Bundle {
             Xhttp3Inbound& owner;

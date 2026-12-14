@@ -109,15 +109,18 @@ export namespace tuic {
         struct Factory {
             using Session = NativeSession;
             using ControlFailure = quic::RetryFailure;
+            static constexpr bool kDynamicSessions = (Sessions == 0);
             static constexpr std::size_t kMaxUnauthenticatedSessions =
-                std::clamp<std::size_t>(Sessions / 4, std::min<std::size_t>(Sessions, std::size_t{4}), std::size_t{32});
+                kDynamicSessions ? std::size_t{32}
+                : std::clamp<std::size_t>(Sessions / 4, std::min<std::size_t>(Sessions, std::size_t{4}), std::size_t{32});
             static constexpr std::size_t kAutoRetryThreshold = std::min<std::size_t>(kMaxUnauthenticatedSessions, std::size_t{4});
+            using BundleStorage = std::conditional_t<kDynamicSessions, std::vector<std::unique_ptr<Bundle>>, std::array<std::unique_ptr<Bundle>, Sessions ? Sessions : 1>>;
             Listener& listener;
             quic::RetryAdmission<64> retry;
             std::optional<quic::RetryClaims> permit;
             bool direct_admit = false;
             std::optional<ControlFailure> error;
-            std::array<std::unique_ptr<Bundle>, Sessions> bundles;
+            BundleStorage bundles{};
 
             explicit Factory(Listener& owner) noexcept : listener(owner) {}
 
@@ -164,6 +167,9 @@ export namespace tuic {
                         verified = *permit;
                         permit.reset();
                     }
+                    if constexpr (kDynamicSessions) {
+                        if (owner.slot >= bundles.size()) bundles.resize(owner.slot + 1);
+                    }
                     auto& entry = bundles[owner.slot];
                     if (entry || listener.unauth_sessions_ >= kMaxUnauthenticatedSessions) return std::unexpected(n::err_callback_failure);
 #ifdef NEXUS_QUIC_RESUMPTION
@@ -187,7 +193,7 @@ export namespace tuic {
 #endif
                     n::ngtcp2_settings settings{};
                     n::ngtcp2_transport_params params{};
-                    apply_tuic_quic_config(listener.options_, Streams, Window, settings, params, true);
+                    apply_tuic_quic_config(listener.options_, App::initial_max_streams, Window, settings, params, true);
                     auto const now_ns = static_cast<std::uint64_t>(
                         std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count());
                     entry->app.set_auth_timeout(listener.options_.auth_timeout, now_ns, listener.options_.handshake_timeout);
@@ -217,7 +223,7 @@ export namespace tuic {
                     listener.signal_wake();
                     return &entry->session;
                 } catch (...) {
-                    bundles[owner.slot].reset();
+                    if (owner.slot < bundles.size()) bundles[owner.slot].reset();
                     return std::unexpected(n::err_nomem);
                 }
             }
@@ -226,10 +232,14 @@ export namespace tuic {
             }
             auto failed(quic::SessionHandle, int) noexcept -> void { listener.signal_wake(); }
             auto destroy(quic::SessionHandle owner, Session&) noexcept -> void {
-                if (auto& b = bundles[owner.slot]; b && std::exchange(b->unauth_counted, false) && listener.unauth_sessions_ > 0)
-                    --listener.unauth_sessions_;
-                listener.hooks_.session_destroyed(owner);
-                bundles[owner.slot].reset();
+                if (owner.slot < bundles.size()) {
+                    if (auto& b = bundles[owner.slot]; b && std::exchange(b->unauth_counted, false) && listener.unauth_sessions_ > 0)
+                        --listener.unauth_sessions_;
+                    listener.hooks_.session_destroyed(owner);
+                    bundles[owner.slot].reset();
+                } else {
+                    listener.hooks_.session_destroyed(owner);
+                }
                 listener.signal_wake();
             }
         };
@@ -264,7 +274,7 @@ export namespace tuic {
         bool run_started_ = false, run_finished_ = false, stop_requested_ = false;
         auto signal_wake() noexcept -> void { if (wake_) wake_->set(); }
         auto note_session_authenticated(quic::SessionHandle h) noexcept -> void {
-            if (h.slot < Sessions)
+            if (h.slot < factory_.bundles.size())
                 if (auto& b = factory_.bundles[h.slot]; b && b->hooks.owner == h && std::exchange(b->unauth_counted, false) && unauth_sessions_ > 0)
                     --unauth_sessions_;
         }
@@ -345,7 +355,7 @@ export namespace tuic {
         }
 
         auto app(quic::SessionHandle h) noexcept -> App* {
-            if (h.slot >= Sessions || !factory_.bundles[h.slot]) return nullptr;
+            if (h.slot >= factory_.bundles.size() || !factory_.bundles[h.slot]) return nullptr;
             auto& b = *factory_.bundles[h.slot];
             return b.hooks.owner == h ? &b.app : nullptr;
         }
@@ -355,7 +365,7 @@ export namespace tuic {
 #endif
 
         auto initial_peer(quic::SessionHandle h) const noexcept -> std::optional<corosio::endpoint> {
-            if (h.slot>=Sessions) return {};
+            if (h.slot>=factory_.bundles.size()) return {};
             auto const& bundle=factory_.bundles[h.slot];
             if (!bundle || bundle->hooks.owner!=h) return {};
             return bundle->initial_peer;

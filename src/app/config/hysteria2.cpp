@@ -66,7 +66,7 @@ namespace config {
                             std::optional<std::uint16_t> lo,hi;
                             if(dash==std::string_view::npos){lo=hi=parse_p(part);}
                             else {lo=parse_p(part.substr(0,dash));hi=parse_p(part.substr(dash+1));}
-                            if(!lo||!hi||*lo>*hi||result.port_ranges.size()>=32)return kdl::error("invalid Hysteria2 port range");
+                            if(!lo||!hi||*lo>*hi)return kdl::error("invalid Hysteria2 port range");
                             result.port_ranges.push_back({*lo,*hi});
                             if(comma==std::string_view::npos)break;
                             rest.remove_prefix(comma+1);

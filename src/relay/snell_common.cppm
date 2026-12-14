@@ -131,7 +131,7 @@ namespace relay::snell_detail {
 
     [[nodiscard]] inline auto load_users(std::span<config::SnellInboundUser const> entries)
         -> std::expected<std::vector<snell::SnellUser>, std::string> {
-        if (entries.empty() || entries.size() > 65535) return std::unexpected("invalid Snell users list");
+        if (entries.empty()) return std::unexpected("invalid Snell users list");
         std::vector<snell::SnellUser> out;
         out.reserve(entries.size());
         bool committed = false;

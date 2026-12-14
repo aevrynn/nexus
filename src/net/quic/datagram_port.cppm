@@ -25,17 +25,21 @@ export namespace quic {
         using Session=typename Factory::Session;
         using Failure=typename DatagramPortFailure<Factory>::type;
     private:
+        static constexpr bool kDynamic = (Capacity == 0);
+        static constexpr std::uint32_t kNoPos = std::numeric_limits<std::uint32_t>::max();
         struct Slot {
             Session* session=nullptr;
             SessionHandle owner;
             bool retiring=false,close_started=false;
-            std::uint16_t active_pos=static_cast<std::uint16_t>(Capacity);
+            std::uint32_t active_pos=kNoPos;
         };
         struct Pending { SessionHandle owner;std::uint64_t session_token,token; };
+        using SlotStorage = std::conditional_t<kDynamic, std::vector<Slot>, std::array<Slot, Capacity ? Capacity : 1>>;
+        using ActiveStorage = std::conditional_t<kDynamic, std::vector<std::uint32_t>, std::array<std::uint32_t, Capacity ? Capacity : 1>>;
         Factory& factory_;
         Registry registry_;
-        std::array<Slot,Capacity> slots_{};
-        std::array<std::uint16_t,Capacity> active_slots_{};
+        SlotStorage slots_{};
+        ActiveStorage active_slots_{};
         std::size_t active_count_=0,retiring_count_=0;
         std::optional<Pending> pending_;
         [[no_unique_address]] GracefulFailureState<typename Session::Failure,Graceful> shutdown_failure_;
@@ -48,19 +52,34 @@ export namespace quic {
             DatagramPort& owner;
             ~Call(){owner.busy_=false;owner.maintain();}
         };
+        auto ensure_slot(std::size_t idx) noexcept -> bool {
+            if constexpr (kDynamic) {
+                if (idx >= slots_.size()) {
+                    try {
+                        slots_.resize(idx + 1);
+                        active_slots_.resize(slots_.size());
+                    } catch (...) {
+                        return false;
+                    }
+                }
+                return true;
+            } else {
+                return idx < Capacity;
+            }
+        }
         auto activate_slot(std::size_t idx) noexcept -> void {
-            slots_[idx].active_pos=static_cast<std::uint16_t>(active_count_);
-            active_slots_[active_count_++]=static_cast<std::uint16_t>(idx);
+            slots_[idx].active_pos=static_cast<std::uint32_t>(active_count_);
+            active_slots_[active_count_++]=static_cast<std::uint32_t>(idx);
         }
         auto deactivate_slot(Slot& entry) noexcept -> void {
             if(entry.active_pos>=active_count_)return;
             auto const pos=entry.active_pos;
             auto const last_idx=active_slots_[--active_count_];
             if(pos<active_count_){active_slots_[pos]=last_idx;slots_[last_idx].active_pos=pos;}
-            entry.active_pos=static_cast<std::uint16_t>(Capacity);
+            entry.active_pos=kNoPos;
         }
         auto slot(SessionHandle owner) noexcept -> Slot* {
-            if(!registry_.live(owner) || !slots_[owner.slot].session || slots_[owner.slot].owner!=owner)return nullptr;
+            if(!registry_.live(owner) || owner.slot>=slots_.size() || !slots_[owner.slot].session || slots_[owner.slot].owner!=owner)return nullptr;
             return &slots_[owner.slot];
         }
         auto retire(Slot& entry) noexcept -> void {
@@ -88,8 +107,8 @@ export namespace quic {
         // Outgoing clients reserve/register their CID before attachment, then
         // use the same shared socket and native CID routing as admitted peers.
         auto attach(SessionHandle owner,Session& session) noexcept -> bool {
-            if(stopped_ || (Graceful && quiescing_) || busy_ || !registry_.live(owner) || slots_[owner.slot].session)return false;
-            slots_[owner.slot]={&session,owner,false,false,static_cast<std::uint16_t>(Capacity)};
+            if(stopped_ || (Graceful && quiescing_) || busy_ || !registry_.live(owner) || !ensure_slot(owner.slot) || slots_[owner.slot].session)return false;
+            slots_[owner.slot]={&session,owner,false,false,kNoPos};
             activate_slot(owner.slot);
             return true;
         }
@@ -163,6 +182,7 @@ export namespace quic {
                     if(!factory_.admit(initial,peer,now))return {};
                 }
                 auto owner=registry_.reserve();if(!owner)return {};
+                if(!ensure_slot(owner->slot)){registry_.release(*owner);return {};}
                 std::array<std::uint8_t,ShortCidBytes> source{};
                 if(!crypto::random_bytes(source)){registry_.release(*owner);return std::unexpected(Failure{DatagramPortError::random});}
                 if(cid_worker_count_>1)source[0]=cid_worker_index_;
@@ -172,7 +192,7 @@ export namespace quic {
                 static_assert(noexcept(factory_.create(*owner,registry_,source,initial,peer,now)));
                 auto created=factory_.create(*owner,registry_,source,initial,peer,now);
                 if(!created || !*created){registry_.release(*owner);return {};}
-                entry=&slots_[owner->slot];*entry={*created,*owner,false,false,static_cast<std::uint16_t>(Capacity)};
+                entry=&slots_[owner->slot];*entry={*created,*owner,false,false,kNoPos};
                 activate_slot(owner->slot);
             }
             if(entry->retiring)return {};

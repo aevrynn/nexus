@@ -24,7 +24,7 @@ import corosio;
 
 export namespace relay::tuic_detail {
     using Clock = std::chrono::steady_clock;
-    inline constexpr std::size_t kTuicMaxSessions = 256, kTuicMaxStreams = 64, kTuicDefaultWindow = 262144, kTuicUdpBatch = 16;
+    inline constexpr std::size_t kTuicMaxSessions = 0, kTuicMaxStreams = 0, kTuicDefaultWindow = 262144, kTuicUdpBatch = 16;
 
     inline auto udp_peer(corosio::endpoint const& ep) noexcept -> net::UdpEndpoint {
         auto a = ep.address();
@@ -118,36 +118,47 @@ export namespace relay::tuic_detail {
         std::deque<PendingUdpReader> pending_udp_readers;
         std::deque<std::shared_ptr<UdpEntry>> pending_udp_writers;
         containers::FlatIdMap<std::uint64_t, std::shared_ptr<UdpEntry>> udp_sockets;
-        std::array<std::size_t, kTuicMaxSessions> active_tasks{};
-        std::array<std::optional<SessionQuota::Lease>, kTuicMaxSessions> principals{};
-        static auto make_empty_stops() noexcept -> std::array<std::stop_source, kTuicMaxSessions> {
-            return []<std::size_t... I>(std::index_sequence<I...>) noexcept {
-                return std::array<std::stop_source, kTuicMaxSessions>{((void)I, std::stop_source{std::nostopstate})...};
-            }(std::make_index_sequence<kTuicMaxSessions>{});
-        }
-        std::array<std::stop_source, kTuicMaxSessions> session_stops = make_empty_stops();
+        std::vector<std::size_t> active_tasks;
+        std::vector<std::optional<SessionQuota::Lease>> principals;
+        std::vector<std::stop_source> session_stops;
         std::size_t total_active_tasks = 0;
         bool stopping = false;
 
+        auto ensure_slot(std::size_t slot) noexcept -> bool {
+            if (slot < active_tasks.size()) return true;
+            try {
+                auto const old_n = active_tasks.size();
+                auto const new_n = slot + 1;
+                active_tasks.resize(new_n, 0);
+                principals.resize(new_n);
+                session_stops.reserve(new_n);
+                for (std::size_t i = old_n; i < new_n; ++i) session_stops.emplace_back(std::nostopstate);
+                return true;
+            } catch (...) {
+                return false;
+            }
+        }
+
         auto finish_task(quic::SessionHandle h) noexcept -> void {
-            if (active_tasks[h.slot] > 0) --active_tasks[h.slot];
+            if (h.slot < active_tasks.size() && active_tasks[h.slot] > 0) --active_tasks[h.slot];
             if (total_active_tasks > 0) --total_active_tasks;
         }
         auto admit_authenticated(quic::SessionHandle h, std::size_t user) noexcept -> bool {
+            if (!ensure_slot(h.slot)) return false;
             auto const* policy = routing.principal_policy(); if (!policy || user >= users.size()) return true;
             auto const* budget = policy->find(users[user].name); if (!budget) return true;
             principals[h.slot] = budget->acquire(PrincipalResource::connection); return principals[h.slot].has_value();
         }
         auto authenticated(quic::SessionHandle, std::size_t) noexcept -> void {}
         auto connect_stream(quic::SessionHandle h, tuic::StreamHandle s, tuic::TargetAddress const& t) noexcept -> void {
-            if (stopping) { if (auto* app = listener ? listener->app(h) : nullptr) app->release_stream(s); return; }
+            if (stopping || !ensure_slot(h.slot)) { if (auto* app = listener ? listener->app(h) : nullptr) app->release_stream(s); return; }
             try {
                 if (!session_stops[h.slot].stop_possible()) session_stops[h.slot] = std::stop_source{};
                 pending_streams.push_back({h, s, t}); ++active_tasks[h.slot]; ++total_active_tasks; if (wake_ev) wake_ev->set();
             } catch (...) { if (auto* app = listener ? listener->app(h) : nullptr) app->release_stream(s); }
         }
         auto udp_packet(quic::SessionHandle h, tuic::IncomingUdpPacket pkt) noexcept -> void {
-            if (stopping || !listener) return;
+            if (stopping || !listener || !ensure_slot(h.slot)) return;
             if (pkt.destination.type != tuic::AddressType::ipv4 && pkt.destination.type != tuic::AddressType::ipv6) return;
             auto peer = listener->initial_peer(h); auto* app = listener->app(h);
             if (!peer || !app || app->stopping()) return;
@@ -248,13 +259,16 @@ export namespace relay::tuic_detail {
             if (auto it = udp_sockets.find((std::uint64_t{h.slot} << 16) | assoc_id); it != udp_sockets.end()) { it->second->close(); udp_sockets.erase(it); }
         }
         auto transport_closed(quic::SessionHandle h) noexcept -> void {
-            session_stops[h.slot].request_stop();
+            if (h.slot < session_stops.size()) session_stops[h.slot].request_stop();
             for (auto it = udp_sockets.begin(); it != udp_sockets.end(); )
                 if (it->second->session == h) { it->second->close(); it = udp_sockets.erase(it); } else ++it;
             if (wake_ev) wake_ev->set();
         }
-        auto session_drained(quic::SessionHandle h) const noexcept -> bool { return active_tasks[h.slot] == 0; }
-        auto session_destroyed(quic::SessionHandle h) noexcept -> void { principals[h.slot].reset(); session_stops[h.slot] = std::stop_source{std::nostopstate}; }
+        auto session_drained(quic::SessionHandle h) const noexcept -> bool { return h.slot >= active_tasks.size() || active_tasks[h.slot] == 0; }
+        auto session_destroyed(quic::SessionHandle h) noexcept -> void {
+            if (h.slot < principals.size()) principals[h.slot].reset();
+            if (h.slot < session_stops.size()) session_stops[h.slot] = std::stop_source{std::nostopstate};
+        }
         auto close_all_udp() noexcept -> void { for (auto& [k, e] : udp_sockets) e->close(); udp_sockets.clear(); }
         auto clear_pending() noexcept -> void {
             while (!pending_streams.empty()) {

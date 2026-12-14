@@ -138,7 +138,7 @@ namespace config {
                 if (!d) return std::unexpected(d.error());
                 out.derp = std::move(*d);
             } else if (c.name == "derp-candidate") {
-                if (out.derp || out.derp_candidates.size() >= 16) return error("invalid Tailscale derp-candidate");
+                if (out.derp) return error("invalid Tailscale derp-candidate");
                 auto d = parse_ts_derp(c);
                 if (!d) return std::unexpected(d.error());
                 out.derp_candidates.push_back(std::move(*d));

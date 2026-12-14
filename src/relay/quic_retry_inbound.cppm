@@ -21,11 +21,14 @@ namespace relay::quic_inbound_detail {
         using ControlFailure = quic::RetryFailure;
         using Endpoint = corosio::endpoint;
 
+        static constexpr bool kDynamic = (Capacity == 0);
+        using SessionStorage = std::conditional_t<kDynamic, std::vector<BundleStorage>, std::array<BundleStorage, Capacity ? Capacity : 1>>;
+
         Listener& listener;
         quic::RetryAdmission<> retry;
         std::optional<quic::RetryClaims> permit;
         std::optional<ControlFailure> failure;
-        std::array<BundleStorage, Capacity> sessions;
+        SessionStorage sessions{};
 
         auto admit(ngtcp2::ngtcp2_pkt_hd const& initial, Endpoint const& peer, Clock::time_point now,
                    std::size_t bytes) noexcept -> bool {
@@ -59,6 +62,12 @@ namespace relay::quic_inbound_detail {
             -> std::expected<Session*, int> {
             namespace q = ::ngtcp2;
             auto verified = std::exchange(permit, {});
+            if constexpr (kDynamic) {
+                if (id.slot >= sessions.size()) {
+                    try { sessions.resize(id.slot + 1); }
+                    catch (...) { return std::unexpected(q::err_nomem); }
+                }
+            }
             auto& entry = sessions[id.slot];
             if (entry || !verified ||
                 !std::ranges::equal(verified->retry.bytes(), std::span(initial.dcid.data).first(initial.dcid.datalen)))
@@ -96,12 +105,14 @@ namespace relay::quic_inbound_detail {
         }
 
         auto application_drained(quic::SessionHandle id, Session const&) const noexcept -> bool {
-            return sessions[id.slot] && !sessions[id.slot]->working;
+            return id.slot < sessions.size() && sessions[id.slot] && !sessions[id.slot]->working;
         }
         auto failed(quic::SessionHandle id, int) noexcept -> void {
-            if (auto& slot = sessions[id.slot]) slot->stop();
+            if (id.slot < sessions.size()) if (auto& slot = sessions[id.slot]) slot->stop();
         }
-        auto destroy(quic::SessionHandle id, Session&) noexcept -> void { sessions[id.slot].reset(); }
+        auto destroy(quic::SessionHandle id, Session&) noexcept -> void {
+            if (id.slot < sessions.size()) sessions[id.slot].reset();
+        }
     };
 
     template<class Retry, class Driver, class Failure, class StopFn>

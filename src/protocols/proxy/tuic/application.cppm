@@ -12,7 +12,7 @@ import tuic.early_data;
 export namespace tuic {
     struct UserCredential { std::array<std::uint8_t, 16> uuid{}; std::string password; std::string name; };
     struct StreamHandle {
-        std::uint16_t slot = 0;
+        std::uint32_t slot = 0;
         std::uint64_t generation = 0;
         auto operator==(StreamHandle const&) const noexcept -> bool = default;
     };
@@ -25,10 +25,11 @@ export namespace tuic {
 
     template<class Tls, class Hooks, std::size_t Streams = 64, std::size_t Window = 32768>
     class Application {
-        static_assert(Streams && Streams <= 65535 && Window >= 4096);
+        static_assert((Streams == 0 || Streams <= 65535) && Window >= 4096);
+        static constexpr bool kDynamicStreams = (Streams == 0);
     public:
         using Transport = quic::Connection<Tls, Application>;
-        static constexpr std::size_t max_streams = Streams, stream_window = Window, max_datagram_queue = 256;
+        static constexpr std::size_t max_streams = Streams, initial_max_streams = Streams ? Streams : std::size_t{1024}, stream_window = Window, max_datagram_queue = 256;
         static constexpr std::size_t buffer_capacity = Window * 2;
         static constexpr std::size_t rx_buffer_capacity = Window >= 262144 ? std::size_t{2 * 1024 * 1024} : Window * 2;
 
@@ -37,7 +38,7 @@ export namespace tuic {
         struct StreamState {
             std::int64_t id = -1;
             std::uint64_t generation = 0;
-            std::uint16_t slot = 0, active_pos = 0;
+            std::uint32_t slot = 0, active_pos = 0;
             bool uni = false, local = false, window_expanded = false;
             Phase phase = Phase::ready;
             detail::StreamRx<rx_buffer_capacity> rx;
@@ -46,21 +47,17 @@ export namespace tuic {
             bool local_fin = false, fin_queued = false, peer_fin = false, reset_flag = false;
             bool accepted_connect = false, pending_connect = false, uni_done = false, released = false, needs_reopen = false;
             TargetAddress target{};
-            StreamState(std::int64_t sid, std::uint64_t gen, std::uint16_t sl, bool u, bool loc, Phase ph) noexcept
+            StreamState(std::int64_t sid, std::uint64_t gen, std::uint32_t sl, bool u, bool loc, Phase ph) noexcept
                 : id(sid), generation(gen), slot(sl), uni(u), local(loc), phase(ph) {}
         };
 
     private:
-        Tls& tls_;
-        Hooks& hooks_;
-        Transport* transport_ = nullptr;
-        bool server_ = false;
-        std::array<std::uint8_t, 16> client_uuid_{};
-        std::string client_password_;
-        std::span<UserCredential const> server_users_;
-        detail::UserIndex const* server_user_index_ = nullptr;
-        std::array<std::unique_ptr<StreamState>, Streams> streams_{};
-        std::array<std::uint16_t, Streams> active_slots_{};
+        using StreamStorage = std::conditional_t<kDynamicStreams, std::vector<std::unique_ptr<StreamState>>, std::array<std::unique_ptr<StreamState>, Streams ? Streams : 1>>;
+        using ActiveStorage = std::conditional_t<kDynamicStreams, std::vector<std::uint32_t>, std::array<std::uint32_t, Streams ? Streams : 1>>;
+        Tls& tls_; Hooks& hooks_; Transport* transport_ = nullptr; bool server_ = false;
+        std::array<std::uint8_t, 16> client_uuid_{}; std::string client_password_;
+        std::span<UserCredential const> server_users_; detail::UserIndex const* server_user_index_ = nullptr;
+        StreamStorage streams_{}; ActiveStorage active_slots_{}; std::vector<std::uint32_t> free_slots_{};
         std::deque<std::vector<std::uint8_t>> datagrams_{};
         std::uint16_t next_pkt_id_ = 1;
         std::uint64_t next_gen_ = 1, time_ = 0, auth_timeout_ns_ = 5'000'000'000ULL, auth_deadline_ns_ = 0;
@@ -106,28 +103,37 @@ export namespace tuic {
             else if (uni) ngtcp2::ngtcp2_conn_extend_max_streams_uni(transport_->native(), 1);
             else ngtcp2::ngtcp2_conn_extend_max_streams_bidi(transport_->native(), 1);
         }
-        auto get(StreamHandle h) noexcept -> StreamState* { return (h.slot < Streams && streams_[h.slot] && !streams_[h.slot]->released && streams_[h.slot]->generation == h.generation) ? streams_[h.slot].get() : nullptr; }
-        auto get(StreamHandle h) const noexcept -> StreamState const* { return (h.slot < Streams && streams_[h.slot] && !streams_[h.slot]->released && streams_[h.slot]->generation == h.generation) ? streams_[h.slot].get() : nullptr; }
+        auto get(StreamHandle h) noexcept -> StreamState* { return (h.slot < streams_.size() && streams_[h.slot] && !streams_[h.slot]->released && streams_[h.slot]->generation == h.generation) ? streams_[h.slot].get() : nullptr; }
+        auto get(StreamHandle h) const noexcept -> StreamState const* { return (h.slot < streams_.size() && streams_[h.slot] && !streams_[h.slot]->released && streams_[h.slot]->generation == h.generation) ? streams_[h.slot].get() : nullptr; }
         auto allocate_slot(std::int64_t id, bool uni, bool local, Phase phase) noexcept -> std::optional<StreamHandle> {
             if (!next_gen_) return {};
-            for (std::size_t i = 0; i < Streams; ++i) if (!streams_[i]) {
-                auto gen = next_gen_++;
-                auto* raw = new (std::nothrow) StreamState(id, gen, static_cast<std::uint16_t>(i), uni, local, phase);
-                if (!raw) return {};
-                raw->active_pos = static_cast<std::uint16_t>(active_count_); active_slots_[active_count_++] = static_cast<std::uint16_t>(i);
-                streams_[i].reset(raw); return StreamHandle{static_cast<std::uint16_t>(i), gen};
-            }
-            return {};
+            try {
+                auto created = std::make_unique<StreamState>(id, next_gen_, 0, uni, local, phase);
+                std::uint32_t i = 0;
+                if constexpr (kDynamicStreams) {
+                    if (!free_slots_.empty()) { i = free_slots_.back(); free_slots_.pop_back(); }
+                    else { i = static_cast<std::uint32_t>(streams_.size()); streams_.emplace_back(); active_slots_.resize(streams_.size()); free_slots_.reserve(streams_.size()); }
+                } else {
+                    auto it = std::ranges::find_if(streams_, [](auto const& p) { return !p; });
+                    if (it == streams_.end()) return {};
+                    i = static_cast<std::uint32_t>(it - streams_.begin());
+                }
+                auto gen = next_gen_++; created->slot = i; created->active_pos = static_cast<std::uint32_t>(active_count_);
+                active_slots_[active_count_++] = i; streams_[i] = std::move(created); return StreamHandle{i, gen};
+            } catch (...) { return {}; }
         }
         auto release_raw_slot(std::size_t idx) noexcept -> void {
             auto& slot = streams_[idx]; if (!slot) return;
             auto const pos = slot->active_pos, last = active_slots_[--active_count_];
             if (pos < active_count_) { active_slots_[pos] = last; streams_[last]->active_pos = pos; }
-            slot.reset();
+            slot.reset(); if constexpr (kDynamicStreams) try { free_slots_.push_back(static_cast<std::uint32_t>(idx)); } catch (...) {}
         }
         auto rebuild_active_slots() noexcept -> void {
             active_count_ = 0;
-            for (std::size_t i = 0; i < Streams; ++i) if (streams_[i]) { streams_[i]->active_pos = static_cast<std::uint16_t>(active_count_); active_slots_[active_count_++] = static_cast<std::uint16_t>(i); }
+            if constexpr (kDynamicStreams) free_slots_.clear();
+            for (std::size_t i = 0; i < streams_.size(); ++i)
+                if (streams_[i]) { streams_[i]->active_pos = static_cast<std::uint32_t>(active_count_); active_slots_[active_count_++] = static_cast<std::uint32_t>(i); }
+                else if constexpr (kDynamicStreams) try { free_slots_.push_back(static_cast<std::uint32_t>(i)); } catch (...) {}
         }
         auto free_slot(std::unique_ptr<StreamState>& slot) noexcept -> void {
             if (!slot) return;

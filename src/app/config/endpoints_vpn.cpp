@@ -157,7 +157,7 @@ namespace config {
                 if (srv || !out.servers.empty() || c.tag || !c.arguments.empty() || !c.properties.empty() || c.children.empty())
                     return error("invalid OpenVPN servers block");
                 for (auto const& sc : c.children) {
-                    if ((sc.name != "server" && sc.name != "remote") || out.servers.size() >= 32)
+                    if (sc.name != "server" && sc.name != "remote")
                         return error("invalid OpenVPN servers entry");
                     auto r = parse_remote_node(sc);
                     if (!r) return std::unexpected(r.error());

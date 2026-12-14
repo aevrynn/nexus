@@ -49,12 +49,12 @@ Nexus 将所有具备双向 L3 / IP 隧道语义的 VPN 与 Mesh 能力统一收
   - `control-address`：可选；省略时通过 DNS 自动解析 `control-url` 主机名。
   - `control-server-name` / `ca-file`：可选；省略 `ca-file` 时使用系统根证书库。
   - `control-key`：可选；省略时自动通过 `GET /key?v=<capver>` 拉取控制面公钥，显式填写时启用强公钥固定。
-  - `derp` / `derp-candidate`（最多 `16` 个）：可选；省略时自动消费控制面 `MapResponse` 下发的动态 `DERPMap` 并探测选择 `home_derp`。
+  - `derp` / `derp-candidate`：可选；省略时自动消费控制面 `MapResponse` 下发的动态 `DERPMap` 并探测选择 `home_derp`。
 - **身份与组网**：`auth-key-file`（`0600`）、`state-dir`（持久化节点密钥目录）、`hostname`、`ephemeral #bool`、`listen` / `listen-port`（默认 `0.0.0.0:0` 自动绑定）、`accept-routes #bool`、`advertise-routes` / `advertise-route`、`exit-node`、`exit-node-allow-lan-access`（默认 `#true`）、`discover-paths #bool`、`stun-server`、`detour`、`bootstrap-resolver` / `domain-resolver`。
 
 ### 2.3 `openvpn-client`（用户态 / 系统 TUN，可路由）
 
-- **远端与传输**：`server`（单远端）或 `servers`（最多 `32` 个远端，支持按项覆盖 `transport`）、`remote-random #bool`、`transport "udp"|"tcp"`、`connect-timeout-ms`、`detour`、`bootstrap-resolver`。
+- **远端与传输**：`server`（单远端）或 `servers`（多远端列表，支持按项覆盖 `transport`）、`remote-random #bool`、`transport "udp"|"tcp"`、`connect-timeout-ms`、`detour`、`bootstrap-resolver`。
 - **加密与控制通道认证**：
   - `cipher` / `data-ciphers`：仅支持现代 AEAD（`"aes-256-gcm"`、`"aes-128-gcm"`、`"chacha20-poly1305"`；历史 CBC / LZO / LZ4 / L2 `tap` 明确拒绝）。
   - `tls { ... }`：`server-name`、`ca-file`、`verify #true`、`certificate-sha256` / `peer-fingerprint`（支持自签/无锚叶证书的 pin-only 叶指纹/SPKI 校验并严格校验有效期）、`key-exchange`（配置浏览器/随机 `fingerprint` 且省略时默认 `"x25519-mlkem768"`）、`fingerprint`、`alpn`、`tls-fragment`，以及客户端双向 mTLS 凭据 `client-cert-file` + `client-key-file`。

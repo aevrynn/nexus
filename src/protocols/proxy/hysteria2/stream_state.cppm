@@ -11,7 +11,7 @@ export namespace hysteria2 {
     enum class StreamPhase { opening,request,routing,ready,rejected,reset,closed,masquerade };
     enum class ApplicationError { state,capacity,header,authentication,flow_control,protocol,unsupported,exhausted };
     struct StreamHandle {
-        std::uint16_t slot=0;
+        std::uint32_t slot=0;
         std::uint64_t generation=0;
         auto operator==(StreamHandle const&) const noexcept -> bool = default;
     };
@@ -23,7 +23,7 @@ export namespace hysteria2 {
     template<std::size_t Window> struct StreamState {
         std::int64_t id=-1;
         std::uint64_t generation=0,received=0;
-        std::uint16_t slot=0,active_pos=0;
+        std::uint32_t slot=0,active_pos=0;
         StreamDispatch dispatch;
         std::variant<TcpRequestDecoder,TcpResponseDecoder> decoder;
         quic::Http3Headers<> headers;

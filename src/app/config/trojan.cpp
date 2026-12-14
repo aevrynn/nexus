@@ -63,7 +63,7 @@ namespace config {
         }
         auto parse_alpn_fallback_entry(Node const& node,std::string_view alpn_raw,std::size_t target_idx,
             std::vector<std::pair<std::string,FallbackTarget>>& out) -> std::expected<void,std::string> {
-            if (out.size()>=1024 || alpn_raw.empty() || alpn_raw.size()>255 ||
+            if (alpn_raw.empty() || alpn_raw.size()>255 ||
                 !std::ranges::all_of(alpn_raw,[](unsigned char c) { return c>=33 && c<=126; }) ||
                 std::ranges::any_of(out,[&](auto const& kv) { return kv.first==alpn_raw; }))
                 return error("invalid or duplicate Trojan fallback-for-alpn");
@@ -214,8 +214,8 @@ namespace config {
                         if (auto ok=parse_outbound_tls_fragment(field,result.tls_fragment); !ok) return std::unexpected(ok.error());
                     } else if (field.name=="certificate-sha256") {
                         if (field.tag || !field.properties.empty() || !field.children.empty() ||
-                            field.arguments.empty() || field.arguments.size()>16-result.certificate_sha256.size())
-                            return error("certificate-sha256 requires up to 16 hexadecimal fingerprints");
+                            field.arguments.empty())
+                            return error("certificate-sha256 requires at least one hexadecimal fingerprint");
                         for (auto const& argument:field.arguments) {
                             auto text=argument.tag ? nullptr : std::get_if<std::string>(&argument.data);
                             if (!text || (text->size()!=64 && text->size()!=95))
