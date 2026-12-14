@@ -77,6 +77,9 @@ export namespace containers {
         [[nodiscard]] auto at(this Self&& self, std::uint32_t idx) noexcept -> decltype(auto) {
             return std::forward_like<Self>(*self.slots_[idx].value);
         }
+        [[nodiscard]] auto has_slot(std::uint32_t idx) const noexcept -> bool {
+            return idx < next_alloc_ && slots_[idx].value.has_value();
+        }
 
         auto erase(std::uint32_t idx) noexcept -> void {
             if (idx >= next_alloc_ || !slots_[idx].value) return;
@@ -175,6 +178,12 @@ export namespace containers {
         auto for_each(Fn&& fn) const -> void {
             for (std::size_t i = 0; i < next_alloc_; ++i) {
                 if (slots_[i].value) fn(*slots_[i].value);
+            }
+        }
+        template<class Fn>
+        auto for_each_slot(Fn&& fn) const -> void {
+            for (std::size_t i = 0; i < next_alloc_; ++i) {
+                if (slots_[i].value) fn(static_cast<std::uint32_t>(i), *slots_[i].value);
             }
         }
 

@@ -89,6 +89,34 @@ export namespace vision::detail {
                         if (error || n>output.size()) co_return fail(ReadError::transport);
                         co_return n;
                     }
+                    if (receiver_.status()==ReceiveStatus::plain && !receiver_.has_buffered() && !eof_) {
+                        if (begin_<end_) {
+                            auto n=drain(output,std::span(input_).subspan(begin_,end_-begin_));
+                            begin_+=n; if (begin_==end_) begin_=end_=0;
+                            if (filter_.remaining()>0) filter_.observe(output.first(n));
+                            co_return n;
+                        }
+                        begin_=end_=0;
+                        auto result=co_await tls_reader_.read_some(output,deadline);
+                        if (!result || canceled_) co_return fail(ReadError::transport);
+                        if (result->kind==tls::detail::AsyncStreamReadKind::data) {
+                            if (result->size>output.size()) co_return fail(ReadError::transport);
+                            if (!result->size) continue;
+                            if (filter_.remaining()>0) filter_.observe(output.first(result->size));
+                            co_return result->size;
+                        }
+                        if (result->kind==tls::detail::AsyncStreamReadKind::backpressure || (result->event && result->event->kind==tls::ApplicationEventKind::key_update_requested)) {
+                            if (!co_await writer_.flush_control(deadline) || canceled_) co_return fail(ReadError::transport);
+                            continue;
+                        }
+                        if (result->kind==tls::detail::AsyncStreamReadKind::eof || (result->event && result->event->kind==tls::ApplicationEventKind::close_notify)) {
+                            eof_=true; auto state=receiver_.finish();
+                            if (state==ReceiveStatus::truncated || state==ReceiveStatus::invalid) co_return fail(ReadError::protocol);
+                            co_return 0;
+                        }
+                        if (result->event && (result->event->kind==tls::ApplicationEventKind::fatal_alert || result->event->kind==tls::ApplicationEventKind::user_canceled)) co_return fail(ReadError::protocol);
+                        continue;
+                    }
                     auto step=receiver_.feed(std::span(input_).subspan(begin_,end_-begin_),decoded_); begin_+=step.consumed;
                     if (step.status==ReceiveStatus::invalid || step.status==ReceiveStatus::truncated) co_return fail(ReadError::protocol);
                     if (step.status==ReceiveStatus::direct) {

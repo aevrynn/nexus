@@ -121,5 +121,6 @@ export namespace vision {
         [[nodiscard]] auto feed(std::span<std::uint8_t const>,std::span<std::uint8_t>) noexcept -> ReceiveStep;
         [[nodiscard]] auto finish() noexcept -> ReceiveStatus;
         [[nodiscard]] auto status() const noexcept -> ReceiveStatus { return status_; }
+        [[nodiscard]] auto has_buffered() const noexcept -> bool { return !prefix_.buffered().empty(); }
     };
 }

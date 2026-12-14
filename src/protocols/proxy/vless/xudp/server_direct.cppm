@@ -1,5 +1,6 @@
 export module xudp.server_direct;
 import std;
+import containers.flat_id_map;
 import xudp;
 import xudp.server_sessions;
 import net.udp_route;
@@ -24,9 +25,15 @@ export namespace xudp {
         std::optional<std::string_view> auth_user_;
         ServerSessions sessions_;
         std::vector<std::unique_ptr<Slot>> slots_;
+        containers::FlatIdMap<std::uint16_t, std::size_t> slot_index_;
         std::size_t cursor_=0;
         bool closed_=false;
-        auto find(ServerToken token) noexcept { return std::ranges::find_if(slots_,[&](auto const& slot){return slot->token==token;}); }
+        auto find_slot(ServerToken token) noexcept -> Slot* {
+            auto it=slot_index_.find(token.id);
+            if (it==slot_index_.end()) return nullptr;
+            auto* slot=slots_[it->second].get();
+            return slot->token==token ? slot : nullptr;
+        }
         static auto to_address(net::UdpEndpoint const& peer) noexcept -> Address {
             Address out; out.family=peer.family==4 ? Family::ipv4 : Family::ipv6;
             out.length=peer.family==4 ? 4 : 16; out.port=peer.port;
@@ -47,29 +54,47 @@ export namespace xudp {
                      std::optional<std::string_view> auth_user={},::platform::SocketBinding const* binding=nullptr)
             : policy_(policy),binding_(binding),source_(source ? std::optional(*source) : std::nullopt),auth_user_(auth_user),sessions_(limit) {
             slots_.reserve(std::min<std::size_t>(limit ? limit : 16,16));
+            slot_index_.reserve(std::min<std::size_t>(limit ? limit : 16,16));
         }
         ServerDirect(ServerDirect const&)=delete;
         auto operator=(ServerDirect const&) -> ServerDirect& = delete;
         [[nodiscard]] auto receive(Frame const& frame,Clock::time_point now=Clock::now()) -> ServerEvent {
-            // Pre-allocate slot and vector storage before mutating sessions_ so
-            // push_back cannot throw after a session is opened.
+            // Pre-allocate slot, vector, and hash index storage before mutating
+            // sessions_ so post-open insertion cannot throw.
             std::unique_ptr<Slot> created;
             if (!closed_ && frame.kind==Kind::open) {
-                slots_.reserve(slots_.size()+1);
+                if (slots_.size()==slots_.capacity())
+                    slots_.reserve(std::max<std::size_t>(16,slots_.capacity()*2));
+                slot_index_.prepare_insert();
                 created=std::make_unique<Slot>(binding_);
             }
             auto event=sessions_.receive(frame);
-            if (event.action==ServerAction::opened) { created->token=event.token; created->touched=now; slots_.push_back(std::move(created)); }
-            else if (event.action==ServerAction::ended) {
-                auto slot=find(event.token); if (slot!=slots_.end()) slots_.erase(slot);
+            if (event.action==ServerAction::opened) {
+                auto idx=slots_.size();
+                created->token=event.token; created->touched=now;
+                slots_.push_back(std::move(created));
+                slot_index_.emplace(event.token.id,idx);
+            } else if (event.action==ServerAction::ended) {
+                if (auto it=slot_index_.find(event.token.id); it!=slot_index_.end()) {
+                    auto idx=it->second;
+                    if (slots_[idx]->token==event.token) {
+                        slot_index_.erase(it);
+                        auto last=slots_.size()-1;
+                        if (idx!=last) {
+                            slots_[idx]=std::move(slots_[last]);
+                            if (auto moved=slot_index_.find(slots_[idx]->token.id); moved!=slot_index_.end())
+                                moved->second=idx;
+                        }
+                        slots_.pop_back();
+                    }
+                }
                 if (slots_.empty()) cursor_=0; else cursor_%=slots_.size();
-            }
-            else if (event.action==ServerAction::datagram) {
-                auto slot=find(event.token); if (slot!=slots_.end()) (*slot)->touched=now;
+            } else if (event.action==ServerAction::datagram) {
+                if (auto* slot=find_slot(event.token)) slot->touched=now;
             }
             return event;
         }
-        [[nodiscard]] auto contains(ServerToken token) noexcept -> bool { return !closed_ && find(token)!=slots_.end(); }
+        [[nodiscard]] auto contains(ServerToken token) noexcept -> bool { return !closed_ && find_slot(token)!=nullptr; }
         // Remove at most one idle session; the caller serializes this with I/O
         // and sends an end to the peer. Time moving backwards never expires it.
         [[nodiscard]] auto expire_one(Clock::time_point now,Clock::duration idle) -> std::optional<ServerToken> {
@@ -90,15 +115,15 @@ export namespace xudp {
         [[nodiscard]] auto send(ServerToken token,Address const& target,net::UdpEndpoint candidate,std::span<std::uint8_t const> payload)
             -> std::expected<void,ServerDirectFailure> {
             if (closed_) return std::unexpected(ServerDirectFailure{ServerDirectError::closed});
-            auto slot=find(token); if (slot==slots_.end()) return std::unexpected(ServerDirectFailure{ServerDirectError::stale});
+            auto* slot=find_slot(token); if (!slot) return std::unexpected(ServerDirectFailure{ServerDirectError::stale});
             auto packet=route_target(target);
             if (!packet) return std::unexpected(ServerDirectFailure{ServerDirectError::invalid});
             auto selected=net::udp_route(policy_,*packet,candidate,source_ ? &*source_ : nullptr,auth_user_);
             if (!selected) return std::unexpected(ServerDirectFailure{selected.error()});
-            auto written=(*slot)->socket.send(*selected,payload);
+            auto written=slot->socket.send(*selected,payload);
             if (!written) return std::unexpected(ServerDirectFailure{written.error()});
             if (!sessions_.sent(token,to_address(*selected))) { close(); return std::unexpected(ServerDirectFailure{ServerDirectError::authorization}); }
-            (*slot)->touched=Clock::now();
+            slot->touched=Clock::now();
             return {};
         }
         // At most one datagram is consumed per call, including unauthorized or
@@ -145,6 +170,6 @@ export namespace xudp {
         auto for_each_fd(Fn&& fn) const noexcept -> void {
             for (auto const& slot : slots_) for (int fd : slot->socket.native_handles()) if (fd >= 0) fn(fd);
         }
-        auto close() noexcept -> void { if (closed_) return; closed_=true; slots_.clear(); sessions_.close(); }
+        auto close() noexcept -> void { if (closed_) return; closed_=true; slot_index_.clear(); slots_.clear(); sessions_.close(); }
     };
 }

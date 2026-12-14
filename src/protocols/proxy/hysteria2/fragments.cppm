@@ -105,13 +105,13 @@ export namespace hysteria2 {
         auto clear(Packet& packet) noexcept -> void {
             if (!packet.active) return;
             buffered_-=packet.bytes; --active_;
-            for (auto& fragment:packet.fragments) { fragment.bytes.reset(); fragment.size=0; fragment.present=false; }
+            for (std::size_t i=0;i<packet.count;++i) { auto& fragment=packet.fragments[i]; fragment.bytes.reset(); fragment.size=0; fragment.present=false; }
             if (budget_) budget_->release(packet.bytes);
             packet.active=packet.discarded=false; packet.bytes=packet.received=packet.address_size=0; packet.count=0;
         }
         auto discard(Packet& packet) noexcept -> void {
             buffered_-=packet.bytes;
-            for (auto& fragment:packet.fragments) { fragment.bytes.reset(); fragment.size=0; fragment.present=false; }
+            for (std::size_t i=0;i<packet.count;++i) { auto& fragment=packet.fragments[i]; fragment.bytes.reset(); fragment.size=0; fragment.present=false; }
             if (budget_) budget_->release(packet.bytes);
             packet.bytes=packet.received=0; packet.discarded=true;
         }
@@ -131,9 +131,11 @@ export namespace hysteria2 {
         auto prune(UdpClock::time_point now) noexcept -> bool {
             if (observed_ && now<*observed_) return false;
             observed_=now;
-            for (auto& packet:packets_) if (packet.active) {
-                if (!sessions_.live(packet.owner,now) || (now>=packet.started && now-packet.started>=lifetime_*2)) clear(packet);
-                else if (!packet.discarded && now>=packet.started && now-packet.started>=lifetime_) discard(packet);
+            if (active_) {
+                for (auto& packet:packets_) if (packet.active) {
+                    if (!sessions_.live(packet.owner,now) || (now>=packet.started && now-packet.started>=lifetime_*2)) clear(packet);
+                    else if (!packet.discarded && now>=packet.started && now-packet.started>=lifetime_) discard(packet);
+                }
             }
             while(!ready_slots_.empty() && !sessions_.live(ready_[ready_slots_.front()].owner,now))discard_ready();
             return true;
@@ -220,6 +222,7 @@ export namespace hysteria2 {
         auto buffered_bytes() const noexcept -> std::size_t { return buffered_; }
         auto pending_packets() const noexcept -> std::size_t { return active_; }
         auto expiry() const noexcept -> std::optional<UdpClock::time_point> {
+            if (!active_) return {};
             std::optional<UdpClock::time_point> result;
             for(auto const& packet:packets_)if(packet.active){
                 auto duration=packet.discarded ? lifetime_*2 : lifetime_;

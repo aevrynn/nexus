@@ -259,7 +259,7 @@ export namespace net::stream_datagrams {
                     co_return;
                 }
                 auto sent=state.direct.send_selected(target,*checked,frame.payload,deadline);
-                state.direct_wake.watch(state.direct.native_handles()); state.direct_wake.notify();
+                state.direct_wake.watch_and_notify(state.direct.native_handles());
                 if (sent) {
                     delivered(*credit,true,selected);
                     co_return;
@@ -271,24 +271,24 @@ export namespace net::stream_datagrams {
             co_return;
         }
         if (!udp_select_preflight(state.policy,target,source,state.session.auth_user,state.session.source_interface,packet.ingress)) co_return;
-        std::vector<UdpEndpoint> candidates;
+        std::vector<UdpEndpoint> domain_candidates; std::array<UdpEndpoint,1> ip_candidate{}; std::span<UdpEndpoint const> candidates;
         std::string_view host;
         if (kind==UdpTargetKind::domain) {
             host={reinterpret_cast<char const*>(target.address.data()),target.address.size()};
             sync_udp_domain_cache(state.domain_cache,state.session);
-            if (auto cached=state.domain_cache.lookup(host,target.port)) {
-                candidates=std::move(*cached);
-            } else {
+            if (auto cached=state.domain_cache.lookup(host,target.port)) domain_candidates=std::move(*cached);
+            else {
                 state.resolving=true; state.canceled=false; state.deadline=deadline; state.timeout_wake.set();
                 auto endpoints=co_await state.resolver(std::string(host),target.port,deadline);
                 state.resolving=false;
                 if (!endpoints || state.canceled || state.session.closed || Clock::now()>=deadline) co_return;
-                candidates=to_udp_endpoints(*endpoints);
-                state.domain_cache.store(host,target.port,candidates);
+                domain_candidates=to_udp_endpoints(*endpoints);
+                state.domain_cache.store(host,target.port,domain_candidates);
             }
+            candidates=domain_candidates;
         } else {
             UdpEndpoint peer{kind==UdpTargetKind::ipv4 ? std::uint8_t{4} : std::uint8_t{6},{},target.port};
-            std::ranges::copy(target.address,peer.address.begin()); candidates.push_back(peer);
+            std::ranges::copy(target.address,peer.address.begin()); ip_candidate[0]=peer; candidates=ip_candidate;
         }
         bool send_failed=false;
         for (auto candidate:candidates) while (!state.session.closed && Clock::now()<deadline) {
@@ -304,7 +304,7 @@ export namespace net::stream_datagrams {
                 co_return;
             }
             auto sent=state.direct.send_selected(target,selected->target,frame.payload,deadline);
-            state.direct_wake.watch(state.direct.native_handles()); state.direct_wake.notify();
+            state.direct_wake.watch_and_notify(state.direct.native_handles());
             if (sent) {
                 delivered(*credit,false,*selected);
                 co_return;

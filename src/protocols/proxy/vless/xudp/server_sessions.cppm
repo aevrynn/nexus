@@ -1,5 +1,6 @@
 export module xudp.server_sessions;
 import std;
+import containers.flat_id_map;
 import xudp;
 
 export namespace xudp {
@@ -27,14 +28,13 @@ export namespace xudp {
             Address initial;
             std::vector<Authorized> authorized;
         };
-        std::vector<Entry> entries_;
+        containers::FlatIdMap<std::uint16_t, Entry> entries_;
         std::size_t limit_;
         std::uint64_t generation_=0,serial_=0;
         bool closed_=false;
-        auto find(std::uint16_t id) noexcept { return std::ranges::find_if(entries_,[&](auto const& entry){return entry.token.id==id;}); }
         auto find_token(ServerToken token) noexcept -> Entry* {
-            auto entry=find(token.id);
-            return (entry!=entries_.end() && entry->token==token) ? &*entry : nullptr;
+            auto entry=entries_.find(token.id);
+            return (entry!=entries_.end() && entry->second.token==token) ? &entry->second : nullptr;
         }
     public:
         // 0 = full 16-bit XUDP wire session space (65536), allocated lazily on demand.
@@ -49,7 +49,7 @@ export namespace xudp {
             ServerEvent result; result.error=frame.error;
             if (closed_) { result.action=ServerAction::closed; return result; }
             if (frame.kind==Kind::keepalive) { result.action=ServerAction::ignored; return result; }
-            auto entry=find(frame.session);
+            auto entry=entries_.find(frame.session);
             if (frame.kind==Kind::open) {
                 if (!frame.address) return result;
                 // Accept non-zero 8-byte GlobalID as a normal local stream session:
@@ -57,15 +57,16 @@ export namespace xudp {
                 // cross-connection session migration.
                 if (entry!=entries_.end()) { result.action=ServerAction::duplicate; return result; }
                 if (entries_.size()>=limit_ || generation_==std::numeric_limits<std::uint64_t>::max()) { result.action=ServerAction::limit; return result; }
-                ServerToken token{frame.session,++generation_}; entries_.push_back({token,*frame.address,{}});
+                ServerToken token{frame.session,++generation_};
+                entries_.emplace(frame.session, Entry{token,*frame.address,{}});
                 result.action=ServerAction::opened; result.token=token; result.destination=frame.address;
             } else {
                 if (entry==entries_.end()) { result.action=ServerAction::unknown; return result; }
-                result.token=entry->token;
+                result.token=entry->second.token;
                 if (frame.kind==Kind::end) { entries_.erase(entry); result.action=ServerAction::ended; return result; }
                 if (frame.kind!=Kind::data) return result;
                 if (!frame.has_data) { result.action=ServerAction::ignored; return result; }
-                result.action=ServerAction::datagram; result.destination=frame.address ? frame.address : std::optional<Address>{entry->initial};
+                result.action=ServerAction::datagram; result.destination=frame.address ? frame.address : std::optional<Address>{entry->second.initial};
             }
             result.has_data=frame.has_data; result.payload=frame.payload; return result;
         }

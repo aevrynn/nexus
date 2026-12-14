@@ -74,6 +74,11 @@ export namespace vision::detail {
                         if (ec || !n || n>data.size() || canceled_) { fail(); co_return false; }
                         data=data.subspan(n); continue;
                     }
+                    if (sender_.status()==SendStatus::plain) {
+                        auto sent=co_await tls_.send_all(data,deadline);
+                        if (!sent || canceled_) { fail(); co_return false; }
+                        co_return true;
+                    }
                     auto count=std::min<std::size_t>(8192,data.size());
                     auto part=data.first(count);
                     filter_.observe(part);

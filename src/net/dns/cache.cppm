@@ -19,13 +19,15 @@ export namespace dns {
             std::uint64_t revision;
         };
         struct Pending { CacheKey key; std::uint64_t query; std::optional<std::uint64_t> refresh_revision; };
+        struct ExpiryNode { std::uint64_t evict_at; std::uint32_t slot; std::uint64_t revision; };
         containers::ClockTable<Entry> entries_;
+        std::vector<ExpiryNode> expiry_heap_;
         detail::PendingIndex<Pending> pending_;
         std::size_t refresh_count_ = 0;
         std::size_t capacity_;
         std::size_t max_pending_;
         std::uint64_t stale_window_ms_;
-        std::uint64_t generation_ = 1, now_ = 0, next_query_ = 0, min_evict_at_ = std::numeric_limits<std::uint64_t>::max();
+        std::uint64_t generation_ = 1, now_ = 0, next_query_ = 0;
         std::atomic<std::uint64_t> visible_generation_{1};
         std::array<std::uint64_t, 2> hash_key_{detail::init_siphash_key(this)};
         bool initialized_ = false;
@@ -40,7 +42,8 @@ export namespace dns {
         auto ordered(std::uint64_t now) const noexcept -> std::uint64_t { return shared_ && initialized_ ? std::max(now, now_) : now; }
         auto advance(std::uint64_t now) -> std::expected<void, CacheError>;
         auto refresh_current(Pending const& pending) const -> bool;
-        auto recompute_min_evict() noexcept -> void;
+        auto push_expiry(std::uint64_t evict_at, std::uint32_t slot, std::uint64_t revision) -> void;
+        auto compact_expiry_heap() -> void;
     public:
         static constexpr std::size_t default_max_pending = 32768;
         static constexpr std::size_t max_pending_limit = std::numeric_limits<std::uint32_t>::max() / 2;

@@ -28,22 +28,42 @@ namespace dns {
                 return std::numeric_limits<std::uint64_t>::max();
             return expires + stale_window_ms;
         }
+        struct MinExpiry {
+            auto operator()(auto const& a, auto const& b) const noexcept -> bool {
+                return a.evict_at > b.evict_at;
+            }
+        };
     }
-    auto AddressCache::recompute_min_evict() noexcept -> void {
-        auto min_at = std::numeric_limits<std::uint64_t>::max();
-        entries_.for_each([&](Entry const& entry) {
-            min_at = std::min(min_at, evict_deadline(entry.expires, entry.negative.has_value(), stale_window_ms_));
+    auto AddressCache::compact_expiry_heap() -> void {
+        expiry_heap_.clear();
+        expiry_heap_.reserve(entries_.size());
+        entries_.for_each_slot([this](std::uint32_t slot, Entry const& entry) {
+            expiry_heap_.push_back(ExpiryNode{
+                evict_deadline(entry.expires, entry.negative.has_value(), stale_window_ms_),
+                slot, entry.revision
+            });
         });
-        min_evict_at_ = min_at;
+        std::ranges::make_heap(expiry_heap_, MinExpiry{});
+    }
+    auto AddressCache::push_expiry(std::uint64_t evict_at, std::uint32_t slot, std::uint64_t revision) -> void {
+        expiry_heap_.push_back(ExpiryNode{evict_at, slot, revision});
+        std::ranges::push_heap(expiry_heap_, MinExpiry{});
+        if (expiry_heap_.size() > std::max<std::size_t>(entries_.size() * 2 + 64, 256))
+            compact_expiry_heap();
     }
     auto AddressCache::advance(std::uint64_t now) -> std::expected<void,CacheError> {
         if (initialized_ && now<now_) return std::unexpected(CacheError::time_reversed);
         now_=now; initialized_=true;
-        if (now < min_evict_at_) return {};
-        entries_.erase_if([this,now](Entry const& entry) {
-            return now>=entry.expires && (entry.negative || now-entry.expires>=stale_window_ms_);
-        });
-        recompute_min_evict();
+        while (!expiry_heap_.empty() && expiry_heap_.front().evict_at <= now) {
+            std::ranges::pop_heap(expiry_heap_, MinExpiry{});
+            auto node = expiry_heap_.back();
+            expiry_heap_.pop_back();
+            if (!entries_.has_slot(node.slot)) continue;
+            auto const& entry = entries_.at(node.slot);
+            if (entry.revision != node.revision) continue;
+            if (now >= entry.expires && (entry.negative || now - entry.expires >= stale_window_ms_))
+                entries_.erase(node.slot);
+        }
         return {};
     }
     auto AddressCache::lookup_state(CacheKeyView key, std::uint64_t now, bool want_stale)
@@ -260,11 +280,11 @@ namespace dns {
             Entry replacement{key,std::move(answer),{},now+duration,token.query};
             if (!detail::compact_key_storage(replacement.key)) return std::unexpected(CacheError::invalid_key);
             auto deadline = evict_deadline(replacement.expires, false, stale_window_ms_);
-            entries_.upsert(hash, [&](Entry const& entry) { return same(entry.key,key); },
+            auto slot = entries_.upsert(hash, [&](Entry const& entry) { return same(entry.key,key); },
                 std::move(replacement), [this,now](Entry const& entry) {
                     return now>=entry.expires && (entry.negative || now-entry.expires>=stale_window_ms_);
                 });
-            min_evict_at_ = std::min(min_evict_at_, deadline);
+            push_expiry(deadline, slot, token.query);
         }
         pending_.erase_key_if(hash,
             [&](std::uint64_t q, Pending const& item) { return q<=token.query && same(item.key,key); },
@@ -292,11 +312,11 @@ namespace dns {
             Entry replacement{key,{},kind,now+duration,token.query};
             if (!detail::compact_key_storage(replacement.key)) return std::unexpected(CacheError::invalid_key);
             auto deadline = evict_deadline(replacement.expires, true, stale_window_ms_);
-            entries_.upsert(hash, [&](Entry const& entry) { return same(entry.key,key); },
+            auto slot = entries_.upsert(hash, [&](Entry const& entry) { return same(entry.key,key); },
                 std::move(replacement), [this,now](Entry const& entry) {
                     return now>=entry.expires && (entry.negative || now-entry.expires>=stale_window_ms_);
                 });
-            min_evict_at_ = std::min(min_evict_at_, deadline);
+            push_expiry(deadline, slot, token.query);
         }
         pending_.erase_key_if(hash,
             [&](std::uint64_t q, Pending const& item) { return q<=token.query && same(item.key,key); },
@@ -325,8 +345,7 @@ namespace dns {
         std::unique_lock lock(mutex_); now=ordered(now);
         if (initialized_ && now<now_) return std::unexpected(CacheError::time_reversed);
         if (generation_==std::numeric_limits<std::uint64_t>::max()) return std::unexpected(CacheError::generation_exhausted);
-        now_=now; initialized_=true; ++generation_; visible_generation_.store(generation_,std::memory_order_release); next_query_=0; entries_.clear(); pending_.clear(); refresh_count_=0;
-        min_evict_at_=std::numeric_limits<std::uint64_t>::max();
+        now_=now; initialized_=true; ++generation_; visible_generation_.store(generation_,std::memory_order_release); next_query_=0; entries_.clear(); expiry_heap_.clear(); pending_.clear(); refresh_count_=0;
         return {};
     }
 }

@@ -12,6 +12,7 @@ export namespace net::stream_datagrams {
         DirectSocketWait(DirectSocketWait const&) = delete;
         auto operator=(DirectSocketWait const&) -> DirectSocketWait& = delete;
         auto watch(std::array<int, 2>) noexcept -> void {}
+        auto watch_and_notify(std::array<int, 2>) noexcept -> void { notify(); }
         auto notify() const noexcept -> void { wake_.set(); }
         auto wait(bool brief) -> capy::task<bool> {
             using namespace std::chrono_literals;
