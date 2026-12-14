@@ -96,19 +96,22 @@ namespace relay::wg_detail {
             Endpoint peer{};
             Datagram bytes{};
         };
-        static constexpr std::size_t capacity = 16;
+        static constexpr std::size_t capacity = 64;
         net::UdpSocket physical_;
         std::optional<Endpoint> remote_;
         std::string const* network_namespace_ = nullptr;
         containers::BoundedRing<QueuedPacket, capacity> input_, output_;
         capy::async_event tx_;
+        capy::async_event* poll_wake_ = nullptr;
         bool closed_ = false;
 
     public:
         auto attach(Endpoint peer) noexcept -> void { remote_ = peer; }
+        auto set_poll_wake(capy::async_event* ev) noexcept -> void { poll_wake_ = ev; }
         auto native_handle() const noexcept -> int { return physical_.native_handle(); }
         auto set_network_namespace(std::string const& path) noexcept -> void { network_namespace_ = &path; }
         auto open() -> std::expected<void, Error> {
+            if (remote_) return {};
             return network_namespace_ ? physical_.open(false, *network_namespace_) : physical_.open();
         }
         auto bind(Endpoint local) -> std::expected<void, Error> {
@@ -144,6 +147,7 @@ namespace relay::wg_detail {
             input_.clear();
             output_.clear();
             tx_.set();
+            if (poll_wake_) poll_wake_->set();
         }
 
         template<class Socket>
@@ -154,9 +158,12 @@ namespace relay::wg_detail {
                 auto [ec, size] = co_await lower.recv_from(capy::mutable_buffer(bytes.data(), bytes.size()), source);
                 if (ec || closed_) break;
                 auto src = source.port() ? to_udp_endpoint(source) : (remote_ ? *remote_ : Endpoint{});
-                if (input_.size() < capacity)
+                if (input_.size() < capacity) {
                     input_.push_back(QueuedPacket{src, Datagram(bytes.begin(), bytes.begin() + size)});
+                    if (poll_wake_) poll_wake_->set();
+                }
             }
+            if (poll_wake_) poll_wake_->set();
             co_return capy::results<>{};
         }
 
@@ -169,12 +176,15 @@ namespace relay::wg_detail {
                     if (ec) break;
                     continue;
                 }
+                bool const was_full = output_.size() == capacity;
                 auto packet = std::move(output_.front());
                 output_.pop_front();
+                if (was_full && poll_wake_) poll_wake_->set();
                 auto dest = packet.peer.port ? to_io_endpoint(packet.peer) : default_peer;
                 auto [ec, size] = co_await lower.send_to(capy::const_buffer(packet.bytes.data(), packet.bytes.size()), dest);
                 if (ec || size != packet.bytes.size()) break;
             }
+            if (poll_wake_) poll_wake_->set();
             co_return capy::results<>{};
         }
     };

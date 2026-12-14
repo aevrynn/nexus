@@ -7,6 +7,7 @@ import crypto;
 import encoding.base64_key;
 import rulefile;
 import net.udp_socket;
+import net.udp_connect;
 import platform.ip_address;
 import platform.socket_options;
 import wireguard;
@@ -46,13 +47,8 @@ namespace relay {
             wireguard::AllowedPrefix out{static_cast<std::uint8_t>(ip->size == 4 ? 4 : 6), ip->bytes, static_cast<std::uint8_t>(bits)};
             return wireguard::valid_prefix(out) ? std::optional(out) : std::nullopt;
         }
+        using wg_detail::to_io_endpoint;
         using wg_detail::to_udp_endpoint;
-        struct SocketBinder {
-            platform::SocketBinding const& binding; Clock::time_point deadline;
-            auto operator()(int fd) const noexcept -> std::error_code {
-                return binding.configured() ? platform::apply_socket_binding(fd, binding, true, deadline) : std::error_code{};
-            }
-        };
 
         struct WgPeerConfig {
             std::string host; std::uint16_t port = 51820; wireguard::Key peer_public{};
@@ -88,8 +84,10 @@ namespace relay {
                 std::unique_ptr<WireGuardDetour> detour;
                 std::unique_ptr<PortHolder> port_holder;
                 WgPort* port = nullptr;
+                std::optional<io::udp_socket> direct_udp;
+                io::endpoint direct_peer{};
                 std::unique_ptr<wireguard::MultiPeerOutbound> multi;
-                net::UdpSocket multi_udp;
+                std::optional<io::udp_socket> multi_udp_v4, multi_udp_v6;
                 L3Mux mux;
                 endpoints::RawL3Callbacks raw_l3;
                 std::vector<std::string> resolved_outer_excludes;
@@ -97,39 +95,59 @@ namespace relay {
                 bool started = false, connecting = false, stopped = false, loop_active = false;
                 std::optional<wireguard::PeerHandle> peer;
                 std::stop_source stop_src;
-                capy::async_event ready_event;
+                capy::async_event ready_event, wake_event;
 
                 static auto send_ip(void* ctx, std::span<std::uint8_t const> pkt) -> bool {
                     auto* h = static_cast<Host*>(ctx);
                     if (h->stopped) return false;
-                    if (h->multi) return h->multi->enqueue_ip(pkt, Clock::now()).has_value();
-                    if (!h->port) return false;
-                    return h->port->enqueue_ip(pkt, Clock::now()).has_value();
+                    bool ok = false;
+                    if (h->multi) ok = h->multi->enqueue_ip(pkt, Clock::now()).has_value();
+                    else if (h->port) ok = h->port->enqueue_ip(pkt, Clock::now()).has_value();
+                    if (ok) h->wake_event.set();
+                    return ok;
                 }
 
                 Host(io::io_context& ctx, WgProfile const& p, platform::SocketBinding selected, TunnelFactory const* lower)
                     : context(ctx), profile(p), binding(std::move(selected)), via(lower), mux(p.l3, &Host::send_ip, this) {}
 
-                static auto poll_multi_loop(Host* h) -> capy::task<capy::results<>> {
+                static auto multi_rx_loop(Host* h, io::udp_socket* sock) -> capy::task<capy::results<>> {
+                    if (!sock) co_return capy::results<>{};
                     std::array<std::uint8_t, 4096> buf{};
                     while (!h->stopped && !h->stop_src.stop_requested() && h->multi) {
+                        io::endpoint src{};
+                        auto [ec, n] = co_await sock->recv_from(capy::mutable_buffer(buf.data(), buf.size()), src);
+                        if (ec || h->stopped || !h->multi) break;
+                        if (n > 0) {
+                            (void)h->multi->receive_udp(std::span(buf).first(n), to_udp_endpoint(src), Clock::now());
+                            h->wake_event.set();
+                        }
+                    }
+                    h->stop();
+                    co_return capy::results<>{};
+                }
+
+                static auto clamp_mux_wake(L3Mux const& mux, Clock::time_point now, std::uint64_t ms, Clock::time_point wake_at) noexcept -> Clock::time_point {
+                    if (auto mux_ms = mux.next_tick_ms(ms)) {
+                        auto mux_tp = now + std::chrono::milliseconds(*mux_ms > ms ? (*mux_ms - ms) : 1u);
+                        if (mux_tp < wake_at) return mux_tp;
+                    }
+                    return wake_at;
+                }
+
+                static auto multi_drive_loop(Host* h) -> capy::task<capy::results<>> {
+                    while (!h->stopped && !h->stop_src.stop_requested() && h->multi) {
+                        h->wake_event.clear();
                         auto now = Clock::now();
                         auto wall = std::chrono::system_clock::now();
                         bool moved = false;
-                        for (unsigned i = 0; i < 32; ++i) {
-                            auto r = h->multi_udp.receive(buf);
-                            if (!r) { h->stop(); co_return capy::results<>{}; }
-                            if (!*r) break;
-                            if ((*r)->valid) {
-                                (void)h->multi->receive_udp(std::span(buf).first((*r)->size), (*r)->source, now);
-                                moved = true;
-                            }
-                        }
                         auto out = h->multi->poll_tx(now, wall);
                         if (!out) { h->stop(); break; }
                         for (auto const& dg : *out) {
-                            (void)h->multi_udp.send(dg.destination, dg.bytes);
-                            moved = true;
+                            auto& sock = dg.destination.family == 6 ? h->multi_udp_v6 : h->multi_udp_v4;
+                            if (sock && sock->is_open()) {
+                                (void)co_await sock->send_to(capy::const_buffer(dg.bytes.data(), dg.bytes.size()), to_io_endpoint(dg.destination));
+                                moved = true;
+                            }
                         }
                         auto ms = now_ms();
                         while (auto pkt = h->multi->take_rx()) {
@@ -138,10 +156,13 @@ namespace relay {
                             moved = true;
                         }
                         h->mux.tick(ms);
-                        auto wait = moved ? std::chrono::milliseconds(1)
-                                          : (h->mux.active() ? std::chrono::milliseconds(2) : std::chrono::milliseconds(10));
-                        auto [ec] = co_await io::delay(wait);
-                        if (ec) break;
+                        if (h->stopped || h->stop_src.stop_requested()) break;
+                        if (moved || h->wake_event.is_set()) continue;
+                        auto base = Clock::now();
+                        auto wake_at = clamp_mux_wake(h->mux, base, ms,
+                            base + std::chrono::milliseconds(h->multi->stats().waking_peers > 0 ? 50 : 250));
+                        auto [ec] = co_await io::timeout(h->wake_event.wait(), wake_at);
+                        if (ec && ec != capy::cond::timeout) break;
                     }
                     h->stop();
                     co_return capy::results<>{};
@@ -149,6 +170,7 @@ namespace relay {
 
                 static auto poll_loop(Host* h) -> capy::task<capy::results<>> {
                     while (!h->stopped && !h->stop_src.stop_requested() && h->port) {
+                        h->wake_event.clear();
                         auto now = Clock::now();
                         auto wall = std::chrono::system_clock::now();
                         auto prog = h->port->poll(now, wall);
@@ -161,52 +183,58 @@ namespace relay {
                             moved = true;
                         }
                         h->mux.tick(ms);
-                        auto wait = moved ? std::chrono::milliseconds(1)
-                                          : (h->mux.active() ? std::chrono::milliseconds(2) : std::chrono::milliseconds(10));
-                        auto [ec] = co_await io::delay(wait);
-                        if (ec) break;
+                        if (h->stopped || h->stop_src.stop_requested()) break;
+                        if (moved || h->wake_event.is_set()) continue;
+                        auto wake_at = clamp_mux_wake(h->mux, now, ms, prog->next_poll);
+                        auto [ec] = wake_at == Clock::time_point::max()
+                            ? co_await h->wake_event.wait()
+                            : co_await io::timeout(h->wake_event.wait(), wake_at);
+                        if (ec && ec != capy::cond::timeout) break;
                     }
                     h->stop();
                     co_return capy::results<>{};
                 }
 
-                static auto detour_io(Host* h, bool read) -> capy::task<capy::results<>> {
+                static auto outer_io(Host* h, bool read) -> capy::task<capy::results<>> {
                     auto& outer = h->port->transport_socket();
-                    auto& lower = *h->detour;
-                    if (read) (void)co_await outer.read_from(lower.socket);
-                    else (void)co_await outer.write_to(lower.socket, lower.peer);
+                    if (h->detour) {
+                        auto& lower = *h->detour;
+                        if (read) (void)co_await outer.read_from(lower.socket);
+                        else (void)co_await outer.write_to(lower.socket, lower.peer);
+                    } else if (h->direct_udp) {
+                        if (read) (void)co_await outer.read_from(*h->direct_udp);
+                        else (void)co_await outer.write_to(*h->direct_udp, h->direct_peer);
+                    }
                     h->stop();
                     co_return capy::results<>{};
                 }
 
                 static auto run(std::shared_ptr<Host> h) -> capy::task<> {
                     struct Guard { Host& host; ~Guard() { host.loop_active = false; } } guard{*h};
-                    if (h->multi) (void)co_await poll_multi_loop(h.get());
-                    else if (h->detour) (void)co_await capy::when_all(poll_loop(h.get()), detour_io(h.get(), true), detour_io(h.get(), false));
-                    else (void)co_await poll_loop(h.get());
+                    if (h->multi) {
+                        (void)co_await capy::when_all(
+                            multi_drive_loop(h.get()),
+                            multi_rx_loop(h.get(), h->multi_udp_v4 ? &*h->multi_udp_v4 : nullptr),
+                            multi_rx_loop(h.get(), h->multi_udp_v6 ? &*h->multi_udp_v6 : nullptr));
+                    } else {
+                        (void)co_await capy::when_all(poll_loop(h.get()), outer_io(h.get(), true), outer_io(h.get(), false));
+                    }
                 }
 
                 auto start_multi(Session& s, DnsSlot& dns, Clock::time_point deadline) -> capy::task<bool> {
                     auto created = wireguard::MultiPeerOutbound::create(profile.private_key.view());
                     if (!created) co_return false;
                     multi = std::move(*created);
-                    net::UdpEndpoint local{6, {}, binding.udp_bind_port.value_or(0)};
-                    if (binding.inet4_bind_address && !binding.inet6_bind_address) {
-                        local.family = 4;
-                        std::ranges::copy(*binding.inet4_bind_address, local.address.begin());
-                    } else if (binding.inet6_bind_address) {
-                        local.address = *binding.inet6_bind_address;
-                    }
-                    if (!multi_udp.open(false, binding.network_namespace)) co_return false;
-                    if (binding.configured() && SocketBinder{binding, deadline}(multi_udp.native_handle())) co_return false;
-                    if (!multi_udp.bind(local)) co_return false;
-
                     auto now = Clock::now();
+                    std::optional<io::endpoint> sample_v4, sample_v6;
                     for (auto const& pc : profile.peers) {
                         auto eps = profile.bootstrap
                             ? co_await resolve_bootstrap_owned(s, context, dns, *profile.bootstrap, pc.host, pc.port, deadline)
                             : co_await resolve_local_owned(s, context, dns, pc.host, pc.port, deadline);
                         if (stopped || s.closed || Clock::now() >= deadline || !eps || eps->empty()) co_return false;
+                        auto const& ep = eps->front();
+                        if (ep.is_v6()) { if (!sample_v6) sample_v6 = ep; }
+                        else { if (!sample_v4) sample_v4 = ep; }
                         wireguard::OutboundPeerSpec spec{};
                         spec.peer_public = pc.peer_public;
                         if (pc.psk) {
@@ -214,7 +242,7 @@ namespace relay {
                             std::ranges::copy(pc.psk->view(), copy.writable().begin());
                             spec.psk.emplace(std::move(copy));
                         }
-                        spec.endpoint = to_udp_endpoint(eps->front());
+                        spec.endpoint = to_udp_endpoint(ep);
                         resolved_peers.push_back(spec.endpoint);
                         resolved_outer_excludes.push_back(raw_l3_detail::udp_host_cidr(spec.endpoint));
                         spec.allowed_ips = pc.allowed_ips; spec.mtu = profile.l3.mtu;
@@ -222,6 +250,15 @@ namespace relay {
                         spec.reserved = pc.reserved; spec.on_demand = profile.on_demand;
                         spec.idle_timeout = std::chrono::seconds(profile.idle_timeout_s);
                         if (!multi->add_peer(std::move(spec), now)) co_return false;
+                    }
+                    auto const* bptr = binding.configured() ? &binding : nullptr;
+                    if (sample_v4) {
+                        multi_udp_v4.emplace(context);
+                        if (net::prepare_udp_socket(*multi_udp_v4, *sample_v4, bptr, deadline)) co_return false;
+                    }
+                    if (sample_v6) {
+                        multi_udp_v6.emplace(context);
+                        if (net::prepare_udp_socket(*multi_udp_v6, *sample_v6, bptr, deadline)) co_return false;
                     }
                     co_return true;
                 }
@@ -243,8 +280,11 @@ namespace relay {
                         ~Fin() {
                             if (!h.started && !h.loop_active) {
                                 if (h.detour) h.detour->close();
+                                if (h.direct_udp) { h.direct_udp->close(); h.direct_udp.reset(); }
                                 if (h.multi) h.multi->close();
-                                h.multi_udp.close(); h.multi.reset();
+                                if (h.multi_udp_v4) { h.multi_udp_v4->close(); h.multi_udp_v4.reset(); }
+                                if (h.multi_udp_v6) { h.multi_udp_v6->close(); h.multi_udp_v6.reset(); }
+                                h.multi.reset();
                                 h.port = nullptr; h.port_holder.reset(); h.detour.reset();
                             }
                             h.connecting = false; h.ready_event.set();
@@ -271,23 +311,20 @@ namespace relay {
                         } else {
                             resolved_peers.push_back(target);
                             resolved_outer_excludes.push_back(raw_l3_detail::udp_host_cidr(target));
+                            direct_peer = ep;
+                            direct_udp.emplace(context);
+                            if (net::prepare_udp_socket(*direct_udp, ep, binding.configured() ? &binding : nullptr, deadline)) co_return false;
                         }
                         wireguard::PortOptions popts{};
                         popts.business_bytes = 2 * 1024 * 1024;
                         port_holder = std::make_unique<PortHolder>(profile.private_key.view(), popts, pc.reserved);
                         if (!port_holder->value) { port_holder.reset(); co_return false; }
                         port = &*port_holder->value;
-                        net::UdpEndpoint local{6, {}, binding.udp_bind_port.value_or(0)};
-                        if (target.family == 4 && binding.inet4_bind_address) {
-                            local.family = 4; std::ranges::copy(*binding.inet4_bind_address, local.address.begin());
-                        } else if (target.family == 6 && binding.inet6_bind_address) {
-                            local.address = *binding.inet6_bind_address;
-                        }
+                        net::UdpEndpoint local{target.family, {}, binding.udp_bind_port.value_or(0)};
                         auto now = Clock::now();
-                        if (detour) port->transport_socket().attach(target);
-                        else port->transport_socket().set_network_namespace(binding.network_namespace);
-                        auto opened = detour ? port->open(local, now) :
-                            port->open(local, now, Clock::time_point::max(), SocketBinder{binding, deadline});
+                        port->transport_socket().attach(target);
+                        port->transport_socket().set_poll_wake(&wake_event);
+                        auto opened = port->open(local, now);
                         if (!opened || Clock::now() >= deadline) co_return false;
                         wireguard::EndpointConfig ec{};
                         ec.peer_public = pc.peer_public;
@@ -319,8 +356,9 @@ namespace relay {
 
                 auto stop() noexcept -> void {
                     if (stopped) return;
-                    stopped = true; stop_src.request_stop(); ready_event.set(); mux.reset_flows();
-                    if (detour) detour->close(); if (port) port->stop(); if (multi) multi->close(); multi_udp.close();
+                    stopped = true; stop_src.request_stop(); ready_event.set(); wake_event.set(); mux.reset_flows();
+                    if (detour) detour->close(); if (port) port->stop(); if (direct_udp) direct_udp->close();
+                    if (multi) multi->close(); if (multi_udp_v4) multi_udp_v4->close(); if (multi_udp_v6) multi_udp_v6->close();
                 }
             };
 

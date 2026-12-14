@@ -36,7 +36,8 @@ export namespace cli::tailscale_endpoint {
         auto failure() noexcept -> void { hub_.mark_failed(); }
         auto withdraw() noexcept -> void { hub_.withdraw(); }
 
-        auto bind_worker() -> std::optional<relay::MeshWorkerBinding> {
+        auto bind_worker(void (*wake_fn)(void*) noexcept = nullptr, void* wake_ctx = nullptr)
+            -> std::optional<relay::MeshWorkerBinding> {
             std::size_t chosen = 0;
             {
                 std::lock_guard lock(slot_mutex_);
@@ -49,7 +50,7 @@ export namespace cli::tailscale_endpoint {
                     slot_used_.push_back(true);
                 }
             }
-            if (!hub_.register_worker(chosen)) {
+            if (!hub_.register_worker(chosen, wake_fn, wake_ctx)) {
                 std::lock_guard lock(slot_mutex_);
                 slot_used_[chosen] = false;
                 return std::nullopt;
@@ -100,7 +101,8 @@ export namespace cli::tailscale_endpoint {
         }) {}
         auto network() const -> std::optional<Network> { return link_.network(); }
         auto failed() const noexcept -> bool { return link_.failed(); }
-        auto bind_worker() -> std::optional<relay::MeshWorkerBinding> { return link_.bind_worker(); }
+        auto bind_worker(void (*wake_fn)(void*) noexcept = nullptr, void* wake_ctx = nullptr)
+            -> std::optional<relay::MeshWorkerBinding> { return link_.bind_worker(wake_fn, wake_ctx); }
         auto unbind_worker(std::size_t worker_id) noexcept -> void { link_.unbind_worker(worker_id); }
         auto send(std::size_t worker_id, std::uint64_t generation, std::span<std::uint8_t const> packet) -> bool {
             return link_.send(worker_id, generation, packet);
@@ -119,7 +121,8 @@ export namespace cli::tailscale_endpoint {
             : target_(std::move(target)), alias_reg_(std::move(alias_reg)) {}
         auto network() const -> std::optional<Network> { return target_->network(); }
         auto failed() const noexcept -> bool { return target_->failed(); }
-        auto bind_worker() -> std::optional<relay::MeshWorkerBinding> { return target_->bind_worker(); }
+        auto bind_worker(void (*wake_fn)(void*) noexcept = nullptr, void* wake_ctx = nullptr)
+            -> std::optional<relay::MeshWorkerBinding> { return target_->bind_worker(wake_fn, wake_ctx); }
         auto unbind_worker(std::size_t worker_id) noexcept -> void { target_->unbind_worker(worker_id); }
         auto send(std::size_t worker_id, std::uint64_t generation, std::span<std::uint8_t const> packet) -> bool {
             return target_->send(worker_id, generation, packet);

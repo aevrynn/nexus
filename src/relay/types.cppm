@@ -111,7 +111,7 @@ export namespace relay {
     struct MeshLinkFacade : pro::facade_builder
         ::add_convention<MeshLinkNetwork, std::optional<MeshNetwork>() const>
         ::add_convention<MeshLinkFailed, bool() const noexcept>
-        ::add_convention<MeshLinkBindWorker, std::optional<MeshWorkerBinding>()>
+        ::add_convention<MeshLinkBindWorker, std::optional<MeshWorkerBinding>(void (*)(void*) noexcept, void*)>
         ::add_convention<MeshLinkUnbindWorker, void(std::size_t) noexcept>
         ::add_convention<MeshLinkSend, bool(std::size_t, std::uint64_t, std::span<std::uint8_t const>)>
         ::add_convention<MeshLinkReceive, std::optional<std::vector<std::uint8_t>>(std::size_t, std::uint64_t)>

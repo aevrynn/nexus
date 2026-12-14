@@ -243,12 +243,21 @@ export namespace tailscale {
             port_owner_ctx_ = ctx;
         }
 
-        auto mark_failed() noexcept -> void { failed_.store(true, std::memory_order_release); }
+        auto wake_all_workers_locked() noexcept -> void {
+            for (auto& w : workers_) if (w.registered && w.wake_fn) w.wake_fn(w.wake_ctx);
+        }
+
+        auto mark_failed() noexcept -> void {
+            std::lock_guard lock(mutex_);
+            failed_.store(true, std::memory_order_release);
+            wake_all_workers_locked();
+        }
         [[nodiscard]] auto failed() const noexcept -> bool { return failed_.load(std::memory_order_acquire); }
 
         auto update_network(std::optional<Network> const& device_net) -> void {
             std::lock_guard lock(mutex_);
             if (!device_net || device_generation_ != device_net->revision) {
+                bool const had_net = network_.has_value();
                 outbound_.clear();
                 flow_owner_.clear();
                 flow_order_.clear();
@@ -259,6 +268,7 @@ export namespace tailscale {
                     device_generation_ = device_net->revision;
                     network_.emplace(Network{device_net->ipv4, device_net->ipv6, ++revision_});
                 }
+                if (had_net || network_.has_value()) wake_all_workers_locked();
             }
         }
 
@@ -270,6 +280,7 @@ export namespace tailscale {
             flow_owner_.clear();
             flow_order_.clear();
             for (auto& w : workers_) w.inbound.clear();
+            wake_all_workers_locked();
         }
 
         [[nodiscard]] auto network() const -> std::optional<Network> {

@@ -18,25 +18,43 @@ namespace relay {
             MeshLink link;
             io::io_context& context;
             std::uint16_t mtu;
+            std::shared_ptr<capy::BoundWake<io::io_context>> wake = std::make_shared<capy::BoundWake<io::io_context>>();
+            capy::async_event ready_event;
             std::optional<MeshWorkerBinding> binding;
             std::optional<std::uint64_t> revision;
+            std::optional<std::uint64_t> armed_ms;
             L3Mux mux;
-            bool stopped=false, active=false;
+            bool stopped=false, active=false, in_drive=false;
             std::stop_source stop_source;
 
+            static auto on_mesh_wake(void* ctx) noexcept -> void {
+                (void)static_cast<capy::BoundWake<io::io_context>*>(ctx)->notify();
+            }
+
             MeshHost(MeshLink value, io::io_context& io, std::uint16_t limit)
-                : link(std::move(value)), context(io), mtu(limit), binding(link->bind_worker()),
+                : link(std::move(value)), context(io), mtu(limit),
                   mux({false,{},false,{},mtu},
                     [](void* raw, std::span<std::uint8_t const> packet) {
                         auto& self=*static_cast<MeshHost*>(raw);
-                        return self.binding && self.revision && !self.stopped &&
-                            self.link->send(self.binding->worker_id,*self.revision,packet);
+                        if (!self.binding || !self.revision || self.stopped ||
+                            !self.link->send(self.binding->worker_id,*self.revision,packet)) return false;
+                        if (!self.in_drive) {
+                            auto now = now_ms();
+                            if (auto next = self.mux.next_tick_ms(now); next && (!self.armed_ms || *next < *self.armed_ms)) {
+                                self.armed_ms = next;
+                                self.wake->event().set();
+                            }
+                        }
+                        return true;
                     },this) {
+                wake->attach(context);
+                binding = link->bind_worker(&MeshHost::on_mesh_wake, wake.get());
                 if (binding) { mux.set_port_range(binding->port_begin, binding->port_end); mux.set_port_pool(binding->port_pool, binding->worker_id); }
-                else stopped = true;
+                else { wake->close(); stopped = true; }
             }
             ~MeshHost() {
                 if (binding && link) { link->unbind_worker(binding->worker_id); binding.reset(); }
+                wake->close();
             }
 
             [[nodiscard]] auto usable() const noexcept -> bool { return !stopped && binding.has_value(); }
@@ -46,6 +64,9 @@ namespace relay {
                 mux.reset_flows();
                 revision.reset();
                 if (binding && link) { link->unbind_worker(binding->worker_id); binding.reset(); }
+                wake->event().set();
+                ready_event.set();
+                wake->close();
             }
             auto refresh() -> void {
                 auto next=link->network();
@@ -62,18 +83,33 @@ namespace relay {
             }
             static auto drive(std::shared_ptr<MeshHost> self) -> capy::task<> {
                 while(!self->stopped && !self->link->failed()) {
+                    self->in_drive = true;
+                    self->wake->event().clear();
                     self->refresh();
+                    if (self->revision) self->ready_event.set();
                     auto now=now_ms();
+                    std::size_t drained = 0;
                     if(self->binding && self->revision) {
-                        for(unsigned i=0;i<32;++i) {
+                        for(; drained<32; ++drained) {
                             auto packet=self->link->receive(self->binding->worker_id,*self->revision);
                             if(!packet)break;
                             self->mux.on_ip_packet(*packet,now);
                         }
                         self->mux.tick(now);
                     }
-                    auto [error]=co_await io::delay(std::chrono::milliseconds(3));
-                    if(error)break;
+                    if (drained == 32) { self->in_drive = false; continue; }
+                    auto next_ms = self->mux.next_tick_ms(now);
+                    self->armed_ms = next_ms;
+                    self->in_drive = false;
+                    if (self->stopped || self->link->failed()) break;
+                    if (next_ms) {
+                        auto const wait_ms = *next_ms > now ? (*next_ms - now) : 1u;
+                        auto [error]=co_await io::timeout(self->wake->event().wait(), Clock::now() + std::chrono::milliseconds(wait_ms));
+                        if(error && error != capy::cond::timeout)break;
+                    } else {
+                        auto [error]=co_await self->wake->event().wait();
+                        if(error)break;
+                    }
                 }
                 self->stop();
                 self->active=false;
@@ -90,7 +126,9 @@ namespace relay {
                 while(!stopped && !session.closed && !link->failed() && Clock::now()<deadline) {
                     refresh();
                     if(revision)co_return true;
-                    auto [error]=co_await io::delay(std::chrono::milliseconds(10));
+                    ready_event.clear();
+                    if (revision || stopped || link->failed()) continue;
+                    auto [error]=co_await io::timeout(ready_event.wait(), deadline);
                     if(error)break;
                 }
                 co_return false;
