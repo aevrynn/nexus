@@ -6,6 +6,7 @@ import shadowsocks.key;
 import shadowsocks.request;
 import shadowsocks.response;
 import shadowsocks.frame;
+import platform.byte_pool;
 import platform.socket_fast_io;
 import platform.socket_options;
 import platform.wall_clock;
@@ -164,52 +165,7 @@ export namespace shadowsocks::detail {
         guard.done=true; co_return StartedResponse{std::move(decoded->cipher),std::move(decoded->payload),std::move(unread)};
     }
 
-    class PooledBuffer128K {
-        static constexpr std::size_t kMaxCached = NEXUS_SS2022_POOL_CAP;
-        struct Pool {
-            std::vector<std::unique_ptr<std::uint8_t[]>> free;
-            static auto reclaim(void* p) noexcept -> void { static_cast<Pool*>(p)->free.clear(); }
-            Pool() { free.reserve(kMaxCached); platform::register_thread_reclaim_hook(&reclaim, this); }
-            ~Pool() { platform::unregister_thread_reclaim_hook(&reclaim, this); }
-        };
-        static auto local_pool() noexcept -> Pool& {
-            thread_local Pool pool;
-            return pool;
-        }
-        std::unique_ptr<std::uint8_t[]> ptr_;
-    public:
-        static constexpr std::size_t size = NEXUS_SS2022_POOL_BUF_BYTES;
-        PooledBuffer128K() noexcept = default;
-        ~PooledBuffer128K() { reset(); }
-        PooledBuffer128K(PooledBuffer128K const&) = delete;
-        auto operator=(PooledBuffer128K const&) -> PooledBuffer128K& = delete;
-        PooledBuffer128K(PooledBuffer128K&& o) noexcept : ptr_(std::move(o.ptr_)) {}
-        auto operator=(PooledBuffer128K&& o) noexcept -> PooledBuffer128K& {
-            if (this != &o) { reset(); ptr_ = std::move(o.ptr_); }
-            return *this;
-        }
-        auto acquire() noexcept -> bool {
-            if (ptr_) return true;
-            auto& free = local_pool().free;
-            if (!free.empty()) {
-                ptr_ = std::move(free.back());
-                free.pop_back();
-                return true;
-            }
-            ptr_.reset(new (std::nothrow) std::uint8_t[size]);
-            return ptr_ != nullptr;
-        }
-        auto reset() noexcept -> void {
-            if (!ptr_) return;
-            auto& free = local_pool().free;
-            if (free.size() < kMaxCached) {
-                try { free.push_back(std::move(ptr_)); return; } catch (...) {}
-            }
-            ptr_.reset();
-        }
-        [[nodiscard]] auto get() const noexcept -> std::uint8_t* { return ptr_.get(); }
-        [[nodiscard]] explicit operator bool() const noexcept { return ptr_ != nullptr; }
-    };
+    using PooledBuffer128K = platform::ThreadLocalBytePool<NEXUS_SS2022_POOL_BUF_BYTES, NEXUS_SS2022_POOL_CAP>;
 
     enum class ReadError { state, timeout, transport, truncated, authentication };
     // Single reader on one executor. The socket and this object outlive any pending read.

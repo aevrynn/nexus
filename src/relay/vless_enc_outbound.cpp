@@ -32,13 +32,11 @@ namespace relay {
         using Mode = tls::detail::TransportMode;
         using Socket = net::UnifiedStreamSocket;
         using vless_out_detail::domain_request;
+        using vless_out_detail::endpoint_request;
         using vless_out_detail::fixed_request;
         using vless_out_detail::packet_format;
         using OwnedEncProfile = vless_out_detail::OwnedVlessProfile;
         using EncDetourStream = vless_out_detail::DetourStreamAdapter;
-        inline auto enc_domain_request(Profile const& p, std::string_view d, std::uint16_t port) { return domain_request(p, d, port); }
-        inline auto enc_fixed_request(Profile const& p, net::ProxyAddress const& peer) { return fixed_request(p, peer); }
-        inline auto enc_packet_format(Profile const& p) noexcept { return packet_format(p); }
 
         struct EncLower {
             net::SocketByteStream<Socket>* raw = nullptr;
@@ -73,6 +71,10 @@ namespace relay {
             using Client = vless::detail::TcpClient<Socket, false, EncStream&>;
             using Relay = vless::detail::DuplexRelay<io::tcp_socket, Socket, EncStream&>;
 
+            template<class T, class N, class R>
+            friend auto vless_out_detail::dial_vless_transport(T&, bool, Clock::time_point, N&&, R&&)
+                -> capy::task<TunnelConnectResult>;
+
             Session& session_;
             io::io_context& context_;
             Profile const& profile_;
@@ -98,29 +100,6 @@ namespace relay {
             std::unique_ptr<Relay> relay_;
             std::stop_source stop_;
 
-            auto make_handshake(Clock::time_point deadline, quic::EchConfig const* ech = nullptr)
-                -> std::expected<tls::ClientHandshakeIo, TunnelConnectResult> {
-                auto deadline_ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline.time_since_epoch()).count();
-                auto now = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
-                auto seconds = platform::calibrated_wall_seconds();
-                if (now < 0 || seconds < 0) return std::unexpected(TunnelConnectResult::failed);
-                if (deadline_ms <= now) return std::unexpected(TunnelConnectResult::timeout);
-                auto hs = profile_.handshake(static_cast<std::uint64_t>(now), static_cast<std::uint64_t>(deadline_ms), seconds, {}, ech);
-                if (!hs) return std::unexpected(mode_ == Mode::layered ? TunnelConnectResult::failed : TunnelConnectResult::retryable);
-                return std::move(*hs);
-            }
-
-            template<class Underlying>
-            auto bind_transport(Underlying& underlying) -> void {
-                if (auto fm = profile_.finalmask_tcp(); !fm.empty()) {
-                    inner_socket_.bind(underlying);
-                    tcp_mask_ = std::make_unique<net::finalmask::TcpMaskStream<Socket>>(inner_socket_, fm);
-                    socket_.bind(*tcp_mask_);
-                } else {
-                    socket_.bind(underlying);
-                }
-            }
-
             auto reset_attempt() noexcept -> void {
                 relay_.reset(); client_.reset(); enc_stream_.reset(); enc_lower_ = {};
                 tls_stream_.reset(); raw_stream_.reset(); owner_.reset(); socket_.reset(); tcp_mask_.reset(); inner_socket_.reset(); tcp_.reset(); fast_.reset();
@@ -128,7 +107,7 @@ namespace relay {
 
             auto negotiate_layers(Clock::time_point deadline, quic::EchConfig const* ech_ptr) -> capy::task<TunnelConnectResult> {
                 if (profile_.has_tls) {
-                    auto hs = make_handshake(deadline, ech_ptr);
+                    auto hs = vless_out_detail::make_vless_handshake(profile_, mode_, deadline, ech_ptr);
                     if (!hs) co_return hs.error();
                     owner_ = std::make_unique<tls::detail::ClientConnection<Socket>>(socket_, std::move(*hs));
                     auto connected = co_await owner_->start();
@@ -162,87 +141,9 @@ namespace relay {
             }
 
             auto connect_transport(Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
-                std::optional<quic::EchConfig> ech;
-                if (profile_.has_tls && ech_) {
-                    auto resolved_ech = co_await ech_->resolve(session_, context_, ech_dns_, bootstrap_, profile_.port, deadline, quic_ech::Transport::tcp);
-                    if (stop_.stop_requested() || session_.closed) co_return TunnelConnectResult::failed;
-                    if (!resolved_ech) co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
-                    ech = std::move(*resolved_ech);
-                }
-                auto const* ech_ptr = ech ? &*ech : nullptr;
-                if (mode_ == Mode::layered) {
-                    if (!lower_.tunnel && !lower_.factory) co_return TunnelConnectResult::failed;
-                    bind_transport(lower_stream_);
-                    LowerConnector::Candidates candidates;
-                    for (;;) {
-                        if (lower_.factory) {
-                            auto connected = co_await lower_.connect(session_, deadline, candidates);
-                            if (connected != TunnelConnectResult::connected) co_return connected;
-                        }
-                        auto res = co_await negotiate_layers(deadline, ech_ptr);
-                        if (res == TunnelConnectResult::connected) co_return res;
-                        auto timed_out = res == TunnelConnectResult::timeout || Clock::now() >= deadline;
-                        enc_stream_.reset(); enc_lower_ = {}; tls_stream_.reset(); raw_stream_.reset(); owner_.reset();
-                        if (timed_out) co_return TunnelConnectResult::timeout;
-                        if (!lower_.retry()) co_return TunnelConnectResult::failed;
-                    }
-                }
-                std::optional<std::vector<io::endpoint>> resolved;
-                std::span<io::endpoint const> candidates;
-                std::array<io::endpoint, 1> static_arr{};
-                if (static_endpoint_ && !bootstrap_) {
-                    if (mode_ == Mode::fast_open) { resolved.emplace(1, *static_endpoint_); candidates = *resolved; }
-                    else { static_arr[0] = *static_endpoint_; candidates = static_arr; }
-                } else {
-                    resolved = bootstrap_
-                        ? co_await resolve_bootstrap_owned(session_, context_, local_dns_, *bootstrap_, profile_.host, profile_.port, deadline)
-                        : co_await resolve_local_owned(session_, context_, local_dns_, profile_.host, profile_.port, deadline);
-                    if (stop_.stop_requested() || session_.closed) co_return TunnelConnectResult::failed;
-                    if (!resolved || resolved->empty() || resolved->size() > 64)
-                        co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::retryable;
-                    candidates = *resolved;
-                }
-                if (mode_ == Mode::fast_open) {
-                    fast_ = std::make_unique<net::FastOpenStream>(context_, std::move(*resolved), deadline, tcp_options_);
-                    bind_transport(*fast_);
-                    auto res = co_await negotiate_layers(deadline, ech_ptr);
-                    co_return res == TunnelConnectResult::connected ? res
-                        : (res == TunnelConnectResult::timeout || Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed);
-                }
-                for (auto const& endpoint : candidates) {
-                    if (stop_.stop_requested() || session_.closed) co_return TunnelConnectResult::failed;
-                    if (!valid_destination(endpoint)) continue;
-                    tcp_.emplace(context_);
-                    bool prep_failed = false; std::error_code error;
-                    if (tcp_options_.binding.network) {
-                        auto cand = net::connect_tcp_candidates(*tcp_, std::array{endpoint},
-                            [](auto const&, auto const&) { return true; }, tcp_options_, prep_failed, deadline);
-                        auto [res, sel] = co_await corosio::timeout(std::move(cand), deadline);
-                        (void)sel; error = res;
-                    } else {
-                        if (tcp_options_.configured() && net::prepare_tcp_socket(*tcp_, endpoint, tcp_options_, deadline)) {
-                            tcp_.reset(); co_return TunnelConnectResult::failed;
-                        }
-                        auto [res] = co_await corosio::timeout(tcp_->connect(endpoint), deadline);
-                        error = res;
-                    }
-                    if (stop_.stop_requested() || session_.closed) { reset_attempt(); co_return TunnelConnectResult::failed; }
-                    if (error || Clock::now() >= deadline) {
-                        bool timed_out = capy::is_timeout(error) || Clock::now() >= deadline;
-                        reset_attempt();
-                        if (prep_failed) co_return TunnelConnectResult::failed;
-                        if (timed_out) co_return TunnelConnectResult::timeout;
-                        continue;
-                    }
-                    platform::tune_tcp_low_latency(tcp_->native_handle());
-                    bind_transport(*tcp_);
-                    auto res = co_await negotiate_layers(deadline, ech_ptr);
-                    if (res == TunnelConnectResult::connected) co_return res;
-                    reset_attempt();
-                    if (res == TunnelConnectResult::timeout || Clock::now() >= deadline) co_return TunnelConnectResult::timeout;
-                    if (res == TunnelConnectResult::failed) co_return TunnelConnectResult::failed;
-                }
-                co_return TunnelConnectResult::retryable;
+                co_return co_await vless_out_detail::dial_vless_transport(*this, profile_.has_tls, deadline,
+                    [this](Clock::time_point dl, quic::EchConfig const* ech) { return negotiate_layers(dl, ech); },
+                    [this]() noexcept { enc_stream_.reset(); enc_lower_ = {}; tls_stream_.reset(); raw_stream_.reset(); owner_.reset(); });
             }
 
             auto start(io::endpoint destination, bool mux, Clock::time_point deadline,
@@ -254,12 +155,8 @@ namespace relay {
                 auto ready = co_await connect_transport(deadline);
                 if (stop_.stop_requested() || session_.closed) co_return TunnelConnectResult::failed;
                 if (ready != TunnelConnectResult::connected || !enc_stream_) co_return ready;
-                vless::TcpRequest request; request.user = profile_.user;
-                if (!mux && !fixed) {
-                    request.port = destination.port(); auto address = destination.address();
-                    if (address.is_v4()) { request.kind = vless::AddressKind::ipv4; auto bytes = address.to_v4().to_bytes(); request.address.assign(bytes.begin(), bytes.end()); }
-                    else { request.kind = vless::AddressKind::ipv6; auto bytes = address.to_v6().to_bytes(); request.address.assign(bytes.begin(), bytes.end()); }
-                }
+                auto request = (!mux && !fixed) ? endpoint_request(profile_, destination)
+                                                : vless::TcpRequest{.user = profile_.user};
                 client_ = std::make_unique<Client>(*enc_stream_);
                 auto sent = mux && !fixed ? co_await client_->start_datagrams(profile_.user, profile_.packetaddr, deadline)
                                           : co_await client_->start(fixed ? *fixed : request, deadline);
@@ -301,16 +198,16 @@ namespace relay {
                 co_return co_await capy::run(stop_.get_token())(start(destination, false, deadline));
             }
             auto connect_domain(std::string_view domain, std::uint16_t port, Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
-                co_return co_await capy::run(stop_.get_token())(start({}, false, deadline, enc_domain_request(profile_, domain, port)));
+                co_return co_await capy::run(stop_.get_token())(start({}, false, deadline, domain_request(profile_, domain, port)));
             }
-            auto packet_transport() const noexcept -> net::PacketTransport { return enc_packet_format(profile_); }
+            auto packet_transport() const noexcept -> net::PacketTransport { return packet_format(profile_); }
             auto connect_packets(Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
                 if (profile_.fixed_udp) co_return TunnelConnectResult::failed;
                 co_return co_await capy::run(stop_.get_token())(start({}, true, deadline));
             }
             auto connect_packets(net::ProxyAddress const& peer, Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
                 if (!profile_.fixed_udp) co_return co_await connect_packets(deadline);
-                auto request = enc_fixed_request(profile_, peer);
+                auto request = fixed_request(profile_, peer);
                 if (!request) co_return TunnelConnectResult::failed;
                 co_return co_await capy::run(stop_.get_token())(start({}, true, deadline, std::move(request)));
             }

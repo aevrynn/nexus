@@ -62,8 +62,9 @@ openvpn = { implies = ["l3-tunnel", "protocols/openvpn", "protocols/packet-strea
 openconnect = { implies = ["l3-tunnel", "protocols/openconnect"], defines = ["NEXUS_ENABLE_OPENCONNECT"], sources = ["endpoints/vpn_dns_registry.cppm", "endpoints/openconnect_otp.cppm", "endpoints/openconnect_dtls.cppm", "endpoints/openconnect_helpers.cppm", "endpoints/openconnect_outbound.cpp"] }
 host-dns = { sources = ["endpoints/host_dns_types.cppm", "endpoints/resolved_dns.cppm"] }
 ssh = { implies = ["protocols/ssh"], defines = ["NEXUS_ENABLE_SSH"], sources = ["ssh.cpp"] }
+quic-retry-inbound = { implies = ["net-core/quic-retry", "net-core/quic-tls-server"], sources = ["quic_retry_inbound.cppm"] }
 naive-outbound = { implies = ["quic-ech", "protocols/naive-client"], defines = ["NEXUS_ENABLE_NAIVE"], sources = ["naive_outbound_common.cppm", "naive_outbound_h3.cppm", "naive_outbound_h2.cppm", "naive.cpp"] }
-naive = { implies = ["naive-outbound", "protocols/naive"], sources = ["naive_inbound_helpers.cppm", "http_modern_h1.cppm", "modern_h3_connect_udp.cppm", "modern_h3_inbound.cppm", "naive_inbound.cpp", "http_modern_inbound.cpp"] }
+naive = { implies = ["naive-outbound", "quic-retry-inbound", "protocols/naive"], sources = ["naive_inbound_helpers.cppm", "http_modern_h1.cppm", "modern_h3_connect_udp.cppm", "modern_h3_inbound.cppm", "naive_inbound.cpp", "http_modern_inbound.cpp"] }
 mesh-outbound = { implies = ["l3-tunnel", "protocols/wireguard"], sources = ["endpoints/mesh_outbound.cpp"] }
 dns-response = { implies = ["dns-group-core/dns-response", "app-config/dns-response"], defines = ["NEXUS_DNS_RESPONSE"], sources = ["dns_response_transport.cpp", "dns_response_program.cpp"] }
 tproxy-udp = { implies = ["protocols/stream-datagrams"], defines = ["NEXUS_TPROXY_UDP"], sources = ["tproxy_reply_cache.cppm", "tproxy_reply_cache_linux.cpp", "tproxy_udp_linux.cpp", "tproxy_udp_stub.cpp"] }
@@ -76,8 +77,8 @@ vless-outbound = { implies = ["quic-ech", "net-core/finalmask", "protocols/vless
 vless = { implies = ["vless-outbound", "mux-inbound", "protocols/vless"], sources = ["reality_tcp_server.cppm", "vless_inbound.cpp", "vless_enc_inbound.cpp", "vless_mux.cppm"] }
 grpc-vless-outbound = { implies = ["vless-outbound", "grpc-pool", "net-core/grpc-tls"], defines = ["NEXUS_ENABLE_GRPC_VLESS"], sources = ["grpc_vless.cpp"] }
 grpc-vless = { implies = ["grpc-vless-outbound", "vless"], sources = ["grpc_vless_inbound.cpp"] }
-xhttp-vless-outbound = { implies = ["vless-outbound", "net-core/http2-client", "net-core/http3-client-profile", "net-core/http3-datagram", "net-core/quic-shared-port", "net-core/quic-native-memory"], defines = ["NEXUS_ENABLE_XHTTP_VLESS"], sources = ["xhttp_http1.cppm", "xhttp_http3_streams.cppm", "xhttp_http3_channel.cppm", "xhttp_http1_dial.cppm", "xhttp_http1_client.cppm", "xhttp_http2_client.cppm", "xhttp_http3_client.cppm", "xhttp_carrier.cppm", "xhttp_http2_pool.cppm", "xhttp_stream_client.cppm", "xhttp_vless.cpp"] }
-xhttp-vless = { implies = ["xhttp-vless-outbound", "vless", "net-core/http2-server", "net-core/quic-tls-server", "net-core/quic-retry"], sources = ["xhttp_inbound_types.cppm", "xhttp_http1_ingress.cppm", "xhttp_http2_server.cppm", "xhttp_http3_server.cppm", "xhttp_http3_listener.cppm", "xhttp_vless_inbound.cpp"] }
+xhttp-vless-outbound = { implies = ["vless-outbound", "net-core/http2-client", "net-core/http3-client-profile", "net-core/http3-datagram", "net-core/http3-stream-table", "net-core/quic-shared-port", "net-core/quic-native-memory"], defines = ["NEXUS_ENABLE_XHTTP_VLESS"], sources = ["xhttp_http1.cppm", "xhttp_http3_streams.cppm", "xhttp_http3_channel.cppm", "xhttp_http1_dial.cppm", "xhttp_http1_client.cppm", "xhttp_http2_client.cppm", "xhttp_http3_client.cppm", "xhttp_carrier.cppm", "xhttp_http2_pool.cppm", "xhttp_stream_client.cppm", "xhttp_vless.cpp"] }
+xhttp-vless = { implies = ["xhttp-vless-outbound", "vless", "quic-retry-inbound", "net-core/http2-server", "net-core/quic-tls-server", "net-core/quic-retry"], sources = ["xhttp_inbound_types.cppm", "xhttp_http1_ingress.cppm", "xhttp_http2_server.cppm", "xhttp_http3_server.cppm", "xhttp_http3_listener.cppm", "xhttp_vless_inbound.cpp"] }
 trojan-outbound = { implies = ["quic-ech", "transport-helpers", "grpc-pool", "protocols/trojan"], defines = ["NEXUS_ENABLE_TROJAN"], sources = ["trojan_grpc.cppm", "trojan.cpp"] }
 trojan = { implies = ["trojan-outbound", "mux-inbound"], sources = ["trojan_inbound_common.cppm", "trojan_inbound_common.cpp", "trojan_inbound_grpc.cpp", "trojan_fallback.cppm", "trojan_inbound.cpp"] }
 anytls-outbound = { implies = ["quic-ech", "transport-helpers", "grpc-pool", "protocols/anytls"], defines = ["NEXUS_ENABLE_ANYTLS"], sources = ["anytls_grpc.cppm", "anytls.cpp"] }
@@ -95,8 +96,6 @@ tun = { path = "../net/tun", default-features = false }
 tun = { path = "../net/tun", features = ["network"] }
 
 [build]
-defines = ["BOOST_CAPY_NO_LIB", "BOOST_CAPY_STATIC_LINK",
-           "BOOST_COROSIO_NO_LIB", "BOOST_COROSIO_STATIC_LINK"]
 sources = [
     "dns_backend_group.cppm", "dns_routing.cppm", "dns_state.cppm",
     "session_quota.cppm", "principal_limits.cppm", "stream_relay.cppm",

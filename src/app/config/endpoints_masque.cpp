@@ -9,13 +9,16 @@ namespace config {
     using namespace config::kdl;
     auto dns_ipv4(std::string_view) -> std::optional<std::array<std::uint8_t, 4>>;
     auto dns_ipv6(std::string_view) -> std::optional<std::array<std::uint8_t, 16>>;
-    auto parse_tcp_dial_option(g::KdlNode const&, TcpSocketOptions&) -> std::expected<bool, std::string>;
-    auto parse_quic_ech_field(g::KdlNode const&, QuicEchOptions&) -> bool;
+    auto parse_quic_tls_block(Node const&, std::string&, std::string&, TlsKeyExchange&, TlsFingerprint&,
+        QuicEchOptions&, std::vector<std::array<std::uint8_t, 32>>&, std::vector<std::string>&,
+        std::string_view, std::vector<std::uint8_t>* = nullptr, bool = true) -> std::expected<void, std::string>;
     auto parse_shared_inbound_tls_field(g::KdlNode const&, std::string&, std::string&,
         std::vector<std::string>&, bool&, bool&) -> std::expected<bool, std::string>;
     auto valid_ep_cidr(std::string_view, bool = false, bool = true) -> bool;
     auto parse_endpoint_l3_field(Node const&, EndpointL3Options&, std::uint16_t&, std::uint16_t = 68, std::uint16_t = 65535)
         -> std::expected<bool, std::string>;
+    auto parse_endpoint_dial_field(Node const&, std::optional<std::string>&, std::optional<std::string>&,
+        TcpSocketOptions&, std::string_view) -> std::expected<void, std::string>;
 
     namespace {
         auto valid_header_name(std::string_view s) noexcept -> bool {
@@ -121,50 +124,10 @@ namespace config {
                     return std::unexpected(ok.error());
                 cred = true;
             } else if (c.name == "tls") {
-                if (tls_s || c.tag || !c.arguments.empty() || !c.properties.empty())
-                    return error("invalid MASQUE client tls");
-                bool sni = false, ca = false, verify = false, kx_s = false, fp_s = false, rpk = false;
-                for (auto const& tc : c.children) {
-                    if (tc.name == "server-name") {
-                        auto v = scalar(tc);
-                        if (sni || !v || !endpoint_name(*v)) return error("invalid MASQUE server-name");
-                        out.server_name = *v; sni = true;
-                    } else if (tc.name == "ca-file") {
-                        auto v = scalar(tc);
-                        if (ca || !v || !absolute_path(*v)) return error("invalid MASQUE ca-file");
-                        out.ca_file = *v; ca = true;
-                    } else if (tc.name == "verify") {
-                        auto v = boolean(tc);
-                        if (verify || !v || !*v) return error("MASQUE TLS verify must be #true");
-                        verify = true;
-                    } else if (tc.name == "certificate-sha256" || tc.name == "peer-fingerprint") {
-                        if (auto ok = parse_certificate_sha256(tc, out.certificate_sha256); !ok) return std::unexpected(ok.error());
-                    } else if (tc.name == "remote-public-key") {
-                        auto v = scalar(tc);
-                        if (rpk || !v) return error("invalid MASQUE remote-public-key");
-                        auto dec = encoding::decode_base64_flexible(*v);
-                        if (!dec || dec->empty() || dec->size() > 4096) return error("invalid MASQUE remote-public-key base64");
-                        out.remote_public_key_spki.assign(dec->begin(), dec->end()); rpk = true;
-                    } else if (tc.name == "key-exchange") {
-                        auto v = scalar(tc);
-                        if (kx_s || !v) return error("invalid MASQUE key-exchange");
-                        if (*v == "x25519") out.key_exchange = TlsKeyExchange::x25519;
-                        else if (*v == "x25519-mlkem768") out.key_exchange = TlsKeyExchange::x25519_mlkem768;
-                        else if (*v == "x25519-mlkem768-only") out.key_exchange = TlsKeyExchange::x25519_mlkem768_only;
-                        else return error("invalid MASQUE key-exchange");
-                        kx_s = true;
-                    } else if (tc.name == "fingerprint") {
-                        auto v = scalar(tc);
-                        auto parsed = v ? parse_tls_fingerprint(*v) : std::nullopt;
-                        if (fp_s || !parsed) return error("invalid MASQUE fingerprint");
-                        out.fingerprint = *parsed; fp_s = true;
-                    } else if (tc.name == "alpn") {
-                        if (auto ok = parse_alpn_list(tc, out.alpn); !ok) return std::unexpected(ok.error());
-                    } else if (parse_quic_ech_field(tc, out.ech)) {
-                    } else return error("unsupported MASQUE client tls field: " + tc.name);
-                }
-                if (!kx_s && fingerprint_defaults_pq(out.fingerprint))
-                    out.key_exchange = TlsKeyExchange::x25519_mlkem768;
+                if (tls_s) return error("duplicate MASQUE client tls");
+                if (auto ok = parse_quic_tls_block(c, out.server_name, out.ca_file, out.key_exchange, out.fingerprint,
+                        out.ech, out.certificate_sha256, out.alpn, "MASQUE", &out.remote_public_key_spki, false); !ok)
+                    return std::unexpected(ok.error());
                 tls_s = true;
             } else if (c.name == "local-address" || c.name == "address") {
                 if (c.tag || !c.properties.empty() || !c.children.empty() || c.arguments.empty())
@@ -208,18 +171,8 @@ namespace config {
                 auto v = integer(c);
                 if (nb || !v || *v < 65536 || *v > (256ull << 20)) return error("invalid MASQUE native-bytes");
                 out.native_bytes = static_cast<std::size_t>(*v); nb = true;
-            } else if (c.name == "detour") {
-                auto v = scalar(c);
-                if (out.detour || !v || !valid_name(*v)) return error("invalid MASQUE detour");
-                out.detour = *v;
-            } else if (c.name == "bootstrap-resolver" || c.name == "domain-resolver") {
-                auto v = scalar(c);
-                if (out.bootstrap_resolver || !v || !valid_name(*v)) return error("invalid MASQUE bootstrap-resolver");
-                out.bootstrap_resolver = *v;
-            } else {
-                auto opt = parse_tcp_dial_option(c, out.tcp_options);
-                if (!opt) return std::unexpected(opt.error());
-                if (!*opt) return error("unsupported MASQUE client endpoint field: " + c.name);
+            } else if (auto ok = parse_endpoint_dial_field(c, out.detour, out.bootstrap_resolver, out.tcp_options, "MASQUE client"); !ok) {
+                return std::unexpected(ok.error());
             }
         }
         if (!srv) return error("MASQUE client endpoint requires server");

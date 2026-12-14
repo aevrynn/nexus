@@ -15,6 +15,8 @@ namespace config {
                              std::uint8_t* = nullptr, std::uint8_t* = nullptr) -> std::expected<void, std::string>;
     auto parse_endpoint_l3_field(Node const&, EndpointL3Options&, std::uint16_t&, std::uint16_t = 68, std::uint16_t = 65535)
         -> std::expected<bool, std::string>;
+    auto parse_endpoint_dial_field(Node const&, std::optional<std::string>&, std::optional<std::string>&,
+        TcpSocketOptions&, std::string_view) -> std::expected<void, std::string>;
     auto parse_ovpn_cipher(std::string_view) noexcept -> std::optional<OpenVpnCipher>;
     auto parse_ovpn_transport(std::string_view) noexcept -> std::optional<OpenVpnTransport>;
     auto parse_ovpn_tls_auth(std::string_view) noexcept -> std::optional<OpenVpnTlsAuthMode>;
@@ -320,18 +322,8 @@ namespace config {
                 auto v = connect_timeout(c);
                 if (timeout || !v) return error("invalid OpenConnect connect-timeout-ms");
                 out.connect_timeout_ms = *v; timeout = true;
-            } else if (c.name == "detour") {
-                auto v = scalar(c);
-                if (out.detour || !v || !valid_name(*v)) return error("invalid OpenConnect detour");
-                out.detour = *v;
-            } else if (c.name == "bootstrap-resolver" || c.name == "domain-resolver") {
-                auto v = scalar(c);
-                if (out.bootstrap_resolver || !v || !valid_name(*v)) return error("invalid OpenConnect bootstrap-resolver");
-                out.bootstrap_resolver = *v;
-            } else {
-                auto opt = parse_tcp_dial_option(c, out.tcp_options);
-                if (!opt) return std::unexpected(opt.error());
-                if (!*opt) return error("unsupported OpenConnect endpoint field: " + c.name);
+            } else if (auto ok = parse_endpoint_dial_field(c, out.detour, out.bootstrap_resolver, out.tcp_options, "OpenConnect"); !ok) {
+                return std::unexpected(ok.error());
             }
         }
         if (!srv) return error("OpenConnect endpoint requires server");

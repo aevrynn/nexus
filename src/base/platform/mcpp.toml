@@ -24,7 +24,7 @@ liburing = "=2.15.0"
 [build]
 sources = [
     "process_owner.cppm", "linux_random.cppm", "platform_defaults.cppm",
-    "socket_options.cppm", "socket_fast_io.cppm", "os_socket.cppm", "socket_protect.cpp",
+    "socket_options.cppm", "byte_pool.cppm", "socket_fast_io.cppm", "os_socket.cppm", "socket_protect.cpp",
     "wall_clock.cppm", "wall_clock.cpp", "tun_bridge.cppm",
     "system_proxy.cppm", "service_manager.cppm", "ip_address.cppm", "ip_address.cpp",
     "stream_peer.cppm", "os_fs.cppm", "unique_fd.cppm",

@@ -140,7 +140,7 @@ tuic-client = { implies = ["tuic-core", "net-core/quic-tls-client", "net-core/qu
 tuic = { implies = ["tuic-client", "net-core/quic-tls-server", "net-core/quic-retry"], sources = ["proxy/tuic/server.cppm"] }
 
 masque-client = { implies = ["masque-session", "net-core/quic-tls-client", "net-core/quic-shared-port", "net-core/quic-native-memory"], sources = ["vpn/masque/client_profile.cppm", "vpn/masque/client_profile.cpp", "vpn/masque/client_hooks.cppm", "vpn/masque/client_http.cppm", "vpn/masque/client_session.cppm"] }
-naive-client = { implies = ["net-core/http2-client", "net-core/http3-client-profile", "net-core/http3-datagram", "net-core/quic-shared-port", "net-core/quic-native-memory", "packet-stream-socket"], sources = ["proxy/naive/padding.cppm", "proxy/naive/padding.cpp", "proxy/naive/h2_connect.cppm", "proxy/naive/h3_connect.cppm", "proxy/naive/h3_client.cppm"] }
+naive-client = { implies = ["net-core/http2-client", "net-core/http3-client-profile", "net-core/http3-datagram", "net-core/http3-stream-table", "net-core/quic-shared-port", "net-core/quic-native-memory", "packet-stream-socket"], sources = ["proxy/naive/padding.cppm", "proxy/naive/padding.cpp", "proxy/naive/h2_connect.cppm", "proxy/naive/h3_connect.cppm", "proxy/naive/h3_client.cppm"] }
 naive = { implies = ["naive-client", "net-core/http2-server", "net-core/quic-tls-server", "net-core/quic-retry"], sources = ["proxy/naive/h2_server.cppm"] }
 
 openvpn = { implies = ["net-core/tls"], sources = ["vpn/openvpn/wire.cppm", "vpn/openvpn/wire.cpp", "vpn/openvpn/push.cpp", "vpn/openvpn/session.cppm", "vpn/openvpn/session.cpp", "vpn/openvpn/control.cppm", "vpn/openvpn/control.cpp", "vpn/openvpn/tls_crypt.cppm", "vpn/openvpn/tls_crypt.cpp", "vpn/openvpn/tls_crypt_v2.cpp", "vpn/openvpn/mssfix.cppm"] }
@@ -176,8 +176,6 @@ crypto = { path = "../base/crypto" }
 
 [build]
 c_standard = "gnu23"
-defines = ["BOOST_CAPY_NO_LIB", "BOOST_CAPY_STATIC_LINK",
-           "BOOST_COROSIO_NO_LIB", "BOOST_COROSIO_STATIC_LINK"]
 sources = [
     "proxy/socks5/socks5.cppm", "proxy/socks5/parse.cpp",
     "proxy/socks5/udp_route.cppm", "proxy/socks5/udp_route.cpp",

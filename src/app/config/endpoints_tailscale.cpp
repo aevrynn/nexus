@@ -12,6 +12,8 @@ namespace config {
     auto valid_ep_cidr(std::string_view, bool = false, bool = true) -> bool;
     auto parse_endpoint_l3_field(Node const&, EndpointL3Options&, std::uint16_t&, std::uint16_t = 68, std::uint16_t = 65535)
         -> std::expected<bool, std::string>;
+    auto parse_endpoint_dial_field(Node const&, std::optional<std::string>&, std::optional<std::string>&,
+        TcpSocketOptions&, std::string_view) -> std::expected<void, std::string>;
 
     namespace {
         auto parse_ts_url(std::string_view value, std::string& authority, std::string& server_name, std::uint16_t& port) -> bool {
@@ -207,18 +209,8 @@ namespace config {
                                                        : (*h + ":" + std::to_string(*port));
                 } else return error("invalid Tailscale stun-server");
                 stun = true;
-            } else if (c.name == "detour") {
-                auto v = scalar(c);
-                if (out.detour || !v || !valid_name(*v)) return error("invalid Tailscale detour");
-                out.detour = *v;
-            } else if (c.name == "bootstrap-resolver" || c.name == "domain-resolver") {
-                auto v = scalar(c);
-                if (out.bootstrap_resolver || !v || !valid_name(*v)) return error("invalid Tailscale bootstrap-resolver");
-                out.bootstrap_resolver = *v;
-            } else {
-                auto opt = parse_tcp_dial_option(c, out.tcp_options);
-                if (!opt) return std::unexpected(opt.error());
-                if (!*opt) return error("unsupported Tailscale endpoint field: " + c.name);
+            } else if (auto ok = parse_endpoint_dial_field(c, out.detour, out.bootstrap_resolver, out.tcp_options, "Tailscale"); !ok) {
+                return std::unexpected(ok.error());
             }
         }
         if (out.l3.system && out.l3.interface_name.empty()) out.l3.interface_name = "ts0";

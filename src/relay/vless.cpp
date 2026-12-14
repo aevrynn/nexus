@@ -29,6 +29,7 @@ namespace relay {
         using Profile = vless::detail::ClientProfile;
         using Mode = tls::detail::TransportMode;
         using vless_out_detail::domain_request;
+        using vless_out_detail::endpoint_request;
         using vless_out_detail::fixed_request;
         using vless_out_detail::packet_format;
         using OwnedProfile = vless_out_detail::OwnedVlessProfile;
@@ -40,6 +41,10 @@ namespace relay {
             using Relay = vless::detail::DuplexRelay<io::tcp_socket, Socket>;
             using VisionClient = vless::detail::VisionClient<Socket>;
             using VisionRelay = vless::detail::VisionRelay<io::tcp_socket, Socket>;
+
+            template<class T, class N, class R>
+            friend auto vless_out_detail::dial_vless_transport(T&, bool, Clock::time_point, N&&, R&&)
+                -> capy::task<TunnelConnectResult>;
 
             Session& session_;
             io::io_context& context_;
@@ -64,151 +69,30 @@ namespace relay {
             std::unique_ptr<VisionRelay> vision_relay_;
             std::stop_source stop_;
 
-            auto make_handshake(Clock::time_point deadline, quic::EchConfig const* ech = nullptr) -> std::expected<tls::ClientHandshakeIo, TunnelConnectResult> {
-                auto deadline_ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline.time_since_epoch()).count();
-                auto now = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
-                auto seconds = platform::calibrated_wall_seconds();
-                if (now < 0 || seconds < 0) return std::unexpected(TunnelConnectResult::failed);
-                if (deadline_ms <= now) return std::unexpected(TunnelConnectResult::timeout);
-                auto hs = profile_.handshake(static_cast<std::uint64_t>(now), static_cast<std::uint64_t>(deadline_ms), seconds, {}, ech);
-                if (!hs) return std::unexpected(mode_ == Mode::layered ? TunnelConnectResult::failed : TunnelConnectResult::retryable);
-                return std::move(*hs);
-            }
-            template<class Underlying>
-            auto bind_transport(Underlying& underlying) -> void {
-                if (auto fm = profile_.finalmask_tcp(); !fm.empty()) {
-                    inner_socket_.bind(underlying);
-                    tcp_mask_ = std::make_unique<net::finalmask::TcpMaskStream<Socket>>(inner_socket_, fm);
-                    socket_.bind(*tcp_mask_);
-                } else {
-                    socket_.bind(underlying);
-                }
-            }
             auto reset_attempt() noexcept -> void {
                 client_.reset(); owner_.reset(); socket_.reset(); tcp_mask_.reset(); inner_socket_.reset(); tcp_.reset(); fast_.reset();
             }
+            auto negotiate_tls(Clock::time_point deadline, quic::EchConfig const* ech_ptr) -> capy::task<TunnelConnectResult> {
+                auto hs = vless_out_detail::make_vless_handshake(profile_, mode_, deadline, ech_ptr);
+                if (!hs) co_return hs.error();
+                owner_ = std::make_unique<tls::detail::ClientConnection<Socket>>(socket_, std::move(*hs));
+                auto connected = co_await owner_->start();
+                if (stop_.stop_requested() || session_.closed) co_return TunnelConnectResult::failed;
+                if (!connected) co_return connected.error() == tls::detail::AsyncHandshakeError::timeout
+                    ? TunnelConnectResult::timeout : TunnelConnectResult::retryable;
+                if (!profile_.accepts_alpn(owner_->negotiated())) co_return TunnelConnectResult::retryable;
+                if (profile_.transport && mode_ != Mode::fast_open) {
+                    client_ = std::make_unique<Client>(*owner_->application());
+                    auto upgraded = co_await client_->upgrade(*profile_.transport, deadline);
+                    if (stop_.stop_requested() || session_.closed) co_return TunnelConnectResult::failed;
+                    if (!upgraded) co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::retryable;
+                }
+                co_return TunnelConnectResult::connected;
+            }
             auto connect_tls(Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
-                std::optional<quic::EchConfig> ech;
-                if (ech_) {
-                    auto resolved_ech = co_await ech_->resolve(session_, context_, ech_dns_, bootstrap_, profile_.port, deadline, quic_ech::Transport::tcp);
-                    if (stop_.stop_requested() || session_.closed) co_return TunnelConnectResult::failed;
-                    if (!resolved_ech) co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
-                    ech = std::move(*resolved_ech);
-                }
-                auto const* ech_ptr = ech ? &*ech : nullptr;
-                if (mode_ == Mode::layered) {
-                    if (!lower_.tunnel && !lower_.factory) co_return TunnelConnectResult::failed;
-                    bind_transport(lower_stream_);
-                    LowerConnector::Candidates candidates;
-                    for (;;) {
-                        if (lower_.factory) {
-                            auto connected = co_await lower_.connect(session_, deadline, candidates);
-                            if (connected != TunnelConnectResult::connected) co_return connected;
-                        }
-                        auto hs = make_handshake(deadline, ech_ptr);
-                        if (!hs) co_return hs.error();
-                        owner_ = std::make_unique<tls::detail::ClientConnection<Socket>>(socket_, std::move(*hs));
-                        auto connected = co_await owner_->start();
-                        if (stop_.stop_requested() || session_.closed) co_return TunnelConnectResult::failed;
-                        if (connected && profile_.accepts_alpn(owner_->negotiated())) {
-                            if (!profile_.transport) co_return TunnelConnectResult::connected;
-                            client_ = std::make_unique<Client>(*owner_->application());
-                            auto upgraded = co_await client_->upgrade(*profile_.transport, deadline);
-                            if (stop_.stop_requested() || session_.closed) co_return TunnelConnectResult::failed;
-                            if (upgraded) co_return TunnelConnectResult::connected;
-                        }
-                        auto timed_out = Clock::now() >= deadline || (!connected && connected.error() == tls::detail::AsyncHandshakeError::timeout);
-                        client_.reset(); owner_.reset();
-                        if (timed_out) co_return TunnelConnectResult::timeout;
-                        if (!lower_.retry()) co_return TunnelConnectResult::failed;
-                    }
-                }
-                std::optional<std::vector<io::endpoint>> resolved;
-                std::span<io::endpoint const> candidates;
-                std::array<io::endpoint, 1> static_arr{};
-                if (static_endpoint_ && !bootstrap_) {
-                    if (mode_ == Mode::fast_open) {
-                        resolved.emplace(1, *static_endpoint_);
-                        candidates = *resolved;
-                    } else {
-                        static_arr[0] = *static_endpoint_;
-                        candidates = static_arr;
-                    }
-                } else {
-                    resolved = bootstrap_
-                        ? co_await resolve_bootstrap_owned(session_, context_, local_dns_, *bootstrap_, profile_.host, profile_.port, deadline)
-                        : co_await resolve_local_owned(session_, context_, local_dns_, profile_.host, profile_.port, deadline);
-                    if (stop_.stop_requested() || session_.closed) co_return TunnelConnectResult::failed;
-                    if (!resolved || resolved->empty() || resolved->size() > 64)
-                        co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::retryable;
-                    candidates = *resolved;
-                }
-                if (mode_ == Mode::fast_open) {
-                    auto hs = make_handshake(deadline, ech_ptr);
-                    if (!hs) co_return TunnelConnectResult::failed;
-                    fast_ = std::make_unique<net::FastOpenStream>(context_, std::move(*resolved), deadline, tcp_options_);
-                    bind_transport(*fast_);
-                    owner_ = std::make_unique<tls::detail::ClientConnection<Socket>>(socket_, std::move(*hs));
-                    auto connected = co_await owner_->start();
-                    if (stop_.stop_requested() || session_.closed) co_return TunnelConnectResult::failed;
-                    if (!connected || !profile_.accepts_alpn(owner_->negotiated()))
-                        co_return (!connected && connected.error() == tls::detail::AsyncHandshakeError::timeout) || Clock::now() >= deadline
-                            ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
-                    co_return TunnelConnectResult::connected;
-                }
-                for (auto const& endpoint : candidates) {
-                    if (stop_.stop_requested() || session_.closed) co_return TunnelConnectResult::failed;
-                    if (!valid_destination(endpoint)) continue;
-                    auto hs = make_handshake(deadline, ech_ptr);
-                    if (!hs) co_return hs.error();
-                    tcp_.emplace(context_);
-                    bool prep_failed = false; std::error_code error;
-                    if (tcp_options_.binding.network) {
-                        auto cand = net::connect_tcp_candidates(*tcp_, std::array{endpoint},
-                            [](auto const&, auto const&) { return true; }, tcp_options_, prep_failed, deadline);
-                        auto [res, sel] = co_await corosio::timeout(std::move(cand), deadline);
-                        (void)sel; error = res;
-                    } else {
-                        if (tcp_options_.configured() && net::prepare_tcp_socket(*tcp_, endpoint, tcp_options_, deadline)) {
-                            tcp_.reset(); co_return TunnelConnectResult::failed;
-                        }
-                        auto [res] = co_await corosio::timeout(tcp_->connect(endpoint), deadline);
-                        error = res;
-                    }
-                    if (stop_.stop_requested() || session_.closed) { reset_attempt(); co_return TunnelConnectResult::failed; }
-                    if (error || Clock::now() >= deadline) {
-                        bool timed_out = capy::is_timeout(error) || Clock::now() >= deadline;
-                        reset_attempt();
-                        if (prep_failed) co_return TunnelConnectResult::failed;
-                        if (timed_out) co_return TunnelConnectResult::timeout;
-                        continue;
-                    }
-                    platform::tune_tcp_low_latency(tcp_->native_handle());
-                    bind_transport(*tcp_);
-                    owner_ = std::make_unique<tls::detail::ClientConnection<Socket>>(socket_, std::move(*hs));
-                    auto connected = co_await owner_->start();
-                    if (stop_.stop_requested() || session_.closed) { reset_attempt(); co_return TunnelConnectResult::failed; }
-                    if (!connected) {
-                        bool timed_out = connected.error() == tls::detail::AsyncHandshakeError::timeout;
-                        reset_attempt();
-                        if (timed_out) co_return TunnelConnectResult::timeout;
-                        continue;
-                    }
-                    if (!profile_.accepts_alpn(owner_->negotiated())) { reset_attempt(); continue; }
-                    if (profile_.transport) {
-                        client_ = std::make_unique<Client>(*owner_->application());
-                        auto upgraded = co_await client_->upgrade(*profile_.transport, deadline);
-                        if (stop_.stop_requested() || session_.closed) { reset_attempt(); co_return TunnelConnectResult::failed; }
-                        if (!upgraded) {
-                            bool timed_out = Clock::now() >= deadline;
-                            reset_attempt();
-                            if (timed_out) co_return TunnelConnectResult::timeout;
-                            continue;
-                        }
-                    }
-                    co_return TunnelConnectResult::connected;
-                }
-                co_return TunnelConnectResult::retryable;
+                co_return co_await vless_out_detail::dial_vless_transport(*this, true, deadline,
+                    [this](Clock::time_point dl, quic::EchConfig const* ech) { return negotiate_tls(dl, ech); },
+                    [this]() noexcept { client_.reset(); owner_.reset(); });
             }
             auto start(io::endpoint destination, bool mux, Clock::time_point deadline,
                        std::optional<vless::TcpRequest> fixed = {}) -> coro::quitter<TunnelConnectResult> {
@@ -226,12 +110,8 @@ namespace relay {
                 if (!profile_.vision && !profile_.transport && mode_ != Mode::layered)
                     (void)connection->try_enable_ktls();
 #endif
-                vless::TcpRequest request; request.user = profile_.user;
-                if (!mux && !fixed) {
-                    request.port = destination.port(); auto address = destination.address();
-                    if (address.is_v4()) { request.kind = vless::AddressKind::ipv4; auto bytes = address.to_v4().to_bytes(); request.address.assign(bytes.begin(), bytes.end()); }
-                    else { request.kind = vless::AddressKind::ipv6; auto bytes = address.to_v6().to_bytes(); request.address.assign(bytes.begin(), bytes.end()); }
-                }
+                auto request = (!mux && !fixed) ? endpoint_request(profile_, destination)
+                                                : vless::TcpRequest{.user = profile_.user};
                 if (profile_.vision) {
                     vision_client_ = std::make_unique<VisionClient>(socket_, *connection, profile_.user);
                     vision_relay_ = std::make_unique<VisionRelay>(session_.client, *vision_client_, [this] { session_.touched = Clock::now(); }, relay_local_ && !mux);

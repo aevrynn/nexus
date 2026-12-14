@@ -11,6 +11,7 @@ import quic.http3_client_profile;
 import quic.cid_registry;
 import quic.connection;
 import quic.http3;
+import quic.http3_stream_table;
 import quic.native_memory;
 import quic.datagram_port;
 import quic.datagram_session;
@@ -66,13 +67,23 @@ export namespace naive {
         return encoded;
     }
 
+    struct H3ConnectStream {
+        http2::detail::InputRing input{kH3Window};
+        std::vector<http2::Header> headers;
+        std::vector<std::uint8_t> output;
+        std::deque<std::vector<std::uint8_t>> rx_dgrams;
+        std::size_t header_bytes = 0, acked = 0;
+        bool accepted = false, complete = false, failed = false, closed = false, retired = false, abort = false;
+        bool remote_end = false, fin_requested = false, fin_written = false, supplied = false, credited = false;
+        bool is_datagram = false;
+    };
+
     template<class Registry, bool ServerSide, std::size_t Streams, bool EnableDatagrams>
-    class H3ConnectHooks {
-        Registry& registry_;
-        quic::SessionHandle owner_;
-        capy::async_event& event_;
+    class H3ConnectHooks : public quic::Http3StreamTable<Registry, H3ConnectStream, ServerSide, Streams> {
+        using Base = quic::Http3StreamTable<Registry, H3ConnectStream, ServerSide, Streams>;
 
     public:
+        using Stream = H3ConnectStream;
         struct OutboundPacket {
             std::int64_t stream = -1;
             std::vector<std::uint8_t> payload;
@@ -81,59 +92,23 @@ export namespace naive {
             std::uint64_t stream = 0;
             std::span<std::uint8_t const> payload;
         };
-        struct Stream {
-            http2::detail::InputRing input{kH3Window};
-            std::vector<http2::Header> headers;
-            std::vector<std::uint8_t> output;
-            std::deque<std::vector<std::uint8_t>> rx_dgrams;
-            std::size_t header_bytes = 0, acked = 0;
-            bool accepted = false, complete = false, failed = false, closed = false, retired = false, abort = false;
-            bool remote_end = false, fin_requested = false, fin_written = false, supplied = false, credited = false;
-            bool is_datagram = false;
-        };
 
-        containers::FlatIdMap<std::int64_t, Stream> streams;
         std::deque<OutboundPacket> tx_dgrams;
-        bool dead = false, goaway = false;
 
-        H3ConnectHooks(Registry& registry, quic::SessionHandle owner, capy::async_event& event)
-            : registry_(registry), owner_(owner), event_(event) {
-            streams.reserve(std::min<std::size_t>(Streams, 16));
-        }
-        static constexpr auto stream_capacity() noexcept -> std::size_t { return Streams; }
-        auto changed() noexcept -> void { event_.set(); }
-        auto stopping() noexcept -> void { dead = true; tx_dgrams.clear(); changed(); }
-        auto h3_closed() noexcept -> void { dead = true; changed(); }
-        auto transport_closed() noexcept -> void { dead = true; changed(); }
+        using Base::Base;
+        using Base::streams;
+        using Base::dead;
+        using Base::goaway;
+        using Base::changed;
+        using Base::find;
+        using Base::fail;
 
-        auto add_connection_id(q::ngtcp2_cid const& cid, q::ngtcp2_stateless_reset_token const&) noexcept -> int {
-            return registry_.insert(owner_, std::span(cid.data).first(cid.datalen)) ? 0 : q::err_callback_failure;
-        }
-        auto remove_connection_id(q::ngtcp2_cid const& cid) noexcept -> int {
-            (void)registry_.remove(owner_, std::span(cid.data).first(cid.datalen));
-            return 0;
-        }
-        auto find(std::int64_t id) noexcept -> Stream* {
-            auto it = streams.find(id);
-            return it == streams.end() ? nullptr : &it->second;
-        }
+        auto stopping() noexcept -> void { tx_dgrams.clear(); Base::stopping(); }
+
         auto open(std::int64_t id, bool datagram_stream = false) -> Stream* {
-            if (dead || goaway || streams.size() >= Streams) return nullptr;
-            auto [it, inserted] = streams.try_emplace(id);
-            if (!inserted) return nullptr;
-            it->second.is_datagram = datagram_stream;
-            return &it->second;
-        }
-        auto fail(Stream& stream) noexcept -> void {
-            stream.failed = true;
-            stream.abort = !stream.closed;
-            changed();
-        }
-        auto take_abort() noexcept -> std::optional<std::pair<std::int64_t, std::uint64_t>> {
-            for (auto& [id, stream] : streams)
-                if (std::exchange(stream.abort, false))
-                    return std::pair{id, std::uint64_t{h3::h3_request_cancelled}};
-            return {};
+            auto* s = Base::open(id);
+            if (s) s->is_datagram = datagram_stream;
+            return s;
         }
 
         auto stream_state(std::uint64_t id) noexcept -> quic::Http3StreamState {
@@ -175,124 +150,6 @@ export namespace naive {
         auto datagram_accepted() -> void { if (!tx_dgrams.empty()) { tx_dgrams.pop_front(); changed(); } }
         auto datagram_rejected() -> void { if (!tx_dgrams.empty()) { tx_dgrams.pop_front(); changed(); } }
         auto datagram_budget() const noexcept -> std::size_t { return 1200; }
-
-        auto begin_headers(std::int64_t id, bool trailers) -> int {
-            if constexpr (ServerSide) {
-                if (!trailers && !open(id)) return h3::err_callback_failure;
-            }
-            return 0;
-        }
-        auto header(std::int64_t id, h3::nghttp3_rcbuf* name, h3::nghttp3_rcbuf* value, bool trailers) -> int {
-            auto* stream = find(id);
-            if (!stream || stream->failed || stream->retired || trailers) return 0;
-            auto key = h3::nghttp3_rcbuf_get_buf(name);
-            auto field = h3::nghttp3_rcbuf_get_buf(value);
-            auto available = http::max_header_bytes - stream->header_bytes;
-            if (stream->complete || stream->headers.size() >= 100 ||
-                key.len > available || field.len > available - key.len) {
-                fail(*stream);
-                return 0;
-            }
-            stream->header_bytes += key.len + field.len;
-            stream->headers.emplace_back(
-                std::string(reinterpret_cast<char const*>(key.base), key.len),
-                std::string(reinterpret_cast<char const*>(field.base), field.len));
-            return 0;
-        }
-        auto end_headers(std::int64_t id, bool fin, bool trailers) noexcept -> int {
-            if (auto* stream = find(id); stream && !stream->retired) {
-                if (!trailers) stream->complete = true;
-                stream->remote_end |= fin;
-                changed();
-            }
-            return 0;
-        }
-        auto end_stream(std::int64_t id) noexcept -> int { return end_headers(id, true, true); }
-        auto data(std::int64_t id, std::span<std::uint8_t const> bytes) noexcept -> int {
-            auto* stream = find(id);
-            if (!stream) return 0;
-            stream->credited = false;
-            if (stream->failed || stream->retired) return 0;
-            if (!stream->complete || !stream->input.append(bytes)) {
-                fail(*stream);
-                return 0;
-            }
-            stream->credited = true;
-            changed();
-            return 0;
-        }
-        auto defer_body_credit(std::int64_t id) noexcept -> bool {
-            auto* stream = find(id);
-            return stream && stream->credited;
-        }
-        auto data_acked(std::int64_t id, std::uint64_t count) noexcept -> int {
-            auto* stream = find(id);
-            if (!stream || count > stream->output.size() - stream->acked) return h3::err_callback_failure;
-            stream->acked += count;
-            if (stream->acked == stream->output.size()) {
-                stream->output.clear();
-                stream->acked = 0;
-                stream->supplied = false;
-                changed();
-            }
-            return 0;
-        }
-        auto read_data(std::int64_t id, std::span<h3::nghttp3_vec> vectors, std::uint32_t& flags) noexcept
-            -> h3::nghttp3_ssize {
-            auto* stream = find(id);
-            if (!stream || stream->failed || stream->retired) return h3::err_wouldblock;
-            if (stream->fin_requested) flags = h3::data_flag_eof;
-            if (stream->supplied || stream->output.empty() || vectors.empty())
-                return stream->fin_requested ? 0 : h3::err_wouldblock;
-            vectors[0] = {stream->output.data(), stream->output.size()};
-            stream->supplied = true;
-            return 1;
-        }
-        auto fin_accepted(std::int64_t id) noexcept -> void {
-            if (auto* stream = find(id)) stream->fin_written = true;
-            changed();
-        }
-        auto receive_closed(std::int64_t id, std::uint64_t) noexcept -> void {
-            if (auto* stream = find(id); stream && !stream->retired) fail(*stream);
-        }
-        auto send_closed(std::int64_t id, std::uint64_t code) noexcept -> void { receive_closed(id, code); }
-        auto closed_reclaimed(std::int64_t id, std::uint64_t, std::uint64_t, std::size_t& discard_bytes) noexcept -> bool {
-            auto it = streams.find(id);
-            if (it == streams.end()) return true;
-            if (it->second.retired) {
-                streams.erase(it);
-                changed();
-                return true;
-            }
-            if constexpr (ServerSide) {
-                if (!it->second.accepted) {
-                    discard_bytes = it->second.input.size();
-                    streams.erase(it);
-                    changed();
-                    return true;
-                }
-            }
-            auto& s = it->second;
-            s.closed = true;
-            s.failed |= !s.remote_end || !s.complete;
-            s.abort = false;
-            s.output.clear();
-            changed();
-            return false;
-        }
-        auto closed(std::int64_t id, std::uint64_t rx, std::uint64_t tx) noexcept -> void {
-            std::size_t discard = 0;
-            (void)closed_reclaimed(id, rx, tx, discard);
-        }
-        auto shutdown(std::int64_t first_unprocessed) noexcept -> int {
-            goaway = true;
-            if constexpr (!ServerSide) {
-                for (auto& [id, stream] : streams)
-                    if (id >= first_unprocessed && !stream.closed) fail(stream);
-            }
-            changed();
-            return 0;
-        }
     };
 
     template<class Bundle, class Driver>

@@ -131,14 +131,6 @@ namespace desktop::ws_hash {
         return out;
     }
 
-    inline auto trim_ascii(std::string_view sv) -> std::string_view {
-        while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n'))
-            sv.remove_prefix(1);
-        while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n'))
-            sv.remove_suffix(1);
-        return sv;
-    }
-
     inline auto is_clean_tag(std::string_view tag) noexcept -> bool {
         if (tag.empty() || tag.size() > 64u) return false;
         for (unsigned char c : tag) {

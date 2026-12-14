@@ -152,6 +152,29 @@ namespace config {
         return false;
     }
 
+    auto parse_endpoint_dial_field(Node const& c, std::optional<std::string>& detour,
+                                   std::optional<std::string>& bootstrap_resolver,
+                                   TcpSocketOptions& tcp_options, std::string_view label)
+        -> std::expected<void, std::string> {
+        if (c.name == "detour") {
+            auto v = scalar(c);
+            if (detour || !v || !valid_name(*v)) return error("invalid " + std::string(label) + " detour");
+            detour = *v;
+            return {};
+        }
+        if (c.name == "bootstrap-resolver" || c.name == "domain-resolver") {
+            auto v = scalar(c);
+            if (bootstrap_resolver || !v || !valid_name(*v))
+                return error("invalid " + std::string(label) + " bootstrap-resolver");
+            bootstrap_resolver = *v;
+            return {};
+        }
+        auto opt = parse_tcp_dial_option(c, tcp_options);
+        if (!opt) return std::unexpected(opt.error());
+        if (!*opt) return error("unsupported " + std::string(label) + " endpoint field: " + c.name);
+        return {};
+    }
+
     namespace {
         auto parse_wg_reserved(Node const& c, std::array<std::uint8_t, 3>& out) -> std::expected<void, std::string> {
             if (c.tag || !c.properties.empty() || !c.children.empty())
@@ -307,18 +330,8 @@ namespace config {
                         if (!p) return std::unexpected(p.error());
                         out.peers.push_back(std::move(*p));
                     }
-                } else if (c.name == "detour") {
-                    auto v = scalar(c);
-                    if (out.detour || !v || !valid_name(*v)) return error("invalid WireGuard detour");
-                    out.detour = *v;
-                } else if (c.name == "bootstrap-resolver" || c.name == "domain-resolver") {
-                    auto v = scalar(c);
-                    if (out.bootstrap_resolver || !v || !valid_name(*v)) return error("invalid WireGuard bootstrap-resolver");
-                    out.bootstrap_resolver = *v;
-                } else {
-                    auto opt = parse_tcp_dial_option(c, out.tcp_options);
-                    if (!opt) return std::unexpected(opt.error());
-                    if (!*opt) return error("unsupported WireGuard endpoint field: " + c.name);
+                } else if (auto ok = parse_endpoint_dial_field(c, out.detour, out.bootstrap_resolver, out.tcp_options, "WireGuard"); !ok) {
+                    return std::unexpected(ok.error());
                 }
             }
             if (!priv) return error("WireGuard endpoint requires private-key-file");

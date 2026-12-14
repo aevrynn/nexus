@@ -13,6 +13,8 @@ namespace config {
                              std::uint8_t* = nullptr, std::uint8_t* = nullptr) -> std::expected<void, std::string>;
     auto parse_endpoint_l3_field(Node const&, EndpointL3Options&, std::uint16_t&, std::uint16_t = 68, std::uint16_t = 65535)
         -> std::expected<bool, std::string>;
+    auto parse_endpoint_dial_field(Node const&, std::optional<std::string>&, std::optional<std::string>&,
+        TcpSocketOptions&, std::string_view) -> std::expected<void, std::string>;
 
     auto parse_ovpn_cipher(std::string_view s) noexcept -> std::optional<OpenVpnCipher> {
         if (s == "aes-256-gcm" || s == "AES-256-GCM") return OpenVpnCipher::aes_256_gcm;
@@ -315,18 +317,8 @@ namespace config {
                 auto v = connect_timeout(c);
                 if (timeout || !v) return error("invalid OpenVPN connect-timeout-ms");
                 out.connect_timeout_ms = *v; timeout = true;
-            } else if (c.name == "detour") {
-                auto v = scalar(c);
-                if (out.detour || !v || !valid_name(*v)) return error("invalid OpenVPN detour");
-                out.detour = *v;
-            } else if (c.name == "bootstrap-resolver" || c.name == "domain-resolver") {
-                auto v = scalar(c);
-                if (out.bootstrap_resolver || !v || !valid_name(*v)) return error("invalid OpenVPN bootstrap-resolver");
-                out.bootstrap_resolver = *v;
-            } else {
-                auto opt = parse_tcp_dial_option(c, out.tcp_options);
-                if (!opt) return std::unexpected(opt.error());
-                if (!*opt) return error("unsupported OpenVPN client endpoint field: " + c.name);
+            } else if (auto ok = parse_endpoint_dial_field(c, out.detour, out.bootstrap_resolver, out.tcp_options, "OpenVPN client"); !ok) {
+                return std::unexpected(ok.error());
             }
         }
         if (out.servers.empty()) return error("OpenVPN client endpoint requires server or servers");

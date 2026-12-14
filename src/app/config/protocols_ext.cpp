@@ -71,71 +71,63 @@ namespace config {
             return {};
         }
 
-        auto parse_quic_tls_block(Node const& child, std::string& sni, std::string& ca,
-                                  TlsKeyExchange& exchange, TlsFingerprint& fp, QuicEchOptions& ech,
-                                  std::vector<std::array<std::uint8_t,32>>& pins,
-                                  std::vector<std::string>& alpn, std::string_view label,
-                                  std::vector<std::uint8_t>* remote_public_key_spki = nullptr)
-            -> std::expected<void, std::string> {
-            if (child.tag || !child.arguments.empty() || !child.properties.empty())
-                return error("invalid " + std::string(label) + " TLS");
-            bool verify = false, kx_seen = false, fp_seen = false;
-            for (auto const& field : child.children) {
-                auto val = scalar(field);
-                if (field.name == "server-name" && sni.empty() && val && endpoint_name(*val)) sni = *val;
-                else if (field.name == "ca-file" && ca.empty() && val && absolute_path(*val)) ca = *val;
-                else if (remote_public_key_spki && field.name == "remote-public-key") {
-                    if (!remote_public_key_spki->empty() || !val)
-                        return error("invalid or duplicate " + std::string(label) + " TLS remote-public-key");
-                    auto parsed = parse_masque_spki_der(*val);
-                    if (!parsed) return error("invalid " + std::string(label) + " TLS remote-public-key: " + parsed.error());
-                    *remote_public_key_spki = std::move(*parsed);
-                } else if (field.name == "certificate-sha256") {
-                    if (auto ok = parse_certificate_sha256(field, pins); !ok) return std::unexpected(ok.error());
-                } else if (field.name == "alpn") {
-                    if (field.tag || !field.properties.empty() || !field.children.empty() || field.arguments.empty())
-                        return error("invalid " + std::string(label) + " TLS alpn");
-                    for (auto const& arg : field.arguments) {
-                        auto tok = string(arg);
-                        if (!tok || tok->empty() || tok->size() > 255 ||
-                            !std::ranges::all_of(*tok, [](unsigned char c) { return c >= 33 && c <= 126; }) ||
-                            alpn.size() >= 16 || std::ranges::contains(alpn, *tok))
-                            return error("invalid or duplicate " + std::string(label) + " TLS alpn");
-                        alpn.push_back(*tok);
-                    }
-                } else if (field.name == "key-exchange" && !kx_seen && val) {
-                    if (*val == "x25519") exchange = TlsKeyExchange::x25519;
-                    else if (*val == "x25519-mlkem768") exchange = TlsKeyExchange::x25519_mlkem768;
-                    else if (*val == "x25519-mlkem768-only") exchange = TlsKeyExchange::x25519_mlkem768_only;
-                    else return error("invalid " + std::string(label) + " TLS key-exchange");
-                    kx_seen = true;
-                } else if (field.name == "fingerprint" && !fp_seen && val) {
-                    auto parsed = parse_tls_fingerprint(*val);
-                    if (!parsed || *parsed==TlsFingerprint::tls12) return error("invalid " + std::string(label) + " TLS fingerprint");
-                    fp = *parsed;
-                    fp_seen = true;
-                } else if (field.name == "verify" && !verify && boolean(field) == true) verify = true;
-                else if (!parse_quic_ech_field(field, ech))
-                    return error("unsupported or duplicate " + std::string(label) + " TLS field");
-            }
-            if (!kx_seen && fingerprint_defaults_pq(fp))
-                exchange = TlsKeyExchange::x25519_mlkem768;
-            if (!verify || sni.empty())
-                return error(std::string(label) + " requires authenticated TLS");
-            if (remote_public_key_spki && !remote_public_key_spki->empty()) {
-                if (!ca.empty())
-                    return error(std::string(label) + " TLS remote-public-key cannot be combined with ca-file");
-                if (!pins.empty())
-                    return error(std::string(label) + " TLS remote-public-key cannot be combined with certificate-sha256");
-                if (ech.dns || !ech.config_file.empty() || !ech.query_server_name.empty())
-                    return error(std::string(label) + " TLS remote-public-key cannot be combined with ECH");
-            }
-            return {};
-        }
-
         auto parse_cc_name(std::string_view v) -> bool {
             return v == "cubic" || v == "reno" || v == "bbr";
         }
+    }
+
+    auto parse_quic_tls_block(Node const& child, std::string& sni, std::string& ca,
+                              TlsKeyExchange& exchange, TlsFingerprint& fp, QuicEchOptions& ech,
+                              std::vector<std::array<std::uint8_t,32>>& pins,
+                              std::vector<std::string>& alpn, std::string_view label,
+                              std::vector<std::uint8_t>* remote_public_key_spki = nullptr,
+                              bool require_explicit_verify_and_sni = true)
+        -> std::expected<void, std::string> {
+        if (child.tag || !child.arguments.empty() || !child.properties.empty())
+            return error("invalid " + std::string(label) + " TLS");
+        bool verify = false, kx_seen = false, fp_seen = false;
+        for (auto const& field : child.children) {
+            auto val = scalar(field);
+            if (field.name == "server-name" && sni.empty() && val && endpoint_name(*val)) sni = *val;
+            else if (field.name == "ca-file" && ca.empty() && val && absolute_path(*val)) ca = *val;
+            else if (remote_public_key_spki && field.name == "remote-public-key") {
+                if (!remote_public_key_spki->empty() || !val)
+                    return error("invalid or duplicate " + std::string(label) + " TLS remote-public-key");
+                auto parsed = parse_masque_spki_der(*val);
+                if (!parsed) return error("invalid " + std::string(label) + " TLS remote-public-key: " + parsed.error());
+                *remote_public_key_spki = std::move(*parsed);
+            } else if (field.name == "certificate-sha256" || field.name == "peer-fingerprint") {
+                if (auto ok = parse_certificate_sha256(field, pins); !ok) return std::unexpected(ok.error());
+            } else if (field.name == "alpn") {
+                if (auto ok = parse_alpn_list(field, alpn); !ok) return std::unexpected(ok.error());
+            } else if (field.name == "key-exchange" && !kx_seen && val) {
+                if (*val == "x25519") exchange = TlsKeyExchange::x25519;
+                else if (*val == "x25519-mlkem768") exchange = TlsKeyExchange::x25519_mlkem768;
+                else if (*val == "x25519-mlkem768-only") exchange = TlsKeyExchange::x25519_mlkem768_only;
+                else return error("invalid " + std::string(label) + " TLS key-exchange");
+                kx_seen = true;
+            } else if (field.name == "fingerprint" && !fp_seen && val) {
+                auto parsed = parse_tls_fingerprint(*val);
+                if (!parsed || *parsed == TlsFingerprint::tls12) return error("invalid " + std::string(label) + " TLS fingerprint");
+                fp = *parsed;
+                fp_seen = true;
+            } else if (field.name == "verify" && !verify && boolean(field) == true) verify = true;
+            else if (!parse_quic_ech_field(field, ech))
+                return error("unsupported or duplicate " + std::string(label) + " TLS field");
+        }
+        if (!kx_seen && fingerprint_defaults_pq(fp))
+            exchange = TlsKeyExchange::x25519_mlkem768;
+        if (require_explicit_verify_and_sni && (!verify || sni.empty()))
+            return error(std::string(label) + " requires authenticated TLS");
+        if (remote_public_key_spki && !remote_public_key_spki->empty()) {
+            if (!ca.empty())
+                return error(std::string(label) + " TLS remote-public-key cannot be combined with ca-file");
+            if (!pins.empty())
+                return error(std::string(label) + " TLS remote-public-key cannot be combined with certificate-sha256");
+            if (ech.dns || !ech.config_file.empty() || !ech.query_server_name.empty())
+                return error(std::string(label) + " TLS remote-public-key cannot be combined with ECH");
+        }
+        return {};
     }
 
     auto parse_tuic_outbound(Node const& node) -> std::expected<TuicOutbound, std::string> {

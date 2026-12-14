@@ -25,6 +25,7 @@ import :xhttp_http3_channel;
 import :xhttp_inbound_types;
 import :xhttp_http2_server;
 import :xhttp_http3_server;
+import :quic_retry_inbound;
 
 namespace relay {
     class Xhttp3Inbound {
@@ -97,84 +98,33 @@ namespace relay {
                 (void)co_await capy::when_all(std::move(workers));
             }
         };
-        struct Factory {
-            using Session = Native;
-            using ControlFailure = quic::RetryFailure;
-            Xhttp3Inbound& listener;
-            quic::RetryAdmission<> retry;
-            std::optional<quic::RetryClaims> permit;
-            std::optional<ControlFailure> failure;
-            std::array<std::unique_ptr<Bundle>, capacity> sessions;
-            auto admit(ngtcp2::ngtcp2_pkt_hd const& initial, Endpoint const& peer, Clock::time_point now, std::size_t bytes)
-                noexcept -> bool {
-                if (listener.draining_) return false;
-                auto result = retry.inspect(initial, peer, now, bytes);
-                if (!result) { failure = result.error(); return false; }
-                permit = *result;
-                return permit.has_value();
-            }
-            auto control_failure() const noexcept { return failure; }
-            auto control_output(std::span<std::uint8_t> bytes, Clock::time_point now) noexcept
-                -> std::expected<std::optional<net::DatagramOutput>, ControlFailure> {
-                if (failure) return std::unexpected(*failure);
-                return retry.output(bytes, now);
-            }
-            auto control_transmitted(std::uint64_t token, Clock::time_point now) noexcept { return retry.transmitted(token, now); }
-            auto control_next_expiry() const noexcept { return retry.next_expiry(); }
-            auto control_expire(Clock::time_point now) noexcept { return retry.expire(now); }
-            auto control_request_stop() noexcept -> void { retry.request_stop(); }
-            auto control_stop() noexcept -> void { permit.reset(); retry.stop(); }
-            auto control_drained() const noexcept -> bool { return retry.drained(); }
-            auto create(quic::SessionHandle id, Registry& registry, std::span<std::uint8_t const> source,
-                ngtcp2::ngtcp2_pkt_hd const& initial, Endpoint const& peer, Clock::time_point now)
-                noexcept -> std::expected<Session*, int> {
-                namespace q = ::ngtcp2;
-                auto verified = std::exchange(permit, {});
-                auto& entry = sessions[id.slot];
-                if (entry || !verified || !std::ranges::equal(verified->retry.bytes(), std::span(initial.dcid.data).first(initial.dcid.datalen)))
-                    return std::unexpected(q::err_invalid_argument);
-                auto lease = listener.server_.acquire_session();
-                if (!lease) return std::unexpected(q::err_callback_failure);
-                auto settings = Transport::settings(listener.transport_);
-                auto params = Transport::parameters(listener.transport_);
-                if (!settings || !params) return std::unexpected(q::err_invalid_argument);
-                q::ngtcp2_cid_init(&params->original_dcid, verified->original.data.data(), verified->original.size);
-                params->original_dcid_present = 1;
-                params->retry_scid_present = 1;
-                params->retry_scid = initial.dcid;
-                settings->token = initial.token;
-                settings->tokenlen = initial.tokenlen;
-                settings->token_type = q::NGTCP2_TOKEN_TYPE_RETRY;
-                q::ngtcp2_cid cid{};
-                q::ngtcp2_cid_init(&cid, source.data(), source.size());
-                try {
-                    std::optional<tls::ServerCredential> dyn_cred;
-                    if (listener.atomic_credential_) {
-                        auto cur = listener.atomic_credential_->clone_current();
-                        if (!cur) return std::unexpected(q::err_callback_failure);
-                        dyn_cred.emplace(std::move(*cur));
-                    } else if (!listener.credential_) {
-                        return std::unexpected(q::err_callback_failure);
-                    }
-                    entry = std::make_unique<Bundle>(listener, registry, id, peer, std::move(*lease), std::move(dyn_cred));
-                    auto result = entry->session.start(true, initial.scid, cid, peer, *settings, *params, entry->memory.transport(), now);
-                    if (result) { entry.reset(); return std::unexpected(result); }
-                    listener.start_tasks(id, *entry);
-                    return &entry->session;
-                } catch (...) {
-                    entry.reset();
-                    return std::unexpected(q::err_callback_failure);
-                }
-            }
-            auto application_drained(quic::SessionHandle id, Session const&) const noexcept -> bool {
-                return sessions[id.slot] && !sessions[id.slot]->working;
-            }
-            auto failed(quic::SessionHandle id, int) noexcept -> void { if (auto& slot = sessions[id.slot]) slot->stop(); }
-            auto destroy(quic::SessionHandle id, Session&) noexcept -> void { sessions[id.slot].reset(); }
-        };
         using Transport = quic::TransportProfile<Hooks::stream_capacity(), vless_xhttp::h3_window>;
+        using Factory = quic_inbound_detail::RetrySessionFactory<
+            Xhttp3Inbound, Native, std::unique_ptr<Bundle>, Transport, capacity>;
         using Port = quic::DatagramPort<Factory, capacity, 8, 8, true>;
         using Driver = net::DatagramDriver<Port>;
+        friend Factory;
+
+        auto is_draining() const noexcept -> bool { return draining_; }
+        auto acquire_session() { return server_.acquire_session(); }
+        auto transport_options() const noexcept -> quic::TransportOptions const& { return transport_; }
+        auto clone_inbound_credential() -> std::optional<std::optional<tls::ServerCredential>> {
+            std::optional<tls::ServerCredential> dyn_cred;
+            if (atomic_credential_) {
+                auto cur = atomic_credential_->clone_current();
+                if (!cur) return std::nullopt;
+                dyn_cred.emplace(std::move(*cur));
+            } else if (!credential_) {
+                return std::nullopt;
+            }
+            return dyn_cred;
+        }
+        auto emplace_bundle(std::unique_ptr<Bundle>& entry, Registry& reg, quic::SessionHandle id,
+                            Endpoint const& peer, SessionQuota::Lease&& lease,
+                            std::optional<tls::ServerCredential>&& dyn_cred) -> void {
+            entry = std::make_unique<Bundle>(*this, reg, id, peer, std::move(lease), std::move(dyn_cred));
+        }
+        auto on_session_started(quic::SessionHandle id, Bundle& entry) -> void { start_tasks(id, entry); }
 
         Server& server_;
         corosio::io_context& context_;
@@ -224,30 +174,9 @@ namespace relay {
         }
         template<class Failure>
         auto start(Endpoint endpoint, Failure failure) -> std::expected<Endpoint, std::error_code> {
-            if (!factory_.retry.initialize()) return std::unexpected(std::make_error_code(std::errc::io_error));
-            auto family = endpoint.address().family();
-            if (auto ec = socket_.open(family)) return std::unexpected(ec);
-            platform::disable_udp_connreset(platform::to_socket_handle(socket_.native_handle()));
-            if (endpoint.is_v6()) if (auto ec = socket_.set_option(corosio::socket_option::v6_only(true)))
-                return std::unexpected(ec);
-            if (auto ec = socket_.bind(endpoint)) return std::unexpected(ec);
-            platform::tune_udp_buffers_native(platform::to_socket_handle(socket_.native_handle()));
-            local_ = socket_.local_endpoint();
-            running_ = true;
-            try {
-                auto finished = [this, report = std::move(failure)]() mutable {
-                    running_ = false;
-                    if (!stopped_) report();
-                    stop();
-                };
-                capy::run_async(context_.get_executor(), [f = std::move(finished)](auto) mutable { f(); },
-                    [this](std::exception_ptr) noexcept { running_ = false; stop(); })(driver_.run());
-            } catch (...) {
-                running_ = false;
-                stop();
-                throw;
-            }
-            return local_;
+            return quic_inbound_detail::start_udp_retry_driver(
+                factory_.retry, socket_, context_, driver_, local_, running_, stopped_,
+                [this]() noexcept { stop(); }, endpoint, std::move(failure));
         }
         auto drain() noexcept -> void {
             draining_ = true;
