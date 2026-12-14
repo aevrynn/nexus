@@ -23,19 +23,12 @@
 
 ---
 
-## 1. KDL 2.0 语法基线、解析限额与多文件加载
+## 1. KDL 2.0 语法基线、容量策略与多文件加载
 
 - **UTF-8 KDL 2.0**：解析器锁定为 `glaze-kdl`；布尔与空值使用 `#true` / `#false` / `#null`；支持 `//`、`/* ... */` 与 `/-` 注释。
 - **严格校验与零历史兼容**：重复属性按 KDL 2.0 以最后值为准；语义层拒绝未知节点、未知属性、重复标签、悬空引用及已移除的废弃字段。敏感凭据优先使用 `*-file` 指向 `0600` 私有文件；`-D <dir>` 决定相对路径解析基准。
 - **加载管线**：读取文件/目录合并（`-C <dir>` 词典序合并 + 可选 `--host-override <file>`）→ 脱糖 → 解析 → 语义与交叉引用校验 → 原子装配。`nexus check -c config.kdl [--print-merged]` 可离线校验。
-
-| 限额项 | 上限 | 说明 |
-| --- | --- | --- |
-| 单个配置文件 / 合并文档体积 | `8 MiB` | `max_config_bytes` |
-| 入站数量（`inbounds`） | `256` | 单实例最多声明 256 个入站 |
-| 隧道出站 / 端点数量（`outbounds` / `endpoints`） | `65535` | `max_tunnel_outbounds` |
-| 路由规则 / 规则集数量 | `65535` | 单条规则集输入上限 `256 MiB` |
-| DNS 服务器 / DNS 视图 / 具名 HTTP 客户端 | `64` / `64` / `4096` | `dns.servers`、`dns.view`、`http-clients` |
+- **无硬上限配置容量（默认对齐 `sing-box`）**：主配置文件与目录合并体积、以及 `inbounds`、`outbounds`、`endpoints`、策略组、各协议 `users`、路由/DNS 规则与规则集引用、`dns.servers` / `dns.view`、`http-clients`、REALITY `server-name` / `short-id`、WireGuard `peer` 等运维配置实体均**不设人为硬编码数量上限**（仅受宿主内存与操作系统句柄约束）；运行期资源阈值（如 `sessions-per-listener`、`sniff-max-*`、连接池 `max-sessions`、`user-limits`）均默认对齐 `sing-box` 并支持 `0` 解除上限。外部二进制/远程规则集（KDL/BEVE/SRS）保留防 zip-bomb 解析保护（单文件 `256 MiB`）。
 
 ---
 
@@ -49,7 +42,7 @@
 | `role` | 是 | `"client"` 或 `"server"`，校验与启用组件角色一致。 |
 | `workers` | 否 | 正整数（自动夹紧至宿主可用并行度 `H`）或 `"auto"` / `"max"` / `"auto-<K>"` / `"max-<K>"`（可选 `max=<M>`；异构 CPU 下 `"auto"` 优先对齐性能核 P-Core 数量，`"max"` 使用全部逻辑核 `H`）；含 `tailscale` 端点时上限为 `16`。 |
 | `shutdown-grace-ms` | 否 | 优雅停机排空毫秒数，`0..30000`（默认 `0`；统一监听器热换代内部默认 `5000` ms）。 |
-| `sessions-per-listener` | 否 | 每监听器最大活跃会话预算，`1..65536`（默认 `64`；多 worker 或高并发连接池如 AnyTLS 建议设为 `1024..4096`）。 |
+| `sessions-per-listener` | 否 | 每监听器最大活跃会话预算，非负整数（**默认 `0` = 不限**，与 `sing-box` 对齐；低内存环境可按需显式指定上限）。 |
 | `tcp-splice-pipes` | 否 | Linux `splice(2)` 管道池大小，`0..65535`（Linux 默认 `64`，`0` 禁用）。 |
 | `certificate` | 否 | 全局 TLS 根证书库：`certificate { ca-file "/path/ca.pem"; store "system"\|"custom"; }`。 |
 | `ntp` | 否 | 内置 SNTPv4 时钟偏移校准：`ntp { server host="pool.ntp.org" port=123; interval-ms 1800000; timeout-ms 5000; }`。 |
@@ -86,12 +79,12 @@
 | `http` | HTTP/1.1 / H2 / H3 | 明文 H1 或启用 `tls` 升级现代 H2/H3（含 `connect-udp`），Basic 认证与 16 KiB 头上限 | 基础图 / `naive` |
 | `fixed-tcp` | 固定目的 TCP | `listen`（TCP 或 Unix Socket `unix-path="/..."` / `"@abstract"`）、`target` | 基础图 |
 | `fixed-udp` | 固定目的 UDP | `listen`、`target`、`udp-timeout-ms` | 基础图 |
-| `vless` | TCP + XUDP | 多用户 `users`、`tls` / `reality`（含 `mldsa65-seed-file`）、`decryption`（`mlkem768x25519plus.<native\|xorpub\|random>.<N>s.<base64url-keys>`，支持无 TLS 或叠层，不可与 `vision`/`grpc`/`xhttp` 混用）、`finalmask`（TCP `fragment`/`header`）、`flow "xtls-rprx-vision"`、传输 `httpupgrade`/`ws`/`grpc`/`xhttp`、`multiplex`（`smux-v2`/`h2mux`） | `vless` / `grpc-vless` / `xhttp-vless` |
+| `vless` | TCP + UDP / XUDP | 多用户 `users`、`tls` / `reality`（`private-key-file` 同时支持 Base64URL 与 64 位 Hex，含 `mldsa65-seed-file`）、`decryption`（`mlkem768x25519plus.<native\|xorpub\|random>.<N>s.<base64url-keys>`，支持无 TLS 或叠层，不可与 `vision`/`grpc`/`xhttp` 混用）、`finalmask`（TCP `fragment`/`header`）、`flow "xtls-rprx-vision"`（与 `sing-box`/`Xray` 对齐：单连接带 Vision flow 走 Vision，无 flow 的普通 TCP/UDP/XUDP 自动平滑兼容）、传输 `httpupgrade`/`ws`/`grpc`/`xhttp`、`multiplex`（`smux-v2`/`h2mux`） | `vless` / `grpc-vless` / `xhttp-vless` |
 | `shadowsocks` | TCP + 原生 UDP + UoT v2 | 仅 SS-2022（`2022-blake3-{aes-128-gcm,aes-256-gcm,chacha20-poly1305}`）、多用户 EIH、`udp-over-tcp "v2"`、`multiplex` | `ss2022` |
 | `trojan` | TCP + 流内 UDP | 密码认证、`tls`、传输 `ws`/`httpupgrade`/`grpc`、`fallback`/`masquerade` | `trojan` |
 | `anytls` | TCP + 子流复用 | 密码认证、`tls`、支持叠加 `ws`/`httpupgrade`/`grpc` | `anytls` |
 | `hysteria2` | QUIC TCP + UDP | 密码认证、`obfs "salamander"`、`brutal` 带宽上限、`masquerade` | `hy2-cli` |
-| `snell` | Snell **v5 / v6** TCP + UDP | `version 5\|6`、`psk-file`、`user-file`/`userkey-file` 或多用户 `users { user "<name>" user-file="..." }`（最多 65535）、`replay-window-seconds`；v5 支持 `obfs-mode "none"\|"http"\|"tls"`；v6 支持 `mode "default"\|"unshaped"\|"unsafe-raw"` | `snell` |
+| `snell` | Snell **v5 / v6** TCP + UDP | `version 5\|6`、`psk-file`、`user-file`/`userkey-file` 或多用户 `users { user "<name>" user-file="..." }`、`replay-window-seconds`；v5 支持 `obfs-mode "none"\|"http"\|"tls"`；v6 支持 `mode "default"\|"unshaped"\|"unsafe-raw"` | `snell` |
 | `masque` | HTTP/3 `CONNECT-UDP` | `authority`、`authentication { bearer-file ... }`、`allow`（L3 `CONNECT-IP` 服务端已统一至顶层 `endpoints { masque-server }`） | `masque-cli` |
 | `naive` | H2 / H3 `CONNECT` + `CONNECT-UDP` | Basic 认证、`tls`、双向 `padding` 抗流量分析填充 | `naive` |
 | `shadowtls` | ShadowTLS v3 TCP | 外层伪装 TLS 握手（`handshake` cover 服务）+ 内层载荷透传 | `shadowtls-proxy` |
@@ -135,7 +128,7 @@
 
 | 端点类型 | 方向 / 形态 | 关键能力与配套生态 |
 | --- | --- | --- |
-| `wireguard` | 可路由（用户态 / `system` TUN） | 多 `peer`（最多 64）、WARP `reserved`、`listen-port`、`on-demand`、`detour` |
+| `wireguard` | 可路由（用户态 / `system` TUN） | 多 `peer`（无硬上限）、WARP `reserved`、`listen-port`、`on-demand`、`detour` |
 | `tailscale` | 可路由（用户态 / `system` TUN） | 零静态 Pin 自动引导（`control-url` 默认官方控制面，自动解析/拉取公钥与动态 `DERPMap`）、多实例、配套 `dns` `tailscale` 与 `certificate-provider` `tailscale` |
 | `openvpn-client` | 可路由（用户态 / `system` TUN） | UDP/TCP、多远端 `servers` + `remote-random`、AEAD（`aes-256-gcm`/`aes-128-gcm`/`chacha20-poly1305`）、`tls-crypt-v2`、mTLS、`SOFT_RESET` 在线密钥轮换、配套 `dns` `openvpn` |
 | `openvpn-server` | 多客户端接入端点 | `listen`、`max-clients`、IP 地址池、mTLS / 密码认证、`PUSH_REPLY` 路由与 DNS 下发 |
@@ -214,7 +207,7 @@
 
 ### 核心配置项与规则动作
 
-- **默认、视图与监听**：`default "<server>"`（拨号默认解析器）、`final "<server>"`（规则兜底）、`view "<name>" final="<server>" { ... }`（最多 64 个）、`listen host="127.0.0.1" port=5353`。
+- **默认、视图与监听**：`default "<server>"`（拨号默认解析器）、`final "<server>"`（规则兜底）、`view "<name>" final="<server>" { ... }`、`listen host="127.0.0.1" port=5353`。
 - **FakeIP（`dns-fakeip`）**：`fake-ip server="<upstream-server>" ipv4-pool="198.18.0.0/16" ipv6-pool="fc00::/18" ttl-seconds=60`（`server` 引用 `dns.servers` 中已声明的真实上游服务器，须配合 `listen` 启用；IPv4 前缀须在 `/16../30`，IPv6 须为 ULA `fc00::/7` 或 RFC 6666 `100::/64` 且前缀不长于 `/96`；接受 `AD`/`CD` 标志、下划线标签、`DO=1` 与入站 EDNS0 选项；省略 `ipv6-pool` 时对 `AAAA` 查询直接返回合成 `NOERROR/NODATA` 以防双栈客户端泄露或超时）。
 - **策略与缓存**：`strategy "prefer_ipv4"|"prefer_ipv6"|"ipv4_only"|"ipv6_only"`（双栈 `CoalescedDualResolver` 通过 `capy::when_all` 并发查询 `A`/`AAAA`）、`optimistic-cache-seconds`（`1..3600`）、`disable-cache #bool`、`edns #bool`（允许常见标准服务端 EDNS0 选项 `COOKIE=10`/`PADDING=12`/`EDE=15` 与 `DO=1` 并拒绝未知选项及错配 ECS；`hosts`/`mdns`/本地 `tailscale` 回显最小 OPT 记录；`hosts` 跳过合法带作用域的链路本地 IPv6 如 `fe80::1%lo0`；DoH 校验自动剥离 `Content-Type` 附加参数）、`cache-flush-interval-ms`（`1000..3600000`）、`reverse-mapping #bool`。（`independent-cache` 已彻底移除。）
 - **DNS 规则（`dns.rules`）**：支持 `route`（简写 `to="<server>"`）、`reject`、`predefined`、`route-options`（`client-subnet`/`rewrite-ttl`/`timeout-ms`）、`evaluate` + `match-response=#true`（`dns-response`）、`race` / `speculative` 竞速与 `mode="logical"` 复合逻辑；规则谓词额外支持 **`dns-server-address`** 与 **`dns-search-domain`**。
@@ -304,7 +297,7 @@ control socket="/run/nexus/control.sock" \
 
 ### 具名 HTTP 客户端（`http-clients`）
 
-统一管理规则集下载、节点提供源同步与 ACME 使用的出站 HTTP 客户端池（最多 `4096` 个）：
+统一管理规则集下载、节点提供源同步与 ACME 使用的出站 HTTP 客户端池：
 
 ```kdl
 http-clients {

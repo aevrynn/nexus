@@ -106,7 +106,7 @@ namespace config {
                 for (auto const& user:child.children) {
                     auto tag=argument(user),file=string_property(user,"password-file");
                     if (user.name!="user" || !tag || !name(*tag) || !file || !path(*file) || user.properties.size()!=1 ||
-                        !user.children.empty() || config.users.size()>=max_tunnel_outbounds || !seen_tags.insert(*tag).second)
+                        !user.children.empty() || !seen_tags.insert(*tag).second)
                         return error("invalid or duplicate "+label+" user");
                     config.users.push_back({*tag,*file});
                 }

@@ -88,8 +88,9 @@ namespace relay {
         using MuxResolver=vless_mux::Resolver<Session,MuxLookup>;
         using MuxServer=vless_mux::Server<MuxStream,MuxResolver>;
 
+        template<class Stream>
         auto serve_udp(Session& session,corosio::io_context& context,rules::RouteProgram const& policy,
-            Incoming& incoming,vless::TcpRequest const& request,Clock::time_point deadline) -> capy::task<> {
+            Stream& incoming,vless::TcpRequest const& request,Clock::time_point deadline) -> capy::task<> {
             auto accepted=co_await incoming.complete_dial(true,deadline);
             if (!accepted || session.closed) co_return;
             net::ProxyAddress destination;
@@ -192,6 +193,7 @@ namespace relay {
                 if (!upgraded || session.closed) { fail(); co_return; }
             }
             if (!(vision ? vision_incoming->allow_mux() : incoming->allow_mux())) { fail(); co_return; }
+            if (vision && !vision_incoming->allow_plain_fallback()) { fail(); co_return; }
             auto header=vision ? co_await vision_incoming->read_header() : co_await incoming->read_header(request_limit);
             if (!header || session.closed) { fail(); co_return; }
             if (!owned.names.empty()) {
@@ -215,7 +217,8 @@ namespace relay {
             }
             auto request=std::get_if<vless::TcpRequest>(&*header);
             if (request->command==vless::TargetCommand::udp) {
-                co_await serve_udp(session,context,policy,*incoming,*request,limit);
+                if (vision) co_await serve_udp(session,context,policy,*vision_incoming,*request,limit);
+                else co_await serve_udp(session,context,policy,*incoming,*request,limit);
                 fail(); co_return;
             }
             if (!vision && request->command==vless::TargetCommand::tcp && owned.multiplex && owned.multiplex->enabled &&

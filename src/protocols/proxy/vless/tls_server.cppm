@@ -113,7 +113,9 @@ export namespace vless::detail {
         auto operator=(TlsInbound const&) -> TlsInbound& = delete;
         auto cancel() noexcept -> void { failed_=true; if constexpr (Vision) connection_->cancel(); else stream_.cancel(); }
         [[nodiscard]] auto vision_enabled() const noexcept -> bool { return Vision && handshake_.is_vision(); }
+        [[nodiscard]] auto negotiated_vision() const noexcept -> bool { return Vision && handshake_.negotiated_vision(); }
         [[nodiscard]] auto allow_mux() noexcept -> bool { return !failed_ && !busy_ && handshake_.allow_mux(); }
+        [[nodiscard]] auto allow_plain_fallback() noexcept -> bool { return !failed_ && !busy_ && handshake_.allow_plain_fallback(); }
         auto upgrade(httpupgrade::Profile const& profile,std::chrono::steady_clock::time_point deadline)
             -> capy::task<std::expected<std::size_t,httpupgrade::Failure>> {
             if constexpr (Vision || !requires(Stream& stream) {stream.prepend_owned(std::vector<std::uint8_t>{});}) co_return std::unexpected(httpupgrade::Failure{httpupgrade::Error::state});

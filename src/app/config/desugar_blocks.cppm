@@ -245,8 +245,6 @@ export namespace config::desugar_detail {
             return error("multi-value rule-set in DNS rule cannot be combined with evaluate tag");
         if (auto logic = text_property(rule, "logic"); logic && *logic == "or")
             return error("multi-value rule-set in DNS rule cannot be combined with logic=\"or\"");
-        if (out.size() + rule_set_values.size() > 65535u)
-            return error("expanded DNS rules exceed 65535 limit");
         for (auto& rs : rule_set_values) {
             Node copy = rule;
             copy.name = "rule";

@@ -24,7 +24,7 @@ export namespace config::kdl {
     auto integer(Node const& node) -> std::optional<std::uint64_t>;
     auto boolean(Node const& node) -> std::optional<bool>;
     auto deployment_role(Node const& node) -> std::optional<std::string_view>;
-    auto read_document(std::string_view input, std::size_t limit = 1024 * 1024) -> std::expected<glaze::KdlDocument, std::string>;
+    auto read_document(std::string_view input, std::size_t limit = 0) -> std::expected<glaze::KdlDocument, std::string>;
     auto parse_certificate_sha256(Node const& field, std::vector<std::array<std::uint8_t, 32>>& out)
         -> std::expected<void, std::string>;
     auto parse_alpn_list(Node const& node, std::vector<std::string>& out) -> std::expected<void, std::string>;

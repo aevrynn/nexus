@@ -400,10 +400,6 @@ routing { final "direct"; }
         check(c7.has_value() && c7->sessions_per_listener == 256 && c7->shutdown_grace_ms == 2500 &&
               c7->tcp_splice_pipes == 8, "process singletons overridden without duplicate error");
 
-        // 8. Oversized base / override rejected before AST parse
-        auto big_ov = write("big_ov.kdl", std::string(config::max_config_bytes + 32, ' '));
-        check(!cli::read_config_source(base7.string(), false, big_ov.string()).has_value(), "oversized host-override rejected");
-
         std::filesystem::remove_all(root);
     }
 }

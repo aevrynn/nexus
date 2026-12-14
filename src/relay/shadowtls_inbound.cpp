@@ -201,8 +201,7 @@ namespace relay {
         std::span<std::pair<std::string, config::FallbackTarget> const> handshake_for_server_name,
         std::string_view wildcard_sni) -> std::expected<InboundFactory, std::string> {
         if (handshake_host.empty() || !handshake_port || target_host.empty() || !target_port ||
-            password_files.empty() || password_files.size() > max_tunnel_outbounds || (!names.empty() && names.size() != password_files.size()) ||
-            handshake_for_server_name.size() > 4096)
+            password_files.empty() || (!names.empty() && names.size() != password_files.size()))
             return std::unexpected("invalid ShadowTLS inbound configuration");
         auto mode = shadowtls::parse_wildcard_sni_mode(wildcard_sni);
         if (!mode) return std::unexpected("invalid ShadowTLS wildcard-sni mode");

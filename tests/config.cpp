@@ -219,7 +219,8 @@ routing { final "edge"; }
     auto maximum = config::parse_kdl(many_inbounds + "}\n" + without_inbounds);
     if (!maximum || maximum->inbounds.size() != 256) { std::cerr << "many_inbounds failed: " << (maximum ? "size" : maximum.error()) << '\n'; return 1; }
     many_inbounds += "socks5 \"overflow\" { listen host=\"127.0.0.1\" port=20256; authentication \"none\"; }\n";
-    if (config::parse_kdl(many_inbounds + "}\n" + without_inbounds)) return 1;
+    auto unbounded = config::parse_kdl(many_inbounds + "}\n" + without_inbounds);
+    if (!unbounded || unbounded->inbounds.size() != 257) { std::cerr << "unbounded inbounds failed\n"; return 1; }
 
     if (config->workers != 1) return 1;
     if (config::parse_kdl("dns-upstream host=\"127.0.0.1\" port=5353\n" + complete) ||
@@ -419,7 +420,6 @@ routing { final "lb"; })")) return 1;
         {replace(complete, "rules {\n        - rule-set=\"blocked\" to=\"reject\"\n    }", "rule kind=\"rule-set\" value=\"blocked\" outbound=\"reject\""), "legacy bare routing rule"},
         {complete + "dns {}\n", "unsupported top-level node"},
         {replace(complete, "role \"client\"", "role (x)\"client\""), "tagged role"},
-        {std::string(config::max_config_bytes + 1, ' '), "oversized input"},
         {R"(schema-version 1
 role "server"
 inbounds {

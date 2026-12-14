@@ -37,7 +37,6 @@ export namespace vless {
     [[nodiscard]] auto encode_response() noexcept -> std::array<std::uint8_t,2>;
 
     using UserId = std::array<std::uint8_t,16>;
-    inline constexpr std::uint32_t max_users = 65535u;
     // Immutable flat open-addressing hash table for O(1), zero-allocation UUID authentication.
     class UserTable {
         static constexpr std::uint32_t kEmpty = 0xffffffffu;
@@ -62,7 +61,7 @@ export namespace vless {
         // 278-byte maximal TCP header plus the 255-byte addon limit.
         std::array<std::uint8_t,533> header_{};
         std::size_t length_=0;
-        bool vision_=false, mux_allowed_=false, udp_allowed_=false;
+        bool vision_=false, mux_allowed_=false, udp_allowed_=false, plain_fallback_=false, negotiated_vision_=false;
         ServerStatus status_=ServerStatus::reading;
         std::optional<TcpRequest> request_;
         std::optional<UserId> mux_user_;
@@ -82,6 +81,8 @@ export namespace vless {
         // Call before feeding bytes only when the owner implements the Mux stream.
         [[nodiscard]] auto allow_mux() noexcept -> bool;
         [[nodiscard]] auto allow_udp() noexcept -> bool;
+        // On a Vision inbound, also accept non-Vision (empty-flow) TCP, UDP, and XUDP connections.
+        [[nodiscard]] auto allow_plain_fallback() noexcept -> bool;
         [[nodiscard]] auto feed(std::span<std::uint8_t const> bytes) -> ServerStep;
         // Borrowed until failed dialing or destruction; available after authentication.
         [[nodiscard]] auto request() const noexcept -> TcpRequest const*;
@@ -89,5 +90,6 @@ export namespace vless {
         [[nodiscard]] auto complete_dial(bool connected) -> std::optional<std::array<std::uint8_t,2>>;
         [[nodiscard]] auto status() const noexcept -> ServerStatus { return status_; }
         [[nodiscard]] auto is_vision() const noexcept -> bool { return vision_; }
+        [[nodiscard]] auto negotiated_vision() const noexcept -> bool { return negotiated_vision_; }
     };
 }

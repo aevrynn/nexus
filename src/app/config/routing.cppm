@@ -173,9 +173,9 @@ export namespace config::routing_detail {
                 for (auto const& item : child.children) {
                     if (item.tag || !item.arguments.empty()) return error("invalid rule-set entry");
                     auto parsed = parse_rule_set_entry(item, item.name);
-                    if (!parsed || route.files.size() >= max_tunnel_outbounds ||
+                    if (!parsed ||
                         std::ranges::any_of(route.files, [&](auto const& file) { return file.name == parsed->first; }))
-                        return error(parsed ? "duplicate or too many rule-set entries" : parsed.error());
+                        return error(parsed ? "duplicate rule-set entry" : parsed.error());
                     route.files.push_back({std::move(parsed->first), std::move(parsed->second)});
                 }
             } else if (child.name == "default-http-client") {
@@ -223,7 +223,7 @@ export namespace config::routing_detail {
                     if (item.name != "-" || item.tag || !item.arguments.empty() ||
                         item.properties.size() != expected_props ||
                         (ip_source_value && (!ip_source || !set)) || (no_drop_val && !no_drop_flag) ||
-                        (frag_val && !frag_flag) || (udp_ad_val && !udp_ad_flag) || program.rules.size() >= max_tunnel_outbounds)
+                        (frag_val && !frag_flag) || (udp_ad_val && !udp_ad_flag))
                         return error("invalid routing rule");
                     rules::RuleSet predicates{.version = 2};
                     for (auto const& operand : item.children) {

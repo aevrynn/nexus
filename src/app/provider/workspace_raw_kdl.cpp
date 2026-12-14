@@ -272,8 +272,6 @@ namespace provider {
         };
         auto overridden = compose_raw_kdl_with_host_override(ctx, raw_kdl, opts.untrusted_raw_kdl, opts.override_dns);
         if (!overridden) return fail(overridden.error());
-        if (overridden->size() > config::max_config_bytes)
-            return fail("composed KDL exceeds 8 MiB max_config_bytes limit");
         auto validated = config::parse_kdl(*overridden);
         if (!validated) return fail("KDL validation failed: " + validated.error());
         res.ok = true;

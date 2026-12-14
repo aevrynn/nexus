@@ -162,17 +162,16 @@ namespace config {
             if (child.name == "member" || (result.mode == OutboundGroupMode::select && child.name == "selected")) {
                 auto value = scalar(child);
                 if (!value || !valid_name(*value)) return error("invalid outbound group member");
-                if (child.name == "member" && result.members.size() < max_tunnel_outbounds &&
+                if (child.name == "member" &&
                     seen_members.insert(*value).second) result.members.push_back(*value);
                 else if (child.name == "selected" && result.selected.empty()) result.selected = *value;
                 else return error("invalid or duplicate selector field");
             } else if (child.name == "use") {
                 auto value = scalar(child);
                 if (!value || !valid_name(*value)) return error("invalid outbound group provider");
-                if (result.use_providers.size() < max_tunnel_outbounds &&
-                    seen_providers.insert(*value).second)
+                if (seen_providers.insert(*value).second)
                     result.use_providers.push_back(*value);
-                else return error("duplicate or excessive outbound group provider");
+                else return error("duplicate outbound group provider");
             } else if (child.name == "interrupt-exist-connections" && !interrupt_seen) {
                 auto enabled = boolean(child);
                 if (!enabled) return error("invalid outbound group interrupt-exist-connections");

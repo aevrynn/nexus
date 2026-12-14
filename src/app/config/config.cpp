@@ -81,7 +81,7 @@ namespace config {
     auto parse_process_option(kdl::Node const&, Config&) -> std::expected<void, std::string>;
     auto parse_workers_node(kdl::Node const&, Config&, bool&) -> std::expected<void, std::string>;
     auto parse_kdl(std::string_view input) -> std::expected<Config, std::string> {
-        auto document = kdl::read_document(input,max_config_bytes);
+        auto document = kdl::read_document(input);
         if (!document) return std::unexpected(document.error());
         Config result; result.host_parallelism = detect_host_parallelism();
         if (auto norm=normalize_groups(*document,false,&result.outbound_display_names); !norm) return std::unexpected(norm.error());
@@ -154,7 +154,7 @@ namespace config {
                 result.http_clients=std::move(*clients);
             } else if (node.name == "inbound") {
                 auto name=argument(node);
-                if (!name || result.inbounds.size()>=256 || std::ranges::any_of(result.inbounds,
+                if (!name || std::ranges::any_of(result.inbounds,
                     [&](auto const& entry) { return entry.name==*name; })) return error("invalid or duplicate inbound name");
                 InboundConfig parsed_inbound;
                 parsed_inbound.name = *name;
@@ -176,67 +176,66 @@ namespace config {
                     direct=*name;
                 }
                 else if (*type == "block" && !block && node.children.empty()) block = *name;
-                else if ((*type=="selector" || *type=="fallback" || *type=="url-test" || *type=="load-balance") && result.selectors.size()<max_tunnel_outbounds) {
+                else if (*type=="selector" || *type=="fallback" || *type=="url-test" || *type=="load-balance") {
                     auto selector=parse_outbound_selector(node,*name,*type);
                     if (!selector) return std::unexpected(selector.error());
                     result.selectors.push_back(std::move(*selector));
                 }
-                else if (*type == "vless" && result.vless_outbounds.size()<max_tunnel_outbounds) {
+                else if (*type == "vless") {
                     auto parsed=parse_vless_outbound(node);
                     if (!parsed) return std::unexpected(parsed.error());
                     result.vless_outbounds.push_back({*name,std::move(*parsed)});
                 }
-                else if (*type == "shadowsocks" && result.shadowsocks_outbounds.size()<max_tunnel_outbounds) {
+                else if (*type == "shadowsocks") {
                     auto parsed=shadowsocks_outbound(node);
                     if (!parsed) return std::unexpected(parsed.error());
                     result.shadowsocks_outbounds.push_back({*name,std::move(*parsed)});
                 }
-                else if (*type=="trojan" && result.trojan_outbounds.size()<max_tunnel_outbounds) {
+                else if (*type=="trojan") {
                     auto parsed=parse_trojan_outbound(node);
                     if (!parsed) return std::unexpected(parsed.error());
                     result.trojan_outbounds.push_back({*name,std::move(*parsed)});
                 }
-                else if (*type=="anytls" && result.anytls_outbounds.size()<max_tunnel_outbounds) {
+                else if (*type=="anytls") {
                     auto parsed=parse_anytls_outbound(node);
                     if (!parsed) return std::unexpected(parsed.error());
                     result.anytls_outbounds.push_back({*name,std::move(*parsed)});
                 }
-                else if(*type=="hysteria2" && result.hysteria2_outbounds.size()<max_tunnel_outbounds){
+                else if(*type=="hysteria2"){
                     auto parsed=parse_hysteria2_outbound(node);if(!parsed)return std::unexpected(parsed.error());
                     result.hysteria2_outbounds.push_back({*name,std::move(*parsed)});
                 }
-                else if(*type=="snell" && result.snell_outbounds.size()<max_tunnel_outbounds) {
+                else if(*type=="snell") {
                     auto parsed=parse_snell_outbound(node);if(!parsed)return std::unexpected(parsed.error());
                     result.snell_outbounds.push_back({*name,std::move(*parsed)});
                 }
-                else if ((*type=="socks5" || *type=="http-connect") && result.tcp_proxy_outbounds.size()<max_tunnel_outbounds) {
+                else if (*type=="socks5" || *type=="http-connect") {
                     auto protocol=*type=="socks5" ? TcpProxyProtocol::socks5 : TcpProxyProtocol::http_connect;
                     auto parsed=parse_tcp_proxy_outbound(node,protocol);
                     if (!parsed) return std::unexpected(parsed.error());
                     result.tcp_proxy_outbounds.push_back({*name,std::move(*parsed)});
                 }
-                else if(*type=="shadowtls" && result.shadowtls_outbounds.size()<max_tunnel_outbounds) {
+                else if(*type=="shadowtls") {
                     auto parsed=parse_shadowtls_outbound(node);if(!parsed)return std::unexpected(parsed.error());
                     result.shadowtls_outbounds.push_back({*name,std::move(*parsed)});
                 }
-                else if(*type=="tuic" && result.tuic_outbounds.size()<max_tunnel_outbounds) {
+                else if(*type=="tuic") {
                     auto parsed=parse_tuic_outbound(node);if(!parsed)return std::unexpected(parsed.error());
                     result.tuic_outbounds.push_back({*name,std::move(*parsed)});
                 }
-                else if(*type=="masque" && result.masque_outbounds.size()<max_tunnel_outbounds) {
+                else if(*type=="masque") {
                     auto parsed=parse_masque_outbound(node);if(!parsed)return std::unexpected(parsed.error());
                     result.masque_outbounds.push_back({*name,std::move(*parsed)});
                 }
-                else if(*type=="ssh" && result.ssh_outbounds.size()<max_tunnel_outbounds) {
+                else if(*type=="ssh") {
                     auto parsed=parse_ssh_outbound(node);if(!parsed)return std::unexpected(parsed.error());
                     result.ssh_outbounds.push_back({*name,std::move(*parsed)});
-                } else if(*type=="naive" && result.naive_outbounds.size()<max_tunnel_outbounds) {
+                } else if(*type=="naive") {
                     auto parsed=parse_naive_outbound(node);if(!parsed)return std::unexpected(parsed.error());
                     result.naive_outbounds.push_back({*name,std::move(*parsed)});
                 }
                 else return error("unsupported or duplicate outbound type");
             } else if (node.name == "endpoint") {
-                if (result.endpoints.size() >= max_tunnel_outbounds) return error("too many endpoints");
                 auto parsed = parse_endpoint_node(node);
                 if (!parsed) return std::unexpected(parsed.error());
                 result.endpoints.push_back(std::move(*parsed));
@@ -371,7 +370,6 @@ namespace config {
             if (found==result.dns->servers.end()) return error("Reality fallback-resolver not found");
             reality.fallback_resolver_index=static_cast<std::size_t>(found-result.dns->servers.begin());
         }
-        if (result.tunnel_count()>max_tunnel_outbounds) return error("too many tunnel outbounds");
         auto referenced = referenced_outbound_set(result, *route);
         {
             std::unordered_set<std::string_view> seen_vless;

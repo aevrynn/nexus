@@ -384,7 +384,6 @@ export namespace config {
     [[nodiscard]] auto distributed_outbound_index(Config const&,std::string_view) -> std::optional<std::size_t>;
     [[nodiscard]] auto outbound_distribution(Config const&) -> std::shared_ptr<rules::OutboundDistribution const>;
     [[nodiscard]] auto selected_outbound(Config const&,std::string_view) noexcept -> std::string_view;
-    inline constexpr std::size_t max_config_bytes = 8u * 1024 * 1024, max_tunnel_outbounds = 65535;
     enum class ReloadIdentity { full, dns_policy, process, tun_live }; struct ReloadIdentities { std::string full, dns_policy, process, tun_live; };
     [[nodiscard]] auto reload_identity(std::string_view input,ReloadIdentity scope=ReloadIdentity::full) -> std::expected<std::string,std::string>;
     [[nodiscard]] auto reload_identities(std::string_view input) -> std::expected<ReloadIdentities,std::string>;

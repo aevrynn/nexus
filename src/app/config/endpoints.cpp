@@ -317,7 +317,6 @@ namespace config {
                         out.route_excludes.push_back(*s);
                     }
                 } else if (c.name == "peer") {
-                    if (out.peers.size() >= 64) return error("too many WireGuard peers");
                     auto p = parse_wg_peer(c);
                     if (!p) return std::unexpected(p.error());
                     out.peers.push_back(std::move(*p));
@@ -325,7 +324,7 @@ namespace config {
                     if (c.tag || !c.arguments.empty() || !c.properties.empty() || c.children.empty())
                         return error("invalid WireGuard peers block");
                     for (auto const& pc : c.children) {
-                        if (pc.name != "peer" || out.peers.size() >= 64) return error("invalid WireGuard peer entry");
+                        if (pc.name != "peer") return error("invalid WireGuard peer entry");
                         auto p = parse_wg_peer(pc);
                         if (!p) return std::unexpected(p.error());
                         out.peers.push_back(std::move(*p));

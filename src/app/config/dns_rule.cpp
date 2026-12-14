@@ -404,7 +404,7 @@ namespace config {
         }
         auto fields=domains+bool(type)+bool(query_class)+bool(action)+bool(server_field)+bool(cache)+bool(inverted)+bool(response_match)+bool(evaluate_tag)+bool(race)+bool(speculative)+bool(timeout)+bool(rewrite_ttl)+bool(reject_method)+bool(reject_rcode)+bool(strategy_prop)+bool(mode_prop)+bool(logic_prop)+bool(query_dnssec)+bool(query_cd)+bool(query_ad)+bool(query_subnet)+bool(client_subnet)+bool(remove_client_subnet)+bool(rcode)+bool(response_ad)+bool(rrtype)+bool(section)+bool(response_ip)+bool(response_private)+bool(response_any)+bool(rrname)+bool(rrclass)+bool(rrdata)+bool(ttl_min)+bool(ttl_max)+bool(cname_d)+bool(cname_s)+bool(cname_k)+bool(cname_r)+bool(predefined_rcode)+bool(set_field)+bool(ip_source_field)+rule.context.size();
         if (child.tag || !child.arguments.empty() || child.properties.size()!=fields ||
-            (!domains && !type && !query_class && !action && !query_dnssec && !query_cd && !query_ad && !query_subnet && rule.context.empty() && !set && !rule.inline_predicate) || pending.size()>=max_tunnel_outbounds ||
+            (!domains && !type && !query_class && !action && !query_dnssec && !query_cd && !query_ad && !query_subnet && rule.context.empty() && !set && !rule.inline_predicate) ||
             (reject_method && rule.action!=policy::DnsAction::reject) ||
             ((client_subnet || remove_client_subnet) && rule.action!=policy::DnsAction::route && rule.action!=policy::DnsAction::route_options && rule.action!=policy::DnsAction::evaluate) ||
             ((rule.action==policy::DnsAction::route || rule.action==policy::DnsAction::evaluate) ? !server || !valid_name(*server) : bool(server_field)))

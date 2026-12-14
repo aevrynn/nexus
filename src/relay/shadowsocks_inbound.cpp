@@ -69,7 +69,6 @@ namespace relay {
             std::lock_guard lock(mutex);
             for (auto const& profile : profiles)
                 if (crypto::constant_time_equal(profile->key,key)) return profile.get();
-            if (profiles.size()>=max_tunnel_outbounds) return std::unexpected("Shadowsocks 2022 inbound key limit reached");
             auto profile=std::make_unique<Profile>(key);
             auto* result=profile.get();
             profiles.push_back(std::move(profile)); return result;
@@ -273,7 +272,6 @@ namespace relay {
             return std::unexpected("ChaCha20 requires a 32-byte key and has no identity headers");
         auto method=cipher==ShadowsocksCipher::chacha20 ? shadowsocks::CipherMethod::chacha20 : shadowsocks::CipherMethod::aes;
         if (!users.empty()) {
-            if (users.size()>max_tunnel_outbounds) return std::unexpected("too many Shadowsocks users");
             auto profile=std::make_unique<IdentityProfile>(key);
             profile->users.reserve(users.size());
             profile->names.reserve(users.size());

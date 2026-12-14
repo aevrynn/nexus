@@ -38,7 +38,7 @@ Nexus 将所有具备双向 L3 / IP 隧道语义的 VPN 与 Mesh 能力统一收
 
 ### 2.1 `wireguard`（用户态 / 系统 TUN，可路由）
 
-- **必填**：`private-key-file`（绝对路径 `0600`）、至少一条 `local-address`（别名 `address`，IP 或 CIDR），以及单对端（`server` + `peer-public-key-file`）或至少一个 `peer { ... }` 块（二者互斥，最多 `64` 个 peer）。
+- **必填**：`private-key-file`（绝对路径 `0600`）、至少一条 `local-address`（别名 `address`，IP 或 CIDR），以及单对端（`server` + `peer-public-key-file`）或至少一个 `peer { ... }` 块（二者互斥，peer 数量无硬上限）。
 - **单对端与公共字段**：`server host="..." port=...`、`listen-port`（`0..65535`）、`peer-public-key-file`、`preshared-key-file`、`reserved`（3 个 `0..255` 整数或 3 字节 Base64，非零自动开启 `warp`）、`warp #bool`、`keepalive-s`（别名 `persistent-keepalive-s` / `persistent-keepalive`，`0..65535`）、`connect-timeout-ms`、`route-exclude "<cidr>"...`、`detour "<tag>"`、`bootstrap-resolver` / `domain-resolver` 及标准拨号选项。
 - **多对端块（`peer { ... }` 或 `peers { peer { ... } }`）**：每个 `peer` 块无参数/属性，支持 `server`（必填）、`public-key-file` / `peer-public-key-file`（必填）、`preshared-key-file`、`allowed-ips` / `allowed-ip`（CIDR 列表）、`reserved`、`warp`、`keepalive-s`。
 

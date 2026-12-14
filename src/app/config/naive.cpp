@@ -243,7 +243,7 @@ namespace config {
                     std::size_t expected_props = 1 + static_cast<std::size_t>(login != nullptr);
                     if (u.name != "user" || !uname || !valid_name(*uname) || !valid_naive_user(effective) ||
                         !pfile || !absolute_path(*pfile) || u.properties.size() != expected_props ||
-                        !u.children.empty() || cfg.users.size() >= max_tunnel_outbounds ||
+                        !u.children.empty() ||
                         !seen_names.insert(*uname).second || !seen_logins.insert(effective).second)
                         return error("invalid or duplicate NaiveProxy user");
                     cfg.users.push_back({*uname, std::move(effective), *pfile});

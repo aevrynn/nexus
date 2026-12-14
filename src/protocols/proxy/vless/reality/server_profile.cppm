@@ -34,32 +34,37 @@ export namespace reality {
         auto operator=(ServerProfile const&) -> ServerProfile& = delete;
         ServerProfile(ServerProfile&&)=default;
         auto operator=(ServerProfile&&) -> ServerProfile& = delete;
-        // The X25519 secret file contains 64 hexadecimal digits, optionally
-        // followed by one newline. An optional certificate and matching key are DER;
-        // omitting both generates a per-listener in-memory Ed25519 credential.
+        // The X25519 secret file contains 32 bytes encoded as 64 hexadecimal digits
+        // or Base64URL, optionally followed by a newline. An optional certificate
+        // and matching key are DER; omitting both generates an in-memory Ed25519 credential.
         [[nodiscard]] static auto load(std::string_view secret_path,std::string_view certificate_path,
             std::string_view signing_key_path,std::span<std::string const> names,
             std::span<std::array<std::uint8_t,8> const> ids,std::uint64_t max_time_difference,
             std::string_view mldsa65_seed_path = {})
             -> std::expected<ServerProfile,std::string> {
-            if (names.empty() || names.size()>64 || ids.empty() || ids.size()>64)
-                return std::unexpected("Reality requires 1..64 server names and short IDs");
+            if (names.empty() || ids.empty())
+                return std::unexpected("Reality requires at least one server name and short ID");
             for (auto const& name:names) if (name.empty() || name.size()>253 || name.find('\0')!=name.npos)
                 return std::unexpected("invalid Reality server name");
             auto secret=rulefile::read_private_file(secret_path);
             if (!secret) return std::unexpected("Reality private key: "+secret.error());
             auto text=secret->bytes();
-            if (!text.empty() && text.back()=='\n') {
+            while (!text.empty() && (text.back()=='\n' || text.back()=='\r'))
                 text=text.first(text.size()-1);
-                if (!text.empty() && text.back()=='\r') text=text.first(text.size()-1);
-            }
-            if (text.size()!=64) return std::unexpected("Reality private key must be 64 hexadecimal digits");
             std::array<std::uint8_t,32> raw{};
             struct Wipe { std::array<std::uint8_t,32>& data; ~Wipe() { crypto::cleanse(data); } } wipe{raw};
             auto hex=[](char c) -> int { if (c>='0' && c<='9') return c-'0'; if (c>='a' && c<='f') return c-'a'+10; if (c>='A' && c<='F') return c-'A'+10; return -1; };
-            for (std::size_t i=0;i<raw.size();++i) {
-                auto a=hex(text[2*i]),b=hex(text[2*i+1]); if (a<0 || b<0) return std::unexpected("invalid Reality private key hex");
-                raw[i]=static_cast<std::uint8_t>((a<<4)|b);
+            if (text.size()==64) {
+                for (std::size_t i=0;i<raw.size();++i) {
+                    auto a=hex(text[2*i]),b=hex(text[2*i+1]); if (a<0 || b<0) return std::unexpected("invalid Reality private key hex");
+                    raw[i]=static_cast<std::uint8_t>((a<<4)|b);
+                }
+            } else {
+                auto decoded=encoding::decode_base64url(std::string_view(text.data(),text.size()),true,32);
+                if (!decoded || decoded->size()!=32)
+                    return std::unexpected("Reality private key must be 32 bytes (base64url or 64 hex)");
+                std::ranges::copy(*decoded,raw.begin());
+                crypto::cleanse(*decoded);
             }
             auto key=crypto::X25519Private::from_bytes(raw); if (!key || !key->public_key()) return std::unexpected("invalid Reality private key");
             std::shared_ptr<crypto::Mldsa65Private const> mldsa65_key;

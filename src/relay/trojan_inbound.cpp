@@ -126,13 +126,11 @@ namespace relay {
         std::span<std::pair<std::string, config::FallbackTarget> const> fallback_for_alpn,
         InboundTlsRuntime const& tls_rt)
         -> std::expected<InboundFactory, std::string> {
-        if (passwords.empty() || passwords.size() > max_tunnel_outbounds || (!names.empty() && names.size() != passwords.size()))
+        if (passwords.empty() || (!names.empty() && names.size() != passwords.size()))
             return std::unexpected("invalid Trojan users");
         if (transport && grpc_cfg) return std::unexpected("Trojan inbound accepts at most one transport");
         if (fallback && (fallback->host.empty() || fallback->host.size() > 253 || !fallback->port))
             return std::unexpected("invalid Trojan fallback target");
-        if (fallback_for_alpn.size() > 1024)
-            return std::unexpected("Trojan fallback-for-alpn accepts at most 1024 entries");
         containers::FlatHashSet<std::string_view> seen_alpn;
         seen_alpn.reserve(fallback_for_alpn.size());
         for (auto const& [alpn, target] : fallback_for_alpn) {

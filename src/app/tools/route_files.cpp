@@ -110,10 +110,9 @@ namespace cli {
 
         auto apply_host_override(std::string_view base_text, std::string_view override_path)
             -> std::expected<std::string, std::string> {
-            if (base_text.size() > config::max_config_bytes) return std::unexpected("configuration exceeds maximum size");
-            auto ov_text = rulefile::read_regular_file(resolve_cli_path(override_path).string());
+            constexpr auto kUnboundedConfig = std::numeric_limits<std::size_t>::max();
+            auto ov_text = rulefile::read_regular_file(resolve_cli_path(override_path).string(), kUnboundedConfig);
             if (!ov_text) return std::unexpected("host-override: " + ov_text.error());
-            if (ov_text->size() > config::max_config_bytes) return std::unexpected("host-override exceeds maximum size");
             auto base_doc = glaze::read_kdl<glaze::KdlDocument>(base_text);
             if (!base_doc) return std::unexpected("invalid KDL syntax in base config");
             auto ov_doc = glaze::read_kdl<glaze::KdlDocument>(*ov_text);
@@ -198,7 +197,6 @@ namespace cli {
             for (auto& o : ov_others) base_doc->push_back(std::move(o));
             auto merged = glaze::write_kdl(*base_doc);
             if (!merged) return std::unexpected("host-override: cannot serialize merged KDL");
-            if (merged->size() > config::max_config_bytes) return std::unexpected("merged configuration exceeds maximum size");
             return std::move(*merged);
         }
     }
@@ -207,7 +205,7 @@ namespace cli {
         auto resolved = resolve_cli_path(path);
         std::string merged;
         if (!is_directory) {
-            auto text = rulefile::read_regular_file(resolved.string());
+            auto text = rulefile::read_regular_file(resolved.string(), std::numeric_limits<std::size_t>::max());
             if (!text) return std::unexpected(std::move(text.error()));
             merged = std::move(*text);
         } else {
@@ -246,9 +244,8 @@ namespace cli {
             std::map<std::string,std::string> singletons, inbounds, outbounds;
             for (auto const& file : files) {
                 auto fname=file.filename().string();
-                auto text=rulefile::read_regular_file(file.string());
+                auto text=rulefile::read_regular_file(file.string(), std::numeric_limits<std::size_t>::max());
                 if (!text) return std::unexpected(fname+": "+text.error());
-                if (merged.size()+text->size()+1>config::max_config_bytes) return std::unexpected("merged config directory exceeds maximum size");
                 auto doc=glaze::read_kdl<glaze::KdlDocument>(*text);
                 if (!doc) return std::unexpected(fname+": invalid KDL syntax");
                 auto check_named=[&](std::map<std::string,std::string>& seen,std::string_view kind,glaze::KdlNode const& n) -> std::expected<void,std::string> {

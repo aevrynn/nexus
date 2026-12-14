@@ -208,7 +208,7 @@ namespace config {
     }
 
     auto reload_identity(std::string_view input, ReloadIdentity scope) -> std::expected<std::string, std::string> {
-        auto document = kdl::read_document(input, max_config_bytes);
+        auto document = kdl::read_document(input);
         if (!document) return std::unexpected(std::move(document.error()));
         if (auto normalized = normalize_groups(*document); !normalized)
             return std::unexpected(std::move(normalized.error()));
@@ -225,7 +225,7 @@ namespace config {
     }
 
     auto reload_identities(std::string_view input) -> std::expected<ReloadIdentities, std::string> {
-        auto document = kdl::read_document(input, max_config_bytes);
+        auto document = kdl::read_document(input);
         if (!document) return std::unexpected(std::move(document.error()));
         if (auto normalized = normalize_groups(*document); !normalized)
             return std::unexpected(std::move(normalized.error()));

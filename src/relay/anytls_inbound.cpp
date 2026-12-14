@@ -434,7 +434,7 @@ namespace relay {
         std::optional<HttpUpgradeTransport> transport, std::optional<GrpcTransport> grpc_cfg,
         InboundTlsRuntime const& tls_rt)
         -> std::expected<InboundFactory, std::string> {
-        if (passwords.empty() || passwords.size() > max_tunnel_outbounds || (!names.empty() && names.size() != passwords.size()))
+        if (passwords.empty() || (!names.empty() && names.size() != passwords.size()))
             return std::unexpected("invalid AnyTLS users");
         if (transport && grpc_cfg) return std::unexpected("AnyTLS inbound accepts at most one transport");
         containers::FlatHashSet<std::string_view> seen_names;

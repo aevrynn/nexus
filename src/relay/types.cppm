@@ -17,7 +17,6 @@ import platform.socket_options;
 export import relay.l3_port_pool;
 
 export namespace relay {
-    inline constexpr std::uint32_t max_tunnel_outbounds = 65535u;
     using TcpSocketOptions = platform::TcpSocketOptions;
     using AnyTlsOptions = anytls::PoolOptions;
     using HttpUpgradeTransport = config::HttpUpgradeTransport;

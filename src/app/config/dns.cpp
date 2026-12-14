@@ -115,7 +115,7 @@ namespace config {
                 auto name=argument(child);
                 auto type=text_property(child,"type");
                 bool allows_children = type && (*type=="hosts" || *type=="tailscale" || *type=="openvpn" || *type=="openconnect");
-                if (!name || !valid_name(*name) || !type || (!child.children.empty() && !allows_children) || result.servers.size()>=64 ||
+                if (!name || !valid_name(*name) || !type || (!child.children.empty() && !allows_children) ||
                     std::ranges::any_of(result.servers,[&](auto const& server) { return server.name==*name; }))
                     return error("invalid or duplicate DNS server name");
                 std::optional<DnsUpstream> upstream;
@@ -276,15 +276,15 @@ namespace config {
             } else if (child.name=="view") {
                 auto name=argument(child), fallback=text_property(child,"final");
                 if (!name || !valid_name(*name) || !fallback || !valid_name(*fallback) ||
-                    child.properties.size()!=1 || !child.children.empty() || views.size()>=64 ||
+                    child.properties.size()!=1 || !child.children.empty() ||
                     std::ranges::any_of(views,[&](auto const& entry){return entry.first==*name;}))
                     return error("invalid or duplicate DNS view");
                 views.emplace_back(*name,*fallback);
             } else if (child.name=="rule-set") {
                 auto parsed=parse_rule_set_spec(child);
-                if (!parsed || rule_files.size()>=max_tunnel_outbounds ||
+                if (!parsed ||
                     std::ranges::any_of(rule_files,[&](auto const& file){return file.name==parsed->first;}))
-                    return error(parsed ? "duplicate or too many DNS rule-set entries" : parsed.error());
+                    return error(parsed ? "duplicate DNS rule-set entry" : parsed.error());
                 rule_files.push_back({std::move(parsed->first),std::move(parsed->second)});
             } else if (child.name=="rule") {
                 auto parsed=parse_dns_rule(child,pending,rule_references);

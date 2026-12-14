@@ -248,7 +248,7 @@ namespace config {
                         return (c>='a' && c<='z') || (c>='A' && c<='Z') || (c>='0' && c<='9') || c=='.' || c=='_';
                     });
                 };
-                if (!value || !valid_pkg(*value) || dst.size()>=256 || std::ranges::contains(dst,*value))
+                if (!value || !valid_pkg(*value) || std::ranges::contains(dst,*value))
                     return error("invalid or duplicate TUN "+child.name);
                 dst.push_back(*value);
             } else if (child.name == "auto-redirect-input-mark" || child.name == "auto-redirect-output-mark" ||

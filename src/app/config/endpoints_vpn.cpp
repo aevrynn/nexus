@@ -255,7 +255,7 @@ namespace config {
                 if (mss || !v || (*v != 0 && (*v < 576 || *v > 1500))) return error("invalid OpenVPN mss-fix");
                 out.mss_fix = static_cast<std::uint16_t>(*v); mss = true;
             } else if (c.name == "pull-filter") {
-                if (c.tag || !c.children.empty() || out.pull_filters.size() >= 64)
+                if (c.tag || !c.children.empty())
                     return error("invalid OpenVPN pull-filter");
                 std::string act_s, pfx;
                 if (c.arguments.size() == 2 && c.properties.empty()) {

@@ -204,8 +204,8 @@ namespace vless {
     }
     auto UserTable::create(std::span<UserId const> users)
         -> std::expected<std::shared_ptr<UserTable const>,std::string> {
-        if (users.empty() || users.size() > max_users)
-            return std::unexpected("VLESS requires 1..65535 users");
+        if (users.empty() || users.size() >= (std::size_t{1} << 30))
+            return std::unexpected("VLESS requires at least one user");
         std::size_t cap = 4;
         while (cap < users.size() * 2) cap <<= 1;
         auto const seed = make_table_seed();
@@ -247,7 +247,7 @@ namespace vless {
         return ServerHandshake(std::move(*table), false);
     }
     auto ServerHandshake::create_shared(std::shared_ptr<UserTable const> users) -> std::expected<ServerHandshake,std::string> {
-        if (!users || users->size() == 0) return std::unexpected("VLESS requires 1..65535 users");
+        if (!users || users->size() == 0) return std::unexpected("VLESS requires at least one user");
         return ServerHandshake(std::move(users), false);
     }
     auto ServerHandshake::create_vision(std::span<UserId const> users) -> std::expected<ServerHandshake,std::string> {
@@ -256,7 +256,7 @@ namespace vless {
         return result;
     }
     auto ServerHandshake::create_vision_shared(std::shared_ptr<UserTable const> users) -> std::expected<ServerHandshake,std::string> {
-        if (!users || users->size() == 0) return std::unexpected("VLESS requires 1..65535 users");
+        if (!users || users->size() == 0) return std::unexpected("VLESS requires at least one user");
         return ServerHandshake(std::move(users), true);
     }
     auto ServerHandshake::allow_mux() noexcept -> bool {
@@ -267,20 +267,27 @@ namespace vless {
         if (vision_ || status_!=ServerStatus::reading || length_) return false;
         udp_allowed_=true; return true;
     }
+    auto ServerHandshake::allow_plain_fallback() noexcept -> bool {
+        if (!vision_ || status_!=ServerStatus::reading || length_) return false;
+        plain_fallback_=true; udp_allowed_=true; return true;
+    }
     auto ServerHandshake::feed(std::span<std::uint8_t const> bytes) -> ServerStep {
         if (status_!=ServerStatus::reading) return {status_,0};
         std::size_t consumed=0;
         while (consumed<bytes.size()) {
             header_[length_++]=bytes[consumed++];
             auto prefix=std::span(header_).first(length_);
-            auto parsed=vision_ ? parse_vision_tcp_request(prefix) : parse_target_request(prefix,udp_allowed_);
+            bool const empty_addon = length_ >= 18 && header_[17] == 0;
+            bool const use_vision = vision_ && !(plain_fallback_ && empty_addon);
+            auto parsed=use_vision ? parse_vision_tcp_request(prefix) : parse_target_request(prefix,udp_allowed_);
             MuxRequestResult mux;
-            if (mux_allowed_) mux=parse_mux_request(prefix,vision_);
+            if (mux_allowed_) mux=parse_mux_request(prefix,use_vision);
             else mux.status=HeaderStatus::unsupported;
             if (parsed.status==HeaderStatus::accepted || mux.status==HeaderStatus::accepted) {
                 auto const& identity=parsed.status==HeaderStatus::accepted ? parsed.request->user : *mux.user;
                 if (!users_ || !users_->find(identity)) status_=ServerStatus::rejected;
                 else {
+                    negotiated_vision_=use_vision;
                     if (parsed.status==HeaderStatus::accepted) request_=std::move(parsed.request);
                     else mux_user_=identity;
                     status_=ServerStatus::dialing;

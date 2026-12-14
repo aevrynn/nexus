@@ -419,22 +419,19 @@ namespace provider::ws_detail {
         }
 
         std::size_t dns_rule_count = 0;
-        constexpr std::size_t core_dns_cap = config::max_tunnel_outbounds;
-        for (auto const& hr : host_rules) { if (dns_rule_count >= core_dns_cap) break; dns_rules_os << "    - " << hr << " to=\"static-hosts\"\n"; ++dns_rule_count; }
-        for (auto const& dom : ctx.protect_domains) { if (dns_rule_count >= core_dns_cap) break; dns_rules_os << "    - domain=" << kdl_quote(dom) << " to=" << kdl_quote(ctx.direct_dns_primary) << '\n'; ++dns_rule_count; }
-        if (sd.block_aaaa && dns_rule_count < core_dns_cap) { dns_rules_os << "    - query-type=\"AAAA\" action=\"reject\" reject-rcode=\"NOERROR\"\n"; ++dns_rule_count; }
-        if (sd.block_svcb_https && dns_rule_count + 2 <= core_dns_cap) {
+        for (auto const& hr : host_rules) { dns_rules_os << "    - " << hr << " to=\"static-hosts\"\n"; ++dns_rule_count; }
+        for (auto const& dom : ctx.protect_domains) { dns_rules_os << "    - domain=" << kdl_quote(dom) << " to=" << kdl_quote(ctx.direct_dns_primary) << '\n'; ++dns_rule_count; }
+        if (sd.block_aaaa) { dns_rules_os << "    - query-type=\"AAAA\" action=\"reject\" reject-rcode=\"NOERROR\"\n"; ++dns_rule_count; }
+        if (sd.block_svcb_https) {
             dns_rules_os << "    - query-type=\"SVCB\" action=\"reject\" reject-rcode=\"NOERROR\"\n"
                          << "    - query-type=\"HTTPS\" action=\"reject\" reject-rcode=\"NOERROR\"\n";
             dns_rule_count += 2;
         }
         auto emit_dns_domain_and_rs = [&](std::vector<std::string> const& doms, std::vector<std::string> const& rsets, std::string const& tail) {
             for (auto const& d : doms) {
-                if (dns_rule_count >= core_dns_cap) break;
                 if (auto atom = parse_domain_expr(d)) { dns_rules_os << "    - " << atom->kind << '=' << kdl_quote(atom->value) << tail; ++dns_rule_count; }
             }
             for (auto const& rs : rsets) {
-                if (dns_rule_count >= core_dns_cap) break;
                 auto it = ctx.asset_by_tag.find(rs);
                 if (it == ctx.asset_by_tag.end()) continue;
                 std::string why;

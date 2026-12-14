@@ -49,13 +49,13 @@ namespace config {
         auto parse_filter_field(Node const& c, provider::ProviderFilter& f) -> std::expected<bool, std::string> {
             auto v = scalar(c);
             if (c.name == "include") {
-                if (!v || v->empty() || v->size() > 4096 || f.include_regexes.size() >= 256)
+                if (!v || v->empty() || v->size() > 4096)
                     return error("invalid provider filter include regex");
                 f.include_regexes.push_back(*v);
                 return true;
             }
             if (c.name == "exclude") {
-                if (!v || v->empty() || v->size() > 4096 || f.exclude_regexes.size() >= 256)
+                if (!v || v->empty() || v->size() > 4096)
                     return error("invalid provider filter exclude regex");
                 f.exclude_regexes.push_back(*v);
                 return true;
@@ -224,7 +224,7 @@ namespace config {
     }
 
     auto parse_provider_manifest(std::string_view input) -> std::expected<Config, std::string> {
-        auto doc = kdl::read_document(input, max_config_bytes);
+        auto doc = kdl::read_document(input);
         if (!doc) return std::unexpected(std::move(doc.error()));
         if (auto norm = normalize_groups(*doc, true); !norm) return std::unexpected(std::move(norm.error()));
         Config out;
@@ -243,11 +243,11 @@ namespace config {
                     auto pv = scalar(c);
                     if (!pv || !valid_name(*pv))
                         return error("invalid outbound group provider");
-                    if (seen_group_uses.size() >= max_tunnel_outbounds || !seen_group_uses.insert(*pv).second)
-                        return error("duplicate or excessive outbound group provider");
+                    if (!seen_group_uses.insert(*pv).second)
+                        return error("duplicate outbound group provider");
                     group_provider_refs.emplace_back(*n, *pv);
                 }
-                if (parse_physical && !has_use && out.selectors.size() < max_tunnel_outbounds) {
+                if (parse_physical && !has_use) {
                     if (auto s = parse_outbound_selector(ob, *n, *t)) out.selectors.push_back(std::move(*s));
                 }
                 return {};
@@ -258,42 +258,41 @@ namespace config {
                 direct = *n;
             } else if (*t == "block" && !block && ob.children.empty()) {
                 block = *n;
-            } else if (*t == "vless" && out.vless_outbounds.size() < max_tunnel_outbounds) {
+            } else if (*t == "vless") {
                 auto p = parse_vless_outbound(ob); if (!p) return std::unexpected(p.error());
                 out.vless_outbounds.push_back({*n, std::move(*p)});
-            } else if (*t == "shadowsocks" && out.shadowsocks_outbounds.size() < max_tunnel_outbounds) {
+            } else if (*t == "shadowsocks") {
                 auto p = shadowsocks_outbound(ob); if (!p) return std::unexpected(p.error());
                 out.shadowsocks_outbounds.push_back({*n, std::move(*p)});
-            } else if (*t == "trojan" && out.trojan_outbounds.size() < max_tunnel_outbounds) {
+            } else if (*t == "trojan") {
                 auto p = parse_trojan_outbound(ob); if (!p) return std::unexpected(p.error());
                 out.trojan_outbounds.push_back({*n, std::move(*p)});
-            } else if (*t == "anytls" && out.anytls_outbounds.size() < max_tunnel_outbounds) {
+            } else if (*t == "anytls") {
                 auto p = parse_anytls_outbound(ob); if (!p) return std::unexpected(p.error());
                 out.anytls_outbounds.push_back({*n, std::move(*p)});
-            } else if (*t == "hysteria2" && out.hysteria2_outbounds.size() < max_tunnel_outbounds) {
+            } else if (*t == "hysteria2") {
                 auto p = parse_hysteria2_outbound(ob); if (!p) return std::unexpected(p.error());
                 out.hysteria2_outbounds.push_back({*n, std::move(*p)});
-            } else if (*t == "snell" && out.snell_outbounds.size() < max_tunnel_outbounds) {
+            } else if (*t == "snell") {
                 auto p = parse_snell_outbound(ob); if (!p) return std::unexpected(p.error());
                 out.snell_outbounds.push_back({*n, std::move(*p)});
-            } else if ((*t == "socks5" || *t == "http-connect") &&
-                       out.tcp_proxy_outbounds.size() < max_tunnel_outbounds) {
+            } else if (*t == "socks5" || *t == "http-connect") {
                 auto proto = *t == "socks5" ? TcpProxyProtocol::socks5 : TcpProxyProtocol::http_connect;
                 auto p = parse_tcp_proxy_outbound(ob, proto); if (!p) return std::unexpected(p.error());
                 out.tcp_proxy_outbounds.push_back({*n, std::move(*p)});
-            } else if (*t == "shadowtls" && out.shadowtls_outbounds.size() < max_tunnel_outbounds) {
+            } else if (*t == "shadowtls") {
                 auto p = parse_shadowtls_outbound(ob); if (!p) return std::unexpected(p.error());
                 out.shadowtls_outbounds.push_back({*n, std::move(*p)});
-            } else if (*t == "tuic" && out.tuic_outbounds.size() < max_tunnel_outbounds) {
+            } else if (*t == "tuic") {
                 auto p = parse_tuic_outbound(ob); if (!p) return std::unexpected(p.error());
                 out.tuic_outbounds.push_back({*n, std::move(*p)});
-            } else if (*t == "masque" && out.masque_outbounds.size() < max_tunnel_outbounds) {
+            } else if (*t == "masque") {
                 auto p = parse_masque_outbound(ob); if (!p) return std::unexpected(p.error());
                 out.masque_outbounds.push_back({*n, std::move(*p)});
-            } else if (*t == "ssh" && out.ssh_outbounds.size() < max_tunnel_outbounds) {
+            } else if (*t == "ssh") {
                 auto p = parse_ssh_outbound(ob); if (!p) return std::unexpected(p.error());
                 out.ssh_outbounds.push_back({*n, std::move(*p)});
-            } else if (*t == "naive" && out.naive_outbounds.size() < max_tunnel_outbounds) {
+            } else if (*t == "naive") {
                 auto p = parse_naive_outbound(ob); if (!p) return std::unexpected(p.error());
                 out.naive_outbounds.push_back({*n, std::move(*p)});
             }

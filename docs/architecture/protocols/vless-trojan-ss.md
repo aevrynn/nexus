@@ -8,7 +8,7 @@
 
 - **协议核心与承载组合**：`vless` 模块实现 version 0 请求/响应头增量编解码（支持 IPv4、IPv6 与 1..255B ASCII 域名，拒绝零端口及未知命令/addons，完整保留预读载荷），并完整接入自研 TLS 1.3/1.2、REALITY（含 `X25519MLKEM768`、`ML-DSA-65` 后量子证书签名与 fallback）、**VLESS Encryption**（Xray-core `mlkem768x25519plus` 后量子流加密，支持 `native`/`xorpub`/`random` 模式、1-RTT/0-RTT 会话票据、多跳 X25519+ML-KEM-768、AES-256-GCM/ChaCha20-Poly1305 自动协商与分片填充，可独立无 TLS 或叠层 TLS/REALITY 运行，密钥可由 `nexus generate vless-enc` 生成）、**FinalMask** 正交外层 TCP/UDP 流量遮罩（`net.finalmask`）、Vision、WebSocket、HTTPUpgrade、gRPC、XHTTP（`packet-up` / `stream-one` / `stream-up`）以及固定目标 UDP / XUDP / `packetaddr`。
 - **异步驱动与握手预算**：客户端允许响应前发送首段载荷并在解析响应时保留同记录尾部；服务端在目标拨号成功后写出响应并移交预读数据。VLESS/TLS 入站为单次 TLS 握手施加 8 MiB 固定逻辑预算，应用记录交接完成后释放交接预留，超限时直接关闭连接。
-- **安全边界**：基础 VLESS UUID 仅作用户身份标识，不提供外层机密性或完整性保护，部署须配合经验证的 TLS、REALITY 或 VLESS Encryption（`mlkem768x25519plus`）承载。Vision 流控独立验证内层握手与直通切换条件，不绕过外层身份与传输边界。
+- **安全边界与 Vision 互操作**：基础 VLESS UUID 仅作用户身份标识，不提供外层机密性或完整性保护，部署须配合经验证的 TLS、REALITY 或 VLESS Encryption（`mlkem768x25519plus`）承载。Vision 流控独立验证内层握手与直通切换条件，不绕过外层身份与传输边界；与 `sing-box` / `Xray-core` 服务端语义对齐，配置 `flow "xtls-rprx-vision"` 的入站按单连接请求头自动分流——携带 `xtls-rprx-vision` 的 TCP/XUDP 走 Vision，无 `flow` 头的普通 TCP、裸 UDP（`Command=2`/`packetaddr`）与普通 XUDP 平滑降级为标准 VLESS 转发。
 
 ## Trojan
 

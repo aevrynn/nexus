@@ -266,7 +266,6 @@ namespace relay {
         owns_shared_outbound_stop=false;
         active_shared_lease.reset();
         auto const& factories=outbound_factories();
-        if (factories.size()>max_tunnel_outbounds) return false;
         auto compute_order = [&](std::vector<std::uint32_t>& out) -> bool {
             out.clear();
             out.reserve(factories.size());

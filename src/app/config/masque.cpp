@@ -60,7 +60,7 @@ namespace config {
                 auto options=parse_ip_tun(child);if(!options)return std::unexpected(options.error());
                 config.ip=std::move(*options);
             } else if(child.name=="allow") {
-                if(child.tag || !child.arguments.empty() || !child.children.empty() || child.properties.size()!=3 || config.destinations.size()>=256)return error("invalid MASQUE destination allow rule");
+                if(child.tag || !child.arguments.empty() || !child.children.empty() || child.properties.size()!=3)return error("invalid MASQUE destination allow rule");
                 auto cidr=text_property(child,"cidr");auto first=property(child,"first-port"),last=property(child,"last-port");
                 auto low=first ? integer(*first) : std::nullopt,high=last ? integer(*last) : std::nullopt;
                 if(!cidr || !low || !high || !*low || *low>*high || *high>65535)return error("invalid MASQUE destination ports");

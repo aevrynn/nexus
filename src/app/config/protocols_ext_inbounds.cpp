@@ -142,7 +142,7 @@ namespace config {
                 for (auto const& u : child.children) {
                     auto uname = argument(u), pfile = text_property(u, "password-file");
                     if (u.name != "user" || !uname || !valid_name(*uname) || !pfile || !absolute_path(*pfile) ||
-                        u.properties.size() != 1 || !u.children.empty() || cfg.users.size() >= max_tunnel_outbounds ||
+                        u.properties.size() != 1 || !u.children.empty() ||
                         !seen_users.insert(*uname).second)
                         return error("invalid or duplicate ShadowTLS user");
                     cfg.users.push_back({*uname, *pfile});
@@ -198,7 +198,7 @@ namespace config {
                     auto uname = argument(u), ufile = text_property(u, "uuid-file"), pfile = text_property(u, "password-file");
                     if (u.name != "user" || !uname || !valid_name(*uname) || !ufile || !absolute_path(*ufile) ||
                         !pfile || !absolute_path(*pfile) || u.properties.size() != 2 || !u.children.empty() ||
-                        cfg.users.size() >= max_tunnel_outbounds || !seen_users.insert(*uname).second)
+                        !seen_users.insert(*uname).second)
                         return error("invalid or duplicate TUIC user");
                     cfg.users.push_back({*uname, *ufile, *pfile});
                 }

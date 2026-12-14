@@ -141,5 +141,25 @@ int main() {
     auto failed_vision=v::ServerHandshake::create_vision(users);
     if (!failed_vision || failed_vision->feed(expected_vision).status!=v::ServerStatus::dialing || failed_vision->complete_dial(false) ||
         failed_vision->status()!=v::ServerStatus::rejected || failed_vision->request()) return 48;
+    // Permissive Vision inbound accepts non-flow TCP, raw UDP, and plain XUDP while keeping negotiated_vision() accurate.
+    {
+        auto p_vision = v::ServerHandshake::create_vision(users);
+        if (!p_vision || !p_vision->allow_mux() || !p_vision->allow_plain_fallback() ||
+            p_vision->feed(expected_vision).status != v::ServerStatus::dialing || !p_vision->negotiated_vision()) return 49;
+        auto p_tcp = v::ServerHandshake::create_vision(users);
+        if (!p_tcp || !p_tcp->allow_mux() || !p_tcp->allow_plain_fallback() ||
+            p_tcp->feed(expected).status != v::ServerStatus::dialing || p_tcp->negotiated_vision()) return 50;
+        v::TcpRequest udp_req{*user, v::AddressKind::ipv4, 53, Bytes{8, 8, 8, 8}, v::TargetCommand::udp};
+        auto udp_wire = v::encode_udp_request(udp_req);
+        auto p_udp = v::ServerHandshake::create_vision(users);
+        if (!udp_wire || !p_udp || !p_udp->allow_mux() || !p_udp->allow_plain_fallback() ||
+            p_udp->feed(*udp_wire).status != v::ServerStatus::dialing || p_udp->negotiated_vision() ||
+            !p_udp->request() || p_udp->request()->command != v::TargetCommand::udp) return 51;
+        auto plain_mux = v::encode_mux_request(*user, false);
+        auto p_mux = v::ServerHandshake::create_vision(users);
+        if (!p_mux || !p_mux->allow_mux() || !p_mux->allow_plain_fallback() ||
+            p_mux->feed(plain_mux).status != v::ServerStatus::dialing || p_mux->negotiated_vision() ||
+            !p_mux->mux_user() || *p_mux->mux_user() != *user) return 52;
+    }
     std::cout << "VLESS version 0 TCP header boundaries and rejection passed\n";
 }

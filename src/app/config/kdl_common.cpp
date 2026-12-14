@@ -94,7 +94,7 @@ namespace config::kdl {
         auto role=scalar(node); if (!role || (*role!="client" && *role!="server")) return {}; return *role;
     }
     auto read_document(std::string_view input, std::size_t limit) -> std::expected<glaze::KdlDocument, std::string> {
-        if (input.size()>limit) return error(std::format("configuration exceeds {} bytes", limit));
+        if (limit && input.size()>limit) return error(std::format("configuration exceeds {} bytes", limit));
         auto document=glaze::read_kdl<glaze::KdlDocument>(input);
         if (!document) return error(glaze::format_error(document.error(),input));
         return std::move(*document);

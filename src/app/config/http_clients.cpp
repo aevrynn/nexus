@@ -41,7 +41,7 @@ namespace config {
 
     auto parse_http_clients(Node const& group) -> std::expected<std::vector<NamedHttpClient>, std::string> {
         if (group.tag || !group.arguments.empty() || !group.properties.empty() ||
-            group.children.empty() || group.children.size() > 4096) return error("invalid http-clients block");
+            group.children.empty()) return error("invalid http-clients block");
         std::vector<NamedHttpClient> clients;
         clients.reserve(group.children.size());
         std::unordered_set<std::string_view> seen_names;

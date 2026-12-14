@@ -10,7 +10,6 @@ namespace relay {
                                std::optional<std::size_t>& max_bootstrap_index,
                                std::optional<std::size_t> bootstrap, Make&& make)
             -> std::expected<std::size_t, std::string> {
-            if (outbounds.size() >= max_tunnel_outbounds) return std::unexpected("too many tunnel outbounds");
             if (bootstrap && (!dns_routing || *bootstrap >= dns_routing->resolver_count()))
                 return std::unexpected("invalid bootstrap resolver");
             auto factory = make();

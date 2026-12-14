@@ -328,7 +328,7 @@ namespace config {
                 else return error("invalid or duplicate shadowsocks inbound field");
             } else if (child.name == "authentication" && *type == "shadowsocks") {
                 if (child.tag || !child.arguments.empty() || !child.properties.empty() ||
-                    child.children.empty() || child.children.size() > max_tunnel_outbounds || !ss.users.empty())
+                    child.children.empty() || !ss.users.empty())
                     return error("invalid shadowsocks authentication");
                 std::unordered_set<std::string_view> seen_names, seen_paths;
                 for (auto const& user : child.children) {
@@ -360,7 +360,7 @@ namespace config {
                 for (auto const& user : child.children) {
                     auto user_name = argument(user), path = text_property(user, "uuid-file");
                     if (user.name != "user" || !user_name || !valid_name(*user_name) || !path || !absolute_path(*path) ||
-                        user.properties.size() != 1 || !user.children.empty() || vless.users.size() >= max_tunnel_outbounds ||
+                        user.properties.size() != 1 || !user.children.empty() ||
                         !seen_names.insert(*user_name).second)
                         return error("invalid or duplicate vless user");
                     vless.users.push_back({*user_name, *path});
@@ -408,10 +408,10 @@ namespace config {
                                 reality.signing_key_file = *value;
                             else if (item.name == "mldsa65-seed-file" && reality.mldsa65_seed_file.empty() && absolute_path(*value))
                                 reality.mldsa65_seed_file = *value;
-                            else if (item.name == "server-name" && endpoint_name(*value) && reality.server_names.size() < 4096 &&
+                            else if (item.name == "server-name" && endpoint_name(*value) &&
                                      !std::ranges::contains(reality.server_names, *value))
                                 reality.server_names.push_back(*value);
-                            else if (item.name == "short-id" && value->size() <= 16 && value->size() % 2 == 0 && reality.short_ids.size() < 4096) {
+                            else if (item.name == "short-id" && value->size() <= 16 && value->size() % 2 == 0) {
                                 std::array<std::uint8_t, 8> id{};
                                 auto hex = [](char c) -> int {
                                     return (c >= '0' && c <= '9') ? c - '0' : (c >= 'a' && c <= 'f') ? c - 'a' + 10 : (c >= 'A' && c <= 'F') ? c - 'A' + 10 : -1;

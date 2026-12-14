@@ -37,7 +37,7 @@ export namespace vless {
             std::span<std::string const> user_paths) -> std::expected<ServerProfile,std::string> {
             if (!platform::is_absolute_path(certificate_path))
                 return std::unexpected("certificate path must be absolute");
-            if (user_paths.empty() || user_paths.size()>max_users) return std::unexpected("invalid VLESS users");
+            if (user_paths.empty()) return std::unexpected("invalid VLESS users");
             auto certificate=rulefile::read_regular_file(certificate_path);
             if (!certificate) return std::unexpected("certificate file: " + certificate.error());
             auto key=rulefile::read_private_file(key_path);
@@ -75,7 +75,7 @@ export namespace vless {
         }
         // Reality provides its own per-session TLS credential.
         [[nodiscard]] static auto load_users(std::span<std::string const> paths) -> std::expected<ServerProfile,std::string> {
-            if (paths.empty() || paths.size()>max_users) return std::unexpected("invalid VLESS users");
+            if (paths.empty()) return std::unexpected("invalid VLESS users");
             std::vector<UserId> users; users.reserve(paths.size());
             for (auto const& path:paths) {
                 auto content=rulefile::read_private_file(path); if (!content) return std::unexpected("UUID file: "+content.error());

@@ -127,8 +127,6 @@ namespace provider {
             bool sandbox = it->untrusted || !it->subscription_id.empty() || opts.untrusted_raw_kdl;
             auto overridden = compose_raw_kdl_with_host_override(ctx, it->kdl, sandbox, it->override_dns || opts.override_dns);
             if (!overridden) return fail(overridden.error());
-            if (overridden->size() > config::max_config_bytes)
-                return fail("composed KDL exceeds 8 MiB max_config_bytes limit");
             auto validated = config::parse_kdl(*overridden);
             if (!validated) return fail("KDL validation failed: " + validated.error());
             res.ok = true;
@@ -253,9 +251,10 @@ namespace provider {
         for (std::size_t gi = 0; gi < n_grps; ++gi) visit_grp(visit_grp, gi);
 
         // 4. Compute stable transitive closure across ALL routing schemes, ALL groups, DNS detours & detour chains
-        //    + Deterministic host.max_emitted_outbounds safety fuse (selected -> pinned -> manual -> active-sub -> rest)
-        std::size_t const max_obs = std::clamp<std::size_t>(
-            host.max_emitted_outbounds ? host.max_emitted_outbounds : 2048u, 1u, config::max_tunnel_outbounds);
+        //    + Optional host.max_emitted_outbounds budget (0 = unbounded, aligned with sing-box)
+        std::size_t const max_obs = host.max_emitted_outbounds
+            ? static_cast<std::size_t>(host.max_emitted_outbounds)
+            : std::numeric_limits<std::size_t>::max();
         std::unordered_set<std::size_t> closure_obs;
         auto mark_ob_closure = [&](auto&& self, std::size_t idx) -> void {
             if (ob_color[idx] != 2 || !closure_obs.insert(idx).second) return;
@@ -439,9 +438,6 @@ namespace provider {
         }
         full << dns_os.str() << http_clients_os.str() << routing_os.str();
         std::string final_kdl = full.str();
-
-        if (final_kdl.size() > config::max_config_bytes)
-            return fail("composed KDL exceeds 8 MiB max_config_bytes limit");
 
         // 9. Mandatory full in-memory validation via Core parser
         auto validated = config::parse_kdl(final_kdl);

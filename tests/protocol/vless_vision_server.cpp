@@ -87,10 +87,45 @@ template<class Backend> auto run_plain(Backend backend) -> bool {
     }
     return plaintext==Bytes({0,0,1,2,3,4});
 }
+auto serve_vision_plain_fallback(Server& server,v::UserId expected,bool& ok) -> capy::task<> {
+    auto request=co_await server.read_header();
+    if (!request || server.negotiated_vision()) co_return;
+    auto tcp=std::get_if<v::TcpRequest>(&*request);
+    if (!tcp || tcp->user!=expected || tcp->command!=v::TargetCommand::udp || tcp->port!=53) co_return;
+    if (!co_await server.complete_dial(true)) co_return;
+    std::array<std::uint8_t,4> bytes{}; auto n=co_await server.read(bytes);
+    ok=n && *n==4 && bytes==std::array<std::uint8_t,4>{5,6,7,8} && co_await server.send(bytes) && co_await server.close_output();
+}
+template<class Backend> auto run_vision_plain_fallback(Backend backend) -> bool {
+    io::io_context context(backend); io::local_stream_socket server_socket(context),peer_socket(context);
+    if (io::connect_pair(server_socket,peer_socket)) return false;
+    v::TcpRequest req; std::iota(req.user.begin(),req.user.end(),std::uint8_t{0});
+    req.kind=v::AddressKind::ipv4; req.port=53; req.address={8,8,8,8}; req.command=v::TargetCommand::udp;
+    auto header=v::encode_udp_request(req); if (!header) return false;
+    header->insert(header->end(),{5,6,7,8});
+    t::ApplicationIo peer(records(2,1,t::ApplicationRole::client)); if (!peer.send(*header)) return false;
+    auto wire=peer.pending_output(); if (::send(peer_socket.native_handle(),wire.data(),wire.size(),MSG_NOSIGNAL)!=static_cast<ssize_t>(wire.size())) return false;
+    t::detail::ApplicationConnection connection(server_socket,records(1,2,t::ApplicationRole::server),{});
+    auto handshake=v::ServerHandshake::create_vision(std::span{&req.user,1}); if (!handshake) return false;
+    Server server(server_socket,connection,std::move(*handshake));
+    if (!server.allow_mux() || !server.allow_plain_fallback()) return false;
+    bool ok=false; capy::run_async(context.get_executor())(serve_vision_plain_fallback(server,req.user,ok));
+    context.restart(); (void)context.run_for(3s); if (!context.stopped() || !ok || !connection.idle()) { server.cancel(); return false; }
+    std::array<std::uint8_t,4096> output{}; auto n=::recv(peer_socket.native_handle(),output.data(),output.size(),MSG_DONTWAIT); if (n<=0) return false;
+    auto decrypt=layer(t::RecordDirection::receive,1); std::size_t offset=0; Bytes plaintext;
+    while (offset<static_cast<std::size_t>(n)) {
+        if (static_cast<std::size_t>(n)-offset<5) return false;
+        auto length=(std::size_t(output[offset+3])<<8)|output[offset+4]; if (length+5>static_cast<std::size_t>(n)-offset) return false;
+        auto record=decrypt.open(std::span(output).subspan(offset,length+5)); if (!record) return false;
+        if (record->type==t::ContentType::application_data) plaintext.insert(plaintext.end(),record->content.begin(),record->content.end());
+        offset+=length+5;
+    }
+    return plaintext==Bytes({0,0,5,6,7,8});
+}
 int main() {
-    if (!run(io::epoll,false) || !run(io::epoll,true) || !run_plain(io::epoll)) return 1;
+    if (!run(io::epoll,false) || !run(io::epoll,true) || !run_plain(io::epoll) || !run_vision_plain_fallback(io::epoll)) return 1;
 #if BOOST_COROSIO_HAVE_LIBURING
-    if (!run(io::uring,false) || !run(io::uring,true) || !run_plain(io::uring)) return 2;
+    if (!run(io::uring,false) || !run(io::uring,true) || !run_plain(io::uring) || !run_vision_plain_fallback(io::uring)) return 2;
 #endif
     std::cout << "Vision inbound preserves request suffix and frames response\n";
 }
