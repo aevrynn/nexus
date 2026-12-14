@@ -18,33 +18,5 @@ test-random = { implies = ["platform-tests/test-random"], defines = ["NEXUS_TEST
 [build]
 sources = ["query_hooks.cpp"]
 
-[targets.dns-tcp-fixture]
-kind = "bin"
-main = "tcp.cpp"
-
-[targets.dns-resolve-fixture]
-kind = "bin"
-main = "resolve.cpp"
-
-[targets.dns-cache-fixture]
-kind = "bin"
-main = "cached_resolve.cpp"
-
-[targets.dns-dual-fixture]
-kind = "bin"
-main = "dual_resolve.cpp"
-
-[targets.dns-local-fixture]
-kind = "bin"
-main = "local_resolve.cpp"
-
-[targets.dns-answer-fixture]
-kind = "bin"
-main = "answer.cpp"
-
-[targets.dns-dnsmasq-fixture]
-kind = "bin"
-main = "dnsmasq.cpp"
-
 [test]
 discover = ["udp.cpp", "random_id.cpp"]

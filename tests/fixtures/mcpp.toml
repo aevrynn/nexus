@@ -195,20 +195,10 @@ kind = "bin"
 main = "../logging_unit.cpp"
 required_features = ["test-bins"]
 
-[targets.crypto-vectors]
-kind = "bin"
-main = "../protocol/crypto.cpp"
-required_features = ["crypto-primitives", "test-bins"]
-
 [targets.hysteria2-salamander-test]
 kind = "bin"
 main = "../hysteria2_salamander.cpp"
 required_features = ["hy2-cli", "test-bins"]
-
-[targets.crypto-mlkem-vectors]
-kind = "bin"
-main = "../protocol/crypto_mlkem.cpp"
-required_features = ["crypto-primitives", "test-bins"]
 
 [targets.poly1305-vectors]
 kind = "bin"
@@ -275,11 +265,6 @@ kind = "bin"
 main = "../ss_preserve_read.cpp"
 required_features = ["ss2022", "test-bins"]
 
-[targets.ordered-tcp-fixture]
-kind = "bin"
-main = "../ordered_tcp_fixture.cpp"
-required_features = ["test-bins"]
-
 [targets.tcp-sniff-io-test]
 kind = "bin"
 main = "../tcp_sniff_io.cpp"
@@ -289,8 +274,6 @@ required_features = ["test-bins"]
 kind = "bin"
 main = "../tls_signature_layout.cpp"
 required_features = ["quic-tls", "test-bins"]
-
-# The entropy oracle must be relinked with tls_fingerprint_random_relink.py.
 
 [targets.tls-fingerprint-random]
 kind = "bin"
@@ -326,8 +309,6 @@ required_features = ["tls", "test-bins"]
 kind = "bin"
 main = "../tls_fingerprint_layout.cpp"
 required_features = ["quic-tls", "test-bins"]
-
-# Network drivers supply certificates/role arguments to these fixtures.
 
 [targets.tls-fingerprint-reality]
 kind = "bin"
@@ -439,8 +420,6 @@ kind = "bin"
 main = "../quic_transport_parameters.cpp"
 required_features = ["quic-transport", "test-bins"]
 
-# Certificate/role arguments are supplied by the raw TLS and UDP drivers.
-
 [targets.tailscale-control-connection-probe]
 kind = "bin"
 main = "../tailscale-control-connection-probe.cpp"
@@ -515,11 +494,6 @@ required_features = ["hysteria2-core", "test-bins"]
 kind = "bin"
 main = "../quic_packet_keys.cpp"
 required_features = ["quic-crypto", "test-bins"]
-
-[targets.quic-ss-cursor]
-kind = "bin"
-main = "../quic_ss_cursor.cpp"
-required_features = ["quic-sniff", "ss2022", "test-bins"]
 
 [targets.stream-datagram-deadline]
 kind = "bin"
@@ -611,11 +585,6 @@ kind = "bin"
 main = "../dns_reverse_allocation.cpp"
 required_features = ["test-bins"]
 
-[targets.rules-private-fixture]
-kind = "bin"
-main = "../rules_private_fixture.cpp"
-required_features = ["test-bins"]
-
 [targets.dns-shared-reader-capacity]
 kind = "bin"
 main = "../dns_shared_reader_capacity.cpp"
@@ -624,11 +593,6 @@ required_features = ["test-bins"]
 [targets.dns-shared-production-memory]
 kind = "bin"
 main = "../dns_shared_production_memory.cpp"
-required_features = ["test-bins"]
-
-[targets.http-header-compat-fixture]
-kind = "bin"
-main = "../http_header_compat_fixture.cpp"
 required_features = ["test-bins"]
 
 [targets.grpc-vless-static]
@@ -1161,20 +1125,10 @@ kind = "bin"
 main = "../proxy_dualstack_secrets_audit_unit.cpp"
 required_features = ["dns-response", "http-client", "ss2022", "srs", "test-bins"]
 
-[targets.route-program-perf-unit]
-kind = "bin"
-main = "../route_program_perf_unit.cpp"
-required_features = ["test-bins"]
-
 [targets.reload-udp-audit-unit]
 kind = "bin"
 main = "../reload_udp_audit_unit.cpp"
 required_features = ["ss2022", "tun-inbound", "dns-fakeip", "test-bins"]
-
-[targets.multi-worker-handoff-unit]
-kind = "bin"
-main = "../multi_worker_handoff_unit.cpp"
-required_features = ["hy2-cli", "tuic", "quic-resumption", "test-bins"]
 
 [targets.cli-dns-glue-unit]
 kind = "bin"

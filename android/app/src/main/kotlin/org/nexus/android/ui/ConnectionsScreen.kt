@@ -63,7 +63,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.nexus.android.R
@@ -81,7 +80,6 @@ fun ConnectionsScreen(
     onFetchConnections: suspend () -> List<ActiveConnectionSnapshot>,
     wsActive: Boolean = false,
     wsConnections: List<ActiveConnectionSnapshot>? = null,
-    connectionsStream: (() -> Flow<List<ActiveConnectionSnapshot>>)? = null,
     onInspectConnection: suspend (Long) -> ActiveConnectionSnapshot?,
     onResolveOwnerPackage: suspend (ActiveConnectionSnapshot) -> String?,
     onCloseConnection: suspend (Long) -> Boolean,
@@ -108,7 +106,6 @@ fun ConnectionsScreen(
     // Hoisted scroll state above conditional branches.
     val listState = rememberLazyListState()
     val latestFetch by rememberUpdatedState(onFetchConnections)
-    val latestStream by rememberUpdatedState(connectionsStream)
     val latestInspect by rememberUpdatedState(onInspectConnection)
     val latestResolveOwner by rememberUpdatedState(onResolveOwnerPackage)
 
@@ -128,22 +125,15 @@ fun ConnectionsScreen(
         wsConnections ?: polledConnections
     }
 
-    // Lifecycle-scoped SSE / polling fallback when multiplexed WebSocket is not active
+    // Lifecycle-scoped polling fallback when multiplexed WebSocket is not active
     val wsFeeding = wsActive || wsConnections != null
     LaunchedEffect(running, powerSave, isPaused, wsFeeding, lifecycleOwner) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             if (wsConnections == null && !isPaused) polledConnections = latestFetch()
             if (!running || isPaused || wsFeeding) return@repeatOnLifecycle
-            val sseFactory = latestStream
-            if (!powerSave && sseFactory != null) {
-                sseFactory().collect { snapshot ->
-                    if (!isPaused) polledConnections = snapshot
-                }
-            } else {
-                while (isActive) {
-                    delay(if (powerSave) 5_000L else 2_000L)
-                    if (!isPaused) polledConnections = latestFetch()
-                }
+            while (isActive) {
+                delay(if (powerSave) 5_000L else 2_000L)
+                if (!isPaused) polledConnections = latestFetch()
             }
         }
     }

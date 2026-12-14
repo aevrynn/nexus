@@ -15,11 +15,6 @@ import corosio;
 import dns.message;
 import relay.request_backend;
 
-
-#ifdef NEXUS_TEST_FAKEIP
-extern "C" void nexus_test_fakeip_session_release(bool);
-#endif
-
 namespace relay {
     Session::Session(io::io_context& ctx) : client(ctx), target(ctx) {}
     Session::~Session() {
@@ -32,9 +27,6 @@ namespace relay {
         }
 #ifdef NEXUS_ENABLE_FAKEIP
         // Failure leaves the pool pin held, preventing unsafe reuse.
-#ifdef NEXUS_TEST_FAKEIP
-        nexus_test_fakeip_session_release(static_cast<bool>(fakeip_target));
-#endif
         close();
         if (fakeip_target) try { (void)fakeip_target->release(); } catch (...) {}
 #endif

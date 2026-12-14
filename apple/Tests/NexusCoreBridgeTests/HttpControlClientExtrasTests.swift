@@ -80,8 +80,6 @@ final class HttpControlClientExtrasTests: XCTestCase {
         Self.assertSendable(ReloadOperationResult.self)
         Self.assertSendable(ControlEventItem.self)
         Self.assertSendable(ControlEventsSnapshot.self)
-        Self.assertSendable(SseFrame.self)
-        Self.assertSendable(SseLineParser.self)
         Self.assertSendable(AppleTunnelHttpProxyConfig.self)
         Self.assertSendable(HttpControlClient.self)
 
@@ -154,25 +152,6 @@ final class HttpControlClientExtrasTests: XCTestCase {
         XCTAssertFalse(OutboundGroupSnapshot(tag: "g4", mode: "load-balance", active: "a").supportsManualSelection)
     }
 
-    func testSseLineParserHandlesBlankDelimitersMultilineDataCrlfAndKeepalive() {
-        var parser = SseLineParser()
-        let raw = ": keepalive\r\n\r\nevent: log\r\nid: 42\r\ndata: {\"seq\":\"42\"}\r\n\r\nevent: status\ndata: line1\ndata: line2\n\n"
-        // Feed in small irregular byte chunks to verify stateful framing across TCP boundaries.
-        let bytes = Array(raw.utf8)
-        var frames: [SseFrame] = []
-        var offset = 0
-        while offset < bytes.count {
-            let end = min(bytes.count, offset + 7)
-            frames.append(contentsOf: parser.feedBytes(bytes[offset..<end]))
-            offset = end
-        }
-        if let tail = parser.finish() { frames.append(tail) }
-
-        XCTAssertEqual(frames.count, 2)
-        XCTAssertEqual(frames[0], SseFrame(event: "log", data: #"{"seq":"42"}"#, id: "42"))
-        XCTAssertEqual(frames[1], SseFrame(event: "status", data: "line1\nline2", id: "42"))
-    }
-
     func testHttpControlRoutesAndBearerAuthorization() async throws {
         let (client, host) = makeMockClient(bearerToken: "bearer-control-token") { req in
             guard req.value(forHTTPHeaderField: "Authorization") == "Bearer bearer-control-token" else {
@@ -239,46 +218,6 @@ final class HttpControlClientExtrasTests: XCTestCase {
         let events = try await client.fetchEvents(cursor: 0)
         XCTAssertEqual(events.next, 5)
         XCTAssertEqual(events.events.first?.event, "reload")
-    }
-
-    func testSseStreamingLogsAndStatusOverHttpControlClient() async throws {
-        let sseLogsBody = Data("event: log\ndata: {\"seq\":\"10\",\"level\":\"info\",\"domain\":\"dns\",\"event\":1,\"message\":\"resolved\"}\n\n: keepalive\n\nevent: log\ndata: {\"seq\":\"11\",\"level\":\"warn\",\"domain\":\"route\",\"event\":2,\"message\":\"fallback\"}\n\n".utf8)
-        let sseStatusBody = Data("event: status\ndata: {\"instance\":\"mac\",\"state\":\"running\",\"workers\":2,\"listeners\":1,\"control_generation\":\"3\",\"active_sessions\":5,\"upload_bytes_total\":\"100\",\"download_bytes_total\":\"200\"}\n\n".utf8)
-
-        let (client, host) = makeMockClient(bearerToken: "sse-token-9999") { req in
-            guard req.value(forHTTPHeaderField: "Authorization") == "Bearer sse-token-9999",
-                  req.value(forHTTPHeaderField: "Accept") == "text/event-stream"
-            else {
-                return (401, [:], Data())
-            }
-            let path = req.url?.path(percentEncoded: true) ?? ""
-            let query = req.url?.query(percentEncoded: true) ?? ""
-            XCTAssertTrue(query.contains("stream=1"))
-            if path == "/v1/logs" {
-                return (200, ["Content-Type": "text/event-stream"], sseLogsBody)
-            }
-            if path == "/v1/status" {
-                return (200, ["Content-Type": "text/event-stream"], sseStatusBody)
-            }
-            return (404, [:], Data())
-        }
-        defer { MockControlURLProtocol.unregister(host: host) }
-
-        var receivedLogs: [LogRingEntry] = []
-        for try await entry in client.streamLogs(level: "info") {
-            receivedLogs.append(entry)
-        }
-        XCTAssertEqual(receivedLogs.count, 2)
-        XCTAssertEqual(receivedLogs[0].seq, 10)
-        XCTAssertEqual(receivedLogs[1].domain, "route")
-
-        var receivedStatuses: [StatusSnapshot] = []
-        for try await snap in client.streamStatus(intervalMs: 500) {
-            receivedStatuses.append(snap)
-        }
-        XCTAssertEqual(receivedStatuses.count, 1)
-        XCTAssertEqual(receivedStatuses[0].workers, 2)
-        XCTAssertEqual(receivedStatuses[0].activeSessions, 5)
     }
 
     func testTunnelSettingsBuilderWiresOptionalNEProxySettings() throws {

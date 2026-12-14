@@ -24,8 +24,8 @@ import urllib.error
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-DEFAULT_BIN = ROOT / "target/x86_64-linux-gnu/a5c87b0b409ddfec/bin/nexus"
-NEXUS_BIN = pathlib.Path(os.environ.get("NEXUS_BIN", str(DEFAULT_BIN)))
+_C = sorted((ROOT / "target").glob("**/bin/nexus"), key=lambda p: p.stat().st_mtime, reverse=True)
+NEXUS_BIN = pathlib.Path(os.environ.get("NEXUS_BIN", str(_C[0]) if _C else str(ROOT / "target/bin/nexus")))
 NTP_DELTA = 2208988800
 
 

@@ -11,10 +11,6 @@ import ss_udp.listener_route;
 import ss_udp.ordered_route;
 import ss_udp.receive_drain;
 
-#ifdef NEXUS_TEST_UDP_PENDING
-extern "C" void nexus_test_udp_pending();
-#endif
-
 export namespace shadowsocks::detail {
     struct ListenerReceiveOps {
         // A false result permits a retired policy on the same binding to
@@ -43,9 +39,6 @@ export namespace shadowsocks::detail {
                 bool transferred = false;
                 ~PendingGuard() { if (!transferred) (void)dispatcher.cancel(token); }
             } guard{owner.state_.dispatcher(), pending->token};
-#ifdef NEXUS_TEST_UDP_PENDING
-            nexus_test_udp_pending();
-#endif
             if (owner.sniff_owner_) {
                 auto packet = owner.state_.dispatcher().pending_packet(pending->token);
                 if (!packet) return true;

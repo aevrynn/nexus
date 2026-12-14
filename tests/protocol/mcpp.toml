@@ -24,15 +24,7 @@ discover = [
     "snell_tls_obfs.cpp", "snell_v6.cpp", "snell_v6_io.cpp",
 ]
 
-[targets.reality-client-fixture]
-kind = "bin"
-main = "../reality_client_fixture.cpp"
-
 [targets.shadowsocks-corosio-relay]
 kind = "bin"
 main = "../shadowsocks_corosio_relay.cpp"
 required_features = ["ss-relay"]
-
-[targets.nexus-vless-tls-test]
-kind = "bin"
-main = "../vless_tls.cpp"

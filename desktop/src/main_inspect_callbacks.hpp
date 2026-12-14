@@ -1,5 +1,5 @@
 // Live Control API inspection callbacks (GET /v1/rules with display_name, GET /v1/dns/query,
-// FakeIP/DNS flush, per-node probe, multiplexed /v1/ws + SSE fallback + control_generation mirroring).
+// FakeIP/DNS flush, per-node probe, multiplexed /v1/ws + HTTP polling fallback + control_generation mirroring).
 #pragma once
 
 namespace desktop_ui_helpers {

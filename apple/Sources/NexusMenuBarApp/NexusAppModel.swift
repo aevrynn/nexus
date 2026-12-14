@@ -143,9 +143,6 @@ final class NexusAppModel {
     var lastSampleAt: Date?
     var monitorTask: Task<Void, Never>?
     var wsStreamTask: Task<Void, Never>?
-    var statusStreamTask: Task<Void, Never>?
-    var connectionsStreamTask: Task<Void, Never>?
-    var logStreamTask: Task<Void, Never>?
     var elevationSaveTask: Task<Void, Never>?
     var themeSaveTask: Task<Void, Never>?
     var languageSaveTask: Task<Void, Never>?

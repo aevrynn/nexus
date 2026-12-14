@@ -7,7 +7,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import org.nexus.android.bridge.ipc.ActiveConnectionSnapshot
 import org.nexus.android.bridge.ipc.OutboundProbeResult
@@ -157,7 +156,6 @@ internal fun TrafficTabHost(
     contentPadding: PaddingValues,
     scope: CoroutineScope,
     onFetchConnections: suspend () -> List<ActiveConnectionSnapshot>,
-    connectionsStream: (() -> Flow<List<ActiveConnectionSnapshot>>)?,
     onInspectConnection: suspend (Long) -> ActiveConnectionSnapshot?,
     onResolveOwnerPackage: suspend (ActiveConnectionSnapshot) -> String?,
     onCloseConnection: suspend (Long) -> Boolean,
@@ -179,7 +177,6 @@ internal fun TrafficTabHost(
         onFetchConnections = onFetchConnections,
         wsActive = telemetry.wsActive && !powerSave,
         wsConnections = telemetry.wsLiveConnections,
-        connectionsStream = connectionsStream,
         onInspectConnection = onInspectConnection,
         onResolveOwnerPackage = onResolveOwnerPackage,
         onCloseConnection = onCloseConnection,

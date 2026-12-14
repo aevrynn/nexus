@@ -3,7 +3,8 @@
 import base64, concurrent.futures, hashlib, os, pathlib, signal, socket, struct, subprocess, sys, tempfile, threading, time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-NEXUS_BIN = pathlib.Path(os.environ.get("NEXUS_BIN", str(ROOT / "target/x86_64-linux-gnu/a5c87b0b409ddfec/bin/nexus")))
+_C = sorted((ROOT / "target").glob("**/bin/nexus"), key=lambda p: p.stat().st_mtime, reverse=True)
+NEXUS_BIN = pathlib.Path(os.environ.get("NEXUS_BIN", str(_C[0]) if _C else str(ROOT / "target/bin/nexus")))
 SSHD_BIN = pathlib.Path("/usr/bin/sshd")
 SSH_KEYGEN = pathlib.Path("/usr/bin/ssh-keygen")
 

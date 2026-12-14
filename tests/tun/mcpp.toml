@@ -22,14 +22,6 @@ kind = "lib"
 kind = "bin"
 main = "../packet_tun_linux.cpp"
 
-[targets.nexus-packet-tun-helper]
-kind = "bin"
-main = "../tun_linux_helper.cpp"
-
-[targets.tcp-kernel-tun]
-kind = "bin"
-main = "../tcp_kernel_tun.cpp"
-
 [test]
 discover = [
     "packet.cpp", "packet6.cpp", "packet_icmp.cpp", "packet_fd.cpp", "packet_switch.cpp", "packet_switch_allocation.cpp",

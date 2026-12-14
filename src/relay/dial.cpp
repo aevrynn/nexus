@@ -9,10 +9,6 @@ import capy;
 import corosio;
 import net.tcp_connect;
 import net.tcp_fast_open;
-#ifdef NEXUS_TEST_FAKEIP
-extern "C" void nexus_test_fakeip_blocked();
-extern "C" void nexus_test_fakeip_watcher_done();
-#endif
 
 
 namespace relay {
@@ -145,9 +141,6 @@ namespace relay {
                         auto allowed=address.is_v4() ? dns::validate_fakeip_resolution(*session.fakeip,address.to_v4().to_bytes()) :
                                                        dns::validate_fakeip_resolution(*session.fakeip,address.to_v6().to_bytes());
                         if (!allowed) {
-#ifdef NEXUS_TEST_FAKEIP
-                            nexus_test_fakeip_blocked();
-#endif
                             blocked=true;
                             return false;
                         }
@@ -410,9 +403,6 @@ namespace relay {
         // write-side EOF with a reset. It is best effort: an error occurring
         // before registration may be missed by the underlying backend.
         auto watch_client_error(Session& session) -> capy::task<capy::results<>> {
-#ifdef NEXUS_TEST_FAKEIP
-            struct WatchGuard { ~WatchGuard() { nexus_test_fakeip_watcher_done(); } } guard;
-#endif
             try {
                 auto [error]=co_await session.client.wait(io::wait_type::error);
                 // Corosio consumes SO_ERROR and returns it; EIO can also mean a
@@ -432,7 +422,6 @@ namespace relay {
     }
     auto dial(Session& session, io::io_context& context, rules::RouteProgram const& policy, socks5::Request const& request,
               Clock::time_point limit, std::span<std::uint8_t const> first, bool* first_sent) -> capy::task<std::uint8_t> {
-#if !defined(NEXUS_TEST_FAKEIP)
         // Fast direct single-IP connect: skips when_all(watch_client_error), range-connect coro, and redundant timer.
         if ((request.address_type == 1 || request.address_type == 4) &&
 #ifdef NEXUS_ENABLE_FAKEIP
@@ -472,7 +461,6 @@ namespace relay {
                 session.record_traffic_route({TrafficRouteMode::indexed, 0, rule_id, pred_id, traffic_endpoint(ep)}, ConnectPath::direct); co_return 0;
             }
         }
-#endif
         auto [signal,code,watch_result]=co_await capy::when_all(dial_branch(session,context,policy,request,limit,first,first_sent),watch_client_error(session));
         (void)signal; (void)watch_result; co_return session.closed ? 1 : code;
     }

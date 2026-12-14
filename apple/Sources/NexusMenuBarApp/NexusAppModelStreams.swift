@@ -5,19 +5,14 @@ import Darwin
 #endif
 import NexusCoreBridge
 
-/// Live WebSocket/SSE stream lifecycle and 1Hz counter/structural snapshot updates for `NexusAppModel`.
+/// Live WebSocket stream lifecycle and 1Hz counter/structural snapshot updates for `NexusAppModel`.
 extension NexusAppModel {
     func startLiveStreams() {
         if wsStreamTask != nil { return }
-        if statusStreamTask != nil || connectionsStreamTask != nil || logStreamTask != nil {
-            if !isLogPaused && logStreamTask == nil { startSseLogStream() }
-            return
-        }
         let client = httpControl
         let sinceSeq = logs.last?.seq ?? 0
         let generation = liveStreamGeneration
         wsStreamTask = Task { [weak self] in
-            var shouldFallbackToSse = false
             do {
                 for try await event in client.streamControlWebSocket(
                     channels: ControlWsChannel.allCases,
@@ -27,16 +22,11 @@ extension NexusAppModel {
                     guard let self, !Task.isCancelled, self.liveStreamGeneration == generation else { break }
                     self.handleControlWsEvent(event)
                 }
-            } catch {
-                if !Task.isCancelled { shouldFallbackToSse = true }
-            }
+            } catch {}
             guard let self, self.liveStreamGeneration == generation else { return }
             self.wsStreamTask = nil
             self.isWebSocketActive = false
-            if self.logStreamTask == nil { self.isLogStreaming = false }
-            if shouldFallbackToSse && !Task.isCancelled && self.isRunning {
-                self.startSseFallbackStreams()
-            }
+            self.isLogStreaming = false
         }
     }
 
@@ -60,66 +50,10 @@ extension NexusAppModel {
         }
     }
 
-    func startSseFallbackStreams() {
-        let client = httpControl
-        let generation = liveStreamGeneration
-        if statusStreamTask == nil {
-            statusStreamTask = Task { [weak self] in
-                do {
-                    for try await snap in client.streamStatus(intervalMs: 1000) {
-                        guard let self, !Task.isCancelled, self.liveStreamGeneration == generation else { break }
-                        self.applyStatusSnapshot(snap)
-                    }
-                } catch {}
-                guard let self, self.liveStreamGeneration == generation else { return }
-                self.statusStreamTask = nil
-            }
-        }
-        if connectionsStreamTask == nil {
-            connectionsStreamTask = Task { [weak self] in
-                do {
-                    for try await conns in client.streamConnections(intervalMs: 1000) {
-                        guard let self, !Task.isCancelled, self.liveStreamGeneration == generation else { break }
-                        self.connections = conns
-                    }
-                } catch {}
-                guard let self, self.liveStreamGeneration == generation else { return }
-                self.connectionsStreamTask = nil
-            }
-        }
-        if !isLogPaused && logStreamTask == nil {
-            startSseLogStream()
-        }
-    }
-
-    private func startSseLogStream() {
-        let client = httpControl
-        let sinceSeq = logs.last?.seq ?? 0
-        let generation = liveStreamGeneration
-        isLogStreaming = true
-        logStreamTask = Task { [weak self] in
-            do {
-                for try await entry in client.streamLogs(level: "trace", since: sinceSeq) {
-                    guard let self, !Task.isCancelled, self.liveStreamGeneration == generation else { break }
-                    if !self.isLogPaused { self.appendLogEntry(entry) }
-                }
-            } catch {}
-            guard let self, self.liveStreamGeneration == generation else { return }
-            self.isLogStreaming = false
-            self.logStreamTask = nil
-        }
-    }
-
     func stopLiveStreams() {
         liveStreamGeneration &+= 1
         wsStreamTask?.cancel()
         wsStreamTask = nil
-        statusStreamTask?.cancel()
-        statusStreamTask = nil
-        connectionsStreamTask?.cancel()
-        connectionsStreamTask = nil
-        logStreamTask?.cancel()
-        logStreamTask = nil
         isWebSocketActive = false
         isLogStreaming = false
     }
@@ -131,8 +65,6 @@ extension NexusAppModel {
             return
         }
         if isLogPaused {
-            logStreamTask?.cancel()
-            logStreamTask = nil
             isLogStreaming = false
         } else if isRunning {
             startLiveStreams()

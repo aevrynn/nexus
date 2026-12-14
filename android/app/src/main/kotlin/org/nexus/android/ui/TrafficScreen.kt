@@ -12,7 +12,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.flow.Flow
 import org.nexus.android.bridge.ipc.ActiveConnectionSnapshot
 import org.nexus.android.bridge.workspace.AndroidPerAppMode
 
@@ -30,7 +29,6 @@ fun TrafficScreen(
     onFetchConnections: suspend () -> List<ActiveConnectionSnapshot>,
     wsActive: Boolean,
     wsConnections: List<ActiveConnectionSnapshot>?,
-    connectionsStream: (() -> Flow<List<ActiveConnectionSnapshot>>)?,
     onInspectConnection: suspend (Long) -> ActiveConnectionSnapshot?,
     onResolveOwnerPackage: suspend (ActiveConnectionSnapshot) -> String?,
     onCloseConnection: suspend (Long) -> Boolean,
@@ -85,7 +83,6 @@ fun TrafficScreen(
                 onFetchConnections = onFetchConnections,
                 wsActive = wsActive,
                 wsConnections = wsConnections,
-                connectionsStream = connectionsStream,
                 onInspectConnection = onInspectConnection,
                 onResolveOwnerPackage = onResolveOwnerPackage,
                 onCloseConnection = onCloseConnection,

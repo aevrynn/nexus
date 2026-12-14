@@ -164,8 +164,6 @@ internal fun rememberNexusTelemetryState(
     onFetchGroups: suspend () -> List<OutboundGroupSnapshot>,
     onFetchLogs: suspend (String, String) -> List<UiLogLine>,
     wsStream: ((channels: List<String>, since: Long, intervalMs: Int) -> Flow<WsEvent>)? = null,
-    statusStream: (() -> Flow<LiveStatusSnapshot>)? = null,
-    logsStream: ((since: Long, level: String, search: String) -> Flow<LogRingEntry>)? = null,
     previewMetrics: MetricsSummary? = null,
     previewDownloadSamples: List<Long>? = null,
     previewUploadSamples: List<Long>? = null,
@@ -197,8 +195,6 @@ internal fun rememberNexusTelemetryState(
     val latestFetchGroups by rememberUpdatedState(onFetchGroups)
     val latestFetchLogs by rememberUpdatedState(onFetchLogs)
     val latestWsStream by rememberUpdatedState(wsStream)
-    val latestStatusStream by rememberUpdatedState(statusStream)
-    val latestLogsStream by rememberUpdatedState(logsStream)
     val latestLogLevel by rememberUpdatedState(logLevel)
     val latestLogSearch by rememberUpdatedState(logSearch)
 
@@ -303,47 +299,25 @@ internal fun rememberNexusTelemetryState(
                 }
             }
 
-            // Fallback path: existing SSE streams (status + logs) or 1s polling
+            // Fallback path: 1s HTTP polling
             state.wsActive = false
             state.wsLiveConnections = null
+            state.logsSseActive = false
             coroutineScope {
                 if (onLogsTab) {
                     launch {
-                        val initial = latestFetchLogs(latestLogLevel, latestLogSearch)
-                        state.ringLogs = initial
-                        val streamFactory = latestLogsStream
-                        if (streamFactory != null) {
-                            state.logsSseActive = true
-                            try {
-                                val sinceSeq = initial.maxOfOrNull { it.seq } ?: 0L
-                                streamFactory(sinceSeq, latestLogLevel, latestLogSearch).collect { entry ->
-                                    state.appendLogEntry(entry)
-                                }
-                            } finally {
-                                state.logsSseActive = false
-                            }
-                        }
+                        state.ringLogs = latestFetchLogs(latestLogLevel, latestLogSearch)
                     }
-                } else {
-                    state.logsSseActive = false
                 }
-                val sseFactory = latestStatusStream
-                if (sseFactory != null) {
-                    sseFactory().collect { snap ->
+                while (isActive) {
+                    val snap = latestFetchStatus?.invoke()
+                    if (snap != null) {
                         state.liveStatus = snap
                         ingestSample(snap.toMetricsSummary())
+                    } else {
+                        ingestSample(latestRefreshMetrics())
                     }
-                } else {
-                    while (isActive) {
-                        val snap = latestFetchStatus?.invoke()
-                        if (snap != null) {
-                            state.liveStatus = snap
-                            ingestSample(snap.toMetricsSummary())
-                        } else {
-                            ingestSample(latestRefreshMetrics())
-                        }
-                        delay(1_000L)
-                    }
+                    delay(1_000L)
                 }
             }
         }

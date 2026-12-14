@@ -24,8 +24,6 @@ crypto = { path = "../../base/crypto" }
 default = ["shared-proxy"]
 dns-response = { implies = ["relay-runtime/dns-response"], defines = ["NEXUS_DNS_RESPONSE"] }
 shared-proxy = ["relay-runtime/request-standard"]
-test-udp-pending = { defines = ["NEXUS_TEST_UDP_PENDING"] }
-test-udp-send = { defines = ["NEXUS_TEST_UDP_SEND_DELAY"] }
 
 [build]
 sources = ["response_resolve.cppm", "resolve.cppm", "ordered_route.cppm", "ordered_sniff.cppm", "listener_state.cppm", "listener_ingress.cppm", "listener_traffic.cppm", "listener_route.cppm", "listener_receive.cppm", "listener.cppm", "ordered_sender.cppm", "ordered_sender.cpp", "inbounds.cppm"]

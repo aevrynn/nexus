@@ -291,25 +291,6 @@ auto main() -> int {
                 std::string b = R"({"domain":"dns","level":"debug"})";
                 return std::format("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", b.size(), b);
             }
-            if (req.starts_with("GET /v1/logs?stream=1&since=500 ")) {
-                return "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nConnection: close\r\n\r\n: keepalive\n\n";
-            }
-            if (req.starts_with("GET /v1/logs?stream=1")) {
-                std::string sse =
-                    ": keepalive\n\n"
-                    "event: log\n"
-                    "data: {\"seq\":101,\"level\":\"info\",\"domain\":\"proxy\",\"message\":\"stream hello\"}\n\n"
-                    "event: log\n"
-                    "data: {\"seq\":102,\"level\":\"error\",\"domain\":\"dns\",\"message\":\"stream boom\"}\n\n";
-                return "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nConnection: close\r\n\r\n" + sse;
-            }
-            if (req.starts_with("GET /v1/sse-chunked-ok ")) {
-                std::string ev = "event: log\ndata: chunked-ok\n\n";
-                return std::format("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: text/event-stream\r\n\r\n{:x}\r\n{}\r\n0\r\n\r\n", ev.size(), ev);
-            }
-            if (req.starts_with("GET /v1/sse-chunked-oversize ")) {
-                return "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: text/event-stream\r\n\r\n" + std::string(5000, 'A');
-            }
             return "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         });
         check(mock.port > 0, "mock server listening");

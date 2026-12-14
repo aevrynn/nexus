@@ -24,18 +24,6 @@ import ss_udp.listener_receive;
 import ss_udp.relay_waiter;
 export import ss_udp.resolve;
 
-#ifdef NEXUS_TEST_UDP_PENDING
-extern "C" void nexus_test_udp_pending();
-#endif
-#ifdef NEXUS_TEST_UDP_SEND_DELAY
-extern "C" void nexus_test_udp_send_begin(std::size_t) noexcept;
-extern "C" void nexus_test_udp_send_end(std::size_t) noexcept;
-extern "C" void nexus_test_udp_send_queue(std::size_t,std::size_t) noexcept;
-extern "C" void nexus_test_udp_send_launch();
-extern "C" void nexus_test_udp_send_before_write();
-#endif
-
-
 export namespace shadowsocks::detail {
     using UdpDnsRouting = UdpResponseRouting;
 
@@ -223,13 +211,6 @@ export namespace shadowsocks::detail {
             while (!stopped_ && !sender.slots.empty()) {
                 auto response=sender.pop();
                 struct PendingGuard { std::size_t& count; udp_capy::async_event& space; ~PendingGuard() { if (--count<16) space.set(); } } guard{send_pending_,send_space_};
-#ifdef NEXUS_TEST_UDP_SEND_DELAY
-                nexus_test_udp_send_begin(index);
-                struct SendGuard { std::size_t index; ~SendGuard() { nexus_test_udp_send_end(index); } } observed{index};
-                (void)co_await udp_io::delay(std::chrono::milliseconds(20));
-                if (stopped_) continue;
-                nexus_test_udp_send_before_write();
-#endif
                 if (traffic_ && !state_.dispatcher().current(response.session)) continue;
                 auto credit=state_.dispatcher().reserve_bytes(response.session,false,response.payload_size,Clock::now());
                 if (!credit) continue;
@@ -255,9 +236,6 @@ export namespace shadowsocks::detail {
         auto start_send(std::size_t index) -> void {
             senders_[index].active=true; ++send_active_;
             try {
-#ifdef NEXUS_TEST_UDP_SEND_DELAY
-                nexus_test_udp_send_launch();
-#endif
                 udp_capy::run_async(context_.get_executor(),[this,index] { send_done(index,false); },
                 [this,index](std::exception_ptr) noexcept { send_done(index,true); })(send(index)); }
             catch (...) { senders_[index].active=false; --send_active_; throw; }
@@ -387,7 +365,6 @@ export namespace shadowsocks::detail {
             auto index=response.peer.ingress;
             if (index>=senders_.size()) return true;
             auto& sender=senders_[index];
-#ifndef NEXUS_TEST_UDP_SEND_DELAY
             if (!sender.active && sender.slots.empty() && platform::has_nonblock_udp_sendto()) {
                 if (traffic_ && !state_.dispatcher().current(response.session)) return !stopped_;
                 auto credit = state_.dispatcher().reserve_bytes(response.session, false, response.payload_size, Clock::now());
@@ -400,11 +377,7 @@ export namespace shadowsocks::detail {
                 }
                 if (res.status == platform::FastIoStatus::error) return !stopped_;
             }
-#endif
             sender.push(std::move(response)); ++send_pending_;
-#ifdef NEXUS_TEST_UDP_SEND_DELAY
-            nexus_test_udp_send_queue(sender.slots.size(),send_pending_);
-#endif
             if (!sender.active) {
                 try { start_send(index); } catch (...) { stop(); throw; }
             }
@@ -482,9 +455,6 @@ export namespace shadowsocks::detail {
         [[nodiscard]] auto timer_waiting() const noexcept -> bool { return timer_waiting_; }
         [[nodiscard]] auto running() const noexcept -> bool { return running_atomic_.load(std::memory_order_acquire); }
         [[nodiscard]] auto relay_sockets() const noexcept -> std::size_t { return state_.dispatcher().sockets(); }
-#ifdef NEXUS_TEST_UDP_PENDING
-        [[nodiscard]] auto pending_for_test() const noexcept -> std::size_t { return state_.dispatcher().pending(); }
-#endif
         [[nodiscard]] auto idle() const noexcept -> bool {
             return !state_.dispatcher().active() && !send_pending_ && resolver_.drained() &&
                 (!sniff_owner_ || sniff_owner_->empty());
