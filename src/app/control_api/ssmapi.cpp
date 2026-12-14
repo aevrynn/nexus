@@ -28,7 +28,7 @@ namespace control_api::ssmapi {
         using detail::UserWire;
 
         auto valid_username(std::string_view name) noexcept -> bool {
-            return !name.empty() && name.size() <= 64 &&
+            return !name.empty() && name.size() <= 255 &&
                 std::ranges::all_of(name, [](unsigned char c) { return c >= 0x21 && c <= 0x7e && c != '/'; });
         }
 

@@ -104,7 +104,7 @@ namespace provider::detail {
         return std::unexpected("invalid " + std::string(field) + " type");
     }
 
-    auto parse_singbox_tls_block(JsonVal const& ob, ParsedProxy& p) -> std::expected<void, std::string> {
+    auto parse_singbox_tls_block(JsonVal const& ob, ParsedProxy& p, bool allow_external_files) -> std::expected<void, std::string> {
         auto* tls = ob.get("tls");
         if (!tls || tls->kind == JsonVal::Kind::null_v) {
             if (p.tls_enabled && p.sni.empty()) p.sni = p.host;
@@ -116,11 +116,19 @@ namespace provider::detail {
             return std::unexpected("TLS over SOCKS5 is not supported: " + p.tag);
         if (auto* sni = tls->get("server_name")) p.sni = sni->as_str();
         if (auto* ins = tls->get("insecure")) p.skip_cert_verify = ins->as_bool(false);
-        if (auto* cp = tls->get("certificate_path"); cp && !cp->as_str().empty()) p.ca_file = cp->as_str();
+        auto ext_path = [&](JsonVal const& obj, std::string_view key, std::string& dst, std::string_view label)
+            -> std::expected<void, std::string> {
+            if (auto* v = obj.get(key); v && !v->as_str().empty()) {
+                if (!allow_external_files) return std::unexpected("external " + std::string(label) + " is not allowed on " + p.tag);
+                dst = v->as_str();
+            }
+            return {};
+        };
+        if (auto ok = ext_path(*tls, "certificate_path", p.ca_file, "tls.certificate_path"); !ok) return ok;
         if (auto* cert = tls->get("certificate")) p.ca_pem = sb_join_str_or_array(cert);
-        if (auto* ccp = tls->get("client_certificate_path"); ccp && !ccp->as_str().empty()) p.client_cert_file = ccp->as_str();
+        if (auto ok = ext_path(*tls, "client_certificate_path", p.client_cert_file, "tls.client_certificate_path"); !ok) return ok;
         if (auto* cc = tls->get("client_certificate")) p.client_cert_pem = sb_join_str_or_array(cc);
-        if (auto* ckp = tls->get("client_key_path"); ckp && !ckp->as_str().empty()) p.client_key_file = ckp->as_str();
+        if (auto ok = ext_path(*tls, "client_key_path", p.client_key_file, "tls.client_key_path"); !ok) return ok;
         if (auto* ck = tls->get("client_key")) p.client_key_pem = sb_join_str_or_array(ck);
         if (auto* fr = tls->get("fragment")) p.tls_fragment = fr->as_bool(false);
         if (auto* rfr = tls->get("record_fragment")) p.tls_record_fragment = rfr->as_bool(false);
@@ -133,9 +141,11 @@ namespace provider::detail {
             } else if (auto s = alpn->as_str(); !s.empty()) p.alpn.push_back(std::move(s));
         }
         if (auto* ech = tls->get("ech"); ech && ech->kind == JsonVal::Kind::obj_v && ech->get("enabled") && ech->get("enabled")->as_bool()) {
-            if (auto* cp = ech->get("config_path"); cp && !cp->as_str().empty()) p.ech_config_file = cp->as_str();
-            else if (auto* cfg = ech->get("config"); cfg && !sb_join_str_or_array(cfg).empty()) p.ech_config_pem = sb_join_str_or_array(cfg);
-            else p.ech_dns = true;
+            if (auto ok = ext_path(*ech, "config_path", p.ech_config_file, "tls.ech.config_path"); !ok) return ok;
+            if (p.ech_config_file.empty()) {
+                if (auto* cfg = ech->get("config"); cfg && !sb_join_str_or_array(cfg).empty()) p.ech_config_pem = sb_join_str_or_array(cfg);
+                else p.ech_dns = true;
+            }
             if (auto* qn = ech->get("query_server_name"); qn && !qn->as_str().empty()) p.ech_query_server_name = qn->as_str();
         }
         if (auto* utls = tls->get("utls")) if (auto* fp = utls->get("fingerprint")) p.fingerprint = fp->as_str();
@@ -149,24 +159,25 @@ namespace provider::detail {
         return {};
     }
 
-    auto parse_singbox_endpoint(JsonVal const& ep, SingboxTargetRegistry const& targets)
+    auto parse_singbox_endpoint(JsonVal const& ep, SingboxTargetRegistry const& targets,
+                                bool allow_external_files, std::vector<std::string>* warnings)
         -> std::expected<ParsedProxy, std::string> {
         auto type = lower_ascii(sb_get_str(ep, "type"));
         auto tag_raw = clean_display_name(sb_get_str(ep, "tag"));
         ParsedProxy p{};
         p.ep_system = ep.get("system") && ep.get("system")->as_bool(false);
-        p.ep_interface_name = !sb_get_str(ep, "name").empty() ? sb_get_str(ep, "name") : sb_get_str(ep, "interface_name");
+        if (p.ep_system && !allow_external_files)
+            return std::unexpected("kernel TUN endpoint (system=true) is not allowed in untrusted subscription");
+        p.ep_interface_name = allow_external_files ? (!sb_get_str(ep, "name").empty() ? sb_get_str(ep, "name") : sb_get_str(ep, "interface_name")) : std::string{};
         p.ep_on_demand = ep.get("on_demand") && ep.get("on_demand")->as_bool(false);
         if (auto lp = sb_valid_port(ep.get("listen_port"))) p.ep_listen_port = *lp;
-        if (auto raw_um = !sb_get_str(ep, "udp_mapping").empty() ? sb_get_str(ep, "udp_mapping") : sb_get_str(ep, "l3_udp_mapping");
-            !raw_um.empty()) {
+        if (auto raw_um = !sb_get_str(ep, "udp_mapping").empty() ? sb_get_str(ep, "udp_mapping") : sb_get_str(ep, "l3_udp_mapping"); !raw_um.empty()) {
             auto um = lower_ascii(trim(raw_um));
             if (um != "endpoint-independent" && um != "address-dependent" && um != "address-port-dependent")
                 return std::unexpected("invalid endpoint udp_mapping '" + raw_um + "'");
             p.l3_udp_mapping = std::move(um);
         }
-        if (auto const* ito = ep.get("idle_timeout_s") ? ep.get("idle_timeout_s")
-                            : (ep.get("l3_idle_timeout_s") ? ep.get("l3_idle_timeout_s") : ep.get("idle_timeout"));
+        if (auto const* ito = ep.get("idle_timeout_s") ? ep.get("idle_timeout_s") : (ep.get("l3_idle_timeout_s") ? ep.get("l3_idle_timeout_s") : ep.get("idle_timeout"));
             ito && ito->kind != JsonVal::Kind::null_v) {
             auto secs = parse_l3_idle_timeout_s(*ito);
             if (!secs) return std::unexpected(secs.error());
@@ -174,9 +185,7 @@ namespace provider::detail {
         }
         if (auto* dt = ep.get("detour"); dt && dt->kind == JsonVal::Kind::str_v && !dt->sval.empty()) {
             auto res = resolve_sb_target(dt->sval, targets);
-            p.detour_is_direct = res.is_direct;
-            p.detour_raw = std::move(res.raw_name);
-            p.detour = res.is_direct ? std::string{} : std::move(res.kdl_tag);
+            p.detour_is_direct = res.is_direct; p.detour_raw = std::move(res.raw_name); p.detour = res.is_direct ? std::string{} : std::move(res.kdl_tag);
         }
         p.domain_resolver = sb_domain_resolver(ep);
 
@@ -234,9 +243,12 @@ namespace provider::detail {
         }
         if (type == "tailscale") {
             p.protocol = ProxyProtocol::tailscale; p.tls_enabled = false;
-            p.ts_control_url = sb_get_str(ep, "control_url");
-            p.ts_auth_key = sb_get_str(ep, "auth_key");
-            p.ts_state_dir = !sb_get_str(ep, "state_directory").empty() ? sb_get_str(ep, "state_directory") : sb_get_str(ep, "state_dir");
+            p.ts_control_url = sb_get_str(ep, "control_url"); p.ts_auth_key = sb_get_str(ep, "auth_key");
+            auto sdir = !sb_get_str(ep, "state_directory").empty() ? sb_get_str(ep, "state_directory") : sb_get_str(ep, "state_dir");
+            if (!sdir.empty()) {
+                if (allow_external_files) p.ts_state_dir = std::move(sdir);
+                else if (warnings) warnings->push_back("ignored external state_directory on tailscale endpoint in untrusted subscription");
+            }
             p.ts_hostname = sb_get_str(ep, "hostname");
             p.ts_ephemeral = ep.get("ephemeral") && ep.get("ephemeral")->as_bool(false);
             p.ts_accept_routes = ep.get("accept_routes") && ep.get("accept_routes")->as_bool(false);
@@ -246,8 +258,7 @@ namespace provider::detail {
                 for (auto const& r : ar->arr) if (auto s = r.as_str(); !s.empty()) p.ts_advertise_routes.push_back(std::move(s));
             if (auto* mtu = ep.get("mtu"); mtu && mtu->as_int() && *mtu->as_int() >= 1280 && *mtu->as_int() <= 1500)
                 p.wg_mtu = static_cast<std::uint16_t>(*mtu->as_int());
-            p.tag = sb_assigned_tag(ep, "ts-ep", targets);
-            p.display_name = tag_raw.empty() ? p.tag : tag_raw;
+            p.tag = sb_assigned_tag(ep, "ts-ep", targets); p.display_name = tag_raw.empty() ? p.tag : tag_raw;
             return p;
         }
         if (type == "openvpn-client" || type == "openvpn") {
@@ -273,6 +284,8 @@ namespace provider::detail {
             p.username = sb_get_str(ep, "username"); p.secret = sb_get_str(ep, "password");
             p.ovpn_tls_auth_mode = lower_ascii(sb_get_str(ep, "tls_auth_mode"));
             p.ovpn_static_key_file = sb_get_str(ep, "static_key_path");
+            if (!p.ovpn_static_key_file.empty() && !allow_external_files)
+                return std::unexpected("external openvpn static_key_path is not allowed on " + p.tag);
             p.ovpn_static_key_pem = sb_join_str_or_array(ep.get("static_key"));
             if (auto* kd = ep.get("key_direction"); kd && kd->as_int()) p.ovpn_key_direction = static_cast<int>(*kd->as_int());
             if (auto* mtu = ep.get("mtu"); mtu && mtu->as_int() && *mtu->as_int() >= 576 && *mtu->as_int() <= 1500)
@@ -282,7 +295,7 @@ namespace provider::detail {
             if (auto* rs = ep.get("reneg_sec"); rs && rs->as_int() && *rs->as_int() >= 0)
                 p.ovpn_reneg_sec = static_cast<std::uint32_t>(std::min<std::int64_t>(*rs->as_int(), 86400));
             p.ovpn_route_no_pull = ep.get("route_no_pull") && ep.get("route_no_pull")->as_bool(false);
-            if (auto ok = parse_singbox_tls_block(ep, p); !ok) return std::unexpected(ok.error());
+            if (auto ok = parse_singbox_tls_block(ep, p, allow_external_files); !ok) return std::unexpected(ok.error());
             return p;
         }
         if (type == "openconnect") {
@@ -302,7 +315,7 @@ namespace provider::detail {
             p.oc_user_agent = sb_get_str(ep, "user_agent");
             if (auto* mtu = ep.get("mtu"); mtu && mtu->as_int() && *mtu->as_int() >= 576 && *mtu->as_int() <= 1500)
                 p.oc_mtu = static_cast<std::uint16_t>(*mtu->as_int());
-            if (auto ok = parse_singbox_tls_block(ep, p); !ok) return std::unexpected(ok.error());
+            if (auto ok = parse_singbox_tls_block(ep, p, allow_external_files); !ok) return std::unexpected(ok.error());
             return p;
         }
         if (type == "masque-client" || type == "masque") {
@@ -329,14 +342,14 @@ namespace provider::detail {
                 for (auto const& r : ar->arr) if (auto s = r.as_str(); !s.empty()) p.masque_advertise_routes.push_back(std::move(s));
             if (auto* mtu = ep.get("mtu"); mtu && mtu->as_int() && *mtu->as_int() >= 1280 && *mtu->as_int() <= 1500)
                 p.masque_mtu = static_cast<std::uint16_t>(*mtu->as_int());
-            if (auto ok = parse_singbox_tls_block(ep, p); !ok) return std::unexpected(ok.error());
+            if (auto ok = parse_singbox_tls_block(ep, p, allow_external_files); !ok) return std::unexpected(ok.error());
             return p;
         }
         return std::unexpected("unsupported sing-box endpoint type: " + type);
     }
 
     auto parse_singbox_dns_and_http(JsonVal const& root, ParsedDocument& doc,
-                                    SingboxTargetRegistry const& targets)
+                                    SingboxTargetRegistry const& targets, bool allow_external_files)
         -> std::expected<void, std::string> {
         if (auto* dns = root.get("dns"); dns && dns->kind == JsonVal::Kind::obj_v) {
             if (auto* srvs = dns->get("servers"); srvs && srvs->kind == JsonVal::Kind::arr_v) {
@@ -473,7 +486,8 @@ namespace provider::detail {
                     if (auto const* cp = tls->get("certificate_path")) {
                         if (cp->kind != JsonVal::Kind::str_v || trim(cp->sval).empty())
                             return std::unexpected("http_clients[" + raw_tag + "]: 'tls.certificate_path' must be a non-empty string");
-                        c.ca_file = cp->sval;
+                        if (allow_external_files) c.ca_file = cp->sval;
+                        else doc.warnings.push_back("ignored external http_clients[" + raw_tag + "].tls.certificate_path in untrusted subscription");
                     }
                 }
                 doc.http_clients.push_back(std::move(c));

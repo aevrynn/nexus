@@ -22,7 +22,7 @@ namespace provider::detail {
             return std::unexpected("invalid " + std::string(field) + " type");
         }
 
-        auto convert_clash_proxy(YamlVal const& item) -> std::expected<ParsedProxy, std::string> {
+        auto convert_clash_proxy(YamlVal const& item, bool allow_external_files) -> std::expected<ParsedProxy, std::string> {
             auto type_v = item.get("type");
             if (!type_v) return std::unexpected("proxy missing type");
             auto kind = lower_ascii(type_v->as_str());
@@ -105,7 +105,13 @@ namespace provider::detail {
                 p.username = item.get("username") ? item.get("username")->as_str() :
                     (item.get("user") ? item.get("user")->as_str() : std::string{});
                 p.secret = item.get("password") ? item.get("password")->as_str() : std::string{};
-                if (auto* pk = item.get("private-key")) p.path = pk->as_str();
+                if (auto* pk = item.get("private-key")) {
+                    auto key = pk->as_str();
+                    if (!allow_external_files && !key.empty() && !key.contains("BEGIN ") &&
+                        (is_host_absolute_path(key) || key.starts_with('~')))
+                        return std::unexpected("external ssh private-key path is not allowed in untrusted subscription: " + p.tag);
+                    p.path = std::move(key);
+                }
                 if (auto ok = append_yaml_pins(item.get("host-key-sha256"), p.certificate_sha256, "host-key-sha256"); !ok)
                     return std::unexpected(ok.error());
                 if (auto* ci = item.get("cipher")) p.method = ci->as_str();
@@ -183,7 +189,7 @@ namespace provider::detail {
         }
     }
 
-    auto parse_clash_yaml(std::string_view body) -> std::expected<ParsedDocument, std::string> {
+    auto parse_clash_yaml(std::string_view body, bool allow_external_files) -> std::expected<ParsedDocument, std::string> {
         auto root = parse_yaml_dom(body);
         if (!root) return std::unexpected(root.error());
         if (root->kind != YamlVal::Kind::map_v) return std::unexpected("Clash YAML root must be a mapping");
@@ -201,7 +207,7 @@ namespace provider::detail {
         }
         if (auto* px = root->get("proxies"); px && px->kind == YamlVal::Kind::arr_v) {
             for (auto const& item : px->arr) {
-                auto p = convert_clash_proxy(item);
+                auto p = convert_clash_proxy(item, allow_external_files);
                 if (!p) doc.warnings.push_back(p.error());
                 else doc.proxies.push_back(std::move(*p));
             }

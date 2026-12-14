@@ -12,6 +12,19 @@ import capy;
 import corosio;
 
 namespace dns {
+    namespace {
+        auto transient_udp_backoff(std::error_code error) noexcept -> bool {
+            return error == std::errc::no_buffer_space || error == std::errc::not_enough_memory;
+        }
+        auto transient_udp_recv_error(std::error_code error) noexcept -> bool {
+            return error == std::errc::interrupted || error == std::errc::resource_unavailable_try_again ||
+                error == std::errc::operation_would_block || error == std::errc::connection_reset ||
+                error == std::errc::connection_refused || error == std::errc::host_unreachable ||
+                error == std::errc::network_unreachable || error == std::errc::network_down ||
+                error == std::errc::message_size || transient_udp_backoff(error);
+        }
+    }
+
     MessageUdpListener::Slot::Slot(corosio::io_context& context, std::span<policy::DnsRule const> rules,
         std::span<MessageUpstream const> upstreams, std::size_t fallback, QueryMessage query,
         InputBudget::Lease&& lease, corosio::endpoint endpoint, MessageCache* cache, bool disable_cache,
@@ -84,7 +97,14 @@ namespace dns {
             corosio::endpoint peer;
             auto [error, size] = co_await socket_.recv_from(capy::mutable_buffer(bytes.data(), bytes.size()), peer);
             if (receive_stop_.stop_requested()) break;
-            if (error) { io_failure_ = error; stop(); break; }
+            if (error) {
+                if (transient_udp_recv_error(error)) {
+                    if (transient_udp_backoff(error))
+                        (void)co_await corosio::delay(std::chrono::milliseconds(5));
+                    continue;
+                }
+                io_failure_ = error; stop(); break;
+            }
             reap();
             if (size > bytes.size() || slots_.size() + errors_.size() >= limit_) { ++dropped_; continue; }
             auto query = parse_query(std::span(bytes).first(size));
@@ -156,7 +176,9 @@ namespace dns {
             }
         }
         if (auto error = socket_.bind(endpoint)) { socket_.close(); return error; }
-        platform::tune_udp_buffers_native(platform::to_socket_handle(socket_.native_handle()));
+        auto const native = platform::to_socket_handle(socket_.native_handle());
+        platform::disable_udp_connreset(native);
+        platform::tune_udp_buffers_native(native);
         started_ = true;
         receiving_ = true;
         input_.emplace(std::move(*input));

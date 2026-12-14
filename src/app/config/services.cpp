@@ -79,7 +79,8 @@ namespace config {
                 auto pfx = opt_str_prop(child, "prefix", cfg.prefix);
                 if (!pfx) return std::unexpected(pfx.error());
                 expected += *pfx;
-                if (child.properties.size() != expected || !cfg.prefix.starts_with('/'))
+                while (cfg.prefix.size() > 1 && cfg.prefix.back() == '/') cfg.prefix.pop_back();
+                if (child.properties.size() != expected || !cfg.prefix.starts_with('/') || cfg.prefix == "/")
                     return error("invalid ssmapi service properties");
                 out.ssmapi = std::move(cfg);
             } else if (child.name == "sni-demux") {
@@ -136,8 +137,9 @@ namespace config {
                 expected += *dir + *em + *ch + *sd + *hlh + *alh + *caf + *dp + *dt + *dak + *das + *ek + *eh + *kt +
                             *hlp_s + *alp_s + *rbs_s + *cim_s;
                 if (child.properties.size() != expected || cfg.directory_url.empty() || cfg.state_dir.empty() ||
-                    !cfg.state_dir.starts_with('/') || hlp > 65535 || alp > 65535 || !cim)
-                    return error("acme requires directory-url and absolute state-dir");
+                    !absolute_path(cfg.state_dir) || (!cfg.ca_file.empty() && !absolute_path(cfg.ca_file)) ||
+                    hlp > 65535 || alp > 65535 || !cim)
+                    return error("acme requires directory-url and absolute state-dir/ca-file");
                 if (cfg.challenge != "http-01" && cfg.challenge != "tls-alpn-01" && cfg.challenge != "dns-01")
                     return error("invalid acme challenge type");
                 if (cfg.key_type != "p256" && cfg.key_type != "p384")
@@ -273,8 +275,9 @@ namespace config {
                 auto kf = opt_str_prop(child, "key-file", cfg.key_file);
                 if (!s || !lh || !lp_s || !cf || !kf) return error("invalid derp-server configuration");
                 std::size_t expected = *s + *lh + *lp_s + *cf + *kf;
-                if (child.properties.size() != expected || !mp || mp > 8192 || lp > 65535 ||
-                    (cfg.cert_file.empty() != cfg.key_file.empty()))
+                if (child.properties.size() != expected || lp > 65535 ||
+                    (cfg.cert_file.empty() != cfg.key_file.empty()) ||
+                    (!cfg.cert_file.empty() && (!absolute_path(cfg.cert_file) || !absolute_path(cfg.key_file))))
                     return error("invalid derp-server configuration");
                 cfg.max_peers = static_cast<std::size_t>(mp);
                 cfg.listen_port = static_cast<std::uint16_t>(lp);

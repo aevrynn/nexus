@@ -20,7 +20,7 @@ namespace rules {
         constexpr std::size_t header_size = 16;
 
         struct LimitedContext : g::Context {
-            std::size_t max_string_length = 255;
+            std::size_t max_string_length = 4095;
             std::size_t max_array_size = max_rules;
         };
 

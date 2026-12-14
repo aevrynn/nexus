@@ -406,14 +406,17 @@ namespace config {
         if(auto valid=validate_hysteria2(result,*direct,block);!valid)return std::unexpected(valid.error());
         for(auto const& named:result.hysteria2_outbounds)
             if(!referenced.contains(named.name))return error("Hysteria2 must be referenced by routing or a detour");
-        for(std::size_t i=0;i<result.snell_outbounds.size();++i){auto& entry=result.snell_outbounds[i];auto& c=entry.config;
-            if(entry.name==*direct||(block&&entry.name==*block)||std::ranges::any_of(result.vless_outbounds,[&](auto const& x){return x.name==entry.name;})||
-               std::ranges::any_of(result.shadowsocks_outbounds,[&](auto const& x){return x.name==entry.name;})||std::ranges::any_of(result.trojan_outbounds,[&](auto const& x){return x.name==entry.name;})||
-               std::ranges::any_of(result.anytls_outbounds,[&](auto const& x){return x.name==entry.name;})||std::ranges::any_of(result.hysteria2_outbounds,[&](auto const& x){return x.name==entry.name;})||std::ranges::any_of(std::span(result.snell_outbounds).first(i),[&](auto const& x){return x.name==entry.name;}))return error("outbound names must be unique");
-            if(!referenced.contains(entry.name))return error("Snell must be referenced by routing or a detour");
-            if(c.bootstrap_resolver){if(!result.dns||!dns_hostname(c.host)||dns_ipv4(c.host))return error("Snell bootstrap-resolver requires DNS and domain server");
-                c.bootstrap_index=result.dns->resolver_index(*c.bootstrap_resolver);
-                if (!c.bootstrap_index) return error("Snell domain-resolver references unknown DNS server or view: "+*c.bootstrap_resolver);}
+        if(!result.snell_outbounds.empty()){std::unordered_set<std::string_view> seen{*direct};if(block)seen.insert(*block);
+            for(auto const& x:result.vless_outbounds)seen.insert(x.name);for(auto const& x:result.shadowsocks_outbounds)seen.insert(x.name);
+            for(auto const& x:result.trojan_outbounds)seen.insert(x.name);for(auto const& x:result.anytls_outbounds)seen.insert(x.name);
+            for(auto const& x:result.hysteria2_outbounds)seen.insert(x.name);
+            for(auto& entry:result.snell_outbounds){auto& c=entry.config;
+                if(!seen.insert(entry.name).second)return error("outbound names must be unique");
+                if(!referenced.contains(entry.name))return error("Snell must be referenced by routing or a detour");
+                if(c.bootstrap_resolver){if(!result.dns||!dns_hostname(c.host)||dns_ipv4(c.host))return error("Snell bootstrap-resolver requires DNS and domain server");
+                    c.bootstrap_index=result.dns->resolver_index(*c.bootstrap_resolver);
+                    if (!c.bootstrap_index) return error("Snell domain-resolver references unknown DNS server or view: "+*c.bootstrap_resolver);}
+            }
         }
         if (auto valid=validate_extra_outbounds(result,*direct,block,[](void const* p,std::string_view n) {
             return static_cast<std::unordered_set<std::string_view> const*>(p)->contains(n);

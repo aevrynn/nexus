@@ -474,4 +474,7 @@ namespace platform {
         body.resize(off);
         return {S::ok, off, std::move(body)};
     }
+
+    auto reload_signal_number() noexcept -> std::optional<int> { return std::nullopt; }
+    auto traffic_signal_number() noexcept -> std::optional<int> { return std::nullopt; }
 }

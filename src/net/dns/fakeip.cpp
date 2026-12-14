@@ -208,27 +208,63 @@ namespace dns {
             auto offset=static_cast<std::uint32_t>(*address-first_);
             if (auto found=offset_find(offset)) {
                 auto& entry=entries_[*found];
-                entry.reusable=std::max(entry.reusable,until);
-                return FakeIpLease{*address,entry.generation,this};
+                if (entry.view==view && entry.domain==*canonical) {
+                    entry.reusable=std::max(entry.reusable,until);
+                    return FakeIpLease{*address,entry.generation,this};
+                }
+                if (entry.pins) return std::unexpected(FakeIpError::full);
+                if (generation_exhausted_) return std::unexpected(FakeIpError::exhausted);
+                if (auto old_dom=domain_find(view,*canonical)) {
+                    if (*old_dom!=*found) {
+                        if (entries_[*old_dom].pins) return std::unexpected(FakeIpError::full);
+                        domain_erase(*old_dom);
+                        offset_erase(*old_dom);
+                        entries_[*old_dom].generation=0;
+                        entries_[*old_dom].domain.clear();
+                        entries_[*old_dom].next_free=free_head_;
+                        free_head_=*old_dom;
+                        --active_count_;
+                    }
+                }
+                std::string owned(*canonical);
+                auto generation=next_gen();
+                domain_erase(*found);
+                entry.domain=std::move(owned);
+                entry.view=view;
+                entry.generation=generation;
+                entry.reusable=until;
+                entry.pins=0;
+                domain_insert(*found);
+                return FakeIpLease{*address,generation,this};
+            }
+            if (auto old_dom=domain_find(view,*canonical)) {
+                if (entries_[*old_dom].pins) return std::unexpected(FakeIpError::full);
+                domain_erase(*old_dom);
+                offset_erase(*old_dom);
+                entries_[*old_dom].generation=0;
+                entries_[*old_dom].domain.clear();
+                entries_[*old_dom].next_free=free_head_;
+                free_head_=*old_dom;
+                --active_count_;
             }
             if (generation_exhausted_) return std::unexpected(FakeIpError::exhausted);
-            auto generation=next_gen();
             std::string owned(*canonical);
             ensure_index_capacity(active_count_+1);
             std::uint32_t slot=0;
             if (free_head_!=empty_slot) {
                 slot=free_head_;
                 free_head_=entries_[slot].next_free;
-                entries_[slot]=Entry{std::move(owned),view,generation,until,0,offset,empty_slot};
+                entries_[slot]=Entry{std::move(owned),view,next_gen(),until,0,offset,empty_slot};
             } else {
+                if (entries_.size()>=capacity_) return std::unexpected(FakeIpError::full);
                 grow_entries();
                 slot=static_cast<std::uint32_t>(entries_.size());
-                entries_.push_back(Entry{std::move(owned),view,generation,until,0,offset,empty_slot});
+                entries_.push_back(Entry{std::move(owned),view,next_gen(),until,0,offset,empty_slot});
             }
             domain_insert(slot);
             offset_insert(slot);
             ++active_count_;
-            return FakeIpLease{*address,generation,this};
+            return FakeIpLease{*address,entries_[slot].generation,this};
         }
         if (auto found=domain_find(view,*canonical)) {
             auto& e=entries_[*found];

@@ -1,6 +1,7 @@
 // QUIC DoQ pooled connection & query driver module.
 export module dns.quic_query_runtime;
 import std;
+import containers.flat_hash_map;
 import crypto;
 import dns.corosio_query;
 import dns.input_budget;
@@ -304,12 +305,14 @@ export namespace dns::doq_detail {
         }
         [[no_unique_address]] TicketCache tickets_ = Policy::make_ticket_cache();
         LruList lru_;
-        std::unordered_multimap<PoolKey, LruIt, PoolKeyHash> by_key_;
+        containers::FlatHashMap<PoolKey, std::vector<LruIt>, PoolKeyHash> by_key_;
         std::size_t max_connections_ = default_max_connections;
         bool stopped_ = false;
         auto erase_entry(LruIt it) noexcept -> void {
-            auto [first, last] = by_key_.equal_range(it->key);
-            for (auto m = first; m != last; ++m) if (m->second == it) { by_key_.erase(m); break; }
+            if (auto found = by_key_.find(it->key); found != by_key_.end()) {
+                std::erase(found->second, it);
+                if (found->second.empty()) by_key_.erase(found);
+            }
             lru_.erase(it);
         }
         auto prune_done() noexcept -> void {
@@ -335,18 +338,24 @@ export namespace dns::doq_detail {
         }
         [[nodiscard]] auto max_connections() const noexcept -> std::size_t { return max_connections_; }
         [[nodiscard]] auto size() const noexcept -> std::size_t { return lru_.size(); }
+        auto find_matching(PoolKey const& key, auto&& pred) -> std::shared_ptr<Conn> {
+            auto found = by_key_.find(key);
+            if (found == by_key_.end()) return nullptr;
+            auto& bucket = found->second;
+            for (std::size_t i = 0; i < bucket.size(); ) {
+                auto lit = bucket[i];
+                if (lit->conn->done()) { bucket.erase(bucket.begin() + static_cast<std::ptrdiff_t>(i)); lru_.erase(lit); continue; }
+                if (pred(*lit->conn)) { lru_.splice(lru_.begin(), lru_, lit); return lit->conn; }
+                ++i;
+            }
+            if (bucket.empty()) by_key_.erase(found);
+            return nullptr;
+        }
         auto find_ready(Profile const& profile, Endpoint peer, std::span<std::uint32_t const> interfaces) -> std::shared_ptr<Conn> {
             for (auto iface : interfaces) {
-                auto [first, last] = by_key_.equal_range(make_key(&profile, peer, true, iface));
-                for (auto m = first; m != last; ) {
-                    auto cur = m++;
-                    auto lit = cur->second;
-                    if (lit->conn->done()) { by_key_.erase(cur); lru_.erase(lit); continue; }
-                    if (lit->conn->accepts(profile, peer) && lit->conn->ready_on(interfaces)) {
-                        lru_.splice(lru_.begin(), lru_, lit);
-                        return lit->conn;
-                    }
-                }
+                if (auto c = find_matching(make_key(&profile, peer, true, iface),
+                    [&](Conn const& conn) { return conn.accepts(profile, peer) && conn.ready_on(interfaces); }))
+                    return c;
             }
             return nullptr;
         }
@@ -354,16 +363,8 @@ export namespace dns::doq_detail {
             bool replayable, std::optional<InterfaceAttempt> path = {}) -> std::expected<std::shared_ptr<Conn>, Error> {
             if (stopped_) return std::unexpected(Error::canceled);
             auto key = make_key(profile.get(), peer, path.has_value(), path ? path->index : 0u);
-            auto [first, last] = by_key_.equal_range(key);
-            for (auto m = first; m != last; ) {
-                auto cur = m++;
-                auto lit = cur->second;
-                if (lit->conn->done()) { by_key_.erase(cur); lru_.erase(lit); continue; }
-                if (lit->conn->accepts(*profile, peer) && lit->conn->matches(path)) {
-                    lru_.splice(lru_.begin(), lru_, lit);
-                    return lit->conn;
-                }
-            }
+            if (auto c = find_matching(key, [&](Conn const& conn) { return conn.accepts(*profile, peer) && conn.matches(path); }))
+                return c;
             if (lru_.size() >= max_connections_) prune_done();
             if (lru_.size() >= max_connections_) {
                 for (auto rit = lru_.rbegin(); rit != lru_.rend(); ++rit) {
@@ -380,7 +381,7 @@ export namespace dns::doq_detail {
             auto connection = std::make_shared<Conn>(context, profile, peer, tickets_, path);
             if (!connection->start(context, connection, deadline, replayable)) return std::unexpected(Error::transport);
             lru_.push_front(Entry{key, connection});
-            by_key_.emplace(key, lru_.begin());
+            by_key_[key].push_back(lru_.begin());
             return connection;
         }
     };

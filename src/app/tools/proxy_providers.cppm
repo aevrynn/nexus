@@ -3,6 +3,7 @@ import std;
 import config;
 import config.rule_set_parse;
 import coro.async_scheduler;
+import crypto;
 import logging;
 import logging.cli;
 import provider;
@@ -67,6 +68,9 @@ export namespace cli {
             if (has_path(p.ca_file) || has_path(p.client_cert_file) || has_path(p.client_key_file) ||
                 has_path(p.ech_config_file) || has_path(p.ovpn_static_key_file) || has_path(p.ts_state_dir)) {
                 return std::unexpected("remote subscription proxy '" + p.tag + "' must not reference local file paths");
+            }
+            if (p.ep_system || has_path(p.ep_interface_name)) {
+                return std::unexpected("remote subscription proxy '" + p.tag + "' must not configure kernel TUN or host interface");
             }
             return {};
         }
@@ -172,6 +176,10 @@ export namespace cli {
             bool committed_ = false;
             auto cleanup_uncommitted() noexcept -> void {
                 if (committed_) return;
+                for (auto& s : pending_secrets_) {
+                    if (!s.content.empty())
+                        crypto::cleanse({reinterpret_cast<std::uint8_t*>(s.content.data()), s.content.size()});
+                }
                 entries_.clear();
                 pending_secrets_.clear();
                 pending_caches_.clear();

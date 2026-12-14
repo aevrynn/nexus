@@ -32,8 +32,9 @@ namespace platform::nftables {
         auto remaining=span_len-2;
         while (Clock::now()<deadline) {
             auto delay=std::chrono::ceil<std::chrono::milliseconds>(deadline-Clock::now()).count();
+            auto timeout=static_cast<int>(std::clamp<std::int64_t>(delay,0,std::numeric_limits<int>::max()));
             pollfd descriptor{socket_,POLLIN,0};
-            auto ready=::poll(&descriptor,1,static_cast<int>(std::max<std::int64_t>(0,delay)));
+            auto ready=::poll(&descriptor,1,timeout);
             if (ready<0) {
                 if (errno==EINTR) continue;
                 return {error(),false};

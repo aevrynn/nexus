@@ -427,6 +427,7 @@ export namespace provider {
         ProviderFormat format = ProviderFormat::auto_detect;
         std::int64_t now_ms = 0;
         std::optional<SubscriptionUserinfo> userinfo;
+        bool allow_external_files = false;
     };
 
     struct WorkspaceRefreshResult {

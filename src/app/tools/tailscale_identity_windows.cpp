@@ -202,24 +202,20 @@ namespace cli::tailscale_identity {
                 return std::unexpected("insecure Tailscale state-dir permissions");
             if (!check) {
                 std::wstring lock_w = dir_w + L"\\.identity.lock";
-                WinHandle lk_check{::CreateFileW(lock_w.c_str(), READ_CONTROL, 0, nullptr,
-                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
-                if (lk_check.h != INVALID_HANDLE_VALUE) {
-                    BY_HANDLE_FILE_INFORMATION linfo{};
-                    if (!::GetFileInformationByHandle(lk_check.h, &linfo) ||
-                        (linfo.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)))
-                        return std::unexpected("invalid Tailscale lock file");
-                    lk_check.reset();
-                }
                 PSECURITY_DESCRIPTOR sd = nullptr;
                 if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;FA;;;OW)", SDDL_REVISION_1, &sd, nullptr))
                     return std::unexpected("cannot prepare Tailscale lock ACL");
                 LocalMem sd_guard{sd};
                 SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), sd, FALSE};
-                HANDLE lk = ::CreateFileW(lock_w.c_str(), GENERIC_READ | GENERIC_WRITE, 0, &sa,
-                    OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-                if (lk == INVALID_HANDLE_VALUE) return std::unexpected("Tailscale state-dir is locked");
-                keys.handle = reinterpret_cast<std::intptr_t>(lk);
+                WinHandle lk{::CreateFileW(lock_w.c_str(), GENERIC_READ | GENERIC_WRITE | READ_CONTROL, 0, &sa,
+                    OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
+                if (lk.h == INVALID_HANDLE_VALUE) return std::unexpected("Tailscale state-dir is locked");
+                BY_HANDLE_FILE_INFORMATION linfo{};
+                if (!::GetFileInformationByHandle(lk.h, &linfo) ||
+                    (linfo.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) ||
+                    !verify_private_acl(lk.h))
+                    return std::unexpected("invalid or insecure Tailscale lock file");
+                keys.handle = reinterpret_cast<std::intptr_t>(std::exchange(lk.h, INVALID_HANDLE_VALUE));
             }
             id_w = dir_w + L"\\identity";
             auto loaded = load_record(id_w, record);

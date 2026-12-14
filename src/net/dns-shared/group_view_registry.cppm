@@ -87,7 +87,7 @@ export namespace dns_shared {
     public:
         ViewRegistry(std::size_t profiles, std::size_t policy_bytes, std::size_t views)
             : max_profiles_(profiles), max_policy_bytes_(policy_bytes), max_views_(views) {
-            policies_.reserve(profiles);
+            if (profiles) policies_.reserve(profiles);
         }
         ViewRegistry(ViewRegistry const&) = delete;
         template<class Routing>
@@ -101,7 +101,8 @@ export namespace dns_shared {
                 if (found != policies_.end())
                     return Profile(*this, static_cast<std::size_t>(found - policies_.begin()), found->chain.front().protection);
                 auto charge = candidate->charge();
-                if (policies_.size() >= max_profiles_ || charge > max_policy_bytes_ - policy_bytes_)
+                if ((max_profiles_ != 0 && policies_.size() >= max_profiles_) ||
+                    (max_policy_bytes_ != 0 && charge > max_policy_bytes_ - policy_bytes_))
                     return std::unexpected(Error::limit);
                 policies_.push_back(std::move(*candidate));
                 policy_bytes_ += charge;
@@ -133,7 +134,8 @@ export namespace dns_shared {
             };
             ViewKey key{profile.index_, endpoint, subnet};
             if (auto found = views_.find(key); found != views_.end()) return pack(found->second);
-            if (views_.size() >= max_views_ || views_.size() >= std::numeric_limits<std::uint32_t>::max())
+            if ((max_views_ != 0 && views_.size() >= max_views_) ||
+                views_.size() >= std::numeric_limits<std::uint32_t>::max())
                 return std::unexpected(Error::limit);
             auto id = static_cast<std::uint64_t>(views_.size()) + 1;
             try { views_.emplace(std::move(key), id); }

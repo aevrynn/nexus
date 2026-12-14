@@ -257,7 +257,7 @@ namespace provider::detail {
 
         auto parse_singbox_proxy(JsonVal const& ob, SingboxTargetRegistry const& targets,
                                  std::unordered_map<std::string, std::string> const& dns_raw_to_tag,
-                                 std::vector<std::string>& warnings)
+                                 std::vector<std::string>& warnings, bool allow_external_files)
             -> std::expected<ParsedProxy, std::string> {
             auto type = lower_ascii(get_str(ob, "type"));
             auto raw_tag_exact = (ob.get("tag") && ob.get("tag")->kind == JsonVal::Kind::str_v) ? ob.get("tag")->sval : std::string{};
@@ -350,7 +350,10 @@ namespace provider::detail {
             } else if (type == "ssh") {
                 p.protocol = ProxyProtocol::ssh; p.tls_enabled = false;
                 p.username = get_str(ob, "user"); p.secret = get_str(ob, "password");
-                p.path = !get_str(ob, "private_key_path").empty() ? get_str(ob, "private_key_path") : get_str(ob, "private_key");
+                auto pkp = get_str(ob, "private_key_path");
+                if (!pkp.empty() && !allow_external_files)
+                    return std::unexpected("external ssh private_key_path is not allowed in untrusted subscription: " + p.tag);
+                p.path = !pkp.empty() ? std::move(pkp) : get_str(ob, "private_key");
                 if (auto ok = sb_append_pin_list(ob.get("host_key"), p.certificate_sha256, "host_key"); !ok) return std::unexpected(ok.error());
                 return p;
             } else if (type == "socks") {
@@ -362,14 +365,14 @@ namespace provider::detail {
             } else {
                 return std::unexpected("unsupported sing-box outbound type: " + type);
             }
-            if (auto ok = parse_singbox_tls_block(ob, p); !ok) return std::unexpected(ok.error());
+            if (auto ok = parse_singbox_tls_block(ob, p, allow_external_files); !ok) return std::unexpected(ok.error());
             parse_transport_block(ob, p);
             parse_multiplex(ob, p);
             return p;
         }
     }
 
-    auto parse_singbox_or_sip008(std::string_view body, ProviderFormat hint)
+    auto parse_singbox_or_sip008(std::string_view body, ProviderFormat hint, bool allow_external_files)
         -> std::expected<ParsedDocument, std::string> {
         JsonDomParser parser{body};
         auto root = parser.parse();
@@ -399,7 +402,7 @@ namespace provider::detail {
                 doc.inbound_tag = sanitize_tag(itag, "local-in");
         }
         auto targets = build_singbox_target_registry(*root, doc);
-        if (auto ok = parse_singbox_dns_and_http(*root, doc, targets); !ok) return std::unexpected(ok.error());
+        if (auto ok = parse_singbox_dns_and_http(*root, doc, targets, allow_external_files); !ok) return std::unexpected(ok.error());
         auto format_group_ref = [&](std::string_view raw_ref) -> std::string {
             auto res = resolve_sb_target(raw_ref, targets);
             if (res.is_direct) return "direct";
@@ -444,14 +447,14 @@ namespace provider::detail {
                     doc.groups.push_back(std::move(g));
                     continue;
                 }
-                auto p = parse_singbox_proxy(ob, targets, doc.dns_server_raw_to_tag, doc.warnings);
+                auto p = parse_singbox_proxy(ob, targets, doc.dns_server_raw_to_tag, doc.warnings, allow_external_files);
                 if (!p) doc.warnings.push_back(p.error());
                 else doc.proxies.push_back(std::move(*p));
             }
         }
         if (auto* eps = root->get("endpoints"); eps && eps->kind == JsonVal::Kind::arr_v) {
             for (auto const& ep : eps->arr) {
-                auto p = parse_singbox_endpoint(ep, targets);
+                auto p = parse_singbox_endpoint(ep, targets, allow_external_files, &doc.warnings);
                 if (!p) doc.warnings.push_back(p.error());
                 else doc.proxies.push_back(std::move(*p));
             }

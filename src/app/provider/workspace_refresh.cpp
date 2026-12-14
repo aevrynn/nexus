@@ -67,7 +67,7 @@ namespace provider {
             Workspace& ws, WorkspaceSubscription const& sub, ParsedDocument const& doc,
             std::unordered_map<std::string, std::string> const& raw_name_to_id,
             std::unordered_set<std::string>& used_ids, std::unordered_set<std::string>& used_tags,
-            WorkspaceRefreshResult& res) -> std::expected<void, std::string> {
+            bool allow_external_files, WorkspaceRefreshResult& res) -> std::expected<void, std::string> {
             std::vector<WorkspaceGroup> kept_groups, old_sub_groups;
             for (auto& g : ws.groups) {
                 if (g.subscription_id == sub.id) old_sub_groups.push_back(std::move(g));
@@ -143,7 +143,7 @@ namespace provider {
                 if (hc.tag.empty()) continue;
                 WorkspaceHttpClient whc{
                     .tag = hc.tag, .domain_resolver = hc.domain_resolver,
-                    .ca_file = hc.ca_file, .source_subscription_id = sub.id,
+                    .ca_file = allow_external_files ? hc.ca_file : std::string{}, .source_subscription_id = sub.id,
                 };
                 if (hc.detour_is_direct) {
                     whc.detour_target = "direct";
@@ -251,7 +251,7 @@ namespace provider {
             return res;
         }
 
-        auto parsed = parse_subscription(subscription_payload, opts.format);
+        auto parsed = parse_subscription(subscription_payload, opts.format, opts.allow_external_files);
         if (!parsed) { res.errors.push_back("fail-closed subscription parse error: " + parsed.error()); return res; }
         auto doc = std::move(*parsed);
         for (auto& w : doc.warnings) res.warnings.push_back(std::move(w));
@@ -374,7 +374,8 @@ namespace provider {
         ws.outbounds = std::move(kept_obs);
 
         if (lower_ascii(sub.kind) == "full_config" && lower_ascii(sub.full_config_mode) != "raw_kdl") {
-            if (auto ok = import_full_config_graph(ws, sub, doc, raw_name_to_id, used_ids, used_tags, res); !ok) {
+            if (auto ok = import_full_config_graph(ws, sub, doc, raw_name_to_id, used_ids, used_tags,
+                                                   opts.allow_external_files, res); !ok) {
                 res.errors.push_back(ok.error());
                 return res;
             }

@@ -9,6 +9,22 @@ import capy;
 import corosio;
 
 namespace dns {
+    namespace {
+        auto transient_accept_backoff(std::error_code error) noexcept -> bool {
+            return error == std::errc::too_many_files_open ||
+                error == std::errc::too_many_files_open_in_system ||
+                error == std::errc::no_buffer_space || error == std::errc::not_enough_memory;
+        }
+        auto transient_accept_error(std::error_code error) noexcept -> bool {
+            return error == std::errc::connection_aborted || error == std::errc::connection_reset ||
+                error == std::errc::interrupted || error == std::errc::resource_unavailable_try_again ||
+                error == std::errc::operation_would_block || error == std::errc::network_down ||
+                error == std::errc::protocol_error || error == std::errc::no_protocol_option ||
+                error == std::errc::host_unreachable || error == std::errc::operation_not_supported ||
+                error == std::errc::network_unreachable || transient_accept_backoff(error);
+        }
+    }
+
     // Executor-owned listener. Stop cancels all borrowers; destruction is
     // permitted only after the accept task and every connection have joined.
     MessageTcpListener::Slot::Slot(corosio::tcp_socket peer, corosio::io_context& context,
@@ -54,7 +70,14 @@ namespace dns {
         while (admitting_) {
             auto [error, peer] = co_await acceptor_.accept();
             if (!admitting_) break;
-            if (error) { io_failure_ = error; stop(); break; }
+            if (error) {
+                if (transient_accept_error(error)) {
+                    if (transient_accept_backoff(error))
+                        (void)co_await corosio::delay(std::chrono::milliseconds(5));
+                    continue;
+                }
+                io_failure_ = error; stop(); break;
+            }
             reap();
             if (slots_.size() >= limit_) { peer.close(); continue; }
             auto slot = std::make_unique<Slot>(std::move(peer), context_, rules_, upstreams_, fallback_,

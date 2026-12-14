@@ -53,7 +53,7 @@ capy-corosio = { path = "../../../3rdparty/mcpp-corosio" }
 
 [features]
 android-sidecar = { defines = ["NEXUS_ANDROID_SIDECAR"] }
-io-uring = ["capy-corosio/io-uring"]
+io-uring = []
 blake3 = { sources = ["../../../3rdparty/modules/blake3.cppm"] }
 logging = { sources = [
     "../../base/logging/core.cppm", "../../base/logging/core.cpp",
@@ -123,6 +123,9 @@ http3-client = { implies = ["http3-client-profile", "quic-shared-port", "quic-na
     "../quic/http3_client_hooks.cppm",
     "../quic/http3_client.cppm",
 ] }
+
+[target.'cfg(os = "linux")'.feature-deps.io-uring]
+capy-corosio = { path = "../../../3rdparty/mcpp-corosio", features = ["io-uring"] }
 
 [feature-deps.tls]
 crypto = { path = "../../base/crypto", features = ["ecdh", "hpke"] }

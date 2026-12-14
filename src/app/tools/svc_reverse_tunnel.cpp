@@ -31,10 +31,11 @@ namespace cli {
             bool closed = false;
             capy::async_event rx_wake;
 
-            auto push(std::vector<std::uint8_t> data) -> void {
-                if (closed || rx_queue.size() >= 256) return;
+            auto push(std::vector<std::uint8_t> data) -> bool {
+                if (closed || rx_queue.size() >= 256) return false;
                 rx_queue.push_back(std::move(data));
                 rx_wake.set();
+                return true;
             }
             auto finish_remote() -> void { remote_fin = true; rx_wake.set(); }
             auto cancel() noexcept -> void {
@@ -223,6 +224,7 @@ namespace cli {
 
             auto handle_ctrl_frame(std::shared_ptr<ControlChannel> ch, rt::Frame const& f, bool is_server) -> bool {
                 if (is_server && (!session.registered() || active_ctrl != ch)) return false;
+                if (!is_server && f.kind != rt::FrameKind::register_ack && !ch->client_registered) return false;
                 switch (f.kind) {
                 case rt::FrameKind::register_req:
                     return false;
@@ -231,14 +233,12 @@ namespace cli {
                     ch->client_registered = true;
                     return true;
                 case rt::FrameKind::ping:
-                    if (!is_server && !ch->client_registered) return false;
                     return ch->send_frame(session.on_heartbeat(now_ms()));
                 case rt::FrameKind::pong:
-                    if (!is_server && !ch->client_registered) return false;
                     (void)session.on_heartbeat(now_ms());
                     return true;
                 case rt::FrameKind::open_stream: {
-                    if (is_server || !ch->client_registered) return false;
+                    if (is_server) return false;
                     std::shared_ptr<MuxStream> st;
                     {
                         std::lock_guard lk(state_mu);
@@ -251,10 +251,17 @@ namespace cli {
                     return true;
                 }
                 case rt::FrameKind::stream_data: {
-                    if (!is_server && !ch->client_registered) return false;
                     std::shared_ptr<MuxStream> st;
                     { std::lock_guard lk(state_mu); if (auto it = streams.find(f.stream_id); it != streams.end()) st = it->second; }
-                    if (st) { (void)session.on_data(f.stream_id, f.payload.size()); st->push(f.payload); }
+                    if (st) {
+                        (void)session.on_data(f.stream_id, f.payload.size());
+                        if (!st->push(f.payload)) {
+                            st->cancel();
+                            std::lock_guard lk(state_mu);
+                            erase_session_stream(f.stream_id);
+                            (void)ch->send_frame({rt::FrameKind::reset_stream, f.stream_id, {}});
+                        }
+                    }
                     return true;
                 }
                 case rt::FrameKind::half_close: {
@@ -307,7 +314,7 @@ namespace cli {
                 } pg{*this, ch};
                 std::vector<std::uint8_t> buf;
                 std::array<std::uint8_t, 4096> tmp{};
-                auto dl = Clock::now() + std::min<std::chrono::milliseconds>(5s, std::chrono::milliseconds(cfg.heartbeat_timeout_ms));
+                auto dl = Clock::now() + std::min<std::chrono::milliseconds>(2s, std::chrono::milliseconds(cfg.heartbeat_timeout_ms));
                 std::optional<rt::Frame> reg_frame;
                 while (!ch->closed && !stopping.load(std::memory_order_acquire) && buf.size() < 4096) {
                     auto [ec, n] = co_await corosio::timeout(ch->sock.read_some(capy::mutable_buffer(tmp.data(), tmp.size())), dl);
@@ -356,7 +363,10 @@ namespace cli {
                     ch->sock = std::move(s);
                     {
                         std::lock_guard lk(state_mu);
-                        if (pending_ctrls.size() >= 8) { ch->sock.close(); continue; }
+                        if (pending_ctrls.size() >= 64) {
+                            pending_ctrls.front()->close();
+                            pending_ctrls.erase(pending_ctrls.begin());
+                        }
                         pending_ctrls.push_back(ch);
                     }
                     capy::run_async(io.get_executor())(serve_server_ctrl(std::move(ch)));

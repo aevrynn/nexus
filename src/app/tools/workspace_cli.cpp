@@ -36,13 +36,13 @@ namespace {
 
     auto read_passphrase(std::string const& file, std::string const& env_var) -> std::expected<std::string, std::string> {
         if (!file.empty()) {
-            auto raw = ::rulefile::read_regular_file(resolve_path(file).string());
+            auto raw = ::rulefile::read_private_file(resolve_path(file).string());
             if (!raw) return std::unexpected("passphrase file: " + raw.error());
-            StringCleaner clean_raw{*raw};
-            std::string p = *raw;
-            while (!p.empty() && (p.back() == '\n' || p.back() == '\r')) p.pop_back();
-            if (p.empty()) return std::unexpected("passphrase file is empty");
-            return p;
+            auto const b = raw->bytes();
+            std::string_view sv(b.data(), b.size());
+            while (!sv.empty() && (sv.back() == '\n' || sv.back() == '\r')) sv.remove_suffix(1);
+            if (sv.empty()) return std::unexpected("passphrase file is empty");
+            return std::string(sv);
         }
         char const* v = std::getenv(env_var.c_str());
         if (!v || !v[0]) return std::unexpected("passphrase environment variable is unset or empty: " + env_var);

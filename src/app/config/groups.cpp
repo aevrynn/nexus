@@ -201,7 +201,7 @@ namespace config {
                 status_seen = true;
             } else if (can_probe && child.name == "probe-ca-file" && result.probe.ca_file.empty()) {
                 auto ca = scalar(child);
-                if (!ca || ca->empty() || ca->front() != '/' || ca->size() > 1024 || ca->contains('\0'))
+                if (!ca || !absolute_path(*ca) || ca->size() > 1024)
                     return error("invalid outbound probe-ca-file");
                 result.probe.ca_file = *ca;
             } else if (can_probe && child.name == "probe-server-name" && result.probe.server_name.empty()) {

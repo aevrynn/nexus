@@ -45,7 +45,6 @@ namespace cli {
         }
 
         struct SniDemuxState {
-            static constexpr std::size_t kMaxConns = 256;
             relay::SniDemuxRouter router;
             std::vector<std::pair<std::string, corosio::endpoint>> upstreams;
             std::uint16_t bound_port = 0;
@@ -154,12 +153,13 @@ namespace cli {
                 while (!stopping.load(std::memory_order_acquire)) {
                     auto [ec, sock] = co_await acceptor.accept();
                     if (ec) break;
-                    if (active.fetch_add(1, std::memory_order_acq_rel) >= kMaxConns) {
+                    active.fetch_add(1, std::memory_order_acq_rel);
+                    try {
+                        capy::run_async(io.get_executor())(handle_client(std::move(sock)));
+                    } catch (...) {
                         active.fetch_sub(1, std::memory_order_acq_rel);
-                        sock.close();
-                        continue;
+                        throw;
                     }
-                    capy::run_async(io.get_executor())(handle_client(std::move(sock)));
                 }
             }
         };

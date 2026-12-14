@@ -17,10 +17,13 @@ export namespace control_api::ssmapi {
         std::uint32_t udp_sessions = 0;
 
         static auto cleanse_secret(std::string& secret) noexcept -> void {
-            if (!secret.empty()) {
-                crypto::cleanse(std::span<std::uint8_t>{
-                    reinterpret_cast<std::uint8_t*>(secret.data()), secret.size()});
+            if (!secret.empty())
+                crypto::cleanse(std::span<std::uint8_t>{reinterpret_cast<std::uint8_t*>(secret.data()), secret.size()});
+            if (auto cap = secret.capacity(); cap > 0) {
+                secret.resize(cap, '\0');
+                crypto::cleanse(std::span<std::uint8_t>{reinterpret_cast<std::uint8_t*>(secret.data()), secret.size()});
             }
+            secret.clear();
         }
 
         UserRecord() = default;

@@ -128,7 +128,7 @@ namespace config {
                     type_seen = true;
                 } else if (c.name == "path") {
                     auto v = scalar(c);
-                    if (!cfg.path.empty() || !v || v->empty() || v->size() > 1024 || v->contains('\0'))
+                    if (!cfg.path.empty() || !v || !absolute_path(*v) || v->size() > 1024)
                         return error("invalid proxy-provider path");
                     cfg.path = *v;
                 } else if (c.name == "url") {

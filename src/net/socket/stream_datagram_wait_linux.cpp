@@ -41,8 +41,12 @@ namespace net::stream_datagrams {
     auto DirectSocketWait::watch(std::array<int, 2> fds) noexcept -> void {
         if (stopped_ || ep_ < 0) return;
         for (std::size_t i = 0; i < 2; ++i) {
-            if (fds[i] >= 0 && fds[i] != watched_[i]) {
-                if (watched_[i] >= 0) (void)::epoll_ctl(ep_, EPOLL_CTL_DEL, watched_[i], nullptr);
+            if (fds[i] == watched_[i]) continue;
+            if (watched_[i] >= 0) {
+                (void)::epoll_ctl(ep_, EPOLL_CTL_DEL, watched_[i], nullptr);
+                watched_[i] = -1;
+            }
+            if (fds[i] >= 0) {
                 epoll_event ev{.events = EPOLLIN, .data = {.fd = fds[i]}};
                 if (::epoll_ctl(ep_, EPOLL_CTL_ADD, fds[i], &ev) == 0) watched_[i] = fds[i];
             }
@@ -53,8 +57,12 @@ namespace net::stream_datagrams {
         if (stopped_ || ep_ < 0) return;
         bool changed = false;
         for (std::size_t i = 0; i < 2; ++i) {
-            if (fds[i] >= 0 && fds[i] != watched_[i]) {
-                if (watched_[i] >= 0) (void)::epoll_ctl(ep_, EPOLL_CTL_DEL, watched_[i], nullptr);
+            if (fds[i] == watched_[i]) continue;
+            if (watched_[i] >= 0) {
+                (void)::epoll_ctl(ep_, EPOLL_CTL_DEL, watched_[i], nullptr);
+                watched_[i] = -1;
+            }
+            if (fds[i] >= 0) {
                 epoll_event ev{.events = EPOLLIN, .data = {.fd = fds[i]}};
                 if (::epoll_ctl(ep_, EPOLL_CTL_ADD, fds[i], &ev) == 0) { watched_[i] = fds[i]; changed = true; }
             }

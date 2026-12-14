@@ -14,11 +14,11 @@ utility = { path = "../utility" }
 [features]
 netlink-policy = { sources = ["routing_rule.cppm", "ipv4_reverse_path.cppm"] }
 nftables = { sources = ["nftables.cppm", "nftables.cpp", "nftables_encode.cpp", "nftables_stub.cpp"] }
-io-uring = { defines = ["NEXUS_ENABLE_IO_URING"], sources = ["uring_buf_ring.cppm", "uring_buf_ring.cpp", "!uring_buf_ring_disabled.cppm"] }
+io-uring = { defines = ["NEXUS_ENABLE_IO_URING"], sources = ["uring_buf_ring.cppm", "uring_buf_ring.cpp", "uring_buf_ring_stub.cpp", "!uring_buf_ring_disabled.cppm"] }
 # The consumer supplies the test hook; production has no hook or indirect call.
 test-random = { defines = ["NEXUS_TEST_LINUX_RANDOM"] }
 
-[feature-deps.io-uring]
+[target.'cfg(os = "linux")'.feature-deps.io-uring]
 liburing = "=2.15.0"
 
 [build]
@@ -47,13 +47,13 @@ sources = [
     "network_state_backend_linux.cppm", "network_state.cpp",
     "dbus_wire.cppm", "resolved_bus.cppm", "resolved_bus.cpp",
     "resolved_types.cppm", "resolved_codec.cppm", "resolved_client.cppm",
-    "worker_affinity_linux.cpp", "!nftables_stub.cpp",
+    "worker_affinity_linux.cpp", "!nftables_stub.cpp", "!uring_buf_ring_stub.cpp",
 ]
 
 [target.'cfg(not(os = "linux"))'.build]
 sources = [
     "network_state_backend_other.cppm", "worker_affinity_stub.cpp",
-    "!routing_rule.cppm", "!ipv4_reverse_path.cppm", "!nftables.cpp", "!nftables_encode.cpp",
+    "!routing_rule.cppm", "!ipv4_reverse_path.cppm", "!nftables.cpp", "!nftables_encode.cpp", "!uring_buf_ring.cpp",
 ]
 
 [target.'cfg(any(os = "macos", os = "ios"))'.build]

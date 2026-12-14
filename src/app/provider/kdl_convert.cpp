@@ -34,7 +34,7 @@ namespace provider {
                                        std::unordered_map<std::string, ProxyProtocol> const& ep_kinds,
                                        std::set<std::string> const& known_dns_tags,
                                        std::string_view fallback_ca,
-                                       bool need_dns, bool any_remote_rs,
+                                       bool need_dns, bool any_remote_rs, bool allow_external_files,
                                        std::set<std::string>& dns_tags_out,
                                        std::set<std::string>& hc_tags_out,
                                        std::string& def_hc_out) -> std::expected<void, std::string> {
@@ -184,6 +184,8 @@ namespace provider {
                         << "\n    domain-resolver " << kdl_escape(dr) << '\n';
                     std::string_view ca = fallback_ca;
                     if (!hc.ca_file.empty()) {
+                        if (!allow_external_files)
+                            return std::unexpected("http-client '" + hc.tag + "' ca-file is not allowed in untrusted subscription");
                         if (!is_host_absolute_path(hc.ca_file))
                             return std::unexpected("http-client '" + hc.tag + "' ca-file must be absolute: " + hc.ca_file);
                         ca = hc.ca_file;
@@ -203,13 +205,13 @@ namespace provider {
         std::string_view raw_body = body;
         if (fmt == ProviderFormat::singbox_json || fmt == ProviderFormat::sip008_json) {
             if (raw_body.empty()) return std::unexpected("empty subscription input");
-            return detail::parse_singbox_or_sip008(raw_body, fmt);
+            return detail::parse_singbox_or_sip008(raw_body, fmt, allow_external_files);
         }
         auto trimmed = detail::trim(raw_body);
         if (trimmed.empty()) return std::unexpected("empty subscription input");
         if (fmt == ProviderFormat::ovpn) return detail::parse_ovpn_document(trimmed, allow_external_files);
         if (fmt == ProviderFormat::uri_list) return detail::parse_uri_list(trimmed, false);
-        if (fmt == ProviderFormat::clash_yaml) return detail::parse_clash_yaml(trimmed);
+        if (fmt == ProviderFormat::clash_yaml) return detail::parse_clash_yaml(trimmed, allow_external_files);
         if (fmt == ProviderFormat::base64_uri) {
             auto dec = detail::base64_decode(trimmed);
             if (!dec) return std::unexpected("invalid base64 subscription payload");
@@ -217,12 +219,12 @@ namespace provider {
         }
         // Pass raw_body (after optional BOM strip only) so JSON parser alone enforces RFC 8259 whitespace.
         if (trimmed.starts_with('{') || trimmed.starts_with('['))
-            return detail::parse_singbox_or_sip008(raw_body, ProviderFormat::auto_detect);
+            return detail::parse_singbox_or_sip008(raw_body, ProviderFormat::auto_detect, allow_external_files);
         auto looks_clash_yaml = [](std::string_view sv) {
             return sv.starts_with("proxies:") || sv.starts_with("proxy-groups:") || sv.starts_with("mixed-port:") ||
                    sv.contains("\nproxies:") || sv.contains("\nproxy-groups:");
         };
-        if (looks_clash_yaml(trimmed)) return detail::parse_clash_yaml(trimmed);
+        if (looks_clash_yaml(trimmed)) return detail::parse_clash_yaml(trimmed, allow_external_files);
         if (detail::looks_like_ovpn(trimmed)) return detail::parse_ovpn_document(trimmed, allow_external_files);
         if (trimmed.contains("://")) return detail::parse_uri_list(trimmed, false);
         if (auto dec = detail::base64_decode(trimmed)) {
@@ -230,8 +232,8 @@ namespace provider {
             if (dec_raw.size() >= 3 && dec_raw.substr(0, 3) == "\xef\xbb\xbf") dec_raw.remove_prefix(3);
             auto dec_sv = detail::trim(dec_raw);
             if (dec_sv.starts_with('{') || dec_sv.starts_with('['))
-                return detail::parse_singbox_or_sip008(dec_raw, ProviderFormat::auto_detect);
-            if (looks_clash_yaml(dec_sv)) return detail::parse_clash_yaml(dec_sv);
+                return detail::parse_singbox_or_sip008(dec_raw, ProviderFormat::auto_detect, allow_external_files);
+            if (looks_clash_yaml(dec_sv)) return detail::parse_clash_yaml(dec_sv, allow_external_files);
             if (detail::looks_like_ovpn(dec_sv)) return detail::parse_ovpn_document(dec_sv, allow_external_files);
             if (dec_sv.contains("://")) return detail::parse_uri_list(dec_sv, true);
         }
@@ -432,7 +434,7 @@ namespace provider {
         std::string default_http_client;
         if (auto ok = emit_dns_and_http_clients(out, doc, valid_tags, name_to_tag, non_manual_groups, ep_kinds,
                                                 known_dns_tags, fallback_ca, any_ech_dns || any_dr, any_remote_rs,
-                                                dns_server_tags, http_client_tags, default_http_client); !ok)
+                                                opts.allow_external_files, dns_server_tags, http_client_tags, default_http_client); !ok)
             return std::unexpected(ok.error());
 
         bool def_block = (resolved_default == "block");
@@ -440,7 +442,7 @@ namespace provider {
             (valid_tags.contains(resolved_default) ? resolved_default :
              (group_names.contains(def_group) ? def_group : (emitted.empty() ? "direct" : emitted.front().first)));
         emit_converted_routing_kdl(out, doc, valid_tags, name_to_tag, dns_server_tags,
-                                   http_client_tags, default_http_client, def_out, def_block);
+                                   http_client_tags, default_http_client, def_out, def_block, opts.allow_external_files);
         return std::pair{out.str(), std::move(doc.warnings)};
     }
 }

@@ -291,7 +291,7 @@ export namespace control_api::http_detail {
         if (!qt) return std::unexpected("invalid-qtype");
         std::string server;
         if (auto srv = parse_query_param(query, "server"); srv && !srv->empty()) {
-            if (srv->size() > 64 || std::ranges::any_of(*srv, [](unsigned char c) { return c <= 0x20 || c >= 0x7f; }))
+            if (srv->size() > 255 || std::ranges::any_of(*srv, [](unsigned char c) { return c <= 0x20 || c >= 0x7f; }))
                 return std::unexpected("invalid-server");
             server = std::move(*srv);
         }

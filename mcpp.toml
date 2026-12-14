@@ -84,13 +84,13 @@ profile-client-only = [
 client-only = { defines = ["NEXUS_CLIENT_ONLY"] }
 log-journald = ["net-core/log-journald"]
 ntp = { implies = ["protocols/ntp"], defines = ["NEXUS_ENABLE_NTP"], sources = ["src/app/tools/proxy_ntp.cppm", "src/app/tools/proxy_ntp_enabled.cpp", "!src/app/tools/proxy_ntp_disabled.cppm"] }
-control-http-json = { implies = ["crypto"], defines = ["NEXUS_ENABLE_CONTROL_HTTP"], sources = ["src/app/control_api/http_socket.cppm", "src/app/control_api/http_socket_posix.cpp", "src/app/control_api/http_socket_windows.cpp", "src/app/control_api/http_format.cppm", "src/app/control_api/http_stream.cppm", "src/app/control_api/http_extra_routes.cppm", "src/app/control_api/dashboard_static_disabled.cppm", "src/app/control_api/http_ws.cppm", "src/app/control_api/http_server.cppm", "src/app/control_api/http_server.cpp", "!src/app/control_api/control_api_disabled.cppm"] }
+control-http-json = { implies = ["crypto"], defines = ["NEXUS_ENABLE_CONTROL_HTTP"], sources = ["src/app/control_api/http_socket.cppm", "src/app/control_api/http_socket_posix.cpp", "src/app/control_api/http_socket_windows.cpp", "src/app/control_api/http_format.cppm", "src/app/control_api/http_security.cppm", "src/app/control_api/http_stream.cppm", "src/app/control_api/http_extra_routes.cppm", "src/app/control_api/dashboard_static_disabled.cppm", "src/app/control_api/http_ws.cppm", "src/app/control_api/http_server.cppm", "src/app/control_api/http_server.cpp", "!src/app/control_api/control_api_disabled.cppm"] }
 control-http = { implies = ["control-http-json"], sources = ["src/app/control_api/dashboard_static.cppm", "!src/app/control_api/dashboard_static_disabled.cppm"] }
 metrics-openmetrics = { implies = ["control-http"], sources = ["src/app/control_api/openmetrics.cppm", "!src/app/control_api/openmetrics_disabled.cppm"] }
 srs = ["policy/srs"]
 tproxy-udp = ["relay-runtime/tproxy-udp"]
 http-connect-tls = ["tls", "relay-runtime/http-connect-tls"]
-io-uring = ["net-core/io-uring", "platform/io-uring"]
+io-uring = []
 crypto = ["crypto-primitives"]
 crypto-primitives = []
 tls = { implies = ["crypto", "net-core/tls"], sources = ["src/app/tools/cert_reloader.cppm", "!src/app/tools/cert_reloader_disabled.cppm", "src/app/tools/proxy_services_cert_tls.cpp"] }
@@ -194,6 +194,10 @@ crypto = { path = "src/base/crypto" }
 [feature-deps.ss2022]
 ss-udp-runtime = { path = "src/net/udp-runtime" }
 dns-group-udp = { path = "src/net/udp-shared", default-features = false }
+
+[target.'cfg(os = "linux")'.feature-deps.io-uring]
+net-core = { path = "src/net/core", features = ["io-uring"] }
+platform = { path = "src/base/platform", features = ["io-uring"] }
 
 [target.'cfg(os = "linux")'.feature-deps.tun-inbound]
 tun = { path = "src/net/tun", features = ["default-network"] }

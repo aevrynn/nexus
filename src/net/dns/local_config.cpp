@@ -6,7 +6,7 @@ import dns.message;
 
 namespace dns {
     namespace {
-        constexpr std::size_t max_file=1024*1024, max_records=4096;
+        constexpr std::size_t max_file=1024*1024, max_records=4096, max_hosts_file=64*1024*1024;
         auto fields(std::string_view line) -> std::expected<std::vector<std::string_view>,LocalConfigError> {
             if (auto comment=line.find_first_of("#;"); comment!=line.npos) line=line.substr(0,comment);
             std::vector<std::string_view> out;
@@ -19,8 +19,8 @@ namespace dns {
             }
             return out;
         }
-        auto lines(std::string_view text, auto&& fn) -> std::expected<void,LocalConfigError> {
-            if (text.size()>max_file) return std::unexpected(LocalConfigError::too_large);
+        auto lines(std::string_view text, auto&& fn, std::size_t limit = max_file) -> std::expected<void,LocalConfigError> {
+            if (text.size()>limit) return std::unexpected(LocalConfigError::too_large);
             while (!text.empty()) {
                 auto end=text.find('\n'); auto items=fields(text.substr(0,end));
                 if (!items) return std::unexpected(items.error());
@@ -107,36 +107,44 @@ namespace dns {
         if (config.servers.empty()) return std::unexpected(LocalConfigError::no_servers);
         return config;
     }
+    namespace {
+        auto parse_local_hosts_impl(std::string_view input, std::size_t file_limit, std::size_t record_limit)
+            -> std::expected<std::vector<LocalHost>,LocalConfigError> {
+            std::vector<LocalHost> result;
+            auto parsed=lines(input,[&](auto const& items) -> std::expected<void,LocalConfigError> {
+                if (items.size()<2) return {};
+                if (auto pct = items[0].find('%'); pct != std::string_view::npos) {
+                    auto base = items[0].substr(0, pct);
+                    auto zone = items[0].substr(pct + 1);
+                    auto base_ip = address(base);
+                    bool valid_zone = !zone.empty() && std::ranges::all_of(zone, [](unsigned char c) noexcept {
+                        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
+                    });
+                    if (base_ip && base_ip->ipv6 && valid_zone) return {};
+                    return std::unexpected(LocalConfigError::invalid_address);
+                }
+                auto ip=address(items[0]); if (!ip) return std::unexpected(LocalConfigError::invalid_address);
+                for (auto item:std::span(items).subspan(1)) {
+                    auto host=name(item); if (!host) return std::unexpected(LocalConfigError::invalid_name);
+                    if (record_limit && result.size()==record_limit) return std::unexpected(LocalConfigError::too_many_records);
+                    result.push_back({std::move(*host),*ip});
+                }
+                return {};
+            }, file_limit);
+            if (!parsed) return std::unexpected(parsed.error()); return result;
+        }
+    }
     auto parse_local_hosts(std::string_view input) -> std::expected<std::vector<LocalHost>,LocalConfigError> {
-        std::vector<LocalHost> result;
-        auto parsed=lines(input,[&](auto const& items) -> std::expected<void,LocalConfigError> {
-            if (items.size()<2) return {};
-            if (auto pct = items[0].find('%'); pct != std::string_view::npos) {
-                auto base = items[0].substr(0, pct);
-                auto zone = items[0].substr(pct + 1);
-                auto base_ip = address(base);
-                bool valid_zone = !zone.empty() && std::ranges::all_of(zone, [](unsigned char c) noexcept {
-                    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
-                });
-                if (base_ip && base_ip->ipv6 && valid_zone) return {};
-                return std::unexpected(LocalConfigError::invalid_address);
-            }
-            auto ip=address(items[0]); if (!ip) return std::unexpected(LocalConfigError::invalid_address);
-            for (auto item:std::span(items).subspan(1)) {
-                auto host=name(item); if (!host) return std::unexpected(LocalConfigError::invalid_name);
-                if (result.size()==max_records) return std::unexpected(LocalConfigError::too_many_records);
-                result.push_back({std::move(*host),*ip});
-            }
-            return {};
-        });
-        if (!parsed) return std::unexpected(parsed.error()); return result;
+        return parse_local_hosts_impl(input, max_file, max_records);
     }
     auto load_local_snapshot(std::string_view resolv_path, std::string_view hosts_path) -> std::expected<LocalSnapshot,LocalConfigError> {
         auto resolv=detail::read_local_config_file(resolv_path,max_file); if (!resolv) return std::unexpected(resolv.error());
-        auto hosts=detail::read_local_config_file(hosts_path,max_file); if (!hosts) return std::unexpected(hosts.error());
         auto config=parse_local_resolv(*resolv); if (!config) return std::unexpected(config.error());
-        auto entries=parse_local_hosts(*hosts); if (!entries) return std::unexpected(entries.error());
-        return LocalSnapshot{std::move(*config),std::move(*entries)};
+        std::vector<LocalHost> entries;
+        if (auto hosts=detail::read_local_config_file(hosts_path,max_hosts_file)) {
+            if (auto parsed=parse_local_hosts_impl(*hosts,max_hosts_file,0)) entries=std::move(*parsed);
+        }
+        return LocalSnapshot{std::move(*config),std::move(entries)};
     }
     LocalSnapshotSource::LocalSnapshotSource(std::string resolv_path,std::string hosts_path,std::chrono::milliseconds interval,bool eager)
         : resolv_path_(std::move(resolv_path)),hosts_path_(std::move(hosts_path)),interval_(std::max(interval,std::chrono::milliseconds(10))),

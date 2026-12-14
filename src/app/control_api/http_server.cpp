@@ -6,6 +6,7 @@ import control_api.http_socket;
 import control_api.ssmapi_bridge;
 import control_api.types;
 import control_api.http_format;
+import control_api.http_security;
 import control_api.http_stream;
 import control_api.http_extra_routes;
 import control_api.dashboard_static;
@@ -49,9 +50,11 @@ namespace control_api {
         if (!req.valid) return json_error(400, "Bad Request", "invalid-request", "invalid request line");
         auto [method, path, query, headers, body, _] = req;
         auto target = query.empty() ? std::string(path) : (std::string(path) + "?" + std::string(query));
-        bool is_ssmapi = ssmapi_enabled_ && (path == ssmapi_prefix_ || path.starts_with(ssmapi_prefix_ + "/"));
+        bool is_ssmapi = ssmapi_enabled_ && (ssmapi_prefix_ == "/" ? true : (path == ssmapi_prefix_ || path.starts_with(ssmapi_prefix_ + "/")));
         bool is_api = is_ssmapi || path == "/v1" || path.starts_with("/v1/") || path == "/metrics";
         if (!is_api) {
+            if (!is_allowed_host_header(extract_header_value(headers, "host"), listen_host_))
+                return json_error(403, "Forbidden", "host-not-allowed", "Host header is not an allowed listen authority");
             if (!dashboard_root_.empty()) return serve_dashboard_request(dashboard_root_, method, path);
             if (dashboard_embedded_) return serve_embedded_dashboard_request(method, path, headers);
         }
@@ -60,6 +63,8 @@ namespace control_api {
         auto with_cors = [&](std::string resp) -> std::string {
             return matched_cors ? inject_cors_headers(std::move(resp), *matched_cors) : std::move(resp);
         };
+        if (auto guard = check_api_browser_guards(req, listen_host_, cors_allow_origins_, matched_cors))
+            return *guard;
         if (is_api && method == "OPTIONS" && !cors_allow_origins_.empty()) {
             if (!matched_cors) return json_error(403, "Forbidden", "cors-origin-denied", "origin is not allowed");
             return cors_preflight_response(*matched_cors);
@@ -147,12 +152,7 @@ namespace control_api {
             return with_cors(build_http_response(200, "OK", "application/json",
                 render_diagnostics_json(fetch(SnapshotFields::meta | SnapshotFields::listeners))));
         if (method == "GET" && path == "/v1/events") {
-            std::string_view cursor = "0";
-            if (query.starts_with("cursor=")) {
-                auto v = query.substr(7);
-                auto amp = v.find('&');
-                cursor = amp == std::string_view::npos ? v : v.substr(0, amp);
-            }
+            std::string_view cursor = find_query_param_raw(query, "cursor").value_or("0");
             std::array<std::string_view, 2> args{"events", cursor};
             auto res = command(args);
             if (!res) return with_cors(json_error(400, "Bad Request", res.error(), res.error()));
@@ -268,7 +268,7 @@ namespace control_api {
     HttpControlServer::HttpControlServer(HttpControlServer&& other) noexcept
         : listen_fd_(std::move(other.listen_fd_)), metrics_enabled_(std::exchange(other.metrics_enabled_, false)),
           ssmapi_enabled_(std::exchange(other.ssmapi_enabled_, false)), dashboard_embedded_(std::exchange(other.dashboard_embedded_, false)),
-          ssmapi_prefix_(std::move(other.ssmapi_prefix_)), ssmapi_(std::move(other.ssmapi_)),
+          ssmapi_prefix_(std::move(other.ssmapi_prefix_)), listen_host_(std::move(other.listen_host_)), ssmapi_(std::move(other.ssmapi_)),
           dashboard_root_(std::move(other.dashboard_root_)), token_(std::move(other.token_)),
           cors_allow_origins_(std::move(other.cors_allow_origins_)), peers_(std::move(other.peers_)),
           ws_peers_(std::move(other.ws_peers_)), authorized_(std::exchange(other.authorized_, 0)),
@@ -282,15 +282,11 @@ namespace control_api {
             metrics_enabled_ = std::exchange(other.metrics_enabled_, false);
             ssmapi_enabled_ = std::exchange(other.ssmapi_enabled_, false);
             dashboard_embedded_ = std::exchange(other.dashboard_embedded_, false);
-            ssmapi_prefix_ = std::move(other.ssmapi_prefix_);
-            ssmapi_ = std::move(other.ssmapi_);
-            dashboard_root_ = std::move(other.dashboard_root_);
-            token_ = std::move(other.token_);
-            cors_allow_origins_ = std::move(other.cors_allow_origins_);
-            peers_ = std::move(other.peers_);
-            ws_peers_ = std::move(other.ws_peers_);
-            authorized_ = std::exchange(other.authorized_, 0);
-            unauthorized_ = std::exchange(other.unauthorized_, 0);
+            ssmapi_prefix_ = std::move(other.ssmapi_prefix_); listen_host_ = std::move(other.listen_host_);
+            ssmapi_ = std::move(other.ssmapi_); dashboard_root_ = std::move(other.dashboard_root_);
+            token_ = std::move(other.token_); cors_allow_origins_ = std::move(other.cors_allow_origins_);
+            peers_ = std::move(other.peers_); ws_peers_ = std::move(other.ws_peers_);
+            authorized_ = std::exchange(other.authorized_, 0); unauthorized_ = std::exchange(other.unauthorized_, 0);
             expired_ = std::exchange(other.expired_, 0);
             max_page_ = other.max_page_; max_total_out_ = other.max_total_out_; max_peer_out_ = other.max_peer_out_;
         }
@@ -323,7 +319,7 @@ namespace control_api {
             if (!secret) return std::unexpected("control bearer-token-file: " + secret.error());
             auto raw = secret->bytes();
             std::string_view view(raw.data(), raw.size());
-            if (!view.empty() && view.back() == '\n') view.remove_suffix(1);
+            while (!view.empty() && (view.back() == '\n' || view.back() == '\r')) view.remove_suffix(1);
             if (view.size() < 16 || view.size() > 512)
                 return std::unexpected("control bearer token must be 16..512 bytes");
             next.token_.assign(reinterpret_cast<std::uint8_t const*>(view.data()),
@@ -335,6 +331,7 @@ namespace control_api {
         auto sock = create_listen_socket(cfg.ipv6, *parsed_ip, cfg.port);
         if (!sock) return std::unexpected(sock.error());
         next.listen_fd_ = std::move(*sock);
+        next.listen_host_ = cfg.host;
         self = std::move(next);
         return {};
     }
@@ -343,8 +340,12 @@ namespace control_api {
         std::string prefix) -> std::expected<void, std::string> {
         if (!enabled) { self.ssmapi_enabled_ = false; return {}; }
         if (!ssmapi_available()) return std::unexpected("ssmapi feature is not enabled in this build");
+        if (prefix.empty()) prefix = "/ssmapi";
+        while (prefix.size() > 1 && prefix.back() == '/') prefix.pop_back();
+        if (prefix == "/" || !prefix.starts_with('/'))
+            return std::unexpected("ssmapi prefix must be a non-root absolute path starting with '/'");
         self.ssmapi_enabled_ = true;
-        self.ssmapi_prefix_ = prefix.empty() ? std::string("/ssmapi") : std::move(prefix);
+        self.ssmapi_prefix_ = std::move(prefix);
         return {};
     }
 
@@ -376,7 +377,7 @@ namespace control_api {
         }
 
         for (auto it = self.peers_.begin(); it != self.peers_.end();) {
-            if (now >= it->deadline) { ++self.expired_; it = self.peers_.erase(it); continue; }
+            if (now >= it->deadline) { cleanse_string(it->in); ++self.expired_; it = self.peers_.erase(it); continue; }
             bool done = false;
             if (!it->writing && !it->has_pending_probe() && !it->has_pending_dns_query()) {
                 char buf[2048];
@@ -384,6 +385,8 @@ namespace control_api {
                 auto status = recv_nonblocking(it->fd, buf, n);
                 if (status == SocketIoStatus::ok) {
                     if (it->in.size() + n > kMaxRequestBytes) {
+                        crypto::cleanse({reinterpret_cast<std::uint8_t*>(buf), n});
+                        cleanse_string(it->in);
                         it->out = json_error(413, "Payload Too Large", "request-too-large", "request exceeds 64 KiB");
                         it->writing = true;
                     } else {
@@ -391,16 +394,21 @@ namespace control_api {
                         crypto::cleanse({reinterpret_cast<std::uint8_t*>(buf), n});
                         if (auto hdr_end = it->in.find("\r\n\r\n"); hdr_end != std::string::npos) {
                             auto content_len = parse_content_length(std::string_view(it->in).substr(0, hdr_end));
-                            if (!content_len) { it->out = json_error(400, "Bad Request", "invalid-content-length", "malformed Content-Length"); it->writing = true; }
-                            else if (*content_len > 64 * 1024) { it->out = json_error(413, "Payload Too Large", "body-too-large", "body exceeds 64 KiB"); it->writing = true; }
+                            if (!content_len) { cleanse_string(it->in); it->out = json_error(400, "Bad Request", "invalid-content-length", "malformed Content-Length"); it->writing = true; }
+                            else if (*content_len > 64 * 1024) { cleanse_string(it->in); it->out = json_error(413, "Payload Too Large", "body-too-large", "body exceeds 64 KiB"); it->writing = true; }
                             else if (it->in.size() >= hdr_end + 4 + *content_len) {
                                 auto raw_req = std::string_view(it->in).substr(0, hdr_end + 4 + *content_len);
                                 auto req = parse_http_request_head(raw_req, hdr_end);
+                                std::optional<std::string_view> mc;
                                 if (req.valid) {
-                                    if (auto mc = match_cors_origin(self.cors_allow_origins_, extract_header_value(req.headers, "origin")))
-                                        it->cors_origin = std::string(*mc);
+                                    mc = match_cors_origin(self.cors_allow_origins_, extract_header_value(req.headers, "origin"));
+                                    if (mc) it->cors_origin = std::string(*mc);
                                 }
-                                if (req.valid && req.path == "/v1/ws") {
+                                auto guard_err = req.valid ? check_api_browser_guards(req, self.listen_host_, self.cors_allow_origins_, mc) : std::nullopt;
+                                if (guard_err) {
+                                    it->out = std::move(*guard_err);
+                                    it->writing = true;
+                                } else if (req.valid && req.path == "/v1/ws") {
                                     done = try_upgrade_ws_peer(*it, req, hdr_end, *content_len, self.ws_peers_,
                                         self.token_, self.cors_allow_origins_, now, self.authorized_, self.unauthorized_, self.max_peer_out_, self.max_page_);
                                 } else {
@@ -430,11 +438,12 @@ namespace control_api {
                                         it->writing = true;
                                     }
                                 }
-                                if (!it->in.empty()) { crypto::cleanse({reinterpret_cast<std::uint8_t*>(it->in.data()), it->in.size()}); it->in.clear(); }
+                                cleanse_string(it->in);
                             }
                         }
                     }
                 } else if (status == SocketIoStatus::closed) {
+                    cleanse_string(it->in);
                     done = true;
                 }
             }
@@ -443,7 +452,7 @@ namespace control_api {
             if (!done && it->is_streaming() && it->out_offset >= it->out.size() && now >= it->next_stream_poll)
                 tick_sse_peer(*it, now, fetch, command, self.max_peer_out_, self.max_page_);
             if (!done && it->writing) done = flush_peer_writes(*it, now);
-            if (done) it = self.peers_.erase(it); else ++it;
+            if (done) { cleanse_string(it->in); it = self.peers_.erase(it); } else ++it;
         }
         poll_ws_peers(self.ws_peers_, self.token_, now, fetch, command, self.authorized_, self.unauthorized_, self.expired_);
         auto queued = [](auto const& x) noexcept { return x.out.size() > x.out_offset ? x.out.size() - x.out_offset : 0; };
@@ -456,7 +465,8 @@ namespace control_api {
             auto mw = std::ranges::max_element(self.ws_peers_, {}, queued);
             std::size_t pb = mp != self.peers_.end() ? queued(*mp) : 0, wb = mw != self.ws_peers_.end() ? queued(*mw) : 0;
             if (!pb && !wb) break;
-            if (pb >= wb) self.peers_.erase(mp); else self.ws_peers_.erase(mw);
+            if (pb >= wb) { cleanse_string(mp->in); self.peers_.erase(mp); }
+            else { cleanse_string(mw->in); self.ws_peers_.erase(mw); }
         }
     }
 
@@ -464,29 +474,22 @@ namespace control_api {
     auto HttpControlServer::next_poll_delay(this HttpControlServer const& self) noexcept -> std::optional<std::chrono::milliseconds> {
         if (!self.listen_fd_.valid()) return std::nullopt;
         auto now = StreamClock::now();
-        auto d1 = compute_peers_poll_delay(self.peers_, now);
-        auto d2 = compute_ws_peers_poll_delay(self.ws_peers_, now);
-        if (d1 && d2) return std::min(*d1, *d2);
-        return d1 ? d1 : d2;
+        auto d1 = compute_peers_poll_delay(self.peers_, now), d2 = compute_ws_peers_poll_delay(self.ws_peers_, now);
+        return (d1 && d2) ? std::optional(std::min(*d1, *d2)) : (d1 ? d1 : d2);
     }
 
     auto HttpControlServer::attach_ssmapi_users(this HttpControlServer& self,
-        std::shared_ptr<relay::ShadowsocksUserDirectory> users) noexcept -> void {
-        self.ssmapi_.attach_users(std::move(users));
-    }
+        std::shared_ptr<relay::ShadowsocksUserDirectory> users) noexcept -> void { self.ssmapi_.attach_users(std::move(users)); }
 
     auto HttpControlServer::stop(this HttpControlServer& self) noexcept -> void {
         self.listen_fd_.close();
-        self.peers_.clear();
-        self.ws_peers_.clear();
+        for (auto& p : self.peers_) cleanse_string(p.in);
+        for (auto& w : self.ws_peers_) cleanse_string(w.in);
+        self.peers_.clear(); self.ws_peers_.clear(); self.listen_host_.clear();
         if (!self.token_.empty()) { crypto::cleanse(self.token_); self.token_.clear(); }
-        self.cors_allow_origins_.clear();
-        self.dashboard_root_.clear();
-        self.dashboard_embedded_ = false;
-        self.metrics_enabled_ = false;
-        self.ssmapi_enabled_ = false;
-        self.ssmapi_prefix_.clear();
-        self.ssmapi_ = SsmApiBridge{};
+        self.cors_allow_origins_.clear(); self.dashboard_root_.clear();
+        self.dashboard_embedded_ = false; self.metrics_enabled_ = false; self.ssmapi_enabled_ = false;
+        self.ssmapi_prefix_.clear(); self.ssmapi_ = SsmApiBridge{};
         self.authorized_ = 0; self.unauthorized_ = 0; self.expired_ = 0;
         self.max_page_ = 4096; self.max_total_out_ = kDefaultMaxTotalOutBytes; self.max_peer_out_ = 16ull * 1024u * 1024u;
     }

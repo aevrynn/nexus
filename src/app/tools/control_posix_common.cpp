@@ -40,7 +40,7 @@ namespace cli {
             std::string request(kControlVersion);
             for (std::size_t i = 0; i < tokens.size(); ++i) {
                 auto const& argument = tokens[i];
-                if (argument.empty() || request.size() + argument.size() + 1 > kControlMaxRequest)
+                if (argument.empty() || argument.contains('\0') || request.size() + argument.size() + 1 > kControlMaxRequest)
                     return std::unexpected(std::pair{2, std::string("invalid control argument")});
                 request += i == 0 ? ' ' : '\0';
                 request += argument;

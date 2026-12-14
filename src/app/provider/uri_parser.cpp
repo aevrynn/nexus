@@ -179,8 +179,10 @@ namespace provider {
                 addrs.erase(0, comma + 1);
             }
             if (auto m = qget({"mtu"}); !m.empty()) {
-                unsigned mv = 1420;
-                (void)std::from_chars(m.data(), m.data() + m.size(), mv);
+                unsigned mv = 0;
+                auto [e, ec] = std::from_chars(m.data(), m.data() + m.size(), mv);
+                if (ec != std::errc{} || e != m.data() + m.size() || mv < 68 || mv > 1500)
+                    return std::unexpected("invalid WireGuard mtu in wg:// URI");
                 out.wg_mtu = static_cast<std::uint16_t>(mv);
             }
             if (auto r = qget({"reserved"}); !r.empty()) {
@@ -241,8 +243,8 @@ namespace provider {
             std::string_view rest_pins = v;
             for (;;) {
                 auto comma = rest_pins.find(',');
-                auto tok = rest_pins.substr(0, comma);
-                out.certificate_sha256.emplace_back(tok);
+                auto tok = trim(rest_pins.substr(0, comma));
+                if (!tok.empty()) out.certificate_sha256.emplace_back(tok);
                 if (comma == std::string_view::npos) break;
                 rest_pins.remove_prefix(comma + 1);
             }

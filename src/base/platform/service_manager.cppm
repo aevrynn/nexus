@@ -52,11 +52,18 @@ export namespace platform {
             }))
             return std::unexpected("invalid service name");
         auto bad_line = [](std::string_view s) noexcept -> bool {
-            return std::ranges::any_of(s, [](unsigned char c) { return c == '\0' || c == '\r' || c == '\n'; });
+            return std::ranges::any_of(s, [](unsigned char c) { return c < 0x20 || c == 0x7f; });
+        };
+        auto bad_path = [](std::string_view s) noexcept -> bool {
+            return std::ranges::any_of(s, [](unsigned char c) { return c == '"' || c == '%'; }) ||
+                   (!s.empty() && s.back() == '\\');
         };
         if (bad_line(spec.binary_path) || bad_line(spec.config_path) ||
             bad_line(spec.working_dir) || bad_line(spec.description) || bad_line(spec.log_path))
             return std::unexpected("service specification contains forbidden control characters");
+        if (bad_path(spec.binary_path) || bad_path(spec.config_path) ||
+            bad_path(spec.working_dir) || bad_path(spec.log_path))
+            return std::unexpected("service path contains forbidden quote, specifier, or trailing backslash");
         if (require_paths && (spec.binary_path.empty() || spec.config_path.empty()))
             return std::unexpected("service requires both binary_path and config_path");
         return {};
@@ -86,9 +93,23 @@ export namespace platform {
     [[nodiscard]] inline auto render_systemd_unit(ServiceSpec const& spec)
         -> std::expected<std::string, std::string> {
         if (auto ok = validate_service_spec(spec); !ok) return std::unexpected(ok.error());
+        auto has_backslash = [](std::string_view s) noexcept -> bool { return s.find('\\') != std::string_view::npos; };
+        if (has_backslash(spec.binary_path) || has_backslash(spec.config_path) ||
+            has_backslash(spec.working_dir) || has_backslash(spec.log_path) ||
+            (!spec.description.empty() && spec.description.back() == '\\'))
+            return std::unexpected("systemd unit fields must not contain backslash escapes");
+        auto escape_systemd_pct = [](std::string_view s) {
+            std::string escaped;
+            escaped.reserve(s.size());
+            for (char c : s) {
+                if (c == '%') escaped += "%%";
+                else escaped.push_back(c);
+            }
+            return escaped;
+        };
         std::string out;
         out += "[Unit]\n";
-        out += std::format("Description={}\n", spec.description);
+        out += std::format("Description={}\n", escape_systemd_pct(spec.description));
         out += "After=network-online.target nss-lookup.target\n";
         out += "Wants=network-online.target\n\n";
         out += "[Service]\n";

@@ -46,7 +46,8 @@ export namespace platform {
         -> std::expected<void, std::string> {
         auto has_bad_chars = [](std::string_view text) noexcept -> bool {
             return std::ranges::any_of(text, [](unsigned char c) {
-                return c < 0x21 || c == 0x7f || c == '\'' || c == '"' || c == ';' || c == '`';
+                return c < 0x21 || c == 0x7f || c == '\'' || c == '"' || c == ';' || c == '`' ||
+                       c == '$' || c == '\\' || c == '(' || c == ')';
             });
         };
         if (cfg.http_port == 0 && cfg.socks_port == 0 && cfg.pac_url.empty())
@@ -89,7 +90,10 @@ export namespace platform {
             if (!first) out += ", ";
             first = false;
             out.push_back('\'');
-            out += item;
+            for (char c : item) {
+                if (c == '\\' || c == '\'') out.push_back('\\');
+                out.push_back(c);
+            }
             out.push_back('\'');
         }
         out.push_back(']');
@@ -100,14 +104,25 @@ export namespace platform {
         if (!enable) {
             return "unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY no_proxy NO_PROXY\n";
         }
+        auto shell_dq_escape = [](std::string_view s) {
+            std::string escaped;
+            escaped.reserve(s.size());
+            for (unsigned char uc : s) {
+                if (uc < 0x20 || uc == 0x7f) continue;
+                char c = static_cast<char>(uc);
+                if (c == '"' || c == '\\' || c == '$' || c == '`') escaped.push_back('\\');
+                escaped.push_back(c);
+            }
+            return escaped;
+        };
         std::string out;
         if (cfg.http_port != 0) {
-            auto url = std::format("http://{}:{}", cfg.host, cfg.http_port);
+            auto url = shell_dq_escape(std::format("http://{}:{}", cfg.host, cfg.http_port));
             out += std::format("export http_proxy=\"{}\" https_proxy=\"{}\" HTTP_PROXY=\"{}\" HTTPS_PROXY=\"{}\"\n",
                 url, url, url, url);
         }
         if (cfg.socks_port != 0) {
-            auto url = std::format("socks5h://{}:{}", cfg.host, cfg.socks_port);
+            auto url = shell_dq_escape(std::format("socks5h://{}:{}", cfg.host, cfg.socks_port));
             out += std::format("export all_proxy=\"{}\" ALL_PROXY=\"{}\"\n", url, url);
         }
         auto bypass = cfg.bypass.empty() ? default_bypass_list() : cfg.bypass;
@@ -117,8 +132,10 @@ export namespace platform {
             if (!joined.empty()) joined.push_back(',');
             joined += b;
         }
-        if (!joined.empty())
-            out += std::format("export no_proxy=\"{}\" NO_PROXY=\"{}\"\n", joined, joined);
+        if (!joined.empty()) {
+            auto esc = shell_dq_escape(joined);
+            out += std::format("export no_proxy=\"{}\" NO_PROXY=\"{}\"\n", esc, esc);
+        }
         return out;
     }
 

@@ -4,6 +4,7 @@ export module control_api.http_ws;
 import std;
 import control_api.http_extra_routes;
 import control_api.http_format;
+import control_api.http_security;
 import control_api.http_socket;
 import control_api.http_stream;
 import control_api.types;
@@ -246,7 +247,7 @@ export namespace control_api::http_detail {
         out.payload.resize(static_cast<std::size_t>(len));
         for (std::size_t i = 0; i < out.payload.size(); ++i)
             out.payload[i] = static_cast<char>(static_cast<std::uint8_t>(in[hdr + 4 + i]) ^ mask[i & 3u]);
-        in.erase(0, total);
+        crypto::cleanse({reinterpret_cast<std::uint8_t*>(in.data()), total}); in.erase(0, total);
         return WsDecodeStatus::frame;
     }
 
@@ -396,7 +397,7 @@ export namespace control_api::http_detail {
         StreamClock::time_point now, StreamSnapshotFn fetch_snap, StreamCommandFn command,
         std::uint64_t& authorized, std::uint64_t& unauthorized) -> void {
         while (!peer.closing) {
-            WsDecodedFrame frame{};
+            WsDecodedFrame frame{}; struct WipeF { WsDecodedFrame& f; ~WipeF() { cleanse_string(f.payload); } } wf{frame};
             auto st = decode_ws_client_frame(peer.in, frame);
             if (st == WsDecodeStatus::need_more) break;
             if (st == WsDecodeStatus::too_large) { queue_ws_close(peer, 1009, "message too big"); break; }
@@ -414,7 +415,7 @@ export namespace control_api::http_detail {
                 peer.frag_active = false;
                 auto full = std::move(peer.frag_buf); peer.frag_buf.clear();
                 handle_ws_text_message(peer, full, expected_token, now, fetch_snap, command, authorized, unauthorized);
-                continue;
+                cleanse_string(full); continue;
             }
             if (peer.frag_active) { queue_ws_close(peer, 1002, "unfinished fragment"); break; }
             if (!frame.fin) { peer.frag_active = true; peer.frag_buf = std::move(frame.payload); continue; }
@@ -467,8 +468,8 @@ export namespace control_api::http_detail {
                     auto st = recv_nonblocking(it->fd, buf, n);
                     if (st == SocketIoStatus::closed) { alive = false; break; }
                     if (st == SocketIoStatus::would_block || n == 0) break;
-                    if (it->in.size() + n > kMaxWsFrameBytes + 14 + sizeof(buf)) { queue_ws_close(*it, 1009, "message too big"); break; }
-                    it->in.append(buf, n);
+                    if (it->in.size() + n > kMaxWsFrameBytes + 14 + sizeof(buf)) { crypto::cleanse({reinterpret_cast<std::uint8_t*>(buf), n}); queue_ws_close(*it, 1009, "message too big"); break; }
+                    it->in.append(buf, n); crypto::cleanse({reinterpret_cast<std::uint8_t*>(buf), n});
                     process_ws_peer_input(*it, expected_token, now, fetch_snap, command, authorized, unauthorized);
                 }
             }
@@ -476,7 +477,7 @@ export namespace control_api::http_detail {
                 process_ws_peer_input(*it, expected_token, now, fetch_snap, command, authorized, unauthorized);
             if (alive) alive = tick_ws_peer(*it, now, fetch_snap, command, unauthorized, expired);
             if (alive) alive = flush_ws_peer_writes(*it);
-            if (!alive) it = peers.erase(it); else ++it;
+            if (!alive) { cleanse_string(it->in); cleanse_string(it->frag_buf); it = peers.erase(it); } else ++it;
         }
     }
 

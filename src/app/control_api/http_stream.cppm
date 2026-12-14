@@ -167,6 +167,7 @@ export namespace control_api::http_detail {
             for (auto const& s : owned) args.emplace_back(s);
             if (auto res = command(args); res) {
                 peer.out = format_sse_logs(*res, peer.stream_cursor);
+                cap_sse_frame(peer.out, max_out);
                 if (peer.out.empty() && now - peer.last_sse_write >= kSseKeepalive)
                     peer.out = ": keepalive\n\n";
                 peer.out_offset = 0;

@@ -100,12 +100,20 @@ namespace cli {
                     std::atomic<std::size_t>& cnt;
                     ~SlotGuard() { cnt.fetch_sub(1, std::memory_order_release); }
                 } slot_guard{active_challenge_conns};
+                std::string req_buf;
+                req_buf.reserve(512);
                 std::array<char, 2048> buf{};
                 auto dl = Clock::now() + 3s;
-                auto [ec, n] = co_await corosio::timeout(sock.read_some(capy::mutable_buffer(buf.data(), buf.size())), dl);
-                if (ec || n == 0) co_return;
-                std::string_view req(buf.data(), n);
-                auto hdr = http::inspect_header(req);
+                auto hdr = http::inspect_header(req_buf);
+                while (req_buf.size() < 4096) {
+                    auto [ec, n] = co_await corosio::timeout(sock.read_some(capy::mutable_buffer(buf.data(), buf.size())), dl);
+                    if (ec || n == 0) break;
+                    auto take = std::min<std::size_t>(n, 4096 - req_buf.size());
+                    req_buf.append(buf.data(), take);
+                    hdr = http::inspect_header(req_buf);
+                    if (hdr.status != http::HeaderStatus::incomplete) break;
+                }
+                if (req_buf.empty()) co_return;
                 std::string reply = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                 constexpr std::string_view kPrefix = "GET /.well-known/acme-challenge/";
                 if (hdr.status == http::HeaderStatus::complete && hdr.first.starts_with(kPrefix)) {
@@ -145,8 +153,13 @@ namespace cli {
                         s.close();
                         continue;
                     }
-                    if (is_http01) capy::run_async(io.get_executor())(serve_http01(std::move(s)));
-                    else capy::run_async(io.get_executor())(serve_alpn01(std::move(s)));
+                    try {
+                        if (is_http01) capy::run_async(io.get_executor())(serve_http01(std::move(s)));
+                        else capy::run_async(io.get_executor())(serve_alpn01(std::move(s)));
+                    } catch (...) {
+                        active_challenge_conns.fetch_sub(1, std::memory_order_release);
+                        throw;
+                    }
                 }
             }
 
@@ -175,9 +188,11 @@ namespace cli {
             }
 
             auto run_renewal_once(std::stop_token st) -> void {
-                auto http_fn = [this, st](acme::HttpRequest const& req) -> std::expected<acme::HttpResponse, std::string> {
+                { std::lock_guard lk(ch_mu); dns01_records.clear(); }
+                bool const allow_plain_lo = cfg.directory_url.starts_with("http://");
+                auto http_fn = [this, st, allow_plain_lo](acme::HttpRequest const& req) -> std::expected<acme::HttpResponse, std::string> {
                     if (stopping.load(std::memory_order_acquire)) return std::unexpected("acme HTTP canceled");
-                    return run_acme_http_sync(req, ca_file, 6s, st, "acme HTTP");
+                    return run_acme_http_sync(req, ca_file, 6s, st, "acme HTTP", allow_plain_lo);
                 };
                 std::vector<acme::Dns01RecordHandle> active_dns_handles;
                 auto pub_http = [this](std::string_view tok, std::string_view ka) -> bool {
@@ -215,6 +230,7 @@ namespace cli {
                     }
                     std::lock_guard lk(ch_mu);
                     http01_tokens.clear();
+                    if (dns01_provider.has_remote()) dns01_records.clear();
                 };
                 auto pub_cert = [this](acme::CertificateBundle const& bundle) -> std::expected<void, std::string> {
                     return publish_live_credential(bundle);
@@ -415,8 +431,9 @@ namespace cli {
                 .renew_before_seconds = renew_before_seconds,
             };
             std::string ca(ca_file);
-            auto http_fn = [&ca, stop](acme::HttpRequest const& req) -> std::expected<acme::HttpResponse, std::string> {
-                return run_acme_http_sync(req, ca, 8s, stop, "Tailscale ACME HTTP");
+            bool const allow_plain_lo = directory_url.starts_with("http://");
+            auto http_fn = [&ca, stop, allow_plain_lo](acme::HttpRequest const& req) -> std::expected<acme::HttpResponse, std::string> {
+                return run_acme_http_sync(req, ca, 8s, stop, "Tailscale ACME HTTP", allow_plain_lo);
             };
             std::optional<IssuedCertBundle> issued;
             auto pub_cert = [&issued](acme::CertificateBundle const& bundle) -> std::expected<void, std::string> {

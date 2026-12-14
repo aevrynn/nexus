@@ -25,6 +25,7 @@ export namespace control_api {
         bool ssmapi_enabled_ = false;
         bool dashboard_embedded_ = false;
         std::string ssmapi_prefix_{"/ssmapi"};
+        std::string listen_host_;
         SsmApiBridge ssmapi_;
         std::filesystem::path dashboard_root_;
         std::vector<std::uint8_t> token_;

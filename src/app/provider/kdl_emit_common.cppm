@@ -112,7 +112,7 @@ export namespace provider::kdl_emit {
         if (alpn.empty()) return;
         std::vector<std::string_view> valid;
         for (auto const& a : alpn) {
-            if (!a.empty() && a.size() <= 255 && valid.size() < 16 &&
+            if (!a.empty() && a.size() <= 255 &&
                 std::ranges::all_of(a, [](unsigned char c) { return c >= 33 && c <= 126; }) &&
                 !std::ranges::contains(valid, std::string_view(a)))
                 valid.push_back(a);
@@ -361,11 +361,11 @@ export namespace provider::kdl_emit {
         else if (mp == "h2mux") proto = "h2mux";
         else return std::unexpected("unsupported multiplex protocol '" + mp + "' on " + std::string(tag));
         os << "    multiplex {\n      enabled #true\n      protocol " << kdl_quote_v2(proto) << '\n';
-        if (p.max_connections >= 1 && p.max_connections <= 4096)
+        if (p.max_connections >= 1)
             os << "      max-connections " << p.max_connections << '\n';
-        if (p.min_streams >= 1 && p.min_streams <= 65535)
+        if (p.min_streams >= 1)
             os << "      min-streams " << p.min_streams << '\n';
-        if (p.max_streams >= 1 && p.max_streams <= 65535)
+        if (p.max_streams >= 1)
             os << "      max-streams " << p.max_streams << '\n';
         if (p.padding) os << "      padding #true\n";
         if (p.only_tcp) os << "      only-tcp #true\n";

@@ -400,11 +400,13 @@ namespace provider::detail {
     [[nodiscard]] auto sb_join_str_or_array(JsonVal const* val, char sep = '\n') -> std::string;
     [[nodiscard]] auto sb_append_pin_list(JsonVal const* val, std::vector<std::string>& out, std::string_view field)
         -> std::expected<void, std::string>;
-    [[nodiscard]] auto parse_singbox_tls_block(JsonVal const& ob, ParsedProxy& p) -> std::expected<void, std::string>;
-    [[nodiscard]] auto parse_singbox_endpoint(JsonVal const& ep, SingboxTargetRegistry const& targets)
+    [[nodiscard]] auto parse_singbox_tls_block(JsonVal const& ob, ParsedProxy& p, bool allow_external_files = false)
+        -> std::expected<void, std::string>;
+    [[nodiscard]] auto parse_singbox_endpoint(JsonVal const& ep, SingboxTargetRegistry const& targets,
+        bool allow_external_files = false, std::vector<std::string>* warnings = nullptr)
         -> std::expected<ParsedProxy, std::string>;
     [[nodiscard]] auto parse_singbox_dns_and_http(JsonVal const& root, ParsedDocument& doc,
-        SingboxTargetRegistry const& targets) -> std::expected<void, std::string>;
+        SingboxTargetRegistry const& targets, bool allow_external_files = false) -> std::expected<void, std::string>;
     [[nodiscard]] auto parse_singbox_route(JsonVal const& route, ParsedDocument& doc,
         SingboxTargetRegistry const& targets) -> std::expected<void, std::string>;
     auto emit_converted_routing_kdl(std::ostringstream& out, ParsedDocument& doc,
@@ -413,15 +415,15 @@ namespace provider::detail {
         std::set<std::string> const& dns_server_tags,
         std::set<std::string> const& http_client_tags,
         std::string const& default_http_client,
-        std::string const& def_out, bool def_block) -> void;
+        std::string const& def_out, bool def_block, bool allow_external_files = false) -> void;
 
     [[nodiscard]] auto parse_yaml_dom(std::string_view body) -> std::expected<YamlVal, std::string>;
     [[nodiscard]] auto parse_uri_list(std::string_view body, bool was_base64)
         -> std::expected<ParsedDocument, std::string>;
-    [[nodiscard]] auto parse_clash_yaml(std::string_view body)
+    [[nodiscard]] auto parse_clash_yaml(std::string_view body, bool allow_external_files = false)
         -> std::expected<ParsedDocument, std::string>;
-    [[nodiscard]] auto parse_singbox_or_sip008(std::string_view body, ProviderFormat hint)
-        -> std::expected<ParsedDocument, std::string>;
+    [[nodiscard]] auto parse_singbox_or_sip008(std::string_view body, ProviderFormat hint,
+        bool allow_external_files = false) -> std::expected<ParsedDocument, std::string>;
     [[nodiscard]] auto looks_like_ovpn(std::string_view body) noexcept -> bool;
     [[nodiscard]] auto parse_ovpn_document(std::string_view body, bool allow_external_files = false)
         -> std::expected<ParsedDocument, std::string>;

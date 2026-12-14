@@ -252,7 +252,7 @@ namespace provider::detail {
         std::set<std::string> const& dns_server_tags,
         std::set<std::string> const& http_client_tags,
         std::string const& default_http_client,
-        std::string const& def_out, bool def_block) -> void {
+        std::string const& def_out, bool def_block, bool allow_external_files) -> void {
         auto resolve_rule_tgt = [&](ParsedRule const& r) -> std::string {
             if (r.target_is_direct) return "direct";
             if (r.target_is_block) return "block";
@@ -273,7 +273,9 @@ namespace provider::detail {
         std::map<std::string, ParsedRuleSet const*> rset_by_tag;
         for (auto const& rs : doc.rule_sets) {
             if (!is_supported_rs_fmt(rs.format)) continue;
-            bool ok_local = (rs.source_type == "local" && !rs.path.empty());
+            bool ok_local = (allow_external_files && rs.source_type == "local" && !rs.path.empty());
+            if (!allow_external_files && rs.source_type == "local")
+                doc.warnings.push_back("skipped local rule-set '" + rs.tag + "' in untrusted subscription");
             std::string hc = !rs.http_client.empty() ? rs.http_client : default_http_client;
             bool ok_remote = (rs.source_type == "remote" && rs.url.starts_with("https://") &&
                               !hc.empty() && http_client_tags.contains(hc));

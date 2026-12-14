@@ -33,9 +33,9 @@ namespace rules {
                 return true;
             }
 
-            auto raw_string(std::string_view& value) -> bool {
+            auto raw_string(std::string_view& value, std::uint64_t max_len = 4095U) -> bool {
                 std::uint64_t length = 0;
-                if (!count(length) || length > 255U || length > input_.size() - offset_) return false;
+                if (!count(length) || length > max_len || length > input_.size() - offset_) return false;
                 value = input_.substr(offset_, static_cast<std::size_t>(length));
                 offset_ += static_cast<std::size_t>(length);
                 return true;
@@ -43,7 +43,7 @@ namespace rules {
 
             auto string_value() -> bool {
                 std::string_view value;
-                return tag(string_tag) && raw_string(value);
+                return tag(string_tag) && raw_string(value, 4095U);
             }
 
             auto rule(unsigned depth) -> bool {

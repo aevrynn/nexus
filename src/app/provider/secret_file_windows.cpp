@@ -155,10 +155,11 @@ namespace provider {
             return ::SetFileInformationByHandle(h, FileRenameInfo, info, total) != 0;
         }
 
-        auto is_private_owned(HANDLE h, PSID cur_user, SecretFileIdentity* id_out = nullptr) noexcept -> bool {
+        auto is_private_owned(HANDLE h, PSID cur_user, SecretFileIdentity* id_out = nullptr, bool expect_dir = false) noexcept -> bool {
             BY_HANDLE_FILE_INFORMATION info{};
             if (!::GetFileInformationByHandle(h, &info) ||
-                (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 ||
+                (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+                ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) != expect_dir ||
                 !cur_user || !::IsValidSid(cur_user))
                 return false;
             PSID owner_sid = nullptr; PACL dacl = nullptr; PSECURITY_DESCRIPTOR sd = nullptr;
@@ -307,29 +308,42 @@ namespace provider {
             if (!::GetFileSizeEx(in.value, &sz) || sz.QuadPart < 0 || static_cast<std::uint64_t>(sz.QuadPart) != content.size())
                 return false;
             std::string existing(content.size(), '\0');
+            struct WipeStr { std::string& s; ~WipeStr() { if (!s.empty()) crypto::cleanse({reinterpret_cast<std::uint8_t*>(s.data()), s.size()}); } } ws{existing};
             for (std::size_t off = 0; off < existing.size();) {
                 DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(existing.size() - off, 0x7fffffff));
                 DWORD n = 0;
                 if (!::ReadFile(in.value, existing.data() + off, chunk, &n, nullptr) || n == 0) return false;
                 off += n;
             }
-            if (existing != content) return false;
+            if (!crypto::constant_time_equal(
+                    {reinterpret_cast<std::uint8_t const*>(existing.data()), existing.size()},
+                    {reinterpret_cast<std::uint8_t const*>(content.data()), content.size()})) return false;
             if (id_out) *id_out = id;
             return true;
         }
+        auto lock_secret_dir(HANDLE dir_h, OwnerSecurity const& sec) -> std::expected<WinHandle, std::string> {
+            std::wstring lk_name = L".secrets.lock"; HANDLE lk_raw = INVALID_HANDLE_VALUE;
+            if (!NT_SUCCESS(nt_open_rel(dir_h, lk_name, GENERIC_READ | GENERIC_WRITE | READ_CONTROL | SYNCHRONIZE,
+                                        FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ | FILE_SHARE_WRITE, 3u, kFileOpts, sec.sd, lk_raw)) ||
+                lk_raw == INVALID_HANDLE_VALUE)
+                return std::unexpected("cannot open secrets directory lock");
+            WinHandle lk(lk_raw);
+            if (!is_private_owned(lk.value, sec.user_sid)) return std::unexpected("insecure secrets directory lock");
+            OVERLAPPED ov{};
+            if (!::LockFileEx(lk.value, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &ov))
+                return std::unexpected("cannot lock secrets directory");
+            return lk;
+        }
     }
 
-    auto is_host_absolute_path(std::string_view path) noexcept -> bool {
-        return is_windows_absolute_path(path);
-    }
+    auto is_host_absolute_path(std::string_view path) noexcept -> bool { return is_windows_absolute_path(path); }
 
     auto write_secret_files_batch(
         std::filesystem::path const& dir, std::span<SecretFileWrite const> items) -> std::expected<void, std::string> {
         if (items.empty()) return {};
-        auto sec_r = build_owner_security();
-        if (!sec_r) return std::unexpected(sec_r.error());
-        auto dh_r = open_safe_dir(dir, *sec_r, true);
-        if (!dh_r) return std::unexpected(dh_r.error());
+        auto sec_r = build_owner_security(); if (!sec_r) return std::unexpected(sec_r.error());
+        auto dh_r = open_safe_dir(dir, *sec_r, true); if (!dh_r) return std::unexpected(dh_r.error());
+        auto lk_r = lock_secret_dir(dh_r->value, *sec_r); if (!lk_r) return std::unexpected(lk_r.error());
 
         struct Pending { WinHandle handle; std::wstring final_w; std::string_view content; std::string display; };
         std::vector<Pending> pending;
@@ -383,10 +397,9 @@ namespace provider {
         std::filesystem::path const& dir, std::string_view filename, std::string_view content)
         -> std::expected<WriteSecretResult, std::string> {
         if (!valid_leaf(filename)) return std::unexpected("invalid secret filename");
-        auto sec_r = build_owner_security();
-        if (!sec_r) return std::unexpected(sec_r.error());
-        auto dh_r = open_safe_dir(dir, *sec_r, true);
-        if (!dh_r) return std::unexpected(dh_r.error());
+        auto sec_r = build_owner_security(); if (!sec_r) return std::unexpected(sec_r.error());
+        auto dh_r = open_safe_dir(dir, *sec_r, true); if (!dh_r) return std::unexpected(dh_r.error());
+        auto lk_r = lock_secret_dir(dh_r->value, *sec_r); if (!lk_r) return std::unexpected(lk_r.error());
         auto fw = to_wide(filename);
         auto display = (dir / fw).string();
         SecretFileIdentity id{};
@@ -428,10 +441,8 @@ namespace provider {
         std::filesystem::path const& base_dir, std::filesystem::path const& rel_path, std::size_t max_bytes)
         -> std::expected<std::string, std::string> {
         if (rel_path.empty() || rel_path.is_absolute()) return std::unexpected("secret path must be relative to secrets-dir");
-        auto sec_r = build_owner_security();
-        if (!sec_r) return std::unexpected(sec_r.error());
-        auto cur_r = open_safe_dir(base_dir, *sec_r, false);
-        if (!cur_r) return std::unexpected(cur_r.error());
+        auto sec_r = build_owner_security(); if (!sec_r) return std::unexpected(sec_r.error());
+        auto cur_r = open_safe_dir(base_dir, *sec_r, false); if (!cur_r) return std::unexpected(cur_r.error());
         WinHandle cur = std::move(*cur_r);
         std::vector<std::wstring> parts;
         for (auto const& comp : rel_path) {
@@ -444,11 +455,11 @@ namespace provider {
         if (parts.empty()) return std::unexpected("empty relative secret path");
         for (std::size_t i = 0; i + 1u < parts.size(); ++i) {
             HANDLE nh = INVALID_HANDLE_VALUE;
-            if (!NT_SUCCESS(nt_open_rel(cur.value, parts[i], FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            if (!NT_SUCCESS(nt_open_rel(cur.value, parts[i], FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
                                         FILE_ATTRIBUTE_DIRECTORY, kShareAll, kFileOpen, kDirOpts, nullptr, nh)) || nh == INVALID_HANDLE_VALUE)
                 return std::unexpected("cannot open secret subdirectory safely");
             WinHandle ng(nh);
-            if (!is_dir_no_reparse(ng.value)) return std::unexpected("unsafe secret subdirectory");
+            if (!is_private_owned(ng.value, sec_r->user_sid, nullptr, true)) return std::unexpected("unsafe secret subdirectory");
             cur = std::move(ng);
         }
         HANDLE raw_h = INVALID_HANDLE_VALUE;
@@ -456,20 +467,19 @@ namespace provider {
                                     FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, kFileOpen, kFileOpts, nullptr, raw_h)) || raw_h == INVALID_HANDLE_VALUE)
             return std::unexpected("cannot open managed secret file safely");
         WinHandle in(raw_h);
-        if (!is_private_owned(in.value, sec_r->user_sid))
-            return std::unexpected("managed secret file is not an owned private regular file");
+        if (!is_private_owned(in.value, sec_r->user_sid)) return std::unexpected("managed secret file is not an owned private regular file");
         LARGE_INTEGER sz{};
         if (!::GetFileSizeEx(in.value, &sz) || sz.QuadPart < 0 || static_cast<std::uint64_t>(sz.QuadPart) > max_bytes)
             return std::unexpected("managed secret file exceeds maximum size");
-        std::string data;
-        data.reserve(static_cast<std::size_t>(sz.QuadPart));
+        std::string data; data.reserve(static_cast<std::size_t>(sz.QuadPart));
         std::array<char, 8192> buf{};
+        struct WipeBuf { std::array<char, 8192>& b; ~WipeBuf() { crypto::cleanse({reinterpret_cast<std::uint8_t*>(b.data()), b.size()}); } } wb{buf};
+        auto fail_wipe = [&](char const* msg) { if (!data.empty()) crypto::cleanse({reinterpret_cast<std::uint8_t*>(data.data()), data.size()}); return std::unexpected(std::string(msg)); };
         for (;;) {
             DWORD n = 0;
-            if (!::ReadFile(in.value, buf.data(), static_cast<DWORD>(buf.size()), &n, nullptr))
-                return std::unexpected("failed reading managed secret file");
+            if (!::ReadFile(in.value, buf.data(), static_cast<DWORD>(buf.size()), &n, nullptr)) return fail_wipe("failed reading managed secret file");
             if (n == 0) break;
-            if (data.size() + n > max_bytes) return std::unexpected("managed secret file grew beyond maximum size");
+            if (data.size() + n > max_bytes) return fail_wipe("managed secret file grew beyond maximum size");
             data.append(buf.data(), n);
         }
         return data;
@@ -477,19 +487,14 @@ namespace provider {
 
     auto remove_safe_secret_file(std::filesystem::path const& dir, std::string_view filename) noexcept -> bool {
         if (!valid_leaf(filename)) return false;
-        auto sec_r = build_owner_security();
-        if (!sec_r) return false;
-        auto dh_r = open_safe_dir(dir, *sec_r, false);
-        if (!dh_r) return false;
-        auto fw = to_wide(filename);
-        HANDLE raw_h = INVALID_HANDLE_VALUE;
+        auto sec_r = build_owner_security(); if (!sec_r) return false;
+        auto dh_r = open_safe_dir(dir, *sec_r, false); if (!dh_r) return false;
+        auto fw = to_wide(filename); HANDLE raw_h = INVALID_HANDLE_VALUE;
         if (!NT_SUCCESS(nt_open_rel(dh_r->value, fw, DELETE | READ_CONTROL | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
                                     FILE_ATTRIBUTE_NORMAL, kShareAll, kFileOpen, kFileOpts, nullptr, raw_h)) || raw_h == INVALID_HANDLE_VALUE)
             return false;
         WinHandle h(raw_h);
         if (!is_private_owned(h.value, sec_r->user_sid)) return false;
-        bool marked = mark_delete(h.value);
-        bool closed = h.close_checked();
-        return marked && closed;
+        return mark_delete(h.value) && h.close_checked();
     }
 }

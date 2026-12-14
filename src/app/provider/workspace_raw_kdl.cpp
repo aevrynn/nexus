@@ -15,7 +15,8 @@ namespace provider::ws_detail {
     namespace {
         auto is_forbidden_local_file_key(std::string_view key) noexcept -> bool {
             return key.ends_with("-file") || key.ends_with("-dir") || key.ends_with("-directory") ||
-                   key.ends_with("-root") || key.ends_with("-path") || key == "netns";
+                   key.ends_with("-root") || key.ends_with("-path") || key.ends_with("-socket") ||
+                   key == "unix-path" || key == "netns";
         }
 
         struct UntrustedCtx {
@@ -24,13 +25,13 @@ namespace provider::ws_detail {
             bool in_control = false;
             bool in_state = false;
             bool in_servers = false;
-            bool in_proxy_providers = false;
+            bool in_endpoints = false;
         };
 
         auto check_untrusted_node(glaze::KdlNode const& node, UntrustedCtx ctx)
             -> std::expected<void, std::string> {
             auto const& nm = node.name;
-            if (nm == "services" || nm == "certificate-providers")
+            if (nm == "services" || nm == "certificate-providers" || nm == "proxy-providers")
                 return std::unexpected("sandbox rejected untrusted privileged block: " + nm);
             if (is_forbidden_local_file_key(nm))
                 return std::unexpected("sandbox rejected untrusted local host path directive: " + nm);
@@ -45,7 +46,7 @@ namespace provider::ws_detail {
             if (nm == "control") next.in_control = true;
             if (nm == "state") next.in_state = true;
             if (nm == "servers") next.in_servers = true;
-            if (nm == "proxy-providers") next.in_proxy_providers = true;
+            if (nm == "endpoints" || nm == "endpoint") next.in_endpoints = true;
 
             if (next.in_ruleset) {
                 if (nm == "path")
@@ -107,20 +108,12 @@ namespace provider::ws_detail {
                 }
             }
 
-            if (next.in_proxy_providers) {
-                if (nm == "file" || nm == "path" || nm == "cache-dir")
-                    return std::unexpected("sandbox rejected untrusted proxy-providers " + nm + " directive");
-                for (auto const& [k, v] : node.properties) {
-                    if (k == "path" || k == "cache-dir" || k == "file")
-                        return std::unexpected("sandbox rejected untrusted proxy-providers " + k + "= directive");
-                    if (k == "type") {
-                        if (auto* s = std::get_if<std::string>(&v.data); s && lower_ascii(*s) == "file")
-                            return std::unexpected("sandbox rejected untrusted local file proxy-provider");
-                    }
-                }
-                if (nm == "type" && !node.arguments.empty()) {
-                    if (auto* s = std::get_if<std::string>(&node.arguments.front().data); s && lower_ascii(*s) == "file")
-                        return std::unexpected("sandbox rejected untrusted local file proxy-provider");
+            if (next.in_endpoints) {
+                if (nm == "system")
+                    return std::unexpected("sandbox rejected untrusted endpoints system directive");
+                for (auto const& [k, _] : node.properties) {
+                    if (k == "system")
+                        return std::unexpected("sandbox rejected untrusted endpoints system= directive");
                 }
             }
 
@@ -287,7 +280,7 @@ namespace provider::ws_detail {
     namespace {
         constexpr std::size_t kMaxSingleSyncSecretBytes = 1024u * 1024u;
         constexpr std::size_t kMaxTotalSyncSecretBytes = 4u * 1024u * 1024u;
-        constexpr std::size_t kMaxSyncSecretCount = 256u;
+        constexpr std::size_t kMaxSyncSecretCount = 65536u;
         constexpr std::string_view kSyncSecretPrefix = "nexus-sync-secret://";
 
         auto managed_secret_ext(std::string_view fname) noexcept -> std::string_view {

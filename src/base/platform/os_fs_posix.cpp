@@ -22,6 +22,22 @@ namespace platform {
 #endif
     }
 
+    auto reload_signal_number() noexcept -> std::optional<int> {
+#ifdef SIGHUP
+        return SIGHUP;
+#else
+        return std::nullopt;
+#endif
+    }
+
+    auto traffic_signal_number() noexcept -> std::optional<int> {
+#ifdef SIGUSR1
+        return SIGUSR1;
+#else
+        return std::nullopt;
+#endif
+    }
+
     auto write_fd_signal_safe(int fd, std::uint8_t byte) noexcept -> void {
         int const saved_errno = errno;
         if (fd >= 0) (void)::write(fd, &byte, 1);

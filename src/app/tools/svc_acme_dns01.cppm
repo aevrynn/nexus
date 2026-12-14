@@ -144,13 +144,14 @@ export namespace cli::acme_detail {
         return host == "127.0.0.1" || host == "::1" || host == "localhost";
     }
 
-    auto http_exchange_coro(corosio::io_context& io, acme::HttpRequest const& req, std::string_view ca_file)
+    auto http_exchange_coro(corosio::io_context& io, acme::HttpRequest const& req, std::string_view ca_file,
+        bool allow_plaintext_loopback = false)
         -> capy::task<std::expected<acme::HttpResponse, std::string>> {
         using namespace std::chrono_literals;
         auto u = parse_acme_url(req.url);
         if (!u) co_return std::unexpected(std::move(u.error()));
-        if (!u->tls && !is_loopback_host(lower_ascii(u->host)))
-            co_return std::unexpected("acme: plaintext HTTP is restricted to loopback hosts");
+        if (!u->tls && (!allow_plaintext_loopback || !is_loopback_host(lower_ascii(u->host))))
+            co_return std::unexpected("acme: plaintext HTTP is restricted to plaintext loopback directory");
         auto dl = Clock::now() + 5s;
         auto eps = co_await resolve_acme_eps(io, u->host, u->port, dl);
         if (!eps) co_return std::unexpected(std::move(eps.error()));
@@ -222,7 +223,8 @@ export namespace cli::acme_detail {
     }
 
     inline auto run_acme_http_sync(acme::HttpRequest const& req, std::string_view ca_file,
-        std::chrono::seconds timeout_dur, std::stop_token st, std::string_view err_prefix)
+        std::chrono::seconds timeout_dur, std::stop_token st, std::string_view err_prefix,
+        bool allow_plaintext_loopback = false)
         -> std::expected<acme::HttpResponse, std::string> {
         if (st.stop_requested()) return std::unexpected(std::string(err_prefix) + " canceled");
         corosio::io_context cctx;
@@ -230,7 +232,7 @@ export namespace cli::acme_detail {
         auto run = [&]() -> capy::task<std::expected<acme::HttpResponse, std::string>> {
             auto inner = [&]() -> capy::task<capy::results<std::expected<acme::HttpResponse, std::string>>> {
                 co_return capy::results<std::expected<acme::HttpResponse, std::string>>{
-                    {}, co_await http_exchange_coro(cctx, req, ca_file)};
+                    {}, co_await http_exchange_coro(cctx, req, ca_file, allow_plaintext_loopback)};
             };
             auto [ec, res] = co_await corosio::timeout(inner(), Clock::now() + timeout_dur);
             if (ec) co_return std::unexpected(std::string(err_prefix) + (capy::is_timeout(ec) ? " timed out" : " canceled"));

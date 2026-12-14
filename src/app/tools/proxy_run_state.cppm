@@ -104,22 +104,18 @@ export namespace cli::run_detail {
 
         [[nodiscard]] auto install(bool with_reload, bool with_traffic) noexcept
             -> std::expected<void, std::string_view> {
-#ifdef SIGHUP
-            if (with_reload && !hook(SIGHUP, handle_reload)) {
-                reset();
-                return std::unexpected("cannot install traffic rule reload signal handler");
+            if (with_reload) {
+                if (auto const sig = platform::reload_signal_number(); sig && !hook(*sig, handle_reload)) {
+                    reset();
+                    return std::unexpected("cannot install traffic rule reload signal handler");
+                }
             }
-#else
-            (void)with_reload;
-#endif
-#ifdef SIGUSR1
-            if (with_traffic && !hook(SIGUSR1, handle_traffic)) {
-                reset();
-                return std::unexpected("cannot install traffic snapshot signal handler");
+            if (with_traffic) {
+                if (auto const sig = platform::traffic_signal_number(); sig && !hook(*sig, handle_traffic)) {
+                    reset();
+                    return std::unexpected("cannot install traffic snapshot signal handler");
+                }
             }
-#else
-            (void)with_traffic;
-#endif
             if (!hook(SIGINT, handle_signal) || !hook(SIGTERM, handle_signal)) {
                 reset();
                 return std::unexpected("cannot install proxy stop signal handlers");

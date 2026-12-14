@@ -186,6 +186,7 @@ namespace provider::detail {
                 char c = text[i];
                 if (quote) {
                     if (quote == '"' && c == '\\' && i + 1 < text.size()) { ++i; continue; }
+                    if (quote == '\'' && c == '\'' && i + 1 < text.size() && text[i + 1] == '\'') { ++i; continue; }
                     if (c == quote) quote = 0;
                     continue;
                 }

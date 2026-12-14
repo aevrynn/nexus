@@ -378,17 +378,22 @@ namespace cli {
                     if (!acc) { (void)co_await send_http(k400); co_return; }
                     resp = std::format("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n", *acc);
                 } else resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: DERP\r\nConnection: Upgrade\r\n\r\n";
-                if (!co_await send_http(resp)) co_return;
-
                 auto cid = next_cid++;
                 auto conn = std::make_shared<DerpPeerConn>();
                 conn->id = cid;
                 conn->websocket = is_ws;
+                bool admitted = false;
                 {
                     std::lock_guard lk(conns_mu);
-                    if (stopping.load(std::memory_order_acquire) || conns.size() >= max_conns) co_return;
-                    conn->sock = &sock;
-                    conns[cid] = conn;
+                    if (!stopping.load(std::memory_order_acquire) && (max_conns == 0 || conns.size() < max_conns)) {
+                        conn->sock = &sock;
+                        conns[cid] = conn;
+                        admitted = true;
+                    }
+                }
+                if (!admitted) {
+                    (void)co_await send_http("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    co_return;
                 }
                 pre_guard.release();
                 struct Cleanup {
@@ -405,6 +410,7 @@ namespace cli {
                         st.dispatch(st.relay.disconnect(id));
                     }
                 } cleanup{*this, cid, conn};
+                if (!co_await send_http(resp)) co_return;
 
                 auto sk = relay.accept_connection(cid);
                 if (!sk) co_return;
@@ -446,12 +452,13 @@ namespace cli {
             }
             return corosio::endpoint(corosio::ipv6_address(ip->bytes), cfg.listen_port);
         }();
-        auto relay = tailscale::derp::DerpRelayServer::generate(cfg.max_peers);
+        auto relay = tailscale::derp::DerpRelayServer::generate(
+            cfg.max_peers > 0 ? cfg.max_peers : std::numeric_limits<std::size_t>::max());
         if (!relay) return std::unexpected(std::move(relay.error()));
 
         auto st = std::make_unique<DerpServiceState>(std::move(*relay));
-        st->max_pre_upgrade = std::clamp<std::size_t>(cfg.max_peers, 16, 256);
-        st->max_conns = std::max<std::size_t>(cfg.max_peers, 64u) * 2u;
+        st->max_pre_upgrade = cfg.max_peers > 0 ? std::clamp<std::size_t>(cfg.max_peers, 16, 256) : 256u;
+        st->max_conns = cfg.max_peers > 0 ? std::max<std::size_t>(cfg.max_peers, 64u) * 2u : 0u;
         if (!cfg.cert_file.empty()) {
             auto cred = tls::load_server_credential(cfg.cert_file, cfg.key_file);
             if (!cred) return std::unexpected("derp-server TLS credential: " + cred.error());

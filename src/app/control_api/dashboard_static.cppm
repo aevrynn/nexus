@@ -265,12 +265,21 @@ export namespace control_api::http_detail {
             if (fname.empty() || fname.front() == '.') return std::nullopt;
             return dashboard_mime_type(fp);
         };
+        bool const has_ext = !rel.empty() && std::filesystem::path(rel).has_extension();
+        auto mime = check_target(target);
+        if (!mime) {
+            if (has_ext || std::filesystem::path(target).filename().string().starts_with('.'))
+                return json_error(403, "Forbidden", "unsupported-media", "disallowed static file extension");
+            target = "index.html";
+            mime = check_target(target);
+            if (!mime) return json_error(403, "Forbidden", "unsupported-media", "disallowed static file extension");
+        }
         auto read = platform::read_confined_regular_file(root, target, kMaxDashboardFileBytes, head_only);
         using S = platform::ConfinedFileRead::Status;
-        if (read.status == S::not_found || read.status == S::is_directory) {
-            bool const has_ext = !rel.empty() && std::filesystem::path(rel).has_extension();
-            if (has_ext) return json_error(404, "Not Found", "not-found", "dashboard asset not found");
+        if ((read.status == S::not_found || read.status == S::is_directory) && !has_ext && target != "index.html") {
             target = "index.html";
+            mime = check_target(target);
+            if (!mime) return json_error(403, "Forbidden", "unsupported-media", "disallowed static file extension");
             read = platform::read_confined_regular_file(root, target, kMaxDashboardFileBytes, head_only);
         }
         if (read.status == S::forbidden)
@@ -281,8 +290,6 @@ export namespace control_api::http_detail {
             return json_error(413, "Payload Too Large", "asset-too-large", "dashboard file exceeds 4 MiB");
         if (read.status != S::ok)
             return json_error(500, "Internal Server Error", "read-failed", "failed reading dashboard asset");
-        auto mime = check_target(target);
-        if (!mime) return json_error(403, "Forbidden", "unsupported-media", "disallowed static file extension");
-        return build_dashboard_http_response(*mime, read.body, static_cast<std::size_t>(read.size), rel.starts_with("assets/"));
+        return build_dashboard_http_response(*mime, read.body, static_cast<std::size_t>(read.size), target.starts_with("assets/"));
     }
 }

@@ -149,6 +149,7 @@ namespace encoding {
                 in.remove_suffix(1);
             }
             if (in.empty()) return std::nullopt;
+            if (pad > 0 && (in.size() + pad) % 4u != 0u) return std::nullopt;
         }
         if ((in.size() % 4u) == 1u) return std::nullopt;
         std::size_t const expected = (in.size() / 4u) * 3u + ((in.size() % 4u) == 3u ? 2u : (in.size() % 4u) == 2u ? 1u : 0u);
