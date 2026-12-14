@@ -100,14 +100,12 @@ namespace relay::session_detail {
                 std::size_t prefix_len = 0;
                 bool tls_frag = false;
                 if (upstream && session.direct_shaping_pending()) {
-                    shaped = shape_direct_first_payload(session, std::span(send_ptr, len));
+                    shaped = shape_direct_first_payload(session, std::span(send_ptr, len), &prefix_len);
                     if (shaped) {
                         send_ptr = shaped->data();
                         len = shaped->size();
-                        if (auto const* sh = session.direct_shaping_ptr()) {
-                            prefix_len = std::min<std::size_t>(sh->tcp_prefix_len, len);
-                            tls_frag = sh->tls_record_fragment;
-                        }
+                        prefix_len = std::min<std::size_t>(prefix_len, len);
+                        if (auto const* sh = session.direct_shaping_ptr()) tls_frag = sh->tls_record_fragment;
                     }
                 }
                 std::size_t off = 0;
@@ -116,7 +114,7 @@ namespace relay::session_detail {
                     if (shaped && off < prefix_len) {
                         step = prefix_len - off;
                     } else if (shaped && tls_frag && step >= 5 &&
-                        send_ptr[off] == 0x16 && send_ptr[off + 1] == 0x03) {
+                        (send_ptr[off] == 0x16 || send_ptr[off] == 0x14) && send_ptr[off + 1] == 0x03) {
                         auto rec = std::size_t{5} + ((std::size_t{send_ptr[off + 3]} << 8) | send_ptr[off + 4]);
                         if (rec <= step) step = rec;
                     }

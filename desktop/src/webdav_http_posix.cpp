@@ -63,8 +63,14 @@ namespace desktop::webdav_detail {
                 ? std::format("[{}]:{}", u.host, u.port) : std::format("{}:{}", u.host, u.port);
             std::string req = std::format("{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: {}\r\n",
                                           method, u.path, host_hdr, body.size());
+            struct WipeStr { std::string& s; ~WipeStr() { for (volatile char& ch : s) ch = 0; } };
+            WipeStr wipe_req{req};
             if (!username.empty() || !password.empty()) {
-                req += "Authorization: Basic " + base64_encode(std::string(username) + ":" + std::string(password)) + "\r\n";
+                std::string raw_cred = std::string(username) + ":" + std::string(password);
+                WipeStr wipe_cred{raw_cred};
+                std::string b64 = base64_encode(raw_cred);
+                WipeStr wipe_b64{b64};
+                req += "Authorization: Basic " + b64 + "\r\n";
             }
             for (auto const& [k, v] : extra_headers) req += k + ": " + v + "\r\n";
             req += "\r\n";

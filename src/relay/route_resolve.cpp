@@ -35,15 +35,13 @@ namespace relay {
             return true;
         }
         auto apply_direct_shaping(Session& session,rules::ProgramAction const& action) -> void {
-            if (!action.tls_record_fragment && !action.tcp_prefix_len &&
-                !action.override_address && !action.override_port) return;
+            if (!action.tls_record_fragment && !action.tcp_prefix_len && !action.override_address && !action.override_port) return;
             auto& ex=session.ensure_mutable_extras();
             if (action.tls_record_fragment) {
                 ex.direct_shaping.tls_record_fragment=true;
                 if (action.tls_fragment_min) ex.direct_shaping.tls_fragment_min=action.tls_fragment_min;
                 if (action.tls_fragment_max) ex.direct_shaping.tls_fragment_max=action.tls_fragment_max;
-                if (action.tls_fragment_fallback_delay_ms)
-                    ex.direct_shaping.tls_fragment_fallback_delay_ms=action.tls_fragment_fallback_delay_ms;
+                if (action.tls_fragment_fallback_delay_ms) ex.direct_shaping.tls_fragment_fallback_delay_ms=action.tls_fragment_fallback_delay_ms;
             }
             if (action.tcp_prefix_len) { ex.direct_shaping.tcp_prefix=action.tcp_prefix; ex.direct_shaping.tcp_prefix_len=action.tcp_prefix_len; }
             if (action.override_address) ex.route_override_address=action.override_address;
@@ -54,13 +52,10 @@ namespace relay {
     auto resolve_route_action(Session& session,corosio::io_context& context,rules::ProgramCursor& cursor,rules::ProgramStep step,
         rules::ProgramInput& input,sniff::RouteCandidates& candidates,std::vector<corosio::endpoint>& endpoints,Clock::time_point deadline)
         -> capy::task<std::expected<void,RouteResolveFailure>> {
-        std::optional<platform::IpAddress> source;
-        std::optional<std::span<std::uint8_t const>> source_bytes;
-        if (!extract_source_bytes(input, source, source_bytes))
-            co_return std::unexpected(RouteResolveFailure{sniff::RouteResolveError::state,{}});
+        std::optional<platform::IpAddress> source; std::optional<std::span<std::uint8_t const>> source_bytes;
+        if (!extract_source_bytes(input, source, source_bytes)) co_return std::unexpected(RouteResolveFailure{sniff::RouteResolveError::state,{}});
         struct Resolver {
-            Session& session;corosio::io_context& context;policy::DnsContext dns;ResolveOverride ov;
-            std::optional<dns::detail::ResolveError> failure;
+            Session& session;corosio::io_context& context;policy::DnsContext dns;ResolveOverride ov; std::optional<dns::detail::ResolveError> failure;
             auto operator()(std::string_view name,std::uint16_t port,Clock::time_point limit)
                 -> capy::task<std::expected<std::vector<corosio::endpoint>,dns::detail::ResolveError>> {
                 auto result=co_await resolve_destination(session,context,std::string(name),port,limit,dns,ov);
@@ -70,8 +65,7 @@ namespace relay {
         };
         policy::DnsContext dns_ctx{.network=input.network,.source_port=input.source_port,.source_ip_bytes=source_bytes,.client=input.client};
         session.fill_dns_context(dns_ctx);
-        ResolveOverride ov{step.action.resolve_strategy,step.action.resolve_server,
-            step.action.resolve_disable_cache,step.action.resolve_rewrite_ttl};
+        ResolveOverride ov{step.action.resolve_strategy,step.action.resolve_server,step.action.resolve_disable_cache,step.action.resolve_rewrite_ttl};
         if (step.action.resolve_client_subnet) {
             auto const& s=*step.action.resolve_client_subnet;
             ov.client_subnet=dns::ClientSubnet{static_cast<std::uint16_t>(s.size==4 ? 1 : 2),s.bits,s.address};
@@ -82,31 +76,34 @@ namespace relay {
         co_return std::expected<void,RouteResolveFailure>{};
     }
 
-    auto shape_direct_first_payload(Session& session,std::span<std::uint8_t const> input)
+    auto shape_direct_first_payload(Session& session,std::span<std::uint8_t const> input,std::size_t* prefix_applied)
         -> std::optional<std::vector<std::uint8_t>> {
+        if (prefix_applied) *prefix_applied=0;
         if (session.tunnel || !session.direct_shaping_pending() || input.empty()) return std::nullopt;
-        auto& sh=session.ensure_mutable_extras().direct_shaping; sh.applied=true;
+        auto& sh=session.ensure_mutable_extras().direct_shaping;
+        auto const lo=sh.tls_fragment_min ? sh.tls_fragment_min : 16u, hi=sh.tls_fragment_max ? sh.tls_fragment_max : 64u;
+        auto const seed=static_cast<std::uint64_t>(session.started.time_since_epoch().count())^0x9e3779b97f4a7c15ULL;
+        if (sh.stage!=DirectWireShaping::Stage::initial) {
+            bool wait_ch=false;
+            auto out=tls::fragment_hrr_client_hello(input,sh.stage==DirectWireShaping::Stage::await_hrr_or_done,lo,hi,seed^0x2545f4914f6cdd1dULL,wait_ch);
+            sh.stage=wait_ch ? DirectWireShaping::Stage::await_hrr_ch : DirectWireShaping::Stage::done;
+            return out;
+        }
         std::vector<std::uint8_t> out;
-        if (sh.tcp_prefix_len) out.insert(out.end(),sh.tcp_prefix.begin(),sh.tcp_prefix.begin()+sh.tcp_prefix_len);
-        if (sh.tls_record_fragment) {
-            auto seed=static_cast<std::uint64_t>(session.started.time_since_epoch().count())^0x9e3779b97f4a7c15ULL;
-            auto frag=tls::fragment_tls_client_hello(input,sh.tls_fragment_min ? sh.tls_fragment_min : 16,
-                sh.tls_fragment_max ? sh.tls_fragment_max : 64,seed);
-            out.insert(out.end(),frag.begin(),frag.end());
-        } else out.insert(out.end(),input.begin(),input.end());
+        if (sh.tcp_prefix_len) { out.insert(out.end(),sh.tcp_prefix.begin(),sh.tcp_prefix.begin()+sh.tcp_prefix_len); if (prefix_applied) *prefix_applied=sh.tcp_prefix_len; }
+        if (sh.tls_record_fragment && tls::is_tls_client_hello_record(input)) {
+            auto frag=tls::fragment_tls_client_hello(input,lo,hi,seed); out.insert(out.end(),frag.begin(),frag.end());
+            sh.stage=DirectWireShaping::Stage::await_hrr_or_done;
+        } else { out.insert(out.end(),input.begin(),input.end()); sh.stage=DirectWireShaping::Stage::done; }
         return out;
     }
 
-    auto replay_shaped_direct(Session& session,std::span<std::uint8_t const> head,
-        std::span<std::uint8_t const> tail,Clock::time_point deadline) -> capy::task<bool> {
-        std::vector<std::uint8_t> combined;
-        combined.reserve(head.size()+tail.size());
-        combined.insert(combined.end(),head.begin(),head.end());
-        combined.insert(combined.end(),tail.begin(),tail.end());
-        auto shaped=shape_direct_first_payload(session,combined);
+    auto replay_shaped_direct(Session& session,std::span<std::uint8_t const> head,std::span<std::uint8_t const> tail,Clock::time_point deadline) -> capy::task<bool> {
+        std::vector<std::uint8_t> combined; combined.reserve(head.size()+tail.size());
+        combined.insert(combined.end(),head.begin(),head.end()); combined.insert(combined.end(),tail.begin(),tail.end());
+        std::size_t prefix_len=0; auto shaped=shape_direct_first_payload(session,combined,&prefix_len);
         auto bytes=shaped ? std::span<std::uint8_t const>(*shaped) : std::span<std::uint8_t const>(combined);
-        auto const* sh=session.direct_shaping_ptr();
-        std::size_t const prefix_len=(shaped && sh) ? std::min<std::size_t>(sh->tcp_prefix_len,bytes.size()) : 0u;
+        auto const* sh=session.direct_shaping_ptr(); prefix_len=shaped ? std::min<std::size_t>(prefix_len,bytes.size()) : 0u;
         if (!session.tunnel && shaped && sh && sh->tls_record_fragment) {
             auto const fallback_delay_ms=sh->tls_fragment_fallback_delay_ms;
             auto payload=bytes;

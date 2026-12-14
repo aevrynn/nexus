@@ -29,17 +29,19 @@ import :shadowsocks_users;
 
 namespace relay {
     export struct DirectWireShaping {
+        enum class Stage : std::uint8_t { initial, await_hrr_or_done, await_hrr_ch, done };
         bool tls_record_fragment = false;
         std::uint16_t tls_fragment_min = 0, tls_fragment_max = 0;
         std::uint32_t tls_fragment_fallback_delay_ms = 0;
         std::array<std::uint8_t, 64> tcp_prefix{};
         std::uint8_t tcp_prefix_len = 0;
-        bool applied = false;
+        Stage stage = Stage::initial;
         [[nodiscard]] auto pending() const noexcept -> bool {
-            return !applied && (tls_record_fragment || tcp_prefix_len > 0);
+            if (stage == Stage::done) return false;
+            return tls_record_fragment || (stage == Stage::initial && tcp_prefix_len > 0);
         }
         [[nodiscard]] auto configured() const noexcept -> bool {
-            return applied || tls_record_fragment || tcp_prefix_len > 0;
+            return stage != Stage::initial || tls_record_fragment || tcp_prefix_len > 0;
         }
     };
 

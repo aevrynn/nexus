@@ -237,10 +237,16 @@ namespace relay {
             auto complete = co_await upload_body(session, std::move(initial), decoder);
             if (!complete && !session.closed && !session.http_draining) {
                 if (session.tunnel) session.tunnel->cancel();
-                else (void)session.target.shutdown(io::shutdown_send);
+                else session.target.close();
             }
-            if (!session.closed && !session.http_draining)
-                (void)co_await response_done.wait();
+            if (!session.closed && !session.http_draining) {
+                auto wait_done = [&]() -> capy::task<capy::results<>> {
+                    (void)co_await response_done.wait();
+                    co_return capy::results<>{std::make_error_code(std::errc::operation_canceled)};
+                };
+                auto [signal, wait_r, watch_r] = co_await capy::when_all(wait_done(), watch_client_error(session));
+                (void)signal; (void)wait_r; (void)watch_r;
+            }
             if (!session.closed && session.http_draining) co_await drain(session);
         }
 

@@ -67,9 +67,10 @@ namespace relay::naive_in_detail {
                 if (req.contains("\r\n\r\n")) break;
             }
             auto body = naive::decoy_html_body(status);
+            bool const head_only = req.starts_with("HEAD ");
             std::string resp = std::format(
                 "HTTP/1.1 {} {}\r\nServer: nginx\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                status, status == 200 ? "OK" : "Not Found", body.size(), body);
+                status, status == 200 ? "OK" : "Not Found", body.size(), head_only ? std::string_view{} : body);
             (void)co_await stream.send({reinterpret_cast<std::uint8_t const*>(resp.data()), resp.size()}, until);
             (void)co_await stream.send({}, until);
         }
@@ -81,15 +82,18 @@ namespace relay::naive_in_detail {
             auto info = stream.inspect();
             if (!info || info->failure) co_return;
             std::string method, authority, auth_hdr, pad_req;
+            bool saw_pad_req = false;
+            bool has_pad_hdr = false;
             for (auto const& h : info->headers) {
                 if (h.name == ":method") method = h.value;
                 else if (h.name == ":authority") authority = h.value;
                 else if (naive::header_ci_equal(h.name, "proxy-authorization")) auth_hdr = h.value;
-                else if (naive::header_ci_equal(h.name, "padding-type-request")) pad_req = h.value;
+                else if (naive::header_ci_equal(h.name, "padding-type-request")) { saw_pad_req = true; pad_req = h.value; }
+                else if (naive::header_ci_equal(h.name, "padding") && !h.value.empty()) has_pad_hdr = true;
             }
             auto matched_user = naive::verify_basic_auth(auth_hdr, profile.users, profile.user_index);
             if (method != "CONNECT" || !matched_user) {
-                (void)co_await stream.respond_decoy(profile.fallback_status, until);
+                (void)co_await stream.respond_decoy(profile.fallback_status, until, method == "HEAD");
                 co_return;
             }
             auto dst = naive::parse_connect_authority(authority);
@@ -97,7 +101,7 @@ namespace relay::naive_in_detail {
                 (void)co_await stream.respond_decoy(profile.fallback_status, until);
                 co_return;
             }
-            bool pad_on = profile.padding && naive::parse_padding_type_request(pad_req);
+            bool pad_on = profile.padding && (saw_pad_req ? naive::parse_padding_type_request(pad_req) : has_pad_hdr);
             auto lease = parent.quota ? parent.quota->try_acquire() : std::nullopt;
             if (parent.quota && !lease) {
                 (void)co_await stream.respond_decoy(profile.fallback_status, until);

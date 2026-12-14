@@ -129,13 +129,21 @@ export namespace naive {
         auto check_response_headers(Hooks::Stream const& stream, bool expect_padding) const noexcept
             -> std::optional<bool> {
             std::string_view status;
-            std::string_view pad_reply;
+            bool saw_reply_type = false;
+            bool reply_type_ok = false;
+            bool has_padding_hdr = false;
             for (auto const& h : stream.headers) {
                 if (h.name == ":status") status = h.value;
-                else if (header_ci_equal(h.name, "padding-type-reply")) pad_reply = h.value;
+                else if (header_ci_equal(h.name, "padding-type-reply")) {
+                    saw_reply_type = true;
+                    reply_type_ok = parse_padding_type_reply(h.value);
+                } else if (header_ci_equal(h.name, "padding") && !h.value.empty()) {
+                    has_padding_hdr = true;
+                }
             }
             if (status != "200") return std::nullopt;
-            return expect_padding && parse_padding_type_reply(pad_reply);
+            if (!expect_padding) return false;
+            return saw_reply_type ? reply_type_ok : has_padding_hdr;
         }
 
     public:

@@ -33,11 +33,12 @@ namespace tls {
     }
 
     auto ServerClientAuthConfig::valid() const noexcept -> bool {
-        if (mode == ClientCertMode::none) return true;
+        if (mode == ClientCertMode::none)
+            return !client_ca_anchors && !verifier && certificate_pins.empty();
         if (mode != ClientCertMode::optional && mode != ClientCertMode::require) return false;
         bool const has_anchors = client_ca_anchors && client_ca_anchors->valid_limits;
         if (client_ca_anchors && !client_ca_anchors->valid_limits) return false;
-        if (!has_anchors && !verifier) return false;
+        if (!has_anchors && !verifier && certificate_pins.empty()) return false;
         if (signature_algorithms.size() > 128) return false;
         for (auto scheme : signature_algorithms) {
             if (!signature_parameters(scheme).has_value()) return false;

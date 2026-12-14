@@ -2,11 +2,18 @@ export module tls.record_fragment;
 import std;
 
 export namespace tls {
+    // Returns true if wire starts with a 6-byte TLS 1.3 middlebox-compatibility
+    // dummy ChangeCipherSpec record (sent before a post-HRR ClientHello).
+    [[nodiscard]] constexpr auto is_tls_dummy_ccs_record(std::span<std::uint8_t const> wire) noexcept -> bool {
+        return wire.size() >= 6 && wire[0] == 0x14 && wire[1] == 0x03 && wire[2] <= 0x04 &&
+            wire[3] == 0x00 && wire[4] == 0x01 && wire[5] == 0x01;
+    }
+
     // Returns true if wire starts with a complete plaintext TLS Handshake (0x16)
     // record containing a ClientHello (handshake type 0x01).
     [[nodiscard]] constexpr auto is_tls_client_hello_record(std::span<std::uint8_t const> wire) noexcept -> bool {
         if (wire.size() < 10) return false;
-        if (wire[0] != 0x16 || wire[1] != 0x03 || wire[2] > 0x03) return false;
+        if (wire[0] != 0x16 || wire[1] != 0x03 || wire[2] > 0x04) return false;
         auto rec_len = (std::size_t{wire[3]} << 8) | wire[4];
         if (rec_len < 5 || 5 + rec_len > wire.size()) return false;
         return wire[5] == 0x01;
@@ -59,5 +66,37 @@ export namespace tls {
         }
         out.insert(out.end(), tail.begin(), tail.end());
         return out;
+    }
+
+    // Handles post-first-ClientHello upstream records for TLS 1.3 HelloRetryRequest
+    // compatibility: preserves a standalone 6-byte dummy CCS (returning nullopt with
+    // wait_next_ch=true), fragments a 2nd ClientHello (with or without leading 6-byte
+    // dummy CCS), and returns nullopt with wait_next_ch=false on normal handshake traffic.
+    [[nodiscard]] inline auto fragment_hrr_client_hello(
+        std::span<std::uint8_t const> wire,
+        bool allow_leading_ccs,
+        std::size_t min_len,
+        std::size_t max_len,
+        std::uint64_t seed,
+        bool& wait_next_ch) -> std::optional<std::vector<std::uint8_t>> {
+        wait_next_ch = false;
+        if (allow_leading_ccs && is_tls_dummy_ccs_record(wire)) {
+            if (wire.size() == 6) {
+                wait_next_ch = true;
+                return std::nullopt;
+            }
+            if (is_tls_client_hello_record(wire.subspan(6))) {
+                auto frag = fragment_tls_client_hello(wire.subspan(6), min_len, max_len, seed);
+                std::vector<std::uint8_t> out;
+                out.reserve(6 + frag.size());
+                out.insert(out.end(), wire.begin(), wire.begin() + 6);
+                out.insert(out.end(), frag.begin(), frag.end());
+                return out;
+            }
+            return std::nullopt;
+        }
+        if (is_tls_client_hello_record(wire))
+            return fragment_tls_client_hello(wire, min_len, max_len, seed);
+        return std::nullopt;
     }
 }

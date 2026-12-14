@@ -117,7 +117,7 @@ export namespace naive {
             co_return true;
         }
 
-        auto respond_decoy(std::uint16_t status, Deadline until = {}) -> capy::task<bool> {
+        auto respond_decoy(std::uint16_t status, Deadline until = {}, bool head_only = false) -> capy::task<bool> {
             auto status_str = std::to_string(status);
             auto body = decoy_html_body(status);
             auto len_str = std::to_string(body.size());
@@ -127,6 +127,15 @@ export namespace naive {
                 http2::FieldView{"server", "nginx"},
                 http2::FieldView{"content-length", len_str},
             };
+            if (head_only) {
+                if (!respond(hdrs, true)) co_return false;
+                for (;;) {
+                    auto st = inspect();
+                    if (!st || st->failure) co_return false;
+                    if (st->local_end && driver_.output_drained()) co_return true;
+                    if (!co_await driver_.wait_change(until)) co_return false;
+                }
+            }
             if (!respond(hdrs, false)) co_return false;
             co_return co_await send_raw_chunk(
                 {reinterpret_cast<std::uint8_t const*>(body.data()), body.size()}, true, until);

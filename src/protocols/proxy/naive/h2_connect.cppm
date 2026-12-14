@@ -371,12 +371,17 @@ export namespace naive {
                     if (state->status != 200) co_return std::nullopt;
                     bool use_padding = false;
                     if (request_padding) {
+                        bool saw_reply_type = false;
+                        bool has_padding_hdr = false;
                         for (auto const& h : state->headers) {
-                            if (header_ci_equal(h.name, "padding-type-reply") && parse_padding_type_reply(h.value)) {
-                                use_padding = true;
+                            if (header_ci_equal(h.name, "padding-type-reply")) {
+                                saw_reply_type = true;
+                                use_padding = parse_padding_type_reply(h.value);
                                 break;
                             }
+                            if (header_ci_equal(h.name, "padding") && !h.value.empty()) has_padding_hdr = true;
                         }
+                        if (!saw_reply_type && has_padding_hdr) use_padding = true;
                     }
                     auto stream = std::make_unique<H2ClientStream<Stream>>(*channel_, *ticket, use_padding, this, &on_stream_retire);
                     guard.active = false;

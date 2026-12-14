@@ -188,7 +188,7 @@ jobs:
           popd || exit /b 1
           set "NEXUS_DISABLE_NATIVE_TRAY=1"
           cd desktop || exit /b 1
-          mcpp --locked build --profile release --strict --features tun-helper-win nexus-desktop-bridge nexus-tun-helper || exit /b 1
+          mcpp --locked build --profile release --strict --features tun-helper nexus-desktop-bridge nexus-tun-helper || exit /b 1
           mcpp --locked test --strict || exit /b 1
           mcpp clean --stale || exit /b 1
 

@@ -139,7 +139,7 @@ namespace relay {
         }
 
         template<class H3H>
-        auto send_decoy(H3H& h, std::uint16_t status, Clock::time_point until) -> capy::task<> {
+        auto send_decoy(H3H& h, std::uint16_t status, Clock::time_point until, bool head_only = false) -> capy::task<> {
             auto s = std::to_string(status);
             auto body = naive::decoy_html_body(status);
             auto len = std::to_string(body.size());
@@ -149,6 +149,7 @@ namespace relay {
                 naive::h3_nv("server", "nginx"),
                 naive::h3_nv("content-length", len),
             };
+            if (head_only) { (void)h.respond(hdrs, false); co_return; }
             if (h.respond(hdrs, true))
                 (void)co_await h.send_raw({reinterpret_cast<std::uint8_t const*>(body.data()), body.size()}, true, until);
         }
@@ -159,23 +160,26 @@ namespace relay {
             auto* s = h.state();
             if (!s) co_return;
             std::string method, authority, protocol, path, auth_hdr, pad_req;
+            bool saw_pad_req = false;
+            bool has_pad_hdr = false;
             for (auto const& f : s->headers) {
                 if (f.name == ":method") method = f.value;
                 else if (f.name == ":authority") authority = f.value;
                 else if (f.name == ":protocol") protocol = f.value;
                 else if (f.name == ":path") path = f.value;
                 else if (naive::header_ci_equal(f.name, "proxy-authorization")) auth_hdr = f.value;
-                else if (naive::header_ci_equal(f.name, "padding-type-request")) pad_req = f.value;
+                else if (naive::header_ci_equal(f.name, "padding-type-request")) { saw_pad_req = true; pad_req = f.value; }
+                else if (naive::header_ci_equal(f.name, "padding") && !f.value.empty()) has_pad_hdr = true;
             }
             if (is_naive_) {
                 auto matched_user = naive::verify_basic_auth(auth_hdr, users_, user_index_);
                 if (method != "CONNECT" || !protocol.empty() || !matched_user) {
-                    co_await send_decoy(h, fallback_status_, until);
+                    co_await send_decoy(h, fallback_status_, until, method == "HEAD");
                     co_return;
                 }
                 auto dst = naive::parse_connect_authority(authority);
                 if (!dst) { co_await send_decoy(h, fallback_status_, until); co_return; }
-                bool pad_on = padding_ && naive::parse_padding_type_request(pad_req);
+                bool pad_on = padding_ && (saw_pad_req ? naive::parse_padding_type_request(pad_req) : has_pad_hdr);
                 auto lease = bundle.parent.quota ? bundle.parent.quota->try_acquire() : std::nullopt;
                 if (bundle.parent.quota && !lease) { co_await send_decoy(h, fallback_status_, until); co_return; }
                 Session child(context_);

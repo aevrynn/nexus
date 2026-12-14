@@ -115,12 +115,35 @@ export namespace tls {
         }
     }
 
+    [[nodiscard]] inline auto is_dummy_ccs_record(std::span<std::uint8_t const> wire) noexcept -> bool {
+        return wire.size() >= 6 && wire[0] == 0x14 && wire[1] == 0x03 && wire[2] <= 0x04 &&
+            wire[3] == 0x00 && wire[4] == 0x01 && wire[5] == 0x01;
+    }
+
     [[nodiscard]] inline auto is_client_hello_record(std::span<std::uint8_t const> wire) noexcept -> bool {
         if (wire.size() < 10) return false;
         if (wire[0] != 0x16 || wire[1] != 0x03 || wire[2] > 0x04) return false;
         auto rec_len = std::size_t{detail::read_u16_be(wire, 3)};
         if (rec_len < 4 || rec_len != wire.size() - 5) return false;
         return wire[5] == 0x01;
+    }
+
+    struct ClientHelloSlice { std::size_t offset = 0; std::size_t length = 0; };
+
+    // Locates a complete plaintext ClientHello record at offset 0 or right after
+    // a 6-byte TLS 1.3 middlebox-compatibility dummy ChangeCipherSpec (post-HRR).
+    [[nodiscard]] inline auto locate_client_hello_record(std::span<std::uint8_t const> wire) noexcept
+        -> std::optional<ClientHelloSlice> {
+        std::size_t off = is_dummy_ccs_record(wire) ? 6u : 0u;
+        if (wire.size() < off + 10) return std::nullopt;
+        if (wire[off] != 0x16 || wire[off + 1] != 0x03 || wire[off + 2] > 0x04) return std::nullopt;
+        auto rec_len = std::size_t{detail::read_u16_be(wire, off + 3)};
+        if (rec_len < 4 || off + 5 + rec_len > wire.size() || wire[off + 5] != 0x01) return std::nullopt;
+        return ClientHelloSlice{off, 5 + rec_len};
+    }
+
+    [[nodiscard]] inline auto has_client_hello_record(std::span<std::uint8_t const> wire) noexcept -> bool {
+        return locate_client_hello_record(wire).has_value();
     }
 
     [[nodiscard]] inline auto locate_client_hello_sni(std::span<std::uint8_t const> wire) noexcept
@@ -246,8 +269,14 @@ export namespace tls {
                                        OutboundFragmentOptions const& opts,
                                        std::chrono::steady_clock::time_point deadline)
         -> capy::task<std::error_code> {
-        if (!opts.active() || !is_client_hello_record(wire))
-            co_return co_await detail::write_all_chunk(socket, wire);
+        auto slice = opts.active() ? locate_client_hello_record(wire) : std::nullopt;
+        if (!slice) co_return co_await detail::write_all_chunk(socket, wire);
+        if (slice->offset > 0) {
+            auto ec = co_await detail::write_all_chunk(socket, wire.first(slice->offset));
+            if (ec) co_return ec;
+        }
+        auto ch = wire.subspan(slice->offset, slice->length);
+        auto tail = wire.subspan(slice->offset + slice->length);
         auto seed = detail::random_seed();
         detail::enable_tcp_nodelay(socket);
         auto total_cap = std::chrono::milliseconds(opts.fallback_delay_ms);
@@ -255,9 +284,12 @@ export namespace tls {
         auto delay_limit = std::min(deadline, start_time + total_cap);
 
         if (opts.record_fragment) {
-            auto fragmented = fragment_client_hello_records(wire, opts, seed);
-            if (!opts.enabled)
-                co_return co_await detail::write_all_chunk(socket, fragmented);
+            auto fragmented = fragment_client_hello_records(ch, opts, seed);
+            if (!opts.enabled) {
+                auto ec = co_await detail::write_all_chunk(socket, fragmented);
+                if (ec || tail.empty()) co_return ec;
+                co_return co_await detail::write_all_chunk(socket, tail);
+            }
             // Send record-by-record with bounded stagger.
             std::vector<std::size_t> rec_sizes;
             for (std::size_t off = 0; off + 5 <= fragmented.size();) {
@@ -266,8 +298,11 @@ export namespace tls {
                 rec_sizes.push_back(5 + len);
                 off += 5 + len;
             }
-            if (rec_sizes.size() <= 1)
-                co_return co_await detail::write_all_chunk(socket, fragmented);
+            if (rec_sizes.size() <= 1) {
+                auto ec = co_await detail::write_all_chunk(socket, fragmented);
+                if (ec || tail.empty()) co_return ec;
+                co_return co_await detail::write_all_chunk(socket, tail);
+            }
             auto per_gap = opts.fallback_delay_ms > 0
                 ? std::chrono::milliseconds(std::clamp<std::uint32_t>(
                     opts.fallback_delay_ms / static_cast<std::uint32_t>(rec_sizes.size() - 1), 1, 25))
@@ -281,24 +316,29 @@ export namespace tls {
                 if (i + 1 < rec_sizes.size() && per_gap.count() > 0)
                     co_await detail::stagger_after_chunk(socket, per_gap, delay_limit);
             }
+            if (!tail.empty()) co_return co_await detail::write_all_chunk(socket, tail);
             co_return std::error_code{};
         }
 
-        auto chunks = plan_client_hello_splits(wire, opts, seed);
-        if (chunks.size() <= 1)
-            co_return co_await detail::write_all_chunk(socket, wire);
+        auto chunks = plan_client_hello_splits(ch, opts, seed);
+        if (chunks.size() <= 1) {
+            auto ec = co_await detail::write_all_chunk(socket, ch);
+            if (ec || tail.empty()) co_return ec;
+            co_return co_await detail::write_all_chunk(socket, tail);
+        }
         auto per_gap = opts.fallback_delay_ms > 0
             ? std::chrono::milliseconds(std::clamp<std::uint32_t>(
                 opts.fallback_delay_ms / static_cast<std::uint32_t>(chunks.size() - 1), 1, 25))
             : std::chrono::milliseconds(0);
         std::size_t off = 0;
         for (std::size_t i = 0; i < chunks.size(); ++i) {
-            auto ec = co_await detail::write_all_chunk(socket, wire.subspan(off, chunks[i]));
+            auto ec = co_await detail::write_all_chunk(socket, ch.subspan(off, chunks[i]));
             if (ec) co_return ec;
             off += chunks[i];
             if (i + 1 < chunks.size() && per_gap.count() > 0)
                 co_await detail::stagger_after_chunk(socket, per_gap, delay_limit);
         }
+        if (!tail.empty()) co_return co_await detail::write_all_chunk(socket, tail);
         co_return std::error_code{};
     }
 }

@@ -160,7 +160,7 @@ namespace relay {
         bool dns_hijacked = false;
         bool reject_drop = false;
     };
-    auto shape_direct_first_payload(Session&, std::span<std::uint8_t const>) -> std::optional<std::vector<std::uint8_t>>;
+    auto shape_direct_first_payload(Session&, std::span<std::uint8_t const>, std::size_t* prefix_applied = nullptr) -> std::optional<std::vector<std::uint8_t>>;
     auto replay_shaped_direct(Session&, std::span<std::uint8_t const> head, std::span<std::uint8_t const> tail, Clock::time_point deadline) -> capy::task<bool>;
     // All borrowed state, including prefetched bytes held by the sniffer,
     // remains owned by the caller. On success it must replay those bytes.

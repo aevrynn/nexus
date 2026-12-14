@@ -410,7 +410,7 @@ namespace relay {
     namespace session_detail {
         auto udp_associate(Session& session, io::io_context& context, rules::RouteProgram const& policy, socks5::Request const& request) -> capy::task<> {
             using namespace session_udp_detail;
-            auto remote = accepted_peer(session.client); auto local = session.client.local_endpoint();
+            auto remote = accepted_peer(session.client); auto local = accepted_local(session.client);
             bool ipv6 = remote.address().is_v6();
             if (!remote.port() || local.address().is_v6() != ipv6 || (request.address_type != 1 && request.address_type != 4) ||
                 (ipv6 && (remote.address().to_v6().scope_id() || local.address().to_v6().scope_id()))) {

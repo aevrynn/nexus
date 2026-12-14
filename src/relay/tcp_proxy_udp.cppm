@@ -20,8 +20,21 @@ namespace relay::tcp_proxy_detail {
     public:
         explicit SocksUdpRelay(corosio::io_context& context) : socket_(context) {}
 
+        static auto normalize_v4_mapped(corosio::endpoint const& ep) noexcept -> corosio::endpoint {
+            if (!ep.address().is_v6()) return ep;
+            auto const bytes = ep.address().to_v6().to_bytes();
+            if (std::ranges::all_of(std::span(bytes).first<10>(), [](auto b) { return b == 0; }) &&
+                bytes[10] == 255 && bytes[11] == 255) {
+                corosio::ipv4_address::bytes_type v4{};
+                std::ranges::copy(std::span(bytes).last<4>(), v4.begin());
+                return {corosio::ipv4_address(v4), ep.port()};
+            }
+            return ep;
+        }
+
         auto start(socks5::UdpPeer const& address, corosio::endpoint control,
             platform::SocketBinding const& binding, Clock::time_point deadline) -> bool {
+            control = normalize_v4_mapped(control);
             if (address.address_type == 4)
                 relay_ = {corosio::ipv6_address(address.address), address.port};
             else {
@@ -29,8 +42,9 @@ namespace relay::tcp_proxy_detail {
                 std::copy_n(address.address.begin(), bytes.size(), bytes.begin());
                 relay_ = {corosio::ipv4_address(bytes), address.port};
             }
+            relay_ = normalize_v4_mapped(relay_);
             if (relay_.address().is_unspecified()) relay_ = {control.address(), relay_.port()};
-            if (!valid_destination(relay_) || relay_.is_v6() != control.is_v6()) return false;
+            if (!valid_destination(relay_)) return false;
             return !net::prepare_udp_socket(socket_, relay_, &binding, deadline);
         }
 
