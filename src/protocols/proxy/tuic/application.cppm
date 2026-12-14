@@ -37,11 +37,12 @@ export namespace tuic {
 
         enum class Phase : std::uint8_t { header, ready, closed };
 
+        static constexpr std::uint32_t kNoTx = std::numeric_limits<std::uint32_t>::max();
         struct StreamState {
             std::int64_t id = -1;
             std::uint64_t generation = 0;
-            std::uint32_t slot = 0, active_pos = 0;
-            bool uni = false, local = false, window_expanded = false;
+            std::uint32_t slot = 0, active_pos = 0, tx_prev = kNoTx, tx_next = kNoTx;
+            bool uni = false, local = false, window_expanded = false, tx_queued = false;
             Phase phase = Phase::ready;
             detail::StreamRx<rx_buffer_capacity> rx;
             detail::StreamOutput<buffer_capacity> tx;
@@ -63,7 +64,8 @@ export namespace tuic {
         std::deque<std::vector<std::uint8_t>> datagrams_{};
         std::uint16_t next_pkt_id_ = 1;
         std::uint64_t next_gen_ = 1, time_ = 0, auth_timeout_ns_ = 5'000'000'000ULL, auth_deadline_ns_ = 0;
-        std::size_t active_count_ = 0, cursor_ = 0, pre_auth_rx_bytes_ = 0, deferred_conn_credit_ = 0, pre_auth_freed_bidi_ = 0, pre_auth_freed_uni_ = 0;
+        std::uint32_t tx_head_ = kNoTx, tx_tail_ = kNoTx;
+        std::size_t active_count_ = 0, tx_count_ = 0, pre_auth_rx_bytes_ = 0, deferred_conn_credit_ = 0, pre_auth_freed_bidi_ = 0, pre_auth_freed_uni_ = 0;
         bool handshake_ = false, authenticated_ = false, auth_failed_ = false, auth_flushed_ = false, stopping_ = false, joined_ = false, issue_tickets_ = false, tickets_issued_ = false;
         std::int64_t auth_stream_id_ = -1; std::deque<std::vector<std::uint8_t>> early_datagrams_{};
         std::vector<std::int64_t> dataless_peer_resets_{};
@@ -126,6 +128,7 @@ export namespace tuic {
         }
         auto release_raw_slot(std::size_t idx) noexcept -> void {
             auto& slot = streams_[idx]; if (!slot) return;
+            detail::UniInput::tx_remove(*this, static_cast<std::uint32_t>(idx));
             auto const pos = slot->active_pos, last = active_slots_[--active_count_];
             if (pos < active_count_) { active_slots_[pos] = last; streams_[last]->active_pos = pos; }
             slot.reset(); if constexpr (kDynamicStreams) try { free_slots_.push_back(static_cast<std::uint32_t>(idx)); } catch (...) {}
@@ -136,6 +139,7 @@ export namespace tuic {
             for (std::size_t i = 0; i < streams_.size(); ++i)
                 if (streams_[i]) { streams_[i]->active_pos = static_cast<std::uint32_t>(active_count_); active_slots_[active_count_++] = static_cast<std::uint32_t>(i); }
                 else if constexpr (kDynamicStreams) try { free_slots_.push_back(static_cast<std::uint32_t>(i)); } catch (...) {}
+            detail::UniInput::tx_rebuild(*this);
         }
         auto free_slot(std::unique_ptr<StreamState>& slot) noexcept -> void {
             if (!slot) return;
@@ -233,9 +237,8 @@ export namespace tuic {
             auto* s = get(*slot);
             if (ngtcp2::ngtcp2_conn_open_uni_stream(transport_->native(), &s->id, s)) { release_raw_slot(slot->slot); return false; }
             if (!s->tx.append(wire)) { release_stream(*slot); return false; }
-            s->local_fin = true;
-            if (out_id) *out_id = s->id;
-            return true;
+            s->local_fin = true; detail::UniInput::tx_push(*this, s->slot);
+            if (out_id) *out_id = s->id; return true;
         }
         auto handshake_complete(Transport& t) -> int {
             if (stopping_ || auth_failed_ || &t != transport_ || !tls_.complete() || fail_auth_if_expired()) return ngtcp2::err_callback_failure;
@@ -248,6 +251,7 @@ export namespace tuic {
                 if (!open_uni_write(wire, &auth_stream_id_, true)) return ngtcp2::err_callback_failure;
                 authenticated_ = true;
                 if (auto err = early_.reopen_rejected_streams(t.native(), streams_)) return err;
+                detail::UniInput::tx_rebuild(*this);
             } else {
                 if (!authenticated_ && auth_timeout_ns_) auth_deadline_ns_ = time_ + auth_timeout_ns_;
                 if constexpr (requires { tls_.issue_early_ticket(t, 86400u, 2u); }) {
@@ -271,20 +275,19 @@ export namespace tuic {
                 release_raw_slot(slot->slot); return std::unexpected(err);
             }
             if (!s->tx.append(*hdr)) { release_stream(*slot); return std::unexpected(ngtcp2::err_invalid_argument); }
-            signal(); return *slot;
+            detail::UniInput::tx_push(*this, s->slot); signal(); return *slot;
         }
         auto send_stream(StreamHandle h, std::span<std::uint8_t const> bytes, bool fin = false) -> bool {
             auto* s = get(h);
             if (!s || stopping_ || s->reset_flag || s->local_fin || !s->tx.append(bytes)) return false;
-            if (fin) s->local_fin = true;
-            signal(); return true;
+            if (fin) s->local_fin = true; detail::UniInput::tx_push(*this, s->slot); signal(); return true;
         }
         auto stream_eof(StreamHandle h) const noexcept -> bool { auto const* s = get(h); return !s || (s->rx.empty() && s->peer_fin); }
         auto stream_failed(StreamHandle h) const noexcept -> bool { auto const* s = get(h); return !s || s->reset_flag; }
         auto stream_fin_flushed(StreamHandle h) const noexcept -> bool { auto const* s = get(h); return s && !s->reset_flag && s->fin_queued && s->tx.empty(); }
         auto writable(StreamHandle h, std::size_t pending_bytes = 1) const noexcept -> bool { auto const* s = get(h); return s && !stopping_ && !s->reset_flag && !s->local_fin && s->tx.available(pending_bytes); }
         auto writable_bytes(StreamHandle h) const noexcept -> std::size_t { auto const* s = get(h); return (s && !stopping_ && !s->reset_flag && !s->local_fin) ? s->tx.available_bytes() : std::size_t{0}; }
-        auto close_stream_write(StreamHandle h) -> bool { auto* s = get(h); if (!s) return false; s->local_fin = true; signal(); return true; }
+        auto close_stream_write(StreamHandle h) -> bool { auto* s = get(h); if (!s) return false; s->local_fin = true; detail::UniInput::tx_push(*this, s->slot); signal(); return true; }
         auto release_stream(StreamHandle h) noexcept -> void {
             auto* s = get(h); if (!s) return;
             s->released = true; s->rx.clear();
@@ -299,7 +302,7 @@ export namespace tuic {
             auto* s = get(h); if (!s) return std::unexpected(false);
             if (!s->rx.empty()) {
                 auto n = s->rx.pull(out);
-                if (s->id >= 0 && n) { if (auto err = credit(s->id, n)) return std::unexpected(true); }
+                if (s->id >= 0 && n) { if (auto err = credit(s->id, n)) return std::unexpected(true); signal(); }
                 return n;
             }
             return s->reset_flag ? std::expected<std::size_t, bool>{std::unexpected(true)} : std::size_t{0};
@@ -435,7 +438,10 @@ export namespace tuic {
             }
             signal(); return 0;
         }
-        auto stream_limit(Transport&, std::int64_t, std::uint64_t, void*) -> int { signal(); return 0; }
+        auto stream_limit(Transport&, std::int64_t id, std::uint64_t, void* owner) -> int {
+            if (auto* s = resolve(id, owner); s && !s->released && !s->needs_reopen && (s->tx.pending() || (s->local_fin && !s->fin_queued))) detail::UniInput::tx_push(*this, s->slot);
+            signal(); return 0;
+        }
         auto stream_limit(Transport&, bool, std::uint64_t) -> int { signal(); return 0; }
         auto early_datagram(Transport& t, std::span<std::uint8_t const> bytes) -> int {
             return (!server_ || !early_.server_early_accepted) ? ngtcp2::err_callback_failure : datagram_impl(t, bytes, true);
@@ -456,12 +462,8 @@ export namespace tuic {
             dataless_peer_resets_.clear();
             request_stop(); tls_.cancel();
         }
-        auto add_connection_id(Transport&, ngtcp2::ngtcp2_cid const& id, ngtcp2::ngtcp2_stateless_reset_token const& tok) -> int {
-            if constexpr (requires { hooks_.add_connection_id(id, tok); }) return hooks_.add_connection_id(id, tok); else return 0;
-        }
-        auto remove_connection_id(Transport&, ngtcp2::ngtcp2_cid const& id) -> int {
-            if constexpr (requires { hooks_.remove_connection_id(id); }) return hooks_.remove_connection_id(id); else return 0;
-        }
+        auto add_connection_id(Transport&, ngtcp2::ngtcp2_cid const& id, ngtcp2::ngtcp2_stateless_reset_token const& tok) -> int { if constexpr (requires { hooks_.add_connection_id(id, tok); }) return hooks_.add_connection_id(id, tok); else return 0; }
+        auto remove_connection_id(Transport&, ngtcp2::ngtcp2_cid const& id) -> int { if constexpr (requires { hooks_.remove_connection_id(id); }) return hooks_.remove_connection_id(id); else return 0; }
         auto output(std::span<std::uint8_t> out, std::uint64_t now, ngtcp2::ngtcp2_path* path = nullptr) -> std::expected<std::size_t, int> {
             time_ = now; if (stopping_ || !transport_) return std::unexpected(ngtcp2::err_callback_failure);
             bool const client_early = !server_ && !handshake_ && early_.client_can_send();

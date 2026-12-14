@@ -1,5 +1,6 @@
 module ss_udp.ordered_sender;
 import std;
+import containers.flat_hash_map;
 import rules;
 import relay;
 import ss_udp.listener;
@@ -44,11 +45,100 @@ namespace relay::udp_runtime {
             Clock::time_point touched=Clock::now();
             std::optional<Clock::time_point> active_deadline;
             capy::async_event reader_done,auth_wake;
-            bool connected=false,writer=false,reader=false,rotating=false,closed=false;
+            Slot* mux_prev=nullptr;
+            Slot* mux_next=nullptr;
+            bool connected=false,writer=false,reader=false,rotating=false,closed=false,exact_indexed=false,mux_indexed=false;
+        };
+        struct GroupKey {
+            Dispatch* dispatcher=nullptr;
+            Handle session{};
+            Peer source{};
+            std::size_t outbound=0;
+            std::optional<std::string> inbound;
+        };
+        struct GroupKeyView {
+            Dispatch* dispatcher=nullptr;
+            Handle session{};
+            Peer source{};
+            std::size_t outbound=0;
+            std::optional<std::string_view> inbound;
+        };
+        struct ExactKey {
+            Dispatch* dispatcher=nullptr;
+            Handle session{};
+            Peer source{};
+            Peer target{};
+            std::size_t outbound=0;
+            std::optional<std::string> inbound;
+        };
+        struct ExactKeyView {
+            Dispatch* dispatcher=nullptr;
+            Handle session{};
+            Peer source{};
+            Peer target{};
+            std::size_t outbound=0;
+            std::optional<std::string_view> inbound;
+        };
+        static auto mix_hash(std::uint64_t h, std::uint64_t v) noexcept -> std::uint64_t {
+            h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+            return h;
+        }
+        static auto hash_peer(std::uint64_t h, Peer const& p) noexcept -> std::uint64_t {
+            h = mix_hash(h, static_cast<std::uint64_t>(p.family) | (static_cast<std::uint64_t>(p.port) << 8));
+            std::uint64_t w0 = 0, w1 = 0;
+            std::memcpy(&w0, p.address.data(), 8);
+            std::memcpy(&w1, p.address.data() + 8, 8);
+            return mix_hash(mix_hash(h, w0), w1);
+        }
+        template<class K>
+        static auto hash_group_fields(K const& k) noexcept -> std::uint64_t {
+            std::uint64_t h = 0xcbf29ce484222325ull;
+            h = mix_hash(h, reinterpret_cast<std::uintptr_t>(k.dispatcher));
+            h = mix_hash(h, reinterpret_cast<std::uintptr_t>(k.session.owner));
+            std::uint64_t sid = 0;
+            std::memcpy(&sid, k.session.id.data(), 8);
+            h = mix_hash(h, sid);
+            h = mix_hash(h, k.session.generation);
+            h = hash_peer(h, k.source);
+            h = mix_hash(h, k.outbound);
+            if (k.inbound) h = mix_hash(h, std::hash<std::string_view>{}(*k.inbound));
+            return h;
+        }
+        struct GroupKeyHash {
+            using is_transparent = void;
+            auto operator()(GroupKey const& k) const noexcept -> std::size_t { return static_cast<std::size_t>(hash_group_fields(k)); }
+            auto operator()(GroupKeyView const& k) const noexcept -> std::size_t { return static_cast<std::size_t>(hash_group_fields(k)); }
+        };
+        struct GroupKeyEq {
+            using is_transparent = void;
+            template<class A, class B>
+            auto operator()(A const& a, B const& b) const noexcept -> bool {
+                return a.dispatcher == b.dispatcher && same(a.session, b.session) &&
+                       a.source == b.source && a.outbound == b.outbound &&
+                       a.inbound.has_value() == b.inbound.has_value() &&
+                       (!a.inbound || std::string_view(*a.inbound) == std::string_view(*b.inbound));
+            }
+        };
+        struct ExactKeyHash {
+            using is_transparent = void;
+            auto operator()(ExactKey const& k) const noexcept -> std::size_t { return static_cast<std::size_t>(hash_peer(hash_group_fields(k), k.target)); }
+            auto operator()(ExactKeyView const& k) const noexcept -> std::size_t { return static_cast<std::size_t>(hash_peer(hash_group_fields(k), k.target)); }
+        };
+        struct ExactKeyEq {
+            using is_transparent = void;
+            template<class A, class B>
+            auto operator()(A const& a, B const& b) const noexcept -> bool {
+                return a.dispatcher == b.dispatcher && same(a.session, b.session) &&
+                       a.source == b.source && a.target == b.target && a.outbound == b.outbound &&
+                       a.inbound.has_value() == b.inbound.has_value() &&
+                       (!a.inbound || std::string_view(*a.inbound) == std::string_view(*b.inbound));
+            }
         };
         Server& server_;
         corosio::io_context& context_;
         std::vector<std::unique_ptr<Slot>> slots_;
+        containers::FlatHashMap<ExactKey, Slot*, ExactKeyHash, ExactKeyEq> exact_index_;
+        containers::FlatHashMap<GroupKey, Slot*, GroupKeyHash, GroupKeyEq> mux_index_;
         std::stop_source timer_stop_;
         capy::async_event timer_wake_;
         std::size_t pending_=0,active_=0;
@@ -79,8 +169,60 @@ namespace relay::udp_runtime {
         }
         static auto endpoint(Peer const& value) -> net::UdpEndpoint {return {value.family,value.address,value.port};}
         static auto same(Handle const& a,Handle const& b) noexcept -> bool {return a.owner==b.owner && a.id==b.id && a.generation==b.generation;}
+        static auto slot_inbound_view(Slot const& s) noexcept -> std::optional<std::string_view> {
+            return s.inbound ? std::optional<std::string_view>{*s.inbound} : std::nullopt;
+        }
+        static auto is_mux_capable(Slot const& s) noexcept -> bool {
+            return s.connected && (s.xudp != nullptr || (s.transport.kind == net::PacketTransportKind::framed && !s.transport.framing.connected));
+        }
+        auto register_exact(Slot& slot) -> void {
+            if (slot.exact_indexed) return;
+            ExactKey key{slot.dispatcher, slot.session, slot.source, slot.target, slot.outbound, slot.inbound};
+            if (exact_index_.try_emplace(std::move(key), &slot).second) slot.exact_indexed = true;
+        }
+        auto unregister_exact(Slot& slot) noexcept -> void {
+            if (!slot.exact_indexed) return;
+            slot.exact_indexed = false;
+            ExactKeyView key{slot.dispatcher, slot.session, slot.source, slot.target, slot.outbound, slot_inbound_view(slot)};
+            if (auto it = exact_index_.find(key); it != exact_index_.end() && it->second == &slot) exact_index_.erase(it);
+        }
+        auto register_mux(Slot& slot) -> void {
+            if (slot.mux_indexed || !is_mux_capable(slot)) return;
+            GroupKeyView view{slot.dispatcher, slot.session, slot.source, slot.outbound, slot_inbound_view(slot)};
+            if (auto it = mux_index_.find(view); it != mux_index_.end()) {
+                auto* head = it->second;
+                slot.mux_prev = nullptr;
+                slot.mux_next = head;
+                if (head) head->mux_prev = &slot;
+                it->second = &slot;
+            } else {
+                GroupKey key{slot.dispatcher, slot.session, slot.source, slot.outbound, slot.inbound};
+                mux_index_.emplace(std::move(key), &slot);
+                slot.mux_prev = nullptr;
+                slot.mux_next = nullptr;
+            }
+            slot.mux_indexed = true;
+        }
+        auto unregister_mux(Slot& slot) noexcept -> void {
+            if (!slot.mux_indexed) return;
+            slot.mux_indexed = false;
+            if (slot.mux_prev) {
+                slot.mux_prev->mux_next = slot.mux_next;
+            } else {
+                GroupKeyView view{slot.dispatcher, slot.session, slot.source, slot.outbound, slot_inbound_view(slot)};
+                if (auto it = mux_index_.find(view); it != mux_index_.end() && it->second == &slot) {
+                    if (slot.mux_next) it->second = slot.mux_next;
+                    else mux_index_.erase(it);
+                }
+            }
+            if (slot.mux_next) slot.mux_next->mux_prev = slot.mux_prev;
+            slot.mux_prev = nullptr;
+            slot.mux_next = nullptr;
+        }
         auto close(Slot& slot) noexcept -> void {
-            if(slot.closed)return;slot.closed=true;slot.authorization.close();
+            if(slot.closed)return;slot.closed=true;
+            unregister_exact(slot);unregister_mux(slot);
+            slot.authorization.close();
             slot.auth_wake.set();slot.reader_done.set();timer_wake_.set();
             for(auto& job:slot.queue){(void)slot.dispatcher->cancel(job.token);--pending_;}slot.queue.clear();
             if(slot.xudp)slot.xudp->cancel();else if(slot.tunnel)slot.tunnel->cancel();
@@ -192,11 +334,11 @@ namespace relay::udp_runtime {
                 }
             } else co_return false;
             if(stopped_ || slot.closed || Clock::now()>=deadline)co_return false;
-            slot.connected=true;if(sink)slot.sink=std::move(sink);start_reader(slot);co_return true;
+            slot.connected=true;register_mux(slot);if(sink)slot.sink=std::move(sink);start_reader(slot);co_return true;
         }
         auto rotate_xudp(Slot& slot,Clock::time_point deadline,Sink sink={}) -> capy::task<bool> {
             using namespace std::chrono_literals;
-            slot.rotating=true;slot.connected=false;slot.xudp->cancel();
+            slot.rotating=true;slot.connected=false;unregister_mux(slot);slot.xudp->cancel();
             while(slot.reader && !stopped_ && !slot.closed && Clock::now()<deadline) {
                 slot.reader_done.clear();
                 if(!slot.reader)break;
@@ -284,16 +426,13 @@ namespace relay::udp_runtime {
             std::optional<shadowsocks::UdpTunnelTicket> ticket;
             for(auto const& candidate:candidates) {auto result=dispatcher.inspect_selected(token,candidate,Clock::now());if(result){ticket=*result;break;}}
             if(!ticket)return std::unexpected(Error::dispatch);
-            reap();Slot* selected=nullptr;Slot* mux_candidate=nullptr;
-            for(auto& slot:slots_)if(!slot->closed && slot->dispatcher==&dispatcher && same(slot->session,ticket->session) &&
-                slot->source==ticket->source && slot->outbound==outbound &&
-                ((!slot->inbound && !inbound) || (slot->inbound && inbound && *slot->inbound==*inbound))){
-                if(slot->target==ticket->target){selected=slot.get();break;}
-                if(!mux_candidate && slot->connected &&
-                   (slot->xudp!=nullptr || (slot->transport.kind==net::PacketTransportKind::framed && !slot->transport.framing.connected)))
-                    mux_candidate=slot.get();
+            Slot* selected=nullptr;
+            ExactKeyView ekey{&dispatcher,ticket->session,ticket->source,ticket->target,outbound,inbound};
+            if(auto it=exact_index_.find(ekey);it!=exact_index_.end()) selected=it->second;
+            if(!selected) {
+                GroupKeyView gkey{&dispatcher,ticket->session,ticket->source,outbound,inbound};
+                if(auto it=mux_index_.find(gkey);it!=mux_index_.end()) selected=it->second;
             }
-            if(!selected) selected=mux_candidate;
             if(!selected) {
                 auto lease=server_.acquire_session();if(!lease)return std::unexpected(Error::state);
                 auto slot=std::make_unique<Slot>();slot->dispatcher=&dispatcher;slot->session=ticket->session;slot->target=ticket->target;
@@ -302,7 +441,7 @@ namespace relay::udp_runtime {
                 slot->routing->inbound=slot->inbound ? std::optional<std::string_view>{*slot->inbound} : std::nullopt;
                 slot->routing->datagram_source=endpoint(slot->source);
                 slot->tunnel=server_.open_packet_tunnel(*slot->routing,outbound);if(!slot->tunnel)return std::unexpected(Error::dispatch);
-                selected=slot.get();slots_.push_back(std::move(slot));
+                selected=slot.get();slots_.reserve(slots_.size()+1);register_exact(*selected);slots_.push_back(std::move(slot));
             }
             selected->queue.push_back({token,ticket->target,deadline,std::move(sink)});++pending_;
             try {start_timer();timer_wake_.set();if(!selected->writer)start_writer(*selected);}
@@ -311,7 +450,7 @@ namespace relay::udp_runtime {
         }
         auto stop() noexcept -> void {if(stopped_)return;stopped_=true;timer_wake_.set();timer_stop_.request_stop();for(auto& slot:slots_)close(*slot);}
         [[nodiscard]] auto drained() const noexcept -> bool {return !active_ && !pending_;}
-        auto finish() noexcept -> void {if(!drained())std::terminate();slots_.clear();}
+        auto finish() noexcept -> void {if(!drained())std::terminate();exact_index_.clear();mux_index_.clear();slots_.clear();}
         [[nodiscard]] auto routing(std::shared_ptr<rules::RouteProgram const> program,std::size_t fallback,bool skip_unknown,
             std::chrono::milliseconds sniff_timeout,std::uint32_t sniff_max_packets,std::uint32_t sniff_max_bytes,std::uint32_t sniff_max_flows)
             -> shadowsocks::detail::UdpOrderedRouting {

@@ -31,9 +31,8 @@ export namespace quic {
             Session* session=nullptr;
             SessionHandle owner;
             net::DatagramDeadline expiry{};
-            bool retiring=false,close_started=false;
-            std::uint32_t active_pos=kNoPos;
-            std::uint32_t heap_pos=kNoPos;
+            bool retiring=false,close_started=false,wr_queued=false;
+            std::uint32_t active_pos=kNoPos,heap_pos=kNoPos,wr_prev=kNoPos,wr_next=kNoPos;
         };
         struct Pending { SessionHandle owner;std::uint64_t session_token,token; };
         using SlotStorage = std::conditional_t<kDynamic, std::vector<Slot>, std::array<Slot, Capacity ? Capacity : 1>>;
@@ -45,14 +44,15 @@ export namespace quic {
         ActiveStorage retiring_slots_{};
         ActiveStorage expiry_heap_{};
         ActiveStorage due_scratch_{};
-        std::size_t active_count_=0,retiring_count_=0,expiry_count_=0;
+        std::size_t active_count_=0,retiring_count_=0,expiry_count_=0,wr_count_=0;
+        std::uint32_t wr_head_=kNoPos,wr_tail_=kNoPos;
         std::optional<Pending> pending_;
         [[no_unique_address]] GracefulFailureState<typename Session::Failure,Graceful> shutdown_failure_;
         std::uint64_t token_=0;
         std::size_t cursor_=0;
         std::uint8_t cid_worker_index_=0;
         std::uint16_t cid_worker_count_=1;
-        bool busy_=false,stopped_=false,joined_=false,quiescing_=false,shutdown_unsent_=false;
+        bool busy_=false,stopped_=false,joined_=false,quiescing_=false,shutdown_unsent_=false,writable_tracking_=false;
         struct Call {
             DatagramPort& owner;
             ~Call(){owner.busy_=false;owner.maintain();}
@@ -129,14 +129,29 @@ export namespace quic {
                 heap_sift_up(entry.heap_pos);
             }
         }
+        auto wr_push(std::uint32_t idx) noexcept -> void {
+            auto& s=slots_[idx];
+            if(!writable_tracking_ || s.wr_queued || !s.session || s.retiring || s.active_pos>=active_count_)return;
+            s.wr_queued=true;s.wr_prev=wr_tail_;s.wr_next=kNoPos;
+            if(wr_tail_!=kNoPos)slots_[wr_tail_].wr_next=idx;else wr_head_=idx;
+            wr_tail_=idx;++wr_count_;
+        }
+        auto wr_remove(std::uint32_t idx) noexcept -> void {
+            auto& s=slots_[idx];
+            if(!s.wr_queued)return;
+            if(s.wr_prev!=kNoPos)slots_[s.wr_prev].wr_next=s.wr_next;else wr_head_=s.wr_next;
+            if(s.wr_next!=kNoPos)slots_[s.wr_next].wr_prev=s.wr_prev;else wr_tail_=s.wr_prev;
+            s.wr_prev=s.wr_next=kNoPos;s.wr_queued=false;--wr_count_;
+        }
         auto activate_slot(std::size_t idx) noexcept -> void {
+            auto const u=static_cast<std::uint32_t>(idx);
             slots_[idx].active_pos=static_cast<std::uint32_t>(active_count_);
-            active_slots_[active_count_++]=static_cast<std::uint32_t>(idx);
-            sync_expiry(static_cast<std::uint32_t>(idx));
+            active_slots_[active_count_++]=u;
+            sync_expiry(u);wr_push(u);
         }
         auto deactivate_slot(Slot& entry) noexcept -> void {
             auto const idx=static_cast<std::uint32_t>(&entry-slots_.data());
-            heap_remove(idx);
+            heap_remove(idx);wr_remove(idx);
             if(entry.active_pos>=active_count_)return;
             auto const pos=entry.active_pos;
             auto const last_idx=active_slots_[--active_count_];
@@ -165,6 +180,8 @@ export namespace quic {
         ~DatagramPort(){request_stop();if(registry_.size() || pending_)std::terminate();}
         auto registry() noexcept -> Registry& {return registry_;}
         auto set_cid_worker(std::uint8_t index,std::uint16_t count) noexcept -> void {cid_worker_index_=index;cid_worker_count_=count;}
+        auto enable_writable_tracking() noexcept -> void {writable_tracking_=true;for(std::size_t i=0;i<active_count_;++i)wr_push(active_slots_[i]);}
+        auto mark_writable(SessionHandle owner) noexcept -> void {if(auto* entry=slot(owner);entry && !entry->retiring)wr_push(static_cast<std::uint32_t>(entry-slots_.data()));}
         auto size() const noexcept -> std::size_t {return registry_.size();}
         auto live(SessionHandle owner) const noexcept -> bool {return registry_.live(owner);}
         auto pinned(SessionHandle owner) const noexcept -> bool {return pending_ && pending_->owner==owner;}
@@ -173,7 +190,7 @@ export namespace quic {
         // use the same shared socket and native CID routing as admitted peers.
         auto attach(SessionHandle owner,Session& session) noexcept -> bool {
             if(stopped_ || (Graceful && quiescing_) || busy_ || !registry_.live(owner) || !ensure_slot(owner.slot) || slots_[owner.slot].session)return false;
-            slots_[owner.slot]={&session,owner,{},false,false,kNoPos,kNoPos};
+            slots_[owner.slot]={&session,owner,{},false,false,false,kNoPos,kNoPos,kNoPos,kNoPos};
             activate_slot(owner.slot);
             return true;
         }
@@ -260,13 +277,13 @@ export namespace quic {
                 static_assert(noexcept(factory_.create(*owner,registry_,source,initial,peer,now)));
                 auto created=factory_.create(*owner,registry_,source,initial,peer,now);
                 if(!created || !*created){registry_.release(*owner);return {};}
-                entry=&slots_[owner->slot];*entry={*created,*owner,{},false,false,kNoPos,kNoPos};
+                entry=&slots_[owner->slot];*entry={*created,*owner,{},false,false,false,kNoPos,kNoPos,kNoPos,kNoPos};
                 activate_slot(owner->slot);
             }
             if(entry->retiring)return {};
             auto const idx=static_cast<std::uint32_t>(entry-slots_.data());
             auto result=entry->session->receive(peer,bytes,now);
-            if(!result)failed(*entry,result.error());else if(entry->session->stopping())retire(*entry);else sync_expiry(idx);
+            if(!result)failed(*entry,result.error());else if(entry->session->stopping())retire(*entry);else {sync_expiry(idx);wr_push(idx);}
             return {};
         }
         auto output(std::span<std::uint8_t> bytes,net::DatagramClock::time_point now) -> std::expected<std::optional<net::DatagramOutput>,Failure> {
@@ -306,7 +323,20 @@ export namespace quic {
                     pending_=Pending{SessionHandle{},(**packet).token,++token_};(**packet).token=token_;return *packet;
                 }
             }
-            if(active_count_){
+            if(writable_tracking_){
+                auto remaining=wr_count_;
+                while(remaining-- && wr_count_){
+                    auto const idx=wr_head_;wr_remove(idx);auto& entry=slots_[idx];
+                    auto packet=entry.session->output(bytes,now);
+                    if(!packet){failed(entry,packet.error());continue;}
+                    if(entry.session->stopping()){retire(entry);continue;}
+                    sync_expiry(idx); if(!*packet)continue; wr_push(idx);
+                    if((**packet).size>bytes.size())return std::unexpected(Failure{DatagramPortError::invalid_output});
+                    if(token_==std::numeric_limits<std::uint64_t>::max())return std::unexpected(Failure{DatagramPortError::exhausted});
+                    pending_=Pending{entry.owner,(**packet).token,++token_};(**packet).token=token_;
+                    return *packet;
+                }
+            } else if(active_count_){
                 std::size_t remaining=active_count_,pos=cursor_%active_count_;
                 while(remaining && active_count_){
                     if(pos>=active_count_)pos=0;
@@ -349,7 +379,31 @@ export namespace quic {
                     return net::DatagramBatchOutput{(**packet).peer,(**packet).size,static_cast<std::uint16_t>((**packet).size),token_,(**packet).mtu_probe,(**packet).mtu_recoverable};
                 }
             }
-            if(active_count_){
+            if(writable_tracking_){
+                auto remaining=wr_count_;
+                while(remaining-- && wr_count_){
+                    auto const idx=wr_head_;wr_remove(idx);auto& entry=slots_[idx];
+                    if constexpr(requires{entry.session->output_batch(slab,now);}){
+                        auto batch=entry.session->output_batch(slab,now);
+                        if(!batch){failed(entry,batch.error());continue;}
+                        if(entry.session->stopping()){retire(entry);continue;}
+                        sync_expiry(idx); if(!*batch)continue; wr_push(idx);
+                        if((**batch).total_size>slab.size())return std::unexpected(Failure{DatagramPortError::invalid_output});
+                        if(token_==std::numeric_limits<std::uint64_t>::max())return std::unexpected(Failure{DatagramPortError::exhausted});
+                        pending_=Pending{entry.owner,(**batch).token,++token_};(**batch).token=token_;
+                        return *batch;
+                    } else {
+                        auto packet=entry.session->output(slab.first(std::min<std::size_t>(slab.size(),1500)),now);
+                        if(!packet){failed(entry,packet.error());continue;}
+                        if(entry.session->stopping()){retire(entry);continue;}
+                        sync_expiry(idx); if(!*packet)continue; wr_push(idx);
+                        if((**packet).size>slab.size())return std::unexpected(Failure{DatagramPortError::invalid_output});
+                        if(token_==std::numeric_limits<std::uint64_t>::max())return std::unexpected(Failure{DatagramPortError::exhausted});
+                        pending_=Pending{entry.owner,(**packet).token,++token_};
+                        return net::DatagramBatchOutput{(**packet).peer,(**packet).size,static_cast<std::uint16_t>((**packet).size),token_,(**packet).mtu_probe,(**packet).mtu_recoverable};
+                    }
+                }
+            } else if(active_count_){
                 std::size_t remaining=active_count_,pos=cursor_%active_count_;
                 while(remaining && active_count_){
                     if(pos>=active_count_)pos=0;
@@ -396,7 +450,7 @@ export namespace quic {
             // maintenance remains barred until the native commit returns.
             auto const idx=static_cast<std::uint32_t>(entry-slots_.data());
             pending_.reset();auto result=entry->session->transmitted(pending.session_token,now);
-            if(!result)failed(*entry,result.error());else if(entry->session->stopping() && (!Graceful || !quiescing_ || entry->close_started))retire(*entry);else sync_expiry(idx);
+            if(!result)failed(*entry,result.error());else if(entry->session->stopping() && (!Graceful || !quiescing_ || entry->close_started))retire(*entry);else {sync_expiry(idx);wr_push(idx);}
             return {};
         }
         auto mtu_rejected(std::uint64_t token,net::DatagramClock::time_point now) -> std::expected<void,Failure> {
@@ -406,7 +460,7 @@ export namespace quic {
             if constexpr(requires {entry->session->mtu_rejected(pending.session_token,now);}) {
                 auto const idx=static_cast<std::uint32_t>(entry-slots_.data());
                 pending_.reset();auto result=entry->session->mtu_rejected(pending.session_token,now);
-                if(!result)failed(*entry,result.error());else if(entry->session->stopping() && (!Graceful || !quiescing_ || entry->close_started))retire(*entry);else sync_expiry(idx);
+                if(!result)failed(*entry,result.error());else if(entry->session->stopping() && (!Graceful || !quiescing_ || entry->close_started))retire(*entry);else {sync_expiry(idx);wr_push(idx);}
                 return {};
             } else return std::unexpected(Failure{DatagramPortError::invalid_token});
         }
@@ -434,7 +488,7 @@ export namespace quic {
                 auto& entry=slots_[idx];
                 if(!entry.session || entry.retiring)continue;
                 auto result=entry.session->expire(now);
-                if(!result)failed(entry,result.error());else if(entry.session->stopping())retire(entry);else sync_expiry(idx);
+                if(!result)failed(entry,result.error());else if(entry.session->stopping())retire(entry);else {sync_expiry(idx);wr_push(idx);}
             }
             return {};
         }

@@ -1,6 +1,7 @@
 // Shared by native UDP generations on the command's serialized control thread.
 export module ss_udp.listener_ingress;
 import std;
+import containers.flat_hash_map;
 import utility;
 import capy;
 import corosio;
@@ -60,14 +61,93 @@ export namespace shadowsocks::detail {
             bool (*receive)(void*, std::size_t, std::span<std::uint8_t const>, UdpPeer, bool, std::optional<UdpRequestIdentity>);
             void (*cancel)(void*, std::size_t) noexcept;
         };
+        struct EndpointKey {
+            std::uint8_t family = 0;
+            std::array<std::uint8_t, 16> addr{};
+            std::uint32_t scope = 0;
+            std::uint16_t port = 0;
+            auto operator==(EndpointKey const&) const noexcept -> bool = default;
+        };
+        struct EndpointKeyHash {
+            auto operator()(EndpointKey const& k) const noexcept -> std::size_t {
+                std::uint64_t h = 14695981039346656037ull ^ k.family ^ (static_cast<std::uint64_t>(k.port) << 8) ^ (static_cast<std::uint64_t>(k.scope) << 24);
+                for (std::uint8_t b : k.addr) { h ^= b; h *= 1099511628211ull; }
+                return static_cast<std::size_t>(h ^ (h >> 33));
+            }
+        };
+        struct RouteStage {
+            UdpIdentitySecret const* secret = nullptr;
+            std::size_t plain_index = kEmpty;
+            containers::FlatHashMap<std::uint64_t, std::size_t> by_hash;
+        };
+        struct EndpointRouteIndex {
+            std::vector<RouteStage> stages;
+        };
         std::vector<std::unique_ptr<Key>> keys_;
         std::vector<ReplayBucket> key_buckets_;
         std::array<std::uint8_t, 16> replay_hash_key_{};
         std::size_t sweep_cursor_ = 0;
         std::size_t max_replay_keys_ = 0;
         std::vector<Binding> bindings_;
+        std::vector<std::size_t> next_binding_;
+        containers::FlatHashMap<EndpointKey, EndpointRouteIndex, EndpointKeyHash> route_index_;
+        bool route_index_dirty_ = false;
         std::uint64_t generation_ = 0;
         capy::async_event generation_event_;
+
+        [[nodiscard]] static auto make_endpoint_key(Endpoint const& ep) noexcept -> EndpointKey {
+            EndpointKey k{};
+            k.port = ep.port();
+            if (ep.address().is_v4()) {
+                k.family = 4;
+                auto b = ep.address().to_v4().to_bytes();
+                std::ranges::copy(b, k.addr.begin());
+            } else if (ep.address().is_v6()) {
+                k.family = 6;
+                auto const v6 = ep.address().to_v6();
+                auto b = v6.to_bytes();
+                std::ranges::copy(b, k.addr.begin());
+                k.scope = v6.scope_id();
+            }
+            return k;
+        }
+        [[nodiscard]] static auto siphash_identity(
+            std::array<std::uint8_t, 16> const& hkey, IdentityBlock const& id) noexcept -> std::uint64_t {
+            utility::SipHash24 h(hkey);
+            h.mix_bytes(id);
+            return h.finish();
+        }
+        auto rebuild_route_index() -> void {
+            route_index_.clear();
+            next_binding_.assign(bindings_.size(), kEmpty);
+            for (std::size_t idx = bindings_.size(); idx-- > 0;) {
+                auto const& b = bindings_[idx];
+                if (b.identity && b.identity->base_only) continue;
+                auto& ep_idx = route_index_[make_endpoint_key(b.endpoint)];
+                if (!b.identity) {
+                    RouteStage st{};
+                    st.plain_index = idx;
+                    ep_idx.stages.push_back(std::move(st));
+                } else {
+                    auto const* secret = b.identity->secret.get();
+                    if (ep_idx.stages.empty() || ep_idx.stages.back().secret != secret) {
+                        RouteStage st{};
+                        st.secret = secret;
+                        ep_idx.stages.push_back(std::move(st));
+                    }
+                    auto& st = ep_idx.stages.back();
+                    auto const h = siphash_identity(replay_hash_key_, b.identity->hash);
+                    if (auto it = st.by_hash.find(h); it == st.by_hash.end()) {
+                        st.by_hash.emplace(h, idx);
+                    } else {
+                        auto cur = it->second;
+                        while (next_binding_[cur] != kEmpty) cur = next_binding_[cur];
+                        next_binding_[cur] = idx;
+                    }
+                }
+            }
+            route_index_dirty_ = false;
+        }
 
         [[nodiscard]] static auto siphash_key(
             std::array<std::uint8_t, 16> const& hkey,
@@ -235,10 +315,12 @@ export namespace shadowsocks::detail {
             bool (*receive)(void*, std::size_t, std::span<std::uint8_t const>, UdpPeer, bool, std::optional<UdpRequestIdentity>),
             void (*cancel)(void*, std::size_t) noexcept) -> void {
             bindings_.push_back({endpoint, generation, handle, owner, index, identity, receive, cancel});
+            route_index_dirty_ = true;
         }
 
         auto remove(void* owner) noexcept -> void {
             std::erase_if(bindings_, [owner](auto const& item) { return item.owner == owner; });
+            route_index_dirty_ = true;
         }
 
         auto publish(std::uint64_t next) noexcept -> void {
@@ -256,22 +338,36 @@ export namespace shadowsocks::detail {
         auto route(Endpoint endpoint, std::uint64_t receiving, std::span<std::uint8_t const> packet, UdpPeer source) -> void {
             // The newest receive task owns the kernel queue. Its policy
             // tries first; retired owners may only process known sessions.
+            if (route_index_dirty_) rebuild_route_index();
+            auto ep_it = route_index_.find(make_endpoint_key(endpoint));
+            if (ep_it == route_index_.end()) return;
             UdpIdentitySecret const* last_secret = nullptr;
             std::optional<UdpIdentity> decoded;
-            for (auto const& binding : bindings_ | std::views::reverse) {
-                if (binding.generation > receiving || binding.endpoint != endpoint) continue;
-                std::optional<UdpRequestIdentity> user;
-                auto wire = packet;
-                if (binding.identity) {
+            std::uint64_t decoded_hash = 0;
+            for (auto const& stage : ep_it->second.stages) {
+                if (!stage.secret) {
+                    auto const& binding = bindings_[stage.plain_index];
+                    if (binding.generation > receiving) continue;
+                    if (binding.receive(binding.owner, binding.index, packet, source, binding.generation == generation_, std::nullopt))
+                        return;
+                    continue;
+                }
+                if (last_secret != stage.secret) {
+                    last_secret = stage.secret;
+                    decoded = last_secret->decode(packet);
+                    if (decoded) decoded_hash = siphash_identity(replay_hash_key_, decoded->user_hash);
+                }
+                if (!decoded) continue;
+                auto hit = stage.by_hash.find(decoded_hash);
+                if (hit == stage.by_hash.end()) continue;
+                auto const wire = packet.subspan(32);
+                for (std::size_t idx = hit->second; idx != kEmpty; idx = next_binding_[idx]) {
+                    auto const& binding = bindings_[idx];
+                    if (binding.generation > receiving) continue;
                     auto const& route = *binding.identity;
-                    if (route.base_only) continue;
                     if (route.dynamic_user && !route.dynamic_user->admits()) continue;
-                    if (last_secret != route.secret.get()) {
-                        last_secret = route.secret.get();
-                        decoded = last_secret->decode(packet);
-                    }
-                    if (!decoded || !crypto::constant_time_equal(decoded->user_hash, route.hash)) continue;
-                    user = UdpRequestIdentity{decoded->header, route.user};
+                    if (!crypto::constant_time_equal(decoded->user_hash, route.hash)) continue;
+                    std::optional<UdpRequestIdentity> user = UdpRequestIdentity{decoded->header, route.user};
                     if (route.principal) {
                         user->principal = route.principal;
                         user->byte_budget = &route.principal->bytes();
@@ -282,10 +378,9 @@ export namespace shadowsocks::detail {
                             return std::make_shared<relay::SessionQuota::Lease>(std::move(*lease));
                         };
                     }
-                    wire = packet.subspan(32);
+                    if (binding.receive(binding.owner, binding.index, wire, source, binding.generation == generation_, user))
+                        return;
                 }
-                if (binding.receive(binding.owner, binding.index, wire, source, binding.generation == generation_, user))
-                    return;
             }
         }
     };

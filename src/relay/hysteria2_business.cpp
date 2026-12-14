@@ -72,8 +72,8 @@ namespace relay {
                     auto ticket=owner.outgoing.submit(slot.id,++owner.packet_id,host,payload,budget);
                     if (!ticket) co_return ticket.error()!=h::UdpSendError::exhausted && ticket.error()!=h::UdpSendError::state;
                     credit->submit();
-                    struct CancelPending {UdpOwner& owner;bool done=false;~CancelPending(){if(!done){owner.outgoing.cancel();owner.outgoing_changed.set();owner.parent.listener->notify();}}} guard{owner};
-                    owner.parent.listener->notify();
+                    struct CancelPending {UdpOwner& owner;bool done=false;~CancelPending(){if(!done){owner.outgoing.cancel();owner.outgoing_changed.set();owner.parent.listener->notify(owner.physical);}}} guard{owner};
+                    owner.parent.listener->notify(owner.physical);
                     while (!session_closed() && Clock::now()<deadline) {
                         owner.outgoing_changed.clear();
                         auto done=owner.outgoing.done(*ticket);

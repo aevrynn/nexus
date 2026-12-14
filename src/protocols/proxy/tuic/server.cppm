@@ -37,7 +37,7 @@ export namespace tuic {
             quic::SessionHandle owner;
             Hooks& app_hooks;
 
-            auto changed() noexcept -> void { listener.notify(); }
+            auto changed() noexcept -> void { listener.port_.mark_writable(owner); listener.notify(); }
             auto admit_authenticated(std::size_t user) noexcept -> bool
                 requires requires {app_hooks.admit_authenticated(owner,user);} {
                 return app_hooks.admit_authenticated(owner,user);
@@ -336,6 +336,7 @@ export namespace tuic {
             worker_count_ = static_cast<std::uint16_t>(worker_count);
             factory_.retry.set_cid_worker(worker_index_, worker_count_);
             port_.set_cid_worker(worker_index_, worker_count_);
+            port_.enable_writable_tracking();
             if (auto err = socket_.open(local.address().family())) return std::unexpected(err);
             if (local.address().is_v6())
                 if (auto err = socket_.set_option(corosio::socket_option::v6_only(true))) { socket_.close(); return std::unexpected(err); }

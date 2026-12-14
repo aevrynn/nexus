@@ -42,11 +42,11 @@ export namespace hysteria2 {
         using ConnectionState=typename ListenerConnectionState<Hooks>::Type;
         using Registry=quic::CidRegistry<Sessions,8>;
         struct Policy {
-            Hooks& hooks;Registry& registry;quic::SessionHandle owner;capy::async_event& work;
+            Listener& listener;Hooks& hooks;Registry& registry;quic::SessionHandle owner;capy::async_event& work;
             std::optional<std::size_t> user;
             std::uint8_t worker_index=0;
             std::uint16_t worker_count=1;
-            auto changed() noexcept -> void {work.set();}
+            auto changed() noexcept -> void {listener.port_.mark_writable(owner);work.set();}
             auto stamp_connection_id(std::span<std::uint8_t> cid) noexcept -> void {
                 if(worker_count>1 && !cid.empty())cid[0]=worker_index;
             }
@@ -87,7 +87,7 @@ export namespace hysteria2 {
             corosio::endpoint peer;quic::SessionHandle owner;std::stop_source stop;
             std::size_t business=0;std::uint32_t active_pos=kNoPos;std::optional<int> failure;bool canceled=false,reported=false;
             Bundle(Listener& listener,Registry& registry,quic::SessionHandle owner,corosio::endpoint const& peer,ConnectionState&& connection,std::optional<tls::ServerCredential>&& dynamic_credential)
-                :connection(std::move(connection)),tls(std::move(dynamic_credential),listener.credential_,"h3",listener.ech_keys_),memory(listener.options_.native_bytes),policy{listener.hooks_,registry,owner,listener.work_,{},listener.worker_index_,listener.worker_count_},
+                :connection(std::move(connection)),tls(std::move(dynamic_credential),listener.credential_,"h3",listener.ech_keys_),memory(listener.options_.native_bytes),policy{listener,listener.hooks_,registry,owner,listener.work_,{},listener.worker_index_,listener.worker_count_},
                 app(tls,policy,true,memory.http3(),{},ServerAuth{listener.options_.udp,true,0},
                     listener.options_.congestion,TransportProfile<Streams,Window>::auto_stream_window(listener.options_)),session(tls,app,listener.local_),peer(peer),owner(owner){}
         };
@@ -372,6 +372,7 @@ export namespace hysteria2 {
                 }
             }
             platform::tune_udp_buffers_native(platform::to_socket_handle(socket_.native_handle()));
+            port_.enable_writable_tracking();
             local_=socket_.local_endpoint();prepared_=true;return local_;
         }
         auto start() -> void {
@@ -399,6 +400,7 @@ export namespace hysteria2 {
         auto wake() noexcept -> void {signal_wake();}
         auto maintain() noexcept -> void {port_.maintain();}
         auto notify() noexcept -> void {driver_.notify();}
+        auto notify(quic::SessionHandle owner) noexcept -> void {port_.mark_writable(owner);driver_.notify();}
         auto physical_live(quic::SessionHandle owner) noexcept -> bool {return port_.active(owner);}
         auto datagram_budget(quic::SessionHandle owner) noexcept -> std::size_t {
             if(owner.slot>=factory_.bundles.size())return 0;auto& entry=factory_.bundles[owner.slot];
