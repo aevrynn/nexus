@@ -182,11 +182,11 @@ namespace desktop::detail {
             }
         };
 
-        class LinuxSniBackend {
+        class LinuxSniBackend : public std::enable_shared_from_this<LinuxSniBackend> {
             NativeTrayHost host_;
             DbusLib lib_;
             std::thread worker_;
-            std::mutex wake_mu_, notif_mu_;
+            std::mutex wake_mu_, notif_mu_, worker_mu_;
             std::deque<std::pair<TrayNotification, TrayState>> pending_notifs_;
             int wake_fd_ = -1;
             std::atomic<bool> active_{false}, stopping_{false}, dirty_{false}, reprobe_{false};
@@ -456,21 +456,19 @@ namespace desktop::detail {
             }
         public:
             explicit LinuxSniBackend(NativeTrayHost host) : host_(std::move(host)) {}
-            ~LinuxSniBackend() { stop(); if (worker_.joinable()) worker_.detach(); }
+            ~LinuxSniBackend() { close_wake_fd(); }
             auto start() -> bool {
                 char const* bus_addr = std::getenv("DBUS_SESSION_BUS_ADDRESS");
                 if (!bus_addr || !*bus_addr || !lib_.load()) return false;
                 int fd = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
                 if (fd < 0) return false;
                 wake_fd_ = fd; std::promise<bool> ready; auto fut = ready.get_future();
-                worker_ = std::thread([this, fd, p = std::move(ready)]() mutable { run_loop(fd, std::move(p)); });
+                { std::lock_guard lk(worker_mu_); worker_ = std::thread([self = shared_from_this(), fd, p = std::move(ready)]() mutable { self->run_loop(fd, std::move(p)); }); }
                 if (!fut.get()) { stop(); return false; }
                 return true;
             }
             auto active() const noexcept -> bool { return active_.load(std::memory_order_acquire); }
-            auto notify_snapshot_changed() -> void {
-                if (!stopping_.load(std::memory_order_acquire)) { dirty_.store(true, std::memory_order_release); wake(); }
-            }
+            auto notify_snapshot_changed() -> void { if (!stopping_.load(std::memory_order_acquire)) { dirty_.store(true, std::memory_order_release); wake(); } }
             auto show_notification(TrayNotification const& notif, TrayState icon_state) -> bool {
                 if (stopping_.load(std::memory_order_acquire)) return false;
                 { std::lock_guard lk(notif_mu_); if (pending_notifs_.size() >= 8) pending_notifs_.pop_front(); pending_notifs_.emplace_back(notif, icon_state); }
@@ -478,23 +476,23 @@ namespace desktop::detail {
             }
             auto stop() noexcept -> void {
                 stopping_.store(true, std::memory_order_seq_cst); active_.store(false, std::memory_order_release); wake();
-                if (worker_.joinable()) { if (worker_.get_id() == std::this_thread::get_id()) return; worker_.join(); }
+                std::thread to_join;
+                { std::lock_guard lk(worker_mu_); if (worker_.joinable()) { if (worker_.get_id() == std::this_thread::get_id()) { worker_.detach(); return; } to_join = std::move(worker_); } }
+                if (to_join.joinable()) to_join.join();
                 close_wake_fd();
             }
         };
     }
 
     struct NativeTraySession {
-        sni_abi::LinuxSniBackend backend;
-        explicit NativeTraySession(NativeTrayHost host) : backend(std::move(host)) {}
+        std::shared_ptr<sni_abi::LinuxSniBackend> backend;
+        explicit NativeTraySession(NativeTrayHost host) : backend(std::make_shared<sni_abi::LinuxSniBackend>(std::move(host))) {}
+        ~NativeTraySession() { if (backend) backend->stop(); }
     };
     auto NativeTrayDeleter::operator()(NativeTraySession* p) const noexcept -> void { delete p; }
-    auto create_platform_tray(NativeTrayHost host) -> NativeTrayHandle {
-        NativeTrayHandle session(new NativeTraySession(std::move(host)));
-        return session->backend.start() ? std::move(session) : nullptr;
-    }
-    auto platform_tray_active(NativeTraySession const& s) noexcept -> bool { return s.backend.active(); }
-    auto platform_tray_notify_snapshot(NativeTraySession& s) -> void { s.backend.notify_snapshot_changed(); }
-    auto platform_tray_show_notification(NativeTraySession& s, TrayNotification const& n, TrayState st) -> bool { return s.backend.show_notification(n, st); }
-    auto platform_tray_stop(NativeTraySession& s) noexcept -> void { s.backend.stop(); }
+    auto create_platform_tray(NativeTrayHost host) -> NativeTrayHandle { NativeTrayHandle s(new NativeTraySession(std::move(host))); return s->backend->start() ? std::move(s) : nullptr; }
+    auto platform_tray_active(NativeTraySession const& s) noexcept -> bool { return s.backend->active(); }
+    auto platform_tray_notify_snapshot(NativeTraySession& s) -> void { s.backend->notify_snapshot_changed(); }
+    auto platform_tray_show_notification(NativeTraySession& s, TrayNotification const& n, TrayState st) -> bool { return s.backend->show_notification(n, st); }
+    auto platform_tray_stop(NativeTraySession& s) noexcept -> void { s.backend->stop(); }
 }

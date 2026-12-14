@@ -79,6 +79,8 @@ namespace {
         return true;
     }
 
+#include "tun_helper_macos_stage.hpp"
+
     auto stage_root_binary(std::filesystem::path const& src, std::filesystem::path const& dest) -> bool {
         int in_fd = ::open(src.c_str(), O_RDONLY | O_CLOEXEC);
         if (in_fd < 0) return false;
@@ -113,6 +115,8 @@ namespace {
         if (!ok || ::rename(tmp.c_str(), dest.c_str()) != 0) { ::unlink(tmp.c_str()); return false; }
         return true;
     }
+
+#include "tun_helper_macos_stage.hpp"
 
     auto parse_uid_str(std::string_view sv) noexcept -> std::optional<uid_t> {
         if (sv.empty() || sv.size() > 10) return std::nullopt;
@@ -198,6 +202,8 @@ namespace {
         (void)::unlink((bin_dir / "nexus").c_str());
         (void)::unlink((bin_dir / "nexus-tun-helper").c_str());
         (void)::rmdir(bin_dir.c_str());
+        wipe_macos_runtime_dir();
+        (void)::rmdir(std::string(desktop::kMacTunHelperRuntimeDir).c_str());
         return 0;
     }
 
@@ -218,20 +224,21 @@ namespace {
         }
 
         auto stop() -> TunHelperReply {
-            if (!refresh()) return {true, false, 0, "STOPPED"};
+            if (!refresh()) { wipe_macos_runtime_dir(); return {true, false, 0, "STOPPED"}; }
             (void)::kill(pid, SIGTERM);
             for (int i = 0; i < 30; ++i) {
-                if (!refresh()) return {true, false, 0, "STOPPED"};
+                if (!refresh()) { wipe_macos_runtime_dir(); return {true, false, 0, "STOPPED"}; }
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
             (void)::kill(pid, SIGKILL);
             int st = 0;
             while (::waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
             pid = -1;
+            wipe_macos_runtime_dir();
             return {true, false, 0, "STOPPED"};
         }
 
-        auto start(TunHelperPinnedConfig const& cfg) -> TunHelperReply {
+        auto start(TunHelperPinnedConfig const& cfg, uid_t owner_uid) -> TunHelperReply {
             if (refresh()) return {true, true, static_cast<std::uint64_t>(pid), "RUNNING"};
             struct stat st{};
             if (::lstat(cfg.staged_binary.c_str(), &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != 0 || (st.st_mode & 0022) != 0) {
@@ -241,9 +248,12 @@ namespace {
             if (!actual_sha) return {false, false, 0, actual_sha.error()};
             if (*actual_sha != cfg.sha256) return {false, false, 0, "core binary SHA-256 mismatch; re-authorize TUN"};
 
+            auto staged_cfg = stage_macos_runtime_config(cfg, owner_uid);
+            if (!staged_cfg) return {false, false, 0, staged_cfg.error()};
+
             std::vector<std::string> args{cfg.staged_binary};
             if (!cfg.workdir.empty()) { args.push_back("-D"); args.push_back(cfg.workdir); }
-            args.push_back("run"); args.push_back("--config"); args.push_back(cfg.config);
+            args.push_back("run"); args.push_back("--config"); args.push_back(staged_cfg->string());
             std::vector<char*> argv;
             argv.reserve(args.size() + 1);
             for (auto& a : args) argv.push_back(a.data());
@@ -255,6 +265,7 @@ namespace {
             if (child < 0) {
                 if (log_fd >= 0) ::close(log_fd);
                 if (devnull >= 0) ::close(devnull);
+                wipe_macos_runtime_dir();
                 return {false, false, 0, "fork failed"};
             }
             if (child == 0) {
@@ -273,7 +284,7 @@ namespace {
             for (int i = 0; i < 10; ++i) {
                 int cst = 0;
                 pid_t r = ::waitpid(child, &cst, WNOHANG);
-                if (r == child) return {false, false, 0, "core exited immediately after launch"};
+                if (r == child) { wipe_macos_runtime_dir(); return {false, false, 0, "core exited immediately after launch"}; }
                 std::this_thread::sleep_for(std::chrono::milliseconds(25));
             }
             pid = child;
@@ -350,7 +361,7 @@ namespace {
                 switch (*cmd) {
                 case TunHelperCommand::ping: reply = {true, false, 0, "PONG"}; break;
                 case TunHelperCommand::status: reply = child.status(); break;
-                case TunHelperCommand::start: reply = child.start(*cfg); break;
+                case TunHelperCommand::start: reply = child.start(*cfg, *owner_uid); break;
                 case TunHelperCommand::stop: reply = child.stop(); break;
                 }
             } else {

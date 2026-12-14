@@ -170,7 +170,7 @@ namespace {
 
         auto stop() -> TunHelperReply {
             std::scoped_lock lk(mu);
-            if (!refresh_locked()) return {true, false, 0, "STOPPED"};
+            if (!refresh_locked()) { wipe_win_runtime_dir(resolve_win_stage_dir()); return {true, false, 0, "STOPPED"}; }
             auto ev_name = L"Local\\nexus-stop-" + std::to_wstring(pid);
             if (HANDLE ev = ::OpenEventW(EVENT_MODIFY_STATE, FALSE, ev_name.c_str())) {
                 ::SetEvent(ev); ::CloseHandle(ev);
@@ -182,6 +182,7 @@ namespace {
             ::CloseHandle(proc); proc = nullptr;
             if (job) { ::CloseHandle(job); job = nullptr; }
             pid = 0;
+            wipe_win_runtime_dir(resolve_win_stage_dir());
             return {true, false, 0, "STOPPED"};
         }
 
@@ -194,7 +195,10 @@ namespace {
             if (!actual_sha) return {false, false, 0, actual_sha.error()};
             if (*actual_sha != cfg.sha256) return {false, false, 0, "core binary SHA-256 mismatch; re-authorize TUN"};
 
-            auto cfg_w = utf8_to_wide(cfg.config);
+            auto staged_cfg = stage_win_runtime_config(cfg);
+            if (!staged_cfg) return {false, false, 0, staged_cfg.error()};
+
+            auto cfg_w = staged_cfg->wstring();
             auto wd_w = utf8_to_wide(cfg.workdir);
             auto bin_w = bin_path.wstring();
             std::wstring cmdline = quote_win_arg(bin_w);
@@ -215,7 +219,7 @@ namespace {
                 bin_w.c_str(), cmdline.data(), nullptr, nullptr, nul_h != INVALID_HANDLE_VALUE ? TRUE : FALSE,
                 CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP, nullptr, wd_w.empty() ? nullptr : wd_w.c_str(), &si, &pi);
             if (nul_h != INVALID_HANDLE_VALUE) ::CloseHandle(nul_h);
-            if (!created) return {false, false, 0, std::format("CreateProcessW failed ({})", ::GetLastError())};
+            if (!created) { wipe_win_runtime_dir(resolve_win_stage_dir()); return {false, false, 0, std::format("CreateProcessW failed ({})", ::GetLastError())}; }
             ::CloseHandle(pi.hThread);
 
             HANDLE job_h = ::CreateJobObjectW(nullptr, nullptr);
@@ -232,6 +236,7 @@ namespace {
                 ::GetExitCodeProcess(pi.hProcess, &code);
                 ::CloseHandle(pi.hProcess);
                 if (job_h) ::CloseHandle(job_h);
+                wipe_win_runtime_dir(resolve_win_stage_dir());
                 return {false, false, 0, std::format("core exited immediately (code {})", code)};
             }
             proc = pi.hProcess; job = job_h; pid = pi.dwProcessId;

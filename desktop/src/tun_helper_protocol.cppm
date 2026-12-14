@@ -10,11 +10,13 @@ export namespace desktop {
     inline constexpr std::string_view kWinTunHelperPipeName = R"(\\.\pipe\nexus-tun-helper)";
     inline constexpr std::string_view kWinTunHelperRegSubkey = R"(SOFTWARE\Nexus\TunHelper)";
     inline constexpr std::string_view kWinTunHelperStageDirSddl = "D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)";
+    inline constexpr std::string_view kWinTunHelperRuntimeDirSddl = "D:P(A;OICI;GA;;;SY)";
 
     inline constexpr std::string_view kMacTunHelperLabel = "io.nexus.tun-helper";
     inline constexpr std::string_view kMacTunHelperPlistPath = "/Library/LaunchDaemons/io.nexus.tun-helper.plist";
     inline constexpr std::string_view kMacTunHelperConfigPath = "/Library/Application Support/Nexus/tun-helper.conf";
     inline constexpr std::string_view kMacTunHelperBinDir = "/Library/Application Support/Nexus/bin";
+    inline constexpr std::string_view kMacTunHelperRuntimeDir = "/Library/Application Support/Nexus/runtime";
     inline constexpr std::string_view kMacTunHelperSocketPath = "/var/run/nexus-tun-helper.sock";
     inline constexpr std::string_view kMacTunHelperLogPath = "/var/log/nexus-tun-helper.log";
 
@@ -67,6 +69,19 @@ export namespace desktop {
 
     [[nodiscard]] auto serialize_tun_helper_config(TunHelperPinnedConfig const& cfg) -> std::expected<std::string, std::string>;
     [[nodiscard]] auto parse_tun_helper_config(std::string_view text) -> std::expected<TunHelperPinnedConfig, std::string>;
+
+    struct StagedKdlSecretsResult {
+        std::string rewritten_kdl;
+        std::size_t staged_files = 0;
+    };
+
+    using StageSecretCallback = std::function<std::expected<std::string, std::string>(
+        std::filesystem::path const& src_path, std::size_t index)>;
+
+    [[nodiscard]] auto rewrite_kdl_secret_paths(
+        std::string_view kdl_text,
+        std::filesystem::path const& secrets_root,
+        StageSecretCallback const& stage_secret) -> std::expected<StagedKdlSecretsResult, std::string>;
 
     [[nodiscard]] auto tun_helper_rpc(TunHelperCommand cmd, int timeout_ms = 5000) -> TunHelperReply;
     [[nodiscard]] auto run_tun_helper_main(int argc, char** argv) -> int;

@@ -3,9 +3,9 @@
 #pragma once
 
 namespace {
-    inline auto apply_privileged_dacl(std::filesystem::path const& target) -> bool {
+    inline auto apply_sddl_win(std::filesystem::path const& target, std::string_view sddl_sv) -> bool {
         PSECURITY_DESCRIPTOR sd = nullptr;
-        auto sddl_w = utf8_to_wide(desktop::kWinTunHelperStageDirSddl);
+        auto sddl_w = utf8_to_wide(sddl_sv);
         if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl_w.c_str(), SDDL_REVISION_1, &sd, nullptr) || !sd) {
             return false;
         }
@@ -22,6 +22,10 @@ namespace {
         }
         ::LocalFree(sd);
         return ok;
+    }
+
+    inline auto apply_privileged_dacl(std::filesystem::path const& target) -> bool {
+        return apply_sddl_win(target, desktop::kWinTunHelperStageDirSddl);
     }
 
     inline auto is_reparse_point_win(std::filesystem::path const& p) -> bool {
@@ -74,8 +78,168 @@ namespace {
         return apply_privileged_dacl(dest);
     }
 
+    inline auto secure_wipe_and_delete_win(std::filesystem::path const& path) noexcept -> void {
+        if (is_reparse_point_win(path)) return;
+        HANDLE h = ::CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            LARGE_INTEGER sz{};
+            if (::GetFileSizeEx(h, &sz) && sz.QuadPart > 0 && sz.QuadPart <= 8 * 1024 * 1024) {
+                std::array<char, 4096> zeros{};
+                std::size_t rem = static_cast<std::size_t>(sz.QuadPart);
+                while (rem > 0) {
+                    DWORD chunk = static_cast<DWORD>(std::min(rem, zeros.size()));
+                    DWORD written = 0;
+                    if (!::WriteFile(h, zeros.data(), chunk, &written, nullptr) || written == 0) break;
+                    rem -= written;
+                }
+                (void)::FlushFileBuffers(h);
+            }
+            ::CloseHandle(h);
+        }
+        (void)::DeleteFileW(path.c_str());
+    }
+
+    inline auto wipe_win_runtime_dir(std::filesystem::path const& stage_dir) noexcept -> void {
+        auto const rt_dir = stage_dir / L"runtime";
+        if (is_reparse_point_win(rt_dir)) return;
+        std::error_code ec;
+        if (!std::filesystem::is_directory(rt_dir, ec) || ec) return;
+        for (auto const& ent : std::filesystem::directory_iterator(rt_dir, ec)) {
+            if (ec) break;
+            secure_wipe_and_delete_win(ent.path());
+        }
+    }
+
+    inline auto verify_win_file_owner_sid(HANDLE h, std::string_view expected_sid_utf8) -> bool {
+        PSID expected_sid = nullptr;
+        auto sid_w = utf8_to_wide(expected_sid_utf8);
+        if (!::ConvertStringSidToSidW(sid_w.c_str(), &expected_sid) || !expected_sid) return false;
+        PSID file_owner = nullptr;
+        PSECURITY_DESCRIPTOR sd = nullptr;
+        bool ok = false;
+        if (::GetSecurityInfo(h, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &file_owner, nullptr, nullptr, nullptr, &sd) == ERROR_SUCCESS) {
+            ok = file_owner != nullptr && ::IsValidSid(file_owner) && ::EqualSid(file_owner, expected_sid) != FALSE;
+        }
+        if (sd) ::LocalFree(sd);
+        ::LocalFree(expected_sid);
+        return ok;
+    }
+
+    inline auto read_owner_file_win(
+        std::filesystem::path const& path, std::string_view owner_sid, std::size_t max_bytes)
+        -> std::expected<std::string, std::string> {
+        if (is_reparse_point_win(path)) return std::unexpected("reparse point rejected");
+        HANDLE h = ::CreateFileW(path.c_str(), GENERIC_READ | READ_CONTROL, FILE_SHARE_READ,
+            nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return std::unexpected("failed to open owner file");
+        BY_HANDLE_FILE_INFORMATION fi{};
+        if (!::GetFileInformationByHandle(h, &fi) ||
+            (fi.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 ||
+            !verify_win_file_owner_sid(h, owner_sid)) {
+            ::CloseHandle(h);
+            return std::unexpected("file failed owner SID verification");
+        }
+        LARGE_INTEGER sz{};
+        if (!::GetFileSizeEx(h, &sz) || sz.QuadPart < 0 || static_cast<std::size_t>(sz.QuadPart) > max_bytes) {
+            ::CloseHandle(h);
+            return std::unexpected("file exceeds maximum allowed size");
+        }
+        std::string out;
+        out.reserve(static_cast<std::size_t>(sz.QuadPart));
+        std::array<char, 8192> buf{};
+        for (;;) {
+            DWORD n = 0;
+            if (!::ReadFile(h, buf.data(), static_cast<DWORD>(buf.size()), &n, nullptr)) {
+                ::CloseHandle(h);
+                return std::unexpected("failed to read file");
+            }
+            if (n == 0) break;
+            if (out.size() + n > max_bytes) {
+                ::CloseHandle(h);
+                return std::unexpected("file grew beyond maximum allowed size");
+            }
+            out.append(buf.data(), n);
+        }
+        ::CloseHandle(h);
+        return out;
+    }
+
+    inline auto write_system_private_file_win(std::filesystem::path const& dest, std::string_view content) -> bool {
+        if (is_reparse_point_win(dest)) return false;
+        PSECURITY_DESCRIPTOR sd = nullptr;
+        auto sddl_w = utf8_to_wide(desktop::kWinTunHelperRuntimeDirSddl);
+        if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl_w.c_str(), SDDL_REVISION_1, &sd, nullptr) || !sd) {
+            return false;
+        }
+        SECURITY_ATTRIBUTES sa{sizeof(sa), sd, FALSE};
+        HANDLE h = ::CreateFileW(dest.c_str(), GENERIC_WRITE, 0, &sa, CREATE_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        ::LocalFree(sd);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        std::size_t off = 0;
+        bool ok = true;
+        while (off < content.size()) {
+            DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(content.size() - off, 65536));
+            DWORD written = 0;
+            if (!::WriteFile(h, content.data() + off, chunk, &written, nullptr) || written == 0) { ok = false; break; }
+            off += written;
+        }
+        if (ok) ok = ::FlushFileBuffers(h) != FALSE;
+        ::CloseHandle(h);
+        if (!ok || !apply_sddl_win(dest, desktop::kWinTunHelperRuntimeDirSddl)) {
+            secure_wipe_and_delete_win(dest);
+            return false;
+        }
+        return true;
+    }
+
+    inline auto stage_win_runtime_config(desktop::TunHelperPinnedConfig const& cfg)
+        -> std::expected<std::filesystem::path, std::string> {
+        auto const stage_dir = resolve_win_stage_dir();
+        auto const rt_dir = stage_dir / L"runtime";
+        std::error_code ec;
+        if (is_reparse_point_win(stage_dir) || is_reparse_point_win(rt_dir)) {
+            return std::unexpected("runtime staging directory is a reparse point");
+        }
+        std::filesystem::create_directories(rt_dir, ec);
+        if (ec || is_reparse_point_win(rt_dir) || !apply_sddl_win(rt_dir, desktop::kWinTunHelperRuntimeDirSddl)) {
+            return std::unexpected("failed to prepare SYSTEM-only runtime staging directory");
+        }
+        wipe_win_runtime_dir(stage_dir);
+
+        auto kdl = read_owner_file_win(std::filesystem::path(utf8_to_wide(cfg.config)), cfg.owner, 4 * 1024 * 1024);
+        if (!kdl) return std::unexpected("failed to read pinned config.kdl: " + kdl.error());
+
+        std::filesystem::path const secrets_root = cfg.workdir.empty()
+            ? std::filesystem::path{} : (std::filesystem::path(utf8_to_wide(cfg.workdir)) / L"secrets");
+        auto rewritten = desktop::rewrite_kdl_secret_paths(
+            *kdl, secrets_root,
+            [&](std::filesystem::path const& src, std::size_t idx) -> std::expected<std::string, std::string> {
+                auto bytes = read_owner_file_win(src, cfg.owner, 1024 * 1024);
+                if (!bytes) return std::unexpected("failed to stage secret file: " + bytes.error());
+                auto const dst = rt_dir / (L"secret-" + std::to_wstring(idx) + L".dat");
+                bool const ok = write_system_private_file_win(dst, *bytes);
+                if (!bytes->empty()) ::SecureZeroMemory(bytes->data(), bytes->size());
+                if (!ok) return std::unexpected("failed to write SYSTEM-owned staged secret");
+                return wide_to_utf8(dst.wstring());
+            });
+        if (!rewritten) {
+            wipe_win_runtime_dir(stage_dir);
+            return std::unexpected(rewritten.error());
+        }
+
+        auto const staged_cfg = rt_dir / L"config.kdl";
+        if (!write_system_private_file_win(staged_cfg, rewritten->rewritten_kdl)) {
+            wipe_win_runtime_dir(stage_dir);
+            return std::unexpected("failed to write SYSTEM-owned staged config.kdl");
+        }
+        return staged_cfg;
+    }
+
     inline auto cleanup_win_stage_dir(std::filesystem::path const& stage_dir) -> void {
         if (is_reparse_point_win(stage_dir)) return;
+        wipe_win_runtime_dir(stage_dir);
+        (void)::RemoveDirectoryW((stage_dir / L"runtime").c_str());
         for (wchar_t const* name : {L"nexus.exe", L"wintun.dll", L"nexus-tun-helper.exe"}) {
             auto p = stage_dir / name;
             if (!::DeleteFileW(p.c_str()) && ::GetLastError() != ERROR_FILE_NOT_FOUND) {

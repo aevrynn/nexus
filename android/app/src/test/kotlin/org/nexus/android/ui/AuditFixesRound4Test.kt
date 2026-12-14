@@ -1,6 +1,7 @@
 package org.nexus.android.ui
 
 import android.content.ContextWrapper
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -155,7 +156,7 @@ class AuditFixesRound4Test {
             val sub = SubscriptionItem(id = "sub_1", name = "TestSub", url = "http://127.0.0.1:${server.localPort}/sub")
             coord.workspaceStore.save(coord.workspaceStore.loadOrInit().copy(subscriptions = listOf(sub)))
 
-            val refreshDeferred = async { coord.refreshSubscription("sub_1", running = false) }
+            val refreshDeferred = async(Dispatchers.Default) { coord.refreshSubscription("sub_1", running = false) }
             assertTrue(requestArrived.await(3, TimeUnit.SECONDS))
 
             // Concurrent user edit while HTTP fetch is in flight

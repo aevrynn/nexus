@@ -10,6 +10,7 @@ import desktop.mini_json;
 import desktop.paths;
 import desktop.share_link;
 import desktop.telemetry_store;
+import desktop.tun_helper_protocol;
 import desktop.workspace_composer;
 import desktop.workspace_models;
 import desktop.workspace_store;
@@ -303,12 +304,66 @@ namespace {
 
         std::filesystem::remove_all(dir, ec);
     }
+
+    auto test_elevated_kdl_secret_path_rewriting() -> void {
+        auto dir = make_temp_dir("elevated-kdl-secrets");
+        auto secrets = dir / "secrets";
+        auto sub = secrets / "ovpn-1";
+        auto outside = dir / "outside.secret";
+        std::error_code ec;
+        std::filesystem::create_directories(sub, ec);
+        auto tok = secrets / "control-http.token";
+        auto key = sub / "tls.key";
+        expect(desktop::write_private_file_exclusive(tok, "BEARER-123"), "create bearer token");
+        expect(desktop::write_private_file_exclusive(key, "KEY-456"), "create nested secret");
+        expect(desktop::write_private_file_exclusive(outside, "OUTSIDE"), "create outside file");
+
+        std::string const kdl =
+            "// comment \"" + escape_kdl_path(tok) + "\"\n"
+            "/* block \"" + escape_kdl_path(key) + "\" */\n"
+            "control-api {\n"
+            "  bearer-token-file \"" + escape_kdl_path(tok) + "\"\n"
+            "}\n"
+            "outbound \"a\" { password-file \"" + escape_kdl_path(tok) + "\" key-file \"" + escape_kdl_path(key) + "\" }\n"
+            "outbound \"b\" { ca-file \"" + escape_kdl_path(outside) + "\" }\n";
+
+        std::vector<std::filesystem::path> staged_srcs;
+        auto res = desktop::rewrite_kdl_secret_paths(kdl, secrets,
+            [&](std::filesystem::path const& src, std::size_t idx) -> std::expected<std::string, std::string> {
+                staged_srcs.push_back(src);
+                return std::format("/root-rt/secret-{}.dat", idx);
+            });
+        expect(res.has_value(), "rewrite_kdl_secret_paths succeeds");
+        expect(res->staged_files == 2 && staged_srcs.size() == 2, "deduplicates repeated secret path and stages only 2 unique files");
+        expect(res->rewritten_kdl.contains("bearer-token-file \"/root-rt/secret-0.dat\""), "bearer path rewritten");
+        expect(res->rewritten_kdl.contains("password-file \"/root-rt/secret-0.dat\""), "duplicate secret reuses staged-0");
+        expect(res->rewritten_kdl.contains("key-file \"/root-rt/secret-1.dat\""), "nested secret rewritten");
+        expect(res->rewritten_kdl.contains("ca-file \"" + escape_kdl_path(outside) + "\""), "outside file left untouched");
+        expect(res->rewritten_kdl.contains("// comment \"" + escape_kdl_path(tok) + "\""), "line comment left untouched");
+
+#ifndef _WIN32
+        auto link_path = secrets / "evil-link.secret";
+        std::filesystem::create_symlink(outside, link_path, ec);
+        expect(!ec, "create symlink inside secrets dir");
+        std::string const evil_kdl = "outbound \"x\" { key-file \"" + escape_kdl_path(link_path) + "\" }\n";
+        auto bad = desktop::rewrite_kdl_secret_paths(evil_kdl, secrets,
+            [](std::filesystem::path const&, std::size_t) -> std::expected<std::string, std::string> { return "/bad"; });
+        expect(!bad.has_value(), "symlink inside secrets dir must be rejected");
+#endif
+
+        auto bad_unclosed = desktop::rewrite_kdl_secret_paths("outbound \"unterminated", secrets,
+            [](std::filesystem::path const&, std::size_t) -> std::expected<std::string, std::string> { return "/bad"; });
+        expect(!bad_unclosed.has_value(), "unterminated string literal must be rejected");
+
+        std::filesystem::remove_all(dir, ec);
+    }
 }
 
 auto main() -> int {
     try {
         test_post_commit_ownership_transfer_and_exception_safety();
         test_scan_failure_aborts_cleanup_without_deleting();
+        test_elevated_kdl_secret_path_rewriting();
         std::println("nexus-desktop-r3-c2-staging-tests: ALL PASSED");
         return 0;
     } catch (std::exception const& e) {
