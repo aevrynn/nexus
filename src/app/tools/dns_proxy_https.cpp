@@ -1,4 +1,4 @@
-module cli.dns_proxy_https;
+module cli.dns_transports;
 import std;
 import proxy.v4;
 import cli.dns_proxy_stream;

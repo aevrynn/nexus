@@ -1,6 +1,5 @@
-module cli.dns_https3;
+module cli.dns_transports;
 import std;
-import cli.dns_proxy_quic;
 import dns.corosio_query;
 import dns.doh3_pool;
 import dns.quic_query;

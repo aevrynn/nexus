@@ -1,4 +1,4 @@
-module cli.dns_proxy_quic;
+module cli.dns_transports;
 import std;
 import proxy.v4;
 import dns.corosio_query;

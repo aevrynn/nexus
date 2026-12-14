@@ -4,6 +4,7 @@ import config;
 import dns.corosio_query;
 import dns.input_budget;
 import dns.message;
+import dns.quic_query;
 import functional;
 import platform.ip_address;
 import platform.socket_options;
@@ -30,6 +31,18 @@ namespace cli {
     auto bind_mdns_ipv4_interface(std::uintptr_t native_socket, std::string const& iface) noexcept -> bool;
     auto prepare_proxy_plain_dns(bool tcp,std::size_t outbound,dns::detail::TransportSnapshotRef,
         std::weak_ptr<relay::SharedOutbounds const> outbounds = {},bool require_outbounds = false)
+        -> std::expected<dns::detail::ProtectedQuery,std::string>;
+    auto prepare_proxy_https(std::string_view server_name,std::string_view ca_file,std::string_view path,
+        std::size_t outbound,dns::detail::TransportSnapshotRef)
+        -> std::expected<dns::detail::ProtectedQuery,std::string>;
+    auto make_proxy_quic_datagram(std::size_t outbound,dns::detail::TransportSnapshotRef)
+        -> dns::QuicDnsDatagramFactory;
+    auto prepare_proxy_quic(std::string_view server_name,std::string_view ca_file,std::size_t outbound,
+        bool early_data,dns::detail::TransportSnapshotRef)
+        -> std::expected<dns::detail::ProtectedQuery,std::string>;
+    auto prepare_dns_https3(std::string_view server_name,std::string_view ca_file,std::string_view path,
+        platform::SocketBinding,std::optional<std::chrono::milliseconds>,std::optional<std::size_t> outbound,
+        dns::detail::TransportSnapshotRef)
         -> std::expected<dns::detail::ProtectedQuery,std::string>;
 
     namespace dhcp_binding_detail {

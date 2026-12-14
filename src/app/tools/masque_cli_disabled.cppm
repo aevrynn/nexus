@@ -1,10 +1,10 @@
-export module cli.masque_disabled;
+export module cli.masque_enabled;
 import std;
 import config;
 import relay;
 import cli.cert_reloader;
 import logging.cli;
-export namespace cli::masque_disabled {
+export namespace cli::masque_enabled {
     class Runtime {
     public:
         explicit Runtime(bool) noexcept {}

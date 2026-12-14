@@ -1,10 +1,10 @@
-export module cli.hy2_disabled;
+export module cli.hy2_enabled;
 import std;
 import config;
 import relay;
 import cli.cert_reloader;
 import logging.cli;
-export namespace cli::hy2_disabled {
+export namespace cli::hy2_enabled {
     class Runtime {
     public:
         auto resize(std::size_t) noexcept -> void {}

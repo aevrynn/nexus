@@ -22,10 +22,11 @@ export namespace cli::rule_fetch_detail {
         std::optional<PublishedValidator> validator;
         std::optional<WatchDependencies> dependencies;
         std::unique_ptr<http::NamedHttpClient> client;
-        int wake_fd = -1;
     };
 
-    auto wait_watch_interval(WatchState& watch, std::chrono::steady_clock::time_point next) -> void;
+    inline auto wait_watch_interval(WatchState& watch, std::chrono::steady_clock::time_point next) -> void {
+        wait_watch_interval_on(watch.client ? &watch.client->executor() : nullptr, next);
+    }
 
     inline auto query_file_identity(char const* path, bool follow) -> std::optional<FileIdentity> {
         if (!path || !path[0]) return std::nullopt;

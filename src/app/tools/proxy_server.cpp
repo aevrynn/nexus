@@ -1,36 +1,15 @@
 import cli.proxy_run;
 import cli.hy2_enabled;
-import cli.hy2_disabled;
 import cli.masque_enabled;
-import cli.masque_disabled;
 import cli.tuic_enabled;
-import cli.tuic_disabled;
 import cli.tun_enabled;
-namespace cli {
-#if defined(NEXUS_ENABLE_MASQUE) && !defined(NEXUS_CLIENT_ONLY)
-using SelectedMasqueRuntime=masque_enabled::Runtime;
-#else
-using SelectedMasqueRuntime=masque_disabled::Runtime;
-#endif
-#if defined(NEXUS_ENABLE_HY2) && !defined(NEXUS_CLIENT_ONLY)
-using SelectedHy2Runtime=hy2_enabled::Runtime;
-#else
-using SelectedHy2Runtime=hy2_disabled::Runtime;
-#endif
-#if defined(NEXUS_ENABLE_TUIC) && !defined(NEXUS_CLIENT_ONLY)
-using SelectedTuicRuntime=tuic_enabled::Runtime;
-#else
-using SelectedTuicRuntime=tuic_disabled::Runtime;
-#endif
-using SelectedTunRuntime=tun_enabled::Runtime;
-}
 import cli.udp;
 
-#ifndef MCPP_FEATURE_SS2022
 auto nexus_run(int argc, char** argv) -> int {
-    return nexus_run_proxy<cli::UdpRuntime,cli::SelectedHy2Runtime,cli::SelectedMasqueRuntime,cli::SelectedTuicRuntime,cli::SelectedTunRuntime>(argc,argv,true);
+    return nexus_run_proxy<cli::UdpRuntime, cli::hy2_enabled::Runtime, cli::masque_enabled::Runtime,
+                           cli::tuic_enabled::Runtime, cli::tun_enabled::Runtime>(argc, argv, true);
 }
 auto nexus_run_embedded(int argc, char** argv) -> int {
-    return nexus_run_proxy<cli::UdpRuntime,cli::SelectedHy2Runtime,cli::SelectedMasqueRuntime,cli::SelectedTuicRuntime,cli::SelectedTunRuntime>(argc,argv,false);
+    return nexus_run_proxy<cli::UdpRuntime, cli::hy2_enabled::Runtime, cli::masque_enabled::Runtime,
+                           cli::tuic_enabled::Runtime, cli::tun_enabled::Runtime>(argc, argv, false);
 }
-#endif

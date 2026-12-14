@@ -133,7 +133,7 @@ static auto fetch_once(int argc,char** argv,WatchState* watch=nullptr) -> int {
         std::stop_source stop;
         context.restart();
         result=std::unexpected("HTTPS operation did not complete");
-        WatchSignalArm sig_arm(context, stop, watch ? watch->wake_fd : -1, watch != nullptr);
+        WatchSignalArm sig_arm(context, stop, watch != nullptr);
         capy::run_async(context.get_executor(),stop.get_token(),[&](auto value) noexcept {
             if (value) result=fetch::Response{*value,std::move(data)};
             else result=std::unexpected(std::move(value.error()));
@@ -291,7 +291,6 @@ auto nexus_rule_watch(int argc,char** argv) -> int {
     Signals signals;
     if(!signals.installed()) {std::cerr << "cannot install rule watch signal handlers\n";return 1;}
     WatchState watch;
-    watch.wake_fd = signals.wake_fd();
     while(!interrupted) {
         if(fetch_once(argc-1,argv+1,&watch)==2)return 2;
         wait_watch_interval(watch, Clock::now()+std::chrono::milliseconds(ms));

@@ -1,11 +1,11 @@
-export module cli.tuic_disabled;
+export module cli.tuic_enabled;
 import std;
 import config;
 import relay;
 import cli.cert_reloader;
 import logging.cli;
 
-export namespace cli::tuic_disabled {
+export namespace cli::tuic_enabled {
     class Runtime {
     public:
         auto resize(std::size_t) noexcept -> void {}

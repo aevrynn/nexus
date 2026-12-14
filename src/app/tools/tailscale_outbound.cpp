@@ -220,6 +220,34 @@ namespace cli::tailscale_outbound {
         if (slot) { slot->publish(std::move(h)); published = true; }
     }
 
+    struct ScopedRegistryStaging::StagingState {
+        tailscale_endpoint::EndpointRegistry::ScopedStaging staging;
+    };
+    ScopedRegistryStaging::ScopedRegistryStaging() : state_(std::make_unique<StagingState>()) {}
+    ScopedRegistryStaging::~ScopedRegistryStaging() = default;
+    auto ScopedRegistryStaging::prepare_commit() -> std::expected<void, std::string> {
+        return state_->staging.prepare_commit();
+    }
+    auto ScopedRegistryStaging::commit_prepared() noexcept -> void { state_->staging.commit_prepared(); }
+    auto ScopedRegistryStaging::commit() -> void { state_->staging.commit(); }
+
+    namespace {
+        inline auto bypass_depth_guard() noexcept -> std::optional<tailscale_endpoint::EndpointRegistry::ScopedBypass>& {
+            static thread_local std::optional<tailscale_endpoint::EndpointRegistry::ScopedBypass> guard;
+            return guard;
+        }
+        inline auto bypass_refcount() noexcept -> std::size_t& {
+            static thread_local std::size_t depth = 0;
+            return depth;
+        }
+    }
+    ScopedRegistryBypass::ScopedRegistryBypass() noexcept {
+        if (bypass_refcount()++ == 0) bypass_depth_guard().emplace();
+    }
+    ScopedRegistryBypass::~ScopedRegistryBypass() {
+        if (bypass_refcount() > 0 && --bypass_refcount() == 0) bypass_depth_guard().reset();
+    }
+
     auto prepare_one(relay::Server& server, config::TailscaleEndpoint const& cfg, std::string_view tag,
                      config::DnsRouting const* dns, std::uint64_t config_generation) -> std::expected<void, std::string> {
         if (cfg.l3.system)
