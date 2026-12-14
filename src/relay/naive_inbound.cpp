@@ -105,9 +105,8 @@ namespace relay::naive_in_detail {
             }
             Session child(context);
             child.quota = std::move(lease);
-            child.auth_user = *matched_user;
             init_naive_child(child, parent, until);
-            if (!child.admit_principal_child(parent)) {
+            if (!child.admit_principal(*matched_user, PrincipalResource::stream)) {
                 (void)co_await stream.respond_decoy(profile.fallback_status, until);
                 co_return;
             }

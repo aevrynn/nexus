@@ -62,9 +62,11 @@ namespace relay::http_modern_detail {
             if (parent.quota && !lease) { co_await fail_status("503"); co_return; }
             Session child(context);
             child.quota = std::move(lease);
-            if (authed_user) child.auth_user = *authed_user;
             naive_in_detail::init_naive_child(child, parent, until);
-            if (!child.admit_principal_child(parent)) { co_await fail_status("403"); co_return; }
+            bool admitted = authed_user
+                ? child.admit_principal(*authed_user, PrincipalResource::stream)
+                : child.admit_principal_child(parent);
+            if (!admitted) { co_await fail_status("403"); co_return; }
             child.begin_traffic(is_connect ? TrafficProtocol::http_connect : TrafficProtocol::http_forward, dst->port);
             auto code = co_await naive_in_detail::dial_naive_target(child, context, policy, *dst, stream);
             if (code != 0 || child.closed) { co_await fail_status(code == 2 ? "403" : "502"); co_return; }

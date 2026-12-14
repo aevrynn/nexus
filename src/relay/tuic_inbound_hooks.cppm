@@ -125,14 +125,15 @@ export namespace relay::tuic_detail {
         bool stopping = false;
 
         auto ensure_slot(std::size_t slot) noexcept -> bool {
-            if (slot < active_tasks.size()) return true;
+            if (slot < active_tasks.size() && slot < principals.size() && slot < session_stops.size()) return true;
             try {
-                auto const old_n = active_tasks.size();
                 auto const new_n = slot + 1;
-                active_tasks.resize(new_n, 0);
-                principals.resize(new_n);
+                active_tasks.reserve(new_n);
+                principals.reserve(new_n);
                 session_stops.reserve(new_n);
-                for (std::size_t i = old_n; i < new_n; ++i) session_stops.emplace_back(std::nostopstate);
+                if (active_tasks.size() < new_n) active_tasks.resize(new_n, 0);
+                if (principals.size() < new_n) principals.resize(new_n);
+                while (session_stops.size() < new_n) session_stops.emplace_back(std::nostopstate);
                 return true;
             } catch (...) {
                 return false;

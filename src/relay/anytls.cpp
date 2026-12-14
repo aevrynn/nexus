@@ -252,7 +252,9 @@ namespace relay {
                 }
                 return start(address,deadline);
             }
+            static auto fail_connect() -> capy::task<TunnelConnectResult> { co_return TunnelConnectResult::failed; }
             auto connect_domain(std::string_view domain,std::uint16_t port,Clock::time_point deadline) {
+                if (domain.empty() || domain.size() > 255) return fail_connect();
                 a::Address address{net::ProxyAddressFamily::domain,{},static_cast<std::uint8_t>(domain.size()),port};
                 std::ranges::copy(domain,address.bytes.begin());
                 return start(address,deadline);

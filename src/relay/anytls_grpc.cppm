@@ -243,7 +243,9 @@ namespace relay::anytls_grpc {
             else { addr.family = net::ProxyAddressFamily::ipv6; addr.length = 16; std::ranges::copy(ep.address().to_v6().to_bytes(), addr.bytes.begin()); }
             return start(addr, dl);
         }
+        static auto fail_connect() -> capy::task<TunnelConnectResult> { co_return TunnelConnectResult::failed; }
         auto connect_domain(std::string_view dom, std::uint16_t port, Clock::time_point dl) {
+            if (dom.empty() || dom.size() > 255) return fail_connect();
             a::Address addr{net::ProxyAddressFamily::domain, {}, static_cast<std::uint8_t>(dom.size()), port};
             std::ranges::copy(dom, addr.bytes.begin());
             return start(addr, dl);

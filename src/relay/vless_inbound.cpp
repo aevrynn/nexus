@@ -217,6 +217,7 @@ namespace relay {
             }
             auto request=std::get_if<vless::TcpRequest>(&*header);
             if (request->command==vless::TargetCommand::udp) {
+                if (session.ordered_tcp && !session.ordered_tcp->udp) { fail(); co_return; }
                 if (vision) co_await serve_udp(session,context,policy,*vision_incoming,*request,limit);
                 else co_await serve_udp(session,context,policy,*incoming,*request,limit);
                 fail(); co_return;

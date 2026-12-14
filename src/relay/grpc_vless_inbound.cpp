@@ -139,7 +139,7 @@ namespace relay {
                 if (!co_await incoming.complete_dial(true,limit) || session.closed) co_return failure();
                 session.relaying=true;session.touched=Clock::now();
                 MuxStream stream{session,incoming};MuxResolver resolver{session,context};auto source=source_endpoint(session,policy);
-                MuxServer mux(stream,resolver,policy,256,65535,source ? &*source : nullptr,session.auth_user,
+                MuxServer mux(stream,resolver,policy,0,65535,source ? &*source : nullptr,session.auth_user,
                     session.direct_tcp_options ? &session.direct_tcp_options->binding : nullptr,vless_mux::FlowAccounting(session));
                 (void)co_await capy::when_all(vless_mux::read(session,mux),vless_mux::poll(session,mux),vless_mux::timeout(session,mux,resolver));
                 co_return failure();

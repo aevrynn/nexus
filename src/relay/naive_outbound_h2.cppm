@@ -1,5 +1,6 @@
 module relay:naive_outbound_h2;
 import std;
+import crypto;
 import naive.h2_connect;
 import net.connection_pool;
 import net.operation_token;
@@ -230,12 +231,20 @@ namespace relay::naive_out_detail {
             if (!app) co_return TunnelConnectResult::failed;
             h1_stream_ = std::make_unique<TlsByteStream>(*app);
             std::string req = "CONNECT ";
+            struct CleanseReq {
+                std::string& s;
+                ~CleanseReq() noexcept {
+                    if (!s.empty()) crypto::cleanse(std::span<std::uint8_t>(reinterpret_cast<std::uint8_t*>(s.data()), s.size()));
+                }
+            } cleanse_req{req};
             req.append(authority).append(" HTTP/1.1\r\nHost: ").append(authority).append("\r\n");
             if (!profile_.auth_header.empty()) req.append("Proxy-Authorization: ").append(profile_.auth_header).append("\r\n");
             for (auto const& [k, v] : profile_.extra_headers) req.append(k).append(": ").append(v).append("\r\n");
             req += "Proxy-Connection: keep-alive\r\n\r\n";
             if (!co_await h1_stream_->send({reinterpret_cast<std::uint8_t const*>(req.data()), req.size()}, deadline))
                 co_return TunnelConnectResult::failed;
+            crypto::cleanse(std::span<std::uint8_t>(reinterpret_cast<std::uint8_t*>(req.data()), req.size()));
+            req.clear();
             std::string buf;
             std::array<std::uint8_t, 1024> chunk{};
             while (buf.size() < 8192) {

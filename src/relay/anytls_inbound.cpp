@@ -335,7 +335,7 @@ namespace relay {
                 pool.changed.clear();
                 if (pool.active == 0) break;
                 auto [err] = co_await pool.changed.wait();
-                if (err) break;
+                if (err && pool.active > 0) co_await capy::yield_to_executor();
             }
             if (err_ptr) std::rethrow_exception(err_ptr);
         }
@@ -346,12 +346,19 @@ namespace relay {
         auto serve_anytls_grpc_rpc(Session& parent, corosio::io_context& context, rules::RouteProgram const& policy,
             Profile const& profile, GrpcChannel& channel, grpc::RpcTicket ticket) -> capy::task<> {
             GrpcChannel::Stream rpc(channel, ticket);
-            transport_detail::GrpcByteStream<GrpcChannel::Stream> adapted{rpc, &parent};
-            auto erased = ErasedLowerStream::from(adapted);
             try {
-                co_await serve_anytls_lower(
-                    parent, context, policy, profile, erased,
-                    Clock::now() + std::chrono::seconds(10), false, 0);
+                auto lease = parent.quota ? parent.quota->try_acquire() : std::nullopt;
+                if (parent.quota && !lease) { rpc.cancel({grpc::Error::canceled}); co_return; }
+                auto const until = Clock::now() + std::chrono::seconds(10);
+                Session rpc_session(context);
+                rpc_session.quota = std::move(lease);
+                init_multiplexed_child(rpc_session, parent, until);
+                struct Close { Session& s; ~Close() { s.close(); } } close{rpc_session};
+                std::stop_callback stop_parent(parent.stop.get_token(), [&]() noexcept { rpc_session.close(); rpc.cancel(); });
+                std::stop_callback stop_rpc(rpc_session.stop.get_token(), [&]() noexcept { rpc.cancel(); });
+                transport_detail::GrpcByteStream<GrpcChannel::Stream> adapted{rpc, &parent};
+                auto erased = ErasedLowerStream::from(adapted);
+                co_await serve_anytls_lower(rpc_session, context, policy, profile, erased, until, false, 0);
             } catch (std::bad_alloc const&) {
                 rpc.cancel({grpc::Error::allocation});
             } catch (...) {

@@ -190,7 +190,7 @@ namespace relay {
     }
 
     auto Session::admit_principal(std::string_view user,PrincipalResource resource) noexcept -> bool {
-        auth_user=user;
+        if (!auth_user || std::string_view(*auth_user)!=user) auth_user=user;
         if (!principal_policy) return true;
         principal=principal_policy->find(user);
         if (!principal) return true;
@@ -199,6 +199,9 @@ namespace relay {
     }
 
     auto Session::admit_principal_child(Session const& parent) noexcept -> bool {
+        if (!parent.principal && !parent.auth_user && auth_user && !auth_user->empty()) {
+            return admit_principal(*auth_user,PrincipalResource::stream);
+        }
         auth_user=parent.auth_user;
         principal=parent.principal;
         if (!principal) return true;

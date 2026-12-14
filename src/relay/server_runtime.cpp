@@ -312,6 +312,9 @@ namespace relay {
 #ifdef NEXUS_ENABLE_NAIVE
             && modern_h3_drained()
 #endif
+#ifdef NEXUS_ENABLE_XHTTP_VLESS
+            && xhttp3_drained()
+#endif
         ) drain_complete.store(true, std::memory_order_release);
     }
 

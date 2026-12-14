@@ -75,7 +75,7 @@ namespace relay::naive_in_detail {
             co_return capy::results<>{};
         };
         auto dn = [&]() -> capy::task<capy::results<>> {
-            std::array<std::uint8_t, 2048> buf{};
+            std::array<std::uint8_t, 65536> buf{};
             while (!child.closed && !parent.closed) {
                 corosio::endpoint from;
                 auto [ec, n] = co_await udp.recv_from(capy::mutable_buffer(buf.data(), buf.size()), from);
@@ -158,11 +158,17 @@ namespace relay::naive_in_detail {
                     span = span.subspan(step.consumed);
                     if (step.status == net::DatagramStatus::accepted) {
                         if (auto dg = dec.packet()) {
-                            if (!h.send_datagram(dg->payload)) break;
+                            if (!h.send_datagram(dg->payload)) {
+                                child.close();
+                                co_return capy::results<>{};
+                            }
                             child.count_traffic(false, dg->payload.size(), true);
                         }
                         (void)dec.consume();
-                    } else if (step.status != net::DatagramStatus::incomplete) break;
+                    } else if (step.status != net::DatagramStatus::incomplete) {
+                        child.close();
+                        co_return capy::results<>{};
+                    }
                 }
                 child.touched = parent.touched = Clock::now();
             }
@@ -182,9 +188,11 @@ namespace relay::naive_in_detail {
         if (parent.quota && !lease) { co_await send_h3_status(h, "503", {}, until); co_return; }
         Session child(context);
         child.quota = std::move(lease);
-        if (auth_user) child.auth_user = *auth_user;
         init_naive_child(child, parent, until);
-        if (!child.admit_principal_child(parent)) { co_await send_h3_status(h, "403", {}, until); co_return; }
+        bool admitted = auth_user
+            ? child.admit_principal(*auth_user, PrincipalResource::stream)
+            : child.admit_principal_child(parent);
+        if (!admitted) { co_await send_h3_status(h, "403", {}, until); co_return; }
         child.begin_traffic(TrafficProtocol::http3_udp, target->port);
         child.select_traffic_path(ConnectPath::datagrams);
         auto const& policy = parent.route_snapshot ? parent.route_snapshot->matcher : server.routing_policy();

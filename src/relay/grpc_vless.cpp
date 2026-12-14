@@ -1,5 +1,6 @@
 module relay;
 import std;
+import crypto;
 import proxy.v4;
 import config;
 import tls.fingerprint;
@@ -141,7 +142,9 @@ namespace relay {
         if (exchange != TlsKeyExchange::x25519 && exchange != TlsKeyExchange::x25519_mlkem768 && exchange != TlsKeyExchange::x25519_mlkem768_only)
             return std::unexpected("invalid TLS key exchange");
         auto secret = rulefile::read_password_file(uuid); if (!secret) return std::unexpected("UUID file: " + secret.error());
-        auto user = vless::parse_user_id(*secret); std::fill(secret->begin(), secret->end(), '\0'); if (!user) return std::unexpected("invalid UUID");
+        auto user = vless::parse_user_id(*secret);
+        crypto::cleanse(std::span<std::uint8_t>(reinterpret_cast<std::uint8_t*>(secret->data()), secret->size()));
+        if (!user) return std::unexpected("invalid UUID");
         constexpr std::array<std::string_view, 1> alpn{"h2"};
         auto tls = tls::ClientProfile::load(server_name, ca, exchange == TlsKeyExchange::x25519 ? 0x001d : 0x11ec, exchange == TlsKeyExchange::x25519_mlkem768_only, alpn);
         if (!tls) return std::unexpected(tls.error());

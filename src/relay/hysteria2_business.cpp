@@ -136,8 +136,8 @@ namespace relay {
                 auto* ptr=slot.get();slots[handle.slot]=std::move(slot);
                 capy::run_async(parent.server.executor_context().get_executor(),
                     [ptr]() noexcept {ptr->active=false;if(ptr->owner.parent.listener)ptr->owner.parent.listener->wake();},
-                    [ptr](std::exception_ptr error) noexcept {if(!ptr->owner.failure)ptr->owner.failure=std::move(error);ptr->stop();ptr->active=false;if(ptr->owner.parent.listener)ptr->owner.parent.listener->wake();})(run(*ptr));return true;
-            }catch(...){if(!failure)failure=std::current_exception();slots[handle.slot].reset();return false;}
+                    [ptr](std::exception_ptr) noexcept {ptr->stop();ptr->active=false;if(ptr->owner.parent.listener)ptr->owner.parent.listener->wake();})(run(*ptr));return true;
+            }catch(...){if(handle.slot<slots.size())slots[handle.slot].reset();return false;}
         }
         static auto run(Slot& slot)->capy::task<> {
             try {
@@ -148,8 +148,8 @@ namespace relay {
                     return net::stream_datagrams::tunnel_download(state,index);
                 }));
             auto [error]=co_await capy::when_all(std::move(tasks));
-            if(error && !slot.session.closed && !slot.owner.error)slot.owner.error=error;
-            }catch(...){if(!slot.owner.failure)slot.owner.failure=std::current_exception();slot.stop();}
+            if(error && !slot.session.closed)slot.stop();
+            }catch(...){slot.stop();}
 
         }
         auto input(std::span<std::uint8_t const> bytes) noexcept -> int {
@@ -202,9 +202,12 @@ namespace relay {
     Hysteria2Business::Hysteria2Business(Server& s,std::span<h::Password const> p,std::span<std::string const> n,config::Hysteria2Masquerade m):server(s),passwords(p),password_index(p),names(n),masquerade(std::move(m)){}
     Hysteria2Business::~Hysteria2Business()=default;
     auto Hysteria2Business::opened(quic::SessionHandle owner,io::endpoint const& peer,ConnectionState& connection)->void {
-        if (owner.slot >= peers.size()) {
-            peers.resize(owner.slot + 1);
-            udp.resize(peers.size());
+        if (owner.slot >= peers.size() || owner.slot >= udp.size()) {
+            auto const n = std::max<std::size_t>({static_cast<std::size_t>(owner.slot) + 1, peers.size(), udp.size()});
+            peers.reserve(n);
+            udp.reserve(n);
+            peers.resize(n);
+            udp.resize(n);
         }
         auto& state=peers[owner.slot];state={owner,&connection};
         if (!udp_enabled) return;
@@ -225,12 +228,12 @@ namespace relay {
     }
     auto Hysteria2Business::authenticated(quic::SessionHandle owner,std::size_t user) noexcept ->void {if(owner.slot<peers.size()){auto& state=peers[owner.slot];if(state.owner==owner){state.user=user;state.authenticated=true;}}}
     auto Hysteria2Business::datagram(quic::SessionHandle owner,std::span<std::uint8_t const> bytes) noexcept ->int {
-        if(owner.slot>=peers.size())return ngtcp2::err_callback_failure;
+        if(owner.slot>=peers.size() || owner.slot>=udp.size())return ngtcp2::err_callback_failure;
         auto& state=peers[owner.slot];if(!udp_enabled || state.owner!=owner || !state.authenticated || !state.connection)return ngtcp2::err_callback_failure;
         if(!udp[owner.slot])try{udp[owner.slot]=std::make_unique<UdpOwner>(*this,owner,*state.connection,state.source,state.user);}
-        catch(std::bad_alloc const&){if(!udp_exception)udp_exception=std::current_exception();udp_failed=true;udp_error=ngtcp2::err_nomem;return udp_error;}
-        catch(...){if(!udp_exception)udp_exception=std::current_exception();udp_failed=true;udp_error=ngtcp2::err_callback_failure;return udp_error;}
-        auto code=udp[owner.slot]->input(bytes);if(code && !udp_error)udp_error=code;return code;
+        catch(std::bad_alloc const&){return ngtcp2::err_nomem;}
+        catch(...){return ngtcp2::err_callback_failure;}
+        return udp[owner.slot]->input(bytes);
     }
     auto Hysteria2Business::datagram_output(quic::SessionHandle owner) noexcept ->std::optional<h::UdpWriteView> {return owner.slot<udp.size() && udp[owner.slot]?udp[owner.slot]->outgoing.pending():std::nullopt;}
     auto Hysteria2Business::datagram_accepted(quic::SessionHandle owner) noexcept ->void {if(owner.slot<udp.size() && udp[owner.slot]){(void)udp[owner.slot]->outgoing.accepted();udp[owner.slot]->outgoing_changed.set();}}
@@ -241,9 +244,8 @@ namespace relay {
         }
     }
     auto Hysteria2Business::datagram_rejected(quic::SessionHandle owner) noexcept ->void {if(owner.slot<udp.size() && udp[owner.slot]){udp[owner.slot]->outgoing.cancel();udp[owner.slot]->outgoing_changed.set();}}
-    auto Hysteria2Business::udp_failure() const noexcept ->bool {for(auto const& owner:udp)if(owner && (owner->failure || owner->error))return true;return udp_failed || udp_error!=0;}
+    auto Hysteria2Business::udp_failure() const noexcept ->bool {return udp_failed || udp_error!=0;}
     auto Hysteria2Business::stopping(quic::SessionHandle owner) noexcept ->void {if(owner.slot<udp.size() && udp[owner.slot])udp[owner.slot]->stop();}
     auto Hysteria2Business::drained(quic::SessionHandle owner) const noexcept ->bool {return owner.slot>=udp.size() || !udp[owner.slot] || udp[owner.slot]->drained();}
-    auto Hysteria2Business::closed(quic::SessionHandle owner,std::optional<int>) noexcept ->void {if(owner.slot<udp.size() && udp[owner.slot]){if(!udp[owner.slot]->drained())std::terminate();if(!udp_exception && udp[owner.slot]->failure)udp_exception=udp[owner.slot]->failure;
-        if(!udp_system && udp[owner.slot]->error)udp_system=udp[owner.slot]->error;udp_failed|=bool(udp_exception)||bool(udp_system);udp[owner.slot].reset();}if(owner.slot<peers.size())peers[owner.slot]={};}
+    auto Hysteria2Business::closed(quic::SessionHandle owner,std::optional<int>) noexcept ->void {if(owner.slot<udp.size() && udp[owner.slot]){if(!udp[owner.slot]->drained())std::terminate();udp[owner.slot].reset();}if(owner.slot<peers.size())peers[owner.slot]={};}
 }

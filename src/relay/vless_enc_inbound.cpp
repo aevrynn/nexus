@@ -184,7 +184,7 @@ namespace relay {
                 EncMuxStream<Incoming> stream{session, &incoming};
                 EncMuxResolver resolver{session, context};
                 auto source = source_endpoint(session, policy);
-                vless_mux::Server<EncMuxStream<Incoming>, EncMuxResolver> mux(stream, resolver, policy, 256, 65535, source ? &*source : nullptr, session.auth_user,
+                vless_mux::Server<EncMuxStream<Incoming>, EncMuxResolver> mux(stream, resolver, policy, 0, 65535, source ? &*source : nullptr, session.auth_user,
                     session.direct_tcp_options ? &session.direct_tcp_options->binding : nullptr, vless_mux::FlowAccounting(session));
                 try { (void)co_await capy::when_all(vless_mux::read(session, mux), vless_mux::poll(session, mux), vless_mux::timeout(session, mux, resolver)); }
                 catch (...) { mux.cancel(); }

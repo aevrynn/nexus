@@ -120,7 +120,7 @@ namespace relay::naive_in_detail {
     template<class Profile, class H1Handler, class H2Handler>
     auto serve_tls_h2_inbound(Session& session, corosio::io_context& context, rules::RouteProgram const& policy,
                               Profile const& profile, bool allow_h2,
-                              H1Handler&& on_h1, H2Handler&& on_h2) -> capy::task<> {
+                              H1Handler on_h1, H2Handler on_h2) -> capy::task<> {
         struct Done { Session& s; ~Done() { s.close(); s.done = true; } } done{session};
         auto ms = [](Clock::time_point t) {
             return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(t.time_since_epoch()).count());

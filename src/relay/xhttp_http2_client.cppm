@@ -22,6 +22,7 @@ namespace relay::vless_xhttp {
         std::optional<Channel> channel_;
         std::vector<http2::StreamTicket> retired_{};
         capy::async_event ready_;
+        std::shared_ptr<std::atomic<std::size_t>> tasks_;
         bool connecting_ = true, stopped_ = false;
         std::uint16_t last_status_ = 0;
 
@@ -39,6 +40,9 @@ namespace relay::vless_xhttp {
         Http2Carrier(Session& session, corosio::io_context& context, Peer const& peer,
                 std::optional<std::size_t> bootstrap, TcpSocketOptions const& options)
             : dns_(session, context), connection_(dns_.session, context, peer, bootstrap, options) {}
+        auto set_task_counter(std::shared_ptr<std::atomic<std::size_t>> counter) noexcept -> void {
+            tasks_ = std::move(counter);
+        }
         auto connect(std::shared_ptr<Http2Carrier> owner, corosio::io_context& context, Clock::time_point until)
             -> capy::task<bool> {
             struct Signal {
@@ -59,7 +63,17 @@ namespace relay::vless_xhttp {
                 (void)co_await carrier->channel_->run();
                 carrier->cancel();
             };
-            capy::run_async(context.get_executor(), [owner] {}, [owner](std::exception_ptr) { owner->cancel(); })(run(owner));
+            auto counter = tasks_;
+            if (counter) counter->fetch_add(1, std::memory_order_relaxed);
+            try {
+                capy::run_async(context.get_executor(),
+                    [owner, counter]() noexcept { if (counter) counter->fetch_sub(1, std::memory_order_release); },
+                    [owner, counter](std::exception_ptr) noexcept { owner->cancel(); if (counter) counter->fetch_sub(1, std::memory_order_release); })(run(owner));
+            } catch (...) {
+                if (counter) counter->fetch_sub(1, std::memory_order_release);
+                cancel();
+                throw;
+            }
             co_return true;
         }
         auto cancel() noexcept -> void {

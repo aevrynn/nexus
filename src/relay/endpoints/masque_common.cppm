@@ -135,20 +135,31 @@ namespace relay::masque_detail {
         std::uint16_t port = 0;
         std::optional<std::size_t> bootstrap;
         std::uint32_t timeout = 10000;
-        std::unique_ptr<masque::ClientProfile> client;
+        std::shared_ptr<masque::ClientProfile> client;
         TcpSocketOptions options;
         MasqueIpOptions ip;
         masque::ConnectIpScope scope;
         quic_ech::Profile ech;
         MasqueEndpointMeta endpoint_meta;
         WorkerEpoch workers_epoch{};
-        std::mutex mutex;
+        mutable std::mutex mutex;
         containers::FlatHashMap<io::io_context*, std::vector<std::shared_ptr<MasqueIpHost>>> physical_hosts;
         containers::FlatHashMap<io::io_context*, std::vector<std::shared_ptr<MasqueIpHost>>> packet_hosts;
         containers::FlatHashMap<io::io_context*, std::shared_ptr<MasqueUdpPool>> udp_pools;
+        mutable containers::FlatHashMap<io::io_context*, std::shared_ptr<std::atomic<std::size_t>>> active_drivers;
 
         auto hosts(bool layered) noexcept -> auto& {
             return layered ? packet_hosts : physical_hosts;
+        }
+        auto driver_counter(io::io_context& ctx) const -> std::shared_ptr<std::atomic<std::size_t>> {
+            std::lock_guard lock(mutex);
+            auto& entry = active_drivers[&ctx];
+            if (!entry) entry = std::make_shared<std::atomic<std::size_t>>(0);
+            return entry;
+        }
+        [[nodiscard]] auto drivers_quiesced_locked(io::io_context& ctx) const noexcept -> bool {
+            auto it = active_drivers.find(&ctx);
+            return it == active_drivers.end() || !it->second || it->second->load(std::memory_order_acquire) == 0;
         }
 
         auto get_host(io::io_context&, platform::SocketBinding const&, TunnelFactory const* = nullptr)
@@ -158,11 +169,13 @@ namespace relay::masque_detail {
 
     struct MasqueConnection {
         using Client = masque::Client<net::UnifiedDatagramSocket>;
+        std::shared_ptr<masque::ClientProfile const> profile;
         std::optional<LowerPacketStream> lower;
         Client client;
+        bool driver_active = false;
 
-        MasqueConnection(Session const& session, io::io_context& ctx, masque::ClientProfile const& profile, bool layered)
-            : client(ctx, profile) {
+        MasqueConnection(Session const& session, io::io_context& ctx, std::shared_ptr<masque::ClientProfile const> p, bool layered)
+            : profile(std::move(p)), client(ctx, *profile) {
             if (layered) lower.emplace(session, ctx);
         }
         ~MasqueConnection() { client.finish(); }
@@ -235,7 +248,9 @@ namespace relay::masque_detail {
                 e->retired = true; e->failed = true;
                 if (e->conn) e->conn->stop();
             }
-            entries.clear();
+            std::erase_if(entries, [](auto const& e) {
+                return !e || (!e->active_streams && (!e->conn || !e->conn->driver_active));
+            });
         }
         auto reap(bool force = false) noexcept -> void {
             for (auto& e : entries) {
@@ -257,7 +272,9 @@ namespace relay::masque_detail {
             std::erase_if(entries, [](auto const& e) { return !e || !e->active_streams; });
         }
         [[nodiscard]] auto quiesced() const noexcept -> bool {
-            return std::ranges::all_of(entries, [](auto const& e) { return !e || !e->active_streams; });
+            return std::ranges::all_of(entries, [](auto const& e) {
+                return !e || (!e->active_streams && (!e->conn || !e->conn->driver_active));
+            });
         }
     };
 

@@ -29,10 +29,13 @@ namespace relay::vless_xhttp {
         corosio::io_context& context_;
         xhttp::Mux mux_;
         std::vector<std::optional<Slot>> slots_;
+        std::vector<std::weak_ptr<Carrier>> retiring_;
+        std::shared_ptr<std::atomic<std::size_t>> active_tasks_ = std::make_shared<std::atomic<std::size_t>>(0);
         capy::async_event changed_;
         bool stopped_ = false;
 
         auto sweep(Clock::time_point now) noexcept -> void {
+            std::erase_if(retiring_, [](auto const& w) noexcept { return w.expired(); });
             for (auto& slot : slots_) {
                 if (!slot) continue;
                 auto ticket = slot->ticket;
@@ -41,7 +44,12 @@ namespace relay::vless_xhttp {
                     mux_.retire(ticket);
                 if (!mux_.reclaimable(ticket, now)) continue;
                 mux_.remove(ticket);
-                slot->carrier->retire();
+                if (stopped_) {
+                    slot->carrier->cancel();
+                } else {
+                    try { retiring_.push_back(slot->carrier); } catch (...) {}
+                    slot->carrier->retire();
+                }
                 slot.reset();
                 changed_.set();
             }
@@ -104,8 +112,13 @@ namespace relay::vless_xhttp {
         }
         auto stop() noexcept -> void {
             stopped_ = true;
-            for (auto& slot : slots_) if (slot) slot->carrier->retire();
+            for (auto& slot : slots_) if (slot) slot->carrier->cancel();
+            for (auto& w : retiring_) if (auto c = w.lock()) c->cancel();
+            retiring_.clear();
             changed_.set();
+        }
+        [[nodiscard]] auto drained() const noexcept -> bool {
+            return active_tasks_->load(std::memory_order_acquire) == 0;
         }
         auto acquire(Session& session, Peer const& peer, std::optional<std::size_t> bootstrap,
             TcpSocketOptions const& options, Clock::time_point until) -> capy::task<Lease> {
@@ -144,7 +157,10 @@ namespace relay::vless_xhttp {
                         Key key{options};
                         if (bootstrap) key = {options, session.route_snapshot, session.dns_transport_override, copy(session.inbound), copy(session.auth_user),
                             copy(session.source_interface)};
-                        slot.emplace(std::move(key), std::make_shared<Carrier>(session, context_, peer, bootstrap, options), ticket);
+                        auto carrier = std::make_shared<Carrier>(session, context_, peer, bootstrap, options);
+                        if constexpr (requires { carrier->set_task_counter(active_tasks_); })
+                            carrier->set_task_counter(active_tasks_);
+                        slot.emplace(std::move(key), std::move(carrier), ticket);
                     } catch (...) {
                         mux_.release(ticket);
                         mux_.remove(ticket);
@@ -191,7 +207,7 @@ namespace relay::vless_xhttp {
             worker->active_ = true;
             capy::run_async(worker->context.get_executor(), [worker] {}, [worker](std::exception_ptr) { worker->active_ = false; worker->stop(); })(worker->run());
         }
-        [[nodiscard]] auto drained() const noexcept -> bool { return !active_; }
+        [[nodiscard]] auto drained() const noexcept -> bool { return !active_ && up.drained() && down.drained(); }
         auto reap(bool force = false) noexcept -> void { up.reap(force); down.reap(force); }
         auto stop() noexcept -> void {
             stopped_ = true;

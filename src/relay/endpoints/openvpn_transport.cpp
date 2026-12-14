@@ -180,9 +180,19 @@ namespace relay::ovpn_detail {
             if (tcp_rx_buf.size() - tcp_rx_head > 65536 || stopped || Clock::now() >= deadline) co_return std::nullopt;
             std::array<std::uint8_t, 4096> tmp{};
             if (detour_tunnel) {
-                auto r = co_await detour_tunnel->read(tmp);
-                if (!r || *r == 0) co_return std::nullopt;
-                tcp_rx_buf.insert(tcp_rx_buf.end(), tmp.begin(), tmp.begin() + static_cast<std::ptrdiff_t>(*r));
+                auto read_detour = [&]() -> capy::task<capy::results<std::size_t>> {
+                    auto stop = co_await capy::this_coro::stop_token;
+                    std::stop_callback cb(stop, [this]() noexcept { if (detour_tunnel) detour_tunnel->cancel(); });
+                    auto r = co_await detour_tunnel->read(tmp);
+                    if (!r || *r == 0)
+                        co_return capy::results<std::size_t>{stop.stop_requested()
+                            ? std::make_error_code(std::errc::operation_canceled)
+                            : std::make_error_code(std::errc::io_error), 0};
+                    co_return capy::results<std::size_t>{{}, *r};
+                };
+                auto [ec, n] = co_await io::timeout(read_detour(), deadline);
+                if (ec || n == 0) co_return std::nullopt;
+                tcp_rx_buf.insert(tcp_rx_buf.end(), tmp.begin(), tmp.begin() + static_cast<std::ptrdiff_t>(n));
             } else if (tcp && tcp->is_open()) {
                 auto [ec, n] = co_await io::timeout(tcp->read_some(capy::mutable_buffer(tmp.data(), tmp.size())), deadline);
                 if (ec || n == 0) co_return std::nullopt;

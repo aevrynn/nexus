@@ -77,14 +77,16 @@ namespace relay::vless_xhttp {
         Driver driver_{socket_, port_};
         std::optional<Http3Channel<Bundle, Driver>> channel_;
         capy::async_event ready_;
-        bool connecting_ = true, stopped_ = false;
+        std::shared_ptr<std::atomic<std::size_t>> tasks_;
+        bool connecting_ = true, stopped_ = false, canceled_ = false;
         std::uint16_t last_status_ = 0;
 
         static auto finish(std::shared_ptr<Http3Carrier> carrier) -> capy::task<> {
             auto deadline = Clock::now() + std::chrono::milliseconds(250);
-            while (carrier->driver_.running() && !carrier->port_.quiescent() && !carrier->port_.shutdown_failure()) {
+            while (!carrier->canceled_ && carrier->driver_.running() && !carrier->port_.quiescent() && !carrier->port_.shutdown_failure()) {
                 auto& changed = carrier->driver_.changed();
                 changed.clear();
+                if (carrier->canceled_ || !carrier->driver_.running()) break;
                 auto [error] = co_await corosio::timeout(changed.wait(), deadline);
                 if (error) break;
             }
@@ -163,6 +165,9 @@ namespace relay::vless_xhttp {
             driver_.notify_rebind();
             return {};
         }
+        auto set_task_counter(std::shared_ptr<std::atomic<std::size_t>> counter) noexcept -> void {
+            tasks_ = std::move(counter);
+        }
         auto connect(std::shared_ptr<Http3Carrier> owner, corosio::io_context& context, Clock::time_point until)
             -> capy::task<bool> {
             struct Signal {
@@ -182,7 +187,17 @@ namespace relay::vless_xhttp {
                 (void)co_await carrier->driver_.run();
                 carrier->cancel();
             };
-            capy::run_async(context.get_executor(), [owner] {}, [owner](std::exception_ptr) { owner->cancel(); })(run(owner));
+            auto counter = tasks_;
+            if (counter) counter->fetch_add(1, std::memory_order_relaxed);
+            try {
+                capy::run_async(context.get_executor(),
+                    [owner, counter]() noexcept { if (counter) counter->fetch_sub(1, std::memory_order_release); },
+                    [owner, counter](std::exception_ptr) noexcept { owner->cancel(); if (counter) counter->fetch_sub(1, std::memory_order_release); })(run(owner));
+            } catch (...) {
+                if (counter) counter->fetch_sub(1, std::memory_order_release);
+                cancel();
+                throw;
+            }
             driver_.notify();
             while (!bundle_->app.can_request()) {
                 if (stopped_ || !co_await channel_->wait(until)) { cancel(); co_return false; }
@@ -202,24 +217,31 @@ namespace relay::vless_xhttp {
         auto last_http_status() const noexcept -> std::uint16_t { return last_status_; }
         auto record_peer(Session& session) const noexcept -> void { if (peer_) session.record_physical_peer(*peer_); }
         auto cancel() noexcept -> void {
-            if (std::exchange(stopped_, true)) return;
+            stopped_ = true;
+            if (std::exchange(canceled_, true)) return;
             ech_dns_.cancel();
             resolver_.cancel();
             ready_.set();
             driver_.finish();
         }
         auto retire(std::shared_ptr<Http3Carrier> owner) noexcept -> void {
-            if (!driver_.running() || !bundle_ || bundle_->app.stopping()) {
+            if (canceled_ || !driver_.running() || !bundle_ || bundle_->app.stopping()) {
                 cancel();
                 return;
             }
             port_.begin_shutdown();
             driver_.notify();
             stopped_ = true;
+            auto counter = tasks_;
+            if (counter) counter->fetch_add(1, std::memory_order_relaxed);
             try {
-                capy::run_async(context_.get_executor(), [owner] {},
-                    [owner](std::exception_ptr) noexcept { owner->driver_.finish(); })(finish(owner));
-            } catch (...) { driver_.finish(); }
+                capy::run_async(context_.get_executor(),
+                    [owner, counter]() noexcept { if (counter) counter->fetch_sub(1, std::memory_order_release); },
+                    [owner, counter](std::exception_ptr) noexcept { owner->driver_.finish(); if (counter) counter->fetch_sub(1, std::memory_order_release); })(finish(owner));
+            } catch (...) {
+                if (counter) counter->fetch_sub(1, std::memory_order_release);
+                driver_.finish();
+            }
         }
         auto open(xhttp::Request const& request, Peer const& peer, http2::BodyView body, Clock::time_point until)
             -> capy::task<std::optional<Ticket>> {

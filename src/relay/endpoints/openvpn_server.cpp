@@ -257,7 +257,14 @@ namespace relay::endpoints {
         std::array<std::uint8_t, 4096> buf{};
         while (!self->stopped_flag_.load(std::memory_order_relaxed) && self->udp_ && self->udp_->is_open()) {
             io::endpoint src{}; auto [ec, n] = co_await self->udp_->recv_from(capy::mutable_buffer(buf.data(), buf.size()), src);
-            if (ec) break;
+            if (ec) {
+                if (self->stopped_flag_.load(std::memory_order_relaxed)) break;
+                if (ec == std::errc::resource_unavailable_try_again || ec == std::errc::operation_would_block ||
+                    ec == std::errc::interrupted || ec == std::errc::connection_reset || ec == std::errc::connection_refused ||
+                    ec == std::errc::message_size || ec == std::errc::host_unreachable || ec == std::errc::network_unreachable) continue;
+                if (ec == std::errc::no_buffer_space || ec == std::errc::not_enough_memory) { (void)co_await io::delay(std::chrono::milliseconds(10)); continue; }
+                break;
+            }
             if (n > 0) self->handle_udp_datagram(src, std::span(buf).first(n), now_ms());
         }
         self->cancel_all_on_executor(); co_return capy::results<>{};
@@ -391,7 +398,15 @@ namespace relay::endpoints {
     }
     auto OpenVpnServerHost::tcp_accept_loop(std::shared_ptr<OpenVpnServerHost> self) -> capy::task<capy::results<>> {
         while (!self->stopped_flag_.load(std::memory_order_relaxed) && self->acceptor_) {
-            auto [ec, sock] = co_await self->acceptor_->accept(); if (ec) break;
+            auto [ec, sock] = co_await self->acceptor_->accept();
+            if (ec) {
+                if (self->stopped_flag_.load(std::memory_order_relaxed)) break;
+                if (ec == std::errc::connection_aborted || ec == std::errc::connection_reset || ec == std::errc::interrupted ||
+                    ec == std::errc::resource_unavailable_try_again || ec == std::errc::operation_would_block) continue;
+                if (ec == std::errc::too_many_files_open || ec == std::errc::too_many_files_open_in_system ||
+                    ec == std::errc::no_buffer_space || ec == std::errc::not_enough_memory) { (void)co_await io::delay(std::chrono::milliseconds(10)); continue; }
+                break;
+            }
             if (!self->admitting_flag_.load(std::memory_order_acquire)) { sock.close(); continue; }
             std::uint64_t sid = 0; if (!platform::secure_random(std::as_writable_bytes(std::span(&sid, 1))) || sid == 0) { sock.close(); continue; }
             auto peer = std::make_shared<TcpPeer>(std::move(sock), self->shared_, self->pool_, sid, now_ms());
@@ -459,7 +474,8 @@ namespace relay::endpoints {
             auto self = weak_from_this().lock();
             if (!self) { cross_tx_posted_.store(false, std::memory_order_release); return false; }
             active_tasks_.fetch_add(1, std::memory_order_acq_rel); cross_tx_keepalive_ = std::move(self);
-            try { context_.get_executor().post(cross_tx_node_.item()); } catch (...) { return false; }
+            try { context_.get_executor().post(cross_tx_node_.item()); }
+            catch (...) { cross_tx_keepalive_.reset(); cross_tx_posted_.store(false, std::memory_order_release); active_tasks_.fetch_sub(1, std::memory_order_acq_rel); return false; }
         }
         return true;
     }

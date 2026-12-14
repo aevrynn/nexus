@@ -77,8 +77,8 @@ namespace relay {
                 if constexpr (Mode==Carrier::detour) {
                     typename LowerConnector::Candidates candidates;
                     auto connected = co_await lower_.connect(session_, deadline, candidates);
-                    if (connected != TunnelConnectResult::connected || canceled_ || session_.closed)
-                        co_return connected;
+                    if (canceled_ || session_.closed) co_return TunnelConnectResult::failed;
+                    if (connected != TunnelConnectResult::connected) co_return connected;
                     socket_.emplace(LowerSocket{lower_.tunnel});
                 } else {
                     auto eps = profile_.bootstrap

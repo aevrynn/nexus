@@ -118,6 +118,7 @@ namespace relay::trojan_grpc {
             } else {
                 address.port = endpoint.port();
                 if (!domain.empty()) {
+                    if (domain.size() > address.bytes.size()) co_return TunnelConnectResult::failed;
                     address.family = trojan::Family::domain;
                     address.length = static_cast<std::uint8_t>(domain.size());
                     std::ranges::copy(domain, address.bytes.begin());

@@ -114,6 +114,12 @@ namespace relay {
     }
 
     auto Server::accept_unix() -> capy::task<> {
+        struct ExitGuard {
+            Server& s;
+            ~ExitGuard() noexcept {
+                if (s.accepting) { s.running = false; s.accepting = false; s.close_listener(); }
+            }
+        } exit_guard{*this};
         while (accepting) {
             auto [wait_error]=co_await listener_readiness->wait(io::wait_type::read);
             if (!accepting) co_return;
@@ -123,7 +129,16 @@ namespace relay {
             }
             unix_stream::Fd fd=unix_listener_detail::accept_unix_socket(listener_readiness->native_handle());
             if (!fd) {
-                if (errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR || errno==ECONNABORTED) continue;
+                int const err = errno;
+                if (err==EAGAIN || err==EWOULDBLOCK || err==EINTR || err==ECONNABORTED) continue;
+                if (err==EMFILE || err==ENFILE || err==ENOMEM || err==ENOBUFS) {
+                    auto [delay_error]=co_await io::delay(std::chrono::milliseconds(10));
+                    if (delay_error || !accepting) {
+                        if (delay_error && accepting) record_failure({FailureKind::accept,delay_error});
+                        co_return;
+                    }
+                    continue;
+                }
                 record_failure({FailureKind::accept,unix_stream::error()});
                 co_return;
             }
@@ -178,7 +193,10 @@ namespace relay {
         inbound_type=Inbound::fixed_tcp;
         running=accepting=accept_task_active=true;
         try {
-            capy::run_async(context.get_executor(), [this]() noexcept { accept_task_active=false; },
+            capy::run_async(context.get_executor(), [this]() noexcept {
+                accept_task_active=false;
+                if (accepting) { running=accepting=false; close_listener(); }
+            },
                 [this](std::exception_ptr) noexcept {
                 try {record_failure({FailureKind::accept_task,{}});} catch (...) {}
                 running=accepting=accept_task_active=false;

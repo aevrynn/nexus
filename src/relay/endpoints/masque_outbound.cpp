@@ -38,7 +38,7 @@ namespace relay {
                 if (now>=deadline) co_return TunnelConnectResult::timeout;
                 auto attempt=index+1<paths.indices.size() ? std::min(deadline,now+paths.fallback_delay) : deadline;
                 binding.interface_index=paths.indices[index];
-                auto candidate=std::make_shared<MasqueConnection>(session,context,*profile.client,layered);
+                auto candidate=std::make_shared<MasqueConnection>(session,context,profile.client,layered);
                 current=candidate;
                 std::stop_callback cancel(session.stop.get_token(),[candidate]() noexcept {candidate->stop();});
                 auto& client=candidate->client;
@@ -57,10 +57,14 @@ namespace relay {
                     if (platform::network::retry_interface_error(socket_error)) continue;
                     co_return Clock::now()>=attempt ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
                 }
+                auto counter = profile.driver_counter(context);
+                candidate->driver_active = true;
+                counter->fetch_add(1, std::memory_order_relaxed);
                 try {
-                    capy::run_async(context.get_executor(),[candidate](auto) noexcept {},
-                        [candidate](std::exception_ptr) noexcept {candidate->stop();})(client.run());
-                } catch (...) {release();co_return TunnelConnectResult::failed;}
+                    capy::run_async(context.get_executor(),
+                        [candidate, counter](auto) noexcept { candidate->driver_active = false; counter->fetch_sub(1, std::memory_order_release); },
+                        [candidate, counter](std::exception_ptr) noexcept { candidate->stop(); candidate->driver_active = false; counter->fetch_sub(1, std::memory_order_release); })(client.run());
+                } catch (...) { candidate->driver_active = false; counter->fetch_sub(1, std::memory_order_release); release(); co_return TunnelConnectResult::failed; }
                 if (co_await client.wait_http_ready(attempt)) {
                     if (!stopped && !session.closed) co_return TunnelConnectResult::connected;
                     release();
@@ -468,9 +472,9 @@ namespace relay {
         };
         factory.quiesced_context = [profile,visit_hosts](io::io_context& ctx) noexcept -> bool {
             std::lock_guard lock(profile->mutex);
-            bool ok = visit_hosts(*profile,ctx,[](auto const& host) {return !host->loop_active && !host->connecting;});
+            bool ok = visit_hosts(*profile,ctx,[](auto const& host) {return !host->loop_active && !host->connecting && (!host->connection || !host->connection->driver_active);});
             if (auto it = profile->udp_pools.find(&ctx); it != profile->udp_pools.end() && it->second) ok = ok && it->second->quiesced();
-            return ok;
+            return ok && profile->drivers_quiesced_locked(ctx);
         };
         factory.finish_context = [profile](io::io_context& ctx) noexcept {
             std::shared_ptr<MasqueUdpPool> pool;
@@ -478,6 +482,7 @@ namespace relay {
                 std::lock_guard lock(profile->mutex);
                 profile->physical_hosts.erase(&ctx);
                 profile->packet_hosts.erase(&ctx);
+                profile->active_drivers.erase(&ctx);
                 if (auto it = profile->udp_pools.find(&ctx); it != profile->udp_pools.end()) {
                     pool = std::move(it->second); profile->udp_pools.erase(it);
                 }

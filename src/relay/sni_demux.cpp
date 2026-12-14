@@ -93,12 +93,16 @@ namespace relay {
         if (pos == body.size()) return out;
         if (!u16(n) || n != body.size() - pos) return {.status = SniPeekStatus::malformed};
 
-        std::bitset<65536> seen;
+        std::vector<std::uint16_t> seen;
+        seen.reserve(16);
         while (pos < body.size()) {
             std::size_t type = 0, len = 0;
-            if (!u16(type) || !u16(len) || len > body.size() - pos || seen.test(type))
+            if (!u16(type) || !u16(len) || len > body.size() - pos)
                 return {.status = SniPeekStatus::malformed};
-            seen.set(type);
+            auto const ext_type = static_cast<std::uint16_t>(type);
+            auto it = std::ranges::lower_bound(seen, ext_type);
+            if (it != seen.end() && *it == ext_type) return {.status = SniPeekStatus::malformed};
+            seen.insert(it, ext_type);
             auto ext = take(len);
             if (type == 0x0000) {
                 if (ext.size() < 2) return {.status = SniPeekStatus::malformed};

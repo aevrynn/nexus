@@ -357,8 +357,11 @@ export namespace relay::raw_l3_detail {
             stop_src_.request_stop();
             post_executor_stop();
             if (worker_.joinable()) worker_.join();
-            if (routing_) routing_->stop();
-            routing_.reset();
+            if (routing_) {
+                if (!drained_.load(std::memory_order_acquire)) std::abort();
+                routing_->stop();
+                routing_.reset();
+            }
             ctx_ = nullptr;
         }
 

@@ -20,7 +20,7 @@ namespace relay::session_detail {
             if (initial_in == platform::kInvalidSocketHandle || initial_out == platform::kInvalidSocketHandle)
                 co_return DirectOutcome::failed;
             if (upstream && allow_splice && (!session.direct_tcp_options || !session.direct_tcp_options->configured()))
-                platform::tune_tcp_low_latency(static_cast<int>(output.native_handle()));
+                platform::tune_tcp_low_latency(initial_out);
 
             // Keep the coroutine frame <= 16 KiB so it fits mimalloc's 16 KiB bin.
             std::array<std::uint8_t, 14336> small_buf;

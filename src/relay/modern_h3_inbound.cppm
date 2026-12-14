@@ -43,6 +43,7 @@ namespace relay {
 
         struct Bundle {
             ModernHttp3Inbound& owner;
+            quic::SessionHandle id;
             Session parent;
             std::optional<tls::ServerCredential> dynamic_credential;
             Tls tls;
@@ -52,11 +53,11 @@ namespace relay {
             Native session;
             bool working = false;
 
-            Bundle(ModernHttp3Inbound& listener, Registry& reg, quic::SessionHandle id, Endpoint const& peer,
+            Bundle(ModernHttp3Inbound& listener, Registry& reg, quic::SessionHandle handle, Endpoint const& peer,
                    SessionQuota::Lease lease, std::optional<tls::ServerCredential> dyn_cred)
-                : owner(listener), parent(owner.context_), dynamic_credential(std::move(dyn_cred)),
+                : owner(listener), id(handle), parent(owner.context_), dynamic_credential(std::move(dyn_cred)),
                   tls(dynamic_credential ? *dynamic_credential : *owner.credential_, owner.alpn_),
-                  hooks(reg, id, owner.driver_.changed()), memory(owner.transport_.native_bytes),
+                  hooks(reg, handle, owner.driver_.changed()), memory(owner.transport_.native_bytes),
                   app(tls, hooks, true, memory.http3(), owner.transport_.enable_datagrams), session(tls, app, owner.local_) {
                 owner.server_.attach_session(parent, std::move(lease));
                 parent.relaying = true;
@@ -179,9 +180,8 @@ namespace relay {
                 if (bundle.parent.quota && !lease) { co_await send_decoy(h, fallback_status_, until); co_return; }
                 Session child(context_);
                 child.quota = std::move(lease);
-                child.auth_user = *matched_user;
                 naive_in_detail::init_naive_child(child, bundle.parent, until);
-                if (!child.admit_principal_child(bundle.parent)) { co_await send_decoy(h, fallback_status_, until); co_return; }
+                if (!child.admit_principal(*matched_user, PrincipalResource::stream)) { co_await send_decoy(h, fallback_status_, until); co_return; }
                 child.begin_traffic(TrafficProtocol::naive, dst->port);
                 auto const& policy = bundle.parent.route_snapshot ? bundle.parent.route_snapshot->matcher : server_.routing_policy();
                 if (!child.ordered_tcp) {
@@ -235,9 +235,11 @@ namespace relay {
             if (bundle.parent.quota && !lease) { co_await naive_in_detail::send_h3_status(h, "503", {}, until); co_return; }
             Session child(context_);
             child.quota = std::move(lease);
-            if (user_copy) child.auth_user = *user_copy;
             naive_in_detail::init_naive_child(child, bundle.parent, until);
-            if (!child.admit_principal_child(bundle.parent)) { co_await naive_in_detail::send_h3_status(h, "403", {}, until); co_return; }
+            bool admitted = user_copy
+                ? child.admit_principal(*user_copy, PrincipalResource::stream)
+                : child.admit_principal_child(bundle.parent);
+            if (!admitted) { co_await naive_in_detail::send_h3_status(h, "403", {}, until); co_return; }
             child.begin_traffic(TrafficProtocol::http3_connect, dst->port);
             auto const& policy = bundle.parent.route_snapshot ? bundle.parent.route_snapshot->matcher : server_.routing_policy();
             auto code = co_await naive_in_detail::dial_naive_target(child, context_, policy, *dst, h);
@@ -292,18 +294,24 @@ namespace relay {
         }
 
         auto start_bundle(quic::SessionHandle id, Bundle& bundle) -> void {
-            bundle.working = true;
             auto finished = [this, id]() noexcept {
-                if (id.slot < factory_.sessions.size()) if (auto& entry = factory_.sessions[id.slot]) {
-                    entry->working = false;
-                    entry->stop();
-                }
+                if (id.slot >= factory_.sessions.size()) return;
+                auto& entry = factory_.sessions[id.slot];
+                if (!entry || entry->id != id) return;
+                entry->working = false;
+                entry->stop();
                 (void)port_.request_retire(id);
                 port_.maintain();
                 driver_.notify();
             };
-            capy::run_async(context_.get_executor(), [finished]() noexcept { finished(); },
-                            [finished](std::exception_ptr) noexcept { finished(); })(run_bundle(bundle));
+            bundle.working = true;
+            try {
+                capy::run_async(context_.get_executor(), [finished]() noexcept { finished(); },
+                                [finished](std::exception_ptr) noexcept { finished(); })(run_bundle(bundle));
+            } catch (...) {
+                bundle.working = false;
+                throw;
+            }
         }
 
         auto start(Endpoint ep, functional::move_only_function<void() const> failure) -> std::expected<Endpoint, std::error_code> {

@@ -300,17 +300,16 @@ namespace relay {
 
     auto TrafficRegistry::request_close(std::uint64_t id) -> TrafficCloseRequest {
         std::vector<std::shared_ptr<TrafficRegistry>> children;
-        void* wake_ctx = nullptr; void (*wake_fn)(void*) noexcept = nullptr;
-        bool matched = false;
         {
             std::lock_guard lock(mutex_);
             if (auto slot = std::ranges::find(active_, id, [](auto const* row) { return row->connection.id; }); slot != active_.end()) {
                 if (!(*slot)->connection.can_close) return TrafficCloseRequest::unavailable;
                 (*slot)->close_requested.store(true, std::memory_order_relaxed);
-                wake_ctx = close_wake_ctx_; wake_fn = close_wake_fn_; matched = true;
-            } else children = children_;
+                if (close_wake_fn_) close_wake_fn_(close_wake_ctx_);
+                return TrafficCloseRequest::queued;
+            }
+            children = children_;
         }
-        if (matched) { if (wake_fn) wake_fn(wake_ctx); return TrafficCloseRequest::queued; }
         for (auto const& child : children)
             if (auto status = child->request_close(id); status != TrafficCloseRequest::missing) return status;
         return TrafficCloseRequest::missing;
@@ -320,7 +319,6 @@ namespace relay {
         -> std::size_t {
         std::size_t closed = 0;
         std::vector<std::shared_ptr<TrafficRegistry>> children;
-        void* wake_ctx = nullptr; void (*wake_fn)(void*) noexcept = nullptr;
         {
             std::lock_guard lock(mutex_);
             for (auto* slot : active_) {
@@ -330,10 +328,9 @@ namespace relay {
                     : (outbound && slot->connection.route && slot->connection.route->outbound == *outbound);
                 if (match) { slot->close_requested.store(true, std::memory_order_relaxed); ++closed; }
             }
-            if (closed > 0) { wake_ctx = close_wake_ctx_; wake_fn = close_wake_fn_; }
+            if (closed > 0 && close_wake_fn_) close_wake_fn_(close_wake_ctx_);
             children = children_;
         }
-        if (wake_fn) wake_fn(wake_ctx);
         for (auto const& child : children) closed += child->close_group_sessions(group_tag, outbound);
         return closed;
     }

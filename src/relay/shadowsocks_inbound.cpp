@@ -61,22 +61,75 @@ namespace relay {
             explicit IdentityProfile(std::span<std::uint8_t const> identity) : key(identity.begin(),identity.end()) {}
             ~IdentityProfile() {crypto::cleanse(key);}
         };
-        // Retain profiles for the process lifetime so destroying and recreating
-        // a listener cannot erase live replay records for a reused key.
+        // Retain static profiles for the process lifetime so destroying and recreating
+        // a listener cannot erase live replay records for a reused key. Dynamic SSMAPI
+        // users use a bounded-retention pool that evicts unreferenced keys after the
+        // replay window elapses.
+        struct ProfilePools {
+            std::mutex mutex;
+            std::vector<std::shared_ptr<Profile>> permanent;
+            struct DynamicEntry {
+                std::shared_ptr<Profile> profile;
+                std::optional<Clock::time_point> unreferenced_since;
+            };
+            std::vector<DynamicEntry> dynamic;
+        };
+        auto profile_pools() -> ProfilePools& {
+            static ProfilePools pools;
+            return pools;
+        }
         auto shared_profile(std::span<std::uint8_t const> key) -> std::expected<Profile*,std::string> {
-            static std::mutex mutex;
-            static std::vector<std::unique_ptr<Profile>> profiles;
-            std::lock_guard lock(mutex);
-            for (auto const& profile : profiles)
+            auto& pools = profile_pools();
+            std::lock_guard lock(pools.mutex);
+            for (auto const& profile : pools.permanent)
                 if (crypto::constant_time_equal(profile->key,key)) return profile.get();
-            auto profile=std::make_unique<Profile>(key);
+            for (auto it = pools.dynamic.begin(); it != pools.dynamic.end(); ++it) {
+                if (crypto::constant_time_equal(it->profile->key, key)) {
+                    auto p = std::move(it->profile);
+                    pools.dynamic.erase(it);
+                    auto* result = p.get();
+                    pools.permanent.push_back(std::move(p));
+                    return result;
+                }
+            }
+            auto profile=std::make_shared<Profile>(key);
             auto* result=profile.get();
-            profiles.push_back(std::move(profile)); return result;
+            pools.permanent.push_back(std::move(profile)); return result;
+        }
+        auto dynamic_profile(std::span<std::uint8_t const> key) -> std::shared_ptr<Profile> {
+            auto& pools = profile_pools();
+            auto const now = Clock::now();
+            constexpr auto kRetention = std::chrono::seconds(90);
+            std::lock_guard lock(pools.mutex);
+            for (auto const& profile : pools.permanent)
+                if (crypto::constant_time_equal(profile->key, key)) return profile;
+            std::shared_ptr<Profile> found;
+            std::erase_if(pools.dynamic, [&](ProfilePools::DynamicEntry& entry) noexcept {
+                if (!found && crypto::constant_time_equal(entry.profile->key, key)) {
+                    entry.unreferenced_since.reset();
+                    found = entry.profile;
+                    return false;
+                }
+                if (entry.profile.use_count() > 1) {
+                    entry.unreferenced_since.reset();
+                    return false;
+                }
+                if (!entry.unreferenced_since) {
+                    entry.unreferenced_since = now;
+                    return false;
+                }
+                return now - *entry.unreferenced_since >= kRetention;
+            });
+            if (found) return found;
+            auto created = std::make_shared<Profile>(key);
+            pools.dynamic.push_back({created, std::nullopt});
+            return created;
         }
         struct DynamicTable {
             std::shared_ptr<std::vector<std::shared_ptr<ShadowsocksDynamicUser>> const> snap;
             std::vector<shadowsocks::detail::TcpIdentityUser> users;
             std::vector<std::shared_ptr<ShadowsocksDynamicUser>> dyn_refs;
+            std::vector<std::shared_ptr<Profile>> owned_profiles;
             shadowsocks::detail::IdentityTable user_index;
         };
 
@@ -105,13 +158,15 @@ namespace relay {
             }
             built->users.reserve(built->users.size() + snap->size());
             built->dyn_refs.reserve(built->dyn_refs.size() + snap->size());
+            built->owned_profiles.reserve(snap->size());
             for (auto const& entry : *snap) {
                 if (entry->key_len != key_size || entry->removed.load(std::memory_order_acquire) ||
                     !entry->enabled.load(std::memory_order_acquire)) continue;
-                auto owner = shared_profile(entry->key_span());
+                auto owner = dynamic_profile(entry->key_span());
                 if (!owner) continue;
-                built->users.push_back({entry->key_span(), &(*owner)->replay, entry->identity_hash});
+                built->users.push_back({entry->key_span(), &owner->replay, entry->identity_hash});
                 built->dyn_refs.push_back(entry);
+                built->owned_profiles.push_back(std::move(owner));
             }
             built->user_index = shadowsocks::detail::IdentityTable(built->users);
             std::shared_ptr<DynamicTable const> result = std::move(built);

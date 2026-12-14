@@ -1,5 +1,6 @@
 module relay;
 import std;
+import crypto;
 import containers.flat_hash_map;
 import proxy.v4;
 import http.connect;
@@ -191,7 +192,7 @@ namespace relay {
         auto secret=rulefile::read_password_file(uuid);
         if (!secret) return std::unexpected("UUID file: "+secret.error());
         auto user=vless::parse_user_id(*secret);
-        std::fill(secret->begin(),secret->end(),'\0');
+        crypto::cleanse(std::span<std::uint8_t>(reinterpret_cast<std::uint8_t*>(secret->data()),secret->size()));
         if (!user) return std::unexpected("invalid VLESS UUID");
         auto up=make_peer(host,port,transport.endpoint,server_name,ca,exchange,fingerprint,record_size,reality,pins,ech,dns_available);
         if (!up) return std::unexpected(up.error());

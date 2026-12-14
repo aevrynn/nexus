@@ -209,33 +209,33 @@ namespace relay::mux_pool_detail {
             }
             auto carrier = std::make_shared<CarrierT>(env, cfg, direct);
             carrier->starting = true;
+            struct StartGuard {
+                CarrierT& c;
+                bool committed = false;
+                ~StartGuard() noexcept {
+                    c.starting = false;
+                    if (!committed) c.cancel();
+                }
+            } start_guard{*carrier};
             carriers.push_back(carrier);
             carrier->lower.raw.lower = detour
                 ? inner.through(carrier->state, env.context, *detour, false)
                 : inner.create(carrier->state, env.context, false, direct ? env.direct_options : nullptr);
-            if (!carrier->lower.raw.lower) {
-                carrier->starting = false;
-                carrier->cancel();
+            if (!carrier->lower.raw.lower)
                 co_return std::unexpected(TunnelConnectResult::failed);
-            }
             std::stop_callback cb(stop.get_token(), [carrier]() noexcept { carrier->cancel(); });
             auto connected = co_await carrier->lower.raw.lower->connect_domain(
                 mux::sing::magic_domain, mux::sing::magic_port, deadline);
-            if (connected != TunnelConnectResult::connected || stopped || stop.stop_requested()) {
-                carrier->starting = false;
-                carrier->cancel();
+            if (connected != TunnelConnectResult::connected || stopped || stop.stop_requested())
                 co_return std::unexpected(connected == TunnelConnectResult::connected ? TunnelConnectResult::failed : connected);
-            }
             auto sreq = mux::sing::encode_session_request({mux::sing::version_1, Traits::proto_id, cfg.padding});
             auto [ec, sent] = co_await corosio::timeout(timed_bool(carrier->lower.raw.send(sreq)), deadline);
-            if (ec || !sent || stopped || stop.stop_requested()) {
-                carrier->starting = false;
-                carrier->cancel();
+            if (ec || !sent || stopped || stop.stop_requested())
                 co_return std::unexpected(capy::is_timeout(ec) || Clock::now() >= deadline
                     ? TunnelConnectResult::timeout : TunnelConnectResult::failed);
-            }
             carrier->starting = false;
             carrier->start_run(carrier, env.context);
+            start_guard.committed = true;
             co_return carrier;
         }
     };

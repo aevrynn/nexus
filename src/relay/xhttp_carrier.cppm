@@ -34,6 +34,11 @@ namespace relay::vless_xhttp {
         HttpCarrier(Session& session, corosio::io_context& context, Peer const& peer,
             std::optional<std::size_t> bootstrap, TcpSocketOptions const& options)
             : connection_(make(session, context, peer, bootstrap, options)) {}
+        auto set_task_counter(std::shared_ptr<std::atomic<std::size_t>> counter) noexcept -> void {
+            std::visit([&](auto const& carrier) noexcept {
+                if constexpr (requires { carrier->set_task_counter(counter); }) carrier->set_task_counter(std::move(counter));
+            }, connection_);
+        }
         auto connect(std::shared_ptr<HttpCarrier>, corosio::io_context& ctx, Clock::time_point until) {
             return std::visit([&](auto const& carrier) { return carrier->connect(carrier, ctx, until); }, connection_);
         }

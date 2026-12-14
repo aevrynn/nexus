@@ -241,6 +241,8 @@ export namespace relay::ovpn_detail {
             crypto::cleanse(app_plain);
             app_plain.clear();
             crypto::cleanse(km_cli.pre_master);
+            crypto::cleanse(km_cli.random1);
+            crypto::cleanse(km_cli.random2);
             if (!km_cli.password.empty()) {
                 crypto::cleanse(std::span<std::uint8_t>(
                     reinterpret_cast<std::uint8_t*>(km_cli.password.data()), km_cli.password.size()));

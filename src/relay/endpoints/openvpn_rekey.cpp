@@ -197,6 +197,10 @@ namespace relay::ovpn_detail {
             if (reneg.app_plain.size() >= 69) {
                 auto km_srv = openvpn::decode_key_method2_server(reneg.app_plain);
                 if (!km_srv) return;
+                struct CleanseSrv {
+                    openvpn::KeyMethod2Server& s;
+                    ~CleanseSrv() noexcept { crypto::cleanse(s.random1); crypto::cleanse(s.random2); }
+                } cleanse_srv{*km_srv};
                 auto new_km = openvpn::derive_key_method2_keys(
                     reneg.km_cli.pre_master, reneg.km_cli.random1, km_srv->random1,
                     reneg.km_cli.random2, km_srv->random2, ctrl->local_session_id(), ctrl->remote_session_id(), false);
