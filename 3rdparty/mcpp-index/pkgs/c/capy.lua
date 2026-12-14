@@ -1,9 +1,9 @@
--- Pinned upstream source; Nexus consumers apply the verified exact patch.
+-- Pinned upstream source (unpatched; all prior Nexus fixes merged upstream).
 package = {
   spec = "1", name = "capy", licenses = { "BSL-1.0" },
   description = "Pinned upstream Capy coroutine library", repo = "https://github.com/cppalliance/capy", type = "package",
   xpm = {
-    linux = { ["0.2.23"] = { url = "https://github.com/cppalliance/capy/archive/e889acc0639ac0628c516f9b86751877c79f8401.tar.gz", sha256 = "ded8476899357f5c6bedf5cea53852e1836649bc0cf7d549bd5e14d6d6b8ecc7" } },
+    linux = { ["0.2.24"] = { url = "https://github.com/cppalliance/capy/archive/7c807613b4dbb747e0f92fe5951a95387a52cf78.tar.gz", sha256 = "63d009294fd87661f632f84abba77fe39206f303318e71f82fd65d7824473a75" } },
     macosx = { ref = "linux" },
     windows = { ref = "linux" },
   },

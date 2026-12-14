@@ -1,45 +1,5 @@
---- a/corosio-99f70fa6d08ae14fb893aafc9064e2b5cbaa5ab8/include/boost/corosio/detail/thread_local_ptr.hpp
-+++ b/corosio-99f70fa6d08ae14fb893aafc9064e2b5cbaa5ab8/include/boost/corosio/detail/thread_local_ptr.hpp
-@@ -79,7 +79,7 @@
- template<class T>
- class thread_local_ptr
- {
--    static BOOST_COROSIO_TLS_KEYWORD T* ptr_;
-+    inline static BOOST_COROSIO_TLS_KEYWORD T* ptr_ = nullptr;
- 
- public:
-     thread_local_ptr()  = default;
-@@ -138,9 +138,6 @@
-     }
- };
- 
--template<class T>
--BOOST_COROSIO_SYMBOL_VISIBLE BOOST_COROSIO_TLS_KEYWORD T*
--    thread_local_ptr<T>::ptr_ = nullptr;
- 
- #else
- 
-@@ -149,7 +146,7 @@
- template<class T>
- class thread_local_ptr
- {
--    static thread_local T* ptr_;
-+    inline static thread_local T* ptr_ = nullptr;
- 
- public:
-     thread_local_ptr()  = default;
-@@ -187,9 +184,6 @@
-     }
- };
- 
--template<class T>
--BOOST_COROSIO_SYMBOL_VISIBLE thread_local T* thread_local_ptr<T>::ptr_ =
--    nullptr;
- 
- #endif
- 
---- a/corosio-99f70fa6d08ae14fb893aafc9064e2b5cbaa5ab8/include/boost/corosio/native/detail/uring/uring_types.hpp
-+++ b/corosio-99f70fa6d08ae14fb893aafc9064e2b5cbaa5ab8/include/boost/corosio/native/detail/uring/uring_types.hpp
+--- a/corosio-bc70ae2a330ca42a08d897171e89a4ad6858e7ff/include/boost/corosio/native/detail/uring/uring_types.hpp
++++ b/corosio-bc70ae2a330ca42a08d897171e89a4ad6858e7ff/include/boost/corosio/native/detail/uring/uring_types.hpp
 @@ -105,7 +105,9 @@
      uring_read_op rd_;
      uring_write_op wr_;
