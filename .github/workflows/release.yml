@@ -73,14 +73,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install pinned mcpp
-        run: |
-          TMP_TGZ="/tmp/mcpp-${MCPP_VER}.tar.gz"
-          curl -fsSL -o "$TMP_TGZ" "https://github.com/mcpp-community/mcpp/releases/download/v${MCPP_VER}/mcpp-${MCPP_VER}-linux-x86_64.tar.gz"
-          echo "${MCPP_LINUX_X64_SHA256}  ${TMP_TGZ}" | sha256sum -c -
-          sudo rm -rf /opt/mcpp && sudo mkdir -p /opt/mcpp
-          sudo tar -xzf "$TMP_TGZ" --strip-components=1 -C /opt/mcpp && rm -f "$TMP_TGZ"
-          printf '#!/bin/sh\nset -eu\nexport MCPP_HOME="${MCPP_HOME:-$HOME/.mcpp}"\nexport MCPP_VENDORED_XLINGS="${MCPP_VENDORED_XLINGS:-/opt/mcpp/registry/bin/xlings}"\nexec /opt/mcpp/bin/mcpp "$@"\n' | sudo tee /usr/local/bin/mcpp >/dev/null
-          sudo chmod 0755 /usr/local/bin/mcpp && mcpp --version
+        uses: ./.github/actions/setup-mcpp
+        with:
+          version: ${{ env.MCPP_VER }}
+          sha256: ${{ env.MCPP_LINUX_X64_SHA256 }}
       - name: Cache mcpp toolchain & upstream archives
         uses: actions/cache@v6
         with:
@@ -198,31 +194,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install mcpp toolchain on Windows
-        shell: pwsh
-        run: |
-          $url = "https://github.com/mcpp-community/mcpp/releases/download/v$env:MCPP_VER/mcpp-$env:MCPP_VER-windows-x86_64.zip"
-          $dst = "C:\opt\mcpp"
-          Invoke-WebRequest -Uri $url -OutFile "$env:TEMP\mcpp.zip" -UseBasicParsing
-          $sha = (Get-FileHash -Path "$env:TEMP\mcpp.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($sha -ne $env:MCPP_WINDOWS_X64_SHA256) {
-            throw "mcpp zip SHA-256 mismatch: $sha"
-          }
-          if (Test-Path $dst) { Remove-Item -Recurse -Force $dst }
-          New-Item -ItemType Directory -Force -Path $dst | Out-Null
-          Expand-Archive -Path "$env:TEMP\mcpp.zip" -DestinationPath $dst -Force
-          Remove-Item -Force "$env:TEMP\mcpp.zip"
-          $mcppExe = Get-ChildItem -Path $dst -Recurse -Filter "mcpp.exe" | Select-Object -First 1
-          if (-not $mcppExe) { throw "mcpp.exe not found under $dst" }
-          Add-Content -Path $env:GITHUB_PATH -Value $mcppExe.DirectoryName
-          $workspaceDrive = Split-Path -Qualifier $env:GITHUB_WORKSPACE
-          $mcppHome = "$workspaceDrive\_mcpp"
-          New-Item -ItemType Directory -Force -Path $mcppHome | Out-Null
-          Add-Content -Path $env:GITHUB_ENV -Value "MCPP_HOME=$mcppHome"
-          $xlingsExe = Get-ChildItem -Path $dst -Recurse -Filter "xlings.exe" | Select-Object -First 1
-          if ($xlingsExe) {
-            Add-Content -Path $env:GITHUB_ENV -Value "MCPP_VENDORED_XLINGS=$($xlingsExe.FullName)"
-          }
-          & $mcppExe.FullName --version
+        uses: ./.github/actions/setup-mcpp
+        with:
+          version: ${{ env.MCPP_VER }}
+          sha256: ${{ env.MCPP_WINDOWS_X64_SHA256 }}
       - name: Cache mcpp registry & upstream sources
         uses: actions/cache@v6
         with:
@@ -311,17 +286,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install pinned mcpp toolchain on macOS arm64
-        run: |
-          TMP_TGZ="/tmp/mcpp-${MCPP_VER}-macos.tar.gz"
-          curl -fsSL -o "$TMP_TGZ" "https://github.com/mcpp-community/mcpp/releases/download/v${MCPP_VER}/mcpp-${MCPP_VER}-macosx-arm64.tar.gz"
-          echo "${MCPP_MACOS_ARM64_SHA256}  ${TMP_TGZ}" | shasum -a 256 -c -
-          rm -rf "$HOME/.local/opt/mcpp" && mkdir -p "$HOME/.local/opt/mcpp"
-          tar -xzf "$TMP_TGZ" --strip-components=1 -C "$HOME/.local/opt/mcpp"
-          rm -f "$TMP_TGZ"
-          echo "$HOME/.local/opt/mcpp/bin" >> "$GITHUB_PATH"
-          if [ -x "$HOME/.local/opt/mcpp/registry/bin/xlings" ]; then
-            echo "MCPP_VENDORED_XLINGS=$HOME/.local/opt/mcpp/registry/bin/xlings" >> "$GITHUB_ENV"
-          fi
+        uses: ./.github/actions/setup-mcpp
+        with:
+          version: ${{ env.MCPP_VER }}
+          sha256: ${{ env.MCPP_MACOS_ARM64_SHA256 }}
       - name: Cache mcpp toolchain & upstream sources
         uses: actions/cache@v6
         with:
@@ -372,13 +340,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install mcpp on Linux arm64
-        run: |
-          TMP_TGZ="/tmp/mcpp-${MCPP_VER}-arm64.tar.gz"
-          curl -fsSL -o "$TMP_TGZ" "https://github.com/mcpp-community/mcpp/releases/download/v${MCPP_VER}/mcpp-${MCPP_VER}-linux-aarch64.tar.gz"
-          echo "${MCPP_LINUX_ARM64_SHA256}  ${TMP_TGZ}" | sha256sum -c -
-          sudo rm -rf /opt/mcpp && sudo mkdir -p /opt/mcpp && sudo tar -xzf "$TMP_TGZ" --strip-components=1 -C /opt/mcpp && rm -f "$TMP_TGZ"
-          printf '#!/bin/sh\nset -eu\nexport MCPP_HOME="${MCPP_HOME:-$HOME/.mcpp}"\nexport MCPP_VENDORED_XLINGS="${MCPP_VENDORED_XLINGS:-/opt/mcpp/registry/bin/xlings}"\nexec /opt/mcpp/bin/mcpp "$@"\n' | sudo tee /usr/local/bin/mcpp >/dev/null
-          sudo chmod 0755 /usr/local/bin/mcpp && mcpp --version
+        uses: ./.github/actions/setup-mcpp
+        with:
+          version: ${{ env.MCPP_VER }}
+          sha256: ${{ env.MCPP_LINUX_ARM64_SHA256 }}
+          arch: aarch64
       - name: Cache mcpp toolchain & upstream archives (arm64)
         uses: actions/cache@v6
         with:

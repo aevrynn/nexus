@@ -1,6 +1,6 @@
 # Nexus 本地 IPC (`NEXUS/1`) 参考
 
-本文档为 Nexus 独立内核原生本地 IPC 协议（`NEXUS/1`）的权威参考，详细说明 Unix Domain Socket 与 Windows Named Pipe 的线规封装、全量命令集、OS 内核级身份认证安全模型，以及本地 IPC 与 HTTP 控制面的架构分工。所有行为均与 `src/app/tools/control*.cpp*`、`src/app/tools/proxy_control*.cppm` 与 `apple/Sources/NexusCoreBridge/PeerCodeSignVerifier.swift` 源码保持一致。
+本文档为 Nexus 独立内核原生本地 IPC 协议（`NEXUS/1`）的权威参考，详细说明 Unix Domain Socket 与 Windows Named Pipe 的线规封装、全量命令集、OS 内核级身份认证安全模型，以及本地 IPC 与 HTTP 控制面的架构分工。所有行为均与 `src/app/tools/control*.cpp*` 与 `src/app/tools/proxy_control*.cppm` 源码保持一致。
 
 > **相关参考**：[HTTP 控制面与 `/metrics` 参考](control-api.md) · [CLI 参考](cli.md) · [KDL 2.0 配置参考](../configuration/spec.md) · [控制面架构与安全边界](../architecture/control-api.md) · [跨平台路径与隔离边界](../platform/cross-platform-os-boundaries.md)
 
@@ -102,15 +102,10 @@ NEXUS/1 ERROR\n<error-code>\n
 - **配置 `read-uid=<uid>`**：允许额外指定一个独立 Linux UID 获得只读监控权限（`reader`）；服务端明确拒绝内核 `overflowuid`（`/proc/sys/kernel/overflowuid`），防止用户命名空间未映射 UID 绕过。
 - **双向校验**：客户端通过 `nexus control <socket> --server-uid <uid> ...` 同样使用 `SO_PEERCRED` 校验服务端进程 UID，防止连接到伪造 socket。
 
-### macOS：内核 `getpeereid` + Apple 守护进程代码签名验证
+### macOS：内核 `getpeereid` 与 App Group 沙箱隔离
 
-- 独立核心 UDS 服务端使用 `getpeereid(fd, &uid, &gid)` 实施同 UID 鉴权（以及可选 `read-uid` 只读鉴权）。
-- macOS 特权桥接守护进程（`apple/Sources/NexusCoreBridge/PeerCodeSignVerifier.swift`）在此基础上叠加纵深防御：
-  1. `getpeereid` 校验客户端 UID；
-  2. `getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, ...)` 取得内核级对端 PID；
-  3. `csops(pid, CS_OPS_STATUS)` 强制要求对端具备有效签名与 Hardened Runtime（`CS_VALID | CS_RUNTIME`）；
-  4. `csops(pid, CS_OPS_CDHASH)` 校验 20 字节代码目录哈希（CDHash）位于受信任应用白名单；
-  5. 校验传入配置的 SHA-256 摘要，消除配置路径 TOCTOU 窗口。
+- 独立核心 UDS 服务端使用 `getpeereid(fd, &uid, &gid)` 实施同 UID 鉴权（以及可选 `read-uid` 只读鉴权），并结合 `LOCAL_PEERPID` 获取内核级对端 PID。
+- macOS / iOS 应用端通过 App Group 沙箱目录权限与受控 `NEPacketTunnelProvider` 边界隔离本地控制面，零外部令牌暴露。
 
 ### Windows：Owner-Only SDDL DACL + 禁止远程客户端
 
@@ -174,4 +169,4 @@ NEXUS/1 ERROR\n<error-code>\n
 | **独立内核（CLI / launchd）** | macOS | UDS `/var/run/nexus/c.sock` | 注意 Darwin `sun_path` 104 字节硬上限，采用短文件名 `c.sock`。 |
 | **Desktop GUI（`nexus-desktop`）** | Linux / Windows | HTTP 回环控制面（随机/受管端口 + Bearer Token）+ 隔离 IPC（`$XDG_RUNTIME_DIR/nexus-desktop/control.sock` 或 `\\.\pipe\nexus-desktop-control`） | 桌面端以子进程托管独立核心（`-D` 指向 `nexus-desktop` / `NexusDesktop` 隔离目录），不安装 systemd 单元，主要通过 `/v1/*` 与 `/v1/ws` 通信。 |
 | **Android App** | Android | 私有目录短路径 UDS（`< 108 B`，含 `protect` `SCM_RIGHTS` FD 传递）+ 回环 HTTP 控制面（`/v1/*` + `/v1/ws`） | 零 JNI，纯子进程 + 回环 HTTP / UDS 隔离。 |
-| **Apple App（macOS / iOS）** | macOS / iOS | App Group 短路径 UDS（`<AppGroup>/c.sock` 或 `/var/run/nexus-desktop/c.sock`，经 `PeerCodeSignVerifier` 校验）+ 回环 HTTP 控制面（`HttpControlClient`） | 网络扩展内嵌或守护进程隔离运行，遵循 App Group 沙箱路径边界。 |
+| **Apple App（macOS / iOS）** | macOS / iOS | App Group 短路径 UDS（`<AppGroup>/c.sock` 或 `/var/run/nexus-desktop/c.sock`）+ 回环 HTTP 控制面（`HttpControlClient`） | 网络扩展内嵌或守护进程隔离运行，遵循 App Group 沙箱路径边界。 |

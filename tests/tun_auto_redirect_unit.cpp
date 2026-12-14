@@ -53,7 +53,8 @@ namespace {
         redirect.port=0;
         check(!nft::encode(table,&redirect,129),"absent listener rejected");
 
-        // Verify prerouting orders listener-port guard -> protected/FakeIP -> intercept_dns -> local_destinations -> excludes
+        // Verify prerouting orders listener-port guard -> protected/FakeIP -> local_destinations -> intercept_dns -> excludes
+        // (sing-tun@4a3549f4 parity: route_exclude_address / route_address must NOT bypass DNS 53 hijack)
         nft::Prefix local_ip{4,32,{192,168,1,1}};
         nft::Prefix fake_ip{4,29,{198,18,0,0}};
         nft::Redirect ordered{.port=32123,.ipv4=true,.ipv6=true,.intercept_dns=true,.socket_mark=42,
@@ -86,8 +87,8 @@ namespace {
             }
             pos+=size;
         }
-        check(guard_idx<fake_idx && fake_idx<local_idx && local_idx<excl_idx && excl_idx<dns_idx,
-            "prerouting rule order: port guard < fakeip < local_destinations < excludes < dns");
+        check(guard_idx<fake_idx && fake_idx<local_idx && local_idx<dns_idx && dns_idx<excl_idx,
+            "prerouting rule order: port guard < fakeip < local_destinations < dns < excludes");
 
         // Self-port 53 skips intercept_dns rule to prevent redirect loop
         nft::Redirect p32123{.port=32123,.ipv4=true,.ipv6=false,.intercept_dns=true,.socket_mark=42};
@@ -97,7 +98,7 @@ namespace {
             std::ranges::count(commands(*e53),0xa06)+2==std::ranges::count(commands(*e32123),0xa06),
             "port 53 skips intercept_dns to avoid self-redirect loop");
 
-        // Verify UDP tproxy_prerouting orders port guard < protected/FakeIP < intercept_udp_dns < local_destinations < excludes/includes
+        // Verify UDP tproxy_prerouting orders port guard < protected/FakeIP < local_destinations < intercept_udp_dns < excludes/includes
         nft::Redirect udp_ordered{.port=32123,.ipv4=true,.ipv6=false,.intercept_dns=true,.intercept_udp_dns=true,
             .socket_mark=42,.excludes=std::span(&private_ip,1),.protected_destinations=std::span(&fake_ip,1),
             .local_destinations=std::span(&local_ip,1),.tproxy_mark=0x4444u,.tproxy_port=15444u};
@@ -121,8 +122,8 @@ namespace {
             }
             pos+=size;
         }
-        check(ug_idx<ufake_idx && ufake_idx<ulocal_idx && ulocal_idx<uexcl_idx && uexcl_idx<udns_idx,
-            "tproxy_prerouting rule order: port guard < fakeip < local_destinations < excludes < udp dns");
+        check(ug_idx<ufake_idx && ufake_idx<ulocal_idx && ulocal_idx<udns_idx && udns_idx<uexcl_idx,
+            "tproxy_prerouting rule order: port guard < fakeip < local_destinations < udp dns < excludes");
         nft::Redirect udp_p53=udp_ordered; udp_p53.tproxy_port=53;
         auto e_udp53=nft::encode(table,&udp_p53,129);
         check(e_udp53 && std::ranges::count(commands(*e_udp53),0xa06)+2==std::ranges::count(commands(*enc_udp),0xa06),

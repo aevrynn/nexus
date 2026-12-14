@@ -1,6 +1,6 @@
 -- Official prebuilt Slint 1.19.1 C++ SDK (Skia + Winit + FemtoVG + Software + slint-compiler).
--- Pure extern "C" Rust FFI (0 C++ mangled symbols in libslint_cpp), so Clang llvm@23.1.6 + libc++
--- links directly against the official binary release with zero C++ ABI conflict.
+-- Pure extern "C" Rust FFI (0 C++ mangled symbols exported across the libslint_cpp C ABI boundary;
+-- Skia inside libslint_cpp links its own internal libstdc++), so Clang llvm@23.1.6 + libc++ links cleanly.
 -- SHA-256 digests pinned from https://github.com/slint-ui/slint/releases/tag/v1.19.1.
 -- On Windows (NSIS .exe installer), pass NEXUS_SLINT_DIR / SLINT_DIR pointing to the installed SDK.
 package = {

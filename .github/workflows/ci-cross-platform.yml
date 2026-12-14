@@ -35,12 +35,12 @@ jobs:
           done
           python3 -c '
           import glob, yaml
-          for p in sorted(glob.glob(".github/workflows/*.yml")):
+          for p in sorted(glob.glob(".github/workflows/*.yml") + glob.glob(".github/actions/*/*.yml")):
               with open(p, encoding="utf-8") as fh:
                   yaml.safe_load(fh)
               print("YAML OK:", p)
           '
-          python3 -m py_compile scripts/pgo-train-loopback.py packaging/deb/build_deb.py
+          python3 -m py_compile scripts/*.py packaging/deb/build_deb.py
           forbid_rg() {
             local rc=0
             rg "$@" || rc=$?
@@ -141,34 +141,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install pinned mcpp on Windows
-        shell: pwsh
-        run: |
-          $ver = $env:MCPP_VER
-          $expectedSha = $env:MCPP_WINDOWS_X64_SHA256
-          $url = "https://github.com/mcpp-community/mcpp/releases/download/v$ver/mcpp-$ver-windows-x86_64.zip"
-          $zip = "$env:TEMP\mcpp-$ver.zip"
-          $dst = "C:\opt\mcpp"
-          Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
-          $actualSha = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actualSha -ne $expectedSha) {
-            throw "mcpp zip SHA-256 mismatch: expected $expectedSha, got $actualSha"
-          }
-          if (Test-Path $dst) { Remove-Item -Recurse -Force $dst }
-          New-Item -ItemType Directory -Force -Path $dst | Out-Null
-          Expand-Archive -Path $zip -DestinationPath $dst -Force
-          Remove-Item -Force $zip
-          $mcppExe = Get-ChildItem -Path $dst -Recurse -Filter "mcpp.exe" | Select-Object -First 1
-          if (-not $mcppExe) { throw "mcpp.exe not found under $dst" }
-          Add-Content -Path $env:GITHUB_PATH -Value $mcppExe.DirectoryName
-          $workspaceDrive = Split-Path -Qualifier $env:GITHUB_WORKSPACE
-          $mcppHome = "$workspaceDrive\_mcpp"
-          New-Item -ItemType Directory -Force -Path $mcppHome | Out-Null
-          Add-Content -Path $env:GITHUB_ENV -Value "MCPP_HOME=$mcppHome"
-          $xlingsExe = Get-ChildItem -Path $dst -Recurse -Filter "xlings.exe" | Select-Object -First 1
-          if ($xlingsExe) {
-            Add-Content -Path $env:GITHUB_ENV -Value "MCPP_VENDORED_XLINGS=$($xlingsExe.FullName)"
-          }
-          & $mcppExe.FullName --version
+        uses: ./.github/actions/setup-mcpp
+        with:
+          version: ${{ env.MCPP_VER }}
+          sha256: ${{ env.MCPP_WINDOWS_X64_SHA256 }}
       - name: Cache mcpp toolchain & registry
         uses: actions/cache@v6
         with:
@@ -242,18 +218,10 @@ jobs:
           swift test --parallel
           swift build -c release
       - name: Install pinned mcpp on macOS arm64
-        run: |
-          TMP_TGZ="/tmp/mcpp-${MCPP_VER}-macos.tar.gz"
-          curl -fsSL -o "$TMP_TGZ" "https://github.com/mcpp-community/mcpp/releases/download/v${MCPP_VER}/mcpp-${MCPP_VER}-macosx-arm64.tar.gz"
-          echo "${MCPP_MACOS_ARM64_SHA256}  ${TMP_TGZ}" | shasum -a 256 -c -
-          rm -rf "$HOME/.local/opt/mcpp" && mkdir -p "$HOME/.local/opt/mcpp"
-          tar -xzf "$TMP_TGZ" --strip-components=1 -C "$HOME/.local/opt/mcpp"
-          rm -f "$TMP_TGZ"
-          echo "$HOME/.local/opt/mcpp/bin" >> "$GITHUB_PATH"
-          if [ -x "$HOME/.local/opt/mcpp/registry/bin/xlings" ]; then
-            echo "MCPP_VENDORED_XLINGS=$HOME/.local/opt/mcpp/registry/bin/xlings" >> "$GITHUB_ENV"
-          fi
-          "$HOME/.local/opt/mcpp/bin/mcpp" --version
+        uses: ./.github/actions/setup-mcpp
+        with:
+          version: ${{ env.MCPP_VER }}
+          sha256: ${{ env.MCPP_MACOS_ARM64_SHA256 }}
       - name: Cache macOS mcpp toolchain & upstream sources
         uses: actions/cache@v6
         with:
@@ -297,28 +265,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install pinned mcpp & validate xpkg descriptors
-        run: |
-          MCPP_URL="https://github.com/mcpp-community/mcpp/releases/download/v${MCPP_VER}/mcpp-${MCPP_VER}-linux-x86_64.tar.gz"
-          TMP_TGZ="/tmp/mcpp-${MCPP_VER}.tar.gz"
-          curl -fsSL -o "$TMP_TGZ" "$MCPP_URL"
-          echo "${MCPP_LINUX_X64_SHA256}  ${TMP_TGZ}" | sha256sum -c -
-          sudo rm -rf /opt/mcpp
-          sudo mkdir -p /opt/mcpp
-          sudo tar -xzf "$TMP_TGZ" --strip-components=1 -C /opt/mcpp
-          rm -f "$TMP_TGZ"
-          sudo tee /usr/local/bin/mcpp >/dev/null <<'EOF'
-          #!/bin/sh
-          set -eu
-          MCPP_OPT="/opt/mcpp"
-          export MCPP_HOME="${MCPP_HOME:-$HOME/.mcpp}"
-          export MCPP_VENDORED_XLINGS="${MCPP_VENDORED_XLINGS:-$MCPP_OPT/registry/bin/xlings}"
-          exec "$MCPP_OPT/bin/mcpp" "$@"
-          EOF
-          sudo chmod 0755 /usr/local/bin/mcpp
-          mcpp --version
-          for f in 3rdparty/mcpp-index/pkgs/*/*.lua; do
-            mcpp xpkg parse "$f" --all-os
-          done
+        uses: ./.github/actions/setup-mcpp
+        with:
+          version: ${{ env.MCPP_VER }}
+          sha256: ${{ env.MCPP_LINUX_X64_SHA256 }}
+          validate-xpkg: "true"
       - name: Cache mcpp toolchain & upstream archives
         uses: actions/cache@v6
         with:
@@ -402,25 +353,10 @@ jobs:
             libfontconfig1-dev libfreetype6-dev libxkbcommon-dev \
             libgbm-dev libinput-dev libudev-dev
       - name: Install pinned mcpp
-        run: |
-          MCPP_URL="https://github.com/mcpp-community/mcpp/releases/download/v${MCPP_VER}/mcpp-${MCPP_VER}-linux-x86_64.tar.gz"
-          TMP_TGZ="/tmp/mcpp-${MCPP_VER}.tar.gz"
-          curl -fsSL -o "$TMP_TGZ" "$MCPP_URL"
-          echo "${MCPP_LINUX_X64_SHA256}  ${TMP_TGZ}" | sha256sum -c -
-          sudo rm -rf /opt/mcpp
-          sudo mkdir -p /opt/mcpp
-          sudo tar -xzf "$TMP_TGZ" --strip-components=1 -C /opt/mcpp
-          rm -f "$TMP_TGZ"
-          sudo tee /usr/local/bin/mcpp >/dev/null <<'EOF'
-          #!/bin/sh
-          set -eu
-          MCPP_OPT="/opt/mcpp"
-          export MCPP_HOME="${MCPP_HOME:-$HOME/.mcpp}"
-          export MCPP_VENDORED_XLINGS="${MCPP_VENDORED_XLINGS:-$MCPP_OPT/registry/bin/xlings}"
-          exec "$MCPP_OPT/bin/mcpp" "$@"
-          EOF
-          sudo chmod 0755 /usr/local/bin/mcpp
-          mcpp --version
+        uses: ./.github/actions/setup-mcpp
+        with:
+          version: ${{ env.MCPP_VER }}
+          sha256: ${{ env.MCPP_LINUX_X64_SHA256 }}
       - name: Cache mcpp toolchain & Slint 1.19.1 xpkg SDK
         uses: actions/cache@v6
         with:
@@ -593,24 +529,10 @@ jobs:
       - name: Build & self-test nexus-tidy AST plugin
         run: python3 tests/nexus_tidy_plugin_test.py
       - name: Install pinned mcpp
-        run: |
-          MCPP_URL="https://github.com/mcpp-community/mcpp/releases/download/v${MCPP_VER}/mcpp-${MCPP_VER}-linux-x86_64.tar.gz"
-          TMP_TGZ="/tmp/mcpp-${MCPP_VER}.tar.gz"
-          curl -fsSL -o "$TMP_TGZ" "$MCPP_URL"
-          echo "${MCPP_LINUX_X64_SHA256}  ${TMP_TGZ}" | sha256sum -c -
-          rm -rf /opt/mcpp && mkdir -p /opt/mcpp
-          tar -xzf "$TMP_TGZ" --strip-components=1 -C /opt/mcpp
-          rm -f "$TMP_TGZ"
-          cat >/usr/local/bin/mcpp <<'EOF'
-          #!/bin/sh
-          set -eu
-          MCPP_OPT="/opt/mcpp"
-          export MCPP_HOME="${MCPP_HOME:-$HOME/.mcpp}"
-          export MCPP_VENDORED_XLINGS="${MCPP_VENDORED_XLINGS:-$MCPP_OPT/registry/bin/xlings}"
-          exec "$MCPP_OPT/bin/mcpp" "$@"
-          EOF
-          chmod 0755 /usr/local/bin/mcpp
-          mcpp --version
+        uses: ./.github/actions/setup-mcpp
+        with:
+          version: ${{ env.MCPP_VER }}
+          sha256: ${{ env.MCPP_LINUX_X64_SHA256 }}
       - name: Cache mcpp toolchain & registry
         uses: actions/cache@v6
         with:

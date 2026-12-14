@@ -16,7 +16,7 @@ Nexus 严格分离**核心数据面**与**端侧交互外壳**，独立内核与
 - **DNS、规则与热重载**：UDP/TCP/DoT/DoH/DoQ/DoH3/`dhcp`/`mdns`、并发双栈 A/AAAA 解析、FakeIP（含 TUN FakeIP UDP 代理与未设 IPv6 池时的合成 AAAA `NOERROR/NODATA`）、乐观缓存与零 I/O `reverse-mapping`；KDL/BEVE/NXMM 规则集与 SRS 导入；非 TUN 1ms 路由/DNS 原子切换、统一 `ListenerReload` 换代与结构化 `restart_required` 重启边界。
 - **Linux 服务打包边界**：独立内核包（`nexus`）附带官方 `nexus.service` 与 `nexus@.service` systemd 单元模板（见 [Linux Systemd 部署指南](docs/operations/linux-service.md)）。
 
-> 本机压测基线（Linux x86-64，`workers 4` / `io_uring`，2026-12-13）：Direct 单流 **73.65 Gbps** / 多流 **118.86 Gbps**（排空匿名内存 **4.12 MiB RssAnon**）；VLESS+TLS 1.3 单流 **28.06 Gbps** / 多流 **49.10 Gbps**；VLESS REALITY + `ML-DSA-65` 单流 **35.32 Gbps** / 多流 **52.21 Gbps**；Hysteria 2 & TUIC v5 均支持 `ngtcp2` 主动连接迁移（流中热切换零丢包），完整实机记录见 [内核性能基准记录](docs/operations/benchmarks.md)。
+> 本机压测基线（Linux x86-64，`workers 4` / `io_uring`，2026-12-14）：Direct 单流 **93.00 Gbps** / 多流 **117.69 Gbps**（排空匿名内存 **3.97 MiB RssAnon**，P50 **0.39 ms**）；VLESS+TLS 1.3 单流 **33.49 Gbps** / 多流 **56.62 Gbps**；VLESS REALITY + `ML-DSA-65` 单流 **33.29 Gbps** / 多流 **46.07 Gbps**；WireGuard 激活空载仅 **5.0 次/秒** 唤醒（**0.0 ms CPU**）；Hysteria 2 & TUIC v5 均支持 `ngtcp2` 主动连接迁移（流中热切换零丢包），完整实机记录见 [内核性能基准记录](docs/operations/benchmarks.md)。
 
 ### 2. 原生多端客户端（Native Multi-Platform Clients）
 
@@ -26,7 +26,7 @@ Nexus 严格分离**核心数据面**与**端侧交互外壳**，独立内核与
 | --- | --- | --- | --- |
 | **Desktop GUI（Linux / Windows）** | Slint v1.19.1 + C++26 `import std;` | 进程名 `nexus-desktop`，配置/状态/IPC 隔离于 `nexus-desktop` / `NexusDesktop` 目录，Linux 发行包**不包含** systemd 单元 | [desktop/README.md](desktop/README.md) |
 | **Android** | Kotlin + Jetpack Compose Material3 | 零 JNI，基于 `VpnService` + 私有短路径 UDS `SCM_RIGHTS` 与 `aarch64-linux-musl` 子进程 | [android/README.md](android/README.md) |
-| **Apple（macOS / iOS）** | Swift 6 + SwiftUI + `NEPacketTunnelProvider` | App Group 沙箱隔离与 `PeerCodeSignVerifier`（`csops` CDHash 验签） | [apple/README.md](apple/README.md) |
+| **Apple（macOS / iOS）** | Swift 6 + SwiftUI + `NEPacketTunnelProvider` | App Group 沙箱隔离、Keychain 凭证管理与 `NexusCoreBridge` 原生桥接 | [apple/README.md](apple/README.md) |
 | **Web Dashboard** | Vite + Lit | 编译为预压缩静态资产并经 C++26 `#embed` 内置于 `nexus`（`dashboard-root="embedded"`） | [web/README.md](web/README.md) |
 
 ---

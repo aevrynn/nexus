@@ -300,8 +300,8 @@ namespace platform::nftables {
             if (!output && (!o.protected_destinations.empty() || o.port==53)) emit_local_bypass(w,tbl,name,o,s,IPPROTO_TCP,o.port);
             for (auto const& prefix : o.protected_destinations) gated([&]{tcp();w.destination(prefix);},divert);
             if (!output) emit_local_bypass(w,tbl,name,o,s);
-            emit_dest_filters(w,tbl,name,o,s);
             if (o.intercept_dns && o.port!=53) gated([&]{tcp();w.payload(NFT_PAYLOAD_TRANSPORT_HEADER,2,2);w.compare(std::array<std::uint8_t,2>{0,53});},divert);
+            emit_dest_filters(w,tbl,name,o,s);
             gated(tcp,divert);
         }
 
@@ -337,7 +337,6 @@ namespace platform::nftables {
                 else rule([&]{udp();w.destination(prefix);},[&]{mark_udp();w.tproxy(fam,port);w.accept();});
             }
             if (!output) emit_local_bypass(w,tbl,name,o,s);
-            emit_dest_filters(w,tbl,name,o,s);
             if (o.intercept_udp_dns && port!=53) {
                 auto dns53=[&]{w.payload(NFT_PAYLOAD_TRANSPORT_HEADER,2,2);w.compare(std::array<std::uint8_t,2>{0,53});};
                 if (output) gated([&]{udp();dns53();},mark_udp);
@@ -347,6 +346,7 @@ namespace platform::nftables {
                     if (o.ipv6) divert_dns(NFPROTO_IPV6);
                 }
             }
+            emit_dest_filters(w,tbl,name,o,s);
             if (output) gated(udp,mark_udp);
             else {
                 auto emit_tp=[&](std::uint8_t fam){ rule([&]{w.meta(NFT_META_NFPROTO);w.compare(std::array{fam});udp();},[&]{mark_udp();w.tproxy(fam,port);w.accept();}); };
