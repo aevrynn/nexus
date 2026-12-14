@@ -325,6 +325,7 @@ public enum NexusDisplayCopy {
             case .invalidConfigurationPath: return "配置路径无效"
             case .startFailed: return "核心启动失败"
             case .validationFailed: return "配置校验失败"
+            case .tunBridgeFailed: return "TUN 隧道桥接失败"
             }
         }
         if let httpError = error as? HttpControlError {

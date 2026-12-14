@@ -356,7 +356,7 @@ class AuditFixesRound3C2Test {
 
         // Explicit inbounds use strictly their own per-inbound credentials
         val explicitCfg = AndroidHostConfig(
-            android = legacyAndroid,
+            android = baseAndroid,
             inbounds = listOf(
                 HostInboundConfig(
                     tag = "corp-lan",
