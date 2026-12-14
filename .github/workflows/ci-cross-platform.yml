@@ -631,6 +631,8 @@ jobs:
           restore-keys: |
             quality-build-v1-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
       - name: Run full-workspace libFuzzer + ASan/UBSan/LSan seeded smoke campaign
-        run: NEXUS_FUZZ_SECONDS=5 bash scripts/run-libfuzzer.sh
+        run: |
+          rm -f target/*/*/compile_commands.json
+          NEXUS_FUZZ_SECONDS=5 bash scripts/run-libfuzzer.sh
       - name: Run nexus-tidy AST architecture & compiler-guard scan
         run: bash scripts/run-clang-tidy.sh --plugin-only --warnings-as-errors

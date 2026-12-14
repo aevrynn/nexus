@@ -137,6 +137,12 @@ for entry in data:
     f = os.path.realpath(os.path.join(entry.get("directory", ""), entry["file"]))
     if f in seen or not os.path.isfile(f):
         continue
+    out = entry.get("output")
+    if out and not os.path.exists(os.path.join(entry.get("directory", ""), out)):
+        continue
+    args = entry.get("arguments") or []
+    if any(a.startswith("@") and not os.path.isfile(a[1:]) for a in args):
+        continue
     rel = os.path.relpath(f, root).replace("\\", "/")
     if (rel.startswith("src/") or rel.startswith("desktop/src/")) and rel.endswith((".cpp", ".cppm", ".cc", ".cxx")):
         seen.add(f)
