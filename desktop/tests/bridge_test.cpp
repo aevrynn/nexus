@@ -94,14 +94,18 @@ namespace {
         auto anytls = desktop::parse_share_link("anytls://anypass@any.example.com:443?sni=any.example.com&type=grpc&serviceName=tun&authority=any.example.com#AnyNode");
         expect(anytls.has_value() && anytls->transport == "grpc" && anytls->path == "tun", "parse anytls grpc share link");
 
-        auto tuic = desktop::parse_share_link("tuic://11111111-2222-3333-4444-555555555555:tuicpass@t.example.com:8443?sni=t.example.com&congestion_control=bbr#TUIC");
-        expect(tuic.has_value() && tuic->username == "11111111-2222-3333-4444-555555555555" && tuic->congestion_control == "bbr",
-            "parse tuic share link");
+        auto tuic = desktop::parse_share_link("tuic://11111111-2222-3333-4444-555555555555:tuicpass@t.example.com:8443?sni=t.example.com&congestion_control=bbr&udp_relay_mode=quic#TUIC");
+        expect(tuic.has_value() && tuic->username == "11111111-2222-3333-4444-555555555555" &&
+               tuic->congestion_control == "bbr" && tuic->udp_relay_mode == "quic" && tuic->tls_enabled,
+            "parse tuic share link with udp_relay_mode");
 
-        auto snell = desktop::parse_share_link("snell://pskvalue@sn.example.com:6160?version=5&obfs=http&obfs-host=bing.com#Snell5");
-        expect(snell.has_value() && snell->snell_version == 5 && snell->obfs == "http", "parse snell v5 share link");
+        expect(!desktop::parse_share_link("snell://pskvalue@sn.example.com:6160?version=5&obfs=http&obfs-host=bing.com#Snell5").has_value(),
+            "reject removed snell v5 share link");
+        auto snell = desktop::parse_share_link("snell://pskvalue@sn.example.com:6160?obfs=http&obfs-host=bing.com#SnellDefault");
+        expect(snell.has_value() && snell->snell_version == 4 && snell->obfs == "http" && !snell->tls_enabled && snell->sni.empty(),
+            "parse snell default v4 share link without TLS");
         auto snell6 = desktop::parse_share_link("snell://psk6@sn6.example.com:6160?version=6&mode=unshaped&userkey=uk123#Snell6");
-        expect(snell6.has_value() && snell6->snell_version == 6 && snell6->snell_mode == "unshaped" && snell6->snell_userkey == "uk123",
+        expect(snell6.has_value() && snell6->snell_version == 6 && snell6->snell_mode == "unshaped" && snell6->snell_userkey == "uk123" && !snell6->tls_enabled,
             "parse snell v6 share link with mode and userkey");
         auto snell4_tls = desktop::parse_share_link("snell://psk4@sn4.example.com:6160?version=4&obfs-mode=tls&obfs-host=cdn.example.com#Snell4");
         expect(snell4_tls.has_value() && snell4_tls->snell_version == 4 && snell4_tls->obfs == "tls" && snell4_tls->obfs_host == "cdn.example.com",
@@ -110,16 +114,30 @@ namespace {
         expect(stls.has_value() && stls->scheme == desktop::OutboundScheme::shadowtls && stls->secret == "secretpw" && !stls->strict_tls13,
             "parse shadowtls share link");
         auto tor = desktop::parse_share_link("tor://127.0.0.1:9050#TorExit");
-        expect(tor.has_value() && tor->scheme == desktop::OutboundScheme::tor && tor->host == "127.0.0.1" && tor->port == 9050,
+        expect(tor.has_value() && tor->scheme == desktop::OutboundScheme::tor && tor->host == "127.0.0.1" && tor->port == 9050 && !tor->tls_enabled,
             "parse tor share link");
 
         auto ss = desktop::parse_share_link("ss://MjAyMi1ibGFrZTMtYWVzLTEyOC1nY206c2VjcmV0a2V5@[2001:db8::1]:8443#JP_SS");
-        expect(ss.has_value() && ss->method == "2022-blake3-aes-128-gcm" && ss->secret == "secretkey" && ss->host == "2001:db8::1",
+        expect(ss.has_value() && ss->method == "2022-blake3-aes-128-gcm" && ss->secret == "secretkey" && ss->host == "2001:db8::1" && !ss->tls_enabled,
             "parse ss SIP002 IPv6");
+        expect(!desktop::parse_share_link("ss://aes-256-gcm:classicpw@1.2.3.4:8388#ClassicSS").has_value(),
+            "reject removed classic shadowsocks cipher");
+        expect(!desktop::parse_share_link("ss://Y2hhY2hhMjAtaWV0Zi1wb2x5MTMwNTpwYXNz@1.2.3.4:8388#ClassicB64").has_value(),
+            "reject removed classic base64 shadowsocks cipher");
 
         auto ssh_pw = desktop::parse_share_link("ssh://alice:s3cr3t@bastion.example.com:2222?host-key-sha256=SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU&cipher=chacha20-poly1305@openssh.com#Bastion");
-        expect(ssh_pw.has_value() && ssh_pw->scheme == desktop::OutboundScheme::ssh && ssh_pw->username == "alice" && ssh_pw->secret == "s3cr3t" && ssh_pw->port == 2222,
-            "parse ssh password link");
+        expect(ssh_pw.has_value() && ssh_pw->scheme == desktop::OutboundScheme::ssh && ssh_pw->username == "alice" && ssh_pw->secret == "s3cr3t" &&
+               ssh_pw->port == 2222 && !ssh_pw->tls_enabled && ssh_pw->sni.empty() && ssh_pw->certificate_sha256.empty() &&
+               ssh_pw->ssh_host_key_sha256 == "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU",
+            "parse ssh password link without TLS and route host-key-sha256 separately");
+
+        auto vless_none = desktop::parse_share_link("vless://11111111-2222-3333-4444-555555555555@plain.example.com:80?security=none#PlainVless");
+        expect(vless_none.has_value() && !vless_none->tls_enabled && vless_none->sni.empty(),
+            "vless security=none disables TLS and leaves sni empty");
+
+        auto hy2 = desktop::parse_share_link("hy2://pw@hy.example.com:443?sni=hy.example.com&cc=bbr#Hy2Node");
+        expect(hy2.has_value() && hy2->tls_enabled && hy2->congestion_control.empty(),
+            "hy2 cc does not leak into tuic congestion_control");
 
         // Security: untrusted ssh:// URIs must never inject local filesystem private-key-file paths.
         auto ssh_key = desktop::parse_share_link("ssh://git@ssh.example.com:22?private-key-file=/etc/passwd&host-key-sha256=SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU#KeyJump");

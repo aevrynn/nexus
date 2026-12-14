@@ -122,7 +122,7 @@ namespace desktop {
             os::chmod_private_dir(token_path.parent_path());
         }
         auto const token = generate_random_hex_token();
-        if (os::write_file_exclusive_0600(token_path, token, false)) return true;
+        if (os::write_file_exclusive_0600(token_path, token, true)) return true;
         return std::filesystem::is_regular_file(token_path, ec) && !ec &&
                std::filesystem::file_size(token_path, ec) > 0 && !ec;
     }
@@ -174,10 +174,8 @@ namespace desktop {
             notices.push_back(is_en ? "Invalid workers spec reset" : "无效工作线程配置已重置");
         }
         if (cfg.tun_mtu < 576 || cfg.tun_mtu > 9000) cfg.tun_mtu = 1400;
-        if (cfg.max_selector_members < 1) cfg.max_selector_members = 128;
-        if (cfg.max_selector_members > 4096) cfg.max_selector_members = 4096;
-        if (cfg.max_emitted_outbounds < 64) cfg.max_emitted_outbounds = 2048;
-        if (cfg.max_emitted_outbounds > 16384) cfg.max_emitted_outbounds = 16384;
+        if (cfg.max_selector_members < 0) cfg.max_selector_members = 128;
+        if (cfg.max_emitted_outbounds < 0) cfg.max_emitted_outbounds = 2048;
         if (cfg.platform == "desktop-linux" && cfg.enable_tun && cfg.tun_strict_route) {
             bool const had_lan = cfg.allow_lan || !cfg.lan_listen.empty();
             if (cfg.allow_lan) cfg.allow_lan = false;

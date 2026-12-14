@@ -68,6 +68,17 @@ test('new proxy protocols snell v6, shadowtls, and tor classify cleanly without 
   assert.equal(snellV6Tag?.badge, 'SNELL v6');
   assert.equal(snellV6Tag?.version, 6);
 
+  const snellV4 = classifyMemberProtocol({ name: 'hk-01', type: 'snell', version: 4 });
+  assert.equal(snellV4?.badge, 'SNELL v4');
+  assert.equal(snellV4?.version, 4);
+
+  // Removed Snell v5 must not classify as v5.
+  assert.equal(classifyMemberProtocol({ name: 'node-x', type: 'snell-v5' }), null);
+  assert.equal(classifyMemberProtocol({ name: 'node-x', type: 'snell5' }), null);
+  const snellUnknownVer = classifyMemberProtocol({ name: 'legacy-snell', type: 'snell', version: 5 });
+  assert.equal(snellUnknownVer?.badge, 'SNELL');
+  assert.equal(snellUnknownVer?.version, undefined);
+
   const shadowtls = classifyMemberProtocol({ name: 'st-01', type: 'shadowtls' });
   assert.equal(shadowtls?.badge, 'STLS');
   assert.equal(shadowtls?.isL3Endpoint, false);

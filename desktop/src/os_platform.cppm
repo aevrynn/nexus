@@ -41,6 +41,8 @@ export namespace desktop::os {
     }
 
     [[nodiscard]] auto is_executable_file(std::filesystem::path const& path) -> bool;
+    [[nodiscard]] auto resolve_trusted_root_executable(std::filesystem::path const& path)
+        -> std::optional<std::filesystem::path>;
     [[nodiscard]] auto validate_executable_file_perms(std::filesystem::path const& path)
         -> std::expected<void, std::string>;
 
@@ -55,7 +57,7 @@ export namespace desktop::os {
     [[nodiscard]] auto write_file_exclusive_0600(
         std::filesystem::path const& path,
         std::string_view content,
-        bool owner_only_dacl = false) -> bool;
+        bool owner_only_dacl = true) -> bool;
     // Returns true if created, false if already existed, or error message.
     [[nodiscard]] auto create_private_dir_exclusive(std::filesystem::path const& dir)
         -> std::expected<bool, std::string>;

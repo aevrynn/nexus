@@ -20,7 +20,7 @@ namespace desktop::os {
     auto path_env_separator() noexcept -> char { return ':'; }
 
     auto system_exec_fallback_dirs() noexcept -> std::span<std::string_view const> {
-        static constexpr std::array<std::string_view, 3> kDirs{"/usr/bin", "/usr/sbin", "/sbin"};
+        static constexpr std::array<std::string_view, 4> kDirs{"/usr/bin", "/usr/sbin", "/sbin", "/bin"};
         return kDirs;
     }
 
@@ -40,6 +40,34 @@ namespace desktop::os {
         std::error_code ec;
         if (!std::filesystem::is_regular_file(path, ec) || ec) return false;
         return ::access(path.c_str(), X_OK) == 0;
+    }
+
+    auto resolve_trusted_root_executable(std::filesystem::path const& path)
+        -> std::optional<std::filesystem::path> {
+        if (path.empty() || !path.is_absolute()) return std::nullopt;
+        auto is_root_owned_safe_dir = [](std::filesystem::path const& d) noexcept -> bool {
+            if (d.empty()) return false;
+            struct stat st{};
+            return ::stat(d.c_str(), &st) == 0 && S_ISDIR(st.st_mode) &&
+                   st.st_uid == 0 && (st.st_mode & 0022) == 0;
+        };
+        if (!is_root_owned_safe_dir(path.parent_path())) return std::nullopt;
+        std::error_code ec;
+        auto canon = std::filesystem::canonical(path, ec);
+        if (ec || canon.empty() || !canon.is_absolute()) return std::nullopt;
+        for (auto dir = canon.parent_path(); !dir.empty();) {
+            if (!is_root_owned_safe_dir(dir)) return std::nullopt;
+            auto next = dir.parent_path();
+            if (next == dir) break;
+            dir = std::move(next);
+        }
+        struct stat st{};
+        if (::lstat(canon.c_str(), &st) != 0) return std::nullopt;
+        if (!S_ISREG(st.st_mode) || st.st_uid != 0 || (st.st_mode & 0022) != 0 || (st.st_mode & 0111) == 0) {
+            return std::nullopt;
+        }
+        if (::access(canon.c_str(), X_OK) != 0) return std::nullopt;
+        return canon;
     }
 
     auto validate_executable_file_perms(std::filesystem::path const& path) -> std::expected<void, std::string> {

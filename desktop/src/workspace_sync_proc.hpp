@@ -26,7 +26,7 @@ namespace desktop::ws_sync_detail {
             static std::atomic<std::uint64_t> seq{0};
             auto const n = seq.fetch_add(1, std::memory_order_relaxed);
             auto cand = base_dir / std::format(".{}.{}.{}.tmp", prefix, os::current_pid(), n);
-            if (!os::write_file_exclusive_0600(cand, content, false)) return false;
+            if (!os::write_file_exclusive_0600(cand, content, true)) return false;
             path_ = std::move(cand);
             len_ = content.size();
             return true;

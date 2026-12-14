@@ -12,6 +12,12 @@ import desktop.tun_helper_protocol;
 
 namespace desktop {
     namespace {
+        constexpr std::array<std::string_view, 1> kMacOsascriptDirs{"/usr/bin"};
+
+        auto resolve_osascript() -> std::optional<std::filesystem::path> {
+            return resolve_privileged_executable_path("osascript", kMacOsascriptDirs);
+        }
+
         auto tr_msg(bool is_en, std::string_view zh, std::string_view en) -> std::string {
             return std::string(is_en ? en : zh);
         }
@@ -81,7 +87,7 @@ namespace desktop {
 
     auto probe_tun_privilege(std::filesystem::path const& core_binary) -> TunPrivilegeProbe {
         TunPrivilegeProbe out{};
-        auto const osascript = resolve_executable_path("osascript");
+        auto const osascript = resolve_osascript();
         out.supports_session_only = osascript.has_value();
         out.supports_persistent = osascript.has_value() && resolve_tun_helper_binary(core_binary).has_value();
         auto const pinned = macos_read_verified_pinned_config();
@@ -118,7 +124,7 @@ namespace desktop {
         std::filesystem::path const& core_binary, bool is_en,
         std::filesystem::path const& config_path, std::filesystem::path const& workdir) -> ElevationResult {
         auto const helper = resolve_tun_helper_binary(core_binary);
-        auto const osascript = resolve_executable_path("osascript");
+        auto const osascript = resolve_osascript();
         if (!helper || !osascript) {
             return {false, false, tr_msg(is_en, "未找到 nexus-tun-helper 或 osascript", "nexus-tun-helper or osascript not found")};
         }
@@ -147,7 +153,7 @@ namespace desktop {
 
     auto revoke_persistent_tun_privilege(std::filesystem::path const& core_binary, bool is_en) -> ElevationResult {
         auto const helper = resolve_tun_helper_binary(core_binary);
-        auto const osascript = resolve_executable_path("osascript");
+        auto const osascript = resolve_osascript();
         if (!helper || !osascript) {
             return {false, false, tr_msg(is_en, "未找到 nexus-tun-helper 或 osascript", "nexus-tun-helper or osascript not found")};
         }

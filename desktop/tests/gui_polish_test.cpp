@@ -1,8 +1,17 @@
+#ifndef _WIN32
+#include <cstdlib>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+#include "../src/regex_filter.hpp"
+
 import std;
 import desktop.http_control;
 import desktop.paths;
 import desktop.share_link;
 import desktop.telemetry_store;
+import desktop.tun_privilege;
 import desktop.ui_prefs;
 import desktop.workspace_models;
 import desktop.workspace_store;
@@ -246,6 +255,64 @@ namespace {
         expect(ts_item.has_value() && ts_item->detour_target == "ob-upstream",
             "Tailscale form allows interactive login without auth key and preserves detour_target");
     }
+
+    auto test_regex_filter_linear_time_and_privileged_path() -> void {
+        // P1 #1: Bounded Thompson NFA prevents UI-thread ReDoS on catastrophic backtracking patterns.
+        desktop::FilterMatcher redos("(a+)+b");
+        expect(redos.valid(), "pathological pattern compiles in Thompson NFA");
+        std::string evil(5000, 'a');
+        auto t0 = std::chrono::steady_clock::now();
+        expect(!redos.matches(evil), "ReDoS input rejected in linear time");
+        auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        expect(elapsed_ms < 250, "linear-time NFA finishes well under 250ms");
+
+        desktop::FilterMatcher icase("(?i)hk|香港|jp-[0-9]+");
+        expect(icase.valid() && icase.matches("HK-Edge") && icase.matches("高速香港节点") &&
+               icase.matches("JP-04") && !icase.matches("US-01"),
+            "FilterMatcher supports (?i), ASCII icase, UTF-8, and character classes");
+        desktop::FilterMatcher too_long(std::string(600, 'a'));
+        expect(!too_long.valid() && !too_long.matches(std::string(600, 'a')),
+            "oversized regex pattern rejected cleanly");
+
+#ifndef _WIN32
+        // P0 #1: Privileged helper resolution ignores user-controlled PATH and rejects non-root/writable binaries.
+        auto tmp = std::filesystem::temp_directory_path() / std::format("nexus-priv-path-test-{}", ::getpid());
+        std::error_code ec;
+        std::filesystem::remove_all(tmp, ec);
+        std::filesystem::create_directories(tmp, ec);
+        auto fake_sh = tmp / "sh";
+        { std::ofstream(fake_sh) << "#!/bin/sh\nexit 0\n"; }
+        (void)::chmod(fake_sh.c_str(), 0755);
+        auto fake_world = tmp / "worldbin";
+        { std::ofstream(fake_world) << "#!/bin/sh\nexit 0\n"; }
+        (void)::chmod(fake_world.c_str(), 0777);
+
+        char const* old_path = std::getenv("PATH");
+        std::string saved_path = old_path ? std::string(old_path) : std::string{};
+        std::string poisoned = tmp.string() + ":" + saved_path;
+        (void)::setenv("PATH", poisoned.c_str(), 1);
+        auto resolved_sh = desktop::resolve_privileged_executable_path("sh");
+        auto resolved_via_compat = desktop::resolve_executable_path("sh");
+        if (old_path) (void)::setenv("PATH", saved_path.c_str(), 1);
+        else (void)::unsetenv("PATH");
+
+        expect(resolved_sh.has_value() && resolved_sh->parent_path() != tmp,
+            "resolve_privileged_executable_path ignores poisoned PATH");
+        expect(resolved_via_compat.has_value() && resolved_via_compat->parent_path() != tmp,
+            "resolve_executable_path ignores poisoned PATH");
+        std::string tmp_s = tmp.string();
+        std::array<std::string_view, 1> untrusted_dirs{tmp_s};
+        expect(!desktop::resolve_privileged_executable_path("worldbin", untrusted_dirs).has_value(),
+            "world-writable executable rejected even if explicitly searched");
+        if (::geteuid() != 0) {
+            expect(!desktop::resolve_privileged_executable_path("sh", untrusted_dirs).has_value(),
+                "non-root-owned executable rejected");
+        }
+        expect(!desktop::resolve_privileged_executable_path("../bin/sh").has_value(),
+            "path traversal rejected in privileged helper lookup");
+        std::filesystem::remove_all(tmp, ec);
+#endif
+    }
 }
 
 auto main() -> int {
@@ -255,6 +322,7 @@ auto main() -> int {
         test_shortcuts_prefs_persistence();
         test_sanitized_path_errors_and_overrides();
         test_round3_gui_polish_invariants();
+        test_regex_filter_linear_time_and_privileged_path();
         std::println("nexus-desktop-r2-gui-polish-tests: ALL PASSED");
         return 0;
     } catch (std::exception const& e) {

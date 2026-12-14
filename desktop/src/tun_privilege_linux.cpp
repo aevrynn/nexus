@@ -49,7 +49,7 @@ namespace desktop {
                 return rev_ok && (magic & kVfsCapFlagsEffective) != 0 && (read_le_u32(buf + 4) & (1u << 12)) != 0;
             }
             if (n < 0 && (errno == ENODATA || errno == ENOENT)) return false;
-            if (auto getcap = resolve_executable_path("getcap")) {
+            if (auto getcap = resolve_privileged_executable_path("getcap")) {
                 auto out = os::run_execv_capture_combined({getcap->string(), canonical_bin.string()});
                 if (out.launched && out.exit_code == 0) return parse_getcap_has_net_admin(out.output);
             }
@@ -70,8 +70,8 @@ namespace desktop {
             if (!std::filesystem::is_regular_file(canon, ec)) {
                 return {false, false, tr_msg(is_en, "未找到服务组件", "Service binary not found")};
             }
-            auto const pkexec = resolve_executable_path("pkexec");
-            auto const setcap = resolve_executable_path("setcap");
+            auto const pkexec = resolve_privileged_executable_path("pkexec");
+            auto const setcap = resolve_privileged_executable_path("setcap");
             if (!pkexec || !setcap) {
                 return {false, false, tr_msg(is_en, "系统缺少 pkexec 或 setcap 工具", "pkexec or setcap not found")};
             }
@@ -106,9 +106,9 @@ namespace desktop {
     auto probe_tun_privilege(std::filesystem::path const& core_binary) -> TunPrivilegeProbe {
         TunPrivilegeProbe out{};
         auto const canon = canonicalize_binary(core_binary);
-        auto const pkexec = resolve_executable_path("pkexec");
-        auto const setcap = resolve_executable_path("setcap");
-        auto const setpriv = resolve_executable_path("setpriv");
+        auto const pkexec = resolve_privileged_executable_path("pkexec");
+        auto const setcap = resolve_privileged_executable_path("setcap");
+        auto const setpriv = resolve_privileged_executable_path("setpriv");
         out.supports_persistent = pkexec.has_value() && setcap.has_value() && !fs_has_nosuid(canon);
         out.supports_session_only = pkexec.has_value() && setpriv.has_value();
         if (process_has_net_admin_cap()) {

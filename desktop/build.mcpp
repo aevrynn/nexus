@@ -9,8 +9,10 @@ auto main() -> int {
         mcpp::link_lib("wininet");
         mcpp::link_lib("ws2_32");
         mcpp::link_lib("advapi32");
+        mcpp::link_lib("ole32");
         mcpp::link_lib("shell32");
         mcpp::link_lib("user32");
+        mcpp::link_lib("uuid");
     } else if (os == "macos" || os == "macosx" || os == "darwin") {
         mcpp::link_lib("pthread");
     } else {

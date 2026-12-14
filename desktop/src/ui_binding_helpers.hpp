@@ -81,7 +81,7 @@ namespace desktop_ui_helpers {
 
     inline auto compact_live_proto_badge(std::string_view proto, int version = 0) -> std::string {
         if (proto.empty()) return {};
-        if (proto == "snell" && version >= 4 && version <= 6) return std::format("SNELL{}", version);
+        if (proto == "snell" && (version == 4 || version == 6)) return std::format("SNELL{}", version);
         if (proto == "hysteria2") return "HY2";
         if (proto == "shadowsocks") return "SS";
         if (proto == "shadowtls") return "STLS";

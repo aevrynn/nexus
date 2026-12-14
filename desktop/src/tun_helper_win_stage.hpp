@@ -30,9 +30,13 @@ namespace {
     }
 
     inline auto resolve_win_stage_dir() -> std::filesystem::path {
-        wchar_t buf[MAX_PATH]{};
-        DWORD len = ::GetEnvironmentVariableW(L"ProgramData", buf, MAX_PATH);
-        std::filesystem::path base = (len > 0 && len < MAX_PATH) ? std::filesystem::path(buf) : std::filesystem::path(L"C:\\ProgramData");
+        PWSTR pw = nullptr;
+        std::filesystem::path base;
+        if (SUCCEEDED(::SHGetKnownFolderPath(FOLDERID_ProgramData, KF_FLAG_DEFAULT, nullptr, &pw)) && pw) {
+            if (*pw != L'\0') base = std::filesystem::path(pw);
+            ::CoTaskMemFree(pw);
+        }
+        if (base.empty()) base = std::filesystem::path(L"C:\\ProgramData");
         return base / L"Nexus" / L"helper";
     }
 

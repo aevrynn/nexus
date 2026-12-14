@@ -82,6 +82,11 @@ namespace desktop::os {
         return std::filesystem::is_regular_file(path, ec) && !ec;
     }
 
+    auto resolve_trusted_root_executable(std::filesystem::path const&)
+        -> std::optional<std::filesystem::path> {
+        return std::nullopt;
+    }
+
     auto validate_executable_file_perms(std::filesystem::path const&) -> std::expected<void, std::string> { return {}; }
     auto chmod_private_dir(std::filesystem::path const&) noexcept -> void {}
     auto chmod_private_dir_if_needed(std::filesystem::path const&, bool) noexcept -> void {}
@@ -95,18 +100,9 @@ namespace desktop::os {
         static std::atomic<std::uint64_t> seq{0};
         auto tmp = path;
         tmp += std::format(".tmp.{}.{}", ::GetCurrentProcessId(), seq.fetch_add(1, std::memory_order_relaxed));
-        {
-            std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-            if (!out) return false;
-            out.write(content.data(), static_cast<std::streamsize>(content.size()));
-            if (!out.good()) {
-                out.close();
-                std::filesystem::remove(tmp, ec);
-                return false;
-            }
-        }
+        if (!write_file_exclusive_0600(tmp, content, true)) return false;
         if (!::MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-            std::filesystem::remove(tmp, ec);
+            ::DeleteFileW(tmp.c_str());
             return false;
         }
         return true;

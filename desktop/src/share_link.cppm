@@ -15,9 +15,11 @@ export namespace desktop {
         std::string secret;
         std::string username;
         std::string method;
+        bool tls_enabled = true;
         std::string sni;
         std::string fingerprint;
         std::string certificate_sha256;
+        std::string ssh_host_key_sha256;
         std::string flow;
         std::string vless_encryption;
         std::string reality_public_key;

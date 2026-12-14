@@ -8,8 +8,11 @@ module;
 #endif
 #include <windows.h>
 #include <aclapi.h>
+#include <knownfolders.h>
+#include <objbase.h>
 #include <sddl.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <winsvc.h>
 
 #ifndef PIPE_REJECT_REMOTE_CLIENTS

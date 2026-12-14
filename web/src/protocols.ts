@@ -102,7 +102,7 @@ const PROXY_META: Record<string, ProtocolBadgeInfo> = {
 };
 
 function makeSnellBadge(version?: number): ProtocolBadgeInfo {
-  if (version === 6 || version === 5 || version === 4) {
+  if (version === 6 || version === 4) {
     return {
       kind: 'snell',
       category: 'proxy',
@@ -142,7 +142,6 @@ export function classifyProtocolKind(rawType?: string | null, version?: number):
   const raw = (rawType ?? '').trim().toLowerCase().replace(/_/g, '-');
   if (!raw) return null;
   if (raw === 'snell-v6' || raw === 'snell6') return makeSnellBadge(6);
-  if (raw === 'snell-v5' || raw === 'snell5') return makeSnellBadge(5);
   if (raw === 'snell-v4' || raw === 'snell4') return makeSnellBadge(4);
   const key = normalizeProtocolKey(raw);
   if (key === 'snell') return makeSnellBadge(version);

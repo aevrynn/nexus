@@ -27,7 +27,8 @@ namespace desktop {
                 }
                 return true;
             };
-            return eq_icase(key, "webdav_password") || eq_icase(key, "sync_passphrase") || eq_icase(key, "lan_password");
+            return eq_icase(key, "webdav_password") || eq_icase(key, "sync_passphrase") ||
+                   eq_icase(key, "lan_password") || eq_icase(key, "password");
         }
 
         auto json_value_has_secret(JsonValue const& v) -> bool {

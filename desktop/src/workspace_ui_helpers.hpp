@@ -252,20 +252,17 @@ namespace desktop_ui_helpers {
         item.node.method = parsed.method;
         item.node.flow = parsed.flow;
         item.node.encryption = parsed.vless_encryption;
-        bool const inherent_tls = parsed.scheme == desktop::OutboundScheme::trojan ||
-                                  parsed.scheme == desktop::OutboundScheme::anytls ||
-                                  parsed.scheme == desktop::OutboundScheme::hysteria2 ||
-                                  parsed.scheme == desktop::OutboundScheme::tuic ||
-                                  parsed.scheme == desktop::OutboundScheme::naive ||
-                                  parsed.scheme == desktop::OutboundScheme::shadowtls;
-        item.node.tls.enabled = parsed.scheme != desktop::OutboundScheme::tor &&
-                                (inherent_tls || !parsed.sni.empty() || !parsed.reality_public_key.empty());
-        item.node.tls.sni = parsed.sni;
-        item.node.tls.fingerprint = parsed.fingerprint;
-        if (!parsed.certificate_sha256.empty()) item.node.tls.cert_sha256 = {parsed.certificate_sha256};
-        item.node.tls.reality_public_key = parsed.reality_public_key;
-        item.node.tls.reality_short_id = parsed.reality_short_id;
-        item.node.tls.reality_mldsa65_verify = parsed.reality_mldsa65_verify;
+        item.node.tls.enabled = parsed.tls_enabled;
+        item.node.tls.sni = parsed.tls_enabled ? parsed.sni : std::string{};
+        item.node.tls.fingerprint = parsed.tls_enabled ? parsed.fingerprint : std::string{};
+        if (parsed.scheme == desktop::OutboundScheme::ssh) {
+            if (!parsed.ssh_host_key_sha256.empty()) item.node.extra.ssh_host_key_sha256 = split_csv_trim(parsed.ssh_host_key_sha256);
+        } else if (parsed.tls_enabled && !parsed.certificate_sha256.empty()) {
+            item.node.tls.cert_sha256 = split_csv_trim(parsed.certificate_sha256);
+        }
+        item.node.tls.reality_public_key = parsed.tls_enabled ? parsed.reality_public_key : std::string{};
+        item.node.tls.reality_short_id = parsed.tls_enabled ? parsed.reality_short_id : std::string{};
+        item.node.tls.reality_mldsa65_verify = parsed.tls_enabled ? parsed.reality_mldsa65_verify : std::string{};
         item.node.extra.finalmask_type = parsed.finalmask_type;
         item.node.extra.finalmask_param = parsed.finalmask_param;
         item.node.transport.type = normalize_node_transport_type(parsed.transport);
@@ -277,7 +274,13 @@ namespace desktop_ui_helpers {
             item.node.transport.host = parsed.host_header;
         }
         item.node.transport.xhttp_mode = parsed.xhttp_mode;
-        item.node.extra.tuic_congestion_control = parsed.congestion_control;
+        if (parsed.scheme == desktop::OutboundScheme::tuic) {
+            item.node.extra.tuic_congestion_control = parsed.congestion_control;
+            std::string urm = parsed.udp_relay_mode;
+            for (char& c : urm) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (urm == "quic") item.node.extra.tuic_udp_over_stream = true;
+            else if (urm == "native") item.node.extra.tuic_udp_over_stream = false;
+        }
         item.node.extra.naive_protocol = parsed.protocol;
         item.node.extra.snell_version = parsed.snell_version;
         item.node.extra.snell_mode = parsed.snell_mode;
@@ -330,22 +333,26 @@ namespace desktop_ui_helpers {
         std::string url(trim_ascii_ws(url_sv));
         std::string kind = (trim_ascii_ws(kind_sv) == "full_config") ? "full_config" : "node_list";
         std::string full_mode = (trim_ascii_ws(full_mode_sv) == "raw_kdl") ? "raw_kdl" : "imported_graph";
-        if (!url.empty() && !desktop::is_safe_subscription_link(url)) {
-            return std::unexpected("Invalid subscription URL");
+        if (!url.empty()) {
+            std::string lp;
+            for (char c : std::string_view(url).substr(0, std::min<std::size_t>(url.size(), 8)))
+                lp.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+            if (!desktop::is_safe_subscription_link(url) || (!lp.starts_with("https://") && !lp.starts_with("http://")))
+                return std::unexpected("Invalid subscription URL");
         }
         if (name.empty()) name = "Sub-" + std::to_string(doc.subscriptions.size() + 1);
+        auto assign_fields = [&](desktop::SubscriptionItem& s) {
+            s.name = name; s.kind = kind; s.full_config_mode = full_mode; s.url = url;
+            s.auto_update_minutes = std::max<std::int64_t>(0, auto_min);
+            s.include_regex = std::string(trim_ascii_ws(inc_sv));
+            s.exclude_regex = std::string(trim_ascii_ws(exc_sv));
+            s.user_agent = std::string(trim_ascii_ws(ua_sv));
+            s.default_detour_target = std::string(trim_ascii_ws(detour_sv));
+        };
         if (!edit_id.empty()) {
             for (auto& s : doc.subscriptions) {
                 if (s.id != edit_id) continue;
-                s.name = name;
-                s.kind = kind;
-                s.full_config_mode = full_mode;
-                s.url = url;
-                s.auto_update_minutes = std::max<std::int64_t>(0, auto_min);
-                s.include_regex = std::string(trim_ascii_ws(inc_sv));
-                s.exclude_regex = std::string(trim_ascii_ws(exc_sv));
-                s.user_agent = std::string(trim_ascii_ws(ua_sv));
-                s.default_detour_target = std::string(trim_ascii_ws(detour_sv));
+                assign_fields(s);
                 return UpsertSubscriptionResult{s.id, s.name, true, !s.url.empty()};
             }
         }
@@ -355,15 +362,7 @@ namespace desktop_ui_helpers {
         for (auto const& s : doc.subscriptions) sub_ids.insert(s.id);
         sub.id = base_id;
         for (int n = 2; sub_ids.contains(sub.id); ++n) sub.id = base_id + "-" + std::to_string(n);
-        sub.name = name;
-        sub.kind = kind;
-        sub.full_config_mode = full_mode;
-        sub.url = url;
-        sub.auto_update_minutes = std::max<std::int64_t>(0, auto_min);
-        sub.include_regex = std::string(trim_ascii_ws(inc_sv));
-        sub.exclude_regex = std::string(trim_ascii_ws(exc_sv));
-        sub.user_agent = std::string(trim_ascii_ws(ua_sv));
-        sub.default_detour_target = std::string(trim_ascii_ws(detour_sv));
+        assign_fields(sub);
         UpsertSubscriptionResult res{sub.id, sub.name, false, !sub.url.empty()};
         doc.subscriptions.push_back(std::move(sub));
         return res;

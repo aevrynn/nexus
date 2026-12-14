@@ -53,6 +53,10 @@ export namespace desktop {
         std::string_view pkexec_bin,
         std::string_view setpriv_bin) -> std::vector<std::string>;
 
+    [[nodiscard]] auto resolve_privileged_executable_path(
+        std::string_view name,
+        std::span<std::string_view const> fixed_dirs = {}) -> std::optional<std::filesystem::path>;
+
     [[nodiscard]] auto resolve_executable_path(
         std::string_view name,
         std::span<std::string_view const> fallback_dirs = {}) -> std::optional<std::filesystem::path>;

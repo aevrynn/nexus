@@ -95,6 +95,23 @@ namespace desktop {
             return std::pair{std::string(host), port};
         }
 
+        auto lower_ascii(std::string_view sv) -> std::string {
+            std::string out;
+            out.reserve(sv.size());
+            for (unsigned char c : sv) out.push_back(static_cast<char>(std::tolower(c)));
+            return out;
+        }
+
+        auto is_truthy(std::string_view v) -> bool {
+            auto l = lower_ascii(v);
+            return l == "1" || l == "true" || l == "yes";
+        }
+
+        auto is_ss2022_method(std::string_view m) noexcept -> bool {
+            return m == "2022-blake3-aes-128-gcm" || m == "2022-blake3-aes-256-gcm" ||
+                   m == "2022-blake3-chacha20-poly1305";
+        }
+
         auto parse_query(std::string_view query) -> std::map<std::string, std::string> {
             std::map<std::string, std::string> kv;
             while (!query.empty()) {
@@ -102,7 +119,7 @@ namespace desktop {
                 auto pair = amp == std::string_view::npos ? query : query.substr(0, amp);
                 auto eq = pair.find('=');
                 if (eq != std::string_view::npos)
-                    kv[percent_decode(pair.substr(0, eq))] = percent_decode(pair.substr(eq + 1));
+                    kv[lower_ascii(percent_decode(pair.substr(0, eq)))] = percent_decode(pair.substr(eq + 1));
                 if (amp == std::string_view::npos) break;
                 query.remove_prefix(amp + 1);
             }
@@ -124,11 +141,11 @@ namespace desktop {
         else if (scheme_str == "anytls") out.scheme = OutboundScheme::anytls;
         else if (scheme_str == "hy2" || scheme_str == "hysteria2") out.scheme = OutboundScheme::hysteria2;
         else if (scheme_str == "tuic") out.scheme = OutboundScheme::tuic;
-        else if (scheme_str == "snell") out.scheme = OutboundScheme::snell;
-        else if (scheme_str == "ss") out.scheme = OutboundScheme::shadowsocks;
+        else if (scheme_str == "snell") { out.scheme = OutboundScheme::snell; out.tls_enabled = false; }
+        else if (scheme_str == "ss") { out.scheme = OutboundScheme::shadowsocks; out.tls_enabled = false; }
         else if (scheme_str == "shadowtls" || scheme_str == "stls") out.scheme = OutboundScheme::shadowtls;
-        else if (scheme_str == "ssh") out.scheme = OutboundScheme::ssh;
-        else if (scheme_str == "tor") out.scheme = OutboundScheme::tor;
+        else if (scheme_str == "ssh") { out.scheme = OutboundScheme::ssh; out.tls_enabled = false; }
+        else if (scheme_str == "tor") { out.scheme = OutboundScheme::tor; out.tls_enabled = false; }
         else if (scheme_str == "naive+https" || scheme_str == "naive+h2") {
             out.scheme = OutboundScheme::naive;
             out.protocol = "h2";
@@ -179,8 +196,12 @@ namespace desktop {
             auto colon = decoded->find(':');
             if (colon == std::string::npos || colon == 0 || colon + 1 >= decoded->size())
                 return std::unexpected("invalid ss:// method:password");
-            out.method = decoded->substr(0, colon);
+            auto method = lower_ascii(decoded->substr(0, colon));
+            if (!is_ss2022_method(method))
+                return std::unexpected("unsupported legacy Shadowsocks cipher (Nexus supports SS-2022 only): " + method);
+            out.method = std::move(method);
             out.secret = decoded->substr(colon + 1);
+            out.tls_enabled = false;
             return out;
         }
 
@@ -216,34 +237,54 @@ namespace desktop {
                 if (auto it = query.find(k); it != query.end() && !it->second.empty()) return it->second;
             return {};
         };
-        out.sni = qget({"sni", "peer"});
-        if (out.sni.empty()) out.sni = out.host;
-        out.fingerprint = qget({"fp"});
-        out.certificate_sha256 = qget({"host-key-sha256", "host_key_sha256", "certificate-sha256", "pinSHA256", "pcs"});
+        bool const non_tls_scheme =
+            out.scheme == OutboundScheme::snell || out.scheme == OutboundScheme::ssh || out.scheme == OutboundScheme::tor;
+        bool const inherent_tls =
+            out.scheme == OutboundScheme::trojan || out.scheme == OutboundScheme::anytls ||
+            out.scheme == OutboundScheme::hysteria2 || out.scheme == OutboundScheme::tuic ||
+            out.scheme == OutboundScheme::naive || out.scheme == OutboundScheme::shadowtls;
+        auto sec = lower_ascii(qget({"security"}));
+        if (non_tls_scheme) {
+            out.tls_enabled = false;
+        } else if (sec == "none" && !inherent_tls) {
+            out.tls_enabled = false;
+        } else if (sec == "tls" || sec == "reality" || is_truthy(qget({"tls"}))) {
+            out.tls_enabled = true;
+        }
+        out.sni = out.tls_enabled ? qget({"sni", "peer"}) : std::string{};
+        if (out.tls_enabled && out.sni.empty()) out.sni = out.host;
+        out.fingerprint = out.tls_enabled ? qget({"fp"}) : std::string{};
+        if (out.scheme == OutboundScheme::ssh) {
+            out.ssh_host_key_sha256 = qget({"host-key-sha256", "host_key_sha256"});
+        } else {
+            out.certificate_sha256 = qget({
+                "certificate-sha256", "certificate_sha256", "certificate-public-key-sha256",
+                "certificate_public_key_sha256", "pinsha256", "pcs"
+            });
+        }
         out.flow = qget({"flow"});
         auto enc = qget({"encryption"});
-        if (!enc.empty() && enc != "none") out.vless_encryption = std::move(enc);
-        out.reality_public_key = qget({"pbk"});
-        out.reality_short_id = qget({"sid"});
-        out.reality_mldsa65_verify = qget({"pqv", "mldsa65verify", "mldsa65-verify", "mldsa65_verify"});
+        if (!enc.empty() && lower_ascii(enc) != "none") out.vless_encryption = std::move(enc);
+        out.reality_public_key = out.tls_enabled ? qget({"pbk"}) : std::string{};
+        out.reality_short_id = out.tls_enabled ? qget({"sid"}) : std::string{};
+        out.reality_mldsa65_verify = out.tls_enabled ? qget({"pqv", "mldsa65verify", "mldsa65-verify", "mldsa65_verify"}) : std::string{};
         out.finalmask_type = qget({"finalmask", "finalmask-type", "finalmask_type", "fm"});
         out.finalmask_param = qget({"finalmask-param", "finalmask_param", "fm-param", "fm_param"});
-        auto raw_t = qget({"type"});
+        auto raw_t = lower_ascii(qget({"type"}));
         if (raw_t == "ws") out.transport = "websocket";
         else if (raw_t == "splithttp") out.transport = "xhttp";
         else out.transport = std::move(raw_t);
-        out.path = qget({"path", "serviceName", "service-name"});
+        out.path = qget({"path", "servicename", "service-name"});
         out.host_header = qget({"host", "authority"});
         out.xhttp_mode = qget({"mode"});
         if (out.scheme == OutboundScheme::snell) {
             auto ver = qget({"version", "v"});
-            if (ver.empty() || ver == "5") out.snell_version = 5;
-            else if (ver == "4") out.snell_version = 4;
+            if (ver.empty() || ver == "4") out.snell_version = 4;
             else if (ver == "6") out.snell_version = 6;
-            else return std::unexpected("unsupported snell version (expected 4, 5, or 6): " + ver);
+            else return std::unexpected("unsupported snell version (expected 4 or 6): " + ver);
             out.snell_mode = qget({"mode"});
-            out.snell_userkey = qget({"userkey", "user-key"});
-            out.obfs = qget({"obfs", "obfs-mode"});
+            out.snell_userkey = qget({"userkey", "user-key", "user_key"});
+            out.obfs = qget({"obfs", "obfs-mode", "obfs_mode"});
             out.obfs_host = qget({"obfs-host", "obfs_host"});
         }
         if (out.scheme == OutboundScheme::shadowtls) {
@@ -270,8 +311,10 @@ namespace desktop {
             else out.http_version = "auto";
             out.udp = (udpv == "1" || udpv == "true") && out.http_version == "h3";
         }
-        out.congestion_control = qget({"congestion_control", "cc"});
-        out.udp_relay_mode = qget({"udp_relay_mode"});
+        if (out.scheme == OutboundScheme::tuic) {
+            out.congestion_control = qget({"congestion_control", "congestion-control", "cc"});
+            out.udp_relay_mode = qget({"udp_relay_mode", "udp-relay-mode"});
+        }
         return out;
     }
 

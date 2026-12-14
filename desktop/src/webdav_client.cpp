@@ -108,7 +108,7 @@ namespace desktop {
             auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
             auto dst = backups_dir / std::format("workspace-backup-{:016d}-{:06d}.json", ms, bseq.fetch_add(1, std::memory_order_relaxed));
-            if (!os::write_file_exclusive_0600(dst, data, false)) return {};
+            if (!os::write_file_exclusive_0600(dst, data, true)) return {};
             prune_old_backups(backups_dir, max_keep);
             return os::path_to_utf8(dst);
         }

@@ -3,36 +3,11 @@
 #include "speed_wave.hpp"
 #include "flagship_helpers.hpp"
 #include "clipboard_helpers.hpp"
+#include "control_config_parse.hpp"
 
 namespace desktop_ui_helpers {
-    inline auto read_file_text(std::filesystem::path const& path) -> std::string {
-        std::ifstream in(path, std::ios::binary);
-        if (!in) return {};
-        std::ostringstream ss;
-        ss << in.rdbuf();
-        return ss.str();
-    }
-
     inline auto write_file_atomic(std::filesystem::path const& path, std::string const& text) -> bool {
-        auto tmp = path;
-        tmp += ".tmp";
-        std::error_code ec;
-        {
-            std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-            if (!out) return false;
-            out.write(text.data(), static_cast<std::streamsize>(text.size()));
-            if (!out.good()) {
-                out.close();
-                std::filesystem::remove(tmp, ec);
-                return false;
-            }
-        }
-        std::filesystem::rename(tmp, path, ec);
-        if (ec) {
-            std::filesystem::remove(tmp, ec);
-            return false;
-        }
-        return true;
+        return desktop::os::write_file_atomic_0600(path, text);
     }
 
     inline auto tr(bool en, std::string_view zh, std::string_view en_s) -> std::string {
@@ -165,38 +140,12 @@ namespace desktop_ui_helpers {
         return res;
     }
 
-    struct ControlConfigParsed {
-        std::string http_host = "127.0.0.1";
-        std::uint16_t http_port = 19090;
-        std::string bearer_token;
-    };
-
     struct StartPrepResult {
         bool ok = false;
         std::string composed_text;
         std::string error_message;
         ControlConfigParsed control;
     };
-
-    inline auto parse_http_listen_spec(std::string_view listen, ControlConfigParsed& out) -> void {
-        if (auto colon = listen.rfind(':'); colon != std::string_view::npos) {
-            if (auto port = desktop::parse_port_u16(listen.substr(colon + 1))) {
-                std::string h(listen.substr(0, colon));
-                if (h.size() >= 2 && h.front() == '[' && h.back() == ']') h = h.substr(1, h.size() - 2);
-                if (h.empty() || h == "0.0.0.0") h = "127.0.0.1";
-                else if (h == "::") h = "::1";
-                out.http_host = std::move(h);
-                out.http_port = *port;
-            }
-        }
-    }
-
-    inline auto read_trimmed_token(std::filesystem::path const& tok_path) -> std::string {
-        auto tok = read_file_text(tok_path);
-        while (!tok.empty() && (tok.back() == '\n' || tok.back() == '\r' || tok.back() == ' ')) tok.pop_back();
-        while (!tok.empty() && tok.front() == ' ') tok.erase(tok.begin());
-        return tok;
-    }
 
     inline auto parse_host_control_config(desktop::DesktopHostConfig const& host) -> ControlConfigParsed {
         ControlConfigParsed out{};
@@ -205,37 +154,6 @@ namespace desktop_ui_helpers {
             std::filesystem::path bp(std::u8string_view(
                 reinterpret_cast<char8_t const*>(host.control_bearer_file.data()), host.control_bearer_file.size()));
             out.bearer_token = read_trimmed_token(bp);
-        }
-        return out;
-    }
-
-    inline auto parse_control_config(std::string_view cfg_text, std::filesystem::path const& base_dir = {}) -> ControlConfigParsed {
-        ControlConfigParsed out{};
-        auto extract_q = [](std::string_view line, std::string_view key) -> std::optional<std::string> {
-            auto p = line.find(key);
-            if (p == std::string_view::npos) return std::nullopt;
-            p += key.size();
-            auto e = line.find('"', p);
-            if (e == std::string_view::npos) return std::nullopt;
-            return std::string(line.substr(p, e - p));
-        };
-        while (!cfg_text.empty()) {
-            auto nl = cfg_text.find('\n');
-            auto line = nl == std::string_view::npos ? cfg_text : cfg_text.substr(0, nl);
-            cfg_text = nl == std::string_view::npos ? std::string_view{} : cfg_text.substr(nl + 1);
-            while (!line.empty() && (line.front() == ' ' || line.front() == '\t')) line.remove_prefix(1);
-            if (line.starts_with("//") || !(line == "control" || line.starts_with("control ") || line.starts_with("control\t"))) {
-                continue;
-            }
-            if (auto hl = extract_q(line, "http-listen=\""); hl && !hl->empty()) {
-                parse_http_listen_spec(*hl, out);
-            }
-            if (auto tf = extract_q(line, "bearer-token-file=\""); tf && !tf->empty()) {
-                std::filesystem::path tok_path(*tf);
-                if (tok_path.is_relative() && !base_dir.empty()) tok_path = base_dir / tok_path;
-                out.bearer_token = read_trimmed_token(tok_path);
-            }
-            break;
         }
         return out;
     }

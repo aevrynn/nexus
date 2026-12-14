@@ -67,9 +67,9 @@ namespace desktop {
             auto tmp = std::filesystem::temp_directory_path(ec);
             if (ec || tmp.empty()) tmp = "/tmp";
             dir = tmp / std::format("nexus-run-{}", ::geteuid());
-            ec.clear();
-            std::filesystem::create_directories(dir, ec);
-            (void)::chmod(dir.c_str(), 0700);
+            auto created = os::create_private_dir_exclusive(dir);
+            if (!created) return nullptr;
+            if (!os::secure_verify_private_dir(dir, "single-instance runtime dir")) return nullptr;
         }
         std::string path = (dir / (app_id + ".sock")).string();
 
@@ -102,7 +102,11 @@ namespace desktop {
             ::close(probe);
         }
 
-        ::unlink(path.c_str());
+        struct stat existing_st{};
+        if (::lstat(path.c_str(), &existing_st) == 0) {
+            if (!S_ISSOCK(existing_st.st_mode)) return nullptr;
+            if (::unlink(path.c_str()) != 0) return nullptr;
+        }
 #ifdef SOCK_CLOEXEC
         int srv = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 #else
@@ -110,11 +114,23 @@ namespace desktop {
         if (srv >= 0) (void)::fcntl(srv, F_SETFD, FD_CLOEXEC);
 #endif
         if (srv < 0) return nullptr;
-        if (::bind(srv, reinterpret_cast<sockaddr const*>(&addr), addr_len) != 0) {
+        int bind_rc = -1;
+        {
+            static std::mutex bind_umask_mu;
+            std::scoped_lock lk(bind_umask_mu);
+            mode_t const prev_umask = ::umask(0177);
+            bind_rc = ::bind(srv, reinterpret_cast<sockaddr const*>(&addr), addr_len);
+            (void)::umask(prev_umask);
+        }
+        if (bind_rc != 0) {
             ::close(srv);
             return nullptr;
         }
-        (void)::chmod(path.c_str(), 0600);
+        if (::chmod(path.c_str(), 0600) != 0) {
+            ::close(srv);
+            ::unlink(path.c_str());
+            return nullptr;
+        }
         if (::listen(srv, 8) != 0) {
             ::close(srv);
             ::unlink(path.c_str());

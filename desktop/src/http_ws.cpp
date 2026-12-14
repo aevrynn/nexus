@@ -132,7 +132,7 @@ namespace desktop {
                 if (st == FrameStatus::too_large) {
                     (void)send_all(encode_ws_client_close(1009u));
                     close_sock();
-                    return std::unexpected("WS frame exceeds 256 KiB cap");
+                    return std::unexpected("WS frame exceeds 8 MiB cap");
                 }
                 if (st == FrameStatus::protocol_error) {
                     (void)send_all(encode_ws_client_close(1002u));
@@ -156,7 +156,7 @@ namespace desktop {
                 if (frame.opcode == 0x0u) {
                     if (!frag_active) { (void)send_all(encode_ws_client_close(1002u)); close_sock(); return std::unexpected("WS unexpected continuation"); }
                     if (frag_buf.size() + frame.payload.size() > kMaxWsFrameBytes) {
-                        (void)send_all(encode_ws_client_close(1009u)); close_sock(); return std::unexpected("WS fragmented message exceeds 256 KiB");
+                        (void)send_all(encode_ws_client_close(1009u)); close_sock(); return std::unexpected("WS fragmented message exceeds 8 MiB");
                     }
                     frag_buf.append(frame.payload);
                     if (!frame.fin) continue;

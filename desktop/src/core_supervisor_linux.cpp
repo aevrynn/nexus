@@ -184,8 +184,8 @@ namespace desktop::sup_os {
             bool has_dir,
             std::filesystem::path const& log_path) -> ChildLaunchResult {
             ChildLaunchResult out{};
-            auto const pkexec = resolve_executable_path("pkexec");
-            auto const setpriv = resolve_executable_path("setpriv");
+            auto const pkexec = resolve_privileged_executable_path("pkexec");
+            auto const setpriv = resolve_privileged_executable_path("setpriv");
             if (!pkexec || !setpriv) {
                 out.error = "pkexec or setpriv not found for session elevation";
                 return out;

@@ -172,7 +172,7 @@ namespace desktop::webdav_detail {
             if (!body.empty() && !write_0600(body_p, body)) { cleanup(); res.error = "failed to stage request body"; return res; }
 
             std::vector<std::string> args{
-                curl_bin, "-q", "--silent", "--show-error", "--proto", "=https", "--proto-redir", "=https",
+                curl_bin, "-q", "-g", "--silent", "--show-error", "--proto", "=https", "--proto-redir", "=https",
                 "--max-redirs", "0", "--connect-timeout", "10", "--max-time", "15", "-D", hdr_p.string(), "-K", cfg_p.string(),
             };
             if (method == "HEAD") args.push_back("--head");

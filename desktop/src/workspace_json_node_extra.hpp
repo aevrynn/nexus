@@ -165,7 +165,7 @@ namespace desktop::ws_codec {
         e.masque_advertise_routes = json_get_string_vec(o, "masque_advertise_routes");
         e.masque_mtu = json_get_i64(o, "masque_mtu", 0);
         e.naive_protocol = json_get_string(o, "naive_protocol");
-        e.snell_version = json_get_i64(o, "snell_version", 5);
+        e.snell_version = json_get_i64(o, "snell_version", 4);
         e.snell_mode = json_get_string(o, "snell_mode");
         e.snell_obfs = json_get_string(o, "snell_obfs");
         e.snell_obfs_host = json_get_string(o, "snell_obfs_host");

@@ -13,6 +13,7 @@ import desktop.workspace_composer;
 import desktop.workspace_models;
 import desktop.workspace_store;
 
+#include "../src/control_config_parse.hpp"
 #include "../src/workspace_ui_helpers.hpp"
 #include "../src/workspace_persist_guard.hpp"
 #include "../src/workspace_staging_guards.hpp"
@@ -63,7 +64,7 @@ namespace {
             R"("ovpn_pull_filters":[{"action":"reject","prefix":"redirect-gateway"},{"action":"ignore","prefix":"dhcp-option DNS"},{"action":"accept","prefix":"route 10.20.0.0"}]}}},)"
             R"({"id":"ob-snell-masque","tag":"ob_snell_masque","name":"Snell Plus","subscription_id":"manual","kind":"protocol",)"
             R"("node":{"protocol":"snell","server":"sn.example.net","port":6160,"password":"psk",)"
-            R"("extra":{"snell_version":5,"snell_obfs":"http","snell_obfs_host":"cdn.example.net","snell_obfs_uri":"/static/app.js","masque_disable_version_fallback":true}}}],)"
+            R"("extra":{"snell_version":4,"snell_obfs":"http","snell_obfs_host":"cdn.example.net","snell_obfs_uri":"/static/app.js","masque_disable_version_fallback":true}}}],)"
             R"("rule_sets":[{"tag":"corp-domains","source_type":"remote","format":"srs","url":"https://rules.example.net/corp.srs","http_client":"sub-http","source_subscription_id":"sub-corp","update_interval_ms":7200000}],)"
             R"("http_clients":[{"tag":"sub-http","detour_target":"grp_proxy","domain_resolver":"dns-direct","ca_file":"/etc/ssl/certs/ca-certificates.crt","source_subscription_id":"sub-corp"},)"
             R"({"tag":"direct-http","domain_resolver":"dns-direct"}],)"
@@ -407,6 +408,67 @@ namespace {
 
         std::filesystem::remove_all(dir, ec);
     }
+
+    auto test_audit_security_and_parity_regressions() -> void {
+        auto dir = make_temp_dir("audit-regressions");
+        auto tok_file = dir / "ctl.tok";
+        { std::ofstream(tok_file) << "  secret-tok-123 \r\n"; }
+
+        auto c1 = desktop_ui_helpers::parse_control_config(
+            "// control http-listen=\"127.0.0.1:9999\"\n/* control { http-listen \"127.0.0.1:8888\" } */\n"
+            "control {\n  http-listen \"127.0.0.1:19191\"\n  bearer-token-file \"ctl.tok\"\n}\n", dir);
+        expect(c1.http_host == "127.0.0.1" && c1.http_port == 19191 && c1.bearer_token == "secret-tok-123",
+            "parse_control_config handles multi-line KDL 2.0 control { ... } block");
+        auto c2 = desktop_ui_helpers::parse_control_config(
+            "control \\\n  http-listen=\"[::]:19292\" \\\n  bearer-token-file=\"ctl.tok\"\n", dir);
+        expect(c2.http_host == "::1" && c2.http_port == 19292 && c2.bearer_token == "secret-tok-123",
+            "parse_control_config handles slash-continued control node");
+
+        auto host = desktop::make_default_desktop_host_config(dir, "/run/nexus.sock");
+        host.max_emitted_outbounds = 0;
+        host.max_selector_members = 20000;
+        (void)desktop::normalize_desktop_host_config(host, true);
+        expect(host.max_emitted_outbounds == 0 && host.max_selector_members == 20000,
+            "normalize_desktop_host_config preserves 0 unbounded max_emitted_outbounds and large caps");
+        auto host_rt = desktop::desktop_host_from_json(desktop::desktop_host_to_json(host));
+        expect(host_rt.has_value() && host_rt->max_emitted_outbounds == 0 && host_rt->max_selector_members == 20000,
+            "host JSON round-trip preserves max_emitted_outbounds == 0 and large max_selector_members");
+        host.max_emitted_outbounds = 50000;
+        (void)desktop::normalize_desktop_host_config(host, true);
+        expect(host.max_emitted_outbounds == 50000, "large max_emitted_outbounds not clamped at 16384");
+
+        auto db = desktop::ClientDatabase::open(dir / "sec.db");
+        expect(db.has_value(), "open db for password guard test");
+        expect(!db->set_host_kv("desktop_host", R"({"inbounds":[{"tag":"lan","password":"leak"}]})").has_value(),
+            "host_kv rejects non-empty inbounds[].password secret");
+        expect(db->set_host_kv("desktop_host", R"({"inbounds":[{"tag":"lan","password":""}]})").has_value(),
+            "host_kv permits cleared empty password field");
+
+        auto doc = desktop::make_default_workspace();
+        expect(!desktop_ui_helpers::upsert_subscription_v2(doc, "", "B1", "node_list", "", "tg://resolve?domain=x", 0, "", "", "", "").has_value() &&
+               !desktop_ui_helpers::upsert_subscription_v2(doc, "", "B2", "node_list", "", "mailto:a@b.com", 0, "", "", "", "").has_value() &&
+               desktop_ui_helpers::upsert_subscription_v2(doc, "", "Ok", "node_list", "", "https://sub.example.net/list", 0, "", "", "", "").has_value(),
+            "upsert_subscription_v2 restricts fetch URL to http(s)://");
+
+        std::unordered_set<std::string> ids{};
+        auto ssh_ob = desktop_ui_helpers::build_outbound_from_share_uri(
+            "ssh://u:p@h.example.net:22?host-key-sha256=SHA256:abc123#SSHNode", "manual", ids, 0);
+        expect(ssh_ob.has_value() && !ssh_ob->node.tls.enabled && ssh_ob->node.tls.sni.empty() &&
+               ssh_ob->node.tls.cert_sha256.empty() && ssh_ob->node.extra.ssh_host_key_sha256 == std::vector<std::string>{"SHA256:abc123"},
+            "SSH share link disables TLS and routes host-key-sha256 to extra.ssh_host_key_sha256");
+        auto tuic_ob = desktop_ui_helpers::build_outbound_from_share_uri(
+            "tuic://11111111-2222-3333-4444-555555555555:pw@t.example.net:443?cc=bbr&udp_relay_mode=quic#TUICNode", "manual", ids, 1);
+        expect(tuic_ob.has_value() && tuic_ob->node.tls.enabled && tuic_ob->node.extra.tuic_congestion_control == "bbr" &&
+               tuic_ob->node.extra.tuic_udp_over_stream,
+            "TUIC share link preserves congestion_control and udp_relay_mode=quic");
+        auto hy2_ob = desktop_ui_helpers::build_outbound_from_share_uri(
+            "hy2://pw@hy.example.net:443?cc=bbr#Hy2Node", "manual", ids, 2);
+        expect(hy2_ob.has_value() && hy2_ob->node.tls.enabled && hy2_ob->node.extra.tuic_congestion_control.empty(),
+            "Hy2 share link does not write cc into tuic_congestion_control");
+
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
 }
 
 auto main() -> int {
@@ -416,6 +478,7 @@ auto main() -> int {
         test_m8_import_cancellation_token_and_cleanup();
         test_l1_scoped_temp_file_exclusive_ownership();
         test_l2_ovpn_staging_dir_cleanup_and_retention();
+        test_audit_security_and_parity_regressions();
         std::println("nexus-desktop-r2-c2-fixes-tests: ALL PASSED");
         return 0;
     } catch (std::exception const& e) {

@@ -134,29 +134,29 @@ namespace desktop {
         return argv;
     }
 
+    auto resolve_privileged_executable_path(
+        std::string_view name,
+        std::span<std::string_view const> fixed_dirs) -> std::optional<std::filesystem::path> {
+        if (name.empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\')) {
+            return std::nullopt;
+        }
+        auto const dirs = fixed_dirs.empty() ? os::system_exec_fallback_dirs() : fixed_dirs;
+        for (auto dir : dirs) {
+            if (dir.empty()) continue;
+            auto candidate = std::filesystem::path(dir) / std::filesystem::path(name);
+            if (auto trusted = os::resolve_trusted_root_executable(candidate)) return trusted;
+        }
+        return std::nullopt;
+    }
+
     auto resolve_executable_path(std::string_view name, std::span<std::string_view const> fallback_dirs) -> std::optional<std::filesystem::path> {
         if (name.empty()) return std::nullopt;
         if (name.contains('/') || name.contains('\\')) {
-            std::filesystem::path direct(name);
-            return os::is_executable_file(direct) ? std::optional<std::filesystem::path>(std::move(direct)) : std::nullopt;
+            return os::resolve_trusted_root_executable(std::filesystem::path(name));
         }
-        auto try_dir = [&](std::string_view dir) -> std::optional<std::filesystem::path> {
-            if (dir.empty()) return std::nullopt;
-            auto candidate = std::filesystem::path(dir) / std::filesystem::path(name);
-            return os::is_executable_file(candidate) ? std::optional<std::filesystem::path>(std::move(candidate)) : std::nullopt;
-        };
-        if (char const* path_env = std::getenv("PATH"); path_env && *path_env) {
-            std::string_view rem(path_env);
-            char const sep = os::path_env_separator();
-            while (!rem.empty()) {
-                auto pos = rem.find(sep);
-                auto dir = pos == std::string_view::npos ? rem : rem.substr(0, pos);
-                rem = pos == std::string_view::npos ? std::string_view{} : rem.substr(pos + 1);
-                if (auto found = try_dir(dir)) return found;
-            }
-        }
-        for (auto dir : fallback_dirs) if (auto found = try_dir(dir)) return found;
-        for (auto sys_dir : os::system_exec_fallback_dirs()) if (auto found = try_dir(sys_dir)) return found;
+        // Never search user-controlled PATH: only fixed root-owned system directories are trusted.
+        if (auto found = resolve_privileged_executable_path(name)) return found;
+        if (!fallback_dirs.empty()) return resolve_privileged_executable_path(name, fallback_dirs);
         return std::nullopt;
     }
 
