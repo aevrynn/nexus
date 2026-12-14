@@ -1,5 +1,6 @@
 export module relay.host;
 import std;
+import coro.async_scheduler;
 export import functional;
 import relay;
 
@@ -114,7 +115,7 @@ export namespace relay {
                     if (service.poll_drain) complete&=service.poll_drain();
                 auto now=std::chrono::steady_clock::now();
                 if (complete || now>=deadline) return;
-                std::this_thread::sleep_until(std::min(deadline,now+step));
+                (void)coro::async_wait_until(std::min(deadline,now+step));
                 step=std::min(step*2,std::chrono::milliseconds(5));
             }
         }

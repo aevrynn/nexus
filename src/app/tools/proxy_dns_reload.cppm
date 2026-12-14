@@ -3,6 +3,7 @@ export module cli.proxy_dns_reload;
 import std;
 import cli.route_files;
 import config;
+import coro.async_scheduler;
 import dns.message_program;
 import dns.policy;
 import dns.reverse;
@@ -103,10 +104,8 @@ export namespace cli::run_detail {
         std::uint64_t active_generation_ = 0;
         std::string active_source_;
         std::atomic<bool> updated_{false};
-        std::mutex wake_mutex_;
-        std::condition_variable_any wake_cv_;
         std::shared_ptr<void> http_pool_;
-        std::jthread worker_;
+        coro::AsyncLoop loop_;
 
         static auto sha256_equal_ci(std::string_view a, std::string_view b) noexcept -> bool {
             if (a.size() != b.size()) return false;
@@ -150,11 +149,7 @@ export namespace cli::run_detail {
 
         ~RemoteRulesetManager() { stop(); }
         auto stop() noexcept -> void {
-            if (worker_.joinable()) {
-                worker_.request_stop();
-                wake_cv_.notify_all();
-                worker_.join();
-            }
+            loop_.stop();
             active_source_.clear();
             active_generation_ = 0;
             http_pool_.reset();
@@ -274,6 +269,7 @@ export namespace cli::run_detail {
                 ++generation_;
             }
             if (now_empty) stop();
+            else loop_.notify();
         }
 
         auto start_background(config::Config config, std::string source, logging::Runtime& logs) -> void {
@@ -319,61 +315,61 @@ export namespace cli::run_detail {
                 stop();
                 return;
             }
-            if (worker_.joinable()) {
+            if (loop_.running()) {
                 if (source == active_source_ && current_gen == active_generation_) return;
                 stop();
             }
             active_source_ = source;
             active_generation_ = current_gen;
             if (!http_pool_) http_pool_ = cli::create_managed_http_pool();
-            worker_ = std::jthread([this, cfg = std::move(config), src = std::move(source), &logs](std::stop_token token) {
-                while (!token.stop_requested()) {
-                    {
-                        std::unique_lock wlk(wake_mutex_);
-                        wake_cv_.wait_for(wlk, token, std::chrono::milliseconds(100), [] { return false; });
+            loop_.start([this, cfg = std::move(config), src = std::move(source), &logs](std::stop_token token)
+                -> std::optional<coro::SchedulerClock::time_point> {
+                auto now = coro::SchedulerClock::now();
+                std::vector<std::tuple<std::size_t, config::BlockRules, std::string>> due;
+                auto earliest = coro::SchedulerClock::time_point::max();
+                std::uint64_t gen_snap = 0;
+                {
+                    std::lock_guard lock(mutex_);
+                    gen_snap = generation_;
+                    for (std::size_t i = 0; i < entries_.size(); ++i) {
+                        if (now >= entries_[i].next_refresh)
+                            due.emplace_back(i, entries_[i].spec, entries_[i].etag);
+                        else if (entries_[i].next_refresh < earliest)
+                            earliest = entries_[i].next_refresh;
                     }
-                    if (token.stop_requested()) break;
-                    auto now = std::chrono::steady_clock::now();
-                    std::vector<std::tuple<std::size_t, config::BlockRules, std::string>> due;
-                    std::uint64_t gen_snap = 0;
-                    {
-                        std::lock_guard lock(mutex_);
-                        gen_snap = generation_;
-                        for (std::size_t i = 0; i < entries_.size(); ++i)
-                            if (now >= entries_[i].next_refresh)
-                                due.emplace_back(i, entries_[i].spec, entries_[i].etag);
-                    }
-                    bool any_changed = false;
-                    for (auto const& [idx, spec, etag] : due) {
-                        if (token.stop_requested()) break;
-                        auto res = cli::fetch_managed_ruleset(cfg, src, spec, etag, false, token, http_pool_.get());
-                        if (token.stop_requested()) break;
-                        auto done_steady = std::chrono::steady_clock::now();
-                        auto next_at = done_steady + std::chrono::milliseconds(spec.update_interval_ms);
-                        std::lock_guard lock(mutex_);
-                        if (generation_ != gen_snap || idx >= entries_.size() || entries_[idx].spec.url != spec.url)
-                            continue;
-                        entries_[idx].next_refresh = next_at;
-                        if (!res) {
-                            logs.emit(logging::Level::warn, logging::Domain::route, 103, {},
-                                "remote rule-set refresh failed: {}", logs.private_text(res.error()));
-                            continue;
-                        }
-                        entries_[idx].fetched_at = res->fetched_at ? res->fetched_at : cli::current_unix_seconds();
-                        entries_[idx].fetched_steady = done_steady;
-                        if (!res->etag.empty()) entries_[idx].etag = res->etag;
-                        if (!res->unchanged && !res->body.empty() && res->body != entries_[idx].body) {
-                            if (auto ok = cli::verify_remote_ruleset_sha256(spec, res->body); !ok) {
-                                logs.emit(logging::Level::warn, logging::Domain::route, 103, {},
-                                    "remote rule-set refresh failed: {}", logs.private_text(ok.error()));
-                                continue;
-                            }
-                            entries_[idx].body = std::move(res->body);
-                            any_changed = true;
-                        }
-                    }
-                    if (any_changed) updated_.store(true, std::memory_order_release);
                 }
+                bool any_changed = false;
+                for (auto const& [idx, spec, etag] : due) {
+                    if (token.stop_requested()) return std::nullopt;
+                    auto res = cli::fetch_managed_ruleset(cfg, src, spec, etag, false, token, http_pool_.get());
+                    if (token.stop_requested()) return std::nullopt;
+                    auto done_steady = coro::SchedulerClock::now();
+                    auto next_at = done_steady + std::chrono::milliseconds(spec.update_interval_ms);
+                    std::lock_guard lock(mutex_);
+                    if (generation_ != gen_snap || idx >= entries_.size() || entries_[idx].spec.url != spec.url)
+                        continue;
+                    entries_[idx].next_refresh = next_at;
+                    if (next_at < earliest) earliest = next_at;
+                    if (!res) {
+                        logs.emit(logging::Level::warn, logging::Domain::route, 103, {},
+                            "remote rule-set refresh failed: {}", logs.private_text(res.error()));
+                        continue;
+                    }
+                    entries_[idx].fetched_at = res->fetched_at ? res->fetched_at : cli::current_unix_seconds();
+                    entries_[idx].fetched_steady = done_steady;
+                    if (!res->etag.empty()) entries_[idx].etag = res->etag;
+                    if (!res->unchanged && !res->body.empty() && res->body != entries_[idx].body) {
+                        if (auto ok = cli::verify_remote_ruleset_sha256(spec, res->body); !ok) {
+                            logs.emit(logging::Level::warn, logging::Domain::route, 103, {},
+                                "remote rule-set refresh failed: {}", logs.private_text(ok.error()));
+                            continue;
+                        }
+                        entries_[idx].body = std::move(res->body);
+                        any_changed = true;
+                    }
+                }
+                if (any_changed) updated_.store(true, std::memory_order_release);
+                return earliest;
             });
         }
     };

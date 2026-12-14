@@ -2,6 +2,7 @@ export module cli.proxy_providers;
 import std;
 import config;
 import config.rule_set_parse;
+import coro.async_scheduler;
 import logging;
 import logging.cli;
 import provider;
@@ -131,10 +132,8 @@ export namespace cli {
         std::vector<Entry> entries_;
         std::uint64_t generation_ = 0;
         std::atomic<bool> updated_{false};
-        std::mutex wake_mutex_;
-        std::condition_variable_any wake_cv_;
         std::shared_ptr<void> http_pool_;
-        std::jthread worker_;
+        coro::AsyncLoop loop_;
 
         struct PendingCacheWrite {
             std::filesystem::path root;
@@ -230,6 +229,7 @@ export namespace cli {
                 ++generation_;
             }
             if (now_empty) stop();
+            else loop_.notify();
         }
         [[nodiscard]] auto prepare_initial(std::string_view raw_kdl, std::string_view config_path,
             bool offline_fallback = true) -> std::expected<std::string, std::string> {
@@ -276,11 +276,7 @@ export namespace cli {
         [[nodiscard]] auto consume_updated() noexcept -> bool { return updated_.exchange(false, std::memory_order_acq_rel); }
         auto start_background(logging::Runtime& logs) -> void;
         auto stop() noexcept -> void {
-            if (worker_.joinable()) {
-                worker_.request_stop();
-                wake_cv_.notify_all();
-                worker_.join();
-            }
+            loop_.stop();
             http_pool_.reset();
         }
     };

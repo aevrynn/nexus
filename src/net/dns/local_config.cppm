@@ -1,5 +1,6 @@
 export module dns.local_config;
 import std;
+import coro.async_scheduler;
 import utility;
 import dns.message;
 
@@ -35,9 +36,7 @@ export namespace dns {
         std::chrono::milliseconds interval_;
         mutable utility::atomic_shared_ptr<LocalSnapshot const> current_;
         mutable std::mutex mutex_;
-        mutable std::condition_variable_any wake_;
-        mutable std::stop_source stop_;
-        mutable std::jthread thread_;
+        mutable coro::AsyncLoop loop_;
         mutable std::atomic<bool> started_{false}, stopped_{false};
         mutable bool active_ = false;
         bool eager_ = true;

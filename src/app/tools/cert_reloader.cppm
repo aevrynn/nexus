@@ -1,6 +1,7 @@
 export module cli.cert_reloader;
 import std;
 import cli.dir_watcher;
+import coro.async_scheduler;
 import logging;
 import logging.cli;
 import platform.os_fs;
@@ -49,8 +50,6 @@ export namespace cli {
         std::uint64_t reload_failures_ = 0;
 
         std::atomic_bool stopping_{false};
-        std::mutex cv_mu_;
-        std::condition_variable_any cv_;
         std::jthread watcher_;
 
         StaticCertReloader(std::string cert_path, std::string key_path,
@@ -96,10 +95,7 @@ export namespace cli {
                     (void)check_now(false);
                     continue;
                 }
-                std::unique_lock lk(cv_mu_);
-                cv_.wait_for(lk, st, std::chrono::milliseconds(std::max<long long>(wait_ms, 10)),
-                    [this] { return stopping_.load(std::memory_order_acquire); });
-                lk.unlock();
+                (void)coro::async_wait_for(std::chrono::milliseconds(std::max<long long>(wait_ms, 10)), st);
                 if (!st.stop_requested() && !stopping_.load(std::memory_order_acquire)) (void)check_now(false);
             }
         }
@@ -141,7 +137,6 @@ export namespace cli {
         auto stop() noexcept -> void {
             if (stopping_.exchange(true, std::memory_order_acq_rel)) return;
             watcher_.request_stop();
-            cv_.notify_all();
             if (watcher_.joinable()) watcher_.join();
         }
 

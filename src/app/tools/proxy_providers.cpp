@@ -408,50 +408,51 @@ namespace cli {
     }
 
     auto ProxyProviderManager::start_background(logging::Runtime& logs) -> void {
-        if (worker_.joinable() || !has_providers()) return;
+        if (loop_.running() || !has_providers()) return;
         if (!http_pool_ && has_http_providers()) http_pool_ = cli::create_managed_http_pool();
-        worker_ = std::jthread([this, &logs](std::stop_token token) {
-            while (!token.stop_requested()) {
-                { std::unique_lock wlk(wake_mutex_); wake_cv_.wait_for(wlk, token, std::chrono::milliseconds(200), [] { return false; }); }
-                if (token.stop_requested()) break;
-                auto now = std::chrono::steady_clock::now();
-                std::vector<std::pair<std::size_t, Entry>> due; config::Config manifest_snap; std::filesystem::path bdir_snap; std::uint64_t gen_snap = 0;
+        loop_.start([this, &logs](std::stop_token token) -> std::optional<coro::SchedulerClock::time_point> {
+            auto now = coro::SchedulerClock::now();
+            std::vector<std::pair<std::size_t, Entry>> due; config::Config manifest_snap; std::filesystem::path bdir_snap; std::uint64_t gen_snap = 0;
+            auto earliest = coro::SchedulerClock::time_point::max();
+            {
+                std::lock_guard lock(mutex_);
+                gen_snap = generation_; manifest_snap = manifest_; bdir_snap = base_dir_;
+                for (std::size_t i = 0; i < entries_.size(); ++i) {
+                    if (now >= entries_[i].next_refresh) due.emplace_back(i, entries_[i]);
+                    else if (entries_[i].next_refresh < earliest) earliest = entries_[i].next_refresh;
+                }
+            }
+            bool any_changed = false;
+            for (auto& [idx, copy] : due) {
+                if (token.stop_requested()) return std::nullopt;
+                std::vector<PendingCacheWrite> pending_caches;
+                auto res = load_entry(copy, manifest_snap, bdir_snap, false, token, http_pool_.get(), true, nullptr, &pending_caches);
+                if (token.stop_requested()) return std::nullopt;
+                auto next_at = coro::SchedulerClock::now() + std::chrono::milliseconds(copy.spec.update_interval_ms);
+                bool accepted = false;
                 {
                     std::lock_guard lock(mutex_);
-                    gen_snap = generation_; manifest_snap = manifest_; bdir_snap = base_dir_;
-                    for (std::size_t i = 0; i < entries_.size(); ++i)
-                        if (now >= entries_[i].next_refresh) due.emplace_back(i, entries_[i]);
-                }
-                bool any_changed = false;
-                for (auto& [idx, copy] : due) {
-                    if (token.stop_requested()) break;
-                    std::vector<PendingCacheWrite> pending_caches;
-                    auto res = load_entry(copy, manifest_snap, bdir_snap, false, token, http_pool_.get(), true, nullptr, &pending_caches);
-                    if (token.stop_requested()) break;
-                    auto next_at = std::chrono::steady_clock::now() + std::chrono::milliseconds(copy.spec.update_interval_ms);
-                    bool accepted = false;
-                    {
-                        std::lock_guard lock(mutex_);
-                        if (generation_ == gen_snap && idx < entries_.size() && entries_[idx].spec.name == copy.spec.name) {
-                            entries_[idx].next_refresh = next_at;
-                            if (!res) {
-                                logs.emit(logging::Level::warn, logging::Domain::route, 104, {},
-                                    "proxy-provider refresh failed: {}", logs.private_text(res.error()));
+                    if (generation_ == gen_snap && idx < entries_.size() && entries_[idx].spec.name == copy.spec.name) {
+                        entries_[idx].next_refresh = next_at;
+                        if (next_at < earliest) earliest = next_at;
+                        if (!res) {
+                            logs.emit(logging::Level::warn, logging::Domain::route, 104, {},
+                                "proxy-provider refresh failed: {}", logs.private_text(res.error()));
+                        } else {
+                            accepted = true;
+                            if (*res) {
+                                entries_[idx] = std::move(copy); entries_[idx].next_refresh = next_at; any_changed = true;
                             } else {
-                                accepted = true;
-                                if (*res) {
-                                    entries_[idx] = std::move(copy); entries_[idx].next_refresh = next_at; any_changed = true;
-                                } else {
-                                    entries_[idx].etag = std::move(copy.etag); entries_[idx].userinfo = copy.userinfo;
-                                    entries_[idx].fetched_at = copy.fetched_at; entries_[idx].fetched_steady = copy.fetched_steady;
-                                }
+                                entries_[idx].etag = std::move(copy.etag); entries_[idx].userinfo = copy.userinfo;
+                                entries_[idx].fetched_at = copy.fetched_at; entries_[idx].fetched_steady = copy.fetched_steady;
                             }
                         }
                     }
-                    if (accepted) flush_cache_writes(pending_caches);
                 }
-                if (any_changed) updated_.store(true, std::memory_order_release);
+                if (accepted) flush_cache_writes(pending_caches);
             }
+            if (any_changed) updated_.store(true, std::memory_order_release);
+            return earliest;
         });
     }
 }

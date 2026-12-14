@@ -148,19 +148,15 @@ namespace dns {
         if (started_.load(std::memory_order_acquire) || stopped_.load(std::memory_order_acquire)) return;
         std::lock_guard lock(mutex_);
         if (active_ || stopped_.load(std::memory_order_acquire)) return;
-        stop_ = std::stop_source{};
         active_ = true;
         if (eager_) refresh();
         try {
-            auto token = stop_.get_token();
-            thread_ = std::jthread([this, token, initial_refresh = !eager_]() {
-                if (initial_refresh && !token.stop_requested()) refresh();
-                std::unique_lock lk(mutex_);
-                while (!token.stop_requested()) {
-                    wake_.wait_for(lk, token, interval_, [] { return false; });
-                    if (token.stop_requested()) break;
-                    lk.unlock(); refresh(); lk.lock();
-                }
+            loop_.start([this, skip_first = eager_](std::stop_token token) mutable
+                -> std::optional<coro::SchedulerClock::time_point> {
+                if (token.stop_requested()) return std::nullopt;
+                if (skip_first) skip_first = false;
+                else refresh();
+                return coro::SchedulerClock::now() + interval_;
             });
             started_.store(true, std::memory_order_release);
         } catch (...) {
@@ -168,17 +164,10 @@ namespace dns {
         }
     }
     auto LocalSnapshotSource::stop() noexcept -> void {
-        std::jthread joined;
-        {
-            std::lock_guard lock(mutex_);
-            stopped_.store(true, std::memory_order_release);
-            if (!active_ && !thread_.joinable()) return;
-            active_ = false;
-            stop_.request_stop();
-            joined = std::move(thread_);
-        }
-        wake_.notify_all();
-        if (joined.joinable()) joined.join();
+        std::lock_guard lock(mutex_);
+        stopped_.store(true, std::memory_order_release);
+        active_ = false;
+        loop_.stop();
     }
     auto LocalSnapshotSource::refresh() const noexcept -> void {
         try {

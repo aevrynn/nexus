@@ -157,7 +157,7 @@ c_standard = "gnu23"
 defines = ["BOOST_CAPY_NO_LIB", "BOOST_CAPY_STATIC_LINK",
            "BOOST_COROSIO_NO_LIB", "BOOST_COROSIO_STATIC_LINK"]
 sources = [
-    "../../base/coro/quitter.cppm", "../../base/logging/options.cppm",
+    "../../base/coro/quitter.cppm", "../../base/coro/async_scheduler.cppm", "../../base/logging/options.cppm",
     "../../../3rdparty/modules/capy.cppm", "../../../3rdparty/modules/corosio.cppm",
     "../http/header.cppm", "../http/connect.cppm", "../http/connect.cpp", "../http/forward.cpp", "../http/request.cpp", "../http/chunk.cpp", "../http/response.cpp", "../http/sniff.cppm",
     "../quic/receive_windows.cppm",

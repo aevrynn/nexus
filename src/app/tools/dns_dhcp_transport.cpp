@@ -2,6 +2,7 @@ module cli.dns_transports;
 import std;
 import capy;
 import corosio;
+import coro.async_scheduler;
 import config;
 import dns.corosio_query;
 import dns.dhcp_upstream;
@@ -31,32 +32,32 @@ namespace cli {
         struct DhcpServerCache : std::enable_shared_from_this<DhcpServerCache> {
             std::string interface_name;
             std::mutex mutex;
-            std::condition_variable_any cv;
             std::vector<corosio::endpoint> endpoints;
             dns::DhcpRetentionState retention{};
             bool force_refresh = false;
             std::uint64_t reset_hook_id = 0;
-            std::jthread worker;
+            coro::AsyncLoop loop;
 
             explicit DhcpServerCache(std::string iface) : interface_name(std::move(iface)) {
                 refresh();
-                worker = std::jthread([this](std::stop_token tok) {
-                    std::unique_lock lk(mutex);
-                    while (!tok.stop_requested()) {
-                        cv.wait_for(lk, tok, std::chrono::seconds(30), [this] { return force_refresh; });
-                        force_refresh = false;
-                        if (tok.stop_requested()) break;
-                        lk.unlock();
-                        refresh();
-                        lk.lock();
+                loop.start([this, initial = true](std::stop_token) mutable -> std::optional<coro::SchedulerClock::time_point> {
+                    bool forced = false;
+                    {
+                        std::lock_guard lk(mutex);
+                        forced = std::exchange(force_refresh, false);
                     }
+                    if (initial && !forced) {
+                        initial = false;
+                        return coro::SchedulerClock::now() + std::chrono::seconds(30);
+                    }
+                    initial = false;
+                    refresh();
+                    return coro::SchedulerClock::now() + std::chrono::seconds(30);
                 });
             }
             ~DhcpServerCache() {
                 dhcp_reset_detail::unregister_callback(reset_hook_id);
-                worker.request_stop();
-                cv.notify_all();
-                if (worker.joinable()) worker.join();
+                loop.stop();
             }
             auto register_reset_hook() -> void {
                 std::weak_ptr<DhcpServerCache> weak = weak_from_this();
@@ -73,7 +74,7 @@ namespace cli {
                     endpoints.clear();
                     force_refresh = true;
                 }
-                cv.notify_all();
+                loop.notify();
             }
             auto rebuild_endpoints_locked() -> void {
                 endpoints.clear();
