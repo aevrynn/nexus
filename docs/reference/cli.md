@@ -367,7 +367,7 @@ nexus service uninstall [--name <svc>] [--user] [--dry-run]
 nexus service <start | stop | restart | status> [--name <svc>] [--user] [--json]
 ```
 
-> **Linux 打包与隔离边界**：独立内核发行包（`nexus`）附带官方 `nexus.service` 与 `nexus@.service` systemd 单元模板（详见 [Linux Systemd 部署指南](../operations/linux-service.md)）；桌面 GUI 包（`nexus-desktop`）**不包含**任何 systemd 单元，且使用完全隔离的 `nexus-desktop` / `NexusDesktop` 配置与运行目录（详见 [跨平台路径与隔离边界](../platform/cross-platform-os-boundaries.md)）。
+> **Linux 打包与隔离边界**：独立内核发行包（`nexus`）附带官方 `nexus.service`、`nexus@.service` 及 `/usr/lib/sysusers.d/nexus.conf`（`nexus service install` 系统级模式同样生成静态 `User=nexus`/`Group=nexus` 与 `Configuration/State/Cache/RuntimeDirectory=nexus`，详见 [Linux Systemd 部署指南](../operations/linux-service.md)）；桌面 GUI 包（`nexus-desktop`）**不包含**任何 systemd 单元，且使用完全隔离的 `nexus-desktop` / `NexusDesktop` 配置与运行目录（详见 [跨平台路径与隔离边界](../platform/cross-platform-os-boundaries.md)）。
 
 ### `nexus system-proxy`
 

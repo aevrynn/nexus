@@ -19,7 +19,7 @@ Nexus 提供完整的独立 Linux 二进制、CLI 服务管理命令（`nexus se
 
 - **前台单进程运行**：`nexus run` 以前台单进程模式运行，不自行 daemonize；默认随附单元直接执行 `/usr/bin/nexus run --config /etc/nexus/config.kdl`（或 `%i.kdl`，自定义相对路径部署时亦可按需追加 `-D <dir>`），确保信号、退出码与资源回收可由 `systemd` 直接追踪。
 - **启动前静态校验**：通过 `nexus check --config <file>`（或 `--config-dir <dir>`）在启动或重载前验证 KDL 2.0 语法、组件引用、DAG 环、凭据权限与编译特性，防止将坏配置带入运行态。
-- **优雅热重载（`SIGHUP` 与控制面）**：支持向主进程发送 `SIGHUP` 或调用 `nexus control reload` / `POST /v1/reload` 触发热重载。新配置须完整校验与编译成功后才原子切换路由、策略组与可热更组件；涉及不可热重载边界的变更返回明确诊断（HTTP `409 restart_required`）并完整保留当前运行实例。详见[配置规范 §13](../configuration/spec.md#13-热重载与重启边界矩阵)。
+- **优雅热重载（`SIGHUP` 与控制面）**：官方单元使用两条原生 `ExecReload=`（先执行 `/usr/bin/nexus check ...` 预检，通过后再执行 `/bin/kill -HUP $MAINPID`，零 `/bin/sh -c` Shell 包装），亦支持调用 `nexus control reload` / `POST /v1/reload` 触发热重载。新配置须完整校验与编译成功后才原子切换路由、策略组与可热更组件；涉及不可热重载边界的变更返回明确诊断（HTTP `409 restart_required`）并完整保留当前运行实例。详见[配置规范 §13](../configuration/spec.md#13-热重载与重启边界矩阵)。
 - **流量与运行诊断**：通过 `nexus control status` / `connections` / `diagnostics`、HTTP 控制面 `/v1/*` 与 OpenMetrics `/metrics` 观测运行健康状态；启用 `--traffic-stats` 时向进程发送 `SIGUSR1` 可直接向 `stderr` 输出即时流量快照。
 - **最小权限与默认单元能力**：随附的 `nexus.service` / `nexus@.service` 通过 `/usr/lib/sysusers.d/nexus.conf` 使用静态低权系统用户 `User=nexus` / `Group=nexus`（确保 `/etc/nexus/secrets/` 下 `0600` 凭据文件与运行期 `euid` 属主一致）、`ProtectSystem=strict` 并默认授予 `AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN`（及 `CapabilityBoundingSet` 同步收紧）以同时覆盖低端口监听、TUN、策略路由与 nftables `auto-redirect`，且不启用会隔离宿主网络命名空间的 `PrivateNetwork`；仅运行普通高端口代理时可在 drop-in 中进一步清空上述 capabilities。
 

@@ -16,7 +16,7 @@
 - **RAII 与异步取消作用域**：每个子组件绑定明确的所有者与取消作用域；启动中途失败时按逆序回收已创建资源，避免半初始化泄漏。
 - **零同步休眠与全异步原生计时**：所有核心运行时、I/O 循环、协议握手、退避重试与排空路径**严禁调用阻塞式同步休眠**（`std::this_thread::sleep_for`、`usleep`、`nanosleep`、`Sleep` 等），一律使用执行器原生异步定时器与事件驱动等待（`corosio` / `capy` 异步 timer、socket 就绪事件、条件唤醒事件），杜绝线程阻塞、空转轮询与固定间隔盲等（测试桩仅在明确验证时钟推移时受控使用）。
 - **存量连接保活**：发布新代次配置后，新连接使用新路由与凭据快照，存量连接继续持有旧代次不可变视图直至自然结束或达到排空期限。
-- **默认无上限能力与可选 RAII 配额（对齐 `sing-box`）**：面向运维者编写的配置体量与实体数量（`inbounds`、`outbounds`、`endpoints`、用户列表、路由/DNS 规则、DNS 服务器与视图、具名 `http-clients`、REALITY `server-name`/`short-id`、WireGuard `peer` 等）**一律不设人为硬编码数量上限**，以提供无上限扩展灵活性并默认与 `sing-box` 对齐；运行期可选资源控制（如 `sessions-per-listener`、嗅探 `sniff-max-*`、连接池 `max-sessions`、`max-concurrent-streams`）默认行为与 `sing-box` 一致且统一支持 `0` 解除上限（按用户细粒度配额 `user-limits` 则通过省略字段表示不限），按需启用时由只移动 RAII 许可管理并在配额不足时通过 `std::expected` 显式上报（仅对不可信网络线规与外部输入解压保留协议/反 DoS 边界）。
+- **可配置无硬上限能力与 `sing-box` 对齐默认值**：面向运维者编写的配置体量与实体数量（`inbounds`、`outbounds`、`endpoints`、用户列表、路由/DNS 规则、DNS 服务器与视图、具名 `http-clients`、REALITY `server-name`/`short-id`、WireGuard `peer` 等）**一律不设人为硬编码数量上限**，以提供无上限扩展灵活性；运行期默认阈值与行为**与 `sing-box` 对齐**（而非盲目默认全无上限，例如嗅探默认 `sniff-max-packets = 16` / `sniff-max-bytes = 65535`、`tcp-flows = 4096`，而 `sessions-per-listener = 0`、`max-sessions = 0`、REALITY `max-time-difference-seconds = 0` 与 `sing-box` 保持一致），同时统一支持 `0` 显式解除上限（按用户细粒度配额 `user-limits` 则通过省略字段表示不限），按需启用时由只移动 RAII 许可管理并在配额不足时通过 `std::expected` 显式上报（仅对不可信网络线规与外部输入解压保留协议/反 DoS 边界）。
 
 ## 3. 协议握手与公共转发解耦
 

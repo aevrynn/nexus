@@ -110,10 +110,10 @@
 
 1. 标准 RFC 6455 Upgrade：`GET /v1/ws`，携带 `Upgrade: websocket`、`Connection: Upgrade`、`Sec-WebSocket-Version: 13` 与 16 字节 Base64 `Sec-WebSocket-Key`。
 2. **禁止 URL 令牌**：包含 `?token=` 或 `?secret=` 一律返回 `400 Bad Request`。
-3. **CSWSH `Origin` 防护**：仅允许无 `Origin`（原生客户端）、回环来源（`http(s)://127.0.0.1*` / `localhost` / `[::1]`）或已显式配置在 `cors-allow-origin` 中的来源；其他浏览器来源返回 `403 Forbidden`。
+3. **CSWSH `Origin` 防护**：仅允许无 `Origin`（原生客户端）、与 `Host` 严格同源（`is_same_origin`，不含跨端口回环放行）或已显式配置在 `cors-allow-origin` 中的来源；其他浏览器来源返回 `403 Forbidden`。
 4. **双路径鉴权**：
    - **原生客户端**：在 HTTP Upgrade 请求头携带 `Authorization: Bearer <token>`；令牌错误在升级前直接返回 `401 Unauthorized`。
-   - **浏览器客户端**：若服务端启用 Bearer 鉴权且升级请求未携带 `Authorization` 头，完成 `101 Switching Protocols` 后进入 `pending_auth` 状态（**5 秒超时**）；客户端首条文本帧**必须**为 `{"type":"auth","token":"<token>"}`。校验失败、超时或收到非 `auth` 帧将发送 Close `4401` 并断开。
+   - **浏览器客户端**：若服务端启用 Bearer 鉴权且升级请求未携带 `Authorization` 头，完成 `101 Switching Protocols` 后进入 `pending_auth` 状态（**5 秒超时**）；客户端首条文本帧**必须**为 `{"type":"auth","token":"<token>"}`。校验失败、超时或收到非 `auth` 帧将发送 Close `4401` 并断开；鉴权完成前收到的 WebSocket Ping 帧会被直接丢弃（不回复 Pong）以防未鉴权放大，且分片缓冲在连接断开或驱逐时即时清零。
 
 ### 帧限制与心跳
 

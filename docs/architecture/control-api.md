@@ -31,8 +31,8 @@ flowchart LR
 ## 2. 信任边界、认证与防跨站保护
 
 - **默认关闭**：控制服务默认不启动；仅在配置中显式声明 `control socket="..."` 或 `control http-listen="..."` 时启用。
-- **零 URL 令牌原则**：HTTP 路由严禁通过 `?token=` 传递凭据（直接返回 `401`）；`/v1/ws` 握手禁止 `?token=` / `?secret=`（直接返回 `400`），浏览器客户端在 `101` 升级后通过首条 WebSocket 文本帧在 5 秒窗口内完成常量时间 Bearer 鉴权（失败/超时回复 Close `4401`）。
-- **防跨站 WebSocket 劫持（CSWSH）与 CORS 白名单**：HTTP 跨源访问与 `/v1/ws` 升级均执行严格的 `Origin` 校验，仅放行空 `Origin`（原生客户端）、回环来源或显式配置的 `cors-allow-origin` 精确白名单；非回环 `http-listen` 绑定强制要求配置 `bearer-token-file`（`16..512` 字节）。
+- **零 URL 令牌原则**：HTTP 路由严禁通过 `?token=` / `?secret=` 传递凭据（直接返回 `401`）；`/v1/ws` 握手禁止 `?token=` / `?secret=`（直接返回 `400`），浏览器客户端在 `101` 升级后通过首条 WebSocket 文本帧在 5 秒窗口内完成常量时间 Bearer 鉴权（失败/超时回复 Close `4401`，未鉴权阶段忽略 Ping 帧且退出时清零分片缓冲）。
+- **防跨站 WebSocket 劫持（CSWSH）与 CORS 白名单**：HTTP 跨源访问与 `/v1/ws` 升级均执行严格的 `Origin` 校验，仅放行空 `Origin`（原生客户端）、与 `Host` 同源或显式配置的 `cors-allow-origin` 精确白名单（不无条件放行跨端口回环 Origin）；非回环 `http-listen` 绑定强制要求配置 `bearer-token-file`（`16..512` 字节）。
 - **只读嵌入式 Web 控制台沙箱**：内置 `#embed` gzip 资源或自定义 `dashboard-root` 严格限定仅允许 `GET`/`HEAD`，附带零内联脚本 CSP 与 `X-Frame-Options: DENY`，且绝不绕过 `/v1/*`、`/metrics`、`/ssmapi/*` 的鉴权分发。
 - **持久化与跨代防误操作**：
   - `control-generation` 随每次成功重载或策略组发布递增，进程重启生成全新 `instance` ID。本地 IPC 的 `select` / `close` 可携带 `control-generation` 与 `instance`，不匹配即返回 `stale-generation`。

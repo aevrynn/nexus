@@ -48,7 +48,7 @@ control socket="/run/nexus/control.sock" \
 - **Bearer 令牌文件**：`bearer-token-file` 读取受限私有文件（自动剔除末尾单个 `\n`），有效长度为 **`16..512` 字节**。
 - **回环 vs 非回环绑定**：绑定到非回环地址（如 `0.0.0.0:9090` 或局域网 IP）时，配置加载阶段**强制要求**配置 `bearer-token-file`；仅在回环地址（`127.0.0.1` / `::1`）允许省略令牌（建议生产仍配置令牌）。
 - **常量时间校验**：所有 `/v1/*`、`/metrics`、`/ssmapi/*` 请求通过 `Authorization: Bearer <token>` 请求头鉴权，内部使用常量时间比较防止时序侧信道。
-- **严禁 URL 传参携带令牌**：任何在查询字符串中携带 `?token=` 的 HTTP 请求直接返回 `401 Unauthorized`；`/v1/ws` 握手请求携带 `?token=` 或 `?secret=` 直接返回 `400 Bad Request`。
+- **严禁 URL 传参携带令牌**：任何在查询字符串中携带 `?token=` 或 `?secret=` 的 HTTP 请求直接返回 `401 Unauthorized`；`/v1/ws` 握手请求携带 `?token=` 或 `?secret=` 直接返回 `400 Bad Request`。
 
 ### CORS 预检与响应头
 

@@ -137,7 +137,7 @@ auto buffer_size(Sized auto const& value) -> std::size_t {
 仓库根目录提供 [.clang-tidy](../../.clang-tidy) 与自定义 Clang-Tidy AST 插件 [tools/nexus-tidy/](../../tools/nexus-tidy/)（通过 [scripts/run-clang-tidy.sh](../../scripts/run-clang-tidy.sh) 自动编译 `target/nexus-tidy/libnexus-tidy.so` 并按 `mcpp` 生成的 `compile_commands.json` 并行扫描 C++26 模块与源码）：
 
 - **内置高信噪比检查**：`bugprone-unchecked-optional-access`、`bugprone-use-after-move`、`bugprone-dangling-handle`、`bugprone-virtual-near-miss`、`cppcoreguidelines-avoid-capturing-lambda-coroutines`、`cppcoreguidelines-noexcept-destructor`、`cppcoreguidelines-noexcept-swap`。
-- **自定义 `nexus-*` AST 规则**：`nexus-no-virtual-dispatch`、`nexus-no-pimpl-impl`、`nexus-no-std-function`、`nexus-no-node-hash-map`（默认仅限热路径子系统，可用 `HotPathOnly: false` 扩展到 `src/app/`）、`nexus-no-c-assert`、`nexus-unchecked-expected-access`、`nexus-no-coro-nested-try`（拦截 `llvm/llvm-project#226735`）、`nexus-no-cross-module-member-ptr`（拦截 `llvm/llvm-project#167638`）。
+- **自定义 `nexus-*` AST 规则**：`nexus-no-virtual-dispatch`、`nexus-no-pimpl-impl`、`nexus-no-std-function`（豁免 `desktop/src/`）、`nexus-no-node-hash-map`（默认 `HotPathOnly: true` 豁免 `src/app/`、`desktop/src/` 与 `src/base/state/`，可用 `HotPathOnly: false` 全量启用）、`nexus-no-c-assert`、`nexus-unchecked-expected-access`、`nexus-no-coro-nested-try`（拦截 `llvm/llvm-project#226735`）、`nexus-no-cross-module-member-ptr`（拦截 `llvm/llvm-project#167638`）。
 - 运行方式：`./scripts/run-clang-tidy.sh --changed --warnings-as-errors`（增量检查）或 `./scripts/run-clang-tidy.sh --all --warnings-as-errors`（全量检查）；插件回归测试见 [tests/nexus_tidy_plugin_test.py](../../tests/nexus_tidy_plugin_test.py)。
 
 参见[决策 0003](../decisions/0003-cpp-error-handling.md)、[决策 0004](../decisions/0004-modern-cpp.md)、[Modules 组织](../architecture/modules.md)与[工作区构建](../build/mcpp-workspace.md)。

@@ -9,7 +9,7 @@ Nexus 使用 `mcpp`（`>= 2026.12.13.2`）多包工作区统一组织全部 C++2
   - `[workspace.profile.release]` / `[workspace.profile.size]`（默认发布档）：`opt = "z"`（`-Oz`）、`lto = true`、`strip = true`，在保持极致二进制体积的同时由两阶段 LLVM PGO 引导热路径精准内联与代码布局。
   - `[workspace.profile.pgo-gen]`（Stage 1 采样专用档，同步声明于 `mcpp.toml` 及 `mcpp/{linux-musl-mimalloc,darwin-arm64,windows-x64}/mcpp.toml`）：`opt = "z"`、`lto = false`、`strip = false`。
   - `[workspace.profile.dev]`（根工作区清单）：`opt = 0`、`debug = true`、`bmi_cutoff = "ignore-locations"`。开启 `ignore-locations` 后，模块接口中的注释、空行与源码位置变动不改变 BMI 内容指纹，避免下游模块发生无关级联重编。
-  - `[workspace.profile.speed]`（可选纯吞吐档：`opt = 3`、`lto = true`、`strip = true`），以及根工作区清单独有的 `[workspace.profile.ci]`（`opt = 0`、`debug = "lines"`）与 `[workspace.profile.asan]`（`opt = 1`、`debug = true`、`address,undefined`）。
+  - `[workspace.profile.speed]`（可选纯吞吐档：`opt = 3`、`lto = true`、`strip = true`），以及根工作区清单独有的 `[workspace.profile.ci]`（`opt = 0`、`debug = "lines"`）、`[workspace.profile.asan]`（`opt = 1`、`debug = true`、`address,undefined`）与 `[workspace.profile.fuzz]`（`opt = 1`、`debug = true`、`-DNEXUS_LIBFUZZER=1`、`fuzzer-no-link,address,undefined`）。
 - **两阶段 LLVM PGO 流水线**：
   - 由 `scripts/build-core-pgo.sh`（Linux 静态 musl / macOS arm64）、`scripts/build-core-pgo.ps1`（Windows x64）、`scripts/build-linux-musl-mimalloc.sh` 与 `scripts/pgo-train-loopback.py` 编排：
     1. **Stage 1（采样构建）**：当请求档位为 `release` 或 `size` 时，驱动脚本自动切换至 `pgo-gen` 档位（跳过高耗时 Full LTO）并注入 `NEXUS_PGO_GENERATE`；当请求 `--profile speed --pgo` 时 Stage 1 保持 `speed` 档位进行插桩采样；随后运行真实回环多协议训练载荷生成 `.profraw` 并经 `llvm-profdata` 合并为 `.profdata`。

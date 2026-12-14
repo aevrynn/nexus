@@ -225,7 +225,7 @@
 | **策略路由与 DNS** | `auto-route #true`、`strict-route #true`、`host-dns "resolved"`（Linux `systemd-resolved`，需 `tun-host-dns`）、`route-address`、`route-exclude`、`route-exclude-private #true`、`route-address-set`、`route-exclude-address-set`。 |
 | **Linux 原生重定向** | `auto-redirect #true`（要求 `auto-route #true` 且隐式启用 `strict-route`；使用专属 nftables 表）、`auto-redirect-input-mark` / `auto-redirect-output-mark` / `auto-redirect-reset-mark` / `auto-redirect-tproxy-mark` / `auto-redirect-tproxy-port`、`exclude-mptcp #true`。 |
 | **精细过滤** | `include-routing-mark` / `exclude-routing-mark`（支持 `mask=`）、`include-mac-address` / `exclude-mac-address`、`include-uid` / `exclude-uid`、`include-android-user`、`include-interface` / `exclude-interface`、`include-package` / `exclude-package`。 |
-| **L4 栈与 NAT** | `tcp-flows`（`1..65535`）、`tcp-buffer`（`4096..16MiB`）、`udp-idle-ms`（`1000..3600000`）、`socket-mark`、**`udp-mapping`** 与 **`udp-filtering`**（均为 `"endpoint-independent"` / `"address-dependent"` / `"address-port-dependent"`）、`dns-hijack-tcp #bool`、`udp-reply-fragment #bool`、`udp-reject "drop"\|"icmp"`、`multi-queue #bool`。 |
+| **L4 栈与 NAT** | `tcp-flows`（`1..65535`，默认 `4096`）、`tcp-buffer`（`4096..16MiB`）、`udp-idle-ms`（`1000..3600000`）、`socket-mark`、**`udp-mapping`** 与 **`udp-filtering`**（均为 `"endpoint-independent"` / `"address-dependent"` / `"address-port-dependent"`）、`dns-hijack-tcp #bool`、`udp-reply-fragment #bool`、`udp-reject "drop"\|"icmp"`、`multi-queue #bool`。 |
 
 > **Linux 网关提示**：网关启用 `auto-redirect #true` 时，宿主机须自行开启 `net.ipv4.ip_forward=1`（及 IPv6 `forwarding=1`），Nexus 不会修改全局内核转发参数。
 

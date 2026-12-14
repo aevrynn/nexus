@@ -10,17 +10,15 @@
 
 - `ResumptionCache<Capacity>` 是调用者拥有的有界票据缓存。`take` 将一张匹配且未过期票据转移给一次尝试；失败不会把其 secret 暗中放回缓存。
 - `make_ticket_binding` 用认证名称、精确 SNI、ALPN、CA 集合以及调用者配置代次 scope 绑定材料。新连接创建时再次按实际参数计算和核对，防止把另一服务、验证身份或信任配置的票据挪用。
-- `PskClientPolicy<ResumptionTicket,Clock>` 与 `ResumingClientSession<Policy>` 直接组合必要材料和原 `ClientSessionHandshake`。首次握手、服务器拒绝 PSK 后的完整证书回退与真实恢复共用状态机。
-- 按原 session 契约写完并确认每条出站记录。只有覆盖 client Finished 的恢复主密钥已派生且 Finished 已发送，才能 `take_application`。
-- `ResumedApplication::open_event` 在原唯一 application record loop 中解析认证的 NewSessionTicket，将 nonce 派生的独立 PSK 交给指定 cache。普通 `ApplicationRecords::open_event` 仍丢弃有效票据，不持恢复状态。
+- `PskClientPolicy<ResumptionTicket,Clock>` 直接组合必要恢复材料供 TCP/QUIC 握手状态机复用（首次握手、服务器拒绝 PSK 后的完整证书回退与真实恢复共用同一状态机）。
+- 客户端在握手应用阶段解析认证的 NewSessionTicket，将 nonce 派生的独立 PSK 交给指定 cache；普通无恢复路径仍丢弃有效票据，不持恢复状态。
 - `ExternalPsk` 使用不同 binder 标签，客户端 policy 类型明确区分 external PSK 与 ticket resumption；external 成功不能报告为票据恢复。
 
 Hello 最终 key share、扩展顺序和 padding 确定后才计算 binder；PSK extension 永远最后。HRR 更新 age、过滤散列不匹配或过期票据，并在原交换 owner 中按第一 Hello 的 synthetic transcript 重新计算 binder。
 
 ## 服务端
 
-- `ServerTicketStore<Capacity>` 由一个 executor 拥有。所有借用它的 policy 和 issuer 必须遵守同一执行所有权，当前接口没有隐含跨线程锁或全局缓存。
-- `ResumingServerHandshake<Store,Clock>` 直接组合原 `ServerHandshakeIo` 与必要 policy。恢复成功时省略 Certificate/CertificateVerify，并继续验证同一 Finished 算法。
+- `ServerTicketStore<Capacity>` 与 `PskServerPolicy` 由一个 executor 拥有。所有借用它的 policy 和 issuer 必须遵守同一执行所有权，当前接口没有隐含跨线程锁或全局缓存；恢复成功时省略 Certificate/CertificateVerify，并继续验证同一 Finished 算法。
 - ticket 绑定精确 SNI、ALPN、credential chain 摘要与调用者 scope，服务器独立检查存储期限。opaque identity 是 CSPRNG 生成的 32B；secret 使用现有清理 `Secret`。
 - 只有 client Finished 已验证并加入 transcript，才可 `take_issuer`。`ServerTicketIssuer::prepare` 使用单调 nonce、随机 age_add 和 opaque identity 产生待发送票据。
 - `PendingServerTicket::publish` 必须在整条认证 ticket record 写完后调用；未发送或失败的 pending owner 不污染 store。成功 publish 只允许一次。

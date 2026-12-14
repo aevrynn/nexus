@@ -34,7 +34,7 @@ pwsh -File scripts/build-core-pgo.ps1 -Profile release -Out target/windows-x64/n
 
 | 软件包 | 安装路径与内容 | Systemd 服务单元 | 是否拥有 `/usr/bin/nexus` |
 | --- | --- | --- | --- |
-| **`nexus`**（独立内核） | `/usr/bin/nexus`（全量静态 PGO 内核）、`/usr/include/nexus/core_c_api.h`、Bash/Zsh/Fish 补全、文档 | **包含** `/usr/lib/systemd/system/nexus.service` 与 `nexus@.service` | **是** |
+| **`nexus`**（独立内核） | `/usr/bin/nexus`（全量静态 PGO 内核）、`/usr/include/nexus/core_c_api.h`、`/usr/lib/sysusers.d/nexus.conf`（静态 `User=nexus`）、Bash/Zsh/Fish 补全、文档 | **包含** `/usr/lib/systemd/system/nexus.service` 与 `nexus@.service` | **是** |
 | **`nexus-desktop`**（桌面 GUI） | `/usr/bin/nexus-desktop`、`/usr/lib/nexus-desktop/nexus`（私有 `--client-only` 静态 PGO 内核）、可选 `/usr/lib/nexus-desktop/libslint_cpp.so`、`/usr/share/applications/nexus-desktop.desktop`、`/usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg`、文档 | **严格不包含** | **否** |
 
 桌面资源固定维护于 [desktop/nexus-desktop.desktop](desktop/nexus-desktop.desktop) 与 [desktop/nexus-desktop.svg](desktop/nexus-desktop.svg)。
