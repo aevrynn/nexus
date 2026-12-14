@@ -208,21 +208,22 @@ namespace {
         };
 
         auto direct = [&](std::string_view req) { return http.handle_direct_http_for_test(req, build, cmd); };
-        require(direct("GET /v1/logs HTTP/1.1\r\nHost: x\r\n\r\n").starts_with("HTTP/1.1 200") && tracker.calls == 0, "/v1/logs 0 snaps");
-        require(direct("POST /v1/reload HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n").starts_with("HTTP/1.1 202") && tracker.calls == 0, "/v1/reload 0 snaps");
-        require(direct("DELETE /v1/connections/123 HTTP/1.1\r\nHost: x\r\n\r\n").starts_with("HTTP/1.1 200") && tracker.calls == 0, "DELETE conn 0 snaps");
-        require(direct("PUT /v1/groups/auto HTTP/1.1\r\nHost: x\r\nContent-Length: 14\r\n\r\n{\"member\":\"a\"}").starts_with("HTTP/1.1 200") && tracker.calls == 0, "PUT group 0 snaps");
+        require(direct("GET /v1/logs HTTP/1.1\r\nHost: evil.example\r\n\r\n").starts_with("HTTP/1.1 403"), "disallowed Host rejected 403");
+        require(direct("GET /v1/logs HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").starts_with("HTTP/1.1 200") && tracker.calls == 0, "/v1/logs 0 snaps");
+        require(direct("POST /v1/reload HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n").starts_with("HTTP/1.1 202") && tracker.calls == 0, "/v1/reload 0 snaps");
+        require(direct("DELETE /v1/connections/123 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").starts_with("HTTP/1.1 200") && tracker.calls == 0, "DELETE conn 0 snaps");
+        require(direct("PUT /v1/groups/auto HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 14\r\n\r\n{\"member\":\"a\"}").starts_with("HTTP/1.1 200") && tracker.calls == 0, "PUT group 0 snaps");
 
-        auto mode_rep = direct("PUT /v1/mode HTTP/1.1\r\nHost: x\r\nContent-Length: 17\r\n\r\n{\"mode\":\"global\"}");
+        auto mode_rep = direct("PUT /v1/mode HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 17\r\n\r\n{\"mode\":\"global\"}");
         require(mode_rep.starts_with("HTTP/1.1 200") && tracker.calls == 1, "PUT /v1/mode 1 snap after cmd");
 
-        auto conn_rep = direct("GET /v1/connections/200 HTTP/1.1\r\nHost: x\r\n\r\n");
+        auto conn_rep = direct("GET /v1/connections/200 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
         require(conn_rep.starts_with("HTTP/1.1 200") && tracker.last_cid == std::optional<std::uint64_t>{200} && conn_rep.contains("\"id\":\"200\""), "GET /v1/connections/200 exact id");
 
         // Live SSE peer makes next_poll_delay bounded non-nullopt.
         Fd sse(::socket(AF_INET, SOCK_STREAM, 0));
         require(sse.fd >= 0 && ::connect(sse.fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0, "sse connect");
-        std::string_view sse_req = "GET /v1/logs?stream=1 HTTP/1.1\r\nHost: x\r\n\r\n";
+        std::string_view sse_req = "GET /v1/logs?stream=1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
         (void)::send(sse.fd, sse_req.data(), sse_req.size(), 0);
         for (int i = 0; i < 10 && !http.next_poll_delay().has_value(); ++i) {
             http.poll(build, cmd);

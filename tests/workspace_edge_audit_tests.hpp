@@ -47,15 +47,14 @@ namespace {
             kInitWs, kGroupedSb, {.subscription_id = "sub_r2", .format = provider::ProviderFormat::singbox_json});
         require(ref.ok, "C-H4 #2 / C-H5 #2 refresh ok");
         require(ref.workspace_json.contains("\"predicate_groups\":"), "C-H4 #2 preserves predicate_groups in Workspace JSON");
-        if constexpr (requires(provider::WorkspaceRefreshOptions o) { o.allow_external_files = true; }) {
-            require(!ref.workspace_json.contains("\"ca_file\""),
-                    "C-H5 #2 untrusted refresh strips external http_client ca_file by default");
-            provider::WorkspaceRefreshOptions trusted_opts{
-                .subscription_id = "sub_r2", .format = provider::ProviderFormat::singbox_json};
-            trusted_opts.allow_external_files = true;
-            ref = provider::refresh_workspace_subscription(kInitWs, kGroupedSb, trusted_opts);
-            require(ref.ok, "C-H5 #2 trusted refresh ok");
-        }
+        require(!ref.workspace_json.contains("/etc/ssl/certs/ca-certificates.crt") &&
+                ref.workspace_json.contains("\"ca_file\":\"\""),
+                "C-H5 #2 untrusted refresh strips external http_client ca_file by default");
+        provider::WorkspaceRefreshOptions trusted_opts{
+            .subscription_id = "sub_r2", .format = provider::ProviderFormat::singbox_json,
+            .allow_external_files = true};
+        ref = provider::refresh_workspace_subscription(kInitWs, kGroupedSb, trusted_opts);
+        require(ref.ok, "C-H5 #2 trusted refresh ok");
         require(ref.workspace_json.contains("\"ca_file\":\"/etc/ssl/certs/ca-certificates.crt\"") &&
                 ref.workspace_json.contains("\"domain_resolver\":\"cf-dns\""),
                 "C-H5 #2 workspace preserves per-client ca_file and domain_resolver");

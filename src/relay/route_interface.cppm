@@ -121,7 +121,7 @@ namespace relay {
             return std::unexpected("DNS runtime generation exhausted");
         auto snapshot = std::make_shared<DnsRuntimeSnapshot>(DnsRuntimeSnapshot{std::move(routing), generation});
         try {
-            snapshot->view_registry = std::make_shared<dns_shared::ViewRegistry>(64, 1024 * 1024, 4096);
+            snapshot->view_registry = std::make_shared<dns_shared::ViewRegistry>(0, 1024 * 1024, 4096);
             snapshot->profiles.reserve(snapshot->routing.servers.size());
             for (std::size_t i = 0; i < snapshot->routing.servers.size(); ++i) {
                 auto profile = snapshot->view_registry->register_profile(snapshot->routing, i);

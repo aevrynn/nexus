@@ -23,7 +23,7 @@ export namespace relay {
     public:
         SharedDnsGeneration(std::size_t groups,std::size_t readers,std::uint32_t optimistic_seconds=0,
                             std::size_t cache_capacity=0,std::optional<std::size_t> cache_max_bytes=std::nullopt)
-            : coordinator_(256,4096),registry_(64,1024*1024,4096),cache_capacity_(cache_capacity),cache_max_bytes_(cache_max_bytes) {
+            : coordinator_(256,4096),registry_(0,1024*1024,4096),cache_capacity_(cache_capacity),cache_max_bytes_(cache_max_bytes) {
             std::vector<std::size_t> capacities(groups,1);
             auto memberships=cache_capacity ? std::clamp<std::size_t>(cache_capacity,groups,dns_shared::GroupSnapshot::entries_max)
                 : std::min<std::size_t>(std::max<std::size_t>(groups*1024,16384),dns_shared::GroupSnapshot::entries_max);
