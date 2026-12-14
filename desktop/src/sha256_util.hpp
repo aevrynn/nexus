@@ -112,12 +112,6 @@ namespace desktop::ws_hash {
         }
     };
 
-    inline auto sha256_bytes(std::string_view input) -> std::array<std::uint8_t, 32> {
-        Sha256State st;
-        if (!input.empty()) st.update(reinterpret_cast<std::uint8_t const*>(input.data()), input.size());
-        return st.finalize_bytes();
-    }
-
     inline auto sha256_hex(std::string_view input) -> std::string {
         Sha256State st;
         if (!input.empty()) st.update(reinterpret_cast<std::uint8_t const*>(input.data()), input.size());

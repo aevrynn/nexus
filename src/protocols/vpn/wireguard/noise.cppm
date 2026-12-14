@@ -94,12 +94,6 @@ export namespace wireguard {
             transcript_=std::move(*transcript); ephemeral_.emplace(std::move(ephemeral));
             local_index_=local_index; state_=State::initiation_sent; return wire;
         }
-        auto consume_initiation(std::span<std::uint8_t const> wire,TimestampGuard& replay,Clock::time_point now)
-            -> std::expected<void,Error> {
-            if (state_!=State::idle) return std::unexpected(Error::invalid_state);
-            auto opened=OpenedInitiation::open(local_,local_public_,wire); if (!opened) return std::unexpected(opened.error());
-            return consume_opened(std::move(*opened),replay,now);
-        }
         auto consume_opened(OpenedInitiation opened,TimestampGuard& replay,Clock::time_point now) -> std::expected<void,Error> {
             if (state_!=State::idle) return std::unexpected(Error::invalid_state);
             auto state=opened.take(); if (!state) return std::unexpected(state.error());

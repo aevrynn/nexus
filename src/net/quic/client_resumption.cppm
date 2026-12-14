@@ -1,6 +1,7 @@
 export module quic.client_resumption;
 export import quic.tls_client;
-export import tls.resuming_client;
+export import tls.psk_client_policy;
+export import tls.hello;
 export import tls.certificate_trust;
 import std;
 import containers.inplace_vector;

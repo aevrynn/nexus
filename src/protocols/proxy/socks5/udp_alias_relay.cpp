@@ -174,7 +174,7 @@ namespace socks5 {
                 return;
             }
         }
-        if (report.route_pending || report.domain_pending || report.tunnel_pending || collecting_ ||
+        if (report.route_pending || report.tunnel_pending || collecting_ ||
             (had_pending && (report.delivered || report.output_dropped))) changed_.set();
     }
 }

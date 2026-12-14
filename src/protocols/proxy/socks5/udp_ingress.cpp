@@ -23,7 +23,7 @@ namespace socks5 {
     }
     UdpIngress::~UdpIngress() { close(); }
     auto UdpIngress::close() noexcept -> void {
-        closed_=true; backpressured_family_=0; wake(); pending_.reset(); tunnel_.reset(); input_pending_=false; domain_pending_=false; route_pending_=false; input_size_=0; direct_.close();
+        closed_=true; backpressured_family_=0; wake(); pending_.reset(); tunnel_.reset(); input_pending_=false; route_pending_=false; input_size_=0; direct_.close();
         tunnel_alias_.reset();
         deferred_.clear(); deferred_bytes_=0;parked_=replaying_=collecting_=false;input_metadata_={};parked_metadata_={};std::vector<std::uint8_t>{}.swap(parked_bytes_);
         aliases_.clear();
@@ -89,7 +89,7 @@ namespace socks5 {
                 close(); return std::unexpected(UdpDirectError{rec.error});
             }
         }
-        if (input_pending_ && !domain_pending_ && !route_pending_ && !tunnel_) {
+        if (input_pending_ && !route_pending_ && !tunnel_) {
             report.input=true;
             auto packet=association_.admit(input_source_,std::span(input_bytes_).first(input_size_));
             bool expired=false;
@@ -105,14 +105,7 @@ namespace socks5 {
                 route_pending_=true;report.route_pending=true;
             }
             else if (packet->address_type==3) {
-                auto preflight=allow_tunnels_ ?
-                    udp_select_preflight(policy_,*packet,&input_source_,auth_user_).transform([](auto) {}) : udp_preflight(policy_,*packet,&input_source_,auth_user_);
-                if (std::ranges::find(std::span(packet->address).first(packet->address_length),0)!=
-                    std::span(packet->address).first(packet->address_length).end())
-                    report.input_error=UdpDirectError{Status::invalid_address};
-                else if (!preflight) report.input_error=UdpDirectError{preflight.error()};
-                else if (!allow_domains_) report.input_error=UdpDirectError{UdpRouteError::unsupported};
-                else { domain_pending_=true; report.domain_pending=true; }
+                report.input_error=UdpDirectError{UdpRouteError::unsupported};
             }
             else {
                 UdpPeer target{packet->address_type,{},packet->port};
@@ -141,9 +134,8 @@ namespace socks5 {
                     }
                 }
             }
-            if (!report.input_backpressured && !domain_pending_ && !route_pending_ && !tunnel_) { input_pending_=false; input_size_=0; }
+            if (!report.input_backpressured && !route_pending_ && !tunnel_) { input_pending_=false; input_size_=0; }
         }
-        if (domain_pending_) report.domain_pending=true;
         if (route_pending_) report.route_pending=true;
         if (tunnel_) report.tunnel_pending=true;
         step_replies(report);
@@ -325,27 +317,8 @@ namespace socks5 {
     auto UdpIngress::discard_route() noexcept -> void {
         if(route_pending_) {route_pending_=false;input_pending_=false;input_size_=0;input_metadata_={};wake();}
     }
-    auto UdpIngress::defer_route() -> bool {
-        if(closed_ || association_.closed() || replaying_ || collecting_ || !route_pending_ || !input_pending_ ||
-           (deferred_limit_!=0 && deferred_.size()>=deferred_limit_) ||
-           (deferred_byte_limit_!=0 && (deferred_bytes_>deferred_byte_limit_ || input_size_>deferred_byte_limit_-deferred_bytes_))) return false;
-        DeferredRoute item{{input_bytes_.begin(),input_bytes_.begin()+input_size_},input_source_,input_metadata_};
-        deferred_.push_back(std::move(item)); deferred_bytes_+=input_size_;
-        route_pending_=false;input_pending_=false;input_size_=0;input_metadata_={};
-        return true;
-    }
-    auto UdpIngress::begin_deferred_replay() -> bool {
-        if(closed_ || association_.closed() || replaying_ || collecting_ || domain_pending_ || tunnel_)return false;
-        if(input_pending_) {
-            if(!route_pending_)return false;
-            parked_bytes_.assign(input_bytes_.begin(),input_bytes_.begin()+input_size_);
-            parked_source_=input_source_;parked_metadata_=std::move(input_metadata_);parked_=true;
-            input_pending_=route_pending_=false;input_size_=0;
-        }
-        replaying_=true;return true;
-    }
     auto UdpIngress::replay_deferred() noexcept -> bool {
-        if(closed_ || association_.closed() || !replaying_ || collecting_ || input_pending_ || domain_pending_ || route_pending_ || tunnel_)return false;
+        if(closed_ || association_.closed() || !replaying_ || collecting_ || input_pending_ || route_pending_ || tunnel_)return false;
         if(!deferred_.empty()) {
             auto& item=deferred_.front();
             std::ranges::copy(item.wire,input_bytes_.begin());input_size_=item.wire.size();input_source_=item.source;input_metadata_=std::move(item.metadata);
@@ -356,31 +329,6 @@ namespace socks5 {
         } else {replaying_=false;std::vector<std::uint8_t>{}.swap(parked_bytes_);wake();return false;}
         input_pending_=true;route_pending_=true;
         return true;
-    }
-    auto UdpIngress::pending_domain() const noexcept -> std::optional<UdpDatagram> {
-        if (closed_ || association_.closed() || !domain_pending_) return {};
-        auto packet=parse_udp_datagram(std::span(input_bytes_).first(input_size_));
-        if (!packet || packet->address_type!=3) return {};
-        return *packet;
-    }
-    auto UdpIngress::send_resolved(UdpPeer candidate) -> std::expected<void,UdpDirectError> {
-        if (closed_ || association_.closed()) { close(); return std::unexpected(UdpDirectError{Status::association_closed}); }
-        auto packet=pending_domain();
-        if (!packet) return std::unexpected(UdpDirectError{std::make_error_code(std::errc::operation_not_permitted)});
-        if(std::chrono::steady_clock::now()>=input_metadata_.deadline) return std::unexpected(UdpDirectError{std::make_error_code(std::errc::timed_out)});
-        auto selected=udp_select(policy_,*packet,candidate,&input_source_,auth_user_);
-        if (!selected) return std::unexpected(UdpDirectError{selected.error()});
-        if (allow_target_ && !allow_target_(filter_context_,selected->target)) return std::unexpected(UdpDirectError{UdpRouteError::blocked});
-        if (selected->outbound>=2) {
-            if (!allow_tunnels_) return std::unexpected(UdpDirectError{UdpRouteError::unsupported});
-            tunnel_=*selected; domain_pending_=false; wake(); return {};
-        }
-        auto sent=send_target(*packet,selected->target,input_metadata_.deadline);
-        if (sent) { route_delivery_(false,*selected); delivery_(true,packet->data.size(),false); discard_domain(); }
-        return sent;
-    }
-    auto UdpIngress::discard_domain() noexcept -> void {
-        if (domain_pending_) { domain_pending_=false; input_pending_=false; input_size_=0; wake(); }
     }
     auto UdpIngress::pending_tunnel() const noexcept -> std::optional<UdpTunnelPacket> {
         if (closed_ || association_.closed() || !tunnel_) return {};

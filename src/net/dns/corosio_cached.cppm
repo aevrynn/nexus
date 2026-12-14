@@ -300,5 +300,4 @@ export namespace dns::detail {
             return resolve_impl<true>(upstream,view,std::move(name),deadline);
         }
     };
-    using DualAddressResolver=BasicDualAddressResolver<AddressCache>;
 }

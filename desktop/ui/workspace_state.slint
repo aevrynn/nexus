@@ -188,7 +188,6 @@ export global WorkspaceState {
 
     // Routing Schemes & Rules state
     in property <string> active-scheme-id: "";
-    in property <string> active-scheme-name: "";
     in-out property <string> routing-domain-strategy: "as-is";
     in-out property <string> routing-default-target: "grp_proxy";
     in-out property <string> routing-default-target-name: "";
@@ -205,8 +204,7 @@ export global WorkspaceState {
     in-out property <string> rs-locator: "";
     in-out property <string> rs-update-min: "1440";
 
-    // Workspace v2 DNS (3 dead toggles removed; remote_detour_target added)
-    in-out property <string> dns-mode: "simple"; // "simple" | "raw_kdl" (raw_kdl edited only in Settings -> Advanced)
+    // Workspace v2 DNS
     in-out property <string> dns-bootstrap: "223.5.5.5";
     in-out property <string> dns-direct: "https://223.5.5.5/dns-query";
     in-out property <string> dns-remote: "https://1.1.1.1/dns-query";
@@ -220,7 +218,6 @@ export global WorkspaceState {
     in-out property <bool> dns-block-svcb: false;
     in-out property <bool> dns-use-system-hosts: true;
     in-out property <string> dns-hosts-text: "";
-    in-out property <string> dns-raw-kdl: "";
 
     // Layer 3 Desktop Host Inbounds & Runtime (hoisted auto_detect_interface / find_process)
     in property <bool> host-is-linux: true;
@@ -348,5 +345,4 @@ export global WorkspaceState {
     callback edit-raw-config(string);
     callback save-raw-config();
     callback delete-raw-config(string);
-    callback save-dns-raw-override();
 }

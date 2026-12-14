@@ -361,7 +361,6 @@ namespace desktop_ui_helpers {
             }
             ctx.ui.set_active_rule_count(static_cast<int>(act_rs->rules.size()));
             ws.set_active_scheme_id(slint::SharedString(act_rs->id));
-            ws.set_active_scheme_name(slint::SharedString(act_rs->name));
             ws.set_routing_domain_strategy(slint::SharedString(act_rs->domain_strategy.empty() ? "as-is" : act_rs->domain_strategy));
             ws.set_routing_default_target(slint::SharedString(act_rs->default_target));
             ws.set_routing_default_target_name(slint::SharedString(desktop::resolve_display_name(ctx.doc, act_rs->default_target, en)));
@@ -395,7 +394,6 @@ namespace desktop_ui_helpers {
         ws.set_raw_config_active(desktop::is_raw_config_mode(ctx.doc));
         ws.set_raw_config_active_name(slint::SharedString(active_raw_name));
 
-        ws.set_dns_mode(slint::SharedString(ctx.doc.dns.mode));
         ws.set_dns_bootstrap(slint::SharedString(ctx.doc.dns.simple.bootstrap_dns));
         ws.set_dns_direct(slint::SharedString(join_csv(ctx.doc.dns.simple.direct_dns)));
         ws.set_dns_remote(slint::SharedString(join_csv(ctx.doc.dns.simple.remote_dns)));
@@ -408,7 +406,6 @@ namespace desktop_ui_helpers {
         ws.set_dns_block_aaaa(ctx.doc.dns.simple.block_aaaa); ws.set_dns_block_svcb(ctx.doc.dns.simple.block_svcb_https);
         ws.set_dns_use_system_hosts(ctx.doc.dns.simple.use_system_hosts);
         ws.set_dns_hosts_text(slint::SharedString(format_hosts_csv(ctx.doc.dns.simple.hosts)));
-        ws.set_dns_raw_kdl(slint::SharedString(ctx.doc.dns.raw_kdl));
 
         ws.set_host_is_linux(ctx.host.platform == "desktop-linux");
         ws.set_host_enable_mixed(ctx.host.enable_mixed); ws.set_host_mixed_listen(slint::SharedString(ctx.host.mixed_listen));

@@ -59,7 +59,7 @@ namespace relay {
                             if (uot_state.active_deadline && Clock::now() >= *uot_state.active_deadline) {
                                 session.close(); uot_state.cancel(); break;
                             }
-                            busy = (result->input && !result->input_backpressured && !result->domain_pending && !result->route_pending && !result->tunnel_pending) ||
+                            busy = (result->input && !result->input_backpressured && !result->route_pending && !result->tunnel_pending) ||
                                 result->forwarded || result->delivered || result->output_dropped || result->input_error.has_value();
                             if (!busy) break;
                         }

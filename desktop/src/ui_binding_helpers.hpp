@@ -137,18 +137,12 @@ namespace desktop_ui_helpers {
         cs.set_restart_reasons_text(slint::SharedString(format_restart_reasons(m.restart_reasons)));
         if (m.components.has_components) {
             cs.set_runtime_health_available(true);
-            cs.set_listeners_state(slint::SharedString(normalize_component_state(m.components.listeners)));
             cs.set_listeners_healthy(m.components.listeners.healthy);
-            cs.set_listeners_count(static_cast<int>(m.components.listeners.count));
-            cs.set_dns_state(slint::SharedString(normalize_component_state(m.components.dns)));
             cs.set_dns_healthy(m.components.dns.healthy);
             cs.set_dns_detail(slint::SharedString(m.components.dns.detail));
-            cs.set_tun_state(slint::SharedString(normalize_component_state(m.components.tun)));
             cs.set_tun_healthy(m.components.tun.healthy);
             cs.set_tun_detail(slint::SharedString(m.components.tun.detail));
-            cs.set_endpoints_state(slint::SharedString(normalize_component_state(m.components.endpoints)));
             cs.set_endpoints_healthy(m.components.endpoints.healthy);
-            cs.set_endpoints_count(static_cast<int>(m.components.endpoints.count));
             cs.set_endpoints_detail(slint::SharedString(m.components.endpoints.detail));
         }
     }
@@ -169,18 +163,12 @@ namespace desktop_ui_helpers {
         cs.set_runtime_health_available(false);
         cs.set_restart_required(false);
         cs.set_restart_reasons_text(slint::SharedString(""));
-        cs.set_listeners_state(slint::SharedString("stopped"));
         cs.set_listeners_healthy(true);
-        cs.set_listeners_count(0);
-        cs.set_dns_state(slint::SharedString("disabled"));
         cs.set_dns_healthy(true);
         cs.set_dns_detail(slint::SharedString(""));
-        cs.set_tun_state(slint::SharedString("disabled"));
         cs.set_tun_healthy(true);
         cs.set_tun_detail(slint::SharedString(""));
-        cs.set_endpoints_state(slint::SharedString("disabled"));
         cs.set_endpoints_healthy(true);
-        cs.set_endpoints_count(0);
         cs.set_endpoints_detail(slint::SharedString(""));
         cs.set_conn_proxy_count(0);
         cs.set_conn_direct_count(0);
@@ -361,16 +349,14 @@ namespace desktop_ui_helpers {
                 }
                 if (ep_snap) {
                     auto const& cs = s->template global<nexus_ui::ControlInspectState>();
-                    std::string auth_url, auth_ep;
+                    std::string auth_url;
                     for (auto const& ep : *ep_snap) {
                         if (ep.needs_login && (ep.auth_url.starts_with("https://") || ep.auth_url.starts_with("http://"))) {
                             auth_url = ep.auth_url;
-                            auth_ep = std::string(ep.label());
                             break;
                         }
                     }
                     cs.set_tailscale_auth_url(slint::SharedString(auth_url));
-                    cs.set_tailscale_auth_endpoint(slint::SharedString(auth_ep));
                 }
                 if (mode_snap && !mode_snap->mode.empty()) {
                     s->set_outbound_mode(slint::SharedString(mode_snap->mode));

@@ -442,6 +442,4 @@ export namespace shadowsocks::detail {
         [[nodiscard]] auto failed() const noexcept -> std::size_t { return failed_; }
     };
     using UdpDefaultLookup=UdpCachedLookup<dns::AddressCache>;
-    using UdpResolveOperation=BasicUdpResolveOperation<UdpDefaultLookup>;
-    using UdpResolveOwner=BasicUdpResolveOwner<UdpDefaultLookup>;
 }

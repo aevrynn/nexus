@@ -21,21 +21,14 @@ export global ControlInspectState {
     in property <bool> runtime-health-available: false;
     in property <bool> restart-required: false;
     in property <string> restart-reasons-text: "";
-    in property <string> listeners-state: "stopped";
     in property <bool> listeners-healthy: true;
-    in property <int> listeners-count: 0;
-    in property <string> dns-state: "disabled";
     in property <bool> dns-healthy: true;
     in property <string> dns-detail: "";
-    in property <string> tun-state: "disabled";
     in property <bool> tun-healthy: true;
     in property <string> tun-detail: "";
-    in property <string> endpoints-state: "disabled";
     in property <bool> endpoints-healthy: true;
-    in property <int> endpoints-count: 0;
     in property <string> endpoints-detail: "";
     in property <string> tailscale-auth-url: "";
-    in property <string> tailscale-auth-endpoint: "";
     in property <int> conn-proxy-count: 0;
     in property <int> conn-direct-count: 0;
 

@@ -182,9 +182,6 @@ export namespace tls {
         [[nodiscard]] auto key_update(bool request_peer_update) -> std::expected<crypto::Bytes,RecordError>;
         [[nodiscard]] auto close_notify() -> std::expected<crypto::Bytes,RecordError>;
         [[nodiscard]] auto fatal_alert(std::uint8_t description) -> std::expected<crypto::Bytes,RecordError>;
-        // The enabled server's caller publishes its pending cache entry only
-        // after this complete authenticated record has been sent.
-        [[nodiscard]] auto session_ticket(std::span<std::uint8_t const> body) -> std::expected<crypto::Bytes,RecordError>;
         // Signals transport EOF; fails if no authenticated close_notify was received.
         [[nodiscard]] auto finish_input() -> std::expected<void,RecordError>;
         [[nodiscard]] auto open(std::span<std::uint8_t const> record) -> std::expected<crypto::Bytes,RecordError>;

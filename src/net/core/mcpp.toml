@@ -80,8 +80,8 @@ tls = { implies = ["memory-budget", "unified-stream", "finalmask"], sources = [
     "../quic/ech_config.cppm", "../quic/ech_config.cpp", "../quic/ech_client.cppm", "../quic/ech_client.cpp",
 ] }
 http1-tls-client = { implies = ["tls"], sources = ["../http/corosio_https.cppm"] }
-tls-resumption-client = { implies = ["tls"], sources = ["../tls/resumption/client.cppm"] }
-tls-resumption = { implies = ["tls-resumption-client"], sources = ["../tls/resumption/server.cppm", "../tls/resumption/server_policy.cppm"] }
+tls-resumption-client = ["tls"]
+tls-resumption = { implies = ["tls-resumption-client"], sources = ["../tls/resumption/server_policy.cppm"] }
 tls-certificate-compression = { implies = ["tls"], defines = ["NEXUS_ENABLE_TLS_CERT_COMPRESSION"] }
 ktls = { implies = ["tls"], defines = ["NEXUS_ENABLE_KTLS"], sources = ["../tls/ktls/ktls.cppm", "../tls/ktls/ktls.cpp", "../tls/ktls/ktls_stub.cpp", "!../tls/ktls/ktls_disabled.cppm"] }
 

@@ -131,11 +131,9 @@ wireguard-outbound = ["nexus/wireguard-outbound"]
 naive-client = ["nexus/naive-client"]
 test-http3-fixture = { implies = ["http3-core", "hysteria2-core", "quic-tls"], sources = ["../support/quic_tls_link.cppm", "../support/http3_link.cppm"] }
 test-datagram-fixture = { implies = ["datagram-driver", "test-http3-fixture"], sources = ["../support/quic_datagram_link.cppm"] }
-test-hy2-production = { implies = ["test-hy2-retry-fixture", "hysteria2-listener"], sources = ["../support/hy2_production_resource_link.cppm", "../support/hy2_production_resource_link.cpp"] }
-test-hy2-retry-fixture = { implies = ["test-hy2-fixture", "quic-retry"], sources = ["../support/hy2_retry_port_link.cppm"] }
-test-hy2-retry-resource = { implies = ["test-hy2-retry-fixture"], sources = ["../support/hy2_retry_resource_link.cppm", "../support/hy2_retry_resource_link.cpp"] }
-test-hy2-fixture = { implies = ["test-datagram-fixture", "hysteria2-application", "quic-shared-port"], sources = ["../support/hysteria2_application_link.cppm", "../support/hy2_port_link.cppm", "../support/hy2_native_memory.cppm"] }
-test-hy2-resource = { implies = ["test-hy2-fixture"], sources = ["../support/hy2_resource_link.cppm", "../support/hy2_resource_link.cpp"] }
+test-hy2-production = ["test-hy2-retry-fixture", "hysteria2-listener"]
+test-hy2-retry-fixture = ["test-hy2-fixture", "quic-retry"]
+test-hy2-fixture = ["test-datagram-fixture", "hysteria2-application", "quic-shared-port"]
 
 [feature-deps.crypto-primitives]
 crypto = { path = "../../src/base/crypto" }

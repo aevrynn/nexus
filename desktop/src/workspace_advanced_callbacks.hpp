@@ -268,20 +268,5 @@ namespace desktop_ui_helpers {
             sync_workspace_to_ui(ctx);
             recompose_active_workspace(ctx);
         });
-
-        ws.on_save_dns_raw_override([&ctx] {
-            bool const en = is_en_ui(ctx.ui);
-            if (!require_writable_db(ctx)) return;
-            auto const& g = ctx.ui.global<nexus_ui::WorkspaceState>();
-            std::string raw(trim_ascii_ws(std::string_view(g.get_dns_raw_kdl())));
-            auto next_doc = ctx.doc;
-            next_doc.dns.raw_kdl = raw;
-            next_doc.dns.mode = raw.empty() ? "simple" : "raw_kdl";
-            ++next_doc.revision;
-            if (!commit_workspace_mutation(ctx, std::move(next_doc))) return;
-            sync_workspace_to_ui(ctx);
-            push_toast(ctx.ui, tr(en, "DNS 覆盖已保存", "DNS override saved"), "success");
-            recompose_active_workspace(ctx);
-        });
     }
 }

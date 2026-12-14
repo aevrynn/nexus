@@ -126,15 +126,6 @@ namespace tls {
         read_secret_.reset();
         return KtlsDirectionHandoff{std::move(*mat), std::move(sec), hash_};
     }
-    auto ApplicationRecords::session_ticket(std::span<std::uint8_t const> body) -> std::expected<crypto::Bytes,RecordError> {
-        if (!active_ || write_closed_ || update_response_ || role_!=ApplicationRole::server || !valid_new_session_ticket(body)) return std::unexpected(RecordError::invalid_state);
-        if (body.size()>write_limit_-std::min(write_limit_,std::size_t{5})) return std::unexpected(RecordError::invalid_input);
-        if (write_.send_remaining()<=1)return std::unexpected(RecordError::key_usage_limit);
-        try {
-            auto message=HandshakeDecoder::encode(4,body,max_new_session_ticket);if (!message)return std::unexpected(RecordError::invalid_input);
-            auto record=write_.seal(ContentType::handshake,*message);if (!record){active_=false;return std::unexpected(record.error());}return std::move(*record);
-        } catch (...) {active_=false;throw;}
-    }
     ClientFlight::ClientFlight(RawClientFlight&& raw,RecordLayer&& write,RecordLayer&& read) noexcept
         : raw_(std::move(raw)),write_(std::move(write)),read_(std::move(read)) {}
     ClientFlight::ClientFlight(ClientFlight&& other) noexcept

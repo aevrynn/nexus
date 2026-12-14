@@ -120,8 +120,4 @@ export namespace platform::routing {
     [[nodiscard]] inline auto same_selector(Rule const& left,Rule const& right) noexcept -> bool {
         return left.family==right.family && left.priority==right.priority;
     }
-    [[nodiscard]] inline auto selects_mark(Rule const& rule,std::uint32_t mark) noexcept -> bool {
-        auto matched=((rule.mark^mark)&rule.mask)==0;
-        return rule.flags&a::FIB_RULE_INVERT ? !matched:matched;
-    }
 }

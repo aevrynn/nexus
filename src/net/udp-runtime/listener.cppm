@@ -464,5 +464,4 @@ export namespace shadowsocks::detail {
                 (!sniff_owner_ || sniff_owner_->empty());
         }
     };
-    using UdpListener=BasicUdpListener<UdpDefaultLookup>;
 }

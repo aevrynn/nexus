@@ -10,7 +10,7 @@ import net.stream_relay;
 
 export namespace socks5 {
     struct UdpIngressStep {
-        bool input=false, forwarded=false, input_backpressured=false, domain_pending=false, route_pending=false, tunnel_pending=false, delivered=false, backpressured=false, output_dropped=false;
+        bool input=false, forwarded=false, input_backpressured=false, route_pending=false, tunnel_pending=false, delivered=false, backpressured=false, output_dropped=false;
         std::optional<UdpDirectError> input_error, output_error;
     };
     struct UdpRouteMetadata {
@@ -74,7 +74,7 @@ export namespace socks5 {
         UdpPeer input_source_{};
         UdpRouteMetadata input_metadata_;
         bool input_pending_=false;
-        bool allow_domains_=false, domain_pending_=false, allow_tunnels_=false;
+        bool allow_domains_=false, allow_tunnels_=false;
         bool external_route_=false,route_pending_=false,inline_ip_route_=false;
         struct AliasRelay {
             UdpPeer alias, target;
@@ -178,22 +178,7 @@ export namespace socks5 {
             -> std::expected<void,UdpDirectError>;
         auto discard_route() noexcept -> void;
         [[nodiscard]] auto reply_route(std::span<std::uint8_t const>) -> std::expected<UdpReplyStatus,UdpDirectError>;
-        // Move an admitted datagram into bounded owned storage while collecting
-        // subsequent datagrams. A failed defer leaves the current packet intact.
-        // Restore in FIFO order only after sniffing has stopped; restored packets
-        // were already admitted and must not be re-admitted or reauthenticated.
-        [[nodiscard]] auto defer_route() -> bool;
-        // Start replay even when the current packet could not fit in the
-        // deferred queue. The current packet is parked behind earlier packets.
-        [[nodiscard]] auto begin_deferred_replay() -> bool;
         [[nodiscard]] auto replay_deferred() noexcept -> bool;
-        [[nodiscard]] auto deferred_count() const noexcept -> std::size_t { return deferred_.size(); }
-        [[nodiscard]] auto deferred_bytes() const noexcept -> std::size_t { return deferred_bytes_; }
-        // The returned data borrows the driver until completion, discard or close.
-        [[nodiscard]] auto pending_domain() const noexcept -> std::optional<UdpDatagram>;
-        // Failure leaves the request pending, allowing another candidate or retry.
-        [[nodiscard]] auto send_resolved(UdpPeer candidate) -> std::expected<void,UdpDirectError>;
-        auto discard_domain() noexcept -> void;
         // Holding this packet also prevents admission of another domain request,
         // serializing its bootstrap lookup with the preceding target lookup.
         // The packet borrows the input buffer until complete_tunnel() or close().

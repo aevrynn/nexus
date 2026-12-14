@@ -290,10 +290,6 @@ namespace acme {
         return GeneratedCsr{base64url_encode(der), std::move(*pem)};
     }
 
-    auto generate_csr_p256(std::span<std::string const> domains) -> std::expected<GeneratedCsr, std::string> {
-        return generate_csr(domains, KeyType::p256);
-    }
-
     auto generate_csr_p384(std::span<std::string const> domains) -> std::expected<GeneratedCsr, std::string> {
         return generate_csr(domains, KeyType::p384);
     }

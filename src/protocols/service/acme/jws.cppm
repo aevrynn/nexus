@@ -77,7 +77,6 @@ export namespace acme {
     };
     [[nodiscard]] auto generate_csr(std::span<std::string const> domains, KeyType key_type = KeyType::p256)
         -> std::expected<GeneratedCsr, std::string>;
-    [[nodiscard]] auto generate_csr_p256(std::span<std::string const> domains) -> std::expected<GeneratedCsr, std::string>;
     [[nodiscard]] auto generate_csr_p384(std::span<std::string const> domains) -> std::expected<GeneratedCsr, std::string>;
 
     struct AlpnValidationCert {

@@ -20,5 +20,4 @@ export namespace endpoint {
             return true;
         }
     };
-    struct NoHostDns {static constexpr bool enabled=false;};
 }

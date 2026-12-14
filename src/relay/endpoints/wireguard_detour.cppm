@@ -99,7 +99,6 @@ namespace relay::wg_detail {
         static constexpr std::size_t capacity = 64;
         net::UdpSocket physical_;
         std::optional<Endpoint> remote_;
-        std::string const* network_namespace_ = nullptr;
         containers::BoundedRing<QueuedPacket, capacity> input_, output_;
         capy::async_event tx_;
         capy::async_event* poll_wake_ = nullptr;
@@ -109,10 +108,9 @@ namespace relay::wg_detail {
         auto attach(Endpoint peer) noexcept -> void { remote_ = peer; }
         auto set_poll_wake(capy::async_event* ev) noexcept -> void { poll_wake_ = ev; }
         auto native_handle() const noexcept -> int { return physical_.native_handle(); }
-        auto set_network_namespace(std::string const& path) noexcept -> void { network_namespace_ = &path; }
         auto open() -> std::expected<void, Error> {
             if (remote_) return {};
-            return network_namespace_ ? physical_.open(false, *network_namespace_) : physical_.open();
+            return physical_.open();
         }
         auto bind(Endpoint local) -> std::expected<void, Error> {
             if (!remote_) return physical_.bind(local);
