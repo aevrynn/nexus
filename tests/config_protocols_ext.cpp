@@ -410,12 +410,12 @@ routing {{ final "mq-pin"; }}
                  {std::format(R"(server-name "s"; remote-public-key "{}"; remote-public-key "{}"; verify #true;)", kP256Spki, kEd25519Spki), "invalid or duplicate MASQUE TLS remote-public-key"},
                  {std::format(R"(server-name "s"; remote-public-key "{}";)", kP256Spki), "MASQUE requires authenticated TLS"},
                  {R"(server-name "s"; remote-public-key "not-valid-base64!!!"; verify #true;)", "invalid remote-public-key base64"},
-                 {std::format(R"(server-name "s"; remote-public-key "{}"; verify #true;)", kRsa1024Spki), "unsupported, weak, or degenerate remote-public-key"},
-                 {std::format(R"(server-name "s"; remote-public-key "{}"; verify #true;)", kRsaPrimeSpki), "unsupported, weak, or degenerate remote-public-key"},
-                 {std::format(R"(server-name "s"; remote-public-key "{}"; verify #true;)", kEdIdentitySpki), "unsupported, weak, or degenerate remote-public-key"},
-                 {std::format(R"(server-name "s"; remote-public-key "{}"; verify #true;)", kEdOffCurveSpki), "unsupported, weak, or degenerate remote-public-key"},
+                 {std::format(R"(server-name "s"; remote-public-key "{}"; verify #true;)", kRsa1024Spki), "invalid, unsupported, weak, or non-canonical remote-public-key SPKI DER"},
+                 {std::format(R"(server-name "s"; remote-public-key "{}"; verify #true;)", kRsaPrimeSpki), "invalid, unsupported, weak, or non-canonical remote-public-key SPKI DER"},
+                 {std::format(R"(server-name "s"; remote-public-key "{}"; verify #true;)", kEdIdentitySpki), "invalid, unsupported, weak, or non-canonical remote-public-key SPKI DER"},
+                 {std::format(R"(server-name "s"; remote-public-key "{}"; verify #true;)", kEdOffCurveSpki), "invalid, unsupported, weak, or non-canonical remote-public-key SPKI DER"},
                  {std::format(R"(server-name "s"; remote-public-key "{}"; verify #true;)", kP256CompressedSpki), "non-canonical remote-public-key SPKI DER"},
-                 {std::format(R"(server-name "s"; remote-public-key "{}"; verify #true;)", kX25519Spki), "unsupported, weak, or degenerate remote-public-key"},
+                 {std::format(R"(server-name "s"; remote-public-key "{}"; verify #true;)", kX25519Spki), "invalid, unsupported, weak, or non-canonical remote-public-key SPKI DER"},
              }) {
             auto doc = std::format(R"(schema-version 1
 role "client"

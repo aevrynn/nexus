@@ -85,10 +85,12 @@ export namespace cli::nxmm_detail {
         } catch (...) {}
     }
 
-    auto write_sidecar_atomic(std::filesystem::path const& path, std::string_view data) noexcept -> bool {
+    auto write_sidecar_atomic(std::filesystem::path const& cache_dir,
+        std::filesystem::path const& path, std::string_view data) noexcept -> bool {
         try {
             auto dir = path.parent_path();
             if (dir.empty()) return false;
+            if (!cache_dir.empty() && !platform::ensure_private_directory(cache_dir)) return false;
             if (!platform::ensure_private_directory(dir)) return false;
             return platform::write_private_file_atomic(path, data, true).has_value();
         } catch (...) {
@@ -121,7 +123,7 @@ export namespace cli::nxmm_detail {
         if (!nxmm) return {};
         auto check = rules::MmapMatcher::open_bytes(*nxmm, map_budget);
         if (!check || !verify_mmap_usable(*check)) return {};
-        if (!write_sidecar_atomic(path, *nxmm)) return {};
+        if (!write_sidecar_atomic(cache_dir, path, *nxmm)) return {};
         prune_nxmm_sidecars(cache_dir, max_bytes, keep);
         auto mapped = rules::MmapMatcher::open_file(path.string(), map_budget);
         if (!mapped || !verify_mmap_usable(*mapped)) return {};

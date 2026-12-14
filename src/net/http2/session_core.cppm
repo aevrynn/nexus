@@ -228,7 +228,8 @@ export namespace http2::detail {
                     h2::nghttp2_session_server_new3(&session_,callbacks,this,option,&memory);
             }
             h2::nghttp2_option_del(option); h2::nghttp2_session_callbacks_del(callbacks);
-            if (!rc) rc=h2::nghttp2_session_set_local_window_size(session_,0,0,static_cast<std::int32_t>(limits.connection_window));
+            auto const conn_window=std::max<std::size_t>(limits.connection_window,65535u);
+            if (!rc) rc=h2::nghttp2_session_set_local_window_size(session_,0,0,static_cast<std::int32_t>(conn_window));
             auto const clamped_frame=std::clamp(limits.max_frame_size,std::uint32_t{16384},std::uint32_t{16777215});
             std::array<h2::nghttp2_settings_entry,5> settings{{
                 {h2::NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS,limits.concurrent_streams},

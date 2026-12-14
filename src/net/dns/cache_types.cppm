@@ -25,7 +25,8 @@ export namespace dns::detail {
     // A valid logical length alone does not bound an rvalue's reserved storage.
     // Compact only oversized inputs; ordinary resolver results keep their buffers.
     inline auto compact_name_storage(std::string& name) -> bool {
-        constexpr std::size_t limit = 254;
+        if (name.size() > 254) return false;
+        constexpr std::size_t limit = 271;
         if (name.capacity() <= limit) return true;
         std::string compact(name.data(), name.size());
         if (compact.capacity() > limit) return false;
