@@ -39,12 +39,12 @@ nexus/
   - `src/base/utility/`（`utility`）：`atomic_shared_ptr`、`scope_exit`、`secure_zero`、`tls_fingerprint`。
   - `src/base/encoding/`（`encoding`）：`base64`、`base64_key`、`endian`、`hex`、`json`。
   - `src/base/crypto/`（`crypto`）：BoringSSL `libcrypto` 原语封装。
-  - `src/base/platform/`（`platform`）：`ip_address`、`os_fs`、`process_owner`、`socket_fast_io`、`unix_socket`、`netlink_*`、`resolved_bus` 与 OS 进程/控制台/网络原语。
-- **核心附属目录**：`src/base/coro/`、`src/base/logging/`、`src/base/memory/`、`src/base/state/`。
+  - `src/base/platform/`（`platform`）：`ip_address`、`os_fs`、`process_owner`、`byte_pool`（`ThreadLocalBytePool`）、`socket_fast_io`、`unix_socket`、`netlink_*`、`resolved_bus` 与 OS 进程/控制台/网络原语。
+- **核心附属目录**：`src/base/coro/`（`coro::AsyncLoop`、`async_wait_until`、`quitter`）、`src/base/logging/`、`src/base/memory/`、`src/base/state/`。
 
 ### Layer 2 · `src/net/`（零代理依赖的可复用 C++26 网络、包栈与规则框架）
 全部子包均为 `src/net/` 下的同级目录（严禁互相嵌套），可独立于代理协议、KDL 应用配置与转发运行时单独构建与复用：
-- **`src/net/core/`（`net-core`）**：纯 C++26 协程异步网络框架，100% 零代理/VPN/应用层依赖。编排 `../socket/`、`../tls/`（自研 TLS 1.3/1.2 + uTLS + ECH + mTLS + kTLS）、`../http/`、`../http2/`、`../quic/`（QUIC + 独立 HTTP/3 客户端 `http3-client`/`http3-client-profile` + RFC 9297/9298 `http3-datagram` 会话/边界/目标解析 + BBR + 共享端口 + Retry）、`../transport/`（`websocket`/`grpc`/`httpupgrade`/`xhttp`/`mux`/`finalmask` 正交 TCP/UDP 遮罩）、`../sniff/`（SBO 零堆分配流式嗅探），以及 `../../base/{coro,logging,memory,state}` 运行时基础原语与 `3rdparty/modules/{capy,corosio,boringssl,glaze,nghttp2,ngtcp2,nghttp3,blake3}.cppm` 封装。
+- **`src/net/core/`（`net-core`）**：纯 C++26 协程异步网络框架，100% 零代理/VPN/应用层依赖。编排 `../socket/`、`../tls/`（自研 TLS 1.3/1.2 + uTLS + ECH + mTLS + kTLS）、`../http/`、`../http2/`、`../quic/`（QUIC + 独立 HTTP/3 客户端 `http3-client`/`http3-client-profile` + 共享 `http3-stream-table` + RFC 9297/9298 `http3-datagram` 会话/边界/目标解析 + BBR + 共享端口 + Retry）、`../transport/`（`websocket`/`grpc`/`httpupgrade`/`xhttp`/`mux`/`finalmask` 正交 TCP/UDP 遮罩）、`../sniff/`（SBO 零堆分配流式嗅探），以及 `../../base/{coro,logging,memory,state}` 运行时基础原语与 `3rdparty/modules/{capy,corosio,boringssl,glaze,nghttp2,ngtcp2,nghttp3,blake3}.cppm` 封装。
 - **`src/net/rules/`（`policy`）**：纯规则编译、`RouteProgram` 求值、`NXMM` 只读零拷贝 mmap 规则集、SRS 解码、DNS 策略与 `../rulefile/` 原子文件 I/O 引擎；仅依赖 `src/base/*` 与 `glaze-kdl`（可选 `zlib`）。
 - **`src/net/tun/`（`tun`）**：零业务宏跨平台系统 TUN 与用户态 L3/L4 包栈，编排 `../packet`、`../tcp`、`../udp`，含 `EndpointSystemTunDevice`（`endpoint_tun*.cpp`）。
 - **`src/net/dns/`（`dns`）** 与 **`src/net/dns-shared/`（`dns-group-core`）**：100% 零代理依赖的异步 DNS 引擎（DoU/DoT/DoH/DoQ/DoH3/DHCP/mDNS/泛型 FakeIP/乐观缓存/单飞去重/共享视图），仅单向依赖 `net-core`、`policy` 与 `src/base/*`（由 `tests/net-core-consumer/` 独立消费者与 `tests/mcpp_sidecar_isolation.py` 门禁守护）。

@@ -4,7 +4,7 @@
 
 ## 1. Linux 宿主网络与服务集成
 
-- **专属 `inet` nftables 表与防环回**：通过内核原生二进制 Netlink 批提交原子安装/撤回专属 `inet` 表，采用 `NFT_EXPR_BITWISE` 非零掩码保留宿主外部 `fwmark` 位，将回环、link-local 与 UID/网段排除前置在 53 端口劫持之前；协调 `FRA_FWMASK` 策略路由表与出站标记，彻底避免代理自身流量回环进入 TUN。
+- **专属 `inet` nftables 表与防环回**：通过内核原生二进制 Netlink 批提交原子安装/撤回专属 `inet` 表，采用 `NFT_EXPR_BITWISE` 非零掩码保留宿主外部 `fwmark` 位，保持回环、link-local、UID 与本机目标优先放行，并将 53 端口 TCP/UDP DNS 劫持置于 `route_exclude_address` / `route_address` 网段排除之前（避免排除私网段时误绕过局域网 DNS）；协调 `FRA_FWMASK` 策略路由表与出站标记，彻底避免代理自身流量回环进入 TUN。
 - **动态地址变更与残留回收**：监听 rtnetlink 接口/地址/路由变更事件动态清理过期 DNS 池与连接；异常 `SIGKILL` 后由启动探测识别并仅清理本实例标识对象，绝不清空宿主全局 ruleset。
 - **systemd 服务体验**：区分单实例与 `%i` 模板实例，隔离 `StateDirectory`；`SIGHUP` 热重载前先执行配置校验，失败保留旧实例继续服务；明确区分“使用系统 `systemd-resolved`”与“替代 `systemd-resolved`”两种运行角色。
 
@@ -22,7 +22,7 @@
 - **特权 Daemon 纵深防御（macOS 阶段 A）**：
   - GUI 永不以 root 运行；受保护内核副本经 SHA-256 校验安装至 root 私有目录；
   - 控制 IPC 仅暴露窄动词，**严禁接受任意可执行文件路径**；
-  - UDS 服务端校验对端 `getpeereid` UID、`LOCAL_PEERPID` 与内核 `csops`（`CS_VALID | CS_RUNTIME` + 20 字节 CDHash），并严格校验 macOS **104 字节** `sun_path` 上限；
+  - UDS 服务端校验对端 `getpeereid` UID 与 `LOCAL_PEERPID`，结合 App Group 沙箱权限隔离并严格校验 macOS **104 字节** `sun_path` 上限；
   - 防 TOCTOU：配置文件核对属主与 `config_sha256`，热重载内容经控制器内联下发；提供不碰宿主机路由/DNS 的无副作用 `utun` 自测探针。
 - **NetworkExtension 与 XNU 内核边界（阶段 B）**：基于 `NWPathMonitor` 监控物理网口并过滤自身 `utunX` 防自触发环路；`NexusPacketTunnelProvider` 重写 `sleep()`（休眠前 `clearCache()`）与 `wake()`（同 SSID 唤醒主动触发 `network-change` 与内存水位检查）；`utun` 默认并钳制安全 MTU 为 **`4064`**（`4096 - UTUN_IF_HEADROOM_SIZE`），避免突破 4 KiB 页头引发吞吐断崖；路由排除私网及 `224.0.0.251/32`、`ff02::fb/128` 保持 AirDrop/Bonjour/mDNS 畅通；出站套接字绑定使用 `IP_BOUND_IF`/`IPV6_BOUND_IF` 与 `SO_NOSIGPIPE`，XNU `pcblist_n` 进程反查遵循 8 字节对齐步长（Darwin `>= 22`: `408B`，`< 22`: `384B`）；iOS 扩展严格遵循 `< 50 MiB` 内存红线并使用 App Group Keychain 保管控制面凭据。
 

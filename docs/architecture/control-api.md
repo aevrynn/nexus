@@ -4,7 +4,7 @@
 
 > **权威协议与端点参考已独立拆分，不再在此重复维护**：
 > - **HTTP 控制面（`/v1/*`、`/v1/ws`、`/metrics`、`/ssmapi/*`、`dashboard-root`）**：见 [HTTP 控制面与 `/metrics` 参考](../reference/control-api.md)
-> - **本地 IPC（`NEXUS/1` 线规、24 条命令、`SO_PEERCRED` / `csops` / Named Pipe DACL 安全模型）**：见 [本地 IPC (`NEXUS/1`) 参考](../reference/ipc.md)
+> - **本地 IPC（`NEXUS/1` 线规、24 条命令、`SO_PEERCRED` / `getpeereid` / Named Pipe DACL 安全模型）**：见 [本地 IPC (`NEXUS/1`) 参考](../reference/ipc.md)
 > - **CLI 运维命令（`nexus control`）**：见 [CLI 参考 §7](../reference/cli.md#7-本地控制面客户端-control)
 
 ---

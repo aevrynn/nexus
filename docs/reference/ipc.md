@@ -23,7 +23,7 @@ Nexus 同时提供 **本地 IPC（`NEXUS/1`）** 与 **HTTP 控制面（`/v1/*` 
 | 维度 | 本地 IPC (`NEXUS/1`) | HTTP 控制面 (`/v1/*`, `/v1/ws`, `/metrics`) |
 | --- | --- | --- |
 | **承载通道** | Linux/macOS Unix Domain Socket；Windows 本地 Named Pipe | 回环或受控 TCP 端口（HTTP/1.1 + SSE + RFC 6455 WS） |
-| **认证方式** | 操作系统内核凭据（`SO_PEERCRED` / `getpeereid` / `csops` / Named Pipe Owner DACL），**零明文令牌** | 常量时间 `Authorization: Bearer <token>` + CSWSH `Origin` / `cors-allow-origin` |
+| **认证方式** | 操作系统内核凭据（`SO_PEERCRED` / `getpeereid` / `LOCAL_PEERPID` / Named Pipe Owner DACL），**零明文令牌** | 常量时间 `Authorization: Bearer <token>` + CSWSH `Origin` / `cors-allow-origin` |
 | **载荷格式** | 紧凑明文键值线规（单次请求/响应），低延迟、零解析依赖 | 结构化 JSON、SSE 实时流、多路复用 WebSocket、OpenMetrics 1.0.0 |
 | **典型调用方** | `nexus control` CLI、Linux `systemd` `ExecReload`/运维脚本、受限只读监控账户（`read-uid`）、本地特权辅助进程 | Desktop GUI（Slint）、Android App、Apple App（SwiftUI）、内置 Web Dashboard、Prometheus |
 | **默认启用** | 配置 `control socket="..."` 时启用 | 配置 `control http-listen="..."` 时启用 |
