@@ -16,10 +16,10 @@ namespace openconnect {
         }
     }
 
-    auto encode_cstp_frame(CstpType type, std::span<std::uint8_t const> payload)
-        -> std::expected<std::vector<std::uint8_t>, std::string> {
+    auto encode_cstp_frame_into(std::vector<std::uint8_t>& out, CstpType type,
+                                std::span<std::uint8_t const> payload) -> std::expected<void, std::string> {
         if (payload.size() > 65535) return std::unexpected("CSTP frame payload exceeds 64KiB");
-        std::vector<std::uint8_t> out(8 + payload.size());
+        out.resize(8 + payload.size());
         out[0] = 'S';
         out[1] = 'T';
         out[2] = 'F';
@@ -28,12 +28,19 @@ namespace openconnect {
         out[5] = static_cast<std::uint8_t>(payload.size() & 0xff);
         out[6] = static_cast<std::uint8_t>(type);
         out[7] = 0x00;
-        std::ranges::copy(payload, out.begin() + 8);
+        if (!payload.empty()) std::memcpy(out.data() + 8, payload.data(), payload.size());
+        return {};
+    }
+
+    auto encode_cstp_frame(CstpType type, std::span<std::uint8_t const> payload)
+        -> std::expected<std::vector<std::uint8_t>, std::string> {
+        std::vector<std::uint8_t> out;
+        if (auto r = encode_cstp_frame_into(out, type, payload); !r) return std::unexpected(std::move(r.error()));
         return out;
     }
 
-    auto decode_cstp_frame(std::span<std::uint8_t const> buffer)
-        -> std::expected<std::pair<CstpFrame, std::size_t>, std::string> {
+    auto decode_cstp_frame_view(std::span<std::uint8_t const> buffer) noexcept
+        -> std::expected<std::pair<CstpFrameView, std::size_t>, std::string> {
         if (buffer.size() < 8) return std::unexpected("incomplete");
         if (buffer[0] != 'S' || buffer[1] != 'T' || buffer[2] != 'F' || buffer[3] != 0x01) {
             return std::unexpected("invalid CSTP magic header");
@@ -42,11 +49,19 @@ namespace openconnect {
         auto type = valid_cstp_type(buffer[6]);
         if (!type) return std::unexpected("unknown CSTP frame type");
         if (buffer.size() < 8 + len) return std::unexpected("incomplete");
+        return std::pair{CstpFrameView{.type = *type, .payload = buffer.subspan(8, len)}, 8 + len};
+    }
+
+    auto decode_cstp_frame(std::span<std::uint8_t const> buffer)
+        -> std::expected<std::pair<CstpFrame, std::size_t>, std::string> {
+        auto dec = decode_cstp_frame_view(buffer);
+        if (!dec) return std::unexpected(std::move(dec.error()));
+        auto [view, consumed] = *dec;
         CstpFrame frame{
-            .type = *type,
-            .payload = std::vector<std::uint8_t>(buffer.begin() + 8, buffer.begin() + static_cast<std::ptrdiff_t>(8 + len)),
+            .type = view.type,
+            .payload = std::vector<std::uint8_t>(view.payload.begin(), view.payload.end()),
         };
-        return std::pair{std::move(frame), 8 + len};
+        return std::pair{std::move(frame), consumed};
     }
 
     auto Session::on_connected(bool has_dtls_session) noexcept -> void {

@@ -214,6 +214,7 @@ namespace relay::wg_detail {
         xudp::Address open_target_{};
         capy::async_event session_ready_;
         std::array<std::uint8_t, 16384> input_{};
+        std::vector<std::uint8_t> tx_frame_;
         std::size_t begin_ = 0, end_ = 0;
         bool closed_ = false, prepared_ = false, reading_ = false, writing_ = false;
 
@@ -290,8 +291,8 @@ namespace relay::wg_detail {
                 }
             } else {
                 auto addr = fixed_peer_ ? target_ : net::packet_peer_address(destination);
-                auto frame = net::encode_datagram(transport_.framing, addr, bytes);
-                if (!frame || !co_await stream_->send(*frame) || closed_)
+                if (!net::encode_datagram_into(tx_frame_, transport_.framing, addr, bytes) ||
+                    !co_await stream_->send(tx_frame_) || closed_)
                     co_return capy::results<std::size_t>{failure(std::errc::io_error), 0};
             }
             guard.completed = true;

@@ -19,6 +19,10 @@ export namespace packet {
     [[nodiscard]] auto make_udp4(Address4 source, Address4 destination, std::uint16_t source_port,
         std::uint16_t destination_port, std::span<std::uint8_t const> payload, std::size_t mtu = 1500)
         -> std::expected<Bytes, PacketError>;
+    // Reuses storage where possible; preserves dynamic MTU flexibility without fixed caps.
+    [[nodiscard]] auto make_udp4(Address4 source, Address4 destination, std::uint16_t source_port,
+        std::uint16_t destination_port, std::span<std::uint8_t const> payload, std::size_t mtu, Bytes storage)
+        -> std::expected<Bytes, PacketError>;
 
     struct Tcp4View {
         Address4 source{}, destination{};
@@ -95,6 +99,9 @@ export namespace packet {
     [[nodiscard]] auto parse_udp6(std::span<std::uint8_t const> packet) noexcept -> std::expected<Udp6View, PacketError>;
     [[nodiscard]] auto make_udp6(Address6 source, Address6 destination, std::uint16_t source_port,
         std::uint16_t destination_port, std::span<std::uint8_t const> payload, std::size_t mtu = 1500)
+        -> std::expected<Bytes, PacketError>;
+    [[nodiscard]] auto make_udp6(Address6 source, Address6 destination, std::uint16_t source_port,
+        std::uint16_t destination_port, std::span<std::uint8_t const> payload, std::size_t mtu, Bytes storage)
         -> std::expected<Bytes, PacketError>;
 
     enum class EchoKind { request, reply };

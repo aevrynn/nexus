@@ -21,6 +21,7 @@ namespace relay::session_udp_detail {
         using namespace std::chrono_literals;
         try {
             std::optional<Clock::time_point> retry_deadline;
+            std::vector<std::uint8_t> tx_frame;
             while (!session.closed) {
                 ingress.changed().clear();
                 auto packet = ingress.pending_tunnel();
@@ -159,15 +160,16 @@ namespace relay::session_udp_detail {
                     session.touched = Clock::now(); ingress.complete_tunnel(true); continue;
                 }
 #endif
-                auto frame = net::encode_datagram(slot.framing, uot_address(target), packet->packet.data);
-                if (!frame) { ingress.complete_tunnel(); continue; }
+                if (!net::encode_datagram_into(tx_frame, slot.framing, uot_address(target), packet->packet.data)) {
+                    ingress.complete_tunnel(); continue;
+                }
                 auto token = slot.authorization.begin(target);
                 if (!token) { ingress.complete_tunnel(); continue; }
                 if (Clock::now() >= *state.active_deadline) {
                     (void)slot.authorization.finish(*token, false); session.close(); break;
                 }
                 credit->submit();
-                auto sent = co_await slot.tunnel->send(*frame);
+                auto sent = co_await slot.tunnel->send(tx_frame);
                 if (sent) {
                     credit->complete(packet->packet.data.size());
                     session.count_traffic(true, packet->packet.data.size(), true);

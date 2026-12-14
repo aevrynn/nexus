@@ -1,5 +1,6 @@
 module openconnect.dtls;
 import std;
+import crypto;
 
 namespace openconnect {
     auto DtlsReplayWindow::check_and_record(std::uint64_t seq) noexcept -> bool {
@@ -261,5 +262,179 @@ namespace openconnect::detail {
         if (selected && *selected != kDtlsLegacy12)
             return std::unexpected("DTLS 1.2 ServerHello supported_versions mismatch");
         return {};
+    }
+}
+
+namespace openconnect {
+    namespace {
+        constexpr std::uint8_t kCtApplicationData = 23;
+        constexpr std::uint16_t kDtls12WireVer = 0xfefdu;
+
+        auto read_be16(std::span<std::uint8_t const> s, std::size_t off) noexcept -> std::uint16_t {
+            return static_cast<std::uint16_t>((std::uint16_t(s[off]) << 8) | s[off + 1]);
+        }
+        auto read_be48(std::span<std::uint8_t const> s, std::size_t off) noexcept -> std::uint64_t {
+            std::uint64_t v = 0; for (std::size_t i = 0; i < 6; ++i) v = (v << 8) | s[off + i]; return v;
+        }
+        auto xor_nonce12(std::span<std::uint8_t const> static_iv, std::uint16_t epoch,
+                         std::uint64_t seq) noexcept -> std::array<std::uint8_t, 12> {
+            std::array<std::uint8_t, 12> nonce{}; std::copy_n(static_iv.begin(), 12, nonce.begin());
+            nonce[4] ^= static_cast<std::uint8_t>(epoch >> 8); nonce[5] ^= static_cast<std::uint8_t>(epoch);
+            for (std::size_t i = 0; i < 6; ++i) nonce[6 + i] ^= static_cast<std::uint8_t>(seq >> ((5 - i) * 8));
+            return nonce;
+        }
+    }
+
+    auto DtlsTransport::seal_record_into(std::vector<std::uint8_t>& out, std::uint8_t content_type,
+                                         std::optional<std::uint8_t> type_prefix,
+                                         std::span<std::uint8_t const> payload) -> std::expected<void, std::string> {
+        if (!keys_ready_ || !tx_aead_.valid()) return std::unexpected("DTLS keys not established");
+        std::size_t const pt_len = (type_prefix ? 1u : 0u) + payload.size();
+        if (pt_len > 16384u) return std::unexpected("DTLS plaintext exceeds 16384-byte record limit");
+        if (tx_seq_ >= (std::uint64_t{1} << 48) - 1) return std::unexpected("DTLS sequence exhausted");
+        std::uint64_t const seq = tx_seq_++;
+        std::array<std::uint8_t, 13> aad{};
+        aad[0] = static_cast<std::uint8_t>(tx_epoch_ >> 8); aad[1] = static_cast<std::uint8_t>(tx_epoch_);
+        for (std::size_t i = 0; i < 6; ++i) aad[2 + i] = static_cast<std::uint8_t>(seq >> ((5 - i) * 8));
+        aad[8] = content_type; aad[9] = 0xfe; aad[10] = 0xfd;
+        aad[11] = static_cast<std::uint8_t>(pt_len >> 8); aad[12] = static_cast<std::uint8_t>(pt_len);
+        std::array<std::uint8_t, 12> nonce{};
+        bool const explicit_nonce = (cipher_ != DtlsCipher::chacha20_poly1305);
+        if (explicit_nonce) { std::copy_n(tx_iv_.begin(), 4, nonce.begin()); std::copy_n(aad.begin(), 8, nonce.begin() + 4); }
+        else nonce = xor_nonce12(tx_iv_, tx_epoch_, seq);
+        std::size_t const nonce_wire = explicit_nonce ? 8u : 0u;
+        std::size_t const frag_len = nonce_wire + pt_len + 16u;
+        std::size_t const hdr_len = 13u + nonce_wire;
+        out.resize(13u + frag_len);
+        out[0] = content_type; out[1] = 0xfe; out[2] = 0xfd;
+        std::copy_n(aad.begin(), 8, out.begin() + 3);
+        out[11] = static_cast<std::uint8_t>(frag_len >> 8); out[12] = static_cast<std::uint8_t>(frag_len);
+        if (explicit_nonce) std::copy_n(aad.begin(), 8, out.begin() + 13);
+        std::size_t body_off = hdr_len;
+        if (type_prefix) out[body_off++] = *type_prefix;
+        if (!payload.empty()) std::memcpy(out.data() + body_off, payload.data(), payload.size());
+        auto sealed = tx_aead_.seal_to(std::span(out).subspan(hdr_len), nonce, std::span(out).subspan(hdr_len, pt_len), aad);
+        if (!sealed) { out.clear(); return std::unexpected("DTLS 1.2 AEAD seal failed"); }
+        out.resize(hdr_len + *sealed);
+        return {};
+    }
+
+    auto DtlsTransport::seal_record(std::uint8_t content_type, std::span<std::uint8_t const> plaintext)
+        -> std::expected<std::vector<std::uint8_t>, std::string> {
+        std::vector<std::uint8_t> out;
+        if (auto r = seal_record_into(out, content_type, std::nullopt, plaintext); !r) return std::unexpected(std::move(r.error()));
+        return out;
+    }
+
+    auto DtlsTransport::open_record_into(std::span<std::uint8_t const> datagram,
+                                         std::vector<std::uint8_t>& out, std::size_t dst_offset)
+        -> std::expected<std::pair<std::uint8_t, std::size_t>, std::string> {
+        if (!keys_ready_ || !rx_aead_.valid()) return std::unexpected("DTLS keys not established");
+        if (datagram.size() < 13) return std::unexpected("truncated DTLS 1.2 record");
+        if (read_be16(datagram, 1) != kDtls12WireVer) return std::unexpected("invalid DTLS 1.2 record version");
+        auto ct_type = datagram[0]; auto epoch = read_be16(datagram, 3); auto seq = read_be48(datagram, 5);
+        auto frag_len = read_be16(datagram, 11);
+        if (epoch != rx_epoch_ || datagram.size() != 13u + frag_len)
+            return std::unexpected("invalid DTLS 1.2 epoch or length");
+        auto frag = datagram.subspan(13, frag_len);
+        bool explicit_nonce = (cipher_ != DtlsCipher::chacha20_poly1305);
+        if (frag.size() < (explicit_nonce ? 8u : 0u) + 16u) return std::unexpected("truncated DTLS 1.2 ciphertext");
+        std::array<std::uint8_t, 12> nonce{}; std::span<std::uint8_t const> ct = frag;
+        if (explicit_nonce) { std::copy_n(rx_iv_.begin(), 4, nonce.begin()); std::copy_n(frag.begin(), 8, nonce.begin() + 4); ct = frag.subspan(8); }
+        else nonce = xor_nonce12(rx_iv_, epoch, seq);
+        std::size_t pt_len = ct.size() - 16u;
+        std::array<std::uint8_t, 13> aad{}; std::copy_n(datagram.begin() + 3, 8, aad.begin());
+        aad[8] = ct_type; aad[9] = datagram[1]; aad[10] = datagram[2];
+        aad[11] = static_cast<std::uint8_t>(pt_len >> 8); aad[12] = static_cast<std::uint8_t>(pt_len);
+        out.resize(dst_offset + pt_len);
+        auto opened = rx_aead_.open_to(std::span(out).subspan(dst_offset, pt_len), nonce, ct, aad);
+        if (!opened) { out.resize(dst_offset); return std::unexpected("DTLS 1.2 AEAD authentication failed"); }
+        if (!rx_replay_.check_and_record(seq)) {
+            crypto::cleanse(std::span(out).subspan(dst_offset, *opened));
+            out.resize(dst_offset);
+            return std::unexpected("DTLS 1.2 replay detected");
+        }
+        out.resize(dst_offset + *opened);
+        return std::pair{ct_type, *opened};
+    }
+
+    auto DtlsTransport::open_record(std::span<std::uint8_t const> datagram)
+        -> std::expected<std::pair<std::uint8_t, std::vector<std::uint8_t>>, std::string> {
+        std::vector<std::uint8_t> pt;
+        auto r = open_record_into(datagram, pt, 0);
+        if (!r) return std::unexpected(std::move(r.error()));
+        return std::pair{r->first, std::move(pt)};
+    }
+
+    auto DtlsTransport::seal_tunnel_frame_into(std::vector<std::uint8_t>& out, CstpType type,
+                                               std::span<std::uint8_t const> payload) -> std::expected<void, std::string> {
+        if (state_ != DtlsState::established) return std::unexpected("DTLS tunnel not established");
+        if (payload.size() > 16383u) return std::unexpected("DTLS payload exceeds 16383-byte limit");
+        return seal_record_into(out, kCtApplicationData, static_cast<std::uint8_t>(type), payload);
+    }
+
+    auto DtlsTransport::seal_tunnel_frame(CstpType type, std::span<std::uint8_t const> payload)
+        -> std::expected<std::vector<std::uint8_t>, std::string> {
+        std::vector<std::uint8_t> out;
+        if (auto r = seal_tunnel_frame_into(out, type, payload); !r) return std::unexpected(std::move(r.error()));
+        return out;
+    }
+
+    auto DtlsTransport::open_tunnel_frames_into(std::span<std::uint8_t const> datagram,
+                                                std::vector<std::uint8_t>& scratch,
+                                                std::vector<CstpFrameSlice>& slices) -> std::expected<void, std::string> {
+        scratch.clear(); slices.clear();
+        if (state_ != DtlsState::established) return std::unexpected("DTLS tunnel not established");
+        if (datagram.empty()) return std::unexpected("empty DTLS datagram");
+        DtlsReplayWindow const saved_replay = rx_replay_;
+        auto rollback = [&](std::string msg) -> std::expected<void, std::string> {
+            rx_replay_ = saved_replay;
+            if (!scratch.empty()) crypto::cleanse(scratch);
+            scratch.clear(); slices.clear();
+            return std::unexpected(std::move(msg));
+        };
+        std::size_t off = 0;
+        while (off < datagram.size()) {
+            if (datagram.size() - off < 13u) return rollback("truncated DTLS 1.2 record header");
+            if (read_be16(datagram, off + 1) != kDtls12WireVer) return rollback("invalid DTLS 1.2 record version");
+            auto flen = read_be16(datagram, off + 11);
+            if (datagram.size() - off < 13u + flen) return rollback("truncated DTLS 1.2 record body");
+            std::size_t const base = scratch.size();
+            auto opened = open_record_into(datagram.subspan(off, 13u + flen), scratch, base);
+            if (!opened) return rollback(std::move(opened.error()));
+            if (opened->first != kCtApplicationData || opened->second == 0) return rollback("expected DTLS application data");
+            auto raw_type = scratch[base];
+            if (raw_type != 0x00 && raw_type != 0x03 && raw_type != 0x04 && raw_type != 0x05 && raw_type != 0x07 && raw_type != 0x08)
+                return rollback("unknown OpenConnect DTLS frame type");
+            slices.push_back(CstpFrameSlice{static_cast<CstpType>(raw_type), base + 1, opened->second - 1});
+            off += 13u + flen;
+        }
+        last_flight_.clear(); peer_finished_record_.clear();
+        return {};
+    }
+
+    auto DtlsTransport::open_tunnel_frames(std::span<std::uint8_t const> datagram)
+        -> std::expected<std::vector<CstpFrame>, std::string> {
+        std::vector<std::uint8_t> scratch;
+        std::vector<CstpFrameSlice> slices;
+        if (auto r = open_tunnel_frames_into(datagram, scratch, slices); !r) return std::unexpected(std::move(r.error()));
+        std::vector<CstpFrame> frames; frames.reserve(slices.size());
+        for (auto const& s : slices)
+            frames.push_back(CstpFrame{s.type, std::vector<std::uint8_t>(scratch.begin() + static_cast<std::ptrdiff_t>(s.offset),
+                scratch.begin() + static_cast<std::ptrdiff_t>(s.offset + s.length))});
+        return frames;
+    }
+
+    auto DtlsTransport::open_tunnel_frame(std::span<std::uint8_t const> datagram)
+        -> std::expected<CstpFrame, std::string> {
+        if (state_ != DtlsState::established) return std::unexpected("DTLS tunnel not established");
+        if (datagram.empty()) return std::unexpected("empty DTLS datagram");
+        if (datagram.size() < 13u) return std::unexpected("truncated DTLS 1.2 record header");
+        if (read_be16(datagram, 1) != kDtls12WireVer) return std::unexpected("invalid DTLS 1.2 record version");
+        auto flen = read_be16(datagram, 11);
+        if (datagram.size() < 13u + flen) return std::unexpected("truncated DTLS 1.2 record body");
+        if (datagram.size() != 13u + flen) return std::unexpected("expected single DTLS application record");
+        auto frames = open_tunnel_frames(datagram);
+        return frames ? std::expected<CstpFrame, std::string>(std::move(frames->front())) : std::unexpected(frames.error());
     }
 }

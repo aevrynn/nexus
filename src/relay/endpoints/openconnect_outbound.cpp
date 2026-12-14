@@ -102,22 +102,28 @@ namespace relay {
                     std::array<std::uint8_t, 4096> buf{};
                     while (!h->stopped && !h->stop_src.stop_requested()) {
                         for (;;) {
-                            auto dec = openconnect::decode_cstp_frame(std::span(h->rx_buf).subspan(h->rx_head));
+                            auto dec = openconnect::decode_cstp_frame_view(std::span(h->rx_buf).subspan(h->rx_head));
                             if (!dec) { if (dec.error() == "incomplete") break; h->stop(); co_return capy::results<>{}; }
-                            auto [frame, consumed] = std::move(*dec); h->rx_head += consumed;
+                            auto [view, consumed] = *dec;
+                            auto ms = oc_now_ms(); h->last_rx_ms = ms;
+                            bool should_stop = false;
+                            if (view.type == openconnect::CstpType::data) {
+                                if (h->raw_l3.on_rx_ip) h->raw_l3.on_rx_ip(view.payload);
+                                else { h->mux.on_ip_packet(view.payload, ms); h->timer.maybe_wake(false, h->mux.next_tick_ms(ms)); }
+                            } else if (view.type == openconnect::CstpType::dpd_req) {
+                                if (auto enc = openconnect::encode_cstp_frame(openconnect::CstpType::dpd_resp, view.payload); enc && h->tx_queue.size() < 256) {
+                                    h->tx_queue.push_back(std::move(*enc)); h->tx_event.set();
+                                }
+                            } else if (view.type == openconnect::CstpType::disconnect) {
+                                (void)h->oc_session.handle_frame(openconnect::CstpFrame{view.type, {}});
+                                should_stop = true;
+                            }
+                            h->rx_head += consumed;
                             if (h->rx_head == h->rx_buf.size()) { h->rx_buf.clear(); h->rx_head = 0; }
                             else if (h->rx_head >= 4096 && h->rx_head * 2 >= h->rx_buf.size()) {
                                 h->rx_buf.erase(h->rx_buf.begin(), h->rx_buf.begin() + static_cast<std::ptrdiff_t>(h->rx_head)); h->rx_head = 0;
                             }
-                            auto ms = oc_now_ms(); h->last_rx_ms = ms;
-                            if (frame.type == openconnect::CstpType::data) {
-                                if (h->raw_l3.on_rx_ip) h->raw_l3.on_rx_ip(frame.payload);
-                                else { h->mux.on_ip_packet(frame.payload, ms); h->timer.maybe_wake(false, h->mux.next_tick_ms(ms)); }
-                            } else if (auto resp = h->oc_session.handle_frame(frame)) {
-                                if (auto enc = openconnect::encode_cstp_frame(resp->type, resp->payload); enc && h->tx_queue.size() < 256) {
-                                    h->tx_queue.push_back(std::move(*enc)); h->tx_event.set();
-                                }
-                            } else if (frame.type == openconnect::CstpType::disconnect) { h->stop(); co_return capy::results<>{}; }
+                            if (should_stop) { h->stop(); co_return capy::results<>{}; }
                         }
                         auto r = co_await h->tls_stream->read(buf);
                         if (!r || *r == 0) break;

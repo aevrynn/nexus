@@ -65,23 +65,30 @@ namespace packet {
     }
 
     auto make_udp4(Address4 source, Address4 destination, std::uint16_t source_port,
-                   std::uint16_t destination_port, std::span<std::uint8_t const> payload, std::size_t mtu)
+                   std::uint16_t destination_port, std::span<std::uint8_t const> payload, std::size_t mtu, Bytes storage)
         -> std::expected<Bytes, PacketError> {
         if (payload.size() > 65535 - 28 || mtu < 28 || payload.size() > mtu - 28)
             return std::unexpected(PacketError::too_large);
-        Bytes p(28 + payload.size());
-        p[0] = 0x45;
-        put16(p, 2, static_cast<std::uint16_t>(p.size()));
-        put16(p, 6, 0x4000); // Don't fragment; this builder does not implement fragmentation.
-        p[8] = 64; p[9] = 17;
-        std::copy(source.begin(), source.end(), p.begin() + 12);
-        std::copy(destination.begin(), destination.end(), p.begin() + 16);
-        put16(p, 10, internet_checksum(std::span(p).first(20)));
-        put16(p, 20, source_port); put16(p, 22, destination_port);
-        put16(p, 24, static_cast<std::uint16_t>(p.size() - 20));
-        std::copy(payload.begin(), payload.end(), p.begin() + 28);
-        auto checksum = udp_checksum(p);
-        put16(p, 26, checksum == 0 ? 0xffff : checksum);
-        return p;
+        storage.resize(28 + payload.size());
+        std::fill_n(storage.begin(), 28, std::uint8_t{0});
+        storage[0] = 0x45;
+        put16(storage, 2, static_cast<std::uint16_t>(storage.size()));
+        put16(storage, 6, 0x4000); // Don't fragment; this builder does not implement fragmentation.
+        storage[8] = 64; storage[9] = 17;
+        std::copy(source.begin(), source.end(), storage.begin() + 12);
+        std::copy(destination.begin(), destination.end(), storage.begin() + 16);
+        put16(storage, 10, internet_checksum(std::span(storage).first(20)));
+        put16(storage, 20, source_port); put16(storage, 22, destination_port);
+        put16(storage, 24, static_cast<std::uint16_t>(storage.size() - 20));
+        std::copy(payload.begin(), payload.end(), storage.begin() + 28);
+        auto checksum = udp_checksum(storage);
+        put16(storage, 26, checksum == 0 ? 0xffff : checksum);
+        return storage;
+    }
+
+    auto make_udp4(Address4 source, Address4 destination, std::uint16_t source_port,
+                   std::uint16_t destination_port, std::span<std::uint8_t const> payload, std::size_t mtu)
+        -> std::expected<Bytes, PacketError> {
+        return make_udp4(source, destination, source_port, destination_port, payload, mtu, Bytes{});
     }
 }

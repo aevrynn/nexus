@@ -61,6 +61,7 @@ namespace relay::session_udp_detail {
 #endif
             Clock::time_point touched = Clock::now();
             std::optional<Clock::time_point> deadline;
+            std::vector<std::uint8_t> tx_frame;
             bool reader_requested = false, reader_finished = false, closing = false;
 
             auto cancel() noexcept -> void {
@@ -206,12 +207,12 @@ namespace relay::session_udp_detail {
                 co_return sent == Send::retry ? sent : Send::dropped;
             }
 #endif
-            auto frame = net::encode_datagram(relay.framing, uot_address(relay.target), packet.packet.data);
-            if (!frame) co_return Send::dropped;
+            if (!net::encode_datagram_into(relay.tx_frame, relay.framing, uot_address(relay.target), packet.packet.data))
+                co_return Send::dropped;
             auto token = relay.authorization.begin(relay.target);
             if (!token) co_return Send::dropped;
             credit->submit();
-            auto sent = co_await relay.tunnel->send(*frame);
+            auto sent = co_await relay.tunnel->send(relay.tx_frame);
             if (sent) {
                 credit->complete(packet.packet.data.size());
                 session.count_traffic(true, packet.packet.data.size(), true);

@@ -155,8 +155,10 @@ namespace relay::l3_detail {
                         pa.length = dg.is_v6 ? 16 : 4;
                         pa.port = dg.source_port;
                         std::copy_n(dg.source.begin(), pa.length, pa.bytes.begin());
-                        if (auto enc = net::encode_datagram({}, pa, dg.payload)) {
-                            rx_buf_ = std::move(*enc); rx_off_ = 0;
+                        if (net::encode_datagram_into(rx_buf_, {}, pa, dg.payload)) {
+                            rx_off_ = 0;
+                        } else {
+                            rx_buf_.clear(); rx_off_ = 0;
                         }
                         continue;
                     }

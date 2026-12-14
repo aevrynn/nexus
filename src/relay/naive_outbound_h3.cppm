@@ -342,8 +342,8 @@ namespace relay::naive_out_detail {
                     }
                     auto pkt = co_await stream_->recv_datagram(Clock::now() + std::chrono::seconds(300));
                     if (!pkt) co_return std::unexpected("HTTP/3 datagram stream closed");
-                    auto framed = net::encode_datagram({}, remote_addr_, *pkt);
-                    if (framed) { dgram_rx_ = std::move(*framed); dgram_off_ = 0; }
+                    if (net::encode_datagram_into(dgram_rx_, {}, remote_addr_, *pkt)) dgram_off_ = 0;
+                    else { dgram_rx_.clear(); dgram_off_ = 0; }
                 }
             }
             if (!stream_) co_return std::unexpected("HTTP/3 stream closed");

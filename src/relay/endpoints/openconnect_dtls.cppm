@@ -145,6 +145,8 @@ export namespace relay::oc_detail {
         openconnect::DtlsFallbackController fallback;
         std::vector<std::uint8_t> client_hello_wire;
         std::vector<std::vector<std::uint8_t>> final_flight;
+        std::vector<std::uint8_t> tx_scratch, rx_scratch;
+        std::vector<openconnect::CstpFrameSlice> rx_slices;
         std::deque<TxItem> tx_queue;
         capy::async_event tx_event;
         std::uint64_t handshake_start_ms = 0;
@@ -344,10 +346,24 @@ export namespace relay::oc_detail {
             co_return true;
         }
 
+        auto enqueue_tx_span(std::span<std::uint8_t const> pkt) -> bool {
+            if (!enabled || !udp) return false;
+            if (tx_queue.empty() && !tx_in_flight && udp->is_open() && platform::has_nonblock_udp_sendto()) {
+                auto const r = platform::try_sendto_nonblock(
+                    platform::to_socket_handle(udp->native_handle()), target_sock_peer, std::as_bytes(pkt));
+                if (r.status == platform::FastIoStatus::ok) return true;
+                if (r.status == platform::FastIoStatus::error) return false;
+            }
+            if (tx_queue.size() >= 256) return false;
+            tx_queue.push_back(TxItem{std::vector<std::uint8_t>(pkt.begin(), pkt.end()), 0});
+            tx_event.set();
+            return true;
+        }
+
         auto send_data(std::span<std::uint8_t const> ip_pkt, openconnect::Session& sess) -> bool {
             if (!established()) return false;
-            auto dg = dtls.seal_tunnel_frame(openconnect::CstpType::data, ip_pkt);
-            if (!dg || !enqueue_tx(std::move(*dg))) {
+            if (!dtls.seal_tunnel_frame_into(tx_scratch, openconnect::CstpType::data, ip_pkt) ||
+                !enqueue_tx_span(tx_scratch)) {
                 if (fallback.on_transport_error(sess) == openconnect::FallbackAction::fallback_to_cstp) {
                     failed_hard = !allow_fallback; cancel();
                 }
@@ -384,22 +400,22 @@ export namespace relay::oc_detail {
                 if (!out->empty()) (void)enqueue_final_flight(*out, sess, now_ms);
                 return true;
             }
-            auto frames = dtls.open_tunnel_frames(dg);
-            if (!frames) { (void)fallback.on_invalid_datagram(); return false; }
+            if (!dtls.open_tunnel_frames_into(dg, rx_scratch, rx_slices)) { (void)fallback.on_invalid_datagram(); return false; }
             final_flight.clear(); final_flight_pending = 0; final_flight_attempt_failed = false;
             if (!final_flight_sent) { final_flight_sent = true; fallback.on_established(now_ms); }
-            for (auto const& frame : *frames) {
-                if (frame.type == openconnect::CstpType::data) {
-                    fallback.on_rx_valid(now_ms); last_rx_ms = now_ms; on_data(frame.payload);
-                } else if (frame.type == openconnect::CstpType::dpd_req) {
+            for (auto const& slice : rx_slices) {
+                auto payload = std::span<std::uint8_t const>(rx_scratch).subspan(slice.offset, slice.length);
+                if (slice.type == openconnect::CstpType::data) {
+                    fallback.on_rx_valid(now_ms); last_rx_ms = now_ms; on_data(payload);
+                } else if (slice.type == openconnect::CstpType::dpd_req) {
                     fallback.on_rx_valid(now_ms); last_rx_ms = now_ms;
-                    if (auto resp = dtls.seal_tunnel_frame(openconnect::CstpType::dpd_resp, frame.payload))
-                        (void)enqueue_tx(std::move(*resp));
-                } else if (frame.type == openconnect::CstpType::dpd_resp) {
+                    if (dtls.seal_tunnel_frame_into(tx_scratch, openconnect::CstpType::dpd_resp, payload))
+                        (void)enqueue_tx_span(tx_scratch);
+                } else if (slice.type == openconnect::CstpType::dpd_resp) {
                     fallback.on_dpd_response(now_ms); last_rx_ms = now_ms;
-                } else if (frame.type == openconnect::CstpType::keepalive) {
+                } else if (slice.type == openconnect::CstpType::keepalive) {
                     fallback.on_rx_valid(now_ms); last_rx_ms = now_ms;
-                } else if (frame.type == openconnect::CstpType::disconnect) {
+                } else if (slice.type == openconnect::CstpType::disconnect) {
                     sess.fallback_to_cstp(); failed_hard = !allow_fallback; cancel(); break;
                 }
             }

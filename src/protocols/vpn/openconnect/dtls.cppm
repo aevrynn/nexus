@@ -1,10 +1,16 @@
 export module openconnect.dtls;
 import std;
 import crypto;
+import crypto.aead_context;
 export import openconnect.types;
 export import openconnect.cstp;
 
 export namespace openconnect {
+    struct CstpFrameSlice {
+        CstpType type = CstpType::data;
+        std::size_t offset = 0;
+        std::size_t length = 0;
+    };
     // 64-bit sliding anti-replay window for 48-bit DTLS 1.2 / 1.3 sequence numbers.
     class DtlsReplayWindow {
         std::uint64_t highest_ = 0;
@@ -69,6 +75,7 @@ export namespace openconnect {
 
         std::vector<std::uint8_t> tx_key_, rx_key_;
         std::vector<std::uint8_t> tx_iv_, rx_iv_;
+        crypto::AeadContext tx_aead_, rx_aead_;
         std::uint16_t tx_epoch_ = 0, rx_epoch_ = 0;
         std::uint64_t tx_seq_ = 0;
         DtlsReplayWindow rx_replay_;
@@ -77,8 +84,15 @@ export namespace openconnect {
         [[nodiscard]] auto derive_traffic_keys() -> std::expected<void, std::string>;
         [[nodiscard]] auto compute_verify_data(bool for_server) const
             -> std::expected<std::vector<std::uint8_t>, std::string>;
+        [[nodiscard]] auto seal_record_into(std::vector<std::uint8_t>& out, std::uint8_t content_type,
+                                            std::optional<std::uint8_t> type_prefix,
+                                            std::span<std::uint8_t const> payload)
+            -> std::expected<void, std::string>;
         [[nodiscard]] auto seal_record(std::uint8_t content_type, std::span<std::uint8_t const> plaintext)
             -> std::expected<std::vector<std::uint8_t>, std::string>;
+        [[nodiscard]] auto open_record_into(std::span<std::uint8_t const> datagram,
+                                            std::vector<std::uint8_t>& out, std::size_t dst_offset)
+            -> std::expected<std::pair<std::uint8_t, std::size_t>, std::string>;
         [[nodiscard]] auto open_record(std::span<std::uint8_t const> datagram)
             -> std::expected<std::pair<std::uint8_t, std::vector<std::uint8_t>>, std::string>;
 
@@ -99,10 +113,19 @@ export namespace openconnect {
             -> std::expected<std::vector<std::vector<std::uint8_t>>, std::string>;
 
         // Seal an AnyConnect DTLS tunnel frame (1-byte CstpType prefix + payload).
+        // `seal_tunnel_frame_into` reuses `out`'s capacity with zero heap allocations in steady state.
+        [[nodiscard]] auto seal_tunnel_frame_into(std::vector<std::uint8_t>& out, CstpType type,
+                                                  std::span<std::uint8_t const> payload)
+            -> std::expected<void, std::string>;
         [[nodiscard]] auto seal_tunnel_frame(CstpType type, std::span<std::uint8_t const> payload)
             -> std::expected<std::vector<std::uint8_t>, std::string>;
 
-        // Open and authenticate an incoming DTLS application datagram into one or more CstpFrames.
+        // Open and authenticate an incoming DTLS application datagram into reusable buffers
+        // (zero heap allocations in steady state) or owning CstpFrames.
+        [[nodiscard]] auto open_tunnel_frames_into(std::span<std::uint8_t const> datagram,
+                                                   std::vector<std::uint8_t>& scratch,
+                                                   std::vector<CstpFrameSlice>& slices)
+            -> std::expected<void, std::string>;
         [[nodiscard]] auto open_tunnel_frames(std::span<std::uint8_t const> datagram)
             -> std::expected<std::vector<CstpFrame>, std::string>;
         [[nodiscard]] auto open_tunnel_frame(std::span<std::uint8_t const> datagram)

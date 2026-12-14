@@ -36,6 +36,8 @@ export namespace net {
         std::span<std::uint8_t const> payload{};
     };
     struct DatagramFeed { DatagramStatus status=DatagramStatus::incomplete; std::size_t consumed=0; };
+    auto encode_datagram_into(std::vector<std::uint8_t>& output,DatagramFraming framing,ProxyAddress const& address,
+        std::span<std::uint8_t const> payload) -> std::expected<void,DatagramStatus>;
     auto encode_datagram(DatagramFraming framing,ProxyAddress const& address,std::span<std::uint8_t const> payload)
         -> std::expected<std::vector<std::uint8_t>,DatagramStatus>;
     auto parse_datagram(DatagramFraming framing,ProxyAddress const& destination,std::span<std::uint8_t const> input) noexcept -> DatagramResult;

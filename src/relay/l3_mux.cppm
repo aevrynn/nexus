@@ -148,6 +148,7 @@ export namespace relay {
         std::optional<std::size_t> worker_id_;
         PortTable<TcpFlow> tcp_;
         PortTable<UdpFlow> udp_;
+        packet::Bytes tx_scratch_;
 
         auto alloc_tcp_port() -> std::optional<std::uint16_t> {
             if (port_pool_) return port_pool_->acquire_tcp(worker_id_);
@@ -178,18 +179,25 @@ export namespace relay {
         auto emit_tcp(TcpFlow const& f, std::uint32_t seq, std::uint32_t ack, std::uint16_t flags,
                       std::uint16_t win, std::span<std::uint8_t const> opts, std::span<std::uint8_t const> payload,
                       std::span<std::uint8_t const> payload_tail = {}) -> bool {
+            auto buf = std::exchange(tx_scratch_, {});
             if (!f.is_v6) {
                 packet::Address4 dst{};
                 std::copy_n(f.remote.begin(), 4, dst.begin());
                 packet::Tcp4View v{cfg_.local_v4, dst, f.local_port, f.remote_port, seq, ack, flags, win, 0, opts, payload};
-                auto pkt = packet::make_tcp4(v, payload_tail, cfg_.mtu);
-                return pkt && send_fn_(send_ctx_, *pkt);
+                auto pkt = packet::make_tcp4(v, payload_tail, cfg_.mtu, std::move(buf));
+                if (!pkt) return false;
+                bool ok = send_fn_(send_ctx_, *pkt);
+                tx_scratch_ = std::move(*pkt);
+                return ok;
             }
             packet::Address6 dst{};
             std::copy_n(f.remote.begin(), 16, dst.begin());
             packet::Tcp6View v{cfg_.local_v6, dst, f.local_port, f.remote_port, seq, ack, flags, win, 0, opts, payload};
-            auto pkt = packet::make_tcp6(v, payload_tail, cfg_.mtu);
-            return pkt && send_fn_(send_ctx_, *pkt);
+            auto pkt = packet::make_tcp6(v, payload_tail, cfg_.mtu, std::move(buf));
+            if (!pkt) return false;
+            bool ok = send_fn_(send_ctx_, *pkt);
+            tx_scratch_ = std::move(*pkt);
+            return ok;
         }
 
         auto emit_syn(TcpFlow const& f) -> bool {
@@ -383,18 +391,25 @@ export namespace relay {
         auto send_udp(UdpFlow const& f, bool is_v6, std::span<std::uint8_t const> dst,
                       std::uint16_t dport, std::span<std::uint8_t const> payload) -> bool {
             if (f.closed) return false;
+            auto buf = std::exchange(tx_scratch_, {});
             if (!is_v6) {
-                if (!cfg_.has_v4 || dst.size() < 4) return false;
+                if (!cfg_.has_v4 || dst.size() < 4) { tx_scratch_ = std::move(buf); return false; }
                 packet::Address4 d4{};
                 std::copy_n(dst.begin(), 4, d4.begin());
-                auto pkt = packet::make_udp4(cfg_.local_v4, d4, f.local_port, dport, payload, cfg_.mtu);
-                return pkt && send_fn_(send_ctx_, *pkt);
+                auto pkt = packet::make_udp4(cfg_.local_v4, d4, f.local_port, dport, payload, cfg_.mtu, std::move(buf));
+                if (!pkt) return false;
+                bool ok = send_fn_(send_ctx_, *pkt);
+                tx_scratch_ = std::move(*pkt);
+                return ok;
             }
-            if (!cfg_.has_v6 || dst.size() < 16) return false;
+            if (!cfg_.has_v6 || dst.size() < 16) { tx_scratch_ = std::move(buf); return false; }
             packet::Address6 d6{};
             std::copy_n(dst.begin(), 16, d6.begin());
-            auto pkt = packet::make_udp6(cfg_.local_v6, d6, f.local_port, dport, payload, cfg_.mtu);
-            return pkt && send_fn_(send_ctx_, *pkt);
+            auto pkt = packet::make_udp6(cfg_.local_v6, d6, f.local_port, dport, payload, cfg_.mtu, std::move(buf));
+            if (!pkt) return false;
+            bool ok = send_fn_(send_ctx_, *pkt);
+            tx_scratch_ = std::move(*pkt);
+            return ok;
         }
 
         auto on_ip_packet(std::span<std::uint8_t const> pkt, std::uint64_t now) -> void {

@@ -53,41 +53,39 @@ namespace net {
         address.port=static_cast<std::uint16_t>((std::uint16_t(input[size-2])<<8)|input[size-1]);
         return {DatagramStatus::accepted,size,address};
     }
-    auto encode_datagram(DatagramFraming framing,ProxyAddress const& address,std::span<std::uint8_t const> payload)
-        -> std::expected<std::vector<std::uint8_t>,DatagramStatus> {
-        auto build=[](std::size_t total,auto&& fill) -> std::vector<std::uint8_t> {
-            if (total<=2048) {
-                std::array<std::uint8_t,2048> stack_buf;
-                fill(stack_buf.data());
-                return std::vector<std::uint8_t>(stack_buf.data(),stack_buf.data()+total);
-            }
-            std::vector<std::uint8_t> output(total);
-            fill(output.data());
-            return output;
-        };
+    auto encode_datagram_into(std::vector<std::uint8_t>& output,DatagramFraming framing,ProxyAddress const& address,
+        std::span<std::uint8_t const> payload) -> std::expected<void,DatagramStatus> {
         if (framing.address==AddressWire::packetaddr) {
             if (!valid_proxy_address(address) || address.family==ProxyAddressFamily::domain || !address.port)
                 return std::unexpected(DatagramStatus::invalid_address);
             auto header_size=std::size_t{3}+address.length;
             if (payload.size()>65535-header_size) return std::unexpected(DatagramStatus::too_large);
             auto size=header_size+payload.size();
-            return build(2+size,[&](std::uint8_t* out) noexcept {
-                out[0]=static_cast<std::uint8_t>(size>>8); out[1]=static_cast<std::uint8_t>(size);
-                auto pos=std::size_t{2}+write_proxy_address(out+2,address,framing.address);
-                if (!payload.empty()) std::memcpy(out+pos,payload.data(),payload.size());
-            });
+            output.resize(2+size);
+            auto* out=output.data();
+            out[0]=static_cast<std::uint8_t>(size>>8); out[1]=static_cast<std::uint8_t>(size);
+            auto pos=std::size_t{2}+write_proxy_address(out+2,address,framing.address);
+            if (!payload.empty()) std::memcpy(out+pos,payload.data(),payload.size());
+            return {};
         }
         if ((!framing.connected && !valid_proxy_address(address))) return std::unexpected(DatagramStatus::invalid_address);
         if (payload.size()>65535) return std::unexpected(DatagramStatus::too_large);
         auto addr_size=framing.connected ? std::size_t{0} : (address.family==ProxyAddressFamily::domain ? std::size_t{4} : std::size_t{3})+address.length;
         auto total=addr_size+2+(framing.crlf ? 2 : 0)+payload.size();
-        return build(total,[&](std::uint8_t* out) noexcept {
-            std::size_t pos=0;
-            if (!framing.connected) pos+=write_proxy_address(out,address,framing.address);
-            out[pos++]=static_cast<std::uint8_t>(payload.size()>>8); out[pos++]=static_cast<std::uint8_t>(payload.size());
-            if (framing.crlf) { out[pos++]='\r'; out[pos++]='\n'; }
-            if (!payload.empty()) std::memcpy(out+pos,payload.data(),payload.size());
-        });
+        output.resize(total);
+        auto* out=output.data();
+        std::size_t pos=0;
+        if (!framing.connected) pos+=write_proxy_address(out,address,framing.address);
+        out[pos++]=static_cast<std::uint8_t>(payload.size()>>8); out[pos++]=static_cast<std::uint8_t>(payload.size());
+        if (framing.crlf) { out[pos++]='\r'; out[pos++]='\n'; }
+        if (!payload.empty()) std::memcpy(out+pos,payload.data(),payload.size());
+        return {};
+    }
+    auto encode_datagram(DatagramFraming framing,ProxyAddress const& address,std::span<std::uint8_t const> payload)
+        -> std::expected<std::vector<std::uint8_t>,DatagramStatus> {
+        std::vector<std::uint8_t> output;
+        if (auto r=encode_datagram_into(output,framing,address,payload); !r) return std::unexpected(r.error());
+        return output;
     }
     auto parse_datagram(DatagramFraming framing,ProxyAddress const& destination,std::span<std::uint8_t const> input) noexcept -> DatagramResult {
         std::size_t offset=0;

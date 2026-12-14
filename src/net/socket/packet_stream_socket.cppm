@@ -50,6 +50,7 @@ export namespace net {
         std::uint16_t session_=0;
         capy::async_event session_ready_;
         std::array<std::uint8_t,16384> input_{};
+        std::vector<std::uint8_t> tx_frame_;
         std::size_t begin_=0,end_=0;
         bool closed_=false,prepared_=false,reading_=false,writing_=false;
         static auto failure(std::errc code) noexcept -> std::error_code {return std::make_error_code(code);}
@@ -114,8 +115,8 @@ export namespace net {
                     if(!sent || closed_)co_return capy::results<std::size_t>{failure(std::errc::io_error),0};
                 }
             } else {
-                auto frame=encode_datagram(transport_.framing,target_,bytes);
-                if(!frame || !co_await stream_->send(*frame) || closed_)co_return capy::results<std::size_t>{failure(std::errc::io_error),0};
+                if(!encode_datagram_into(tx_frame_,transport_.framing,target_,bytes) || !co_await stream_->send(tx_frame_) || closed_)
+                    co_return capy::results<std::size_t>{failure(std::errc::io_error),0};
             }
             guard.completed=true;co_return capy::results<std::size_t>{std::error_code{},buffer.size()};
         }

@@ -108,20 +108,27 @@ namespace packet {
         return result;
     }
     auto make_udp6(Address6 source, Address6 destination, std::uint16_t source_port,
-                   std::uint16_t destination_port, std::span<std::uint8_t const> payload, std::size_t mtu)
+                   std::uint16_t destination_port, std::span<std::uint8_t const> payload, std::size_t mtu, Bytes storage)
         -> std::expected<Bytes, PacketError> {
         if (payload.size() > 65535 - 8 || mtu < 48 || payload.size() > mtu - 48)
             return std::unexpected(PacketError::too_large);
-        Bytes p(48 + payload.size());
-        p[0] = 0x60; p[6] = 17; p[7] = 64;
-        put16(p, 4, static_cast<std::uint16_t>(payload.size() + 8));
-        std::copy(source.begin(), source.end(), p.begin() + 8);
-        std::copy(destination.begin(), destination.end(), p.begin() + 24);
-        put16(p, 40, source_port); put16(p, 42, destination_port);
-        put16(p, 44, static_cast<std::uint16_t>(payload.size() + 8));
-        std::copy(payload.begin(), payload.end(), p.begin() + 48);
-        auto value = checksum(p,40);
-        put16(p, 46, value == 0 ? 0xffff : value);
-        return p;
+        storage.resize(48 + payload.size());
+        std::fill_n(storage.begin(), 48, std::uint8_t{0});
+        storage[0] = 0x60; storage[6] = 17; storage[7] = 64;
+        put16(storage, 4, static_cast<std::uint16_t>(payload.size() + 8));
+        std::copy(source.begin(), source.end(), storage.begin() + 8);
+        std::copy(destination.begin(), destination.end(), storage.begin() + 24);
+        put16(storage, 40, source_port); put16(storage, 42, destination_port);
+        put16(storage, 44, static_cast<std::uint16_t>(payload.size() + 8));
+        std::copy(payload.begin(), payload.end(), storage.begin() + 48);
+        auto value = checksum(storage, 40);
+        put16(storage, 46, value == 0 ? 0xffff : value);
+        return storage;
+    }
+
+    auto make_udp6(Address6 source, Address6 destination, std::uint16_t source_port,
+                   std::uint16_t destination_port, std::span<std::uint8_t const> payload, std::size_t mtu)
+        -> std::expected<Bytes, PacketError> {
+        return make_udp6(source, destination, source_port, destination_port, payload, mtu, Bytes{});
     }
 }

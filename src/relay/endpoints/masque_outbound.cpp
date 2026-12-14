@@ -315,8 +315,8 @@ namespace relay {
                         ? co_await connection_->client.receive_udp_stream(*udp_stream_id_, deadline)
                         : co_await connection_->client.receive(deadline);
                     if (!pkt) co_return std::unexpected("MASQUE datagram stream closed");
-                    auto framed = net::encode_datagram({}, remote_addr_, *pkt);
-                    if (framed) { rx_buf_ = std::move(*framed); rx_off_ = 0; }
+                    if (net::encode_datagram_into(rx_buf_, {}, remote_addr_, *pkt)) rx_off_ = 0;
+                    else { rx_buf_.clear(); rx_off_ = 0; }
                 }
             }
             auto close_output() -> capy::task<bool> { co_return true; }

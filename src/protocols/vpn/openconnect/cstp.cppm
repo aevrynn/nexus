@@ -3,8 +3,17 @@ import std;
 export import openconnect.types;
 
 export namespace openconnect {
+    struct CstpFrameView {
+        CstpType type = CstpType::data;
+        std::span<std::uint8_t const> payload;
+    };
+
+    [[nodiscard]] auto encode_cstp_frame_into(std::vector<std::uint8_t>& out, CstpType type,
+                                              std::span<std::uint8_t const> payload) -> std::expected<void, std::string>;
     [[nodiscard]] auto encode_cstp_frame(CstpType type, std::span<std::uint8_t const> payload)
         -> std::expected<std::vector<std::uint8_t>, std::string>;
+    [[nodiscard]] auto decode_cstp_frame_view(std::span<std::uint8_t const> buffer) noexcept
+        -> std::expected<std::pair<CstpFrameView, std::size_t>, std::string>;
     [[nodiscard]] auto decode_cstp_frame(std::span<std::uint8_t const> buffer)
         -> std::expected<std::pair<CstpFrame, std::size_t>, std::string>;
 
