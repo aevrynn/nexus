@@ -120,7 +120,7 @@
 | `socks5` | SOCKS5 TCP + UDP | `server`、可选认证、`udp #true` | 基础图 |
 | `http-connect` | HTTP/1.1/2/3 CONNECT | `server`、可选 Basic 认证、`http-version`、`tls`（支持 `key-exchange` 与浏览器指纹默认 PQ） | 基础图 / `http-connect-tls` |
 | `masque` | HTTP/3 `CONNECT-UDP` 代理 | `server`、`authority`、`protocol`、`path`、`header`、`authentication { bearer-file ... }`、`tls`（含 ECH 与独立 SPKI 公钥固定 `remote-public-key`） | `masque-outbound` |
-| `ssh` | SSHv2 `direct-tcpip` 多路复用 | `server`、`user`、`password-file`/`private-key-file`、`host-key-sha256`、`cipher` | `ssh` |
+| `ssh` | SSHv2 `direct-tcpip` 多路复用 | `server`、`user`、`password-file`/`private-key-file`、`private-key-passphrase-file`、`host-key-sha256`、`client-version`、`cipher` | `ssh` |
 
 ### 顶层 `endpoints`（7 类 L3 端点）
 

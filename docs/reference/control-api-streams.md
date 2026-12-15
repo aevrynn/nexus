@@ -166,15 +166,16 @@ curl -sS http://127.0.0.1:9090/metrics \
 
 ## 5. Shadowsocks 多用户管理 (`ssmapi`)
 
-当二进制启用 `ssmapi` 特性且配置 `services { ssmapi enabled=#true prefix="/ssmapi" }` 时，HTTP 控制面会在指定前缀下挂载 SS-2022 多用户管理接口（与 `/v1/*` 共享同一 Bearer 鉴权与 CORS 策略）。
+当二进制启用 `ssmapi` 特性且配置 `services { ssmapi enabled=#true prefix="/ssmapi" cache-path="..." cache-save-interval-ms=60000 }` 时，HTTP 控制面会在指定前缀下（同时兼容 `/server/v1/` 路由前缀）挂载 SS-2022 多用户管理接口（与 `/v1/*` 共享同一 Bearer 鉴权与 CORS 策略）。
 
 | 方法与路径（以默认前缀 `/ssmapi` 为例） | 说明 |
 | --- | --- |
-| `GET /ssmapi/stats` | 返回聚合统计：`userCount`、`uplinkBytes`、`downlinkBytes`、`uplinkPackets`、`downlinkPackets`、`tcpSessions`、`udpSessions`。 |
+| `GET /ssmapi/`（及 `GET /server/v1/`） | 返回服务端元信息与协议能力摘要。 |
+| `GET /ssmapi/stats`（支持 `?clear=true`） | 返回聚合统计与 `users[]` 按用户计量（`userCount`、`uplinkBytes`、`downlinkBytes`、`uplinkPackets`、`downlinkPackets`、`tcpSessions`、`udpSessions`）；附带 `?clear=true` 时原子读取并清零流量计数。 |
 | `GET /ssmapi/users` | 返回 `{"users":[...]}` 用户列表与各自计量（**绝不回显 `uPSK`**）。 |
 | `POST /ssmapi/users` | 创建或更新用户；请求体 `{"username":"alice","uPSK":"<base64>","enabled":true,"byteQuota":0}`；成功返回 `201 Created`。 |
 | `GET /ssmapi/users/{username}` | 查询单个用户状态与计量（`200` / `404`）。 |
-| `PUT /ssmapi/users/{username}` | 更新指定用户的 `uPSK`、`enabled` 或 `byteQuota`（`200` / `400`）。 |
+| `PUT /ssmapi/users/{username}` | 更新指定用户的 `uPSK`、`enabled` 或 `byteQuota`（`200` / `400`），并触发 `0600` 缓存持久化。 |
 | `DELETE /ssmapi/users/{username}` | 删除用户并清零内存中的密钥（`204 No Content` / `404`）。 |
 
 ---

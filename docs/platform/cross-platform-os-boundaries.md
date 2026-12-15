@@ -43,7 +43,7 @@ Standalone Core (`nexus` CLI / system service) and GUI clients (`nexus-desktop` 
 | **Windows — Desktop GUI (`nexus-desktop.exe`)** | Lookup: `core_binary_path` → exe-adjacent `nexus.exe` → `PATH` (`nexus.exe`) | `%APPDATA%\NexusDesktop` | `%APPDATA%\NexusDesktop` | `%LOCALAPPDATA%\NexusDesktop\cache` | `%LOCALAPPDATA%\NexusDesktop\logs` | `\\.\pipe\nexus-desktop-control` (owner-only DACL) | Inspect paths, Open Folder, Override Core / Data / Log, Reset to Default |
 | **macOS — Standalone Core (`nexus`)** | `/usr/local/bin/nexus` or Homebrew; optional `launchd` daemon | System: `/usr/local/etc/nexus`<br>CLI: `~/.config/nexus` | System: `/usr/local/var/lib/nexus`<br>CLI: `~/.local/share/nexus` | `~/Library/Caches/Nexus` | System: `/usr/local/var/log/nexus`<br>CLI: `~/Library/Logs/Nexus` | `/var/run/nexus/c.sock` (`<104B`) | CLI / `launchd` plist |
 | **macOS — GUI App (`Nexus.app`)** | `Nexus.app/Contents/Helpers/nexus` (+ `/Library/Application Support/NexusDesktop/bin/nexus` if TUN daemon installed); non-sandboxed allows override | `~/Library/Application Support/NexusDesktop` (or App Group `group.org.nexus.apple`) | `~/Library/Application Support/NexusDesktop` (or `<AppGroup>/data`) | `~/Library/Caches/NexusDesktop` (or `<AppGroup>/cache`) | `~/Library/Logs/NexusDesktop` (or `<AppGroup>/logs`) | `<AppGroup>/c.sock` or `/var/run/nexus-desktop/c.sock` (`<104B`) | Inspect paths, Reveal in Finder, optional Core/Data/Log override (non-sandboxed), Reset to Default |
-| **iOS (`Nexus` + `NEPacketTunnelProvider`)** | Statically linked in-process library (**no external binary**) | `<AppGroup>/data` (`group.org.nexus.apple`) | `<AppGroup>/data` (`nexus-client.db`, runtime, state) | `<AppGroup>/cache` | `<AppGroup>/logs` | `<AppGroup>/c.sock` (`<104B`) | Storage breakdown, Clear Cache, Export/Import backup (**NO Core binary input**) |
+| **iOS (`Nexus` + `NEPacketTunnelProvider`)** | Embedded in-process dynamic framework (`NexusCoreC.framework` / `NexusCore.xcframework`, **no external executable**) | `<AppGroup>/data` (`group.org.nexus.apple`) | `<AppGroup>/data` (`nexus-client.db`, runtime, state) | `<AppGroup>/cache` | `<AppGroup>/logs` | `<AppGroup>/c.sock` (`<104B`) | Storage breakdown, Clear Cache, Export/Import backup (**NO Core binary input**) |
 | **Android (`Nexus` APK)** | APK-bundled static `aarch64-linux-musl` ELF sidecar packaged as `jniLibs/arm64-v8a/libnexus.so` (`useLegacyPackaging = true`, launched via `ProcessBuilder` from `applicationInfo.nativeLibraryDir`, zero JNI) | `filesDir/nexus-app/data` | `filesDir/nexus-app/data` (`nexus-client.db`, `0600` secrets) | `cacheDir/nexus-app` | `filesDir/nexus-app/logs` | Private short-path UDS (`<108B`, `p.sock`/`c.sock`/`d.sock`/`t.sock`) | Path/storage overview, Clear Cache, Export/Import backup (**NO external binary input**) |
 
 ### 3.2 Linux Desktop (`nexus-desktop`) vs Standalone Core (`nexus`)
@@ -91,7 +91,9 @@ Standalone Core (`nexus` CLI / system service) and GUI clients (`nexus-desktop` 
   - `Nexus.app` uses `NexusDesktop` directories (or App Group `group.org.nexus.apple` when sharing with `NEPacketTunnelProvider`) and `/var/run/nexus-desktop/c.sock` for its optional privileged TUN helper daemon.
 - **Core Binary Resolution**:
   - Bundled core: `Nexus.app/Contents/Helpers/nexus` (code-signed inside the bundle).
-  - Privileged TUN helper daemon (when installed): `/Library/Application Support/Nexus/bin/nexus` (LaunchDaemon `io.nexus.tun-helper`, root-owned, SHA-256 verified); on `START`, sandboxes `config.kdl` and stages owner-verified `0600` secret files into root-only `/Library/Application Support/Nexus/runtime` (`0700`/`0600`), zero-wiping and removing staged files on `STOP`/failure/uninstall.
+  - Privileged TUN helper daemon (when installed):
+    - SwiftUI `Nexus.app`: LaunchDaemon `org.nexus.apple.daemon` (`/Library/Application Support/NexusDesktop/bin/nexus`).
+    - Slint `nexus-desktop` (optional macOS build): LaunchDaemon `io.nexus.tun-helper` (`/Library/Application Support/Nexus/bin/nexus`, root-owned, SHA-256 verified); on `START`, sandboxes `config.kdl` and stages owner-verified `0600` secret files into root-only `/Library/Application Support/Nexus/runtime` (`0700`/`0600`), zero-wiping and removing staged files on `STOP`/failure/uninstall.
   - **Non-sandboxed builds** (direct / Developer ID distribution) support `core_binary_path` override + **Reset to Default**. **Sandboxed / App Store builds** MUST forbid arbitrary external binary overrides and load only the signed bundled/in-process Core.
 - **Standard Directories**:
   - **Data & Config**: `~/Library/Application Support/NexusDesktop` (standalone desktop) or App Group container `group.org.nexus.apple` (`<AppGroup>/data/` when sharing with `NEPacketTunnelProvider`).
@@ -103,7 +105,7 @@ Standalone Core (`nexus` CLI / system service) and GUI clients (`nexus-desktop` 
 ### 3.5 iOS (`Nexus` + `NEPacketTunnelProvider`)
 
 - **In-Process Core & Sandbox Constraint**:
-  - Core is **statically linked in-process** inside both the host app and the `NEPacketTunnelProvider` extension. iOS forbids spawning external executables (`fork`/`exec`).
+  - Core is embedded **in-process as a dynamic framework** (`NexusCoreC.framework` inside `NexusCore.xcframework`) in both the host app and the `NEPacketTunnelProvider` extension. iOS forbids spawning external executables (`fork`/`exec`).
   - **Hard UI Invariant**: iOS Settings **MUST NOT** expose a Core binary path input or arbitrary directory override.
 - **Standard Directories** (App Group shared container `group.org.nexus.apple`):
   - `<AppGroup>/data/` — `nexus-client.db` (WAL), generated runtime config, selector state (credentials remain strictly in Apple Keychain).

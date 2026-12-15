@@ -236,7 +236,7 @@ curl -sS -X PUT http://127.0.0.1:9090/v1/mode \
 }
 ```
 
-成员可选字段仅在有值时出现：`display_name`、`protocol` / `type`（如 `vless`、`snell`、`wireguard`、`openvpn-client` 等）、`kind`（`"outbound"` 或 `"endpoint"`）、`version`（如 Snell `4`/`6`）、`system` / `interface_name`（L3 端点）、`latency_ms`、`ewma_ms`、`last_status`、`breaker_open`（仅熔断打开时输出 `true`）；顶层还可按需附带 `endpoints[]` 摘要数组。
+策略组可选字段：当 `url-test` / `fallback` 为 UDP 选路出独立于 TCP 的有效出口时，会附加 `selected_udp` 与 `selected_udp_display_name`。成员可选字段仅在有值时出现：`display_name`、`protocol` / `type`（如 `vless`、`snell`、`wireguard`、`openvpn-client` 等）、`kind`（`"outbound"` 或 `"endpoint"`）、`version`（如 Snell `4`/`6`）、`system` / `interface_name`（L3 端点）、`latency_ms`、`ewma_ms`、`last_status`、`breaker_open`（仅熔断打开时输出 `true`）；顶层还可按需附带 `endpoints[]` 摘要数组。
 
 ### `GET /v1/endpoints`
 
