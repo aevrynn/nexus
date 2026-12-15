@@ -28,7 +28,7 @@ _nexus_completions() {
         esac
     done
 
-    if [[ $COMP_CWORD -eq $cmd_idx ]]; then
+    if [[ $COMP_CWORD -le $cmd_idx ]]; then
         if [[ "$prev" == "-D" || "$prev" == "--directory" ]]; then
             COMPREPLY=( $(compgen -d -- "$cur") )
         else
@@ -65,7 +65,7 @@ _nexus_completions() {
             else
                 case "${COMP_WORDS[$sub_idx]}" in
                     fetch|watch)
-                        COMPREPLY=( $(compgen -W "--sha256 --cache-dir --ruleset-cache-max-bytes --offline-cache --help" -- "$cur") )
+                        COMPREPLY=( $(compgen -W "--sha256 --cache-dir --ruleset-cache-max-bytes --offline-cache --clear-cache --help" -- "$cur") )
                         ;;
                     convert)
                         COMPREPLY=( $(compgen -W "kdl beve nxmm srs json domain-list ipcidr-list classical adguard --overwrite --lenient --help" -- "$cur") )
@@ -121,7 +121,7 @@ _nexus_completions() {
             elif [[ "$prev" == "--format" ]]; then
                 COMPREPLY=( $(compgen -W "auto uri base64 clash sing-box sip008 ovpn" -- "$cur") )
             else
-                COMPREPLY=( $(compgen -W "--workspace --host --out --out-workspace --emit-kdl --secrets-dir --format --subscription-id --payload --passphrase-file --passphrase-env --envelope --uri --uri-file --id --json-result --raw-kdl --host-override --active --gc-secrets --help" -- "$cur") $(compgen -f -- "$cur") )
+                COMPREPLY=( $(compgen -W "--workspace --host --out --out-workspace --emit-kdl --secrets-dir --format --subscription-id --payload --passphrase-file --passphrase-env --previous-secret --envelope --uri --uri-file --id --json-result --raw-kdl --host-override --untrusted --override-dns --now-ms --device-label --active --gc-secrets --help" -- "$cur") $(compgen -f -- "$cur") )
             fi
             ;;
         convert-config)

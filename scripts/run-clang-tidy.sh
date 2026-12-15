@@ -73,16 +73,16 @@ build_plugin() {
     if (( need_build == 0 )); then
         return 0
     fi
-    if [[ ! -f /usr/include/clang-tidy/ClangTidyModule.h ]]; then
-        printf 'WARN: /usr/include/clang-tidy/ClangTidyModule.h not found; skipping custom plugin build\n' >&2
+    local llvm_inc
+    llvm_inc="$(llvm-config --includedir 2>/dev/null || echo /usr/include)"
+    if [[ ! -f "$llvm_inc/clang-tidy/ClangTidyModule.h" && ! -f /usr/include/clang-tidy/ClangTidyModule.h ]]; then
+        printf 'WARN: clang-tidy/ClangTidyModule.h not found under %s or /usr/include; skipping custom plugin build\n' "$llvm_inc" >&2
         return 1
     fi
     local cxx="${NEXUS_TIDY_CXX:-/usr/bin/clang++}"
     if [[ ! -x "$cxx" ]]; then
         cxx="$(command -v clang++)"
     fi
-    local llvm_inc
-    llvm_inc="$(llvm-config --includedir 2>/dev/null || echo /usr/include)"
     printf 'Building %s ...\n' "$PLUGIN_SO" >&2
     "$cxx" -shared -fPIC -O2 -std=c++20 -fno-rtti -fno-exceptions \
         -I"$llvm_inc" \
@@ -121,9 +121,11 @@ COMPDB_DIR="$(cd "$(dirname "$COMPDB")" && pwd)"
 if (( ${#FILES[@]} == 0 )); then
     if [[ "$MODE" == "changed" ]]; then
         mapfile -t FILES < <(
-            git -C "$ROOT_DIR" status --porcelain | awk '{print $NF}' | \
+            git -C "$ROOT_DIR" status --porcelain | awk '$1 !~ /D/ {print $NF}' | \
                 grep -E '^(src|desktop/src)/.*\.(cpp|cppm|cc|cxx)$' | \
-                sed "s|^|$ROOT_DIR/|" || true
+                while IFS= read -r rel; do
+                    [[ -f "$ROOT_DIR/$rel" ]] && printf '%s\n' "$ROOT_DIR/$rel"
+                done || true
         )
         if (( ${#FILES[@]} == 0 )); then
             printf 'No modified C++ source files under src/ or desktop/src/.\n'

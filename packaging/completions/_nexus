@@ -61,7 +61,7 @@ _nexus() {
     )
     workspace_cmds=(
         'compose:Compose workspace JSON + host config into KDL'
-        'refresh-subscription:Fetch and parse a subscription source'
+        'refresh-subscription:Parse a local subscription payload into workspace JSON'
         'export-share:Export workspace nodes as a nexus:// share bundle'
         'import-share:Import a nexus:// or external share URI into workspace JSON'
         'seal-sync:Encrypt workspace snapshot into a v2 sync envelope'
@@ -135,6 +135,7 @@ _nexus() {
                             '--cache-dir[Ruleset cache directory]:dir:_files -/' \
                             '--ruleset-cache-max-bytes[Maximum ruleset cache size]:bytes:' \
                             '--offline-cache[Allow offline cache fallback]' \
+                            '--clear-cache[Clear ruleset cache directory]:dir:_files -/' \
                             '--overwrite[Overwrite destination file]' \
                             '--lenient[Allow lenient conversion]' \
                             '--help[Show help]' \
@@ -192,13 +193,18 @@ _nexus() {
                             '--payload[Subscription payload file]:file:_files' \
                             '--passphrase-file[Sync passphrase file]:file:_files' \
                             '--passphrase-env[Sync passphrase env var]:var:' \
+                            '--previous-secret[Previous sync passphrase file]:file:_files' \
                             '--envelope[Sync envelope file]:file:_files' \
                             '--uri[Share URI string]:uri:' \
                             '--uri-file[Share URI file]:file:_files' \
                             '--id[Target item ID]:id:' \
                             '--json-result[Emit structured JSON result]' \
                             '--raw-kdl[Raw KDL override file]:file:_files -g "*.kdl"' \
-                            '--host-override[Host override KDL file]:file:_files -g "*.kdl"' \
+                            '--host-override[Apply host override block]' \
+                            '--untrusted[Sandbox untrusted raw KDL or share]' \
+                            '--override-dns[Override DNS config]' \
+                            '--now-ms[Explicit timestamp in milliseconds]:ms:' \
+                            '--device-label[Device label for sync envelope]:label:' \
                             '--active[Active profile ID]:id:' \
                             '--gc-secrets[Garbage-collect unreferenced secrets]' \
                             '--help[Show help]'
