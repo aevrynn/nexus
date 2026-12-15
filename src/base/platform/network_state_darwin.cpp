@@ -18,6 +18,20 @@ import std;
 
 namespace platform::network {
     namespace {
+        auto step_sa(sockaddr const* sa) noexcept -> std::size_t {
+            std::size_t len = sa->sa_len;
+            return len == 0 ? sizeof(std::uint32_t) : (1u + ((len - 1u) | (sizeof(std::uint32_t) - 1u)));
+        }
+
+        auto strip_kame_scope(std::array<std::uint8_t, 16>& addr) noexcept -> void {
+            bool const link_local = addr[0] == 0xfeu && (addr[1] & 0xc0u) == 0x80u;
+            bool const link_mcast = addr[0] == 0xffu && (addr[1] & 0x0fu) == 0x02u;
+            if (link_local || link_mcast) {
+                addr[2] = 0;
+                addr[3] = 0;
+            }
+        }
+
         auto netmask_prefix(sockaddr const* mask, int family,
             std::size_t avail_bytes = std::numeric_limits<std::size_t>::max()) noexcept -> std::uint8_t {
             if (!mask || avail_bytes < 2) return family == AF_INET ? 32 : 128;
@@ -39,6 +53,26 @@ namespace platform::network {
             return prefix;
         }
 
+        auto extract_sockaddr_ip(sockaddr const* sa, std::size_t avail, int family,
+                                 std::array<std::uint8_t, 16>& out) noexcept -> bool {
+            if (!sa || avail < 2 || sa->sa_len > avail || sa->sa_family != family) return false;
+            out = {};
+            if (family == AF_INET) {
+                if (sa->sa_len < sizeof(sockaddr_in) || avail < sizeof(sockaddr_in)) return false;
+                auto const* s4 = reinterpret_cast<sockaddr_in const*>(sa);
+                std::memcpy(out.data(), &s4->sin_addr, 4);
+                return true;
+            }
+            if (family == AF_INET6) {
+                if (sa->sa_len < sizeof(sockaddr_in6) || avail < sizeof(sockaddr_in6)) return false;
+                auto const* s6 = reinterpret_cast<sockaddr_in6 const*>(sa);
+                std::memcpy(out.data(), &s6->sin6_addr, 16);
+                strip_kame_scope(out);
+                return true;
+            }
+            return false;
+        }
+
         auto darwin_is_wifi(std::string_view ifname) noexcept -> bool {
             if (ifname.empty() || ifname.size() >= IFNAMSIZ) return false;
             int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
@@ -51,70 +85,126 @@ namespace platform::network {
             return wifi;
         }
 
-        auto darwin_default_ifindex(int family) noexcept -> std::uint32_t {
+        auto darwin_read_default_routes(int family, std::vector<Route>& routes) noexcept -> std::uint32_t {
             try {
-                int mib[6] = {CTL_NET, PF_ROUTE, 0, family, NET_RT_DUMP, 0};
+                int mib[6] = {CTL_NET, PF_ROUTE, 0, family, NET_RT_FLAGS, RTF_GATEWAY};
                 std::size_t needed = 0;
                 if (::sysctl(mib, 6, nullptr, &needed, nullptr, 0) != 0 || needed == 0 || needed > 4 * 1024 * 1024)
                     return 0;
                 std::vector<std::byte> buf(needed);
                 if (::sysctl(mib, 6, buf.data(), &needed, nullptr, 0) != 0) return 0;
-                auto step_sa = [](sockaddr const* sa) noexcept -> std::size_t {
-                    std::size_t len = sa->sa_len;
-                    return len == 0 ? sizeof(std::uint32_t) : (1u + ((len - 1u) | (sizeof(std::uint32_t) - 1u)));
-                };
+                std::uint32_t first_idx = 0;
+                std::uint32_t priority = 0;
                 std::size_t off = 0;
                 while (off + sizeof(rt_msghdr) <= needed) {
                     auto const* rtm = reinterpret_cast<rt_msghdr const*>(buf.data() + off);
                     if (rtm->rtm_msglen < sizeof(rt_msghdr) || off + rtm->rtm_msglen > needed) break;
                     std::size_t const msg_end = off + rtm->rtm_msglen;
                     if ((rtm->rtm_flags & (RTF_UP | RTF_GATEWAY)) == (RTF_UP | RTF_GATEWAY) &&
-                        rtm->rtm_index > 0 && (rtm->rtm_addrs & RTA_DST)) {
+                        !(rtm->rtm_flags & RTF_LLINFO) && rtm->rtm_index > 0 && (rtm->rtm_addrs & RTA_DST)) {
                         std::size_t aoff = off + sizeof(rt_msghdr);
-                        if (aoff + 2 <= msg_end) {
-                            auto const* dst = reinterpret_cast<sockaddr const*>(buf.data() + aoff);
-                            std::size_t const dst_avail = msg_end - aoff;
-                            std::size_t const dst_step = step_sa(dst);
-                            bool zero_dst = false;
-                            if (dst->sa_len <= dst_avail && dst_step <= dst_avail) {
-                                if (family == AF_INET && dst->sa_family == AF_INET &&
-                                    dst->sa_len >= sizeof(sockaddr_in) && sizeof(sockaddr_in) <= dst_avail)
-                                    zero_dst = reinterpret_cast<sockaddr_in const*>(dst)->sin_addr.s_addr == 0;
-                                else if (family == AF_INET6 && dst->sa_family == AF_INET6 &&
-                                    dst->sa_len >= sizeof(sockaddr_in6) && sizeof(sockaddr_in6) <= dst_avail)
-                                    zero_dst = IN6_IS_ADDR_UNSPECIFIED(&reinterpret_cast<sockaddr_in6 const*>(dst)->sin6_addr);
-                            }
-                            if (zero_dst) {
-                                bool zero_mask = !(rtm->rtm_addrs & RTA_NETMASK);
-                                if (!zero_mask) {
-                                    aoff += dst_step;
-                                    bool ok = true;
-                                    if (rtm->rtm_addrs & RTA_GATEWAY) {
-                                        if (aoff + 2 > msg_end) ok = false;
-                                        else {
-                                            auto const* gw = reinterpret_cast<sockaddr const*>(buf.data() + aoff);
-                                            std::size_t const gw_step = step_sa(gw);
-                                            if (gw->sa_len > msg_end - aoff || gw_step > msg_end - aoff) ok = false;
-                                            else aoff += gw_step;
-                                        }
-                                    }
-                                    if (ok && aoff + 2 <= msg_end) {
-                                        auto const* mask = reinterpret_cast<sockaddr const*>(buf.data() + aoff);
-                                        std::size_t const mask_avail = msg_end - aoff;
-                                        zero_mask = mask->sa_len == 0 ||
-                                            (mask->sa_len <= mask_avail && netmask_prefix(mask, family, mask_avail) == 0);
-                                    }
+                        sockaddr const* dst_sa = nullptr;
+                        std::size_t dst_avail = 0;
+                        sockaddr const* gw_sa = nullptr;
+                        std::size_t gw_avail = 0;
+                        sockaddr const* mask_sa = nullptr;
+                        std::size_t mask_avail = 0;
+                        bool parse_ok = true;
+                        for (int bit : {RTA_DST, RTA_GATEWAY, RTA_NETMASK}) {
+                            if (!(rtm->rtm_addrs & bit)) continue;
+                            if (aoff + 2 > msg_end) { parse_ok = false; break; }
+                            auto const* sa = reinterpret_cast<sockaddr const*>(buf.data() + aoff);
+                            std::size_t const avail = msg_end - aoff;
+                            std::size_t const step = step_sa(sa);
+                            if (sa->sa_len > avail || step > avail) { parse_ok = false; break; }
+                            if (bit == RTA_DST) { dst_sa = sa; dst_avail = avail; }
+                            else if (bit == RTA_GATEWAY) { gw_sa = sa; gw_avail = avail; }
+                            else { mask_sa = sa; mask_avail = avail; }
+                            aoff += step;
+                        }
+                        if (parse_ok && dst_sa) {
+                            std::array<std::uint8_t, 16> dst_ip{};
+                            bool const dst_ok = extract_sockaddr_ip(dst_sa, dst_avail, family, dst_ip);
+                            bool const zero_dst = dst_ok && std::ranges::all_of(dst_ip, [](std::uint8_t b) { return b == 0; });
+                            bool const zero_mask = !mask_sa || mask_sa->sa_len == 0 ||
+                                netmask_prefix(mask_sa, family, mask_avail) == 0;
+                            if (zero_dst && zero_mask) {
+                                Route route{};
+                                route.family = (family == AF_INET) ? constants::af_inet : constants::af_inet6;
+                                route.index = static_cast<std::uint32_t>(rtm->rtm_index);
+                                route.priority = priority++;
+                                route.table = constants::rt_table_main;
+                                route.type = constants::rtn_unicast;
+                                route.scope = constants::rt_scope_universe;
+                                std::array<std::uint8_t, 16> gw_ip{};
+                                if (gw_sa && extract_sockaddr_ip(gw_sa, gw_avail, family, gw_ip) &&
+                                    std::ranges::any_of(gw_ip, [](std::uint8_t b) { return b != 0; })) {
+                                    route.gateway = gw_ip;
                                 }
-                                if (zero_mask) return static_cast<std::uint32_t>(rtm->rtm_index);
+                                routes.push_back(route);
+                                if (!first_idx) first_idx = route.index;
                             }
                         }
                     }
                     off += rtm->rtm_msglen;
                 }
-                return 0;
+                return first_idx;
             } catch (...) {
                 return 0;
             }
+        }
+
+        auto darwin_read_neighbors(Snapshot& candidate, std::size_t limit) noexcept -> void {
+            try {
+                bool overflow = false;
+                for (int family : {AF_INET, AF_INET6}) {
+                    int mib[6] = {CTL_NET, PF_ROUTE, 0, family, NET_RT_FLAGS, RTF_LLINFO};
+                    std::size_t needed = 0;
+                    if (::sysctl(mib, 6, nullptr, &needed, nullptr, 0) != 0 || needed == 0 || needed > 8 * 1024 * 1024)
+                        continue;
+                    std::vector<std::byte> buf(needed);
+                    if (::sysctl(mib, 6, buf.data(), &needed, nullptr, 0) != 0) continue;
+                    std::size_t off = 0;
+                    while (off + sizeof(rt_msghdr) <= needed && !overflow) {
+                        auto const* rtm = reinterpret_cast<rt_msghdr const*>(buf.data() + off);
+                        if (rtm->rtm_msglen < sizeof(rt_msghdr) || off + rtm->rtm_msglen > needed) break;
+                        std::size_t const msg_end = off + rtm->rtm_msglen;
+                        if ((rtm->rtm_addrs & (RTA_DST | RTA_GATEWAY)) == (RTA_DST | RTA_GATEWAY)) {
+                            std::size_t aoff = off + sizeof(rt_msghdr);
+                            if (aoff + 2 <= msg_end) {
+                                auto const* dst_sa = reinterpret_cast<sockaddr const*>(buf.data() + aoff);
+                                std::size_t const dst_avail = msg_end - aoff;
+                                std::size_t const dst_step = step_sa(dst_sa);
+                                std::array<std::uint8_t, 16> dst_ip{};
+                                if (dst_step <= dst_avail && extract_sockaddr_ip(dst_sa, dst_avail, family, dst_ip)) {
+                                    aoff += dst_step;
+                                    if (aoff + sizeof(sockaddr_dl) <= msg_end) {
+                                        auto const* gw_sa = reinterpret_cast<sockaddr const*>(buf.data() + aoff);
+                                        std::size_t const gw_avail = msg_end - aoff;
+                                        if (gw_sa->sa_family == AF_LINK && gw_sa->sa_len <= gw_avail &&
+                                            gw_sa->sa_len >= offsetof(sockaddr_dl, sdl_data)) {
+                                            auto const* sdl = reinterpret_cast<sockaddr_dl const*>(gw_sa);
+                                            std::size_t const ll_off = offsetof(sockaddr_dl, sdl_data) + sdl->sdl_nlen;
+                                            std::uint32_t const idx = rtm->rtm_index ? static_cast<std::uint32_t>(rtm->rtm_index)
+                                                                                     : static_cast<std::uint32_t>(sdl->sdl_index);
+                                            if (idx > 0 && sdl->sdl_alen == 6 && ll_off + 6 <= gw_sa->sa_len) {
+                                                Neighbor neigh{.address = dst_ip, .index = idx,
+                                                    .family = (family == AF_INET) ? constants::af_inet : constants::af_inet6};
+                                                std::memcpy(neigh.mac.data(),
+                                                    reinterpret_cast<std::uint8_t const*>(sdl) + ll_off, 6);
+                                                if (valid_unicast_mac(neigh.mac))
+                                                    (void)append_neighbor(candidate, neigh, overflow, limit);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        off += rtm->rtm_msglen;
+                    }
+                }
+            } catch (...) {}
+            finalize_neighbors_and_gateways(candidate);
         }
 
         auto parse_bssid_text(std::string_view text) noexcept -> std::optional<MacAddress> {
@@ -219,18 +309,41 @@ namespace platform::network {
 
     auto Monitor::start(Clock::time_point deadline) -> std::expected<void, MonitorFailure> {
         if (backend_.active) return fail_monitor(MonitorError::configuration);
+        backend_.signal = std::make_unique<detail::DarwinWatchSignal>();
+        backend_.route_fd = detail::open_darwin_route_watch();
+        detail::start_darwin_sc_watch(*backend_.signal);
         backend_.active = true;
         auto loaded = refresh(deadline);
-        if (!loaded) backend_.active = false;
+        if (!loaded) stop();
         return loaded;
     }
 
     auto Monitor::poll(Clock::time_point deadline) -> std::expected<bool, MonitorFailure> {
         if (!backend_.active) return fail_monitor(MonitorError::closed);
-        if (get()) return false;
-        auto loaded = refresh(deadline);
-        if (!loaded) return std::unexpected(loaded.error());
-        return true;
+        bool saw_topology = backend_.signal && backend_.signal->topology_dirty.exchange(false, std::memory_order_acq_rel);
+        bool saw_neighbor = backend_.signal && backend_.signal->neighbor_dirty.exchange(false, std::memory_order_acq_rel);
+        if (backend_.route_fd >= 0) {
+            if (!detail::drain_darwin_route_watch(backend_.route_fd, saw_topology, saw_neighbor)) {
+                detail::close_darwin_route_watch(backend_.route_fd);
+                backend_.route_fd = detail::open_darwin_route_watch();
+                saw_topology = true;
+            }
+        }
+        auto current = get();
+        if (!current || saw_topology) {
+            auto loaded = refresh(deadline);
+            if (!loaded) return std::unexpected(loaded.error());
+            return true;
+        }
+        if (saw_neighbor && include_neighbors_) {
+            auto next = std::make_shared<Snapshot>(*current);
+            next->neighbors.clear();
+            next->gateway_macs = {};
+            darwin_read_neighbors(*next, neighbor_limit_);
+            next->observed = Clock::now();
+            live_.store(std::move(next), std::memory_order_release);
+        }
+        return false;
     }
 
     auto Monitor::refresh(Clock::time_point deadline) -> std::expected<void, MonitorFailure> {
@@ -241,9 +354,8 @@ namespace platform::network {
         invalidate();
 
         struct ifaddrs* list = nullptr;
-        if (::getifaddrs(&list) != 0) {
+        if (::getifaddrs(&list) != 0)
             return fail_monitor(MonitorError::system, {errno, std::generic_category()});
-        }
         auto candidate = std::make_shared<Snapshot>();
         std::vector<std::pair<std::uint32_t, std::uint8_t>> routed;
         for (auto* cur = list; cur; cur = cur->ifa_next) {
@@ -264,6 +376,7 @@ namespace platform::network {
             } else {
                 auto const* s6 = reinterpret_cast<sockaddr_in6 const*>(cur->ifa_addr);
                 std::memcpy(addr.local.data(), &s6->sin6_addr, 16);
+                strip_kame_scope(addr.local);
                 addr.scope = IN6_IS_ADDR_LINKLOCAL(&s6->sin6_addr) ? 253 : constants::rt_scope_universe;
             }
             candidate->addresses.push_back(addr);
@@ -273,18 +386,22 @@ namespace platform::network {
             }
         }
         ::freeifaddrs(list);
-        for (auto [idx, fam] : routed) {
-            Route route{};
-            route.family = fam;
-            route.index = idx;
-            route.table = constants::rt_table_main;
-            route.type = constants::rtn_unicast;
-            route.scope = constants::rt_scope_universe;
-            candidate->routes.push_back(route);
+
+        std::uint32_t def_idx = darwin_read_default_routes(AF_INET, candidate->routes);
+        if (std::uint32_t v6_idx = darwin_read_default_routes(AF_INET6, candidate->routes); !def_idx) def_idx = v6_idx;
+        if (candidate->routes.empty()) {
+            for (auto [idx, fam] : routed) {
+                Route route{};
+                route.family = fam;
+                route.index = idx;
+                route.table = constants::rt_table_main;
+                route.type = constants::rtn_unicast;
+                route.scope = constants::rt_scope_universe;
+                candidate->routes.push_back(route);
+            }
         }
+        if (include_neighbors_) darwin_read_neighbors(*candidate, neighbor_limit_);
         std::ranges::sort(candidate->links, {}, &Link::index);
-        std::uint32_t def_idx = darwin_default_ifindex(AF_INET);
-        if (!def_idx) def_idx = darwin_default_ifindex(AF_INET6);
         if (!def_idx && !routed.empty()) def_idx = routed.front().first;
         if (def_idx) {
             candidate->default_interface_index = def_idx;
@@ -305,6 +422,11 @@ namespace platform::network {
 
     auto Monitor::stop() noexcept -> void {
         invalidate();
+        detail::close_darwin_route_watch(backend_.route_fd);
+        if (backend_.signal) {
+            detail::stop_darwin_sc_watch(*backend_.signal);
+            backend_.signal.reset();
+        }
         backend_.active = false;
     }
 }

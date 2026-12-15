@@ -18,6 +18,13 @@ import std;
 
 namespace platform::network {
     namespace {
+        struct IfMetricEntry {
+            std::uint32_t index = 0;
+            std::uint8_t family = 0;
+            std::uint32_t metric = 0;
+            bool allow_default = true;
+        };
+
         auto wide_to_utf8(wchar_t const* wide) -> std::string {
             if (!wide || !*wide) return {};
             int len = ::WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
@@ -31,6 +38,29 @@ namespace platform::network {
             return std::format("{{{:08X}-{:04X}-{:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
                 g.Data1, g.Data2, g.Data3, g.Data4[0], g.Data4[1], g.Data4[2], g.Data4[3],
                 g.Data4[4], g.Data4[5], g.Data4[6], g.Data4[7]);
+        }
+
+        auto windows_read_neighbors(Snapshot& candidate, std::size_t limit) noexcept -> void {
+            PMIB_IPNET_TABLE2 table = nullptr;
+            if (::GetIpNetTable2(AF_UNSPEC, &table) == NO_ERROR && table) {
+                bool overflow = false;
+                for (ULONG i = 0; i < table->NumEntries && !overflow; ++i) {
+                    auto const& row = table->Table[i];
+                    if (row.State == NlnsUnreachable || row.State == NlnsIncomplete || row.IsMulticast || row.IsUnreachable)
+                        continue;
+                    if (row.PhysicalAddressLength != 6 || !row.InterfaceIndex) continue;
+                    auto const fam = row.Address.si_family;
+                    if (fam != AF_INET && fam != AF_INET6) continue;
+                    Neighbor neigh{.index = row.InterfaceIndex,
+                        .family = (fam == AF_INET) ? constants::af_inet : constants::af_inet6};
+                    if (fam == AF_INET) std::memcpy(neigh.address.data(), &row.Address.Ipv4.sin_addr, 4);
+                    else std::memcpy(neigh.address.data(), &row.Address.Ipv6.sin6_addr, 16);
+                    std::memcpy(neigh.mac.data(), row.PhysicalAddress, 6);
+                    if (valid_unicast_mac(neigh.mac)) (void)append_neighbor(candidate, neigh, overflow, limit);
+                }
+                ::FreeMibTable(table);
+            }
+            finalize_neighbors_and_gateways(candidate);
         }
 
         auto windows_read_wifi(std::string_view adapter_guid, std::optional<std::string>& ssid,
@@ -104,18 +134,36 @@ namespace platform::network {
 
     auto Monitor::start(Clock::time_point deadline) -> std::expected<void, MonitorFailure> {
         if (backend_.active) return fail_monitor(MonitorError::configuration);
+        backend_.signal = std::make_unique<detail::WindowsWatchSignal>();
+        detail::start_windows_watch(*backend_.signal);
         backend_.active = true;
         auto loaded = refresh(deadline);
-        if (!loaded) backend_.active = false;
+        if (!loaded) stop();
         return loaded;
     }
 
     auto Monitor::poll(Clock::time_point deadline) -> std::expected<bool, MonitorFailure> {
         if (!backend_.active) return fail_monitor(MonitorError::closed);
-        if (get()) return false;
-        auto loaded = refresh(deadline);
-        if (!loaded) return std::unexpected(loaded.error());
-        return true;
+        bool const dirty = backend_.signal && backend_.signal->topology_dirty.exchange(false, std::memory_order_acq_rel);
+        auto current = get();
+        if (!current || dirty) {
+            auto loaded = refresh(deadline);
+            if (!loaded) return std::unexpected(loaded.error());
+            return true;
+        }
+        if (include_neighbors_ && backend_.signal) {
+            auto const now = Clock::now();
+            if (now - backend_.signal->last_neighbor_refresh >= std::chrono::seconds(5)) {
+                auto next = std::make_shared<Snapshot>(*current);
+                next->neighbors.clear();
+                next->gateway_macs = {};
+                windows_read_neighbors(*next, neighbor_limit_);
+                next->observed = now;
+                backend_.signal->last_neighbor_refresh = now;
+                live_.store(std::move(next), std::memory_order_release);
+            }
+        }
+        return false;
     }
 
     auto Monitor::refresh(Clock::time_point deadline) -> std::expected<void, MonitorFailure> {
@@ -135,9 +183,8 @@ namespace platform::network {
             rc = ::GetAdaptersAddresses(AF_UNSPEC, flags, nullptr,
                 reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data()), &buf_len);
         }
-        if (rc != NO_ERROR) {
+        if (rc != NO_ERROR)
             return fail_monitor(MonitorError::system, {static_cast<int>(rc), std::system_category()});
-        }
 
         auto candidate = std::make_shared<Snapshot>();
         std::vector<std::pair<std::uint32_t, std::string>> adapter_guids;
@@ -179,6 +226,20 @@ namespace platform::network {
             }
         }
 
+        std::vector<IfMetricEntry> if_metrics;
+        PMIB_IPINTERFACE_TABLE if_table = nullptr;
+        if (::GetIpInterfaceTable(AF_UNSPEC, &if_table) == NO_ERROR && if_table) {
+            if_metrics.reserve(if_table->NumEntries);
+            for (ULONG i = 0; i < if_table->NumEntries; ++i) {
+                auto const& r = if_table->Table[i];
+                if (r.Family != AF_INET && r.Family != AF_INET6) continue;
+                if_metrics.push_back({r.InterfaceIndex,
+                    (r.Family == AF_INET) ? constants::af_inet : constants::af_inet6,
+                    r.Metric, !r.DisableDefaultRoutes && r.Connected});
+            }
+            ::FreeMibTable(if_table);
+        }
+
         PMIB_IPFORWARD_TABLE2 fwd = nullptr;
         if (::GetIpForwardTable2(AF_UNSPEC, &fwd) == NO_ERROR && fwd) {
             for (ULONG i = 0; i < fwd->NumEntries; ++i) {
@@ -186,16 +247,39 @@ namespace platform::network {
                 if (row.DestinationPrefix.PrefixLength != 0) continue;
                 auto fam = row.DestinationPrefix.Prefix.si_family;
                 if (fam != AF_INET && fam != AF_INET6) continue;
+                std::uint8_t const nfam = (fam == AF_INET) ? constants::af_inet : constants::af_inet6;
+                std::uint32_t if_metric = 0;
+                bool allow_def = true;
+                for (auto const& m : if_metrics) {
+                    if (m.index == row.InterfaceIndex && m.family == nfam) {
+                        if_metric = m.metric;
+                        allow_def = m.allow_default;
+                        break;
+                    }
+                }
+                if (!allow_def) continue;
                 Route route{};
-                route.family = (fam == AF_INET) ? constants::af_inet : constants::af_inet6;
+                route.family = nfam;
                 route.index = row.InterfaceIndex;
-                route.priority = row.Metric;
+                std::uint64_t const combined = std::uint64_t(row.Metric) + std::uint64_t(if_metric);
+                route.priority = static_cast<std::uint32_t>(std::min<std::uint64_t>(combined, std::numeric_limits<std::uint32_t>::max()));
                 route.table = constants::rt_table_main;
                 route.type = constants::rtn_unicast;
                 route.scope = constants::rt_scope_universe;
+                if (row.NextHop.si_family == fam) {
+                    std::array<std::uint8_t, 16> gw{};
+                    if (fam == AF_INET) std::memcpy(gw.data(), &row.NextHop.Ipv4.sin_addr, 4);
+                    else std::memcpy(gw.data(), &row.NextHop.Ipv6.sin6_addr, 16);
+                    if (std::ranges::any_of(gw, [](std::uint8_t b) { return b != 0; })) route.gateway = gw;
+                }
                 candidate->routes.push_back(route);
             }
             ::FreeMibTable(fwd);
+        }
+
+        if (include_neighbors_) {
+            windows_read_neighbors(*candidate, neighbor_limit_);
+            if (backend_.signal) backend_.signal->last_neighbor_refresh = Clock::now();
         }
 
         std::ranges::sort(candidate->links, {}, &Link::index);
@@ -229,6 +313,10 @@ namespace platform::network {
 
     auto Monitor::stop() noexcept -> void {
         invalidate();
+        if (backend_.signal) {
+            detail::stop_windows_watch(*backend_.signal);
+            backend_.signal.reset();
+        }
         backend_.active = false;
     }
 }

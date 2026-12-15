@@ -231,6 +231,9 @@ export namespace platform::network {
     inline constexpr std::size_t default_neighbor_limit = 65536;
     inline constexpr std::size_t max_neighbor_limit = 1u << 20;
 
+    [[nodiscard]] auto valid_unicast_mac(MacAddress const& mac) noexcept -> bool;
+    auto finalize_neighbors_and_gateways(Snapshot& snapshot) noexcept -> void;
+
     inline auto append_neighbor(Snapshot& snapshot, Neighbor neighbor, bool& overflow,
                                 std::size_t limit = default_neighbor_limit) -> bool {
         if (overflow) return false;

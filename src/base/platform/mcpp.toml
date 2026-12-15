@@ -52,7 +52,7 @@ sources = [
 
 [target.'cfg(not(os = "linux"))'.build]
 sources = [
-    "network_state_backend_other.cppm", "worker_affinity_stub.cpp",
+    "worker_affinity_stub.cpp",
     "!routing_rule.cppm", "!ipv4_reverse_path.cppm", "!nftables.cpp", "!nftables_encode.cpp", "!uring_buf_ring.cpp",
 ]
 
@@ -60,7 +60,8 @@ sources = [
 sources = [
     "platform_defaults_host_darwin.cppm", "linux_random_darwin.cpp",
     "os_fs_darwin.cpp", "process_owner_darwin.cpp", "socket_namespace_darwin.cpp",
-    "network_state_darwin.cpp", "service_manager_darwin.cpp", "system_proxy_darwin.cpp",
+    "network_state_backend_darwin.cppm", "network_state_darwin.cpp", "network_state_darwin_watch.cpp",
+    "service_manager_darwin.cpp", "system_proxy_darwin.cpp",
 ]
 
 [target.'cfg(all(not(os = "windows"), not(os = "macos"), not(os = "ios")))'.build]
@@ -75,7 +76,8 @@ sources = [
     "process_owner_windows.cpp", "socket_namespace_windows.cpp", "socket_fast_io_windows.cpp",
     "os_socket_windows.cpp", "os_fs_windows.cpp", "unique_fd_windows.cpp",
     "stream_peer_windows.cpp", "udp_batch_windows.cppm", "udp_batch_windows.cpp",
-    "network_state_windows.cpp", "service_manager_windows.cpp", "system_proxy_windows.cpp",
+    "network_state_backend_windows.cppm", "network_state_windows.cpp", "network_state_windows_watch.cpp",
+    "service_manager_windows.cpp", "system_proxy_windows.cpp",
 ]
 
 [target.'cfg(os = "android")'.build]
@@ -85,4 +87,4 @@ sources = ["platform_defaults_host_android.cppm"]
 sources = ["platform_defaults_host_linux.cppm"]
 
 [target.'cfg(all(not(os = "linux"), not(os = "macos"), not(os = "ios"), not(os = "windows")))'.build]
-sources = ["linux_random_posix.cpp", "network_state_other.cpp", "process_owner_other.cpp"]
+sources = ["linux_random_posix.cpp", "network_state_backend_other.cppm", "network_state_other.cpp", "process_owner_other.cpp"]

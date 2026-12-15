@@ -64,8 +64,42 @@ namespace platform::network {
         return result;
     }
 
+    auto valid_unicast_mac(MacAddress const& mac) noexcept -> bool {
+        return !(mac.front() & 1u) && std::ranges::any_of(mac, [](std::uint8_t byte) noexcept { return byte != 0; });
+    }
+
+    auto finalize_neighbors_and_gateways(Snapshot& snapshot) noexcept -> void {
+        auto neighbor_key = [](Neighbor const& value) noexcept {
+            return std::tie(value.family, value.address);
+        };
+        std::ranges::sort(snapshot.neighbors, {}, neighbor_key);
+        snapshot.gateway_macs = {};
+        for (auto family : {constants::af_inet, constants::af_inet6}) {
+            Route const* best = nullptr;
+            bool ambiguous = false;
+            for (auto const& route : snapshot.routes) {
+                if (route.family != family || route.table != constants::rt_table_main ||
+                    route.type != constants::rtn_unicast || (route.flags & constants::rtnh_f_linkdown) ||
+                    !route.default_route())
+                    continue;
+                if (!best || route.priority < best->priority) {
+                    best = &route;
+                    ambiguous = false;
+                } else if (route.priority == best->priority &&
+                           (route.gateway != best->gateway || route.index != best->index || route.multiple_hops)) {
+                    ambiguous = true;
+                }
+            }
+            if (best && !ambiguous && !best->multiple_hops && best->gateway && best->index) {
+                std::size_t const width = family == constants::af_inet ? 4u : 16u;
+                snapshot.gateway_macs[family == constants::af_inet6] =
+                    snapshot.neighbor_mac(std::span(*best->gateway).first(width), best->index);
+            }
+        }
+    }
+
     Monitor::Monitor(bool include_neighbors) : include_neighbors_(include_neighbors) {}
-    Monitor::~Monitor() = default;
+    Monitor::~Monitor() { stop(); }
 
     auto Monitor::enable_neighbors() noexcept -> void {
         if (!std::exchange(include_neighbors_, true)) stop();

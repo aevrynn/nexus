@@ -130,35 +130,13 @@ namespace platform::network {
                 }
                 if (value.type == abi::NDA_LLADDR && !value.flags && value.bytes.size() == neighbor.mac.size()) {
                     std::ranges::copy(value.bytes, neighbor.mac.begin());
-                    mac = !(neighbor.mac.front() & 1) && std::ranges::any_of(neighbor.mac, [](auto byte) { return byte != 0; });
+                    mac = valid_unicast_mac(neighbor.mac);
                 }
                 return {};
             });
             if (!attributes) return attributes;
             if (address && mac) (void)append_neighbor(snapshot, neighbor, overflow, limit);
             return {};
-        }
-
-        auto neighbor_key(Neighbor const& value) noexcept { return std::tie(value.family, value.address); }
-
-        auto set_gateway_macs(Snapshot& snapshot) -> void {
-            for (auto family : {abi::AF_INET, abi::AF_INET6}) {
-                Route const* best = nullptr;
-                bool ambiguous = false;
-                for (auto const& route : snapshot.routes) {
-                    if (route.family != family || route.table != abi::RT_TABLE_MAIN ||
-                        route.type != abi::RTN_UNICAST || (route.flags & abi::RTNH_F_LINKDOWN) ||
-                        !route.default_route()) continue;
-                    if (!best || route.priority < best->priority) {
-                        best = &route; ambiguous = false;
-                    } else if (route.priority == best->priority &&
-                               (route.gateway != best->gateway || route.index != best->index || route.multiple_hops))
-                        ambiguous = true;
-                }
-                if (best && !ambiguous && !best->multiple_hops && best->gateway && best->index)
-                    snapshot.gateway_macs[family == abi::AF_INET6] = snapshot.neighbor_mac(
-                        std::span(*best->gateway).first(family_width(family)), best->index);
-            }
         }
 
         struct GenlHeader { std::uint8_t cmd = 0, version = 0; std::uint16_t reserved = 0; };
@@ -384,8 +362,7 @@ namespace platform::network {
                 auto neighbors = backend_.query.dump(abi::RTM_GETNEIGH, abi::AF_UNSPEC, deadline,
                     [&](nl::Message message) { return read_neighbor(message, *next, overflow, neighbor_limit_); });
                 if (!neighbors) return std::unexpected(to_monitor_failure(neighbors.error()));
-                std::ranges::sort(next->neighbors, {}, neighbor_key);
-                set_gateway_macs(*next);
+                finalize_neighbors_and_gateways(*next);
                 next->observed = Clock::now();
                 live_.store(std::move(next), std::memory_order_release);
             }
@@ -423,8 +400,7 @@ namespace platform::network {
                 auto neighbors = backend_.query.dump(abi::RTM_GETNEIGH, abi::AF_UNSPEC, deadline,
                     [&](nl::Message message) { return read_neighbor(message, *candidate, overflow, neighbor_limit_); });
                 if (!neighbors) return std::unexpected(to_monitor_failure(neighbors.error()));
-                std::ranges::sort(candidate->neighbors, {}, neighbor_key);
-                set_gateway_macs(*candidate);
+                finalize_neighbors_and_gateways(*candidate);
             }
             auto changed = drain_watch(backend_);
             if (!changed) {

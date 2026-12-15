@@ -207,12 +207,39 @@ namespace {
         auto step8 = pump.step();
         expect(step8.output_error.has_value() && !pump.pending(), "fatal write error clears output");
     }
+
+    auto test_finalize_neighbors_and_gateways() -> void {
+        using namespace platform::network;
+        expect(valid_unicast_mac({0x00, 0x11, 0x22, 0x33, 0x44, 0x55}), "valid unicast MAC");
+        expect(!valid_unicast_mac({0x00, 0x00, 0x00, 0x00, 0x00, 0x00}), "all-zero MAC rejected");
+        expect(!valid_unicast_mac({0x01, 0x11, 0x22, 0x33, 0x44, 0x55}), "multicast MAC rejected");
+
+        Snapshot snap{};
+        Route r4{};
+        r4.family = constants::af_inet;
+        r4.table = constants::rt_table_main;
+        r4.type = constants::rtn_unicast;
+        r4.index = 2;
+        r4.priority = 100;
+        r4.gateway = std::array<std::uint8_t, 16>{192, 168, 1, 1};
+        snap.routes.push_back(r4);
+        Neighbor n4{};
+        n4.family = constants::af_inet;
+        n4.index = 2;
+        n4.address = {192, 168, 1, 1};
+        n4.mac = {0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee};
+        snap.neighbors.push_back(n4);
+        finalize_neighbors_and_gateways(snap);
+        auto gw4 = snap.gateway_mac(false);
+        expect(gw4.has_value() && *gw4 == n4.mac, "finalize_neighbors_and_gateways resolves IPv4 gateway MAC");
+    }
 }
 
 auto main() -> int {
     test_secure_random();
     test_stream_peer();
     test_network_state_and_selection();
+    test_finalize_neighbors_and_gateways();
     test_process_owner_helpers();
     test_tun_pump();
     if (failures) {
