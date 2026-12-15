@@ -461,7 +461,7 @@ namespace sniff {
             if (packet->initial) {
                 auto current = feed_initial(datagram.subspan(offset, packet->size), has_more);
                 if (conflicted_) return current;
-                if (current.status == QuicSniffStatus::matched) result = current;
+                if (current.status == QuicSniffStatus::matched) { result = current; if (finished_) break; }
                 else if (result.status != QuicSniffStatus::matched &&
                          (current.status == QuicSniffStatus::need_more || result.status != QuicSniffStatus::need_more))
                     result = current;

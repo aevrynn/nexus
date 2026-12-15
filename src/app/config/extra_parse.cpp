@@ -117,6 +117,10 @@ namespace config {
             if (e.config.tls) if (auto ok = fill(e.config.tls->ca_file, "HTTP CONNECT"); !ok) return ok;
         for (auto& e : config.http_clients)
             if (auto ok = fill(e.ca_file, "HTTP client"); !ok) return ok;
+        if (!fallback.empty()) {
+            for (auto& s : config.selectors)
+                if (s.probe.ca_file.empty()) s.probe.ca_file = std::string(fallback);
+        }
         return {};
     }
 

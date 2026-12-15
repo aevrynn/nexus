@@ -198,5 +198,17 @@ int main() {
         auto miss=nx_prog->next({.explicit_domain="other.invalid"});
         if(!hit || !*hit || (**hit).action.outbound!=1 || !miss || !*miss || (**miss).action.outbound!=0)return 44;
     }
+    {
+        // Sequential protocol-specific sniff rules: widening mask after not_recognized must re-evaluate wire().
+        sniff::TcpSniffer seq;
+        seq.set_allowed_protocols(sniff::TcpSniffer::protocol_bit(sniff::TcpProtocol::tls));
+        auto first_try = seq.feed(bytes);
+        if (first_try.status != sniff::TcpStatus::not_recognized) return 45;
+        seq.set_allowed_protocols(sniff::TcpSniffer::protocol_bit(sniff::TcpProtocol::tls) |
+            sniff::TcpSniffer::protocol_bit(sniff::TcpProtocol::http));
+        auto second_try = seq.feed({});
+        if (second_try.status != sniff::TcpStatus::matched || second_try.protocol != sniff::TcpProtocol::http ||
+            second_try.domain != "site.example") return 46;
+    }
     std::cout << "HTTP/TLS sniff metadata and ordered rule actions passed\n";
 }

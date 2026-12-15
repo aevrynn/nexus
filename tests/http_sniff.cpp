@@ -37,7 +37,9 @@ int main() {
     check(inspect("GET / HTTP/1.1\r\nHost: 0x7f000001\r\n\r\n").status==SniffStatus::malformed,"hex IPv4 rejected");
     check(inspect("GET / HTTP/1.1\r\nHost: 0x7f.0.0.1\r\n\r\n").status==SniffStatus::malformed,"dotted hex IPv4 rejected");
     check(!inspect("GET https://a.test:8443/ HTTP/1.1\r\nHost: a.test\r\n\r\n").domain,"absolute conflicting port is unknown");
-    check(inspect(std::string(16384,'x')).status==SniffStatus::too_large,"header budget");
+    check(inspect("GET / HTTP/1.1\r\nHost: example.com.\r\n\r\n").domain=="example.com","FQDN trailing dot stripped");
+    check(inspect(std::string_view("\x00\x01\x02\x03binary-proto", 16)).status==SniffStatus::not_http,"non-HTTP fast-reject before CRLFCRLF");
+    check(inspect("GET /"+std::string(16384,'x')).status==SniffStatus::too_large,"header budget");
     if (!failures) std::cout << "HTTP sniff incremental input and authority tests passed\n";
     return failures ? 1 : 0;
 }

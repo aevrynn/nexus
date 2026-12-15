@@ -22,6 +22,29 @@ namespace provider::detail {
             return std::unexpected("invalid " + std::string(field) + " type");
         }
 
+        auto looks_like_utls_name(std::string_view s) noexcept -> bool {
+            auto l = lower_ascii(s);
+            return l == "chrome" || l == "firefox" || l == "safari" || l == "ios" || l == "android" ||
+                   l == "edge" || l == "360" || l == "qq" || l == "random" || l == "randomized" ||
+                   l.starts_with("chrome") || l.starts_with("firefox") || l.starts_with("safari") ||
+                   l.starts_with("edge") || l.starts_with("ios") || l.starts_with("android");
+        }
+
+        auto parse_bw_mbps(std::string_view raw) noexcept -> std::uint32_t {
+            raw = trim(raw);
+            if (raw.empty()) return 0;
+            std::size_t n_end = 0;
+            while (n_end < raw.size() && ((raw[n_end] >= '0' && raw[n_end] <= '9') || raw[n_end] == '.')) ++n_end;
+            if (n_end == 0) return 0;
+            double val = 0.0;
+            auto [p, ec] = std::from_chars(raw.data(), raw.data() + n_end, val);
+            if (ec != std::errc{} || p != raw.data() + n_end || !(val > 0.0)) return 0;
+            auto unit = lower_ascii(trim(raw.substr(n_end)));
+            if (unit.starts_with("g")) val *= 1000.0;
+            else if (unit.starts_with("k")) val = std::max(1.0, val / 1000.0);
+            return static_cast<std::uint32_t>(std::min(val, 1000000.0));
+        }
+
         auto convert_clash_proxy(YamlVal const& item, bool allow_external_files) -> std::expected<ParsedProxy, std::string> {
             auto type_v = item.get("type");
             if (!type_v) return std::unexpected("proxy missing type");
@@ -29,11 +52,32 @@ namespace provider::detail {
             auto srv = item.get("server");
             auto port_v = item.get("port");
             auto port = port_v ? port_v->as_int() : std::nullopt;
-            if (!srv || srv->as_str().empty() || !port || *port <= 0 || *port > 65535)
+            std::string host_s = srv ? srv->as_str() : std::string{};
+            std::uint16_t port_u = (port && *port > 0 && *port <= 65535) ? static_cast<std::uint16_t>(*port) : std::uint16_t{0};
+            if (port_u == 0 && (kind == "hysteria2" || kind == "hy2")) {
+                if (auto* pv = item.get("ports"); pv && !pv->as_str().empty()) {
+                    auto ps = trim(pv->as_str());
+                    auto end = ps.find_first_of(",-/");
+                    auto first = ps.substr(0, end);
+                    unsigned v = 0;
+                    auto [e, ec] = std::from_chars(first.data(), first.data() + first.size(), v);
+                    if (ec == std::errc{} && e == first.data() + first.size() && v > 0 && v <= 65535)
+                        port_u = static_cast<std::uint16_t>(v);
+                }
+            }
+            if ((host_s.empty() || port_u == 0) && kind == "wireguard") {
+                if (auto* peers = item.get("peers"); peers && peers->kind == YamlVal::Kind::arr_v && !peers->arr.empty()) {
+                    auto const& p0 = peers->arr.front();
+                    if (host_s.empty()) if (auto* s = p0.get("server")) host_s = s->as_str();
+                    if (port_u == 0) if (auto* pv = p0.get("port"); pv && pv->as_int() && *pv->as_int() > 0 && *pv->as_int() <= 65535)
+                        port_u = static_cast<std::uint16_t>(*pv->as_int());
+                }
+            }
+            if (host_s.empty() || port_u == 0)
                 return std::unexpected("proxy missing server or port");
             ParsedProxy p{};
-            p.host = srv->as_str();
-            p.port = static_cast<std::uint16_t>(*port);
+            p.host = std::move(host_s);
+            p.port = port_u;
             auto raw_name = item.get("name") ? clean_display_name(item.get("name")->as_str()) : std::string{};
             p.tag = sanitize_tag(raw_name, kind + "-" + p.host);
             p.display_name = raw_name.empty() ? p.tag : raw_name;
@@ -45,13 +89,39 @@ namespace provider::detail {
             }
             if (auto* v = item.get("skip-cert-verify")) p.skip_cert_verify = v->as_bool(false);
             if (auto* v = item.get("client-fingerprint")) p.fingerprint = v->as_str();
-            else if (auto* v2 = item.get("fingerprint")) p.fingerprint = v2->as_str();
+            if (auto* v2 = item.get("fingerprint"); v2 && !v2->as_str().empty()) {
+                auto fp_s = v2->as_str();
+                if (looks_like_utls_name(fp_s)) {
+                    if (p.fingerprint.empty()) p.fingerprint = std::move(fp_s);
+                } else {
+                    p.certificate_sha256.push_back(std::move(fp_s));
+                }
+            }
             if (auto* v = item.get("servername")) p.sni = v->as_str();
             else if (auto* v2 = item.get("sni")) p.sni = v2->as_str();
+            if (auto* alpn = item.get("alpn")) {
+                if (alpn->kind == YamlVal::Kind::arr_v) {
+                    for (auto const& a : alpn->arr) if (!a.as_str().empty()) p.alpn.push_back(a.as_str());
+                } else if (!alpn->as_str().empty()) {
+                    p.alpn.push_back(alpn->as_str());
+                }
+            }
+            if (auto* ech = item.get("ech-opts"); ech && ech->kind == YamlVal::Kind::map_v) {
+                if (auto* en = ech->get("enable"); en && en->as_bool()) p.ech_dns = true;
+                if (auto* qs = ech->get("query-server-name"); qs && !qs->as_str().empty()) p.ech_query_server_name = qs->as_str();
+            }
             if (auto* smux = item.get("smux"); smux && smux->kind == YamlVal::Kind::map_v) {
                 if (auto* en = smux->get("enabled"); en && en->as_bool()) {
                     p.mux_enabled = true;
                     if (auto* pr = smux->get("protocol")) p.mux_protocol = pr->as_str();
+                    if (auto* mc = smux->get("max-connections"); mc && mc->as_int() && *mc->as_int() > 0)
+                        p.mux_max_connections = static_cast<std::uint32_t>(*mc->as_int());
+                    if (auto* ms = smux->get("min-streams"); ms && ms->as_int() && *ms->as_int() > 0)
+                        p.mux_min_streams = static_cast<std::uint32_t>(*ms->as_int());
+                    if (auto* xs = smux->get("max-streams"); xs && xs->as_int() && *xs->as_int() > 0)
+                        p.mux_max_streams = static_cast<std::uint32_t>(*xs->as_int());
+                    if (auto* pd = smux->get("padding")) p.mux_padding = pd->as_bool(false);
+                    if (auto* ot = smux->get("only-tcp")) p.mux_only_tcp = ot->as_bool(false);
                 }
             }
             if (kind == "vless") {
@@ -75,6 +145,11 @@ namespace provider::detail {
                 p.secret = item.get("password") ? item.get("password")->as_str() : std::string{};
                 if (auto* v = item.get("obfs")) p.obfs = v->as_str();
                 if (auto* v = item.get("obfs-password")) p.obfs_password = v->as_str();
+                if (auto* v = item.get("ports"); v && !v->as_str().empty()) p.hy2_ports = v->as_str();
+                if (auto* v = item.get("hop-interval"); v && v->as_int() && *v->as_int() > 0)
+                    p.hy2_hop_interval_ms = static_cast<std::uint32_t>(std::min<std::int64_t>(*v->as_int() * 1000, 86400000));
+                if (auto* v = item.get("up")) p.hy2_up_mbps = parse_bw_mbps(v->as_str());
+                if (auto* v = item.get("down")) p.hy2_down_mbps = parse_bw_mbps(v->as_str());
             } else if (kind == "tuic") {
                 p.protocol = ProxyProtocol::tuic;
                 p.username = item.get("uuid") ? item.get("uuid")->as_str() : std::string{};
@@ -89,6 +164,9 @@ namespace provider::detail {
                 p.tls_enabled = false;
                 p.secret = item.get("psk") ? item.get("psk")->as_str() : std::string{};
                 if (auto* v = item.get("version"); v && v->as_int()) p.snell_version = static_cast<int>(*v->as_int());
+                if (auto* v = item.get("userkey")) p.snell_userkey = v->as_str();
+                if (auto* v = item.get("mode")) p.snell_mode = lower_ascii(v->as_str());
+                if (auto* v = item.get("reuse")) p.snell_reuse = v->as_bool(true);
                 if (auto* ob = item.get("obfs-opts")) {
                     if (auto* m = ob->get("mode")) p.obfs = m->as_str();
                     if (auto* h = ob->get("host")) p.host_header = h->as_str();
@@ -148,9 +226,29 @@ namespace provider::detail {
                 if (auto* v = item.get("ipv6")) p.wg_local_ipv6 = v->as_str();
                 if (auto* v = item.get("mtu"); v && v->as_int() && *v->as_int() >= 68 && *v->as_int() <= 65535)
                     p.wg_mtu = static_cast<std::uint16_t>(*v->as_int());
+                if (auto* v = item.get("persistent-keepalive"); v && v->as_int() && *v->as_int() > 0 && *v->as_int() <= 65535)
+                    p.wg_keepalive_s = static_cast<std::uint16_t>(*v->as_int());
                 if (auto* r = item.get("reserved"); r && r->kind == YamlVal::Kind::arr_v && r->arr.size() == 3) {
                     for (std::size_t i = 0; i < 3; ++i)
                         p.wg_reserved[i] = static_cast<std::uint8_t>(r->arr[i].as_int().value_or(0));
+                }
+                if (auto* peers = item.get("peers"); peers && peers->kind == YamlVal::Kind::arr_v) {
+                    for (auto const& pe : peers->arr) {
+                        ParsedWireGuardPeer wp{};
+                        if (auto* s = pe.get("server")) wp.host = s->as_str();
+                        if (auto* pv = pe.get("port"); pv && pv->as_int() && *pv->as_int() > 0 && *pv->as_int() <= 65535) wp.port = static_cast<std::uint16_t>(*pv->as_int());
+                        if (auto* pk = pe.get("public-key")) wp.public_key = pk->as_str();
+                        if (auto* psk = pe.get("pre-shared-key")) wp.preshared_key = psk->as_str();
+                        else if (auto* psk2 = pe.get("preshared-key")) wp.preshared_key = psk2->as_str();
+                        if (auto* rr = pe.get("reserved"); rr && rr->kind == YamlVal::Kind::arr_v && rr->arr.size() == 3)
+                            for (std::size_t i = 0; i < 3; ++i) wp.reserved[i] = static_cast<std::uint8_t>(rr->arr[i].as_int().value_or(0));
+                        if (auto* aip = pe.get("allowed-ips"); aip && aip->kind == YamlVal::Kind::arr_v)
+                            for (auto const& c : aip->arr) if (!c.as_str().empty()) wp.allowed_ips.push_back(c.as_str());
+                        if (!wp.public_key.empty()) {
+                            if (p.wg_peer_public_key.empty()) { p.wg_peer_public_key = wp.public_key; if (p.wg_preshared_key.empty()) p.wg_preshared_key = wp.preshared_key; }
+                            p.wg_peers.push_back(std::move(wp));
+                        }
+                    }
                 }
                 return p;
             } else {
@@ -174,8 +272,16 @@ namespace provider::detail {
                 else if (nt == "grpc" || nt == "httpupgrade" || nt == "xhttp") p.transport = nt;
             }
             if (auto* ws = item.get("ws-opts")) {
+                if (auto* hu = ws->get("v2ray-http-upgrade"); hu && hu->as_bool(false)) p.transport = "httpupgrade";
                 if (auto* pa = ws->get("path")) p.path = pa->as_str();
-                if (auto* hd = ws->get("headers")) if (auto* h = hd->get("Host")) p.host_header = h->as_str();
+                if (auto* hd = ws->get("headers")) {
+                    if (auto* h = hd->get("Host")) p.host_header = h->as_str();
+                    else if (auto* h2 = hd->get("host")) p.host_header = h2->as_str();
+                }
+                if (auto* ed = ws->get("max-early-data"); ed && ed->as_int() && *ed->as_int() > 0)
+                    p.ws_max_early_data = static_cast<std::uint32_t>(*ed->as_int());
+                if (auto* eh = ws->get("early-data-header-name"); eh && !eh->as_str().empty())
+                    p.ws_early_data_header_name = eh->as_str();
             }
             if (auto* gr = item.get("grpc-opts")) {
                 if (auto* sn = gr->get("grpc-service-name")) p.service_name = sn->as_str();
@@ -237,14 +343,45 @@ namespace provider::detail {
                     for (auto const& u : us->arr)
                         if (auto s = sanitize_tag(u.as_str(), {}); !s.empty()) g.use_providers.push_back(std::move(s));
                 }
+                auto const inc_all = (item.get("include-all") && item.get("include-all")->as_bool(false)) ||
+                    (item.get("include-all-proxies") && item.get("include-all-proxies")->as_bool(false));
+                auto const filter_str = item.get("filter") ? item.get("filter")->as_str() : std::string{};
+                auto const ex_filter_str = item.get("exclude-filter") ? item.get("exclude-filter")->as_str() : std::string{};
+                if (inc_all || !filter_str.empty() || !ex_filter_str.empty()) {
+                    g.has_filter = !filter_str.empty() || !ex_filter_str.empty();
+                    auto compile_opt = [](std::string_view pat) -> std::optional<std::vector<rules::BoundedRegex>> {
+                        if (pat.empty()) return std::nullopt;
+                        if (auto r = compile_filter_regex(pat)) return std::move(*r);
+                        return std::nullopt;
+                    };
+                    auto inc_re = compile_opt(filter_str), exc_re = compile_opt(ex_filter_str);
+                    auto match = [](auto const& res, std::string_view t) {
+                        return res && std::ranges::any_of(*res, [&](auto const& r) { return r.search(t); });
+                    };
+                    if (inc_all || g.members.empty()) {
+                        for (auto const& px : doc.proxies) {
+                            auto const& lbl = px.display_name.empty() ? px.tag : px.display_name;
+                            if ((!filter_str.empty() && !match(inc_re, lbl)) || (!ex_filter_str.empty() && match(exc_re, lbl))) continue;
+                            if (!std::ranges::contains(g.members, lbl)) g.members.push_back(lbl);
+                        }
+                    } else if (g.has_filter) {
+                        std::erase_if(g.members, [&](std::string const& m) {
+                            return m != "direct" && m != "block" &&
+                                ((!filter_str.empty() && !match(inc_re, m)) || (!ex_filter_str.empty() && match(exc_re, m)));
+                        });
+                    }
+                }
                 if (auto* u = item.get("url"); u && !u->as_str().empty()) g.probe_url = u->as_str();
+                if (auto* es = item.get("expected-status"); es && !es->as_str().empty()) g.expected_status = es->as_str();
                 if (auto* iv = item.get("interval"); iv && iv->as_int()) {
                     auto sec = *iv->as_int();
                     auto ms = sec <= 0 ? std::int64_t{500} : (sec >= 3600 ? std::int64_t{3600000} : sec * 1000);
                     g.interval_ms = static_cast<std::uint32_t>(std::clamp<std::int64_t>(ms, 500, 3600000));
                 }
-                if (auto* to = item.get("timeout"); to && to->as_int())
-                    g.timeout_ms = static_cast<std::uint32_t>(std::clamp<std::int64_t>(*to->as_int(), 100, 10000));
+                if (auto* to = item.get("timeout"); to && to->as_int()) {
+                    g.timeout_ms = static_cast<std::uint32_t>(std::clamp<std::int64_t>(*to->as_int(), 100, 30000));
+                    g.has_timeout = true;
+                }
                 if (auto* tl = item.get("tolerance"); tl && tl->as_int())
                     g.tolerance_ms = static_cast<std::uint32_t>(std::clamp<std::int64_t>(*tl->as_int(), 0, 10000));
                 doc.groups.push_back(std::move(g));

@@ -234,7 +234,7 @@ namespace relay {
         }
         auto const ov_addr=session.route_override_addr();
         auto const ov_port=session.route_override_port_val();
-        auto overrode_ip=sniff_override_destination && input.sniffed_domain && !ov_addr;
+        auto overrode_ip=sniff_override_destination && input.sniffed_domain && !ov_addr && input.protocol!=rules::Protocol::dns;
         auto domain=overrode_ip ? input.sniffed_domain : (input.fakeip_domain ? input.fakeip_domain : input.explicit_domain);
         if (auto ov=session.mode_override_outbound(domain.value_or(input.ip.value_or("")))) {
             selected=*ov; route_rule.reset();

@@ -86,6 +86,7 @@ export namespace http {
             } else {
                 auto split=value.find(':');
                 host=value.substr(0,split);
+                if (host.size()>1 && host.back()=='.') host.remove_suffix(1);
                 if (!domain(host)) return {};
                 if (split!=value.npos) { port=value.substr(split+1); if (port.empty()) return {}; }
                 if (auto ip=platform::parse_ip_address(host); ip && ip->size==4) {
@@ -107,9 +108,25 @@ export namespace http {
             return out;
         }
     public:
+        [[nodiscard]] static auto could_be_http_method(std::string_view input) noexcept -> bool {
+            if (input.empty()) return true;
+            constexpr std::array<std::string_view, 17> kMethods{
+                "GET ", "POST ", "HEAD ", "PUT ", "DELETE ", "OPTIONS ", "PATCH ", "CONNECT ", "TRACE ",
+                "PROPFIND ", "MKCOL ", "COPY ", "MOVE ", "LOCK ", "UNLOCK ", "REPORT ", "PROPPATCH "
+            };
+            for (auto m : kMethods) {
+                if (input.size() < m.size()) {
+                    if (m.starts_with(input)) return true;
+                } else if (input.starts_with(m)) {
+                    return true;
+                }
+            }
+            return false;
+        }
         // Resubmit the unchanged cumulative prefix, including already parsed
         // bytes. max_bytes == 0 means unbounded; default preserves max_header_bytes.
         [[nodiscard]] auto inspect(std::string_view input, std::size_t max_bytes = max_header_bytes) noexcept -> HttpSniffResult {
+            if (!could_be_http_method(input)) return {SniffStatus::not_http,{}};
             auto end=input.find("\r\n\r\n",std::min(scan_,input.size()));
             if (end==input.npos) {
                 scan_=input.size()>3 ? input.size()-3 : 0;

@@ -103,6 +103,7 @@ export namespace sniff {
         TcpSniffer(TcpSniffer const&)=delete;
         auto operator=(TcpSniffer const&) -> TcpSniffer& = delete;
         auto set_allowed_protocols(std::uint32_t mask) noexcept -> void {
+            auto const prev = allowed_protocols_;
             allowed_protocols_=mask;
             if (status_==TcpStatus::matched && !allows(protocol_)) {
                 status_=TcpStatus::not_recognized;
@@ -113,6 +114,36 @@ export namespace sniff {
             } else if (status_==TcpStatus::need_more && selected_ && candidate_tls_ && !allows(TcpProtocol::tls)) {
                 status_=TcpStatus::not_recognized;
             }
+            if (status_==TcpStatus::not_recognized && used_>0 && ((mask==0 && prev!=0) || (mask & ~prev)!=0)) {
+                status_=TcpStatus::need_more;
+                protocol_=TcpProtocol::unknown;
+                domain_.reset();
+                name_kind_=TcpNameKind::unknown;
+                client_.reset();
+                http_=http::HttpSniffer{};
+                auto const existing=wire();
+                if (selected_ && candidate_tls_) {
+                    if (!allows(TcpProtocol::tls)) {
+                        status_=TcpStatus::not_recognized;
+                    } else {
+                        tls_=TlsSniffer{};
+                        scratch_dyn_.clear();
+                        auto step=tls_.feed_growable(existing,scratch_inline_,scratch_dyn_,max_bytes_);
+                        switch(step.status) {
+                        case TlsStatus::need_more:break;
+                        case TlsStatus::matched:
+                            status_=TcpStatus::matched;protocol_=TcpProtocol::tls;domain_=step.server_name;client_=step.client;
+                            name_kind_=step.ech_offered ? TcpNameKind::tls_outer_ech : domain_ ? TcpNameKind::domain : TcpNameKind::tls_no_sni;break;
+                        case TlsStatus::not_tls:status_=TcpStatus::not_recognized;break;
+                        case TlsStatus::malformed:status_=TcpStatus::malformed;break;
+                        case TlsStatus::too_large:status_=TcpStatus::too_large;break;
+                        case TlsStatus::truncated:status_=TcpStatus::truncated;break;
+                        }
+                    }
+                } else if (selected_) {
+                    classify_non_tls(existing);
+                }
+            }
         }
         [[nodiscard]] auto wire() const noexcept -> std::span<std::uint8_t const> {return {wire_data(),used_};}
         [[nodiscard]] auto remaining() const noexcept -> std::size_t {
@@ -122,6 +153,47 @@ export namespace sniff {
         [[nodiscard]] auto limit() noexcept -> TcpStep {
             if(status_==TcpStatus::need_more && !remaining())status_=TcpStatus::too_large;
             return result(0);
+        }
+        auto classify_non_tls(std::span<std::uint8_t const> bytes) noexcept -> void {
+            bool any_need_more=false;
+            auto bt=allows(TcpProtocol::bittorrent) ? inspect_bittorrent_tcp(bytes) : ExtraSniffStatus::not_recognized;
+            if (bt==ExtraSniffStatus::matched) {
+                status_=TcpStatus::matched;protocol_=TcpProtocol::bittorrent;client_="bittorrent";
+                return;
+            }
+            any_need_more |= (bt==ExtraSniffStatus::need_more);
+            std::string_view text{reinterpret_cast<char const*>(bytes.data()),bytes.size()};
+            std::optional<std::string_view> ssh_client;
+            auto ssh=allows(TcpProtocol::ssh) ? inspect_ssh(text,ssh_client) : TcpStatus::not_recognized;
+            if (ssh==TcpStatus::matched) {
+                status_=TcpStatus::matched;protocol_=TcpProtocol::ssh;client_=ssh_client;
+                return;
+            }
+            if (ssh==TcpStatus::malformed || ssh==TcpStatus::too_large) {
+                status_=ssh;
+                return;
+            }
+            any_need_more |= (ssh==TcpStatus::need_more);
+            auto rdp=allows(TcpProtocol::rdp) ? inspect_rdp_tcp(bytes) : ExtraSniffStatus::not_recognized;
+            if (rdp==ExtraSniffStatus::matched) {
+                status_=TcpStatus::matched;protocol_=TcpProtocol::rdp;
+                return;
+            }
+            any_need_more |= (rdp==ExtraSniffStatus::need_more);
+            auto dns=allows(TcpProtocol::dns) ? inspect_dns_tcp(bytes,scratch_inline_) : TcpDnsResult{};
+            if (dns.status==ExtraSniffStatus::matched) {
+                status_=TcpStatus::matched;protocol_=TcpProtocol::dns;
+                domain_=dns.domain;
+                name_kind_=domain_ ? TcpNameKind::domain : TcpNameKind::unknown;
+                return;
+            }
+            any_need_more |= (dns.status==ExtraSniffStatus::need_more);
+            if (allows(TcpProtocol::http)) {
+                inspect_http(text);
+                if (status_==TcpStatus::not_recognized && any_need_more) status_=TcpStatus::need_more;
+            } else if (!any_need_more) {
+                status_=TcpStatus::not_recognized;
+            }
         }
         [[nodiscard]] auto feed(std::span<std::uint8_t const> input) noexcept -> TcpStep {
             if(status_!=TcpStatus::need_more || input.empty())return result(0);
@@ -146,44 +218,7 @@ export namespace sniff {
                     }
                 }
             } else if(selected_) {
-                auto bytes=wire();
-                bool any_need_more=false;
-                auto bt=allows(TcpProtocol::bittorrent) ? inspect_bittorrent_tcp(bytes) : ExtraSniffStatus::not_recognized;
-                if (bt==ExtraSniffStatus::matched) {
-                    status_=TcpStatus::matched;protocol_=TcpProtocol::bittorrent;client_="bittorrent";
-                } else {
-                    any_need_more |= (bt==ExtraSniffStatus::need_more);
-                    std::string_view text{reinterpret_cast<char const*>(bytes.data()),bytes.size()};
-                    std::optional<std::string_view> ssh_client;
-                    auto ssh=allows(TcpProtocol::ssh) ? inspect_ssh(text,ssh_client) : TcpStatus::not_recognized;
-                    if (ssh==TcpStatus::matched) {
-                        status_=TcpStatus::matched;protocol_=TcpProtocol::ssh;client_=ssh_client;
-                    } else if (ssh==TcpStatus::malformed || ssh==TcpStatus::too_large) {
-                        status_=ssh;
-                    } else {
-                        any_need_more |= (ssh==TcpStatus::need_more);
-                        auto rdp=allows(TcpProtocol::rdp) ? inspect_rdp_tcp(bytes) : ExtraSniffStatus::not_recognized;
-                        if (rdp==ExtraSniffStatus::matched) {
-                            status_=TcpStatus::matched;protocol_=TcpProtocol::rdp;
-                        } else {
-                            any_need_more |= (rdp==ExtraSniffStatus::need_more);
-                            auto dns=allows(TcpProtocol::dns) ? inspect_dns_tcp(bytes,scratch_inline_) : TcpDnsResult{};
-                            if (dns.status==ExtraSniffStatus::matched) {
-                                status_=TcpStatus::matched;protocol_=TcpProtocol::dns;
-                                domain_=dns.domain;
-                                name_kind_=domain_ ? TcpNameKind::domain : TcpNameKind::unknown;
-                            } else {
-                                any_need_more |= (dns.status==ExtraSniffStatus::need_more);
-                                if (allows(TcpProtocol::http)) {
-                                    inspect_http(text);
-                                    if (status_==TcpStatus::not_recognized && any_need_more) status_=TcpStatus::need_more;
-                                } else if (!any_need_more) {
-                                    status_=TcpStatus::not_recognized;
-                                }
-                            }
-                        }
-                    }
-                }
+                classify_non_tls(wire());
             }
             if(status_==TcpStatus::need_more && (size<input.size() || (max_bytes_!=0 && used_==max_bytes_)))status_=TcpStatus::too_large;
             return result(size);

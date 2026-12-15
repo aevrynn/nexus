@@ -38,8 +38,20 @@ namespace provider {
                 auto key = lower_ascii(trim(part.substr(0, eq)));
                 auto val = trim(part.substr(eq + 1));
                 std::uint64_t num = 0;
+                bool ok_num = false;
                 auto [ptr, ec] = std::from_chars(val.data(), val.data() + val.size(), num);
                 if (ec == std::errc{} && ptr == val.data() + val.size()) {
+                    ok_num = true;
+                } else {
+                    double dv = 0.0;
+                    auto [dp, dec] = std::from_chars(val.data(), val.data() + val.size(), dv);
+                    if (dec == std::errc{} && dp == val.data() + val.size() && std::isfinite(dv) && dv >= 0.0 &&
+                        dv < 18446744073709551616.0) {
+                        num = static_cast<std::uint64_t>(dv);
+                        ok_num = true;
+                    }
+                }
+                if (ok_num) {
                     if (key == "upload") { info.upload = num; any = true; }
                     else if (key == "download") { info.download = num; any = true; }
                     else if (key == "total") { info.total = num; any = true; }
@@ -69,7 +81,7 @@ namespace provider {
         else if (scheme == "naive+https" || scheme == "naive+h2") { out.protocol = ProxyProtocol::naive; out.naive_protocol = "h2"; }
         else if (scheme == "naive+quic" || scheme == "naive+h3") { out.protocol = ProxyProtocol::naive; out.naive_protocol = "h3"; }
         else if (scheme == "ssh") { out.protocol = ProxyProtocol::ssh; out.tls_enabled = false; }
-        else if (scheme == "socks5" || scheme == "socks") { out.protocol = ProxyProtocol::socks5; out.tls_enabled = false; }
+        else if (scheme == "socks5" || scheme == "socks5h" || scheme == "socks") { out.protocol = ProxyProtocol::socks5; out.tls_enabled = false; }
         else if (scheme == "https" || scheme == "http") { out.protocol = ProxyProtocol::http_connect; out.tls_enabled = (scheme == "https"); }
         else if (scheme == "wg" || scheme == "wireguard") { out.protocol = ProxyProtocol::wireguard; out.tls_enabled = false; }
         else return std::unexpected("unsupported URI scheme: " + scheme);
@@ -161,7 +173,7 @@ namespace provider {
             if (colon == std::string::npos || colon == 0) return std::unexpected("invalid ss:// method:password");
             out.method = cred->substr(0, colon);
             out.secret = cred->substr(colon + 1);
-            if (is_truthy(qget({"uot"}))) out.uot = true;
+            if (is_truthy(qget({"uot", "udp-over-tcp", "udp_over_tcp"}))) out.uot = true;
             return out;
         }
         if (out.protocol == ProxyProtocol::wireguard) {
@@ -217,6 +229,9 @@ namespace provider {
             out.protocol == ProxyProtocol::socks5 || out.protocol == ProxyProtocol::http_connect ||
             out.protocol == ProxyProtocol::ssh) {
             if (!userinfo.empty()) {
+                if (out.protocol == ProxyProtocol::socks5 && !userinfo.contains(':')) {
+                    if (auto dec = base64_decode(userinfo); dec && dec->contains(':')) userinfo = std::move(*dec);
+                }
                 if (auto colon = userinfo.find(':'); colon != std::string::npos) {
                     out.username = userinfo.substr(0, colon);
                     out.secret = userinfo.substr(colon + 1);
@@ -228,15 +243,28 @@ namespace provider {
             }
         } else {
             if (userinfo.empty()) return std::unexpected("empty credential in " + scheme + " URI");
+            if (out.protocol == ProxyProtocol::anytls) {
+                if (auto colon = userinfo.find(':'); colon != std::string::npos) userinfo = userinfo.substr(colon + 1);
+            }
             out.secret = std::move(userinfo);
         }
 
         out.sni = qget({"sni", "peer"});
         if (out.sni.empty() && out.tls_enabled) out.sni = out.host;
         out.fingerprint = qget({"fp"});
-        constexpr std::array<std::string_view, 8> kPinKeys{
+        if (auto alpn_s = qget({"alpn"}); !alpn_s.empty()) {
+            std::string_view rest_alpn = alpn_s;
+            for (;;) {
+                auto comma = rest_alpn.find(',');
+                auto tok = trim(rest_alpn.substr(0, comma));
+                if (!tok.empty()) out.alpn.emplace_back(tok);
+                if (comma == std::string_view::npos) break;
+                rest_alpn.remove_prefix(comma + 1);
+            }
+        }
+        constexpr std::array<std::string_view, 9> kPinKeys{
             "host-key-sha256", "host_key_sha256", "certificate-sha256", "certificate_sha256",
-            "certificate-public-key-sha256", "certificate_public_key_sha256", "pinsha256", "pcs"
+            "certificate-public-key-sha256", "certificate_public_key_sha256", "pinsha256", "pcs", "hpkp"
         };
         for (auto const& [k, v] : query) {
             if (v.empty() || !std::ranges::contains(kPinKeys, std::string_view(k))) continue;
@@ -269,6 +297,12 @@ namespace provider {
         out.path = qget({"path", "servicename", "service-name"});
         out.service_name = qget({"servicename", "service-name"});
         out.host_header = qget({"host", "authority"});
+        if (auto ed = qget({"ed"}); !ed.empty()) {
+            std::uint32_t v = 0;
+            auto [e, ec] = std::from_chars(ed.data(), ed.data() + ed.size(), v);
+            if (ec == std::errc{} && e == ed.data() + ed.size()) out.ws_max_early_data = v;
+        }
+        if (auto eh = qget({"eh"}); !eh.empty()) out.ws_early_data_header_name = std::move(eh);
         out.xhttp_mode = qget({"mode"});
         out.obfs = qget({"obfs"});
         out.obfs_password = qget({"obfs-password"});
@@ -286,8 +320,21 @@ namespace provider {
                 if (auto v = parse_u32(hi); v > 0)
                     out.hy2_hop_interval_ms = static_cast<std::uint32_t>(std::min<std::uint64_t>(std::uint64_t(v) * 1000ull, 86400000ull));
             }
-            out.hy2_up_mbps = parse_u32(qget({"upmbps", "up"}));
-            out.hy2_down_mbps = parse_u32(qget({"downmbps", "down"}));
+            auto parse_bw = [](std::string_view s) -> std::uint32_t {
+                s = trim(s);
+                std::size_t n_end = 0;
+                while (n_end < s.size() && ((s[n_end] >= '0' && s[n_end] <= '9') || s[n_end] == '.')) ++n_end;
+                if (n_end == 0) return 0;
+                double v = 0.0;
+                auto [e, ec] = std::from_chars(s.data(), s.data() + n_end, v);
+                if (ec != std::errc{} || e != s.data() + n_end || !(v > 0.0)) return 0;
+                auto unit = lower_ascii(trim(s.substr(n_end)));
+                if (unit.starts_with("g")) v *= 1000.0;
+                else if (unit.starts_with("k")) v = std::max(1.0, v / 1000.0);
+                return static_cast<std::uint32_t>(std::min(v, 1000000.0));
+            };
+            out.hy2_up_mbps = parse_bw(qget({"upmbps", "up"}));
+            out.hy2_down_mbps = parse_bw(qget({"downmbps", "down"}));
         }
         out.congestion_control = qget({"congestion_control", "cc"});
         out.udp_relay_mode = qget({"udp_relay_mode"});

@@ -113,7 +113,7 @@ namespace config {
         return normalize_groups(document, false, nullptr);
     }
 
-    auto parse_probe_status_item(g::KdlValue const& value) -> std::expected<OutboundStatusRange, std::string> {
+    auto parse_probe_status_items(g::KdlValue const& value, std::vector<OutboundStatusRange>& out) -> std::expected<void, std::string> {
         if (value.tag) return error("invalid outbound probe-expected-status");
         auto parse_code = [](std::string_view text) -> std::optional<std::uint16_t> {
             std::uint16_t code = 0;
@@ -124,24 +124,45 @@ namespace config {
         if (auto n = std::get_if<std::uint64_t>(&value.data)) {
             if (*n < 100 || *n > 599) return error("outbound probe-expected-status must be 100..599");
             auto c = static_cast<std::uint16_t>(*n);
-            return OutboundStatusRange{c, c};
+            out.push_back(OutboundStatusRange{c, c});
+            return {};
         }
         if (auto n = std::get_if<std::int64_t>(&value.data)) {
             if (*n < 100 || *n > 599) return error("outbound probe-expected-status must be 100..599");
             auto c = static_cast<std::uint16_t>(*n);
-            return OutboundStatusRange{c, c};
+            out.push_back(OutboundStatusRange{c, c});
+            return {};
         }
         if (auto s = std::get_if<std::string>(&value.data)) {
             auto sv = std::string_view(*s);
-            if (auto sep = sv.find(".."); sep != sv.npos) {
-                auto lo = parse_code(sv.substr(0, sep));
-                auto hi = parse_code(sv.substr(sep + 2));
-                if (!lo || !hi || *lo > *hi) return error("invalid outbound probe-expected-status range");
-                return OutboundStatusRange{*lo, *hi};
+            if (sv.empty()) return error("invalid outbound probe-expected-status value");
+            std::size_t pos = 0;
+            while (pos < sv.size()) {
+                auto next = sv.find_first_of("/,", pos);
+                auto tok = next == sv.npos ? sv.substr(pos) : sv.substr(pos, next - pos);
+                while (!tok.empty() && tok.front() == ' ') tok.remove_prefix(1);
+                while (!tok.empty() && tok.back() == ' ') tok.remove_suffix(1);
+                if (tok == "*") {
+                    out.push_back(OutboundStatusRange{100, 599});
+                } else if (auto sep = tok.find(".."); sep != tok.npos) {
+                    auto lo = parse_code(tok.substr(0, sep));
+                    auto hi = parse_code(tok.substr(sep + 2));
+                    if (!lo || !hi || *lo > *hi) return error("invalid outbound probe-expected-status range");
+                    out.push_back(OutboundStatusRange{*lo, *hi});
+                } else if (auto sep = tok.find('-'); sep != tok.npos) {
+                    auto lo = parse_code(tok.substr(0, sep));
+                    auto hi = parse_code(tok.substr(sep + 1));
+                    if (!lo || !hi || *lo > *hi) return error("invalid outbound probe-expected-status range");
+                    out.push_back(OutboundStatusRange{*lo, *hi});
+                } else {
+                    auto single = parse_code(tok);
+                    if (!single) return error("invalid outbound probe-expected-status value");
+                    out.push_back(OutboundStatusRange{*single, *single});
+                }
+                if (next == sv.npos) break;
+                pos = next + 1;
             }
-            auto single = parse_code(sv);
-            if (!single) return error("invalid outbound probe-expected-status value");
-            return OutboundStatusRange{*single, *single};
+            return {};
         }
         return error("invalid outbound probe-expected-status type");
     }
@@ -194,9 +215,8 @@ namespace config {
                     child.arguments.empty() || child.arguments.size() > 512)
                     return error("invalid outbound probe-expected-status");
                 for (auto const& arg : child.arguments) {
-                    auto parsed = parse_probe_status_item(arg);
-                    if (!parsed) return std::unexpected(parsed.error());
-                    result.probe.expected_status.push_back(*parsed);
+                    if (auto ok = parse_probe_status_items(arg, result.probe.expected_status); !ok)
+                        return std::unexpected(ok.error());
                 }
                 status_seen = true;
             } else if (can_probe && child.name == "probe-ca-file" && result.probe.ca_file.empty()) {

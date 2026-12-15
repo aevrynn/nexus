@@ -189,7 +189,8 @@ namespace relay {
                 } else co_return std::nullopt;
                 if (session.closed || Clock::now() >= deadline) co_return std::nullopt;
             }
-            if (override_with_sniff && input.sniffed_domain && !ov_addr) domain = input.sniffed_domain;
+            if (override_with_sniff && input.sniffed_domain && !ov_addr && input.protocol != rules::Protocol::dns)
+                domain = input.sniffed_domain;
             if (auto ov = session.mode_override_outbound(domain.value_or(input.ip.value_or("")), true)) {
                 selected = *ov; route_rule.reset();
             } else if (session.route_snapshot)

@@ -30,15 +30,21 @@ namespace rules {
         auto unwrap_yaml_payload_line(std::string_view raw, bool& seen_payload) -> std::optional<std::string_view> {
             auto line = trim_ws(raw);
             if (line.empty() || line.starts_with('#') || line.starts_with("//") || line == "---") return std::nullopt;
-            if (!seen_payload && (line == "payload:" || line.starts_with("payload:"))) {
+            if (!seen_payload && (line == "payload:" || line.starts_with("payload:") ||
+                                  line == "rules:" || line.starts_with("rules:"))) {
                 seen_payload = true;
                 return std::nullopt;
             }
             if (line.starts_with("- ")) line.remove_prefix(2);
             else if (line == "-") return std::nullopt;
+            line = trim_ws(line);
+            if (!line.empty() && (line.front() == '\'' || line.front() == '"')) {
+                auto const q = line.front();
+                if (auto close = line.find(q, 1); close != std::string_view::npos) line = line.substr(0, close + 1);
+            } else if (auto hash = line.find(" #"); hash != std::string_view::npos) {
+                line = trim_ws(line.substr(0, hash));
+            }
             line = strip_quotes(line);
-            // Remove trailing inline comment when unquoted
-            if (auto hash = line.find(" #"); hash != std::string_view::npos) line = trim_ws(line.substr(0, hash));
             if (line.empty() || line.starts_with('#')) return std::nullopt;
             return line;
         }
@@ -139,10 +145,21 @@ namespace rules {
             }
             auto kind = trim_ws(s.substr(0, c1));
             auto rest = s.substr(c1 + 1);
-            auto c2 = rest.find(',');
-            auto val = trim_ws(c2 == std::string_view::npos ? rest : rest.substr(0, c2));
             std::string up;
             for (char ch : kind) up.push_back(ch >= 'a' && ch <= 'z' ? static_cast<char>(ch - ('a' - 'A')) : ch);
+            auto const is_regex = (up == "DOMAIN-REGEX" || up == "PROCESS-PATH-REGEX");
+            std::string_view val;
+            if (is_regex) {
+                auto trimmed = trim_ws(rest);
+                if (auto last_c = trimmed.rfind(','); last_c != std::string_view::npos) {
+                    auto tail = lower_copy(trim_ws(trimmed.substr(last_c + 1)));
+                    if (tail == "no-resolve") trimmed = trim_ws(trimmed.substr(0, last_c));
+                }
+                val = trimmed;
+            } else {
+                auto c2 = rest.find(',');
+                val = trim_ws(c2 == std::string_view::npos ? rest : rest.substr(0, c2));
+            }
             auto map_port = [&](std::string_view base, std::string_view range) -> std::string_view {
                 return val.contains('-') ? range : base;
             };

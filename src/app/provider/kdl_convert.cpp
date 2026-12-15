@@ -343,7 +343,7 @@ namespace provider {
                     if (m.empty() || m == g.name) continue;
                     if (!std::ranges::contains(rg.members, m)) rg.members.push_back(std::move(m));
                 }
-                if (rg.members.empty() && g.use_providers.empty())
+                if (rg.members.empty() && g.use_providers.empty() && !g.has_filter)
                     for (auto const& [t, _] : emitted) rg.members.push_back(t);
                 if (rg.members.empty() && g.use_providers.empty()) {
                     rg.alive = false; declared_groups.erase(g.name); changed = true;
@@ -370,9 +370,11 @@ namespace provider {
                 go << '\n';
             }
             for (auto const& u : g.use_providers) go << "    use " << kdl_escape(u) << '\n';
-            if (g.type == "url-test" || g.type == "fallback") {
-                go << "    probe-url " << kdl_escape(g.probe_url) << '\n';
+            if (g.type == "url-test" || g.type == "fallback" || g.type == "load-balance") {
+                if (!g.probe_url.empty()) go << "    probe-url " << kdl_escape(g.probe_url) << '\n';
                 go << "    probe-interval-ms " << g.interval_ms << '\n';
+                if (g.has_timeout) go << "    probe-timeout-ms " << g.timeout_ms << '\n';
+                if (!g.expected_status.empty()) go << "    probe-expected-status " << kdl_escape(g.expected_status) << '\n';
                 if (g.type == "url-test") go << "    tolerance-ms " << g.tolerance_ms << '\n';
             }
             go << "  }\n";

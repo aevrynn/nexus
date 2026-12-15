@@ -360,7 +360,9 @@ namespace relay {
                             } else { valid = false; break; }
                             if (session.closed || resolution.canceled || Clock::now() >= resolution.deadline) { valid = false; break; }
                         }
-                        if (override_with_sniff && input.sniffed_domain) domain = input.sniffed_domain;
+                        auto const ov_addr = session.route_override_addr();
+                        if (override_with_sniff && input.sniffed_domain && !ov_addr && input.protocol != rules::Protocol::dns)
+                            domain = input.sniffed_domain;
                         if (valid) {
                             auto host = domain.value_or(input.ip.value_or(""));
                             if (auto ov = session.mode_override_outbound(host, true)) {
