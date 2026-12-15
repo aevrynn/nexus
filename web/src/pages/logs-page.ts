@@ -108,7 +108,6 @@ export class NexusLogsPage extends LitElement {
         }
       }),
       appStore.subscribe(() => this.syncTransport(), 'transport-change'),
-      appStore.subscribe(() => this.requestUpdate(), 'change'),
       appStore.subscribe(() => void this.reloadStream(), 'refresh'),
       onLocaleChange(() => this.requestUpdate()),
     );
@@ -142,29 +141,17 @@ export class NexusLogsPage extends LitElement {
   }
 
   private syncTransport(): void {
-    if (!appStore.shouldUseSseFallback) {
-      this.stopStream();
-      return;
-    }
-    if (!this.stream && this.isConnected) {
-      this.startFallbackSse(this.reloadToken);
-    }
+    if (!appStore.shouldUseSseFallback) { this.stopStream(); return; }
+    if (!this.stream && this.isConnected) this.startFallbackSse(this.reloadToken);
   }
 
   private startFallbackSse(token: number): void {
     this.stopStream();
     this.stream = createLogsStream(
       () => this.getFilterParams(),
-      (entry) => {
-        if (!this.paused && token === this.reloadToken) this.appendEntry(entry);
-      },
-      (resp) => {
-        if (!this.paused && token === this.reloadToken) {
-          this.applySnapshot(resp.entries ?? [], resp.latest_seq ?? 0);
-        }
-      },
-      () => {},
-      () => {},
+      (entry) => { if (!this.paused && token === this.reloadToken) this.appendEntry(entry); },
+      (resp) => { if (!this.paused && token === this.reloadToken) this.applySnapshot(resp.entries ?? [], resp.latest_seq ?? 0); },
+      () => {}, () => {},
     );
     this.stream.start();
   }
@@ -196,16 +183,17 @@ export class NexusLogsPage extends LitElement {
     this.syncTransport();
   }
 
-  private pruneSeenSeq(kept: LogEntry[]): void {
-    if (this.seenSeq.size <= MAX_ENTRIES) return;
-    this.seenSeq = new Set(kept.map((e) => e.seq));
+  private pruneSeenSeq(kept: LogEntry[], extra: LogEntry[] = []): void {
+    if (this.seenSeq.size <= MAX_ENTRIES + extra.length) return;
+    const next = new Set<number>();
+    for (const e of kept) next.add(e.seq);
+    for (const e of extra) next.add(e.seq);
+    this.seenSeq = next;
   }
 
   private replaceSnapshot(items: LogEntry[], latest: number): void {
     let maxSeq = latest;
-    for (const item of items) {
-      if (item.seq > maxSeq) maxSeq = item.seq;
-    }
+    for (const item of items) if (item.seq > maxSeq) maxSeq = item.seq;
     const kept = mergeLogEntries([], items, MAX_ENTRIES);
     this.pendingEntries = [];
     this.pendingCount = 0;
@@ -228,6 +216,7 @@ export class NexusLogsPage extends LitElement {
     if (!this.autoScroll) {
       this.pendingEntries = mergeLogEntries(this.pendingEntries, fresh, MAX_ENTRIES);
       this.pendingCount = this.pendingEntries.length;
+      this.pruneSeenSeq(this.entries, this.pendingEntries);
       return;
     }
     const kept = mergeLogEntries(this.entries, fresh, MAX_ENTRIES);
@@ -236,18 +225,27 @@ export class NexusLogsPage extends LitElement {
     this.scrollToBottom();
   }
 
+  private appendFast(list: LogEntry[], entry: LogEntry): LogEntry[] {
+    if (list.length === 0 || entry.seq > list[list.length - 1].seq) {
+      return list.length >= MAX_ENTRIES ? [...list.slice(list.length - MAX_ENTRIES + 1), entry] : [...list, entry];
+    }
+    return mergeLogEntries(list, [entry], MAX_ENTRIES);
+  }
+
   private appendEntry(entry: LogEntry): void {
     if (this.seenSeq.has(entry.seq)) return;
     this.seenSeq.add(entry.seq);
     if (entry.seq > this.latestSeq) this.latestSeq = entry.seq;
     if (!this.autoScroll) {
-      this.pendingEntries = mergeLogEntries(this.pendingEntries, [entry], MAX_ENTRIES);
+      this.pendingEntries = this.appendFast(this.pendingEntries, entry);
       this.pendingCount = this.pendingEntries.length;
+      this.pruneSeenSeq(this.entries, this.pendingEntries);
       return;
     }
-    const kept = mergeLogEntries(this.entries, [entry], MAX_ENTRIES);
-    this.pruneSeenSeq(kept);
-    this.entries = kept;
+    const next = this.appendFast(this.entries, entry);
+    if (this.entries.length >= MAX_ENTRIES && next[next.length - 1] === entry) this.seenSeq.delete(this.entries[0].seq);
+    else this.pruneSeenSeq(next);
+    this.entries = next;
     this.scrollToBottom();
   }
 

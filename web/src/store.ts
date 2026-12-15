@@ -347,7 +347,7 @@ export class AppStore extends EventTarget {
   }
 
   private activateSseFallback(): void {
-    if (!this.started || this.authRequired) return;
+    if (!this.started || this.authRequired || this.hiddenPaused) return;
     this.streamTransport = 'sse';
     if (!this.sseFallback) {
       this.sseFallback = createStatusStream(

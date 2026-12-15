@@ -133,7 +133,16 @@ def main() -> int:
             print("FAIL: embedded_assets file list is out of sync with web/dist", file=sys.stderr)
             return 1
         for name, expected in asset_files.items():
-            if (assets_dir / name).read_bytes() != expected:
+            disk = (assets_dir / name).read_bytes()
+            if name.endswith(".gz"):
+                try:
+                    if gzip.decompress(disk) != gzip.decompress(expected):
+                        print(f"FAIL: embedded_assets/{name} decompressed content mismatch", file=sys.stderr)
+                        return 1
+                except OSError as exc:
+                    print(f"FAIL: embedded_assets/{name} invalid gzip: {exc}", file=sys.stderr)
+                    return 1
+            elif disk != expected:
                 print(f"FAIL: embedded_assets/{name} content mismatch", file=sys.stderr)
                 return 1
         print(f"OK: {len(entries)} embedded dashboard assets are in sync")
