@@ -246,13 +246,20 @@ namespace relay {
             if (!admitted) { co_await naive_in_detail::send_h3_status(h, "403", {}, until); co_return; }
             child.begin_traffic(TrafficProtocol::http3_connect, dst->port);
             auto const& policy = bundle.parent.route_snapshot ? bundle.parent.route_snapshot->matcher : server_.routing_policy();
-            auto code = co_await naive_in_detail::dial_naive_target(child, context_, policy, *dst, h);
-            if (code != 0 || child.closed) {
-                co_await naive_in_detail::send_h3_status(h, code == 2 ? "403" : "502", {}, until);
-                co_return;
+            if (child.ordered_tcp) {
+                std::array<nghttp3::nghttp3_nv, 1> ok_hdrs{naive::h3_nv(":status", "200")};
+                if (!h.respond(ok_hdrs, true)) co_return;
+                auto code = co_await naive_in_detail::dial_naive_target(child, context_, policy, *dst, h);
+                if (code != 0 || child.closed) co_return;
+            } else {
+                auto code = co_await naive_in_detail::dial_naive_target(child, context_, policy, *dst, h);
+                if (code != 0 || child.closed) {
+                    co_await naive_in_detail::send_h3_status(h, code == 2 ? "403" : "502", {}, until);
+                    co_return;
+                }
+                std::array<nghttp3::nghttp3_nv, 1> ok_hdrs{naive::h3_nv(":status", "200")};
+                if (!h.respond(ok_hdrs, true)) co_return;
             }
-            std::array<nghttp3::nghttp3_nv, 1> ok_hdrs{naive::h3_nv(":status", "200")};
-            if (!h.respond(ok_hdrs, true)) co_return;
             child.relaying = true;
             child.touched = bundle.parent.touched = Clock::now();
             std::stop_callback sc(bundle.parent.stop.get_token(), [&]() noexcept { child.close(); });

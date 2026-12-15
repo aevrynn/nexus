@@ -41,6 +41,15 @@ namespace relay {
     }
     auto Server::set_detour_target(Server* target) noexcept -> void {
         if (target && target != this) {
+            // Walk detour chain to prevent multi-hop cycles.
+            Server const* cur = target;
+            for (std::size_t hops = 0; cur && hops < 64; ++hops) {
+                if (cur == this) { detour_target.reset(); detour_enabled = false; return; }
+                auto h = cur->detour_target.lock();
+                if (!h) break;
+                std::lock_guard lk(h->mu);
+                cur = h->server;
+            }
             try { detour_target = target->ensure_detour_handle(); detour_enabled = true; }
             catch (...) { detour_target.reset(); detour_enabled = false; }
         } else { detour_target.reset(); detour_enabled = false; }
@@ -232,9 +241,13 @@ namespace relay {
             if (fixed_tcp_target && fixed_tcp_target->port==endpoint.port()) {
                 auto const& target=*fixed_tcp_target;
                 auto bytes=std::span(target.address).first(target.address_length);
-                auto same_address=endpoint.is_v6() ?
-                    target.address_type==4 && std::ranges::equal(bytes,endpoint.address().to_v6().to_bytes()) :
-                    target.address_type==1 && std::ranges::equal(bytes,endpoint.address().to_v4().to_bytes());
+                auto same_address = endpoint.is_v6()
+                    ? (target.address_type == 4 && (endpoint.address().is_unspecified()
+                        ? (std::ranges::all_of(bytes.first(15), [](auto b) { return b == 0; }) && bytes[15] == 1)
+                        : std::ranges::equal(bytes, endpoint.address().to_v6().to_bytes())))
+                    : (target.address_type == 1 && (endpoint.address().is_unspecified()
+                        ? (bytes[0] == 127)
+                        : std::ranges::equal(bytes, endpoint.address().to_v4().to_bytes())));
                 if (same_address) return std::unexpected(std::make_error_code(std::errc::invalid_argument));
             }
         }
@@ -377,7 +390,10 @@ namespace relay {
             return std::unexpected(std::make_error_code(std::errc::invalid_argument));
         drain_requested.store(false,std::memory_order_relaxed); drain_complete.store(false,std::memory_order_relaxed);
         if(auto prepared=prepare_routing(count);!prepared)return std::unexpected(prepared.error());
-        if (inbound==Inbound::fixed_udp) return start_fixed_udp(endpoint);
+        if (inbound==Inbound::fixed_udp) {
+            if (count!=1) return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+            return start_fixed_udp(endpoint);
+        }
 #ifdef NEXUS_ENABLE_XHTTP_VLESS
         if (xhttp_listener && xhttp3_inbound) return start_xhttp3(endpoint);
 #endif

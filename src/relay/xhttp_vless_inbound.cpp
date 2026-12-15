@@ -113,7 +113,7 @@ namespace relay {
                     }
                     ++active_children;
                     try {
-                        capy::run_async(context.get_executor(),
+                        capy::run_async(context.get_executor(), session.stop.get_token(),
                             [on_child_done]() noexcept {on_child_done();},
                             [on_child_done](std::exception_ptr) noexcept {on_child_done();})(
                             run_h2_request(session,context,policy,profile,driver,slots,*accepted));

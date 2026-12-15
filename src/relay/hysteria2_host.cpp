@@ -163,7 +163,8 @@ auto Hysteria2Host::start(corosio::endpoint local,unsigned count) -> std::expect
     return bound;
 }
 auto Hysteria2Host::queue_outbound_probe(std::shared_ptr<OutboundProbe> probe) -> bool {
-    if(workers_.empty()) return false;
+    std::lock_guard lock(probe_mu_);
+    if(stop_.load(std::memory_order_acquire) || workers_.empty()) return false;
     auto& worker=*workers_.front();
     if(!worker.routing.queue_outbound_probe(std::move(probe))) return false;
     worker.probe_pending.store(true,std::memory_order_release);
@@ -175,6 +176,8 @@ auto Hysteria2Host::stop() noexcept -> void {
     for(auto& worker:workers_)worker->post_wake();
     for(auto& thread:threads_)if(thread.joinable())thread.join();
     for(std::size_t i=threads_.size();i<workers_.size();++i)loop(*workers_[i]);
-    threads_.clear();workers_.clear();parent_.stop();
+    threads_.clear();
+    { std::lock_guard lock(probe_mu_); workers_.clear(); }
+    parent_.stop();
 }
 }

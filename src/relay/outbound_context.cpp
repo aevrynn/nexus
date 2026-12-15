@@ -302,11 +302,16 @@ namespace relay {
                 auto const& factory=factories[idx];
                 if (!factory.start_context) continue;
                 TunnelFactory const* detour=factory.detour ? &factories[*factory.detour] : nullptr;
-                if (!factory.start_context(environment,detour,factory.detour_direct)) return false;
+                if (!factory.start_context(environment,detour,factory.detour_direct)) {
+                    stop_outbound_contexts();
+                    std::erase(reg.entries, lease);
+                    active_shared_lease.reset(); outbound_contexts_started=false;
+                    return false;
+                }
             }
             return true;
         }
-        if (!compute_order(outbound_context_order)) return false;
+        if (!compute_order(outbound_context_order)) { outbound_contexts_started=false; return false; }
         OutboundContext environment{context,dns.get(),local_dns.get(),&factories,&direct_tcp_options,this};
         for(auto idx : outbound_context_order) {
             environment.factory_index=idx;
@@ -314,7 +319,11 @@ namespace relay {
             if (!factory.start_context) continue;
             TunnelFactory const* detour=nullptr;
             if(factory.detour)detour=&factories[*factory.detour];
-            if (!factory.start_context(environment,detour,factory.detour_direct)) return false;
+            if (!factory.start_context(environment,detour,factory.detour_direct)) {
+                stop_outbound_contexts();
+                outbound_contexts_started=false;
+                return false;
+            }
         }
         return true;
     }

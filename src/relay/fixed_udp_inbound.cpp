@@ -157,7 +157,7 @@ namespace relay {
             auto proto = detect_udp_protocol(payload);
             if (flow.session.ordered_tcp && flow.session.ordered_tcp->udp) {
                 auto const& ord = *flow.session.ordered_tcp;
-                rules::ProgramInput input{.port = target_port_, .network = rules::Network::udp, .protocol = proto, .source_port = flow.client.port(), .route_mode = flow.session.active_route_mode()};
+                rules::ProgramInput input{.port = target_port_, .network = rules::Network::udp, .source_port = flow.client.port(), .protocol = proto, .route_mode = flow.session.active_route_mode()};
                 if (target_addr_.family == net::ProxyAddressFamily::domain) input.explicit_domain = target_host_; else input.ip = target_host_;
                 if (flow.session.inbound) input.inbound = *flow.session.inbound;
                 auto src_str = flow.client.address().to_string(); input.source_ip = src_str;
@@ -390,6 +390,7 @@ namespace relay {
             try { if (!spawn([&] { return recv_loop(); })) { stop(); return std::unexpected(std::make_error_code(std::errc::not_enough_memory)); } } catch (...) { stop(); throw; }
             return bound;
         }
+        [[nodiscard]] auto target_addr() const noexcept -> net::ProxyAddress const& { return target_addr_; }
         auto poll(Clock::time_point now) -> void { for (auto& [k, f] : flows_) if (f->active && now - f->last_active >= f->idle_timeout) f->cancel(); }
         auto drain() noexcept -> void { draining_ = true; tx_down_ev_.set(); if (!down_writer_active_ || (flows_.empty() && tx_down_.empty())) socket_.close(); }
         auto stop() noexcept -> void { stopping_ = true; draining_ = true; tx_down_.clear(); tx_down_ev_.set(); socket_.close(); for (auto& [k, f] : flows_) f->cancel(); sync_active_flag(); }
@@ -420,6 +421,18 @@ namespace relay {
         try {
             auto bound = fixed_udp_inbound->start(ep, accept_task_active, listen_options);
             if (!bound) { stop(); return std::unexpected(bound.error()); }
+            auto const& pa = fixed_udp_inbound->target_addr();
+            if (pa.port == *bound && pa.family != net::ProxyAddressFamily::domain) {
+                bool const v4 = pa.family == net::ProxyAddressFamily::ipv4;
+                bool const same_ip = v4
+                    ? (!ep.is_v6() && (ep.address().is_unspecified()
+                        ? (pa.bytes[0] == 127)
+                        : std::ranges::equal(std::span(pa.bytes).first(4), ep.address().to_v4().to_bytes())))
+                    : (ep.is_v6() && (ep.address().is_unspecified()
+                        ? (std::ranges::all_of(std::span(pa.bytes).first(15), [](auto b) { return b == 0; }) && pa.bytes[15] == 1)
+                        : std::ranges::equal(std::span(pa.bytes).first(16), ep.address().to_v6().to_bytes())));
+                if (same_ip) { stop(); return std::unexpected(std::make_error_code(std::errc::invalid_argument)); }
+            }
             bound_listener = io::endpoint(ep.address(), *bound); inbound_type = Inbound::fixed_udp;
             running = true; accepting = true; return *bound;
         } catch (...) { stop(); throw; }

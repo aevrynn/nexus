@@ -18,6 +18,7 @@ import platform.udp_batch;
 import socks5;
 import rules;
 import net.udp_route;
+import net.udp_connect;
 import net.udp_authorization;
 import capy;
 import corosio;
@@ -90,18 +91,14 @@ export namespace relay::tuic_detail {
             auto reserve(bool up, std::size_t size, Clock::time_point now) const -> std::optional<PrincipalBytes::Reservation> {
                 return principal ? principal->bytes().reserve_datagram(up, size, now) : std::optional<PrincipalBytes::Reservation>(std::in_place);
             }
-            auto ensure_socket(corosio::io_context& ctx, std::size_t fam) noexcept -> corosio::udp_socket* {
+            auto ensure_socket(corosio::io_context& ctx, std::size_t fam, net::UdpEndpoint const& dst,
+                platform::SocketBinding const* binding) noexcept -> corosio::udp_socket* {
                 if (closed) return nullptr;
                 auto& slot = sockets[fam];
                 if (slot) return &*slot;
                 try {
                     slot.emplace(ctx);
-                    if (slot->open(fam == 0 ? corosio::family::v4 : corosio::family::v6)) { slot.reset(); return nullptr; }
-                    platform::tune_udp_buffers_native(platform::to_socket_handle(slot->native_handle()));
-                    if (fam == 1 && slot->set_option(corosio::socket_option::v6_only(true))) { slot.reset(); return nullptr; }
-                    auto local = fam == 0 ? corosio::endpoint(corosio::ipv4_address::any(), 0)
-                                          : corosio::endpoint(corosio::ipv6_address::any(), 0);
-                    if (slot->bind(local)) { slot.reset(); return nullptr; }
+                    if (net::prepare_udp_socket(*slot, udp_to_corosio(dst), binding)) { slot.reset(); return nullptr; }
                     return &*slot;
                 } catch (...) { slot.reset(); return nullptr; }
             }
@@ -206,7 +203,9 @@ export namespace relay::tuic_detail {
                 }
                 auto& entry = *entry_raw;
                 std::size_t const fam = dst.family == 4 ? 0u : 1u;
-                auto* sock = entry.ensure_socket(routing.executor_context(), fam); if (!sock) return;
+                auto const& direct_opts = routing.direct_socket_options();
+                auto const* binding = direct_opts.configured() ? &direct_opts.binding : nullptr;
+                auto* sock = entry.ensure_socket(routing.executor_context(), fam, dst, binding); if (!sock) return;
                 if (platform::has_nonblock_udp_sendto()) {
                     auto credit = entry.reserve(true, pkt.payload.size(), now); if (!credit) return;
                     auto authorization = entry.sources.begin(dst); if (!authorization) return;

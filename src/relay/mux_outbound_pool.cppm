@@ -14,6 +14,10 @@ import :relay_pool;
 import :session_interface;
 import :internal_decls;
 
+namespace relay {
+    [[nodiscard]] auto network_change_reap_active() noexcept -> bool;
+}
+
 namespace relay::mux_pool_detail {
     struct LowerAdapter {
         pro::proxy<TunnelFacade> lower;
@@ -137,9 +141,11 @@ namespace relay::mux_pool_detail {
         ~Worker() { stop(); }
 
         auto reap(Clock::time_point now) noexcept -> void {
+            bool const force = (now == Clock::time_point::max()) || network_change_reap_active();
             for (auto& c : carriers) {
                 if (!c || c->starting || !c->running || !c->usable()) continue;
                 if (c->proto.active_streams() > 0) c->idle_since = {};
+                else if (force) c->cancel();
                 else if (c->idle_since == Clock::time_point{}) c->idle_since = now;
                 else if (now - c->idle_since >= std::chrono::seconds(120)) c->cancel();
             }

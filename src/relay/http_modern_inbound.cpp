@@ -68,16 +68,25 @@ namespace relay::http_modern_detail {
                 : child.admit_principal_child(parent);
             if (!admitted) { co_await fail_status("403"); co_return; }
             child.begin_traffic(is_connect ? TrafficProtocol::http_connect : TrafficProtocol::http_forward, dst->port);
-            auto code = co_await naive_in_detail::dial_naive_target(child, context, policy, *dst, stream);
-            if (code != 0 || child.closed) { co_await fail_status(code == 2 ? "403" : "502"); co_return; }
             if (!is_connect) {
+                auto code = co_await dial_destination(child, context, policy, *dst, until);
+                if (code != 0 || child.closed) { co_await fail_status(code == 2 ? "403" : "502"); co_return; }
                 child.relaying = true;
                 std::stop_callback sc(parent.stop.get_token(), [&]() noexcept { child.close(); stream.cancel(); });
                 co_await forward_h2_request(child, stream, info->headers, method, authority, path, until);
                 co_return;
             }
-            std::array<http2::FieldView, 1> ok{http2::FieldView{":status", "200"}};
-            if (!stream.respond(ok, false)) co_return;
+            if (child.ordered_tcp) {
+                std::array<http2::FieldView, 1> ok{http2::FieldView{":status", "200"}};
+                if (!stream.respond(ok, false)) co_return;
+                auto code = co_await naive_in_detail::dial_naive_target(child, context, policy, *dst, stream);
+                if (code != 0 || child.closed) co_return;
+            } else {
+                auto code = co_await naive_in_detail::dial_naive_target(child, context, policy, *dst, stream);
+                if (code != 0 || child.closed) { co_await fail_status(code == 2 ? "403" : "502"); co_return; }
+                std::array<http2::FieldView, 1> ok{http2::FieldView{":status", "200"}};
+                if (!stream.respond(ok, false)) co_return;
+            }
             co_await naive_in_detail::relay_h2_connect_stream(parent, child, stream);
         }
     }

@@ -66,7 +66,7 @@ namespace relay {
     Server::Server(io::io_context& external_context) : owned_context(std::nullopt), context(external_context), shared_context(true), listener(std::in_place, external_context) {}
     Server::~Server() {
         publish_detour(false); detour_target.reset(); detour_enabled = false;
-        if(!listener || worker_stopped) {
+        if (worker_stopped || (!listener && !running && !outbound_contexts_started && !context_registered)) {
             if (parent_traffic) { if (traffic) parent_traffic->detach_child(traffic.get()); parent_traffic.reset(); }
             return;
         }

@@ -259,14 +259,6 @@ namespace relay {
         };
     }
 
-    auto make_vless_enc_layer_factory(vless::detail::ClientProfile&& profile, std::uint32_t timeout_ms) -> TunnelLayerFactory {
-        auto shared = std::make_unique<OwnedEncProfile>(std::move(profile), std::nullopt, timeout_ms);
-        return TunnelLayerFactory{[profile = std::move(shared)](Session& session, pro::proxy<TunnelFacade>&& lower) {
-            if (!lower) return pro::proxy<TunnelFacade>{};
-            return pro::make_proxy<TunnelFacade, VlessEncTunnel>(session, std::move(lower), profile->value);
-        }};
-    }
-
     auto make_vless_enc_factory(vless::detail::ClientProfile&& profile, std::optional<std::size_t> bootstrap, std::uint32_t timeout_ms,
                                 TcpSocketOptions const& tcp_options, bool fast_open, bool packetaddr, bool fixed_udp,
                                 quic_ech::Profile&& ech_profile) -> TunnelFactory {

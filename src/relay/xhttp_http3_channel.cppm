@@ -67,7 +67,9 @@ namespace relay::vless_xhttp {
             for (;;) {
                 auto* stream = state(id);
                 if (!stream || stream->failed || stream->retired || bundle_.hooks.dead) co_return false;
-                if (stream->complete && stream->status_code != 200) co_return false;
+                if constexpr (!std::remove_cvref_t<decltype(bundle_.hooks)>::is_server) {
+                    if (stream->complete && stream->status_code != 200) co_return false;
+                }
                 if (fin ? stream->fin_written : stream->output.empty()) co_return true;
                 if (!co_await wait(until)) co_return false;
             }

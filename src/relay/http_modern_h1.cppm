@@ -312,12 +312,18 @@ namespace relay::http_modern_detail {
             session.begin_traffic(TrafficProtocol::http_connect, dst.port);
             std::string tail = buf.substr(parsed.consumed);
             H1StreamIncoming incoming{tls_stream, tail};
-            auto code = co_await naive_in_detail::dial_naive_target(session, context, policy, dst, incoming);
-            if (code != 0 || session.closed) {
-                co_await send_error(code == 2 ? 403 : 502, false);
-                co_return;
+            if (session.ordered_tcp) {
+                if (!co_await send_txt("HTTP/1.1 200 Connection Established\r\n\r\n", until)) co_return;
+                auto code = co_await naive_in_detail::dial_naive_target(session, context, policy, dst, incoming);
+                if (code != 0 || session.closed) co_return;
+            } else {
+                auto code = co_await naive_in_detail::dial_naive_target(session, context, policy, dst, incoming);
+                if (code != 0 || session.closed) {
+                    co_await send_error(code == 2 ? 403 : 502, false);
+                    co_return;
+                }
+                if (!co_await send_txt("HTTP/1.1 200 Connection Established\r\n\r\n", until)) co_return;
             }
-            if (!co_await send_txt("HTTP/1.1 200 Connection Established\r\n\r\n", until)) co_return;
             session.relaying = true;
             (void)co_await capy::when_all(
                 stream_relay::direction(session, stream_relay::upload(session, incoming)),

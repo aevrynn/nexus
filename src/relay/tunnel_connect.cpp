@@ -45,37 +45,6 @@ namespace relay {
         co_return TunnelConnectResult::retryable;
     }
 
-    auto connect_tunnel_chain(Session& session,corosio::io_context& context,TunnelFactory const& first,
-        std::span<TunnelChainStep const> steps,corosio::endpoint destination,TunnelChainMode mode,Clock::time_point deadline)
-        -> capy::task<TunnelConnectResult> {
-        if (session.closed || session.tunnel || !first.create || steps.size()>15 ||
-            (mode!=TunnelChainMode::tcp && mode!=TunnelChainMode::uot && mode!=TunnelChainMode::xudp && mode!=TunnelChainMode::packets)) co_return TunnelConnectResult::failed;
-        if (Clock::now()>=deadline) co_return TunnelConnectResult::timeout;
-        for (auto const& step:steps) if (!step.factory || !*step.factory || !valid_destination(step.endpoint)) co_return TunnelConnectResult::failed;
-        if (mode==TunnelChainMode::tcp && !valid_destination(destination)) co_return TunnelConnectResult::failed;
-        struct Guard { Session& session; bool done=false; ~Guard() { if (!done && session.tunnel) { session.tunnel->cancel(); session.tunnel={}; } } } guard{session};
-        session.tunnel=first(session,context);
-        if (!session.tunnel) co_return TunnelConnectResult::failed;
-        for (auto const& step:steps) {
-            auto connected=co_await session.tunnel->connect_until(step.endpoint,deadline);
-            if (session.closed) co_return TunnelConnectResult::failed;
-            if (connected!=TunnelConnectResult::connected) co_return connected;
-            if (Clock::now()>=deadline) co_return TunnelConnectResult::timeout;
-            auto lower=std::move(session.tunnel);
-            session.tunnel=(*step.factory)(session,std::move(lower));
-            if (!session.tunnel) co_return TunnelConnectResult::failed;
-        }
-        TunnelConnectResult result=TunnelConnectResult::failed;
-        if (mode==TunnelChainMode::tcp) result=co_await session.tunnel->connect_until(destination,deadline);
-        else if (mode==TunnelChainMode::uot && session.tunnel->packet_transport().needs_uot_request)
-            result=co_await session.tunnel->connect_packets(deadline);
-        else if (mode==TunnelChainMode::xudp && session.tunnel->packet_transport().kind==net::PacketTransportKind::xudp)
-            result=co_await session.tunnel->connect_packets(deadline);
-        else if (mode==TunnelChainMode::packets) result=co_await session.tunnel->connect_packets(deadline);
-        if (session.closed) co_return TunnelConnectResult::failed;
-        if (result==TunnelConnectResult::connected) guard.done=true;
-        co_return result;
-    }
     auto Server::set_outbound_detours(std::span<OutboundDetour const> detours) -> std::expected<void,std::string> {
         if (!can_mutate_outbounds())
             return std::unexpected("stop the server before changing outbound detours");

@@ -154,16 +154,18 @@ namespace relay::vless_out_detail {
         auto const* ech_ptr = ech ? &*ech : nullptr;
         if (self.mode_ == Mode::layered) {
             if (!self.lower_.tunnel && !self.lower_.factory) co_return TunnelConnectResult::failed;
-            bind_finalmask_transport(self.profile_, self.lower_stream_, self.inner_socket_, self.tcp_mask_, self.socket_);
             LowerConnector::Candidates candidates;
             for (;;) {
                 if (self.lower_.factory) {
                     auto connected = co_await self.lower_.connect(self.session_, deadline, candidates);
                     if (connected != TunnelConnectResult::connected) co_return connected;
                 }
+                self.socket_.reset(); self.tcp_mask_.reset(); self.inner_socket_.reset();
+                bind_finalmask_transport(self.profile_, self.lower_stream_, self.inner_socket_, self.tcp_mask_, self.socket_);
                 auto res = co_await negotiate(deadline, ech_ptr);
                 if (res == TunnelConnectResult::connected) co_return res;
                 auto timed_out = res == TunnelConnectResult::timeout || Clock::now() >= deadline;
+                self.socket_.reset(); self.tcp_mask_.reset(); self.inner_socket_.reset();
                 reset_layered();
                 if (timed_out) co_return TunnelConnectResult::timeout;
                 if (!self.lower_.retry()) co_return TunnelConnectResult::failed;

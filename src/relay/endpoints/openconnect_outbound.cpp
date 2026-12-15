@@ -78,12 +78,18 @@ namespace relay {
                         h->timer.maybe_wake(false, needed);
                     };
                     bool const strict_dtls = h->profile.cfg.dtls && !h->profile.cfg.dtls_fallback;
+                    auto trigger_hard_stop = [h]() noexcept {
+                        h->stop_src.request_stop();
+                        h->ready_event.set();
+                        h->tx_event.set();
+                        h->timer.wake_unconditional();
+                    };
                     if (h->dtls.established()) {
                         if (h->dtls.send_data(pkt, h->oc_session)) { auto const ms = oc_now_ms(); h->last_tx_ms = ms; wake_for_tx(ms); return true; }
-                        if (h->dtls.failed_hard) { h->stop(); return false; }
+                        if (h->dtls.failed_hard) { trigger_hard_stop(); return false; }
                         if (strict_dtls || !h->dtls.may_send_cstp_data()) return false;
-                    } else if (strict_dtls || !h->dtls.may_send_cstp_data()) { if (h->dtls.failed_hard) h->stop(); return false; }
-                    if (h->dtls.failed_hard) { h->stop(); return false; }
+                    } else if (strict_dtls || !h->dtls.may_send_cstp_data()) { if (h->dtls.failed_hard) trigger_hard_stop(); return false; }
+                    if (h->dtls.failed_hard) { trigger_hard_stop(); return false; }
                     if (h->tx_queue.size() >= 256) return false;
                     auto frame = openconnect::encode_cstp_frame(openconnect::CstpType::data, pkt); if (!frame) return false;
                     auto const ms = oc_now_ms(); h->last_tx_ms = ms; h->tx_queue.push_back(std::move(*frame)); h->tx_event.set(); wake_for_tx(ms); return true;

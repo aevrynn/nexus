@@ -222,7 +222,7 @@ namespace relay::naive_out_detail {
         std::string remote_host_;
         std::vector<std::uint8_t> dgram_rx_;
         std::size_t dgram_off_ = 0;
-        bool ready_ = false, udp_opened_ = false, canceled_ = false, lease_reused_ = false;
+        bool ready_ = false, udp_mode_ = false, udp_opened_ = false, canceled_ = false, lease_reused_ = false;
         bool up_done_ = false, down_done_ = false;
         capy::async_event udp_opened_event_;
 
@@ -255,13 +255,14 @@ namespace relay::naive_out_detail {
             if (!res.lease) co_return res.error;
             lease_.emplace(std::move(*res.lease));
             lease_reused_ = res.reused;
+            udp_mode_ = true;
             ready_ = true;
             co_return TunnelConnectResult::connected;
         }
 
         auto send(std::span<std::uint8_t const> bytes) -> capy::task<bool> {
             if (!ready_ || canceled_) co_return false;
-            if (worker_.enable_datagrams) {
+            if (udp_mode_) {
                 if (!udp_opened_) {
                     if (!lease_) co_return false;
                     auto frame = net::parse_datagram({}, {}, bytes);
@@ -323,7 +324,7 @@ namespace relay::naive_out_detail {
 
         auto read(std::span<std::uint8_t> bytes) -> capy::task<std::expected<std::size_t, std::string>> {
             if (!ready_ || canceled_) co_return std::unexpected("HTTP/3 tunnel closed");
-            if (worker_.enable_datagrams) {
+            if (udp_mode_) {
                 while (!udp_opened_) {
                     udp_opened_event_.clear();
                     if (udp_opened_) break;
@@ -353,7 +354,7 @@ namespace relay::naive_out_detail {
         }
 
         auto close_output() -> capy::task<bool> {
-            if (worker_.enable_datagrams) co_return true;
+            if (udp_mode_) co_return true;
             co_return stream_ && !canceled_ ? co_await stream_->close_output(Clock::now() + std::chrono::seconds(30)) : false;
         }
         auto upload() -> capy::task<bool> {

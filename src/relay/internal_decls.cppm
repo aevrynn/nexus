@@ -34,9 +34,6 @@ namespace relay {
         -> std::expected<InboundFactory, std::string>;
     auto make_vless_factory(std::string_view host, std::uint16_t port, std::string_view uuid_file,
         std::string_view server_name, std::string_view ca_file, TlsKeyExchange key_exchange, std::optional<std::size_t> bootstrap, std::optional<Reality> reality, bool vision, std::uint32_t timeout_ms, TcpSocketOptions tcp_options = {}, std::optional<HttpUpgradeTransport> transport = {}, std::optional<GrpcTransport> grpc = {}, bool fast_open = false, TlsFingerprint fingerprint = TlsFingerprint::native, std::optional<std::uint16_t> record_size_limit = {}, bool packetaddr = false, bool fixed_udp = false, std::span<std::array<std::uint8_t, 32> const> pins = {}, QuicEchOptions const& ech = {}, bool dns_available = false, config::OutboundTlsFragment const& tls_fragment = {}, std::span<std::string const> alpn = {}, std::string_view encryption = {}, std::optional<net::finalmask::Config> finalmask = {}) -> std::expected<TunnelFactory, std::string>;
-    auto make_vless_layer_factory(std::string_view uuid_file,
-        std::string_view server_name, std::string_view ca_file, TlsKeyExchange key_exchange, std::optional<Reality> reality,
-        bool vision, std::uint32_t timeout_ms, std::optional<HttpUpgradeTransport> transport = {}, std::optional<GrpcTransport> grpc = {}, TlsFingerprint fingerprint = TlsFingerprint::native, std::optional<std::uint16_t> record_size_limit = {}, std::string_view encryption = {}) -> std::expected<TunnelLayerFactory, std::string>;
     auto make_vless_grpc_factory(std::string_view, std::uint16_t, std::string_view, std::string_view, std::string_view, TlsKeyExchange, std::optional<std::size_t>, std::uint32_t, TcpSocketOptions, GrpcTransport, TlsFingerprint, std::optional<std::uint16_t>, std::span<std::array<std::uint8_t, 32> const> pins = {}, QuicEchOptions const& ech = {}, bool dns_available = false, std::optional<Reality> reality = {}) -> std::expected<TunnelFactory, std::string>;
     auto make_vless_grpc_inbound_factory(std::string_view, std::string_view, std::span<std::string const>, std::span<std::string const>, GrpcTransport, InboundTlsRuntime const& tls_rt = {}, std::optional<RealityInbound> reality = {}) -> std::expected<InboundFactory, std::string>;
 #ifdef NEXUS_ENABLE_XHTTP_VLESS
@@ -55,8 +52,6 @@ namespace relay {
         std::optional<std::size_t> bootstrap, bool udp_over_tcp, std::uint32_t timeout_ms, TcpSocketOptions tcp_options = {}, bool fast_open = false,
         std::span<std::array<std::uint8_t, 32> const> identities = {}, ShadowsocksCipher cipher = ShadowsocksCipher::aes, bool udp_native = false)
         -> std::expected<TunnelFactory, std::string>;
-    auto make_shadowsocks_layer_factory(std::span<std::uint8_t const> key, bool udp_over_tcp, std::uint32_t timeout_ms)
-        -> std::expected<TunnelLayerFactory, std::string>;
 #endif
 #ifdef NEXUS_ENABLE_TROJAN
     auto make_trojan_factory(std::string_view, std::uint16_t, std::string_view, std::string_view, std::string_view,

@@ -42,8 +42,6 @@ namespace relay {
         auto read(std::span<std::uint8_t> bytes) -> capy::task<std::expected<std::size_t, std::string>>;
         auto cancel() noexcept -> void;
     };
-    // The immutable factory and its profile must outlive every layer it creates.
-    using TunnelLayerFactory = functional::move_only_function<pro::proxy<TunnelFacade>(Session&, pro::proxy<TunnelFacade>&&) const>;
     using InboundFactory = functional::move_only_function<capy::task<>(Session&, io::io_context&, rules::RouteProgram const&) const>;
     // The snapshot source is process-wide; rotation remains worker-local.
     export struct LocalDnsState {

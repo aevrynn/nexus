@@ -196,7 +196,9 @@ namespace relay::hy2_pool {
             }
         }
         auto quiesced() const noexcept -> bool {
-            return std::ranges::all_of(nodes, [](auto const& node) { return node->shutdown_done; });
+            return std::ranges::all_of(nodes, [](auto const& node) {
+                return node->released && node->shutdown_done && (!node->launched || (node->done && node->client.drained()));
+            });
         }
         auto finish() -> void { collect(); if (!nodes.empty()) std::terminate(); }
     };

@@ -32,23 +32,8 @@ namespace relay::naive_in_detail {
 
     template<class H3H>
     auto run_connect_udp_direct(Session& child, Session& parent, corosio::io_context& context,
-                                H3H& h, quic::UdpTarget const& target, Clock::time_point until) -> capy::task<> {
+                                H3H& h, corosio::endpoint peer, Clock::time_point until) -> capy::task<> {
         std::stop_callback sc_parent(parent.stop.get_token(), [&]() noexcept { child.close(); });
-        corosio::endpoint peer;
-        if (auto ip = platform::parse_ip_address(target.host)) {
-            if (ip->size == 4) {
-                std::array<unsigned char, 4> b{};
-                std::copy_n(ip->bytes.begin(), 4, b.begin());
-                peer = {corosio::ipv4_address(b), target.port};
-            } else {
-                peer = {corosio::ipv6_address(ip->bytes), target.port};
-            }
-        } else {
-            auto eps = co_await resolve_udp_domain(child, context, target.host, target.port, until,
-                                                   child.datagram_source ? &*child.datagram_source : nullptr);
-            if (!eps || eps->empty()) { co_await send_h3_status(h, "502", {}, until); co_return; }
-            peer = eps->front();
-        }
         corosio::udp_socket udp(context);
         std::stop_callback sc_child(child.stop.get_token(), [&]() noexcept { udp.close(); h.cancel(); });
         if (child.closed || net::prepare_udp_socket(udp, peer, child.direct_tcp_options ? &child.direct_tcp_options->binding : nullptr, until)) {
@@ -66,8 +51,12 @@ namespace relay::naive_in_detail {
             while (!child.closed && !parent.closed) {
                 auto pkt = co_await h.recv_datagram(Clock::now() + std::chrono::seconds(120));
                 if (!pkt) break;
+                auto credit = child.reserve_principal_datagram(true, pkt->size());
+                if (!credit) continue;
+                credit->submit();
                 auto [ec, n] = co_await udp.send_to(capy::const_buffer(pkt->data(), pkt->size()), peer);
                 if (ec) break;
+                credit->complete(n);
                 child.touched = parent.touched = Clock::now();
                 child.count_traffic(true, n, false);
             }
@@ -81,7 +70,11 @@ namespace relay::naive_in_detail {
                 auto [ec, n] = co_await udp.recv_from(capy::mutable_buffer(buf.data(), buf.size()), from);
                 if (ec || !n) break;
                 if (from != peer) continue;
+                auto credit = child.reserve_principal_datagram(false, n);
+                if (!credit) continue;
+                credit->submit();
                 if (!h.send_datagram(std::span(buf).first(n))) break;
+                credit->complete(n);
                 child.touched = parent.touched = Clock::now();
                 child.count_traffic(false, n, false);
             }
@@ -202,7 +195,44 @@ namespace relay::naive_in_detail {
         if (child.inbound) mi.inbound = *child.inbound;
         auto matched = policy.match(child.ingress.apply(mi));
         if (!matched || *matched == 1) { co_await send_h3_status(h, "403", {}, until); co_return; }
-        if (*matched == 0) co_await run_connect_udp_direct(child, parent, context, h, *target, until);
-        else co_await run_connect_udp_tunnel(child, parent, context, *matched, h, *target, until);
+        if (*matched == 0) {
+            corosio::endpoint peer;
+            if (auto ip = platform::parse_ip_address(target->host)) {
+                if (ip->size == 4) {
+                    std::array<unsigned char, 4> b{};
+                    std::copy_n(ip->bytes.begin(), 4, b.begin());
+                    peer = {corosio::ipv4_address(b), target->port};
+                } else {
+                    peer = {corosio::ipv6_address(ip->bytes), target->port};
+                }
+                if (!valid_destination(peer)) { co_await send_h3_status(h, "403", {}, until); co_return; }
+                co_await run_connect_udp_direct(child, parent, context, h, peer, until);
+                co_return;
+            }
+            auto eps = co_await resolve_udp_domain(child, context, target->host, target->port, until,
+                                                   child.datagram_source ? &*child.datagram_source : nullptr);
+            if (!eps || eps->empty()) { co_await send_h3_status(h, "502", {}, until); co_return; }
+            std::optional<corosio::endpoint> chosen_direct;
+            std::optional<std::size_t> rerouted_tunnel;
+            bool any_rejected = false;
+            for (auto const& cand : *eps) {
+                if (!valid_destination(cand)) { any_rejected = true; continue; }
+                auto ip_text = cand.address().to_string();
+                auto rmi = mi;
+                rmi.ip = ip_text;
+                auto rm = policy.match(child.ingress.apply(rmi));
+                if (!rm || *rm == 1) { any_rejected = true; continue; }
+                if (*rm >= 2) { rerouted_tunnel = *rm; break; }
+                chosen_direct = cand;
+                break;
+            }
+            if (rerouted_tunnel) {
+                co_await run_connect_udp_tunnel(child, parent, context, *rerouted_tunnel, h, *target, until);
+            } else if (chosen_direct) {
+                co_await run_connect_udp_direct(child, parent, context, h, *chosen_direct, until);
+            } else {
+                co_await send_h3_status(h, any_rejected ? "403" : "502", {}, until);
+            }
+        } else co_await run_connect_udp_tunnel(child, parent, context, *matched, h, *target, until);
     }
 }

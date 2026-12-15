@@ -66,7 +66,11 @@ namespace relay::vless_mux {
             static constexpr bool native_packets = true;
             Session& session;
             MuxStream& lower;
-            containers::FlatIdMap<std::uint16_t, net::ProxyAddress> sessions;
+            struct SessionEntry {
+                net::ProxyAddress addr;
+                std::optional<XudpAddrKey> reply_key;
+            };
+            containers::FlatIdMap<std::uint16_t, SessionEntry> sessions;
             containers::FlatHashMap<XudpAddrKey, std::uint16_t, XudpAddrHash> reply_routes;
             std::uint16_t latest_session = 0;
             bool has_session = false;
@@ -111,10 +115,14 @@ namespace relay::vless_mux {
                         if (!frame) { session.close(); break; }
                         if (frame->kind == xudp::Kind::end) {
                             auto const ended_sid = frame->session;
-                            sessions.erase(ended_sid);
-                            std::vector<XudpAddrKey> stale;
-                            for (auto const& [k, v] : reply_routes) if (v == ended_sid) stale.push_back(k);
-                            for (auto const& k : stale) reply_routes.erase(k);
+                            if (auto sit = sessions.find(ended_sid); sit != sessions.end()) {
+                                if (sit->second.reply_key) {
+                                    if (auto rit = reply_routes.find(*sit->second.reply_key);
+                                        rit != reply_routes.end() && rit->second == ended_sid)
+                                        reply_routes.erase(rit);
+                                }
+                                sessions.erase(sit);
+                            }
                             if (has_session && latest_session == ended_sid) {
                                 if (sessions.empty()) has_session = false;
                                 else latest_session = sessions.begin()->first;
@@ -129,12 +137,20 @@ namespace relay::vless_mux {
                         net::ProxyAddress dest{};
                         if (frame->address) {
                             dest = to_proxy_addr(*frame->address);
-                            sessions[frame->session] = dest;
+                            auto new_key = make_addr_key(dest);
+                            auto& entry = sessions[frame->session];
+                            if (entry.reply_key && (!new_key || *entry.reply_key != *new_key)) {
+                                if (auto rit = reply_routes.find(*entry.reply_key);
+                                    rit != reply_routes.end() && rit->second == frame->session)
+                                    reply_routes.erase(rit);
+                            }
+                            entry.addr = dest;
+                            entry.reply_key = new_key;
                             latest_session = frame->session;
                             has_session = true;
-                            if (auto key = make_addr_key(dest)) reply_routes.insert_or_assign(*key, frame->session);
+                            if (new_key) reply_routes.insert_or_assign(*new_key, frame->session);
                         } else if (auto it = sessions.find(frame->session); it != sessions.end()) {
-                            dest = it->second;
+                            dest = it->second.addr;
                             latest_session = frame->session;
                             has_session = true;
                         } else {

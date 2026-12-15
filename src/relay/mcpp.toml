@@ -129,7 +129,7 @@ sources = ["relay_platform_posix_other.cpp", "unix_listener_posix.cpp"]
 
 [target.'cfg(not(os = "linux"))'.build]
 sources = [
-    "session_splice_stub.cpp", "socket_uid_other.cpp", "process_owner_stub.cpp",
+    "session_splice_stub.cpp", "socket_uid_other.cpp",
     "!tproxy_reply_cache.cppm", "!tproxy_reply_cache_linux.cpp", "!tproxy_udp_linux.cpp",
     "!endpoints/host_dns_types.cppm", "!endpoints/resolved_dns.cppm",
 ]

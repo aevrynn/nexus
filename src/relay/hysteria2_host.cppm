@@ -47,6 +47,7 @@ export namespace relay {
         std::span<std::string const> names_;hysteria2::TransportOptions options_;
         config::Hysteria2Masquerade masquerade_;
         std::vector<std::unique_ptr<Worker>> workers_;std::vector<std::thread> threads_;
+        mutable std::mutex probe_mu_;
         std::atomic_bool stop_{false},failed_{false};
         mutable std::mutex failure_mutex_;std::optional<Hysteria2RuntimeFailure> failure_;
         auto record(Hysteria2RuntimeFailure) noexcept -> void;

@@ -1,6 +1,7 @@
 module relay;
 import std;
 import containers.flat_hash_map;
+import containers.flat_hash_set;
 import proxy.v4;
 import capy;
 import corosio;
@@ -24,7 +25,7 @@ namespace relay {
             std::optional<std::uint64_t> revision;
             std::optional<std::uint64_t> armed_ms;
             L3Mux mux;
-            bool stopped=false, active=false, in_drive=false;
+            bool stopped=false, loop_active=false, connecting=false, in_drive=false;
             std::stop_source stop_source;
 
             static auto on_mesh_wake(void* ctx) noexcept -> void {
@@ -112,16 +113,16 @@ namespace relay {
                     }
                 }
                 self->stop();
-                self->active=false;
+                self->loop_active=false;
             }
             auto ensure_started(Session& session,DnsSlot&,Clock::time_point deadline) -> capy::task<bool> {
-                if (!active && !stopped) {
-                    active=true;
+                if (!loop_active && !stopped) {
+                    loop_active=true;
                     auto self=shared_from_this();
                     try {
                         capy::run_async(context.get_executor(),stop_source.get_token(),[]() noexcept {},
-                            [self](std::exception_ptr) noexcept {self->active=false;self->stop();})(drive(self));
-                    } catch(...) {active=false;stop();co_return false;}
+                            [self](std::exception_ptr) noexcept {self->loop_active=false;self->stop();})(drive(self));
+                    } catch(...) {loop_active=false;stop();co_return false;}
                 }
                 while(!stopped && !session.closed && !link->failed() && Clock::now()<deadline) {
                     refresh();
@@ -138,9 +139,11 @@ namespace relay {
         struct MeshProfile {
             MeshLink link;
             std::uint16_t mtu;
-            WorkerEpoch workers_epoch{};
+            WorkerEpoch hosts_epoch{};
             std::mutex mutex;
             containers::FlatHashMap<io::io_context*,std::shared_ptr<MeshHost>> hosts;
+            std::vector<std::pair<io::io_context*,std::shared_ptr<MeshHost>>> retired;
+            containers::FlatHashSet<io::io_context*> stopped_contexts;
             MeshProfile(MeshLink value,std::uint16_t limit):link(std::move(value)),mtu(limit) {}
         };
     }
@@ -151,34 +154,15 @@ namespace relay {
         auto profile=std::make_shared<MeshProfile>(std::move(link),mtu);
         TunnelFactory factory{
             [profile](Session& session,io::io_context& context,bool relay,TcpSocketOptions const*) -> pro::proxy<TunnelFacade> {
-                auto host = cached_worker_weak<MeshHost>(profile->workers_epoch, profile->mutex, &context, 0, [&]() {
-                    std::shared_ptr<MeshHost> cur;
-                    if (auto found = profile->hosts.find(&context); found != profile->hosts.end()) cur = found->second;
-                    if (cur && cur->usable()) return std::pair{std::move(cur), profile->workers_epoch.load_locked()};
-                    auto candidate = std::make_shared<MeshHost>(profile->link, context, profile->mtu);
-                    if (!candidate->usable()) return std::pair{std::move(candidate), profile->workers_epoch.load_locked()};
-                    profile->hosts.insert_or_assign(&context, candidate);
-                    return std::pair{std::move(candidate), profile->workers_epoch.bump()};
-                }, [](MeshHost const& h) noexcept { return h.usable(); });
-                return pro::make_proxy<TunnelFacade,L3Tunnel<MeshHost>>(session, std::move(host), 10000, relay);
+                auto host = l3_detail::get_or_create_l3_host<MeshHost>(*profile, context, [&] {
+                    return std::make_shared<MeshHost>(profile->link, context, profile->mtu);
+                });
+                return host ? pro::make_proxy<TunnelFacade,L3Tunnel<MeshHost>>(session, std::move(host), 10000, relay) : pro::proxy<TunnelFacade>{};
             },
             10000
         };
         factory.self_detour = true;
-        factory.stop_context=[profile](io::io_context& context) noexcept {
-            std::lock_guard lock(profile->mutex);
-            if(auto found=profile->hosts.find(&context);found!=profile->hosts.end()&&found->second){found->second->stop();profile->workers_epoch.bump();}
-        };
-        factory.quiesced_context=[profile](io::io_context& context) noexcept {
-            std::lock_guard lock(profile->mutex);
-            auto found=profile->hosts.find(&context);
-            return found==profile->hosts.end() || !found->second || !found->second->active;
-        };
-        factory.finish_context=[profile](io::io_context& context) noexcept {
-            std::lock_guard lock(profile->mutex);
-            profile->hosts.erase(&context);
-            profile->workers_epoch.bump();
-        };
+        l3_detail::attach_l3_factory_lifecycle(factory, profile);
         auto index=outbounds.size()+2;
         outbounds.push_back(std::move(factory));
         return index;

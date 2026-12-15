@@ -391,6 +391,7 @@ export namespace relay {
         [[nodiscard]] auto reverse_cache_ptr() const noexcept -> dns::ReverseCache* { return reverse_cache.get(); }
         [[nodiscard]] auto set_direct_connect_timeout(std::uint32_t timeout_ms) -> std::expected<void, std::string>;
         [[nodiscard]] auto set_direct_tcp_options(TcpSocketOptions options) -> std::expected<void, std::string>;
+        [[nodiscard]] auto direct_socket_options() const noexcept -> TcpSocketOptions const& { return direct_tcp_options; }
         [[nodiscard]] auto set_listen_options(config::ListenOptions options) -> std::expected<void, std::string>;
         auto set_detour_target(Server* target) noexcept -> void;
         auto set_inbound_tls_runtime(InboundTlsRuntime rt) -> void { inbound_tls_runtime = std::move(rt); }

@@ -269,6 +269,7 @@ export namespace relay {
                 bool carries_data_or_ctrl = !payload.empty() || ((flags & 0x03u) != 0);
                 (void)f.send->acknowledge(data_ack, now, carries_data_or_ctrl, static_cast<std::uint32_t>(peer_win));
                 flush_tx(f, now);
+                if (f.state == TcpFlow::State::closed) return;
                 f.changed.set();
             }
             if (!payload.empty()) {
@@ -446,7 +447,9 @@ export namespace relay {
         }
 
         auto tick(std::uint64_t now) -> void {
-            for (auto& f : tcp_.items()) {
+            std::vector<std::shared_ptr<TcpFlow>> snap(tcp_.items().begin(), tcp_.items().end());
+            for (auto& f : snap) {
+                if (f->state == TcpFlow::State::closed) continue;
                 if (f->state == TcpFlow::State::syn_sent && now >= f->syn_deadline) {
                     if (f->syn_retries >= 4) { f->state = TcpFlow::State::closed; f->changed.set(); continue; }
                     ++f->syn_retries;

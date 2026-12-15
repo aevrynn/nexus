@@ -276,14 +276,6 @@ namespace relay {
             auto download() -> capy::task<bool> { if (!relay_) co_return false; co_return co_await relay_->download(session_.traffic_delivery()); }
         };
     }
-    auto make_shadowsocks_layer_factory(std::span<std::uint8_t const> key,bool udp_over_tcp,std::uint32_t timeout_ms) -> std::expected<TunnelLayerFactory,std::string> {
-        if ((key.size()!=16 && key.size()!=32) || !timeout_ms || timeout_ms>3600000) return std::unexpected("invalid Shadowsocks key or timeout");
-        auto profile=std::make_unique<Profile>("",0,key,udp_over_tcp,std::nullopt,timeout_ms);
-        return TunnelLayerFactory{[profile=std::move(profile)](Session& session,pro::proxy<TunnelFacade>&& lower) {
-            if (!lower) return pro::proxy<TunnelFacade>{};
-            return pro::make_proxy<TunnelFacade,ShadowsocksLayer>(session,std::move(lower),*profile);
-        }};
-    }
     auto make_shadowsocks_factory(std::string_view host,std::uint16_t port,std::span<std::uint8_t const> key,std::optional<std::size_t> bootstrap,bool udp_over_tcp,std::uint32_t timeout_ms,TcpSocketOptions tcp_options,bool fast_open,
         std::span<std::array<std::uint8_t,32> const> identities,ShadowsocksCipher cipher,bool udp_native)
         -> std::expected<TunnelFactory,std::string> {

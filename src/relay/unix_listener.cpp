@@ -94,7 +94,36 @@ namespace relay {
             session->begin_traffic(TrafficProtocol::fixed_tcp,tcp ? tcp->port : 0);
             if (target.empty()) {
                 if (co_await dial_destination(*session,context,policy,*tcp,session->handshake_deadline)) co_return;
-                co_await local_relay(source,session->target,*session);
+                if (session->tunnel) {
+                    std::stop_callback cancel(session->stop.get_token(),[&]() noexcept { source.cancel(); session->tunnel->cancel(); });
+                    session->relaying=true;
+                    auto up=[&]() -> capy::task<capy::results<>> {
+                        std::array<std::uint8_t,16384> buf{};
+                        while (!session->closed) {
+                            auto [ec,n]=co_await source.read_some(capy::mutable_buffer(buf.data(),buf.size()));
+                            if (ec || !n) { (void)co_await session->tunnel->close_output(); break; }
+                            if (!co_await session->tunnel->send(std::span(buf).first(n))) { session->close(); break; }
+                            session->touched=Clock::now();
+                            session->count_traffic(true,n,true);
+                        }
+                        co_return capy::results<>{};
+                    };
+                    auto dn=[&]() -> capy::task<capy::results<>> {
+                        std::array<std::uint8_t,16384> buf{};
+                        while (!session->closed) {
+                            auto n=co_await session->tunnel->read(buf);
+                            if (!n || !*n) { source.shutdown(io::local_stream_socket::shutdown_send); break; }
+                            auto [ec,w]=co_await capy::write(source,capy::const_buffer(buf.data(),*n));
+                            if (ec || w!=*n) { session->close(); break; }
+                            session->touched=Clock::now();
+                            session->count_traffic(false,*n,true);
+                        }
+                        co_return capy::results<>{};
+                    };
+                    (void)co_await capy::when_all(up(),dn());
+                } else {
+                    co_await local_relay(source,session->target,*session);
+                }
             } else {
                 io::local_stream_socket local(context);
                 if (!co_await open_local(local,context,target,session->handshake_deadline)) co_return;

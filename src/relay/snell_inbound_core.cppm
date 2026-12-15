@@ -149,6 +149,7 @@ namespace relay::snell_detail {
                 continue;
             }
             if (request.command == 6) {
+                if (session.ordered_tcp && !session.ordered_tcp->udp) { fail(); co_return; }
                 auto pending = Traits::parse_early_packet(early);
                 if (!pending) { fail(); co_return; }
                 if (!co_await Traits::send_tunnel_ack(socket, profile, writer, deadline) || session.closed) {

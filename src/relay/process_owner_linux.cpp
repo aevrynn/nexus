@@ -213,12 +213,4 @@ namespace relay {
             }
         }
     }
-
-    auto local_process_path(std::uint32_t inode, std::uint32_t uid) -> std::string {
-        std::optional<std::uint32_t> gid;
-        std::string pkg;
-        containers::inplace_vector<std::string, 8> paths;
-        local_process_details(inode, uid, gid, pkg, paths);
-        return paths.empty() ? std::string{} : std::move(paths.front());
-    }
 }

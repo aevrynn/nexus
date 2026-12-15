@@ -220,33 +220,8 @@ namespace relay {
         };
     }
 
-    auto make_vless_enc_layer_factory(vless::detail::ClientProfile&&, std::uint32_t) -> TunnelLayerFactory;
     auto make_vless_enc_factory(vless::detail::ClientProfile&&, std::optional<std::size_t>, std::uint32_t,
                                 TcpSocketOptions const&, bool, bool, bool, quic_ech::Profile&&) -> TunnelFactory;
-
-    auto make_vless_layer_factory(std::string_view uuid_file,
-                          std::string_view server_name, std::string_view ca_file, TlsKeyExchange key_exchange,
-                          std::optional<Reality> reality, bool vision, std::uint32_t timeout_ms, std::optional<HttpUpgradeTransport> transport, std::optional<GrpcTransport> grpc, TlsFingerprint fingerprint, std::optional<std::uint16_t> record_size_limit, std::string_view encryption)
-        -> std::expected<TunnelLayerFactory, std::string> {
-        if (grpc) return std::unexpected("gRPC preconnected layer requires a retained connection worker");
-        if (!timeout_ms || timeout_ms > 3600000) return std::unexpected("invalid VLESS timeout");
-        if (key_exchange != TlsKeyExchange::x25519 && key_exchange != TlsKeyExchange::x25519_mlkem768 && key_exchange != TlsKeyExchange::x25519_mlkem768_only)
-            return std::unexpected("invalid TLS key exchange");
-        auto group = key_exchange == TlsKeyExchange::x25519 ? config::TlsKeyExchange::x25519 :
-            key_exchange == TlsKeyExchange::x25519_mlkem768 ? config::TlsKeyExchange::x25519_mlkem768 : config::TlsKeyExchange::x25519_mlkem768_only;
-        config::VlessOutbound config{"layer", 1, uuid_file, std::string(server_name), ca_file};
-        config.key_exchange = group;
-        config.vision = vision; config.transport = std::move(transport); config.fingerprint = fingerprint; config.record_size_limit = record_size_limit;
-        config.encryption.assign(encryption);
-        if (reality) config.reality = config::VlessOutbound::Reality{reality->public_key, reality->short_id, reality->mldsa65_verify};
-        auto profile = Profile::load(config); if (!profile) return std::unexpected(profile.error());
-        if (profile->encryption_context()) return make_vless_enc_layer_factory(std::move(*profile), timeout_ms);
-        auto shared = std::make_unique<OwnedProfile>(std::move(*profile), std::nullopt, timeout_ms);
-        return TunnelLayerFactory{[profile = std::move(shared)](Session& session, pro::proxy<TunnelFacade>&& lower) {
-            if (!lower) return pro::proxy<TunnelFacade>{};
-            return pro::make_proxy<TunnelFacade, VlessTunnel>(session, std::move(lower), profile->value);
-        }};
-    }
 
     auto make_vless_factory(std::string_view host, std::uint16_t port, std::string_view uuid_file,
                             std::string_view server_name, std::string_view ca_file, TlsKeyExchange key_exchange, std::optional<std::size_t> bootstrap, std::optional<Reality> reality, bool vision, std::uint32_t timeout_ms, TcpSocketOptions tcp_options, std::optional<HttpUpgradeTransport> transport, std::optional<GrpcTransport> grpc, bool fast_open, TlsFingerprint fingerprint, std::optional<std::uint16_t> record_size_limit, bool packetaddr, bool fixed_udp, std::span<std::array<std::uint8_t, 32> const> pins, QuicEchOptions const& ech, bool dns_available, config::OutboundTlsFragment const& tls_fragment, std::span<std::string const> alpn, std::string_view encryption, std::optional<net::finalmask::Config> finalmask)

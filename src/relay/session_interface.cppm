@@ -337,13 +337,6 @@ namespace relay {
         [[nodiscard]] auto resolve_route_snapshot() const noexcept -> std::shared_ptr<RouteSnapshot const>;
         [[nodiscard]] auto prewarm_allowed() const noexcept -> bool;
     };
-    struct TunnelChainStep { TunnelLayerFactory const* factory; io::endpoint endpoint; };
-    enum class TunnelChainMode { tcp, uot, xudp, packets };
-    // Endpoints are resolved before entry. Factories and steps outlive this
-    // operation and every resulting layer; the session owns the active chain.
-    auto connect_tunnel_chain(Session& session, io::io_context& context, TunnelFactory const& first,
-        std::span<TunnelChainStep const> steps, io::endpoint destination, TunnelChainMode mode, Clock::time_point deadline)
-        -> capy::task<TunnelConnectResult>;
 
     [[nodiscard]] inline auto normalize_v4_mapped_endpoint(io::endpoint const& endpoint) noexcept -> io::endpoint {
         if (!endpoint.address().is_v6()) return endpoint;
