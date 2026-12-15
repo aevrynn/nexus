@@ -196,6 +196,10 @@ namespace grpc {
         auto result = core_.output(bytes);
         if (result && *result) {
             state().output_final = state().frame_complete && !core_.fragment_pending();
+            for (auto id : state().pending_output_streams) {
+                if (auto idx = state().find_slot(id))
+                    state().slots[*idx].flags |= Policy::kOutputPending;
+            }
             if (auto idx = state().find_slot(state().output_stream))
                 state().slots[*idx].flags |= Policy::kOutputPending;
         }
@@ -206,6 +210,11 @@ namespace grpc {
 
     auto MultiplexSession::written() noexcept -> void {
         if (!state().output_final) return;
+        for (auto id : state().pending_output_streams) {
+            if (auto idx = state().find_slot(id))
+                state().slots[*idx].flags &= static_cast<std::uint8_t>(~Policy::kOutputPending);
+        }
+        state().pending_output_streams.clear();
         if (auto idx = state().find_slot(state().output_stream))
             state().slots[*idx].flags &= static_cast<std::uint8_t>(~Policy::kOutputPending);
     }

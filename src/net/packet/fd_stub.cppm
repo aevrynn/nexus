@@ -23,22 +23,4 @@ export namespace packet {
             return {.input_error = FdFailure{FdError::invalid_fd}};
         }
     };
-
-    template<class Device, std::size_t Capacity>
-    class StaticFdPump {
-        static_assert(Capacity > 0 && Capacity <= 65535);
-    public:
-        class Setup {};
-        using Failure = FdFailureFor<typename Device::Failure>;
-        using Step = FdStepFor<typename Device::Failure>;
-        [[nodiscard]] static auto prepare(int, std::size_t) noexcept -> std::expected<Setup, Failure> {
-            return std::unexpected(Failure{FdError::invalid_fd});
-        }
-        [[nodiscard]] static auto create(int, Device&, std::size_t) -> std::expected<StaticFdPump, Failure> {
-            return std::unexpected(Failure{FdError::invalid_fd});
-        }
-        [[nodiscard]] auto step() -> Step { return {.input_error = Failure{FdError::invalid_fd}}; }
-        [[nodiscard]] auto pending() const noexcept -> bool { return false; }
-        auto clear() noexcept -> void {}
-    };
 }

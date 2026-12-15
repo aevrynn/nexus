@@ -443,7 +443,6 @@ namespace packet {
                         if (eit->refs > 1) { --eit->refs; it = installed_routes_.erase(it); continue; }
                         if (!eit->owned || !route_matches(rtm, it->dst, it->gw, it->gw.ifindex, seq) || !route_msg(rtm, RTM_DELETE, it->dst, it->gw, seq++)) { entries.erase(eit); it = installed_routes_.erase(it); }
                         else if (final_destroy && !final_dropped_) { eit->refs = 0; leak_observed_ = true; it = installed_routes_.erase(it); }
-                        else ++it;
                     }
                     if (final_destroy) final_dropped_ = true;
                 } else if (final_destroy) drop_bypass_refs();

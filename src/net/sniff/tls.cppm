@@ -198,9 +198,8 @@ namespace sniff {
                     if (body_size_<=inline_scratch.size()) {
                         scratch_data_=inline_scratch.data(); scratch_size_=inline_scratch.size();
                     } else {
-                        try { dyn_scratch->resize(body_size_); }
-                        catch (std::bad_alloc const&) { state_=TlsStatus::too_large; break; }
-                        scratch_data_=dyn_scratch->data(); scratch_size_=dyn_scratch->size();
+                        dyn_scratch->clear();
+                        scratch_data_=nullptr; scratch_size_=0;
                     }
                     scratch_bound_=true;
                 } else {
@@ -210,6 +209,18 @@ namespace sniff {
                 body_known_=true;
             }
             auto count=std::min({record_remaining_,input.size()-pos,body_size_-body_written_});
+            if (dyn_scratch && body_size_>inline_scratch.size()) {
+                try {
+                    auto const need=body_written_+count;
+                    if (dyn_scratch->capacity()<need) {
+                        auto next=std::max<std::size_t>(4096,dyn_scratch->capacity()*2);
+                        while (next<need && next<body_size_) next=std::min(body_size_,next*2);
+                        dyn_scratch->reserve(std::min(body_size_,std::max(need,next)));
+                    }
+                    dyn_scratch->resize(need);
+                } catch (std::bad_alloc const&) { state_=TlsStatus::too_large; break; }
+                scratch_data_=dyn_scratch->data(); scratch_size_=dyn_scratch->size();
+            }
             std::copy_n(input.begin()+pos,count,scratch_data_+body_written_);
             pos+=count; body_written_+=count; record_remaining_-=count;
             if (body_written_==body_size_) {

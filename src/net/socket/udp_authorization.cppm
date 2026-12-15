@@ -9,9 +9,19 @@ export namespace net {
     // One stream and executor own this dynamically unbounded authorization table.
     // A target is committed only after its complete send succeeds.
     class UdpAuthorization {
+        static auto next_hash_seed() noexcept -> std::uint64_t {
+            static std::atomic<std::uint64_t> counter{
+                static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count()) ^
+                reinterpret_cast<std::uintptr_t>(&counter)};
+            std::uint64_t x = counter.fetch_add(0x9e3779b97f4a7c15ULL, std::memory_order_relaxed);
+            x ^= x >> 30; x *= 0xbf58476d1ce4e5b9ULL;
+            x ^= x >> 27; x *= 0x94d049bb133111ebULL;
+            return x ^ (x >> 31);
+        }
         struct EndpointHash {
+            std::uint64_t seed = next_hash_seed();
             [[nodiscard]] auto operator()(UdpEndpoint const& peer) const noexcept -> std::size_t {
-                std::uint64_t h = (std::uint64_t{peer.family} << 16) | peer.port;
+                std::uint64_t h = seed ^ ((std::uint64_t{peer.family} << 16) | peer.port);
                 std::uint64_t lo = 0, hi = 0;
                 std::memcpy(&lo, peer.address.data(), 8);
                 std::memcpy(&hi, peer.address.data() + 8, 8);
@@ -20,7 +30,7 @@ export namespace net {
                     x ^= x >> 27; x *= 0x94d049bb133111ebULL;
                     return x ^ (x >> 31);
                 };
-                return static_cast<std::size_t>(mix(h ^ mix(lo) ^ (mix(hi) * 0x9e3779b97f4a7c15ULL)));
+                return static_cast<std::size_t>(mix(h ^ mix(lo ^ seed) ^ (mix(hi ^ (seed * 0x9e3779b97f4a7c15ULL)) * 0x9e3779b97f4a7c15ULL)));
             }
         };
         containers::FlatHashSet<UdpEndpoint, EndpointHash> entries_{};

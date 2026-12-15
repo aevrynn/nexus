@@ -38,6 +38,8 @@ namespace rules {
         std::vector<State> states;
         std::string_view pattern;
         unsigned depth=0;
+        std::size_t emitted=0;
+        static constexpr std::size_t max_emitted=512;
         std::string_view error="invalid regular expression";
 
         auto peek() const noexcept -> char {return pattern.empty() ? '\0' : pattern.front();}
@@ -47,10 +49,11 @@ namespace rules {
             return true;
         }
         auto emit(State state) -> StateId {
-            if (states.size()==max_states) {
+            if (states.size()==max_states || emitted>=max_emitted) {
                 error="regular expression exceeds state limit";
                 return absent;
             }
+            ++emitted;
             auto id=static_cast<StateId>(states.size());
             states.push_back(state);
             return id;

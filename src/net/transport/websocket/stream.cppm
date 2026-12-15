@@ -205,6 +205,7 @@ export namespace websocket {
                 -> capy::task<bool> {
                 // Callers hold the writer. The frame remains contiguous at
                 // the lower stream even when writes or control replies yield.
+                if (payload.size() > 65535u) { lower_.cancel(); co_return false; }
                 std::size_t const hdr_len=(payload.size()<126 ? 2u : 4u)+(client_ ? 4u : 0u);
                 tx_buf_.resize(hdr_len+payload.size());
                 auto* p=tx_buf_.data();

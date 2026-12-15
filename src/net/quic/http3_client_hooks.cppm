@@ -43,6 +43,7 @@ export namespace quic::detail {
             std::optional<std::uint64_t> length;
             Http3Response result;
             std::size_t received = 0, uncredited = 0, header_bytes = 0;
+            std::uint8_t informational_responses = 0;
             std::vector<std::pair<std::string, std::string>> fields;
             bool streaming = false, reset = false, reset_sent = false, rejected = false, closed = false, returned = false;
             std::optional<std::vector<std::uint8_t>> request;
@@ -130,7 +131,10 @@ export namespace quic::detail {
             auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), code);
             if (error != std::errc{} || end != value.data() + value.size())
                 return reject_http(response);
-            if (code >= 100 && code < 200) return 0;
+            if (code >= 100 && code < 200) {
+                if (++response.informational_responses > 8) return reject_http(response);
+                return 0;
+            }
             auto unchanged = code == 304 && response.allow_not_modified;
             auto redirect = response.allow_redirect && http::redirect_status(code);
             auto accepted = response.request ? code >= 200 && code < 300 : code == 200 || unchanged || redirect;

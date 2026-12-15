@@ -103,7 +103,7 @@ export namespace tls {
             auto first_body=detail::server_key_message_body(first_wire,1), retry_body=detail::server_key_message_body(retry_wire,2);
             if (!first_body || !retry_body) return std::unexpected(ServerKeyError::invalid_hello);
             auto first=ClientHello::parse(*first_body,65535); auto retry=ServerHello::parse(*retry_body);
-            if (!first || !retry || !retry->template validate_retry<PskPolicy::enabled>(*first,*client,hello)) return std::unexpected(ServerKeyError::invalid_hello);
+            if (!first || !retry || !retry->template validate_retry<PskPolicy::enabled, EarlyDataPolicy<PskPolicy>>(*first,*client,hello)) return std::unexpected(ServerKeyError::invalid_hello);
         }
         auto hash=selection->cipher_suite==0x1302 ? crypto::Hash::sha384 : crypto::Hash::sha256;
         auto transcript=Transcript::create(hash);

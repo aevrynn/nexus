@@ -18,7 +18,7 @@ export namespace mux::smux {
 
         [[nodiscard]] auto valid() const noexcept -> bool {
             return max_frame_size > 0 && max_frame_size <= 65535 &&
-                   per_stream_rx_bytes > 0 && total_rx_bytes >= per_stream_rx_bytes &&
+                   per_stream_rx_bytes >= max_frame_size && total_rx_bytes >= per_stream_rx_bytes &&
                    per_stream_frames > 0 && total_frames >= per_stream_frames;
         }
     };

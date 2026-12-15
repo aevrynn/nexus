@@ -42,12 +42,24 @@ namespace quic {
             auto parsed = platform::parse_ip_address(host);
             if (!parsed || parsed->size != 16) return std::unexpected(TargetError::invalid_host);
         } else {
-            // Limit registered names to DNS-safe ASCII labels; do not pass
-            // URI escapes, ambiguous punctuation or zone IDs to a resolver.
+            // Limit registered names to DNS-safe ASCII labels; accept canonical IPv4
+            // and reject alternate numeric/hex/octal IPv4 encodings to prevent SSRF bypass.
             auto name = std::string_view(host);
             if (name.ends_with('.')) name.remove_suffix(1);
             if (name.empty() || name.size() > 253 || name.ends_with('.'))
                 return std::unexpected(TargetError::invalid_host);
+            auto is_num_or_hex = [](std::string_view label) noexcept -> bool {
+                if (label.empty()) return false;
+                if (std::ranges::all_of(label, [](char c) { return c >= '0' && c <= '9'; })) return true;
+                if (label.size() > 2 && label[0] == '0' && (label[1] == 'x' || label[1] == 'X'))
+                    return std::ranges::all_of(label.substr(2), [](char c) {
+                        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                    });
+                return false;
+            };
+            std::size_t labels = 0;
+            bool all_num = true;
+            std::string_view last;
             while (!name.empty()) {
                 auto pos = name.find('.');
                 auto label = name.substr(0, pos);
@@ -56,9 +68,15 @@ namespace quic {
                         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-';
                     }))
                     return std::unexpected(TargetError::invalid_host);
+                ++labels;
+                last = label;
+                if (!is_num_or_hex(label)) all_num = false;
                 if (pos == std::string_view::npos) break;
                 name.remove_prefix(pos + 1);
             }
+            auto parsed = platform::parse_ip_address(host);
+            if (!parsed && ((labels >= 1 && labels <= 4 && all_num) || is_num_or_hex(last)))
+                return std::unexpected(TargetError::invalid_host);
         }
         if (port_text.empty() || port_text.size() > 5 ||
             !std::ranges::all_of(port_text, [](unsigned char c) { return c >= '0' && c <= '9'; }))

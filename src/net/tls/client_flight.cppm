@@ -141,7 +141,9 @@ export namespace tls {
             if (content_type!=ContentType::alert || content.size()!=2) {
                 active_=false; return std::unexpected(RecordError::invalid_record);
             }
+            auto level=content[0];
             auto description=content[1];
+            if (level!=1 && level!=2) { active_=false; return std::unexpected(RecordError::invalid_record); }
             if (description==0) { read_closed_=true; return ApplicationEvent{ApplicationEventKind::close_notify,{},0}; }
             if (description==90) return ApplicationEvent{ApplicationEventKind::user_canceled,{},description};
             active_=false; return ApplicationEvent{ApplicationEventKind::fatal_alert,{},description};

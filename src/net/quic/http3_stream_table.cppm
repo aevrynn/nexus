@@ -19,6 +19,7 @@ export namespace quic {
         std::size_t pending_aborts_ = 0;
 
     public:
+        static constexpr bool is_server = ServerSide;
         using Stream = StreamT;
         containers::FlatIdMap<std::int64_t, Stream> streams;
         bool dead = false, goaway = false;

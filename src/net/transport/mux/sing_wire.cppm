@@ -87,7 +87,7 @@ export namespace mux::sing {
         if (wire.size() < 2) return std::nullopt;
         std::uint8_t ver = wire[0], proto = wire[1];
         if (ver > version_1) return std::unexpected("unsupported sing-mux version");
-        if (proto > proto_h2mux) return std::unexpected("unsupported sing-mux inner protocol");
+        if (proto != proto_smux && proto != proto_h2mux) return std::unexpected("unsupported sing-mux inner protocol");
         if (ver == version_0) return std::pair{SessionRequest{ver, proto, false}, std::size_t{2}};
         if (wire.size() < 3) return std::nullopt;
         if (wire[2] > 1) return std::unexpected("invalid sing-mux padding flag");

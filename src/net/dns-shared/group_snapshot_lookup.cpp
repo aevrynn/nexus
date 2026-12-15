@@ -387,7 +387,7 @@ namespace dns_shared {
             bool peer_hit = stale(binding, effective);
             for (std::size_t i = 0; !peer_hit && i < group_count_; ++i)
                 if (i != group && stale(find_sv(root->groups[i]), effective)) peer_hit = true;
-            if (!peer_hit && root->initialized && now <= root->now &&
+            if (!peer_hit &&
                 current_.load(std::memory_order_acquire) == root && gate_.load(std::memory_order_acquire) == epoch)
                 return std::optional<Stale>{};
         }

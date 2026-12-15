@@ -42,6 +42,7 @@ export namespace grpc {
             std::size_t live_slots = 0, open_streams = 0;
             std::optional<Failure> connection_failure;
             std::int32_t last_accepted = 0, output_stream = 0;
+            std::vector<std::int32_t> pending_output_streams;
             std::optional<std::int32_t> peer_last;
             bool draining = false, frame_complete = false, output_final = false;
             KeepaliveState keepalive;
@@ -162,6 +163,9 @@ export namespace grpc {
             }
             template<class Core> auto sent(Core& core, h2::nghttp2_frame const& frame) noexcept -> int {
                 output_stream = frame.hd.stream_id;
+                if (frame.hd.stream_id > 0) {
+                    try { pending_output_streams.push_back(frame.hd.stream_id); } catch (...) {}
+                }
                 frame_complete = true;
                 if (frame.hd.type == h2::NGHTTP2_GOAWAY) {
                     draining = true;
@@ -174,6 +178,9 @@ export namespace grpc {
             }
             template<class Core> auto before(Core&, h2::nghttp2_frame const& frame) noexcept -> int {
                 output_stream = frame.hd.stream_id;
+                if (frame.hd.stream_id > 0) {
+                    try { pending_output_streams.push_back(frame.hd.stream_id); } catch (...) {}
+                }
                 frame_complete = false;
                 return 0;
             }

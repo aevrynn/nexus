@@ -383,7 +383,7 @@ namespace tls {
     }
 
     auto KtlsSession::recv_record(int fd, std::span<std::uint8_t> out) -> KtlsRecvResult {
-        if (!rx_active_ || rx_closed_ || failed_ || !ops_.recv_record_fn || out.empty())
+        if (!rx_active_ || failed_ || !ops_.recv_record_fn || out.empty())
             return {KtlsRecvKind::io_error};
         if (rx_buf_off_ < rx_buf_len_) {
             auto take = std::min(out.size(), rx_buf_len_ - rx_buf_off_);
@@ -439,10 +439,10 @@ namespace tls {
             ~CleanseBuf() { crypto::cleanse(buf); }
         } cleanse_non_app{dst.first(len)};
         if (rtype == static_cast<std::uint8_t>(ContentType::alert)) {
-            if (len != 2) { failed_ = true; return {KtlsRecvKind::protocol_error}; }
-            auto desc = dst[1];
-            if (desc == 0) { rx_closed_ = true; return {KtlsRecvKind::close_notify, 0, 0}; }
-            if (desc == 90) return {KtlsRecvKind::user_canceled, 0, desc};
+            if (len != 2 || (dst[0] != 1 && dst[0] != 2)) { failed_ = true; return {KtlsRecvKind::protocol_error}; }
+            auto level = dst[0], desc = dst[1];
+            if (level == 1 && desc == 0) { rx_closed_ = true; return {KtlsRecvKind::close_notify, 0, 0}; }
+            if (level == 1 && desc == 90) return {KtlsRecvKind::user_canceled, 0, desc};
             failed_ = true;
             return {KtlsRecvKind::fatal_alert, 0, desc};
         }

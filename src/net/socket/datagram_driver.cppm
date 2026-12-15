@@ -239,10 +239,14 @@ export namespace net {
                                 for (std::size_t i=0;i<kRecvBatch;++i) { slots[i].data=slab.data+i*ReceiveCapacity; slots[i].capacity=ReceiveCapacity; }
                                 for (int round=0;round<2 && !stopped_;++round) {
                                     auto got=platform::recv_udp_batch(fd,slots);
-                                    if (!got) { fail({DatagramError::receive,got.error()}); break; }
+                                    if (!got) {
+                                        if (unconnected_socket() && is_transient_unconnected_recv_error(got.error())) break;
+                                        fail({DatagramError::receive,got.error()}); break;
+                                    }
                                     if (*got==0) break;
                                     for (std::size_t i=0;i<*got && !stopped_;++i) {
                                         if (slots[i].truncated || slots[i].received>ReceiveCapacity) {
+                                            if (unconnected_socket()) continue;
                                             fail({DatagramError::receive,std::make_error_code(std::errc::message_size)}); break;
                                         }
                                         auto peer=datagram_detail::decode_udp_peer(&slots[i].peer,slots[i].peer_len>0 ? static_cast<std::size_t>(slots[i].peer_len) : 0u);

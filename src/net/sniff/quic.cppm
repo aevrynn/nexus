@@ -47,6 +47,7 @@ export namespace sniff {
         std::size_t max_crypto_ = kDefaultQuicMaxCryptoBytes;
         std::size_t capacity_ = kInlineCapacity;
         std::size_t contiguous_ = 0;
+        std::size_t received_bytes_ = 0;
         // Intentionally uninitialized inline storage; every read is gated by inline_bits_.
         std::array<std::uint8_t, kInlineCapacity> inline_bytes_;
         std::array<std::uint64_t, kInlineWords> inline_bits_{};
@@ -108,6 +109,10 @@ namespace sniff {
         if (required <= capacity_) return true;
         auto cap = hard_cap();
         if (required > cap) return false;
+        // Bound sparse out-of-order offset amplification to actual received CRYPTO bytes.
+        std::size_t const sparse_guard = std::max<std::size_t>(16384u,
+            received_bytes_ > (cap / 4u) ? cap : received_bytes_ * 4u);
+        if (required > contiguous_ && (required - contiguous_) > sparse_guard) return false;
         std::size_t next = capacity_;
         while (next < required) {
             if (next > cap / 2) { next = cap; break; }
@@ -147,6 +152,7 @@ namespace sniff {
         if (fresh) {
             std::copy_n(data.data(), data.size(), dst + offset);
             for (std::size_t i = 0; i < data.size(); ++i) bit_set(offset + i);
+            received_bytes_ += data.size();
             return true;
         }
         for (std::size_t i = 0; i < data.size(); ++i) {
@@ -156,6 +162,7 @@ namespace sniff {
             } else {
                 dst[idx] = data[i];
                 bit_set(idx);
+                ++received_bytes_;
             }
         }
         return true;

@@ -145,6 +145,8 @@ namespace sniff {
             client_.reset();
         } else if (status_==TcpStatus::need_more && selected_ && candidate_tls_ && !allows(TcpProtocol::tls)) {
             status_=TcpStatus::not_recognized;
+        } else if (status_==TcpStatus::need_more && selected_ && !candidate_tls_) {
+            classify_non_tls(wire());
         }
         if (status_==TcpStatus::not_recognized && used_>0 && ((mask==0 && prev!=0) || (mask & ~prev)!=0)) {
             status_=TcpStatus::need_more;
