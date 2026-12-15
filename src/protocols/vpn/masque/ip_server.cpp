@@ -142,7 +142,7 @@ namespace masque {
     }
 
     auto IpServerStream::on_assigned(std::span<AddressEntry const> entries) noexcept -> bool { return entries.empty(); }
-    auto IpServerStream::on_routes(std::span<RouteEntry const> entries) noexcept -> bool { return entries.empty(); }
+    auto IpServerStream::on_routes(std::span<RouteEntry const>) noexcept -> bool { return true; }
 
     auto IpServerStream::on_requested(std::span<AddressEntry const> entries) noexcept -> bool {
         if (!port_ || withdrawing_) return false;
@@ -165,9 +165,11 @@ namespace masque {
             auto index = static_cast<std::size_t>(configured - configured_addresses.begin());
             if (index >= answered.size()) return false;
             auto& assignment = next[index];
+            bool const all_zero = std::ranges::all_of(std::span(request.address).first(size), [](std::uint8_t b) noexcept { return b == 0; });
+            bool const wildcard_req = all_zero && (request.prefix_length == 0 || request.prefix_length == static_cast<std::uint8_t>(size * 8));
             if (answered[index] || assignment.request_id ||
-                request.prefix_length > assignment.prefix_length ||
-                !ip_prefix_contains(request, assignment.version, assignment.address)) {
+                (!wildcard_req && (request.prefix_length > assignment.prefix_length ||
+                    !ip_prefix_contains(request, assignment.version, assignment.address)))) {
                 if (next_count >= next.size()) return false;
                 next[next_count++] = AddressEntry{request.request_id, request.version, static_cast<std::uint8_t>(size * 8), {}};
                 continue;

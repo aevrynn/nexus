@@ -341,8 +341,10 @@ namespace cli {
                 constexpr std::string_view k400 = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                 constexpr std::string_view k426 = "HTTP/1.1 426 Upgrade Required\r\nSec-WebSocket-Version: 13\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                 if (!hdr.first.ends_with(" HTTP/1.1")) { (void)co_await send_http(k400); co_return; }
-                if (hdr.first == "GET /generate_204 HTTP/1.1") {
-                    (void)co_await send_http("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"); co_return;
+                if (hdr.first == "GET /generate_204 HTTP/1.1" || hdr.first == "GET /derp/probe HTTP/1.1" || hdr.first == "GET /derp/latency-check HTTP/1.1") {
+                    bool const probe = hdr.first != "GET /generate_204 HTTP/1.1";
+                    (void)co_await send_http(probe ? "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                                   : "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"); co_return;
                 }
                 if (hdr.first != "GET /derp HTTP/1.1" &&
                     !(hdr.first.starts_with("GET /derp?") && hdr.first.find(' ', 4) == hdr.first.size() - 9)) {
@@ -350,7 +352,7 @@ namespace cli {
                 }
                 std::string upgrade_val;
                 std::optional<std::string> ws_key, ws_ver;
-                bool has_conn_upgrade = false, bad_req = false;
+                bool has_conn_upgrade = false, has_ws_derp_proto = false, bad_req = false;
                 for (http::HeaderFieldCursor cur(hdr.field_lines); ; ) {
                     auto it = cur.next();
                     if (it.status == http::HeaderFieldStatus::end) break;
@@ -365,6 +367,7 @@ namespace cli {
                     else if (k == "content-length" && it.field.value != "0") { bad_req = true; break; }
                     else if (k == "sec-websocket-key") { if (ws_key) { bad_req = true; break; } ws_key.emplace(it.field.value); }
                     else if (k == "sec-websocket-version") { if (ws_ver) { bad_req = true; break; } ws_ver.emplace(it.field.value); }
+                    else if (k == "sec-websocket-protocol") has_ws_derp_proto |= has_http_token_ci(it.field.value, "derp");
                 }
                 bool is_ws = (upgrade_val == "websocket");
                 if (bad_req || (!is_ws && upgrade_val != "derp") || !has_conn_upgrade) {
@@ -376,7 +379,8 @@ namespace cli {
                     if (*ws_ver != "13") { (void)co_await send_http(k426); co_return; }
                     auto acc = ws_key ? ws_accept(*ws_key) : std::nullopt;
                     if (!acc) { (void)co_await send_http(k400); co_return; }
-                    resp = std::format("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n", *acc);
+                    resp = std::format("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n{}\r\n",
+                                       *acc, has_ws_derp_proto ? "Sec-WebSocket-Protocol: derp\r\n" : "");
                 } else resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: DERP\r\nConnection: Upgrade\r\n\r\n";
                 auto cid = next_cid++;
                 auto conn = std::make_shared<DerpPeerConn>();

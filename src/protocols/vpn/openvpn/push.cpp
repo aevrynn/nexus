@@ -291,9 +291,17 @@ namespace openvpn {
             } else if (toks[0] == "push-continuation" && toks.size() >= 2) {
                 if (auto v = parse_u32(toks[1]); v && *v <= 2) cfg.push_continuation = static_cast<std::uint8_t>(*v);
             } else if (toks[0] == "comp-lzo" || toks[0] == "compress") {
-                bool disabled = (toks[0] == "comp-lzo" && toks.size() >= 2 && eq_icase(toks[1], "no")) ||
-                                (toks[0] == "compress" && (toks.size() == 1 || eq_icase(toks[1], "stub") || eq_icase(toks[1], "stub-v2")));
-                if (!disabled) return std::unexpected("unsupported legacy compression pushed by server");
+                if (toks[0] == "comp-lzo" && toks.size() >= 2 && eq_icase(toks[1], "no")) {
+                    cfg.compression = CompressionFraming::stub_v1_fa;
+                } else if (toks[0] == "compress" && toks.size() == 1) {
+                    cfg.compression = CompressionFraming::none;
+                } else if (toks[0] == "compress" && toks.size() >= 2 && eq_icase(toks[1], "stub")) {
+                    cfg.compression = CompressionFraming::stub_v1_fa;
+                } else if (toks[0] == "compress" && toks.size() >= 2 && eq_icase(toks[1], "stub-v2")) {
+                    cfg.compression = CompressionFraming::stub_v2;
+                } else {
+                    return std::unexpected("unsupported legacy compression pushed by server");
+                }
             }
         }
         return cfg;

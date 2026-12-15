@@ -65,13 +65,23 @@ namespace memory {
         sample.process_rss_bytes = sample_process_rss_bytes();
         if (auto content = read_text_small("/proc/self/cgroup")) {
             try {
-                if (auto rel = parse_cgroup_v2_path(*content); rel && *rel != "/") {
-                    sample.cgroup_is_root = false;
-                    std::string base = "/sys/fs/cgroup" + *rel;
-                    if (auto cur = read_u64_file(base + "/memory.current"))
+                if (auto rel = parse_cgroup_v2_path(*content)) {
+                    std::string const root = "/sys/fs/cgroup";
+                    std::string cur_dir = (*rel == "/") ? root : (root + *rel);
+                    if (auto cur = read_u64_file(cur_dir + "/memory.current"))
                         sample.cgroup_bytes = *cur;
-                    if (auto lim = read_u64_file(base + "/memory.max"); lim && *lim > 0)
-                        sample.cgroup_limit_bytes = *lim;
+                    // Walk from current cgroup up to /sys/fs/cgroup (handles cgroupns=private 0::/ & parent limits).
+                    std::uint64_t best_limit = 0;
+                    for (std::string dir = cur_dir;;) {
+                        if (auto lim = read_u64_file(dir + "/memory.max"); lim && *lim > 0)
+                            best_limit = best_limit ? std::min(best_limit, *lim) : *lim;
+                        if (dir == root || dir.size() <= root.size()) break;
+                        auto slash = dir.rfind('/');
+                        if (slash == std::string::npos || slash < root.size()) break;
+                        dir.resize(slash);
+                    }
+                    sample.cgroup_limit_bytes = best_limit;
+                    sample.cgroup_is_root = (*rel == "/" && best_limit == 0);
                 }
             } catch (...) {}
         }

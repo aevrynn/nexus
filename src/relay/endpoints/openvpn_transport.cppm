@@ -78,6 +78,7 @@ export namespace relay::ovpn_detail {
         openvpn::Cipher active_cipher;
         std::uint64_t local_sid = 0;
         std::uint32_t peer_id = 0;
+        openvpn::CompressionFraming compression = openvpn::CompressionFraming::none;
         std::uint16_t ping_s = 10, ping_restart_s = 60;
         std::uint64_t active_key_activated_ms = 0;
         std::uint64_t last_reneg_done_ms = 0;

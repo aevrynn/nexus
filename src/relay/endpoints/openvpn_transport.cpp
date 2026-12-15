@@ -101,6 +101,17 @@ namespace relay::ovpn_detail {
             (void)openvpn::mssfix_clamp_for_ipv4_budget(mut, h->mss_v4_cap);
             payload = mut;
         }
+        std::array<std::uint8_t, 4096> comp_stack{};
+        std::vector<std::uint8_t> comp_heap;
+        if (h->compression == openvpn::CompressionFraming::stub_v1_fa) {
+            auto const n = 1u + payload.size();
+            auto dst = n <= comp_stack.size() ? std::span(comp_stack).first(n) : (comp_heap.resize(n), std::span(comp_heap));
+            dst[0] = 0xfa; std::ranges::copy(payload, dst.begin() + 1); payload = dst;
+        } else if (h->compression == openvpn::CompressionFraming::stub_v2 && !payload.empty() && payload[0] == 0x50) {
+            auto const n = 2u + payload.size();
+            auto dst = n <= comp_stack.size() ? std::span(comp_stack).first(n) : (comp_heap.resize(n), std::span(comp_heap));
+            dst[0] = 0x50; dst[1] = 0x00; std::ranges::copy(payload, dst.begin() + 2); payload = dst;
+        }
         bool ok = false;
         if (!h->use_tcp && h->tx_ring.empty() && !h->udp_tx_in_flight && h->udp && h->udp->is_open() && platform::has_nonblock_udp_sendto() &&
             payload.size() <= 4096u - openvpn::kDataV2Overhead) {
@@ -222,6 +233,13 @@ namespace relay::ovpn_detail {
             auto opened = data.open_data_v2_to(pbuf, wire, ms);
             if (!opened) return;
             auto plain = pbuf.first(*opened);
+            if (compression == openvpn::CompressionFraming::stub_v1_fa) {
+                if (plain.empty() || plain[0] != 0xfa) return;
+                plain = plain.subspan(1);
+            } else if (compression == openvpn::CompressionFraming::stub_v2 && !plain.empty() && plain[0] == 0x50) {
+                if (plain.size() < 2 || plain[1] != 0x00) return;
+                plain = plain.subspan(2);
+            }
             if (plain.size() >= openvpn::occ_magic.size() &&
                 std::ranges::equal(plain.first<16>(), openvpn::occ_magic)) {
                 if (plain.size() >= 17 && plain[16] == 5) { stop(); return; }
@@ -273,11 +291,18 @@ namespace relay::ovpn_detail {
     }
 
     auto HostState::udp_rx_loop(HostState* h) -> capy::task<capy::results<>> {
+        auto is_transient = [](std::error_code ec) noexcept {
+            return ec == std::errc::resource_unavailable_try_again || ec == std::errc::interrupted ||
+                   ec == std::errc::connection_reset || ec == std::errc::connection_refused ||
+                   ec == std::errc::message_size || ec == std::errc::network_unreachable ||
+                   ec == std::errc::host_unreachable || ec == std::errc::no_buffer_space;
+        };
         std::array<std::uint8_t, 4096> buf{};
         while (!h->stopped && !h->stop_src.stop_requested() && h->udp && h->udp->is_open()) {
             io::endpoint src{};
             auto [ec, n] = co_await h->udp->recv_from(capy::mutable_buffer(buf.data(), buf.size()), src);
-            if (ec || h->stopped) break;
+            if (h->stopped || h->stop_src.stop_requested()) break;
+            if (ec) { if (is_transient(ec)) continue; break; }
             if (n > 0 && endpoints_match(src, h->udp_target)) h->handle_wire_data(std::span(buf).first(n), now_ms());
         }
         h->stop();

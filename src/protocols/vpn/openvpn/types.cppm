@@ -163,6 +163,8 @@ export namespace openvpn {
         std::string peer_info;
     };
 
+    enum class CompressionFraming : std::uint8_t { none, stub_v1_fa, stub_v2 };
+
     struct PushConfig {
         std::optional<std::array<std::uint8_t, 4>> local_v4;
         std::optional<std::array<std::uint8_t, 16>> local_v6;
@@ -190,6 +192,7 @@ export namespace openvpn {
         std::vector<std::string> dns_search_domains_v2;
         std::optional<std::uint16_t> explicit_exit_notify;
         std::optional<std::uint8_t> push_continuation;
+        CompressionFraming compression = CompressionFraming::none;
 
         ~PushConfig() {
             if (auth_token && !auth_token->empty()) {

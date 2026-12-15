@@ -182,6 +182,8 @@ namespace relay::masque_detail {
             auto& client = active->client;
             std::stop_callback canceled(s.stop.get_token(), [active]() noexcept { active->stop(); });
             auto connected = co_await client.connect_ip(profile.ip.path, deadline, static_cast<std::size_t>(profile.ip.mtu) + 16, profile.ip.protocol, profile.ip.headers);
+            if (connected && client.ready() && !profile.ip.local_v4 && !profile.ip.local_v6 && !client.address_epoch())
+                (void)client.request_addresses(true, true);
             while (connected && client.ready() && !profile.ip.local_v4 && !profile.ip.local_v6 && !client.address_epoch()) {
                 auto& changed = client.rx_event();
                 changed.clear();

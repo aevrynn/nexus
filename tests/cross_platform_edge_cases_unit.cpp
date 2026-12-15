@@ -203,15 +203,15 @@ namespace {
         auto k419 = tls::parse_linux_kernel_release("4.19.128-lts");
         if (k419.tx_aes_gcm || k419.rx_tls13 || k419.chacha20_poly1305 || k419.supports_cipher(crypto::Aead::aes_128_gcm)) return 50;
         auto k51 = tls::parse_linux_kernel_release("5.1.0");
-        if (!k51.tx_aes_gcm || !k51.rx_tls13 || k51.chacha20_poly1305 || k51.tx_zerocopy_ro) return 51;
+        if (!k51.tx_aes_gcm || k51.rx_tls13 || k51.chacha20_poly1305 || k51.tx_zerocopy_ro) return 51;
         auto k510 = tls::parse_linux_kernel_release("5.10.220-android12");
         if (!k510.supports_cipher(crypto::Aead::aes_256_gcm) || k510.supports_cipher(crypto::Aead::chacha20_poly1305)) return 52;
         auto k511 = tls::parse_linux_kernel_release("5.11.0-generic");
         if (!k511.chacha20_poly1305 || k511.tx_zerocopy_ro) return 53;
         auto k519 = tls::parse_linux_kernel_release("5.19.17");
-        if (!k519.tx_zerocopy_ro || k519.rx_expect_no_pad) return 54;
+        if (!k519.tx_zerocopy_ro || k519.rx_tls13 || k519.rx_expect_no_pad) return 54;
         auto k60 = tls::parse_linux_kernel_release("6.0.0");
-        if (!k60.rx_expect_no_pad || k60.key_update) return 55;
+        if (!k60.rx_tls13 || !k60.rx_expect_no_pad || k60.key_update) return 55;
         auto k614 = tls::parse_linux_kernel_release("6.14.2-arch1");
         if (!k614.key_update) return 56;
         auto k73 = tls::parse_linux_kernel_release("7.3.5-2-cachyos");

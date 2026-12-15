@@ -283,7 +283,7 @@ namespace openvpn {
         return out;
     }
 
-    auto decode_key_method2_server(std::span<std::uint8_t const> wire) -> std::expected<KeyMethod2Server, std::string> {
+    auto decode_key_method2_server(std::span<std::uint8_t const> wire, std::size_t* consumed) -> std::expected<KeyMethod2Server, std::string> {
         if (wire.size() < 5 + 32 + 32) return std::unexpected("truncated OpenVPN key-method2 server packet");
         if ((wire[4] & 0x0fu) != 2) return std::unexpected("unsupported OpenVPN key method");
         KeyMethod2Server km;
@@ -296,10 +296,15 @@ namespace openvpn {
         std::string unused_u, unused_p;
         for (auto* dst : {&unused_u, &unused_p, &km.peer_info}) {
             if (off == wire.size()) break;
+            auto const rem = std::string_view(reinterpret_cast<char const*>(wire.data() + off), wire.size() - off);
+            if (rem.starts_with("PUSH_REPLY") || rem.starts_with("AUTH_FAILED") ||
+                rem.starts_with("AUTH_PENDING") || rem.starts_with("RESTART") || rem.starts_with("HALT")) break;
+            auto saved = off;
             auto s = read_km_string(wire, off);
-            if (!s) return std::unexpected(s.error());
+            if (!s) { off = saved; break; }
             *dst = std::move(*s);
         }
+        if (consumed) *consumed = off;
         return km;
     }
 

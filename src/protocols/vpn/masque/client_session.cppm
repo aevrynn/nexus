@@ -428,7 +428,7 @@ export namespace masque {
             std::size_t size = 0;
             for (auto version : {std::uint8_t{4}, std::uint8_t{6}}) {
                 if (version == 4 ? !ipv4 : !ipv6) continue;
-                auto n = write_address_entry(std::span(body).subspan(size), {version, version, 0, {}}, true);
+                auto n = write_address_entry(std::span(body).subspan(size), {version, version, static_cast<std::uint8_t>(version == 4 ? 32 : 128), {}}, true);
                 if (!n) return false;
                 size += *n;
             }

@@ -77,7 +77,17 @@ namespace reality {
         auto hello=tls::ClientHello::parse(wire.subspan(4),65535);
         if (!hello || !hello->validate_tls13() || hello->session_id.size()!=32) return {};
         auto sni=name(hello->extension(0));
-        if (!sni || !std::ranges::contains(policy.server_names,*sni)) return {};
+        auto sni_eq = [](std::string_view a, std::string_view b) noexcept {
+            if (a.size() != b.size()) return false;
+            for (std::size_t i = 0; i < a.size(); ++i) {
+                auto ca = static_cast<unsigned char>(a[i]), cb = static_cast<unsigned char>(b[i]);
+                if (ca >= 'A' && ca <= 'Z') ca = static_cast<unsigned char>(ca + ('a' - 'A'));
+                if (cb >= 'A' && cb <= 'Z') cb = static_cast<unsigned char>(cb + ('a' - 'A'));
+                if (ca != cb) return false;
+            }
+            return true;
+        };
+        if (!sni || !std::ranges::any_of(policy.server_names, [&](auto const& n) { return sni_eq(n, *sni); })) return {};
         auto ext=hello->extension(51); if (!ext) return {};
         auto shares=tls::KeyShare::view_client(ext->data); if (!shares) return {};
         std::optional<std::span<std::uint8_t const>> x,hybrid; std::size_t cursor=0;

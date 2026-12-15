@@ -247,8 +247,11 @@ namespace relay {
                 std::optional<openvpn::KeyMethod2Server> km_srv;
                 while (Clock::now() < deadline && !stopped) {
                     if (app_plain.size() >= 69) {
-                        if (auto dec = openvpn::decode_key_method2_server(app_plain)) {
-                            km_srv = std::move(*dec); app_plain.clear(); break;
+                        std::size_t km_consumed = 0;
+                        if (auto dec = openvpn::decode_key_method2_server(app_plain, &km_consumed)) {
+                            km_srv = std::move(*dec);
+                            app_plain.erase(app_plain.begin(), app_plain.begin() + static_cast<std::ptrdiff_t>(km_consumed));
+                            break;
                         }
                     }
                     if (app_plain.size() > 16384) co_return false;
@@ -311,6 +314,7 @@ namespace relay {
                 auto const init_ms = now_ms();
                 if (!data.init(active_cipher, *km, next_peer_id, 0, init_ms)) co_return false;
                 peer_id = next_peer_id;
+                compression = pushed->compression;
                 mux.set_endpoint(ep_l3);
                 if (raw_l3.on_network_update) {
                     endpoints::RawIpNetworkSpec spec{.interface_name = cfg.l3.interface_name, .mtu = ep_l3.mtu};

@@ -191,7 +191,11 @@ namespace state {
             if (!got_h || *got_h!=prefix.size())
                 return std::unexpected(got_h ? StateError{Stage::read,std::make_error_code(std::errc::io_error)} : got_h.error());
             auto header=decode_header(prefix,spec);
-            if (!header) return std::unexpected(header.error());
+            if (!header) {
+                bool const zero_tail = std::ranges::all_of(prefix, [](std::byte b) noexcept { return b == std::byte{0}; });
+                if (offset > 0 || *saved || zero_tail) break;
+                return std::unexpected(header.error());
+            }
             offset+=header_bytes;
             if (header->payload_bytes>*wal_sz-offset) break;
             auto payload=std::span(rec_buf).first(static_cast<std::size_t>(header->payload_bytes));
@@ -199,7 +203,10 @@ namespace state {
             if (!got_p || *got_p!=payload.size())
                 return std::unexpected(got_p ? StateError{Stage::read,std::make_error_code(std::errc::io_error)} : got_p.error());
             auto verified=verify_payload(prefix,*header,payload,spec.fingerprint);
-            if (!verified) return std::unexpected(verified.error());
+            if (!verified) {
+                if (offset > header_bytes || *saved) break;
+                return std::unexpected(verified.error());
+            }
             Reader input{payload};
             auto row=decode_row_view(input);
             auto sequence=header->revision;

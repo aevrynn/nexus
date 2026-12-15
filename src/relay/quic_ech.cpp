@@ -193,7 +193,7 @@ namespace relay {
                 auto target = take_target(data);
                 if (!target) return {};
                 if (!priority) return Binding{0, {}};
-                bool compatible = *target == "." || *target == owner || *target == query_origin || *target == inner_origin;
+                bool compatible = !target->empty();
                 bool alpn_has_tcp = false;
                 std::optional<std::uint16_t> previous;
                 std::bitset<7> present;
@@ -217,7 +217,6 @@ namespace relay {
                         if (transport == Transport::quic) {
                             auto alpn = h3_alpn(value);
                             if (!alpn) return {};
-                            compatible &= *alpn;
                         } else {
                             auto alpn = tcp_alpn(value);
                             if (!alpn) return {};
@@ -255,13 +254,28 @@ namespace relay {
                                 std::string_view inner_origin, std::uint16_t type, std::uint16_t port, Transport transport)
                 -> std::optional<quic::EchConfig> {
                 if (response.rcode) return {};
+                std::string target_owner(owner);
+                for (unsigned hop = 0; hop < 8; ++hop) {
+                    bool followed = false;
+                    for (auto const& record : response.records) {
+                        if (record.section == dns::Section::answer && record.type == 5 && record.klass == 1 &&
+                            same_dns_name(record.name, target_owner) && record.cname && !record.cname->empty() &&
+                            !same_dns_name(*record.cname, target_owner)) {
+                            target_owner = *record.cname;
+                            followed = true;
+                            break;
+                        }
+                    }
+                    if (!followed) break;
+                }
                 std::optional<Binding> best;
                 for (auto const& record : response.records) {
                     if (record.section != dns::Section::answer || record.type != type || record.klass != 1 ||
-                        record.name != owner) continue;
+                        (!same_dns_name(record.name, owner) && !same_dns_name(record.name, target_owner))) continue;
                     auto data = Bytes(response.wire).subspan(record.data_offset, record.data_length);
-                    auto candidate = service_binding(data, owner, query_origin, inner_origin, port, transport);
-                    if (!candidate || !candidate->priority) return {};
+                    auto candidate = service_binding(data, record.name, query_origin, inner_origin, port, transport);
+                    if (!candidate) return {};
+                    if (!candidate->priority) continue;
                     if (candidate->config && (!best || best->priority > candidate->priority)) best = std::move(candidate);
                 }
                 if (!best) return {};

@@ -162,6 +162,7 @@ namespace acme {
                     return std::unexpected(std::format("ACME authz fetch failed (HTTP {})", resp->status));
                 auto authz = parse_json<AuthzWire>(resp->body);
                 if (!authz) return std::unexpected(authz.error());
+                if (authz->status == "valid") continue;
                 auto want = type_name(preferred);
                 auto it = std::ranges::find_if(authz->challenges, [&](auto const& c) { return c.type == want; });
                 if (it == authz->challenges.end())

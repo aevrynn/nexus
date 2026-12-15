@@ -116,7 +116,7 @@ namespace tls {
         s.major = maj;
         s.minor = min;
         s.tx_aes_gcm = at_least(5, 1);
-        s.rx_tls13 = at_least(5, 1);
+        s.rx_tls13 = at_least(6, 0);
         s.chacha20_poly1305 = at_least(5, 11);
         s.tx_zerocopy_ro = at_least(5, 19);
         s.rx_expect_no_pad = at_least(6, 0);
