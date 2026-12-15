@@ -36,7 +36,7 @@ Nexus 同时提供 **本地 IPC（`NEXUS/1`）** 与 **HTTP 控制面（`/v1/*` 
 | --- | --- | --- | --- | --- | --- | --- |
 | **Linux** | `AF_UNIX` + `SOCK_SEQPACKET`（单报文边界） | `1024 B` | `8` | `65536 B` | `32` 个对端 | 服务端等待请求 `2s`；CLI 等待响应 `3s` |
 | **macOS / 其他 POSIX** | `AF_UNIX` + `SOCK_STREAM`（写完后 `shutdown(SHUT_WR)` 标志 EOF） | `1024 B` | `8` | `65536 B` | `32` 个对端 | 服务端等待请求 `2s`；CLI 等待响应 `3s`；`sun_path` 限 `104` 字节 |
-| **Windows** | 重叠异步本地 Named Pipe（`PIPE_TYPE_MESSAGE \| PIPE_READMODE_MESSAGE \| PIPE_REJECT_REMOTE_CLIENTS`） | `4096 B` | `16` | `65536 B` | `4` 个异步管道实例槽位 | 客户端使用 `CallNamedPipeW` 事务收发 |
+| **Windows** | 重叠异步本地 Named Pipe（`PIPE_TYPE_MESSAGE \| PIPE_READMODE_MESSAGE \| PIPE_REJECT_REMOTE_CLIENTS`） | `4096 B` | `16` | `65536 B` | `4` 个异步管道实例槽位 | 客户端以 `FILE_FLAG_OVERLAPPED \| SECURITY_IDENTIFICATION` 打开管道、校验服务端所有者 SID 后使用重叠 `TransactNamedPipe` + `3s` `CancelIoEx` 超时收发 |
 
 ### 路径安全与清理保证
 

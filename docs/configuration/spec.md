@@ -289,7 +289,7 @@ control socket="/run/nexus/control.sock" \
 | `selector-state-directory` | 持久化策略组手动选择的私有目录（原子写入 `selectors.state`）。 |
 | `http-listen` / `bearer-token-file` | HTTP/1.1 + SSE + WebSocket 控制面监听地址（非回环强制要求 `16..512` 字节 `bearer-token-file`）。详见 [HTTP 控制面参考](../reference/control-api.md)。 |
 | `metrics` / `dashboard-root` / `cors-allow-origin` | 开启 `/metrics`（`metrics-openmetrics`）；`dashboard-root` 默认关闭，设为 `"embedded"` 托管内置控制台或设为绝对目录路径；精确 Origin 白名单。 |
-| `max-connections-per-page` / `max-total-out-bytes` / `max-peer-out-bytes` | `/v1/connections` 分页上限（`1..4096`，默认 `4096`）、全局输出缓冲上限（`65536..256 MiB`）与单连接输出缓冲上限（`65536..16 MiB`）。 |
+| `max-connections-per-page` / `max-total-out-bytes` / `max-peer-out-bytes` | `/v1/connections` 分页上限（默认 `4096`，`0` 表示无上限或 `>= 1`）、全局输出缓冲上限（默认 `256 MiB`，`0` 表示无上限或 `>= 65536`）与单连接输出缓冲上限（默认 `16 MiB`，`0` 表示无上限或 `>= 65536`）。 |
 
 ---
 

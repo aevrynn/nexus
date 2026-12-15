@@ -36,7 +36,7 @@ flowchart LR
 
 ## Linux 数据面优化
 
-- 数据面已落地 Linux `io_uring`（可按 `NEXUS_IO_BACKEND=epoll` 回退）、TCP `splice(2)` 零拷贝管道池（`SplicePipePool`）、UDP `recvmmsg`/`sendmmsg` 批量收发与 GSO/GRO（`UDP_SEGMENT` / `IFF_VNET_HDR`），以及可选 kTLS 与 TCP Fast Open。
+- 数据面已落地 Linux `io_uring`（可按 `NEXUS_IO_BACKEND=epoll` 回退）、TCP `splice(2)` 零拷贝管道池（`SplicePipePool`）、UDP `recvmmsg`/`sendmmsg` 批量收发与 GSO/GRO（`UDP_SEGMENT` / `UDP_GRO`，TUN 端使用 `IFF_VNET_HDR`），以及可选 kTLS 与 TCP Fast Open。
 - 所有加速路径受连接与内存预算约束，不自动修改宿主全局 `sysctl`。
 
 验收见[验证体系与实机基线](../../planning/validation.md#3-linux-系统集成验证)，工程要点见[多平台集成与运维原则](../../design-principles/platform-and-operations.md)。

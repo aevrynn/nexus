@@ -190,7 +190,7 @@ nexus rule fetch --clear-cache <abs-cache-dir>
 以固定间隔持续轮询拉取远程规则集，内容变更后通过校验并原子替换目标文件。
 
 ```sh
-nexus rule watch <interval-ms: 100..86400000> <config.kdl> <http-client-name> <https-url> <format: kdl|beve|srs> <output> \
+nexus rule watch <interval-ms: 100..86400000> <config.kdl> <http-client-name> <https-url> <format: kdl|beve|srs|nxmm> <output> \
   [--sha256 <64-hex>] [--cache-dir <dir>] [--ruleset-cache-max-bytes <bytes>] [--offline-cache]
 ```
 
