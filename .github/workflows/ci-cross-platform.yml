@@ -78,6 +78,14 @@ jobs:
           forbid_rg -n '^\s*(struct|class)\s+Impl\b' src/ desktop/src/
           forbid_rg -n 'namespace\s*=\s*"nexus"' 3rdparty/mcpp-index/
           forbid_rg -n '\bcompat\.(zlib|brotli|zstd)\b' mcpp.toml src/ mcpp/ 3rdparty/ desktop/
+      - name: Commit message convention audit
+        run: |
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            git fetch --no-tags --depth=1 origin "refs/pull/${{ github.event.pull_request.number }}/head"
+            ./scripts/check-commit-msg.sh --ref FETCH_HEAD
+          else
+            ./scripts/check-commit-msg.sh --ref HEAD
+          fi
 
   web-dashboard:
     name: Web Dashboard (Lit + Vite 8)

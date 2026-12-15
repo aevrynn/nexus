@@ -78,7 +78,7 @@
 | 分类 | 文档 | 内容 |
 | --- | --- | --- |
 | 构建 | [mcpp 工作区](build/mcpp-workspace.md) · [第三方模块封装](build/third-party-modules.md) · [QUIC 依赖](build/quic-dependencies.md) | 构建入口、离线锁与第三方模块边界 |
-| 协作 | **[Git 提交信息规范](development/commit-convention.md)** | `<type>(<scope>): <subject>` 规范、作用域表与示例 |
+| 协作 | **[Git 提交信息规范](development/commit-convention.md)** | `<scope>: <summary>` 规范（禁用 `type(scope)`）、前缀表与示例 |
 | 开发 | [C++ 编码规范](development/cpp-guidelines.md) · [文件行数规范](development/file-sizes.md) · [模块与特性策略](development/module-feature-policy.md) | 错误处理约定、基础容器选型、300/500 行规范与模块边界 |
 | 开发 | [Socket 绑定](development/socket-binding.md) · [TCP Fast Open](development/tcp-fast-open.md) · [上游问题跟踪](development/upstream-issues.md) | 底层网络细节与工具链/上游补丁边界 |
 
