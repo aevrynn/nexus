@@ -276,7 +276,7 @@ namespace openvpn {
         auto aad = frame.first(8);
         auto tag_first = frame.subspan(8);
 
-        std::array<std::uint8_t, 4096> stack_reordered{};
+        std::array<std::uint8_t, 4096> stack_reordered;
         std::vector<std::uint8_t> heap_reordered;
         std::span<std::uint8_t> reordered;
         if (tag_first.size() <= stack_reordered.size()) {
@@ -381,7 +381,7 @@ namespace openvpn {
         auto nonce = make_nonce(pkt_id, slot->rx_iv);
         auto aad = frame.subspan(1, 4);
         auto tag_first = frame.subspan(5);
-        std::array<std::uint8_t, 4096> stack_reordered{};
+        std::array<std::uint8_t, 4096> stack_reordered;
         std::vector<std::uint8_t> heap_reordered;
         std::span<std::uint8_t> reordered;
         if (tag_first.size() <= stack_reordered.size()) reordered = std::span(stack_reordered).first(tag_first.size());

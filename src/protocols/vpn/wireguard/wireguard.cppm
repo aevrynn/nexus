@@ -148,6 +148,7 @@ export namespace wireguard {
         ReservedProfile(Provider provider,std::array<std::uint8_t,3> bytes) noexcept : provider_(provider),bytes_(bytes) {}
     public:
         ReservedProfile()=default;
+        [[nodiscard]] auto provider(this ReservedProfile const& self) noexcept -> Provider { return self.provider_; }
         auto operator==(ReservedProfile const&) const noexcept -> bool = default;
         static auto create(Provider provider,std::span<std::uint8_t const> bytes) noexcept -> std::expected<ReservedProfile,Error> {
             if (bytes.size()!=3 || (provider!=Provider::standard && provider!=Provider::warp) ||

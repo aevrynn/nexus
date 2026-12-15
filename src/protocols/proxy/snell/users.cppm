@@ -22,9 +22,9 @@ export namespace snell {
         duplicate_userkey,
     };
 
-    // Constant-time multi-user credential table for Snell v5/v6 servers.
-    // Each userkey is stored length-prefixed and zero-padded to 256 bytes so
-    // lookups compare fixed-size buffers across every entry without early exit.
+    // Constant-time-verified multi-user credential table for Snell v5/v6 servers.
+    // Indexed by keyed SipHash24 open addressing with fixed-size 256-byte
+    // constant-time comparison on candidate slots.
     class UserTable {
         struct Entry {
             std::string name;

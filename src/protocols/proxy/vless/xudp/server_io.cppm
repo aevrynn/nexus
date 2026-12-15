@@ -187,9 +187,10 @@ export namespace xudp {
             auto [error,guard]=co_await mutex_.scoped_lock();
             if (error || closed_) co_return fail(ServerIoError::closed);
             if (auto token=accounting_.close_requested()) {
-                (void)direct_.receive(Frame{token->id,Kind::end});
+                bool const live=direct_.contains(*token);
+                if (live) (void)direct_.receive(Frame{token->id,Kind::end});
                 accounting_.retired(*token);
-                if (!co_await write_end(token->id,false)) co_return fail(ServerIoError::transport);
+                if (live && !co_await write_end(token->id,false)) co_return fail(ServerIoError::transport);
                 og.ok=true; co_return true;
             }
             bool dropped=false; auto reply=direct_.poll(output_,&dropped);

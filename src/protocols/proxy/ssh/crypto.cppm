@@ -98,7 +98,8 @@ export namespace ssh {
         std::span<std::uint8_t const> host_key_blob,
         std::span<std::array<std::uint8_t, 32> const> allowed_pins,
         std::span<std::uint8_t const> exchange_hash,
-        std::span<std::uint8_t const> sig_blob) -> std::expected<void, std::string>;
+        std::span<std::uint8_t const> sig_blob,
+        std::string_view expected_alg = {}) -> std::expected<void, std::string>;
 
     [[nodiscard]] auto compute_exchange_hash(
         std::string_view v_c, std::string_view v_s,
@@ -147,6 +148,7 @@ export namespace ssh {
         CipherKind c_sc = CipherKind::none;
         bool strict_kex = false;
         bool skip_guessed_kex = false;
+        std::string host_key_alg;
     };
 
     struct RekeyTracker {
@@ -212,7 +214,8 @@ export namespace ssh {
         std::span<std::uint8_t const> reply_payload,
         std::span<std::array<std::uint8_t, 32> const> allowed_pins,
         std::span<std::uint8_t const> existing_session_id,
-        CipherKind c_cs, CipherKind c_sc) -> std::optional<SessionKeys>;
+        CipherKind c_cs, CipherKind c_sc,
+        std::string_view expected_host_key_alg = {}) -> std::optional<SessionKeys>;
 
     class PacketCipher {
         CipherKind kind_ = CipherKind::none;

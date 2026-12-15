@@ -97,7 +97,7 @@ namespace ssh {
         if (!kex || !hk || !c_cs || !c_sc) return std::nullopt;
         bool skip_guess = si->first_kex_packet_follows &&
             (first_csv_item(si->kex_algorithms) != *kex || first_csv_item(si->server_host_key_algorithms) != *hk);
-        return KexNegotiation{*c_cs, *c_sc, list_contains(si->kex_algorithms, kStrictServerKex), skip_guess};
+        return KexNegotiation{*c_cs, *c_sc, list_contains(si->kex_algorithms, kStrictServerKex), skip_guess, std::string(*hk)};
     }
 
     auto finish_ecdh_kex(std::string_view v_c, std::string_view v_s,
@@ -106,7 +106,8 @@ namespace ssh {
                          std::span<std::uint8_t const> reply_payload,
                          std::span<std::array<std::uint8_t, 32> const> allowed_pins,
                          std::span<std::uint8_t const> existing_session_id,
-                         CipherKind c_cs, CipherKind c_sc) -> std::optional<SessionKeys> {
+                         CipherKind c_cs, CipherKind c_sc,
+                         std::string_view expected_host_key_alg) -> std::optional<SessionKeys> {
         if (reply_payload.empty() || reply_payload[0] != kMsgKexEcdhReply) return std::nullopt;
         Reader rr{reply_payload.subspan(1)};
         auto ks = rr.string(), qs = rr.string(), sig = rr.string();
@@ -114,7 +115,7 @@ namespace ssh {
         auto shared = eph.agree(*qs);
         if (!shared) return std::nullopt;
         auto h = compute_exchange_hash(v_c, v_s, i_c, i_s, *ks, q_c, *qs, shared->view());
-        if (!h || !verify_host_key(*ks, allowed_pins, *h, *sig)) return std::nullopt;
+        if (!h || !verify_host_key(*ks, allowed_pins, *h, *sig, expected_host_key_alg)) return std::nullopt;
         std::span<std::uint8_t const> sid = existing_session_id.empty()
             ? std::span<std::uint8_t const>(*h) : existing_session_id;
         auto iv_cs = derive_key(shared->view(), *h, 'A', sid, cipher_iv_bytes(c_cs));

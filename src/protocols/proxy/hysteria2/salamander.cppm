@@ -91,7 +91,10 @@ export namespace hysteria2 {
             std::chrono::milliseconds interval,net::DatagramClock::time_point now,
             std::chrono::milliseconds interval_max=std::chrono::milliseconds{0}) -> void {
             if (ranges.empty() || interval.count()<=0) return;
-            hop_ranges_.assign(ranges.begin(),ranges.end());
+            hop_ranges_.clear();
+            hop_ranges_.reserve(ranges.size());
+            for (auto [lo,hi] : ranges) if (lo>0 && lo<=hi) hop_ranges_.emplace_back(lo,hi);
+            if (hop_ranges_.empty()) return;
             hop_interval_=interval;
             hop_interval_max_=interval_max>=interval ? interval_max : interval;
             primary_port_=primary;

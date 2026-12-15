@@ -94,9 +94,6 @@ export namespace naive {
                 encoded_.clear();
                 encoder_.encode(bytes, encoded_);
                 wire = encoded_;
-            } else {
-                encoded_.assign(bytes.begin(), bytes.end());
-                wire = encoded_;
             }
             while (!wire.empty()) {
                 if (!channel_ || canceled_) co_return false;

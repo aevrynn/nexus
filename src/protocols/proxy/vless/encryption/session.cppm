@@ -128,21 +128,19 @@ export namespace vless::encryption {
             ~SessionEntry() { crypto::cleanse(pfs_key); }
         };
 
-        std::vector<RelaySecret> relays_;
-        std::size_t relays_wire_len_ = 0;
-        XorMode xor_mode_ = XorMode::native;
-        std::int64_t seconds_from_ = 0;
-        std::int64_t seconds_to_ = 0;
-        PaddingPolicy padding_;
-
+        std::vector<RelaySecret> relays_; std::size_t relays_wire_len_ = 0; XorMode xor_mode_ = XorMode::native;
+        std::int64_t seconds_from_ = 0, seconds_to_ = 0; PaddingPolicy padding_;
         mutable std::mutex mutex_;
         containers::FlatHashMap<std::array<std::uint8_t, 16>, std::unique_ptr<SessionEntry>, TicketHash> sessions_;
         std::deque<std::array<std::uint8_t, 16>> ticket_fifo_;
         static constexpr std::size_t kMaxSessions = 4096;
-
         auto prune_locked(Clock::time_point now) -> void {
-            containers::erase_if(sessions_, [now](auto const& kv) { return now >= kv.second->expires_at; });
-            while (!ticket_fifo_.empty() && !sessions_.contains(ticket_fifo_.front())) ticket_fifo_.pop_front();
+            while (!ticket_fifo_.empty()) {
+                auto it = sessions_.find(ticket_fifo_.front());
+                if (it == sessions_.end()) { ticket_fifo_.pop_front(); continue; }
+                if (now < it->second->expires_at) break;
+                sessions_.erase(it); ticket_fifo_.pop_front();
+            }
         }
 
         ServerContext() = default;
@@ -195,7 +193,7 @@ export namespace vless::encryption {
 
         [[nodiscard]] auto issue_ticket(std::span<std::uint8_t const, 64> pfs_key) -> std::array<std::uint8_t, 16> {
             std::array<std::uint8_t, 16> ticket{};
-            (void)crypto::random_bytes(ticket);
+            if (!crypto::random_bytes(ticket)) return ticket;
             std::int64_t seconds = 0;
             if (seconds_to_ == 0) {
                 seconds = (seconds_from_ * rand_between(50, 100)) / 100;

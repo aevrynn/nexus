@@ -173,7 +173,8 @@ namespace ssh {
             (void)rsa.release();
             b::EVP_MD const* md = salg == "rsa-sha2-512" ? b::EVP_sha512()
                                 : salg == "rsa-sha2-256" ? b::EVP_sha256()
-                                                         : b::EVP_sha1();
+                                                         : nullptr;
+            if (!md) return std::unexpected("unsupported SSH RSA host signature algorithm");
             b::ScopedEVP_MD_CTX mdctx;
             b::EVP_PKEY_CTX* pctx = nullptr;
             if (b::EVP_DigestVerifyInit(mdctx.get(), &pctx, md, nullptr, pkey.get()) != 1 ||
@@ -378,7 +379,8 @@ namespace ssh {
     auto verify_host_key(std::span<std::uint8_t const> host_key_blob,
                          std::span<std::array<std::uint8_t, 32> const> allowed_pins,
                          std::span<std::uint8_t const> exchange_hash,
-                         std::span<std::uint8_t const> sig_blob) -> std::expected<void, std::string> {
+                         std::span<std::uint8_t const> sig_blob,
+                         std::string_view expected_alg) -> std::expected<void, std::string> {
         if (allowed_pins.empty()) return std::unexpected("SSH host-key-sha256 pin list is empty");
         auto fp = crypto::digest(crypto::Hash::sha256, host_key_blob);
         if (!fp || fp->size() != 32) return std::unexpected("SHA-256 host key hash failed");
@@ -390,6 +392,8 @@ namespace ssh {
         auto salg = sr.text();
         auto sdata = sr.string();
         if (!salg || !sdata || !sr.empty()) return std::unexpected("malformed SSH signature blob");
+        if (!expected_alg.empty() && *salg != expected_alg)
+            return std::unexpected("SSH host key signature algorithm does not match negotiated algorithm");
         if (*salg == "ssh-ed25519") {
             Reader kr{host_key_blob};
             auto kalg = kr.text();
@@ -418,7 +422,7 @@ namespace ssh {
                 return std::unexpected("SSH ECDSA host signature verification failed");
             return {};
         }
-        if (*salg == "rsa-sha2-512" || *salg == "rsa-sha2-256" || *salg == "ssh-rsa")
+        if (*salg == "rsa-sha2-512" || *salg == "rsa-sha2-256")
             return verify_rsa_host_sig(host_key_blob, exchange_hash, *sdata, *salg);
         return std::unexpected("unsupported SSH host key algorithm: " + std::string(*salg));
     }

@@ -84,12 +84,18 @@ export namespace shadowsocks::detail {
         if (psk.size()!=16 && psk.size()!=32) co_return std::unexpected(ServerReadError::invalid_input);
         if (std::chrono::steady_clock::now()>=deadline) co_return std::unexpected(ServerReadError::timeout);
         std::array<std::uint8_t, 4096> initial_buf;
-        auto operation=socket.read_some(capy::mutable_buffer(initial_buf.data(),initial_buf.size()));
-        auto [error,n]=co_await corosio::timeout(std::move(operation),deadline);
-        if (capy::is_timeout(error) || (!error && std::chrono::steady_clock::now()>=deadline))
-            co_return std::unexpected(ServerReadError::timeout);
-        if (capy::is_eof(error) || (!error && !n)) co_return std::unexpected(ServerReadError::truncated);
-        if (error || n>initial_buf.size()) co_return std::unexpected(ServerReadError::transport);
+        std::size_t const min_prefix = psk.size() + (users.empty() ? 0u : 16u) + 27u;
+        std::size_t n = 0;
+        while (n < min_prefix) {
+            if (std::chrono::steady_clock::now()>=deadline) co_return std::unexpected(ServerReadError::timeout);
+            auto operation=socket.read_some(capy::mutable_buffer(initial_buf.data()+n,initial_buf.size()-n));
+            auto [error,got]=co_await corosio::timeout(std::move(operation),deadline);
+            if (capy::is_timeout(error) || (!error && std::chrono::steady_clock::now()>=deadline))
+                co_return std::unexpected(ServerReadError::timeout);
+            if (capy::is_eof(error) || (!error && !got)) co_return std::unexpected(ServerReadError::truncated);
+            if (error || got>initial_buf.size()-n) co_return std::unexpected(ServerReadError::transport);
+            n+=got;
+        }
         auto const input_bytes = std::span<std::uint8_t const>(initial_buf.data(), n);
         std::optional<std::size_t> user;
         if (!users.empty()) {

@@ -59,10 +59,20 @@ namespace tailscale::derp {
         return OutboundFrame{connection_id, std::move(*frame)};
     }
 
+    auto DerpRelayServer::rebuild_indices() -> void {
+        by_conn_.clear();
+        by_node_.clear();
+        by_conn_.reserve(peers_.size());
+        by_node_.reserve(peers_.size());
+        for (std::size_t i = 0; i < peers_.size(); ++i) {
+            by_conn_.insert_or_assign(peers_[i].connection_id, i);
+            by_node_.insert_or_assign(peers_[i].node, i);
+        }
+    }
+
     auto DerpRelayServer::handle_frame(std::uint64_t connection_id, Frame frame, std::uint64_t now_ms)
         -> std::expected<std::vector<OutboundFrame>, std::string> {
         std::vector<OutboundFrame> out;
-        auto by_conn = [&](PeerSession const& p) { return p.connection_id == connection_id; };
 
         if (frame.type == Type::client_info) {
             auto env = parse_client_info(frame);
@@ -142,6 +152,7 @@ namespace tailscale::derp {
                 for (auto& p : peers_) std::erase(p.senders, *evicted_conn);
             }
             peers_.push_back({connection_id, env->node, false, false, now_ms, std::move(inherited_senders)});
+            rebuild_indices();
             stats_.connected_peers = peers_.size();
 
             if (evicted_notice) out.push_back(std::move(*evicted_notice));
@@ -156,32 +167,34 @@ namespace tailscale::derp {
             return out;
         }
 
-        auto sender_it = std::ranges::find_if(peers_, by_conn);
-        if (sender_it == peers_.end()) return std::unexpected("unregistered DERP peer");
-        sender_it->last_seen_ms = now_ms;
+        auto cit = by_conn_.find(connection_id);
+        if (cit == by_conn_.end()) return std::unexpected("unregistered DERP peer");
+        auto& sender = peers_[cit->second];
+        sender.last_seen_ms = now_ms;
 
         if (frame.type == Type::send_packet) {
             auto pkt = parse_packet(frame, Type::send_packet);
             if (!pkt) return std::unexpected("malformed DERP send_packet");
-            auto dst = std::ranges::find(peers_, pkt->peer, &PeerSession::node);
-            if (dst == peers_.end()) {
+            auto dit = by_node_.find(pkt->peer);
+            if (dit == by_node_.end()) {
                 ++stats_.packets_dropped;
                 return out;
             }
-            auto recv = encode_packet(Type::recv_packet, sender_it->node, pkt->bytes);
+            auto& dst = peers_[dit->second];
+            auto recv = encode_packet(Type::recv_packet, sender.node, pkt->bytes);
             if (!recv) return std::unexpected("failed to encode DERP recv_packet");
-            if (dst->connection_id != connection_id &&
-                std::ranges::find(dst->senders, connection_id) == dst->senders.end())
-                dst->senders.push_back(connection_id);
+            if (dst.connection_id != connection_id &&
+                std::ranges::find(dst.senders, connection_id) == dst.senders.end())
+                dst.senders.push_back(connection_id);
             ++stats_.packets_forwarded;
-            out.push_back({dst->connection_id, std::move(*recv)});
+            out.push_back({dst.connection_id, std::move(*recv)});
             return out;
         }
 
         if (frame.type == Type::note_preferred) {
             auto pref = parse_note_preferred(frame);
             if (!pref) return std::unexpected("malformed DERP note_preferred");
-            sender_it->preferred = *pref;
+            sender.preferred = *pref;
             return out;
         }
 
@@ -216,11 +229,13 @@ namespace tailscale::derp {
 
     auto DerpRelayServer::disconnect(std::uint64_t connection_id) -> std::vector<OutboundFrame> {
         std::vector<OutboundFrame> out;
-        auto it = std::ranges::find(peers_, connection_id, &PeerSession::connection_id);
-        if (it == peers_.end()) return out;
-        Key gone = it->node;
-        auto notifiers = std::move(it->senders);
-        peers_.erase(it);
+        auto cit = by_conn_.find(connection_id);
+        if (cit == by_conn_.end()) return out;
+        auto idx = cit->second;
+        Key gone = peers_[idx].node;
+        auto notifiers = std::move(peers_[idx].senders);
+        peers_.erase(peers_.begin() + static_cast<std::ptrdiff_t>(idx));
+        rebuild_indices();
         stats_.connected_peers = peers_.size();
         bool any_target = false;
         for (auto& peer : peers_) {
@@ -239,6 +254,6 @@ namespace tailscale::derp {
     }
 
     auto DerpRelayServer::has_peer(Key const& node) const noexcept -> bool {
-        return std::ranges::any_of(peers_, [&](PeerSession const& p) { return p.node == node; });
+        return by_node_.contains(node);
     }
 }

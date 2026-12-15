@@ -181,7 +181,7 @@ export namespace ssh {
             std::span<std::uint8_t const> sid = is_initial
                 ? std::span<std::uint8_t const>{} : std::span<std::uint8_t const>(session_id_);
             auto keys = finish_ecdh_kex(client_banner_, server_banner_, rekey_ic_, server_kexinit, *qc, *eph,
-                                        *kr, host_key_sha256_, sid, neg->c_cs, neg->c_sc);
+                                        *kr, host_key_sha256_, sid, neg->c_cs, neg->c_sc, neg->host_key_alg);
             if (!keys) co_return false;
             if (is_initial) session_id_ = keys->exchange_hash;
             std::array<std::uint8_t, 1> nk{kMsgNewKeys};

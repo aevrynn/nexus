@@ -451,6 +451,8 @@ namespace shadowtls {
     auto VerifiedStream::encode(std::span<std::uint8_t const> plaintext) -> std::expected<std::vector<std::uint8_t>, crypto::Error> {
         std::vector<std::uint8_t> out;
         if (plaintext.empty()) return out;
+        auto const chunks = (plaintext.size() + max_plaintext_chunk - 1) / max_plaintext_chunk;
+        out.reserve(plaintext.size() + chunks * tls_hmac_header_size);
         std::size_t offset = 0;
         do {
             auto chunk = plaintext.subspan(offset, std::min(max_plaintext_chunk, plaintext.size() - offset));

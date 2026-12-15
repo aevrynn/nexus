@@ -312,12 +312,20 @@ namespace wireguard {
                                         Clock::time_point now)
         -> std::expected<bool, MultiPeerError> {
         if (auto ok = observe(now); !ok) return std::unexpected(ok.error());
-        std::vector<std::uint8_t> normalized;
+        bool const has_nonzero_reserved = wire.size() >= 4 && (wire[1] != 0 || wire[2] != 0 || wire[3] != 0);
+        std::array<std::uint8_t, 4096> stack_norm;
+        std::vector<std::uint8_t> heap_norm;
         std::span<std::uint8_t const> canonical = wire;
-        if (wire.size() >= 4 && (wire[1] != 0 || wire[2] != 0 || wire[3] != 0)) {
-            normalized.assign(wire.begin(), wire.end());
-            normalized[1] = normalized[2] = normalized[3] = 0;
-            canonical = normalized;
+        if (has_nonzero_reserved) {
+            if (wire.size() <= stack_norm.size()) {
+                std::memcpy(stack_norm.data(), wire.data(), wire.size());
+                stack_norm[1] = stack_norm[2] = stack_norm[3] = 0;
+                canonical = std::span<std::uint8_t const>(stack_norm.data(), wire.size());
+            } else {
+                heap_norm.assign(wire.begin(), wire.end());
+                heap_norm[1] = heap_norm[2] = heap_norm[3] = 0;
+                canonical = heap_norm;
+            }
         }
         auto mtype = message_type(canonical);
         if (!mtype) return false;
@@ -329,6 +337,7 @@ namespace wireguard {
             auto ih = rec->selected->peer();
             auto* slot = find_by_internal(ih);
             if (!slot) return false;
+            if (has_nonzero_reserved && slot->spec.reserved.provider() == Provider::standard) return false;
             bool const was_asleep = (slot->state == PeerActivationState::asleep);
             if (was_asleep) {
                 if (auto created = create_endpoint_for(*slot); !created) return std::unexpected(created.error());
@@ -359,6 +368,7 @@ namespace wireguard {
         if (!binding) return false;
         auto* slot = find_by_internal(binding->peer);
         if (!slot || !slot->endpoint) return false;
+        if (has_nonzero_reserved && slot->spec.reserved.provider() == Provider::standard) return false;
         auto res = slot->endpoint->receive(canonical, source, true, now, false, routes_.view(slot->internal_handle));
         sync_registry(*slot);
         if (!res) {
