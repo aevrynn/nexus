@@ -27,7 +27,15 @@ export namespace platform::routing {
         std::optional<std::array<char,16>> iifname;
         auto operator==(Rule const&) const -> bool = default;
     };
-    [[nodiscard]] inline auto parse_rule(n::Message message) -> std::expected<Rule,n::Failure> {
+    [[nodiscard]] auto parse_rule(n::Message message) -> std::expected<Rule,n::Failure>;
+    [[nodiscard]] auto rule_request(Rule const& rule,bool add) -> n::Request;
+    [[nodiscard]] auto same_selector(Rule const& left,Rule const& right) noexcept -> bool;
+}
+
+module :private;
+
+namespace platform::routing {
+    auto parse_rule(n::Message message) -> std::expected<Rule,n::Failure> {
         auto header=n::native<a::fib_rule_hdr>(message.payload);
         if(message.header.nlmsg_type!=a::RTM_NEWRULE || !header || (header->family!=a::AF_INET && header->family!=a::AF_INET6))return n::fail(n::Error::protocol);
         auto width=header->family==a::AF_INET ? 32u:128u;
@@ -96,7 +104,7 @@ export namespace platform::routing {
         if(mark && result.mark && !mask)result.mask=std::numeric_limits<std::uint32_t>::max();
         return result;
     }
-    [[nodiscard]] inline auto rule_request(Rule const& rule,bool add) -> n::Request {
+    auto rule_request(Rule const& rule,bool add) -> n::Request {
         a::fib_rule_hdr header{.family=rule.family==4?std::uint8_t(a::AF_INET):std::uint8_t(a::AF_INET6),
             .dst_len=rule.destination ? rule.destination->length : std::uint8_t{},
             .table=rule.table<256?static_cast<std::uint8_t>(rule.table):std::uint8_t(a::RT_TABLE_UNSPEC),.action=rule.action,.flags=rule.flags};
@@ -117,7 +125,7 @@ export namespace platform::routing {
         if(rule.suppress_prefix)request.scalar(a::FRA_SUPPRESS_PREFIXLEN,*rule.suppress_prefix);
         return request;
     }
-    [[nodiscard]] inline auto same_selector(Rule const& left,Rule const& right) noexcept -> bool {
+    auto same_selector(Rule const& left,Rule const& right) noexcept -> bool {
         return left.family==right.family && left.priority==right.priority;
     }
 }

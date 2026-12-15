@@ -190,7 +190,7 @@ jobs:
     name: Windows x64 (PGO Cores + Slint GUI Bundles)
     needs: [resolve-version]
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
       - name: Install mcpp toolchain on Windows
@@ -282,7 +282,7 @@ jobs:
     name: macOS arm64 (PGO Cores + Nexus.app Bundle)
     needs: [resolve-version]
     runs-on: macos-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
       - name: Install pinned mcpp toolchain on macOS arm64
