@@ -18,7 +18,7 @@ namespace desktop_ui_helpers {
         ConnectionsModelPipeline& conn_models;
         LogsModelPipeline& log_models;
         RateTracker& rate_tracker;
-        std::vector<desktop::LogEntrySnapshot>& cached_logs;
+        std::deque<desktop::LogEntrySnapshot>& cached_logs;
         std::mutex& logs_mu;
         std::atomic<std::uint64_t>& last_log_seq;
         std::function<void()> sync_tray;
@@ -348,7 +348,7 @@ namespace desktop_ui_helpers {
                     auto prev = ctx.last_log_seq.load(std::memory_order_acquire);
                     while (latest > prev && !ctx.last_log_seq.compare_exchange_weak(prev, latest, std::memory_order_acq_rel)) {}
                 }
-                { std::lock_guard lock(ctx.logs_mu); ctx.cached_logs = snap.entries; }
+                { std::lock_guard lock(ctx.logs_mu); ctx.cached_logs.assign(snap.entries.begin(), snap.entries.end()); }
                 on_ui_thread(ctx.weak_ui, [&ctx, entries = std::move(snap.entries)](auto&) mutable {
                     ctx.log_models.replace(std::move(entries));
                 });

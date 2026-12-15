@@ -81,7 +81,7 @@ auto main(int argc, char** argv) -> int {
     ui->set_members(member_models.sorted);
     ui->set_connections(conn_models.model);
     ui->set_logs(log_models.model);
-    std::vector<desktop::LogEntrySnapshot> cached_logs;
+    std::deque<desktop::LogEntrySnapshot> cached_logs;
     std::mutex logs_mu;
     std::atomic<std::uint64_t> last_log_seq{0};
     desktop_ui_helpers::RateTracker rate_tracker;

@@ -242,10 +242,11 @@ namespace {
                 si.dwFlags = STARTF_USESTDHANDLES;
                 si.hStdInput = INVALID_HANDLE_VALUE; si.hStdOutput = nul_h; si.hStdError = nul_h;
             }
+            auto const stage_w = resolve_win_stage_dir().wstring();
             PROCESS_INFORMATION pi{};
             BOOL created = ::CreateProcessW(
                 bin_w.c_str(), cmdline.data(), nullptr, nullptr, nul_h != INVALID_HANDLE_VALUE ? TRUE : FALSE,
-                CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP, nullptr, wd_w.empty() ? nullptr : wd_w.c_str(), &si, &pi);
+                CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP, nullptr, stage_w.c_str(), &si, &pi);
             if (nul_h != INVALID_HANDLE_VALUE) ::CloseHandle(nul_h);
             if (!created) { wipe_win_runtime_dir(resolve_win_stage_dir()); return {false, false, 0, std::format("CreateProcessW failed ({})", ::GetLastError())}; }
             ::CloseHandle(pi.hThread);

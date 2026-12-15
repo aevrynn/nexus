@@ -57,7 +57,10 @@ namespace desktop {
         if (!bearer_token.empty()) req += std::format("Authorization: Bearer {}\r\n", bearer_token);
         req += "\r\n";
 
-        if (!send_all(req)) { close_sock(); return std::unexpected("WS upgrade send failed"); }
+        bool const sent_upgrade = send_all(req);
+        for (volatile char& ch : req) ch = '\0';
+        req.clear(); req.shrink_to_fit();
+        if (!sent_upgrade) { close_sock(); return std::unexpected("WS upgrade send failed"); }
 
         int const wait_ms = static_cast<int>(std::clamp<long long>(poll_interval.count(), 25, 1000));
         auto poll_read = [&](int timeout_ms) -> int { return stream->poll_readable(timeout_ms); };

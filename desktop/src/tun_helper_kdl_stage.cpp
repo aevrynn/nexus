@@ -54,10 +54,11 @@ namespace desktop {
             if (is_secret_file_key(k)) return true;
             if (k.ends_with("-file") || k.ends_with("-dir") || k.ends_with("-directory") ||
                 k.ends_with("-root") || k.ends_with("-socket") || k == "unix-path" ||
-                k == "directory" || k == "socket" || k == "file") {
+                k == "directory" || k == "socket" || k == "file" ||
+                k == "protect-path" || k == "netns") {
                 return true;
             }
-            if (k == "path" && (block_ctx == "log" || block_ctx == "rule-set" || block_ctx == "state")) {
+            if (k == "path" && (block_ctx == "log" || block_ctx == "rule-set" || block_ctx == "rulesets" || block_ctx == "state")) {
                 return true;
             }
             return false;
@@ -218,8 +219,26 @@ namespace desktop {
         std::vector<std::pair<std::string, std::string>> staged_cache;
         std::size_t staged_count = 0;
         std::vector<std::string> block_stack;
-        std::string last_ident;
-        std::string pending_key;
+        std::string node_name;
+        std::string prop_key;
+
+        auto skip_ws_and_comments = [&](std::size_t pos) -> std::size_t {
+            while (pos < kdl_text.size()) {
+                if (kdl_text[pos] == ' ' || kdl_text[pos] == '\t') { ++pos; continue; }
+                if (pos + 1 < kdl_text.size() && kdl_text[pos] == '/' && kdl_text[pos + 1] == '*') {
+                    pos += 2; int depth = 1;
+                    while (pos + 1 < kdl_text.size() && depth > 0) {
+                        if (kdl_text[pos] == '/' && kdl_text[pos + 1] == '*') { ++depth; pos += 2; }
+                        else if (kdl_text[pos] == '*' && kdl_text[pos + 1] == '/') { --depth; pos += 2; }
+                        else ++pos;
+                    }
+                    if (depth > 0) return kdl_text.size();
+                    continue;
+                }
+                break;
+            }
+            return pos;
+        };
 
         for (std::size_t i = 0; i < kdl_text.size();) {
             if (i + 1 < kdl_text.size() && kdl_text[i] == '/' && kdl_text[i + 1] == '/') {
@@ -227,6 +246,8 @@ namespace desktop {
                 std::size_t end = nl == std::string_view::npos ? kdl_text.size() : nl + 1;
                 out.append(kdl_text.substr(i, end - i));
                 i = end;
+                node_name.clear();
+                prop_key.clear();
                 continue;
             }
             if (i + 1 < kdl_text.size() && kdl_text[i] == '/' && kdl_text[i + 1] == '*') {
@@ -243,6 +264,12 @@ namespace desktop {
                 continue;
             }
             char const ch = kdl_text[i];
+            if (ch == '\\') {
+                return std::unexpected("KDL line continuations are not permitted in elevated TUN config");
+            }
+            if (static_cast<unsigned char>(ch) >= 0x80) {
+                return std::unexpected("non-ASCII unquoted token is not permitted in elevated TUN config");
+            }
             // Reject KDL raw string literals (#"..."# / r#"..."# / r"...") in elevated configs.
             if (ch == '#' && i + 1 < kdl_text.size() && (kdl_text[i + 1] == '"' || kdl_text[i + 1] == '#')) {
                 return std::unexpected("raw KDL strings are not permitted in elevated TUN config");
@@ -254,22 +281,22 @@ namespace desktop {
                 }
             }
             if (ch == '{') {
-                block_stack.push_back(last_ident);
-                last_ident.clear();
-                pending_key.clear();
+                block_stack.push_back(node_name);
+                node_name.clear();
+                prop_key.clear();
                 out.push_back(kdl_text[i++]);
                 continue;
             }
             if (ch == '}') {
                 if (!block_stack.empty()) block_stack.pop_back();
-                last_ident.clear();
-                pending_key.clear();
+                node_name.clear();
+                prop_key.clear();
                 out.push_back(kdl_text[i++]);
                 continue;
             }
             if (ch == '\n' || ch == ';') {
-                last_ident.clear();
-                pending_key.clear();
+                node_name.clear();
+                prop_key.clear();
                 out.push_back(kdl_text[i++]);
                 continue;
             }
@@ -283,14 +310,20 @@ namespace desktop {
                 if (block_stack.size() <= 1 && is_forbidden_elevated_block(ident)) {
                     return std::unexpected(std::format("forbidden privileged directive '{}' in elevated TUN config", ident));
                 }
-                last_ident.assign(ident);
-                pending_key.assign(ident);
+                std::size_t const peek = skip_ws_and_comments(i);
+                bool const is_prop_key = peek < kdl_text.size() && kdl_text[peek] == '=';
+                if (node_name.empty()) node_name.assign(ident);
+                else if (is_prop_key) prop_key.assign(ident);
+                else prop_key.clear();
                 out.append(ident);
                 continue;
             }
             if (ch != '"') {
                 out.push_back(kdl_text[i++]);
                 continue;
+            }
+            if (i + 2 < kdl_text.size() && kdl_text[i + 1] == '"' && kdl_text[i + 2] == '"') {
+                return std::unexpected("multi-line KDL strings are not permitted in elevated TUN config");
             }
 
             std::size_t const tok_start = i++;
@@ -322,19 +355,19 @@ namespace desktop {
 
             auto const raw_token = kdl_text.substr(tok_start, i - tok_start);
             std::string_view const block_ctx = block_stack.empty() ? std::string_view{} : std::string_view(block_stack.back());
-            std::size_t peek = i;
-            while (peek < kdl_text.size() && (kdl_text[peek] == ' ' || kdl_text[peek] == '\t')) ++peek;
+            std::size_t const peek = skip_ws_and_comments(i);
             bool const is_prop_key = peek < kdl_text.size() && kdl_text[peek] == '=';
-            bool const is_node_name = pending_key.empty();
+            bool const is_node_name = node_name.empty();
             if (is_node_name || is_prop_key) {
                 if (block_stack.size() <= 1 && is_forbidden_elevated_block(decoded)) {
                     return std::unexpected(std::format("forbidden privileged directive '{}' in elevated TUN config", decoded));
                 }
-                last_ident = decoded;
-                pending_key = decoded;
+                if (is_node_name) node_name = decoded;
+                else prop_key = decoded;
                 out.append(raw_token);
                 continue;
             }
+            std::string const active_key = !prop_key.empty() ? std::exchange(prop_key, {}) : node_name;
             if (decoded.empty()) {
                 out.append(raw_token);
                 continue;
@@ -366,14 +399,14 @@ namespace desktop {
             }
 
             // 2. Enforce sandbox on secret-file directives and filesystem path directives.
-            if (is_secret_file_key(pending_key)) {
-                return std::unexpected(std::format("secret directive '{}' must reference an existing file inside secrets_dir", pending_key));
+            if (is_secret_file_key(active_key)) {
+                return std::unexpected(std::format("secret directive '{}' must reference an existing file inside secrets_dir", active_key));
             }
-            if (is_filesystem_path_key(pending_key, block_ctx)) {
-                auto allowed = is_allowed_non_secret_path(decoded, pending_key, norm_workdir, canon_workdir);
+            if (is_filesystem_path_key(active_key, block_ctx)) {
+                auto allowed = is_allowed_non_secret_path(decoded, active_key, norm_workdir, canon_workdir);
                 if (!allowed) return std::unexpected(allowed.error());
                 if (!*allowed) {
-                    return std::unexpected(std::format("path directive '{}' outside pinned workdir is rejected in elevated TUN config", pending_key));
+                    return std::unexpected(std::format("path directive '{}' outside pinned workdir is rejected in elevated TUN config", active_key));
                 }
             }
             out.append(raw_token);

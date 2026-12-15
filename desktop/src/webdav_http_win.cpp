@@ -98,9 +98,13 @@ namespace desktop::webdav_detail {
                     break;
                 }
                 if (rd == 0) break;
-                if (res.body.size() < kMaxDavResponseBytes) {
-                    res.body.append(buf, std::min<std::size_t>(rd, kMaxDavResponseBytes - res.body.size()));
+                if (rd > kMaxDavResponseBytes - res.body.size()) {
+                    res.transport_ok = false;
+                    res.body.clear();
+                    res.error = "WebDAV response exceeded size limit";
+                    break;
                 }
+                res.body.append(buf, rd);
             }
         }
         ::InternetCloseHandle(hReq);

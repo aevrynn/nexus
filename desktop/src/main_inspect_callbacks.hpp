@@ -17,7 +17,7 @@ namespace desktop_ui_helpers {
         ConnectionsModelPipeline& conn_models;
         LogsModelPipeline& log_models;
         RateTracker& rate_tracker;
-        std::vector<desktop::LogEntrySnapshot>& cached_logs;
+        std::deque<desktop::LogEntrySnapshot>& cached_logs;
         std::mutex& logs_mu;
         std::atomic<std::uint64_t>& last_log_seq;
         std::function<void()>& sync_tray;
@@ -96,7 +96,7 @@ namespace desktop_ui_helpers {
                 });
                 if (!dup) {
                     cached_logs.push_back(entry);
-                    if (cached_logs.size() > LogsModelPipeline::kMaxLogs) cached_logs.erase(cached_logs.begin());
+                    if (cached_logs.size() > LogsModelPipeline::kMaxLogs) cached_logs.pop_front();
                     inserted = true;
                 }
             }

@@ -127,10 +127,12 @@ namespace desktop_ui_helpers {
             bool const is_direct = (c.outbound == "direct");
             if (route_filter == 1 && is_direct) continue;
             if (route_filter == 2 && !is_direct) continue;
-            auto ob_disp = c.outbound_label();
-            auto hay = lower_ascii(std::format("{} {} {} {} {} {} {} {} {}",
-                c.id, c.protocol, c.path, c.outbound, ob_disp, c.target, c.route_rule, c.process_path, c.destination_port));
-            if (!filter.empty() && !hay.contains(filter)) continue;
+            if (!filter.empty()) {
+                auto ob_disp = c.outbound_label();
+                auto hay = lower_ascii(std::format("{} {} {} {} {} {} {} {} {}",
+                    c.id, c.protocol, c.path, c.outbound, ob_disp, c.target, c.route_rule, c.process_path, c.destination_port));
+                if (!hay.contains(filter)) continue;
+            }
             double total = static_cast<double>(c.upload_bytes) + static_cast<double>(c.download_bytes);
             if (total > max_bytes) max_bytes = total;
             matched.push_back(&c);

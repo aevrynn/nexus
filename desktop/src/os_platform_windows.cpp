@@ -129,7 +129,40 @@ namespace desktop::os {
         }
     }
 
-    auto validate_executable_file_perms(std::filesystem::path const&) -> std::expected<void, std::string> { return {}; }
+    auto validate_executable_file_perms(std::filesystem::path const& path) -> std::expected<void, std::string> {
+        DWORD const attr = ::GetFileAttributesW(path.c_str());
+        if (attr == INVALID_FILE_ATTRIBUTES) return std::unexpected("executable does not exist");
+        if ((attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0)
+            return std::unexpected("executable must be a regular non-reparse file");
+        HANDLE h = ::CreateFileW(path.c_str(), READ_CONTROL, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return std::unexpected("failed to inspect executable permissions");
+        PACL dacl = nullptr; PSECURITY_DESCRIPTOR sd = nullptr;
+        DWORD const rc = ::GetSecurityInfo(h, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl, nullptr, &sd);
+        ::CloseHandle(h);
+        if (rc != ERROR_SUCCESS) return std::unexpected("failed to read executable DACL");
+        struct SdGuard { PSECURITY_DESCRIPTOR p; ~SdGuard() { if (p) ::LocalFree(p); } } guard{sd};
+        if (!dacl) return std::unexpected("executable has null DACL");
+        std::array<std::byte, SECURITY_MAX_SID_SIZE> world_b{}, users_b{};
+        DWORD world_sz = static_cast<DWORD>(world_b.size()), users_sz = static_cast<DWORD>(users_b.size());
+        bool const has_world = ::CreateWellKnownSid(WinWorldSid, nullptr, world_b.data(), &world_sz) != 0;
+        bool const has_users = ::CreateWellKnownSid(WinBuiltinUsersSid, nullptr, users_b.data(), &users_sz) != 0;
+        constexpr ACCESS_MASK kWriteMask = FILE_WRITE_DATA | FILE_APPEND_DATA | WRITE_DAC | WRITE_OWNER | GENERIC_WRITE | GENERIC_ALL;
+        ACL_SIZE_INFORMATION ai{};
+        if (!::GetAclInformation(dacl, &ai, sizeof(ai), AclSizeInformation)) return std::unexpected("failed to query executable ACL");
+        for (DWORD i = 0; i < ai.AceCount; ++i) {
+            LPVOID ace = nullptr;
+            if (!::GetAce(dacl, i, &ace) || !ace) continue;
+            auto const* hdr = static_cast<ACE_HEADER const*>(ace);
+            if (hdr->AceType != ACCESS_ALLOWED_ACE_TYPE) continue;
+            auto const* allow = static_cast<ACCESS_ALLOWED_ACE const*>(ace);
+            if ((allow->Mask & kWriteMask) == 0) continue;
+            PSID sid = const_cast<DWORD*>(&allow->SidStart);
+            if ((has_world && ::EqualSid(sid, world_b.data())) || (has_users && ::EqualSid(sid, users_b.data())))
+                return std::unexpected("executable is writable by unprivileged users");
+        }
+        return {};
+    }
     auto chmod_private_dir(std::filesystem::path const& dir) noexcept -> void { (void)apply_owner_only_dacl_win(dir); }
     auto chmod_private_dir_if_needed(std::filesystem::path const& dir, bool created) noexcept -> void {
         if (created) (void)apply_owner_only_dacl_win(dir);

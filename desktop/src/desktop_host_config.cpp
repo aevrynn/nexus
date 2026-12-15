@@ -166,8 +166,9 @@ namespace desktop {
         auto bearer_path = data_dir / "secrets" / "control-http.token";
         if (ensure_control_bearer_token(bearer_path)) {
             cfg.control_bearer_file = os::path_to_utf8(bearer_path);
-        } else if (is_loopback_listen(cfg.control_http_listen)) {
+        } else {
             cfg.control_bearer_file.clear();
+            cfg.control_http_listen.clear();
         }
         return cfg;
     }
@@ -198,8 +199,10 @@ namespace desktop {
         if (!cfg.control_bearer_file.empty()) {
             std::filesystem::path bp(std::u8string_view(
                 reinterpret_cast<char8_t const*>(cfg.control_bearer_file.data()), cfg.control_bearer_file.size()));
-            if (!ensure_control_bearer_token(bp) && is_loopback_listen(cfg.control_http_listen)) {
+            if (!ensure_control_bearer_token(bp)) {
                 cfg.control_bearer_file.clear();
+                cfg.control_http_listen.clear();
+                notices.push_back(is_en ? "Control HTTP disabled: bearer token unavailable" : "控制面 HTTP 已禁用：令牌文件不可用");
             }
         }
         return notices;

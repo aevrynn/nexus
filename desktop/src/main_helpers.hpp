@@ -114,7 +114,7 @@ namespace desktop_ui_helpers {
         }
     };
 
-    inline auto format_logs_snapshot(std::vector<desktop::LogEntrySnapshot> const& entries) -> std::string {
+    inline auto format_logs_snapshot(std::deque<desktop::LogEntrySnapshot> const& entries) -> std::string {
         std::string out;
         for (auto const& e : entries)
             out += std::format("#{} [{}] ({}) {}\n", e.seq, e.level, e.domain, e.message);

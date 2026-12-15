@@ -60,7 +60,7 @@ namespace desktop {
     auto WindowBlurController::attach_win32(void* hwnd_ptr) -> bool {
         detach();
         if (!hwnd_ptr) return false;
-        HMODULE dwm = ::LoadLibraryW(L"dwmapi.dll");
+        HMODULE dwm = ::LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!dwm) return false;
         lib_ = static_cast<void*>(dwm);
         auto set_attr = reinterpret_cast<win_abi::FnSetAttr>(::GetProcAddress(dwm, "DwmSetWindowAttribute"));
