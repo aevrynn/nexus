@@ -73,14 +73,16 @@ final class ApplePathsAndStorageTests: XCTestCase {
         XCTAssertEqual(neUnbounded.maxEmittedOutbounds, 0)
         XCTAssertEqual(neUnbounded.makeHostConfig(platform: .iOS).maxEmittedOutbounds, 0)
 
-        // TunnelSettingsBuilder / AppleTunnelProfile must include FakeIP pools & TUN DNS routes so fc00::/7 & 172.16.0.0/12 never blackhole them.
+        // TunnelSettingsBuilder / AppleTunnelProfile must include FakeIP pools & TUN DNS routes so default RFC 5180 2001:2::/48, fc00::/7 & 172.16.0.0/12 never blackhole them.
         let tunnelProfile = AppleTunnelProfile()
         let v4Inc = tunnelProfile.ipv4IncludedRoutes()
         let v6Inc = tunnelProfile.ipv6IncludedRoutes()
         XCTAssertTrue(v4Inc.contains { $0.address == "172.19.0.2" && $0.mask == "255.255.255.255" })
         XCTAssertTrue(v4Inc.contains { $0.address == "198.18.0.0" && $0.mask == "255.255.0.0" })
         XCTAssertTrue(v6Inc.contains { $0.address == "fdfe:dcba:9876::2" && $0.prefix == 128 })
-        XCTAssertTrue(v6Inc.contains { $0.address == "fc00::" && $0.prefix == 18 })
+        XCTAssertTrue(v6Inc.contains { $0.address == "2001:2::" && $0.prefix == 48 })
+        let legacyProfile = AppleTunnelProfile(fakeIpInet6Range: "fc00::/18")
+        XCTAssertTrue(legacyProfile.ipv6IncludedRoutes().contains { $0.address == "fc00::" && $0.prefix == 18 })
     }
 
     func testFailClosedPathOverrideValidationAndBootstrapPersistence() throws {

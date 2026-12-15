@@ -80,7 +80,6 @@ namespace platform::network::detail {
             case RTM_NEWADDR:
             case RTM_DELADDR:
             case RTM_IFINFO:
-            case RTM_IFANNOUNCE:
                 saw_topology = true;
                 break;
             case RTM_ADD:

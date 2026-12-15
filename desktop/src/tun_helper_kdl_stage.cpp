@@ -46,7 +46,8 @@ namespace desktop {
                    k == "token-secret-file" || k == "cookie-file" || k == "preshared-key-file" ||
                    k == "auth-key-file" || k == "mldsa65-seed-file" || k == "signing-key-file" ||
                    k == "salamander-password-file" || k == "identity-key-file" ||
-                   k == "user-key-file" || k == "psk-file";
+                   k == "user-key-file" || k == "psk-file" ||
+                   k == "private-key-passphrase-file";
         }
 
         auto is_filesystem_path_key(std::string_view k, std::string_view block_ctx) noexcept -> bool {
@@ -119,6 +120,10 @@ namespace desktop {
             }
             auto const cand = utf8_to_fs_path(decoded);
             if (!cand.is_absolute()) {
+                if (cand.has_root_name() || cand.has_root_directory() ||
+                    decoded.starts_with('/') || decoded.starts_with('\\')) {
+                    return false;
+                }
                 for (auto const& comp : cand) {
                     if (comp == "..") return std::unexpected("relative path traversal in elevated TUN config");
                 }

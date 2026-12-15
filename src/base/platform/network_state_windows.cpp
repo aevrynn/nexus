@@ -46,7 +46,7 @@ namespace platform::network {
                 bool overflow = false;
                 for (ULONG i = 0; i < table->NumEntries && !overflow; ++i) {
                     auto const& row = table->Table[i];
-                    if (row.State == NlnsUnreachable || row.State == NlnsIncomplete || row.IsMulticast || row.IsUnreachable)
+                    if (row.State == NlnsUnreachable || row.State == NlnsIncomplete || row.IsUnreachable)
                         continue;
                     if (row.PhysicalAddressLength != 6 || !row.InterfaceIndex) continue;
                     auto const fam = row.Address.si_family;
