@@ -28,6 +28,8 @@ export namespace rules {
     };
 }
 
+module :private;
+
 namespace rules {
     struct BoundedRegex::Compiler {
         struct Exit {StateId state; bool alternative=false;};

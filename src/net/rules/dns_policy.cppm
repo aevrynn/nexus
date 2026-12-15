@@ -6,26 +6,59 @@ import rules.regex;
 export import :types;
 
 export namespace policy {
-    inline auto dns_preflight_reject(std::span<DnsRule const> entries,std::string_view name,std::uint16_t type,
-        DnsContext const& context={}) noexcept -> bool;
+    struct DnsContextRequirements {
+        bool source=false, auth_user=false, source_uid=false, process=false, network_state=false, dns_context=false;
+    };
+    inline constexpr std::size_t max_named_dns_responses=16;
+    struct DnsPredicateScan {
+        bool source=false, auth=false, response=false, uid=false, proc=false, net=false, dns_ctx=false;
+        std::size_t nodes=0;
+    };
+
 #ifdef NEXUS_DNS_RESPONSE
-    inline auto dns_has_response_program(std::span<DnsRule const> rules) noexcept -> bool {
+    [[nodiscard]] auto dns_has_response_program(std::span<DnsRule const> rules) noexcept -> bool;
+    [[nodiscard]] auto dns_has_concurrent_rules(std::span<DnsRule const> rules) noexcept -> bool;
+#endif
+    [[nodiscard]] auto validate_dns_response_tags(std::span<DnsRule const> entries) noexcept -> bool;
+    [[nodiscard]] auto validate_dns_concurrency(std::span<DnsRule const> entries) noexcept -> bool;
+    [[nodiscard]] auto is_dns_context_predicate(std::string_view type) noexcept -> bool;
+    [[nodiscard]] auto dns_context_requirements(std::span<DnsRule const> entries) noexcept -> DnsContextRequirements;
+    [[nodiscard]] auto scan_dns_predicate_tree(rules::Rule const& node,bool allow_response_ip,
+        unsigned depth,DnsPredicateScan& scan) noexcept -> bool;
+    [[nodiscard]] auto bind_dns_rule_set(DnsRule& rule,rules::RuleSet set) -> bool;
+    [[nodiscard]] auto normalize_dns_owner(std::string& name) -> bool;
+    [[nodiscard]] auto normalize_dns_rule(DnsRule& rule,std::size_t servers,bool allow_unloaded_rule_set=false) -> bool;
+    [[nodiscard]] auto dns_context_to_match_input(std::optional<std::string_view> domain,std::optional<std::uint16_t> query_type,
+        DnsContext const& context) noexcept -> rules::MatchInput;
+    [[nodiscard]] auto dns_question_truth(DnsRule const& rule,std::string_view name,std::uint16_t type,
+        DnsContext const& context={}) noexcept -> std::optional<rules::Matcher::Truth>;
+    [[nodiscard]] auto dns_rule_matches(DnsRule const& rule,std::string_view name,std::uint16_t type,
+        DnsContext const& context={}) noexcept -> bool;
+    [[nodiscard]] auto dns_preflight_reject(std::span<DnsRule const> entries,std::string_view name,std::uint16_t type,
+        DnsContext const& context={}) noexcept -> bool;
+    [[nodiscard]] auto select_question_dns_action(std::span<DnsRule const> rules,std::string_view name,
+        std::uint16_t type,std::size_t fallback,bool disable_cache=false,DnsContext const& context={}) noexcept -> DnsDecision;
+    [[nodiscard]] auto select_dns_action(std::span<DnsRule const> rules,std::string_view name,
+        std::uint16_t type,std::size_t fallback,bool disable_cache=false,DnsContext const& context={}) noexcept -> DnsDecision;
+}
+
+module :private;
+
+namespace policy {
+#ifdef NEXUS_DNS_RESPONSE
+    auto dns_has_response_program(std::span<DnsRule const> rules) noexcept -> bool {
         return std::ranges::any_of(rules,[](auto const& rule) {
             return rule.match_response || rule.timeout_ms || rule.rewrite_ttl || rule.client_subnet ||
                 rule.remove_client_subnet || rule.action==DnsAction::evaluate ||
                 rule.action==DnsAction::respond || rule.action==DnsAction::predefined;
         });
     }
-    inline auto dns_has_concurrent_rules(std::span<DnsRule const> rules) noexcept -> bool {
+    auto dns_has_concurrent_rules(std::span<DnsRule const> rules) noexcept -> bool {
         return std::ranges::any_of(rules,[](auto const& rule){return rule.race || rule.speculative;});
     }
 #endif
-    struct DnsContextRequirements {
-        bool source=false, auth_user=false, source_uid=false, process=false, network_state=false, dns_context=false;
-    };
-    inline constexpr std::size_t max_named_dns_responses=16;
 
-    [[nodiscard]] inline auto validate_dns_response_tags(std::span<DnsRule const> entries) noexcept -> bool {
+    auto validate_dns_response_tags(std::span<DnsRule const> entries) noexcept -> bool {
         std::array<std::string_view,max_named_dns_responses> names{};
         std::size_t count=0;
         for (auto const& rule:entries) {
@@ -40,7 +73,7 @@ export namespace policy {
         return true;
     }
 
-    [[nodiscard]] inline auto validate_dns_concurrency(std::span<DnsRule const> entries) noexcept -> bool {
+    auto validate_dns_concurrency(std::span<DnsRule const> entries) noexcept -> bool {
         if (!std::ranges::any_of(entries,[](auto const& rule){return rule.race || rule.speculative;})) return true;
         std::size_t queries=0, races=0;
         for (auto const& rule:entries) {
@@ -50,7 +83,7 @@ export namespace policy {
         return queries<=32 && races<=64;
     }
 
-    [[nodiscard]] inline auto is_dns_context_predicate(std::string_view type) noexcept -> bool {
+    auto is_dns_context_predicate(std::string_view type) noexcept -> bool {
         return type=="network" || type=="source-ip-cidr" || type=="source-ip-is-private" ||
             type=="source-ip-is-cgnat" || type=="source-ip-accept-any" || type=="source-port" ||
             type=="source-port-range" || type=="source-interface" || type=="inbound" || type=="auth-user" ||
@@ -63,7 +96,7 @@ export namespace policy {
             type=="dns-server-address" || type=="dns-search-domain";
     }
 
-    inline auto dns_context_requirements(std::span<DnsRule const> entries) noexcept -> DnsContextRequirements {
+    auto dns_context_requirements(std::span<DnsRule const> entries) noexcept -> DnsContextRequirements {
         DnsContextRequirements result;
         auto mark=[&](std::string_view type) noexcept {
             result.source |= type!="source-interface" && type.starts_with("source-");
@@ -88,12 +121,7 @@ export namespace policy {
         return result;
     }
 
-    struct DnsPredicateScan {
-        bool source=false, auth=false, response=false, uid=false, proc=false, net=false, dns_ctx=false;
-        std::size_t nodes=0;
-    };
-
-    [[nodiscard]] inline auto scan_dns_predicate_tree(rules::Rule const& node,bool allow_response_ip,
+    auto scan_dns_predicate_tree(rules::Rule const& node,bool allow_response_ip,
         unsigned depth,DnsPredicateScan& scan) noexcept -> bool {
         if (depth>rules::max_rule_depth || ++scan.nodes>rules::max_rules) return false;
         if (node.type=="and" || node.type=="or" || node.type=="not") {
@@ -119,7 +147,7 @@ export namespace policy {
             node.type=="query-type" || (allow_response_ip && is_ip);
     }
 
-    inline auto bind_dns_rule_set(DnsRule& rule,rules::RuleSet set) -> bool {
+    auto bind_dns_rule_set(DnsRule& rule,rules::RuleSet set) -> bool {
         if (!rule.has_rule_set || set.rules.empty()) return false;
         auto normalized=rules::normalize_set(std::move(set));
         if (!normalized) return false;
@@ -141,7 +169,7 @@ export namespace policy {
         return true;
     }
 
-    inline auto normalize_dns_owner(std::string& name) -> bool {
+    auto normalize_dns_owner(std::string& name) -> bool {
         if (name==".") return true;
         if (name.ends_with('.')) name.pop_back();
         if (name.empty() || name.size()>253) return false;
@@ -155,7 +183,7 @@ export namespace policy {
         return length!=0;
     }
 
-    inline auto normalize_dns_rule(DnsRule& rule,std::size_t servers,bool allow_unloaded_rule_set=false) -> bool {
+    auto normalize_dns_rule(DnsRule& rule,std::size_t servers,bool allow_unloaded_rule_set) -> bool {
 #ifndef NEXUS_DNS_RESPONSE
         if (rule.action==DnsAction::evaluate || rule.action==DnsAction::respond || rule.action==DnsAction::predefined) return false;
 #endif
@@ -294,7 +322,7 @@ export namespace policy {
         return true;
     }
 
-    inline auto dns_context_to_match_input(std::optional<std::string_view> domain,std::optional<std::uint16_t> query_type,
+    auto dns_context_to_match_input(std::optional<std::string_view> domain,std::optional<std::uint16_t> query_type,
         DnsContext const& context) noexcept -> rules::MatchInput {
         return {
             .domain=domain, .network=context.network, .source_port=context.source_port,
@@ -319,7 +347,7 @@ export namespace policy {
         };
     }
 
-    inline auto dns_question_truth(DnsRule const& rule,std::string_view name,std::uint16_t type,DnsContext const& context={}) noexcept -> std::optional<rules::Matcher::Truth> {
+    auto dns_question_truth(DnsRule const& rule,std::string_view name,std::uint16_t type,DnsContext const& context) noexcept -> std::optional<rules::Matcher::Truth> {
         using Truth=rules::Matcher::Truth;
         if (!rule.context.empty() && ((context.source_port && !*context.source_port) ||
             (context.source_ip_bytes && context.source_ip_bytes->size()!=4 && context.source_ip_bytes->size()!=16) ||
@@ -388,13 +416,13 @@ export namespace policy {
         return truth==Truth::unknown ? Truth::unknown : *result;
     }
 
-    inline auto dns_rule_matches(DnsRule const& rule,std::string_view name,std::uint16_t type,DnsContext const& context={}) noexcept -> bool {
+    auto dns_rule_matches(DnsRule const& rule,std::string_view name,std::uint16_t type,DnsContext const& context) noexcept -> bool {
         auto truth=dns_question_truth(rule,name,type,context);
         if (!truth || *truth==rules::Matcher::Truth::unknown) return false;
         return rule.invert ? *truth==rules::Matcher::Truth::no : *truth==rules::Matcher::Truth::yes;
     }
 
-    inline auto dns_preflight_reject(std::span<DnsRule const> entries,std::string_view name,std::uint16_t type,
+    auto dns_preflight_reject(std::span<DnsRule const> entries,std::string_view name,std::uint16_t type,
         DnsContext const& context) noexcept -> bool {
         using Truth=rules::Matcher::Truth;
         for (auto const& rule:entries) {
@@ -412,8 +440,8 @@ export namespace policy {
         return false;
     }
 
-    inline auto select_question_dns_action(std::span<DnsRule const> rules,std::string_view name,
-        std::uint16_t type,std::size_t fallback,bool disable_cache=false,DnsContext const& context={}) noexcept -> DnsDecision {
+    auto select_question_dns_action(std::span<DnsRule const> rules,std::string_view name,
+        std::uint16_t type,std::size_t fallback,bool disable_cache,DnsContext const& context) noexcept -> DnsDecision {
         std::optional<rules::DnsRuleStrategy> strategy;
         for (std::size_t i=0;i<rules.size();++i) {
             auto const& rule=rules[i];
@@ -426,8 +454,8 @@ export namespace policy {
         return {DnsAction::route,fallback,disable_cache,strategy,{},{}};
     }
 
-    inline auto select_dns_action(std::span<DnsRule const> rules,std::string_view name,
-        std::uint16_t type,std::size_t fallback,bool disable_cache=false,DnsContext const& context={}) noexcept -> DnsDecision {
+    auto select_dns_action(std::span<DnsRule const> rules,std::string_view name,
+        std::uint16_t type,std::size_t fallback,bool disable_cache,DnsContext const& context) noexcept -> DnsDecision {
 #ifdef NEXUS_DNS_RESPONSE
         if (dns_has_response_program(rules)) return {DnsAction::reject,0,disable_cache};
 #endif

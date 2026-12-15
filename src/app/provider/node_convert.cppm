@@ -5,8 +5,19 @@ import provider.types;
 import provider.workspace_types;
 
 export namespace provider {
-    namespace node_convert_detail {
-        inline auto lower_ascii(std::string_view s) -> std::string {
+    // Returns true when clients consuming convert-config --emit-nodes-json can represent the node
+    // losslessly as a structured kind="protocol" WorkspaceNode (without dropping external file paths
+    // or advanced fields not yet modeled in all client local editors).
+    [[nodiscard]] auto can_emit_lossless_structured_node(
+        ParsedProxy const& p, std::string_view fallback_ca = {}) noexcept -> bool;
+    [[nodiscard]] auto convert_parsed_proxy_to_workspace_node(ParsedProxy const& p) -> WorkspaceNode;
+}
+
+module :private;
+
+namespace provider {
+    namespace {
+        auto lower_ascii(std::string_view s) -> std::string {
             std::string out(s);
             for (char& c : out) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
             return out;
@@ -37,11 +48,8 @@ export namespace provider {
         }
     }
 
-    // Returns true when clients consuming convert-config --emit-nodes-json can represent the node
-    // losslessly as a structured kind="protocol" WorkspaceNode (without dropping external file paths
-    // or advanced fields not yet modeled in all client local editors).
-    [[nodiscard]] inline auto can_emit_lossless_structured_node(
-        ParsedProxy const& p, std::string_view fallback_ca = {}) noexcept -> bool {
+    auto can_emit_lossless_structured_node(
+        ParsedProxy const& p, std::string_view fallback_ca) noexcept -> bool {
         if ((!p.ca_file.empty() && p.ca_pem.empty()) ||
             (!p.client_cert_file.empty() && p.client_cert_pem.empty()) ||
             (!p.client_key_file.empty() && p.client_key_pem.empty()) ||
@@ -90,9 +98,9 @@ export namespace provider {
         return true;
     }
 
-    [[nodiscard]] inline auto convert_parsed_proxy_to_workspace_node(ParsedProxy const& p) -> WorkspaceNode {
+    auto convert_parsed_proxy_to_workspace_node(ParsedProxy const& p) -> WorkspaceNode {
         WorkspaceNode n{};
-        n.protocol = std::string(node_convert_detail::proto_kdl_name(p.protocol));
+        n.protocol = std::string(proto_kdl_name(p.protocol));
         n.server = p.host;
         n.port = p.port;
         n.username = p.username;
@@ -144,9 +152,9 @@ export namespace provider {
         n.extra.hy2_hop_interval_ms = p.hy2_hop_interval_ms;
         n.extra.hy2_up_mbps = p.hy2_up_mbps;
         n.extra.hy2_down_mbps = p.hy2_down_mbps;
-        if (node_convert_detail::lower_ascii(p.obfs) == "salamander") n.extra.hy2_salamander_password = p.obfs_password;
+        if (lower_ascii(p.obfs) == "salamander") n.extra.hy2_salamander_password = p.obfs_password;
         n.extra.tuic_congestion_control = p.congestion_control;
-        n.extra.tuic_udp_over_stream = (node_convert_detail::lower_ascii(p.udp_relay_mode) == "quic");
+        n.extra.tuic_udp_over_stream = (lower_ascii(p.udp_relay_mode) == "quic");
         n.extra.wg_peer_public_key = !p.wg_peer_public_key.empty() ? p.wg_peer_public_key
             : (!p.wg_peers.empty() ? p.wg_peers.front().public_key : std::string{});
         n.extra.wg_preshared_key = !p.wg_preshared_key.empty() ? p.wg_preshared_key

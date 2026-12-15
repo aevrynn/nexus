@@ -12,13 +12,66 @@ export namespace httpupgrade {
     struct Field { std::string name,value; };
     struct Parsed { Status status=Status::incomplete; std::size_t consumed=0; };
     namespace detail {
-        inline auto equal_ci(std::string_view a,std::string_view b) noexcept -> bool {
+        auto equal_ci(std::string_view a,std::string_view b) noexcept -> bool;
+        auto next_ws_header(std::string_view& remaining,std::size_t& count,
+            std::string_view early_header) noexcept -> http::HeaderFieldStep;
+    }
+    // Client target is an origin-form request target, including optional query
+    // and percent encoding. Server path is the decoded path; query is ignored.
+    // The configured host is matched exactly.
+    class Profile {
+        bool client_=false,websocket_=false;
+        std::string host_,path_,wire_,early_data_header_name_;
+        std::uint32_t max_early_data_=0;
+    public:
+        static auto client(std::string_view host,std::string_view target="/",std::span<Field const> headers={},bool websocket=false,
+            std::uint32_t max_early_data=0,std::string_view early_data_header_name={}) -> std::expected<Profile,Status>;
+        static auto server(std::string_view host={},std::string_view path="/",std::span<Field const> headers={},bool websocket=false,
+            std::uint32_t max_early_data=0,std::string_view early_data_header_name={}) -> std::expected<Profile,Status>;
+        auto is_client() const noexcept -> bool { return client_; }
+        auto websocket() const noexcept -> bool {return websocket_;}
+        auto host() const noexcept -> std::string_view { return host_; }
+        auto path() const noexcept -> std::string_view { return path_; }
+        auto wire() const noexcept -> std::string_view { return wire_; }
+        auto max_early_data() const noexcept -> std::uint32_t { return max_early_data_; }
+        auto early_data_header_name() const noexcept -> std::string_view { return early_data_header_name_; }
+        auto effective_early_data_header() const noexcept -> std::string_view {
+            return early_data_header_name_.empty() ? default_ws_early_data_header : std::string_view(early_data_header_name_);
+        }
+    };
+    auto parse_request(std::string_view input,Profile const& profile,bool websocket=false) noexcept -> Parsed;
+    auto parse_response(std::string_view input,bool websocket=false) noexcept -> Parsed;
+    struct FeedResult { Status status=Status::incomplete; std::size_t consumed=0; };
+    // Retain only the header, stop exactly after CRLFCRLF and leave all tunnel
+    // bytes with the caller. Work and storage are bounded by the shared H1
+    // limits; arbitrarily fragmented input does not trigger repeated parsing.
+    class HeaderDecoder {
+        Profile const& profile_;
+        std::array<char,http::max_header_bytes> input_{};
+        std::size_t size_=0;
+        Status status_=Status::incomplete;
+    public:
+        explicit HeaderDecoder(Profile const& profile) noexcept : profile_(profile) {}
+        HeaderDecoder(HeaderDecoder const&)=delete;
+        auto operator=(HeaderDecoder const&) -> HeaderDecoder& = delete;
+        auto feed(std::span<std::uint8_t const> input) noexcept -> FeedResult;
+        auto status() const noexcept -> Status { return status_; }
+        auto finish() noexcept -> Status { if (status_==Status::incomplete) status_=Status::truncated; return status_; }
+        auto close() noexcept -> void { status_=Status::closed; }
+    };
+}
+
+module :private;
+
+namespace httpupgrade {
+    namespace detail {
+        auto equal_ci(std::string_view a,std::string_view b) noexcept -> bool {
             return a.size()==b.size() && std::ranges::equal(a,b,[](char x,char y) {
                 auto lower=[](char c) { return c>='A' && c<='Z' ? char(c+('a'-'A')) : c; };
                 return lower(x)==lower(y);
             });
         }
-        inline auto valid_early_data_header(std::string_view name) noexcept -> bool {
+        auto valid_early_data_header(std::string_view name) noexcept -> bool {
             if (name.empty() || name.size()>128 || !std::ranges::all_of(name,http::header_token)) return false;
             return !equal_ci(name,"host") && !equal_ci(name,"connection") && !equal_ci(name,"upgrade") &&
                 !equal_ci(name,"content-length") && !equal_ci(name,"transfer-encoding") && !equal_ci(name,"expect") &&
@@ -26,7 +79,7 @@ export namespace httpupgrade {
                 !equal_ci(name,"sec-websocket-key") && !equal_ci(name,"sec-websocket-version") &&
                 !equal_ci(name,"sec-websocket-accept") && !equal_ci(name,"sec-websocket-extensions");
         }
-        inline auto extract_ed_query(std::string_view input,std::string& cleaned,std::optional<std::uint32_t>& out_ed) -> bool {
+        auto extract_ed_query(std::string_view input,std::string& cleaned,std::optional<std::uint32_t>& out_ed) -> bool {
             cleaned.assign(input);
             auto q=input.find('?');
             if (q==std::string_view::npos) return true;
@@ -59,7 +112,7 @@ export namespace httpupgrade {
             }
             return true;
         }
-        inline auto next_ws_header(std::string_view& remaining,std::size_t& count,
+        auto next_ws_header(std::string_view& remaining,std::size_t& count,
             std::string_view early_header) noexcept -> http::HeaderFieldStep {
             if (remaining.empty()) return {http::HeaderFieldStatus::end,{}};
             auto end=remaining.find("\r\n");
@@ -75,9 +128,7 @@ export namespace httpupgrade {
             ++count;
             return {http::HeaderFieldStatus::field,*field};
         }
-        // Host is an HTTP authority, never the dial destination. Keep it
-        // opaque and case preserving, but reject separators and injection.
-        inline auto valid_host(std::string_view host) noexcept -> bool {
+        auto valid_host(std::string_view host) noexcept -> bool {
             if (host.empty() || host.size()>max_host_bytes) return false;
             for (unsigned char c:host)
                 if (c<33 || c>126 || std::string_view("/?#@,\\\"<>{}").contains(char(c))) return false;
@@ -103,11 +154,11 @@ export namespace httpupgrade {
             }
             return true;
         }
-        inline auto valid_path(std::string_view path) noexcept -> bool {
+        auto valid_path(std::string_view path) noexcept -> bool {
             return !path.empty() && path.size()<=max_path_bytes && path.front()=='/' &&
                 std::ranges::none_of(path,[](unsigned char c) { return c<32 || c==127; });
         }
-        inline auto valid_target(std::string_view target) noexcept -> bool {
+        auto valid_target(std::string_view target) noexcept -> bool {
             if (target.empty() || target.size()>max_path_bytes || target.front()!='/') return false;
             for (std::size_t i=0;i<target.size();++i) {
                 auto c=static_cast<unsigned char>(target[i]);
@@ -121,7 +172,7 @@ export namespace httpupgrade {
             }
             return true;
         }
-        inline auto path_matches(std::string_view target,std::string_view expected) noexcept -> bool {
+        auto path_matches(std::string_view target,std::string_view expected) noexcept -> bool {
             target=target.substr(0,target.find('?'));
             std::size_t offset=0;
             for (std::size_t i=0;i<target.size();++i) {
@@ -131,13 +182,13 @@ export namespace httpupgrade {
             }
             return offset==expected.size();
         }
-        inline auto reserved(std::string_view name) noexcept -> bool {
+        auto reserved(std::string_view name) noexcept -> bool {
             return equal_ci(name,"host") || equal_ci(name,"connection") || equal_ci(name,"upgrade") ||
                 equal_ci(name,"content-length") || equal_ci(name,"transfer-encoding") || equal_ci(name,"expect") ||
                 equal_ci(name,"trailer") || equal_ci(name,"proxy-connection") ||
                 (name.size()>=14 && equal_ci(name.substr(0,14),"sec-websocket-"));
         }
-        inline auto valid_extra_fields(std::span<Field const> fields) noexcept -> bool {
+        auto valid_extra_fields(std::span<Field const> fields) noexcept -> bool {
             if (fields.size()>max_extra_fields) return false;
             for (auto const& field:fields) {
                 if (field.name.empty() || !std::ranges::all_of(field.name,http::header_token) || reserved(field.name) ||
@@ -145,14 +196,14 @@ export namespace httpupgrade {
             }
             return true;
         }
-        inline auto append_fields(std::string& wire,std::span<Field const> fields) -> bool {
+        auto append_fields(std::string& wire,std::span<Field const> fields) -> bool {
             for (auto const& field:fields) {
                 if (wire.size()+field.name.size()+field.value.size()+4>http::max_header_bytes-2) return false;
                 wire.append(field.name); wire.append(": "); wire.append(field.value); wire.append("\r\n");
             }
             wire.append("\r\n"); return wire.size()<=http::max_header_bytes;
         }
-        inline auto fields(http::HeaderView const& header,bool request,std::string_view host,bool websocket,
+        auto fields(http::HeaderView const& header,bool request,std::string_view host,bool websocket,
             std::string_view early_header={}) noexcept -> Status {
             bool host_seen=false,connection=false,upgrade=false,length=false;
             std::string_view remaining=header.field_lines;
@@ -195,73 +246,57 @@ export namespace httpupgrade {
             return connection && upgrade ? Status::accepted : Status::upgrade;
         }
     }
-    // Client target is an origin-form request target, including optional query
-    // and percent encoding. Server path is the decoded path; query is ignored.
-    // The configured host is matched exactly.
-    class Profile {
-        bool client_=false,websocket_=false;
-        std::string host_,path_,wire_,early_data_header_name_;
-        std::uint32_t max_early_data_=0;
-    public:
-        static auto client(std::string_view host,std::string_view target="/",std::span<Field const> headers={},bool websocket=false,
-            std::uint32_t max_early_data=0,std::string_view early_data_header_name={}) -> std::expected<Profile,Status> {
-            if (!detail::valid_host(host)) return std::unexpected(Status::host);
-            if (!detail::valid_target(target)) return std::unexpected(Status::path);
-            if (!detail::valid_extra_fields(headers)) return std::unexpected(Status::malformed);
-            if (!websocket && (max_early_data>0 || !early_data_header_name.empty())) return std::unexpected(Status::malformed);
-            if (max_early_data>max_ws_early_data_bytes) return std::unexpected(Status::malformed);
-            if (!early_data_header_name.empty() && !detail::valid_early_data_header(early_data_header_name))
-                return std::unexpected(Status::malformed);
-            std::string clean_target(target);
-            if (websocket) {
-                std::optional<std::uint32_t> query_ed;
-                if (!detail::extract_ed_query(target,clean_target,query_ed)) return std::unexpected(Status::path);
-                if (query_ed && max_early_data==0) max_early_data=*query_ed;
-                auto const eff_hdr=early_data_header_name.empty() ? default_ws_early_data_header : early_data_header_name;
-                if (max_early_data>0) {
-                    for (auto const& f:headers) if (detail::equal_ci(f.name,eff_hdr)) return std::unexpected(Status::malformed);
-                }
+
+    auto Profile::client(std::string_view host,std::string_view target,std::span<Field const> headers,bool websocket,
+        std::uint32_t max_early_data,std::string_view early_data_header_name) -> std::expected<Profile,Status> {
+        if (!detail::valid_host(host)) return std::unexpected(Status::host);
+        if (!detail::valid_target(target)) return std::unexpected(Status::path);
+        if (!detail::valid_extra_fields(headers)) return std::unexpected(Status::malformed);
+        if (!websocket && (max_early_data>0 || !early_data_header_name.empty())) return std::unexpected(Status::malformed);
+        if (max_early_data>max_ws_early_data_bytes) return std::unexpected(Status::malformed);
+        if (!early_data_header_name.empty() && !detail::valid_early_data_header(early_data_header_name))
+            return std::unexpected(Status::malformed);
+        std::string clean_target(target);
+        if (websocket) {
+            std::optional<std::uint32_t> query_ed;
+            if (!detail::extract_ed_query(target,clean_target,query_ed)) return std::unexpected(Status::path);
+            if (query_ed && max_early_data==0) max_early_data=*query_ed;
+            auto const eff_hdr=early_data_header_name.empty() ? default_ws_early_data_header : early_data_header_name;
+            if (max_early_data>0) {
+                for (auto const& f:headers) if (detail::equal_ci(f.name,eff_hdr)) return std::unexpected(Status::malformed);
             }
-            Profile result; result.client_=true; result.websocket_=websocket; result.host_=host; result.path_=clean_target;
-            result.max_early_data_=max_early_data; result.early_data_header_name_=early_data_header_name;
-            result.wire_="GET "; result.wire_.append(clean_target); result.wire_.append(" HTTP/1.1\r\nHost: "); result.wire_.append(host);
-            result.wire_.append("\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n");
-            if (!detail::append_fields(result.wire_,headers)) return std::unexpected(Status::too_large);
-            return result;
         }
-        static auto server(std::string_view host={},std::string_view path="/",std::span<Field const> headers={},bool websocket=false,
-            std::uint32_t max_early_data=0,std::string_view early_data_header_name={}) -> std::expected<Profile,Status> {
-            if (!host.empty() && !detail::valid_host(host)) return std::unexpected(Status::host);
-            if (!detail::valid_path(path)) return std::unexpected(Status::path);
-            if (!detail::valid_extra_fields(headers)) return std::unexpected(Status::malformed);
-            if (!websocket && (max_early_data>0 || !early_data_header_name.empty())) return std::unexpected(Status::malformed);
-            if (max_early_data>max_ws_early_data_bytes) return std::unexpected(Status::malformed);
-            if (!early_data_header_name.empty() && !detail::valid_early_data_header(early_data_header_name))
-                return std::unexpected(Status::malformed);
-            std::string clean_path(path);
-            if (websocket) {
-                std::optional<std::uint32_t> query_ed;
-                if (!detail::extract_ed_query(path,clean_path,query_ed)) return std::unexpected(Status::path);
-                if (query_ed && max_early_data==0) max_early_data=*query_ed;
-            }
-            Profile result; result.websocket_=websocket; result.host_=host; result.path_=clean_path;
-            result.max_early_data_=max_early_data; result.early_data_header_name_=early_data_header_name;
-            result.wire_="HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n";
-            if (!detail::append_fields(result.wire_,headers)) return std::unexpected(Status::too_large);
-            return result;
+        Profile result; result.client_=true; result.websocket_=websocket; result.host_=host; result.path_=clean_target;
+        result.max_early_data_=max_early_data; result.early_data_header_name_=early_data_header_name;
+        result.wire_="GET "; result.wire_.append(clean_target); result.wire_.append(" HTTP/1.1\r\nHost: "); result.wire_.append(host);
+        result.wire_.append("\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n");
+        if (!detail::append_fields(result.wire_,headers)) return std::unexpected(Status::too_large);
+        return result;
+    }
+
+    auto Profile::server(std::string_view host,std::string_view path,std::span<Field const> headers,bool websocket,
+        std::uint32_t max_early_data,std::string_view early_data_header_name) -> std::expected<Profile,Status> {
+        if (!host.empty() && !detail::valid_host(host)) return std::unexpected(Status::host);
+        if (!detail::valid_path(path)) return std::unexpected(Status::path);
+        if (!detail::valid_extra_fields(headers)) return std::unexpected(Status::malformed);
+        if (!websocket && (max_early_data>0 || !early_data_header_name.empty())) return std::unexpected(Status::malformed);
+        if (max_early_data>max_ws_early_data_bytes) return std::unexpected(Status::malformed);
+        if (!early_data_header_name.empty() && !detail::valid_early_data_header(early_data_header_name))
+            return std::unexpected(Status::malformed);
+        std::string clean_path(path);
+        if (websocket) {
+            std::optional<std::uint32_t> query_ed;
+            if (!detail::extract_ed_query(path,clean_path,query_ed)) return std::unexpected(Status::path);
+            if (query_ed && max_early_data==0) max_early_data=*query_ed;
         }
-        auto is_client() const noexcept -> bool { return client_; }
-        auto websocket() const noexcept -> bool {return websocket_;}
-        auto host() const noexcept -> std::string_view { return host_; }
-        auto path() const noexcept -> std::string_view { return path_; }
-        auto wire() const noexcept -> std::string_view { return wire_; }
-        auto max_early_data() const noexcept -> std::uint32_t { return max_early_data_; }
-        auto early_data_header_name() const noexcept -> std::string_view { return early_data_header_name_; }
-        auto effective_early_data_header() const noexcept -> std::string_view {
-            return early_data_header_name_.empty() ? default_ws_early_data_header : std::string_view(early_data_header_name_);
-        }
-    };
-    inline auto parse_request(std::string_view input,Profile const& profile,bool websocket=false) noexcept -> Parsed {
+        Profile result; result.websocket_=websocket; result.host_=host; result.path_=clean_path;
+        result.max_early_data_=max_early_data; result.early_data_header_name_=early_data_header_name;
+        result.wire_="HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n";
+        if (!detail::append_fields(result.wire_,headers)) return std::unexpected(Status::too_large);
+        return result;
+    }
+
+    auto parse_request(std::string_view input,Profile const& profile,bool websocket) noexcept -> Parsed {
         if (profile.is_client()) return {Status::malformed};
         auto header=http::inspect_header(input);
         if (header.status==http::HeaderStatus::incomplete) return {};
@@ -277,7 +312,8 @@ export namespace httpupgrade {
         auto status=detail::fields(header,true,profile.host(),websocket,profile.effective_early_data_header());
         return {status,status==Status::accepted ? header.consumed : 0};
     }
-    inline auto parse_response(std::string_view input,bool websocket=false) noexcept -> Parsed {
+
+    auto parse_response(std::string_view input,bool websocket) noexcept -> Parsed {
         auto header=http::inspect_header(input);
         if (header.status==http::HeaderStatus::incomplete) return {};
         if (header.status==http::HeaderStatus::too_large) return {Status::too_large};
@@ -289,35 +325,19 @@ export namespace httpupgrade {
         auto status=detail::fields(header,false,{},websocket);
         return {status,status==Status::accepted ? header.consumed : 0};
     }
-    struct FeedResult { Status status=Status::incomplete; std::size_t consumed=0; };
-    // Retain only the header, stop exactly after CRLFCRLF and leave all tunnel
-    // bytes with the caller. Work and storage are bounded by the shared H1
-    // limits; arbitrarily fragmented input does not trigger repeated parsing.
-    class HeaderDecoder {
-        Profile const& profile_;
-        std::array<char,http::max_header_bytes> input_{};
-        std::size_t size_=0;
-        Status status_=Status::incomplete;
-    public:
-        explicit HeaderDecoder(Profile const& profile) noexcept : profile_(profile) {}
-        HeaderDecoder(HeaderDecoder const&)=delete;
-        auto operator=(HeaderDecoder const&) -> HeaderDecoder& = delete;
-        auto feed(std::span<std::uint8_t const> input) noexcept -> FeedResult {
-            if (status_!=Status::incomplete) return {status_,0};
-            std::size_t consumed=0;
-            while (consumed<input.size()) {
-                input_[size_++]=static_cast<char>(input[consumed++]);
-                if (size_>=4 && std::string_view(input_.data()+size_-4,4)=="\r\n\r\n") {
-                    auto header=std::string_view(input_.data(),size_);
-                    status_=profile_.is_client() ? parse_response(header).status : parse_request(header,profile_).status;
-                    return {status_,consumed};
-                }
-                if (size_==input_.size()) { status_=Status::too_large; return {status_,consumed}; }
+
+    auto HeaderDecoder::feed(std::span<std::uint8_t const> input) noexcept -> FeedResult {
+        if (status_!=Status::incomplete) return {status_,0};
+        std::size_t consumed=0;
+        while (consumed<input.size()) {
+            input_[size_++]=static_cast<char>(input[consumed++]);
+            if (size_>=4 && std::string_view(input_.data()+size_-4,4)=="\r\n\r\n") {
+                auto header=std::string_view(input_.data(),size_);
+                status_=profile_.is_client() ? parse_response(header).status : parse_request(header,profile_).status;
+                return {status_,consumed};
             }
-            return {status_,consumed};
+            if (size_==input_.size()) { status_=Status::too_large; return {status_,consumed}; }
         }
-        auto status() const noexcept -> Status { return status_; }
-        auto finish() noexcept -> Status { if (status_==Status::incomplete) status_=Status::truncated; return status_; }
-        auto close() noexcept -> void { status_=Status::closed; }
-    };
+        return {status_,consumed};
+    }
 }

@@ -209,4 +209,91 @@ namespace rules {
         }
         return MatchedRoute{choose_outbound(default_outbound_, host, is_udp), {}, {}};
     }
+
+    auto OutboundDistribution::deterministic(std::size_t outbound, bool udp) const noexcept -> bool {
+        for (std::size_t depth = 0; outbound >= physical_count; ++depth) {
+            if (depth == groups.size()) return true;
+            auto index = outbound - physical_count;
+            if (index >= groups.size()) return true;
+            auto const& members = (udp && index < udp_groups.size() && !udp_groups[index].empty())
+                ? udp_groups[index] : groups[index];
+            if (members.size() != 1) return false;
+            outbound = members[0];
+        }
+        return true;
+    }
+
+    auto OutboundDistribution::choose(std::size_t outbound, std::string_view host, bool udp) const noexcept -> std::size_t {
+        if (outbound < physical_count) return outbound;
+        if (host.ends_with('.')) host.remove_suffix(1);
+        auto mix64 = [](std::uint64_t x) noexcept -> std::uint64_t {
+            x ^= x >> 30;
+            x *= 0xbf58476d1ce4e5b9ull;
+            x ^= x >> 27;
+            x *= 0x94d049bb133111ebull;
+            return x ^ (x >> 31);
+        };
+        auto fold_lower8 = [](std::uint64_t w) noexcept -> std::uint64_t {
+            constexpr std::uint64_t hi = 0x8080808080808080ull;
+            std::uint64_t const lo = w & ~hi;
+            std::uint64_t const upper = (~w & hi) & ((lo + 0x3f3f3f3f3f3f3f3full) & hi) &
+                                        (((lo + 0x2525252525252525ull) & hi) ^ hi);
+            return w | (upper >> 2);
+        };
+        std::uint64_t hash = 0x9e3779b97f4a7c15ull ^ host.size();
+        char const* p = host.data();
+        std::size_t rem = host.size();
+        while (rem >= 8) {
+            std::uint64_t w = 0;
+            std::memcpy(&w, p, 8);
+            hash = mix64(hash ^ fold_lower8(w));
+            p += 8; rem -= 8;
+        }
+        if (rem > 0) {
+            std::uint64_t tail = 0;
+            std::memcpy(&tail, p, rem);
+            hash = mix64(hash ^ fold_lower8(tail));
+        }
+        for (std::size_t depth = 0; outbound >= physical_count; ++depth) {
+            if (depth == groups.size()) return 1;
+            auto index = outbound - physical_count;
+            if (index >= groups.size()) return 1;
+            auto const& members = (udp && index < udp_groups.size() && !udp_groups[index].empty())
+                ? udp_groups[index] : groups[index];
+            if (members.empty()) return 1;
+            if (members.size() == 1) { outbound = members[0]; continue; }
+            hash = mix64(hash ^ static_cast<std::uint64_t>(outbound));
+            outbound = members[hash % members.size()];
+        }
+        return outbound;
+    }
+}
+
+namespace policy {
+    auto dependency_order(std::size_t count, std::span<DependencyEdge const> edges)
+        -> std::expected<std::vector<std::size_t>, DependencyError> {
+        if (count > max_dependency_nodes || edges.size() > max_dependency_edges)
+            return std::unexpected(DependencyError::limit);
+        std::vector<std::size_t> offsets(count + 1), indegree(count);
+        for (auto edge : edges) {
+            if (edge.consumer >= count || edge.prerequisite >= count)
+                return std::unexpected(DependencyError::invalid_edge);
+            ++offsets[edge.consumer + 1]; ++indegree[edge.prerequisite];
+        }
+        for (std::size_t i = 0; i < count; ++i) offsets[i + 1] += offsets[i];
+        auto cursor = offsets;
+        std::vector<std::size_t> adjacent(edges.size());
+        for (auto edge : edges) adjacent[cursor[edge.consumer]++] = edge.prerequisite;
+        std::vector<std::size_t> order;
+        order.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) if (!indegree[i]) order.push_back(i);
+        for (std::size_t next = 0; next < order.size(); ++next) {
+            auto node = order[next];
+            for (auto i = offsets[node]; i < offsets[node + 1]; ++i)
+                if (--indegree[adjacent[i]] == 0) order.push_back(adjacent[i]);
+        }
+        if (order.size() != count) return std::unexpected(DependencyError::cycle);
+        std::ranges::reverse(order);
+        return order;
+    }
 }
