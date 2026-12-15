@@ -52,7 +52,13 @@ namespace logging {
                 return open_append_file(path, exclusive, size_out, err_out);
             }
             static auto close(void* h) noexcept -> void { ::CloseHandle(static_cast<HANDLE>(h)); }
-            static auto remove(std::filesystem::path const& path) noexcept -> void { ::DeleteFileW(path.c_str()); }
+            static auto remove(std::filesystem::path const& path) noexcept -> void {
+                DWORD const attrs = ::GetFileAttributesW(path.c_str());
+                if (attrs != INVALID_FILE_ATTRIBUTES &&
+                    (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0) {
+                    (void)::DeleteFileW(path.c_str());
+                }
+            }
             static auto move_replace(std::filesystem::path const& src, std::filesystem::path const& dst,
                 DWORD& err_out) noexcept -> bool {
                 if (::MoveFileExW(src.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
@@ -111,10 +117,22 @@ namespace logging {
                         self.file.reset(handle);
                         if (rerr != ERROR_SUCCESS) return std::unexpected(system_error(static_cast<int>(rerr)));
                     }
-                    auto res = write_lines(self.file.get(), lines.first(1));
+                    std::size_t batch = 1;
+                    std::uint64_t batch_bytes = lines.front().line.size();
+                    if (self.max_size == 0) {
+                        batch = lines.size();
+                        for (std::size_t i = 1; i < batch; ++i) batch_bytes += lines[i].line.size();
+                    } else if (self.size < self.max_size) {
+                        std::uint64_t const avail = self.max_size - self.size;
+                        while (batch < lines.size() && batch_bytes + lines[batch].line.size() <= avail) {
+                            batch_bytes += lines[batch].line.size();
+                            ++batch;
+                        }
+                    }
+                    auto res = write_lines(self.file.get(), lines.first(batch));
                     if (!res) return res;
-                    self.size += lines.front().line.size();
-                    lines = lines.subspan(1);
+                    self.size += batch_bytes;
+                    lines = lines.subspan(batch);
                 }
                 return {};
             }

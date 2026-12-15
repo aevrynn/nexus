@@ -16,6 +16,7 @@ namespace crypto {
     }
     auto EcPrivate::generate(std::uint16_t group) -> std::expected<EcPrivate,Error> {
         auto curve=nist_curve(group); if (!curve) return std::unexpected(Error::unsupported_algorithm);
+        BackendErrors backend_errors;
         EcPrivate key(EC_KEY_new_by_curve_name(curve->nid));
         if (!key.key_ || EC_KEY_generate_key(key.key_)!=1) return std::unexpected(Error::backend_failure);
         return key;
@@ -28,6 +29,7 @@ namespace crypto {
     }
     auto EcPrivate::public_key() const -> std::expected<EcPublic,Error> {
         auto curve=nist_curve(group()); if (!curve) return std::unexpected(Error::invalid_state);
+        BackendErrors backend_errors;
         EcPublic result;
         auto count=EC_POINT_point2oct(EC_KEY_get0_group(key_),EC_KEY_get0_public_key(key_),point_conversion_uncompressed,result.bytes.data(),result.bytes.size(),nullptr);
         if (count!=curve->public_size()) return std::unexpected(Error::backend_failure);

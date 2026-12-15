@@ -83,20 +83,36 @@ namespace platform {
     }
 
     auto control_service(std::string const& name, std::string_view action, bool) -> std::expected<void, std::string> {
+        if (action != "start" && action != "stop" && action != "restart")
+            return std::unexpected("unsupported service action: " + std::string(action));
         if (auto ok = validate_service_spec({.name = name}, false); !ok) return ok;
         SC_HANDLE scm = ::OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
         if (!scm) return std::unexpected("OpenSCManagerW failed");
         auto wname = to_wide(name);
-        SC_HANDLE svc = ::OpenServiceW(scm, wname.c_str(),
-            action == "start" ? SERVICE_START : (SERVICE_STOP | SERVICE_START));
+        DWORD const access = action == "start"
+            ? (SERVICE_START | SERVICE_QUERY_STATUS)
+            : (SERVICE_STOP | SERVICE_START | SERVICE_QUERY_STATUS);
+        SC_HANDLE svc = ::OpenServiceW(scm, wname.c_str(), access);
         if (!svc) {
             ::CloseServiceHandle(scm);
             return std::unexpected("service not found");
         }
         bool ok = true;
         SERVICE_STATUS st{};
-        if (action == "stop" || action == "restart") ok = ::ControlService(svc, SERVICE_CONTROL_STOP, &st) != 0;
-        if (action == "start" || action == "restart") ok = ::StartServiceW(svc, 0, nullptr) != 0 && ok;
+        if (action == "stop" || action == "restart") {
+            if (!::ControlService(svc, SERVICE_CONTROL_STOP, &st)) {
+                DWORD const err = ::GetLastError();
+                if (err != ERROR_SERVICE_NOT_ACTIVE) ok = false;
+            } else if (action == "restart") {
+                auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+                while (::QueryServiceStatus(svc, &st) && st.dwCurrentState != SERVICE_STOPPED &&
+                       std::chrono::steady_clock::now() < deadline) {
+                    ::Sleep(50);
+                }
+                if (st.dwCurrentState != SERVICE_STOPPED) ok = false;
+            }
+        }
+        if (ok && (action == "start" || action == "restart")) ok = ::StartServiceW(svc, 0, nullptr) != 0;
         ::CloseServiceHandle(svc);
         ::CloseServiceHandle(scm);
         return ok ? std::expected<void, std::string>{} : std::unexpected("service control operation failed");

@@ -206,16 +206,28 @@ export namespace containers {
             if (tail_ == kNull) return {};
             auto victim = tail_;
             auto& n = node_at(victim);
+            Key candidate(std::forward<K>(new_key));
+            auto const h = static_cast<std::size_t>(hash_(candidate));
             on_evict(victim, *n.key, *n.value);
             index_.erase(static_cast<std::uint64_t>(n.hash), victim);
-            auto const h = static_cast<std::size_t>(hash_(new_key));
-            n.key.emplace(std::forward<K>(new_key));
-            n.hash = h;
+            try {
+                n.key.emplace(std::move(candidate));
+                n.hash = h;
+                index_.insert(static_cast<std::uint64_t>(h), victim, node_hash());
+            } catch (...) {
+                unlink(victim);
+                n.value.reset();
+                n.key.reset();
+                n.occupied = false;
+                n.next = free_head_;
+                free_head_ = victim;
+                --size_;
+                throw;
+            }
             if (victim != head_) {
                 unlink(victim);
                 link_front(victim);
             }
-            index_.insert(static_cast<std::uint64_t>(h), victim, node_hash());
             return victim;
         }
 

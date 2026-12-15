@@ -436,11 +436,22 @@ namespace platform {
     }
 
     auto find_netlink_socket(SocketTuple const& tuple) noexcept -> std::optional<NetlinkMatch> {
-        int fd = ::socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC, NETLINK_SOCK_DIAG);
+        struct CachedNetlinkFd {
+            int fd = -1;
+            ~CachedNetlinkFd() { if (fd >= 0) ::close(fd); }
+            auto ensure() noexcept -> int {
+                if (fd >= 0) return fd;
+                fd = ::socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC, NETLINK_SOCK_DIAG);
+                if (fd < 0) return -1;
+                timeval tv{0, 10000};
+                ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+                ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+                return fd;
+            }
+        };
+        thread_local CachedNetlinkFd cached;
+        int const fd = cached.ensure();
         if (fd < 0) return std::nullopt;
-        timeval tv{0, 10000};
-        ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-        ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
         std::uint8_t proto = tuple.is_udp ? IPPROTO_UDP : IPPROTO_TCP;
         std::optional<NetlinkMatch> hit;
         if (tuple.local_ip.size == 16) hit = query_sock_diag(fd, AF_INET6, proto, false, tuple);
@@ -452,7 +463,6 @@ namespace platform {
             if (tuple.local_ip.size == 4) hit = query_sock_diag(fd, AF_INET, proto, true, tuple);
             if (!hit) hit = query_sock_diag(fd, AF_INET6, proto, true, tuple);
         }
-        ::close(fd);
         return hit;
     }
 

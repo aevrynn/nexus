@@ -121,6 +121,22 @@ namespace platform {
 #if defined(IP_DONTFRAG) && defined(IPV6_DONTFRAG)
         DWORD on = 1;
         auto const s = static_cast<SOCKET>(handle);
+        WSAPROTOCOL_INFOW pinfo{};
+        int plen = sizeof(pinfo);
+        int family = AF_UNSPEC;
+        if (::getsockopt(s, SOL_SOCKET, SO_PROTOCOL_INFOW, reinterpret_cast<char*>(&pinfo), &plen) == 0)
+            family = pinfo.iAddressFamily;
+        if (family == AF_INET)
+            return ::setsockopt(s, IPPROTO_IP, IP_DONTFRAG, reinterpret_cast<char const*>(&on), sizeof(on)) == 0;
+        if (family == AF_INET6) {
+            if (::setsockopt(s, IPPROTO_IPV6, IPV6_DONTFRAG, reinterpret_cast<char const*>(&on), sizeof(on)) != 0)
+                return false;
+            DWORD v6only = 1;
+            int vlen = sizeof(v6only);
+            if (::getsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<char*>(&v6only), &vlen) == 0 && v6only == 0)
+                (void)::setsockopt(s, IPPROTO_IP, IP_DONTFRAG, reinterpret_cast<char const*>(&on), sizeof(on));
+            return true;
+        }
         if (::setsockopt(s, IPPROTO_IP, IP_DONTFRAG, reinterpret_cast<char const*>(&on), sizeof(on)) != 0)
             return false;
         return ::setsockopt(s, IPPROTO_IPV6, IPV6_DONTFRAG, reinterpret_cast<char const*>(&on), sizeof(on)) == 0;

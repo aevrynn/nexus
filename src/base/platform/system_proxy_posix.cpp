@@ -33,9 +33,9 @@ namespace platform::system_proxy_detail {
         }
         bool ok = ::posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) == 0;
         ok = ok && (out
-            ? (::posix_spawn_file_actions_addclose(&actions, pipefd[0]) == 0 &&
-               ::posix_spawn_file_actions_adddup2(&actions, pipefd[1], STDOUT_FILENO) == 0 &&
-               ::posix_spawn_file_actions_addclose(&actions, pipefd[1]) == 0)
+            ? ((pipefd[0] == STDOUT_FILENO || ::posix_spawn_file_actions_addclose(&actions, pipefd[0]) == 0) &&
+               (pipefd[1] == STDOUT_FILENO || ::posix_spawn_file_actions_adddup2(&actions, pipefd[1], STDOUT_FILENO) == 0) &&
+               (pipefd[1] == STDOUT_FILENO || ::posix_spawn_file_actions_addclose(&actions, pipefd[1]) == 0))
             : ::posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0) == 0);
         pid_t pid = -1;
         int rc = ok ? ::posix_spawnp(&pid, program, &actions, nullptr, const_cast<char* const*>(argv), environ) : -1;

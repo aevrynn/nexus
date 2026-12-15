@@ -191,7 +191,8 @@ export namespace platform::resolved {
                 }
                 auto until = std::min(deadline, Clock::now() + std::chrono::milliseconds(5));
                 auto waited = bus_.until([&]() noexcept { return Clock::now() >= until; }, until);
-                if (!waited) return abort(waited.error());
+                if (!waited && (waited.error().code != Error::timeout || Clock::now() >= deadline))
+                    return abort(waited.error());
             }
         }
 

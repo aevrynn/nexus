@@ -36,10 +36,12 @@ namespace platform {
             if (present) *present = ok;
             if (!ok) return {};
             buf[std::min<std::size_t>(bytes / sizeof(wchar_t), std::size(buf) - 1)] = L'\0';
-            int len = ::WideCharToMultiByte(CP_UTF8, 0, buf, -1, nullptr, 0, nullptr, nullptr);
-            if (len <= 1) return {};
-            std::string out(static_cast<std::size_t>(len - 1), '\0');
-            ::WideCharToMultiByte(CP_UTF8, 0, buf, -1, out.data(), len - 1, nullptr, nullptr);
+            int const wlen = static_cast<int>(std::wcslen(buf));
+            if (wlen <= 0) return {};
+            int const len = ::WideCharToMultiByte(CP_UTF8, 0, buf, wlen, nullptr, 0, nullptr, nullptr);
+            if (len <= 0) return {};
+            std::string out(static_cast<std::size_t>(len), '\0');
+            if (::WideCharToMultiByte(CP_UTF8, 0, buf, wlen, out.data(), len, nullptr, nullptr) != len) return {};
             return out;
         }
 
@@ -150,8 +152,9 @@ namespace platform {
         bool ok = true;
         if (g_win_snap.valid) {
             auto restore_str = [&](wchar_t const* name, bool has, std::string const& v) {
-                return has ? write_reg_str(key, name, v)
-                           : (::RegDeleteValueW(key, name) == ERROR_SUCCESS || ::GetLastError() == ERROR_FILE_NOT_FOUND);
+                if (has) return write_reg_str(key, name, v);
+                LSTATUS const rc = ::RegDeleteValueW(key, name);
+                return rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND;
             };
             ok = restore_str(L"AutoConfigURL", g_win_snap.has_pac, g_win_snap.pac) &&
                  restore_str(L"ProxyServer", g_win_snap.has_srv, g_win_snap.srv) &&

@@ -101,7 +101,9 @@ namespace platform {
             if (rc < 0 && errno == EINTR) continue;
             if (rc < 0) return SocketWaitStatus::error;
             if (rc == 0) return SocketWaitStatus::timeout;
-            if ((pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) return SocketWaitStatus::error;
+            if ((pfd.revents & (POLLERR | POLLNVAL)) != 0) return SocketWaitStatus::error;
+            if (!for_write && (pfd.revents & POLLIN) != 0) return SocketWaitStatus::ready;
+            if ((pfd.revents & POLLHUP) != 0) return for_write ? SocketWaitStatus::error : SocketWaitStatus::ready;
             if ((pfd.revents & ev) != 0) return SocketWaitStatus::ready;
             return SocketWaitStatus::timeout;
         }

@@ -116,6 +116,7 @@ namespace encoding {
         std::vector<std::uint8_t> out;
         out.reserve((text.size() / 4) * 3);
         std::uint32_t acc = 0;
+        std::size_t chars = 0;
         int bits = 0, pad = 0;
         for (unsigned char c : text) {
             if (c == '\r' || c == '\n' || c == ' ' || c == '\t') continue;
@@ -128,6 +129,7 @@ namespace encoding {
             }
             int val = std_digit(m);
             if (val < 0) return std::nullopt;
+            ++chars;
             acc = (acc << 6) | static_cast<std::uint32_t>(val);
             bits += 6;
             if (bits >= 8) {
@@ -136,6 +138,8 @@ namespace encoding {
             }
         }
         if (pad > 2 || bits >= 6 || (bits > 0 && (acc & ((1u << bits) - 1u)) != 0)) return std::nullopt;
+        if ((chars % 4u) == 1u) return std::nullopt;
+        if (pad > 0 && (chars == 0 || ((chars + static_cast<std::size_t>(pad)) % 4u) != 0u)) return std::nullopt;
         return out;
     }
 

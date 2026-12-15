@@ -27,8 +27,6 @@ namespace state {
     auto reset_fakeip(std::filesystem::path const& root) -> std::expected<std::string, StateError> {
         auto parent = open_private_directory(root);
         if (!parent) return std::unexpected(parent.error());
-        auto directory = open_private_directory(root / "fakeip");
-        if (!directory) return std::unexpected(directory.error());
         auto locked = InstanceLock::open(root / "fakeip");
         if (!locked) return std::unexpected(locked.error());
         auto same = same_directory_entry(locked->directory(), parent->get(), "fakeip");

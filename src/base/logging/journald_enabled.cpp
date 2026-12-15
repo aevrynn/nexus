@@ -93,10 +93,11 @@ namespace logging {
                     std::array<char, 8192> packet{};
                     char* out = packet.data();
                     char* const limit = packet.data() + packet.size();
+                    auto const level_idx = static_cast<std::size_t>(std::to_underlying(record.level));
+                    auto const priority = level_idx < priorities.size() ? priorities[level_idx] : "6";
                     bool const encoded =
                         append_text_or_binary(out, limit, "MESSAGE", line) &&
-                        append_text_or_binary(out, limit, "PRIORITY",
-                            priorities[std::to_underlying(record.level)]) &&
+                        append_text_or_binary(out, limit, "PRIORITY", priority) &&
                         append_text_or_binary(out, limit, "NEXUS_DOMAIN", name(record.domain)) &&
                         append_uint_field(out, limit, "NEXUS_EVENT", record.event_code) &&
                         append_uint_field(out, limit, "NEXUS_GEN", record.context.generation) &&

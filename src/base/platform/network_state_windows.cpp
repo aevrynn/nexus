@@ -27,10 +27,11 @@ namespace platform::network {
 
         auto wide_to_utf8(wchar_t const* wide) -> std::string {
             if (!wide || !*wide) return {};
-            int len = ::WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
-            if (len <= 1) return {};
-            std::string out(static_cast<std::size_t>(len - 1), '\0');
-            ::WideCharToMultiByte(CP_UTF8, 0, wide, -1, out.data(), len - 1, nullptr, nullptr);
+            int const wlen = static_cast<int>(std::wcslen(wide));
+            int const len = ::WideCharToMultiByte(CP_UTF8, 0, wide, wlen, nullptr, 0, nullptr, nullptr);
+            if (len <= 0) return {};
+            std::string out(static_cast<std::size_t>(len), '\0');
+            if (::WideCharToMultiByte(CP_UTF8, 0, wide, wlen, out.data(), len, nullptr, nullptr) != len) return {};
             return out;
         }
 

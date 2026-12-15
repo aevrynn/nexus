@@ -165,30 +165,27 @@ namespace state {
         return last_error_;
     }
 
-    auto FakeIpStore::append_and_sync_batch(std::size_t base_seq, std::span<FakeIpRow const* const> ptrs, bool& synced)
-        -> std::expected<void,StateError> {
+    auto FakeIpStore::append_and_sync_batch(std::size_t base_seq, std::span<FakeIpRow const* const> ptrs,
+        std::size_t pre_wal_bytes, bool& synced) -> std::expected<std::size_t,StateError> {
         synced=false;
         struct WalRollback {
             NativeHandle wal;
-            std::size_t& wal_bytes;
             std::size_t pre_wal_bytes;
             bool committed=false;
             ~WalRollback() {
-                if (!committed) {
-                    (void)truncate_handle(wal,pre_wal_bytes,Stage::sync_stage);
-                    wal_bytes=pre_wal_bytes;
-                }
+                if (!committed) (void)truncate_handle(wal,pre_wal_bytes,Stage::sync_stage);
             }
-        } guard{wal_.get(),wal_bytes_,wal_bytes_};
+        } guard{wal_.get(),pre_wal_bytes};
+        std::size_t appended=0;
         for (std::size_t i=0;i<ptrs.size();++i) {
             auto result=append_fakeip(wal_.get(),wal_identity_,base_seq+i+1,*ptrs[i]);
             if (!result) return std::unexpected(result.error());
-            wal_bytes_+=*result;
+            appended+=*result;
         }
         if (auto ok=sync_handle(wal_.get(),Stage::sync_stage); !ok) return std::unexpected(ok.error());
         guard.committed=true;
         synced=true;
-        return {};
+        return appended;
     }
 
     auto FakeIpStore::compact_locked() noexcept -> std::optional<StateError> {
@@ -275,11 +272,17 @@ namespace state {
                     error=StateError{Stage::capacity};
                 }
                 if (prepared) {
+                    auto const pre_wal=wal_bytes_;
+                    std::size_t appended=0;
                     flushing_count_=batch_len; pending_count_=0; lock.unlock();
-                    try { if (auto r=append_and_sync_batch(batch_start,batch_ptrs_,batch_synced); !r) error=r.error(); }
-                    catch (std::bad_alloc const&) { error=StateError{Stage::capacity}; }
+                    try {
+                        auto r=append_and_sync_batch(batch_start,batch_ptrs_,pre_wal,batch_synced);
+                        if (!r) error=r.error();
+                        else appended=*r;
+                    } catch (std::bad_alloc const&) { error=StateError{Stage::capacity}; }
                     lock.lock();
                     if (batch_synced) {
+                        wal_bytes_+=appended;
                         persisted_count_+=flushing_count_;
                         flushing_count_=0;
                     } else {
@@ -399,8 +402,9 @@ namespace state {
             }
             try {
                 FakeIpRow const* ptr=rows_.ptr(row_idx);
-                auto saved=append_and_sync_batch(persisted_count_,std::span(&ptr,1),synced);
+                auto saved=append_and_sync_batch(persisted_count_,std::span(&ptr,1),wal_bytes_,synced);
                 if (!synced) err=saved ? StateError{Stage::sync_stage} : saved.error();
+                else if (saved) wal_bytes_+=*saved;
             } catch (std::bad_alloc const&) {
                 err=StateError{Stage::capacity};
             }

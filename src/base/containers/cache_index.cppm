@@ -398,6 +398,24 @@ export namespace containers {
         using iterator = Iter<false>;
         using const_iterator = Iter<true>;
 
+        SlotMap() = default;
+        SlotMap(SlotMap const&) = default;
+        auto operator=(SlotMap const&) -> SlotMap& = default;
+        SlotMap(SlotMap&& o) noexcept
+            : slots_(std::move(o.slots_)),
+              size_(std::exchange(o.size_, 0)),
+              head_(std::exchange(o.head_, kNull)),
+              tail_(std::exchange(o.tail_, kNull)) {}
+        auto operator=(SlotMap&& o) noexcept -> SlotMap& {
+            if (this != &o) {
+                slots_ = std::move(o.slots_);
+                size_ = std::exchange(o.size_, 0);
+                head_ = std::exchange(o.head_, kNull);
+                tail_ = std::exchange(o.tail_, kNull);
+            }
+            return *this;
+        }
+
         auto init(std::size_t capacity) -> void { clear(); slots_.resize(capacity); }
         [[nodiscard]] auto size() const noexcept -> std::size_t { return size_; }
         [[nodiscard]] auto empty() const noexcept -> bool { return size_ == 0; }

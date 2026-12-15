@@ -55,6 +55,7 @@ export namespace logging {
         std::uint64_t dummy_sz = 0;
         ErrorCode err = ops.ok();
         auto temp_path = dir / temp_name;
+        ops.remove(temp_path);
         Handle next = ops.open_append(temp_path, true, dummy_sz, err);
         if (!next) return err;
         auto cleanup_temp = [&]() noexcept {

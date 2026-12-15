@@ -233,14 +233,30 @@ namespace state {
 
     auto append_fakeip(NativeHandle wal, FakeIpMeta const& meta, std::uint64_t sequence, FakeIpRow const& row)
         -> std::expected<std::size_t,StateError> {
-        Bytes payload;
-        payload.reserve(14+row.domain.size());
-        encode_row(payload,row);
+        if (row.domain.size() > 255) return std::unexpected(StateError{Stage::capacity});
+        std::array<std::byte, 14 + 255> payload_buf{};
+        auto put_le = [](std::byte* dst, std::uint64_t v, std::size_t n) noexcept {
+            for (std::size_t i = 0; i < n; ++i) dst[i] = static_cast<std::byte>((v >> (i * 8u)) & 0xffu);
+        };
+        put_le(payload_buf.data(), row.address, 4);
+        put_le(payload_buf.data() + 4, row.view, 8);
+        put_le(payload_buf.data() + 12, row.domain.size(), 2);
+        std::memcpy(payload_buf.data() + 14, row.domain.data(), row.domain.size());
+        auto const payload = std::span<std::byte const>(payload_buf.data(), 14 + row.domain.size());
         auto prefix=encode_header({magic,current_schema_version,Tier::lease,0,static_cast<std::uint64_t>(payload.size()),sequence,0},
                                   payload,identity(meta));
         if (!prefix) return std::unexpected(prefix.error());
+        std::array<std::byte, 512> record_buf{};
+        auto const total = prefix->size() + payload.size();
+        if (total <= record_buf.size()) {
+            std::memcpy(record_buf.data(), prefix->data(), prefix->size());
+            std::memcpy(record_buf.data() + prefix->size(), payload.data(), payload.size());
+            if (auto w=write_handle_all(wal,std::span<std::byte const>(record_buf.data(),total),Stage::write); !w)
+                return std::unexpected(w.error());
+            return total;
+        }
         Bytes record;
-        record.reserve(prefix->size()+payload.size());
+        record.reserve(total);
         record.append_range(*prefix);
         record.append_range(payload);
         if (auto w=write_handle_all(wal,record,Stage::write); !w) return std::unexpected(w.error());

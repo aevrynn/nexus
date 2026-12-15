@@ -154,8 +154,8 @@ namespace platform::service_manager_detail {
                         sigset_t pipe_set{}, prev_set{}, pending{};
                         sigemptyset(&pipe_set);
                         sigaddset(&pipe_set, SIGPIPE);
-                        bool const already_pending = (::sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 1);
                         bool const masked = (::pthread_sigmask(SIG_BLOCK, &pipe_set, &prev_set) == 0);
+                        bool const already_pending = masked && (::sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 1);
                         auto n = ::write(fd, data, len);
                         int const saved = errno;
                         if (masked) {

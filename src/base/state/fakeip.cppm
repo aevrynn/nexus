@@ -65,8 +65,9 @@ export namespace state {
         FakeIpStore(InstanceLock locked, FakeIpScope spec, FakeIpMeta header, CrashMode crash, File file,
                     FakeIpReplay replay, std::size_t wal_threshold);
         auto stop_worker() noexcept -> std::optional<StateError>;
-        auto append_and_sync_batch(std::size_t base_seq, std::span<FakeIpRow const* const> ptrs, bool& synced)
-            -> std::expected<void, StateError>;
+        auto append_and_sync_batch(std::size_t base_seq, std::span<FakeIpRow const* const> ptrs,
+            std::size_t pre_wal_bytes, bool& synced)
+            -> std::expected<std::size_t, StateError>;
         auto compact_locked() noexcept -> std::optional<StateError>;
         auto drive() -> void;
 

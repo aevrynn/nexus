@@ -240,10 +240,18 @@ namespace platform {
     auto stat_file(std::string_view path, bool follow_links) noexcept -> OsFileStat {
         OsFileStat out{};
         if (path.empty() || path.find('\0') != std::string_view::npos) return out;
-        std::string path_str;
-        try { path_str.assign(path); } catch (...) { return out; }
+        std::wstring wpath;
+        try {
+            int wlen = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(),
+                static_cast<int>(path.size()), nullptr, 0);
+            if (wlen <= 0) return out;
+            wpath.resize(static_cast<std::size_t>(wlen));
+            if (::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(),
+                    static_cast<int>(path.size()), wpath.data(), wlen) != wlen)
+                return out;
+        } catch (...) { return out; }
         DWORD const flags = FILE_ATTRIBUTE_NORMAL | (follow_links ? 0u : FILE_FLAG_OPEN_REPARSE_POINT);
-        WinHandleGuard g{::CreateFileA(path_str.c_str(), FILE_READ_ATTRIBUTES,
+        WinHandleGuard g{::CreateFileW(wpath.c_str(), FILE_READ_ATTRIBUTES,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, flags, nullptr)};
         if (g.h == INVALID_HANDLE_VALUE) return out;
         BY_HANDLE_FILE_INFORMATION info{};

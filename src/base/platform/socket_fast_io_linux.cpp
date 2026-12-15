@@ -58,13 +58,41 @@ namespace platform {
     auto disable_udp_fragmentation(std::uintptr_t handle) noexcept -> bool {
         int const fd = to_fd(handle);
         if (fd < 0) return false;
+        int domain = AF_UNSPEC;
+        socklen_t dlen = sizeof(domain);
+        if (::getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &dlen) < 0) {
+            sockaddr_storage ss{};
+            socklen_t slen = sizeof(ss);
+            if (::getsockname(fd, reinterpret_cast<sockaddr*>(&ss), &slen) == 0) domain = ss.ss_family;
+        }
 #if defined(IP_MTU_DISCOVER) && defined(IPV6_MTU_DISCOVER)
+        if (domain == AF_INET) {
+            int mode = IP_PMTUDISC_DO;
+            return ::setsockopt(fd, IPPROTO_IP, IP_MTU_DISCOVER, &mode, sizeof(mode)) == 0;
+        }
+        if (domain == AF_INET6) {
+            int mode = IPV6_PMTUDISC_DO;
+            if (::setsockopt(fd, IPPROTO_IPV6, IPV6_MTU_DISCOVER, &mode, sizeof(mode)) < 0) return false;
+            int v6only = 0;
+            socklen_t vlen = sizeof(v6only);
+            if (::getsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, &vlen) != 0 || v6only == 0) {
+                int v4 = IP_PMTUDISC_DO;
+                (void)::setsockopt(fd, IPPROTO_IP, IP_MTU_DISCOVER, &v4, sizeof(v4));
+            }
+            return true;
+        }
         int mode = IP_PMTUDISC_DO;
         if (::setsockopt(fd, IPPROTO_IP, IP_MTU_DISCOVER, &mode, sizeof(mode)) < 0) return false;
         mode = IPV6_PMTUDISC_DO;
         return ::setsockopt(fd, IPPROTO_IPV6, IPV6_MTU_DISCOVER, &mode, sizeof(mode)) == 0;
 #elif defined(IP_DONTFRAG) && defined(IPV6_DONTFRAG)
         int on = 1;
+        if (domain == AF_INET) return ::setsockopt(fd, IPPROTO_IP, IP_DONTFRAG, &on, sizeof(on)) == 0;
+        if (domain == AF_INET6) {
+            if (::setsockopt(fd, IPPROTO_IPV6, IPV6_DONTFRAG, &on, sizeof(on)) < 0) return false;
+            (void)::setsockopt(fd, IPPROTO_IP, IP_DONTFRAG, &on, sizeof(on));
+            return true;
+        }
         if (::setsockopt(fd, IPPROTO_IP, IP_DONTFRAG, &on, sizeof(on)) < 0) return false;
         return ::setsockopt(fd, IPPROTO_IPV6, IPV6_DONTFRAG, &on, sizeof(on)) == 0;
 #else

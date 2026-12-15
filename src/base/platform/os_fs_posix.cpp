@@ -49,16 +49,39 @@ namespace platform {
     auto ProcessStopEvent::signaled() const noexcept -> bool { return false; }
 
     auto ensure_private_directory(std::filesystem::path const& dir) -> std::expected<void, std::string> {
+        if (dir.empty()) return std::unexpected("invalid empty directory path");
         std::error_code ec;
-        std::filesystem::create_directories(dir, ec);
-        if (ec) return std::unexpected("cannot create directory: " + ec.message());
-        int const dfd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-        if (dfd < 0) return std::unexpected("cannot open directory safely: " + dir.string());
-        struct stat st{};
-        bool const ok = ::fstat(dfd, &st) == 0 && S_ISDIR(st.st_mode) &&
-            st.st_uid == ::geteuid() && ::fchmod(dfd, 0700) == 0;
-        ::close(dfd);
-        if (!ok) return std::unexpected("unsafe directory ownership or permissions: " + dir.string());
+        auto abs = dir.is_absolute() ? dir.lexically_normal()
+            : (std::filesystem::current_path(ec) / dir).lexically_normal();
+        if (ec || abs.empty()) return std::unexpected("cannot resolve directory path: " + dir.string());
+        int cur = ::open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (cur < 0) return std::unexpected("cannot open root directory");
+        struct FdGuard { int fd; ~FdGuard() { if (fd >= 0) ::close(fd); } } guard{cur};
+        std::vector<std::string> parts;
+        for (auto const& comp : abs) {
+            auto s = comp.string();
+            if (s.empty() || s == "/" || s == ".") continue;
+            if (s == "..") return std::unexpected("unsafe parent traversal in path: " + dir.string());
+            parts.push_back(std::move(s));
+        }
+        for (std::size_t i = 0; i < parts.size(); ++i) {
+            bool const last = (i + 1u == parts.size());
+            int next = ::openat(guard.fd, parts[i].c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+            if (next < 0 && errno == ENOENT) {
+                if (::mkdirat(guard.fd, parts[i].c_str(), 0700) != 0 && errno != EEXIST)
+                    return std::unexpected("cannot create directory: " + dir.string());
+                next = ::openat(guard.fd, parts[i].c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+            }
+            if (next < 0) return std::unexpected("cannot open directory safely: " + dir.string());
+            ::close(guard.fd);
+            guard.fd = next;
+            if (last) {
+                struct stat st{};
+                if (::fstat(guard.fd, &st) != 0 || !S_ISDIR(st.st_mode) ||
+                    st.st_uid != ::geteuid() || ::fchmod(guard.fd, 0700) != 0)
+                    return std::unexpected("unsafe directory ownership or permissions: " + dir.string());
+            }
+        }
         return {};
     }
 
@@ -69,10 +92,10 @@ namespace platform {
         std::error_code ec;
         auto parent = path.has_parent_path() ? path.parent_path() : std::filesystem::current_path(ec);
         if (ec || parent.empty()) return std::unexpected("invalid file path: " + path.string());
-        bool created = false;
         if (canonicalize_parent) {
-            created = std::filesystem::create_directories(parent, ec);
-            if (ec) return std::unexpected("cannot create output directory: " + ec.message());
+            if (!std::filesystem::exists(parent, ec)) {
+                if (auto made = ensure_private_directory(parent); !made) return made;
+            }
             parent = std::filesystem::weakly_canonical(parent, ec);
             if (ec) return std::unexpected("cannot canonicalize output directory: " + ec.message());
         }
@@ -84,8 +107,6 @@ namespace platform {
         struct stat dst{};
         if (::fstat(dfd, &dst) != 0 || !S_ISDIR(dst.st_mode) || dst.st_uid != ::geteuid())
             return std::unexpected("unsafe parent directory: " + parent.string());
-        if (canonicalize_parent && created && (::fchmod(dfd, 0700) != 0 || ::fstat(dfd, &dst) != 0))
-            return std::unexpected("cannot secure parent directory permissions: " + parent.string());
         if ((dst.st_mode & (S_IWGRP | S_IWOTH)) != 0)
             return std::unexpected("unsafe parent directory: " + parent.string());
         auto const tmp = std::format(".{}.tmp.{}.{}", base, ::getpid(), seq.fetch_add(1, std::memory_order_relaxed));

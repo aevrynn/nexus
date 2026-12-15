@@ -3,6 +3,11 @@ module;
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <aclapi.h>
+#include <sddl.h>
+#if defined(_MSC_VER)
+#pragma comment(lib, "advapi32.lib")
+#endif
 module state.file;
 import std;
 import functional;
@@ -13,8 +18,58 @@ namespace state {
             if (!h || h == INVALID_HANDLE_VALUE) return true;
             return ::CloseHandle(static_cast<HANDLE>(h)) != 0;
         }
-        inline auto open_dir_handle(std::filesystem::path const& path, DWORD& err) noexcept -> void* {
-            HANDLE h = ::CreateFileW(path.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        struct LocalFreeGuard { HLOCAL ptr = nullptr; ~LocalFreeGuard() { if (ptr) ::LocalFree(ptr); } };
+        inline auto make_owner_only_sd(PSECURITY_DESCRIPTOR& out_sd) noexcept -> bool {
+            return ::ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                L"D:P(A;;FA;;;OW)", SDDL_REVISION_1, &out_sd, nullptr) != 0;
+        }
+        inline auto verify_owner_private_handle(HANDLE h) noexcept -> bool {
+            HANDLE tok = nullptr;
+            if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &tok)) return false;
+            DWORD need = 0;
+            ::GetTokenInformation(tok, TokenUser, nullptr, 0, &need);
+            if (need == 0) { ::CloseHandle(tok); return false; }
+            std::vector<std::byte> tbuf(need);
+            bool const got_tok = ::GetTokenInformation(tok, TokenUser, tbuf.data(), need, &need) != 0;
+            ::CloseHandle(tok);
+            if (!got_tok) return false;
+            PSID const self_sid = reinterpret_cast<TOKEN_USER const*>(tbuf.data())->User.Sid;
+            PSID owner_sid = nullptr;
+            PACL dacl = nullptr;
+            PSECURITY_DESCRIPTOR sd = nullptr;
+            if (::GetSecurityInfo(h, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                    &owner_sid, nullptr, &dacl, nullptr, &sd) != ERROR_SUCCESS || !sd)
+                return false;
+            LocalFreeGuard guard{sd};
+            if (!owner_sid || !::EqualSid(owner_sid, self_sid) || !dacl) return false;
+            ACL_SIZE_INFORMATION ainfo{};
+            if (!::GetAclInformation(dacl, &ainfo, sizeof(ainfo), AclSizeInformation)) return false;
+            for (DWORD i = 0; i < ainfo.AceCount; ++i) {
+                LPVOID ace_ptr = nullptr;
+                if (!::GetAce(dacl, i, &ace_ptr) || !ace_ptr) return false;
+                auto const* hdr = static_cast<PACE_HEADER>(ace_ptr);
+                if (hdr->AceType == ACCESS_ALLOWED_ACE_TYPE) {
+                    auto const* allowed = static_cast<ACCESS_ALLOWED_ACE const*>(ace_ptr);
+                    PSID ace_sid = const_cast<DWORD*>(&allowed->SidStart);
+                    if (!::EqualSid(ace_sid, self_sid)) return false;
+                }
+            }
+            return true;
+        }
+        inline auto apply_owner_dacl(HANDLE h) noexcept -> bool {
+            PSECURITY_DESCRIPTOR sd = nullptr;
+            if (!make_owner_only_sd(sd)) return false;
+            LocalFreeGuard guard{sd};
+            BOOL present = FALSE, defaulted = FALSE;
+            PACL dacl = nullptr;
+            if (!::GetSecurityDescriptorDacl(sd, &present, &dacl, &defaulted) || !present || !dacl) return false;
+            return ::SetSecurityInfo(h, SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                nullptr, nullptr, dacl, nullptr) == ERROR_SUCCESS;
+        }
+        inline auto open_dir_handle(std::filesystem::path const& path, DWORD& err, DWORD extra_access = 0) noexcept -> void* {
+            HANDLE h = ::CreateFileW(path.c_str(),
+                FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE | extra_access,
                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                 FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
             if (h == INVALID_HANDLE_VALUE) { err = ::GetLastError(); return nullptr; }
@@ -34,13 +89,20 @@ namespace state {
             std::wstring buf(512, L'\0');
             DWORD got = ::GetFinalPathNameByHandleW(static_cast<HANDLE>(dir_handle), buf.data(),
                 static_cast<DWORD>(buf.size()), FILE_NAME_NORMALIZED);
-            if (got == 0 || got >= buf.size()) return std::nullopt;
+            if (got == 0) return std::nullopt;
+            if (got >= buf.size()) {
+                buf.resize(static_cast<std::size_t>(got) + 1);
+                got = ::GetFinalPathNameByHandleW(static_cast<HANDLE>(dir_handle), buf.data(),
+                    static_cast<DWORD>(buf.size()), FILE_NAME_NORMALIZED);
+                if (got == 0 || got >= buf.size()) return std::nullopt;
+            }
             buf.resize(got);
             return std::filesystem::path(buf);
         }
         inline auto child_path(void* dir, std::string_view name) -> std::optional<std::filesystem::path> {
             auto base = path_from_handle(dir);
-            if (!base || name.empty() || name.contains('\0') || name.contains('/') || name.contains('\\'))
+            if (!base || name.empty() || name == "." || name == ".." ||
+                name.contains('\0') || name.contains('/') || name.contains('\\') || name.contains(':'))
                 return std::nullopt;
             return *base / std::filesystem::path(name);
         }
@@ -62,7 +124,11 @@ namespace state {
     }
 
     auto open_private_directory(std::filesystem::path const& path) -> std::expected<File, StateError> {
-        return open_directory(path);
+        auto dir = open_directory(path);
+        if (!dir) return dir;
+        if (!win32::verify_owner_private_handle(static_cast<HANDLE>(dir->get())))
+            return failure(Stage::directory, ERROR_ACCESS_DENIED);
+        return dir;
     }
 
     auto ensure_private_directory(std::filesystem::path const& path) -> std::expected<void, StateError> {
@@ -70,8 +136,13 @@ namespace state {
         std::error_code ec;
         if (!std::filesystem::create_directories(path, ec) && ec)
             return std::unexpected(StateError{Stage::directory, ec, false});
-        auto created = open_private_directory(path);
-        if (!created) return std::unexpected(created.error());
+        DWORD err = ERROR_SUCCESS;
+        void* h = win32::open_dir_handle(path, err, WRITE_DAC);
+        if (!h) return failure(Stage::directory, static_cast<int>(err));
+        File dir(h);
+        if (!win32::apply_owner_dacl(static_cast<HANDLE>(dir.get())) ||
+            !win32::verify_owner_private_handle(static_cast<HANDLE>(dir.get())))
+            return failure(Stage::directory, ERROR_ACCESS_DENIED);
         return {};
     }
 
@@ -138,7 +209,11 @@ namespace state {
         HANDLE h = ::CreateFileW(full->c_str(), access, share, nullptr, OPEN_EXISTING,
             FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
         if (h == INVALID_HANDLE_VALUE && ::GetLastError() == ERROR_FILE_NOT_FOUND) {
-            h = ::CreateFileW(full->c_str(), access, share, nullptr, CREATE_NEW,
+            PSECURITY_DESCRIPTOR sd = nullptr;
+            win32::LocalFreeGuard sd_guard;
+            SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), nullptr, FALSE};
+            if (win32::make_owner_only_sd(sd)) { sd_guard.ptr = sd; sa.lpSecurityDescriptor = sd; }
+            h = ::CreateFileW(full->c_str(), access, share, sd ? &sa : nullptr, CREATE_NEW,
                 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
             if (h == INVALID_HANDLE_VALUE) return failure(stage, static_cast<int>(::GetLastError()));
             if (sync_file(h) < 0) { ::CloseHandle(h); return failure(Stage::sync_directory, static_cast<int>(::GetLastError())); }
@@ -158,7 +233,11 @@ namespace state {
     auto open_dir_stage(NativeHandle dir, std::string_view name, Stage stage) -> std::expected<File, StateError> {
         auto full = win32::child_path(dir, name);
         if (!full) return failure(stage, ERROR_INVALID_PARAMETER);
-        HANDLE h = ::CreateFileW(full->c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+        PSECURITY_DESCRIPTOR sd = nullptr;
+        win32::LocalFreeGuard sd_guard;
+        SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), nullptr, FALSE};
+        if (win32::make_owner_only_sd(sd)) { sd_guard.ptr = sd; sa.lpSecurityDescriptor = sd; }
+        HANDLE h = ::CreateFileW(full->c_str(), GENERIC_WRITE, 0, sd ? &sa : nullptr, CREATE_NEW,
             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
         if (h == INVALID_HANDLE_VALUE) return failure(stage, static_cast<int>(::GetLastError()));
         return File(h);

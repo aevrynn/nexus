@@ -77,12 +77,14 @@ namespace state {
         if (!parent) return std::unexpected(parent.error());
         struct stat info{};
         if (::fstat(parent->get(), &info) < 0) return failure(Stage::directory, errno);
-        if (info.st_uid != ::geteuid() || (info.st_mode & 07777) != 0700)
+        auto const parent_mode = info.st_mode & 07777;
+        if (info.st_uid != ::geteuid() || (parent_mode != 0700 && parent_mode != 0500))
             return failure(Stage::directory, EACCES);
-        // The parent can be a read-only cache root when its child already exists.
+        // The parent can be a read-only cache root (0500) when its child already exists.
         constexpr auto flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
         int fd = ::openat(parent->get(), name.c_str(), flags);
         if (fd < 0 && errno == ENOENT) {
+            if (parent_mode != 0700) return failure(Stage::directory, EACCES);
             if (::mkdirat(parent->get(), name.c_str(), 0700) < 0 && errno != EEXIST)
                 return failure(Stage::directory, errno);
             if (sync_file(parent->get()) < 0) return failure(Stage::sync_directory, errno);

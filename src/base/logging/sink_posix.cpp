@@ -115,6 +115,15 @@ namespace logging {
                 int dir = self.directory.get();
                 auto temp = self.temporary.c_str();
                 auto active = self.names.front().c_str();
+                struct stat stale{};
+                if (::fstatat(dir, temp, &stale, AT_SYMLINK_NOFOLLOW) == 0) {
+                    if (!private_regular(stale) || stale.st_nlink != 1)
+                        return std::unexpected(system_error(EACCES));
+                    if (::unlinkat(dir, temp, 0) < 0 && errno != ENOENT)
+                        return std::unexpected(system_error(errno));
+                } else if (errno != ENOENT) {
+                    return std::unexpected(system_error(errno));
+                }
                 auto next = open_file(dir, temp, true);
                 if (!next) return std::unexpected(next.error());
 
