@@ -294,7 +294,7 @@ auto nexus_rule_fetch(int argc,char** argv) -> int {
 
 auto nexus_rule_watch(int argc,char** argv) -> int {
     using namespace std::chrono_literals;
-    constexpr auto usage="usage: nexus rule watch <interval-ms> <config> <client> <https-url> <kdl|beve|srs> <output> [--sha256 <hex>] [--cache-dir <dir>] [--ruleset-cache-max-bytes <bytes>] [--offline-cache]\n";
+    constexpr auto usage="usage: nexus rule watch <interval-ms> <config> <client> <https-url> <kdl|beve|srs|nxmm> <output> [--sha256 <hex>] [--cache-dir <dir>] [--ruleset-cache-max-bytes <bytes>] [--offline-cache]\n";
     if(argc==2 && std::string_view(argv[1])=="--help") {std::cout << usage;return 0;}
     if(argc<7) {std::cerr << usage;return 2;}
     auto input=std::string_view(argv[1]);

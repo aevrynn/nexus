@@ -349,8 +349,8 @@ namespace platform {
         return false;
     }
 
-    auto query_sock_diag(int nl_fd, std::uint8_t family, std::uint8_t proto, bool dump,
-                         SocketTuple const& tuple) noexcept -> std::optional<NetlinkMatch> {
+    auto query_sock_diag(int nl_fd, std::uint32_t seq, std::uint8_t family, std::uint8_t proto, bool dump,
+                         SocketTuple const& tuple, bool& dirty) noexcept -> std::optional<NetlinkMatch> {
         struct Request {
             nlmsghdr header;
             inet_diag_req_v2 body;
@@ -358,7 +358,7 @@ namespace platform {
         req.header.nlmsg_len = sizeof(req);
         req.header.nlmsg_type = SOCK_DIAG_BY_FAMILY;
         req.header.nlmsg_flags = static_cast<std::uint16_t>(NLM_F_REQUEST | (dump ? NLM_F_DUMP : 0));
-        req.header.nlmsg_seq = static_cast<std::uint32_t>((static_cast<std::uint32_t>(family) << 2) | (dump ? 2u : 1u));
+        req.header.nlmsg_seq = seq;
         req.body.sdiag_family = family;
         req.body.sdiag_protocol = proto;
         req.body.idiag_states = 0xffffffffu;
@@ -379,13 +379,12 @@ namespace platform {
         do {
             sent = ::sendto(nl_fd, &req, sizeof(req), 0, reinterpret_cast<sockaddr*>(&kernel), sizeof(kernel));
         } while (sent < 0 && errno == EINTR && std::chrono::steady_clock::now() < deadline);
-        if (sent != static_cast<ssize_t>(sizeof(req)))
-            return std::nullopt;
+        if (sent != static_cast<ssize_t>(sizeof(req))) { dirty = true; return std::nullopt; }
 
         std::array<std::byte, 8192> rx{};
         std::optional<NetlinkMatch> wildcard;
         for (;;) {
-            if (std::chrono::steady_clock::now() >= deadline) break;
+            if (std::chrono::steady_clock::now() >= deadline) { dirty = true; break; }
             sockaddr_nl sender{};
             iovec iov{rx.data(), rx.size()};
             msghdr hdr{.msg_name = &sender, .msg_namelen = sizeof(sender), .msg_iov = &iov, .msg_iovlen = 1};
@@ -394,32 +393,29 @@ namespace platform {
                 len = ::recvmsg(nl_fd, &hdr, 0);
             } while (len < 0 && errno == EINTR && std::chrono::steady_clock::now() < deadline);
             if (len <= 0 || (hdr.msg_flags & MSG_TRUNC) != 0 || hdr.msg_namelen != sizeof(sender) ||
-                sender.nl_family != AF_NETLINK || sender.nl_pid != 0 || sender.nl_groups != 0)
+                sender.nl_family != AF_NETLINK || sender.nl_pid != 0 || sender.nl_groups != 0) {
+                dirty = true;
                 break;
+            }
             std::size_t off = 0;
             auto const total = static_cast<std::size_t>(len);
             while (total - off >= sizeof(nlmsghdr)) {
-                nlmsghdr nlh{};
-                std::memcpy(&nlh, rx.data() + off, sizeof(nlh));
-                if (nlh.nlmsg_len < sizeof(nlmsghdr) || nlh.nlmsg_len > total - off) break;
+                nlmsghdr nlh{}; std::memcpy(&nlh, rx.data() + off, sizeof(nlh));
+                if (nlh.nlmsg_len < sizeof(nlmsghdr) || nlh.nlmsg_len > total - off) { dirty = true; break; }
                 if (nlh.nlmsg_seq == req.header.nlmsg_seq) {
                     if (nlh.nlmsg_type == NLMSG_DONE || nlh.nlmsg_type == NLMSG_ERROR) return wildcard;
                     if (nlh.nlmsg_type == SOCK_DIAG_BY_FAMILY && nlh.nlmsg_len >= NLMSG_LENGTH(sizeof(inet_diag_msg))) {
-                        inet_diag_msg msg{};
-                        std::memcpy(&msg, rx.data() + off + NLMSG_HDRLEN, sizeof(msg));
+                        inet_diag_msg msg{}; std::memcpy(&msg, rx.data() + off + NLMSG_HDRLEN, sizeof(msg));
                         if (msg.idiag_inode != 0 && msg.id.idiag_sport == sport_be) {
                             if (!dump) return NetlinkMatch{msg.idiag_uid, msg.idiag_inode};
                             auto raw_len = family == AF_INET ? std::size_t{4} : std::size_t{16};
-                            auto loc = normalize_socket_ip(std::span<std::uint8_t const>(
-                                reinterpret_cast<std::uint8_t const*>(msg.id.idiag_src), raw_len));
-                            auto rem = normalize_socket_ip(std::span<std::uint8_t const>(
-                                reinterpret_cast<std::uint8_t const*>(msg.id.idiag_dst), raw_len));
+                            auto loc = normalize_socket_ip({reinterpret_cast<std::uint8_t const*>(msg.id.idiag_src), raw_len});
+                            auto rem = normalize_socket_ip({reinterpret_cast<std::uint8_t const*>(msg.id.idiag_dst), raw_len});
                             if (loc && rem) {
-                                bool exact_loc = same_ip(*loc, tuple.local_ip);
-                                bool any_loc = is_zero_ip(*loc) || is_zero_ip(tuple.local_ip);
-                                if (exact_loc && msg.id.idiag_dport == dport_be &&
-                                    (tuple.remote_port == 0 || same_ip(*rem, tuple.remote_ip)))
-                                    return NetlinkMatch{msg.idiag_uid, msg.idiag_inode};
+                                bool exact_loc = same_ip(*loc, tuple.local_ip), any_loc = is_zero_ip(*loc) || is_zero_ip(tuple.local_ip);
+                                if (exact_loc && msg.id.idiag_dport == dport_be && (tuple.remote_port == 0 || same_ip(*rem, tuple.remote_ip))) {
+                                    dirty = true; return NetlinkMatch{msg.idiag_uid, msg.idiag_inode};
+                                }
                                 if ((exact_loc || any_loc) && msg.id.idiag_dport == 0 && !wildcard)
                                     wildcard = NetlinkMatch{msg.idiag_uid, msg.idiag_inode};
                             }
@@ -427,7 +423,7 @@ namespace platform {
                     }
                 }
                 std::size_t step = NLMSG_ALIGN(nlh.nlmsg_len);
-                if (step < sizeof(nlmsghdr) || step > total - off) break;
+                if (step < sizeof(nlmsghdr) || step > total - off) { dirty = true; break; }
                 off += step;
             }
             if (!dump) break;
@@ -437,8 +433,10 @@ namespace platform {
 
     auto find_netlink_socket(SocketTuple const& tuple) noexcept -> std::optional<NetlinkMatch> {
         struct CachedNetlinkFd {
-            int fd = -1;
-            ~CachedNetlinkFd() { if (fd >= 0) ::close(fd); }
+            int fd = -1; std::uint32_t seq = 0;
+            ~CachedNetlinkFd() { reset(); }
+            auto reset() noexcept -> void { if (fd >= 0) { ::close(fd); fd = -1; } }
+            auto next_seq() noexcept -> std::uint32_t { return (++seq == 0) ? ++seq : seq; }
             auto ensure() noexcept -> int {
                 if (fd >= 0) return fd;
                 fd = ::socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC, NETLINK_SOCK_DIAG);
@@ -450,18 +448,23 @@ namespace platform {
             }
         };
         thread_local CachedNetlinkFd cached;
-        int const fd = cached.ensure();
-        if (fd < 0) return std::nullopt;
+        auto run_query = [&](std::uint8_t family, std::uint8_t proto, bool dump) noexcept -> std::optional<NetlinkMatch> {
+            int const fd = cached.ensure(); if (fd < 0) return std::nullopt;
+            bool dirty = false;
+            auto hit = query_sock_diag(fd, cached.next_seq(), family, proto, dump, tuple, dirty);
+            if (dirty) cached.reset();
+            return hit;
+        };
         std::uint8_t proto = tuple.is_udp ? IPPROTO_UDP : IPPROTO_TCP;
         std::optional<NetlinkMatch> hit;
-        if (tuple.local_ip.size == 16) hit = query_sock_diag(fd, AF_INET6, proto, false, tuple);
+        if (tuple.local_ip.size == 16) hit = run_query(AF_INET6, proto, false);
         if (!hit && tuple.local_ip.size == 4) {
-            hit = query_sock_diag(fd, AF_INET, proto, false, tuple);
-            if (!hit) hit = query_sock_diag(fd, AF_INET6, proto, false, tuple);
+            hit = run_query(AF_INET, proto, false);
+            if (!hit) hit = run_query(AF_INET6, proto, false);
         }
         if (!hit && tuple.is_udp) {
-            if (tuple.local_ip.size == 4) hit = query_sock_diag(fd, AF_INET, proto, true, tuple);
-            if (!hit) hit = query_sock_diag(fd, AF_INET6, proto, true, tuple);
+            if (tuple.local_ip.size == 4) hit = run_query(AF_INET, proto, true);
+            if (!hit) hit = run_query(AF_INET6, proto, true);
         }
         return hit;
     }

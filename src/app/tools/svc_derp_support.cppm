@@ -366,7 +366,7 @@ export namespace cli::derp_detail {
                 if (ec != std::errc{} || end != sz_tok.data() + sz_tok.size()) co_return false;
                 rem.remove_prefix(crlf + 2);
                 if (chunk_len == 0) { finished = true; break; }
-                if (rem.size() < chunk_len + 2 || rem[chunk_len] != '\r' || rem[chunk_len + 1] != '\n') co_return false;
+                if (chunk_len > rem.size() || rem.size() - chunk_len < 2 || rem[chunk_len] != '\r' || rem[chunk_len + 1] != '\n') co_return false;
                 decoded_body.append(rem.data(), chunk_len);
                 rem.remove_prefix(chunk_len + 2);
             }

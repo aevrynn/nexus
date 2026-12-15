@@ -208,7 +208,7 @@ namespace cli {
                     }
                 } og{*this, st};
                 corosio::tcp_socket target(io);
-                if (target.open()) { (void)ch->send_frame({rt::FrameKind::reset_stream, sid, {}}); co_return; }
+                if (target.open(target_ep.address().family())) { (void)ch->send_frame({rt::FrameKind::reset_stream, sid, {}}); co_return; }
                 auto [ce] = co_await corosio::timeout(target.connect(target_ep), Clock::now() + 5s);
                 if (ce || ch->closed || stopping.load(std::memory_order_acquire)) {
                     (void)ch->send_frame({rt::FrameKind::reset_stream, sid, {}}); co_return;
@@ -407,7 +407,7 @@ namespace cli {
             auto client_loop() -> capy::task<> {
                 while (!stopping.load(std::memory_order_acquire)) {
                     auto ch = std::make_shared<ControlChannel>(io);
-                    if (!ch->sock.open()) {
+                    if (!ch->sock.open(control_ep.address().family())) {
                         auto [ce] = co_await corosio::timeout(ch->sock.connect(control_ep), Clock::now() + 5s);
                         if (!ce && !stopping.load(std::memory_order_acquire)) {
                             {

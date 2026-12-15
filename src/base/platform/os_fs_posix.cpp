@@ -64,9 +64,17 @@ namespace platform {
             if (s == "..") return std::unexpected("unsafe parent traversal in path: " + dir.string());
             parts.push_back(std::move(s));
         }
+        if (parts.empty()) return std::unexpected("refusing root directory as private directory");
         for (std::size_t i = 0; i < parts.size(); ++i) {
             bool const last = (i + 1u == parts.size());
             int next = ::openat(guard.fd, parts[i].c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+            if (next < 0 && !last && (errno == ELOOP || errno == ENOTDIR)) {
+                struct stat lst{};
+                if (::fstatat(guard.fd, parts[i].c_str(), &lst, AT_SYMLINK_NOFOLLOW) == 0 &&
+                    S_ISLNK(lst.st_mode) && (lst.st_uid == 0 || lst.st_uid == ::geteuid())) {
+                    next = ::openat(guard.fd, parts[i].c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+                }
+            }
             if (next < 0 && errno == ENOENT) {
                 if (::mkdirat(guard.fd, parts[i].c_str(), 0700) != 0 && errno != EEXIST)
                     return std::unexpected("cannot create directory: " + dir.string());

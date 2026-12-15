@@ -19,21 +19,47 @@ namespace state {
             return ::CloseHandle(static_cast<HANDLE>(h)) != 0;
         }
         struct LocalFreeGuard { HLOCAL ptr = nullptr; ~LocalFreeGuard() { if (ptr) ::LocalFree(ptr); } };
+        inline auto query_token_sid(HANDLE tok, TOKEN_INFORMATION_CLASS cls, std::span<std::byte> buf) noexcept -> PSID {
+            DWORD need = 0;
+            if (!::GetTokenInformation(tok, cls, buf.data(), static_cast<DWORD>(buf.size()), &need) || need == 0) return nullptr;
+            PSID sid = (cls == TokenUser)
+                ? reinterpret_cast<TOKEN_USER const*>(buf.data())->User.Sid
+                : reinterpret_cast<TOKEN_OWNER const*>(buf.data())->Owner;
+            return (sid && ::IsValidSid(sid)) ? sid : nullptr;
+        }
         inline auto make_owner_only_sd(PSECURITY_DESCRIPTOR& out_sd) noexcept -> bool {
-            return ::ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                L"D:P(A;;FA;;;OW)", SDDL_REVISION_1, &out_sd, nullptr) != 0;
+            HANDLE tok = nullptr;
+            if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &tok)) return false;
+            std::array<std::byte, 512> obuf{}, ubuf{};
+            PSID owner = query_token_sid(tok, TokenOwner, obuf);
+            PSID user = query_token_sid(tok, TokenUser, ubuf);
+            ::CloseHandle(tok);
+            PSID primary = owner ? owner : user;
+            if (!primary) return false;
+            LPWSTR primary_str = nullptr;
+            if (!::ConvertSidToStringSidW(primary, &primary_str) || !primary_str) return false;
+            LocalFreeGuard pg{primary_str};
+            wchar_t sddl[512]{};
+            int written = 0;
+            if (user && owner && !::EqualSid(user, owner)) {
+                LPWSTR user_str = nullptr;
+                if (!::ConvertSidToStringSidW(user, &user_str) || !user_str) return false;
+                LocalFreeGuard ug{user_str};
+                written = ::swprintf(sddl, std::size(sddl), L"D:P(A;;FA;;;%ls)(A;;FA;;;%ls)", primary_str, user_str);
+            } else {
+                written = ::swprintf(sddl, std::size(sddl), L"D:P(A;;FA;;;%ls)", primary_str);
+            }
+            if (written <= 0 || static_cast<std::size_t>(written) >= std::size(sddl)) return false;
+            return ::ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &out_sd, nullptr) != 0 && out_sd != nullptr;
         }
         inline auto verify_owner_private_handle(HANDLE h) noexcept -> bool {
             HANDLE tok = nullptr;
             if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &tok)) return false;
-            DWORD need = 0;
-            ::GetTokenInformation(tok, TokenUser, nullptr, 0, &need);
-            if (need == 0) { ::CloseHandle(tok); return false; }
-            std::vector<std::byte> tbuf(need);
-            bool const got_tok = ::GetTokenInformation(tok, TokenUser, tbuf.data(), need, &need) != 0;
+            std::array<std::byte, 512> ubuf{}, obuf{};
+            PSID self_user = query_token_sid(tok, TokenUser, ubuf);
+            PSID self_owner = query_token_sid(tok, TokenOwner, obuf);
             ::CloseHandle(tok);
-            if (!got_tok) return false;
-            PSID const self_sid = reinterpret_cast<TOKEN_USER const*>(tbuf.data())->User.Sid;
+            if (!self_user && !self_owner) return false;
             PSID owner_sid = nullptr;
             PACL dacl = nullptr;
             PSECURITY_DESCRIPTOR sd = nullptr;
@@ -41,18 +67,30 @@ namespace state {
                     &owner_sid, nullptr, &dacl, nullptr, &sd) != ERROR_SUCCESS || !sd)
                 return false;
             LocalFreeGuard guard{sd};
-            if (!owner_sid || !::EqualSid(owner_sid, self_sid) || !dacl) return false;
+            if (!owner_sid || !::IsValidSid(owner_sid) || !dacl) return false;
+            bool const owner_ok = (self_user && ::EqualSid(owner_sid, self_user)) ||
+                                  (self_owner && ::EqualSid(owner_sid, self_owner));
+            if (!owner_ok) return false;
+            std::array<std::byte, SECURITY_MAX_SID_SIZE> sys_b{}, adm_b{};
+            DWORD sys_sz = static_cast<DWORD>(sys_b.size()), adm_sz = static_cast<DWORD>(adm_b.size());
+            bool const has_sys = ::CreateWellKnownSid(WinLocalSystemSid, nullptr, sys_b.data(), &sys_sz) != 0;
+            bool const has_adm = ::CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, adm_b.data(), &adm_sz) != 0;
             ACL_SIZE_INFORMATION ainfo{};
-            if (!::GetAclInformation(dacl, &ainfo, sizeof(ainfo), AclSizeInformation)) return false;
+            if (!::GetAclInformation(dacl, &ainfo, sizeof(ainfo), AclSizeInformation) || ainfo.AceCount == 0) return false;
             for (DWORD i = 0; i < ainfo.AceCount; ++i) {
                 LPVOID ace_ptr = nullptr;
                 if (!::GetAce(dacl, i, &ace_ptr) || !ace_ptr) return false;
                 auto const* hdr = static_cast<PACE_HEADER>(ace_ptr);
-                if (hdr->AceType == ACCESS_ALLOWED_ACE_TYPE) {
-                    auto const* allowed = static_cast<ACCESS_ALLOWED_ACE const*>(ace_ptr);
-                    PSID ace_sid = const_cast<DWORD*>(&allowed->SidStart);
-                    if (!::EqualSid(ace_sid, self_sid)) return false;
-                }
+                if (hdr->AceType == ACCESS_DENIED_ACE_TYPE || hdr->AceType == ACCESS_DENIED_OBJECT_ACE_TYPE) continue;
+                if (hdr->AceType != ACCESS_ALLOWED_ACE_TYPE) return false;
+                auto const* allowed = static_cast<ACCESS_ALLOWED_ACE const*>(ace_ptr);
+                PSID ace_sid = const_cast<DWORD*>(&allowed->SidStart);
+                if (!ace_sid || !::IsValidSid(ace_sid)) return false;
+                bool const sid_ok = ::EqualSid(ace_sid, owner_sid) ||
+                    (self_user && ::EqualSid(ace_sid, self_user)) ||
+                    (has_sys && ::EqualSid(ace_sid, sys_b.data())) ||
+                    (has_adm && ::EqualSid(ace_sid, adm_b.data()));
+                if (!sid_ok) return false;
             }
             return true;
         }
@@ -212,8 +250,9 @@ namespace state {
             PSECURITY_DESCRIPTOR sd = nullptr;
             win32::LocalFreeGuard sd_guard;
             SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), nullptr, FALSE};
-            if (win32::make_owner_only_sd(sd)) { sd_guard.ptr = sd; sa.lpSecurityDescriptor = sd; }
-            h = ::CreateFileW(full->c_str(), access, share, sd ? &sa : nullptr, CREATE_NEW,
+            if (!win32::make_owner_only_sd(sd)) return failure(stage, ERROR_ACCESS_DENIED);
+            sd_guard.ptr = sd; sa.lpSecurityDescriptor = sd;
+            h = ::CreateFileW(full->c_str(), access, share, &sa, CREATE_NEW,
                 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
             if (h == INVALID_HANDLE_VALUE) return failure(stage, static_cast<int>(::GetLastError()));
             if (sync_file(h) < 0) { ::CloseHandle(h); return failure(Stage::sync_directory, static_cast<int>(::GetLastError())); }
@@ -236,8 +275,9 @@ namespace state {
         PSECURITY_DESCRIPTOR sd = nullptr;
         win32::LocalFreeGuard sd_guard;
         SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), nullptr, FALSE};
-        if (win32::make_owner_only_sd(sd)) { sd_guard.ptr = sd; sa.lpSecurityDescriptor = sd; }
-        HANDLE h = ::CreateFileW(full->c_str(), GENERIC_WRITE, 0, sd ? &sa : nullptr, CREATE_NEW,
+        if (!win32::make_owner_only_sd(sd)) return failure(stage, ERROR_ACCESS_DENIED);
+        sd_guard.ptr = sd; sa.lpSecurityDescriptor = sd;
+        HANDLE h = ::CreateFileW(full->c_str(), GENERIC_WRITE, 0, &sa, CREATE_NEW,
             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
         if (h == INVALID_HANDLE_VALUE) return failure(stage, static_cast<int>(::GetLastError()));
         return File(h);

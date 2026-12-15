@@ -66,7 +66,7 @@ namespace platform {
         }
 
         auto notify_wininet() -> void {
-            if (HMODULE h = ::LoadLibraryW(L"wininet.dll")) {
+            if (HMODULE h = ::LoadLibraryExW(L"wininet.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
                 using fn = BOOL(WINAPI*)(HINTERNET, DWORD, LPVOID, DWORD);
                 if (auto set_opt = reinterpret_cast<fn>(::GetProcAddress(h, "InternetSetOptionW"))) {
                     set_opt(nullptr, INTERNET_OPTION_SETTINGS_CHANGED, nullptr, 0);

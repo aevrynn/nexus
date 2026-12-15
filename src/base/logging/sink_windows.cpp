@@ -20,8 +20,22 @@ namespace logging {
             return dup;
         }
 
+        inline auto has_reparse_ancestor(std::filesystem::path const& path) noexcept -> bool {
+            std::filesystem::path cur = path.parent_path();
+            while (!cur.empty() && cur != cur.root_path()) {
+                DWORD const attrs = ::GetFileAttributesW(cur.c_str());
+                if (attrs == INVALID_FILE_ATTRIBUTES) return false;
+                if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return true;
+                auto next = cur.parent_path();
+                if (next == cur) break;
+                cur = std::move(next);
+            }
+            return false;
+        }
+
         inline auto open_append_file(std::filesystem::path const& path, bool exclusive,
             std::uint64_t& size_out, DWORD& err_out) noexcept -> void* {
+            if (has_reparse_ancestor(path)) { err_out = ERROR_ACCESS_DENIED; return nullptr; }
             DWORD disp = exclusive ? CREATE_NEW : OPEN_ALWAYS;
             DWORD flags = FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT;
             HANDLE h = ::CreateFileW(path.c_str(), FILE_APPEND_DATA | SYNCHRONIZE,

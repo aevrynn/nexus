@@ -228,9 +228,9 @@ namespace cli {
                     (void)::GetOverlappedResult(pipe, &ov, &got, TRUE);
                     return std::unexpected(std::pair{1, std::string("control named pipe timed out")});
                 }
-                if (!::GetOverlappedResult(pipe, &ov, &got, FALSE))
-                    return std::unexpected(std::pair{1, std::string("call control named pipe failed")});
             }
+            if (!::GetOverlappedResult(pipe, &ov, &got, FALSE))
+                return std::unexpected(std::pair{1, std::string("call control named pipe failed")});
             std::string_view const wire(reply.data(), got);
             if (wire.starts_with("NEXUS/1 OK\n")) return std::string(wire.substr(11));
             if (wire.starts_with("NEXUS/1 ERROR\n")) return std::unexpected(std::pair{1, std::string(wire.substr(14))});
