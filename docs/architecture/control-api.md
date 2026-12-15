@@ -23,7 +23,7 @@ flowchart LR
     Core --> Runtime["路由引擎 / 策略组 / 监听器 / 日志环"]
 ```
 
-- **本地 IPC（`NEXUS/1`）**：面向本机 CLI、Linux `systemd` 与低权限只读监控账户（`read-uid`），依赖操作系统内核身份认证（Linux `SO_PEERCRED`、macOS `getpeereid` / `LOCAL_PEERPID`、Windows Owner-Only SDDL DACL），零令牌传递。
+- **本地 IPC（`NEXUS/1`）**：面向本机 CLI、Linux `systemd` 与低权限只读监控账户（`read-uid`），依赖操作系统内核身份认证（Linux `SO_PEERCRED`、macOS `getpeereid`、Windows Owner-Only SDDL DACL + 客户端管道属主 SID 校验与 `3s` `CancelIoEx` 重叠 `TransactNamedPipe`），零令牌传递。
 - **HTTP 控制面**：面向原生四端 GUI（Desktop / Android / Apple）、内置嵌入式 Web 控制台及 OpenMetrics 采集器，提供结构化 JSON、SSE、RFC 6455 单连接多路复用 WebSocket 与低基数 `/metrics`。
 
 ---
@@ -63,6 +63,6 @@ flowchart LR
 
 ## 4. 验收基线
 
-- 验证本地 IPC（Linux `SOCK_SEQPACKET` / `SO_PEERCRED`、macOS `SOCK_STREAM` / `getpeereid`、Windows Named Pipe SDDL DACL）的同 UID 管理权限、`read-uid` 脱敏只读权限、`stale-generation` 保护与异常退出清理。
-- 验证 HTTP `/v1/*` 常量时间 Bearer 鉴权、CORS 白名单预检、组件级 `/v1/health`、`POST /v1/reload` 的 `409 Conflict` + `restart_required` 契约、`/v1/groups` 的 `display_name` 透传、`/v1/ws` 握手与 5s 首帧鉴权（`4401` / `1009` / `403` / `400`），以及内置控制台 CSP 与 gzip `406` 协商。
+- 验证本地 IPC（Linux `SOCK_SEQPACKET` / `SO_PEERCRED`、macOS `SOCK_STREAM` / `getpeereid`、Windows Named Pipe Owner SDDL DACL + 客户端属主 SID 校验）的同 UID 管理权限、`read-uid` 脱敏只读权限、`stale-generation` 保护与异常退出清理。
+- 验证 HTTP `/v1/*` 常量时间 Bearer 鉴权、`Host` / `Content-Type` / CORS 白名单预检、组件级 `/v1/health`、`POST /v1/reload` 的 `202 Accepted` + `restart_required` / `restart_reasons` 契约、`/v1/groups` 的 `display_name` 透传、`/v1/ws` 握手与 5s 首帧鉴权（`4401` / `1009` / `403` / `400`），以及内置控制台 CSP 与 gzip `406` 协商。
 - 在直连、代理链、UDP、`splice` 与 TUN 路径注入已知字节流，核验双向计数精度、会话并发关闭与换代排空无计数重复或悬空泄漏。

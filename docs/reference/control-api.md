@@ -50,12 +50,13 @@ control socket="/run/nexus/control.sock" \
 - **常量时间校验**：所有 `/v1/*`、`/metrics`、`/ssmapi/*` 请求通过 `Authorization: Bearer <token>` 请求头鉴权，内部使用常量时间比较防止时序侧信道。
 - **严禁 URL 传参携带令牌**：任何在查询字符串中携带 `?token=` 或 `?secret=` 的 HTTP 请求直接返回 `401 Unauthorized`；`/v1/ws` 握手请求携带 `?token=` 或 `?secret=` 直接返回 `400 Bad Request`。
 
-### CORS 预检与响应头
+### 浏览器安全护栏与 CORS
 
-- 通过 `cors-allow-origin` 显式配置精确的 `scheme://host[:port]` 白名单（也支持 `"*"` 通配，生产不推荐）。
-- 当配置了白名单且客户端发送 `OPTIONS` 预检请求时：
-  - `Origin` 匹配白名单：返回 `204 No Content`，附带 `Access-Control-Allow-Origin`、`Vary: Origin`、`Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS`、`Access-Control-Allow-Headers: Authorization, Content-Type`、`Access-Control-Max-Age: 600`。
-  - `Origin` 不在白名单：返回 `403 Forbidden`（`error.code = "cors-origin-denied"`）。
+- **Host 防 DNS Rebinding 校验**：所有 `/v1/*`、`/metrics`、`/ssmapi/*` 请求均校验 `Host` 头（仅放行回环与配置绑定地址，非法返回 `400 invalid-host`，未授权主机返回 `403 host-not-allowed`）。
+- **变更方法 `Content-Type` 强制**：`POST` / `PUT` / `DELETE` 等携带载荷的 API 变更请求校验 `Content-Type: application/json`（不符返回 `415 invalid-content-type`）。
+- **CORS 预检与跨源拦截**：通过 `cors-allow-origin` 显式配置精确的 `scheme://host[:port]` 白名单（也支持 `"*"` 通配，生产不推荐）。
+  - 非 `OPTIONS` 的跨源请求若 `Origin` 不在白名单，直接返回 `403 Forbidden`（`error.code = "cors-origin-denied"`）。
+  - `OPTIONS` 预检请求中 `Origin` 匹配白名单时返回 `204 No Content`，附带 `Access-Control-Allow-Origin`、`Vary: Origin`、`Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS`、`Access-Control-Allow-Headers: Authorization, Content-Type`、`Access-Control-Max-Age: 600`；否则返回 `403 Forbidden`（`cors-origin-denied`）。
 
 ### 服务端资源硬限额
 
@@ -94,7 +95,7 @@ control socket="/run/nexus/control.sock" \
 | `POST /v1/outbounds/{tag}/probe` | 对单个具名出站发起实时探测并返回延迟与状态码 | 等待返回 `200`（[§5](#5-模式策略组l3-端点与出站探活)） |
 | `GET /v1/rules` | 按配置顺序返回当前生效路由规则摘要（含 `target_display_name`） | 同步（[§6](#6-路由规则与实时-dns-查询)） |
 | `GET /v1/dns/query` | 经由内核 DNS 引擎执行实时域名解析查询 | 等待返回 `200`（[§6](#6-路由规则与实时-dns-查询)） |
-| `POST /v1/reload` | 触发既有主配置热重载；需重启边界变更时返回 `409 Conflict` 契约 | `200`/`202`/`409`（[§7](#7-热重载诊断缓存与网络事件)） |
+| `POST /v1/reload` | 触发既有主配置热重载；入队及需重启边界均返回 `202 Accepted`（含 `restart_required` / `restart_reasons`） | `200`/`202`/`409`（[§7](#7-热重载诊断缓存与网络事件)） |
 | `GET /v1/diagnostics` / `GET /v1/events` | 控制面鉴权/超时诊断统计与操作/选择变更审计事件游标拉取 | 同步（[§7](#7-热重载诊断缓存与网络事件)） |
 | `POST /v1/cache/fakeip/flush` / `POST /v1/state/clear-cache` / `POST /v1/network-change` | 清空 FakeIP 映射、清理持久/内存缓存与通知宿主网络切换 | 同步（[§7](#7-热重载诊断缓存与网络事件)） |
 | `GET`/`DELETE /v1/connections[/{id}]` | 活动连接快照、单条详情与关闭控制 | 支持 `?stream=1` SSE（[扩展参考 §1](control-api-streams.md#1-活动连接与连接流-v1connections)） |
@@ -174,7 +175,7 @@ control socket="/run/nexus/control.sock" \
 }
 ```
 
-- `state` 取值：`pending`、`succeeded`、`failed`、`restart_required`；失败时附带 `"reason": "..."`。
+- `state` 取值：`pending`、`succeeded`、`failed`；失败时附带 `"reason": "..."`（触及需重启边界时报告 `"state": "failed"`、`"reason": "reload-failed"`、`"restart_required": true` 与 `"restart_reasons": [...]`）。
 - 错误码：`400 invalid-id`、`404 unknown-operation`。
 
 ---
@@ -273,9 +274,9 @@ curl -sS -X PUT http://127.0.0.1:9090/v1/mode \
 
 切换指定策略组的当前选中成员（`{tag}` 执行一次严格 URL 解码，禁止 `%2F` / `/` 与 NUL）。
 
-- 手动指定成员：`{"member": "hk-02"}`
-- 清除自动组手动覆盖、恢复自动优选：`{"auto": true}` 或 `{"member": "--auto"}`（不可同时传 `"auto": true` 与非 `"--auto"` 的 `"member"`）
-- **响应（`200 OK`）**：`{"group": "proxy-auto", "selected": "hk-02", "result": "selected=hk-02 control-generation=9\n"}`
+- 手动指定成员：`{"member": "hk-02"}`（支持 `selector` 与 `url-test` 临时覆盖；`fallback` / `load-balance` 返回 `409 group-is-automatic`）
+- 清除 `url-test` 手动覆盖、恢复自动优选：`{"auto": true}` 或 `{"member": "--auto"}`（不可同时传 `"auto": true` 与非 `"--auto"` 的 `"member"`）
+- **响应（`200 OK`）**：`{"group": "proxy-auto", "selected": "hk-02", "result": "group=proxy-auto selected=hk-02 override=1\n"}`（`selector` 组不带 `override=1`）
 - 错误码：`400 invalid-group` / `invalid-body`、`404 unknown-group`、`409 Conflict`。
 
 ### `POST /v1/groups/{tag}/probe`
@@ -349,16 +350,16 @@ curl -sS -X PUT http://127.0.0.1:9090/v1/mode \
 
 重新加载启动时指定的主配置文件或配置目录（**不接收**请求体中的任意路径或远程 URL，防止路径注入）。
 
-- **异步排队（`202 Accepted`）或立即完成（`200 OK`）**：`{"state": "pending", "operation_id": 4, "restart_required": false, "restart_reasons": [], "detail": "id=4 state=pending\n"}`。
-- **触及不可热重载边界（`409 Conflict`）**：当新配置改动了需要重启进程的字段（如 `workers`、`control`、`state`、`tun` 设备参数或系统态 `endpoints`，完整矩阵见 [KDL 2.0 配置参考 §13](../configuration/spec.md#13-热重载与重启边界矩阵)），内核保留旧运行时不受影响，并返回明确结构化契约（同时在 `/v1/health` 与 `/v1/status` 中反映 `restart_required: true`）：
+- **常规异步排队（`202 Accepted`）或同步完成（`200 OK`）**：`{"state": "pending", "operation_id": 4, "restart_required": false, "restart_reasons": [], "detail": "id=4 state=pending\n"}`。
+- **触及不可热重载边界（`202 Accepted` + `restart_required: true`）**：当新配置改动了需要重启进程的字段（如 `workers`、`control`、`state`、`tun` 设备参数或系统态 `endpoints`，完整矩阵见 [KDL 2.0 主配置规范 §5](../configuration/spec.md#5-热重载与重启边界矩阵)），内核将操作入队并返回 `202 Accepted`（同时保留旧运行时不受影响，并在 `/v1/health`、`/v1/status` 与 `/v1/operations/{id}` 中反映 `restart_required: true` 与 `restart_reasons[]`）：
 
 ```json
 {
-  "state": "restart_required",
+  "state": "pending",
   "operation_id": 5,
   "restart_required": true,
   "restart_reasons": ["workers", "tun"],
-  "detail": "id=5 state=restart-required restart-required=1 restart-reasons=workers,tun\n"
+  "detail": "id=5 state=pending restart-required=1 restart-reasons=workers,tun\n"
 }
 ```
 

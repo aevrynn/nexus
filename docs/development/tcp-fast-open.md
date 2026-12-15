@@ -1,6 +1,6 @@
 # TCP Fast Open 接入边界
 
-各使用物理 TCP 的出站（`direct`、SS-2022、Snell、Trojan、AnyTLS、VLESS）共享延迟连接式 TCP Fast Open（TFO）机制，同时严格保留统一的连接期限、候选地址顺序、取消、半关闭和首写背压语义。完整配置与协议支持范围见[支持矩阵](../planning/proxy-kernel-support-matrix.md)与[配置规范](../configuration/spec.md)。
+各使用物理 TCP 的出站（`direct`、SS-2022、Snell、Trojan、AnyTLS、VLESS、SSH、Naive H2、SOCKS5、HTTP CONNECT 非 H3）及 DoT/DoH DNS 上游共享延迟连接式 TCP Fast Open（TFO）机制，同时严格保留统一的连接期限、候选地址顺序、取消、半关闭和首写背压语义。完整配置与协议支持范围见[支持矩阵](../planning/proxy-kernel-support-matrix.md)与[出站配置详表](../configuration/outbounds.md)。
 
 ## 设计约束
 

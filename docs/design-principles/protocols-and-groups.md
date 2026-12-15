@@ -28,10 +28,10 @@
 - **直接内联 TLS 入站**：
   - TLS / ShadowTLS / REALITY 握手直接在接收路径内完成，不通过 `127.0.0.1` 回环转发，完整保留真实客户端源地址供规则引擎使用，并避免双倍 socket 与 FD 开销。
 - **uTLS 单真源与能力诚实原则**：
-  - 浏览器指纹的枚举、版本别名与外部订阅归一化收敛在单一真源（`utility.tls_fingerprint`），线特征完全由声明式规格表（`tls.browser_profiles`）驱动；默认启用后量子混合密钥交换 `X25519MLKEM768`；
+  - 浏览器指纹的枚举、版本别名与外部订阅归一化收敛在单一真源（`utility.tls_fingerprint`），线特征完全由声明式规格表（`tls.browser_profiles`）驱动；配置浏览器/随机指纹或 VLESS REALITY 时默认启用后量子混合密钥交换 `X25519MLKEM768`；
   - ClientHello 仅通告自研 TLS 状态机真实实现的能力，版本跟进通过离线审计工具（`utls-dump` + `scripts/audit-utls.py`）显式区分可立即改表同步的 `DATA DRIFT` 与须先补齐状态机的 `CAPABILITY GAP`，绝不靠拼假扩展凑 JA3/JA4。
 - **后量子与正交流量遮罩原则**：
-  - REALITY `ML-DSA-65` 证书验签、VLESS Encryption（`mlkem768x25519plus`）与正交 `FinalMask`（TCP/UDP 遮罩）以可组合边界挂载于既有协议层，未启用遮罩时零额外分配且不退化 UDP GSO 批处理；ACME 同时支持 `ES256`（P-256）与 `ES384`（P-384）密钥轮换；Tailscale 多 Home DERP 选路采用 EWMA 平滑 + 最小绝对延迟差值 + 驻留窗口抑制抖动。
+  - REALITY `ML-DSA-65` 证书验签、VLESS Encryption（`mlkem768x25519plus`）与正交 `FinalMask`（TCP/UDP 遮罩）以可组合边界挂载于既有协议层，未启用遮罩时零额外分配且不退化 UDP GSO 批处理；SSH 强制绑定协商主机密钥算法并复用每会话 `AeadContext` 与流式 Poly1305；ShadowTLS v3 实现零拷贝 RX（自动跳过空载荷记录）与 `tx_scratch_` 复用；ACME 同时支持 `ES256`（P-256）与 `ES384`（P-384）密钥轮换；Tailscale 多 Home DERP 选路采用 EWMA 平滑 + 最小绝对延迟差值 + 驻留窗口抑制抖动。
 
 ## 2. 具名 HTTP 客户端连接池原则
 

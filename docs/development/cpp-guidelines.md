@@ -11,7 +11,7 @@
 核心采用 **Clang（`llvm@23.1.6`，macOS/iOS 固定 `llvm@23.1.3`）+ 静态链接 `libc++` + C++26 Modules**（Linux 桌面端对齐预编译 Slint SDK 使用 `libstdc++`），不为兼容旧工具链退回过时写法。项目不启用 `-freflection` / `<meta>`；配置与规则集的元数据映射统一采用显式静态表分发与 `hiykhello/glaze-kdl` 标准路径（`GLZ_REFLECTION26 = 0`）。
 
 基础词汇与高性能容器收拢在独立叶子包中：
-- `containers`（`src/base/containers/`）：`containers::inplace_vector`、`ring_queue`、`FlatHashMap` / `FlatStringMap`、`FlatHashSet`、`flat_id_map`、`lru_slab`、`cache_index`（访问器使用 C++23 显式对象参数 `this Self&` 与 `std::has_single_bit` 去重）
+- `containers`（`src/base/containers/`）：`containers::inplace_vector`、`RingQueue` / `SpscRingQueue` / `BoundedRing`（`containers.ring_queue`）、`FlatHashMap` / `FlatStringMap`、`FlatHashSet`、`FlatIdMap`（`containers.flat_id_map`）、`LruSlab`（`containers.lru_slab`）、`ClockTable` / `IntrusiveLruTable`（`containers.cache_index`）（访问器使用 C++23 显式对象参数 `this Self&` 与 `std::has_single_bit` 去重）
 - `functional`（`src/base/functional/`）：`functional::function_ref`、`functional::move_only_function`、`functional::copyable_function`
 - `utility`（`src/base/utility/`）：跨平台通用基础工具与指纹解析辅助
 
@@ -93,8 +93,8 @@ auto buffer_size(Sized auto const& value) -> std::size_t {
 
 热路径与有界队列的容器选择需兼顾容量上限与分配成本：
 - 编译期确定容量上限的小列表与扩展集合，使用 `containers::inplace_vector<T, N>`，优先调用 `try_push_back` / `try_emplace_back` 以显式处理满容量而不分配堆内存。
-- 运行时确定上限的有界队列，使用 `containers::ring_queue`，显式返回满队/背压结果；单所有者结构无需引入无锁并发队列。
-- 需要高频增删与稳定查找的内部映射/LRU 结构，优先选用连续内存开放寻址的 `containers::FlatHashMap`、`containers::FlatStringMap`、`containers::FlatHashSet`、`containers::flat_id_map`、`containers::lru_slab` 与 `containers::cache_index`（替代节点式 `std::unordered_map`）。
+- 固定容量环形有界队列，使用 `containers.ring_queue` 导出的 `containers::RingQueue<Capacity>`、`SpscRingQueue<Capacity>` 或 `BoundedRing<T, Capacity, HeapBacked>`，显式返回满队/背压结果；单所有者结构无需引入无锁并发队列。
+- 需要高频增删与稳定查找的内部映射/LRU 结构，优先选用连续内存开放寻址的 `containers::FlatHashMap`、`containers::FlatStringMap`、`containers::FlatHashSet`、`containers::FlatIdMap`、`containers::LruSlab` 与 `containers::ClockTable` / `IntrusiveLruTable`（替代节点式 `std::unordered_map`）。
 
 ## 结果检查与错误类型
 
@@ -120,7 +120,7 @@ auto buffer_size(Sized auto const& value) -> std::size_t {
 
 ## 协程与 facade 边界
 
-异步操作使用 `capy::task<T>` 建模，并显式表达成功与失败：底层 Corosio 传输边界使用 `capy::results<...>`（携带 `std::error_code`），协议与运行时边界转换为子系统 `std::expected<T, Error>` 或显式状态结构。拨号、半关闭复位与全量流读写统一使用 `corosio::connect`、`corosio::socket_option::linger(true, 0)` 与 `capy::read` / `write`；将 `corosio::timeout` / `async_event::wait()` 与 `std::stop_source` 组合时优先使用零协程帧 `net::OperationToken`（`src/net/socket/operation_token.cppm`）；密码学单次操作热路径优先使用栈分配 BoringSSL 上下文（`EVP_AEAD_CTX_init`、`EVP_MD_CTX_init`、`HMAC_CTX_init`、`CBB_init_fixed`）。
+异步操作使用 `capy::task<T>` 建模，并显式表达成功与失败：底层 Corosio 传输边界使用 `capy::results<...>`（携带 `std::error_code`），协议与运行时边界转换为子系统 `std::expected<T, Error>` 或显式状态结构。拨号、半关闭复位与全量流读写统一使用 `corosio::connect`、`corosio::socket_option::linger(true, 0)` 与 `capy::read` / `write`；将 `corosio::timeout` / `async_event::wait()` 与 `std::stop_source` 组合时优先使用零协程帧 `net::OperationToken`（`src/net/socket/operation_token.cppm`）；密码学单次操作热路径优先使用栈分配 BoringSSL 上下文与 RAII 包装（`EVP_AEAD_CTX_init`、`CBB_init_fixed`、`ScopedEVP_AEAD_CTX`、`ScopedEVP_MD_CTX`、`ScopedHMAC_CTX`）。
 
 任务取消与超时须明确区分，由调用场景决定是否记为业务错误。协程所有者在析构前须确保取消信号已传播且挂起任务已排空，避免悬垂借用。
 

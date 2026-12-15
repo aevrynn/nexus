@@ -66,7 +66,7 @@ nexus check [--config|-c <file> | --config-dir|-C <dir>] [--host-override <file>
 ```
 Runs full config validation (base read + `--host-override` AST merge + proxy-provider expansion + KDL schema parsing + route-file loading + per-inbound route compilation).
 - Without `--print-merged`: prints `configuration valid` on exit `0`.
-- With `--print-merged`: writes ONLY the validated merged KDL to `stdout` on exit `0` (enabling privileged TUN helpers with pinned runtime directories to stage `00-effective.kdl` without re-prompting for elevation).
+- With `--print-merged`: writes ONLY the validated merged KDL to `stdout` on exit `0` (enabling privileged TUN helpers with pinned runtime directories to stage `00-effective.kdl` without re-prompting for elevation; `desktop/src/tun_helper_kdl_stage.cpp` enforces a strict KDL staging sandbox rejecting privileged blocks at top/nested depth, raw/multi-line strings, line continuations, type annotations, `\r`/`\v`/`\f` newline/nesting bypasses, and secret/filesystem path directives outside pinned `secrets_dir`/`workdir`).
 
 ### 2.4 Structured Node Import (`nexus convert-config --emit-nodes-json`)
 ```sh
@@ -123,7 +123,7 @@ When hiding to tray or backgrounding, clients execute `PRAGMA shrink_memory; PRA
 
 ### 3.3 Credential Isolation Invariant
 - WebDAV passwords, E2EE sync passphrases, and local proxy passwords **MUST NEVER** be stored in SQLite (`host_kv` or any table) or in portable `workspace.json`.
-- Desktop isolates sync/LAN credentials strictly in `<config-dir>/secrets/sync-creds.json` (`0600` atomic write); Android isolates them via `SecretFileIO` (`0600` atomic files inside `filesDir/nexus-app/data/secrets/`); Apple stores them in Keychain.
+- Desktop isolates sync/LAN credentials strictly in `<config-dir>/secrets/sync-creds.json` (`0600` atomic write) and validates executable DACLs against `World`/`Users` write ACEs & reparse points on Windows (`desktop/src/os_platform_windows.cpp`); Android isolates them via `SecretFileIO` (`0600` atomic files inside `filesDir/nexus-app/data/secrets/`) and serializes all workspace mutations & sync through `WorkspaceStorageGuard.withWorkspaceLock` (`workspaceMutex` on `Dispatchers.IO`); Apple stores credentials in Keychain, zero-wipes temporary secret files (`KeychainBackupRestore.swift`), and bounds composer helper hooks with non-deadlocking pipe drain & timeout (`WorkspaceComposerProcessHooks.swift`).
 
 ## 4. Unified Single-Source Core Workspace Compiler (`v2`)
 
@@ -183,7 +183,7 @@ Desktop and Mobile clients persist canonical **Layer 1** `workspace.json` (`sche
 ### 6.1 Portable `nexus://share/v1/` Bundle
 - **Format**: `nexus://share/v1/<base64url-unpadded-json>` carrying a strict `schema_version: 2` bundle: `{"schema_version":2,"kind":"bundle","outbounds":[...],"groups":[...],"root_ids":["ob_1"]}`.
 - **Export (`nexus workspace export-share`)**: transitively collects selected `outbounds[]` and `groups[]`, remaps IDs to portable identifiers, rewrites non-empty subscription filters to `"self"`, strips `subscription_id`, and rejects `raw_configs` (both direct and transitive).
-- **Import (`nexus workspace import-share`)**: enforces `schema_version == 2`, decoded size `<= 256 KiB`, valid UTF-8, zero `raw_configs`, zero DAG/detour cycles, allocates fresh collision-free IDs, binds `"self"` to optional `--subscription-id`, and writes `--out-workspace` atomically with mode `0600`.
+- **Import (`nexus workspace import-share`)**: enforces `schema_version == 2`, decoded size `<= 256 KiB`, valid UTF-8, zero `raw_configs`, zero DAG/detour cycles, rejects privileged endpoint fields (`ts_state_dir`, `endpoint_system`, `endpoint_interface_name`), allocates fresh collision-free IDs, binds `"self"` to optional `--subscription-id`, and writes `--out-workspace` atomically with mode `0600`.
 
 ### 6.2 E2EE Sync Envelope (`nexus-sync-v1` / `nexus-workspace-v2.enc`)
 - **Cryptography**: BoringSSL RFC 7914 `EVP_PBE_scrypt` (`N=32768, r=8, p=1`, maxmem `64 MiB`, 32-byte key) + `XChaCha20-Poly1305` (24-byte random nonce), persisted solely under canonical remote blob `nexus-workspace-v2.enc`.

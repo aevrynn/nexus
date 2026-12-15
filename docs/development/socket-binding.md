@@ -24,14 +24,14 @@ Linux 边界通过 `setsockopt`/`getsockopt` 执行绑定选项。设置或 bind
 
 `platform::SocketBinding`（`src/base/platform/socket_options.cppm`）集中承载接口名/索引、`routing-mark`、双栈源地址、可选 `network_namespace`/`protect_path`、`udp_bind_port`、`auto_detect_interface`、`network_strategy`、`network_type` 与共享 `InterfaceSelection` 视图，并内嵌于 `TcpSocketOptions`。平台函数先设置接口、mark、reuse；TCP 准备再设置 no-port/keepalive、绑定源地址并执行原候选连接流程。空策略无新增 socket option 系统调用，不因只有 binding 而启用 keepalive。
 
-`net::UdpDialSockets` 直接持两个原 `UdpSocket`、借用稳定不可变 policy，无 heap owner 或虚分派。空策略使用原一个 dual-stack fd；只有配置了逐族源地址才按实际访问懒开两个 fd。对象48字节，较原单 `UdpSocket` 的8字节多40字节固定状态。固定轮转保持两族公平；peek/consume 保持同一 fd，raw receive 保持默认每个 SS 包一个 recvfrom。设置失败关闭这组 fd 并保留原系统错误，授权仍在原协议层完成。
+`net::UdpDialSockets` 直接持两个原 `UdpSocket`（单个 32 字节，内含 `cached_local_`）、借用稳定不可变 policy，无 heap owner 或虚分派。空策略使用原一个 dual-stack fd；只有配置了逐族源地址才按实际访问懒开两个 fd。64 位平台对象为 96 字节固定栈/内联布局。固定轮转保持两族公平；peek/consume 保持同一 fd，raw receive 保持默认每个 SS 包一个 recvfrom。设置失败关闭这组 fd 并保留原系统错误，授权仍在原协议层完成。
 
 同一策略已传入 SOCKS UDP、共享 UoT/Trojan/AnyTLS stream datagrams、SS native UDP relay、VLESS/Vision/HTTPUpgrade XUDP ServerDirect。原 reply authorization、空包、MTU、会话代次和背压/取消规则不变；新数据报 owner 只负责物理 socket 准备。SS listener registry 借用的 policy 活过所有 dispatcher/socket，先停止并排空再销毁。
 
 ## 验收覆盖
 
 - **配置与组件单测**：覆盖全部 5 类出站（`direct`、SS-2022、VLESS、Trojan、AnyTLS）的默认/显式 `false`/`0`、非法类型/地址/范围/重复及 detour 参数归属；`tests/config_dial.cpp`、`tests/tcp_socket_options.cpp`、`tests/udp_socket.cpp` 及 `tests/tun_inbound_e2e.py` 覆盖双族 IPv4/IPv6 接口绑定、源地址、`SO_MARK`/`SO_REUSEADDR`/`IP_BIND_ADDRESS_NO_PORT` 与 `udp-fragment` PMTU discovery 开关。
-- **轻量运行开销**：`UdpDialSockets` 保持 48B 固定布局，无新增 owner、转发协程或逐包选项 syscall，空绑定策略零额外 socket option 调用。
+- **轻量运行开销**：`UdpDialSockets` 保持 96B 固定内联布局，无新增堆分配 owner、转发协程或逐包选项 syscall，空绑定策略零额外 socket option 调用。
 
 ## 物理承载矩阵
 

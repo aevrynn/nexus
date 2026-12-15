@@ -22,7 +22,7 @@
 
 ## 2. 核心抽象：`EndpointSystemTunDevice`（`packet.endpoint_tun`）
 
-位于 `src/net/tun/`（模块 `packet.endpoint_tun`，实现置于 `src/net/packet/endpoint_tun_{plan,linux_net,linux_nonet,darwin,windows,stub}.cpp`），由 `[target.'cfg(...)'.build]` 按目标平台条件编译，零业务层宏污染：
+由 `src/net/tun/mcpp.toml` 编排，模块接口（`endpoint_tun.cppm`、`endpoint_tun_loopback.cppm`）与分平台实现（`endpoint_tun_{plan,linux_net,linux_nonet,darwin,windows,stub}.cpp`）均位于 `src/net/packet/`，按 `[target.'cfg(...)'.build]` 条件编译，零业务层宏污染：
 
 ```text
 EndpointConfig ─▶ RoutePlan (地址/包含路由/排除路由)
@@ -73,7 +73,7 @@ EndpointConfig ─▶ RoutePlan (地址/包含路由/排除路由)
    - `OpenVpnServerRuntime`（`openvpn-server system #true`）通过 `OpenVpnServerHost::send_ip_packet` 与租赁池按目的 IP O(1) 查找并跨三平台驱动系统 TUN；
    - `Tailscale` 后台网络工作线程 `NetlinkWorker`（`src/protocols/vpn/tailscale/netlink_worker.cppm`）基于 `EndpointSystemTunDevice` 实现，移除 Linux `netlink`/`epoll` 硬绑定。
 2. **统一重载兼容性契约（`system_endpoints_reload_compatible`）**：
-   - 配置中任何 `system #true` 端点（7 类任一）或 `masque-server` 发生新增、删除、重排、参数变更、下级 `detour` 链变更或相关密钥轮换（`system_endpoint_secrets_fingerprint`），热重载接口明确拒绝并返回 `409 restart_required`；
+   - 配置中任何 `system #true` 端点（7 类任一）或 `masque-server` 发生新增、删除、重排、参数变更、下级 `detour` 链变更或相关密钥轮换（`system_endpoint_secrets_fingerprint`），热重载不破坏旧运行时并明确标记 `restart_required: true` 与 `restart_reasons[]`（HTTP `POST /v1/reload` 返回 `202 Accepted` 附带重启原因，`/v1/health` 与 `/v1/status` 同步可见）；
    - 纯 `system #false` 端点（含用户态 `openvpn-server`）维持安全热重载与双槽轮换能力。
 3. **控制面可观测性（`/v1/endpoints` 与 `/v1/health`）**：
    - 每一行独立反映其自身 `system`（`true`/`false`）、`interface_name`、运行态与独立健康状态（单个实例故障不影响同类型健康实例的指标报告）。

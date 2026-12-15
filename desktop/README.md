@@ -5,7 +5,7 @@
 ## 设计原则
 
 - **全栈统一 `mcpp` + C++26 Modules (`llvm@23.1.6`)**：
-  - 桥接库 `nexus-desktop-bridge` 采用纯 C++26 标准模块与按 OS 路由的平台实现单元（见 `desktop/mcpp.toml`），全量保持**零 OS `#if`、零 Pimpl、零虚函数分发**（48 字节 SBO `AsyncWorker` + 非虚 `NativeTraySession` 平台钩子），链接独立子包 `nexus-sqlite3`（`desktop/sqlite3/`，直接编译 vendored SQLite `3.55.0` `3rdparty/vendor/sqlite3/sqlite3.c`）；
+  - 桥接库 `nexus-desktop-bridge` 采用纯 C++26 标准模块与按 OS 路由的平台实现单元（见 `desktop/mcpp.toml`），全量保持**零 OS `#if`、零 Pimpl、零虚函数分发**（48 字节 SBO `AsyncTask` + `AsyncWorker` + 非虚 `NativeTraySession` 平台钩子），链接独立子包 `nexus-sqlite3`（`desktop/sqlite3/`，直接编译 vendored SQLite `3.55.0` `3rdparty/vendor/sqlite3/sqlite3.c`）；
   - 仓内可复用 Slint 构建插件 `desktop/slint-plugin/`（`host-module` `nexus.mplugin.slint`）在 `desktop/build.mcpp` 中声明 `mcpp::action`（`role = source` + `--depfile` + `16` 个并行 `.cpp` 编译单元 + `mcpp::deploy` 自动部署 `libslint_cpp` + `$ORIGIN` / `@executable_path` RPATH + Windows `windows` 子系统）；
   - 官方预编译 `libslint_cpp` 仅导出纯 `extern "C"` Rust FFI 符号（零 C++ mangled 符号），因此 `llvm@23.1.6` 在各平台均可直接链接零 ABI 冲突；
   - Linux (`x86_64`/`aarch64`) 与 macOS (`arm64`) 通过 `3rdparty/mcpp-index/pkgs/s/slint-cpp-sdk.lua` 原生 SHA-256 校验自动拉取并缓存官方 Slint 1.19.1 C++ SDK；Windows 或离线环境支持通过 `NEXUS_SLINT_DIR` / `SLINT_DIR` 或 `~/.local/opt/slint-cpp-1.19.1` 覆盖。
@@ -13,7 +13,7 @@
 - **零 C#/.NET、零 Electron 常驻与低内存回收**：窗口收进托盘、静默启动与启动 2.5s 稳定时执行 `PRAGMA shrink_memory` / `wal_checkpoint(PASSIVE)` 与平台堆内存回收；
 - **并行编译与静谧灰绿界面**：Slint 界面使用 `compilation_units = 16` 分片并行编译并保持统一 Release 优化（`-Oz` + LTO + 自动剥离），采用边框优先分层、同心圆角、一屏 `1+2` 静谧灰绿控制台、独立 Host 托管页（拆分 `DNS` / `本地入站` / `TUN 模式` / `同步与检测`）、统一重绘品牌图标与托盘徽章（`desktop/ui/icons/nexus-prism.svg` / `packaging/desktop/nexus-desktop.svg`），以及 WCAG AA 对比度与键盘焦点环（详见 [跨平台 GUI 界面与空间设计蓝图](../docs/design-principles/gui-interface-blueprint.md)）；
 - **许可合规**：界面“关于”页内置 `AboutSlint` 署名，桌面分发兼容 GPLv3 及 Slint 免费 **Royalty-Free Desktop License**；
-- **提权 TUN 助手与运行时凭据沙箱（`nexus-tun-helper`）**：macOS（LaunchDaemon `io.nexus.tun-helper`）与 Windows（`NexusTunHelper` 系统服务）在启动提权 TUN 前会先校验已钉住的二进制 SHA-256（含 Windows `wintun.dll` 与 `SYSTEM`/`Administrators` 目录属主校验）以及调用者属主，随后对 `config.kdl` 执行沙箱校验（拒绝原始字符串、未知转义、特权服务/提供源块及越界路径）并将 `workdir/secrets` 内的凭据文件安全复制到仅限 `root`/`SYSTEM` 访问的隔离运行时暂存目录（macOS `/Library/Application Support/Nexus/runtime` `0700/0600`；Windows `%ProgramData%\Nexus\helper\runtime` `D:P(A;OICI;GA;;;SY)`），停机、失败或卸载时立即清零擦除。
+- **提权 TUN 助手与运行时凭据沙箱（`nexus-tun-helper`）**：macOS（LaunchDaemon `io.nexus.tun-helper`）与 Windows（`NexusTunHelper` 系统服务）在启动提权 TUN 前会先校验已钉住的二进制 SHA-256（含 Windows `wintun.dll`、可执行文件 DACL 禁 `Everyone`/`Users` 写权限与 `SYSTEM`/`Administrators` 目录属主校验）以及调用者属主，随后对 `config.kdl` 执行严格沙箱校验（拒绝原始字符串、多行字符串、`\` 续行、类型注解、非 ASCII 裸 token、未知转义、`\r`/`\v`/`\f` 注释与换行逃逸、特权服务/提供源块以及 `rulesets`/`protect-path`/`netns` 等越界路径）并将 `workdir/secrets` 内的凭据文件安全复制到仅限 `root`/`SYSTEM` 访问的隔离运行时暂存目录（macOS `/Library/Application Support/Nexus/runtime` `0700/0600`；Windows `%ProgramData%\Nexus\helper\runtime` `D:P(A;OICI;GA;;;SY)`），停机、失败或卸载时立即清零擦除。
 - **架构规范**：详见 [配置边界与统一 SQLite 存储](../docs/architecture/config-boundary.md) 与 [多平台集成与运维原则](../docs/design-principles/platform-and-operations.md)。
 
 ## 构建与自测（`mcpp`）

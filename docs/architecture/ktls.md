@@ -13,7 +13,7 @@ Nexus 在 Linux 上通过 `tls.ktls`（`src/net/tls/ktls/`，由 `ktls` feature 
 
 ## 控制消息与数据面协作
 
-- **控制记录分类（`KtlsRecvKind`）**：RX 路径通过内核 `recvmsg` 控制消息（`TLS_GET_RECORD_TYPE`）精确区分应用数据、握手后控制记录与告警，映射为 `data`、`would_block`、`eof`、`close_notify`、`user_canceled`、`fatal_alert`、`key_update`、`key_update_requested`、`ticket_discarded`、`protocol_error` 与 `io_error`。
+- **控制记录分类（`KtlsRecvKind`）与严格截断防护**：RX 路径通过内核 `recvmsg` 控制消息（`TLS_GET_RECORD_TYPE`）精确区分应用数据、握手后控制记录与告警，映射为 `data`、`would_block`、`eof`、`close_notify`、`user_canceled`、`fatal_alert`、`key_update`、`key_update_requested`、`ticket_discarded`、`protocol_error` 与 `io_error`。未收到 `close_notify` 即遇底层 TCP EOF（或残留半包握手字节）一律判为 `protocol_error`（标记 `failed_`），仅在收到合规 `level == 1` 的 `close_notify` 后方返回 `eof`；`close_notify` 之后再抵达的任意非 EOF 记录均清零缓冲并按 `protocol_error` 拒绝。
 - **KeyUpdate 协同**：收到对端 `KeyUpdate` 请求或达到本地密钥使用预算时，按内核 kTLS 语义同步更新对应方向密钥材料并重置序列号，禁止让纯 `splice(2)` 绕过控制消息处理。
 - **与 `splice(2)` 的关系**：仅在两端描述符类型、加密边界、协议封装状态（无待处理内层 framing）与统计契约同时满足条件时才进入 `splice(2)` 路径；遇到背压或控制消息时安全排空管内残留字节并切回常规异步读写，保证字节统计与半关闭语义完全一致。
 

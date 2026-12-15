@@ -175,7 +175,7 @@ curl -sS http://127.0.0.1:9090/metrics \
 | `GET /ssmapi/users` | 返回 `{"users":[...]}` 用户列表与各自计量（**绝不回显 `uPSK`**）。 |
 | `POST /ssmapi/users` | 创建或更新用户；请求体 `{"username":"alice","uPSK":"<base64>","enabled":true,"byteQuota":0}`；成功返回 `201 Created`。 |
 | `GET /ssmapi/users/{username}` | 查询单个用户状态与计量（`200` / `404`）。 |
-| `PUT /ssmapi/users/{username}` | 更新指定用户的 `uPSK`、`enabled` 或 `byteQuota`（`200` / `400`），并触发 `0600` 缓存持久化。 |
+| `PUT /ssmapi/users/{username}` | 更新指定用户的 `uPSK`、`enabled` 或 `byteQuota`（`200` / `400`），递增修订号并由后台按 `cache-save-interval-ms` 异步落盘至 `0600` 缓存（进程退出时同步 flush）。 |
 | `DELETE /ssmapi/users/{username}` | 删除用户并清零内存中的密钥（`204 No Content` / `404`）。 |
 
 ---

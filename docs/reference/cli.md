@@ -226,7 +226,7 @@ nexus workspace <compose | refresh-subscription | export-share | import-share | 
 | `compose` | 将规范 Workspace v2 工作区（`outbounds` / `groups` / `routing_schemes` / `dns` / `rule_sets` 等）与 `HostConfig` 组合编译为内核可直接运行的完整 KDL 2.0 配置文件；支持 `--raw-kdl` 沙盒模式对原生 KDL 叠加宿主覆写。 |
 | `refresh-subscription` | 从本地文件或标准输入读取已拉取的订阅负载（必填 `--workspace <ws.json> --subscription-id <id> --payload <file\|->`，可选 `--format auto\|uri\|base64\|clash\|sing-box\|sip008\|ovpn`、`--now-ms <ms>`、`--out-workspace <out.json>`、`--json-result`；该命令本身**不**发起网络抓取），规范化为工作区节点/端点集合并保留本地自定义元数据与 `display-name`（`--format ovpn` 可将 `.ovpn` 直接导入为结构化 `openvpn-client` 端点节点）。 |
 | `export-share` | 将工作区中选定的节点或策略组导出为 `nexus://share/v1/...` 结构化分享包（JSON 结果内含分享 URI）。 |
-| `import-share` | 解析并校验 `nexus://share/v1/...` 结构化分享包，将其中的节点与策略组导入工作区（支持绑定 `--subscription-id` 并自动重映射冲突 ID）。 |
+| `import-share` | 解析并校验 `nexus://share/v1/...` 结构化分享包（支持 `--uri <nexus://...>` 或互斥的 `--uri-file <file>`），将其中的节点与策略组导入工作区（支持绑定 `--subscription-id` 并自动重映射冲突 ID；导入沙箱严格拒绝 `ts_state_dir`、`endpoint_system`、`endpoint_interface_name`）。 |
 | `seal-sync` | 使用强口令派生密钥对 Workspace v2 快照执行认证加密（AEAD）封装，生成 `nexus-workspace-v2.enc` 密文同步包。 |
 | `open-sync` | 校验并解密 `seal-sync` 生成的 Workspace v2 同步密文包，还原为本地工作区快照。 |
 
@@ -287,13 +287,13 @@ nexus control <socket-path | pipe-name> [--server-uid <uid>] <subcommand> [args.
 | `close <listener-idx> <id> [gen [instance]]` | 关闭指定监听器下的单个会话；附带 `gen`/`instance` 可防跨代误杀。 |
 | `close-any <id>` | 按全局连接 ID 关闭单个活动连接。 |
 | `close-all` | 关闭全部允许关闭的活动连接。 |
-| `select <group> <member \| --auto> [gen [instance]]` | 切换策略组手动选择，或传 `--auto` 清除自动组的手动覆盖。 |
+| `select <group> <member \| --auto> [gen [instance]]` | 切换 `selector` 手动选择或对 `url-test` 组做临时手动覆盖，传 `--auto` 清除 `url-test` 组的手动覆盖（`fallback` / `load-balance` 返回 `group-is-automatic`）。 |
 | `probe <group>` | 异步触发指定自动策略组的成员健康探测。 |
 | `probe-outbound <tag> [url \| - [timeout-ms \| - [http \| h2-ping]]]` | 对单个具名出站发起实时探测并返回查询 ID。 |
 | `probe-result <id>` | 查询 `probe-outbound` 的异步结果。 |
 | `group-health <group>` | 查看策略组类型、成员状态（`up`/`down`/`stale`/`unknown`/`not-probed`）与最近延迟样本。 |
 | `user-usage <listener-idx>` | 查看指定监听器各认证用户的连接/流与流量配额使用情况。 |
-| `reload` | 触发既有主配置热重载，返回操作 ID 与状态（`pending` / `succeeded` / `restart-required`）。 |
+| `reload` | 将既有主配置热重载排入宿主主循环，返回 `id=<op_id> state=pending`（最终结果与 `restart-reasons` 通过 `operation <id>` 或 `status` 查询）。 |
 | `operation <id>` | 查询最近 64 个异步操作（如 `reload`）的最终状态与 `restart-reasons`。 |
 | `events [after-id [instance]]` | 按游标读取最近 128 条控制面审计事件。 |
 | `diagnostics` | 返回鉴权放行/拒绝、请求超时与回包失败计数。 |
@@ -364,7 +364,8 @@ nexus service install   (--config <path> | -c <path>) [--name <svc>] [--binary <
                         [--log <path>] [--description <text>] [--user] [--output-dir <dir>] \
                         [--render-target systemd|launchd|windows|native] [--dry-run]
 nexus service uninstall [--name <svc>] [--user] [--dry-run]
-nexus service <start | stop | restart | status> [--name <svc>] [--user] [--json]
+nexus service <start | stop | restart> [--name <svc>] [--user]
+nexus service status [--name <svc>] [--user] [--json]
 ```
 
 > **Linux 打包与隔离边界**：独立内核发行包（`nexus`）附带官方 `nexus.service`、`nexus@.service` 及 `/usr/lib/sysusers.d/nexus.conf`（`nexus service install` 系统级模式同样生成静态 `User=nexus`/`Group=nexus` 与 `Configuration/State/Cache/RuntimeDirectory=nexus`，详见 [Linux Systemd 部署指南](../operations/linux-service.md)）；桌面 GUI 包（`nexus-desktop`）**不包含**任何 systemd 单元，且使用完全隔离的 `nexus-desktop` / `NexusDesktop` 配置与运行目录（详见 [跨平台路径与隔离边界](../platform/cross-platform-os-boundaries.md)）。

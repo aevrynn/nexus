@@ -155,7 +155,7 @@ Android 上按应用分流分两层，**能用第一层就不用第二层**：
 - 统一放在 `context.noBackupFilesDir`（如 `/data/user/0/<pkg>/no_backup/`）：
   - 不被 Android Auto Backup 误备份；
   - 受应用私有目录 `0700` 与 SELinux `app_data_file` 保护，其他 App 无法访问；
-  - 严格控制短文件名（`p.sock` `protect`、`c.sock` 控制、`d.sock` `AndroidDnsBridge`、`t.sock` `TunFdSocketServer` / `NEXUS_TUN_FD_SOCK`），确保总路径长度远小于 `sockaddr_un.sun_path` 的 **108 字节上限**（见 [socket_options.cppm](../../../src/base/platform/socket_options.cppm)）。
+  - 严格控制短文件名（`p.sock` `protect`、`c.sock` 控制、`d.sock` `AndroidDnsBridge`、`t.sock` `TunFdSocketServer` / `NEXUS_TUN_FD_SOCK`），确保总路径长度远小于 `sockaddr_un.sun_path` 的 **108 字节上限**（`protect-path` 在 [socket_protect.cpp](../../../src/base/platform/socket_protect.cpp) 校验 `< 108`，`bridge-socket` 在 `src/app/config/dns.cpp` 校验 `< 104`）。
 - **严禁使用 Abstract Namespace（`@...`）**：避免同机其他 App 探测连接以及 Android 10+ SELinux 限制。
 - 每次启动前先删除残留旧 `.sock` 文件再 `bind()`。
 
@@ -170,7 +170,7 @@ Android 上按应用分流分两层，**能用第一层就不用第二层**：
 ## 7. Android 系统体验、省电与保活打磨清单
 
 1. **Android 14 / 15 前台服务合规（API 34/35）**：
-   - `AndroidManifest.xml` 为 `NexusVpnService` 声明 `android:foregroundServiceType="specialUse"` 及 `<property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="vpn_proxy_service" />`；
+   - `AndroidManifest.xml` 为 `NexusVpnService` 声明 `android:foregroundServiceType="specialUse"` 及 `<property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Non-root local TUN and DNS proxy service" />`；
    - Android 13+ 启动前引导申请 `POST_NOTIFICATIONS`（即便用户拒绝也要能正常拉起 VPN，不能崩）。
 2. **Always-on VPN 与 `onRevoke()` 优雅退场**：
    - 处理系统直接发起的 `VpnService.SERVICE_INTERFACE`（开机/系统设置页“始终开启的 VPN”）；
@@ -199,7 +199,7 @@ android/
 ├── gradle/
 │   ├── wrapper/
 │   │   ├── gradle-wrapper.jar
-│   │   └── gradle-wrapper.properties        # 锁定 Gradle 版本与 sha256 校验
+│   │   └── gradle-wrapper.properties        # 锁定 Gradle 版本（validateDistributionUrl=true）
 │   └── libs.versions.toml                   # Version Catalog（集中锁定 AGP / Kotlin 2.x / Compose BOM）
 ├── core-bridge/                             # 纯 Kotlin 模块：UDS protect/control/dns-bridge、VpnService、NetworkMonitor
 │   └── build.gradle.kts

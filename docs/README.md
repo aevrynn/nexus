@@ -8,11 +8,11 @@
 
 | 文档 | 内容 |
 | --- | --- |
-| **[KDL 2.0 配置参考](configuration/spec.md)** · **[顶层 `endpoints` 参考](configuration/endpoints.md)** | 主配置 `schema-version 1` 完整字段、脱糖规则、18 种入站、15 种叶出站、4 种策略组、7 类顶层 L3 端点与 `certificate-providers`、路由/13 类 DNS/FakeIP/TUN/状态/日志/控制面/服务与热重载重启边界矩阵 |
+| **[KDL 2.0 主配置总纲](configuration/spec.md)** · **[`inbounds` 详表](configuration/inbounds.md)** · **[`outbounds` 与传输](configuration/outbounds.md)** · **[`dns` 与 `routing`](configuration/dns-and-routing.md)** · **[顶层 `endpoints`](configuration/endpoints.md)** · **[`services` 与基础设施](configuration/services.md)** | 主配置 `schema-version 1` 逐字段全量参考：顶层块、9 条自动脱糖规则、18 类入站与 TUN、15 类叶出站与 4 类策略组、全部传输层/TLS/FinalMask/Mux、13 类 DNS/FakeIP/路由、7 类 L3 端点、8 类运维服务、跨块 DAG 约束与热重载重启边界矩阵 |
 | **[CLI 参考](reference/cli.md)** | 全局 `-D`、13 个顶层子命令（`run`/`check`/`version`/`rule`/`provider`/`workspace`/`convert-config`/`control`/`state`/`generate`/`service`/`system-proxy`/`tools`）、`.ovpn` 导入、`NEXUS_IO_BACKEND` 等环境变量、信号与退出码 |
-| **[HTTP 控制面参考](reference/control-api.md)** · **[流式观测、指标与扩展参考](reference/control-api-streams.md)** | Bearer 鉴权、CORS、全部 `/v1/*` REST/SSE 端点（含 `/v1/endpoints`、组件级 `/v1/health` 与 `409 restart_required` 契约）、连接/日志流、`/v1/ws` 多路复用 WebSocket、OpenMetrics `/metrics`、`/ssmapi/*` 与嵌入式 Web 控制台 |
-| **[本地 IPC (`NEXUS/1`) 参考](reference/ipc.md)** | Unix Domain Socket / Windows Named Pipe `NEXUS/1` 线规、24 条命令、Linux `SO_PEERCRED` / macOS `getpeereid` & `LOCAL_PEERPID` / Windows Owner DACL 安全模型、`read-uid` 只读矩阵与多端拓扑 |
-| [KDL 与 BEVE 规则集说明](configuration/rule-sets.md) · [配置示例目录](configuration/examples/README.md) | 谓词规则集 `schema-version 2`、SRS 导入、离线转换及成对配置示例 |
+| **[HTTP 控制面参考](reference/control-api.md)** · **[流式观测、指标与扩展参考](reference/control-api-streams.md)** | Bearer 鉴权、`Host`/CORS 安全护栏、全部 `/v1/*` REST/SSE 端点（含 `/v1/endpoints`、组件级 `/v1/health` 与 `POST /v1/reload` `202 Accepted` + `restart_required` 契约）、连接/日志流、`/v1/ws` 多路复用 WebSocket、OpenMetrics `/metrics`、`/ssmapi/*` 与嵌入式 Web 控制台 |
+| **[本地 IPC (`NEXUS/1`) 参考](reference/ipc.md)** | Unix Domain Socket / Windows Named Pipe `NEXUS/1` 线规、24 条命令、Linux `SO_PEERCRED` / macOS `getpeereid` / Windows Owner DACL 安全模型、`read-uid` 只读矩阵与多端拓扑 |
+| [KDL 与 BEVE 规则集说明](configuration/rule-sets.md) · [配置示例目录](configuration/examples/README.md) | 谓词规则集 `schema-version 2`（9 种外部格式 + `inline`、40+ 谓词）、SRS 导入、离线转换及成对配置示例 |
 
 ---
 

@@ -40,7 +40,7 @@ SS-2022 防重放表仅作进程内共享内存安全状态（见[VLESS、Trojan
 - FakeIP 持久模式通过 `fakeip-crash-mode` 显式区分两种崩溃承诺：默认的 `"range-reserve"`（先持久化地址段预留再异步 `checkpoint`，低延迟）与 `"per-mapping"`（每次映射同步写 WAL 并 `fsync`，强恢复保证），详见[DNS 与 FakeIP 引擎](dns-fakeip-engine.md)。
 - 网络恢复清单与内核修改是跨系统步骤，需要操作阶段、意图与核对，不宣称文件事务可以原子提交 nftables、路由与 DNS。
 
-Core 文件快照采用同目录排他创建私有临时文件、编码并同步、原子替换、同步父目录的流程。rename 的原子可见性与断电持久性是不同保证；替换后同步失败应标记结果不确定。Core 自身不接入 SQLite 或其他嵌入式数据库；SQLite 3（WAL）仅用于三端原生客户端外壳的本地工作区与遥测存储（见上文“Core 与客户端存储边界”）。
+Core 文件快照采用同目录排他创建私有临时文件、编码并同步、原子替换、同步父目录的流程（POSIX 校验 `0700`/`0600` 属主与 `O_NOFOLLOW`；Windows `src/base/state/file_windows.cpp` 为私有文件构造基于当前进程 `TokenOwner`/`TokenUser` SID 的显式受保护 DACL，审计已有句柄仅允许 Owner/User/`LocalSystem`/`Administrators` 且拒绝重解析点）。rename 的原子可见性与断电持久性是不同保证；替换后同步失败应标记结果不确定。Core 自身不接入 SQLite 或其他嵌入式数据库；SQLite 3（WAL）仅用于三端原生客户端外壳的本地工作区与遥测存储（见上文“Core 与客户端存储边界”）。
 
 ## 批写与资源预算
 
@@ -70,6 +70,6 @@ FakeIP 是客户端持有的名字引用。DNS TTL 到期不证明客户端已�
 
 Linux 系统服务默认将可丢弃磁盘缓存放入 `/var/cache/nexus/` 实例目录，持久状态放入 `/var/lib/nexus/`，运行态锁与控制套接字按语义放入 `/run/nexus/`；桌面与用户态部署采用各自用户隔离目录。
 
-目录权限、私有文件、符号链接、属主、多实例冲突和离线清理范围均纳入验证。DNS 域名、规则来源和用户偏好默认不逐条记录到日志，诊断以类别、revision、条目数、占用、待写字节、最近成功提交与错误阶段为主。
+目录权限、私有文件（POSIX `0700`/`0600` 与 Windows Owner/User SID DACL）、符号链接/重解析点、属主、多实例冲突和离线清理范围均纳入验证。DNS 域名、规则来源和用户偏好默认不逐条记录到日志，诊断以类别、revision、条目数、占用、待写字节、最近成功提交与错误阶段为主。
 
 验证见[验证体系](../planning/validation.md#2-dns-与持久状态验证)，宿主网络恢复见[Linux 网络集成](../platform/linux/networking.md)。

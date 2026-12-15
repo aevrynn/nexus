@@ -31,7 +31,7 @@ Nexus 自研完整的 TLS 1.3 / TLS 1.2 协议状态机与现代浏览器指纹�
 ### 2. 后量子密钥交换与签名
 
 - **混合密钥交换 `X25519MLKEM768`（[RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html)，组 ID `0x11ec`）**：客户端与服务端均已支持直接握手与 HelloRetryRequest 重试；客户端 share 为 ML-KEM-768 公钥（1184B）拼接 X25519 公钥（32B），服务端 share 为 ML-KEM-768 密文（1088B）拼接 X25519 公钥（32B），64B 组合密钥送入标准密钥调度。ML-KEM 解封的隐式拒绝不作为认证依据，篡改密文会在后续记录解密与 Finished 校验阶段失败终止。
-- **多槽初始 KeyShare、浏览器指纹默认 PQ 与后量子签名**：支持最多 3 槽初始真实 KeyShare（覆盖 Firefox `X25519MLKEM768 + X25519 + P-256`）与基于 BoringSSL 的 `ML-DSA-44/65/87`（`0x0904`/`0x0905`/`0x0906`）`CertificateVerify` 签发与验签。配置浏览器或随机 uTLS `fingerprint`（`chrome`/`edge`/`firefox`/`safari`/`ios`/`android`/`random`）且未显式指定 `key-exchange` 时，自动默认启用 `X25519MLKEM768`（显式配置 `key-exchange "x25519"` 可覆盖）；HTTP CONNECT 与 NaiveProxy TLS 均尊重配置的 `key-exchange`，不再硬编码 X25519。
+- **多槽初始 KeyShare、浏览器指纹 / REALITY 默认 PQ 与后量子签名**：支持最多 3 槽初始真实 KeyShare（覆盖 Firefox `X25519MLKEM768 + X25519 + P-256`）与基于 BoringSSL 的 `ML-DSA-44/65/87`（`0x0904`/`0x0905`/`0x0906`）`CertificateVerify` 签发与验签。配置浏览器或随机 uTLS `fingerprint`（`chrome`/`edge`/`firefox`/`safari`/`ios`/`android`/`random`）**或 VLESS REALITY** 且未显式指定 `key-exchange` 时，自动默认启用 `X25519MLKEM768`（显式配置 `key-exchange "x25519"` 可覆盖）；HTTP CONNECT 与 NaiveProxy TLS 均尊重配置的 `key-exchange`，不再硬编码 X25519。
 
 ### 3. REALITY 与自定义认证钩子
 

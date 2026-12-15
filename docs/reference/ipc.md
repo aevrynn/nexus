@@ -23,7 +23,7 @@ Nexus 同时提供 **本地 IPC（`NEXUS/1`）** 与 **HTTP 控制面（`/v1/*` 
 | 维度 | 本地 IPC (`NEXUS/1`) | HTTP 控制面 (`/v1/*`, `/v1/ws`, `/metrics`) |
 | --- | --- | --- |
 | **承载通道** | Linux/macOS Unix Domain Socket；Windows 本地 Named Pipe | 回环或受控 TCP 端口（HTTP/1.1 + SSE + RFC 6455 WS） |
-| **认证方式** | 操作系统内核凭据（`SO_PEERCRED` / `getpeereid` / `LOCAL_PEERPID` / Named Pipe Owner DACL），**零明文令牌** | 常量时间 `Authorization: Bearer <token>` + CSWSH `Origin` / `cors-allow-origin` |
+| **认证方式** | 操作系统内核凭据（`SO_PEERCRED` / `getpeereid` / Named Pipe Owner DACL），**零明文令牌** | 常量时间 `Authorization: Bearer <token>` + `Host` / CSWSH `Origin` / `cors-allow-origin` |
 | **载荷格式** | 紧凑明文键值线规（单次请求/响应），低延迟、零解析依赖 | 结构化 JSON、SSE 实时流、多路复用 WebSocket、OpenMetrics 1.0.0 |
 | **典型调用方** | `nexus control` CLI、Linux `systemd` `ExecReload`/运维脚本、受限只读监控账户（`read-uid`）、本地特权辅助进程 | Desktop GUI（Slint）、Android App、Apple App（SwiftUI）、内置 Web Dashboard、Prometheus |
 | **默认启用** | 配置 `control socket="..."` 时启用 | 配置 `control http-listen="..."` 时启用 |
@@ -82,7 +82,7 @@ NEXUS/1 ERROR\n<error-code>\n
 | 错误码 | 含义 |
 | --- | --- |
 | `permission-denied` | 当前对端 UID（如 `read-uid` 只读账户）无权执行该变更或敏感查询 |
-| `unknown-command` | 未知 IPC 命令 |
+| `invalid-command-or-arguments` | 未知 IPC 命令或参数数量/格式不合法 |
 | `stale-generation` | 传入的 `control-generation` 或 `instance` 与当前运行实例/代次不匹配 |
 | `reload-busy` | 已有配置重载任务在途 |
 | `reload-unavailable` | 当前运行模式不支持在线热重载 |
@@ -104,7 +104,7 @@ NEXUS/1 ERROR\n<error-code>\n
 
 ### macOS：内核 `getpeereid` 与 App Group 沙箱隔离
 
-- 独立核心 UDS 服务端使用 `getpeereid(fd, &uid, &gid)` 实施同 UID 鉴权（以及可选 `read-uid` 只读鉴权），并结合 `LOCAL_PEERPID` 获取内核级对端 PID。
+- 独立核心 UDS 服务端使用 `getpeereid(fd, &uid, &gid)` 实施同 UID 鉴权（以及可选 `read-uid` 只读鉴权）。
 - macOS / iOS 应用端通过 App Group 沙箱目录权限与受控 `NEPacketTunnelProvider` 边界隔离本地控制面，零外部令牌暴露。
 
 ### Windows：Owner-Only SDDL DACL + 禁止远程客户端
@@ -127,13 +127,13 @@ NEXUS/1 ERROR\n<error-code>\n
 | `close <listener> <id> [gen [instance]]` | 标记目标会话关闭并经 `TrafficRegistry::set_close_wake` 即时唤醒所属 executor（TCP worker / `TunHost` / `Hysteria2Host` / `TuicHost`）；传入 `gen` 与 `instance` 可防止跨代次或重启后误操作（不匹配返回 `stale-generation`）。 |
 | `close-any <id>` | 按连接 ID 在全部监听器中定位并关闭单个 `can-close=1` 会话。 |
 | `close-all` | 关闭全部可关闭活动会话，返回 `closed=<N>\n`。 |
-| `select <group> <member \| --auto> [gen [instance]]` | 原子发布策略组手动选择（递增 `control-generation`，新连接立即生效，存量连接保持原代次）；传 `--auto` 清除自动组的手动覆盖。若配置了 `selector-state-directory`，先原子落盘 `selectors.state` 再发布。 |
+| `select <group> <member \| --auto> [gen [instance]]` | 原子发布 `selector` 手动选择或 `url-test` 临时覆盖（递增 `control-generation`，新连接立即生效，存量连接保持原代次）；传 `--auto` 清除 `url-test` 组的手动覆盖（`fallback` / `load-balance` 返回 `group-is-automatic`）。若配置了 `selector-state-directory`，先原子落盘 `selectors.state` 再发布。 |
 | `probe <group>` | 异步触发指定自动策略组的全成员探测。 |
 | `probe-outbound <tag> [url \| - [timeout-ms \| - [http \| h2-ping]]]` | 对单个具名出站发起实时探测，返回 `id=<qid> state=pending\n`（或同步完成的 JSON）。使用 `-` 占位可沿用默认 URL 或超时。 |
 | `probe-result <id>` | 轮询 `probe-outbound` 的结果；进行中返回 `state=pending\n`，完成后返回结构化 JSON 结果。 |
 | `group-health <group>` | 返回组类型、当前选中项及每个成员的物理出站、状态（`up`/`down`/`stale`/`unknown`/`not-probed`）、`probing=0\|1`、`latency-ms`、`ewma-ms`、`sample-age-ms` 与熔断标记。读取不触发探测。 |
 | `user-usage <listener>` | 返回指定监听器各认证用户的活跃连接/流数与累计字节配额状态。 |
-| `reload` | 将既有主配置热重载排入宿主主循环，返回 `id=<op_id> state=pending`、`succeeded` 或 `state=restart-required restart-required=1 restart-reasons=<csv>`。 |
+| `reload` | 将既有主配置热重载排入宿主主循环，返回 `id=<op_id> state=pending\n`（完成状态与 `restart-required` / `restart-reasons` 通过 `operation <id>` 或 `status` 查询）。 |
 | `operation <id>` | 查询最近 64 个异步操作的 `action`、`state`、`control-generation`、`restart-required`、`restart-reasons` 与可选 `reason`。 |
 | `events [after_id [instance]]` | 从最近 128 条操作与选择审计事件中读取最多 32 条；首行含 `instance`、`next`、`latest`、`gap=0\|1`。 |
 | `diagnostics` | 返回控制面鉴权通过数、拒绝数、请求超时数与回包失败数。 |

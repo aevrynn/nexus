@@ -1,6 +1,6 @@
 # 具名 HTTP 客户端架构
 
-具名 HTTP 客户端（`http.named_client`，按 `http-client` / `http-client-h2` / `http-client-h3` 分级编译裁剪）为托管规则集拉取、远程节点订阅同步与 ACME 等后台 HTTPS 请求提供统一的连接池、出口绑定、DNS 引导与严格证书校验。完整配置字段与支持范围见[配置规范](../configuration/spec.md#具名-http-客户端http-clients)与[支持矩阵](../planning/proxy-kernel-support-matrix.md)。
+具名 HTTP 客户端（`http.named_client`，按 `http-client` / `http-client-h2` / `http-client-h3` 分级编译裁剪）为托管规则集拉取、远程节点订阅同步与 ACME 等后台 HTTPS 请求提供统一的连接池、出口绑定、DNS 引导与严格证书校验。完整配置字段与支持范围见[服务与基础设施配置详表](../configuration/services.md#6-http-clients-具名-http-客户端)与[支持矩阵](../planning/proxy-kernel-support-matrix.md)。
 
 ```kdl
 http-clients {
