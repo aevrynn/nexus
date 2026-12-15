@@ -121,6 +121,27 @@ export namespace tailscale::stun {
         if (!fingerprint_seen) return std::unexpected(Error::missing_fingerprint);
         return message->transaction;
     }
+    inline auto parse_rfc5389_binding_request(std::span<std::uint8_t const> packet) noexcept -> std::expected<Transaction,Error> {
+        auto message=parse_message(packet);
+        if (!message) return std::unexpected(message.error());
+        if (message->type!=0x0001) return std::unexpected(Error::wrong_type);
+        if (message->consumed!=packet.size()) return std::unexpected(Error::invalid_length);
+        auto attributes=message->attributes;
+        std::size_t offset=header_size;
+        while (!attributes.empty()) {
+            if (attributes.size()<4) return std::unexpected(Error::invalid_attribute);
+            auto type=detail::u16(attributes),size=detail::u16(attributes.subspan(2));
+            auto padded=(std::size_t(size)+3)&~std::size_t{3};
+            if (padded>attributes.size()-4) return std::unexpected(Error::invalid_attribute);
+            auto value=attributes.subspan(4,size);
+            if (type==0x8028) {
+                if (size!=4 || attributes.size()!=8 || detail::u32(value)!=detail::fingerprint(packet.first(offset)))
+                    return std::unexpected(Error::invalid_fingerprint);
+            }
+            auto consumed=4+padded; offset+=consumed; attributes=attributes.subspan(consumed);
+        }
+        return message->transaction;
+    }
     inline auto encode_request(Transaction const& transaction) noexcept -> std::array<std::uint8_t,40> {
         std::array<std::uint8_t,40> result{};
         result[1]=1; result[3]=20; std::ranges::copy(cookie,result.begin()+4); std::ranges::copy(transaction,result.begin()+8);

@@ -9,7 +9,8 @@ export namespace acme {
     public:
         auto install(CertificateBundle bundle) -> void;
         [[nodiscard]] auto current() const noexcept -> std::shared_ptr<CertificateBundle const>;
-        [[nodiscard]] auto needs_renewal(std::int64_t now_epoch, std::int64_t renew_before_seconds) const noexcept -> bool;
+        [[nodiscard]] auto needs_renewal(std::int64_t now_epoch, std::int64_t renew_before_seconds,
+                                         std::span<std::string const> required_domains = {}) const noexcept -> bool;
         [[nodiscard]] static auto save_to_dir(std::filesystem::path const& dir, CertificateBundle const& bundle)
             -> std::expected<void, std::string>;
         [[nodiscard]] static auto load_from_dir(std::filesystem::path const& dir)

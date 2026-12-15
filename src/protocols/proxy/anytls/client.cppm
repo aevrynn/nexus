@@ -142,7 +142,8 @@ export namespace anytls {
         auto reap() noexcept -> void { pool_.reap(IoClock::time_point::max(), false); changed_.set(); }
         auto idle_count() const noexcept -> std::size_t { return pool_.idle_count(); }
         auto size() const noexcept -> std::size_t { return pool_.size(); }
-        auto acquire(IoClock::time_point deadline,std::stop_token token={}) -> capy::task<std::expected<Lease,ClientError>> {
+        auto acquire(IoClock::time_point deadline,std::stop_token token={},bool* reused=nullptr) -> capy::task<std::expected<Lease,ClientError>> {
+            if (reused) *reused=false;
             Activity activity{*this};
             Request request{*this};
             // Cancellation belongs to this request, including its unfinished
@@ -152,7 +153,7 @@ export namespace anytls {
                 if (request.canceled) co_return std::unexpected(ClientError::closed);
                 if (IoClock::now()>=deadline) co_return std::unexpected(ClientError::timeout);
                 pool_.reap(IoClock::now(),prewarm_allowed());
-                if (auto ready=pool_.acquire()) co_return std::move(*ready);
+                if (auto ready=pool_.acquire()) { if (reused) *reused=true; co_return std::move(*ready); }
                 auto creation=pool_.reserve();
                 if (creation) {
                     auto connection=factory_(padding_,&changed_);

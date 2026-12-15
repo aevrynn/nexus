@@ -7,6 +7,7 @@ export namespace openvpn {
         control_soft_reset_v1 = 3,
         control_v1 = 4,
         ack_v1 = 5,
+        data_v1 = 6,
         control_hard_reset_client_v2 = 7,
         control_hard_reset_server_v2 = 8,
         data_v2 = 9,

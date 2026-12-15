@@ -61,10 +61,29 @@ namespace acme {
         return active_;
     }
 
-    auto CertificateStore::needs_renewal(std::int64_t now_epoch, std::int64_t renew_before_seconds) const noexcept -> bool {
+    auto CertificateStore::needs_renewal(std::int64_t now_epoch, std::int64_t renew_before_seconds,
+                                         std::span<std::string const> required_domains) const noexcept -> bool {
         auto snap = current();
         if (!snap || snap->cert_pem.empty() || snap->key_pem.empty()) return true;
-        return now_epoch + renew_before_seconds >= snap->not_after_epoch;
+        if (now_epoch + renew_before_seconds >= snap->not_after_epoch) return true;
+        if (!required_domains.empty()) {
+            auto ieq = [](std::string_view a, std::string_view b) noexcept {
+                if (a.size() != b.size()) return false;
+                for (std::size_t i = 0; i < a.size(); ++i) {
+                    auto ca = (a[i] >= 'A' && a[i] <= 'Z') ? static_cast<char>(a[i] - 'A' + 'a') : a[i];
+                    auto cb = (b[i] >= 'A' && b[i] <= 'Z') ? static_cast<char>(b[i] - 'A' + 'a') : b[i];
+                    if (ca != cb) return false;
+                }
+                return true;
+            };
+            for (auto const& req : required_domains) {
+                bool covered = std::ranges::any_of(snap->domains, [&](std::string const& san) noexcept {
+                    return ieq(req, san);
+                });
+                if (!covered) return true;
+            }
+        }
+        return false;
     }
 
     auto CertificateStore::save_to_dir(std::filesystem::path const& dir, CertificateBundle const& bundle)
@@ -99,7 +118,9 @@ namespace acme {
                 reinterpret_cast<std::uint8_t*>(split->second.data()), split->second.size()));
             return std::unexpected(validity.error());
         }
+        auto sans = extract_cert_sans(split->first);
         return CertificateBundle(std::move(split->first), std::move(split->second),
-                                 validity->not_before_epoch, validity->not_after_epoch);
+                                 validity->not_before_epoch, validity->not_after_epoch,
+                                 sans ? std::move(*sans) : std::vector<std::string>{});
     }
 }

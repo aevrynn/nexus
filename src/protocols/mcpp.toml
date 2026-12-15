@@ -73,7 +73,7 @@ snell = { implies = ["stream-datagrams", "net-core/unified-stream"], sources = [
 ] }
 trojan = { implies = ["net-core/tls", "net-core/websocket", "net-core/grpc-tls", "stream-datagrams"], sources = ["proxy/trojan/auth.cppm", "proxy/trojan/stream.cppm"] }
 anytls = { implies = ["net-core/tls", "net-core/websocket", "net-core/grpc-tls", "stream-datagrams"], sources = ["proxy/anytls/auth.cppm", "proxy/anytls/writer.cppm", "proxy/anytls/session.cppm", "proxy/anytls/connection.cppm", "proxy/anytls/client.cppm"] }
-ssh = { sources = ["proxy/ssh/wire.cppm", "proxy/ssh/crypto.cppm", "proxy/ssh/crypto.cpp", "proxy/ssh/session.cppm", "proxy/ssh/connection.cppm"] }
+ssh = { sources = ["proxy/ssh/wire.cppm", "proxy/ssh/bcrypt_pbkdf.cppm", "proxy/ssh/bcrypt_pbkdf.cpp", "proxy/ssh/crypto.cppm", "proxy/ssh/crypto.cpp", "proxy/ssh/key.cpp", "proxy/ssh/session.cppm", "proxy/ssh/connection.cppm"] }
 
 wireguard = { sources = [
     "vpn/wireguard/crypto.cppm", "vpn/wireguard/session.cppm", "vpn/wireguard/admission.cppm", "vpn/wireguard/initiation.cppm",

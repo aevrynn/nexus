@@ -348,6 +348,45 @@ namespace acme {
         return CertValidity{static_cast<std::int64_t>(nb), static_cast<std::int64_t>(na)};
     }
 
+    auto extract_cert_sans(std::string_view cert_pem) -> std::expected<std::vector<std::string>, std::string> {
+        SslPtr<BIO, BIO_free> bio(BIO_new_mem_buf(cert_pem.data(), static_cast<int>(cert_pem.size())));
+        SslPtr<X509, X509_free> x(bio ? PEM_read_bio_X509(bio.get(), nullptr, nullptr, nullptr) : nullptr);
+        if (!x) return std::unexpected("invalid X509 PEM certificate");
+        std::vector<std::string> out;
+        auto append_lower = [&](char const* data, std::size_t len) {
+            if (!data || len == 0) return;
+            std::string s(data, len);
+            for (char& c : s) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+            if (std::ranges::find(out, s) == out.end()) out.push_back(std::move(s));
+        };
+        if (auto* names = static_cast<GENERAL_NAMES*>(X509_get_ext_d2i(x.get(), NID_subject_alt_name, nullptr, nullptr))) {
+            struct NamesGuard { GENERAL_NAMES* p; ~NamesGuard() { GENERAL_NAMES_free(p); } } guard{names};
+            auto const count = sk_GENERAL_NAME_num(names);
+            for (std::size_t i = 0; i < count; ++i) {
+                auto const* gn = sk_GENERAL_NAME_value(names, i);
+                if (!gn || gn->type != GEN_DNS || !gn->d.dNSName) continue;
+                auto const* bytes = ASN1_STRING_get0_data(gn->d.dNSName);
+                int const len = ASN1_STRING_length(gn->d.dNSName);
+                if (bytes && len > 0) append_lower(reinterpret_cast<char const*>(bytes), static_cast<std::size_t>(len));
+            }
+        }
+        if (out.empty()) {
+            if (X509_NAME* sub = X509_get_subject_name(x.get())) {
+                int idx = X509_NAME_get_index_by_NID(sub, NID_commonName, -1);
+                if (idx >= 0) {
+                    if (X509_NAME_ENTRY* entry = X509_NAME_get_entry(sub, idx)) {
+                        if (ASN1_STRING* str = X509_NAME_ENTRY_get_data(entry)) {
+                            auto const* bytes = ASN1_STRING_get0_data(str);
+                            int const len = ASN1_STRING_length(str);
+                            if (bytes && len > 0) append_lower(reinterpret_cast<char const*>(bytes), static_cast<std::size_t>(len));
+                        }
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
     auto verify_cert_key_pair(std::string_view cert_pem, std::string_view key_pem)
         -> std::expected<CertValidity, std::string> {
         if (cert_pem.empty() || key_pem.empty())

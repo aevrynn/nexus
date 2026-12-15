@@ -252,7 +252,7 @@ namespace acme {
                             std::stop_token stop)
         -> std::expected<bool, std::string> {
         if (cfg.domains.empty() || cfg.directory_url.empty()) return std::unexpected("invalid ACME config");
-        if (!store.needs_renewal(now_epoch, cfg.renew_before_seconds)) return false;
+        if (!store.needs_renewal(now_epoch, cfg.renew_before_seconds, cfg.domains)) return false;
 
         auto origin = parse_url_origin(cfg.directory_url);
         if (!origin) return std::unexpected(origin.error());
@@ -304,6 +304,8 @@ namespace acme {
                 auto txt = key.dns01_txt_value(ch.token);
                 if (!txt) return std::unexpected(txt.error());
                 if (!(*hooks.publish_dns01)(domain, *txt)) return std::unexpected("DNS-01 hook failed");
+                if (hooks.wait_dns01_propagation && !(*hooks.wait_dns01_propagation)(domain, *txt))
+                    return std::unexpected("DNS-01 propagation wait failed or timed out");
             }
             auto ack = post_jws(key, ch.url, "{}", *kid, *dir, nonce, http);
             if (!ack || ack->status < 200 || ack->status >= 300) return std::unexpected("ACME challenge trigger failed");
@@ -378,8 +380,10 @@ namespace acme {
         auto validity = verify_cert_key_pair(dl->body, csr->key_pem);
         if (!validity) return std::unexpected(validity.error());
 
+        auto sans = extract_cert_sans(dl->body);
+        auto cert_domains = (sans && !sans->empty()) ? std::move(*sans) : cfg.domains;
         CertificateBundle bundle{std::move(dl->body), std::move(csr->key_pem), validity->not_before_epoch,
-                                 validity->not_after_epoch, cfg.domains};
+                                 validity->not_after_epoch, std::move(cert_domains)};
         // Publish and activate live TLS credential FIRST so any TLS rejection fails issuance
         // before persisting to disk or advancing renewal state.
         if (hooks.publish_certificate) {

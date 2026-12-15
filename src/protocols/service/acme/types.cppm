@@ -139,6 +139,7 @@ export namespace acme {
         std::optional<functional::function_ref<bool(std::string_view token, std::string_view key_auth)>> publish_http01;
         std::optional<functional::function_ref<bool(std::string_view domain, std::string_view cert_pem, std::string_view key_pem)>> publish_alpn01;
         std::optional<functional::function_ref<bool(std::string_view domain, std::string_view txt_value)>> publish_dns01;
+        std::optional<functional::function_ref<bool(std::string_view domain, std::string_view txt_value)>> wait_dns01_propagation;
         std::optional<functional::function_ref<std::expected<void, std::string>(CertificateBundle const&)>> publish_certificate;
         std::optional<functional::function_ref<void()>> cleanup;
     };

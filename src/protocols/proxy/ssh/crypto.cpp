@@ -15,235 +15,10 @@ namespace ssh {
             write_be32(std::span<std::uint8_t, 4>(n.data() + 8, 4), seqno);
             return n;
         }
-        auto decode_pem_body(std::string_view pem, std::string_view label) -> std::optional<std::vector<std::uint8_t>> {
-            auto begin_marker = std::string("-----BEGIN ") + std::string(label) + "-----";
-            auto end_marker = std::string("-----END ") + std::string(label) + "-----";
-            auto pos = pem.find(begin_marker);
-            if (pos == std::string_view::npos) return {};
-            auto body_start = pos + begin_marker.size();
-            auto end_pos = pem.find(end_marker, body_start);
-            if (end_pos == std::string_view::npos) return {};
-            return decode_base64(pem.substr(body_start, end_pos - body_start));
-        }
-        auto extract_p256_ec_key(std::span<std::uint8_t const> priv, std::span<std::uint8_t const> pub_oct,
-                                 std::unique_ptr<b::EC_KEY, decltype(&b::EC_KEY_free)>& out) -> bool {
-            out.reset(b::EC_KEY_new_by_curve_name(b::nid_x9_62_prime256v1));
-            if (!out) return false;
-            std::unique_ptr<b::BIGNUM, decltype(&b::BN_clear_free)> d(
-                b::BN_bin2bn(priv.data(), priv.size(), nullptr), b::BN_clear_free);
-            if (!d || b::EC_KEY_set_private_key(out.get(), d.get()) != 1) return false;
-            auto const* grp = b::EC_KEY_get0_group(out.get());
-            std::unique_ptr<b::EC_POINT, decltype(&b::EC_POINT_free)> pt(b::EC_POINT_new(grp), b::EC_POINT_free);
-            if (!pt || b::EC_POINT_oct2point(grp, pt.get(), pub_oct.data(), pub_oct.size(), nullptr) != 1) return false;
-            return b::EC_KEY_set_public_key(out.get(), pt.get()) == 1;
-        }
-        auto parse_ecdsa_p256_pub_blob(std::span<std::uint8_t const> blob,
-                                       std::unique_ptr<b::EC_KEY, decltype(&b::EC_KEY_free)>& out) -> bool {
-            Reader r{blob};
-            auto alg = r.text();
-            auto curve = r.text();
-            auto oct = r.string();
-            if (!alg || !curve || !oct || !r.empty() || *alg != "ecdsa-sha2-nistp256" || *curve != "nistp256" || oct->size() != 65)
-                return false;
-            out.reset(b::EC_KEY_new_by_curve_name(b::nid_x9_62_prime256v1));
-            if (!out) return false;
-            auto const* grp = b::EC_KEY_get0_group(out.get());
-            std::unique_ptr<b::EC_POINT, decltype(&b::EC_POINT_free)> pt(b::EC_POINT_new(grp), b::EC_POINT_free);
-            if (!pt || b::EC_POINT_oct2point(grp, pt.get(), oct->data(), oct->size(), nullptr) != 1) return false;
-            return b::EC_KEY_set_public_key(out.get(), pt.get()) == 1;
-        }
-        auto bn_bytes(b::BIGNUM const* v) -> std::vector<std::uint8_t> {
-            std::vector<std::uint8_t> out(b::BN_num_bytes(v));
-            if (!out.empty()) b::BN_bn2bin(v, out.data());
-            return out;
-        }
         auto first_csv_item(std::string_view csv) noexcept -> std::string_view {
             auto comma = csv.find(',');
             return comma == std::string_view::npos ? csv : csv.substr(0, comma);
         }
-    }
-
-    PrivateKey::~PrivateKey() { crypto::cleanse(secret_raw); }
-
-    auto PrivateKey::operator=(PrivateKey&& other) noexcept -> PrivateKey& {
-        if (this != &other) {
-            crypto::cleanse(secret_raw);
-            kind = other.kind;
-            pub_blob = std::move(other.pub_blob);
-            secret_raw = std::move(other.secret_raw);
-        }
-        return *this;
-    }
-
-    auto PrivateKey::parse(std::string_view pem) -> std::expected<PrivateKey, std::string> {
-        if (auto der = decode_pem_body(pem, "OPENSSH PRIVATE KEY")) {
-            struct Wipe { std::vector<std::uint8_t>& d; ~Wipe() { crypto::cleanse(d); } } wipe{*der};
-            static constexpr std::string_view kMagic{"openssh-key-v1\0", 15};
-            Reader r{*der};
-            auto magic = r.bytes(kMagic.size());
-            if (!magic || !std::ranges::equal(*magic,
-                    std::span<std::uint8_t const>(reinterpret_cast<std::uint8_t const*>(kMagic.data()), kMagic.size())))
-                return std::unexpected("invalid OpenSSH private key header");
-            auto cipher = r.text(), kdf = r.text();
-            auto kdf_opts = r.string();
-            auto nkeys = r.u32();
-            auto pub = r.string(), priv = r.string();
-            if (!cipher || !kdf || !kdf_opts || !nkeys || *nkeys != 1 || !pub || !priv)
-                return std::unexpected("malformed OpenSSH private key");
-            if (*cipher != "none" || *kdf != "none")
-                return std::unexpected("encrypted OpenSSH private keys are unsupported");
-            Reader pr{*priv};
-            auto c1 = pr.u32(), c2 = pr.u32();
-            auto ktype = pr.text();
-            if (!c1 || !c2 || *c1 != *c2 || !ktype) return std::unexpected("corrupt OpenSSH private key block");
-            PrivateKey out;
-            if (*ktype == "ssh-ed25519") {
-                auto pk = pr.string(), sk = pr.string();
-                auto comment = pr.text();
-                if (!pk || !sk || !comment || pk->size() != 32 || sk->size() != 64 ||
-                    !std::ranges::equal(*pk, sk->subspan(32, 32)))
-                    return std::unexpected("invalid OpenSSH Ed25519 private key");
-                out.kind = KeyKind::ed25519;
-                Writer pw;
-                pw.string("ssh-ed25519").string(*pk);
-                out.pub_blob = std::move(pw.buf);
-                out.secret_raw.assign(sk->begin(), sk->end());
-                return out;
-            }
-            if (*ktype == "ecdsa-sha2-nistp256") {
-                auto curve = pr.text();
-                auto q = pr.string(), d = pr.mpint();
-                auto comment = pr.text();
-                if (!curve || !q || !d || !comment || *curve != "nistp256" || q->size() != 65 || d->empty() || d->size() > 32)
-                    return std::unexpected("invalid OpenSSH ECDSA P-256 private key");
-                out.kind = KeyKind::ecdsa_p256;
-                Writer pw;
-                pw.string("ecdsa-sha2-nistp256").string("nistp256").string(*q);
-                out.pub_blob = std::move(pw.buf);
-                out.secret_raw.assign(d->begin(), d->end());
-                return out;
-            }
-            return std::unexpected("unsupported OpenSSH private key type: " + std::string(*ktype));
-        }
-        std::unique_ptr<b::BIO, decltype(&b::BIO_free)> bio(
-            b::BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size())), b::BIO_free);
-        if (!bio) return std::unexpected("out of memory reading PEM");
-        std::unique_ptr<b::EVP_PKEY, decltype(&b::EVP_PKEY_free)> pkey(
-            b::PEM_read_bio_PrivateKey(bio.get(), nullptr, nullptr, nullptr), b::EVP_PKEY_free);
-        if (!pkey) return std::unexpected("unsupported or encrypted PEM private key");
-        int type = b::EVP_PKEY_id(pkey.get());
-        PrivateKey out;
-        if (type == b::evp_pkey_ed25519) {
-            std::array<std::uint8_t, 32> seed{}, pub{};
-            std::size_t slen = 32;
-            if (b::EVP_PKEY_get_raw_private_key(pkey.get(), seed.data(), &slen) != 1 || slen != 32) {
-                crypto::cleanse(seed);
-                return std::unexpected("failed reading Ed25519 raw seed");
-            }
-            out.kind = KeyKind::ed25519;
-            out.secret_raw.resize(64);
-            b::ED25519_keypair_from_seed(pub.data(), out.secret_raw.data(), seed.data());
-            crypto::cleanse(seed);
-            Writer pw;
-            pw.string("ssh-ed25519").string(pub);
-            out.pub_blob = std::move(pw.buf);
-            return out;
-        }
-        if (type == b::evp_pkey_ec) {
-            auto const* ec = b::EVP_PKEY_get0_EC_KEY(pkey.get());
-            if (!ec || b::EC_GROUP_get_curve_name(b::EC_KEY_get0_group(ec)) != b::nid_x9_62_prime256v1)
-                return std::unexpected("only P-256 ECDSA keys are supported");
-            std::array<std::uint8_t, 65> oct{};
-            auto len = b::EC_POINT_point2oct(b::EC_KEY_get0_group(ec), b::EC_KEY_get0_public_key(ec),
-                b::point_conversion_uncompressed, oct.data(), oct.size(), nullptr);
-            if (len != 65) return std::unexpected("failed encoding P-256 public key");
-            b::BIGNUM const* d = b::EC_KEY_get0_private_key(ec);
-            if (!d) return std::unexpected("missing ECDSA private scalar");
-            out.kind = KeyKind::ecdsa_p256;
-            out.secret_raw = bn_bytes(d);
-            Writer pw;
-            pw.string("ecdsa-sha2-nistp256").string("nistp256").string(oct);
-            out.pub_blob = std::move(pw.buf);
-            return out;
-        }
-        return std::unexpected("unsupported PEM key algorithm");
-    }
-
-    auto PrivateKey::sign(std::span<std::uint8_t const> msg) const -> std::expected<std::vector<std::uint8_t>, std::string> {
-        if (kind == KeyKind::ed25519) {
-            if (secret_raw.size() != 64) return std::unexpected("invalid Ed25519 key state");
-            std::array<std::uint8_t, 64> sig{};
-            if (b::ED25519_sign(sig.data(), msg.data(), msg.size(), secret_raw.data()) != 1)
-                return std::unexpected("Ed25519 signing failed");
-            Writer w;
-            w.string("ssh-ed25519").string(sig);
-            return std::move(w.buf);
-        }
-        Reader pr{pub_blob};
-        (void)pr.text(); (void)pr.text();
-        auto q = pr.string();
-        std::unique_ptr<b::EC_KEY, decltype(&b::EC_KEY_free)> ec(nullptr, b::EC_KEY_free);
-        if (!q || !extract_p256_ec_key(secret_raw, *q, ec)) return std::unexpected("invalid ECDSA key state");
-        auto digest = crypto::digest(crypto::Hash::sha256, msg);
-        if (!digest) return std::unexpected("SHA-256 digest failed");
-        std::unique_ptr<b::ECDSA_SIG, decltype(&b::ECDSA_SIG_free)> sig(
-            b::ECDSA_do_sign(digest->data(), digest->size(), ec.get()), b::ECDSA_SIG_free);
-        if (!sig) return std::unexpected("ECDSA signing failed");
-        b::BIGNUM const* r = nullptr;
-        b::BIGNUM const* s = nullptr;
-        b::ECDSA_SIG_get0(sig.get(), &r, &s);
-        Writer inner;
-        inner.mpint(bn_bytes(r)).mpint(bn_bytes(s));
-        Writer outer;
-        outer.string("ecdsa-sha2-nistp256").string(inner.buf);
-        return std::move(outer.buf);
-    }
-
-    auto verify_host_key(std::span<std::uint8_t const> host_key_blob,
-                         std::span<std::array<std::uint8_t, 32> const> allowed_pins,
-                         std::span<std::uint8_t const> exchange_hash,
-                         std::span<std::uint8_t const> sig_blob) -> std::expected<void, std::string> {
-        if (allowed_pins.empty()) return std::unexpected("SSH host-key-sha256 pin list is empty");
-        auto fp = crypto::digest(crypto::Hash::sha256, host_key_blob);
-        if (!fp || fp->size() != 32) return std::unexpected("SHA-256 host key hash failed");
-        bool pinned = false;
-        for (auto const& pin : allowed_pins)
-            if (crypto::constant_time_equal(*fp, pin)) { pinned = true; break; }
-        if (!pinned) return std::unexpected("SSH server host key does not match any host-key-sha256 pin");
-        Reader sr{sig_blob};
-        auto salg = sr.text();
-        auto sdata = sr.string();
-        if (!salg || !sdata || !sr.empty()) return std::unexpected("malformed SSH signature blob");
-        if (*salg == "ssh-ed25519") {
-            Reader kr{host_key_blob};
-            auto kalg = kr.text();
-            auto pk = kr.string();
-            if (!kalg || !pk || !kr.empty() || *kalg != "ssh-ed25519" || pk->size() != 32 || sdata->size() != 64)
-                return std::unexpected("malformed Ed25519 host key or signature");
-            if (b::ED25519_verify(exchange_hash.data(), exchange_hash.size(), sdata->data(), pk->data()) != 1)
-                return std::unexpected("SSH Ed25519 host signature verification failed");
-            return {};
-        }
-        if (*salg == "ecdsa-sha2-nistp256") {
-            std::unique_ptr<b::EC_KEY, decltype(&b::EC_KEY_free)> ec(nullptr, b::EC_KEY_free);
-            if (!parse_ecdsa_p256_pub_blob(host_key_blob, ec))
-                return std::unexpected("malformed ECDSA P-256 host key");
-            Reader ir{*sdata};
-            auto r_b = ir.mpint(), s_b = ir.mpint();
-            if (!r_b || !s_b || !ir.empty()) return std::unexpected("malformed ECDSA P-256 signature");
-            std::unique_ptr<b::ECDSA_SIG, decltype(&b::ECDSA_SIG_free)> sig(b::ECDSA_SIG_new(), b::ECDSA_SIG_free);
-            std::unique_ptr<b::BIGNUM, decltype(&b::BN_clear_free)> r_bn(b::BN_bin2bn(r_b->data(), r_b->size(), nullptr), b::BN_clear_free);
-            std::unique_ptr<b::BIGNUM, decltype(&b::BN_clear_free)> s_bn(b::BN_bin2bn(s_b->data(), s_b->size(), nullptr), b::BN_clear_free);
-            if (!sig || !r_bn || !s_bn || b::ECDSA_SIG_set0(sig.get(), r_bn.get(), s_bn.get()) != 1)
-                return std::unexpected("invalid ECDSA signature components");
-            (void)r_bn.release();
-            (void)s_bn.release();
-            auto digest = crypto::digest(crypto::Hash::sha256, exchange_hash);
-            if (!digest || b::ECDSA_do_verify(digest->data(), digest->size(), sig.get(), ec.get()) != 1)
-                return std::unexpected("SSH ECDSA host signature verification failed");
-            return {};
-        }
-        return std::unexpected("unsupported SSH host key algorithm: " + std::string(*salg));
     }
 
     auto compute_exchange_hash(std::string_view v_c, std::string_view v_s,
@@ -302,7 +77,7 @@ namespace ssh {
         ci.kex_algorithms = include_strict_kex
             ? ("curve25519-sha256," + std::string(kStrictClientKex))
             : std::string("curve25519-sha256");
-        ci.server_host_key_algorithms = "ssh-ed25519,ecdsa-sha2-nistp256";
+        ci.server_host_key_algorithms = "ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256";
         ci.enc_c2s = ci.enc_s2c = std::string(ciphers);
         ci.mac_c2s = ci.mac_s2c = "hmac-sha2-256,hmac-sha2-512";
         return encode_kexinit(ci);
@@ -312,7 +87,7 @@ namespace ssh {
         -> std::optional<KexNegotiation> {
         auto si = decode_kexinit(server_kexinit);
         if (!si) return std::nullopt;
-        constexpr std::string_view kHostKeys = "ssh-ed25519,ecdsa-sha2-nistp256";
+        constexpr std::string_view kHostKeys = "ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256";
         auto kex = negotiate_algorithm("curve25519-sha256", si->kex_algorithms);
         auto hk = negotiate_algorithm(kHostKeys, si->server_host_key_algorithms);
         auto enc_cs = negotiate_algorithm(ciphers, si->enc_c2s);

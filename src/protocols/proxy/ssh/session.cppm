@@ -19,7 +19,7 @@ export namespace ssh {
         std::uint32_t send_seq_ = 0, recv_seq_ = 0;
         RekeyTracker rekey_{};
         std::array<std::uint8_t, 32> session_id_{};
-        std::string server_banner_, cipher_list_;
+        std::string client_banner_, server_banner_, cipher_list_;
         std::vector<std::array<std::uint8_t, 32>> host_key_sha256_;
         RxBuffer rx_buf_{};
         std::vector<std::uint8_t> rekey_ic_;
@@ -180,7 +180,7 @@ export namespace ssh {
             if (!kr || kr->empty() || (*kr)[0] != kMsgKexEcdhReply) co_return false;
             std::span<std::uint8_t const> sid = is_initial
                 ? std::span<std::uint8_t const>{} : std::span<std::uint8_t const>(session_id_);
-            auto keys = finish_ecdh_kex(kClientVersion, server_banner_, rekey_ic_, server_kexinit, *qc, *eph,
+            auto keys = finish_ecdh_kex(client_banner_, server_banner_, rekey_ic_, server_kexinit, *qc, *eph,
                                         *kr, host_key_sha256_, sid, neg->c_cs, neg->c_sc);
             if (!keys) co_return false;
             if (is_initial) session_id_ = keys->exchange_hash;
@@ -340,7 +340,8 @@ export namespace ssh {
             host_key_sha256_ = auth.host_key_sha256;
             cipher_list_ = auth.preferred_cipher.empty()
                 ? "chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com" : auth.preferred_cipher;
-            std::string banner_wire = std::string(kClientVersion) + "\r\n";
+            client_banner_ = auth.client_version.empty() ? random_client_version() : auth.client_version;
+            std::string banner_wire = client_banner_ + "\r\n";
             if (!co_await stream_.send(std::span<std::uint8_t const>(reinterpret_cast<std::uint8_t const*>(banner_wire.data()), banner_wire.size()), dl)) co_return false;
             auto server_banner = co_await read_banner(dl);
             if (!server_banner) co_return false;

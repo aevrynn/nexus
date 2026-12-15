@@ -5,7 +5,7 @@ import ssh.wire;
 
 export namespace ssh {
     enum class CipherKind { none, chacha20_poly1305, aes256_gcm, aes128_gcm };
-    enum class KeyKind { ed25519, ecdsa_p256 };
+    enum class KeyKind { ed25519, ecdsa_p256, rsa };
 
     [[nodiscard]] inline auto parse_cipher_kind(std::string_view name) noexcept -> std::optional<CipherKind> {
         if (name == "chacha20-poly1305@openssh.com") return CipherKind::chacha20_poly1305;
@@ -39,9 +39,11 @@ export namespace ssh {
         PrivateKey(PrivateKey&&) noexcept = default;
         auto operator=(PrivateKey&& other) noexcept -> PrivateKey&;
 
-        [[nodiscard]] static auto parse(std::string_view pem) -> std::expected<PrivateKey, std::string>;
+        [[nodiscard]] static auto parse(std::string_view pem, std::string_view passphrase = {}) -> std::expected<PrivateKey, std::string>;
         [[nodiscard]] auto algorithm() const noexcept -> std::string_view {
-            return kind == KeyKind::ed25519 ? "ssh-ed25519" : "ecdsa-sha2-nistp256";
+            if (kind == KeyKind::ed25519) return "ssh-ed25519";
+            if (kind == KeyKind::rsa) return "rsa-sha2-256";
+            return "ecdsa-sha2-nistp256";
         }
         [[nodiscard]] auto public_key_blob() const noexcept -> std::span<std::uint8_t const> { return pub_blob; }
         [[nodiscard]] auto sign(std::span<std::uint8_t const> msg) const -> std::expected<std::vector<std::uint8_t>, std::string>;
@@ -53,6 +55,7 @@ export namespace ssh {
         std::optional<PrivateKey> private_key;
         std::vector<std::array<std::uint8_t, 32>> host_key_sha256;
         std::string preferred_cipher;
+        std::string client_version;
         std::uint32_t keepalive_interval_ms = 30000;
         ClientAuth() = default;
         ClientAuth(ClientAuth&&) noexcept = default;
@@ -65,6 +68,7 @@ export namespace ssh {
                 private_key = std::move(other.private_key);
                 host_key_sha256 = std::move(other.host_key_sha256);
                 preferred_cipher = std::move(other.preferred_cipher);
+                client_version = std::move(other.client_version);
                 keepalive_interval_ms = other.keepalive_interval_ms;
             }
             return *this;
@@ -87,6 +91,8 @@ export namespace ssh {
             .string("publickey").boolean(true).string(pk.algorithm()).string(pk.public_key_blob()).string(*sig);
         return std::move(req.buf);
     }
+
+    [[nodiscard]] auto random_client_version() -> std::string;
 
     [[nodiscard]] auto verify_host_key(
         std::span<std::uint8_t const> host_key_blob,

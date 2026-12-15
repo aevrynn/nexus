@@ -309,5 +309,25 @@ namespace ovpn_v2_tests {
                 req(std::ranges::all_of(replay_buf, [](std::uint8_t b) { return b == 0; }), "replay rejection cleanses dst");
             }
         }
+
+        // OpenVPN P_DATA_V1 fallback (no peer-id): 1B (6<<3)|kid + 4B pkt_id + 16B tag + ct (4B pkt_id AAD).
+        for (auto cipher : {Cipher::aes_128_gcm, Cipher::aes_256_gcm, Cipher::chacha20_poly1305}) {
+            auto ckm = make_key_material(0xa5, false);
+            auto skm = make_key_material(0xa5, true);
+            DataChannel tx_v1, rx_v1;
+            req(tx_v1.init_v1(cipher, ckm, 2, 1000).has_value() &&
+                rx_v1.init_v1(cipher, skm, 2, 1000).has_value(), "init_v1");
+            req(!tx_v1.use_data_v2() && tx_v1.overhead() == kDataV1Overhead && kDataV1Overhead == 21u, "v1 overhead=21");
+            std::vector<std::uint8_t> msg{0x45, 0x00, 0x00, 0x1c, 0xde, 0xad, 0xbe, 0xef};
+            auto sealed = tx_v1.seal_data(msg);
+            req(sealed && sealed->size() == msg.size() + kDataV1Overhead, "seal_data v1 size");
+            req((*sealed)[0] == static_cast<std::uint8_t>((static_cast<std::uint8_t>(Opcode::data_v1) << 3) | 2u), "v1 opcode+kid");
+            auto bad_aad = *sealed;
+            bad_aad[4] ^= 0x01u; // tamper packet_id AAD
+            req(!rx_v1.open_data(bad_aad, 1005).has_value(), "v1 tampered packet_id rejected");
+            auto opened = rx_v1.open_data(*sealed, 1005);
+            req(opened && *opened == msg, "v1 roundtrip exact");
+            req(!rx_v1.open_data(*sealed, 1006).has_value(), "v1 replay rejected");
+        }
     }
 }

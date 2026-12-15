@@ -46,6 +46,13 @@ namespace tailscale::derp {
         return create(std::move(*key), max_peers);
     }
 
+    auto DerpRelayServer::extract_client_key(Frame const& frame) noexcept -> std::optional<Key> {
+        if (frame.type != Type::client_info) return std::nullopt;
+        auto env = parse_client_info(frame);
+        if (!env) return std::nullopt;
+        return env->node;
+    }
+
     auto DerpRelayServer::accept_connection(std::uint64_t connection_id) -> std::expected<OutboundFrame, std::string> {
         auto frame = encode_server_key(server_public_);
         if (!frame) return std::unexpected("failed to encode DERP server_key");
@@ -61,6 +68,8 @@ namespace tailscale::derp {
             auto env = parse_client_info(frame);
             if (!env || env->sealed.ciphertext.size() > max_info_plaintext + box::tag_size)
                 return std::unexpected("malformed DERP client_info");
+            if (!allowed_peers_.empty() && std::ranges::find(allowed_peers_, env->node) == allowed_peers_.end())
+                return std::unexpected("DERP peer key not authorized");
             auto shared = box::SharedKey::derive(server_key_, env->node);
             if (!shared) return std::unexpected("invalid DERP peer public key");
             std::vector<std::uint8_t> plain(env->sealed.ciphertext.size() - box::tag_size);
@@ -187,6 +196,21 @@ namespace tailscale::derp {
         }
 
         if (frame.type == Type::keep_alive) return out;
+        return out;
+    }
+
+    auto DerpRelayServer::collect_keepalives(std::uint64_t now_ms, std::uint64_t idle_timeout_ms)
+        -> std::vector<OutboundFrame> {
+        std::vector<OutboundFrame> out;
+        out.reserve(peers_.size());
+        auto ka_frame = encode_frame(Type::keep_alive, {});
+        for (auto const& peer : peers_) {
+            if (idle_timeout_ms > 0 && now_ms > peer.last_seen_ms && (now_ms - peer.last_seen_ms) >= idle_timeout_ms) {
+                out.push_back({peer.connection_id, {}, true});
+            } else if (ka_frame) {
+                out.push_back({peer.connection_id, *ka_frame, false});
+            }
+        }
         return out;
     }
 

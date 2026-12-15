@@ -183,7 +183,7 @@ namespace openvpn {
     }
 
     auto encode_control_packet(ControlPacket const& pkt) -> std::expected<std::vector<std::uint8_t>, std::string> {
-        if (pkt.opcode == Opcode::data_v2) return std::unexpected("data_v2 cannot use control encoder");
+        if (pkt.opcode == Opcode::data_v1 || pkt.opcode == Opcode::data_v2) return std::unexpected("data opcode cannot use control encoder");
         if (pkt.key_id > 7) return std::unexpected("invalid OpenVPN key_id");
         if (pkt.acks.size() > 255) return std::unexpected("too many OpenVPN ACKs");
         if (pkt.opcode != Opcode::ack_v1 && !pkt.packet_id.has_value())

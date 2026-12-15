@@ -31,6 +31,7 @@ export namespace tailscale::derp {
         Key server_public_{};
         std::size_t max_peers_;
         std::vector<PeerSession> peers_;
+        std::vector<Key> allowed_peers_;
         RelayStats stats_{};
 
         DerpRelayServer(crypto::X25519Private key, Key pub, std::size_t max_peers) noexcept
@@ -41,10 +42,14 @@ export namespace tailscale::derp {
         [[nodiscard]] static auto generate(std::size_t max_peers = 1024)
             -> std::expected<DerpRelayServer, std::string>;
 
+        auto set_allowed_peers(std::vector<Key> keys) -> void { allowed_peers_ = std::move(keys); }
+        [[nodiscard]] static auto extract_client_key(Frame const& frame) noexcept -> std::optional<Key>;
         [[nodiscard]] auto public_key() const noexcept -> Key const& { return server_public_; }
         [[nodiscard]] auto accept_connection(std::uint64_t connection_id) -> std::expected<OutboundFrame, std::string>;
         [[nodiscard]] auto handle_frame(std::uint64_t connection_id, Frame frame, std::uint64_t now_ms)
             -> std::expected<std::vector<OutboundFrame>, std::string>;
+        [[nodiscard]] auto collect_keepalives(std::uint64_t now_ms, std::uint64_t idle_timeout_ms)
+            -> std::vector<OutboundFrame>;
         auto disconnect(std::uint64_t connection_id) -> std::vector<OutboundFrame>;
         [[nodiscard]] auto has_peer(Key const& node) const noexcept -> bool;
         [[nodiscard]] auto stats() const noexcept -> RelayStats const& { return stats_; }

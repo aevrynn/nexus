@@ -68,11 +68,19 @@ export namespace boringssl {
     using ::ASN1_STRING_get_length;
     using ::ASN1_TIME_to_posix;
     using ::BIGNUM;
+    using ::BN_CTX;
+    using ::BN_CTX_free;
+    using ::BN_CTX_new;
     using ::BN_bin2bn;
     using ::BN_bn2bin;
     using ::BN_clear_free;
+    using ::BN_div;
+    using ::BN_dup;
     using ::BN_free;
+    using ::BN_new;
+    using ::BN_nnmod;
     using ::BN_num_bytes;
+    using ::BN_sub_word;
     using ::BIO;
     using ::BIO_ctrl_pending;
     using ::BIO_free;
@@ -150,7 +158,10 @@ export namespace boringssl {
     using ::EVP_PKEY;
     using ::EVP_PKEY_ALG;
     using ::EVP_PKEY_CTX;
+    using ::EVP_PKEY_assign_RSA;
     using ::EVP_PKEY_generate_from_alg;
+    using ::EVP_PKEY_get0_RSA;
+    using ::EVP_PKEY_new;
     using ::EVP_pkey_ed25519;
     using ::EVP_pkey_ml_dsa_44;
     using ::EVP_pkey_ml_dsa_65;
@@ -212,6 +223,17 @@ export namespace boringssl {
     using ::PEM_read_bio_PrivateKey;
     using ::PEM_read_bio_X509;
     using ::RAND_bytes;
+    using ::RSA;
+    using ::RSA_bits;
+    using ::RSA_check_key;
+    using ::RSA_free;
+    using ::RSA_get0_key;
+    using ::RSA_new;
+    using ::RSA_set0_crt_params;
+    using ::RSA_set0_factors;
+    using ::RSA_set0_key;
+    using ::d2i_RSAPrivateKey;
+    using ::i2d_RSAPrivateKey;
     using ::X25519_public_from_private;
     using ::X509;
     using ::X509_new;
@@ -281,6 +303,7 @@ export namespace boringssl {
     inline constexpr auto nid_x9_62_prime256v1 = NID_X9_62_prime256v1;
     inline constexpr auto nid_secp384r1 = NID_secp384r1;
     inline constexpr auto nid_secp521r1 = NID_secp521r1;
+    inline constexpr auto rsa_pkcs1_padding = RSA_PKCS1_PADDING;
     inline constexpr auto rsa_pkcs1_pss_padding = RSA_PKCS1_PSS_PADDING;
     inline constexpr auto x509v3_ku_digital_signature = X509v3_KU_DIGITAL_SIGNATURE;
 }

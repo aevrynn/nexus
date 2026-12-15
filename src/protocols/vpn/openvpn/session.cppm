@@ -7,6 +7,7 @@ import crypto.aead_context;
 
 export namespace openvpn {
     inline constexpr std::uint32_t kPacketIdWrapTrigger = 0xff000000u;
+    inline constexpr std::size_t kDataV1Overhead = 21u; // 1-byte opcode + 4-byte packet_id + 16-byte AEAD tag
     inline constexpr std::size_t kDataV2Overhead = 24u; // 8-byte header + 16-byte AEAD tag
 
     struct RenegotiationPolicy {
@@ -45,6 +46,7 @@ export namespace openvpn {
         std::optional<std::size_t> secondary_idx_;
         bool secondary_is_staged_{false};
         std::uint32_t peer_id_{0};
+        bool use_data_v2_{true};
         RenegotiationPolicy policy_{};
         bool ready_{false};
 
@@ -60,6 +62,9 @@ export namespace openvpn {
         [[nodiscard]] auto init(Cipher cipher, KeyMaterial const& keys,
                                 std::uint32_t peer_id, std::uint8_t key_id = 0,
                                 std::uint64_t now_ms = 0) -> std::expected<void, std::string>;
+        [[nodiscard]] auto init_v1(Cipher cipher, KeyMaterial const& keys,
+                                   std::uint8_t key_id = 0,
+                                   std::uint64_t now_ms = 0) -> std::expected<void, std::string>;
 
         auto set_renegotiation_policy(RenegotiationPolicy policy) noexcept -> void { policy_ = policy; }
         [[nodiscard]] auto renegotiation_policy() const noexcept -> RenegotiationPolicy const& { return policy_; }
@@ -94,6 +99,19 @@ export namespace openvpn {
             -> std::expected<std::vector<std::uint8_t>, std::string>;
         [[nodiscard]] auto open_data_v2(std::span<std::uint8_t const> frame, std::uint64_t now_ms = 0)
             -> std::expected<std::vector<std::uint8_t>, std::string>;
+
+        [[nodiscard]] auto seal_data_to(std::span<std::uint8_t> out, std::span<std::uint8_t const> plaintext)
+            -> std::expected<std::size_t, std::string>;
+        [[nodiscard]] auto open_data_to(std::span<std::uint8_t> out, std::span<std::uint8_t const> frame,
+                                        std::uint64_t now_ms = 0)
+            -> std::expected<std::size_t, std::string>;
+        [[nodiscard]] auto seal_data(std::span<std::uint8_t const> plaintext)
+            -> std::expected<std::vector<std::uint8_t>, std::string>;
+        [[nodiscard]] auto open_data(std::span<std::uint8_t const> frame, std::uint64_t now_ms = 0)
+            -> std::expected<std::vector<std::uint8_t>, std::string>;
+
+        [[nodiscard]] auto use_data_v2() const noexcept -> bool { return use_data_v2_; }
+        [[nodiscard]] auto overhead() const noexcept -> std::size_t { return use_data_v2_ ? kDataV2Overhead : kDataV1Overhead; }
 
         [[nodiscard]] auto needs_renegotiation(std::uint64_t now_ms) const noexcept -> bool;
         [[nodiscard]] auto ready() const noexcept -> bool { return ready_; }

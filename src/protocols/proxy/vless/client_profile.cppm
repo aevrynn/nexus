@@ -167,7 +167,8 @@ export namespace vless::detail {
         [[nodiscard]] auto handshake(std::uint64_t now, std::uint64_t deadline,
                                      std::int64_t verification_time,
                                      std::span<std::string_view const> application_protocols={},
-                                     quic::EchConfig const* ech=nullptr) const
+                                     quic::EchConfig const* ech=nullptr,
+                                     std::shared_ptr<reality::ClientVerifyStatus>* reality_status=nullptr) const
             -> std::expected<tls::ClientHandshakeIo, std::string> {
             constexpr std::array<std::uint16_t,1> classical{0x001d};
             constexpr std::array<std::uint16_t,2> hybrid{0x11ec,0x001d};
@@ -226,7 +227,13 @@ export namespace vless::detail {
                 if (reality) {
                     if (verification_time<0 || static_cast<std::uint64_t>(verification_time)>std::numeric_limits<std::uint32_t>::max()) return std::unexpected("invalid Reality time");
                     reality::Identity identity{{1,8,24},static_cast<std::uint32_t>(verification_time),reality->short_id};
-                    auto session=reality::create_client_session(std::move(shape->hello),shape->initial_groups(),reality->public_key,identity,reality_mldsa65_verify());
+                    reality::FallbackWebPkiConfig fb{};
+                    if (reality_status) {
+                        *reality_status = std::make_shared<reality::ClientVerifyStatus>();
+                        if (anchors && !server_name.empty()) fb = {server_name, anchors, verification_time, *reality_status};
+                        else fb.status = *reality_status;
+                    }
+                    auto session=reality::create_client_session(std::move(shape->hello),shape->initial_groups(),reality->public_key,identity,reality_mldsa65_verify(),std::move(fb));
                     if (!session) return std::unexpected("invalid Reality client configuration");
                     auto io=tls::ClientHandshakeIo::create(std::move(*session),now,deadline);
                     if (!io) return std::unexpected("invalid TLS handshake deadline");
@@ -248,7 +255,13 @@ export namespace vless::detail {
             if (reality) {
                 if (verification_time<0 || static_cast<std::uint64_t>(verification_time)>std::numeric_limits<std::uint32_t>::max()) return std::unexpected("invalid Reality time");
                 reality::Identity identity{{1,8,24},static_cast<std::uint32_t>(verification_time),reality->short_id};
-                auto session=reality::create_client_session(std::move(*hello),groups,reality->public_key,identity,reality_mldsa65_verify());
+                reality::FallbackWebPkiConfig fb{};
+                if (reality_status) {
+                    *reality_status = std::make_shared<reality::ClientVerifyStatus>();
+                    if (anchors && !server_name.empty()) fb = {server_name, anchors, verification_time, *reality_status};
+                    else fb.status = *reality_status;
+                }
+                auto session=reality::create_client_session(std::move(*hello),groups,reality->public_key,identity,reality_mldsa65_verify(),std::move(fb));
                 if (!session) return std::unexpected("invalid Reality client configuration");
                 auto io=tls::ClientHandshakeIo::create(std::move(*session),now,deadline);
                 if (!io) return std::unexpected("invalid TLS handshake deadline");
@@ -337,6 +350,8 @@ export namespace vless::detail {
                     anchors=std::move(*loaded);
                     if (batch) batch->anchors.emplace(config.ca_file.str(), anchors);
                 }
+            } else if (config.reality) {
+                if (auto sys = tls::load_shared_system_trust_bundle()) anchors = std::move(*sys);
             }
             ClientProfile profile{config.host,config.port,user_bytes,config.server_name,std::move(anchors),config.key_exchange,config.reality,config.vision};
             profile.fingerprint=config.fingerprint;profile.record_size_limit=config.record_size_limit;
@@ -370,7 +385,7 @@ export namespace vless::detail {
                 });
             }
             if (config.transport) {
-                if (config.vision || config.reality) return std::unexpected("HTTPUpgrade requires ordinary VLESS TLS");
+                if (config.vision) return std::unexpected("HTTPUpgrade/WebSocket cannot be combined with VLESS Vision");
                 auto const& options=*config.transport;
                 std::vector<httpupgrade::Field> headers;
                 headers.reserve(options.headers.size());
