@@ -322,6 +322,14 @@ namespace provider {
                     res.errors.push_back("v2 share bundle outbound '" + o.id + "': " + ok.error());
                     return res;
                 }
+            } else {
+                // Sandbox structured protocol outbounds against host filesystem paths & kernel TUN injection.
+                if (!o.node.extra.ts_state_dir.empty() || o.node.extra.endpoint_system ||
+                    !o.node.extra.endpoint_interface_name.empty()) {
+                    res.errors.push_back("v2 share bundle outbound '" + o.id +
+                        "': sandbox rejected host state-dir or system TUN endpoint option");
+                    return res;
+                }
             }
             ob_by_id.emplace(o.id, &o);
         }

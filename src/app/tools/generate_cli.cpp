@@ -226,11 +226,12 @@ namespace cli {
         if (sub == "tls-selfsigned") {
             std::string_view cn = "localhost";
             int days = 365;
-            for (int i = 2; i + 1 < argc; i += 2) {
+            for (int i = 2; i < argc; ++i) {
                 std::string_view opt = argv[i];
-                if (opt == "--cn") cn = argv[i + 1];
-                else if (opt == "--days") {
-                    std::string_view val = argv[i + 1];
+                if (opt == "-h" || opt == "--help") { usage(); return 0; }
+                if (opt == "--cn" && i + 1 < argc) { cn = argv[++i]; continue; }
+                if (opt == "--days" && i + 1 < argc) {
+                    std::string_view val = argv[++i];
                     int parsed = 0;
                     auto [ptr, ec] = std::from_chars(val.data(), val.data() + val.size(), parsed);
                     if (ec != std::errc{} || ptr != val.data() + val.size() || parsed < 1 || parsed > 36500) {
@@ -238,7 +239,10 @@ namespace cli {
                         return 2;
                     }
                     days = parsed;
+                    continue;
                 }
+                std::cerr << "unknown or incomplete tls-selfsigned option: " << opt << '\n';
+                return 2;
             }
             auto res = generate_self_signed_tls(cn, days);
             if (!res) { std::cerr << res.error() << '\n'; return 1; }
@@ -247,8 +251,12 @@ namespace cli {
         }
         if (sub == "ech-keypair") {
             std::string_view pub_name = "cloudflare-ech.com";
-            for (int i = 2; i + 1 < argc; i += 2) {
-                if (std::string_view(argv[i]) == "--public-name") pub_name = argv[i + 1];
+            for (int i = 2; i < argc; ++i) {
+                std::string_view opt = argv[i];
+                if (opt == "-h" || opt == "--help") { usage(); return 0; }
+                if (opt == "--public-name" && i + 1 < argc) { pub_name = argv[++i]; continue; }
+                std::cerr << "unknown or incomplete ech-keypair option: " << opt << '\n';
+                return 2;
             }
             auto res = generate_ech_keypair(pub_name);
             if (!res) { std::cerr << res.error() << '\n'; return 1; }

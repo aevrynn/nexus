@@ -357,10 +357,10 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true) -> int 
             provider_sync_trigger || proxy_providers.has_providers() || (staged_providers && staged_providers->has_providers()),
             control.active() || http_control.active(), route_outbound_names, route_mode, selector_state, udp);
         if (!res) { openvpn_servers.rollback_reload(std::move(*staged_ovpn)); return res; }
+        outbound_secrets_id = std::move(staged_secrets);
         openvpn_servers.commit_reload(std::move(*staged_ovpn));
         if (!openvpn_servers.healthy())
             return std::unexpected(openvpn_servers.failure().value_or("OpenVPN server reload failed"));
-        outbound_secrets_id = std::move(staged_secrets);
         return res;
     };
     auto select=[&](config::Config const& candidate,std::string_view group,std::string_view member,bool persist)

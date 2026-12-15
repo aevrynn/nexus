@@ -390,8 +390,9 @@ namespace provider::ws_detail {
                     continue;
                 }
             } else if (android_protect && parsed->encrypted) dt = "direct";
-            std::string stag = sanitize_tag(cs.tag.empty() ? ("custom-dns-" + std::to_string(ci)) : cs.tag, "custom-dns");
-            for (unsigned n = 2; !used_server_names.insert(stag).second; ++n) stag += "-" + std::to_string(n);
+            std::string const base_tag = sanitize_tag(cs.tag.empty() ? ("custom-dns-" + std::to_string(ci)) : cs.tag, "custom-dns");
+            std::string stag = base_tag;
+            for (unsigned n = 2; !used_server_names.insert(stag).second; ++n) stag = base_tag + "-" + std::to_string(n);
             ctx.emitted_dns_server_tags.insert(stag);
             emit_dns_server_node(ctx, dns_servers_os, stag, *parsed, dt, "bootstrap");
             custom_active.emplace_back(std::move(stag), &cs);

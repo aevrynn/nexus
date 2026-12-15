@@ -176,9 +176,13 @@ namespace cli {
                 last_tun_cfg = tun_cfg;
                 if (!reader_alive.load(std::memory_order_acquire) ||
                     reader_failed.load(std::memory_order_acquire) || !reader.joinable()) {
-                    std::jthread dead = std::move(reader);
                     lk.unlock();
-                    { std::lock_guard jlk(reader_join_mu); if (dead.joinable()) { dead.request_stop(); if (auto* p = [&] { std::lock_guard tlk(tun_mu); return tun ? &tun : nullptr; }()) (*p)->wake(); dead.join(); } }
+                    {
+                        std::lock_guard jlk(reader_join_mu);
+                        std::jthread dead;
+                        { std::lock_guard tlk(tun_mu); if (reader.joinable()) { reader.request_stop(); if (tun) tun->wake(); dead = std::move(reader); } }
+                        if (dead.joinable()) dead.join();
+                    }
                     lk.lock();
                     if (stopping.load(std::memory_order_acquire) || !tun || !tun->healthy()) return;
                     launch_reader_locked(self);

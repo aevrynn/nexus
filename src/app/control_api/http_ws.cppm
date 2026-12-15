@@ -467,7 +467,7 @@ export namespace control_api::http_detail {
         if (peers.empty()) return std::nullopt;
         std::chrono::milliseconds min_wait(50);
         for (auto const& p : peers) {
-            if (p.out_offset < p.out.size() || !p.in.empty()) return std::chrono::milliseconds(5);
+            if (p.out_offset < p.out.size()) return std::chrono::milliseconds(5);
             auto clamp_rem = [&](StreamClock::time_point t) {
                 auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(t - now);
                 min_wait = std::min(min_wait, std::max(rem, std::chrono::milliseconds(5)));

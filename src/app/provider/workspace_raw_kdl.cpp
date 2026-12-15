@@ -46,7 +46,9 @@ namespace provider::ws_detail {
             if (nm == "control") next.in_control = true;
             if (nm == "state") next.in_state = true;
             if (nm == "servers") next.in_servers = true;
-            if (nm == "endpoints" || nm == "endpoint") next.in_endpoints = true;
+            if (nm == "endpoints" || nm == "endpoint" || nm == "wireguard" || nm == "tailscale" ||
+                nm == "openvpn-client" || nm == "openvpn-server" || nm == "openconnect" ||
+                nm == "masque-client" || nm == "masque-server") next.in_endpoints = true;
 
             if (next.in_ruleset) {
                 if (nm == "path")

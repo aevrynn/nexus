@@ -64,11 +64,13 @@ namespace control_api {
         Fd fd = from_socket(raw);
         if (!fd.valid() || !configure_socket(to_socket(fd))) return std::unexpected("control http socket failed");
         SOCKET s = to_socket(fd);
-        char const one = 1;
-        (void)::setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, &one, sizeof(one));
+        DWORD const one = 1;
+        if (::setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<char const*>(&one), sizeof(one)) != 0)
+            return std::unexpected("control http SO_EXCLUSIVEADDRUSE failed");
         if (ipv6) {
-            char const v6only = 1;
-            (void)::setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only));
+            DWORD const v6only = 1;
+            if (::setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<char const*>(&v6only), sizeof(v6only)) != 0)
+                return std::unexpected("control http IPV6_V6ONLY failed");
             sockaddr_in6 addr{};
             addr.sin6_family = AF_INET6;
             addr.sin6_port = platform::host_to_net16(port);

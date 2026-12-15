@@ -315,32 +315,72 @@ export namespace cli::derp_detail {
         }
 
         std::string body = std::format("{{\"nodePublic\":\"nodekey:{}\"}}", hex_encode(key));
+        std::string host_hdr = (parsed->host.contains(':') && !parsed->host.starts_with('['))
+            ? std::format("[{}]:{}", parsed->host, parsed->port)
+            : std::format("{}:{}", parsed->host, parsed->port);
         std::string req = std::format(
-            "POST {} HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            parsed->target, parsed->host, parsed->port, body.size(), body);
+            "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            parsed->target, host_hdr, body.size(), body);
         if (!co_await tr.write_all({reinterpret_cast<std::uint8_t const*>(req.data()), req.size()}, deadline))
             co_return false;
 
         std::string resp;
         std::array<std::uint8_t, 2048> buf{};
-        while (resp.size() < 8192 && Clock::now() < deadline) {
+        bool truncated = false;
+        while (Clock::now() < deadline) {
             auto n = co_await tr.read_some(buf, deadline);
             if (n == 0) break;
-            auto take = std::min<std::size_t>(n, 8192 - resp.size());
-            resp.append(reinterpret_cast<char const*>(buf.data()), take);
+            if (resp.size() + n > 8192) { truncated = true; break; }
+            resp.append(reinterpret_cast<char const*>(buf.data()), n);
         }
+        if (truncated) co_return false;
         auto hdr = http::inspect_header(resp);
         if (hdr.status != http::HeaderStatus::complete) co_return false;
         if (!hdr.first.starts_with("HTTP/1.1 200") && !hdr.first.starts_with("HTTP/1.0 200")) co_return false;
-        auto reply_body = std::string_view(resp).substr(hdr.consumed);
-        while (!reply_body.empty() && (reply_body.front() == ' ' || reply_body.front() == '\r' || reply_body.front() == '\n'))
-            reply_body.remove_prefix(1);
-        if (!reply_body.empty() && reply_body.front() == '{') {
-            VerifyReplyWire wire{};
-            if (!glaze::read<glaze::opts{.error_on_unknown_keys = false}>(wire, reply_body)) {
-                if (wire.allow && !*wire.allow) co_return false;
-                if (wire.Allow && !*wire.Allow) co_return false;
+        bool is_chunked = false;
+        auto const hdr_block = std::string_view(resp).substr(0, hdr.consumed);
+        std::size_t hpos = hdr_block.find("\r\n");
+        while (hpos != std::string_view::npos && hpos + 2 < hdr_block.size()) {
+            auto next = hdr_block.find("\r\n", hpos + 2);
+            auto line = hdr_block.substr(hpos + 2, next == std::string_view::npos ? std::string_view::npos : next - (hpos + 2));
+            if (line.empty()) break;
+            if (auto colon = line.find(':'); colon != std::string_view::npos) {
+                auto k = lower_ascii(http::trim_header_ows(line.substr(0, colon)));
+                if (k == "transfer-encoding" && has_http_token_ci(line.substr(colon + 1), "chunked")) is_chunked = true;
             }
+            hpos = next;
+        }
+        std::string decoded_body;
+        std::string_view reply_body = std::string_view(resp).substr(hdr.consumed);
+        if (is_chunked) {
+            std::string_view rem = reply_body;
+            bool finished = false;
+            while (!rem.empty()) {
+                auto crlf = rem.find("\r\n");
+                if (crlf == std::string_view::npos) co_return false;
+                auto sz_tok = http::trim_header_ows(rem.substr(0, crlf));
+                if (auto semi = sz_tok.find(';'); semi != std::string_view::npos) sz_tok = http::trim_header_ows(sz_tok.substr(0, semi));
+                if (sz_tok.empty()) co_return false;
+                std::size_t chunk_len = 0;
+                auto [end, ec] = std::from_chars(sz_tok.data(), sz_tok.data() + sz_tok.size(), chunk_len, 16);
+                if (ec != std::errc{} || end != sz_tok.data() + sz_tok.size()) co_return false;
+                rem.remove_prefix(crlf + 2);
+                if (chunk_len == 0) { finished = true; break; }
+                if (rem.size() < chunk_len + 2 || rem[chunk_len] != '\r' || rem[chunk_len + 1] != '\n') co_return false;
+                decoded_body.append(rem.data(), chunk_len);
+                rem.remove_prefix(chunk_len + 2);
+            }
+            if (!finished) co_return false;
+            reply_body = decoded_body;
+        }
+        while (!reply_body.empty() && (reply_body.front() == ' ' || reply_body.front() == '\r' || reply_body.front() == '\n' || reply_body.front() == '\t'))
+            reply_body.remove_prefix(1);
+        if (!reply_body.empty()) {
+            VerifyReplyWire wire{};
+            if (glaze::read<glaze::opts{.error_on_unknown_keys = false}>(wire, reply_body)) co_return false;
+            if (wire.allow && !*wire.allow) co_return false;
+            if (wire.Allow && !*wire.Allow) co_return false;
+            if (!wire.allow && !wire.Allow) co_return false;
         }
         co_return true;
     }

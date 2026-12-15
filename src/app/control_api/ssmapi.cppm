@@ -83,6 +83,7 @@ export namespace control_api::ssmapi {
         mutable std::mutex mutex_;
         std::vector<UserRecord> users_;
         containers::FlatHashMap<std::string, std::size_t, containers::FlatStringHash, std::equal_to<>> index_;
+        std::atomic<std::uint64_t> revision_{0};
         auto find_mut(std::string_view name) noexcept -> UserRecord*;
         auto find_const(std::string_view name) const noexcept -> UserRecord const*;
     public:
@@ -101,6 +102,7 @@ export namespace control_api::ssmapi {
                             std::uint64_t up_packets = 0, std::uint64_t down_packets = 0) -> bool;
         auto set_sessions(std::string_view username, std::uint32_t tcp_sessions, std::uint32_t udp_sessions) -> bool;
         [[nodiscard]] auto within_quota(std::string_view username) const noexcept -> bool;
+        [[nodiscard]] auto revision() const noexcept -> std::uint64_t { return revision_.load(std::memory_order_acquire); }
         [[nodiscard]] auto render_users_json() const -> std::string;
         [[nodiscard]] auto render_user_json(std::string_view username) const -> std::optional<std::string>;
         [[nodiscard]] auto render_stats_json() const -> std::string;

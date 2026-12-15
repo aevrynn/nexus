@@ -95,6 +95,8 @@ namespace provider {
             if (p.wg_peers.size() > 1 || (!p.wg_peers.empty() && !p.wg_peers[0].allowed_ips.empty()))
                 return false;
         }
+        if (p.protocol == ProxyProtocol::ssh && !p.path.empty() && !p.path.contains("-----BEGIN "))
+            return false;
         return true;
     }
 
@@ -131,7 +133,6 @@ namespace provider {
         n.tls.reality_mldsa65_verify = p.reality_mldsa65_verify;
         if (p.ech_dns) n.tls.ech_mode = "dns";
         else if (!p.ech_config_pem.empty()) { n.tls.ech_mode = "config"; n.tls.ech_config = p.ech_config_pem; }
-        else if (!p.ech_config_file.empty()) { n.tls.ech_mode = "config"; n.tls.ech_config = p.ech_config_file; }
         n.tls.ech_query_server_name = p.ech_query_server_name;
         n.transport.type = p.transport;
         n.transport.host = p.host_header;

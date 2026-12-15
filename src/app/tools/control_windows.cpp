@@ -198,7 +198,7 @@ namespace cli {
             HANDLE pipe = INVALID_HANDLE_VALUE;
             for (int attempt = 0; attempt < 2; ++attempt) {
                 pipe = ::CreateFileW(wname.c_str(), GENERIC_READ | GENERIC_WRITE | READ_CONTROL, 0, nullptr, OPEN_EXISTING,
-                    SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
+                    FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
                 if (pipe != INVALID_HANDLE_VALUE) break;
                 if (::GetLastError() != ERROR_PIPE_BUSY || !::WaitNamedPipeW(wname.c_str(), 3000)) break;
             }
@@ -211,11 +211,25 @@ namespace cli {
             }
             DWORD mode = PIPE_READMODE_MESSAGE;
             (void)::SetNamedPipeHandleState(pipe, &mode, nullptr, nullptr);
+            HANDLE ev = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            if (!ev) return std::unexpected(std::pair{1, std::string("create control pipe event failed")});
+            struct EventGuard { HANDLE h; ~EventGuard() { if (h) ::CloseHandle(h); } } ev_guard{ev};
+            OVERLAPPED ov{};
+            ov.hEvent = ev;
             std::array<char, kAsyncPipeMaxReply> reply{};
             DWORD got = 0;
-            if (!::TransactNamedPipe(pipe, req.data(), static_cast<DWORD>(req.size()),
-                    reply.data(), static_cast<DWORD>(reply.size()), &got, nullptr)) {
-                return std::unexpected(std::pair{1, std::string("call control named pipe failed")});
+            BOOL ok = ::TransactNamedPipe(pipe, req.data(), static_cast<DWORD>(req.size()),
+                reply.data(), static_cast<DWORD>(reply.size()), &got, &ov);
+            if (!ok) {
+                if (::GetLastError() != ERROR_IO_PENDING)
+                    return std::unexpected(std::pair{1, std::string("call control named pipe failed")});
+                if (::WaitForSingleObject(ev, 3000) != WAIT_OBJECT_0) {
+                    (void)::CancelIoEx(pipe, &ov);
+                    (void)::GetOverlappedResult(pipe, &ov, &got, TRUE);
+                    return std::unexpected(std::pair{1, std::string("control named pipe timed out")});
+                }
+                if (!::GetOverlappedResult(pipe, &ov, &got, FALSE))
+                    return std::unexpected(std::pair{1, std::string("call control named pipe failed")});
             }
             std::string_view const wire(reply.data(), got);
             if (wire.starts_with("NEXUS/1 OK\n")) return std::string(wire.substr(11));

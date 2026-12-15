@@ -44,6 +44,7 @@ namespace control_api::ssmapi {
         std::lock_guard lock(other.mutex_);
         users_ = std::move(other.users_);
         index_ = std::move(other.index_);
+        revision_.store(other.revision_.load(std::memory_order_relaxed), std::memory_order_relaxed);
     }
 
     auto UserStore::operator=(UserStore&& other) noexcept -> UserStore& {
@@ -52,6 +53,7 @@ namespace control_api::ssmapi {
             for (auto& u : users_) cleanse_string(u.u_psk);
             users_ = std::move(other.users_);
             index_ = std::move(other.index_);
+            revision_.store(other.revision_.load(std::memory_order_relaxed), std::memory_order_relaxed);
         }
         return *this;
     }
@@ -82,6 +84,7 @@ namespace control_api::ssmapi {
             existing->u_psk = std::move(user.u_psk);
             existing->enabled = user.enabled;
             existing->byte_quota = user.byte_quota;
+            revision_.fetch_add(1, std::memory_order_release);
             return {};
         }
         auto idx = users_.size();
@@ -93,6 +96,7 @@ namespace control_api::ssmapi {
             users_.pop_back();
             throw;
         }
+        revision_.fetch_add(1, std::memory_order_release);
         return {};
     }
 
@@ -105,6 +109,7 @@ namespace control_api::ssmapi {
         if (auto* existing = find_mut(user.username)) {
             cleanse_string(existing->u_psk);
             *existing = std::move(user);
+            revision_.fetch_add(1, std::memory_order_release);
             return {};
         }
         auto idx = users_.size();
@@ -116,6 +121,7 @@ namespace control_api::ssmapi {
             users_.pop_back();
             throw;
         }
+        revision_.fetch_add(1, std::memory_order_release);
         return {};
     }
 
@@ -132,6 +138,7 @@ namespace control_api::ssmapi {
             index_.find(users_[idx].username)->second = idx;
         }
         users_.pop_back();
+        revision_.fetch_add(1, std::memory_order_release);
         return true;
     }
 
@@ -160,6 +167,8 @@ namespace control_api::ssmapi {
         sat_add(u->downlink_bytes, down_bytes);
         sat_add(u->uplink_packets, up_packets);
         sat_add(u->downlink_packets, down_packets);
+        if (up_bytes || down_bytes || up_packets || down_packets)
+            revision_.fetch_add(1, std::memory_order_release);
         return true;
     }
 
@@ -235,6 +244,8 @@ namespace control_api::ssmapi {
             u.uplink_packets = 0;
             u.downlink_packets = 0;
         }
+        if (up || down || up_pkts || down_pkts)
+            revision_.fetch_add(1, std::memory_order_release);
         return std::format(
             "{{\"userCount\":{},\"uplinkBytes\":{},\"downlinkBytes\":{},\"uplinkPackets\":{},\"downlinkPackets\":{},\"tcpSessions\":{},\"udpSessions\":{},\"users\":[{}]}}",
             users_.size(), up, down, up_pkts, down_pkts, tcp, udp, per_user);

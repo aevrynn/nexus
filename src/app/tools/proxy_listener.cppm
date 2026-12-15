@@ -156,15 +156,15 @@ export namespace cli::run_detail {
     }
 
     struct TcpGeneration {
-        std::unique_ptr<relay::SharedDnsGeneration> dns;
-        std::vector<Listener> listeners;
-        std::shared_ptr<relay::RouteSnapshots> routes;
-        std::unique_ptr<DnsMessageRuntime> messages;
+        std::unique_ptr<relay::SharedDnsGeneration> dns; std::vector<Listener> listeners;
+        std::shared_ptr<relay::RouteSnapshots> routes; std::unique_ptr<DnsMessageRuntime> messages;
+        TcpGeneration() = default; TcpGeneration(TcpGeneration&&) noexcept = default;
+        auto operator=(TcpGeneration&&) noexcept -> TcpGeneration& = default;
+        ~TcpGeneration() { for (auto& l : listeners) if (l.server) l.server->set_detour_target(nullptr); }
     };
 
     struct RetiredTcpGeneration {
-        std::unique_ptr<relay::SharedDnsGeneration> dns;
-        std::vector<Listener> listeners;
+        std::unique_ptr<relay::SharedDnsGeneration> dns; std::vector<Listener> listeners;
         std::unique_ptr<DnsMessageRuntime> messages;
         functional::move_only_function<bool(bool, std::unique_ptr<relay::SharedDnsGeneration>&, std::vector<Listener>&)> manage_udp;
         std::uint64_t vpn_dns_generation = 0;

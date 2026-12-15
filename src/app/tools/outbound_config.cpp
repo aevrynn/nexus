@@ -401,18 +401,18 @@ namespace cli {
 
     auto outbound_secrets_fingerprint(config::Config const& cfg) -> std::expected<std::string,std::string> {
         std::vector<std::string> paths;
-        auto add = [&](std::string_view p) { if (!p.empty()) paths.emplace_back(p); }; auto add_opt = [&](std::optional<std::string> const& p) { if (p && !p->empty()) paths.push_back(*p); };
+        auto add = [&](std::string_view p) { if (!p.empty()) paths.emplace_back(p); }; auto add_opt = [&](std::optional<std::string> const& p) { if (p && !p->empty()) paths.push_back(*p); }; auto add_fm = [&](auto const& fm) { if (fm) for (auto const& u : fm->udp) add(u.salamander.password_file); };
         if (cfg.certificate) add(cfg.certificate->ca_file);
-        for (auto const& n : cfg.vless_outbounds) { add(n.config.uuid_file); add(n.config.ca_file); add(n.config.effective_ech().config_file); }
+        for (auto const& n : cfg.vless_outbounds) { add(n.config.uuid_file); add(n.config.ca_file); add(n.config.effective_ech().config_file); add_fm(n.config.finalmask); if (n.config.xhttp && n.config.xhttp->download) add(n.config.xhttp->download->ca_file); }
         for (auto const& n : cfg.shadowsocks_outbounds) { add(n.config.key_file); for (auto const& id : n.config.identity_key_files) add(id); }
-        for (auto const& n : cfg.trojan_outbounds) { add(n.config.password_file); add(n.config.ca_file); add(n.config.ech.config_file); }
-        for (auto const& n : cfg.anytls_outbounds) { add(n.config.connection.password_file); add(n.config.connection.ca_file); add(n.config.connection.ech.config_file); }
+        for (auto const& n : cfg.trojan_outbounds) { add(n.config.password_file); add(n.config.ca_file); add(n.config.ech.config_file); add_fm(n.config.finalmask); }
+        for (auto const& n : cfg.anytls_outbounds) { add(n.config.connection.password_file); add(n.config.connection.ca_file); add(n.config.connection.ech.config_file); add_fm(n.config.connection.finalmask); }
         for (auto const& n : cfg.hysteria2_outbounds) { add(n.config.connection.password_file); add(n.config.connection.ca_file); add(n.config.connection.ech.config_file); add_opt(n.config.transport.salamander_password_file); }
         for (auto const& n : cfg.snell_outbounds) { add(n.config.psk_file); add_opt(n.config.user_file); }
         for (auto const& n : cfg.shadowtls_outbounds) { add(n.config.connection.password_file); add(n.config.connection.ca_file); }
-        for (auto const& n : cfg.tuic_outbounds) { add(n.config.uuid_file); add(n.config.password_file); add(n.config.ca_file); add(n.config.ech.config_file); }
+        for (auto const& n : cfg.tuic_outbounds) { add(n.config.uuid_file); add(n.config.password_file); add(n.config.ca_file); add(n.config.ech.config_file); add_fm(n.config.finalmask); }
         for (auto const& n : cfg.masque_outbounds) { add(n.config.bearer_file); add(n.config.ca_file); add(n.config.ech.config_file); }
-        for (auto const& n : cfg.ssh_outbounds) { add_opt(n.config.password_file); add_opt(n.config.private_key_file); }
+        for (auto const& n : cfg.ssh_outbounds) { add_opt(n.config.password_file); add_opt(n.config.private_key_file); add_opt(n.config.private_key_passphrase_file); }
         for (auto const& n : cfg.naive_outbounds) { add(n.config.password_file); add(n.config.ca_file); add(n.config.ech.config_file); }
         for (auto const& n : cfg.tcp_proxy_outbounds) { add(n.config.password_file); if (n.config.tls) { add(n.config.tls->ca_file); add(n.config.tls->ech.config_file); } }
         for (auto const& ep : cfg.endpoints) collect_endpoint_secret_paths(ep, paths);
@@ -422,20 +422,20 @@ namespace cli {
     auto system_endpoint_secrets_fingerprint(config::Config const& cfg, RuleFileInput* rule_input,
         std::optional<functional::function_ref<std::optional<std::string>(std::size_t)>> hosts_lookup) -> std::expected<std::string, std::string> {
         std::vector<std::string> paths; std::vector<std::pair<std::string, std::string>> hosts_hashes; bool uses_dns_view = false;
-        auto add = [&](std::string_view p) { if (!p.empty()) paths.emplace_back(p); }; auto add_opt = [&](std::optional<std::string> const& p) { if (p && !p->empty()) paths.push_back(*p); };
+        auto add = [&](std::string_view p) { if (!p.empty()) paths.emplace_back(p); }; auto add_opt = [&](std::optional<std::string> const& p) { if (p && !p->empty()) paths.push_back(*p); }; auto add_fm = [&](auto const& fm) { if (fm) for (auto const& u : fm->udp) add(u.salamander.password_file); };
         auto add_slot = [&](std::size_t idx, std::optional<std::size_t>& next_det, std::optional<std::size_t>& hop_boot) {
             std::size_t base = 2;
             auto try_list = [&](auto const& list, auto fn) -> bool { if (idx < base + list.size()) { next_det = fn(list[idx - base], hop_boot); return true; } base += list.size(); return false; };
-            if (try_list(cfg.vless_outbounds, [&](auto const& n, auto& hb) { add(n.config.uuid_file); add(n.config.ca_file); add(n.config.effective_ech().config_file); hb = n.config.bootstrap_index; return n.config.detour_index; }) ||
+            if (try_list(cfg.vless_outbounds, [&](auto const& n, auto& hb) { add(n.config.uuid_file); add(n.config.ca_file); add(n.config.effective_ech().config_file); add_fm(n.config.finalmask); if (n.config.xhttp && n.config.xhttp->download) add(n.config.xhttp->download->ca_file); hb = n.config.bootstrap_index; return n.config.detour_index; }) ||
                 try_list(cfg.shadowsocks_outbounds, [&](auto const& n, auto& hb) { add(n.config.key_file); for (auto const& id : n.config.identity_key_files) add(id); hb = n.config.bootstrap_index; return n.config.detour_index; }) ||
-                try_list(cfg.trojan_outbounds, [&](auto const& n, auto& hb) { add(n.config.password_file); add(n.config.ca_file); add(n.config.ech.config_file); hb = n.config.bootstrap_index; return n.config.detour_index; }) ||
-                try_list(cfg.anytls_outbounds, [&](auto const& n, auto& hb) { add(n.config.connection.password_file); add(n.config.connection.ca_file); add(n.config.connection.ech.config_file); hb = n.config.connection.bootstrap_index; return n.config.connection.detour_index; }) ||
+                try_list(cfg.trojan_outbounds, [&](auto const& n, auto& hb) { add(n.config.password_file); add(n.config.ca_file); add(n.config.ech.config_file); add_fm(n.config.finalmask); hb = n.config.bootstrap_index; return n.config.detour_index; }) ||
+                try_list(cfg.anytls_outbounds, [&](auto const& n, auto& hb) { add(n.config.connection.password_file); add(n.config.connection.ca_file); add(n.config.connection.ech.config_file); add_fm(n.config.connection.finalmask); hb = n.config.connection.bootstrap_index; return n.config.connection.detour_index; }) ||
                 try_list(cfg.hysteria2_outbounds, [&](auto const& n, auto& hb) { add(n.config.connection.password_file); add(n.config.connection.ca_file); add(n.config.connection.ech.config_file); add_opt(n.config.transport.salamander_password_file); hb = n.config.connection.bootstrap_index; return n.config.connection.detour_index; }) ||
                 try_list(cfg.snell_outbounds, [&](auto const& n, auto& hb) { add(n.config.psk_file); add_opt(n.config.user_file); hb = n.config.bootstrap_index; return n.config.detour_index; }) ||
                 try_list(cfg.shadowtls_outbounds, [&](auto const& n, auto& hb) { add(n.config.connection.password_file); add(n.config.connection.ca_file); hb = n.config.connection.bootstrap_index; return n.config.connection.detour_index; }) ||
-                try_list(cfg.tuic_outbounds, [&](auto const& n, auto& hb) { add(n.config.uuid_file); add(n.config.password_file); add(n.config.ca_file); add(n.config.ech.config_file); hb = n.config.bootstrap_index; return n.config.detour_index; }) ||
+                try_list(cfg.tuic_outbounds, [&](auto const& n, auto& hb) { add(n.config.uuid_file); add(n.config.password_file); add(n.config.ca_file); add(n.config.ech.config_file); add_fm(n.config.finalmask); hb = n.config.bootstrap_index; return n.config.detour_index; }) ||
                 try_list(cfg.masque_outbounds, [&](auto const& n, auto& hb) { add(n.config.bearer_file); add(n.config.ca_file); add(n.config.ech.config_file); hb = n.config.bootstrap_index; return n.config.detour_index; }) ||
-                try_list(cfg.ssh_outbounds, [&](auto const& n, auto& hb) { add_opt(n.config.password_file); add_opt(n.config.private_key_file); hb = n.config.bootstrap_index; return n.config.detour_index; }) ||
+                try_list(cfg.ssh_outbounds, [&](auto const& n, auto& hb) { add_opt(n.config.password_file); add_opt(n.config.private_key_file); add_opt(n.config.private_key_passphrase_file); hb = n.config.bootstrap_index; return n.config.detour_index; }) ||
                 try_list(cfg.naive_outbounds, [&](auto const& n, auto& hb) { add(n.config.password_file); add(n.config.ca_file); add(n.config.ech.config_file); hb = n.config.bootstrap_index; return n.config.detour_index; }) ||
                 try_list(cfg.tcp_proxy_outbounds, [&](auto const& n, auto& hb) { add(n.config.password_file); if (n.config.tls) { add(n.config.tls->ca_file); add(n.config.tls->ech.config_file); } hb = n.config.bootstrap_index; return n.config.detour_index; })) return;
             for (auto const& ep : cfg.endpoints) { if (!ep.is_routable()) continue; if (base == idx) { next_det = ep.detour_index(); hop_boot = ep.bootstrap_index(); collect_endpoint_secret_paths(ep, paths); return; } ++base; }

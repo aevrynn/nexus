@@ -10,7 +10,7 @@ export namespace control_api {
         std::string cache_path_;
         std::chrono::milliseconds cache_save_interval_{60000};
         std::chrono::steady_clock::time_point last_save_{};
-        std::size_t last_saved_hash_ = 0;
+        std::uint64_t last_saved_revision_ = 0;
         auto sync_stats() -> void;
         auto sync_directory_from_store() -> void;
     public:

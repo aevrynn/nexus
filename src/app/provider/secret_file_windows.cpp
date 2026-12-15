@@ -78,7 +78,8 @@ namespace provider {
         };
 
         auto valid_leaf(std::string_view n) noexcept -> bool {
-            return !n.empty() && n != "." && n != ".." && !n.contains('/') && !n.contains('\\') && !n.contains('\0');
+            return !n.empty() && n != "." && n != ".." && n != ".secrets.lock" &&
+                   !n.contains('/') && !n.contains('\\') && !n.contains(':') && !n.contains('\0');
         }
 
         auto to_wide(std::string_view s) -> std::wstring {
@@ -241,6 +242,8 @@ namespace provider {
                     ::SetSecurityInfo(cur.value, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
                                       nullptr, nullptr, dacl, nullptr) != ERROR_SUCCESS)
                     return std::unexpected("cannot apply owner-only DACL to secrets-dir: " + dir.string());
+            } else if (!is_private_owned(cur.value, sec.user_sid, nullptr, true)) {
+                return std::unexpected("unsafe secrets-dir DACL: " + dir.string());
             }
             return cur;
         }
@@ -427,13 +430,12 @@ namespace provider {
         if (!sec_r) return false;
         auto dh_r = open_safe_dir(dir, *sec_r, false);
         if (!dh_r) return false;
-        auto fw = to_wide(filename);
-        HANDLE raw_h = INVALID_HANDLE_VALUE;
+        auto lk = lock_secret_dir(dh_r->value, *sec_r);
+        if (!lk) return false;
+        auto fw = to_wide(filename); HANDLE raw_h = INVALID_HANDLE_VALUE;
         if (!NT_SUCCESS(nt_open_rel(dh_r->value, fw, FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
-                                    FILE_ATTRIBUTE_NORMAL, kShareAll, kFileOpen, kFileOpts, nullptr, raw_h)) ||
-            raw_h == INVALID_HANDLE_VALUE) return false;
-        WinHandle h(raw_h);
-        SecretFileIdentity actual{};
+                                    FILE_ATTRIBUTE_NORMAL, kShareAll, kFileOpen, kFileOpts, nullptr, raw_h)) || raw_h == INVALID_HANDLE_VALUE) return false;
+        WinHandle h(raw_h); SecretFileIdentity actual{};
         return is_private_owned(h.value, sec_r->user_sid, &actual) && actual == expected;
     }
 
@@ -443,34 +445,29 @@ namespace provider {
         if (rel_path.empty() || rel_path.is_absolute()) return std::unexpected("secret path must be relative to secrets-dir");
         auto sec_r = build_owner_security(); if (!sec_r) return std::unexpected(sec_r.error());
         auto cur_r = open_safe_dir(base_dir, *sec_r, false); if (!cur_r) return std::unexpected(cur_r.error());
+        auto lk = lock_secret_dir(cur_r->value, *sec_r); if (!lk) return std::unexpected(lk.error());
         WinHandle cur = std::move(*cur_r);
         std::vector<std::wstring> parts;
         for (auto const& comp : rel_path) {
             auto ws = comp.wstring();
             if (ws.empty() || ws == L".") continue;
-            if (ws == L".." || ws.find(L'\\') != std::wstring::npos || ws.find(L'/') != std::wstring::npos)
-                return std::unexpected("invalid relative secret path component");
+            if (ws == L".." || ws == L".secrets.lock" || ws.find(L'\\') != std::wstring::npos || ws.find(L'/') != std::wstring::npos || ws.find(L':') != std::wstring::npos) return std::unexpected("invalid relative secret path component");
             parts.push_back(std::move(ws));
         }
         if (parts.empty()) return std::unexpected("empty relative secret path");
         for (std::size_t i = 0; i + 1u < parts.size(); ++i) {
             HANDLE nh = INVALID_HANDLE_VALUE;
-            if (!NT_SUCCESS(nt_open_rel(cur.value, parts[i], FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
-                                        FILE_ATTRIBUTE_DIRECTORY, kShareAll, kFileOpen, kDirOpts, nullptr, nh)) || nh == INVALID_HANDLE_VALUE)
-                return std::unexpected("cannot open secret subdirectory safely");
+            if (!NT_SUCCESS(nt_open_rel(cur.value, parts[i], FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE, FILE_ATTRIBUTE_DIRECTORY, kShareAll, kFileOpen, kDirOpts, nullptr, nh)) || nh == INVALID_HANDLE_VALUE) return std::unexpected("cannot open secret subdirectory safely");
             WinHandle ng(nh);
             if (!is_private_owned(ng.value, sec_r->user_sid, nullptr, true)) return std::unexpected("unsafe secret subdirectory");
             cur = std::move(ng);
         }
         HANDLE raw_h = INVALID_HANDLE_VALUE;
-        if (!NT_SUCCESS(nt_open_rel(cur.value, parts.back(), GENERIC_READ | READ_CONTROL | SYNCHRONIZE,
-                                    FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, kFileOpen, kFileOpts, nullptr, raw_h)) || raw_h == INVALID_HANDLE_VALUE)
-            return std::unexpected("cannot open managed secret file safely");
+        if (!NT_SUCCESS(nt_open_rel(cur.value, parts.back(), GENERIC_READ | READ_CONTROL | SYNCHRONIZE, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, kFileOpen, kFileOpts, nullptr, raw_h)) || raw_h == INVALID_HANDLE_VALUE) return std::unexpected("cannot open managed secret file safely");
         WinHandle in(raw_h);
         if (!is_private_owned(in.value, sec_r->user_sid)) return std::unexpected("managed secret file is not an owned private regular file");
         LARGE_INTEGER sz{};
-        if (!::GetFileSizeEx(in.value, &sz) || sz.QuadPart < 0 || static_cast<std::uint64_t>(sz.QuadPart) > max_bytes)
-            return std::unexpected("managed secret file exceeds maximum size");
+        if (!::GetFileSizeEx(in.value, &sz) || sz.QuadPart < 0 || static_cast<std::uint64_t>(sz.QuadPart) > max_bytes) return std::unexpected("managed secret file exceeds maximum size");
         std::string data; data.reserve(static_cast<std::size_t>(sz.QuadPart));
         std::array<char, 8192> buf{};
         struct WipeBuf { std::array<char, 8192>& b; ~WipeBuf() { crypto::cleanse({reinterpret_cast<std::uint8_t*>(b.data()), b.size()}); } } wb{buf};
@@ -489,6 +486,7 @@ namespace provider {
         if (!valid_leaf(filename)) return false;
         auto sec_r = build_owner_security(); if (!sec_r) return false;
         auto dh_r = open_safe_dir(dir, *sec_r, false); if (!dh_r) return false;
+        auto lk = lock_secret_dir(dh_r->value, *sec_r); if (!lk) return false;
         auto fw = to_wide(filename); HANDLE raw_h = INVALID_HANDLE_VALUE;
         if (!NT_SUCCESS(nt_open_rel(dh_r->value, fw, DELETE | READ_CONTROL | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
                                     FILE_ATTRIBUTE_NORMAL, kShareAll, kFileOpen, kFileOpts, nullptr, raw_h)) || raw_h == INVALID_HANDLE_VALUE)

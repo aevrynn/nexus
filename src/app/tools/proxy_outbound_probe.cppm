@@ -83,13 +83,10 @@ export namespace cli::run_detail {
             std::string resolved = leaf_sv.empty() ? std::string(tag) : std::string(leaf_sv);
 
             auto probe_mode = relay::OutboundProbeMode::http;
-            auto cfg_mode = config::OutboundProbeMode::http;
             if (mode_arg.empty() || mode_arg == "http") {
                 probe_mode = relay::OutboundProbeMode::http;
-                cfg_mode = config::OutboundProbeMode::http;
             } else if (mode_arg == "h2-ping") {
                 probe_mode = relay::OutboundProbeMode::h2_ping;
-                cfg_mode = config::OutboundProbeMode::h2_ping;
             } else {
                 return std::unexpected("invalid-mode");
             }

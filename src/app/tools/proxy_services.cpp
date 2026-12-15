@@ -25,7 +25,7 @@ namespace cli {
                 if (std::isalnum(c) || c == '-' || c == '.' || c == '_') out.push_back(static_cast<char>(std::tolower(c)));
                 else out.push_back('_');
             }
-            return out.empty() ? std::string("default") : out;
+            return (out.empty() || out == "." || out == "..") ? std::string("default") : out;
         }
 
         auto cert_cache_dir_for(std::string_view endpoint_tag, std::string_view domain) -> std::string {

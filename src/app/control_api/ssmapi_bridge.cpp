@@ -69,7 +69,7 @@ namespace control_api {
     SsmApiBridge::SsmApiBridge(SsmApiBridge&& other) noexcept
         : store_(std::move(other.store_)), users_(std::move(other.users_)),
           cache_path_(std::move(other.cache_path_)), cache_save_interval_(other.cache_save_interval_),
-          last_save_(other.last_save_), last_saved_hash_(other.last_saved_hash_) {
+          last_save_(other.last_save_), last_saved_revision_(other.last_saved_revision_) {
         other.cache_path_.clear();
     }
     auto SsmApiBridge::operator=(SsmApiBridge&& other) noexcept -> SsmApiBridge& {
@@ -80,7 +80,7 @@ namespace control_api {
             cache_path_ = std::move(other.cache_path_);
             cache_save_interval_ = other.cache_save_interval_;
             last_save_ = other.last_save_;
-            last_saved_hash_ = other.last_saved_hash_;
+            last_saved_revision_ = other.last_saved_revision_;
             other.cache_path_.clear();
         }
         return *this;
@@ -95,7 +95,7 @@ namespace control_api {
         auto loaded = store_.load_from_file(cache_path_);
         if (!loaded) return std::unexpected(std::move(loaded.error()));
         sync_directory_from_store();
-        last_saved_hash_ = std::hash<std::string>{}(store_.render_stats_json());
+        last_saved_revision_ = store_.revision();
         return {};
     }
 
@@ -111,9 +111,9 @@ namespace control_api {
         last_save_ = now;
         try {
             sync_stats();
-            auto sig = std::hash<std::string>{}(store_.render_stats_json());
-            if (sig != last_saved_hash_) {
-                if (store_.save_to_file(cache_path_)) last_saved_hash_ = sig;
+            auto const rev = store_.revision();
+            if (rev != last_saved_revision_) {
+                if (store_.save_to_file(cache_path_)) last_saved_revision_ = rev;
             }
         } catch (...) {}
     }
@@ -122,9 +122,9 @@ namespace control_api {
         if (cache_path_.empty()) return;
         try {
             sync_stats();
-            auto sig = std::hash<std::string>{}(store_.render_stats_json());
-            if (sig != last_saved_hash_) {
-                if (store_.save_to_file(cache_path_)) last_saved_hash_ = sig;
+            auto const rev = store_.revision();
+            if (rev != last_saved_revision_) {
+                if (store_.save_to_file(cache_path_)) last_saved_revision_ = rev;
             }
         } catch (...) {}
     }

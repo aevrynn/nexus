@@ -2,6 +2,7 @@ import std;
 import cli.proxy_providers;
 import cli.route_files;
 import config;
+import rulefile;
 
 namespace {
     constexpr std::string_view usage =
@@ -66,11 +67,10 @@ auto nexus_provider(int argc, char** argv) -> int {
     if (!expanded) { std::cerr << "provider: " << expanded.error() << '\n'; return 1; }
     print_summaries(mgr.summaries());
     if (!out_path.empty()) {
-        std::ofstream out(out_path, std::ios::out | std::ios::trunc);
-        if (!out) { std::cerr << "provider: cannot write " << out_path << '\n'; return 1; }
-        out << *expanded;
-        out.close();
-        if (!out) { std::cerr << "provider: write failed\n"; return 1; }
+        if (auto wr = rulefile::replace_file(out_path, *expanded); !wr) {
+            std::cerr << "provider: cannot write " << out_path << ": " << wr.error() << '\n';
+            return 1;
+        }
     }
     return 0;
 }
