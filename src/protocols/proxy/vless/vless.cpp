@@ -174,11 +174,11 @@ namespace vless {
         return {HeaderStatus::accepted,19+length,user};
     }
     auto parse_response(std::span<std::uint8_t const> input) -> ResponseResult {
-        if (input.empty()) return {};
-        if (input[0]!=0) return {HeaderStatus::unsupported};
         if (input.size()<2) return {};
-        if (input[1]!=0) return {HeaderStatus::unsupported};
-        return {HeaderStatus::accepted,2};
+        if (input[0]!=0) return {HeaderStatus::unsupported};
+        auto const total = std::size_t{2} + input[1];
+        if (input.size()<total) return {};
+        return {HeaderStatus::accepted,total};
     }
     auto encode_response() noexcept -> std::array<std::uint8_t,2> { return {0,0}; }
     namespace {

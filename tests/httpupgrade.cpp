@@ -43,7 +43,7 @@ auto main() -> int {
     auto wrong_host=request(); wrong_host.replace(wrong_host.find("cover.example"),13,"wrong.example");
     if (h::parse_request(wrong_host,*server).status!=h::Status::host) return 8;
     auto list=request(); list.replace(list.find("Connection: Upgrade"),19,"Connection: keep-alive, Upgrade");
-    if (h::parse_request(list,*server).status!=h::Status::upgrade) return 9;
+    if (h::parse_request(list,*server).status!=h::Status::accepted) return 9;
     auto good=request("GET","/tunnel?query=ignored","User-Agent: client\r\nSec-WebSocket-Key: abc\r\nSec-WebSocket-Version: 13\r\nX-Unknown: one\r\nX-Unknown: two\r\nContent-Length: 0\r\n");
     if (h::parse_request(good,*server).status!=h::Status::accepted) return 10;
     auto decoded=h::Profile::server("cover.example","/tunnel/a b?c");

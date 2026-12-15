@@ -274,7 +274,7 @@ namespace relay::mux_pool_detail {
         std::stop_source stop_;
         std::shared_ptr<CarrierT> carrier_;
         StreamT stream_;
-        pro::proxy<TunnelFacade> fallback_;
+        mutable pro::proxy<TunnelFacade> fallback_;
         bool ready_ = false, resp_checked_ = false;
         std::vector<std::uint8_t> resp_accum_, early_rx_;
         std::size_t early_pos_ = 0;
@@ -324,21 +324,27 @@ namespace relay::mux_pool_detail {
         auto connect_domain(std::string_view domain, std::uint16_t port, Clock::time_point dl) -> capy::task<TunnelConnectResult> {
             return open_stream(false, false, make_proxy_addr(io::endpoint(io::ipv4_address{}, port), domain), dl);
         }
+        auto ensure_fallback() const noexcept -> bool {
+            if (fallback_) return true;
+            if (!worker_ || worker_->stopped) return false;
+            try {
+                fallback_ = worker_->detour
+                    ? profile_.inner->through(session_, context_, *worker_->detour, relay_local_)
+                    : profile_.inner->create(session_, context_, relay_local_,
+                        worker_->direct ? worker_->env.direct_options : nullptr);
+            } catch (...) { return false; }
+            return static_cast<bool>(fallback_);
+        }
         auto packet_transport() const noexcept -> net::PacketTransport {
             if (profile_.cfg.only_tcp) {
-                if (fallback_) return fallback_->packet_transport();
-                return {net::PacketTransportKind::framed, {net::AddressWire::uot, false, false}, true};
+                if (ensure_fallback()) return fallback_->packet_transport();
+                return {};
             }
             return {net::PacketTransportKind::framed, {net::AddressWire::socks, false, false}, false};
         }
         auto connect_packets(net::ProxyAddress const& peer, Clock::time_point dl) -> capy::task<TunnelConnectResult> {
             if (profile_.cfg.only_tcp) {
-                if (!worker_ || worker_->stopped) co_return TunnelConnectResult::failed;
-                fallback_ = worker_->detour
-                    ? profile_.inner->through(session_, context_, *worker_->detour, relay_local_)
-                    : profile_.inner->create(session_, context_, relay_local_,
-                        worker_->direct ? worker_->env.direct_options : nullptr);
-                if (!fallback_) co_return TunnelConnectResult::failed;
+                if (!ensure_fallback()) co_return TunnelConnectResult::failed;
                 co_return co_await fallback_->connect_packets(peer, dl);
             }
             co_return co_await open_stream(true, true, mux::sing::magic_proxy_address(), dl);

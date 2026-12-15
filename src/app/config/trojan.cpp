@@ -89,15 +89,11 @@ namespace config {
                 auto port=value ? integer(*value) : std::nullopt;
                 if (listen || child.tag || !child.arguments.empty() || !child.children.empty() || child.properties.size()!=2 ||
                     !host || !port || !*port || *port>65535) return error("invalid "+label+" listen endpoint");
-                if (mode==Inbound::hysteria2) {
-                    if (auto address=dns_ipv4(*host)) std::ranges::copy(*address,listen_address.begin());
-                    else if (auto address=dns_ipv6(*host)) { listen_address=*address;result.listen_ipv6=true; }
-                    else return error("Hysteria2 listen host must be a numeric IP without a zone");
-                    listen_host=*host;
-                } else {
-                    if (*host!="127.0.0.1" && *host!="::1") return error("invalid "+label+" listen endpoint");
-                    result.listen_ipv6=*host=="::1";
-                }
+                if (auto address=dns_ipv4(*host)) std::ranges::copy(*address,listen_address.begin());
+                else if (auto address=dns_ipv6(*host)) { listen_address=*address;result.listen_ipv6=true; }
+                else return error(label+" listen host must be a numeric IP without a zone");
+                listen_host=*host;
+                if (mode!=Inbound::hysteria2) { result.listen_host=listen_host; result.listen_address=listen_address; }
                 result.port=static_cast<std::uint16_t>(*port);listen=true;
             } else if (child.name=="authentication") {
                 if (auth || child.tag || !child.arguments.empty() || !child.properties.empty()) return error("invalid "+label+" authentication");

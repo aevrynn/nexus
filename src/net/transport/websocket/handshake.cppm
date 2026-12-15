@@ -63,7 +63,8 @@ export namespace websocket {
                 } else if (!client && !early_header_name.empty() && equal_ci(name,early_header_name)) {
                     if (early_val) return {};
                     early_val=value;
-                } else if (client && name.size()>=14 && equal_ci(name.substr(0,14),"sec-websocket-")) {
+                } else if (client && name.size()>=14 && equal_ci(name.substr(0,14),"sec-websocket-") &&
+                           !equal_ci(name,"sec-websocket-protocol") && !equal_ci(name,"sec-websocket-extensions")) {
                     return {};
                 }
             }

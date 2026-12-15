@@ -36,13 +36,16 @@ export namespace shadowsocks::detail {
         if (!request) co_return std::unexpected(StartError::invalid_input);
         if (std::chrono::steady_clock::now()>=deadline) co_return std::unexpected(StartError::timeout);
         struct Guard { Socket& socket; bool done=false; ~Guard() { if (!done) socket.cancel(); } } guard{socket};
-        auto operation=socket.write_some(capy::const_buffer(request->wire.data(),request->wire.size()));
-        auto [error,n]=co_await corosio::timeout(std::move(operation),deadline);
-        if (capy::is_timeout(error) || (!error && std::chrono::steady_clock::now()>=deadline)) {
-            co_return std::unexpected(StartError::timeout);
+        std::size_t written = 0;
+        while (written < request->wire.size()) {
+            if (std::chrono::steady_clock::now()>=deadline) co_return std::unexpected(StartError::timeout);
+            auto operation=socket.write_some(capy::const_buffer(request->wire.data()+written,request->wire.size()-written));
+            auto [error,n]=co_await corosio::timeout(std::move(operation),deadline);
+            if (capy::is_timeout(error) || (!error && std::chrono::steady_clock::now()>=deadline))
+                co_return std::unexpected(StartError::timeout);
+            if (error || !n || n>request->wire.size()-written) co_return std::unexpected(StartError::transport);
+            written += n;
         }
-        if (error) co_return std::unexpected(StartError::transport);
-        if (n!=request->wire.size()) co_return std::unexpected(StartError::partial_write);
         guard.done=true;
         co_return StartedRequest{std::vector<std::uint8_t>(salt_span.begin(),salt_span.end()),std::move(request->cipher)};
     }
@@ -116,18 +119,24 @@ export namespace shadowsocks::detail {
         bool const bounded = deadline != std::chrono::steady_clock::time_point::max();
         if (bounded && std::chrono::steady_clock::now()>=deadline) co_return std::unexpected(ReceiveError::timeout);
         std::array<std::uint8_t, 4096> initial_buf;
-        std::error_code error;
+        auto const min_prefix = psk.size() * 2 + 27;
         std::size_t n = 0;
-        if (bounded) {
-            auto operation=socket.read_some(capy::mutable_buffer(initial_buf.data(),initial_buf.size()));
-            std::tie(error,n)=co_await corosio::timeout(std::move(operation),deadline);
-            if (capy::is_timeout(error) || (!error && std::chrono::steady_clock::now()>=deadline))
-                co_return std::unexpected(ReceiveError::timeout);
-        } else {
-            std::tie(error,n)=co_await socket.read_some(capy::mutable_buffer(initial_buf.data(),initial_buf.size()));
+        while (n < min_prefix) {
+            if (bounded && std::chrono::steady_clock::now()>=deadline) co_return std::unexpected(ReceiveError::timeout);
+            std::error_code error;
+            std::size_t got = 0;
+            if (bounded) {
+                auto operation=socket.read_some(capy::mutable_buffer(initial_buf.data()+n,initial_buf.size()-n));
+                std::tie(error,got)=co_await corosio::timeout(std::move(operation),deadline);
+                if (capy::is_timeout(error) || (!error && std::chrono::steady_clock::now()>=deadline))
+                    co_return std::unexpected(ReceiveError::timeout);
+            } else {
+                std::tie(error,got)=co_await socket.read_some(capy::mutable_buffer(initial_buf.data()+n,initial_buf.size()-n));
+            }
+            if (capy::is_eof(error) || (!error && !got)) co_return std::unexpected(ReceiveError::truncated);
+            if (error || got>initial_buf.size()-n) co_return std::unexpected(ReceiveError::transport);
+            n += got;
         }
-        if (capy::is_eof(error) || (!error && !n)) co_return std::unexpected(ReceiveError::truncated);
-        if (error || n>initial_buf.size()) co_return std::unexpected(ReceiveError::transport);
         auto wall=platform::calibrated_wall_seconds();
         if (wall<0) co_return std::unexpected(ReceiveError::invalid_input);
         auto prefix=decode_response_prefix(psk,request_salt,std::span<std::uint8_t const>(initial_buf.data(),n),static_cast<std::uint64_t>(wall),method);

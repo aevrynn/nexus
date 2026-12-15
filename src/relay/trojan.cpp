@@ -120,10 +120,13 @@ namespace relay {
                 return start(corosio::endpoint(corosio::ipv4_address{},port),false,deadline,domain);
             }
             auto packet_transport() const noexcept -> net::PacketTransport { return {net::PacketTransportKind::framed,trojan::datagram_framing,false}; }
+            auto connect_packets(net::ProxyAddress const& peer,Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
+                return start({},true,deadline,{},&peer);
+            }
             auto connect_packets(Clock::time_point deadline) -> capy::task<TunnelConnectResult> { return start({},true,deadline); }
         private:
             auto start(corosio::endpoint endpoint,bool packets,Clock::time_point deadline,
-                       std::string_view domain={}) -> capy::task<TunnelConnectResult> {
+                       std::string_view domain={},net::ProxyAddress const* packet_peer=nullptr) -> capy::task<TunnelConnectResult> {
                 if (ready_ || client_ || stop_.stop_requested() || session_.closed) co_return TunnelConnectResult::failed;
                 struct Guard { Tunnel& owner; bool done=false; ~Guard() { if (!done) owner.cancel(); } } guard{*this};
                 auto ech=co_await profile_.ech.resolve(session_,context_,ech_dns_,profile_.bootstrap,profile_.port,deadline,quic_ech::Transport::tcp);
@@ -138,8 +141,16 @@ namespace relay {
                 trojan::Request request;
                 request.command=packets ? trojan::Command::udp : trojan::Command::tcp;
                 auto& address=request.destination;
-                if (packets) { address.family=trojan::Family::ipv4; address.length=4; }
-                else {
+                if (packets) {
+                    if (packet_peer && packet_peer->port != 0 && packet_peer->length > 0 && packet_peer->length <= address.bytes.size()) {
+                        address.family = packet_peer->family == net::ProxyAddressFamily::ipv4 ? trojan::Family::ipv4
+                            : packet_peer->family == net::ProxyAddressFamily::ipv6 ? trojan::Family::ipv6
+                            : trojan::Family::domain;
+                        address.length = packet_peer->length;
+                        address.port = packet_peer->port;
+                        std::copy_n(packet_peer->bytes.begin(), packet_peer->length, address.bytes.begin());
+                    } else { address.family=trojan::Family::ipv4; address.length=4; }
+                } else {
                     address.port=endpoint.port();
                     if (!domain.empty()) {
                         if (domain.size() > address.bytes.size()) co_return TunnelConnectResult::failed;

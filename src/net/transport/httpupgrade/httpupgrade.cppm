@@ -169,7 +169,18 @@ export namespace httpupgrade {
                     if (request && !host.empty() && value!=host) return Status::host;
                     host_seen=true;
                 } else if (equal_ci(name,"connection")) {
-                    if (connection || !equal_ci(value,"upgrade")) return Status::upgrade;
+                    bool has_upgrade = false;
+                    std::string_view rem = value;
+                    while (!rem.empty()) {
+                        auto comma = rem.find(',');
+                        auto tok = comma == rem.npos ? rem : rem.substr(0, comma);
+                        while (!tok.empty() && (tok.front() == ' ' || tok.front() == '\t')) tok.remove_prefix(1);
+                        while (!tok.empty() && (tok.back() == ' ' || tok.back() == '\t')) tok.remove_suffix(1);
+                        if (equal_ci(tok, "upgrade")) { has_upgrade = true; break; }
+                        if (comma == rem.npos) break;
+                        rem.remove_prefix(comma + 1);
+                    }
+                    if (connection || !has_upgrade) return Status::upgrade;
                     connection=true;
                 } else if (equal_ci(name,"upgrade")) {
                     if (upgrade || !equal_ci(value,"websocket")) return Status::upgrade;

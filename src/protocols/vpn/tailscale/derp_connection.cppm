@@ -81,7 +81,18 @@ export namespace tailscale::derp {
                     if (item.status != http::HeaderFieldStatus::field) co_return false;
                     auto name = lower(item.field.name), value = lower(item.field.value);
                     if (name == "connection") {
-                        if (connection_seen || value != "upgrade") co_return false;
+                        bool has_upgrade = false;
+                        std::string_view rem = value;
+                        while (!rem.empty()) {
+                            auto comma = rem.find(',');
+                            auto tok = comma == rem.npos ? rem : rem.substr(0, comma);
+                            while (!tok.empty() && (tok.front() == ' ' || tok.front() == '\t')) tok.remove_prefix(1);
+                            while (!tok.empty() && (tok.back() == ' ' || tok.back() == '\t')) tok.remove_suffix(1);
+                            if (tok == "upgrade") { has_upgrade = true; break; }
+                            if (comma == rem.npos) break;
+                            rem.remove_prefix(comma + 1);
+                        }
+                        if (connection_seen || !has_upgrade) co_return false;
                         connection_seen = true;
                     } else if (name == "upgrade") {
                         if (upgrade_seen || value != "derp") co_return false;

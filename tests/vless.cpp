@@ -37,7 +37,8 @@ int main() {
     auto invalid=expected; invalid[19]=invalid[20]=0;
     if (v::parse_tcp_request(invalid).status!=v::HeaderStatus::malformed) return 12;
     if (v::parse_response(Bytes{}).status!=v::HeaderStatus::incomplete || v::parse_response(Bytes{0}).status!=v::HeaderStatus::incomplete ||
-        v::parse_response(Bytes{1,0}).status!=v::HeaderStatus::unsupported || v::parse_response(Bytes{0,1}).status!=v::HeaderStatus::unsupported ||
+        v::parse_response(Bytes{1,0}).status!=v::HeaderStatus::unsupported || v::parse_response(Bytes{0,1}).status!=v::HeaderStatus::incomplete ||
+        v::parse_response(Bytes{0,1,0xaa}).status!=v::HeaderStatus::accepted || v::parse_response(Bytes{0,1,0xaa}).consumed!=3 ||
         v::parse_response(Bytes{0,0,'x'}).consumed!=2 || v::encode_response()!=std::array<std::uint8_t,2>{0,0}) return 13;
     std::array<v::UserId,2> users{*user,v::UserId{}};
     users[1].fill(0xa5);

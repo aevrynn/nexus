@@ -73,11 +73,13 @@ namespace relay {
                 // The relay validates the real reply source on its own socket or stream.
                 if (alias) return to_status(reply_cache->send(target,mark,client,data,now));
 #endif
-                auto expected=net::stream_datagrams::peer_address(target);
-                if(source.family!=expected.family || source.port!=expected.port || source.length!=expected.length ||
-                    !std::ranges::equal(std::span(source.bytes).first(source.length),std::span(expected.bytes).first(expected.length)))
-                    return Status::failed;
-                return to_status(reply_cache->send(target,mark,client,data,now));
+                if ((source.family==net::ProxyAddressFamily::ipv4 && source.length==4) ||
+                    (source.family==net::ProxyAddressFamily::ipv6 && source.length==16)) {
+                    net::UdpEndpoint src_ep{source.family==net::ProxyAddressFamily::ipv4 ? std::uint8_t{4} : std::uint8_t{6}, {}, source.port};
+                    std::copy_n(source.bytes.begin(), source.length, src_ep.address.begin());
+                    return to_status(reply_cache->send(src_ep,mark,client,data,now));
+                }
+                return Status::failed;
             }
         };
         struct Resolve {
