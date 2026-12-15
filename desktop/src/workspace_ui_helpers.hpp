@@ -157,9 +157,9 @@ namespace desktop_ui_helpers {
             net[i * 2 + 1] = static_cast<std::uint8_t>(full[i] & 0xffu);
         }
         bool const is_ula = (prefix >= 7 && (net[0] & 0xfe) == 0xfc);
-        bool const is_rfc6666 = (prefix >= 64 && net[0] == 0x01 && net[1] == 0 && net[2] == 0 && net[3] == 0 &&
-                                 net[4] == 0 && net[5] == 0 && net[6] == 0 && net[7] == 0);
-        if (!is_ula && !is_rfc6666) return false;
+        bool const is_rfc5180 = (prefix >= 48 && net[0] == 0x20 && net[1] == 0x01 && net[2] == 0 && net[3] == 2 && net[4] == 0 && net[5] == 0);
+        bool const is_rfc6666 = (prefix >= 64 && net[0] == 0x01 && net[1] == 0 && net[2] == 0 && net[3] == 0 && net[4] == 0 && net[5] == 0 && net[6] == 0 && net[7] == 0);
+        if (!is_ula && !is_rfc5180 && !is_rfc6666) return false;
         for (unsigned bit = prefix; bit < 128; ++bit) {
             if (net[bit / 8] & (0x80u >> (bit % 8))) return false;
         }

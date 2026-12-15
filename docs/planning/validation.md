@@ -14,7 +14,7 @@
 
 ## 2. DNS 与持久状态验证
 
-- **可控测试优先**：使用可编程假上游、虚拟时钟与可注入故障的存储适配器验证 TTL、负缓存、并发请求合并（singleflight）与双栈并发 `A`/`AAAA`、EDNS0 标准选项白名单（`COOKIE`/`PADDING`/`EDE`/`DO=1`）、FakeIP 无 IPv6 池时的合成 `AAAA` `NOERROR/NODATA`、带作用域链路本地 IPv6 hosts 跳过、乐观刷新、视图隔离与清空屏障；再在隔离 netns / 临时目录验证真实 `local` / DoT / DoH / DoQ / DoH3 / `resolved` / `dhcp` / `mdns`。
+- **可控测试优先**：使用可编程假上游、虚拟时钟与可注入故障的存储适配器验证 TTL、负缓存、并发请求合并（singleflight）与双栈并发 `A`/`AAAA`、RFC 6891 EDNS0 响应兼容、FakeIP 无 IPv6 池时的合成 `AAAA` `NOERROR/NODATA`、带作用域链路本地 IPv6 hosts 跳过、乐观刷新、视图隔离与清空屏障；再在隔离 netns / 临时目录验证真实 `local` / DoT / DoH / DoQ / DoH3 / `resolved` / `dhcp` / `mdns`。
 - **原子落盘与崩溃恢复**：FakeIP WAL、DNS 缓存快照、规则集缓存与策略组状态均验证断电/写失败回滚、旧版兼容迁移与损坏文件降级恢复，确保故障时不破坏上次已提交状态。
 
 ---

@@ -144,7 +144,7 @@ namespace desktop::ws_codec {
             }
             d.simple.fake_ip_enabled = json_get_bool(so, "fake_ip_enabled", false);
             d.simple.fake_ip_v4_pool = json_get_string(so, "fake_ip_v4_pool", "198.18.0.0/16");
-            d.simple.fake_ip_v6_pool = json_get_string(so, "fake_ip_v6_pool", "fc00::/18");
+            d.simple.fake_ip_v6_pool = json_get_string(so, "fake_ip_v6_pool", "2001:2::/48");
             d.simple.block_aaaa = json_get_bool(so, "block_aaaa", false);
             d.simple.block_svcb_https = json_get_bool(so, "block_svcb_https", false);
             d.simple.serve_stale_seconds = json_get_i64(so, "serve_stale_seconds", 0);

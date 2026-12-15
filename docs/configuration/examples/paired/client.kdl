@@ -18,7 +18,7 @@ dns {
     }
     default "normal"
     final "normal"
-    fake-ip server="normal" ipv4-pool="198.18.0.0/16" ipv6-pool="fc00::/18" ttl-seconds=60
+    fake-ip server="normal" ipv4-pool="198.18.0.0/16" ipv6-pool="2001:2::/48" ttl-seconds=60
     listen host="127.0.0.1" port=1053
 }
 

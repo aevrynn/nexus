@@ -32,7 +32,7 @@ dns {
 
 - `final` 可省略（默认首个服务器）；`udp`/`tcp` 默认端口 53，UDP 截断自动回退 TCP。
 - 域名型上游须通过 `domain-resolver` 指定显式引导服务器，启动前检查缺失引用与循环依赖；数值地址不得声明 `domain-resolver`。
-- `strategy` 支持 `prefer_ipv4`、`prefer_ipv6`、`ipv4_only` 与 `ipv6_only`（双栈查询并发执行）；`disable-cache #true` 可禁用显式上游缓存；`edns #true` 启用 1232B EDNS(0)（响应校验放行常见标准服务端选项 `COOKIE=10`/`PADDING=12`/`EDE=15` 与 `DO=1`，`hosts`/`mdns`/本地 `tailscale` 自动回显最小 OPT 记录）。
+- `strategy` 支持 `prefer_ipv4`、`prefer_ipv6`、`ipv4_only` 与 `ipv6_only`（双栈查询并发执行）；`disable-cache #true` 可禁用显式上游缓存；`edns #true` 启用 1232B EDNS(0)（按 RFC 6891 §7 兼容服务端常见标准选项与 `DO=1`，`hosts`/`mdns`/本地 `tailscale` 自动回显最小 OPT 记录）。
 
 ## 3. 成对 Client / Server 示例
 

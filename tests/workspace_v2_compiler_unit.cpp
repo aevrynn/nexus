@@ -195,11 +195,11 @@ namespace {
         check(!ob_a.empty() && ob_a == ob_b, "outbounds {} block is BYTE-IDENTICAL across routing scheme switches");
         check(!hc_a.empty() && hc_a == hc_b, "http-clients {} block is BYTE-IDENTICAL across scheme switches (even when scheme B has 0 rule-sets)");
 
-        // 4. Smart KDL features: display-name, selected, probe-concurrency 8, idle-timeout-ms 300000, route-mode global, inbounds[], DNS detour + >240 DNS rules!
+        // 4. Smart KDL features: display-name, selected, probe-concurrency 8, idle-timeout-ms 1800000, route-mode global, inbounds[], DNS detour + >240 DNS rules!
         check(res_a.kdl.contains("display-name \"Node A\""), "display-name emitted on outbound");
         check(res_a.kdl.contains("selected \"ob_a\""), "selected emitted on selector group");
-        check(res_a.kdl.contains("probe-concurrency 8") && res_a.kdl.contains("idle-timeout-ms 300000"),
-              "probe-concurrency 8 and idle-timeout-ms 300000 emitted on url-test group");
+        check(res_a.kdl.contains("probe-concurrency 8") && res_a.kdl.contains("idle-timeout-ms 1800000"),
+              "probe-concurrency 8 and idle-timeout-ms 1800000 emitted on url-test group");
         check(res_a.kdl.contains("- \"route-mode\" \"global\" to=\"grp_auto\""),
               "route-mode global wired to active scheme's default_target (grp_auto)");
         check(res_b.kdl.contains("- \"route-mode\" \"global\" to=\"proxy\""),

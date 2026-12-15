@@ -263,7 +263,7 @@ export namespace provider {
         std::vector<std::string> members, use_providers;
         std::string selected;
         std::string probe_url = "https://www.gstatic.com/generate_204";
-        std::uint32_t interval_ms = 300000;
+        std::uint32_t interval_ms = 180000;
         std::uint32_t timeout_ms = 5000;
         std::uint32_t tolerance_ms = 50;
         bool interrupt_exist_connections = false;

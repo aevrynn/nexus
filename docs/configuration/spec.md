@@ -208,8 +208,8 @@
 ### 核心配置项与规则动作
 
 - **默认、视图与监听**：`default "<server>"`（拨号默认解析器）、`final "<server>"`（规则兜底）、`view "<name>" final="<server>" { ... }`、`listen host="127.0.0.1" port=5353`。
-- **FakeIP（`dns-fakeip`）**：`fake-ip server="<upstream-server>" ipv4-pool="198.18.0.0/16" ipv6-pool="fc00::/18" ttl-seconds=60`（`server` 引用 `dns.servers` 中已声明的真实上游服务器，须配合 `listen` 启用；IPv4 前缀须在 `/16../30`，IPv6 须为 ULA `fc00::/7` 或 RFC 6666 `100::/64` 且前缀不长于 `/96`；接受 `AD`/`CD` 标志、下划线标签、`DO=1` 与入站 EDNS0 选项；省略 `ipv6-pool` 时对 `AAAA` 查询直接返回合成 `NOERROR/NODATA` 以防双栈客户端泄露或超时）。
-- **策略与缓存**：`strategy "prefer_ipv4"|"prefer_ipv6"|"ipv4_only"|"ipv6_only"`（双栈 `CoalescedDualResolver` 通过 `capy::when_all` 并发查询 `A`/`AAAA`，内部默认超时 `10s`）、`optimistic-cache-seconds`（`1..2592000` / 最长 30 天）、`disable-cache #bool`、`edns #bool`（允许常见标准服务端 EDNS0 选项 `COOKIE=10`/`PADDING=12`/`EDE=15` 与 `DO=1` 并拒绝未知选项及错配 ECS；`hosts`/`mdns`/本地 `tailscale` 回显最小 OPT 记录；`hosts` 跳过合法带作用域的链路本地 IPv6 如 `fe80::1%lo0`；DoH 校验自动剥离 `Content-Type` 附加参数）、`cache-flush-interval-ms`（`1000..3600000`）、`reverse-mapping #bool`。（`independent-cache` 已彻底移除。）
+- **FakeIP（`dns-fakeip`）**：`fake-ip server="<upstream-server>" ipv4-pool="198.18.0.0/16" ipv6-pool="2001:2::/48" ttl-seconds=60`（`server` 引用 `dns.servers` 中已声明的真实上游服务器，须配合 `listen` 启用；IPv4 前缀须在 `/16../30`，IPv6 须为 ULA `fc00::/7`、RFC 5180 `2001:2::/48` 或 RFC 6666 `100::/64` 且前缀不长于 `/96`；接受 `AD`/`CD` 标志、下划线标签、`DO=1`、最长 `65535` 字节 RFC 1035 查询与入站 EDNS0 选项；省略 `ipv6-pool` 时对 `AAAA` 查询直接返回合成 `NOERROR/NODATA` 以防双栈客户端泄露或超时）。
+- **策略与缓存**：`strategy "prefer_ipv4"|"prefer_ipv6"|"ipv4_only"|"ipv6_only"`（双栈 `CoalescedDualResolver` 通过 `capy::when_all` 并发查询 `A`/`AAAA`，内部默认超时 `10s`）、`optimistic-cache-seconds`（任意正整数秒，无 30 天人为封顶）、`disable-cache #bool`、`edns #bool`（按 RFC 6891 §7 接受服务端常见标准 EDNS0 选项与 `DO=1`，并严格校验 ECS 边界；`hosts`/`mdns`/本地 `tailscale` 回显最小 OPT 记录；`hosts` 跳过合法带作用域的链路本地 IPv6 如 `fe80::1%lo0`；DoH 校验自动剥离 `Content-Type` 附加参数）、`cache-flush-interval-ms`（`1000..3600000`）、`reverse-mapping #bool`。（`independent-cache` 已彻底移除。）
 - **DNS 规则（`dns.rules`）**：支持 `route`（简写 `to="<server>"`）、`reject`、`predefined`、`route-options`（`client-subnet`/`rewrite-ttl`/`timeout-ms`）、`evaluate` + `match-response=#true`（`dns-response`）、`race` / `speculative` 竞速与 `mode="logical"` 复合逻辑；规则谓词额外支持 **`dns-server-address`** 与 **`dns-search-domain`**。
 
 ---
@@ -220,7 +220,7 @@
 
 | 分组 | 字段与说明 |
 | --- | --- |
-| **设备与地址** | `interface-name "nexus0"`、`device-mode "system"\|"bridge"`、`inet4-address "198.19.0.1/32"`、`inet6-address "fd00:19::1/128"`、`mtu`（`68..65535`）。 |
+| **设备与地址** | `interface-name "nexus0"`、`device-mode "system"\|"bridge"`、`inet4-address "198.19.0.1/32"`、`inet6-address "fd00:19::1/128"`。 |
 | **外部接管 FD** | `device-fd <fd> ownership="borrow"\|"adopt" skip-ioctl=#bool`（供 Android `VpnService` / Apple `NEPacketTunnelProvider` 直接传入 TUN FD）。 |
 | **策略路由与 DNS** | `auto-route #true`、`strict-route #true`、`host-dns "resolved"`（Linux `systemd-resolved`，需 `tun-host-dns`）、`route-address`、`route-exclude`、`route-exclude-private #true`、`route-address-set`、`route-exclude-address-set`。 |
 | **Linux 原生重定向** | `auto-redirect #true`（要求 `auto-route #true` 且隐式启用 `strict-route`；使用专属 nftables 表）、`auto-redirect-input-mark` / `auto-redirect-output-mark` / `auto-redirect-reset-mark` / `auto-redirect-tproxy-mark` / `auto-redirect-tproxy-port`、`exclude-mptcp #true`。 |
@@ -311,7 +311,7 @@ http-clients {
 }
 ```
 
-其他可选字段：`domain-resolver`、`header`、`max-redirects`（`0..5`）、`max-response-bytes`（`<= 256 MiB`）、`fingerprint`、`key-exchange`、`record-size-limit`（`64..16385`），以及 HTTP/3 专属的 `max-udp-payload-size`（`1200..1500`）、`disable-path-mtu-discovery`、`ech-config-file`。
+其他可选字段：`domain-resolver`、`header`、`max-redirects`（`0..100`，默认 `10`；允许跨源 HTTPS 重定向并在跨源跳转时剥离 `Authorization`/`Cookie`/`Proxy-Authorization`，严禁降级 `http://` 与环路）、`max-response-bytes`（`<= 256 MiB`）、`fingerprint`、`key-exchange`、`record-size-limit`（`64..16385`），以及 HTTP/3 专属的 `max-udp-payload-size`（`1200..1500`）、`disable-path-mtu-discovery`、`ech-config-file`。
 
 ### 节点提供源（`proxy-providers`）
 
@@ -340,7 +340,7 @@ proxy-providers {
 ### 证书提供者（`certificate-providers`）与运维服务（`services`）
 
 - **`certificate-providers`**：声明 `tailscale "<tag>" endpoint="<ts-ep>"` 托管证书提供者，供服务端 TLS 的 `certificate-provider` 引用（详见 [endpoints.md](endpoints.md#3-配套-certificate-providers-与-vpn-dns)）。
-- **`services`**：`memory-watchdog`（`memory-budget`）、`ssmapi`（`ssmapi`）、`sni-demux`（`sni-demux`）、`acme`（`acme`，支持 `key-type="p256"|"p384"` 启用 `ES256`/`ES384` 密钥与 CSR 轮换、`directory-url`、`email`、`challenge` `http-01|tls-alpn-01|dns-01`、`state-dir`、`http-listen-host`/`port`、`tls-alpn-listen-host`/`port`、`ca-file`、`dns01-*`、`eab-kid`/`eab-hmac-file`、`renew-before-seconds`、`check-interval-ms`）、`reverse-tunnel`（`reverse-tunnel`）、`bridge`（`bridge`）、`tor`（`tor`）、`derp-server`（`derp-server`）。
+- **`services`**：`memory-watchdog`（`memory-budget`）、`ssmapi`（`ssmapi`，支持 `prefix`、`cache-path` `0600` JSON 持久化、`cache-save-interval-ms`，兼容 `/server/v1/`、`GET /` 服务信息与 `GET /stats?clear=true`）、`sni-demux`（`sni-demux`）、`acme`（`acme`，支持 `key-type="p256"|"p384"` 启用 `ES256`/`ES384` 密钥与 CSR 轮换、`directory-url`、`email`、`challenge` `http-01|tls-alpn-01|dns-01`（多域名按 SNI 路由 TLS-ALPN-01 证书与 SAN 续期核验）、`state-dir`、`http-listen-host`/`port`、`tls-alpn-listen-host`/`port`、`ca-file`、`dns01-*`（含 `dns01-resolver`/`dns01-propagation-timeout-ms`/`dns01-poll-interval-ms` 异步 TXT 传播等待）、`eab-kid`/`eab-hmac-file`、`renew-before-seconds`、`check-interval-ms`）、`reverse-tunnel`（`reverse-tunnel`）、`bridge`（`bridge`）、`tor`（`tor`）、`derp-server`（`derp-server`，支持 `config-path` 持久化密钥、`stun-enabled`/`stun-host`/`stun-port`、`keepalive-interval-ms`/`keepalive-timeout-ms` 及 `verify-client-key`/`verify-client-endpoint`/`verify-client-url` 客户端鉴权）。
 
 ---
 

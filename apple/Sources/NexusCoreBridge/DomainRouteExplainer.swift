@@ -285,6 +285,7 @@ public enum DomainRouteExplainer {
 
         if let v6 = WorkspaceSimpleDnsConfig.parseIpv6Bytes(trimmed) {
             if matchesIPv6CIDR(v6, cidr: "fc00::/7") { return true }
+            if matchesIPv6CIDR(v6, cidr: "2001:2::/48") { return true }
             if matchesIPv6CIDR(v6, cidr: "100::/64") { return true }
             let configured = v6Pool.trimmingCharacters(in: .whitespacesAndNewlines)
             if !configured.isEmpty && matchesIPv6CIDR(v6, cidr: configured) { return true }

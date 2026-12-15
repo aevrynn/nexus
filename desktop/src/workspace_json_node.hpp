@@ -212,11 +212,11 @@ namespace desktop::ws_codec {
         if (auto const* pv = json_find(o, "probe"); pv && pv->is_object()) {
             auto const& po = std::get<JsonObject>(pv->data);
             g.probe.url = json_get_string(po, "url", "https://www.gstatic.com/generate_204");
-            g.probe.interval_ms = json_get_i64(po, "interval_ms", 300000);
+            g.probe.interval_ms = json_get_i64(po, "interval_ms", 180000);
             g.probe.timeout_ms = json_get_i64(po, "timeout_ms", 5000);
             g.probe.tolerance_ms = json_get_i64(po, "tolerance_ms", 50);
             g.probe.concurrency = json_get_i64(po, "concurrency", 8);
-            g.probe.idle_timeout_ms = json_get_i64(po, "idle_timeout_ms", 300000);
+            g.probe.idle_timeout_ms = json_get_i64(po, "idle_timeout_ms", 1800000);
         }
         g.interrupt_exist_connections = json_get_bool(o, "interrupt_exist_connections", false);
         g.selected_target = json_get_string(o, "selected_target");

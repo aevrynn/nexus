@@ -403,7 +403,7 @@ namespace {
                !desktop_ui_helpers::is_ip_or_cidr_rule_token("example.com"),
             "routing token classifier accurate");
 
-        for (char const* ok : {"fc00::/18", "fd00::/64", "100::/64"})
+        for (char const* ok : {"2001:2::/48", "fc00::/18", "fd00::/64", "100::/64"})
             expect(desktop_ui_helpers::is_valid_fakeip_ipv6_cidr(ok), "valid FakeIP IPv6 CIDR accepted");
         for (char const* bad : {"100::/48", "fc00::1/18", "2001:db8::/32", "::1/128"})
             expect(!desktop_ui_helpers::is_valid_fakeip_ipv6_cidr(bad), "invalid FakeIP IPv6 CIDR rejected");

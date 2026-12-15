@@ -177,7 +177,7 @@ data class SimpleDnsConfig(
     val customServers: List<DnsServerEntry> = emptyList(),
     val fakeIpEnabled: Boolean = false,
     val fakeIpV4Pool: String = "198.18.0.0/16",
-    val fakeIpV6Pool: String = "fc00::/18",
+    val fakeIpV6Pool: String = "2001:2::/48",
     val blockAaaa: Boolean = false,
     val blockSvcbHttps: Boolean = false,
     val serveStaleSeconds: Int = 0,

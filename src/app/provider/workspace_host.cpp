@@ -132,13 +132,13 @@ namespace provider::ws_detail {
                                            : std::string_view(g.probe.url);
             if (url.starts_with("http://") || url.starts_with("https://")) {
                 os << "    probe-url " << kdl_quote(url) << '\n';
-                auto iv = std::clamp<std::uint32_t>(g.probe.interval_ms ? g.probe.interval_ms : 300000, 500, 3600000);
+                auto iv = std::clamp<std::uint32_t>(g.probe.interval_ms ? g.probe.interval_ms : 180000, 500, 3600000);
                 os << "    probe-interval-ms " << iv << '\n';
-                auto to = std::clamp<std::uint32_t>(g.probe.timeout_ms ? g.probe.timeout_ms : 5000, 100, 10000);
+                auto to = std::clamp<std::uint32_t>(g.probe.timeout_ms ? g.probe.timeout_ms : 5000, 100, 30000);
                 os << "    probe-timeout-ms " << to << '\n';
                 auto conc = std::clamp<std::uint16_t>(g.probe.concurrency ? g.probe.concurrency : 8, 1, 1024);
                 os << "    probe-concurrency " << conc << '\n';
-                auto idle = std::clamp<std::uint32_t>(g.probe.idle_timeout_ms ? g.probe.idle_timeout_ms : 300000, 0, 86400000);
+                auto idle = std::clamp<std::uint32_t>(g.probe.idle_timeout_ms ? g.probe.idle_timeout_ms : 1800000, 0, 86400000);
                 os << "    idle-timeout-ms " << idle << '\n';
                 if (mode == "url-test")
                     os << "    tolerance-ms " << std::clamp<std::uint32_t>(g.probe.tolerance_ms, 0, 10000) << '\n';

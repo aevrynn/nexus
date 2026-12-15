@@ -178,8 +178,11 @@ object EndpointParser {
         if (prefix > 96) return false
         val b0 = bytes[0].toInt() and 0xFF
         val isUla = prefix >= 7 && (b0 and 0xFE) == 0xFC
+        val isRfc5180 = prefix >= 48 && b0 == 0x20 && (bytes[1].toInt() and 0xFF) == 0x01 &&
+            bytes[2].toInt() == 0 && (bytes[3].toInt() and 0xFF) == 0x02 &&
+            bytes[4].toInt() == 0 && bytes[5].toInt() == 0
         val isRfc6666 = prefix >= 64 && b0 == 0x01 && (1..7).all { bytes[it].toInt() == 0 }
-        if (!isUla && !isRfc6666) return false
+        if (!isUla && !isRfc5180 && !isRfc6666) return false
         for (bit in prefix until 128) {
             if (((bytes[bit / 8].toInt() and 0xFF) and (0x80 ushr (bit % 8))) != 0) return false
         }

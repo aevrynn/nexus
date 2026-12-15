@@ -157,7 +157,7 @@ namespace desktop_ui_helpers {
             slint::SharedString(""), slint::SharedString(""), slint::SharedString("selector"),
             slint::SharedString(""), slint::SharedString(""),
             slint::SharedString(""), slint::SharedString(""), slint::SharedString(""),
-            slint::SharedString("https://www.gstatic.com/generate_204"), slint::SharedString("300000"),
+            slint::SharedString("https://www.gstatic.com/generate_204"), slint::SharedString("180000"),
             slint::SharedString("50"), false,
         });
         ws.set_editor_revision(ws.get_editor_revision() + 1);
@@ -184,7 +184,7 @@ namespace desktop_ui_helpers {
             slint::SharedString(join_csv(g->static_members)), slint::SharedString(sum),
             slint::SharedString(dyn_sub), slint::SharedString(inc_re), slint::SharedString(exc_re),
             slint::SharedString(g->probe.url.empty() ? "https://www.gstatic.com/generate_204" : g->probe.url),
-            slint::SharedString(std::to_string(g->probe.interval_ms > 0 ? g->probe.interval_ms : 300000)),
+            slint::SharedString(std::to_string(g->probe.interval_ms > 0 ? g->probe.interval_ms : 180000)),
             slint::SharedString(std::to_string(g->probe.tolerance_ms)), g->interrupt_exist_connections,
         });
         ws.set_editor_revision(ws.get_editor_revision() + 1);

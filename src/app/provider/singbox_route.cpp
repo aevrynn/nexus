@@ -262,7 +262,7 @@ namespace provider::detail {
     }
 
     auto parse_duration_ms(std::string_view s) -> std::uint32_t {
-        return parse_interval_clamped(s, 500, 3600000, 300000);
+        return parse_interval_clamped(s, 500, 3600000, 180000);
     }
 
     auto parse_singbox_route(JsonVal const& route, ParsedDocument& doc,

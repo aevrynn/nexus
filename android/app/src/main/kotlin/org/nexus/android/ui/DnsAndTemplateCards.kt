@@ -127,7 +127,7 @@ internal fun DnsConfigurationCard(
                                 fakeV6,
                                 { fakeV6 = it },
                                 label = { Text("IPv6 池") },
-                                placeholder = { Text("fc00::/18") },
+                                placeholder = { Text("2001:2::/48") },
                                 shape = RoundedCornerShape(10.dp),
                                 singleLine = true,
                                 modifier = Modifier.weight(1f),
@@ -157,7 +157,7 @@ internal fun DnsConfigurationCard(
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 onClick = {
-                    val resolvedV6 = fakeV6.trim().ifEmpty { "fc00::/18" }
+                    val resolvedV6 = fakeV6.trim().ifEmpty { "2001:2::/48" }
                     if (fakeIp && !EndpointParser.isValidFakeIpv6Pool(resolvedV6)) {
                         onFeedback("IPv6 池无效")
                         return@Button

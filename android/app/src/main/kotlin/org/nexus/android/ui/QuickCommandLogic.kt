@@ -228,6 +228,8 @@ fun isFakeIpAddress(ip: String): Boolean {
     val bytes = EndpointParser.parseIpv6Bytes(clean) ?: return false
     val first16 = ((bytes[0].toInt() and 0xFF) shl 8) or (bytes[1].toInt() and 0xFF)
     if (first16 in 0xFC00..0xFC3F) return true
+    if (first16 == 0x2001 && bytes[2].toInt() == 0 && (bytes[3].toInt() and 0xFF) == 0x02 &&
+        bytes[4].toInt() == 0 && bytes[5].toInt() == 0) return true
     return (bytes[0].toInt() and 0xFF) == 0x01 && (1..7).all { bytes[it].toInt() == 0 }
 }
 

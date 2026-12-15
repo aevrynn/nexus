@@ -107,7 +107,7 @@ public struct WorkspaceSimpleDnsConfig: Codable, Sendable, Equatable {
         customServers: [WorkspaceDnsServerEntry] = [],
         fakeIpEnabled: Bool = false,
         fakeIpV4Pool: String = "198.18.0.0/16",
-        fakeIpV6Pool: String = "fc00::/18",
+        fakeIpV6Pool: String = "2001:2::/48",
         blockAaaa: Bool = false,
         blockSvcbHttps: Bool = false,
         serveStaleSeconds: Int = 0,
@@ -143,7 +143,7 @@ public struct WorkspaceSimpleDnsConfig: Codable, Sendable, Equatable {
         self.customServers = try c.decodeIfPresent([WorkspaceDnsServerEntry].self, forKey: .customServers) ?? []
         self.fakeIpEnabled = try c.decodeIfPresent(Bool.self, forKey: .fakeIpEnabled) ?? false
         self.fakeIpV4Pool = try c.decodeIfPresent(String.self, forKey: .fakeIpV4Pool) ?? "198.18.0.0/16"
-        self.fakeIpV6Pool = try c.decodeIfPresent(String.self, forKey: .fakeIpV6Pool) ?? "fc00::/18"
+        self.fakeIpV6Pool = try c.decodeIfPresent(String.self, forKey: .fakeIpV6Pool) ?? "2001:2::/48"
         self.blockAaaa = try c.decodeIfPresent(Bool.self, forKey: .blockAaaa) ?? false
         self.blockSvcbHttps = try c.decodeIfPresent(Bool.self, forKey: .blockSvcbHttps) ?? false
         self.serveStaleSeconds = try c.decodeIfPresent(Int.self, forKey: .serveStaleSeconds) ?? 0
@@ -216,7 +216,7 @@ public struct WorkspaceSimpleDnsConfig: Codable, Sendable, Equatable {
         return bytes
     }
 
-    /// Validates a FakeIP IPv6 pool CIDR matching Core (`fc00::/7` `/7../96` or RFC 6666 `100::/64` `/64../96`).
+    /// Validates a FakeIP IPv6 pool CIDR matching Core (`fc00::/7` `/7../96`, RFC 5180 `2001:2::/48` `/48../96`, or RFC 6666 `100::/64` `/64../96`).
     public static func isValidFakeIpv6Pool(_ cidr: String) -> Bool {
         let trimmed = cidr.trimmingCharacters(in: .whitespacesAndNewlines)
         let parts = trimmed.split(separator: "/", omittingEmptySubsequences: false)
@@ -226,8 +226,9 @@ public struct WorkspaceSimpleDnsConfig: Codable, Sendable, Equatable {
               prefix <= 96
         else { return false }
         let isUla = prefix >= 7 && (bytes[0] & 0xFE) == 0xFC
+        let isRfc5180 = prefix >= 48 && bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x00 && bytes[3] == 0x02 && bytes[4] == 0x00 && bytes[5] == 0x00
         let isRfc6666 = prefix >= 64 && bytes[0] == 0x01 && bytes[1...7].allSatisfy { $0 == 0 }
-        guard isUla || isRfc6666 else { return false }
+        guard isUla || isRfc5180 || isRfc6666 else { return false }
         for bit in prefix..<128 {
             if (bytes[bit / 8] & UInt8(0x80 >> (bit % 8))) != 0 { return false }
         }

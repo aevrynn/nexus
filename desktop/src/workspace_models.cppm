@@ -189,11 +189,11 @@ export namespace desktop {
 
     struct GroupProbe {
         std::string url = "https://www.gstatic.com/generate_204";
-        std::int64_t interval_ms = 300000;
+        std::int64_t interval_ms = 180000;
         std::int64_t timeout_ms = 5000;
         std::int64_t tolerance_ms = 50;
         std::int64_t concurrency = 8;
-        std::int64_t idle_timeout_ms = 300000;
+        std::int64_t idle_timeout_ms = 1800000;
         auto operator==(GroupProbe const&) const -> bool = default;
     };
 
@@ -292,7 +292,7 @@ export namespace desktop {
         std::vector<DnsServerEntry> custom_servers;
         bool fake_ip_enabled = false;
         std::string fake_ip_v4_pool = "198.18.0.0/16";
-        std::string fake_ip_v6_pool = "fc00::/18";
+        std::string fake_ip_v6_pool = "2001:2::/48";
         bool block_aaaa = false;
         bool block_svcb_https = false;
         std::int64_t serve_stale_seconds = 0;

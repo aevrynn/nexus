@@ -384,7 +384,7 @@ internal object WorkspaceJsonDecoder {
                 customServers = customServers,
                 fakeIpEnabled = sObj.optBoolean("fake_ip_enabled", false),
                 fakeIpV4Pool = sObj.optString("fake_ip_v4_pool", "198.18.0.0/16"),
-                fakeIpV6Pool = sObj.optString("fake_ip_v6_pool", "fc00::/18"),
+                fakeIpV6Pool = sObj.optString("fake_ip_v6_pool", "2001:2::/48"),
                 blockAaaa = sObj.optBoolean("block_aaaa", false),
                 blockSvcbHttps = sObj.optBoolean("block_svcb_https", false),
                 serveStaleSeconds = sObj.optInt("serve_stale_seconds", 0),

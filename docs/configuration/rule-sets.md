@@ -35,14 +35,14 @@ rule type="and" {
 - **端口、网络、身份与主机上下文**：
   - `port`、`port-range`（闭区间）、`source-port`、`source-port-range`、`network`（`tcp` / `udp`）、`query-type`（1..65535 DNS 问题类型）。
   - `inbound`（入站名称，区分大小写）、`auth-user`（认证用户名，区分大小写）。
-  - Linux 宿主与报文上下文：`source-uid`（回环 TCP socket UID）、`process-path` / `process-name` / `process-path-regex`（同 UID/挂载命名空间可见进程，单次扫描限 4096 目录 / 32768 FD / 20 ms 预算）、`source-interface`（TPROXY / routed TUN 接口名）、`dscp`（0..63）、`source-mac` 与 `gateway-mac`（Linux 邻接表与主路由表默认下一跳查询）。不可用或存在歧义时保持 `unknown`。
+  - 宿主与报文上下文：`source-uid`（回环 TCP socket UID）、`process-path` / `process-name` / `process-path-regex`（同 UID/挂载命名空间可见进程，单次扫描限 4096 目录 / 32768 FD / 20 ms 预算）、`source-interface`（TPROXY / routed TUN 接口名）、`dscp`（0..63）、`source-mac` 与 `gateway-mac`（Linux Netlink、macOS/iOS `PF_ROUTE`/`sysctl` 与 Windows `GetIpNetTable2` 实时邻接表与默认下一跳查询）。不可用或存在歧义时保持 `unknown`。
 - **编译索引**：`RouteProgram` 自动对大型规则集的域名/后缀与 IPv4/IPv6 CIDR 区间构建 $O(\log N)$ 零堆分配索引，并在保持原始规则顺序与三态逻辑的前提下执行匹配。
 
 ## 2. SRS 二进制规则集导入
 
 启用 `--features srs` 构建后，可在 `routing` 或 `dns` 的 `rulesets` 块中加载 `format="srs"` 规则集，或使用 `nexus rule convert srs kdl <in> <out>` / `nexus rule convert srs beve <in> <out>` 离线转换为 Nexus 格式（不提供 SRS 写出）。
 
-- **校验与上限**：校验 SRS v1–v5 容器头、单一 zlib 流、校验和与规范变长整数；输入与解压输出均受 256 MiB 与解压膨胀比上限约束，拒绝不支持的字段与非法正则。
+- **校验与上限**：校验 SRS v1–v5 容器头、单一 zlib 流、校验和与规范变长整数；输入与解压输出均受 256 MiB 与解压膨胀比上限约束，兼容宽松域名跳过与 `:N` 开放起始端口范围，拒绝不支持的字段与非法正则。
 - **语义映射**：保留单条默认规则的源/目的地址与端口分组语义及逻辑 `and`/`or`/`invert`，并映射到 Nexus 三态求值模型。引用时可配置 `ip-cidr-match-source=#true` 将目的 IP CIDR 转为匹配来源地址；在 DNS 响应规则中可配置 `match-response=#true` 按 `evaluate` 答复地址匹配。
 
 ## 3. 离线转换与规则诊断 CLI

@@ -124,6 +124,7 @@ namespace provider::ws_detail {
             auto ok_v6 = [](std::array<std::uint8_t, 16> const& b, unsigned p) noexcept {
                 if (p > 96) return false;
                 if (p >= 7 && (b[0] & 0xfeu) == 0xfcu) return true;
+                if (p >= 48 && b[0] == 0x20u && b[1] == 0x01u && b[2] == 0x00u && b[3] == 0x02u && b[4] == 0x00u && b[5] == 0x00u) return true;
                 return p >= 64 && b[0] == 0x01u && std::ranges::all_of(std::span(b).subspan(1, 7), [](std::uint8_t x) noexcept { return x == 0u; });
             };
             if (!ip || ip->size != 16 || ec != std::errc{} || e != ps.data() + ps.size() || !ok_v6(ip->bytes, pfx)) {
@@ -470,7 +471,7 @@ namespace provider::ws_detail {
         if (dns_rule_count > 0) dns_out << "  rules {\n" << dns_rules_os.str() << "  }\n";
         dns_out << "  final " << kdl_quote(resolved_default_tag == "direct" ? ctx.direct_dns_primary : ctx.remote_dns_primary) << '\n';
         dns_out << "  strategy " << kdl_quote(normalize_dns_strategy(sd.strategy)) << '\n';
-        if (sd.serve_stale_seconds > 0) dns_out << "  optimistic-cache-seconds " << std::clamp<std::uint32_t>(sd.serve_stale_seconds, 1, 3600) << '\n';
+        if (sd.serve_stale_seconds > 0) dns_out << "  optimistic-cache-seconds " << sd.serve_stale_seconds << '\n';
         dns_out << "}\n";
         ctx.dns_emitted = true;
         return {};

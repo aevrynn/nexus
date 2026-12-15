@@ -150,11 +150,11 @@ export namespace provider {
 
     struct WorkspaceGroupProbe {
         std::string url = "https://www.gstatic.com/generate_204";
-        std::uint32_t interval_ms = 300000;
+        std::uint32_t interval_ms = 180000;
         std::uint32_t timeout_ms = 5000;
         std::uint32_t tolerance_ms = 50;
         std::uint16_t concurrency = 8;
-        std::uint32_t idle_timeout_ms = 300000;
+        std::uint32_t idle_timeout_ms = 1800000;
         auto operator==(WorkspaceGroupProbe const&) const -> bool = default;
     };
 
@@ -271,7 +271,7 @@ export namespace provider {
         std::vector<WorkspaceDnsServerEntry> custom_servers;
         bool fake_ip_enabled = false;
         std::string fake_ip_v4_pool = "198.18.0.0/16";
-        std::string fake_ip_v6_pool = "fc00::/18";
+        std::string fake_ip_v6_pool = "2001:2::/48";
         bool block_aaaa = false;
         bool block_svcb_https = false;
         std::uint32_t serve_stale_seconds = 0;

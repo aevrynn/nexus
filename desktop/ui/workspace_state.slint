@@ -141,7 +141,7 @@ export global WorkspaceState {
     in-out property <PolicyGroupDraft> editor-group-draft: {
         edit-id: "", remarks: "", strategy: "url-test", member-ids-csv: "", member-summary: "",
         dynamic-sub-id: "", include-regex: "", exclude-regex: "",
-        probe-url: "https://www.gstatic.com/generate_204", probe-interval-ms: "300000", tolerance-ms: "50",
+        probe-url: "https://www.gstatic.com/generate_204", probe-interval-ms: "180000", tolerance-ms: "50",
         interrupt-exist: false,
     };
 
@@ -213,7 +213,7 @@ export global WorkspaceState {
     in-out property <string> dns-strategy: "prefer_ipv4";
     in-out property <bool> dns-fakeip: false;
     in-out property <string> dns-fakeip-v4: "198.18.0.0/16";
-    in-out property <string> dns-fakeip-v6: "fc00::/18";
+    in-out property <string> dns-fakeip-v6: "2001:2::/48";
     in-out property <bool> dns-block-aaaa: false;
     in-out property <bool> dns-block-svcb: false;
     in-out property <bool> dns-use-system-hosts: true;

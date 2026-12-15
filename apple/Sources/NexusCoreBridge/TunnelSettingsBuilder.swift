@@ -109,7 +109,7 @@ public struct AppleTunnelProfile: Sendable, Codable, Equatable {
         preserveMdnsBonjour: Bool = true,
         httpProxy: AppleTunnelHttpProxyConfig? = nil,
         fakeIpV4Pool: String = "198.18.0.0/16",
-        fakeIpV6Pool: String = "fc00::/18",
+        fakeIpV6Pool: String = "2001:2::/48",
         includeFakeIpRoutes: Bool = true,
         extraExcludedRoutes: [String] = []
     ) {
@@ -145,7 +145,7 @@ public struct AppleTunnelProfile: Sendable, Codable, Equatable {
             preserveMdnsBonjour: try c.decodeIfPresent(Bool.self, forKey: .preserveMdnsBonjour) ?? true,
             httpProxy: try c.decodeIfPresent(AppleTunnelHttpProxyConfig.self, forKey: .httpProxy),
             fakeIpV4Pool: try c.decodeIfPresent(String.self, forKey: .fakeIpV4Pool) ?? "198.18.0.0/16",
-            fakeIpV6Pool: try c.decodeIfPresent(String.self, forKey: .fakeIpV6Pool) ?? "fc00::/18",
+            fakeIpV6Pool: try c.decodeIfPresent(String.self, forKey: .fakeIpV6Pool) ?? "2001:2::/48",
             includeFakeIpRoutes: try c.decodeIfPresent(Bool.self, forKey: .includeFakeIpRoutes) ?? true,
             extraExcludedRoutes: try c.decodeIfPresent([String].self, forKey: .extraExcludedRoutes) ?? []
         )
@@ -167,7 +167,7 @@ public struct AppleTunnelProfile: Sendable, Codable, Equatable {
         if let dnsV6 = derivePeerIPv6(v6Addr) { dnsList.append(dnsV6) }
         if dnsList.isEmpty { dnsList = ["172.19.0.2", "fdfe:dcba:9876::2"] }
         let v4Pool = dns?.fakeIpV4Pool.trimmingCharacters(in: .whitespacesAndNewlines) ?? "198.18.0.0/16"
-        let v6Pool = dns?.fakeIpV6Pool.trimmingCharacters(in: .whitespacesAndNewlines) ?? "fc00::/18"
+        let v6Pool = dns?.fakeIpV6Pool.trimmingCharacters(in: .whitespacesAndNewlines) ?? "2001:2::/48"
         return AppleTunnelProfile(
             ipv4Address: v4Addr,
             ipv4SubnetMask: v4Mask,
@@ -178,7 +178,7 @@ public struct AppleTunnelProfile: Sendable, Codable, Equatable {
             excludePrivateNetworks: hostConfig.desktop.tunRouteExcludePrivate,
             httpProxy: AppleTunnelHttpProxyConfig.fromHostConfig(hostConfig),
             fakeIpV4Pool: v4Pool.isEmpty ? "198.18.0.0/16" : v4Pool,
-            fakeIpV6Pool: v6Pool.isEmpty ? "fc00::/18" : v6Pool,
+            fakeIpV6Pool: v6Pool.isEmpty ? "2001:2::/48" : v6Pool,
             includeFakeIpRoutes: dns?.fakeIpEnabled ?? true,
             extraExcludedRoutes: hostConfig.desktop.tunRouteExclude
         )
