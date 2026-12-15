@@ -128,7 +128,8 @@ export namespace dns::doh_detail {
             if (!charge) co_return std::unexpected(Error::budget_exhausted);
             Outgoing pending{std::move(wire), std::move(*charge)};
             auto length = std::to_string(pending.data.size());
-            std::string host = profile_->authority;
+            std::string host = (profile_->authority.contains(':') && !profile_->authority.starts_with('['))
+                ? ('[' + profile_->authority + ']') : profile_->authority;
             if (endpoint_.port() != 443) host += ':' + std::to_string(endpoint_.port());
             auto fields = detail::h2_fields(host, profile_->path, length);
             auto submitted = channel_.submit(fields, {pending.data});

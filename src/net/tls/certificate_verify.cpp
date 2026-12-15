@@ -159,9 +159,9 @@ namespace tls {
         signed_msg.insert(signed_msg.end(), kContext.begin(), kContext.end());
         signed_msg.push_back(0x00);
         signed_msg.insert(signed_msg.end(), der.begin(), der.end());
+        signed_msg.insert(signed_msg.end(), cred_bytes.begin(), cred_bytes.end());
         signed_msg.push_back(static_cast<std::uint8_t>(dc_alg >> 8));
         signed_msg.push_back(static_cast<std::uint8_t>(dc_alg & 0xff));
-        signed_msg.insert(signed_msg.end(), cred_bytes.begin(), cred_bytes.end());
 
         auto verified = verify_key_digest_signature(leaf_key.get(), *dc_params, signed_msg, sig_bytes, backend_errors);
         if (!verified) return std::unexpected(verified.error());

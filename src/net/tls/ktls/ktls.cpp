@@ -419,6 +419,11 @@ namespace tls {
             failed_ = true;
             return {KtlsRecvKind::protocol_error};
         }
+        if (rx_closed_) {
+            crypto::cleanse(dst.first(len));
+            failed_ = true;
+            return {KtlsRecvKind::protocol_error};
+        }
         if (!handshake_pending_.empty() && rtype != static_cast<std::uint8_t>(ContentType::handshake)) {
             crypto::cleanse(dst.first(len));
             crypto::cleanse(handshake_pending_);

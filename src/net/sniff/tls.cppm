@@ -209,6 +209,7 @@ namespace sniff {
                 body_known_=true;
             }
             auto count=std::min({record_remaining_,input.size()-pos,body_size_-body_written_});
+            if (count==0) continue;
             if (dyn_scratch && body_size_>inline_scratch.size()) {
                 try {
                     auto const need=body_written_+count;

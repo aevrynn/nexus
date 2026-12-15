@@ -107,8 +107,8 @@ namespace {
         Bytes to_sign(64, 0x20);
         to_sign.insert(to_sign.end(), kLabel, kLabel + sizeof(kLabel)); // includes NUL
         to_sign.insert(to_sign.end(), leaf.cert_der.begin(), leaf.cert_der.end());
-        put_u16(to_sign, cert_sig_alg);
         to_sign.insert(to_sign.end(), cred.begin(), cred.end());
+        put_u16(to_sign, cert_sig_alg);
 
         auto sig = sign_with_key(leaf.pkey.get(), cert_sig_alg, to_sign);
         Bytes dc = cred;

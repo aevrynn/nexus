@@ -13,13 +13,10 @@ export namespace mux::smux {
         std::size_t max_frame_size = default_max_frame_size;
         std::size_t per_stream_rx_bytes = initial_peer_window;
         std::size_t total_rx_bytes = 4 * 1024 * 1024;
-        std::size_t per_stream_frames = 256;
-        std::size_t total_frames = 2048;
 
         [[nodiscard]] auto valid() const noexcept -> bool {
             return max_frame_size > 0 && max_frame_size <= 65535 &&
-                   per_stream_rx_bytes >= max_frame_size && total_rx_bytes >= per_stream_rx_bytes &&
-                   per_stream_frames > 0 && total_frames >= per_stream_frames;
+                   per_stream_rx_bytes >= max_frame_size && total_rx_bytes >= per_stream_rx_bytes;
         }
     };
 
