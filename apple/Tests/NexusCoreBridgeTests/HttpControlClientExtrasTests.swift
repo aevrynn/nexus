@@ -395,4 +395,33 @@ final class HttpControlClientExtrasTests: XCTestCase {
         XCTAssertEqual(wire.operationId, 19)
         XCTAssertEqual(wire.restartReasons, ["dns", "tun"])
     }
+
+    func testWave89SplitUdpAndWorkspaceFieldsRoundTrip() throws {
+        let splitData = Data(#"{"name":"proxy","display_name":"Proxy","mode":"url-test","selected":"ob_tcp","selected_display_name":"HK TCP","selected_udp":"ob_udp","selected_udp_display_name":"JP UDP","override":false,"members":[]}"#.utf8)
+        let split = try JSONDecoder().decode(OutboundGroupSnapshot.self, from: splitData)
+        XCTAssertEqual(split.activeUdp, "ob_udp")
+        XCTAssertEqual(split.activeUdpDisplayTitle, "JP UDP")
+
+        let sameData = Data(#"{"name":"proxy","mode":"url-test","selected":"ob_tcp","selected_udp":"ob_tcp","override":false,"members":[]}"#.utf8)
+        let same = try JSONDecoder().decode(OutboundGroupSnapshot.self, from: sameData)
+        XCTAssertNil(same.activeUdpDisplayTitle)
+
+        var node = WorkspaceNodeConfig(protocolName: "ssh", server: "198.51.100.40", port: 22, username: "ops", password: "key")
+        node.extra.sshPrivateKeyPassphrase = "vault-pass"
+        node.extra.sshClientVersion = "SSH-2.0-OpenSSH_9.6"
+        var probe = WorkspaceGroupProbe()
+        probe.expectedStatus = "200-399"
+        let doc = WorkspaceDocument(
+            outbounds: [WorkspaceOutbound(id: "ob_ssh", name: "SSH", node: node)],
+            groups: [WorkspaceGroup(id: "grp_proxy", name: "Proxy", mode: "url-test", staticMembers: ["ob_ssh"], probe: probe)]
+        )
+        let json = try doc.encodeCanonicalJSON(pretty: false)
+        XCTAssertTrue(json.contains("\"ssh_private_key_passphrase\":\"vault-pass\""))
+        XCTAssertTrue(json.contains("\"ssh_client_version\":\"SSH-2.0-OpenSSH_9.6\""))
+        XCTAssertTrue(json.contains("\"expected_status\":\"200-399\""))
+        let rt = try WorkspaceDocument.decodeCanonicalJSON(json)
+        XCTAssertEqual(rt.outbounds.first?.node.extra.sshPrivateKeyPassphrase, "vault-pass")
+        XCTAssertEqual(rt.outbounds.first?.node.extra.sshClientVersion, "SSH-2.0-OpenSSH_9.6")
+        XCTAssertEqual(rt.groups.first?.probe.expectedStatus, "200-399")
+    }
 }

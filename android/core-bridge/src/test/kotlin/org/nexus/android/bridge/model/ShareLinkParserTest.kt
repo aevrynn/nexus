@@ -206,5 +206,37 @@ class ShareLinkParserTest {
 
         // P2 #14: Default SimpleDnsConfig.useSystemHosts aligns with Core (false)
         assertFalse(org.nexus.android.bridge.workspace.SimpleDnsConfig().useSystemHosts)
+
+        // Wave 8-9: zero-TLS VLESS Encryption + HTTPUpgrade, SSH client-version/passphrase, group probe expected_status
+        val zeroTlsVless = ShareLinkParser.parse(
+            "vless://11111111-2222-3333-4444-555555555555@pq.example.com:80?security=none&type=httpupgrade&path=%2Fpq&encryption=mlkem768x25519plus.native.0rtt#ZeroTlsPQ"
+        ).getOrThrow()
+        assertFalse(zeroTlsVless.tlsEnabled)
+        assertEquals("", zeroTlsVless.sni)
+        val zeroTlsOb = org.nexus.android.bridge.workspace.WorkspaceDefaults.fromParsedOutbound("ob_pq0", zeroTlsVless)
+        assertFalse(zeroTlsOb.node.tls.enabled)
+        assertEquals("httpupgrade", zeroTlsOb.node.transport.type)
+
+        val sshParsed = ShareLinkParser.parse(
+            "ssh://ops:pw@ssh.example.com:22?client-version=SSH-2.0-OpenSSH_9.6#SshNode"
+        ).getOrThrow()
+        assertEquals("SSH-2.0-OpenSSH_9.6", sshParsed.sshClientVersion)
+        val sshOb = org.nexus.android.bridge.workspace.WorkspaceDefaults.fromParsedOutbound("ob_ssh1", sshParsed)
+        val sshWithPass = sshOb.copy(node = sshOb.node.copy(extra = sshOb.node.extra.copy(sshPrivateKeyPassphrase = "vault-pw")))
+        val doc = org.nexus.android.bridge.workspace.WorkspaceDocument(
+            outbounds = listOf(sshWithPass),
+            groups = listOf(
+                org.nexus.android.bridge.workspace.WorkspaceGroup(
+                    id = "grp_proxy", name = "Proxy", mode = "url-test",
+                    staticMembers = listOf("ob_ssh1"),
+                    probe = org.nexus.android.bridge.workspace.GroupProbeConfig(expectedStatus = "200-399"),
+                ),
+            ),
+        )
+        val encoded = org.nexus.android.bridge.workspace.WorkspaceJsonCodec.encode(doc)
+        val decoded = org.nexus.android.bridge.workspace.WorkspaceJsonCodec.decode(encoded)
+        assertEquals("vault-pw", decoded.outbounds.first().node.extra.sshPrivateKeyPassphrase)
+        assertEquals("SSH-2.0-OpenSSH_9.6", decoded.outbounds.first().node.extra.sshClientVersion)
+        assertEquals("200-399", decoded.groups.first().probe.expectedStatus)
     }
 }

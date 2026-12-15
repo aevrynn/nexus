@@ -260,6 +260,8 @@ class ControlToolsTest {
                   "mode": "selector",
                   "selected": "ob_hk_a1b2c3d4",
                   "selected_display_name": "香港 IEPL 01",
+                  "selected_udp": "ob_sg_e5f60708",
+                  "selected_udp_display_name": "新加坡 UDP",
                   "override": true,
                   "members": [
                     {"name": "ob_hk_a1b2c3d4", "display_name": "香港 IEPL 01", "state": "healthy", "latency_ms": 38, "selected": true},
@@ -274,6 +276,8 @@ class ControlToolsTest {
         assertEquals("proxy", groups[0].tag)
         assertEquals("默认代理", groups[0].label)
         assertEquals("香港 IEPL 01", groups[0].activeLabel)
+        assertEquals("ob_sg_e5f60708", groups[0].activeUdp)
+        assertEquals("新加坡 UDP", groups[0].activeUdpLabel)
         assertTrue(groups[0].manualOverride)
         assertEquals("ob_hk_a1b2c3d4", groups[0].members[0].name)
         assertEquals("香港 IEPL 01", groups[0].members[0].label)

@@ -115,6 +115,16 @@ test('rules, diagnostics, DNS query card, and auth modal follow concentric 16/12
   assert.equal(authSrc.includes('border-radius: 10px'), true);
   assert.equal(authSrc.includes('border-radius: 26px'), false);
   assert.equal(authSrc.includes('token-input'), true);
+
+  // Outbounds page renders split UDP selection badge when selected_udp differs from TCP selected.
+  const outboundsSrc = readWebSrc('pages/outbounds-page.ts');
+  assert.equal(outboundsSrc.includes('selected_udp'), true);
+  assert.equal(outboundsSrc.includes('UDP:'), true);
+  const splitGroup: OutboundGroup = {
+    name: 'proxy', mode: 'url-test', selected: 'ob_hk', selected_display_name: 'HK',
+    selected_udp: 'ob_jp', selected_udp_display_name: 'JP UDP', override: false, members: [],
+  };
+  assert.equal(splitGroup.selected_udp_display_name, 'JP UDP');
 });
 
 test('command palette renders concentric 16/12/10 radii and normalizes canonical proxy/Proxy groups to Default/默认', () => {

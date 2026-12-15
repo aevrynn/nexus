@@ -152,11 +152,13 @@ auto main() -> int {
     // 1. Extended outbounds/groups JSON with display_name, selected_display_name, ewma_ms, last_status, breaker_open
     {
         auto groups = desktop::parse_outbounds_json(
-            R"({"groups":[{"name":"proxy","display_name":"Proxy","mode":"url-test","selected":"ob_hk_01_12345678","selected_display_name":"HK Edge 01","override":true,"members":[)"
+            R"({"groups":[{"name":"proxy","display_name":"Proxy","mode":"url-test","selected":"ob_hk_01_12345678","selected_display_name":"HK Edge 01","selected_udp":"ob_jp_01_87654321","selected_udp_display_name":"JP UDP 01","override":true,"members":[)"
             R"({"name":"ob_hk_01_12345678","display_name":"HK Edge 01","state":"healthy","latency_ms":34,"ewma_ms":41,"last_status":204},)"
             R"({"name":"ob_jp_01_87654321","state":"timeout","latency_ms":0,"last_status":503,"breaker_open":true}]}]})");
         check(groups.size() == 1, "parse_outbounds_json 1 group");
         check(groups[0].label() == "Proxy" && groups[0].selected_label() == "HK Edge 01", "group display_name & selected_display_name");
+        check(groups[0].active_udp == "ob_jp_01_87654321" && groups[0].selected_udp_label() == "JP UDP 01",
+              "group selected_udp & selected_udp_display_name");
         check(groups[0].members.size() == 2, "parse_outbounds_json 2 members");
         check(groups[0].members[0].label() == "HK Edge 01" && groups[0].members[1].label() == "ob_jp_01_87654321",
               "member display_name & tag fallback");

@@ -356,6 +356,67 @@ namespace {
               ws_rt.schema_version == 2 && ws_rt.outbounds.size() == 1 && ws_rt.outbounds[0].name == "SyncV2",
               "decrypted Workspace v2 preserves outbound and revision");
     }
+
+    auto test_wave8_9_reality_ssh_and_probe_status_emit(TempDir const& tmp) -> void {
+        constexpr std::string_view ws_json = R"json({
+          "schema_version": 2, "revision": 12, "updated_at_ms": 1700000100,
+          "outbounds": [
+            {
+              "id": "ob_rw", "tag": "ob_rw", "name": "RealityWS", "kind": "protocol",
+              "node": {
+                "protocol": "vless", "server": "198.51.100.30", "port": 443,
+                "password": "11111111-2222-3333-4444-555555555555",
+                "tls": { "enabled": true, "sni": "cover.example.com", "reality_public_key": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff", "reality_short_id": "a1b2" },
+                "transport": { "type": "websocket", "path": "/ws-r", "host": "cover.example.com" }
+              }
+            },
+            {
+              "id": "ob_rh", "tag": "ob_rh", "name": "RealityHU", "kind": "protocol",
+              "node": {
+                "protocol": "vless", "server": "198.51.100.31", "port": 443,
+                "password": "11111111-2222-3333-4444-555555555555",
+                "tls": { "enabled": true, "sni": "cover.example.com", "reality_public_key": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff" },
+                "transport": { "type": "httpupgrade", "path": "/hu-r", "host": "cover.example.com" }
+              }
+            },
+            {
+              "id": "ob_ssh", "tag": "ob_ssh", "name": "SshPass", "kind": "protocol",
+              "node": {
+                "protocol": "ssh", "server": "198.51.100.32", "port": 22,
+                "username": "ops", "password": "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----",
+                "extra": {
+                  "ssh_host_key_sha256": ["00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"],
+                  "ssh_private_key_passphrase": "vault-passphrase",
+                  "ssh_client_version": "SSH-2.0-OpenSSH_9.6"
+                }
+              }
+            }
+          ],
+          "groups": [
+            {
+              "id": "grp_proxy", "tag": "proxy", "name": "Proxy", "mode": "url-test",
+              "static_members": ["ob_rw", "ob_rh", "ob_ssh"],
+              "probe": { "url": "https://www.gstatic.com/generate_204", "interval_ms": 180000, "timeout_ms": 5000, "tolerance_ms": 50, "expected_status": "200-399" }
+            }
+          ]
+        })json";
+        constexpr std::string_view host_json = R"json({
+          "schema_version": 2, "platform": "desktop-linux",
+          "inbounds": [{"tag": "s5", "type": "socks5", "listen": "127.0.0.1:1080"}]
+        })json";
+        auto sec_dir = (tmp.path / "wave89-secrets").string();
+        auto out = provider::compose_workspace(ws_json, host_json, {.secrets_dir = sec_dir});
+        check(out.ok, "wave8/9 workspace compose succeeded");
+        check(out.kdl.contains("reality {") && out.kdl.contains("transport \"websocket\"") &&
+              out.kdl.contains("transport \"httpupgrade\""),
+              "REALITY preserved alongside WebSocket and HTTPUpgrade transports");
+        check(out.kdl.contains("private-key-passphrase-file") && out.kdl.contains("client-version \"SSH-2.0-OpenSSH_9.6\""),
+              "SSH emits private-key-passphrase-file and client-version");
+        check(out.kdl.contains("probe-expected-status \"200-399\""),
+              "group probe emits probe-expected-status");
+        auto parsed = config::parse_kdl(out.kdl);
+        check(parsed.has_value(), "wave8/9 emitted KDL parses cleanly");
+    }
 }
 
 int main() {
@@ -364,6 +425,7 @@ int main() {
     test_on_compiler_stability_safety_fuse_dns_inbounds(tmp);
     test_memoized_secrets_and_prev_gen_gc(tmp);
     test_sandboxed_raw_kdl_and_sync_v2_strict(tmp);
+    test_wave8_9_reality_ssh_and_probe_status_emit(tmp);
     if (g_failures == 0) std::cout << "WORKSPACE V2 COMPILER UNIT TESTS PASSED\n";
     return g_failures == 0 ? 0 : 1;
 }
