@@ -9,6 +9,34 @@ export namespace openvpn {
         std::array<std::uint8_t, 32> rx_key{};
         std::array<std::uint8_t, 8> tx_iv{};
         std::array<std::uint8_t, 8> rx_iv{};
+        KeyMaterial() noexcept = default;
+        KeyMaterial(KeyMaterial const& other) noexcept {
+            std::ranges::copy(other.tx_key, tx_key.begin());
+            std::ranges::copy(other.rx_key, rx_key.begin());
+            std::ranges::copy(other.tx_iv, tx_iv.begin());
+            std::ranges::copy(other.rx_iv, rx_iv.begin());
+        }
+        KeyMaterial(KeyMaterial&& other) noexcept : KeyMaterial(static_cast<KeyMaterial const&>(other)) {
+            crypto::cleanse(other.tx_key); crypto::cleanse(other.rx_key);
+            crypto::cleanse(other.tx_iv); crypto::cleanse(other.rx_iv);
+        }
+        auto operator=(KeyMaterial const& other) noexcept -> KeyMaterial& {
+            if (this != &other) {
+                std::ranges::copy(other.tx_key, tx_key.begin());
+                std::ranges::copy(other.rx_key, rx_key.begin());
+                std::ranges::copy(other.tx_iv, tx_iv.begin());
+                std::ranges::copy(other.rx_iv, rx_iv.begin());
+            }
+            return *this;
+        }
+        auto operator=(KeyMaterial&& other) noexcept -> KeyMaterial& {
+            if (this != &other) {
+                *this = static_cast<KeyMaterial const&>(other);
+                crypto::cleanse(other.tx_key); crypto::cleanse(other.rx_key);
+                crypto::cleanse(other.tx_iv); crypto::cleanse(other.rx_iv);
+            }
+            return *this;
+        }
         ~KeyMaterial() {
             crypto::cleanse(tx_key);
             crypto::cleanse(rx_key);

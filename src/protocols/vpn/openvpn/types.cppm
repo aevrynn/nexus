@@ -151,6 +151,41 @@ export namespace openvpn {
         std::array<std::uint8_t, 48> pre_master{};
         std::array<std::uint8_t, 32> random1{}, random2{};
         std::string options, username, password, peer_info;
+        KeyMethod2Client() = default;
+        KeyMethod2Client(KeyMethod2Client const& o)
+            : options(o.options), username(o.username), password(o.password), peer_info(o.peer_info) {
+            std::ranges::copy(o.pre_master, pre_master.begin());
+            std::ranges::copy(o.random1, random1.begin());
+            std::ranges::copy(o.random2, random2.begin());
+        }
+        KeyMethod2Client(KeyMethod2Client&& o) noexcept
+            : options(std::move(o.options)), username(std::move(o.username)),
+              password(std::move(o.password)), peer_info(std::move(o.peer_info)) {
+            std::ranges::copy(o.pre_master, pre_master.begin());
+            std::ranges::copy(o.random1, random1.begin());
+            std::ranges::copy(o.random2, random2.begin());
+            crypto::cleanse(o.pre_master);
+        }
+        auto operator=(KeyMethod2Client const& o) -> KeyMethod2Client& {
+            if (this != &o) {
+                std::ranges::copy(o.pre_master, pre_master.begin());
+                std::ranges::copy(o.random1, random1.begin());
+                std::ranges::copy(o.random2, random2.begin());
+                options = o.options; username = o.username; password = o.password; peer_info = o.peer_info;
+            }
+            return *this;
+        }
+        auto operator=(KeyMethod2Client&& o) noexcept -> KeyMethod2Client& {
+            if (this != &o) {
+                std::ranges::copy(o.pre_master, pre_master.begin());
+                std::ranges::copy(o.random1, random1.begin());
+                std::ranges::copy(o.random2, random2.begin());
+                options = std::move(o.options); username = std::move(o.username);
+                password = std::move(o.password); peer_info = std::move(o.peer_info);
+                crypto::cleanse(o.pre_master);
+            }
+            return *this;
+        }
         ~KeyMethod2Client() {
             crypto::cleanse(pre_master);
             if (!password.empty())
@@ -195,6 +230,11 @@ export namespace openvpn {
         std::optional<std::uint8_t> push_continuation;
         CompressionFraming compression = CompressionFraming::none;
 
+        PushConfig() = default;
+        PushConfig(PushConfig const&) = default;
+        PushConfig(PushConfig&&) noexcept = default;
+        auto operator=(PushConfig const&) -> PushConfig& = default;
+        auto operator=(PushConfig&&) noexcept -> PushConfig& = default;
         ~PushConfig() {
             if (auth_token && !auth_token->empty()) {
                 crypto::cleanse(std::span<std::uint8_t>(
