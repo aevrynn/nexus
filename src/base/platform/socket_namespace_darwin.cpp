@@ -92,12 +92,15 @@ namespace platform {
         return fd;
     }
 
-    auto apply_socket_binding(std::uintptr_t handle, SocketBinding const& options, bool,
+    auto apply_socket_binding(std::uintptr_t handle, SocketBinding const& options, bool datagram,
         SocketDeadline) noexcept -> std::error_code {
         int const fd = to_fd(handle);
         if (!options.valid()) return std::make_error_code(std::errc::invalid_argument);
         if (options.routing_mark || !options.network_namespace.empty())
             return std::make_error_code(std::errc::operation_not_supported);
+        if (options.reuse_addr) {
+            if (auto error = socket_detail::set(fd, SOL_SOCKET, SO_REUSEADDR, *options.reuse_addr ? 1 : 0)) return error;
+        }
         auto name = options.interface_name();
         if (!name.empty() || options.interface_index || options.network) {
             auto ipv6 = socket_is_ipv6(fd);
@@ -108,6 +111,15 @@ namespace platform {
                 if (!index) return std::make_error_code(std::errc::network_unreachable);
             }
             if (auto error = bind_interface_non_linux(fd, name, index, *ipv6)) return error;
+        }
+        if (datagram && options.udp_fragment) {
+#if defined(IP_DONTFRAG) && defined(IPV6_DONTFRAG)
+            auto ipv6 = socket_is_ipv6(fd);
+            if (!ipv6) return ipv6.error();
+            int val = *options.udp_fragment ? 0 : 1;
+            if (auto error = socket_detail::set(fd, *ipv6 ? IPPROTO_IPV6 : IPPROTO_IP,
+                *ipv6 ? IPV6_DONTFRAG : IP_DONTFRAG, val)) return error;
+#endif
         }
         if (auto error = invoke_protect_fd(fd)) return error;
         return options.protect_path.empty() ? std::error_code{} : std::make_error_code(std::errc::operation_not_supported);

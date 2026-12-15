@@ -118,7 +118,7 @@ export namespace dns {
 #ifdef NEXUS_DNS_FAKEIP
                     if (publication_ && event->step.action==policy::DnsAction::route && event->step.server<upstreams_.size()) {
                         if (auto* publisher=upstreams_[event->step.server].fakeip;
-                            publisher && (publisher->suppresses_ipv6(query) || publisher->query_wire(query))) {
+                            publisher && (publisher->suppresses_nodata(query) || publisher->query_wire(query))) {
                             if (!walk.complete(*event->ticket, {})) co_return std::unexpected(Error::state);
                             continue;
                         }
@@ -137,7 +137,7 @@ export namespace dns {
 #ifdef NEXUS_DNS_FAKEIP
                 if (publication_ && step.action==policy::DnsAction::route && step.server<upstreams_.size()) {
                     if (auto* publisher=upstreams_[step.server].fakeip) {
-                        if (publisher->suppresses_ipv6(query)) {
+                        if (publisher->suppresses_nodata(query)) {
                             owner.stop();
                             auto nodata=synthetic_message(query,policy::PredefinedResponse{.rcode=0});
                             if (!nodata) co_return std::unexpected(Error::protocol);

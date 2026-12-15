@@ -65,15 +65,30 @@ namespace dns::detail {
             ULONG status = ERROR_BUFFER_OVERFLOW;
             for (int attempt = 0; attempt < 4 && status == ERROR_BUFFER_OVERFLOW; ++attempt) {
                 storage.resize(size);
-                status = ::GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST,
+                status = ::GetAdaptersAddresses(AF_UNSPEC,
+                    GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_INCLUDE_GATEWAYS,
                     nullptr, reinterpret_cast<PIP_ADAPTER_ADDRESSES>(storage.data()), &size);
             }
             if (status != NO_ERROR) return std::unexpected(LocalConfigError::io_error);
+            std::vector<PIP_ADAPTER_ADDRESSES> gated, fallback;
+            for (auto* aa = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(storage.data()); aa; aa = aa->Next) {
+                if (aa->OperStatus != IfOperStatusUp) continue;
+                if (aa->IfType == IF_TYPE_SOFTWARE_LOOPBACK || aa->IfType == IF_TYPE_TUNNEL) continue;
+                if (aa->FirstGatewayAddress != nullptr) gated.push_back(aa);
+                else fallback.push_back(aa);
+            }
+            auto by_metric = [](PIP_ADAPTER_ADDRESSES a, PIP_ADAPTER_ADDRESSES b) noexcept {
+                auto ma = std::min(a->Ipv4Metric, a->Ipv6Metric);
+                auto mb = std::min(b->Ipv4Metric, b->Ipv6Metric);
+                return ma < mb;
+            };
+            std::ranges::stable_sort(gated, by_metric);
+            std::ranges::stable_sort(fallback, by_metric);
+            auto const& chosen = !gated.empty() ? gated : fallback;
             std::string text;
             std::vector<std::string> servers;
             std::vector<std::string> search;
-            for (auto const* aa = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(storage.data()); aa; aa = aa->Next) {
-                if (aa->OperStatus != IfOperStatusUp) continue;
+            for (auto const* aa : chosen) {
                 for (auto const* dns_addr = aa->FirstDnsServerAddress; dns_addr && servers.size() < 3; dns_addr = dns_addr->Next) {
                     if (!dns_addr->Address.lpSockaddr) continue;
                     std::array<char, INET6_ADDRSTRLEN + 1> ip_buf{};

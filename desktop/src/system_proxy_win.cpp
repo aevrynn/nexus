@@ -57,7 +57,9 @@ namespace desktop {
         std::string server = (host.contains(':') && !host.starts_with('['))
             ? std::format("[{}]:{}", host, port)
             : std::format("{}:{}", host, port);
-        std::string bypass = "localhost;127.*;10.*;172.16.*;192.168.*;<local>";
+        std::string bypass =
+            "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;"
+            "172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;<local>";
         ::RegDeleteValueW(key, L"AutoConfigURL");
         bool ok = write_reg_str(key, L"ProxyServer", server) && write_reg_str(key, L"ProxyOverride", bypass) &&
             ::RegSetValueExW(key, L"ProxyEnable", 0, REG_DWORD, reinterpret_cast<BYTE const*>(&on), sizeof(on)) == ERROR_SUCCESS;

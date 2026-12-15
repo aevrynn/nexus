@@ -126,7 +126,11 @@ export namespace cli::explain {
             else if (key=="process-name" && !result.process_name) {
                 result.process_name=value;
                 if (!input.process_path) input.process_path=value;
-            } else if (key=="process-path" && (!input.process_path || result.process_name) && value.starts_with('/') && !value.ends_with('/') && value.size()<=4095)
+            } else if (key=="process-path" && (!input.process_path || result.process_name) && value.size()<=4095 &&
+                       ((value.starts_with('/') && !value.ends_with('/')) ||
+                        (((value.size()>=4 && std::isalpha(static_cast<unsigned char>(value[0])) && value[1]==':' &&
+                           (value[2]=='\\' || value[2]=='/')) || (value.size()>=3 && value.starts_with("\\\\"))) &&
+                         value.back()!='\\' && value.back()!='/')))
                 input.process_path=value;
             else if (key=="package-name" && !input.package_name) input.package_name=value;
             else if (key=="source-interface" && !input.source_interface && rules::valid_source_interface(value))

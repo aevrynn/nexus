@@ -2,6 +2,7 @@ module relay;
 import std;
 import capy;
 import rules;
+import platform.platform_defaults;
 import platform.process_owner;
 import corosio;
 
@@ -37,8 +38,10 @@ namespace relay {
 
         auto owner = platform::lookup_socket_owner(*tuple);
         if (!owner) co_return;
-        source_uid = owner->uid;
-        source_gid = owner->gid;
+        if constexpr (platform::host_os_name() != "windows") {
+            source_uid = owner->uid;
+            source_gid = owner->gid;
+        }
         if (!owner->user.empty()) ensure_mutable_extras().source_user = std::move(owner->user);
         if (needs_process && (!owner->executables.empty() || !owner->executable.empty() || !owner->package_name.empty())) {
             auto& ex = ensure_mutable_extras();

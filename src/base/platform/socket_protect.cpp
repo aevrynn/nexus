@@ -142,8 +142,13 @@ namespace platform {
             ((network || auto_detect_interface) && !network_namespace.empty())) return false;
         auto name = interface_name();
         if ((!name.empty() && (network || interface_index)) || (network && interface_index)) return false;
+        auto bad_iface_char = [](unsigned char c) noexcept {
+            if constexpr (host_os_name() == "windows") return c == '/' || c == ':' || c < 32 || c == 127;
+            else return c == '/' || c == ':' || c <= 32 || c == 127;
+        };
         if (name.size() == bind_interface.size() || name == "." || name == ".." ||
-            std::ranges::any_of(name, [](unsigned char c) { return c == '/' || c == ':' || c <= 32 || c == 127; }))
+            (!name.empty() && (name.front() == ' ' || name.back() == ' ')) ||
+            std::ranges::any_of(name, bad_iface_char))
             return false;
         return std::ranges::all_of(std::span(bind_interface).subspan(name.size()), [](auto c) { return c == '\0'; });
     }

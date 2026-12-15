@@ -41,6 +41,37 @@ namespace packet {
             ::MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), len);
             return out;
         }
+
+        auto derive_adapter_guid(std::string_view name) noexcept -> GUID {
+            auto mix = [](std::uint64_t x) noexcept {
+                x += 0x9e3779b97f4a7c15ull;
+                x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+                x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+                return x ^ (x >> 31);
+            };
+            std::uint64_t h1 = 0xcbf29ce484222325ull;
+            std::uint64_t h2 = 0x84222325cbf29ce4ull;
+            for (unsigned char c : std::string_view("nexus-wintun:")) {
+                h1 = (h1 ^ c) * 0x100000001b3ull;
+                h2 = mix(h2 ^ c);
+            }
+            for (unsigned char c : name) {
+                h1 = (h1 ^ c) * 0x100000001b3ull;
+                h2 = mix(h2 ^ c);
+            }
+            h1 = mix(h1);
+            h2 = mix(h2 ^ h1);
+            std::array<std::uint8_t, 16> raw{};
+            for (std::size_t i = 0; i < 8; ++i) {
+                raw[i] = static_cast<std::uint8_t>((h1 >> (i * 8)) & 0xffu);
+                raw[8 + i] = static_cast<std::uint8_t>((h2 >> (i * 8)) & 0xffu);
+            }
+            raw[6] = static_cast<std::uint8_t>((raw[6] & 0x0fu) | 0x50u);
+            raw[8] = static_cast<std::uint8_t>((raw[8] & 0x3fu) | 0x80u);
+            GUID g{};
+            std::memcpy(&g, raw.data(), sizeof(g));
+            return g;
+        }
     }
 
     WindowsTun::~WindowsTun() { close(); }
@@ -107,7 +138,8 @@ namespace packet {
         tun.send_packet_ = to_raw_fn(send_packet);
         auto wname = to_wide(cfg.name);
         auto wtype = to_wide(cfg.tunnel_type.empty() ? cfg.name : cfg.tunnel_type);
-        tun.adapter_ = create_adapter(wname.c_str(), wtype.c_str(), nullptr);
+        GUID const adapter_guid = derive_adapter_guid(cfg.name);
+        tun.adapter_ = create_adapter(wname.c_str(), wtype.c_str(), &adapter_guid);
         if (!tun.adapter_)
             return std::unexpected(WintunFailure{std::error_code{static_cast<int>(::GetLastError()), std::system_category()}});
         tun.session_ = start_session(tun.adapter_, cfg.ring_capacity);

@@ -36,6 +36,8 @@ int main(int argc, char** argv) {
         config->timeout_seconds!=3 || config->attempts!=2 || config->ndots!=3 || !config->rotate || !config->use_tcp) return 1;
     auto override=d::parse_local_resolv("nameserver 1.1.1.1\nsearch first.test second.test\ndomain Last.Test\n");
     if (!override || override->search!=std::vector<std::string>{"last.test"}) return 2;
+    auto trunc_search=d::parse_local_resolv("nameserver 1.1.1.1\nsearch d1.t d2.t d3.t d4.t d5.t d6.t d7.t d8.t\n");
+    if (!trunc_search || trunc_search->search.size()!=6 || trunc_search->search.back()!="d6.t") return 20;
     auto root=d::parse_local_resolv("nameserver 127.0.0.53\noptions edns0 trust-ad\nsearch .\n");
     if (!root || root->search!=std::vector<std::string>{""}) return 7;
     auto zero=d::parse_local_resolv("nameserver 127.0.0.1\noptions ndots:0\n");

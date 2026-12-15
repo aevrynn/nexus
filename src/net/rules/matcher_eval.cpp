@@ -1,6 +1,7 @@
 module rules;
 import std;
 import platform.ip_address;
+import platform.platform_defaults;
 import rules.domain_pattern;
 import rules.regex;
 import rules.any_index;
@@ -185,10 +186,17 @@ namespace rules {
         switch (entry.kind) {
         case Kind::process_name:
         case Kind::process_path: {
+            constexpr bool kFold = platform::host_os_name() == "windows" || platform::host_os_name() == "darwin";
+            auto norm = [](unsigned char c) noexcept {
+                if constexpr (platform::host_os_name() == "windows") if (c == '/') c = '\\';
+                return (kFold && c >= 'A' && c <= 'Z') ? static_cast<unsigned char>(c + 32) : c;
+            };
             auto matches_one = [&](std::string_view path) noexcept {
                 auto sep = path.find_last_of("/\\");
                 auto value = entry.kind == Kind::process_path ? path : (sep == std::string_view::npos ? path : path.substr(sep + 1));
-                return value == entry.text;
+                return std::ranges::equal(value, entry.text, [&](char a, char b) noexcept {
+                    return norm(static_cast<unsigned char>(a)) == norm(static_cast<unsigned char>(b));
+                });
             };
             bool has_any = false;
             if (input.input.process_paths && !input.input.process_paths->empty()) {

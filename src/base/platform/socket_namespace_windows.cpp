@@ -24,23 +24,51 @@ namespace platform {
             return fallback_ipv6;
         }
 
+        auto resolve_windows_ifindex(std::string_view name) noexcept -> ULONG {
+            if (name.empty() || name.size() >= 256) return 0;
+            int const wlen = ::MultiByteToWideChar(CP_UTF8, 0, name.data(), static_cast<int>(name.size()), nullptr, 0);
+            if (wlen > 0 && wlen < 256) {
+                wchar_t wbuf[256]{};
+                if (::MultiByteToWideChar(CP_UTF8, 0, name.data(), static_cast<int>(name.size()), wbuf, wlen) == wlen) {
+                    wbuf[wlen] = L'\0';
+                    NET_LUID luid{};
+                    if (::ConvertInterfaceAliasToLuid(wbuf, &luid) == NO_ERROR) {
+                        NET_IFINDEX idx = 0;
+                        if (::ConvertInterfaceLuidToIndex(&luid, &idx) == NO_ERROR && idx != 0)
+                            return static_cast<ULONG>(idx);
+                    }
+                }
+            }
+            char buf[256]{};
+            std::ranges::copy(name, buf);
+            return ::if_nametoindex(buf);
+        }
+
         auto bind_interface_non_linux(SOCKET s, std::string_view name, std::uint32_t index,
-            bool ipv6) noexcept -> std::error_code {
+            bool ipv6, bool datagram) noexcept -> std::error_code {
             ULONG ifidx = index;
             if (!ifidx && !name.empty()) {
-                char buf[256]{};
-                if (name.size() >= sizeof(buf)) return std::make_error_code(std::errc::invalid_argument);
-                std::ranges::copy(name, buf);
-                ifidx = ::if_nametoindex(buf);
+                if (name.size() >= 256) return std::make_error_code(std::errc::invalid_argument);
+                ifidx = resolve_windows_ifindex(name);
                 if (!ifidx) return std::make_error_code(std::errc::no_such_device);
             }
             if (!ifidx) return {};
-            DWORD val = windows_unicast_if_option_value(static_cast<std::uint32_t>(ifidx), ipv6);
-            int level = ipv6 ? IPPROTO_IPV6 : IPPROTO_IP;
-            int opt = ipv6 ? IPV6_UNICAST_IF : IP_UNICAST_IF;
-            if (::setsockopt(s, level, opt, reinterpret_cast<char const*>(&val), sizeof(val)) != 0)
-                return {static_cast<int>(::WSAGetLastError()), std::system_category()};
-            return {};
+            auto set_if = [&](bool v6) noexcept -> std::error_code {
+                DWORD val = windows_unicast_if_option_value(static_cast<std::uint32_t>(ifidx), v6);
+                if (::setsockopt(s, v6 ? IPPROTO_IPV6 : IPPROTO_IP, v6 ? IPV6_UNICAST_IF : IP_UNICAST_IF,
+                    reinterpret_cast<char const*>(&val), sizeof(val)) != 0)
+                    return {static_cast<int>(::WSAGetLastError()), std::system_category()};
+                return {};
+            };
+            if (datagram && ipv6) {
+                auto err6 = set_if(true);
+                auto err4 = set_if(false);
+                // Dual-stack UDP sockets route IPv4 via IP_UNICAST_IF and IPv6 via IPV6_UNICAST_IF;
+                // succeed if at least one family binds (e.g. IPv6 disabled on the NIC).
+                if (err6 && err4) return err6;
+                return {};
+            }
+            return set_if(ipv6);
         }
     }
 
@@ -103,11 +131,16 @@ namespace platform {
             return std::make_error_code(std::errc::operation_not_supported);
         bool const fallback_ipv6 = options.inet6_bind_address.has_value() && !options.inet4_bind_address.has_value();
         auto name = options.interface_name();
-        if (!name.empty() || options.interface_index) {
+        if (!name.empty() || options.interface_index || options.network) {
             if (handle == kInvalidSocketHandle) return std::make_error_code(std::errc::bad_file_descriptor);
             auto const s = static_cast<SOCKET>(handle);
             bool const ipv6 = socket_is_ipv6(s, fallback_ipv6);
-            if (auto error = bind_interface_non_linux(s, name, options.interface_index, ipv6)) return error;
+            std::uint32_t index = options.interface_index;
+            if (!index && options.network) {
+                index = (*options.network)(ipv6).first();
+                if (!index) return std::make_error_code(std::errc::network_unreachable);
+            }
+            if (auto error = bind_interface_non_linux(s, name, index, ipv6, datagram)) return error;
         }
         if (datagram && options.udp_fragment) {
 #if defined(IP_DONTFRAG) && defined(IPV6_DONTFRAG)

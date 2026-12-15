@@ -30,11 +30,12 @@ namespace platform {
 
         auto read_reg_str(HKEY key, wchar_t const* name, bool* present = nullptr) -> std::string {
             wchar_t buf[1024]{};
-            DWORD bytes = sizeof(buf), type = 0;
+            DWORD bytes = sizeof(buf) - sizeof(wchar_t), type = 0;
             bool ok = ::RegQueryValueExW(key, name, nullptr, &type, reinterpret_cast<LPBYTE>(buf), &bytes) == ERROR_SUCCESS
                 && type == REG_SZ;
             if (present) *present = ok;
             if (!ok) return {};
+            buf[std::min<std::size_t>(bytes / sizeof(wchar_t), std::size(buf) - 1)] = L'\0';
             int len = ::WideCharToMultiByte(CP_UTF8, 0, buf, -1, nullptr, 0, nullptr, nullptr);
             if (len <= 1) return {};
             std::string out(static_cast<std::size_t>(len - 1), '\0');
@@ -120,13 +121,15 @@ namespace platform {
             notify_wininet();
             return {};
         }
+        std::string const host_fmt = (cfg.host.contains(':') && !cfg.host.starts_with('['))
+            ? std::format("[{}]", cfg.host) : cfg.host;
         std::string server;
         if (cfg.http_port && cfg.socks_port) {
-            server = std::format("http={0}:{1};https={0}:{1};socks={0}:{2}", cfg.host, cfg.http_port, cfg.socks_port);
+            server = std::format("http={0}:{1};https={0}:{1};socks={0}:{2}", host_fmt, cfg.http_port, cfg.socks_port);
         } else if (cfg.http_port) {
-            server = std::format("{}:{}", cfg.host, cfg.http_port);
+            server = std::format("{}:{}", host_fmt, cfg.http_port);
         } else {
-            server = std::format("socks={}:{}", cfg.host, cfg.socks_port);
+            server = std::format("socks={}:{}", host_fmt, cfg.socks_port);
         }
         auto bypass = format_windows_bypass(cfg.bypass.empty() ? default_bypass_list() : cfg.bypass);
         DWORD on = 1;

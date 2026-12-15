@@ -238,10 +238,20 @@ namespace rules {
             } else if (rule.type=="network-type") {
                 if (!parse_network_type(rule.value)) return invalid("invalid network-type");
             } else if (rule.type=="process-path" || rule.type=="process-name") {
-                if (rule.value.empty() || rule.value.size()>4095 || rule.value.contains('\0') ||
-                    (rule.type=="process-path" ? !rule.value.starts_with('/') || rule.value.ends_with('/')
-                                               : rule.value.contains('/') || rule.value.size()>255))
-                    return invalid("invalid process predicate");
+                auto valid_win_path = [](std::string_view p) noexcept {
+                    bool drive = p.size() >= 4 && std::isalpha(static_cast<unsigned char>(p[0])) &&
+                        p[1] == ':' && (p[2] == '\\' || p[2] == '/');
+                    bool unc = p.size() >= 3 && p.starts_with("\\\\");
+                    return (drive || unc) && p.back() != '\\' && p.back() != '/';
+                };
+                bool bad = rule.value.empty() || rule.value.size()>4095 || rule.value.contains('\0');
+                if (!bad) {
+                    if (rule.type=="process-path")
+                        bad = !((rule.value.starts_with('/') && !rule.value.ends_with('/')) || valid_win_path(rule.value));
+                    else
+                        bad = rule.value.contains('/') || rule.value.contains('\\') || rule.value.size()>255;
+                }
+                if (bad) return invalid("invalid process predicate");
             } else if (rule.type=="source-interface") {
                 if (!valid_source_interface(rule.value)) return invalid("invalid source interface");
             } else if (rule.type=="source-uid" || rule.type=="source-gid") {

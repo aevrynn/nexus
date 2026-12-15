@@ -13,7 +13,7 @@ namespace net {
         auto ipv6_only=separate && family==6;
         auto result=binding ? socket.open(ipv6_only,binding->network_namespace) : socket.open(ipv6_only);
         if (result && binding) {
-            if (auto error=platform::apply_socket_binding(socket.native_handle(),*binding,true,deadline)) result=std::unexpected(error);
+            if (auto error=platform::apply_socket_binding(socket.socket_handle(),*binding,true,deadline)) result=std::unexpected(error);
             if (result && family==4 && binding->inet4_bind_address) {
                 UdpEndpoint local{.family=4,.port=binding->udp_bind_port.value_or(0)};
                 std::ranges::copy(*binding->inet4_bind_address,local.address.begin()); result=socket.bind(local);
@@ -88,7 +88,7 @@ namespace net {
         if (deadline!=platform::SocketDeadline::max() && std::chrono::steady_clock::now()>=deadline)
             return std::unexpected(std::make_error_code(std::errc::timed_out));
         auto index=split() && target.family==6 ? std::size_t{1} : 0;
-        if (sockets_[index].native_handle()<0) return send_first(index,target,bytes,deadline);
+        if (sockets_[index].socket_handle()==platform::kInvalidSocketHandle) return send_first(index,target,bytes,deadline);
         return sockets_[index].send(target,bytes);
     }
     auto UdpDialSockets::peek(std::span<std::uint8_t> bytes) -> std::expected<std::optional<UdpPacket>,std::error_code> {

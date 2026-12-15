@@ -56,8 +56,12 @@ namespace {
         require(platform::validate_system_proxy_config({.pac_url = "https://127.0.0.1/proxy.pac"}).has_value(),
             "accept https pac_url");
 
-        require(platform::format_windows_bypass(cfg.bypass) == "10.0.0.0/8;localhost;<local>",
+        require(platform::format_windows_bypass(cfg.bypass) == "10.*;localhost;<local>",
             "windows bypass format");
+        auto win_def = platform::format_windows_bypass(def);
+        require(win_def.contains("127.*;") && win_def.contains("172.16.*;") &&
+            win_def.contains("172.31.*;") && win_def.contains("192.168.*;") &&
+            win_def.ends_with(";<local>"), "windows default bypass CIDR-to-glob expansion");
         require(platform::format_gnome_ignore_hosts(cfg.bypass) == "['10.0.0.0/8', 'localhost']",
             "gnome ignore-hosts format");
 

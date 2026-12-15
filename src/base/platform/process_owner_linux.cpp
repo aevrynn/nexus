@@ -58,7 +58,14 @@ namespace platform {
         }
 
         auto same_ip(IpAddress const& a, IpAddress const& b) noexcept -> bool {
-            return a.size == b.size && std::ranges::equal(a.view(), b.view());
+            if (a.size == b.size) return std::ranges::equal(a.view(), b.view());
+            auto v4_in_v6 = [](IpAddress const& v6, IpAddress const& v4) noexcept {
+                return v6.size == 16 && v4.size == 4 &&
+                    std::ranges::all_of(v6.view().first(10), [](std::uint8_t x) { return x == 0; }) &&
+                    v6.bytes[10] == 0xff && v6.bytes[11] == 0xff &&
+                    std::ranges::equal(v6.view().subspan(12, 4), v4.view());
+            };
+            return v4_in_v6(a, b) || v4_in_v6(b, a);
         }
 
         auto find_proc_inode(char const* path, bool ipv6, SocketTuple const& tuple) -> std::optional<std::uint64_t> {
@@ -261,6 +268,9 @@ namespace platform {
                     real_paths.size() < real_paths.capacity()) {
                     real_paths.push_back(std::string(exe_sv));
                 }
+                if constexpr (platform::host_os_name() != "android") {
+                    if (!zygote && !real_paths.empty()) break;
+                }
                 if (real_paths.size() == real_paths.capacity() && !out->package_name.empty()) break;
             }
             if (!out) return std::nullopt;
@@ -319,23 +329,6 @@ namespace platform {
 #endif
     }
 
-    auto read_overflow_uid() noexcept -> std::uint32_t {
-        static std::uint32_t const cached = []() noexcept -> std::uint32_t {
-            int fd = open_eintr("/proc/sys/kernel/overflowuid", O_RDONLY | O_CLOEXEC);
-            if (fd < 0) return 65534u;
-            std::array<char, 16> buf{};
-            ssize_t n = read_all_eintr(fd, buf.data(), buf.size());
-            ::close(fd);
-            if (n <= 0) return 65534u;
-            std::string_view sv(buf.data(), static_cast<std::size_t>(n));
-            if (sv.ends_with('\n')) sv.remove_suffix(1);
-            std::uint32_t out = 65534u;
-            (void)std::from_chars(sv.data(), sv.data() + sv.size(), out);
-            return out;
-        }();
-        return cached;
-    }
-
     auto copy_diag_ip(IpAddress const& ip, std::uint8_t family, void* dst) noexcept -> bool {
         if (family == AF_INET) {
             if (ip.size != 4) return false;
@@ -357,7 +350,7 @@ namespace platform {
     }
 
     auto query_sock_diag(int nl_fd, std::uint8_t family, std::uint8_t proto, bool dump,
-                         SocketTuple const& tuple, std::uint32_t overflow_uid) noexcept -> std::optional<NetlinkMatch> {
+                         SocketTuple const& tuple) noexcept -> std::optional<NetlinkMatch> {
         struct Request {
             nlmsghdr header;
             inet_diag_req_v2 body;
@@ -365,12 +358,10 @@ namespace platform {
         req.header.nlmsg_len = sizeof(req);
         req.header.nlmsg_type = SOCK_DIAG_BY_FAMILY;
         req.header.nlmsg_flags = static_cast<std::uint16_t>(NLM_F_REQUEST | (dump ? NLM_F_DUMP : 0));
-        req.header.nlmsg_seq = dump ? 2u : 1u;
+        req.header.nlmsg_seq = static_cast<std::uint32_t>((static_cast<std::uint32_t>(family) << 2) | (dump ? 2u : 1u));
         req.body.sdiag_family = family;
         req.body.sdiag_protocol = proto;
-        req.body.idiag_states = proto == IPPROTO_UDP
-            ? ((1u << TCP_ESTABLISHED) | (1u << TCP_CLOSE))
-            : ((1u << TCP_ESTABLISHED) | (1u << TCP_SYN_RECV) | (1u << TCP_FIN_WAIT1) | (1u << TCP_FIN_WAIT2) | (1u << TCP_CLOSE));
+        req.body.idiag_states = 0xffffffffu;
         auto sport_be = host_to_be16(tuple.local_port);
         auto dport_be = host_to_be16(tuple.remote_port);
         req.body.id.idiag_cookie[0] = INET_DIAG_NOCOOKIE;
@@ -416,7 +407,7 @@ namespace platform {
                     if (nlh.nlmsg_type == SOCK_DIAG_BY_FAMILY && nlh.nlmsg_len >= NLMSG_LENGTH(sizeof(inet_diag_msg))) {
                         inet_diag_msg msg{};
                         std::memcpy(&msg, rx.data() + off + NLMSG_HDRLEN, sizeof(msg));
-                        if (msg.idiag_inode != 0 && msg.idiag_uid != overflow_uid && msg.id.idiag_sport == sport_be) {
+                        if (msg.idiag_inode != 0 && msg.id.idiag_sport == sport_be) {
                             if (!dump) return NetlinkMatch{msg.idiag_uid, msg.idiag_inode};
                             auto raw_len = family == AF_INET ? std::size_t{4} : std::size_t{16};
                             auto loc = normalize_socket_ip(std::span<std::uint8_t const>(
@@ -450,17 +441,16 @@ namespace platform {
         timeval tv{0, 10000};
         ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-        std::uint32_t overflow_uid = read_overflow_uid();
         std::uint8_t proto = tuple.is_udp ? IPPROTO_UDP : IPPROTO_TCP;
         std::optional<NetlinkMatch> hit;
-        if (tuple.local_ip.size == 16) hit = query_sock_diag(fd, AF_INET6, proto, false, tuple, overflow_uid);
+        if (tuple.local_ip.size == 16) hit = query_sock_diag(fd, AF_INET6, proto, false, tuple);
         if (!hit && tuple.local_ip.size == 4) {
-            hit = query_sock_diag(fd, AF_INET, proto, false, tuple, overflow_uid);
-            if (!hit) hit = query_sock_diag(fd, AF_INET6, proto, false, tuple, overflow_uid);
+            hit = query_sock_diag(fd, AF_INET, proto, false, tuple);
+            if (!hit) hit = query_sock_diag(fd, AF_INET6, proto, false, tuple);
         }
         if (!hit && tuple.is_udp) {
-            if (tuple.local_ip.size == 16) hit = query_sock_diag(fd, AF_INET6, proto, true, tuple, overflow_uid);
-            if (!hit) hit = query_sock_diag(fd, AF_INET, proto, true, tuple, overflow_uid);
+            if (tuple.local_ip.size == 4) hit = query_sock_diag(fd, AF_INET, proto, true, tuple);
+            if (!hit) hit = query_sock_diag(fd, AF_INET6, proto, true, tuple);
         }
         ::close(fd);
         return hit;
@@ -476,15 +466,16 @@ namespace platform {
         if (tuple.local_port == 0) return std::nullopt;
         if (auto diag = find_netlink_socket(tuple)) {
             if (!tuple.need_process) return fill_user_from_uid(diag->uid);
-            return owner_from_inode(diag->inode, diag->uid);
+            if (auto proc = owner_from_inode(diag->inode, diag->uid)) return proc;
+            return fill_user_from_uid(diag->uid);
         }
         std::optional<std::uint64_t> inode;
         if (tuple.is_udp) {
-            if (tuple.local_ip.size == 16) inode = find_proc_inode("/proc/net/udp6", true, tuple);
-            if (!inode) inode = find_proc_inode("/proc/net/udp", false, tuple);
+            if (tuple.local_ip.size == 4) inode = find_proc_inode("/proc/net/udp", false, tuple);
+            if (!inode) inode = find_proc_inode("/proc/net/udp6", true, tuple);
         } else {
-            if (tuple.local_ip.size == 16) inode = find_proc_inode("/proc/net/tcp6", true, tuple);
-            if (!inode) inode = find_proc_inode("/proc/net/tcp", false, tuple);
+            if (tuple.local_ip.size == 4) inode = find_proc_inode("/proc/net/tcp", false, tuple);
+            if (!inode) inode = find_proc_inode("/proc/net/tcp6", true, tuple);
         }
         if (!inode) return std::nullopt;
         return owner_from_inode(*inode);

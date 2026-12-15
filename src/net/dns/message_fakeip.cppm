@@ -91,6 +91,10 @@ export namespace dns {
             return !ipv6 && query.question.klass == 1 && query.question.type == 28;
         }
 
+        [[nodiscard]] auto suppresses_nodata(QueryMessage const& query) const noexcept -> bool {
+            return suppresses_ipv6(query) || (query.question.klass == 1 && (query.question.type == 64 || query.question.type == 65));
+        }
+
         [[nodiscard]] auto query_wire(QueryMessage const& query) const
             -> std::optional<Bytes> {
             auto use_ipv6=query.question.type==28;

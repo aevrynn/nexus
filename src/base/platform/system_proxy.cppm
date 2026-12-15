@@ -69,16 +69,24 @@ export namespace platform {
     [[nodiscard]] inline auto format_windows_bypass(std::span<std::string const> entries) -> std::string {
         std::string out;
         bool has_local = false;
+        auto append_item = [&](std::string_view token) {
+            if (token.empty()) return;
+            if (!out.empty()) out.push_back(';');
+            out += token;
+        };
         for (auto const& item : entries) {
             if (item.empty()) continue;
             if (item == "<local>") has_local = true;
-            if (!out.empty()) out.push_back(';');
-            out += item;
+            if (item == "127.0.0.0/8") append_item("127.*");
+            else if (item == "10.0.0.0/8") append_item("10.*");
+            else if (item == "192.168.0.0/16") append_item("192.168.*");
+            else if (item == "172.16.0.0/12") {
+                for (int oct = 16; oct <= 31; ++oct) append_item(std::format("172.{}.*", oct));
+            } else {
+                append_item(item);
+            }
         }
-        if (!has_local) {
-            if (!out.empty()) out.push_back(';');
-            out += "<local>";
-        }
+        if (!has_local) append_item("<local>");
         return out;
     }
 
@@ -116,13 +124,17 @@ export namespace platform {
             return escaped;
         };
         std::string out;
+        auto bracket_host = [](std::string_view h) -> std::string {
+            return (h.contains(':') && !h.starts_with('[')) ? std::format("[{}]", h) : std::string(h);
+        };
+        auto const fmt_host = bracket_host(cfg.host);
         if (cfg.http_port != 0) {
-            auto url = shell_dq_escape(std::format("http://{}:{}", cfg.host, cfg.http_port));
+            auto url = shell_dq_escape(std::format("http://{}:{}", fmt_host, cfg.http_port));
             out += std::format("export http_proxy=\"{}\" https_proxy=\"{}\" HTTP_PROXY=\"{}\" HTTPS_PROXY=\"{}\"\n",
                 url, url, url, url);
         }
         if (cfg.socks_port != 0) {
-            auto url = shell_dq_escape(std::format("socks5h://{}:{}", cfg.host, cfg.socks_port));
+            auto url = shell_dq_escape(std::format("socks5h://{}:{}", fmt_host, cfg.socks_port));
             out += std::format("export all_proxy=\"{}\" ALL_PROXY=\"{}\"\n", url, url);
         }
         auto bypass = cfg.bypass.empty() ? default_bypass_list() : cfg.bypass;

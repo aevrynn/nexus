@@ -93,8 +93,7 @@ namespace dns {
                 if (is_usable_system_dns_server(*parsed)) config.servers.push_back(*parsed);
             } else if ((items[0]=="search" || items[0]=="domain") && items.size()>1) {
                 std::vector<std::string> search;
-                auto end=items[0]=="domain" ? std::size_t{2} : items.size();
-                if (end>7) return std::unexpected(LocalConfigError::too_many_records);
+                auto end=items[0]=="domain" ? std::size_t{2} : std::min<std::size_t>(items.size(), 7);
                 for (std::size_t i=1;i<end;++i) {
                     if (items[i]==".") { search.emplace_back(); continue; }
                     auto parsed=name(items[i]); if (!parsed) return std::unexpected(LocalConfigError::invalid_name); search.push_back(std::move(*parsed));

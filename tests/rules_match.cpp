@@ -214,6 +214,11 @@ rule type="ip-cidr" value="::/0"
             auto step = prog->next(pin);
             check(step && *step && (*step)->action.outbound == 2, "RouteProgram propagates process_paths to matcher");
         }
+        // Windows drive & UNC process-path validation, and process-name backslash rejection.
+        RuleSet win_paths{{{"process-path", R"(C:\Program Files\App\client.exe)"}, {"process-path", R"(\\srv\share\tool.exe)"}}};
+        check(bool(Matcher::compile(win_paths)), "Windows drive and UNC process-path compile");
+        RuleSet bad_pname{{{"process-name", R"(sub\app.exe)"}}};
+        check(!Matcher::compile(bad_pname), "process-name rejects backslash");
     }
 
     if (!failures) std::cout << "Rule matcher tests passed\n";

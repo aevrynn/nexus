@@ -58,13 +58,24 @@ export namespace cli::tun_enabled {
                     span = span.subspan(feed.consumed);
                     if (feed.status == net::DatagramStatus::accepted) {
                         auto dg = decoder.packet();
-                        if (dg && ((is_v6 && dg->destination.family == net::ProxyAddressFamily::ipv6) ||
-                                   (!is_v6 && dg->destination.family == net::ProxyAddressFamily::ipv4))) {
-                            typename Impl::UdpReply rep{is_v6, flow, {}, dg->destination.port, {dg->payload.begin(), dg->payload.end()}, st};
-                            std::copy_n(dg->destination.bytes.begin(), is_v6 ? 16 : 4, rep.source.begin());
-                            if (host.udp_replies.size() < kMaxUdpReplies) {
-                                host.udp_replies.push_back(std::move(rep));
-                                host.notify_tx();
+                        if (dg) {
+                            auto const is_mapped_v4 = [&]() noexcept {
+                                if (dg->destination.family != net::ProxyAddressFamily::ipv6) return false;
+                                auto const& b = dg->destination.bytes;
+                                return std::all_of(b.begin(), b.begin() + 10, [](std::uint8_t x) { return x == 0; }) &&
+                                    b[10] == 0xff && b[11] == 0xff;
+                            };
+                            bool const exact = (is_v6 && dg->destination.family == net::ProxyAddressFamily::ipv6) ||
+                                (!is_v6 && dg->destination.family == net::ProxyAddressFamily::ipv4);
+                            bool const mapped = !is_v6 && is_mapped_v4();
+                            if (exact || mapped) {
+                                typename Impl::UdpReply rep{is_v6, flow, {}, dg->destination.port, {dg->payload.begin(), dg->payload.end()}, st};
+                                if (mapped) std::copy_n(dg->destination.bytes.begin() + 12, 4, rep.source.begin());
+                                else std::copy_n(dg->destination.bytes.begin(), is_v6 ? 16 : 4, rep.source.begin());
+                                if (host.udp_replies.size() < kMaxUdpReplies) {
+                                    host.udp_replies.push_back(std::move(rep));
+                                    host.notify_tx();
+                                }
                             }
                         }
                         (void)decoder.consume();
