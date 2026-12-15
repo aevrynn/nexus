@@ -423,10 +423,8 @@ public struct ProxiesGroupsView: View {
             ? "—"
             : NexusDisplayCopy.outboundTargetDisplayTitle(group.activeDisplayTitle, fallbackTag: group.active)
         let udpPart: String = {
-            guard !group.activeUdp.isEmpty, group.activeUdp != group.active else { return "" }
-            let udpLabel = NexusDisplayCopy.outboundTargetDisplayTitle(
-                group.activeUdpDisplayTitle, fallbackTag: group.activeUdp
-            )
+            guard let activeUdp = group.activeUdp, let rawUdpTitle = group.activeUdpDisplayTitle else { return "" }
+            let udpLabel = NexusDisplayCopy.outboundTargetDisplayTitle(rawUdpTitle, fallbackTag: activeUdp)
             return " · UDP: \(udpLabel)"
         }()
         return VStack(alignment: .leading, spacing: 2) {

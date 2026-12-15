@@ -121,7 +121,7 @@ internal struct NodeEndpointProtocolFieldsSection: View {
             case .ssh:
                 TextField("用户名", text: $draft.username)
                 SecureField("密码 / 私钥", text: $draft.password)
-                SecureField(draft.secretLabel("私钥口令 (可选)", key: "extra.ssh_private_key_passphrase"), text: $draft.extra.sshPrivateKeyPassphrase)
+                SecureField(draft.secretLabel("私钥口令 (可选)", keys: ["extra.ssh_private_key_passphrase"]), text: $draft.extra.sshPrivateKeyPassphrase)
                 TextField("主机指纹 (SHA-256)", text: $draft.sshHostKeysText)
                 TextField("客户端版本 (如 SSH-2.0-OpenSSH_9.6)", text: $draft.extra.sshClientVersion)
                 TextField("加密算法", text: $draft.method)
