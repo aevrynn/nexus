@@ -178,18 +178,21 @@ namespace desktop_ui_helpers {
                                              doc_snap = std::move(doc_snap), host_snap = std::move(host_snap),
                                              active_id = std::move(active_id)] {
                 if (diag_seq.load(std::memory_order_acquire) != seq) return;
-                auto draft = data_dir / "runtime" / ".palette-explain.kdl";
+                auto const tmp_root = data_dir / "runtime" / (".palette-explain-" + std::to_string(seq));
+                auto const tmp_secrets = tmp_root / "secrets";
+                auto const draft = tmp_root / "explain.kdl";
+                struct TmpCleanup {
+                    std::filesystem::path dir;
+                    ~TmpCleanup() { std::error_code ec; std::filesystem::remove_all(dir, ec); }
+                } cleanup{tmp_root};
+                { std::error_code ec; std::filesystem::create_directories(tmp_secrets, ec); }
                 bool use_draft = false;
                 auto composed = compose_workspace_v2(
-                    data_dir, supervisor.binary_path(), ws_ctx.secrets_dir, doc_snap, host_snap, active_id, {}, en);
+                    tmp_root, supervisor.binary_path(), tmp_secrets, doc_snap, host_snap, active_id, {}, en);
                 if (composed && write_file_atomic(draft, composed->kdl)) use_draft = true;
-                if (diag_seq.load(std::memory_order_acquire) != seq) {
-                    if (use_draft) { std::error_code ec; std::filesystem::remove(draft, ec); }
-                    return;
-                }
+                if (diag_seq.load(std::memory_order_acquire) != seq) return;
                 auto const eff_inb = select_active_inbound_tag(host_snap);
                 auto explain = supervisor.explain_rule(use_draft ? draft : config_path, eff_inb, "tcp", domain + ":443", "");
-                if (use_draft) { std::error_code ec; std::filesystem::remove(draft, ec); }
 
                 auto summary = explain.ok ? parse_explain_summary(explain.message) : ExplainSummary{};
                 if (!summary.outbound.empty()) {

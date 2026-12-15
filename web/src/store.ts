@@ -397,6 +397,7 @@ export class AppStore extends EventTarget {
     if (instanceChanged) {
       this.connectedSince = now;
       this.lastTs = 0;
+      this.logSince = 0;
     }
 
     const up = Number(s.upload_bytes_total || 0);

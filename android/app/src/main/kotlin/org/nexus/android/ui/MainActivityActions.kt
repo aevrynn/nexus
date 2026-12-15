@@ -128,12 +128,12 @@ internal fun buildMainWorkspaceActions(
     },
     onPushWebDav = { force ->
         updateState { it.copy(isSyncing = true) }
-        try { syncCoordinator.pushWebDav(force).let { (n, c, m) -> applyWorkspace(n, c); m } }
+        try { syncCoordinator.pushWebDav(force).let { (n, c, m) -> applyWorkspace(n, c); updateState { it.copy(syncConflict = c) }; m } }
         finally { updateState { it.copy(isSyncing = false) } }
     },
     onPullWebDav = { force ->
         updateState { it.copy(isSyncing = true) }
-        try { syncCoordinator.pullWebDav(force, running).let { (n, c, m) -> applyWorkspace(n, c); m } }
+        try { syncCoordinator.pullWebDav(force, running).let { (n, c, m) -> applyWorkspace(n, c); updateState { it.copy(syncConflict = c) }; m } }
         finally { updateState { it.copy(isSyncing = false) } }
     },
     onDismissSyncConflict = { updateState { it.copy(syncConflict = null) } },

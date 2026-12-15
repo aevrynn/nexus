@@ -116,8 +116,6 @@ namespace {
         return true;
     }
 
-#include "tun_helper_macos_stage.hpp"
-
     auto parse_uid_str(std::string_view sv) noexcept -> std::optional<uid_t> {
         if (sv.empty() || sv.size() > 10) return std::nullopt;
         std::uint32_t v = 0;

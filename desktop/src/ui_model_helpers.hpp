@@ -212,7 +212,7 @@ namespace desktop_ui_helpers {
         static constexpr std::size_t kMaxLogs = 400;
         std::shared_ptr<slint::VectorModel<nexus_ui::LogLineItem>> model =
             std::make_shared<slint::VectorModel<nexus_ui::LogLineItem>>();
-        std::vector<desktop::LogEntrySnapshot> raw;
+        std::deque<desktop::LogEntrySnapshot> raw;
         std::string sev_filter = "all";
         std::string domain_filter = "all";
         std::string search_lc;
@@ -241,16 +241,18 @@ namespace desktop_ui_helpers {
         }
         auto replace(std::vector<desktop::LogEntrySnapshot> entries) -> void {
             if (entries.size() > kMaxLogs) entries.erase(entries.begin(), entries.end() - static_cast<std::ptrdiff_t>(kMaxLogs));
-            raw = std::move(entries);
+            raw.assign(std::make_move_iterator(entries.begin()), std::make_move_iterator(entries.end()));
             apply();
         }
         auto append_live(desktop::LogEntrySnapshot entry) -> void {
             if (!raw.empty() && entry.seq > 0 && raw.back().seq >= entry.seq) return;
-            raw.push_back(entry);
-            bool trimmed = false;
-            while (raw.size() > kMaxLogs) { raw.erase(raw.begin()); trimmed = true; }
-            if (trimmed) apply();
-            else if (matches(raw.back())) {
+            raw.push_back(std::move(entry));
+            while (raw.size() > kMaxLogs) {
+                bool const evicted_visible = matches(raw.front());
+                raw.pop_front();
+                if (evicted_visible && model->row_count() > 0) model->erase(0);
+            }
+            if (matches(raw.back())) {
                 model->push_back({slint::SharedString(raw.back().level), slint::SharedString(raw.back().domain), slint::SharedString(raw.back().message)});
             }
         }

@@ -47,7 +47,7 @@ export const connectionDrawerStyles = css`
   .trace-dot { width: 6px; height: 6px; border-radius: 50%; margin-left: 2.75px; background: var(--primary); }
   .trace-dot.muted { background: var(--text-muted); }
   .trace-dot.ok { background: var(--success); }
-  .trace-dot.err { background: var(--danger); }
+  .trace-dot.err { background: var(--error); }
   .drawer-meta {
     display: grid; grid-template-columns: 1fr; gap: 0;
     border-radius: 12px; background: var(--tone);

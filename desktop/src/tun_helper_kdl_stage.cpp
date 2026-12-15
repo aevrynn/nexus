@@ -127,26 +127,49 @@ namespace desktop {
                 for (auto const& comp : cand) {
                     if (comp == "..") return std::unexpected("relative path traversal in elevated TUN config");
                 }
-                return true;
+                if (canon_workdir.empty()) return false;
+                std::filesystem::path verified;
+                auto inside = check_contained_under_root(norm_workdir / cand, norm_workdir, canon_workdir, false, verified);
+                if (!inside) return std::unexpected(inside.error());
+                return *inside;
             }
             if (canon_workdir.empty()) return false;
             std::filesystem::path verified;
             auto inside = check_contained_under_root(cand, norm_workdir, canon_workdir, false, verified);
             if (!inside) return std::unexpected(inside.error());
             if (*inside) return true;
-            // Allow sibling user Cache/Logs Nexus directories (e.g. ~/Library/Caches/Nexus, ~/Library/Logs/Nexus, %LOCALAPPDATA%\Nexus)
-            // ONLY when key is cache-dir or log-file/path inside log.
+            // Allow sibling user-pinned Cache/Logs Nexus directories ONLY under the same
+            // owner Library / LocalAppData tree, validated component-by-component against symlinks.
             if (key == "cache-dir" || key == "log-file" || key == "path") {
-                auto const norm = cand.lexically_normal();
-                auto const s = fs_path_to_utf8(norm);
-                if (s.contains("/Library/Caches/Nexus") || s.contains("/Library/Logs/Nexus") ||
-                    s.contains("\\AppData\\Local\\Nexus")) {
+                std::vector<std::filesystem::path> sibling_roots;
+                auto const wd_utf8 = fs_path_to_utf8(canon_workdir);
+                if (auto pos = wd_utf8.find("/Library/Application Support/"); pos != std::string::npos) {
+                    auto const lib_base = wd_utf8.substr(0, pos) + "/Library/";
+                    sibling_roots.push_back(utf8_to_fs_path(lib_base + "Caches/Nexus"));
+                    sibling_roots.push_back(utf8_to_fs_path(lib_base + "Caches/NexusDesktop"));
+                    sibling_roots.push_back(utf8_to_fs_path(lib_base + "Logs/Nexus"));
+                    sibling_roots.push_back(utf8_to_fs_path(lib_base + "Logs/NexusDesktop"));
+                }
+                if (auto pos = wd_utf8.find("\\AppData\\Local\\"); pos != std::string::npos) {
+                    auto const local_base = wd_utf8.substr(0, pos) + "\\AppData\\Local\\";
+                    sibling_roots.push_back(utf8_to_fs_path(local_base + "Nexus"));
+                    sibling_roots.push_back(utf8_to_fs_path(local_base + "NexusDesktop"));
+                }
+                for (auto const& sr : sibling_roots) {
                     std::error_code ec;
-                    auto const st = std::filesystem::symlink_status(norm, ec);
-                    if (!ec && std::filesystem::is_symlink(st)) {
-                        return std::unexpected("referenced cache/log path must not be a symlink");
+                    auto const sr_norm = sr.lexically_normal();
+                    auto sr_canon = sr_norm;
+                    auto const sr_st = std::filesystem::symlink_status(sr_norm, ec);
+                    if (!ec && std::filesystem::is_symlink(sr_st)) continue;
+                    if (!ec && std::filesystem::exists(sr_st)) {
+                        auto c = std::filesystem::canonical(sr_norm, ec);
+                        if (ec) continue;
+                        sr_canon = std::move(c);
                     }
-                    return true;
+                    std::filesystem::path sib_verified;
+                    auto ok = check_contained_under_root(cand, sr_norm, sr_canon, false, sib_verified);
+                    if (!ok) return std::unexpected(ok.error());
+                    if (*ok) return true;
                 }
             }
             return false;
@@ -250,6 +273,9 @@ namespace desktop {
                 out.push_back(kdl_text[i++]);
                 continue;
             }
+            if (ch == '(') {
+                return std::unexpected("KDL type annotations are forbidden in elevated TUN config");
+            }
             if (is_kdl_ident_char(static_cast<unsigned char>(ch))) {
                 std::size_t start = i;
                 while (i < kdl_text.size() && is_kdl_ident_char(static_cast<unsigned char>(kdl_text[i]))) ++i;
@@ -296,6 +322,19 @@ namespace desktop {
 
             auto const raw_token = kdl_text.substr(tok_start, i - tok_start);
             std::string_view const block_ctx = block_stack.empty() ? std::string_view{} : std::string_view(block_stack.back());
+            std::size_t peek = i;
+            while (peek < kdl_text.size() && (kdl_text[peek] == ' ' || kdl_text[peek] == '\t')) ++peek;
+            bool const is_prop_key = peek < kdl_text.size() && kdl_text[peek] == '=';
+            bool const is_node_name = pending_key.empty();
+            if (is_node_name || is_prop_key) {
+                if (block_stack.size() <= 1 && is_forbidden_elevated_block(decoded)) {
+                    return std::unexpected(std::format("forbidden privileged directive '{}' in elevated TUN config", decoded));
+                }
+                last_ident = decoded;
+                pending_key = decoded;
+                out.append(raw_token);
+                continue;
+            }
             if (decoded.empty()) {
                 out.append(raw_token);
                 continue;

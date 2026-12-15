@@ -99,20 +99,22 @@ class WorkspaceSyncBridge(
         if (!cleanUri.startsWith(SHARE_URI_PREFIX)) {
             return ImportShareResult(ok = false, errors = listOf("分享链接无效"))
         }
-        val args = buildList {
-            add("workspace"); add("import-share")
-            add("--workspace"); add(workspaceFile.absolutePath)
-            add("--uri"); add(cleanUri)
-            if (subscriptionId.isNotBlank()) {
-                add("--subscription-id"); add(subscriptionId.trim())
+        return withTransientPassphraseFile(tempDir, cleanUri) { uriFile ->
+            val args = buildList {
+                add("workspace"); add("import-share")
+                add("--workspace"); add(workspaceFile.absolutePath)
+                add("--uri-file"); add(uriFile.absolutePath)
+                if (subscriptionId.isNotBlank()) {
+                    add("--subscription-id"); add(subscriptionId.trim())
+                }
+                if (outWorkspaceFile != null) {
+                    add("--out-workspace"); add(outWorkspaceFile.absolutePath)
+                }
+                add("--json-result")
             }
-            if (outWorkspaceFile != null) {
-                add("--out-workspace"); add(outWorkspaceFile.absolutePath)
-            }
-            add("--json-result")
+            val raw = commandRunner.run(args, 10L)
+            parseImportShareJson(raw.output, fallbackOk = raw.ok)
         }
-        val raw = commandRunner.run(args, 10L)
-        return parseImportShareJson(raw.output, fallbackOk = raw.ok)
     }
 
     suspend fun sealSync(

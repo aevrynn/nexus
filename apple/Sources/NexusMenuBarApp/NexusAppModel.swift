@@ -7,8 +7,6 @@ import NexusSharedUI
 @MainActor
 @Observable
 final class NexusAppModel {
-    static let compactMobileTabs: [AppSection] = [.overview, .outbounds, .routing, .connections, .settings]
-
     static var appVersionLabel: String {
         if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String, !version.isEmpty {
             return "v\(version)"
@@ -75,7 +73,6 @@ final class NexusAppModel {
     var pendingReloadRestartRequired = false
     var pendingReloadRestartReasons: [String] = []
     var residentMemoryMiB: Double = TunnelMemoryMonitor.currentResidentMemoryMiB()
-    var coreMemoryMiB: Double?
     var rxRateBytesPerSec: Double = 0
     var txRateBytesPerSec: Double = 0
     var rxHistory: [Double] = Array(repeating: 0, count: 60)
@@ -115,9 +112,6 @@ final class NexusAppModel {
 
     var workspace = WorkspaceDocument()
     var hostConfig = AppleHostConfig()
-    var syncConfig = WebDavSyncConfig()
-    var syncStatusSummary = "未配置同步"
-    var syncConflictSummary: String?
     var controlEndpoint = "http://127.0.0.1:9090"
     var hasStoredBearerToken = false
 
@@ -326,6 +320,10 @@ final class NexusAppModel {
         daemonController.shouldShowDaemonControls(for: tunElevationMode, state: daemonState)
     }
 
+    deinit {
+        watcher.stop()
+    }
+
     private func startNetworkMonitor() {
         monitorTask?.cancel()
         let pathWatcher = watcher
@@ -335,8 +333,11 @@ final class NexusAppModel {
                 self.network = snap
                 if self.isRunning {
                     self.networkGeneration += 1
-                    _ = try? await self.session.notifyNetworkChange(generation: self.networkGeneration)
-                    try? await self.httpControl.notifyNetworkChange(generation: self.networkGeneration)
+                    do {
+                        try await self.httpControl.notifyNetworkChange(generation: self.networkGeneration)
+                    } catch {
+                        _ = try? await self.session.notifyNetworkChange(generation: self.networkGeneration)
+                    }
                 }
             }
         }

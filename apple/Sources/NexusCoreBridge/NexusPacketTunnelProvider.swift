@@ -219,18 +219,59 @@ private final class PacketPumpState: @unchecked Sendable {
     }
 }
 
+/// Thread-safe state box isolating mutable tunnel session properties across concurrent NE callbacks.
+private final class TunnelSessionState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _watchTask: Task<Void, Never>?
+    private var _activeControlClient: HttpControlClient?
+    private var _embeddedCore: EmbeddedCoreBridge?
+    private var _activeLaunchConfig = PacketTunnelLaunchConfig()
+
+    var watchTask: Task<Void, Never>? {
+        get { lock.withLock { _watchTask } }
+        set { lock.withLock { _watchTask = newValue } }
+    }
+    var activeControlClient: HttpControlClient? {
+        get { lock.withLock { _activeControlClient } }
+        set { lock.withLock { _activeControlClient = newValue } }
+    }
+    var embeddedCore: EmbeddedCoreBridge? {
+        get { lock.withLock { _embeddedCore } }
+        set { lock.withLock { _embeddedCore = newValue } }
+    }
+    var activeLaunchConfig: PacketTunnelLaunchConfig {
+        get { lock.withLock { _activeLaunchConfig } }
+        set { lock.withLock { _activeLaunchConfig = newValue } }
+    }
+    func getOrCreateEmbeddedCore(_ make: () -> EmbeddedCoreBridge) -> EmbeddedCoreBridge {
+        lock.withLock {
+            if let existing = _embeddedCore { return existing }
+            let created = make()
+            _embeddedCore = created
+            return created
+        }
+    }
+    func takeWatchTask() -> Task<Void, Never>? {
+        lock.withLock {
+            let t = _watchTask
+            _watchTask = nil
+            return t
+        }
+    }
+    func snapshotEndpoints() -> (embedded: EmbeddedCoreBridge?, client: HttpControlClient?) {
+        lock.withLock { (_embeddedCore, _activeControlClient) }
+    }
+}
+
 /// Production-ready `NEPacketTunnelProvider` base class for macOS System Extension & iOS Network Extension.
 open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     private let pathWatcher = NetworkPathWatcher()
-    private var watchTask: Task<Void, Never>?
-    private var activeControlClient: HttpControlClient?
-    private var embeddedCore: EmbeddedCoreBridge?
-    private var activeLaunchConfig = PacketTunnelLaunchConfig()
+    private let sessionState = TunnelSessionState()
     private let generationCounter = GenerationCounter()
     private let packetPumpState = PacketPumpState()
 
     public func attachEmbeddedCore(_ bridge: EmbeddedCoreBridge) {
-        embeddedCore = bridge
+        sessionState.embeddedCore = bridge
     }
 
     open override func startTunnel(
@@ -249,14 +290,14 @@ open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendabl
 
     private func startTunnelSession() async throws {
         let launch = decodeLaunchConfig()
-        activeLaunchConfig = launch
+        sessionState.activeLaunchConfig = launch
         let profile = launch.effectiveTunnelProfile()
         let settings = TunnelSettingsBuilder.build(from: profile)
         try await setTunnelNetworkSettings(settings)
 
         let token = KeychainTokenStore(accessGroup: launch.appGroupIdentifier).loadToken()
         let client = HttpControlClient(port: launch.httpControlPort, bearerToken: token)
-        activeControlClient = client
+        sessionState.activeControlClient = client
 
         if let utun = packetFlow.value(forKeyPath: "socket.fileDescriptor") as? Int32, utun >= 0 {
             if let utunName = resolveInterfaceName(for: utun) {
@@ -264,13 +305,8 @@ open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendabl
             }
         }
 
-        let embedded: EmbeddedCoreBridge
-        if let attached = embeddedCore {
-            embedded = attached
-        } else {
-            let bridge = EmbeddedCoreBridge(hooks: .embeddedCAPI())
-            embeddedCore = bridge
-            embedded = bridge
+        let embedded = sessionState.getOrCreateEmbeddedCore {
+            EmbeddedCoreBridge(hooks: .embeddedCAPI())
         }
 
         let pumpState = packetPumpState
@@ -284,14 +320,14 @@ open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendabl
         } catch {
             pumpState.stop()
             await embedded.disableTunBridge()
-            activeControlClient = nil
+            sessionState.activeControlClient = nil
             throw error
         }
 
         pumpState.scheduleReadLoop(embedded: embedded)
 
         let counter = generationCounter
-        watchTask = Task { [weak self, pathWatcher, client, embedded, counter] in
+        sessionState.watchTask = Task { [weak self, pathWatcher, client, embedded, counter] in
             for await snapshot in pathWatcher.updates() {
                 if Task.isCancelled { break }
                 if snapshot.hasConnectivity {
@@ -312,26 +348,26 @@ open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendabl
     }
 
     private func stopTunnelSession() async {
-        watchTask?.cancel()
-        watchTask = nil
+        sessionState.takeWatchTask()?.cancel()
         pathWatcher.stop()
         packetPumpState.stop()
-        if let embedded = embeddedCore {
+        if let embedded = sessionState.embeddedCore {
             await embedded.disableTunBridge()
             await embedded.stop()
         }
-        activeControlClient = nil
+        sessionState.activeControlClient = nil
     }
 
     open override func sleep() async {
-        if let client = activeControlClient {
+        if let client = sessionState.activeControlClient {
             _ = try? await client.clearCache()
         }
     }
 
     open override func wake() {
-        let embedded = embeddedCore
-        let client = activeControlClient
+        let snap = sessionState.snapshotEndpoints()
+        let embedded = snap.embedded
+        let client = snap.client
         guard embedded != nil || client != nil else { return }
         let counter = generationCounter
         Task { [weak self, embedded, client, counter] in
@@ -347,8 +383,9 @@ open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendabl
 
     public func enforceMemoryWatermark() async -> MemoryPressureLevel {
         let resident = TunnelMemoryMonitor.currentResidentMemoryMiB()
-        let level = TunnelMemoryMonitor.pressureLevel(residentMiB: resident, budgetMiB: activeLaunchConfig.memoryBudgetMiB)
-        if level != .normal, let client = activeControlClient {
+        let budget = sessionState.activeLaunchConfig.memoryBudgetMiB
+        let level = TunnelMemoryMonitor.pressureLevel(residentMiB: resident, budgetMiB: budget)
+        if level != .normal, let client = sessionState.activeControlClient {
             _ = try? await client.clearCache()
         }
         return level
@@ -356,7 +393,8 @@ open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendabl
 
     open override func handleAppMessage(_ messageData: Data) async -> Data? {
         guard let command = String(data: messageData, encoding: .utf8) else { return nil }
-        if command == "reload", let embedded = embeddedCore {
+        let snap = sessionState.snapshotEndpoints()
+        if command == "reload", let embedded = snap.embedded {
             do {
                 try await embedded.requestReload()
                 return Data("ok".utf8)
@@ -364,7 +402,7 @@ open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendabl
                 return Data("error".utf8)
             }
         }
-        if command == "network-change", let embedded = embeddedCore {
+        if command == "network-change", let embedded = snap.embedded {
             do {
                 try await embedded.requestNetworkChange()
                 _ = await generationCounter.next()
@@ -373,7 +411,7 @@ open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendabl
                 // Fall back to HTTP control client if embedded core is not running
             }
         }
-        guard let client = activeControlClient else { return nil }
+        guard let client = snap.client else { return nil }
         switch command {
         case "status":
             let text = (try? await client.status()) ?? ""

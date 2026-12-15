@@ -49,7 +49,7 @@ export class NexusLogsPage extends LitElement {
         transition: background 120ms ease-out;
       }
       .log-row:last-child { border-bottom: none; }
-      .log-row.sev-err { border-left-color: var(--danger); background: var(--danger-soft); }
+      .log-row.sev-err { border-left-color: var(--error); background: var(--error-soft); }
       .log-row.sev-warn { border-left-color: var(--warn); background: var(--warn-soft); }
       .log-row.sev-info { border-left-color: var(--primary); }
       .sev-pill { justify-content: center; min-width: 40px; padding: 2px 6px; letter-spacing: 0.03em; }
@@ -68,7 +68,7 @@ export class NexusLogsPage extends LitElement {
         .log-row:hover .log-copy:not(.ok) { color: var(--text-secondary); }
       }
       .msg { color: var(--text); word-break: break-word; }
-      .log-row.sev-err .msg { color: var(--danger); }
+      .log-row.sev-err .msg { color: var(--error); }
       @media (max-width: 720px) { .log-row { grid-template-columns: 46px 44px minmax(0, 1fr) auto; } .hide-sm { display: none; } }
     `,
   ];
@@ -142,11 +142,11 @@ export class NexusLogsPage extends LitElement {
   }
 
   private syncTransport(): void {
-    if (appStore.wsLive || appStore.authRequired) {
+    if (!appStore.shouldUseSseFallback) {
       this.stopStream();
       return;
     }
-    if (appStore.shouldUseSseFallback && !this.stream && this.isConnected) {
+    if (!this.stream && this.isConnected) {
       this.startFallbackSse(this.reloadToken);
     }
   }

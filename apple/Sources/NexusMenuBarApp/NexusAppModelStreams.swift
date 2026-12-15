@@ -10,19 +10,32 @@ extension NexusAppModel {
     func startLiveStreams() {
         if wsStreamTask != nil { return }
         let client = httpControl
-        let sinceSeq = logs.last?.seq ?? 0
         let generation = liveStreamGeneration
         wsStreamTask = Task { [weak self] in
-            do {
-                for try await event in client.streamControlWebSocket(
-                    channels: ControlWsChannel.allCases,
-                    since: sinceSeq,
-                    intervalMs: 1000
-                ) {
-                    guard let self, !Task.isCancelled, self.liveStreamGeneration == generation else { break }
-                    self.handleControlWsEvent(event)
-                }
-            } catch {}
+            var backoffNs: UInt64 = 1_000_000_000
+            while !Task.isCancelled {
+                guard let self, self.liveStreamGeneration == generation, self.isRunning else { break }
+                let sinceSeq = self.logs.last?.seq ?? 0
+                var sawEvent = false
+                do {
+                    for try await event in client.streamControlWebSocket(
+                        channels: ControlWsChannel.allCases,
+                        since: sinceSeq,
+                        intervalMs: 1000
+                    ) {
+                        guard !Task.isCancelled, self.liveStreamGeneration == generation else { break }
+                        sawEvent = true
+                        backoffNs = 1_000_000_000
+                        self.handleControlWsEvent(event)
+                    }
+                } catch {}
+                guard !Task.isCancelled, self.liveStreamGeneration == generation, self.isRunning else { break }
+                self.isWebSocketActive = false
+                self.isLogStreaming = false
+                let delay = sawEvent ? 1_000_000_000 : backoffNs
+                backoffNs = min(backoffNs * 2, 15_000_000_000)
+                try? await Task.sleep(nanoseconds: delay)
+            }
             guard let self, self.liveStreamGeneration == generation else { return }
             self.wsStreamTask = nil
             self.isWebSocketActive = false

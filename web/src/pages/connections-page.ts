@@ -102,12 +102,12 @@ export class NexusConnectionsPage extends LitElement {
   }
 
   private syncTransport(): void {
-    if (appStore.wsLive || appStore.authRequired) {
+    if (!appStore.shouldUseSseFallback) {
       this.stream?.stop();
       this.stream = null;
       return;
     }
-    if (appStore.shouldUseSseFallback && !this.stream) {
+    if (!this.stream) {
       this.startStream();
     }
   }
