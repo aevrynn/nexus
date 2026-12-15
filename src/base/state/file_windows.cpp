@@ -30,7 +30,7 @@ namespace state {
         inline auto make_owner_only_sd(PSECURITY_DESCRIPTOR& out_sd) noexcept -> bool {
             HANDLE tok = nullptr;
             if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &tok)) return false;
-            std::array<std::byte, 512> obuf{}, ubuf{};
+            alignas(std::max_align_t) std::array<std::byte, 512> obuf{}, ubuf{};
             PSID owner = query_token_sid(tok, TokenOwner, obuf);
             PSID user = query_token_sid(tok, TokenUser, ubuf);
             ::CloseHandle(tok);
@@ -40,22 +40,30 @@ namespace state {
             if (!::ConvertSidToStringSidW(primary, &primary_str) || !primary_str) return false;
             LocalFreeGuard pg{primary_str};
             wchar_t sddl[512]{};
-            int written = 0;
-            if (user && owner && !::EqualSid(user, owner)) {
+            std::size_t len = 0;
+            auto append = [&](wchar_t const* s) noexcept -> bool {
+                if (!s) return false;
+                while (*s) {
+                    if (len + 1 >= std::size(sddl)) return false;
+                    sddl[len++] = *s++;
+                }
+                sddl[len] = L'\0';
+                return true;
+            };
+            bool ok = append(L"D:P(A;;FA;;;") && append(primary_str) && append(L")");
+            if (ok && user && owner && !::EqualSid(user, owner)) {
                 LPWSTR user_str = nullptr;
                 if (!::ConvertSidToStringSidW(user, &user_str) || !user_str) return false;
                 LocalFreeGuard ug{user_str};
-                written = ::swprintf(sddl, std::size(sddl), L"D:P(A;;FA;;;%ls)(A;;FA;;;%ls)", primary_str, user_str);
-            } else {
-                written = ::swprintf(sddl, std::size(sddl), L"D:P(A;;FA;;;%ls)", primary_str);
+                ok = append(L"(A;;FA;;;") && append(user_str) && append(L")");
             }
-            if (written <= 0 || static_cast<std::size_t>(written) >= std::size(sddl)) return false;
+            if (!ok) return false;
             return ::ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &out_sd, nullptr) != 0 && out_sd != nullptr;
         }
         inline auto verify_owner_private_handle(HANDLE h) noexcept -> bool {
             HANDLE tok = nullptr;
             if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &tok)) return false;
-            std::array<std::byte, 512> ubuf{}, obuf{};
+            alignas(std::max_align_t) std::array<std::byte, 512> ubuf{}, obuf{};
             PSID self_user = query_token_sid(tok, TokenUser, ubuf);
             PSID self_owner = query_token_sid(tok, TokenOwner, obuf);
             ::CloseHandle(tok);
@@ -71,7 +79,7 @@ namespace state {
             bool const owner_ok = (self_user && ::EqualSid(owner_sid, self_user)) ||
                                   (self_owner && ::EqualSid(owner_sid, self_owner));
             if (!owner_ok) return false;
-            std::array<std::byte, SECURITY_MAX_SID_SIZE> sys_b{}, adm_b{};
+            alignas(DWORD) std::array<std::byte, SECURITY_MAX_SID_SIZE> sys_b{}, adm_b{};
             DWORD sys_sz = static_cast<DWORD>(sys_b.size()), adm_sz = static_cast<DWORD>(adm_b.size());
             bool const has_sys = ::CreateWellKnownSid(WinLocalSystemSid, nullptr, sys_b.data(), &sys_sz) != 0;
             bool const has_adm = ::CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, adm_b.data(), &adm_sz) != 0;

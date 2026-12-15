@@ -100,14 +100,14 @@ export namespace shadowtls {
                         cancel();
                         co_return std::unexpected("ShadowTLS record authentication failed");
                     }
+                    if (dec.payload.empty()) { reader_.consume(); continue; }
                     auto const n = std::min(output.size(), dec.payload.size());
                     std::copy_n(dec.payload.begin(), n, output.begin());
                     if (n < dec.payload.size()) {
                         decoded_.assign(dec.payload.begin() + static_cast<std::ptrdiff_t>(n), dec.payload.end());
                         decoded_pos_ = 0;
                     }
-                    reader_.consume();
-                    co_return n;
+                    reader_.consume(); co_return n;
                 }
                 if (decoded_pos_ < decoded_.size() || eof_) continue;
                 unread_wire_.resize(16640);
