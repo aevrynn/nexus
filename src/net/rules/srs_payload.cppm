@@ -246,8 +246,9 @@ namespace rules {
                     }
                     if(*item==8 || *item==10) {
                         auto colon=value.find(':');
-                        if(colon==std::string::npos || colon==0 || value.find(':',colon+1)!=std::string::npos)
+                        if(colon==std::string::npos || value.find(':',colon+1)!=std::string::npos)
                             return failure("SRS port range including zero or malformed range is unsupported");
+                        if(colon==0) { value.insert(0,"1"); colon=1; }
                         if(colon+1==value.size())value.append("65535");
                         value[colon]='-';
                     }

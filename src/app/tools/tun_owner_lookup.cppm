@@ -101,7 +101,7 @@ export namespace cli::tun_enabled {
                 }
             }
             auto info = lookup_tun_owner(true, local_ip, local_port, remote_ip, remote_port, policy, ordered, force_find_process);
-            if (table_.capacity() != 0)
+            if (info && table_.capacity() != 0)
                 table_.upsert(hash, matches, Entry{key, info, now_ms_val + ttl_ms, need_process},
                     [&](Entry const& e) noexcept { return now_ms_val >= e.expires_ms; });
             return info;

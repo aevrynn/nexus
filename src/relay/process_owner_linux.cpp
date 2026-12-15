@@ -168,24 +168,23 @@ namespace relay {
             if (!processes-- || Clock::now()>=deadline) return;
             auto process=open_directory(proc_fd,entry->d_name);
             if (!process) {
-                if (errno==ENOENT || errno==ESRCH) continue;
+                if (errno==ENOENT || errno==ESRCH || errno==EACCES || errno==EPERM) continue;
                 return;
             }
             auto process_fd=::dirfd(process.get());
             int uid_error=0;
             auto owner=effective_uid(process_fd,uid_error);
             if (!owner) {
-                if (uid_error==ENOENT || uid_error==ESRCH) continue;
+                if (uid_error==ENOENT || uid_error==ESRCH || uid_error==EACCES || uid_error==EPERM) continue;
                 struct stat info{};
                 if (::fstatat(process_fd,"status",&info,AT_SYMLINK_NOFOLLOW)<0 &&
-                    (errno==ENOENT || errno==ESRCH)) continue;
-                // Missing credentials may hide a second same-UID holder.
-                return;
+                    (errno==ENOENT || errno==ESRCH || errno==EACCES || errno==EPERM)) continue;
+                continue;
             }
             if (*owner!=uid) continue;
             auto fds=open_directory(process_fd,"fd");
             if (!fds) {
-                if (errno==ENOENT || errno==ESRCH) continue;
+                if (errno==ENOENT || errno==ESRCH || errno==EACCES || errno==EPERM) continue;
                 return;
             }
             auto fds_fd=::dirfd(fds.get());
@@ -201,8 +200,7 @@ namespace relay {
                 std::array<char,64> link;
                 errno=0;
                 if (read_link(fds_fd,fd->d_name,link)!=socket) {
-                    if (errno==EACCES || errno==EPERM) return;
-                    if (errno==ESRCH) break;
+                    if (errno==ESRCH || errno==EACCES || errno==EPERM) break;
                     continue;
                 }
                 auto candidate=executable(process_fd,fds_fd,fd->d_name,socket,mount_namespace);

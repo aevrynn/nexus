@@ -129,7 +129,8 @@ auto main() -> int {
     auto option_result = d::parse_response(options, 0x1234, question);
     if (!option_result || !option_result->edns || option_result->edns->option_count != 1) return 48;
     options[opt_offset + 5] = 0;
-    if (d::parse_addresses(options, 0x1234, question, true)) return 58;
+    // RFC 6891 §6.1.2: unknown EDNS0 option codes in responses are ignored rather than failing resolution.
+    if (!d::parse_addresses(options, 0x1234, question, true)) return 58;
     auto ede_opt = options; ede_opt[opt_offset + 12] = 15; ede_opt[opt_offset + 7] = 0x80;
     if (!d::parse_addresses(ede_opt, 0x1234, question, true)) return 65;
     auto pad_opt = options; pad_opt[opt_offset + 12] = 12;

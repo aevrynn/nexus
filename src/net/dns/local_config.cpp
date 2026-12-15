@@ -76,7 +76,20 @@ namespace dns {
         LocalConfig config;
         auto parsed=lines(input,[&](auto const& items) -> std::expected<void,LocalConfigError> {
             if (items[0]=="nameserver" && items.size()>1 && config.servers.size()<3) {
-                auto parsed=address(items[1]); if (!parsed) return std::unexpected(LocalConfigError::invalid_address);
+                auto addr_sv=items[1];
+                if (auto pct=addr_sv.find('%'); pct!=std::string_view::npos) {
+                    auto base=addr_sv.substr(0,pct); auto zone=addr_sv.substr(pct+1);
+                    auto base_ip=address(base);
+                    bool ok_zone=!zone.empty() && std::ranges::all_of(zone,[](unsigned char c) noexcept {
+                        return (c>='a' && c<='z') || (c>='A' && c<='Z') || (c>='0' && c<='9') || c=='-' || c=='_' || c=='.';
+                    });
+                    if (base_ip && base_ip->ipv6 && ok_zone) {
+                        // Skip scoped link-local nameservers (unroutable without scope_id) instead of failing the file.
+                        return {};
+                    }
+                    return std::unexpected(LocalConfigError::invalid_address);
+                }
+                auto parsed=address(addr_sv); if (!parsed) return std::unexpected(LocalConfigError::invalid_address);
                 if (is_usable_system_dns_server(*parsed)) config.servers.push_back(*parsed);
             } else if ((items[0]=="search" || items[0]=="domain") && items.size()>1) {
                 std::vector<std::string> search;

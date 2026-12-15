@@ -243,7 +243,7 @@ export namespace rules::srs_detail {
             }
             if (reader.lenient) {
                 for (auto& c : name) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
-                if (!valid_domain(name)) return failure("unsupported SRS domain name");
+                if (!valid_domain(name)) continue;
             } else {
                 if (!valid_domain(name) || std::ranges::any_of(name, [](char c) { return c >= 'A' && c <= 'Z'; }))
                     return failure("unsupported SRS domain name or uppercase condition");

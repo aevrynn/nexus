@@ -5,7 +5,7 @@ namespace dns {
     namespace {
     struct Query { std::string domain; std::size_t question_end; std::optional<std::uint16_t> edns_size; };
     auto parse_query(std::span<std::uint8_t const> query,bool ipv6) -> std::expected<Query,FakeIpDnsError> {
-        if (query.size()<12 || query.size()>512) return std::unexpected(FakeIpDnsError::malformed);
+        if (query.size()<12 || query.size()>4096) return std::unexpected(FakeIpDnsError::malformed);
         auto get16=[&](std::size_t i) { return static_cast<std::uint16_t>((unsigned{query[i]}<<8)|query[i+1]); };
         auto flags=get16(2);
         if ((flags & ~0x0130u)!=0 || get16(4)!=1 || get16(6)!=0 || get16(8)!=0 || get16(10)>1)
@@ -38,10 +38,11 @@ namespace dns {
         if (query.size()-pos<11) return std::unexpected(FakeIpDnsError::malformed);
         auto const opt_rdlen=get16(pos+9);
         if (query.size()-pos!=11u+opt_rdlen) return std::unexpected(FakeIpDnsError::malformed);
-        if (query[pos]!=0 || get16(pos+1)!=41 || get16(pos+3)<512 ||
+        if (query[pos]!=0 || get16(pos+1)!=41 ||
             query[pos+5]!=0 || query[pos+6]!=0 || (get16(pos+7) & ~0x8000u)!=0)
             return std::unexpected(FakeIpDnsError::unsupported);
-        return Query{std::move(domain),pos,std::min<std::uint16_t>(get16(pos+3),1232)};
+        auto const payload_sz = std::clamp<std::uint16_t>(get16(pos+3), 512, 1232);
+        return Query{std::move(domain),pos,payload_sz};
     }
     }
     auto validate_fakeip_query(std::span<std::uint8_t const> query,bool ipv6) -> std::expected<void,FakeIpDnsError> {

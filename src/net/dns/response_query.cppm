@@ -154,9 +154,8 @@ export namespace dns::detail {
                     if(subnet)co_return std::unexpected(ResolveError::protocol);
                     extended=false;id=random_id();if (!id) co_return std::unexpected(id.error());continue;
                 }
-                if (response->edns ? (!extended || response->edns->version ||
-                    (response->edns->flags & ~0x8000u) || !edns_options_allowed(*response, subnet.has_value()))
-                    : (extended && !subnet))
+                if (response->edns && (!extended || response->edns->version ||
+                    (response->edns->flags & ~0x8000u) || !edns_options_allowed(*response, subnet.has_value())))
                     co_return std::unexpected(ResolveError::protocol);
                 if(subnet) {
                     if(!validate_response_ecs(query,*response))co_return std::unexpected(ResolveError::protocol);

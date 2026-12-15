@@ -284,8 +284,6 @@ namespace dns {
             if (len > options.size() - (pos + 4)) return false;
             if (code == 8) {
                 if (!allow_ecs || ++ecs_count > 1) return false;
-            } else if (code != edns_option_cookie && code != edns_option_padding && code != edns_option_ede) {
-                return false;
             }
             pos += 4 + len;
         }

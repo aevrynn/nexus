@@ -24,7 +24,7 @@ export namespace dns::detail {
     public:
         auto add(std::expected<AddressAnswer,ResolveError> result) -> std::expected<void,ResolveError> {
             if (!result) {
-                if (result.error()==ResolveError::no_data) { no_data_=true; return {}; }
+                if (result.error()==ResolveError::no_data || result.error()==ResolveError::indeterminate) { no_data_=true; return {}; }
                 if (result.error()==ResolveError::name_not_found && (!answer_.addresses.empty() || no_data_))
                     return std::unexpected(ResolveError::protocol);
                 return std::unexpected(result.error());

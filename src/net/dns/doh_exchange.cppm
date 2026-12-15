@@ -186,7 +186,8 @@ export namespace dns::doh_detail {
         };
         if (stop.stop_requested() || Clock::now()>=deadline) co_return std::unexpected(fail(Error::transport));
         auto* negotiated=connector.negotiated();
-        std::string host(authority);
+        std::string host = (authority.contains(':') && !authority.starts_with('['))
+            ? ('[' + std::string(authority) + ']') : std::string(authority);
         if (port!=443) host+=':'+std::to_string(port);
         detail::Body body(budget);
         bool success=false;

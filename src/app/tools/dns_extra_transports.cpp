@@ -153,6 +153,11 @@ namespace cli {
                 }
                 (*wire)[6] = static_cast<std::uint8_t>(answer_count >> 8);
                 (*wire)[7] = static_cast<std::uint8_t>(answer_count & 0xff);
+                if (answer_count == 0) {
+                    (*wire)[9] = 1; // RFC 2308 minimal Authority SOA for clean NODATA
+                    wire->insert(wire->end(), {0x00, 0x00, 0x06, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3c, 0x00, 0x16,
+                        0x00, 0x00, 0, 0, 0, 1, 0, 0, 0, 60, 0, 0, 0, 60, 0, 0, 0, 60, 0, 0, 0, 60});
+                }
             }
             if (query.edns) {
                 (*wire)[11] = 1;

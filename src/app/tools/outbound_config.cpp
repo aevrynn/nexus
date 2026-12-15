@@ -56,6 +56,7 @@ namespace cli {
         routing.optimistic_cache_seconds=cfg.optimistic_cache_seconds;
         routing.cache_capacity=cfg.cache_capacity;
         routing.cache_max_bytes=cfg.cache_max_bytes;
+        if (cfg.fakeip) routing.fakeip=relay::DnsFakeIpUpstream{cfg.fakeip->upstream,cfg.fakeip->first,cfg.fakeip->ttl_seconds,cfg.fakeip->ipv6.has_value()};
         switch (cfg.strategy) {
             case config::DnsStrategy::automatic: break;
             case config::DnsStrategy::prefer_ipv4: routing.strategy=relay::DnsStrategy::prefer_ipv4; break;

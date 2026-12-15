@@ -53,8 +53,11 @@ namespace dns {
 
             Carrier(Io& io,Https3Profile const& profile,Endpoint endpoint)
                 :tls(quic::Http3ClientProfile::create(profile.identity,
-                     endpoint.port()==443 ? profile.identity.server_name :
-                     profile.identity.server_name+':'+std::to_string(endpoint.port()),
+                     [&] {
+                         auto const& sn = profile.identity.server_name;
+                         std::string h = (sn.contains(':') && !sn.starts_with('[')) ? ('[' + sn + ']') : sn;
+                         return endpoint.port() == 443 ? h : (h + ':' + std::to_string(endpoint.port()));
+                     }(),
                      quic::TransportOptions{
                          .handshake_timeout=profile.connect_timeout,
                          .max_udp_payload_size=profile.route ? std::optional<std::size_t>{1200} : std::nullopt,

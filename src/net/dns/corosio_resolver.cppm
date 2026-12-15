@@ -103,9 +103,8 @@ export namespace dns::detail {
                     edns_active=false;
                     continue;
                 }
-                if (response->edns ? (!edns_active || response->edns->version ||
-                    (response->edns->flags & ~0x8000u) || !edns_options_allowed(*response, subnet_.has_value()))
-                    : (edns_active && !subnet_))
+                if (response->edns && (!edns_active || response->edns->version ||
+                    (response->edns->flags & ~0x8000u) || !edns_options_allowed(*response, subnet_.has_value())))
                     co_return std::unexpected(ResolveError::protocol);
                 if(subnet_) {
                     QueryMessage query{*id,0x0100,question,{}};

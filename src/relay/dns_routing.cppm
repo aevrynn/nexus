@@ -43,6 +43,13 @@ export namespace relay {
     enum class DnsStrategy { automatic, prefer_ipv4, prefer_ipv6, ipv4_only, ipv6_only };
     struct StackDnsContextScratch;
 
+    struct DnsFakeIpUpstream {
+        std::size_t upstream = 0;
+        std::uint32_t first = 0;
+        std::uint32_t ttl_seconds = 60;
+        bool ipv6 = false;
+    };
+
     struct DnsRouting {
         std::vector<DnsServer> servers;
         std::vector<DnsRule> rules;
@@ -53,6 +60,7 @@ export namespace relay {
         std::uint32_t optimistic_cache_seconds=0;
         std::optional<std::size_t> cache_capacity;
         std::optional<std::size_t> cache_max_bytes;
+        std::optional<DnsFakeIpUpstream> fakeip;
         std::vector<std::size_t> view_finals;
         DnsExchangeFailureCallback on_exchange_failure{};
         std::vector<ActiveDnsServerAddress> active_server_addresses{};

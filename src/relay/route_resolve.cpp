@@ -457,10 +457,16 @@ namespace relay {
         for(std::size_t i=0;i<routing.servers.size();++i) {
             auto const& server=routing.servers[i];
             dns::MessageUpstream upstream{.tcp=server.tcp,.host=server.host,.port=server.port,.resolver=server.resolver,.protection=dns_detail::active_dns_protection(session,i)};
-            if(!server.port)upstream.local=&local;
-            else if(server.host.empty())upstream.endpoint=dns_detail::active_dns_endpoint(session,i);
+            if(!server.port)upstream.local=&local; else if(server.host.empty())upstream.endpoint=dns_detail::active_dns_endpoint(session,i);
             upstreams.push_back(std::move(upstream));
         }
+#ifdef NEXUS_ENABLE_FAKEIP
+        std::optional<dns::FakeIpPublisher> fakeip_pub;
+        if (session.fakeip && routing.fakeip && routing.fakeip->upstream<upstreams.size()) {
+            fakeip_pub.emplace(*session.fakeip,routing.fakeip->first,routing.fakeip->ttl_seconds,session.fakeip_view,routing.fakeip->ipv6);
+            upstreams[routing.fakeip->upstream].fakeip=&*fakeip_pub;
+        }
+#endif
         auto view=session.route_snapshot && session.route_snapshot->dns ? session.route_snapshot->dns->view : std::nullopt;
         dns::MessageProgram program(context,session.dns_rules(),upstreams,routing.final,
             state.wire_cache(),routing.disable_cache,{},nullptr,view,session.reverse_cache);

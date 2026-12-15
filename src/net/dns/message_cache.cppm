@@ -216,7 +216,7 @@ export namespace dns {
             : capacity_(std::clamp<std::size_t>(capacity, 1, max_capacity)),
               byte_capacity_(std::max<std::size_t>(byte_capacity, 4096)),
               max_pending_(std::clamp<std::size_t>(max_pending, 1, max_pending_limit)),
-              stale_window_(std::clamp(stale_window, std::chrono::seconds::zero(), std::chrono::seconds(3600))),
+              stale_window_(std::clamp(stale_window, std::chrono::seconds::zero(), std::chrono::seconds(2592000))),
               refresh_stop_(stale_window_.count() > 0 ? std::stop_source{} : std::stop_source{std::nostopstate}),
               hash_key_(init_hash_key(this)) {}
         [[nodiscard]] auto capacity() const noexcept -> std::size_t { return capacity_; }
