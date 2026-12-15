@@ -141,8 +141,11 @@ namespace cli::run_detail {
             for (auto& group : requested.selectors) {
                 if (group.mode == config::OutboundGroupMode::select) continue;
                 auto active = std::ranges::find(automatic_source->selectors, group.name, [](auto const& x) noexcept -> auto const& { return x.name; });
-                if (active != automatic_source->selectors.end() && std::ranges::contains(group.members, active->selected))
-                    group.selected = active->selected;
+                if (active != automatic_source->selectors.end()) {
+                    if (std::ranges::contains(group.members, active->selected)) group.selected = active->selected;
+                    if (!active->selected_udp.empty() && std::ranges::contains(group.members, active->selected_udp))
+                        group.selected_udp = active->selected_udp;
+                }
             }
         }
         std::vector<SelectorChoice> applied_manual;
@@ -166,8 +169,11 @@ namespace cli::run_detail {
             for (auto& group : auto_only.selectors) {
                 if (group.mode == config::OutboundGroupMode::select) continue;
                 auto active = std::ranges::find(automatic_source->selectors, group.name, [](auto const& x) noexcept -> auto const& { return x.name; });
-                if (active != automatic_source->selectors.end() && std::ranges::contains(group.members, active->selected))
-                    group.selected = active->selected;
+                if (active != automatic_source->selectors.end()) {
+                    if (std::ranges::contains(group.members, active->selected)) group.selected = active->selected;
+                    if (!active->selected_udp.empty() && std::ranges::contains(group.members, active->selected_udp))
+                        group.selected_udp = active->selected_udp;
+                }
             }
             if (auto next = config::reselect_outbounds(base, auto_only)) safe = std::move(*next);
         }

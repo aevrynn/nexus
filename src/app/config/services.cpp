@@ -79,9 +79,19 @@ namespace config {
                 auto pfx = opt_str_prop(child, "prefix", cfg.prefix);
                 if (!pfx) return std::unexpected(pfx.error());
                 expected += *pfx;
+                auto cp = opt_str_prop(child, "cache-path", cfg.cache_path);
+                if (!cp) return std::unexpected(cp.error());
+                expected += *cp;
+                std::uint64_t csi = cfg.cache_save_interval_ms;
+                auto csi_s = opt_u64_prop(child, "cache-save-interval-ms", csi);
+                if (!csi_s) return std::unexpected(csi_s.error());
+                expected += *csi_s;
                 while (cfg.prefix.size() > 1 && cfg.prefix.back() == '/') cfg.prefix.pop_back();
-                if (child.properties.size() != expected || !cfg.prefix.starts_with('/') || cfg.prefix == "/")
+                if (child.properties.size() != expected || !cfg.prefix.starts_with('/') || cfg.prefix == "/" ||
+                    (!cfg.cache_path.empty() && !absolute_path(cfg.cache_path)) ||
+                    (*csi_s && (csi < 1000 || csi > 86400000)))
                     return error("invalid ssmapi service properties");
+                cfg.cache_save_interval_ms = static_cast<std::uint32_t>(csi);
                 out.ssmapi = std::move(cfg);
             } else if (child.name == "sni-demux") {
                 if (out.sni_demux || child.tag || !child.arguments.empty())
@@ -125,20 +135,24 @@ namespace config {
                 auto ek = opt_str_prop(child, "eab-kid", cfg.eab_kid);
                 auto eh = opt_str_prop(child, "eab-hmac-file", cfg.eab_hmac_file);
                 auto kt = opt_str_prop(child, "key-type", cfg.key_type);
+                auto dres = opt_str_prop(child, "dns01-resolver", cfg.dns01_resolver);
                 std::uint64_t hlp = cfg.http_listen_port, alp = cfg.tls_alpn_listen_port;
                 std::uint64_t rbs = static_cast<std::uint64_t>(cfg.renew_before_seconds), cim = cfg.check_interval_ms;
+                std::uint64_t dpt = cfg.dns01_propagation_timeout_ms, dpi = cfg.dns01_poll_interval_ms;
                 auto hlp_s = opt_u64_prop(child, "http-listen-port", hlp);
                 auto alp_s = opt_u64_prop(child, "tls-alpn-listen-port", alp);
                 auto rbs_s = opt_u64_prop(child, "renew-before-seconds", rbs);
                 auto cim_s = opt_u64_prop(child, "check-interval-ms", cim);
-                if (!dir || !em || !ch || !sd || !hlh || !alh || !caf || !dp || !dt || !dak || !das || !ek || !eh || !kt ||
-                    !hlp_s || !alp_s || !rbs_s || !cim_s)
+                auto dpt_s = opt_u64_prop(child, "dns01-propagation-timeout-ms", dpt);
+                auto dpi_s = opt_u64_prop(child, "dns01-poll-interval-ms", dpi);
+                if (!dir || !em || !ch || !sd || !hlh || !alh || !caf || !dp || !dt || !dak || !das || !ek || !eh || !kt || !dres ||
+                    !hlp_s || !alp_s || !rbs_s || !cim_s || !dpt_s || !dpi_s)
                     return error("invalid acme property");
-                expected += *dir + *em + *ch + *sd + *hlh + *alh + *caf + *dp + *dt + *dak + *das + *ek + *eh + *kt +
-                            *hlp_s + *alp_s + *rbs_s + *cim_s;
+                expected += *dir + *em + *ch + *sd + *hlh + *alh + *caf + *dp + *dt + *dak + *das + *ek + *eh + *kt + *dres +
+                            *hlp_s + *alp_s + *rbs_s + *cim_s + *dpt_s + *dpi_s;
                 if (child.properties.size() != expected || cfg.directory_url.empty() || cfg.state_dir.empty() ||
                     !absolute_path(cfg.state_dir) || (!cfg.ca_file.empty() && !absolute_path(cfg.ca_file)) ||
-                    hlp > 65535 || alp > 65535 || !cim ||
+                    hlp > 65535 || alp > 65535 || !cim || dpt > 3600000 || (*dpi_s && (dpi < 100 || dpi > 60000)) ||
                     rbs > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
                     return error("acme requires directory-url and valid ports/timers/paths");
                 if (cfg.challenge != "http-01" && cfg.challenge != "tls-alpn-01" && cfg.challenge != "dns-01")
@@ -149,6 +163,8 @@ namespace config {
                 cfg.tls_alpn_listen_port = static_cast<std::uint16_t>(alp);
                 cfg.renew_before_seconds = static_cast<std::int64_t>(rbs);
                 cfg.check_interval_ms = static_cast<std::uint32_t>(std::min<std::uint64_t>(cim, 86400000));
+                cfg.dns01_propagation_timeout_ms = static_cast<std::uint32_t>(dpt);
+                cfg.dns01_poll_interval_ms = static_cast<std::uint32_t>(dpi);
                 for (auto const& d : child.children) {
                     auto val = scalar(d);
                     if (!val || val->empty()) return error("invalid acme child entry: " + d.name);
@@ -265,23 +281,46 @@ namespace config {
                 cfg.control_port = static_cast<std::uint16_t>(cp);
                 out.tor = std::move(cfg);
             } else if (child.name == "derp-server") {
-                if (out.derp_server || child.tag || !child.arguments.empty() || !child.children.empty())
+                if (out.derp_server || child.tag || !child.arguments.empty())
                     return error("invalid or duplicate derp-server service");
                 DerpServerServiceConfig cfg{};
-                std::uint64_t mp = cfg.max_peers, lp = cfg.listen_port;
+                std::uint64_t mp = cfg.max_peers, lp = cfg.listen_port, sp = cfg.stun_port;
+                std::uint64_t ki = cfg.keepalive_interval_ms, kt = cfg.keepalive_timeout_ms;
                 auto s = opt_u64_prop(child, "max-peers", mp);
                 auto lh = opt_str_prop(child, "listen-host", cfg.listen_host);
                 auto lp_s = opt_u64_prop(child, "listen-port", lp);
                 auto cf = opt_str_prop(child, "cert-file", cfg.cert_file);
                 auto kf = opt_str_prop(child, "key-file", cfg.key_file);
-                if (!s || !lh || !lp_s || !cf || !kf) return error("invalid derp-server configuration");
-                std::size_t expected = *s + *lh + *lp_s + *cf + *kf;
-                if (child.properties.size() != expected || lp > 65535 ||
-                    (cfg.cert_file.empty() != cfg.key_file.empty()) ||
-                    (!cfg.cert_file.empty() && (!absolute_path(cfg.cert_file) || !absolute_path(cfg.key_file))))
+                auto cp = opt_str_prop(child, "config-path", cfg.config_path);
+                auto se = opt_bool_prop(child, "stun-enabled", cfg.stun_enabled);
+                auto sh = opt_str_prop(child, "stun-host", cfg.stun_host);
+                auto sp_s = opt_u64_prop(child, "stun-port", sp);
+                auto ki_s = opt_u64_prop(child, "keepalive-interval-ms", ki);
+                auto kt_s = opt_u64_prop(child, "keepalive-timeout-ms", kt);
+                if (!s || !lh || !lp_s || !cf || !kf || !cp || !se || !sh || !sp_s || !ki_s || !kt_s)
                     return error("invalid derp-server configuration");
+                std::size_t expected = *s + *lh + *lp_s + *cf + *kf + *cp + *se + *sh + *sp_s + *ki_s + *kt_s;
+                if (child.properties.size() != expected || lp > 65535 || sp > 65535 || ki > 3600000 || kt > 7200000 ||
+                    (cfg.cert_file.empty() != cfg.key_file.empty()) ||
+                    (!cfg.cert_file.empty() && (!absolute_path(cfg.cert_file) || !absolute_path(cfg.key_file))) ||
+                    (!cfg.config_path.empty() && !absolute_path(cfg.config_path)))
+                    return error("invalid derp-server configuration");
+                for (auto const& sub : child.children) {
+                    auto val = scalar(sub);
+                    if (!val || val->empty()) return error("invalid derp-server child entry: " + sub.name);
+                    if (sub.name == "verify-client-key") cfg.verify_client_keys.push_back(*val);
+                    else if (sub.name == "verify-client-url") {
+                        if (!val->starts_with("http://") && !val->starts_with("https://"))
+                            return error("derp-server verify-client-url must start with http:// or https://");
+                        cfg.verify_client_urls.push_back(*val);
+                    } else if (sub.name == "verify-client-endpoint") cfg.verify_client_endpoints.push_back(*val);
+                    else return error("unsupported derp-server child entry: " + sub.name);
+                }
                 cfg.max_peers = static_cast<std::size_t>(mp);
                 cfg.listen_port = static_cast<std::uint16_t>(lp);
+                cfg.stun_port = static_cast<std::uint16_t>(sp);
+                cfg.keepalive_interval_ms = static_cast<std::uint32_t>(ki);
+                cfg.keepalive_timeout_ms = static_cast<std::uint32_t>(kt);
                 out.derp_server = std::move(cfg);
             } else {
                 return error("unsupported service node: " + child.name);

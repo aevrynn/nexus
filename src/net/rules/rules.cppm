@@ -150,8 +150,22 @@ export namespace rules {
     struct OutboundDistribution {
         std::size_t physical_count = 2;
         std::vector<std::vector<std::size_t>> groups;
+        std::vector<std::vector<std::size_t>> udp_groups;
 
-        [[nodiscard]] auto choose(std::size_t outbound, std::string_view host) const noexcept -> std::size_t {
+        [[nodiscard]] auto deterministic(std::size_t outbound, bool udp = false) const noexcept -> bool {
+            for (std::size_t depth = 0; outbound >= physical_count; ++depth) {
+                if (depth == groups.size()) return true;
+                auto index = outbound - physical_count;
+                if (index >= groups.size()) return true;
+                auto const& members = (udp && index < udp_groups.size() && !udp_groups[index].empty())
+                    ? udp_groups[index] : groups[index];
+                if (members.size() != 1) return false;
+                outbound = members[0];
+            }
+            return true;
+        }
+
+        [[nodiscard]] auto choose(std::size_t outbound, std::string_view host, bool udp = false) const noexcept -> std::size_t {
             if (outbound < physical_count) return outbound;
             if (host.ends_with('.')) host.remove_suffix(1);
             auto mix64 = [](std::uint64_t x) noexcept -> std::uint64_t {
@@ -185,8 +199,11 @@ export namespace rules {
             for (std::size_t depth = 0; outbound >= physical_count; ++depth) {
                 if (depth == groups.size()) return 1;
                 auto index = outbound - physical_count;
-                if (index >= groups.size() || groups[index].empty()) return 1;
-                auto const& members = groups[index];
+                if (index >= groups.size()) return 1;
+                auto const& members = (udp && index < udp_groups.size() && !udp_groups[index].empty())
+                    ? udp_groups[index] : groups[index];
+                if (members.empty()) return 1;
+                if (members.size() == 1) { outbound = members[0]; continue; }
                 hash = mix64(hash ^ static_cast<std::uint64_t>(outbound));
                 outbound = members[hash % members.size()];
             }
@@ -274,15 +291,15 @@ export namespace rules {
         [[nodiscard]] auto runtime_mode() const noexcept -> std::shared_ptr<RuntimeRouteMode const> const& {
             return mode_state_;
         }
-        [[nodiscard]] auto mode_override(std::string_view host) const noexcept -> std::optional<std::size_t> {
+        [[nodiscard]] auto mode_override(std::string_view host, bool udp = false) const noexcept -> std::optional<std::size_t> {
             if (!mode_state_) return {};
             auto m = mode_state_->mode.load(std::memory_order_acquire);
             if (m == RouteMode::direct) return std::size_t{0};
-            if (m == RouteMode::global) return choose_outbound(mode_state_->global_outbound.load(std::memory_order_acquire), host);
+            if (m == RouteMode::global) return choose_outbound(mode_state_->global_outbound.load(std::memory_order_acquire), host, udp);
             return {};
         }
-        [[nodiscard]] auto choose_outbound(std::size_t outbound, std::string_view host) const noexcept -> std::size_t {
-            return distribution_ ? distribution_->choose(outbound, host) : outbound;
+        [[nodiscard]] auto choose_outbound(std::size_t outbound, std::string_view host, bool udp = false) const noexcept -> std::size_t {
+            return distribution_ ? distribution_->choose(outbound, host, udp) : outbound;
         }
         [[nodiscard]] auto default_outbound() const noexcept -> std::size_t { return default_outbound_; }
         [[nodiscard]] auto empty_rules() const noexcept -> bool { return instructions_.empty(); }

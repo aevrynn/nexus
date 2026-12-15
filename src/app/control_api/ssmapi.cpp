@@ -96,6 +96,29 @@ namespace control_api::ssmapi {
         return {};
     }
 
+    auto UserStore::restore_user(UserRecord user) -> std::expected<void, std::string> {
+        if (!valid_username(user.username) || user.u_psk.empty()) {
+            cleanse_string(user.u_psk);
+            return std::unexpected("invalid ssmapi username or uPSK");
+        }
+        std::lock_guard lock(mutex_);
+        if (auto* existing = find_mut(user.username)) {
+            cleanse_string(existing->u_psk);
+            *existing = std::move(user);
+            return {};
+        }
+        auto idx = users_.size();
+        users_.push_back(std::move(user));
+        try {
+            index_.try_emplace(users_.back().username, idx);
+        } catch (...) {
+            cleanse_string(users_.back().u_psk);
+            users_.pop_back();
+            throw;
+        }
+        return {};
+    }
+
     auto UserStore::remove_user(std::string_view username) -> bool {
         std::lock_guard lock(mutex_);
         auto it = index_.find(username);
@@ -180,24 +203,70 @@ namespace control_api::ssmapi {
         std::lock_guard lock(mutex_);
         std::uint64_t up = 0, down = 0, up_pkts = 0, down_pkts = 0;
         std::uint64_t tcp = 0, udp = 0;
-        for (auto const& u : users_) {
+        std::string per_user;
+        for (std::size_t i = 0; i < users_.size(); ++i) {
+            auto const& u = users_[i];
             up += u.uplink_bytes; down += u.downlink_bytes;
             up_pkts += u.uplink_packets; down_pkts += u.downlink_packets;
             tcp += u.tcp_sessions; udp += u.udp_sessions;
+            if (i > 0) per_user.push_back(',');
+            per_user += format_user(u);
         }
         return std::format(
-            "{{\"userCount\":{},\"uplinkBytes\":{},\"downlinkBytes\":{},\"uplinkPackets\":{},\"downlinkPackets\":{},\"tcpSessions\":{},\"udpSessions\":{}}}",
-            users_.size(), up, down, up_pkts, down_pkts, tcp, udp);
+            "{{\"userCount\":{},\"uplinkBytes\":{},\"downlinkBytes\":{},\"uplinkPackets\":{},\"downlinkPackets\":{},\"tcpSessions\":{},\"udpSessions\":{},\"users\":[{}]}}",
+            users_.size(), up, down, up_pkts, down_pkts, tcp, udp, per_user);
+    }
+
+    auto UserStore::render_stats_json_with_clear(bool clear) -> std::string {
+        if (!clear) return render_stats_json();
+        std::lock_guard lock(mutex_);
+        std::uint64_t up = 0, down = 0, up_pkts = 0, down_pkts = 0;
+        std::uint64_t tcp = 0, udp = 0;
+        std::string per_user;
+        for (std::size_t i = 0; i < users_.size(); ++i) {
+            auto& u = users_[i];
+            up += u.uplink_bytes; down += u.downlink_bytes;
+            up_pkts += u.uplink_packets; down_pkts += u.downlink_packets;
+            tcp += u.tcp_sessions; udp += u.udp_sessions;
+            if (i > 0) per_user.push_back(',');
+            per_user += format_user(u);
+            u.uplink_bytes = 0;
+            u.downlink_bytes = 0;
+            u.uplink_packets = 0;
+            u.downlink_packets = 0;
+        }
+        return std::format(
+            "{{\"userCount\":{},\"uplinkBytes\":{},\"downlinkBytes\":{},\"uplinkPackets\":{},\"downlinkPackets\":{},\"tcpSessions\":{},\"udpSessions\":{},\"users\":[{}]}}",
+            users_.size(), up, down, up_pkts, down_pkts, tcp, udp, per_user);
     }
 
     auto handle_http_request(UserStore& store, std::string_view method,
                              std::string_view target, std::string_view body) -> HttpResponse {
         auto q = target.find('?');
         auto path = (q == std::string_view::npos) ? target : target.substr(0, q);
-        if (method == "GET" && path == "/v1/ssmapi/stats") return {200, store.render_stats_json()};
-        if (method == "GET" && path == "/v1/ssmapi/users") return {200, store.render_users_json()};
+        auto query = (q == std::string_view::npos) ? std::string_view{} : target.substr(q + 1);
+        auto has_clear_query = [](std::string_view qs) noexcept -> bool {
+            while (!qs.empty()) {
+                auto amp = qs.find('&');
+                auto part = amp == qs.npos ? qs : qs.substr(0, amp);
+                if (part == "clear=true" || part == "clear=1") return true;
+                if (amp == qs.npos) break;
+                qs.remove_prefix(amp + 1);
+            }
+            return false;
+        };
+        std::string_view sub;
+        if (path == "/v1/ssmapi" || path == "/v1/ssmapi/") sub = "/";
+        else if (path.starts_with("/v1/ssmapi/")) sub = path.substr(10);
+        else if (path == "/server/v1" || path == "/server/v1/") sub = "/";
+        else if (path.starts_with("/server/v1/")) sub = path.substr(10);
+        else return {404, "{\"error\":\"not found\"}"};
 
-        constexpr std::string_view prefix = "/v1/ssmapi/users/";
+        if (method == "GET" && sub == "/") return {200, "{\"server\":\"nexus\",\"apiVersion\":\"v1\"}"};
+        if (method == "GET" && sub == "/stats") return {200, store.render_stats_json_with_clear(has_clear_query(query))};
+        if (method == "GET" && sub == "/users") return {200, store.render_users_json()};
+
+        constexpr std::string_view prefix = "/users/";
         auto parse_wire = [&](std::string_view forced_name) -> std::expected<UserRecord, std::string> {
             UserWire wire{};
             if (glaze::read<glaze::opts{.error_on_unknown_keys = false}>(wire, body))
@@ -213,7 +282,7 @@ namespace control_api::ssmapi {
             return rec;
         };
 
-        if (method == "POST" && path == "/v1/ssmapi/users") {
+        if (method == "POST" && sub == "/users") {
             auto rec = parse_wire({});
             if (!rec) return {400, std::format("{{\"error\":{}}}", encoding::json_quote(rec.error()))};
             auto username = rec->username;
@@ -221,8 +290,8 @@ namespace control_api::ssmapi {
                 return {400, std::format("{{\"error\":{}}}", encoding::json_quote(r.error()))};
             return {201, store.render_user_json(username).value_or("{}")};
         }
-        if (path.starts_with(prefix) && path.size() > prefix.size()) {
-            auto name = path.substr(prefix.size());
+        if (sub.starts_with(prefix) && sub.size() > prefix.size()) {
+            auto name = sub.substr(prefix.size());
             if (method == "GET") {
                 if (auto u = store.render_user_json(name)) return {200, *u};
                 return {404, "{\"error\":\"user not found\"}"};

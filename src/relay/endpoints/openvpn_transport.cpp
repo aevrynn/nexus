@@ -112,11 +112,12 @@ namespace relay::ovpn_detail {
             auto dst = n <= comp_stack.size() ? std::span(comp_stack).first(n) : (comp_heap.resize(n), std::span(comp_heap));
             dst[0] = 0x50; dst[1] = 0x00; std::ranges::copy(payload, dst.begin() + 2); payload = dst;
         }
+        auto const ovh = h->data.overhead();
         bool ok = false;
         if (!h->use_tcp && h->tx_ring.empty() && !h->udp_tx_in_flight && h->udp && h->udp->is_open() && platform::has_nonblock_udp_sendto() &&
-            payload.size() <= 4096u - openvpn::kDataV2Overhead) {
+            payload.size() <= 4096u - ovh) {
             std::array<std::uint8_t, 4096> wire{};
-            auto n = h->data.seal_data_v2_to(wire, payload);
+            auto n = h->data.seal_data_to(wire, payload);
             if (!n) return false;
             auto const r = platform::try_sendto_nonblock(
                 platform::to_socket_handle(h->udp->native_handle()), endpoints::to_socket_peer(h->udp_target),
@@ -128,9 +129,9 @@ namespace relay::ovpn_detail {
                 ok = true;
             }
         } else if (h->use_tcp) {
-            if (h->tx_ring.full() || payload.size() > 65535u - openvpn::kDataV2Overhead) return false;
-            std::vector<std::uint8_t> framed(2u + payload.size() + openvpn::kDataV2Overhead);
-            auto n = h->data.seal_data_v2_to(std::span(framed).subspan(2), payload);
+            if (h->tx_ring.full() || payload.size() > 65535u - ovh) return false;
+            std::vector<std::uint8_t> framed(2u + payload.size() + ovh);
+            auto n = h->data.seal_data_to(std::span(framed).subspan(2), payload);
             if (!n || *n > 65535u) return false;
             framed[0] = static_cast<std::uint8_t>((*n >> 8) & 0xffu);
             framed[1] = static_cast<std::uint8_t>(*n & 0xffu);
@@ -138,7 +139,7 @@ namespace relay::ovpn_detail {
             if (h->tx_push(std::move(framed))) { h->tx_event.set(); ok = true; }
         } else {
             if (h->tx_ring.full()) return false;
-            auto sealed = h->data.seal_data_v2(payload);
+            auto sealed = h->data.seal_data(payload);
             if (!sealed) return false;
             ok = h->enqueue_wire_packet(std::move(*sealed));
         }
@@ -223,14 +224,16 @@ namespace relay::ovpn_detail {
     auto HostState::handle_wire_data(std::span<std::uint8_t const> wire, std::uint64_t ms) -> void {
         if (wire.empty()) return;
         auto op = static_cast<std::uint8_t>((wire[0] >> 3) & 0x1fu);
-        if (op == static_cast<std::uint8_t>(openvpn::Opcode::data_v2)) {
-            if (wire.size() < openvpn::kDataV2Overhead) return;
+        auto const expected_op = static_cast<std::uint8_t>(data.use_data_v2() ? openvpn::Opcode::data_v2 : openvpn::Opcode::data_v1);
+        if (op == expected_op) {
+            auto const ovh = data.overhead();
+            if (wire.size() < ovh) return;
             std::array<std::uint8_t, 4096> stack_plain{};
             std::vector<std::uint8_t> heap_plain;
-            std::size_t const cap = wire.size() - openvpn::kDataV2Overhead;
+            std::size_t const cap = wire.size() - ovh;
             std::span<std::uint8_t> pbuf = cap <= stack_plain.size()
                 ? std::span(stack_plain).first(cap) : (heap_plain.resize(cap), std::span(heap_plain));
-            auto opened = data.open_data_v2_to(pbuf, wire, ms);
+            auto opened = data.open_data_to(pbuf, wire, ms);
             if (!opened) return;
             auto plain = pbuf.first(*opened);
             if (compression == openvpn::CompressionFraming::stub_v1_fa) {
@@ -417,7 +420,7 @@ namespace relay::ovpn_detail {
                 }
             }
             if (h->ping_s > 0 && ms >= h->last_tx_ms && ms - h->last_tx_ms >= static_cast<std::uint64_t>(h->ping_s) * 1000u) {
-                if (auto ping = h->data.seal_data_v2(openvpn::ping_magic)) { h->last_tx_ms = ms; (void)h->enqueue_wire_packet(std::move(*ping)); }
+                if (auto ping = h->data.seal_data(openvpn::ping_magic)) { h->last_tx_ms = ms; (void)h->enqueue_wire_packet(std::move(*ping)); }
             }
             if (h->ping_restart_s > 0 && h->last_rx_ms > 0 && ms >= h->last_rx_ms &&
                 ms - h->last_rx_ms >= static_cast<std::uint64_t>(h->ping_restart_s) * 1000u) { h->in_timer_loop = false; h->stop(); break; }
@@ -461,7 +464,7 @@ namespace relay::ovpn_detail {
                 unsigned const copies = std::min<unsigned>(exit_notify_count, 5u);
                 exit_notify_pkts.clear();
                 for (unsigned i = 0; i < copies; ++i)
-                    if (auto sealed = data.seal_data_v2(occ)) exit_notify_pkts.push_back(std::move(*sealed));
+                    if (auto sealed = data.seal_data(occ)) exit_notify_pkts.push_back(std::move(*sealed));
                 if (!exit_notify_pkts.empty()) { udp_tx_draining = true; defer_udp_cancel = true; }
             } catch (...) { exit_notify_pkts.clear(); udp_tx_draining = false; defer_udp_cancel = false; }
         }

@@ -223,14 +223,24 @@ namespace relay {
             auto start(a::Address address,Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
                 if (ready_ || lease_ || stop_.stop_requested() || session_.closed) co_return TunnelConnectResult::failed;
                 struct Guard { Tunnel& owner; bool done=false; ~Guard() { if (!done) owner.cancel(); } } guard{*this};
-                auto lease=co_await client_.acquire(deadline,stop_.get_token());
-                if (!lease) co_return lease.error()==a::ClientError::timeout ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
-                lease_.emplace(std::move(*lease));
-                auto* protocol=lease_->connection().protocol();
-                auto id=co_await protocol->open(address,deadline);
-                if (!id || stop_.stop_requested() || session_.closed) co_return Clock::now()>=deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
-                channel_.emplace(*protocol,*id); ready_=true; guard.done=true;
-                co_return TunnelConnectResult::connected;
+                for (int attempt=0; attempt<2; ++attempt) {
+                    bool reused=false;
+                    auto lease=co_await client_.acquire(deadline,stop_.get_token(),&reused);
+                    if (!lease) co_return lease.error()==a::ClientError::timeout ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
+                    lease_.emplace(std::move(*lease));
+                    auto* protocol=lease_->connection().protocol();
+                    auto id=co_await protocol->open(address,deadline);
+                    if (id && !stop_.stop_requested() && !session_.closed) {
+                        channel_.emplace(*protocol,*id); ready_=true; guard.done=true;
+                        co_return TunnelConnectResult::connected;
+                    }
+                    if (attempt==0 && reused && !stop_.stop_requested() && !session_.closed && Clock::now()<deadline) {
+                        lease_->connection().cancel(); lease_.reset();
+                        continue;
+                    }
+                    co_return Clock::now()>=deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
+                }
+                co_return TunnelConnectResult::failed;
             }
         public:
             Tunnel(Session& session,Client& client,bool relay_local)

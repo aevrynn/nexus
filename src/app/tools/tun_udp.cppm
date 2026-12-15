@@ -136,7 +136,7 @@ export namespace cli::tun_enabled {
                         : (host.initial_dns_routing ? &*host.initial_dns_routing : nullptr));
                 static relay::DnsRouting const empty_dns_routing{};
                 std::optional<std::size_t> selected;
-                auto ov = policy.mode_override(dst_host());
+                auto ov = policy.mode_override(dst_host(), true);
                 if (ordered && (!ov || ordered->program.has_dns_hijack())) {
                     dns::Address rev_addr{};
                     rev_addr.size = is_v6 ? 16 : 4;
@@ -234,7 +234,7 @@ export namespace cli::tun_enabled {
                     if (match) { selected = match->outbound; route_rule = match->rule; }
                 }
                 if (!selected) { complete_all(false); return; }
-                out_idx = policy.choose_outbound(*selected, dst_host());
+                out_idx = policy.choose_outbound(*selected, dst_host(), true);
             }
             if (out_idx == 1) {
                 complete_all(false);

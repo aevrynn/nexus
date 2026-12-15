@@ -4,6 +4,7 @@ import crypto;
 import tailscale.derp;
 import tailscale.derp_messages;
 import tailscale.derp_server;
+import tailscale.stun;
 import tailscale.box;
 import control_api.ssmapi;
 import memory.watchdog;
@@ -132,6 +133,60 @@ int main() {
         require(!scale_store.within_quota("quota-overflow"));
         auto ov_got = scale_store.get_user("quota-overflow");
         require(ov_got && ov_got->uplink_packets == std::numeric_limits<std::uint64_t>::max());
+    }
+
+    // 5. Wave 8: SSMAPI /server/v1/, GET /, GET /stats?clear=true, cache-path persistence;
+    //    DERP allowlist, keepalive/idle timeout, and RFC 5389 STUN without tailnode SOFTWARE.
+    {
+        control_api::ssmapi::UserStore s;
+        require(control_api::ssmapi::handle_http_request(s, "GET", "/server/v1/", {}).json.contains("\"apiVersion\":\"v1\""));
+        require(control_api::ssmapi::handle_http_request(s, "POST", "/server/v1/users",
+            R"({"username":"bob","uPSK":"kBBBB","enabled":true,"byteQuota":0})").status == 201);
+        require(s.record_traffic("bob", 120, 340, 2, 3));
+        auto st1 = control_api::ssmapi::handle_http_request(s, "GET", "/server/v1/stats?clear=true", {});
+        require(st1.status == 200 && st1.json.contains("\"uplinkBytes\":120") && st1.json.contains("\"users\":["));
+        auto st2 = control_api::ssmapi::handle_http_request(s, "GET", "/server/v1/stats", {});
+        require(st2.status == 200 && st2.json.contains("\"uplinkBytes\":0"));
+
+        auto cache_dir = std::filesystem::temp_directory_path() / "nexus-ssmapi-cache-unit";
+        auto cache_file = cache_dir / "cache.json";
+        std::error_code ec;
+        std::filesystem::remove_all(cache_dir, ec);
+        require(s.record_traffic("bob", 77, 88, 1, 2));
+        require(s.save_to_file(cache_file.string()).has_value());
+        control_api::ssmapi::UserStore reloaded;
+        auto n = reloaded.load_from_file(cache_file.string());
+        require(n && *n == 1);
+        auto bob = reloaded.get_user("bob");
+        require(bob && bob->u_psk == "kBBBB" && bob->uplink_bytes == 77 && bob->downlink_bytes == 88);
+        std::filesystem::remove_all(cache_dir, ec);
+
+        auto srv2 = *tailscale::derp::DerpRelayServer::generate(8);
+        auto allowed = *crypto::X25519Private::generate();
+        auto denied = *crypto::X25519Private::generate();
+        srv2.set_allowed_peers({*allowed.public_key()});
+        {
+            auto w_denied = make_client_info(denied, srv2.public_key());
+            tailscale::derp::Decoder dd;
+            require(dd.feed(w_denied).ready);
+            require(!srv2.handle_frame(1, *dd.frame(), 1000).has_value());
+            auto w_allowed = make_client_info(allowed, srv2.public_key());
+            tailscale::derp::Decoder da;
+            require(da.feed(w_allowed).ready);
+            require(srv2.handle_frame(2, *da.frame(), 1000).has_value());
+        }
+        auto ka_ok = srv2.collect_keepalives(1050, 500);
+        require(ka_ok.size() == 1 && !ka_ok[0].close_after && !ka_ok[0].frame.empty());
+        auto ka_evict = srv2.collect_keepalives(1600, 500);
+        require(ka_evict.size() == 1 && ka_evict[0].close_after);
+
+        // Minimal 20-byte RFC 5389 STUN Binding Request (no SOFTWARE attribute)
+        std::array<std::uint8_t, 20> bare_stun{};
+        bare_stun[0] = 0x00; bare_stun[1] = 0x01;
+        std::ranges::copy(tailscale::stun::cookie, bare_stun.begin() + 4);
+        bare_stun[8] = 0x42; bare_stun[19] = 0x99;
+        auto parsed_tx = tailscale::stun::parse_rfc5389_binding_request(bare_stun);
+        require(parsed_tx.has_value() && (*parsed_tx)[0] == 0x42 && (*parsed_tx)[11] == 0x99);
     }
 
     std::println("derp-ssmapi-memory-watchdog-unit passed");

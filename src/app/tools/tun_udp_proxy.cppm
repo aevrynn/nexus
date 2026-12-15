@@ -356,8 +356,8 @@ export namespace cli::tun_enabled {
             }
             auto const& mode_state = policy.runtime_mode();
             auto cur_mode = mode_state ? mode_state->mode.load(std::memory_order_acquire) : rules::RouteMode::rule;
-            if (auto ov = policy.mode_override(dst_text)) {
-                auto chosen = policy.choose_outbound(*ov, dst_text);
+            if (auto ov = policy.mode_override(dst_text, true)) {
+                auto chosen = policy.choose_outbound(*ov, dst_text, true);
                 return TunIcmpDecision{.rejected = (chosen == 1), .bypassed = false, .outbound = chosen};
             }
             auto src_span = std::span(src_bytes).first(addr_len);
@@ -379,7 +379,7 @@ export namespace cli::tun_enabled {
                         continue;
                     }
                     if (next->kind == rules::ProgramPreflightKind::exhausted) {
-                        auto chosen = policy.choose_outbound(ordered->fallback, dst_text);
+                        auto chosen = policy.choose_outbound(ordered->fallback, dst_text, true);
                         return TunIcmpDecision{.rejected = (chosen == 1), .bypassed = false, .outbound = chosen};
                     }
                     auto step = *next->step;
@@ -387,7 +387,7 @@ export namespace cli::tun_enabled {
                         return TunIcmpDecision{.rejected = true, .bypassed = false, .outbound = 1};
                     if (step.action.kind == rules::ProgramActionKind::bypass ||
                         step.action.kind == rules::ProgramActionKind::route) {
-                        auto chosen = policy.choose_outbound(step.action.outbound, dst_text);
+                        auto chosen = policy.choose_outbound(step.action.outbound, dst_text, true);
                         return TunIcmpDecision{
                             .rejected = (chosen == 1),
                             .bypassed = (step.action.kind == rules::ProgramActionKind::bypass),
@@ -402,7 +402,7 @@ export namespace cli::tun_enabled {
                 .source_interface = source_interface.empty() ? std::nullopt : std::optional<std::string_view>(source_interface)});
             auto matched = policy.match(minput);
             if (!matched) return std::nullopt;
-            auto chosen = policy.choose_outbound(*matched, dst_text);
+            auto chosen = policy.choose_outbound(*matched, dst_text, true);
             return TunIcmpDecision{.rejected = (chosen == 1), .bypassed = false, .outbound = chosen};
         }
 

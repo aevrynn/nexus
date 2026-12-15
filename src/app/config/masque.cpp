@@ -15,9 +15,9 @@ namespace config {
                 auto value=kdl::scalar(field);
                 if(!value || value->empty() || value->size()>64)return kdl::error("invalid MASQUE connect-ip field");
                 if(field.name=="interface-name" && options.interface.empty())options.interface=*value;
-                else if(field.name=="local-address" && options.local_addresses.size()<2)options.local_addresses.push_back(*value);
-                else if(field.name=="client-address" && options.client_addresses.size()<2)options.client_addresses.push_back(*value);
-                else if(field.name=="allow-ip" && options.allowed_routes.size()<16)options.allowed_routes.push_back(*value);
+                else if(field.name=="local-address")options.local_addresses.push_back(*value);
+                else if(field.name=="client-address")options.client_addresses.push_back(*value);
+                else if(field.name=="allow-ip")options.allowed_routes.push_back(*value);
                 else return kdl::error("invalid or duplicate MASQUE connect-ip field: "+field.name);
             }
             if(options.interface.empty() || options.local_addresses.empty() ||

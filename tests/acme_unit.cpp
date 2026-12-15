@@ -335,6 +335,13 @@ int main() {
             [&](acme::HttpRequest const& req) { return p384_srv.exchange(req); }, hooks, now_ep);
         require(issued.has_value() && *issued && store.current() != nullptr);
         require(acme::verify_cert_key_pair(store.current()->cert_pem, store.current()->key_pem).has_value());
+        // Wave 8: SAN renewal verification — matching domain does not renew; added domain triggers renewal!
+        std::vector<std::string> same_dom{"edge.example.com"};
+        std::vector<std::string> extra_dom{"edge.example.com", "extra.example.com"};
+        require(!store.needs_renewal(now_ep, 3600, same_dom));
+        require(store.needs_renewal(now_ep, 3600, extra_dom));
+        auto reloaded_disk = acme::CertificateStore::load_from_dir(tmp_dir);
+        require(reloaded_disk && !reloaded_disk->domains.empty());
         std::filesystem::remove_all(tmp_dir);
     }
 

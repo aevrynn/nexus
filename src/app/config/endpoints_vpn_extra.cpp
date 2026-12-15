@@ -8,7 +8,6 @@ namespace config {
     using namespace config::kdl;
     auto dns_ipv4(std::string_view) -> std::optional<std::array<std::uint8_t, 4>>;
     auto dns_ipv6(std::string_view) -> std::optional<std::array<std::uint8_t, 16>>;
-    auto parse_tcp_dial_option(g::KdlNode const&, TcpSocketOptions&) -> std::expected<bool, std::string>;
     auto valid_ep_cidr(std::string_view, bool = false, bool = true) -> bool;
     auto parse_ep_ip_or_cidr(std::string_view, std::array<std::uint8_t, 4>&, bool&,
                              std::array<std::uint8_t, 16>&, bool&, bool&, bool&,

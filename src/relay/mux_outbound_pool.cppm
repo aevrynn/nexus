@@ -172,70 +172,56 @@ namespace relay::mux_pool_detail {
         }
         auto drained() const noexcept -> bool { return !reaper_active_ && quiesced(); }
 
-        auto pick_existing(bool below_min) const noexcept -> std::shared_ptr<CarrierT> {
+        auto pick_existing(bool below_min, CarrierT const* exclude = nullptr) const noexcept -> std::shared_ptr<CarrierT> {
             std::shared_ptr<CarrierT> best;
             std::size_t best_streams = std::numeric_limits<std::size_t>::max();
             for (auto const& c : carriers) {
-                if (!c || c->starting || !c->running || !Traits::can_open_more(*c)) continue;
+                if (!c || c.get() == exclude || c->starting || !c->running || !Traits::can_open_more(*c)) continue;
                 auto n = c->proto.active_streams();
-                if (cfg.max_streams > 0 && n >= cfg.max_streams) continue;
-                if (below_min && n >= cfg.min_streams) continue;
+                if ((cfg.max_streams > 0 && n >= cfg.max_streams) || (below_min && n >= cfg.min_streams)) continue;
                 if (n < best_streams) { best_streams = n; best = c; }
             }
             return best;
         }
         auto active_carrier_count() const noexcept -> std::size_t {
             std::size_t count = 0;
-            for (auto const& c : carriers)
-                if (c && !c->canceled && (c->starting || c->running)) ++count;
+            for (auto const& c : carriers) if (c && !c->canceled && (c->starting || c->running)) ++count;
             return count;
         }
-        auto acquire(std::stop_source& stop, Clock::time_point deadline)
+        auto acquire(std::stop_source& stop, Clock::time_point deadline, bool* was_reused = nullptr, CarrierT const* exclude = nullptr)
             -> capy::task<std::expected<std::shared_ptr<CarrierT>, TunnelConnectResult>> {
+            if (was_reused) *was_reused = false;
             if (stopped || stop.stop_requested()) co_return std::unexpected(TunnelConnectResult::failed);
             std::erase_if(carriers, [](auto const& c) { return !c || (!c->usable() && c->drained()); });
-            if (auto c = pick_existing(true)) co_return c;
+            if (auto c = pick_existing(true, exclude)) { if (was_reused) *was_reused = true; co_return c; }
             if (active_carrier_count() >= cfg.max_connections) {
-                if (auto c = pick_existing(false)) co_return c;
+                if (auto c = pick_existing(false, exclude)) { if (was_reused) *was_reused = true; co_return c; }
                 co_return std::unexpected(TunnelConnectResult::failed);
             }
             auto [lock_err, lock] = co_await corosio::timeout(starting_.scoped_lock(), deadline);
             if (lock_err || stopped || stop.stop_requested() || Clock::now() >= deadline)
                 co_return std::unexpected(Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed);
-            if (auto c = pick_existing(true)) co_return c;
+            if (auto c = pick_existing(true, exclude)) { if (was_reused) *was_reused = true; co_return c; }
             if (active_carrier_count() >= cfg.max_connections) {
-                if (auto c = pick_existing(false)) co_return c;
+                if (auto c = pick_existing(false, exclude)) { if (was_reused) *was_reused = true; co_return c; }
                 co_return std::unexpected(TunnelConnectResult::failed);
             }
             auto carrier = std::make_shared<CarrierT>(env, cfg, direct);
             carrier->starting = true;
-            struct StartGuard {
-                CarrierT& c;
-                bool committed = false;
-                ~StartGuard() noexcept {
-                    c.starting = false;
-                    if (!committed) c.cancel();
-                }
-            } start_guard{*carrier};
+            struct StartGuard { CarrierT& c; bool committed = false; ~StartGuard() noexcept { c.starting = false; if (!committed) c.cancel(); } } start_guard{*carrier};
             carriers.push_back(carrier);
-            carrier->lower.raw.lower = detour
-                ? inner.through(carrier->state, env.context, *detour, false)
+            carrier->lower.raw.lower = detour ? inner.through(carrier->state, env.context, *detour, false)
                 : inner.create(carrier->state, env.context, false, direct ? env.direct_options : nullptr);
-            if (!carrier->lower.raw.lower)
-                co_return std::unexpected(TunnelConnectResult::failed);
+            if (!carrier->lower.raw.lower) co_return std::unexpected(TunnelConnectResult::failed);
             std::stop_callback cb(stop.get_token(), [carrier]() noexcept { carrier->cancel(); });
-            auto connected = co_await carrier->lower.raw.lower->connect_domain(
-                mux::sing::magic_domain, mux::sing::magic_port, deadline);
+            auto connected = co_await carrier->lower.raw.lower->connect_domain(mux::sing::magic_domain, mux::sing::magic_port, deadline);
             if (connected != TunnelConnectResult::connected || stopped || stop.stop_requested())
                 co_return std::unexpected(connected == TunnelConnectResult::connected ? TunnelConnectResult::failed : connected);
             auto sreq = mux::sing::encode_session_request({mux::sing::version_1, Traits::proto_id, cfg.padding});
             auto [ec, sent] = co_await corosio::timeout(timed_bool(carrier->lower.raw.send(sreq)), deadline);
             if (ec || !sent || stopped || stop.stop_requested())
-                co_return std::unexpected(capy::is_timeout(ec) || Clock::now() >= deadline
-                    ? TunnelConnectResult::timeout : TunnelConnectResult::failed);
-            carrier->starting = false;
-            carrier->start_run(carrier, env.context);
-            start_guard.committed = true;
+                co_return std::unexpected(capy::is_timeout(ec) || Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed);
+            carrier->starting = false; carrier->start_run(carrier, env.context); start_guard.committed = true;
             co_return carrier;
         }
     };
@@ -283,29 +269,40 @@ namespace relay::mux_pool_detail {
             -> capy::task<TunnelConnectResult> {
             if (ready_ || stop_.stop_requested() || session_.closed || !worker_ || worker_->stopped)
                 co_return TunnelConnectResult::failed;
-            auto acquired = co_await worker_->acquire(stop_, deadline);
-            if (!acquired || session_.closed || stop_.stop_requested())
-                co_return !acquired ? acquired.error() : TunnelConnectResult::failed;
-            carrier_ = std::move(*acquired);
-            std::optional<StreamId> sid;
-            auto [open_ec] = co_await corosio::timeout(timed_open(carrier_->proto, sid), deadline);
-            if (open_ec || !sid || session_.closed || stop_.stop_requested()) {
-                if (sid) carrier_->proto.release_stream(*sid);
-                cancel();
-                co_return capy::is_timeout(open_ec) || Clock::now() >= deadline
-                    ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
-            }
-            stream_ = StreamT(carrier_->proto, *sid);
             auto sreq = mux::sing::encode_stream_request({udp, paddr, dest});
             if (!sreq) { cancel(); co_return TunnelConnectResult::failed; }
-            auto [send_ec, sent] = co_await corosio::timeout(timed_bool(stream_.send(*sreq)), deadline);
-            if (send_ec || !sent || session_.closed || stop_.stop_requested()) {
+            CarrierT const* exclude = nullptr;
+            for (int attempt = 0; attempt < 2; ++attempt) {
+                bool reused = false;
+                auto acquired = co_await worker_->acquire(stop_, deadline, &reused, exclude);
+                if (!acquired || session_.closed || stop_.stop_requested())
+                    co_return !acquired ? acquired.error() : TunnelConnectResult::failed;
+                carrier_ = std::move(*acquired);
+                std::optional<StreamId> sid;
+                auto [open_ec] = co_await corosio::timeout(timed_open(carrier_->proto, sid), deadline);
+                if (!open_ec && sid && !session_.closed && !stop_.stop_requested()) {
+                    stream_ = StreamT(carrier_->proto, *sid);
+                    auto [send_ec, sent] = co_await corosio::timeout(timed_bool(stream_.send(*sreq)), deadline);
+                    if (!send_ec && sent && !session_.closed && !stop_.stop_requested()) {
+                        ready_ = true; co_return TunnelConnectResult::connected;
+                    }
+                    stream_.cancel(); stream_ = {};
+                    if (attempt == 0 && reused && !session_.closed && !stop_.stop_requested() && Clock::now() < deadline) {
+                        if (!carrier_->usable()) carrier_->cancel();
+                        exclude = carrier_.get(); carrier_.reset(); continue;
+                    }
+                    cancel();
+                    co_return capy::is_timeout(send_ec) || Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
+                }
+                if (sid) carrier_->proto.release_stream(*sid);
+                if (attempt == 0 && reused && !session_.closed && !stop_.stop_requested() && Clock::now() < deadline) {
+                    if (!carrier_->usable()) carrier_->cancel();
+                    exclude = carrier_.get(); carrier_.reset(); continue;
+                }
                 cancel();
-                co_return capy::is_timeout(send_ec) || Clock::now() >= deadline
-                    ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
+                co_return capy::is_timeout(open_ec) || Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
             }
-            ready_ = true;
-            co_return TunnelConnectResult::connected;
+            co_return TunnelConnectResult::failed;
         }
     public:
         Tunnel(Session& s, io::io_context& ctx, ProfileT& p, WorkerT* w, bool rl)

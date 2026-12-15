@@ -392,6 +392,11 @@ namespace cli::tailscale_outbound {
         return svc->cert_coordinator()->cert_domains();
     }
 
+    auto has_known_node_key(std::string_view endpoint_tag, std::array<std::uint8_t, 32> const& key) noexcept -> bool {
+        auto svc = tailscale_endpoint::EndpointRegistry::instance().find(endpoint_tag);
+        return svc && svc->has_known_node_key(key);
+    }
+
     auto cert_get(std::string_view endpoint_tag, std::string_view sni,
                   std::int64_t now_epoch, std::int64_t min_validity_s) -> std::optional<CertPem> {
         auto svc = tailscale_endpoint::EndpointRegistry::instance().find(endpoint_tag);

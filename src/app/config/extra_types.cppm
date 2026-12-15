@@ -91,9 +91,9 @@ export namespace config {
         std::string host;
         std::uint16_t port = 22;
         std::string user;
-        std::optional<std::string> password_file, private_key_file;
+        std::optional<std::string> password_file, private_key_file, private_key_passphrase_file;
         std::vector<std::array<std::uint8_t, 32>> host_key_sha256;
-        std::string cipher;
+        std::string cipher, client_version;
         std::optional<std::string> bootstrap_resolver, detour;
         std::optional<std::size_t> bootstrap_index, detour_index;
         std::uint32_t connect_timeout_ms = 10000, keepalive_interval_ms = 30000;

@@ -51,7 +51,8 @@ export namespace control_api {
         [[nodiscard]] auto start(this HttpControlServer& self, config::ControlHttpConfig const& cfg)
             -> std::expected<void, std::string>;
         [[nodiscard]] auto configure_ssmapi(this HttpControlServer& self, bool enabled,
-            std::string prefix = "/ssmapi") -> std::expected<void, std::string>;
+            std::string prefix = "/ssmapi", std::string cache_path = {},
+            std::uint32_t cache_save_interval_ms = 60000) -> std::expected<void, std::string>;
         auto attach_ssmapi_users(this HttpControlServer& self, std::shared_ptr<relay::ShadowsocksUserDirectory> users) noexcept -> void;
         [[nodiscard]] auto handle_direct_http_for_test(this HttpControlServer& self, std::string_view raw,
             SnapshotBuilder snapshot, CommandHandler command) -> std::string;

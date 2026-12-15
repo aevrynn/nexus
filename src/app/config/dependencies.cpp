@@ -4,6 +4,13 @@ import platform.ip_address;
 import rules;
 
 namespace config {
+    auto distribution_index(Config const& config, std::string_view direct,
+                            std::optional<std::string> const& block, std::string_view name)
+        -> std::optional<std::size_t>;
+    auto make_outbound_distribution(Config const& config, std::string_view direct,
+                                    std::optional<std::string> const& block)
+        -> std::shared_ptr<rules::OutboundDistribution const>;
+
     static auto populate_physical_index(Config& config,std::string_view direct,std::optional<std::string> const& block) -> void {
         config.physical_index.clear();
         config.physical_index.reserve(1 + std::size_t{block.has_value()} + config.tunnel_count());
@@ -99,41 +106,7 @@ namespace config {
         return outbound_index(config,config.direct_outbound_name,config.block_outbound_name,name);
     }
 
-    namespace {
-        auto distribution_index(Config const& config,std::string_view direct,
-            std::optional<std::string> const& block,std::string_view name) -> std::optional<std::size_t> {
-            auto const* group=find_selector(config,name);
-            if (group && group->uses_balance)
-                return config.tunnel_count()+2+static_cast<std::size_t>(group-config.selectors.data());
-            return outbound_index(config,direct,block,name);
-        }
-
-        auto make_outbound_distribution(Config const& config,std::string_view direct,
-            std::optional<std::string> const& block) -> std::shared_ptr<rules::OutboundDistribution const> {
-            if (std::ranges::none_of(config.selectors,&OutboundSelector::uses_balance)) return {};
-            auto result=std::make_shared<rules::OutboundDistribution>(config.tunnel_count()+2,
-                std::vector<std::vector<std::size_t>>(config.selectors.size()));
-            for (std::size_t index=0;index<config.selectors.size();++index) {
-                auto const& group=config.selectors[index];
-                if (!group.uses_balance) continue;
-                auto& members=result->groups[index];
-                if (group.mode==OutboundGroupMode::load_balance) {
-                    for (auto const& member:group.members)
-                        if (auto idx=distribution_index(config,direct,block,member)) members.push_back(*idx);
-                } else if (auto idx=distribution_index(config,direct,block,group.selected)) {
-                    members.push_back(*idx);
-                }
-            }
-            return result;
-        }
-    }
-
-    auto distributed_outbound_index(Config const& config,std::string_view name) -> std::optional<std::size_t> {
-        return distribution_index(config,config.direct_outbound_name,config.block_outbound_name,name);
-    }
-    auto outbound_distribution(Config const& config) -> std::shared_ptr<rules::OutboundDistribution const> {
-        return make_outbound_distribution(config,config.direct_outbound_name,config.block_outbound_name);
-    }
+    auto pick_initial_udp_member(Config const&, OutboundSelector const&) noexcept -> std::string_view;
 
     auto bind_outbound_selectors(Config& config,std::string_view direct,std::optional<std::string> const& block)
         -> std::expected<void,std::string> {
@@ -161,6 +134,9 @@ namespace config {
         for (auto index : *order) {
             auto& selector=config.selectors[index];
             selector.selected_leaf=selector.selected.empty() ? std::string_view{} : selected_outbound(config,selector.selected);
+            auto udp_pick = pick_initial_udp_member(config, selector);
+            selector.selected_udp = std::string(udp_pick);
+            selector.selected_udp_leaf = udp_pick.empty() ? std::string_view{} : selected_udp_outbound(config, udp_pick);
             auto has_member=[&](bool OutboundSelector::*flag) {
                 return std::ranges::any_of(selector.members,[&](auto const& name) {
                     auto const* member=find_selector(config,name);
@@ -169,6 +145,7 @@ namespace config {
             };
             auto probes=selector.mode==OutboundGroupMode::fallback || selector.mode==OutboundGroupMode::url_test;
             selector.uses_balance=selector.mode==OutboundGroupMode::load_balance || has_member(&OutboundSelector::uses_balance);
+            selector.uses_split_udp=(selector.selected_udp_leaf!=selector.selected_leaf) || has_member(&OutboundSelector::uses_split_udp);
             selector.uses_probe=probes || has_member(&OutboundSelector::uses_probe);
             if (probes && selector.uses_balance)
                 return std::unexpected("outbound probe groups require deterministically selected members");
@@ -187,6 +164,7 @@ namespace config {
                 wanted->mode!=selector.mode || wanted->probe!=selector.probe)
                 return std::unexpected("selector definitions require restart");
             selector.selected=wanted->selected;
+            selector.selected_udp=wanted->selected_udp;
         }
 
         auto const& direct=next.direct_outbound_name;

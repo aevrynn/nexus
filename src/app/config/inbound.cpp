@@ -358,12 +358,13 @@ namespace config {
                     return error("invalid vless authentication");
                 std::unordered_set<std::string_view> seen_names;
                 for (auto const& user : child.children) {
-                    auto user_name = argument(user), path = text_property(user, "uuid-file");
+                    auto user_name = argument(user), path = text_property(user, "uuid-file"), uflow = text_property(user, "flow");
                     if (user.name != "user" || !user_name || !valid_name(*user_name) || !path || !absolute_path(*path) ||
-                        user.properties.size() != 1 || !user.children.empty() ||
-                        !seen_names.insert(*user_name).second)
+                        user.properties.size() != 1u + bool(uflow) || !user.children.empty() || !seen_names.insert(*user_name).second)
                         return error("invalid or duplicate vless user");
-                    vless.users.push_back({*user_name, *path});
+                    std::optional<bool> uv;
+                    if (uflow) { if (*uflow == "xtls-rprx-vision") uv = true; else if (uflow->empty()) uv = false; else return error("invalid vless user flow"); }
+                    vless.users.push_back({*user_name, *path, uv});
                 }
                 if (vless.users.empty()) return error("vless requires at least one user");
                 auth_seen = true;
@@ -483,16 +484,14 @@ namespace config {
         }
         if (ss.method == "2022-blake3-chacha20-poly1305" && !ss.users.empty())
             return error("shadowsocks multi-user authentication requires an AES method");
-        if ((vless.transport || vless.grpc) && (vless.vision || vless.reality))
-            return error("HTTPUpgrade/gRPC requires ordinary VLESS TLS");
-        if (vless.xhttp && (vless.vision || (vless.xhttp->endpoint.version == xhttp::HttpVersion::http3 && (!tls_seen || vless.reality))))
+        bool const any_vision = vless.vision || std::ranges::any_of(vless.users, [](auto const& u) { return u.vision.value_or(false); });
+        if ((vless.transport || vless.grpc) && any_vision) return error("HTTPUpgrade/gRPC cannot be combined with VLESS Vision");
+        if (vless.xhttp && (any_vision || (vless.xhttp->endpoint.version == xhttp::HttpVersion::http3 && (!tls_seen || vless.reality))))
             return error("invalid VLESS XHTTP TLS or flow options");
-        if (!vless.decryption.empty() && (vless.vision || vless.grpc || vless.xhttp))
+        if (!vless.decryption.empty() && (any_vision || vless.grpc || vless.xhttp))
             return error("VLESS inbound decryption cannot be combined with vision, grpc or xhttp");
-        if (vless.multiplex && vless.multiplex->enabled && (vless.vision || vless.xhttp))
-            return error("VLESS inbound multiplex cannot be combined with vision or xhttp");
-        result.type = *type == "mixed" ? Inbound::mixed : *type == "http" ? Inbound::http :
-            *type == "vless" ? Inbound::vless : *type == "shadowsocks" ? Inbound::shadowsocks : Inbound::socks5;
+        if (vless.multiplex && vless.multiplex->enabled && (any_vision || vless.xhttp)) return error("VLESS inbound multiplex cannot be combined with vision or xhttp");
+        result.type = *type == "mixed" ? Inbound::mixed : *type == "http" ? Inbound::http : *type == "vless" ? Inbound::vless : *type == "shadowsocks" ? Inbound::shadowsocks : Inbound::socks5;
         if (*type == "vless") result.vless = std::move(vless);
         if (*type == "shadowsocks") result.shadowsocks = std::move(ss);
         return finish(port);

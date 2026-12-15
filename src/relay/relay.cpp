@@ -360,7 +360,7 @@ namespace relay {
 
     auto Server::prepare_vless_inbound(std::string_view certificate,std::string_view key,
             std::span<std::string const> users, bool vision, std::optional<RealityInbound> reality,
-            std::span<std::string const> names,std::optional<HttpUpgradeTransport> transport,std::optional<GrpcTransport> grpc,std::optional<xhttp::Profile> xhttp,std::optional<config::InboundMultiplexConfig> multiplex,std::string_view decryption,std::optional<net::finalmask::Config> finalmask) -> std::expected<void,std::string> {
+            std::span<std::string const> names,std::optional<HttpUpgradeTransport> transport,std::optional<GrpcTransport> grpc,std::optional<xhttp::Profile> xhttp,std::optional<config::InboundMultiplexConfig> multiplex,std::string_view decryption,std::optional<net::finalmask::Config> finalmask,std::span<std::uint8_t const> user_vision) -> std::expected<void,std::string> {
         if (running || (listener && listener->is_open()) || !sessions.empty() || !workers.empty()) return std::unexpected("server is running");
 #ifdef NEXUS_ENABLE_VLESS
         auto fallback_resolver=reality ? reality->fallback_resolver : std::nullopt;
@@ -381,7 +381,7 @@ namespace relay {
 #ifdef NEXUS_ENABLE_XHTTP_VLESS
             xhttp ? make_vless_xhttp_inbound_factory(certificate,key,users,names,std::move(*xhttp),std::move(reality),inbound_tls_runtime) :
 #endif
-            make_vless_inbound_factory(certificate,key,users,vision,std::move(reality),names,std::move(transport),std::move(grpc),std::move(multiplex),inbound_tls_runtime,decryption,std::move(finalmask));
+            make_vless_inbound_factory(certificate,key,users,vision,std::move(reality),names,std::move(transport),std::move(grpc),std::move(multiplex),inbound_tls_runtime,decryption,std::move(finalmask),user_vision);
         if (!prepared) return std::unexpected(prepared.error());
 #ifdef NEXUS_ENABLE_XHTTP_VLESS
         xhttp3_inbound.reset();
@@ -391,7 +391,7 @@ namespace relay {
         if (fallback_resolver && (!max_bootstrap_index || *fallback_resolver>*max_bootstrap_index)) max_bootstrap_index=fallback_resolver;
         return {};
 #else
-        (void)vision; (void)reality; (void)names; (void)transport; (void)grpc; (void)xhttp; (void)multiplex; (void)decryption; (void)finalmask;
+        (void)vision; (void)reality; (void)names; (void)transport; (void)grpc; (void)xhttp; (void)multiplex; (void)decryption; (void)finalmask; (void)user_vision;
         return std::unexpected("VLESS inbound is not available in this build");
 #endif
     }

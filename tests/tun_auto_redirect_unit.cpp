@@ -254,7 +254,7 @@ routing {
         std::string pkgs;
         for (int i=0;i<80;++i) pkgs+=std::format("include-package \"com.example.app{}\"\n",i);
         auto inc_pkg=parse(pkgs);
-        check(inc_pkg && inc_pkg->inbounds[0].tun->include_packages.size()==80,"include-package supports >64 up to 256");
+        check(inc_pkg && inc_pkg->inbounds[0].tun->include_packages.size()==80,"include-package supports unbounded package lists (>64)");
         check(!parse("include-package \"com.example.a\"; exclude-package \"com.example.b\""),"include/exclude-package mutually exclusive");
         check(!parse("auto-route #true; strict-route #true; include-package \"com.example.a\""),"include-package rejected with strict-route");
         check(!parse("gso #true"),"deleted gso rejected");

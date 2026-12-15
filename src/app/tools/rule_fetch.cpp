@@ -16,6 +16,7 @@ import cli.rule_fetch_url;
 import cli.rule_fetch_alternative;
 import cli.rule_watch_client;
 import cli.rule_fetch_cache;
+import cli.rule_fetch_redirect;
 import cli.proxy_providers;
 import provider;
 import capy;
@@ -81,7 +82,8 @@ static auto fetch_once(int argc,char** argv,WatchState* watch=nullptr) -> int {
         watch->alternative.reset();
         watch->validator.reset();
     }
-    std::unique_ptr<http::NamedHttpClient> transient;
+    auto const initial_url = *url;
+    std::unique_ptr<http::NamedHttpClient> transient, redirect_client;
     auto& stored=watch ? watch->client : transient;
     auto dependencies=watch ? watch_dependencies(*config,argv[2]) : std::nullopt;
     if (watch && stored && dependencies!=watch->dependencies) {
@@ -89,16 +91,15 @@ static auto fetch_once(int argc,char** argv,WatchState* watch=nullptr) -> int {
         watch->alternative.reset();
     }
     if (!stored) {
-        auto created=http::NamedHttpClient::create(std::move(*config),argv[2],url->authority);
+        auto created=http::NamedHttpClient::create(*config,argv[2],url->authority);
         if (!created) {std::cerr << created.error() << '\n';return 1;}
         if (dependencies) {
             watch->dependencies=std::move(dependencies);
             stored=std::move(*created);
         } else transient=std::move(*created);
     }
-    auto& client=stored ? *stored : *transient;
-    auto& context=client.executor();
-    auto const* selected=&client.settings();
+    auto* active_client = stored ? stored.get() : transient.get();
+    auto const* selected=&active_client->settings();
     auto started=Clock::now();
     auto deadline=started+std::chrono::milliseconds(selected->timeout_ms);
     fetch::Result result=std::unexpected("HTTPS operation did not complete");
@@ -109,7 +110,8 @@ static auto fetch_once(int argc,char** argv,WatchState* watch=nullptr) -> int {
                name=="if-unmodified-since" || name=="if-range" || name=="range";
     });
     fetch::ResponsePolicy policy{.redirect=selected->max_redirects>0};
-    auto automatic=watch && client.allows_http3_alternative();
+    auto automatic=watch && active_client->allows_http3_alternative();
+    bool cross_origin = false;
     Advertisement advertisement;
     EntityTag validator;
     Location location;
@@ -118,12 +120,13 @@ static auto fetch_once(int argc,char** argv,WatchState* watch=nullptr) -> int {
         if (manage_validator) validator.add(name,value);
         if (name=="last-modified" && value.size()<=128 && http::valid_header_field_value(value) &&
             std::ranges::none_of(value,[](unsigned char byte) {return byte<0x20 || byte==0x7f;})) last_modified=value;
-        if (automatic) advertisement.add(name,value);
+        if (automatic && !cross_origin) advertisement.add(name,value);
         if (policy.redirect) location.add(name,value);
     };
     std::optional<http::HttpHeaderConsumer> observe;
     if (manage_validator || automatic || policy.redirect) observe.emplace(headers);
     auto run=[&](Clock::time_point until,std::optional<std::uint16_t> alternative={}) {
+        auto& context = active_client->executor();
         std::string data;
         auto consume=[&](std::string_view bytes,Clock::time_point) -> capy::task<bool> {
             data.append(bytes);
@@ -141,7 +144,7 @@ static auto fetch_once(int argc,char** argv,WatchState* watch=nullptr) -> int {
             sig_arm.disarm();
             context.stop();
         },[&](std::exception_ptr) noexcept {done=true; sig_arm.disarm(); context.stop();})(
-            client.get({url->target,request_headers,until,alternative,started,policy.conditional,policy.redirect},
+            active_client->get({url->target,request_headers,until,alternative,started,policy.conditional,policy.redirect,cross_origin},
                 consume,observe));
         if(watch && interrupted) stop.request_stop();
         while(!done) {
@@ -153,7 +156,7 @@ static auto fetch_once(int argc,char** argv,WatchState* watch=nullptr) -> int {
     bool used_alternative=false;
     auto request=[&](bool try_alternative) {
         using namespace std::chrono_literals;
-        if (try_alternative && automatic && watch->alternative && started<watch->alternative->expires && deadline-started>=75ms) {
+        if (try_alternative && automatic && !cross_origin && watch->alternative && started<watch->alternative->expires && deadline-started>=75ms) {
             auto budget=std::min((deadline-started)/3,Clock::duration(500ms));
             run(started+budget,watch->alternative->port);
             used_alternative=result.has_value();
@@ -174,9 +177,9 @@ static auto fetch_once(int argc,char** argv,WatchState* watch=nullptr) -> int {
         } else if (watch && watch->validator && url->target==watch->validator->target) return watch->validator->tag;
         return {};
     };
-    std::vector<std::string> visited{url->target};
+    std::vector<std::string> visited{canonical_redirect_key(*url)};
     for (unsigned hop=0;;++hop) {
-        auto tag=saved_tag();
+        auto tag = (hop == 0 || !cross_origin) ? saved_tag() : std::string_view{};
         policy.conditional=manage_validator && !tag.empty();
         if (policy.conditional) request_headers.push_back({"if-none-match",tag});
         advertisement={};
@@ -191,13 +194,26 @@ static auto fetch_once(int argc,char** argv,WatchState* watch=nullptr) -> int {
             result=std::unexpected("HTTPS rule redirect limit or deadline exceeded");
             break;
         }
-        auto next=location.follow(*url);
-        if (!next || std::ranges::find(visited,*next)!=visited.end()) {
-            result=std::unexpected("HTTPS rule redirect has an invalid, cross-origin or repeated target");
+        auto next=location.follow_url(*url);
+        if (!next) {
+            result=std::unexpected("HTTPS rule redirect has an invalid or non-HTTPS target");
             break;
         }
-        url->target=std::move(*next);
-        visited.push_back(url->target);
+        auto canon = canonical_redirect_key(*next);
+        if (std::ranges::find(visited,canon)!=visited.end()) {
+            result=std::unexpected("HTTPS rule redirect loop detected");
+            break;
+        }
+        bool const origin_changed = !same_origin(*url, *next);
+        if (!same_origin(initial_url, *next)) cross_origin = true;
+        *url = std::move(*next);
+        visited.push_back(std::move(canon));
+        if (origin_changed) {
+            auto created = http::NamedHttpClient::create(*config, argv[2], url->authority);
+            if (!created) { result = std::unexpected(created.error()); break; }
+            redirect_client = std::move(*created);
+            active_client = redirect_client.get();
+        }
     }
     if(watch && interrupted)return 0;
     if (!result) {
@@ -299,17 +315,6 @@ auto nexus_rule_watch(int argc,char** argv) -> int {
 }
 
 namespace {
-    auto run_with_stop(corosio::io_context& context, std::stop_source& stop, std::stop_token external_stop,
-        bool const& done) -> void {
-        std::stop_callback cb(external_stop, [&]() noexcept { stop.request_stop(); context.stop(); });
-        if (external_stop.stop_requested()) stop.request_stop();
-        while (!done) {
-            if (external_stop.stop_requested()) stop.request_stop();
-            if (context.stopped()) context.restart();
-            if (!context.run() && !context.stopped()) break;
-        }
-    }
-
     auto fetch_managed_ruleset_impl(config::Config const& config,std::string_view config_source,
         config::BlockRules const& spec,std::string_view previous_etag,bool offline_fallback,
         std::stop_token external_stop, void* client_pool)
@@ -325,62 +330,27 @@ namespace {
         }
         auto cache_st = lookup_managed_ruleset_cache(config, *url, format, spec, pin);
         auto& cached = cache_st.cached;
-        auto created=acquire_pooled_client(client_pool,config,spec.http_client,url->authority);
-        if (!created) {
-            if (offline_fallback && cached.hit)
-                return cli::ManagedRulesetFetchResult{cached.hit->body,cached.hit->metadata.etag,true,cached.hit->metadata.fetched_at};
-            return std::unexpected(created.error());
-        }
-        auto& client=*created->client;
-        auto& context=client.executor();
-        auto const& selected=client.settings();
-        auto started=Clock::now();
-        auto deadline=started+std::chrono::milliseconds(selected.timeout_ms);
         std::string active_etag(!previous_etag.empty() ? std::string(previous_etag) :
             (cached.hit ? cached.hit->metadata.etag : std::string{}));
-        auto clean_tag=entity_tag(active_etag);
-        std::vector<http::HeaderField> req_headers;
-        bool conditional=!clean_tag.empty() && std::ranges::none_of(selected.headers,[](auto const& f) {
-            return f.first=="if-none-match" || f.first=="if-modified-since" || f.first=="if-match";
-        });
-        if (conditional) req_headers.push_back({"if-none-match",clean_tag});
-        EntityTag validator;
+        auto clean_tag = entity_tag(active_etag);
         std::string last_modified;
-        auto on_header=[&](std::string_view name,std::string_view value) {
-            validator.add(name,value);
-            if (name=="last-modified" && value.size()<=128 && http::valid_header_field_value(value))
-                last_modified=value;
+        auto extra_hdr = [&](std::string_view name, std::string_view value) {
+            if (name == "last-modified" && value.size() <= 128 && http::valid_header_field_value(value))
+                last_modified = value;
         };
-        std::optional<http::HttpHeaderConsumer> observe;
-        observe.emplace(on_header);
-        fetch::Result result=std::unexpected("HTTPS remote rule-set fetch did not complete");
-        std::string body;
-        auto consume=[&](std::string_view bytes,Clock::time_point) -> capy::task<bool> {
-            body.append(bytes);
-            co_return true;
-        };
-        bool done=false;
-        std::stop_source stop;
-        context.restart();
-        capy::run_async(context.get_executor(),stop.get_token(),[&](auto value) noexcept {
-            if (value) result=fetch::Response{*value,std::move(body)};
-            else result=std::unexpected(std::move(value.error()));
-            done=true;
-            context.stop();
-        },[&](std::exception_ptr) noexcept { done=true; context.stop(); })(
-            client.get({url->target,req_headers,deadline,{},started,conditional,false},consume,observe));
-        run_with_stop(context, stop, external_stop, done);
-        if (external_stop.stop_requested()) return std::unexpected("HTTPS remote rule-set fetch canceled");
+        auto fetched = fetch_managed_with_redirects(
+            client_pool, config, spec.http_client, *url, clean_tag, external_stop, "remote rule-set", extra_hdr);
+        auto& result = fetched.response;
+        auto& validator = fetched.validator;
         if (!result) {
             if (offline_fallback && cached.hit && offline_error(result.error()))
-                return cli::ManagedRulesetFetchResult{cached.hit->body,cached.hit->metadata.etag,true,cached.hit->metadata.fetched_at};
+                return cli::ManagedRulesetFetchResult{cached.hit->body, cached.hit->metadata.etag, true, cached.hit->metadata.fetched_at};
             return std::unexpected(result.error());
         }
-        release_pooled_client(client_pool,spec.http_client,url->authority,std::move(created->deps),std::move(created->config_sig),std::move(created->client));
-        if (result->status==304) {
-            if (!conditional || validator.invalid || (validator.seen && entity_tag(validator.value)!=clean_tag))
+        if (result->status == 304) {
+            if (!fetched.conditional || validator.invalid || (validator.seen && entity_tag(validator.value) != clean_tag))
                 return std::unexpected("unexpected or mismatched HTTP 304 for remote rule-set");
-            std::string tag=(validator.seen && !validator.invalid) ? validator.value : active_etag;
+            std::string tag = (validator.seen && !validator.invalid) ? validator.value : active_etag;
             auto now = epoch_seconds();
             if (cached.hit) {
                 auto lm = last_modified.empty() ? std::string_view(cached.hit->metadata.last_modified) : std::string_view(last_modified);
@@ -389,8 +359,8 @@ namespace {
             }
             return cli::ManagedRulesetFetchResult{{}, std::move(tag), true, now};
         }
-        if (auto ok=validate_download(result->body,format,pin); !ok) return std::unexpected(ok.error());
-        std::string tag=(validator.seen && !validator.invalid) ? validator.value : std::string{};
+        if (auto ok = validate_download(result->body, format, pin); !ok) return std::unexpected(ok.error());
+        std::string tag = (validator.seen && !validator.invalid) ? validator.value : std::string{};
         auto now = store_managed_ruleset_cache(cache_st, config, format, spec, url->target, tag, last_modified, result->body);
         return cli::ManagedRulesetFetchResult{std::move(result->body), std::move(tag), false, now};
     }
@@ -412,62 +382,26 @@ namespace {
                 !provider::parse_subscription(cached->body, spec.format).has_value()))
                 cached.reset();
         }
-        auto created = acquire_pooled_client(client_pool, config, spec.http_client, url->authority);
-        if (!created) {
-            if (offline_fallback && cached) { cached->from_cache = true; return *cached; }
-            return std::unexpected(created.error());
-        }
-        auto& client = *created->client;
-        auto& context = client.executor();
-        auto const& selected = client.settings();
-        auto started = Clock::now();
-        auto deadline = started + std::chrono::milliseconds(selected.timeout_ms);
         std::string active_etag(!previous_etag.empty() ? std::string(previous_etag) :
             (cached ? cached->etag : std::string{}));
         auto clean_tag = entity_tag(active_etag);
-        std::vector<http::HeaderField> req_headers;
-        bool conditional = !clean_tag.empty() && std::ranges::none_of(selected.headers, [](auto const& f) {
-            return f.first == "if-none-match" || f.first == "if-modified-since" || f.first == "if-match";
-        });
-        if (conditional) req_headers.push_back({"if-none-match", clean_tag});
-        EntityTag validator;
         std::optional<provider::SubscriptionUserinfo> userinfo;
-        auto on_header = [&](std::string_view name, std::string_view value) {
-            std::string lname(name);
-            for (auto& ch : lname) if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
-            validator.add(lname, value);
+        auto extra_hdr = [&](std::string_view lname, std::string_view value) {
             if (lname == "subscription-userinfo" && value.size() <= 512) {
                 if (auto ui = provider::parse_subscription_userinfo(value)) userinfo = *ui;
             }
         };
-        std::optional<http::HttpHeaderConsumer> observe;
-        observe.emplace(on_header);
-        fetch::Result result = std::unexpected("HTTPS proxy-provider fetch did not complete");
-        std::string body;
-        auto consume = [&](std::string_view bytes, Clock::time_point) -> capy::task<bool> {
-            body.append(bytes);
-            co_return true;
-        };
-        bool done = false;
-        std::stop_source stop;
-        context.restart();
-        capy::run_async(context.get_executor(), stop.get_token(), [&](auto value) noexcept {
-            if (value) result = fetch::Response{*value, std::move(body)};
-            else result = std::unexpected(std::move(value.error()));
-            done = true;
-            context.stop();
-        }, [&](std::exception_ptr) noexcept { done = true; context.stop(); })(
-            client.get({url->target, req_headers, deadline, {}, started, conditional, false}, consume, observe));
-        run_with_stop(context, stop, external_stop, done);
-        if (external_stop.stop_requested()) return std::unexpected("HTTPS proxy-provider fetch canceled");
+        auto fetched = fetch_managed_with_redirects(
+            client_pool, config, spec.http_client, *url, clean_tag, external_stop, "proxy-provider", extra_hdr);
+        auto& result = fetched.response;
+        auto& validator = fetched.validator;
         if (!result) {
             if (offline_fallback && cached && offline_error(result.error())) { cached->from_cache = true; return *cached; }
             return std::unexpected(result.error());
         }
-        release_pooled_client(client_pool, spec.http_client, url->authority, std::move(created->deps), std::move(created->config_sig), std::move(created->client));
         auto now = epoch_seconds();
         if (result->status == 304) {
-            if (!conditional || validator.invalid || (validator.seen && entity_tag(validator.value) != clean_tag))
+            if (!fetched.conditional || validator.invalid || (validator.seen && entity_tag(validator.value) != clean_tag))
                 return std::unexpected("unexpected or mismatched HTTP 304 for proxy-provider");
             std::string tag = (validator.seen && !validator.invalid) ? validator.value : active_etag;
             return cli::ManagedProviderFetchResult{cached ? cached->body : std::string{}, std::move(tag),

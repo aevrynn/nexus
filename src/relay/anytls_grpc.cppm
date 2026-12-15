@@ -62,7 +62,7 @@ namespace relay::anytls_grpc {
     };
 
     inline auto endpoint_spec(Profile const& p) noexcept -> grpc_pool::EndpointSpec {
-        return {p.host, p.port, p.bootstrap, p.tls, p.request, p.response, p.limits, p.max_sessions, &p.ech};
+        return {p.host, p.port, p.bootstrap, &p.tls, p.request, p.response, p.limits, p.max_sessions, &p.ech};
     }
 
     class GrpcAnyTlsConnection {
@@ -144,20 +144,36 @@ namespace relay::anytls_grpc {
             if (starting_ || running_ || protocol_ || canceled_) co_return Result::failed;
             starting_ = true;
             StartGuard guard{*this};
-            auto lease = co_await grpc_worker_.acquire(start_stop_, deadline);
-            if (!lease) co_return lease.error() == TunnelConnectResult::timeout ? Result::timeout : Result::failed;
-            if (canceled_) co_return Result::failed;
-            grpc_lease_.emplace(std::move(*lease));
-            auto& ch = *grpc_lease_->connection().protocol();
-            auto opened = ch.open();
-            if (!opened || canceled_) co_return Result::failed;
-            rpc_.emplace(ch, *opened);
-            adapted_.emplace(*rpc_, nullptr);
-            protocol_.emplace(*adapted_, padding_, true);
-            if (!co_await protocol_->start_client(key, deadline, metadata) || canceled_)
-                co_return Clock::now() >= deadline ? Result::timeout : Result::failed;
-            guard.done = true;
-            co_return Result::connected;
+            std::uint64_t skip_seq = 0;
+            for (int attempt = 0; attempt < 2; ++attempt) {
+                bool reused = false;
+                auto lease = co_await grpc_worker_.acquire(start_stop_, deadline, skip_seq, &reused);
+                if (!lease) co_return lease.error() == TunnelConnectResult::timeout ? Result::timeout : Result::failed;
+                if (canceled_) co_return Result::failed;
+                grpc_lease_.emplace(std::move(*lease));
+                auto& ch = *grpc_lease_->connection().protocol();
+                auto opened = ch.open();
+                if (opened && !canceled_) {
+                    rpc_.emplace(ch, *opened);
+                    adapted_.emplace(*rpc_, nullptr);
+                    protocol_.emplace(*adapted_, padding_, true);
+                    if (co_await protocol_->start_client(key, deadline, metadata) && !canceled_) {
+                        guard.done = true;
+                        co_return Result::connected;
+                    }
+                }
+                if (attempt == 0 && reused && !canceled_ && Clock::now() < deadline &&
+                    (!opened || !grpc_lease_->connection().usable() || (rpc_ && rpc_->failure()))) {
+                    protocol_.reset(); adapted_.reset();
+                    if (rpc_) { rpc_->cancel(); rpc_.reset(); }
+                    if (!grpc_lease_->connection().usable()) grpc_lease_->connection().stop();
+                    skip_seq = grpc_lease_->sequence(); grpc_lease_.reset();
+                    continue;
+                }
+                co_return !opened ? Result::failed
+                    : (Clock::now() >= deadline ? Result::timeout : Result::failed);
+            }
+            co_return Result::failed;
         }
         auto run(corosio::io_context& context) -> void {
             if (starting_ || running_ || !usable()) throw std::logic_error("AnyTLS gRPC reader cannot start");
@@ -216,17 +232,26 @@ namespace relay::anytls_grpc {
         auto start(a::Address address, Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
             if (ready_ || lease_ || stop_.stop_requested() || session_.closed) co_return TunnelConnectResult::failed;
             struct Guard { Tunnel& owner; bool done = false; ~Guard() { if (!done) owner.cancel(); } } guard{*this};
-            auto lease = co_await client_.acquire(deadline, stop_.get_token());
-            if (!lease) co_return lease.error() == a::ClientError::timeout ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
-            lease_.emplace(std::move(*lease));
-            auto* protocol = lease_->connection().protocol();
-            auto id = co_await protocol->open(address, deadline);
-            if (!id || stop_.stop_requested() || session_.closed)
+            for (int attempt = 0; attempt < 2; ++attempt) {
+                bool reused = false;
+                auto lease = co_await client_.acquire(deadline, stop_.get_token(), &reused);
+                if (!lease) co_return lease.error() == a::ClientError::timeout ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
+                lease_.emplace(std::move(*lease));
+                auto* protocol = lease_->connection().protocol();
+                auto id = co_await protocol->open(address, deadline);
+                if (id && !stop_.stop_requested() && !session_.closed) {
+                    channel_.emplace(*protocol, *id);
+                    ready_ = true;
+                    guard.done = true;
+                    co_return TunnelConnectResult::connected;
+                }
+                if (attempt == 0 && reused && !stop_.stop_requested() && !session_.closed && Clock::now() < deadline) {
+                    lease_->connection().cancel(); lease_.reset();
+                    continue;
+                }
                 co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
-            channel_.emplace(*protocol, *id);
-            ready_ = true;
-            guard.done = true;
-            co_return TunnelConnectResult::connected;
+            }
+            co_return TunnelConnectResult::failed;
         }
     public:
         Tunnel(Session& s, Client& c, bool local)

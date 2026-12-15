@@ -5,6 +5,7 @@ import capy;
 import corosio;
 import coro.quitter;
 import vless;
+import reality.client;
 import vless.client_profile;
 import vless.corosio_client;
 import vless.encryption_handshake;
@@ -107,12 +108,20 @@ namespace relay {
 
             auto negotiate_layers(Clock::time_point deadline, quic::EchConfig const* ech_ptr) -> capy::task<TunnelConnectResult> {
                 if (profile_.has_tls) {
-                    auto hs = vless_out_detail::make_vless_handshake(profile_, mode_, deadline, ech_ptr);
+                    std::shared_ptr<reality::ClientVerifyStatus> reality_status;
+                    auto hs = vless_out_detail::make_vless_handshake(profile_, mode_, deadline, ech_ptr, &reality_status);
                     if (!hs) co_return hs.error();
                     owner_ = std::make_unique<tls::detail::ClientConnection<Socket>>(socket_, std::move(*hs));
                     auto connected = co_await owner_->start();
                     if (stop_.stop_requested() || session_.closed) co_return TunnelConnectResult::failed;
                     if (!connected) co_return connected.error() == tls::detail::AsyncHandshakeError::timeout ? TunnelConnectResult::timeout : TunnelConnectResult::retryable;
+                    if (reality_status && !reality_status->reality_verified.load(std::memory_order_acquire)) {
+                        auto const negotiated = owner_->negotiated();
+                        co_await vless_out_detail::send_reality_cover_fallback(
+                            owner_->application(), profile_.server_name,
+                            negotiated ? negotiated->alpn : std::optional<std::vector<std::uint8_t>>{}, deadline);
+                        co_return TunnelConnectResult::failed;
+                    }
                     if (!profile_.accepts_alpn(owner_->negotiated()) || !owner_->application()) co_return TunnelConnectResult::retryable;
                     tls_stream_ = std::make_unique<websocket::VlessByteStream<Socket>>(*owner_->application());
                     if (profile_.transport) {

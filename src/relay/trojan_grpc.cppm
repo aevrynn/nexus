@@ -54,7 +54,7 @@ namespace relay::trojan_grpc {
     };
 
     inline auto endpoint_spec(Profile const& p) noexcept -> grpc_pool::EndpointSpec {
-        return {p.host, p.port, p.bootstrap, p.tls, p.request, p.response, p.limits, p.max_sessions, &p.ech};
+        return {p.host, p.port, p.bootstrap, &p.tls, p.request, p.response, p.limits, p.max_sessions, &p.ech};
     }
 
     struct Worker {
@@ -98,17 +98,6 @@ namespace relay::trojan_grpc {
             if (ready_ || lease_ || stop_.stop_requested() || session_.closed || worker_.grpc.stopped)
                 co_return TunnelConnectResult::failed;
             struct Guard { Tunnel& owner; bool done = false; ~Guard() { if (!done) owner.cancel(); } } guard{*this};
-            auto acquired = co_await worker_.grpc.acquire(stop_, deadline);
-            if (!acquired || session_.closed || stop_.stop_requested())
-                co_return !acquired ? acquired.error()
-                    : (Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed);
-            lease_.emplace(std::move(*acquired));
-            auto& channel = *lease_->connection().protocol();
-            auto opened = channel.open();
-            if (!opened) co_return TunnelConnectResult::failed;
-            rpc_.emplace(channel, *opened);
-            adapted_.emplace(*rpc_, &session_);
-            client_.emplace(*adapted_);
             trojan::Request request;
             request.command = packets ? trojan::Command::udp : trojan::Command::tcp;
             auto& address = request.destination;
@@ -132,12 +121,37 @@ namespace relay::trojan_grpc {
                     std::ranges::copy(endpoint.address().to_v6().to_bytes(), address.bytes.begin());
                 }
             }
-            auto sent = co_await client_->start(worker_.profile.password.view(), request, deadline);
-            if (!sent || session_.closed || stop_.stop_requested())
-                co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
-            ready_ = true;
-            guard.done = true;
-            co_return TunnelConnectResult::connected;
+            std::uint64_t skip_seq = 0;
+            for (int attempt = 0; attempt < 2; ++attempt) {
+                bool reused = false;
+                auto acquired = co_await worker_.grpc.acquire(stop_, deadline, skip_seq, &reused);
+                if (!acquired || session_.closed || stop_.stop_requested())
+                    co_return !acquired ? acquired.error()
+                        : (Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed);
+                lease_.emplace(std::move(*acquired));
+                auto& channel = *lease_->connection().protocol();
+                auto opened = channel.open();
+                if (opened) {
+                    rpc_.emplace(channel, *opened);
+                    adapted_.emplace(*rpc_, &session_);
+                    client_.emplace(*adapted_);
+                    auto sent = co_await client_->start(worker_.profile.password.view(), request, deadline);
+                    if (sent && !session_.closed && !stop_.stop_requested()) {
+                        ready_ = true; guard.done = true; co_return TunnelConnectResult::connected;
+                    }
+                }
+                if (attempt == 0 && reused && !session_.closed && !stop_.stop_requested() && Clock::now() < deadline &&
+                    (!opened || !lease_->connection().usable() || (rpc_ && rpc_->failure()))) {
+                    client_.reset(); adapted_.reset();
+                    if (rpc_) { rpc_->cancel(); rpc_.reset(); }
+                    if (!lease_->connection().usable()) lease_->connection().stop();
+                    skip_seq = lease_->sequence(); lease_.reset();
+                    continue;
+                }
+                co_return !opened ? TunnelConnectResult::failed
+                    : (Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed);
+            }
+            co_return TunnelConnectResult::failed;
         }
         auto normal() const noexcept -> bool { return rpc_ && rpc_->complete() && !rpc_->failure(); }
     public:

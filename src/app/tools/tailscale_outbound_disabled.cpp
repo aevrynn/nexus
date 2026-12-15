@@ -44,6 +44,7 @@ namespace cli::tailscale_outbound {
     auto endpoint_generation(std::string_view) noexcept -> std::uint64_t { return 0; }
     auto cert_state_dir(std::string_view) -> std::string { return {}; }
     auto cert_domains(std::string_view) -> std::vector<std::string> { return {}; }
+    auto has_known_node_key(std::string_view, std::array<std::uint8_t, 32> const&) noexcept -> bool { return false; }
     auto cert_get(std::string_view, std::string_view, std::int64_t, std::int64_t) -> std::optional<CertPem> {
         return std::nullopt;
     }

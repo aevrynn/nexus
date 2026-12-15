@@ -26,6 +26,7 @@ export namespace http {
         std::optional<HttpDeadline> started;
         bool allow_not_modified=false;
         bool allow_redirect=false;
+        bool strip_sensitive_headers=false;
     };
 
     // Runs on its executor. The caller joins requests before destroying the

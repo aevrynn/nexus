@@ -233,7 +233,8 @@ namespace cli {
         for (auto const& n : config.ssh_outbounds) { auto const& s = n.config;
             auto pw = s.password_file ? std::optional<std::string_view>(*s.password_file) : std::nullopt;
             auto pk = s.private_key_file ? std::optional<std::string_view>(*s.private_key_file) : std::nullopt;
-            if (auto r = server.add_ssh(s.host, s.port, s.user, pw, pk, s.host_key_sha256, s.cipher, s.bootstrap_index, s.connect_timeout_ms, s.keepalive_interval_ms, s.max_sessions, s.tcp_options, s.tcp_fast_open.value_or(false)); !r) {
+            auto pp = s.private_key_passphrase_file ? std::optional<std::string_view>(*s.private_key_passphrase_file) : std::nullopt;
+            if (auto r = server.add_ssh(s.host, s.port, s.user, pw, pk, s.host_key_sha256, s.cipher, s.bootstrap_index, s.connect_timeout_ms, s.keepalive_interval_ms, s.max_sessions, s.tcp_options, s.tcp_fast_open.value_or(false), pp, s.client_version); !r) {
                 return std::unexpected("SSH outbound configuration: "+r.error()); }
         }
         for (auto const& named : config.naive_outbounds) {

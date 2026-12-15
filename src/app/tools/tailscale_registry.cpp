@@ -60,6 +60,28 @@ namespace cli::tailscale_endpoint {
             }
         }
         if (changed) registry_epoch_detail::notify_metadata_change();
+        std::vector<std::array<std::uint8_t, 32>> keys;
+        auto peers = state.peers();
+        keys.reserve(peers.size() + 1);
+        auto to_arr = [](auto const& pk) noexcept {
+            std::array<std::uint8_t, 32> out{};
+            std::ranges::copy(pk.view(), out.begin());
+            return out;
+        };
+        if (auto const* self = state.self()) keys.push_back(to_arr(self->key));
+        for (auto const& peer : peers) keys.push_back(to_arr(peer.key));
+        std::ranges::sort(keys);
+        auto [u_first, u_last] = std::ranges::unique(keys);
+        keys.erase(u_first, u_last);
+        {
+            std::lock_guard lk(peers_mu_);
+            known_node_keys_ = std::move(keys);
+        }
+    }
+
+    auto EndpointServices::has_known_node_key(std::array<std::uint8_t, 32> const& key) const noexcept -> bool {
+        std::lock_guard lk(peers_mu_);
+        return std::ranges::binary_search(known_node_keys_, key);
     }
 
     auto EndpointServices::set_auth_state(bool needs_login, std::string auth_url) -> void {
@@ -126,6 +148,10 @@ namespace cli::tailscale_endpoint {
             }
         }
         if (changed) registry_epoch_detail::notify_metadata_change();
+        {
+            std::lock_guard lk(peers_mu_);
+            known_node_keys_.clear();
+        }
     }
 
     auto EndpointServices::attach_dns01_wake(WakeCallback bridge) noexcept -> void {

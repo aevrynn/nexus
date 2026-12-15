@@ -60,13 +60,25 @@ export namespace cli::rule_fetch_detail {
         return result;
     }
 
-    inline auto redirect_target(Url const& current, std::string_view location) -> std::optional<std::string> {
+    inline auto canonical_redirect_key(Url const& u) -> std::string {
+        std::string host;
+        if (u.destination.kind == http::HostKind::domain) {
+            host = u.destination.host;
+            for (auto& c : host) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        } else {
+            host = u.authority;
+        }
+        return host + ":" + std::to_string(u.destination.port) + u.target;
+    }
+
+    inline auto resolve_redirect(Url const& current, std::string_view location) -> std::optional<Url> {
         location = location.substr(0, location.find('#'));
-        if (location.empty() || location.starts_with("//")) return {};
+        if (location.empty()) return {};
         std::string next;
         if (location.starts_with("https://")) next = location;
+        else if (location.starts_with("//")) { next = "https:"; next.append(location); }
         else {
-            // A colon in the first relative path segment introduces a scheme.
+            // A colon in the first relative path segment introduces a scheme (rejects http://, file://, etc.).
             if (location.substr(0, location.find_first_of("/?")).contains(':')) return {};
             next = "https://" + current.authority;
             std::string_view path(current.target);
@@ -76,10 +88,17 @@ export namespace cli::rule_fetch_detail {
             next.append(location);
         }
         auto parsed = parse_url(next);
-        if (!parsed || !same_origin(current, *parsed)) return {};
+        if (!parsed) return {};
         auto target = normalize_redirect_target(parsed->target);
         if (target.starts_with("//")) return {};
-        return target;
+        parsed->target = std::move(target);
+        return parsed;
+    }
+
+    inline auto redirect_target(Url const& current, std::string_view location) -> std::optional<std::string> {
+        auto parsed = resolve_redirect(current, location);
+        if (!parsed || !same_origin(current, *parsed)) return {};
+        return parsed->target;
     }
 
     struct Location {
@@ -95,6 +114,11 @@ export namespace cli::rule_fetch_detail {
         auto follow(Url const& current) const -> std::optional<std::string> {
             if (duplicate || !value) return {};
             return redirect_target(current, *value);
+        }
+
+        auto follow_url(Url const& current) const -> std::optional<Url> {
+            if (duplicate || !value) return {};
+            return resolve_redirect(current, *value);
         }
     };
 }

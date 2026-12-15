@@ -50,7 +50,7 @@ namespace control_api {
         if (!req.valid) return json_error(400, "Bad Request", "invalid-request", "invalid request line");
         auto [method, path, query, headers, body, _] = req;
         auto target = query.empty() ? std::string(path) : (std::string(path) + "?" + std::string(query));
-        bool is_ssmapi = ssmapi_enabled_ && (ssmapi_prefix_ == "/" ? true : (path == ssmapi_prefix_ || path.starts_with(ssmapi_prefix_ + "/")));
+        bool is_ssmapi = ssmapi_enabled_ && (ssmapi_prefix_ == "/" || path == ssmapi_prefix_ || path.starts_with(ssmapi_prefix_ + "/") || path == "/server/v1" || path.starts_with("/server/v1/"));
         bool is_api = is_ssmapi || path == "/v1" || path.starts_with("/v1/") || path == "/metrics";
         if (!is_api) {
             if (!is_allowed_host_header(extract_header_value(headers, "host"), listen_host_))
@@ -337,13 +337,14 @@ namespace control_api {
     }
 
     auto HttpControlServer::configure_ssmapi(this HttpControlServer& self, bool enabled,
-        std::string prefix) -> std::expected<void, std::string> {
+        std::string prefix, std::string cache_path, std::uint32_t cache_save_interval_ms) -> std::expected<void, std::string> {
         if (!enabled) { self.ssmapi_enabled_ = false; return {}; }
         if (!ssmapi_available()) return std::unexpected("ssmapi feature is not enabled in this build");
         if (prefix.empty()) prefix = "/ssmapi";
         while (prefix.size() > 1 && prefix.back() == '/') prefix.pop_back();
         if (prefix == "/" || !prefix.starts_with('/'))
             return std::unexpected("ssmapi prefix must be a non-root absolute path starting with '/'");
+        if (auto ok = self.ssmapi_.configure_cache(std::move(cache_path), cache_save_interval_ms); !ok) return ok;
         self.ssmapi_enabled_ = true;
         self.ssmapi_prefix_ = std::move(prefix);
         return {};
@@ -362,6 +363,7 @@ namespace control_api {
 
     auto HttpControlServer::poll(this HttpControlServer& self, ScopedSnapshotBuilder snapshot, CommandHandler command) -> void {
         if (!self.listen_fd_.valid()) return;
+        if (self.ssmapi_enabled_) self.ssmapi_.maybe_save_cache();
         auto now = StreamClock::now();
         auto fetch = [&](SnapshotFields f, std::optional<std::uint64_t> cid) -> ControlSnapshot {
             return self.fetch_snapshot(snapshot, f, cid);

@@ -363,12 +363,12 @@ namespace relay {
                         if (override_with_sniff && input.sniffed_domain) domain = input.sniffed_domain;
                         if (valid) {
                             auto host = domain.value_or(input.ip.value_or(""));
-                            if (auto ov = session.mode_override_outbound(host)) {
+                            if (auto ov = session.mode_override_outbound(host, true)) {
                                 selected = *ov; route_rule.reset();
                             } else if (session.route_snapshot)
-                                selected = session.route_snapshot->matcher.choose_outbound(selected, host);
+                                selected = session.route_snapshot->matcher.choose_outbound(selected, host, true);
                             else
-                                selected = fallback_policy.choose_outbound(selected, host);
+                                selected = fallback_policy.choose_outbound(selected, host, true);
                         }
                         if (valid && selected != 1 && domain && (override_with_sniff || !candidates.view())) valid = co_await resolve();
 #ifdef NEXUS_ENABLE_FAKEIP

@@ -183,6 +183,7 @@ export namespace cli {
     [[nodiscard]] auto tor_signal_newnym(ServiceHandle&) -> std::expected<void, std::string>;
     [[nodiscard]] auto tor_query_bootstrap(ServiceHandle&) -> std::expected<int, std::string>;
     [[nodiscard]] auto derp_bound_port(ServiceHandle const&) noexcept -> std::uint16_t;
+    [[nodiscard]] auto derp_stun_bound_port(ServiceHandle const&) noexcept -> std::uint16_t;
     [[nodiscard]] auto derp_public_key(ServiceHandle const&) noexcept -> std::array<std::uint8_t, 32>;
     [[nodiscard]] auto reverse_tunnel_control_port(ServiceHandle const&) noexcept -> std::uint16_t;
     [[nodiscard]] auto reverse_tunnel_expose_port(ServiceHandle const&) noexcept -> std::uint16_t;

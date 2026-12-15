@@ -304,10 +304,10 @@ namespace config {
                 strategy_seen=true;
             } else if (child.name=="optimistic-cache-seconds") {
                 if (child.tag || !child.properties.empty() || !child.children.empty() || child.arguments.size()!=1)
-                    return error("DNS optimistic-cache-seconds requires one integer from 1 through 2592000");
+                    return error("DNS optimistic-cache-seconds requires one positive integer");
                 auto seconds=integer(child.arguments.front());
-                if (result.optimistic_cache_seconds || !seconds || !*seconds || *seconds>2592000)
-                    return error("DNS optimistic-cache-seconds requires one integer from 1 through 2592000");
+                if (result.optimistic_cache_seconds || !seconds || !*seconds || *seconds>std::numeric_limits<std::uint32_t>::max())
+                    return error("DNS optimistic-cache-seconds requires one positive integer");
                 result.optimistic_cache_seconds=static_cast<std::uint32_t>(*seconds);
             } else if (child.name=="disable-cache") {
                 if (cache_seen || child.tag || !child.properties.empty() || !child.children.empty() ||

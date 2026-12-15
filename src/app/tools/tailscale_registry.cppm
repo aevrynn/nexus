@@ -80,6 +80,9 @@ export namespace cli::tailscale_endpoint {
         bool accepting_dns01_ = false;
         static constexpr std::size_t kMaxPendingDns01 = 32;
 
+        mutable std::mutex peers_mu_;
+        std::vector<std::array<std::uint8_t, 32>> known_node_keys_;
+
     public:
         explicit EndpointServices(std::string tag, std::string state_dir = {})
             : tag_(std::move(tag)), state_dir_(std::move(state_dir)),
@@ -120,6 +123,7 @@ export namespace cli::tailscale_endpoint {
 
         auto sync_state(tailscale::map_session::State const& state) -> void;
         auto revoke_state() noexcept -> void;
+        [[nodiscard]] auto has_known_node_key(std::array<std::uint8_t, 32> const& key) const noexcept -> bool;
         auto attach_dns01_wake(WakeCallback bridge) noexcept -> void;
         auto submit_set_dns(std::string domain, std::string txt_value, Clock::time_point deadline,
                             functional::move_only_function<void(std::expected<void, cert_client::Failure>)> done) -> void;

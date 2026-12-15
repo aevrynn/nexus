@@ -19,7 +19,7 @@ export namespace control_api {
             return std::unexpected("control-http feature is not enabled in this build");
         }
         [[nodiscard]] auto configure_ssmapi(this HttpControlServer&, bool enabled,
-            std::string = "/ssmapi") -> std::expected<void, std::string> {
+            std::string = "/ssmapi", std::string = {}, std::uint32_t = 60000) -> std::expected<void, std::string> {
             if (enabled) return std::unexpected("control-http feature is not enabled in this build");
             return {};
         }

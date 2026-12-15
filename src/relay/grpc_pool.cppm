@@ -6,6 +6,7 @@ import grpc.session;
 import grpc.multiplex;
 import grpc.connection;
 import tls.profiles;
+import tls.client_handshake_io;
 import tls.connector;
 import quic.ech_config;
 import net.connection_pool;
@@ -26,16 +27,40 @@ namespace relay::grpc_pool {
     using Connected = tls::detail::ConnectResult;
     using Mode = tls::detail::TransportMode;
 
+    struct CustomHandshake {
+        using BuildFn = std::expected<tls::ClientHandshakeIo, std::string>(*)(
+            void const* ctx, std::uint64_t now, std::uint64_t until, std::int64_t time, std::shared_ptr<void>& state);
+        using VerifyFn = bool(*)(std::shared_ptr<void> const& state) noexcept;
+        void const* ctx = nullptr;
+        BuildFn build = nullptr;
+        VerifyFn verified = nullptr;
+        bool allow_empty_alpn = false;
+    };
+
     struct EndpointSpec {
         std::string_view host;
         std::uint16_t port;
         std::optional<std::size_t> bootstrap;
-        tls::ShapedClientProfile const& tls;
+        tls::ShapedClientProfile const* tls;
         g::RequestProfile const& request;
         g::ResponsePolicy response;
         g::Limits limits;
         std::size_t max_sessions;
         quic_ech::Profile const* ech = nullptr;
+        CustomHandshake custom_tls{};
+    };
+
+    struct HandshakeProfileAdapter {
+        tls::ShapedClientProfile const* tls = nullptr;
+        CustomHandshake custom{};
+        std::shared_ptr<void>* custom_state = nullptr;
+        auto handshake(std::uint64_t now, std::uint64_t until, std::int64_t time,
+                       std::span<std::uint8_t const> target = {}, quic::EchConfig const* ech_cfg = nullptr) const
+            -> std::expected<tls::ClientHandshakeIo, std::string> {
+            if (custom.build && custom_state) return custom.build(custom.ctx, now, until, time, *custom_state);
+            if (!tls) return std::unexpected("missing gRPC TLS profile");
+            return tls->handshake(now, until, time, target, ech_cfg);
+        }
     };
 
     struct Resolver {
@@ -77,11 +102,14 @@ namespace relay::grpc_pool {
     };
 
     class Node {
-        using Connector = tls::detail::UnifiedConnector<Resolver, Lower, tls::ShapedClientProfile>;
+        using Connector = tls::detail::UnifiedConnector<Resolver, Lower, HandshakeProfileAdapter>;
         corosio::io_context& context_;
         std::uint16_t port_;
         std::optional<std::size_t> bootstrap_;
         quic_ech::Profile const* ech_;
+        CustomHandshake custom_tls_;
+        std::shared_ptr<void> custom_state_;
+        HandshakeProfileAdapter adapter_;
         DnsSlot ech_dns_;
         Session state_;
         std::optional<Connector> connector_;
@@ -89,36 +117,44 @@ namespace relay::grpc_pool {
         using Socket = typename Connector::Socket;
         inline Node(OutboundContext const& environment, EndpointSpec const& spec, TunnelFactory const* detour,
              TcpSocketOptions const& options, Mode mode)
-            : context_(environment.context), port_(spec.port), bootstrap_(spec.bootstrap), ech_(spec.ech), state_(environment.context) {
+            : context_(environment.context), port_(spec.port), bootstrap_(spec.bootstrap), ech_(spec.ech),
+              custom_tls_(spec.custom_tls), adapter_{spec.tls, spec.custom_tls, &custom_state_}, state_(environment.context) {
             state_.dns = environment.resolve_dns();
             state_.local_dns = environment.resolve_local_dns();
             state_.route_snapshot = environment.resolve_route_snapshot();
             state_.tunnel_factories = environment.factories;
             state_.direct_tcp_options = environment.direct_options;
             if (mode == Mode::layered)
-                connector_.emplace(environment.context, spec.tls, std::in_place, state_, environment, *detour,
+                connector_.emplace(environment.context, adapter_, std::in_place, state_, environment, *detour,
                                    spec.host, spec.port, spec.bootstrap);
             else
                 connector_.emplace(mode, environment.context,
                                    Resolver{state_, environment.context, spec.host, spec.port, spec.bootstrap, {}},
-                                   spec.tls, options);
+                                   adapter_, options);
         }
         inline ~Node() { state_.close(); }
         inline auto start(Clock::time_point deadline) -> capy::task<Connected> {
             std::optional<quic::EchConfig> resolved_ech;
-            if (ech_) {
+            if (ech_ && !custom_tls_.build) {
                 auto loaded = co_await ech_->resolve(state_, context_, ech_dns_, bootstrap_, port_, deadline, quic_ech::Transport::tcp);
                 if (state_.closed) co_return Connected::failed;
                 if (!loaded) co_return Clock::now() >= deadline ? Connected::timeout : Connected::failed;
                 resolved_ech = std::move(*loaded);
             }
-            co_return co_await connector_->start(deadline, resolved_ech ? &*resolved_ech : nullptr,
+            auto res = co_await connector_->start(deadline, resolved_ech ? &*resolved_ech : nullptr,
                 [&](std::span<std::uint8_t const> wire) { return ech_ ? ech_->record_retry_configs(port_, wire, quic_ech::Transport::tcp) : std::nullopt; });
+            if (res == Connected::connected && custom_tls_.verified && !custom_tls_.verified(custom_state_)) {
+                if (auto* app = connector_->application()) (void)co_await app->close_notify(std::min(deadline, Clock::now() + std::chrono::seconds(2)));
+                co_return Connected::failed;
+            }
+            co_return res;
         }
         inline auto application() noexcept { return connector_->application(); }
         inline auto accepts_alpn() const noexcept -> bool {
             auto* selected = connector_->negotiated();
-            return selected && selected->alpn && std::ranges::equal(*selected->alpn, std::string_view("h2"));
+            if (!selected) return false;
+            if (selected->alpn) return std::ranges::equal(*selected->alpn, std::string_view("h2"));
+            return custom_tls_.allow_empty_alpn;
         }
         inline auto cancel() noexcept -> void { ech_dns_.cancel(); connector_->cancel(); state_.close(); }
     };
@@ -235,17 +271,19 @@ namespace relay::grpc_pool {
         inline auto drained() const noexcept -> bool { return !reaper_active_ && !starting_connection && pool.drained(); }
         inline ~PoolWorker() { stop(); if (!drained()) std::terminate(); }
 
-        inline auto acquire(std::stop_source& caller_stop, Clock::time_point deadline)
+        inline auto acquire(std::stop_source& caller_stop, Clock::time_point deadline,
+                            std::uint64_t exclude_seq = 0, bool* was_reused = nullptr)
             -> capy::task<std::expected<typename Pool::Lease, TunnelConnectResult>> {
+            if (was_reused) *was_reused = false;
             if (stopped || caller_stop.stop_requested()) co_return std::unexpected(TunnelConnectResult::failed);
             if (Clock::now() >= deadline) co_return std::unexpected(TunnelConnectResult::timeout);
             pool.reap(Clock::now());
-            if (auto reused = pool.acquire()) co_return std::move(*reused);
+            if (auto reused = pool.acquire(exclude_seq)) { if (was_reused) *was_reused = true; co_return std::move(*reused); }
             auto wait = corosio::timeout(starting.scoped_lock(), deadline);
             auto [lock_error, lock] = co_await net::OperationToken(std::move(wait), caller_stop);
             if (lock_error || caller_stop.stop_requested() || stopped || Clock::now() >= deadline)
                 co_return std::unexpected(Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed);
-            if (auto reused = pool.acquire()) co_return std::move(*reused);
+            if (auto reused = pool.acquire(exclude_seq)) { if (was_reused) *was_reused = true; co_return std::move(*reused); }
             auto creation = pool.reserve();
             if (!creation) co_return std::unexpected(TunnelConnectResult::failed);
             auto connection = std::make_unique<Conn>(environment_, spec, detour, options, mode);

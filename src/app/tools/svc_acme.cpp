@@ -1,5 +1,6 @@
 module cli.proxy_services;
 import std;
+import containers.flat_hash_map;
 import capy;
 import corosio;
 import config;
@@ -11,6 +12,8 @@ import acme.store;
 import acme.client;
 import acme.dns01_providers;
 import cli.svc_acme_dns01;
+import cli.svc_acme_alpn;
+import cli.svc_acme_dns_check;
 import http.header;
 import platform.os_fs;
 import rulefile;
@@ -28,6 +31,9 @@ namespace cli {
             acme::AcmeConfig cfg;
             std::string ca_file;
             std::uint32_t check_interval_ms = 3600000;
+            std::string dns01_resolver;
+            std::uint32_t dns01_propagation_timeout_ms = 0;
+            std::uint32_t dns01_poll_interval_ms = 2000;
             acme::EcAccountKey account_key;
             Dns01ProviderRuntime dns01_provider;
             acme::CertificateStore store;
@@ -39,9 +45,9 @@ namespace cli {
             std::uint16_t http01_port = 0;
             std::uint16_t alpn01_port = 0;
             std::mutex ch_mu;
-            std::unordered_map<std::string, std::string> http01_tokens;
-            std::unordered_map<std::string, std::string> dns01_records;
-            tls::AtomicServerCredential alpn01_cred;
+            containers::FlatHashMap<std::string, std::string, containers::FlatStringHash, std::equal_to<>> http01_tokens;
+            containers::FlatHashMap<std::string, std::string, containers::FlatStringHash, std::equal_to<>> dns01_records;
+            Alpn01CertRegistry alpn01_certs;
 
             std::atomic_bool stopping{false};
             static constexpr std::size_t kMaxChallengeConns = 64;
@@ -137,11 +143,13 @@ namespace cli {
                     std::atomic<std::size_t>& cnt;
                     ~SlotGuard() { cnt.fetch_sub(1, std::memory_order_release); }
                 } slot_guard{active_challenge_conns};
-                auto cred = alpn01_cred.clone_current();
+                auto peek = co_await peek_client_hello_sni(sock, Clock::now() + 3s);
+                if (!peek) co_return;
+                auto cred = alpn01_certs.clone_for_sni(peek->sni);
                 if (!cred) co_return;
                 auto hs = tls::make_server_handshake(*cred, now_ms(), now_ms() + 3000, {}, "acme-tls/1");
                 if (!hs) co_return;
-                (void)co_await tls::detail::server_handshake(sock, *hs);
+                (void)co_await tls::detail::server_handshake(sock, *hs, {}, peek->raw_bytes);
             }
 
             auto accept_loop(corosio::tcp_acceptor& acc, bool is_http01) -> capy::task<> {
@@ -200,8 +208,15 @@ namespace cli {
                     http01_tokens[std::string(tok)] = std::string(ka);
                     return true;
                 };
-                auto pub_alpn = [this](std::string_view, std::string_view cp, std::string_view kp) -> bool {
-                    return alpn01_cred.update_pem(cp, kp).has_value();
+                auto pub_alpn = [this](std::string_view dom, std::string_view cp, std::string_view kp) -> bool {
+                    return alpn01_certs.put_pem(dom, cp, kp);
+                };
+                auto wait_dns = [this, st](std::string_view dom, std::string_view txt) -> bool {
+                    std::uint32_t timeout_ms = dns01_propagation_timeout_ms;
+                    if (timeout_ms == 0 && dns01_provider.has_remote()) timeout_ms = 120000;
+                    else if (timeout_ms == 0 && !dns01_resolver.empty()) timeout_ms = 15000;
+                    if (timeout_ms == 0) return true;
+                    return wait_dns01_txt_propagation(dom, txt, dns01_resolver, timeout_ms, dns01_poll_interval_ms, st);
                 };
                 auto pub_dns = [this, &http_fn, &active_dns_handles](std::string_view dom, std::string_view txt) -> bool {
                     if (dns01_provider.has_remote()) {
@@ -230,6 +245,7 @@ namespace cli {
                     }
                     std::lock_guard lk(ch_mu);
                     http01_tokens.clear();
+                    alpn01_certs.clear();
                     if (dns01_provider.has_remote()) dns01_records.clear();
                 };
                 auto pub_cert = [this](acme::CertificateBundle const& bundle) -> std::expected<void, std::string> {
@@ -239,6 +255,7 @@ namespace cli {
                     .publish_http01 = pub_http,
                     .publish_alpn01 = pub_alpn,
                     .publish_dns01 = pub_dns,
+                    .wait_dns01_propagation = wait_dns,
                     .publish_certificate = pub_cert,
                     .cleanup = clean,
                 };
@@ -250,7 +267,7 @@ namespace cli {
 
             auto renew_loop(std::stop_token st) -> void {
                 while (!st.stop_requested() && !stopping.load(std::memory_order_acquire)) {
-                    if (store.needs_renewal(now_epoch(), cfg.renew_before_seconds)) run_renewal_once(st);
+                    if (store.needs_renewal(now_epoch(), cfg.renew_before_seconds, cfg.domains)) run_renewal_once(st);
                     std::unique_lock lk(cv_mu);
                     cv.wait_for(lk, st, std::chrono::milliseconds(std::max<std::uint32_t>(check_interval_ms, 50u)),
                         [this] { return stopping.load(std::memory_order_acquire); });
@@ -303,6 +320,9 @@ namespace cli {
         auto shared_cred = std::static_pointer_cast<tls::AtomicServerCredential>(hooks.shared_credential);
         auto st = std::make_unique<AcmeRuntimeState>(std::move(ac), cfg.ca_file, cfg.check_interval_ms,
             std::move(*acct_key), std::move(*dns_prov), std::move(shared_cred), std::move(hooks), &logs);
+        st->dns01_resolver = cfg.dns01_resolver;
+        st->dns01_propagation_timeout_ms = cfg.dns01_propagation_timeout_ms;
+        st->dns01_poll_interval_ms = cfg.dns01_poll_interval_ms;
 
         if (auto loaded = acme::CertificateStore::load_from_dir(cfg.state_dir); loaded) {
             if (auto pub = st->publish_live_credential(*loaded); pub) {

@@ -281,7 +281,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true) -> int 
     if (control_http_config) {
         if (auto started=http_control.start(*control_http_config); !started) return log_failure(logs,logging::Domain::control,"http control startup failed",started.error());
         if (services_config.ssmapi && services_config.ssmapi->enabled) {
-            if (auto ok=http_control.configure_ssmapi(true,services_config.ssmapi->prefix); !ok) return log_failure(logs,logging::Domain::control,"ssmapi startup failed",ok.error());
+            if (auto ok=http_control.configure_ssmapi(true,services_config.ssmapi->prefix,services_config.ssmapi->cache_path,services_config.ssmapi->cache_save_interval_ms); !ok) return log_failure(logs,logging::Domain::control,"ssmapi startup failed",ok.error());
             http_control.attach_ssmapi_users(ssmapi_users); }
     } else if (services_config.ssmapi && services_config.ssmapi->enabled)
         return log_failure(logs,logging::Domain::control,"ssmapi requires control-http listener");

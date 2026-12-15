@@ -235,7 +235,12 @@ auto NamedHttpClient::get(NamedHttpRequest request,HttpBodyConsumer body,std::op
     } release{active_};
     std::vector<HeaderField> fields;
     fields.reserve(selected.headers.size()+request.headers.size());
-    for (auto const& [name,value]:selected.headers) fields.push_back({name,value});
+    for (auto const& [name,value]:selected.headers) {
+        if (request.strip_sensitive_headers &&
+            (name=="authorization" || name=="cookie" || name=="proxy-authorization"))
+            continue;
+        fields.push_back({name,value});
+    }
     fields.append_range(request.headers);
     auto proxy_http=selected.outbound_index!=0;
     auto connect_by=proxy_http ? request.deadline : std::min(request.deadline,

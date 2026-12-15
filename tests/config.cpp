@@ -474,7 +474,7 @@ routing { rules udp=#false { - action="route" outbound="direct"; }; final "direc
     auto fakeip_cfg = [](std::string_view v6) {
         return std::string("schema-version 1\nrole \"client\"\nstate { directory \"/tmp/nexus-fakeip-test\"; }\ninbounds { socks5 \"in\" { listen host=\"127.0.0.1\" port=1080; authentication \"none\"; } }\noutbounds { direct \"direct\"; }\ndns { listen host=\"127.0.0.1\" port=5353; servers { server \"fake\" type=\"udp\" host=\"127.0.0.1\" port=5354; }; final \"fake\"; fake-ip server=\"fake\" ipv4-pool=\"198.18.0.0/16\" ipv6-pool=\"") + std::string(v6) + "\"; }\nrouting { final \"direct\"; }\n";
     };
-    for (std::string_view ok_v6 : {"100::/64", "100::/96", "100::1:0:0/96", "fc00::/18", "fd15:4231::/96"}) {
+    for (std::string_view ok_v6 : {"100::/64", "100::/96", "100::1:0:0/96", "fc00::/18", "fd15:4231::/96", "2001:2::/48", "2001:2::/64"}) {
         auto parsed = config::parse_kdl(fakeip_cfg(ok_v6));
         if (!parsed) {
             std::cerr << "valid fake-ip ipv6-pool rejected: " << ok_v6 << ": " << parsed.error() << '\n'; return 1;

@@ -63,7 +63,7 @@ namespace config {
                 fields.push_back(field.name);
                 if (field.name == "max-redirects") {
                     auto value = kdl::integer(field);
-                    if (!value || *value > 5) return error("HTTP client max-redirects must be 0..5");
+                    if (!value || *value > 100) return error("HTTP client max-redirects must be 0..100");
                     client.max_redirects = static_cast<unsigned>(*value);
                     continue;
                 }

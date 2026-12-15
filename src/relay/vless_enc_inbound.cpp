@@ -31,6 +31,7 @@ import relay.vless_mux;
 import mux.sing_wire;
 import :mux_inbound;
 import :reality_tcp_server;
+import :vless_xudp_routed;
 
 namespace relay {
     namespace {
@@ -178,10 +179,15 @@ namespace relay {
                 if (!index || *index >= owned.names.size() || !session.admit_principal(owned.names[*index])) co_return;
             }
             if (std::holds_alternative<vless::UserId>(*header)) {
+                if (session.ordered_tcp && !session.ordered_tcp->udp) co_return;
                 auto accepted = co_await incoming.complete_dial(true, limit);
                 if (!accepted || session.closed) co_return;
                 session.relaying = true; session.touched = Clock::now();
                 EncMuxStream<Incoming> stream{session, &incoming};
+                if (session.ordered_tcp) {
+                    co_await vless_mux::serve_xudp_routed(session, context, policy, stream);
+                    co_return;
+                }
                 EncMuxResolver resolver{session, context};
                 auto source = source_endpoint(session, policy);
                 vless_mux::Server<EncMuxStream<Incoming>, EncMuxResolver> mux(stream, resolver, policy, 0, 65535, source ? &*source : nullptr, session.auth_user,

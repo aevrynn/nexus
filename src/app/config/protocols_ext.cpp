@@ -10,8 +10,6 @@ namespace config {
     auto dns_ipv6(std::string_view) -> std::optional<std::array<std::uint8_t,16>>;
     auto dns_hostname(std::string_view) -> bool;
     auto parse_tcp_dial_option(glaze::KdlNode const&,TcpSocketOptions&) -> std::expected<bool,std::string>;
-    auto parse_password_tls_outbound(glaze::KdlNode const&,std::string_view,std::string_view) -> std::expected<PasswordTlsOutbound,std::string>;
-    auto validate_password_tls_outbound(PasswordTlsOutbound&,Config const&,std::string_view) -> std::expected<void,std::string>;
     auto validate_naive_outbounds(Config&,std::string_view,std::optional<std::string> const&,bool (*)(void const*,std::string_view),void const*) -> std::expected<void,std::string>;
     auto validate_proxy_providers(Config&) -> std::expected<void,std::string>;
     auto parse_finalmask(glaze::KdlNode const&) -> std::expected<net::finalmask::Config,std::string>;
@@ -253,8 +251,8 @@ namespace config {
                     !std::ranges::all_of(*value,http::header_token)) return error("invalid MASQUE protocol");
                 cfg.protocol=*value;
             } else if (child.name=="header") {
-                if (child.tag || !child.properties.empty() || !child.children.empty() || child.arguments.size()!=2 ||
-                    cfg.connect_headers.size()==16) return error("invalid MASQUE CONNECT header");
+                if (child.tag || !child.properties.empty() || !child.children.empty() || child.arguments.size()!=2)
+                    return error("invalid MASQUE CONNECT header");
                 auto name=child.arguments[0].tag ? nullptr : std::get_if<std::string>(&child.arguments[0].data);
                 auto value=child.arguments[1].tag ? nullptr : std::get_if<std::string>(&child.arguments[1].data);
                 if (!name || name->empty() || name->size()>64 || !std::ranges::all_of(*name,http::header_token) ||

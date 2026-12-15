@@ -35,6 +35,7 @@ import config;
 import mux.sing_wire;
 import :mux_inbound;
 import :reality_tcp_server;
+import :vless_xudp_routed;
 
 namespace relay {
     namespace {
@@ -60,6 +61,7 @@ namespace relay {
         struct OwnedProfile {
             vless::ServerProfile value;
             std::vector<std::string> names;
+            std::vector<std::uint8_t> user_vision;
             std::optional<RealityTcpProfile> reality;
             std::optional<httpupgrade::Profile> transport;
             std::optional<config::InboundMultiplexConfig> multiplex;
@@ -127,7 +129,7 @@ namespace relay {
                 if (!result || session.closed) co_return std::nullopt;
                 co_return std::move(*result);
             }
-            co_return co_await reality_tcp::establish(session,context,*owned.reality,std::move(budget),start,deadline);
+            co_return co_await reality_tcp::establish(session,context,*owned.reality,std::move(budget),start,deadline,owned.transport ? "http/1.1" : "");
         }
         auto sniff_vision(void*, sniff::TcpSniffer& sniffer, Clock::time_point) -> capy::task<sniff::TcpReadResult> {
             co_return {sniff::TcpReadStop::eof, sniffer.finish(), {}};
@@ -196,18 +198,29 @@ namespace relay {
             if (vision && !vision_incoming->allow_plain_fallback()) { fail(); co_return; }
             auto header=vision ? co_await vision_incoming->read_header() : co_await incoming->read_header(request_limit);
             if (!header || session.closed) { fail(); co_return; }
+            auto const& identity=std::holds_alternative<vless::UserId>(*header) ? std::get<vless::UserId>(*header) : std::get<vless::TcpRequest>(*header).user;
+            auto const user_idx=profile.user_index(identity);
             if (!owned.names.empty()) {
-                auto const& identity=std::holds_alternative<vless::UserId>(*header) ? std::get<vless::UserId>(*header) : std::get<vless::TcpRequest>(*header).user;
-                auto index=profile.user_index(identity);
-                if (!index || *index>=owned.names.size() || !session.admit_principal(owned.names[*index])) {
+                if (!user_idx || *user_idx>=owned.names.size() || !session.admit_principal(owned.names[*user_idx])) {
+                    fail(); co_return;
+                }
+            }
+            if (vision && vision_incoming->negotiated_vision() && !owned.user_vision.empty()) {
+                if (!user_idx || *user_idx >= owned.user_vision.size() || !owned.user_vision[*user_idx]) {
                     fail(); co_return;
                 }
             }
             if (std::holds_alternative<vless::UserId>(*header)) {
+                if (session.ordered_tcp && !session.ordered_tcp->udp) { fail(); co_return; }
                 auto accepted=vision ? co_await vision_incoming->complete_dial(true) : co_await incoming->complete_dial(true,request_limit);
                 if (!accepted || session.closed) { fail(); co_return; }
                 session.relaying=true; session.touched=Clock::now();
-                MuxStream stream{session,incoming.get(),vision_incoming.get()}; MuxResolver resolver{session,context};
+                MuxStream stream{session,incoming.get(),vision_incoming.get()};
+                if (session.ordered_tcp) {
+                    co_await vless_mux::serve_xudp_routed(session,context,policy,stream);
+                    fail(); co_return;
+                }
+                MuxResolver resolver{session,context};
                 auto source=source_endpoint(session,policy);
                 MuxServer mux(stream,resolver,policy,0,65535,source ? &*source : nullptr,session.auth_user,
                     session.direct_tcp_options ? &session.direct_tcp_options->binding : nullptr,vless_mux::FlowAccounting(session));
@@ -266,19 +279,22 @@ namespace relay {
         std::optional<net::finalmask::Config>)
         -> std::expected<InboundFactory, std::string>;
 
-    auto make_vless_inbound_factory(std::string_view certificate,std::string_view key,std::span<std::string const> users, bool vision, std::optional<RealityInbound> reality_config,std::span<std::string const> names,std::optional<HttpUpgradeTransport> transport,std::optional<GrpcTransport> grpc,std::optional<config::InboundMultiplexConfig> multiplex,InboundTlsRuntime const& tls_rt,std::string_view decryption,std::optional<net::finalmask::Config> finalmask)
+    auto make_vless_inbound_factory(std::string_view certificate,std::string_view key,std::span<std::string const> users, bool vision, std::optional<RealityInbound> reality_config,std::span<std::string const> names,std::optional<HttpUpgradeTransport> transport,std::optional<GrpcTransport> grpc,std::optional<config::InboundMultiplexConfig> multiplex,InboundTlsRuntime const& tls_rt,std::string_view decryption,std::optional<net::finalmask::Config> finalmask,std::span<std::uint8_t const> user_vision)
         -> std::expected<InboundFactory,std::string> {
+        bool const any_vision = vision || std::ranges::any_of(user_vision, [](std::uint8_t v) noexcept { return v != 0; });
+        if (!user_vision.empty() && user_vision.size() != users.size())
+            return std::unexpected("VLESS per-user Vision flags do not match UUIDs");
         if (grpc) {
             if (!decryption.empty() && decryption != "none") return std::unexpected("VLESS decryption cannot be combined with gRPC");
-            if (transport || vision || reality_config) return std::unexpected("gRPC requires ordinary VLESS TLS and one transport");
+            if (transport || any_vision) return std::unexpected("gRPC cannot be combined with Vision or HTTPUpgrade");
 #ifdef NEXUS_ENABLE_GRPC_VLESS
-            return make_vless_grpc_inbound_factory(certificate,key,users,names,std::move(*grpc),tls_rt);
+            return make_vless_grpc_inbound_factory(certificate,key,users,names,std::move(*grpc),tls_rt,std::move(reality_config));
 #else
             return std::unexpected("gRPC VLESS transport is not available in this build");
 #endif
         }
-        if (transport && (vision || reality_config)) return std::unexpected("HTTPUpgrade requires ordinary VLESS TLS");
-        if (vision && multiplex && multiplex->enabled) return std::unexpected("VLESS Vision cannot be combined with multiplex");
+        if (transport && any_vision) return std::unexpected("HTTPUpgrade cannot be combined with VLESS Vision");
+        if (any_vision && multiplex && multiplex->enabled) return std::unexpected("VLESS Vision cannot be combined with multiplex");
         if (!names.empty() && names.size()!=users.size()) return std::unexpected("VLESS user names do not match UUIDs");
         containers::FlatHashSet<std::string_view> seen_names;
         seen_names.reserve(names.size());
@@ -289,7 +305,7 @@ namespace relay {
         bool const has_dec = !decryption.empty() && decryption != "none";
         bool const has_fm_tcp = finalmask && finalmask->has_tcp();
         if (has_dec || has_fm_tcp) {
-            if (vision) return std::unexpected("VLESS decryption/FinalMask cannot be combined with Vision");
+            if (any_vision) return std::unexpected("VLESS decryption/FinalMask cannot be combined with Vision");
             return make_vless_enc_inbound_factory(certificate, key, users, std::move(reality_config), names,
                 std::move(transport), std::move(multiplex), tls_rt, decryption, std::move(finalmask));
         }
@@ -305,6 +321,7 @@ namespace relay {
         }
         auto shared=std::make_unique<OwnedProfile>(std::move(*profile));
         shared->multiplex=std::move(multiplex);
+        if (!user_vision.empty()) shared->user_vision.assign(user_vision.begin(), user_vision.end());
         if (transport) {
             std::vector<httpupgrade::Field> headers;
             headers.reserve(transport->headers.size());
@@ -319,8 +336,8 @@ namespace relay {
             if (!authenticated) return std::unexpected(authenticated.error());
             shared->reality.emplace(std::move(*authenticated));
         }
-        return InboundFactory([shared=std::move(shared),vision](Session& session,corosio::io_context& context,rules::RouteProgram const& policy) {
-            return serve(session,context,policy,*shared,vision);
+        return InboundFactory([shared=std::move(shared),any_vision](Session& session,corosio::io_context& context,rules::RouteProgram const& policy) {
+            return serve(session,context,policy,*shared,any_vision);
         });
     }
 }

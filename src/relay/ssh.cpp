@@ -156,17 +156,19 @@ namespace relay {
             auto drained() const noexcept -> bool { return !reaper_active_ && !starting_connection && pool.drained(); }
             ~SshWorker() { stop(); if (!drained()) std::terminate(); }
 
-            auto acquire(std::stop_source& caller_stop, Clock::time_point deadline)
+            auto acquire(std::stop_source& caller_stop, Clock::time_point deadline,
+                         std::uint64_t exclude_seq = 0, bool* was_reused = nullptr)
                 -> capy::task<std::expected<typename Pool::Lease, TunnelConnectResult>> {
+                if (was_reused) *was_reused = false;
                 if (stopped || caller_stop.stop_requested()) co_return std::unexpected(TunnelConnectResult::failed);
                 if (Clock::now() >= deadline) co_return std::unexpected(TunnelConnectResult::timeout);
                 pool.reap(Clock::now());
-                if (auto reused = pool.acquire()) co_return std::move(*reused);
+                if (auto reused = pool.acquire(exclude_seq)) { if (was_reused) *was_reused = true; co_return std::move(*reused); }
                 auto wait = corosio::timeout(starting.scoped_lock(), deadline);
                 auto [lock_error, lock] = co_await net::OperationToken(std::move(wait), caller_stop);
                 if (lock_error || caller_stop.stop_requested() || stopped || Clock::now() >= deadline)
                     co_return std::unexpected(Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed);
-                if (auto reused = pool.acquire()) co_return std::move(*reused);
+                if (auto reused = pool.acquire(exclude_seq)) { if (was_reused) *was_reused = true; co_return std::move(*reused); }
                 auto creation = pool.reserve();
                 if (!creation) co_return std::unexpected(TunnelConnectResult::failed);
                 auto connection = std::make_unique<Conn>(environment, profile, detour, options);
@@ -282,23 +284,35 @@ namespace relay {
                         }
                     }
                 } guard{*this};
-                auto lease = co_await worker_.acquire(stop_, deadline);
-                if (!lease) co_return lease.error();
-                lease_.emplace(std::move(*lease));
-                auto* protocol = lease_->connection().protocol();
-                if (!protocol || !protocol->usable()) {
-                    lease_->connection().cancel();
-                    co_return TunnelConnectResult::failed;
-                }
-                auto id = co_await protocol->open_direct_tcpip(host, port, deadline, stop_.get_token());
-                if (!id || stop_.stop_requested() || session_.closed) {
-                    if (!protocol->usable()) lease_->connection().cancel();
+                std::uint64_t skip_seq = 0;
+                for (int attempt = 0; attempt < 2; ++attempt) {
+                    bool reused = false;
+                    auto lease = co_await worker_.acquire(stop_, deadline, skip_seq, &reused);
+                    if (!lease) co_return lease.error();
+                    lease_.emplace(std::move(*lease));
+                    auto* protocol = lease_->connection().protocol();
+                    if (!protocol || !protocol->usable()) {
+                        lease_->connection().cancel();
+                        if (attempt == 0 && reused && !stop_.stop_requested() && !session_.closed && Clock::now() < deadline) {
+                            skip_seq = lease_->sequence(); lease_.reset(); continue;
+                        }
+                        co_return TunnelConnectResult::failed;
+                    }
+                    auto id = co_await protocol->open_direct_tcpip(host, port, deadline, stop_.get_token());
+                    if (id && !stop_.stop_requested() && !session_.closed) {
+                        channel_.emplace(*protocol, *id);
+                        ready_ = true;
+                        guard.done = true;
+                        co_return TunnelConnectResult::connected;
+                    }
+                    bool const transport_dead = !protocol->usable();
+                    if (transport_dead) lease_->connection().cancel();
+                    if (attempt == 0 && reused && transport_dead && !stop_.stop_requested() && !session_.closed && Clock::now() < deadline) {
+                        skip_seq = lease_->sequence(); lease_.reset(); continue;
+                    }
                     co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
                 }
-                channel_.emplace(*protocol, *id);
-                ready_ = true;
-                guard.done = true;
-                co_return TunnelConnectResult::connected;
+                co_return TunnelConnectResult::failed;
             }
         public:
             SshTunnel(Session& s, Worker& w, bool relay_local)
@@ -350,7 +364,8 @@ namespace relay {
         std::optional<std::string_view> password_file, std::optional<std::string_view> private_key_file,
         std::span<std::array<std::uint8_t, 32> const> host_key_sha256, std::string_view cipher,
         std::optional<std::size_t> bootstrap, std::uint32_t timeout_ms, std::uint32_t keepalive_ms,
-        std::size_t max_sessions, TcpSocketOptions options, bool fast_open) -> std::expected<TunnelFactory, std::string> {
+        std::size_t max_sessions, TcpSocketOptions options, bool fast_open,
+        std::optional<std::string_view> passphrase_file, std::string_view client_version) -> std::expected<TunnelFactory, std::string> {
         auto bad_text = [](std::string_view v, std::size_t max_len) noexcept {
             return v.empty() || v.size() > max_len || std::ranges::any_of(v, [](unsigned char c) { return c < 33 || c > 126; });
         };
@@ -366,6 +381,7 @@ namespace relay {
         auth.user = std::string(user);
         auth.host_key_sha256.assign(host_key_sha256.begin(), host_key_sha256.end());
         auth.preferred_cipher = std::string(cipher);
+        auth.client_version = std::string(client_version);
         auth.keepalive_interval_ms = keepalive_ms;
         if (password_file) {
             auto pf = rulefile::read_private_file(*password_file);
@@ -378,7 +394,17 @@ namespace relay {
         if (private_key_file) {
             auto kf = rulefile::read_private_file(*private_key_file);
             if (!kf) return std::unexpected("SSH private key file: " + kf.error());
-            auto pk = ssh::PrivateKey::parse(std::string_view(kf->bytes().data(), kf->bytes().size()));
+            std::string passphrase;
+            struct WipePass { std::string& s; ~WipePass() { crypto::cleanse(std::span<std::uint8_t>(reinterpret_cast<std::uint8_t*>(s.data()), s.size())); } } wipe_pass{passphrase};
+            if (passphrase_file) {
+                auto pf = rulefile::read_private_file(*passphrase_file);
+                if (!pf) return std::unexpected("SSH passphrase file: " + pf.error());
+                auto b = pf->bytes();
+                while (!b.empty() && (b.back() == '\n' || b.back() == '\r')) b = b.first(b.size() - 1);
+                if (b.size() > 4096) return std::unexpected("invalid SSH passphrase length");
+                passphrase.assign(b.data(), b.size());
+            }
+            auto pk = ssh::PrivateKey::parse(std::string_view(kf->bytes().data(), kf->bytes().size()), passphrase);
             if (!pk) return std::unexpected("SSH private key: " + pk.error());
             auth.private_key.emplace(std::move(*pk));
         }

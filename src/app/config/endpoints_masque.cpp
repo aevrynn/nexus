@@ -114,7 +114,7 @@ namespace config {
                 for (auto const& hc : c.children) {
                     if (hc.name == "header") {
                         if (auto ok = parse_header_pair(hc, out.headers); !ok) return std::unexpected(ok.error());
-                    } else if (auto v = scalar(hc); v && valid_header_name(hc.name) && v->size() <= 1024 && out.headers.size() < 32) {
+                    } else if (auto v = scalar(hc); v && valid_header_name(hc.name) && v->size() <= 1024) {
                         out.headers.emplace_back(hc.name, *v);
                     } else return error("invalid MASQUE headers entry: " + hc.name);
                 }

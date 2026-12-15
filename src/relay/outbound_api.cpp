@@ -270,17 +270,18 @@ namespace relay {
         std::optional<std::string_view> password_file, std::optional<std::string_view> private_key_file,
         std::span<std::array<std::uint8_t, 32> const> host_key_sha256, std::string_view cipher,
         std::optional<std::size_t> bootstrap, std::uint32_t timeout_ms, std::uint32_t keepalive_ms,
-        std::size_t max_sessions, TcpSocketOptions options, bool fast_open) -> std::expected<std::size_t, std::string> {
+        std::size_t max_sessions, TcpSocketOptions options, bool fast_open,
+        std::optional<std::string_view> passphrase_file, std::string_view client_version) -> std::expected<std::size_t, std::string> {
         if (!can_mutate_outbounds()) return std::unexpected("stop the server before changing the outbound");
 #ifdef NEXUS_ENABLE_SSH
         return register_outbound(outbounds, dns_routing, max_bootstrap_index, bootstrap, [&] {
             return make_ssh_factory(host, port, user, password_file, private_key_file, host_key_sha256, cipher,
-                bootstrap, timeout_ms, keepalive_ms, max_sessions, options, fast_open);
+                bootstrap, timeout_ms, keepalive_ms, max_sessions, options, fast_open, passphrase_file, client_version);
         });
 #else
         (void)host; (void)port; (void)user; (void)password_file; (void)private_key_file; (void)host_key_sha256;
         (void)cipher; (void)bootstrap; (void)timeout_ms; (void)keepalive_ms; (void)max_sessions; (void)options;
-        (void)fast_open;
+        (void)fast_open; (void)passphrase_file; (void)client_version;
         return std::unexpected("SSH outbound is not available in this build");
 #endif
     }

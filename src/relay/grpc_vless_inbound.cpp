@@ -27,6 +27,8 @@ import xudp.server_io;
 import capy;
 import corosio;
 import :grpc_pool;
+import :reality_tcp_server;
+import :vless_xudp_routed;
 
 namespace relay {
     namespace grpc_vless_inbound {
@@ -43,7 +45,13 @@ namespace relay {
             auto cancel() noexcept -> void {rpc.cancel();}
         };
         using Incoming=vless::detail::TlsInbound<corosio::tcp_socket,false,RpcTransport&>;
-        struct Profile {vless::ServerProfile vless;g::RequestProfile grpc;g::Limits limits;std::vector<std::string> names;};
+        struct Profile {
+            vless::ServerProfile vless;
+            g::RequestProfile grpc;
+            g::Limits limits;
+            std::vector<std::string> names;
+            std::optional<RealityTcpProfile> reality;
+        };
         struct MuxStream {
             Session& session;Incoming& incoming;
             template<class Operation> struct ReadResult {
@@ -136,9 +144,15 @@ namespace relay {
                 if (!index || *index>=profile.names.size() || !session.admit_principal(profile.names[*index])) co_return failure();
             }
             if (std::holds_alternative<vless::UserId>(*header)) {
+                if (session.ordered_tcp && !session.ordered_tcp->udp) co_return failure();
                 if (!co_await incoming.complete_dial(true,limit) || session.closed) co_return failure();
                 session.relaying=true;session.touched=Clock::now();
-                MuxStream stream{session,incoming};MuxResolver resolver{session,context};auto source=source_endpoint(session,policy);
+                MuxStream stream{session,incoming};
+                if (session.ordered_tcp) {
+                    co_await vless_mux::serve_xudp_routed(session,context,policy,stream);
+                    co_return failure();
+                }
+                MuxResolver resolver{session,context};auto source=source_endpoint(session,policy);
                 MuxServer mux(stream,resolver,policy,0,65535,source ? &*source : nullptr,session.auth_user,
                     session.direct_tcp_options ? &session.direct_tcp_options->binding : nullptr,vless_mux::FlowAccounting(session));
                 (void)co_await capy::when_all(vless_mux::read(session,mux),vless_mux::poll(session,mux),vless_mux::timeout(session,mux,resolver));
@@ -195,8 +209,15 @@ namespace relay {
             auto ms=[](Clock::time_point value) {return std::chrono::duration_cast<std::chrono::milliseconds>(value.time_since_epoch()).count();};
             auto start=ms(session.started),end=ms(limit);if (start<0 || end<=start) co_return;
             auto budget=std::make_shared<memory::Budget>(8u*1024*1024);
-            auto handshake=profile.vless.tls_handshake(start,end,budget,"h2");if (!handshake) co_return;
-            auto established=co_await tls::detail::server_handshake(session.client,*handshake,budget);if (!established || session.closed) co_return;
+            std::optional<tls::detail::ServerAsyncResult> established;
+            if (profile.reality) {
+                established = co_await reality_tcp::establish(session,context,*profile.reality,budget,start,end,"h2");
+            } else {
+                auto handshake=profile.vless.tls_handshake(start,end,budget,"h2");if (!handshake) co_return;
+                auto res=co_await tls::detail::server_handshake(session.client,*handshake,budget);
+                if (res) established = std::move(*res);
+            }
+            if (!established || session.closed) co_return;
             tls::detail::ApplicationConnection connection(session.client,std::move(established->records),std::move(established->unread));
             if (!established->release_unread_reservation()) co_return;
             Lower lower(connection);auto protocol=g::MultiplexSession::create(g::Role::server,profile.grpc,g::ResponsePolicy::standard,profile.limits);if (!protocol) co_return;
@@ -208,7 +229,7 @@ namespace relay {
         }
     }
     auto make_vless_grpc_inbound_factory(std::string_view certificate,std::string_view key,std::span<std::string const> users,
-        std::span<std::string const> names,GrpcTransport transport,InboundTlsRuntime const& tls_rt) -> std::expected<InboundFactory,std::string> {
+        std::span<std::string const> names,GrpcTransport transport,InboundTlsRuntime const& tls_rt,std::optional<RealityInbound> reality_config) -> std::expected<InboundFactory,std::string> {
         namespace v=grpc_vless_inbound;
         if (!names.empty() && names.size()!=users.size()) return std::unexpected("VLESS user names do not match UUIDs");
         containers::FlatHashSet<std::string_view> seen_names;
@@ -216,9 +237,10 @@ namespace relay {
         for (auto const& n : names) if (n.empty() || n.size()>255 || n.contains('\0') || !seen_names.insert(n).second)
             return std::unexpected("invalid or duplicate VLESS user name");
         if (transport.response_policy!=GrpcTransport::ResponsePolicy::standard || transport.authority.empty()) return std::unexpected("invalid gRPC inbound policy/authority");
-        auto profile=tls_rt.atomic_credential
-            ? vless::ServerProfile::load_dynamic(std::static_pointer_cast<tls::AtomicServerCredential>(tls_rt.atomic_credential),users)
-            : vless::ServerProfile::load(certificate,key,users);
+        auto profile = reality_config ? vless::ServerProfile::load_users(users)
+            : tls_rt.atomic_credential
+                ? vless::ServerProfile::load_dynamic(std::static_pointer_cast<tls::AtomicServerCredential>(tls_rt.atomic_credential),users)
+                : vless::ServerProfile::load(certificate,key,users);
         auto request=grpc::RequestProfile::create(transport.service_name,transport.authority,true);
         grpc::Limits limits{transport.input_window,transport.message_bytes,transport.hunk_bytes,transport.output_bytes,transport.output_messages,transport.library_bytes,transport.idle_timeout_ms,transport.ping_timeout_ms,transport.permit_without_stream,transport.effective_max_concurrent_streams(false)};
         if (!profile || !request || !grpc::MultiplexSession::create(grpc::Role::server,*request,grpc::ResponsePolicy::standard,limits)) return std::unexpected("invalid gRPC VLESS inbound profile");
@@ -228,7 +250,13 @@ namespace relay {
             if (!ech) return std::unexpected("gRPC VLESS ECH key: "+ech.error());
             profile->set_ech_keys(std::move(*ech));
         }
-        auto owned=std::make_unique<v::Profile>(std::move(*profile),std::move(*request),limits,std::vector<std::string>(names.begin(),names.end()));
+        std::optional<RealityTcpProfile> reality;
+        if (reality_config) {
+            auto loaded = RealityTcpProfile::load(std::move(*reality_config));
+            if (!loaded) return std::unexpected(loaded.error());
+            reality.emplace(std::move(*loaded));
+        }
+        auto owned=std::make_unique<v::Profile>(std::move(*profile),std::move(*request),limits,std::vector<std::string>(names.begin(),names.end()),std::move(reality));
         return InboundFactory{[profile=std::move(owned)](Session& session,corosio::io_context& context,rules::RouteProgram const& policy) {
             return v::serve(session,context,policy,*profile);
         }};

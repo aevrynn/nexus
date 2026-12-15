@@ -4,12 +4,14 @@ import config;
 import net.tcp_connect;
 import platform.ip_address;
 import platform.socket_options;
+import tls.certificate_trust;
 import tls.connector;
 import tls.corosio_application;
 import tls.fingerprint;
 import tls.profiles;
 import quic.ech_config;
 import quic.http3_client_profile;
+import reality.client;
 import vless;
 import vless.client_profile;
 import xhttp.config;
@@ -33,9 +35,20 @@ namespace relay::vless_xhttp {
         std::shared_ptr<quic::Http3TicketCache> h3_tickets = std::make_shared<quic::Http3TicketCache>();
         auto secure() const noexcept -> bool { return tls.has_value() || reality.has_value(); }
         auto handshake(std::uint64_t now, std::uint64_t until, std::int64_t time,
-            std::span<std::uint8_t const> target = {}, quic::EchConfig const* ech_cfg = nullptr) const {
+            std::span<std::uint8_t const> target = {}, quic::EchConfig const* ech_cfg = nullptr,
+            std::shared_ptr<reality::ClientVerifyStatus>* reality_status = nullptr) const {
             std::array<std::string_view, 1> alpn{endpoint.version == xhttp::HttpVersion::http2 ? "h2" : "http/1.1"};
-            return reality ? reality->handshake(now, until, time, alpn) : tls->handshake(now, until, time, target, ech_cfg);
+            return reality ? reality->handshake(now, until, time, alpn, nullptr, reality_status)
+                           : tls->handshake(now, until, time, target, ech_cfg);
+        }
+    };
+
+    struct PeerHandshakeAdapter {
+        Peer const& peer;
+        std::shared_ptr<reality::ClientVerifyStatus>* reality_status = nullptr;
+        auto handshake(std::uint64_t now, std::uint64_t until, std::int64_t time,
+            std::span<std::uint8_t const> target = {}, quic::EchConfig const* ech_cfg = nullptr) const {
+            return peer.handshake(now, until, time, target, ech_cfg, reality_status);
         }
     };
 
@@ -83,7 +96,7 @@ namespace relay::vless_xhttp {
     };
 
     class Connection {
-        using Tls = tls::detail::PhysicalConnector<Resolver, Peer>;
+        using Tls = tls::detail::PhysicalConnector<Resolver, PeerHandshakeAdapter>;
         Session& session_;
         corosio::io_context& context_;
         Peer const& peer_;
@@ -91,6 +104,8 @@ namespace relay::vless_xhttp {
         DnsSlot ech_dns_;
         Socket socket_;
         Resolver resolver_;
+        std::shared_ptr<reality::ClientVerifyStatus> reality_status_;
+        PeerHandshakeAdapter adapter_;
         std::optional<Tls> tls_;
         TcpSocketOptions options_;
         xhttp::HttpVersion version_;
@@ -101,9 +116,10 @@ namespace relay::vless_xhttp {
         Connection(Session& session, corosio::io_context& context, Peer const& peer,
                    std::optional<std::size_t> bootstrap, TcpSocketOptions const& options)
             : session_(session), context_(context), peer_(peer), bootstrap_(bootstrap),
-              socket_(context), resolver_{session, context, peer, bootstrap}, options_(options), version_(peer.endpoint.version),
+              socket_(context), resolver_{session, context, peer, bootstrap},
+              adapter_{peer_, &reality_status_}, options_(options), version_(peer.endpoint.version),
               reality_(peer.reality.has_value()), stream(socket_) {
-            if (peer.secure()) tls_.emplace(context, Resolver{session, context, peer, bootstrap, {}, &connected_peer}, peer, options_);
+            if (peer.secure()) tls_.emplace(context, Resolver{session, context, peer, bootstrap, {}, &connected_peer}, adapter_, options_);
         }
         auto connect(Clock::time_point deadline) -> capy::task<bool> {
             if (tls_) {
@@ -112,6 +128,17 @@ namespace relay::vless_xhttp {
                 if (co_await tls_->start(deadline, *ech ? &**ech : nullptr) != tls::detail::ConnectResult::connected) co_return false;
                 auto negotiated = tls_->negotiated();
                 if (!negotiated) co_return false;
+                if (reality_status_ && !reality_status_->reality_verified.load(std::memory_order_acquire)) {
+                    auto const cover_dl = std::min(deadline, Clock::now() + std::chrono::seconds(2));
+                    bool const is_h2 = negotiated->alpn && std::ranges::equal(*negotiated->alpn, std::string_view("h2"));
+                    if (!is_h2 && peer_.reality && !peer_.reality->server_name.empty()) {
+                        auto req = std::format("GET / HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", peer_.reality->server_name);
+                        auto bytes = std::span<std::uint8_t const>(reinterpret_cast<std::uint8_t const*>(req.data()), req.size());
+                        if (auto* app = tls_->application()) (void)co_await app->send(bytes, cover_dl);
+                    }
+                    if (auto* app = tls_->application()) (void)co_await app->close_notify(cover_dl);
+                    co_return false;
+                }
                 if (version_ == xhttp::HttpVersion::http2) {
                     // REALITY listeners may start HTTP/2 without an ALPN selection.
                     if (negotiated->alpn) {
@@ -161,6 +188,7 @@ namespace relay::vless_xhttp {
                 return std::unexpected("XHTTP Reality requires a TCP endpoint, an SNI name and no CA file");
             auto& profile = peer.reality.emplace();
             profile.server_name = server_name;
+            if (auto sys = tls::load_shared_system_trust_bundle()) profile.anchors = std::move(*sys);
             profile.key_exchange = static_cast<config::TlsKeyExchange>(exchange);
             profile.reality = config::VlessOutbound::Reality{reality->public_key, reality->short_id, reality->mldsa65_verify};
             profile.fingerprint = fingerprint;

@@ -8,7 +8,6 @@ import rules.regex;
 
 namespace config {
     using namespace config::kdl;
-    auto parse_memory_watchdog(g::KdlNode const&) -> std::expected<MemoryWatchdogConfig, std::string>;
     auto parse_services_node(g::KdlNode const&, ServicesConfig&) -> std::expected<void, std::string>;
     auto normalize_groups(g::KdlDocument&, bool) -> std::expected<void, std::string>;
     auto parse_dns(g::KdlNode const&) -> std::expected<DnsRouting, std::string>;

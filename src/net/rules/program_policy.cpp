@@ -119,23 +119,24 @@ namespace rules {
             input.inbound = *inbound_;
         }
         auto host = input.domain.value_or(input.ip.value_or(""));
+        bool const is_udp = input.network && *input.network == Network::udp;
         if (mode_state_) {
             auto m = mode_state_->mode.load(std::memory_order_acquire);
             if (!input.route_mode) input.route_mode = m;
             if (m == RouteMode::direct) return std::optional<std::size_t>{0};
             if (m == RouteMode::global) {
                 auto target = mode_state_->global_outbound.load(std::memory_order_acquire);
-                if (distribution_ && target >= distribution_->physical_count && host.empty())
+                if (distribution_ && !distribution_->deterministic(target, is_udp) && host.empty())
                     return std::optional<std::size_t>{};
-                return std::optional<std::size_t>(choose_outbound(target, host));
+                return std::optional<std::size_t>(choose_outbound(target, host, is_udp));
             }
         }
         if (empty_rules()) {
             auto valid = Matcher::prepare(input);
             if (!valid) return std::unexpected(std::move(valid.error()));
-            if (distribution_ && default_outbound_ >= distribution_->physical_count && host.empty())
+            if (distribution_ && !distribution_->deterministic(default_outbound_, is_udp) && host.empty())
                 return std::optional<std::size_t>{};
-            return std::optional<std::size_t>(choose_outbound(default_outbound_, host));
+            return std::optional<std::size_t>(choose_outbound(default_outbound_, host, is_udp));
         }
         auto prog_in = to_program_input(input);
         std::optional<std::size_t> uncertain;
@@ -160,14 +161,14 @@ namespace rules {
                 return std::optional<std::size_t>{};
             auto out = action_outbound(step.action);
             if (uncertain && *uncertain != out) return std::optional<std::size_t>{};
-            if (distribution_ && out >= distribution_->physical_count && host.empty())
+            if (distribution_ && !distribution_->deterministic(out, is_udp) && host.empty())
                 return std::optional<std::size_t>{};
-            return std::optional<std::size_t>(choose_outbound(out, host));
+            return std::optional<std::size_t>(choose_outbound(out, host, is_udp));
         }
         if (uncertain && *uncertain != default_outbound_) return std::optional<std::size_t>{};
-        if (distribution_ && default_outbound_ >= distribution_->physical_count && host.empty())
+        if (distribution_ && !distribution_->deterministic(default_outbound_, is_udp) && host.empty())
             return std::optional<std::size_t>{};
-        return std::optional<std::size_t>(choose_outbound(default_outbound_, host));
+        return std::optional<std::size_t>(choose_outbound(default_outbound_, host, is_udp));
     }
 
     auto RouteProgram::match_with_rule(MatchInput input) const -> std::expected<MatchedRoute, Error> {
@@ -177,19 +178,20 @@ namespace rules {
             input.inbound = *inbound_;
         }
         auto host = input.domain.value_or(input.ip.value_or(""));
+        bool const is_udp = input.network && *input.network == Network::udp;
         if (mode_state_) {
             auto m = mode_state_->mode.load(std::memory_order_acquire);
             if (!input.route_mode) input.route_mode = m;
             if (m == RouteMode::direct) return MatchedRoute{0, {}, {}};
             if (m == RouteMode::global) {
                 return MatchedRoute{
-                    choose_outbound(mode_state_->global_outbound.load(std::memory_order_acquire), host), {}, {}};
+                    choose_outbound(mode_state_->global_outbound.load(std::memory_order_acquire), host, is_udp), {}, {}};
             }
         }
         if (empty_rules()) {
             auto valid = Matcher::prepare(input);
             if (!valid) return std::unexpected(std::move(valid.error()));
-            return MatchedRoute{choose_outbound(default_outbound_, host), {}, {}};
+            return MatchedRoute{choose_outbound(default_outbound_, host, is_udp), {}, {}};
         }
         auto prog_in = to_program_input(input);
         for (std::size_t pos = 0; pos < instructions_.size();) {
@@ -200,11 +202,11 @@ namespace rules {
             if (act.kind == ProgramActionKind::route || act.kind == ProgramActionKind::bypass ||
                 act.kind == ProgramActionKind::reject) {
                 auto out = action_outbound(act);
-                return MatchedRoute{choose_outbound(out, host), instructions_[(*step)->rule_index].source_index, 0,
+                return MatchedRoute{choose_outbound(out, host, is_udp), instructions_[(*step)->rule_index].source_index, 0,
                     act.kind == ProgramActionKind::bypass};
             }
             pos = (*step)->next_index;
         }
-        return MatchedRoute{choose_outbound(default_outbound_, host), {}, {}};
+        return MatchedRoute{choose_outbound(default_outbound_, host, is_udp), {}, {}};
     }
 }

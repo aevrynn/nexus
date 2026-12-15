@@ -6,6 +6,7 @@ import corosio;
 import proxy.v4;
 import vless;
 import vless.client_profile;
+import reality.client;
 import tls.client_handshake_io;
 import tls.connector;
 import net.datagram_frame;
@@ -96,16 +97,32 @@ namespace relay::vless_out_detail {
     };
 
     inline auto make_vless_handshake(Profile const& profile, Mode mode, Clock::time_point deadline,
-                                     quic::EchConfig const* ech = nullptr)
+                                     quic::EchConfig const* ech = nullptr,
+                                     std::shared_ptr<reality::ClientVerifyStatus>* reality_status = nullptr)
         -> std::expected<tls::ClientHandshakeIo, TunnelConnectResult> {
         auto deadline_ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline.time_since_epoch()).count();
         auto now = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
         auto seconds = platform::calibrated_wall_seconds();
         if (now < 0 || seconds < 0) return std::unexpected(TunnelConnectResult::failed);
         if (deadline_ms <= now) return std::unexpected(TunnelConnectResult::timeout);
-        auto hs = profile.handshake(static_cast<std::uint64_t>(now), static_cast<std::uint64_t>(deadline_ms), seconds, {}, ech);
+        auto hs = profile.handshake(static_cast<std::uint64_t>(now), static_cast<std::uint64_t>(deadline_ms), seconds, {}, ech, reality_status);
         if (!hs) return std::unexpected(mode == Mode::layered ? TunnelConnectResult::failed : TunnelConnectResult::retryable);
         return std::move(*hs);
+    }
+
+    template<class AppStream>
+    auto send_reality_cover_fallback(AppStream* app, std::string_view server_name,
+                                     std::optional<std::vector<std::uint8_t>> const& negotiated_alpn,
+                                     Clock::time_point deadline) -> capy::task<void> {
+        if (!app) co_return;
+        auto const cover_dl = std::min(deadline, Clock::now() + std::chrono::seconds(2));
+        bool const is_h2 = negotiated_alpn && std::ranges::equal(*negotiated_alpn, std::string_view("h2"));
+        if (!is_h2 && !server_name.empty()) {
+            auto req = std::format("GET / HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", server_name);
+            auto bytes = std::span<std::uint8_t const>(reinterpret_cast<std::uint8_t const*>(req.data()), req.size());
+            (void)co_await app->send(bytes, cover_dl);
+        }
+        (void)co_await app->close_notify(cover_dl);
     }
 
     template<class Underlying>

@@ -152,8 +152,8 @@ namespace relay {
         }
         auto decide_route(Flow& flow, std::span<std::uint8_t const> payload) -> std::optional<std::size_t> {
             auto const& policy = flow.session.route_snapshot ? flow.session.route_snapshot->matcher : server_.routing_policy();
-            auto pick = [&](std::size_t out) -> std::optional<std::size_t> { auto c = policy.choose_outbound(out, target_host_); return c == 1 ? std::nullopt : std::optional(c); };
-            if (auto ov = flow.session.mode_override_outbound(target_host_)) return pick(*ov);
+            auto pick = [&](std::size_t out) -> std::optional<std::size_t> { auto c = policy.choose_outbound(out, target_host_, true); return c == 1 ? std::nullopt : std::optional(c); };
+            if (auto ov = flow.session.mode_override_outbound(target_host_, true)) return pick(*ov);
             auto proto = detect_udp_protocol(payload);
             if (flow.session.ordered_tcp && flow.session.ordered_tcp->udp) {
                 auto const& ord = *flow.session.ordered_tcp;

@@ -14,6 +14,8 @@ export namespace config {
     struct SsmApiConfig {
         bool enabled = false;
         std::string prefix = "/ssmapi";
+        std::string cache_path;
+        std::uint32_t cache_save_interval_ms = 60000;
         auto operator==(SsmApiConfig const&) const -> bool = default;
     };
 
@@ -53,6 +55,9 @@ export namespace config {
         std::string eab_kid;
         std::string eab_hmac_file;
         std::string key_type = "p256";
+        std::string dns01_resolver;
+        std::uint32_t dns01_propagation_timeout_ms = 0;
+        std::uint32_t dns01_poll_interval_ms = 2000;
         auto operator==(AcmeServiceConfig const&) const -> bool = default;
     };
 
@@ -98,6 +103,15 @@ export namespace config {
         std::uint16_t listen_port = 0;
         std::string cert_file;
         std::string key_file;
+        std::string config_path;
+        bool stun_enabled = false;
+        std::string stun_host = "127.0.0.1";
+        std::uint16_t stun_port = 3478;
+        std::vector<std::string> verify_client_keys;
+        std::vector<std::string> verify_client_urls;
+        std::vector<std::string> verify_client_endpoints;
+        std::uint32_t keepalive_interval_ms = 60000;
+        std::uint32_t keepalive_timeout_ms = 120000;
         auto operator==(DerpServerServiceConfig const&) const -> bool = default;
     };
 

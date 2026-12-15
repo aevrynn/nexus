@@ -310,10 +310,14 @@ namespace relay {
                 if (pushed->local_v4) { ep_l3.has_v4 = true; ep_l3.local_v4 = *pushed->local_v4; }
                 if (pushed->local_v6) { ep_l3.has_v6 = true; ep_l3.local_v6 = *pushed->local_v6; }
                 if (pushed->mtu) ep_l3.mtu = std::clamp<std::uint16_t>(*pushed->mtu, 576, 1500);
-                auto const next_peer_id = pushed->peer_id.value_or(peer_id);
                 auto const init_ms = now_ms();
-                if (!data.init(active_cipher, *km, next_peer_id, 0, init_ms)) co_return false;
-                peer_id = next_peer_id;
+                if (pushed->peer_id) {
+                    if (!data.init(active_cipher, *km, *pushed->peer_id, 0, init_ms)) co_return false;
+                    peer_id = pushed->peer_id;
+                } else {
+                    if (!data.init_v1(active_cipher, *km, 0, init_ms)) co_return false;
+                    peer_id.reset();
+                }
                 compression = pushed->compression;
                 mux.set_endpoint(ep_l3);
                 if (raw_l3.on_network_update) {

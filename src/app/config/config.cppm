@@ -177,7 +177,7 @@ export namespace config {
         TlsFingerprint fingerprint=TlsFingerprint::native;
         std::string congestion_control="cubic";
         bool udp_over_stream=false;
-        std::uint32_t heartbeat_ms=10000,handshake_timeout_ms=10000,idle_timeout_ms=60000,connect_timeout_ms=10000;
+        std::uint32_t heartbeat_ms=10000,handshake_timeout_ms=10000,idle_timeout_ms=30000,connect_timeout_ms=10000;
         std::size_t native_bytes=8*1024*1024;
         std::optional<std::string> bootstrap_resolver,detour;
         std::optional<std::size_t> bootstrap_index,detour_index;
@@ -310,7 +310,7 @@ export namespace config {
         TlsKeyExchange key_exchange=TlsKeyExchange::x25519;
         std::optional<std::uint16_t> record_size_limit;
         std::optional<bool> disable_path_mtu_discovery;
-        unsigned max_redirects=0;
+        unsigned max_redirects=10;
     };
     struct StateOptions {
         std::string directory, cache_directory;
@@ -384,6 +384,8 @@ export namespace config {
     [[nodiscard]] auto distributed_outbound_index(Config const&,std::string_view) -> std::optional<std::size_t>;
     [[nodiscard]] auto outbound_distribution(Config const&) -> std::shared_ptr<rules::OutboundDistribution const>;
     [[nodiscard]] auto selected_outbound(Config const&,std::string_view) noexcept -> std::string_view;
+    [[nodiscard]] auto selected_udp_outbound(Config const&,std::string_view) noexcept -> std::string_view;
+    [[nodiscard]] auto outbound_supports_udp(Config const&,std::string_view) noexcept -> bool;
     enum class ReloadIdentity { full, dns_policy, process, tun_live }; struct ReloadIdentities { std::string full, dns_policy, process, tun_live; };
     [[nodiscard]] auto reload_identity(std::string_view input,ReloadIdentity scope=ReloadIdentity::full) -> std::expected<std::string,std::string>;
     [[nodiscard]] auto reload_identities(std::string_view input) -> std::expected<ReloadIdentities,std::string>;

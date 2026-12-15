@@ -47,7 +47,7 @@ export namespace config {
         std::string username;
         std::string password_file;
     };
-    struct VlessUser { std::string name; std::string uuid_file; };
+    struct VlessUser { std::string name; std::string uuid_file; std::optional<bool> vision; };
     struct HttpUpgradeTransport {
         struct Header { std::string name, value; };
         std::string host, path = "/";
@@ -130,7 +130,7 @@ export namespace config {
         ListenOptions listen{};
     };
     struct Hysteria2Transport {
-        std::uint32_t handshake_timeout_ms = 10000, idle_timeout_ms = 300000;
+        std::uint32_t handshake_timeout_ms = 10000, idle_timeout_ms = 30000;
         std::size_t native_bytes = 8 * 1024 * 1024;
         bool udp = true;
         std::optional<std::string> salamander_password_file;
@@ -193,7 +193,7 @@ export namespace config {
         std::array<std::uint8_t, 16> listen_address{};
         std::vector<TuicUser> users;
         std::string congestion_control = "cubic";
-        std::uint32_t handshake_timeout_ms = 10000, idle_timeout_ms = 60000;
+        std::uint32_t handshake_timeout_ms = 10000, idle_timeout_ms = 30000;
         std::size_t native_bytes = 8 * 1024 * 1024;
         bool udp = true;
         ListenOptions listen{};

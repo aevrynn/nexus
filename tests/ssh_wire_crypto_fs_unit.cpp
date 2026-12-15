@@ -49,7 +49,7 @@ namespace {
         pub_w.string("ssh-ed25519").string(pub);
         ssh::Writer priv_w;
         priv_w.u32(0x11223344u).u32(0x11223344u).string("ssh-ed25519").string(pub).string(sk64).string("tv1");
-        while (priv_w.buf.size() % 8 != 0) priv_w.byte(static_cast<std::uint8_t>((priv_w.buf.size() % 8) + 1));
+        for (std::uint8_t pad = 1; priv_w.buf.size() % 8 != 0; ++pad) priv_w.byte(pad);
         ssh::Writer root;
         for (char c : std::string_view("openssh-key-v1\0", 15)) root.byte(static_cast<std::uint8_t>(c));
         root.string("none").string("none").string("").u32(1).string(pub_w.buf).string(priv_w.buf);
@@ -127,25 +127,28 @@ namespace {
 
         auto pk = ssh::PrivateKey::parse(make_rfc8032_tv1_openssh_pem());
         expect(pk.has_value() && pk->algorithm() == "ssh-ed25519", "150A: parse Ed25519 OpenSSH key");
-        auto sig = pk->sign(*h1);
-        expect(sig.has_value(), "150A: sign exchange hash with Ed25519");
-        auto fp_vec = crypto::digest(crypto::Hash::sha256, pk->public_key_blob());
-        expect(fp_vec && fp_vec->size() == 32, "150A: sha256 public key blob");
-        std::array<std::uint8_t, 32> fp_arr{};
-        std::ranges::copy(*fp_vec, fp_arr.begin());
-        auto pin_str = ssh::format_host_key_sha256(fp_arr);
-        auto pin = ssh::parse_host_key_sha256(pin_str);
-        expect(pin.has_value() && ssh::verify_host_key(pk->public_key_blob(), std::span{&*pin, 1}, *h1, *sig).has_value(),
-            "150A: verify_host_key with matching pin and signature");
-
-        auto wrong_pin = *pin;
-        wrong_pin[0] ^= 0xff;
-        expect(!ssh::verify_host_key(pk->public_key_blob(), std::span{&wrong_pin, 1}, *h1, *sig).has_value(),
-            "150A: reject mismatched host-key-sha256 pin");
-        auto bad_sig = *sig;
-        bad_sig.back() ^= 0xff;
-        expect(!ssh::verify_host_key(pk->public_key_blob(), std::span{&*pin, 1}, *h1, bad_sig).has_value(),
-            "150A: reject corrupted host key signature");
+        if (pk) {
+            auto sig = pk->sign(*h1);
+            expect(sig.has_value(), "150A: sign exchange hash with Ed25519");
+            auto fp_vec = crypto::digest(crypto::Hash::sha256, pk->public_key_blob());
+            expect(fp_vec && fp_vec->size() == 32, "150A: sha256 public key blob");
+            std::array<std::uint8_t, 32> fp_arr{};
+            if (fp_vec && fp_vec->size() == 32) std::ranges::copy(*fp_vec, fp_arr.begin());
+            auto pin_str = ssh::format_host_key_sha256(fp_arr);
+            auto pin = ssh::parse_host_key_sha256(pin_str);
+            expect(pin.has_value() && sig && ssh::verify_host_key(pk->public_key_blob(), std::span{&*pin, 1}, *h1, *sig).has_value(),
+                "150A: verify_host_key with matching pin and signature");
+            if (pin && sig) {
+                auto wrong_pin = *pin;
+                wrong_pin[0] ^= 0xff;
+                expect(!ssh::verify_host_key(pk->public_key_blob(), std::span{&wrong_pin, 1}, *h1, *sig).has_value(),
+                    "150A: reject mismatched host-key-sha256 pin");
+                auto bad_sig = *sig;
+                bad_sig.back() ^= 0xff;
+                expect(!ssh::verify_host_key(pk->public_key_blob(), std::span{&*pin, 1}, *h1, bad_sig).has_value(),
+                    "150A: reject corrupted host key signature");
+            }
+        }
     }
 
     auto test_kdl_ssh_outbound() -> void {
@@ -213,6 +216,53 @@ namespace {
             outbounds { outbound "jump" type="ssh" { server host="127.0.0.1" port=22; user "a"; password-file "/tmp/p"; host-key-sha256 "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"; }; }
             routing { rule domain="example.com" network="udp" action="jump"; final "jump"; }
         )").has_value(), "150B: reject explicit UDP rule pointing to TCP-only ssh outbound");
+
+        // Wave 8: SSH randomized banner, passphrase-file & client-version KDL, unbounded optimistic-cache-seconds,
+        // VLESS per-user flow, REALITY+WS/gRPC combos, http-clients default max-redirects=10, and split TCP/UDP url-test!
+        auto banner = ssh::random_client_version();
+        expect(banner.starts_with("SSH-2.0-OpenSSH_"), "Wave8: randomized OpenSSH client banner");
+        auto ssh_ext = config::parse_kdl(R"(
+            schema-version 1; role "client"
+            inbounds { inbound "local" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; }; }
+            outbounds {
+                outbound "direct" type="direct"
+                outbound "jump" type="ssh" {
+                    server host="127.0.0.1" port=22
+                    user "a"
+                    private-key-file "/tmp/id_rsa"
+                    private-key-passphrase-file "/tmp/id_rsa.pass"
+                    client-version "SSH-2.0-OpenSSH_9.6"
+                    host-key-sha256 "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"
+                }
+                outbound "auto" type="url-test" {
+                    member "jump"
+                    member "direct"
+                    probe-url "https://www.gstatic.com/generate_204"
+                }
+            }
+            dns {
+                servers { server "up" type="udp" host="127.0.0.1" port=5353; }
+                final "up"
+                optimistic-cache-seconds 10000000
+            }
+            http-clients { hc { outbound "direct"; domain-resolver "up"; ca-file "/etc/ssl/certs/ca-certificates.crt"; }; }
+            routing { final "auto"; }
+        )");
+        expect(ssh_ext.has_value(), ssh_ext ? "" : ("Wave8 KDL failed: " + ssh_ext.error()));
+        if (ssh_ext) {
+            expect(ssh_ext->ssh_outbounds[0].config.private_key_passphrase_file == "/tmp/id_rsa.pass" &&
+                   ssh_ext->ssh_outbounds[0].config.client_version == "SSH-2.0-OpenSSH_9.6", "Wave8: SSH fields parsed");
+            expect(ssh_ext->dns && ssh_ext->dns->optimistic_cache_seconds == 10000000u, "Wave8: >30d optimistic-cache accepted");
+            expect(ssh_ext->http_clients.size() == 1 && ssh_ext->http_clients[0].max_redirects == 10u,
+                   "Wave8: http-clients default max-redirects=10");
+            expect(ssh_ext->selectors.size() == 1 && ssh_ext->selectors[0].selected == "jump" &&
+                   ssh_ext->selectors[0].selected_udp == "direct" && ssh_ext->selectors[0].uses_split_udp,
+                   "Wave8: url-test split TCP(jump)/UDP(direct) selection");
+            auto dist = config::outbound_distribution(*ssh_ext);
+            auto idx = config::distributed_outbound_index(*ssh_ext, "auto");
+            expect(dist && idx && dist->choose(*idx, "example.com", false) != dist->choose(*idx, "example.com", true),
+                   "Wave8: OutboundDistribution routes TCP and UDP to distinct leaves");
+        }
     }
 
     auto test_os_fs_primitives() -> void {

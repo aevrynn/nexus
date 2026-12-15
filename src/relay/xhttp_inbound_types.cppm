@@ -23,6 +23,7 @@ import :types;
 import :session_interface;
 import :internal_decls;
 import :reality_tcp_server;
+import :vless_xudp_routed;
 import :xhttp_http1;
 
 namespace relay::vless_xhttp {
@@ -185,9 +186,14 @@ namespace relay::vless_xhttp {
             if (!index || !session.admit_principal(profile.names[*index])) co_return capy::results<>{};
         }
         if (is_mux) {
+            if (session.ordered_tcp && !session.ordered_tcp->udp) co_return capy::results<>{};
             if (!co_await incoming.complete_dial(true, deadline)) co_return capy::results<>{};
             session.relaying = true;
             MuxStream lower{session, incoming};
+            if (session.ordered_tcp) {
+                co_await vless_mux::serve_xudp_routed(session, context, policy, lower);
+                co_return capy::results<>{};
+            }
             vless_mux::Resolver<Session, MuxLookup> resolver{session, context};
             auto source = source_endpoint(session, policy);
             vless_mux::Server mux(lower, resolver, policy, 0, 65535, source ? &*source : nullptr, session.auth_user,

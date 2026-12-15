@@ -93,6 +93,7 @@ export namespace control_api::ssmapi {
         auto operator=(UserStore&& other) noexcept -> UserStore&;
         ~UserStore();
         [[nodiscard]] auto upsert_user(UserRecord user) -> std::expected<void, std::string>;
+        [[nodiscard]] auto restore_user(UserRecord user) -> std::expected<void, std::string>;
         [[nodiscard]] auto remove_user(std::string_view username) -> bool;
         [[nodiscard]] auto get_user(std::string_view username) const -> std::optional<UserRecord>;
         [[nodiscard]] auto list_users() const -> std::vector<UserRecord>;
@@ -103,6 +104,9 @@ export namespace control_api::ssmapi {
         [[nodiscard]] auto render_users_json() const -> std::string;
         [[nodiscard]] auto render_user_json(std::string_view username) const -> std::optional<std::string>;
         [[nodiscard]] auto render_stats_json() const -> std::string;
+        [[nodiscard]] auto render_stats_json_with_clear(bool clear) -> std::string;
+        [[nodiscard]] auto save_to_file(std::string_view path) const -> std::expected<void, std::string>;
+        [[nodiscard]] auto load_from_file(std::string_view path) -> std::expected<std::size_t, std::string>;
     };
 
     [[nodiscard]] auto handle_http_request(UserStore& store, std::string_view method,

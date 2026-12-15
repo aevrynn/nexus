@@ -148,6 +148,8 @@ export namespace cli::tailscale_outbound {
 
     [[nodiscard]] auto cert_state_dir(std::string_view endpoint_tag) -> std::string;
     [[nodiscard]] auto cert_domains(std::string_view endpoint_tag) -> std::vector<std::string>;
+    [[nodiscard]] auto has_known_node_key(std::string_view endpoint_tag,
+                                          std::array<std::uint8_t, 32> const& key) noexcept -> bool;
     [[nodiscard]] auto cert_get(std::string_view endpoint_tag, std::string_view sni,
                                 std::int64_t now_epoch, std::int64_t min_validity_s = 0) -> std::optional<CertPem>;
     using CertCommitFn = functional::function_ref<std::expected<void, std::string>(std::string_view state_dir)>;

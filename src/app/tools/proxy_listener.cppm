@@ -351,16 +351,24 @@ export namespace cli::run_detail {
                     entry.vless->cert_hot_reload, acme_credential, cert_reloaders, logs); !tls_ok)
                 return std::unexpected("VLESS inbound: " + tls_ok.error());
             std::vector<std::string> users, names;
+            std::vector<std::uint8_t> user_vision;
             users.reserve(entry.vless->users.size());
             names.reserve(entry.vless->users.size());
-            for (auto const& user : entry.vless->users) { users.push_back(user.uuid_file); names.push_back(user.name); }
+            user_vision.reserve(entry.vless->users.size());
+            bool has_user_vision = false;
+            for (auto const& user : entry.vless->users) {
+                users.push_back(user.uuid_file); names.push_back(user.name);
+                if (user.vision) has_user_vision = true;
+                user_vision.push_back(static_cast<std::uint8_t>(user.vision.value_or(entry.vless->vision) ? 1 : 0));
+            }
             std::optional<relay::RealityInbound> reality;
             if (entry.vless->reality) {
                 auto const& cfg = *entry.vless->reality;
                 reality.emplace(relay::RealityInbound{cfg.private_key_file, cfg.certificate_file, cfg.signing_key_file,
                     cfg.fallback_host, cfg.fallback_port, cfg.server_names, cfg.short_ids, cfg.max_time_difference_seconds, cfg.fallback_resolver_index, cfg.mldsa65_seed_file});
             }
-            auto result = server.prepare_vless_inbound(entry.vless->certificate_file, entry.vless->private_key_file, users, entry.vless->vision, std::move(reality), names, entry.vless->transport, entry.vless->grpc, entry.vless->xhttp, entry.vless->multiplex, entry.vless->decryption, entry.vless->finalmask);
+            std::span<std::uint8_t const> uv_span = has_user_vision ? std::span<std::uint8_t const>(user_vision) : std::span<std::uint8_t const>{};
+            auto result = server.prepare_vless_inbound(entry.vless->certificate_file, entry.vless->private_key_file, users, entry.vless->vision, std::move(reality), names, entry.vless->transport, entry.vless->grpc, entry.vless->xhttp, entry.vless->multiplex, entry.vless->decryption, entry.vless->finalmask, uv_span);
             if (!result) { return std::unexpected("VLESS inbound: " + result.error()); }
         }
 #endif

@@ -190,10 +190,10 @@ namespace relay {
                 if (session.closed || Clock::now() >= deadline) co_return std::nullopt;
             }
             if (override_with_sniff && input.sniffed_domain && !ov_addr) domain = input.sniffed_domain;
-            if (auto ov = session.mode_override_outbound(domain.value_or(input.ip.value_or("")))) {
+            if (auto ov = session.mode_override_outbound(domain.value_or(input.ip.value_or("")), true)) {
                 selected = *ov; route_rule.reset();
             } else if (session.route_snapshot)
-                selected = session.route_snapshot->matcher.choose_outbound(selected, domain.value_or(input.ip.value_or("")));
+                selected = session.route_snapshot->matcher.choose_outbound(selected, domain.value_or(input.ip.value_or("")), true);
             if (selected == 1) co_return std::nullopt;
             if (skip_proxy_resolve && selected >= 2) {
                 auto const port = ov_port ? ov_port : target.port;

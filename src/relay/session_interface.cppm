@@ -253,14 +253,14 @@ namespace relay {
             auto const* rm = effective_runtime_mode();
             return rm ? rm->mode.load(std::memory_order_acquire) : rules::RouteMode::rule;
         }
-        [[nodiscard]] auto mode_override_outbound(std::string_view host) const noexcept -> std::optional<std::size_t> {
+        [[nodiscard]] auto mode_override_outbound(std::string_view host, bool udp = false) const noexcept -> std::optional<std::size_t> {
             auto const* rm = effective_runtime_mode();
             if (!rm) return {};
             auto mode = rm->mode.load(std::memory_order_acquire);
             if (mode == rules::RouteMode::direct) return std::size_t{0};
             if (mode == rules::RouteMode::global) {
                 auto target = rm->global_outbound.load(std::memory_order_acquire);
-                return route_snapshot ? route_snapshot->matcher.choose_outbound(target, host) : target;
+                return route_snapshot ? route_snapshot->matcher.choose_outbound(target, host, udp) : target;
             }
             return {};
         }

@@ -198,7 +198,7 @@ export namespace cli::tun_enabled {
                 .network = rules::Network::udp, .source_port = source.port,
                 .source_ip_bytes = src_span, .source_interface = host.device_name()});
             if (auto pf = policy.preflight(base_in); pf && *pf) {
-                auto chosen = policy.choose_outbound(**pf, domain);
+                auto chosen = policy.choose_outbound(**pf, domain, true);
                 if (chosen == 1) co_return std::nullopt;
                 if (chosen >= 2) co_return UdpAliasTarget{chosen, std::nullopt, false, flow.alias, *domain_pa};
             }
@@ -221,7 +221,7 @@ export namespace cli::tun_enabled {
                     .port = target.port, .network = rules::Network::udp, .source_port = source.port,
                     .source_ip_bytes = src_span, .source_interface = host.device_name()}));
                 if (!matched) continue;
-                auto chosen = policy.choose_outbound(matched->outbound, domain);
+                auto chosen = policy.choose_outbound(matched->outbound, domain, true);
                 if (chosen == 1) continue;
                 if (chosen >= 2) co_return UdpAliasTarget{chosen, matched->rule, false, target, *domain_pa};
                 co_return UdpAliasTarget{0, matched->rule, false, target, {}};

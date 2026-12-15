@@ -7,6 +7,7 @@ import coro.quitter;
 import config;
 import rulefile;
 import vless;
+import reality.client;
 import tls.client_handshake_io;
 import tls.application_io;
 import tls.corosio_client;
@@ -73,13 +74,21 @@ namespace relay {
                 client_.reset(); owner_.reset(); socket_.reset(); tcp_mask_.reset(); inner_socket_.reset(); tcp_.reset(); fast_.reset();
             }
             auto negotiate_tls(Clock::time_point deadline, quic::EchConfig const* ech_ptr) -> capy::task<TunnelConnectResult> {
-                auto hs = vless_out_detail::make_vless_handshake(profile_, mode_, deadline, ech_ptr);
+                std::shared_ptr<reality::ClientVerifyStatus> reality_status;
+                auto hs = vless_out_detail::make_vless_handshake(profile_, mode_, deadline, ech_ptr, &reality_status);
                 if (!hs) co_return hs.error();
                 owner_ = std::make_unique<tls::detail::ClientConnection<Socket>>(socket_, std::move(*hs));
                 auto connected = co_await owner_->start();
                 if (stop_.stop_requested() || session_.closed) co_return TunnelConnectResult::failed;
                 if (!connected) co_return connected.error() == tls::detail::AsyncHandshakeError::timeout
                     ? TunnelConnectResult::timeout : TunnelConnectResult::retryable;
+                if (reality_status && !reality_status->reality_verified.load(std::memory_order_acquire)) {
+                    auto const negotiated = owner_->negotiated();
+                    co_await vless_out_detail::send_reality_cover_fallback(
+                        owner_->application(), profile_.server_name,
+                        negotiated ? negotiated->alpn : std::optional<std::vector<std::uint8_t>>{}, deadline);
+                    co_return TunnelConnectResult::failed;
+                }
                 if (!profile_.accepts_alpn(owner_->negotiated())) co_return TunnelConnectResult::retryable;
                 if (profile_.transport && mode_ != Mode::fast_open) {
                     client_ = std::make_unique<Client>(*owner_->application());
@@ -247,10 +256,10 @@ namespace relay {
             return std::unexpected("VLESS packetaddr and fixed UDP require non-Vision TCP or HTTPUpgrade");
         if (grpc) {
             if (!encryption.empty() && encryption != "none") return std::unexpected("VLESS encryption cannot be combined with gRPC");
-            if (transport || vision || reality) return std::unexpected("gRPC requires ordinary VLESS TLS and one transport");
+            if (transport || vision) return std::unexpected("gRPC cannot be combined with Vision or HTTPUpgrade");
             if (fast_open) grpc->tcp_fast_open = true;
 #ifdef NEXUS_ENABLE_GRPC_VLESS
-            return make_vless_grpc_factory(host, port, uuid_file, server_name, ca_file, key_exchange, bootstrap, timeout_ms, tcp_options, std::move(*grpc), fingerprint, record_size_limit, pins, ech, dns_available);
+            return make_vless_grpc_factory(host, port, uuid_file, server_name, ca_file, key_exchange, bootstrap, timeout_ms, tcp_options, std::move(*grpc), fingerprint, record_size_limit, pins, ech, dns_available, std::move(reality));
 #else
             return std::unexpected("gRPC VLESS transport is not available in this build");
 #endif

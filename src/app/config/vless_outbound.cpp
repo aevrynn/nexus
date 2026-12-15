@@ -218,7 +218,7 @@ namespace config {
         if (result.fingerprint==TlsFingerprint::tls12 &&
             (result.reality || result.vision || result.record_size_limit || result.key_exchange!=TlsKeyExchange::x25519))
             return error("VLESS TLS 1.2 requires ordinary TLS, X25519 and the default record size");
-        if ((result.transport || result.grpc) && (result.vision || result.reality)) return error("HTTPUpgrade/gRPC requires ordinary VLESS TLS");
+        if ((result.transport || result.grpc) && result.vision) return error("HTTPUpgrade/gRPC cannot be combined with VLESS Vision");
         if ((result.packetaddr || result.fixed_udp) && (result.vision || result.grpc))
             return error("VLESS packetaddr and fixed UDP require non-Vision TCP or HTTPUpgrade");
         if (result.multiplex && result.multiplex->enabled && (result.vision || result.xhttp))

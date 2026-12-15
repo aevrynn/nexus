@@ -210,7 +210,7 @@ namespace relay::ovpn_detail {
                 last_reneg_done_ms = ms;
                 ctrl->complete_soft_reset();
                 reneg.reset();
-                if (auto ping = data.seal_data_v2(openvpn::ping_magic)) {
+                if (auto ping = data.seal_data(openvpn::ping_magic)) {
                     last_tx_ms = ms;
                     (void)enqueue_wire_packet(std::move(*ping));
                 }

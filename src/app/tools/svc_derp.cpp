@@ -1,113 +1,31 @@
 module cli.proxy_services;
 import std;
 import containers.flat_hash_map;
-import boringssl;
 import capy;
 import corosio;
 import config;
-import encoding.base64;
 import http.header;
 import logging;
 import logging.cli;
 import platform.ip_address;
 import tailscale.derp;
 import tailscale.derp_server;
+import cli.svc_derp_support;
+import cli.tailscale_outbound;
 import tls.profiles;
 import tls.server_credential;
 import tls.corosio_server_handshake;
-import tls.corosio_application;
 
 namespace cli {
     namespace {
         using Clock = std::chrono::steady_clock;
         using namespace std::chrono_literals;
+        using namespace derp_detail;
 
         auto now_ms() noexcept -> std::uint64_t {
             return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                 Clock::now().time_since_epoch()).count());
         }
-        auto lower_ascii(std::string_view s) -> std::string {
-            std::string out(s);
-            for (char& c : out) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-            return out;
-        }
-        auto has_http_token_ci(std::string_view value, std::string_view wanted) noexcept -> bool {
-            while (!value.empty()) {
-                auto comma = value.find(',');
-                auto part = http::trim_header_ows(comma == value.npos ? value : value.substr(0, comma));
-                if (part.size() == wanted.size() && std::ranges::equal(part, wanted, [](char a, char b) noexcept {
-                        return ((a >= 'A' && a <= 'Z') ? static_cast<char>(a - 'A' + 'a') : a) == b; })) return true;
-                if (comma == value.npos) break;
-                value.remove_prefix(comma + 1);
-            }
-            return false;
-        }
-        auto ws_accept(std::string_view key) -> std::optional<std::string> {
-            constexpr std::string_view guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-            std::array<std::uint8_t, 16> decoded{};
-            if (key.size() != 24 || !encoding::decode_base64_exact({key.data(), key.size()}, decoded)) return std::nullopt;
-            std::string in; in.reserve(24 + guid.size()); in.append(key); in.append(guid);
-            std::array<std::uint8_t, 20> sha{}; unsigned len = 0;
-            if (!boringssl::EVP_Digest(in.data(), in.size(), sha.data(), &len, boringssl::EVP_sha1(), nullptr) || len != 20) return std::nullopt;
-            return encoding::encode_base64(sha);
-        }
-        auto encode_ws_frame(std::uint8_t opcode, std::span<std::uint8_t const> payload) -> std::vector<std::uint8_t> {
-            std::vector<std::uint8_t> out;
-            out.reserve(10 + payload.size());
-            out.push_back(static_cast<std::uint8_t>(0x80u | (opcode & 0x0fu)));
-            if (payload.size() < 126) {
-                out.push_back(static_cast<std::uint8_t>(payload.size()));
-            } else if (payload.size() <= 65535) {
-                out.push_back(126);
-                out.push_back(static_cast<std::uint8_t>((payload.size() >> 8) & 0xff));
-                out.push_back(static_cast<std::uint8_t>(payload.size() & 0xff));
-            } else {
-                out.push_back(127);
-                for (int i = 7; i >= 0; --i) out.push_back(static_cast<std::uint8_t>((payload.size() >> (i * 8)) & 0xff));
-            }
-            out.insert(out.end(), payload.begin(), payload.end());
-            return out;
-        }
-
-        // Unified plain TCP / TLS 1.3 byte stream for DERP HTTP/HTTPS connections.
-        struct DerpTransport {
-            corosio::tcp_socket& sock;
-            std::optional<tls::detail::ApplicationConnection<corosio::tcp_socket>> tls_app;
-            std::optional<tls::detail::ApplicationStreamReader<corosio::tcp_socket>> tls_reader;
-
-            auto read_some(std::span<std::uint8_t> dst, std::optional<Clock::time_point> deadline = {}) -> capy::task<std::size_t> {
-                if (tls_reader) {
-                    for (;;) {
-                        auto r = co_await tls_reader->read_some(dst, deadline);
-                        if (!r || r->kind == tls::detail::AsyncStreamReadKind::eof) co_return 0;
-                        if (r->kind == tls::detail::AsyncStreamReadKind::backpressure) {
-                            if (!co_await tls_app->flush(deadline)) co_return 0;
-                            continue;
-                        }
-                        if (r->kind == tls::detail::AsyncStreamReadKind::event) {
-                            if (r->event->kind == tls::ApplicationEventKind::close_notify) co_return 0;
-                            continue;
-                        }
-                        co_return r->size;
-                    }
-                }
-                if (deadline && Clock::now() >= *deadline) co_return 0;
-                auto [ec, n] = deadline
-                    ? co_await corosio::timeout(sock.read_some(capy::mutable_buffer(dst.data(), dst.size())), *deadline)
-                    : co_await sock.read_some(capy::mutable_buffer(dst.data(), dst.size()));
-                co_return ec ? 0 : n;
-            }
-
-            auto write_all(std::span<std::uint8_t const> data, std::optional<Clock::time_point> deadline = {}) -> capy::task<bool> {
-                if (tls_app) co_return (co_await tls_app->send_all(data, deadline)).has_value();
-                if (data.empty()) co_return true;
-                if (deadline && Clock::now() >= *deadline) co_return false;
-                auto [ec, n] = deadline
-                    ? co_await corosio::timeout(capy::write(sock, capy::const_buffer(data.data(), data.size())), *deadline)
-                    : co_await capy::write(sock, capy::const_buffer(data.data(), data.size()));
-                co_return !ec && n == data.size();
-            }
-        };
 
         struct DerpPeerConn {
             std::uint64_t id = 0;
@@ -140,7 +58,13 @@ namespace cli {
         struct DerpServiceState {
             tailscale::derp::DerpRelayServer relay;
             std::optional<tls::ServerCredential> tls_cred;
+            std::vector<tailscale::derp::Key> static_allowed_keys;
+            std::vector<std::string> verify_urls;
+            std::vector<std::string> verify_endpoints;
+            std::uint32_t keepalive_interval_ms = 60000;
+            std::uint32_t keepalive_timeout_ms = 120000;
             std::uint16_t bound_port = 0;
+            std::uint16_t stun_bound_port = 0;
             std::uint64_t next_cid = 1;
             std::size_t max_pre_upgrade = 64;
             std::size_t max_conns = 128;
@@ -155,13 +79,21 @@ namespace cli {
             bool shutdown_done = false, worker_done = false;
             corosio::io_context io{corosio::unsafe_io_options()};
             corosio::tcp_acceptor acceptor{io};
+            std::optional<corosio::udp_socket> stun_socket;
+            capy::async_event stop_wake;
             std::jthread worker;
 
             explicit DerpServiceState(tailscale::derp::DerpRelayServer r) : relay(std::move(r)) {}
             ~DerpServiceState() { stop(); }
 
+            auto has_client_auth() const noexcept -> bool {
+                return !static_allowed_keys.empty() || !verify_urls.empty() || !verify_endpoints.empty();
+            }
+
             auto close_on_io() noexcept -> void {
+                stop_wake.set();
                 acceptor.close();
+                if (stun_socket) stun_socket->close();
                 for (auto& [s, _] : pre_upgrade_socks) if (s) s->cancel();
                 std::lock_guard lk(conns_mu);
                 for (auto& [_, c] : conns) c->close();
@@ -197,21 +129,57 @@ namespace cli {
                 }
             }
 
-            auto feed_derp_bytes(std::uint64_t cid, tailscale::derp::Decoder& dec, std::span<std::uint8_t const> data) -> bool {
+            auto authorize_client_key(tailscale::derp::Key const& key) -> capy::task<bool> {
+                if (!has_client_auth()) co_return true;
+                if (std::ranges::find(static_allowed_keys, key) != static_allowed_keys.end()) co_return true;
+                for (auto const& ep : verify_endpoints) {
+                    if (tailscale_outbound::has_known_node_key(ep, key)) co_return true;
+                }
+                for (auto const& url : verify_urls) {
+                    if (co_await verify_derp_client_url(io, url, key, Clock::now() + 5s)) co_return true;
+                }
+                co_return false;
+            }
+
+            auto feed_derp_bytes(std::uint64_t cid, tailscale::derp::Decoder& dec,
+                                 std::span<std::uint8_t const> data) -> capy::task<bool> {
                 while (!data.empty()) {
                     auto f = dec.feed(data);
-                    if (f.error) return false;
+                    if (f.error) co_return false;
                     data = data.subspan(f.consumed);
                     if (f.ready) {
                         auto fr = dec.frame();
-                        if (!fr) return false;
+                        if (!fr) co_return false;
+                        if (fr->type == tailscale::derp::Type::client_info && has_client_auth()) {
+                            auto key = tailscale::derp::DerpRelayServer::extract_client_key(*fr);
+                            if (!key) { (void)dec.consume(); co_return false; }
+                            auto frame_copy = *fr;
+                            (void)dec.consume();
+                            if (!co_await authorize_client_key(*key)) co_return false;
+                            if (stopping.load(std::memory_order_acquire)) co_return false;
+                            auto out = relay.handle_frame(cid, std::move(frame_copy), now_ms());
+                            if (!out) co_return false;
+                            dispatch(std::move(*out));
+                            continue;
+                        }
                         auto out = relay.handle_frame(cid, *fr, now_ms());
                         (void)dec.consume();
-                        if (!out) return false;
+                        if (!out) co_return false;
                         dispatch(std::move(*out));
                     }
                 }
-                return true;
+                co_return true;
+            }
+
+            auto keepalive_loop() -> capy::task<> {
+                auto const interval = std::chrono::milliseconds(keepalive_interval_ms);
+                while (!stopping.load(std::memory_order_acquire)) {
+                    stop_wake.clear();
+                    if (stopping.load(std::memory_order_acquire)) break;
+                    (void)co_await corosio::timeout(stop_wake.wait(), Clock::now() + interval);
+                    if (stopping.load(std::memory_order_acquire)) break;
+                    dispatch(relay.collect_keepalives(now_ms(), keepalive_timeout_ms));
+                }
             }
 
             auto writer_loop(DerpTransport& tr, std::shared_ptr<DerpPeerConn> conn) -> capy::task<capy::results<>> {
@@ -230,57 +198,59 @@ namespace cli {
                 co_return capy::results<>{};
             }
 
+            auto process_ws(std::shared_ptr<DerpPeerConn> const& conn, tailscale::derp::Decoder& dec,
+                            std::vector<std::uint8_t>& ws_buf) -> capy::task<bool> {
+                std::size_t off = 0;
+                while (ws_buf.size() - off >= 2) {
+                    auto b0 = ws_buf[off], b1 = ws_buf[off + 1];
+                    if ((b0 & 0x70u) != 0) co_return false;
+                    bool masked = (b1 & 0x80) != 0;
+                    if (!masked) co_return false;
+                    std::uint64_t plen = b1 & 0x7f;
+                    std::size_t hdr = 2;
+                    if (plen == 126) {
+                        if (ws_buf.size() - off < 4) break;
+                        plen = (std::uint64_t(ws_buf[off + 2]) << 8) | ws_buf[off + 3];
+                        hdr = 4;
+                    } else if (plen == 127) {
+                        if (ws_buf.size() - off < 10) break;
+                        plen = 0;
+                        for (int i = 0; i < 8; ++i) plen = (plen << 8) | ws_buf[off + 2 + i];
+                        hdr = 10;
+                    }
+                    if (plen > tailscale::derp::max_frame_size) co_return false;
+                    std::size_t need = hdr + 4 + static_cast<std::size_t>(plen);
+                    if (ws_buf.size() - off < need) break;
+                    auto opcode = b0 & 0x0f;
+                    bool const fin = (b0 & 0x80) != 0;
+                    if (opcode >= 0x8 && (!fin || plen > 125)) co_return false;
+                    if (opcode == 0x8) co_return false;
+                    std::vector<std::uint8_t> payload(ws_buf.begin() + static_cast<std::ptrdiff_t>(off + hdr + 4),
+                        ws_buf.begin() + static_cast<std::ptrdiff_t>(off + need));
+                    for (std::size_t i = 0; i < payload.size(); ++i)
+                        payload[i] ^= ws_buf[off + hdr + (i & 3)];
+                    off += need;
+                    if (opcode == 0x9) {
+                        conn->enqueue_ws_raw(encode_ws_frame(0xAu, payload));
+                    } else if (opcode == 0x1 || opcode == 0x2 || opcode == 0x0) {
+                        if (!co_await feed_derp_bytes(conn->id, dec, payload)) co_return false;
+                    }
+                }
+                if (off > 0) ws_buf.erase(ws_buf.begin(), ws_buf.begin() + static_cast<std::ptrdiff_t>(off));
+                co_return true;
+            }
+
             auto reader_loop(DerpTransport& tr, std::shared_ptr<DerpPeerConn> conn, std::vector<std::uint8_t> initial)
                 -> capy::task<capy::results<>> {
                 tailscale::derp::Decoder dec;
                 std::vector<std::uint8_t> ws_buf;
-                auto process_ws = [&]() -> bool {
-                    std::size_t off = 0;
-                    while (ws_buf.size() - off >= 2) {
-                        auto b0 = ws_buf[off], b1 = ws_buf[off + 1];
-                        if ((b0 & 0x70u) != 0) return false; // RFC 6455 §5.2: RSV1-3 must be 0 without extensions
-                        bool masked = (b1 & 0x80) != 0;
-                        if (!masked) return false; // RFC 6455 §5.1: client-to-server frames must be masked
-                        std::uint64_t plen = b1 & 0x7f;
-                        std::size_t hdr = 2;
-                        if (plen == 126) {
-                            if (ws_buf.size() - off < 4) break;
-                            plen = (std::uint64_t(ws_buf[off + 2]) << 8) | ws_buf[off + 3];
-                            hdr = 4;
-                        } else if (plen == 127) {
-                            if (ws_buf.size() - off < 10) break;
-                            plen = 0;
-                            for (int i = 0; i < 8; ++i) plen = (plen << 8) | ws_buf[off + 2 + i];
-                            hdr = 10;
-                        }
-                        if (plen > tailscale::derp::max_frame_size) return false;
-                        std::size_t need = hdr + (masked ? 4 : 0) + static_cast<std::size_t>(plen);
-                        if (ws_buf.size() - off < need) break;
-                        auto opcode = b0 & 0x0f;
-                        bool const fin = (b0 & 0x80) != 0;
-                        if (opcode >= 0x8 && (!fin || plen > 125)) return false; // RFC 6455 §5.5 control frame limit
-                        if (opcode == 0x8) return false; // close
-                        std::vector<std::uint8_t> payload(ws_buf.begin() + static_cast<std::ptrdiff_t>(off + hdr + (masked ? 4 : 0)),
-                            ws_buf.begin() + static_cast<std::ptrdiff_t>(off + need));
-                        if (masked) {
-                            for (std::size_t i = 0; i < payload.size(); ++i)
-                                payload[i] ^= ws_buf[off + hdr + (i & 3)];
-                        }
-                        off += need;
-                        if (opcode == 0x9) {
-                            // RFC 6455 §5.5.2: reply to client Ping with unmasked Pong carrying identical payload.
-                            conn->enqueue_ws_raw(encode_ws_frame(0xAu, payload));
-                        } else if (opcode == 0x1 || opcode == 0x2 || opcode == 0x0) {
-                            if (!feed_derp_bytes(conn->id, dec, payload)) return false;
-                        }
-                    }
-                    if (off > 0) ws_buf.erase(ws_buf.begin(), ws_buf.begin() + static_cast<std::ptrdiff_t>(off));
-                    return true;
-                };
-
                 if (!initial.empty()) {
-                    if (conn->websocket) { ws_buf = std::move(initial); if (!process_ws()) { conn->close(); co_return capy::results<>{}; } }
-                    else if (!feed_derp_bytes(conn->id, dec, initial)) { conn->close(); co_return capy::results<>{}; }
+                    if (conn->websocket) {
+                        ws_buf = std::move(initial);
+                        if (!co_await process_ws(conn, dec, ws_buf)) { conn->close(); co_return capy::results<>{}; }
+                    } else if (!co_await feed_derp_bytes(conn->id, dec, initial)) {
+                        conn->close(); co_return capy::results<>{};
+                    }
                 }
                 std::array<std::uint8_t, 16640> buf{};
                 while (!conn->closed && !stopping.load(std::memory_order_acquire)) {
@@ -288,8 +258,8 @@ namespace cli {
                     if (n == 0) break;
                     if (conn->websocket) {
                         ws_buf.insert(ws_buf.end(), buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>(n));
-                        if (!process_ws()) break;
-                    } else if (!feed_derp_bytes(conn->id, dec, std::span(buf).first(n))) {
+                        if (!co_await process_ws(conn, dec, ws_buf)) break;
+                    } else if (!co_await feed_derp_bytes(conn->id, dec, std::span(buf).first(n))) {
                         break;
                     }
                 }
@@ -446,21 +416,28 @@ namespace cli {
 
     auto init_derp_server_service(config::DerpServerServiceConfig const& cfg, logging::Runtime& logs)
         -> std::expected<ServiceHandle, std::string> {
-        auto ip = platform::parse_ip_address(cfg.listen_host);
-        if (!ip) return std::unexpected("derp-server: invalid listen_host: " + cfg.listen_host);
-        corosio::endpoint ep = [&] {
-            if (ip->size == 4) {
-                corosio::ipv4_address::bytes_type b{};
-                std::copy_n(ip->bytes.begin(), 4, b.begin());
-                return corosio::endpoint(corosio::ipv4_address(b), cfg.listen_port);
-            }
-            return corosio::endpoint(corosio::ipv6_address(ip->bytes), cfg.listen_port);
-        }();
-        auto relay = tailscale::derp::DerpRelayServer::generate(
-            cfg.max_peers > 0 ? cfg.max_peers : std::numeric_limits<std::size_t>::max());
+        auto ep = svc_detail::parse_ip_ep(cfg.listen_host, cfg.listen_port, "derp-server: invalid listen_host: ");
+        if (!ep) return std::unexpected(ep.error());
+        auto key = load_or_create_derp_key(cfg.config_path);
+        if (!key) return std::unexpected(std::move(key.error()));
+        auto relay = tailscale::derp::DerpRelayServer::create(
+            std::move(*key), cfg.max_peers > 0 ? cfg.max_peers : std::numeric_limits<std::size_t>::max());
         if (!relay) return std::unexpected(std::move(relay.error()));
 
+        std::vector<tailscale::derp::Key> allowed_keys;
+        allowed_keys.reserve(cfg.verify_client_keys.size());
+        for (auto const& raw : cfg.verify_client_keys) {
+            auto parsed = parse_derp_node_key(raw);
+            if (!parsed) return std::unexpected("derp-server: invalid verify-client-key: " + raw);
+            allowed_keys.push_back(*parsed);
+        }
+
         auto st = std::make_unique<DerpServiceState>(std::move(*relay));
+        st->static_allowed_keys = std::move(allowed_keys);
+        st->verify_urls = cfg.verify_client_urls;
+        st->verify_endpoints = cfg.verify_client_endpoints;
+        st->keepalive_interval_ms = cfg.keepalive_interval_ms;
+        st->keepalive_timeout_ms = cfg.keepalive_timeout_ms;
         st->max_pre_upgrade = cfg.max_peers > 0 ? std::clamp<std::size_t>(cfg.max_peers, 16, 256) : 256u;
         st->max_conns = cfg.max_peers > 0 ? std::max<std::size_t>(cfg.max_peers, 64u) * 2u : 0u;
         if (!cfg.cert_file.empty()) {
@@ -468,26 +445,43 @@ namespace cli {
             if (!cred) return std::unexpected("derp-server TLS credential: " + cred.error());
             st->tls_cred.emplace(std::move(*cred));
         }
-        if (auto ec = st->acceptor.open(ep.address().family()); ec) return std::unexpected("derp-server open: " + ec.message());
+        if (auto ec = st->acceptor.open(ep->address().family()); ec) return std::unexpected("derp-server open: " + ec.message());
         if (auto ec = corosio::set_listener_address_reuse(st->acceptor); ec) return std::unexpected("derp-server option: " + ec.message());
-        if (auto ec = st->acceptor.bind(ep); ec) return std::unexpected("derp-server bind: " + ec.message());
+        if (auto ec = st->acceptor.bind(*ep); ec) return std::unexpected("derp-server bind: " + ec.message());
         if (auto ec = st->acceptor.listen(); ec) return std::unexpected("derp-server listen: " + ec.message());
         st->bound_port = st->acceptor.local_endpoint().port();
 
+        if (cfg.stun_enabled) {
+            auto stun_ep = svc_detail::parse_ip_ep(cfg.stun_host, cfg.stun_port, "derp-server: invalid stun_host: ");
+            if (!stun_ep) return std::unexpected(stun_ep.error());
+            st->stun_socket.emplace(st->io);
+            if (auto ec = st->stun_socket->open(stun_ep->address().family()); ec)
+                return std::unexpected("derp-server STUN open: " + ec.message());
+            if (auto ec = st->stun_socket->bind(*stun_ep); ec)
+                return std::unexpected("derp-server STUN bind: " + ec.message());
+            st->stun_bound_port = st->stun_socket->local_endpoint().port();
+            capy::run_async(st->io.get_executor())(run_derp_stun_loop(*st->stun_socket, st->stopping));
+        }
+
         capy::run_async(st->io.get_executor())(st->accept_loop());
+        if (st->keepalive_interval_ms > 0)
+            capy::run_async(st->io.get_executor())(st->keepalive_loop());
         st->worker = std::jthread([ptr = st.get()] {
             ptr->io.run();
             { std::lock_guard lk(ptr->shutdown_mu); ptr->worker_done = true; }
             ptr->shutdown_cv.notify_all();
         });
         logs.emit(logging::Level::info, logging::Domain::core, 101, {},
-            "derp-server listening on {}:{} (tls={}, max_peers={})",
-            cfg.listen_host, st->bound_port, st->tls_cred.has_value(), cfg.max_peers);
+            "derp-server listening on {}:{} (tls={}, stun_port={}, max_peers={})",
+            cfg.listen_host, st->bound_port, st->tls_cred.has_value(), st->stun_bound_port, cfg.max_peers);
         return ServiceHandle::create(std::move(st));
     }
 
     auto derp_bound_port(ServiceHandle const& h) noexcept -> std::uint16_t {
         return h.state ? static_cast<DerpServiceState const*>(h.state.get())->bound_port : 0;
+    }
+    auto derp_stun_bound_port(ServiceHandle const& h) noexcept -> std::uint16_t {
+        return h.state ? static_cast<DerpServiceState const*>(h.state.get())->stun_bound_port : 0;
     }
     auto derp_public_key(ServiceHandle const& h) noexcept -> std::array<std::uint8_t, 32> {
         return h.state ? static_cast<DerpServiceState const*>(h.state.get())->relay.public_key() : std::array<std::uint8_t, 32>{};

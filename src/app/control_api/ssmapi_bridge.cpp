@@ -50,12 +50,83 @@ namespace control_api {
         });
     }
 
+    auto SsmApiBridge::sync_directory_from_store() -> void {
+        if (!users_) return;
+        auto listed = store_.list_users();
+        struct KeyWipe { std::array<std::uint8_t, 32> k{}; ~KeyWipe() { crypto::cleanse(k); } } kw;
+        for (auto& rec : listed) {
+            std::uint8_t klen = 0;
+            std::array<std::uint8_t, 16> khash{};
+            if (decode_ss2022_psk(rec.u_psk, kw.k, klen, khash)) {
+                users_->upsert(rec.username, std::span(kw.k.data(), klen), khash, rec.enabled,
+                    rec.byte_quota, rec.uplink_bytes, rec.downlink_bytes);
+            }
+        }
+    }
+
     SsmApiBridge::SsmApiBridge() noexcept = default;
-    SsmApiBridge::~SsmApiBridge() = default;
-    SsmApiBridge::SsmApiBridge(SsmApiBridge&&) noexcept = default;
-    auto SsmApiBridge::operator=(SsmApiBridge&&) noexcept -> SsmApiBridge& = default;
+    SsmApiBridge::~SsmApiBridge() { flush_cache(); }
+    SsmApiBridge::SsmApiBridge(SsmApiBridge&& other) noexcept
+        : store_(std::move(other.store_)), users_(std::move(other.users_)),
+          cache_path_(std::move(other.cache_path_)), cache_save_interval_(other.cache_save_interval_),
+          last_save_(other.last_save_), last_saved_hash_(other.last_saved_hash_) {
+        other.cache_path_.clear();
+    }
+    auto SsmApiBridge::operator=(SsmApiBridge&& other) noexcept -> SsmApiBridge& {
+        if (this != &other) {
+            flush_cache();
+            store_ = std::move(other.store_);
+            users_ = std::move(other.users_);
+            cache_path_ = std::move(other.cache_path_);
+            cache_save_interval_ = other.cache_save_interval_;
+            last_save_ = other.last_save_;
+            last_saved_hash_ = other.last_saved_hash_;
+            other.cache_path_.clear();
+        }
+        return *this;
+    }
+
+    auto SsmApiBridge::configure_cache(std::string cache_path, std::uint32_t save_interval_ms)
+        -> std::expected<void, std::string> {
+        cache_path_ = std::move(cache_path);
+        cache_save_interval_ = std::chrono::milliseconds(std::max<std::uint32_t>(save_interval_ms, 1000u));
+        last_save_ = std::chrono::steady_clock::now();
+        if (cache_path_.empty()) return {};
+        auto loaded = store_.load_from_file(cache_path_);
+        if (!loaded) return std::unexpected(std::move(loaded.error()));
+        sync_directory_from_store();
+        last_saved_hash_ = std::hash<std::string>{}(store_.render_stats_json());
+        return {};
+    }
+
     auto SsmApiBridge::attach_users(std::shared_ptr<relay::ShadowsocksUserDirectory> users) noexcept -> void {
         users_ = std::move(users);
+        try { sync_directory_from_store(); } catch (...) {}
+    }
+
+    auto SsmApiBridge::maybe_save_cache() noexcept -> void {
+        if (cache_path_.empty()) return;
+        auto const now = std::chrono::steady_clock::now();
+        if (now - last_save_ < cache_save_interval_) return;
+        last_save_ = now;
+        try {
+            sync_stats();
+            auto sig = std::hash<std::string>{}(store_.render_stats_json());
+            if (sig != last_saved_hash_) {
+                if (store_.save_to_file(cache_path_)) last_saved_hash_ = sig;
+            }
+        } catch (...) {}
+    }
+
+    auto SsmApiBridge::flush_cache() noexcept -> void {
+        if (cache_path_.empty()) return;
+        try {
+            sync_stats();
+            auto sig = std::hash<std::string>{}(store_.render_stats_json());
+            if (sig != last_saved_hash_) {
+                if (store_.save_to_file(cache_path_)) last_saved_hash_ = sig;
+            }
+        } catch (...) {}
     }
 
     auto SsmApiBridge::dispatch(std::string_view prefix, std::string_view method,
@@ -63,11 +134,21 @@ namespace control_api {
         if (prefix.empty()) return std::nullopt;
         auto q = target.find('?');
         auto path = q == std::string_view::npos ? target : target.substr(0, q);
-        if (!path.starts_with(prefix)) return std::nullopt;
-        auto rest = path.substr(prefix.size());
-        if (!rest.empty() && !rest.starts_with('/')) return std::nullopt;
+        auto query = q == std::string_view::npos ? std::string_view{} : target.substr(q);
+        std::string_view rest;
+        if (path == "/server/v1" || path.starts_with("/server/v1/")) {
+            rest = path.substr(10);
+        } else if (path.starts_with(prefix)) {
+            rest = path.substr(prefix.size());
+            if (!rest.empty() && !rest.starts_with('/')) return std::nullopt;
+            if (rest == "/server/v1" || rest.starts_with("/server/v1/")) rest = rest.substr(10);
+        } else {
+            return std::nullopt;
+        }
         std::string rewritten = "/v1/ssmapi";
         rewritten += rest;
+        std::string rewritten_with_query = rewritten;
+        rewritten_with_query += query;
         constexpr std::string_view uprefix = "/v1/ssmapi/users/";
         struct KeyWipe { std::array<std::uint8_t, 32> k{}; ~KeyWipe() { crypto::cleanse(k); } } kw;
         std::uint8_t klen = 0;
@@ -86,7 +167,7 @@ namespace control_api {
             has_key = true;
         }
         if (method == "GET" || method == "PUT") sync_stats();
-        auto res = ssmapi::handle_http_request(store_, method, rewritten, body);
+        auto res = ssmapi::handle_http_request(store_, method, rewritten_with_query, body);
         if (users_) {
             if (method == "DELETE" && res.status == 204 && rewritten.starts_with(uprefix) && rewritten.size() > uprefix.size()) {
                 (void)users_->remove(rewritten.substr(uprefix.size()));
@@ -100,7 +181,6 @@ namespace control_api {
                     auto listed = store_.list_users();
                     for (auto& u : listed) {
                         if (!rec && res.json.contains("\"username\":" + encoding::json_quote(u.username))) rec = std::move(u);
-                        else crypto::cleanse(std::span<std::uint8_t>(reinterpret_cast<std::uint8_t*>(u.u_psk.data()), u.u_psk.size()));
                     }
                 }
                 if (rec) {
@@ -108,7 +188,6 @@ namespace control_api {
                         users_->upsert(rec->username, std::span(kw.k.data(), klen), khash, rec->enabled,
                             rec->byte_quota, rec->uplink_bytes, rec->downlink_bytes);
                     }
-                    crypto::cleanse(std::span<std::uint8_t>(reinterpret_cast<std::uint8_t*>(rec->u_psk.data()), rec->u_psk.size()));
                 }
             }
         }

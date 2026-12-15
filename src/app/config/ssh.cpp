@@ -65,6 +65,17 @@ namespace config {
                 if (cfg.private_key_file || !v || !absolute_path(*v))
                     return error("SSH private-key-file must be an absolute path");
                 cfg.private_key_file = *v;
+            } else if (child.name == "private-key-passphrase-file") {
+                auto v = scalar(child);
+                if (cfg.private_key_passphrase_file || !v || !absolute_path(*v))
+                    return error("SSH private-key-passphrase-file must be an absolute path");
+                cfg.private_key_passphrase_file = *v;
+            } else if (child.name == "client-version") {
+                auto v = scalar(child);
+                if (!cfg.client_version.empty() || !v || !v->starts_with("SSH-2.0-") || v->size() > 128 ||
+                    std::ranges::any_of(*v, [](unsigned char c) { return c < 0x20 || c > 0x7e; }))
+                    return error("SSH client-version must be an ASCII SSH-2.0-* banner");
+                cfg.client_version = *v;
             } else if (child.name == "host-key-sha256") {
                 if (child.tag || !child.properties.empty() || !child.children.empty() ||
                     child.arguments.empty())
