@@ -53,6 +53,7 @@ namespace relay::vless_xhttp {
             if (!random) return false;
             auto padding = xhttp::padding_bytes(profile.transport.padding, *random);
             std::array fields{http2::FieldView{":status", status}, http2::FieldView{"x-padding", padding},
+                http2::FieldView{"content-type", "text/event-stream"},
                 http2::FieldView{"x-accel-buffering", "no"}, http2::FieldView{"cache-control", "no-store"}};
             auto count = stream ? fields.size() : 2;
             if (!driver_.protocol().respond(ticket_, std::span(fields).first(count), !stream)) return false;
@@ -124,31 +125,48 @@ namespace relay::vless_xhttp {
             } else if (!field.name.starts_with(':')) fields.emplace_back(field.name, field.value);
         }
         auto const& endpoint = profile.transport.endpoint;
-        if ((!endpoint.authority.empty() && endpoint.authority != authority) ||
+        if (!xhttp::authority_matches(endpoint.authority, authority) ||
             !xhttp::check_padding(profile.transport.padding, target, fields)) return {};
         auto path = xhttp::metadata(target, endpoint.path);
         if (!path) return {};
         auto kind = xhttp::classify(method, *path, profile.transport.mode, endpoint.version);
         if (!kind || (*kind == xhttp::RequestKind::download && (length.value_or(0) != 0 || !view.remote_end)) ||
-            (*kind == xhttp::RequestKind::packet && (!length || !*length || *length > profile.transport.limits.post_bytes))) return {};
+            (*kind == xhttp::RequestKind::packet && length && (!*length || *length > profile.transport.limits.post_bytes))) return {};
         return RequestMetadata{*kind, std::string(path->session), path->sequence, length};
     }
 
     template<class Request>
     auto accept_packet(Request& request, InboundProfile& profile, RequestMetadata const& meta, Clock::time_point until)
         -> capy::task<std::optional<std::pair<std::shared_ptr<Split>, bool>>> {
-        auto charge = memory::Budget::reserve(profile.budget, *meta.length + 128);
-        if (!charge) co_return std::nullopt;
-        std::vector<std::uint8_t> input(*meta.length);
-        std::size_t offset = 0;
-        while (offset < input.size()) {
-            auto size = co_await request.read(std::span(input).subspan(offset), until);
-            if (!size || !*size) co_return std::nullopt;
-            offset += *size;
+        std::size_t const max_bytes = profile.transport.limits.post_bytes;
+        std::vector<std::uint8_t> input;
+        std::optional<memory::Budget::Reservation> charge;
+        if (meta.length) {
+            charge = memory::Budget::reserve(profile.budget, *meta.length + 128);
+            if (!charge) co_return std::nullopt;
+            input.resize(*meta.length);
+            std::size_t offset = 0;
+            while (offset < input.size()) {
+                auto size = co_await request.read(std::span(input).subspan(offset), until);
+                if (!size || !*size) co_return std::nullopt;
+                offset += *size;
+            }
+            std::array<std::uint8_t, 1> extra;
+            auto ended = co_await request.read(extra, until);
+            if (!ended || *ended) co_return std::nullopt;
+        } else {
+            std::array<std::uint8_t, 16384> chunk{};
+            for (;;) {
+                auto size = co_await request.read(chunk, until);
+                if (!size) co_return std::nullopt;
+                if (*size == 0) break;
+                if (*size > max_bytes - input.size()) co_return std::nullopt;
+                input.insert(input.end(), chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(*size));
+            }
+            if (input.empty()) co_return std::nullopt;
+            charge = memory::Budget::reserve(profile.budget, input.size() + 128);
+            if (!charge) co_return std::nullopt;
         }
-        std::array<std::uint8_t, 1> extra;
-        auto ended = co_await request.read(extra, until);
-        if (!ended || *ended) co_return std::nullopt;
         auto [split, created] = profile.find(meta.session);
         if (!split) co_return std::nullopt;
         auto& sides = split->sides;

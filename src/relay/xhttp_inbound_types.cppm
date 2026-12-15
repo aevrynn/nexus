@@ -250,7 +250,7 @@ namespace relay::vless_xhttp {
         head.reserve(140 + status.size() + padding.size());
         head += "HTTP/1.1 "; head += status;
         head += "\r\nX-Padding: "; head += padding;
-        if (stream) head += "\r\nTransfer-Encoding: chunked\r\nX-Accel-Buffering: no\r\nCache-Control: no-store";
+        if (stream) head += "\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nX-Accel-Buffering: no\r\nCache-Control: no-store";
         else head += "\r\nContent-Length: 0";
         if (close) head += "\r\nConnection: close";
         head += "\r\n\r\n";

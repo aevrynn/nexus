@@ -115,8 +115,36 @@ export namespace xhttp {
         return result;
     }
 
+    [[nodiscard]] inline auto authority_matches(std::string_view expected, std::string_view got) noexcept -> bool {
+        if (expected.empty()) return true;
+        auto strip_host = [](std::string_view v) noexcept -> std::string_view {
+            if (v.starts_with('[')) {
+                auto end = v.find(']');
+                if (end != v.npos) return v.substr(0, end + 1);
+                return v;
+            }
+            auto colon = v.rfind(':');
+            if (colon != v.npos && v.find(':') == colon) return v.substr(0, colon);
+            return v;
+        };
+        auto const a = strip_host(expected);
+        auto const b = strip_host(got);
+        if (a.size() != b.size()) return false;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            auto ca = static_cast<unsigned char>(a[i]);
+            auto cb = static_cast<unsigned char>(b[i]);
+            if (ca >= 'A' && ca <= 'Z') ca = static_cast<unsigned char>(ca - 'A' + 'a');
+            if (cb >= 'A' && cb <= 'Z') cb = static_cast<unsigned char>(cb - 'A' + 'a');
+            if (ca != cb) return false;
+        }
+        return true;
+    }
+
     [[nodiscard]] inline auto check_padding(Padding const& options,std::string_view target,
         std::span<Field const> fields) noexcept -> bool {
+        auto valid_pad_char = [](char c) noexcept {
+            return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+        };
         std::optional<std::string_view> value;
         if (options.placement==Placement::query) {
             auto parsed=query_padding(target);
@@ -128,13 +156,19 @@ export namespace xhttp {
                 if (value) return false;
                 value=data;
             }
-            if (value && options.placement==Placement::referer) {
-                auto parsed=query_padding(*value);
-                if (!parsed) return false;
-                value=*parsed;
+            if (options.placement==Placement::referer) {
+                if (value) {
+                    auto parsed=query_padding(*value);
+                    if (!parsed) return false;
+                    value=*parsed;
+                } else {
+                    auto parsed=query_padding(target);
+                    if (!parsed) return false;
+                    value=*parsed;
+                }
             }
         }
         return (value || !options.minimum) && (!value || (value->size()>=options.minimum &&
-            value->size()<=options.maximum && std::ranges::all_of(*value,[](char c){return c=='X';})));
+            value->size()<=options.maximum && std::ranges::all_of(*value,valid_pad_char)));
     }
 }

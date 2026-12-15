@@ -63,7 +63,7 @@ export namespace net::finalmask {
 
     struct UdpHeaderConfig {
         UdpHeaderKind kind = UdpHeaderKind::dtls;
-        std::string dns_domain{"www.bing.com"};
+        std::string dns_domain{"www.baidu.com"};
         auto operator==(UdpHeaderConfig const&) const -> bool = default;
     };
 

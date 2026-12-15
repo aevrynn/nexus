@@ -26,7 +26,7 @@ export namespace vless::detail {
         using ConnectionRef=std::conditional_t<Vision,Connection*,EmptyClientConnection>;
         using Stream=std::conditional_t<Vision,tls::detail::ApplicationStreamReader<Socket>,PlainStream>;
         enum class State { initial,upgrading,transport_ready,sending_header,awaiting_response,ready,failed } state_=State::initial;
-        std::array<std::uint8_t,2> response_{};
+        std::array<std::uint8_t,257> response_{};
         bool reading_=false,writing_=false;
         std::size_t received_=0;
         [[no_unique_address]] ConnectionRef connection_;
@@ -153,9 +153,13 @@ export namespace vless::detail {
         auto receive_response(tls::detail::ApplicationDeadline deadline={}) -> capy::task<std::expected<void,ClientError>> {
             if (state_!=State::awaiting_response || reading_) co_return std::unexpected(ClientError::state);
             reading_=true; OperationGuard guard{*this,reading_};
-            while (received_<response_.size()) {
+            auto target_len = [&]() noexcept -> std::size_t {
+                return received_ < 2 ? std::size_t{2} : std::size_t{2} + std::size_t{response_[1]};
+            };
+            while (received_ < target_len()) {
+                auto const want = target_len();
                 if constexpr (Vision) {
-                    auto result=co_await stream_.read_some(std::span(response_).subspan(received_),deadline);
+                    auto result=co_await stream_.read_some(std::span(response_).subspan(received_, want - received_),deadline);
                     if (!result || state_==State::failed) co_return fail(ClientError::tls);
                     if (result->kind==tls::detail::AsyncStreamReadKind::backpressure ||
                         (result->event && result->event->kind==tls::ApplicationEventKind::key_update_requested)) {
@@ -166,13 +170,13 @@ export namespace vless::detail {
                                           result->event->kind==tls::ApplicationEventKind::user_canceled))) co_return fail(ClientError::response);
                     if (result->kind==tls::detail::AsyncStreamReadKind::data) received_+=result->size;
                 } else {
-                    auto result=co_await stream_.read(std::span(response_).subspan(received_),deadline);
+                    auto result=co_await stream_.read(std::span(response_).subspan(received_, want - received_),deadline);
                     if (!result || state_==State::failed) co_return fail(ClientError::tls);
                     if (!*result) co_return fail(ClientError::response);
                     received_+=*result;
                 }
             }
-            if (parse_response(response_).status!=HeaderStatus::accepted) co_return fail(ClientError::response);
+            if (parse_response(std::span(response_).first(target_len())).status!=HeaderStatus::accepted) co_return fail(ClientError::response);
             state_=State::ready; guard.released=true; co_return std::expected<void,ClientError>{};
         }
     };

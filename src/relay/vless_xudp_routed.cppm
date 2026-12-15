@@ -110,7 +110,15 @@ namespace relay::vless_mux {
                         auto frame = decoder.frame();
                         if (!frame) { session.close(); break; }
                         if (frame->kind == xudp::Kind::end) {
-                            sessions.erase(frame->session);
+                            auto const ended_sid = frame->session;
+                            sessions.erase(ended_sid);
+                            std::vector<XudpAddrKey> stale;
+                            for (auto const& [k, v] : reply_routes) if (v == ended_sid) stale.push_back(k);
+                            for (auto const& k : stale) reply_routes.erase(k);
+                            if (has_session && latest_session == ended_sid) {
+                                if (sessions.empty()) has_session = false;
+                                else latest_session = sessions.begin()->first;
+                            }
                             (void)decoder.consume();
                             continue;
                         }

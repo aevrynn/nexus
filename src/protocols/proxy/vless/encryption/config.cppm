@@ -159,7 +159,7 @@ export namespace vless::encryption {
         out.padding = std::move(*pad);
 
         for (std::size_t i = key_start; i < parts.size(); ++i) {
-            auto decoded = encoding::decode_base64url(parts[i], false, 1184);
+            auto decoded = encoding::decode_base64url(parts[i], true, 1184);
             if (!decoded || (decoded->size() != 32 && decoded->size() != 1184))
                 return std::unexpected("invalid VLESS encryption public key segment");
             out.nfs_public_keys.push_back(std::move(*decoded));
@@ -209,7 +209,7 @@ export namespace vless::encryption {
         out.padding = std::move(*pad);
 
         for (std::size_t i = key_start; i < parts.size(); ++i) {
-            auto decoded = encoding::decode_base64url(parts[i], false, 64);
+            auto decoded = encoding::decode_base64url(parts[i], true, 64);
             if (!decoded || (decoded->size() != 32 && decoded->size() != 64)) {
                 if (decoded) crypto::cleanse(*decoded);
                 return std::unexpected("invalid VLESS decryption private key segment");

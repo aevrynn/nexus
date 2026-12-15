@@ -103,6 +103,20 @@ int main() {
         assert(step.status==v::ReceiveStatus::direct && step.written==size && step.consumed==batch->wire.size() && decoded==data);
         assert(sender.commit(true) && sender.status()==v::SendStatus::direct);
     }
+    // Cross-chunk >8 KiB inner TLS 1.3 ApplicationData record must stay Command::more until exact record end.
+    {
+        constexpr std::size_t kRecPayload = 10000;
+        std::vector<std::uint8_t> rec(5 + kRecPayload, 0x33);
+        rec[0] = 0x17; rec[1] = 3; rec[2] = 3;
+        rec[3] = static_cast<std::uint8_t>(kRecPayload >> 8);
+        rec[4] = static_cast<std::uint8_t>(kRecPayload & 0xffu);
+        v::TrafficFilter traffic; traffic.observe(server);
+        v::Sender sender(id);
+        auto part1 = sender.prepare(traffic, std::span(rec).first(6000), 0);
+        assert(part1 && part1->command == v::Command::more && sender.commit(true) && sender.status() == v::SendStatus::padding);
+        auto part2 = sender.prepare(traffic, std::span(rec).subspan(6000), 0);
+        assert(part2 && part2->command == v::Command::direct && sender.commit(true) && sender.status() == v::SendStatus::direct);
+    }
     {
         std::vector<std::uint8_t> data(8192,0x55); data[100]=0x17; data[101]=3; data[102]=3;
         v::TrafficFilter traffic; traffic.observe(server); v::Sender sender(id);

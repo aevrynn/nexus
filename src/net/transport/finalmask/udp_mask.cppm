@@ -26,7 +26,7 @@ export namespace net::finalmask {
             return r.from + static_cast<std::uint32_t>(random_u32() % span);
         }
         inline auto encode_dns_qname(std::string_view domain) -> std::vector<std::uint8_t> {
-            if (domain.empty()) domain = "www.bing.com";
+            if (domain.empty()) domain = "www.baidu.com";
             std::vector<std::uint8_t> out;
             out.reserve(domain.size() + 2u);
             std::size_t pos = 0;
@@ -196,23 +196,19 @@ export namespace net::finalmask {
     };
 
     class UdpNoiseGenerator {
+        struct PeerState {
+            corosio::endpoint peer{};
+            std::chrono::steady_clock::time_point last_reset{};
+            std::chrono::seconds next_reset_interval{0};
+        };
         UdpNoiseConfig cfg_;
         std::chrono::steady_clock::time_point last_reset_{};
         std::chrono::seconds next_reset_interval_{0};
         bool sent_initial_ = false;
-    public:
-        explicit UdpNoiseGenerator(UdpNoiseConfig cfg) : cfg_(std::move(cfg)) {}
+        std::vector<PeerState> peers_;
 
-        [[nodiscard]] auto should_emit(std::chrono::steady_clock::time_point now) noexcept -> bool {
-            if (cfg_.items.empty()) return false;
-            if (!sent_initial_) return true;
-            if (cfg_.reset_seconds.to == 0) return false;
-            return now >= last_reset_ + next_reset_interval_;
-        }
-
-        auto generate(std::chrono::steady_clock::time_point now) -> std::vector<std::vector<std::uint8_t>> {
+        auto make_packets() const -> std::vector<std::vector<std::uint8_t>> {
             std::vector<std::vector<std::uint8_t>> pkts;
-            if (!should_emit(now)) return pkts;
             pkts.reserve(cfg_.items.size());
             for (auto const& item : cfg_.items) {
                 if (!item.fixed.empty()) {
@@ -231,10 +227,41 @@ export namespace net::finalmask {
                     pkts.push_back(std::move(pkt));
                 }
             }
+            return pkts;
+        }
+    public:
+        explicit UdpNoiseGenerator(UdpNoiseConfig cfg) : cfg_(std::move(cfg)) {}
+
+        [[nodiscard]] auto should_emit(std::chrono::steady_clock::time_point now) noexcept -> bool {
+            if (cfg_.items.empty()) return false;
+            if (!sent_initial_) return true;
+            if (cfg_.reset_seconds.to == 0) return false;
+            return now >= last_reset_ + next_reset_interval_;
+        }
+
+        auto generate(std::chrono::steady_clock::time_point now) -> std::vector<std::vector<std::uint8_t>> {
+            if (!should_emit(now)) return {};
+            auto pkts = make_packets();
             sent_initial_ = true;
             last_reset_ = now;
             next_reset_interval_ = std::chrono::seconds(udp_detail::random_in_range(cfg_.reset_seconds));
             return pkts;
+        }
+
+        auto generate_for(corosio::endpoint const& peer, std::chrono::steady_clock::time_point now)
+            -> std::vector<std::vector<std::uint8_t>> {
+            if (cfg_.items.empty()) return {};
+            for (auto& st : peers_) {
+                if (st.peer == peer) {
+                    if (cfg_.reset_seconds.to == 0 || now < st.last_reset + st.next_reset_interval) return {};
+                    st.last_reset = now;
+                    st.next_reset_interval = std::chrono::seconds(udp_detail::random_in_range(cfg_.reset_seconds));
+                    return make_packets();
+                }
+            }
+            if (peers_.size() >= 1024) peers_.erase(peers_.begin());
+            peers_.push_back(PeerState{peer, now, std::chrono::seconds(udp_detail::random_in_range(cfg_.reset_seconds))});
+            return make_packets();
         }
     };
 
@@ -275,6 +302,26 @@ export namespace net::finalmask {
 
         [[nodiscard]] auto empty() const noexcept -> bool { return stages_.empty(); }
         [[nodiscard]] auto overhead_bytes() const noexcept -> std::size_t { return overhead_; }
+
+        auto collect_noise_packets_for(corosio::endpoint const& peer, std::chrono::steady_clock::time_point now)
+            -> std::vector<std::vector<std::uint8_t>> {
+            std::vector<std::vector<std::uint8_t>> result;
+            for (std::size_t idx = 0; idx < stages_.size(); ++idx) {
+                if (stages_[idx].kind != UdpMaskKind::noise || !stages_[idx].noise) continue;
+                auto raw_pkts = stages_[idx].noise->generate_for(peer, now);
+                for (auto& pkt : raw_pkts) {
+                    std::vector<std::uint8_t> cur = std::move(pkt);
+                    std::vector<std::uint8_t> next;
+                    bool ok = true;
+                    for (std::size_t j = idx + 1; j < stages_.size(); ++j) {
+                        if (!encode_stage(stages_[j], cur, next)) { ok = false; break; }
+                        cur.swap(next);
+                    }
+                    if (ok && !cur.empty()) result.push_back(std::move(cur));
+                }
+            }
+            return result;
+        }
 
         // Emits decoy noise packets (if due), wrapped through all outer stages above the noise stage!
         auto collect_noise_packets(std::chrono::steady_clock::time_point now) -> std::vector<std::vector<std::uint8_t>> {
@@ -356,11 +403,17 @@ export namespace net::finalmask {
     // Zero-allocation orthogonal adapter wrapping any net::DatagramDriver Port with a UdpMaskPipeline.
     template<class Port>
     class FinalMaskDatagramPort {
+        struct QueuedPacket {
+            corosio::endpoint peer{};
+            std::vector<std::uint8_t> data;
+            std::uint64_t token = 0;
+            bool mtu_probe = false;
+            bool mtu_recoverable = false;
+        };
         Port& port_;
         UdpMaskPipeline& pipeline_;
         std::vector<std::uint8_t> scratch_;
-        std::deque<std::vector<std::uint8_t>> pending_noise_;
-        corosio::endpoint last_peer_{};
+        std::deque<QueuedPacket> pending_out_;
         static constexpr std::uint64_t kNoiseToken = ~std::uint64_t{0};
 
     public:
@@ -393,26 +446,36 @@ export namespace net::finalmask {
 
         auto output(std::span<std::uint8_t> buf, net::DatagramClock::time_point now)
             -> std::expected<std::optional<net::DatagramOutput>, Failure> {
-            if (!pending_noise_.empty()) {
-                auto const& pkt = pending_noise_.front();
-                if (pkt.size() <= buf.size()) {
-                    std::copy(pkt.begin(), pkt.end(), buf.begin());
-                    auto const sz = pkt.size();
-                    pending_noise_.pop_front();
-                    return net::DatagramOutput{last_peer_, sz, kNoiseToken};
+            while (!pending_out_.empty()) {
+                auto q = std::move(pending_out_.front());
+                pending_out_.pop_front();
+                if (q.data.size() <= buf.size()) {
+                    std::copy(q.data.begin(), q.data.end(), buf.begin());
+                    return net::DatagramOutput{q.peer, q.data.size(), q.token, q.mtu_probe, q.mtu_recoverable};
                 }
-                pending_noise_.pop_front();
             }
             auto const overhead = pipeline_.overhead_bytes();
             if (buf.size() <= overhead) return std::optional<net::DatagramOutput>{};
             auto inner = port_.output(buf.first(buf.size() - overhead), now);
             if (!inner || !*inner) return inner;
-            last_peer_ = (*inner)->peer;
-            auto noise = pipeline_.collect_noise_packets(now);
-            for (auto& n : noise) pending_noise_.push_back(std::move(n));
-            if (pipeline_.empty()) return inner;
-            if (!pipeline_.encode(buf.first((*inner)->size), scratch_) || scratch_.size() > buf.size())
-                return std::optional<net::DatagramOutput>{};
+            auto const peer = (*inner)->peer;
+            auto noise = pipeline_.collect_noise_packets_for(peer, now);
+            if (!pipeline_.empty()) {
+                if (!pipeline_.encode(buf.first((*inner)->size), scratch_) || scratch_.size() > buf.size())
+                    return std::optional<net::DatagramOutput>{};
+            } else {
+                scratch_.assign(buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>((*inner)->size));
+            }
+            if (!noise.empty()) {
+                for (auto& n : noise) pending_out_.push_back(QueuedPacket{peer, std::move(n), kNoiseToken, false, false});
+                pending_out_.push_back(QueuedPacket{peer, scratch_, (*inner)->token, (*inner)->mtu_probe, (*inner)->mtu_recoverable});
+                auto first = std::move(pending_out_.front());
+                pending_out_.pop_front();
+                if (first.data.size() <= buf.size()) {
+                    std::copy(first.data.begin(), first.data.end(), buf.begin());
+                    return net::DatagramOutput{first.peer, first.data.size(), first.token, first.mtu_probe, first.mtu_recoverable};
+                }
+            }
             std::copy(scratch_.begin(), scratch_.end(), buf.begin());
             (*inner)->size = scratch_.size();
             return inner;

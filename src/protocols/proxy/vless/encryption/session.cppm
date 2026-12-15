@@ -137,11 +137,12 @@ export namespace vless::encryption {
 
         mutable std::mutex mutex_;
         containers::FlatHashMap<std::array<std::uint8_t, 16>, std::unique_ptr<SessionEntry>, TicketHash> sessions_;
+        std::deque<std::array<std::uint8_t, 16>> ticket_fifo_;
         static constexpr std::size_t kMaxSessions = 4096;
-        static constexpr std::size_t kMaxSeenNfsPerSession = 512;
 
         auto prune_locked(Clock::time_point now) -> void {
             containers::erase_if(sessions_, [now](auto const& kv) { return now >= kv.second->expires_at; });
+            while (!ticket_fifo_.empty() && !sessions_.contains(ticket_fifo_.front())) ticket_fifo_.pop_front();
         }
 
         ServerContext() = default;
@@ -210,11 +211,13 @@ export namespace vless::encryption {
                 auto ttl = std::chrono::seconds(std::max(seconds_from_, seconds_to_) + 120);
                 std::lock_guard lock(mutex_);
                 prune_locked(now);
+                while (sessions_.size() >= kMaxSessions && !ticket_fifo_.empty()) {
+                    sessions_.erase(ticket_fifo_.front()); ticket_fifo_.pop_front();
+                }
                 if (sessions_.size() >= kMaxSessions) sessions_.erase(sessions_.begin());
                 auto entry = std::make_unique<SessionEntry>();
-                std::ranges::copy(pfs_key, entry->pfs_key.begin());
-                entry->expires_at = now + ttl;
-                sessions_.insert_or_assign(ticket, std::move(entry));
+                std::ranges::copy(pfs_key, entry->pfs_key.begin()); entry->expires_at = now + ttl;
+                sessions_.insert_or_assign(ticket, std::move(entry)); ticket_fifo_.push_back(ticket);
             }
             return ticket;
         }
@@ -229,7 +232,6 @@ export namespace vless::encryption {
             auto it = sessions_.find(ticket);
             if (it == sessions_.end() || now >= it->second->expires_at) return TicketStatus::expired;
             if (it->second->seen_nfs.contains(nfs_key)) return TicketStatus::replay;
-            if (it->second->seen_nfs.size() >= kMaxSeenNfsPerSession) { sessions_.erase(it); return TicketStatus::expired; }
             it->second->seen_nfs.insert(nfs_key);
             out_pfs_key = it->second->pfs_key;
             return TicketStatus::ok;
@@ -373,6 +375,7 @@ export namespace vless::encryption {
             if (!read_aead_) {
                 std::array<std::uint8_t, 16> server_random{};
                 if (!co_await read_wire_exact(server_random, deadline)) {
+                    if (client_ctx_) client_ctx_->invalidate_ticket(united_key_);
                     failed_ = true;
                     co_return std::unexpected(Err::io);
                 }

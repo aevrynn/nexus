@@ -71,7 +71,7 @@ export namespace vless::detail {
         auto read(std::span<std::uint8_t> bytes,tls::detail::ApplicationDeadline deadline={}) -> capy::task<std::expected<std::size_t,TlsInboundError>> {
             if (failed_) co_return std::unexpected(TlsInboundError::io);
             if (reader_) {
-                auto result=co_await reader_->read(bytes);
+                auto result=co_await reader_->read(bytes,deadline);
                 if (!result || failed_) { cancel(); co_return std::unexpected(TlsInboundError::io); }
                 co_return *result;
             }
@@ -103,7 +103,7 @@ export namespace vless::detail {
         auto send(std::span<std::uint8_t const> bytes,tls::detail::ApplicationDeadline deadline={}) -> capy::task<bool> {
             if (failed_) co_return false;
             if (writer_) {
-                if (!co_await writer_->write(bytes) || failed_) { cancel(); co_return false; }
+                if (!co_await writer_->write(bytes,deadline) || failed_) { cancel(); co_return false; }
                 co_return true;
             }
             if (!plain_reader_) co_return false;
@@ -115,7 +115,7 @@ export namespace vless::detail {
         auto close_output(tls::detail::ApplicationDeadline deadline={}) -> capy::task<bool> {
             if (failed_) co_return false;
             if (writer_) {
-                if (!co_await writer_->close_output() || failed_) { cancel(); co_return false; }
+                if (!co_await writer_->close_output(deadline) || failed_) { cancel(); co_return false; }
                 co_return true;
             }
             if (!plain_reader_) co_return false;

@@ -44,7 +44,8 @@ namespace ssh_rekey_test {
         ssh::Writer pub_w, priv_w, root;
         pub_w.string("ssh-ed25519").string(pub);
         priv_w.u32(0x11223344u).u32(0x11223344u).string("ssh-ed25519").string(pub).string(sk64).string("tv");
-        while (priv_w.buf.size() % 8 != 0) priv_w.byte(static_cast<std::uint8_t>((priv_w.buf.size() % 8) + 1));
+        std::uint8_t pad = 1;
+        while (priv_w.buf.size() % 8 != 0) priv_w.byte(pad++);
         for (char c : std::string_view("openssh-key-v1\0", 15)) root.byte(static_cast<std::uint8_t>(c));
         root.string("none").string("none").string("").u32(1).string(pub_w.buf).string(priv_w.buf);
         auto pem = "-----BEGIN OPENSSH PRIVATE KEY-----\n" + b64_encode(root.buf) + "\n-----END OPENSSH PRIVATE KEY-----\n";

@@ -34,8 +34,9 @@ namespace config {
                 return error("vless encryption client rtt must be 1rtt or 0rtt");
         } else {
             auto ticket = parts[2];
-            if (ticket.size() < 2 || ticket.back() != 's')
-                return error("vless decryption ticket must end with 's'");
+            if (ticket.ends_with('s')) ticket.remove_suffix(1);
+            if (ticket.empty())
+                return error("vless decryption ticket seconds must not be empty");
         }
         std::size_t key_idx = 3;
         while (key_idx < parts.size() && parts[key_idx].size() < 20) ++key_idx;
@@ -149,7 +150,13 @@ namespace config {
                         };
                         for (auto const& item : field.children) {
                             auto value=scalar(item);
-                            if (item.name=="public-key" && !public_seen && value && decode(*value,reality.public_key,true)) public_seen=true;
+                            if (item.name=="public-key" && !public_seen && value) {
+                                if (decode(*value,reality.public_key,true)) public_seen=true;
+                                else if (auto b64=encoding::decode_base64url(*value,true,32); b64 && b64->size()==32) {
+                                    std::ranges::copy(*b64, reality.public_key.begin());
+                                    public_seen=true;
+                                } else return error("invalid vless reality public-key");
+                            }
                             else if (item.name=="short-id" && !short_seen && value && decode(*value,reality.short_id,false)) short_seen=true;
                             else if (item.name=="mldsa65-verify" && !mldsa_seen && value) {
                                 auto decoded=encoding::decode_base64url(*value,true,1952);
@@ -206,6 +213,8 @@ namespace config {
         if (!server_seen || !auth_seen || (!tls_seen && !result.xhttp && result.encryption.empty())) return error("vless requires server, authentication and tls or encryption");
         if (!result.encryption.empty() && (result.vision || result.grpc || result.xhttp))
             return error("VLESS encryption cannot be combined with vision, grpc or xhttp");
+        if (!result.encryption.empty() && !tls_seen && result.transport && result.transport->websocket)
+            return error("VLESS encryption over WebSocket requires tls (use HTTPUpgrade or raw TCP for zero-TLS)");
         if (result.xhttp && (result.vision || result.packetaddr || result.fixed_udp || result.detour ||
             fast_open.value_or(false) || result.fingerprint==TlsFingerprint::tls12 ||
             (result.xhttp->endpoint.version==xhttp::HttpVersion::http3 && (!tls_seen || result.reality))))

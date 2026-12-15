@@ -5,6 +5,7 @@ import utility;
 import capy;
 import corosio;
 import platform.os_socket;
+import platform.socket_options;
 
 export namespace tls {
     struct OutboundFragmentOptions {
@@ -66,6 +67,8 @@ export namespace tls {
         auto enable_tcp_nodelay(Socket& socket) noexcept -> void {
             if constexpr (requires(Socket& s) { s.set_option(corosio::socket_option::no_delay(true)); }) {
                 (void)socket.set_option(corosio::socket_option::no_delay(true));
+            } else if constexpr (requires(Socket& s) { s.native_handle(); }) {
+                platform::tune_tcp_low_latency(socket.native_handle());
             }
         }
 
@@ -97,19 +100,15 @@ export namespace tls {
         auto stagger_after_chunk(Socket& socket, std::chrono::milliseconds budget,
                                  std::chrono::steady_clock::time_point deadline) -> capy::task<void> {
             if (budget.count() <= 0) co_return;
-            if constexpr (requires(Socket& s) { s.context(); }) {
-                auto now = std::chrono::steady_clock::now();
-                auto stop_at = std::min(deadline, now + budget);
-                if (stop_at <= now) co_return;
-                while (now < stop_at) {
-                    if (tcp_acked_all(socket)) co_return;
-                    auto step = std::min(stop_at, now + std::chrono::milliseconds(2));
-                    auto [ec] = co_await corosio::delay(step);
-                    if (ec) co_return;
-                    now = std::chrono::steady_clock::now();
-                }
-            } else {
-                (void)socket; (void)deadline;
+            auto now = std::chrono::steady_clock::now();
+            auto stop_at = std::min(deadline, now + budget);
+            if (stop_at <= now) co_return;
+            while (now < stop_at) {
+                if (tcp_acked_all(socket)) co_return;
+                auto step = std::min(stop_at, now + std::chrono::milliseconds(2));
+                auto [ec] = co_await corosio::delay(step);
+                if (ec) co_return;
+                now = std::chrono::steady_clock::now();
             }
             co_return;
         }

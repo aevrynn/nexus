@@ -33,6 +33,7 @@ namespace relay::vless_xhttp {
             if (!random) return false;
             auto padding = xhttp::padding_bytes(profile.transport.padding, *random);
             std::array fields{h3_field(":status", status), h3_field("x-padding", padding),
+                h3_field("content-type", "text/event-stream"),
                 h3_field("x-accel-buffering", "no"), h3_field("cache-control", "no-store")};
             return channel_.respond(id_, std::span(fields).first(body ? fields.size() : 2), body);
         }

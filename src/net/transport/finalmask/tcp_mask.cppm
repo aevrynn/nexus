@@ -4,6 +4,7 @@ import std;
 import capy;
 import corosio;
 import crypto;
+import platform.socket_options;
 export import net.finalmask_config;
 
 export namespace net::finalmask {
@@ -186,6 +187,20 @@ export namespace net::finalmask {
             if (bytes.empty()) co_return true;
             ++write_count_;
 
+            if (write_count_ == 1) {
+                if constexpr (requires { lower_.native_handle(); }) {
+                    platform::tune_tcp_low_latency(lower_.native_handle());
+                }
+            }
+            // Apply outermost active fragmenter if present.
+            TcpFragmentConfig const* frag = nullptr;
+            for (std::size_t i = entries_.size(); i-- > 0;) {
+                if (entries_[i].kind == TcpMaskKind::fragment) {
+                    frag = &entries_[i].fragment;
+                    break;
+                }
+            }
+
             // Compose prefixes from outermost (N-1) down to innermost (0) before first payload.
             std::vector<std::uint8_t> combined;
             std::span<std::uint8_t const> payload = bytes;
@@ -196,26 +211,22 @@ export namespace net::finalmask {
                     if (e.kind == TcpMaskKind::header) prefix_total += e.header.send_prefix.size();
                 }
                 if (prefix_total > 0) {
-                    combined.reserve(prefix_total + bytes.size());
+                    combined.reserve(prefix_total + (frag && frag->tls_hello_only ? 0u : bytes.size()));
                     for (std::size_t i = entries_.size(); i-- > 0;) {
                         if (entries_[i].kind == TcpMaskKind::header && !entries_[i].header.send_prefix.empty()) {
                             auto const& p = entries_[i].header.send_prefix;
                             combined.insert(combined.end(), p.begin(), p.end());
                         }
                     }
-                    combined.insert(combined.end(), bytes.begin(), bytes.end());
-                    payload = combined;
+                    if (frag && frag->tls_hello_only) {
+                        if (!co_await lower_write_all(combined)) co_return false;
+                    } else {
+                        combined.insert(combined.end(), bytes.begin(), bytes.end());
+                        payload = combined;
+                    }
                 }
             }
 
-            // Apply outermost active fragmenter if present.
-            TcpFragmentConfig const* frag = nullptr;
-            for (std::size_t i = entries_.size(); i-- > 0;) {
-                if (entries_[i].kind == TcpMaskKind::fragment) {
-                    frag = &entries_[i].fragment;
-                    break;
-                }
-            }
             if (frag) co_return co_await send_fragmented(payload, *frag, write_count_);
             co_return co_await lower_write_all(payload);
         }

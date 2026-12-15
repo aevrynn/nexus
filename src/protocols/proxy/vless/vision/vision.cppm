@@ -95,6 +95,7 @@ export namespace vision {
         UserId user_;
         bool first_=true;
         SendStatus state_=SendStatus::padding, next_=SendStatus::padding;
+        std::size_t pending_app_record_remaining_=0, next_app_record_remaining_=0;
     public:
         explicit Sender(UserId user) noexcept : user_(user) {}
         [[nodiscard]] auto random_bound(TrafficFilter const&,std::size_t size,bool initial=false) const noexcept -> std::size_t;

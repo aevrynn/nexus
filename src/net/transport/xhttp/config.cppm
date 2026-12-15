@@ -24,7 +24,7 @@ export namespace xhttp {
     };
 
     struct Limits {
-        std::size_t post_bytes=1024*1024,buffer_bytes=8*1024*1024;
+        std::size_t post_bytes=1000000,buffer_bytes=8*1024*1024;
         std::uint16_t buffered_posts=30,sessions=64;
         std::chrono::milliseconds post_interval{30},pair_timeout{30000};
         [[nodiscard]] auto valid() const noexcept -> bool {

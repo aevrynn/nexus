@@ -11,13 +11,37 @@ namespace vision {
         }
         return true;
     }
-    auto starts_oversized_application_record(std::span<std::uint8_t const> bytes) noexcept -> bool {
-        if (bytes.size() < 6 || bytes[0] != 0x17 || bytes[1] != 3 || bytes[2] != 3) return false;
-        auto length = (std::size_t{bytes[3]} << 8) | bytes[4];
-        return length > 8171 && 5 + length > bytes.size();
-    }
-    auto ready_for_direct_switch(std::span<std::uint8_t const> bytes) noexcept -> bool {
-        return complete_application_records(bytes) || starts_oversized_application_record(bytes);
+    namespace {
+        auto scan_application_records(std::span<std::uint8_t const> bytes, std::size_t pending_rem,
+                                      std::size_t& out_next_rem) noexcept -> bool {
+            std::size_t pos = 0;
+            if (pending_rem > 0) {
+                if (bytes.size() < pending_rem) {
+                    out_next_rem = pending_rem - bytes.size();
+                    return false;
+                }
+                pos = pending_rem;
+            }
+            while (pos < bytes.size()) {
+                if (bytes.size() - pos < 5 || bytes[pos] != 0x17 || bytes[pos + 1] != 3 || bytes[pos + 2] != 3) {
+                    out_next_rem = 0;
+                    return false;
+                }
+                auto const length = (std::size_t{bytes[pos + 3]} << 8) | bytes[pos + 4];
+                if (!length || length > 16640) {
+                    out_next_rem = 0;
+                    return false;
+                }
+                auto const total = 5u + length;
+                if (total > bytes.size() - pos) {
+                    out_next_rem = total - (bytes.size() - pos);
+                    return false;
+                }
+                pos += total;
+            }
+            out_next_rem = 0;
+            return true;
+        }
     }
     auto TrafficFilter::observe(std::span<std::uint8_t const> bytes) noexcept -> void {
         if (remaining_<=0) return;
@@ -55,7 +79,8 @@ namespace vision {
         if (split<21 || split>8171) split=4096;
         LargePlan plan{split,{0,0}};
         if (state_!=SendStatus::padding) return plan;
-        auto switching=filter.is_tls() && bytes.size()>=6 && ready_for_direct_switch(bytes);
+        std::size_t ignored_rem=0;
+        auto switching=filter.is_tls() && bytes.size()>=6 && scan_application_records(bytes, pending_app_record_remaining_, ignored_rem);
         auto ending=!switching && !filter.tls12_or_later() && filter.remaining()<=1;
         plan.random_bounds[0]=filter.is_tls() && split<900 ? 500 : 256;
         auto second=bytes.subspan(split);
@@ -71,7 +96,9 @@ namespace vision {
         if (state_!=SendStatus::padding) {
             SendBlock result; result.wire.assign(bytes.begin(),bytes.end()); next_=state_; state_=SendStatus::pending; return result;
         }
-        auto switching=filter.is_tls() && ready_for_direct_switch(bytes);
+        std::size_t next_rem=0;
+        auto switching=filter.is_tls() && scan_application_records(bytes, pending_app_record_remaining_, next_rem);
+        next_app_record_remaining_=switching ? 0 : next_rem;
         auto ending=!switching && !filter.tls12_or_later() && filter.remaining()<=1;
         auto first_command=ending ? Command::end : Command::more;
         auto final_command=switching ? (filter.direct_eligible() ? Command::direct : Command::end) : first_command;
@@ -106,7 +133,12 @@ namespace vision {
         auto padding=long_padding ? random_value+900-bytes.size() : random_value;
         padding=std::min(padding,std::size_t{8171}-bytes.size());
         Command command=Command::more; next_=SendStatus::padding;
-        if (!initial && filter.is_tls() && bytes.size()>=6 && ready_for_direct_switch(bytes)) {
+        std::size_t next_rem=0;
+        auto const at_record_end=!initial && filter.is_tls() &&
+            (pending_app_record_remaining_>0 || bytes.size()>=6) &&
+            scan_application_records(bytes, pending_app_record_remaining_, next_rem);
+        next_app_record_remaining_=at_record_end ? 0 : next_rem;
+        if (at_record_end) {
             command=filter.direct_eligible() ? Command::direct : Command::end;
             next_=filter.direct_eligible() ? SendStatus::direct : SendStatus::plain;
         } else if (!initial && !filter.tls12_or_later() && filter.remaining()<=1) {
@@ -121,7 +153,7 @@ namespace vision {
     auto Sender::commit(bool written) noexcept -> bool {
         if (state_!=SendStatus::pending) return false;
         if (!written) { state_=SendStatus::failed; return true; }
-        first_=false; state_=next_; return true;
+        first_=false; state_=next_; pending_app_record_remaining_=next_app_record_remaining_; return true;
     }
     auto PrefixDetector::feed(std::span<std::uint8_t const> input) noexcept -> PrefixStep {
         PrefixStep result{0,status_};

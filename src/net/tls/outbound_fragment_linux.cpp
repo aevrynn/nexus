@@ -1,4 +1,5 @@
 module;
+#include <cstddef>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
@@ -17,6 +18,7 @@ namespace tls::detail {
         struct tcp_info info{};
         socklen_t len = sizeof(info);
         return ::getsockopt(fd, IPPROTO_TCP, TCP_INFO, &info, &len) == 0 &&
-            len >= sizeof(info) && info.tcpi_unacked == 0;
+            len >= offsetof(struct tcp_info, tcpi_unacked) + sizeof(info.tcpi_unacked) &&
+            info.tcpi_unacked == 0;
     }
 }

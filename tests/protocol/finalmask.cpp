@@ -206,9 +206,11 @@ auto main() -> int {
         if (!pipe->encode(payload, wire) || wire.size() != payload.size() + 30) return 9;
         if (wire[2] != 0x01 || wire[5] != 0x01 || wire[12] != 3 || wire[13] != 'w') return 10;
         if (!pipe->decode(wire, decoded) || decoded != payload) return 11;
+        // Default DNS header domain aligns with Xray-core ("www.baidu.com" => 12 + 15 + 4 = 31B).
+        fm::UdpMaskEntry dns_def{fm::UdpMaskKind::header, {fm::UdpHeaderKind::dns, {}}, {}, {}};
+        auto def_pipe = fm::UdpMaskPipeline::create(std::span(&dns_def, 1));
+        if (!def_pipe || def_pipe->overhead_bytes() != 31) return 11;
     }
-
-    // 2. Verify stacked UDP chain: [salamander (inner), dtls (mid), wireguard (outer)] + noise.
     {
         fm::UdpNoiseConfig noise_cfg;
         noise_cfg.items.push_back({.fixed = {0xaa, 0xbb, 0xcc, 0xdd}});
@@ -233,22 +235,23 @@ auto main() -> int {
         if (!pipe->decode(wire1, dec1) || dec1 != payload) return 16;
         if (!pipe->decode(wire2, dec2) || dec2 != payload) return 17;
 
-        // Verify FinalMaskDatagramPort<MockPort> round-trip + noise packet emission.
+        // Verify FinalMaskDatagramPort<MockPort> round-trip + noise-BEFORE-packet emission (Xray-core parity).
         MockPort mock;
         mock.to_send = payload;
         mock.has_outbound = true;
         fm::FinalMaskDatagramPort<MockPort> port(mock, *pipe);
         std::array<std::uint8_t, 512> buf{};
         auto now = net::DatagramClock::now();
-        auto sent = port.output(buf, now);
-        if (!sent || !*sent || (*sent)->size != payload.size() + 25 || (*sent)->token != 42) return 18;
-        if (!port.transmitted((*sent)->token, now) || mock.tx_acked != 42) return 19;
-        if (!port.receive(mock.peer, std::span(buf).first((*sent)->size), now) || mock.last_received != payload) return 20;
-        // Next two sends should emit the 2 queued noise packets wrapped in outer DTLS + WireGuard!
+        // First two sends must emit the 2 noise packets BEFORE the real packet, wrapped in outer DTLS + WireGuard!
         auto n1 = port.output(buf, now);
         auto n2 = port.output(buf, now);
-        if (!n1 || !*n1 || (*n1)->size != 4 + 13 + 4 || buf[0] != 0x04) return 21;
-        if (!n2 || !*n2 || (*n2)->size < 16 + 13 + 4 || (*n2)->size > 24 + 13 + 4) return 22;
+        if (!n1 || !*n1 || (*n1)->size != 4 + 13 + 4 || buf[0] != 0x04) return 18;
+        if (!n2 || !*n2 || (*n2)->size < 16 + 13 + 4 || (*n2)->size > 24 + 13 + 4) return 19;
+        // Third send emits the real encoded packet with original token 42.
+        auto sent = port.output(buf, now);
+        if (!sent || !*sent || (*sent)->size != payload.size() + 25 || (*sent)->token != 42) return 20;
+        if (!port.transmitted((*sent)->token, now) || mock.tx_acked != 42) return 21;
+        if (!port.receive(mock.peer, std::span(buf).first((*sent)->size), now) || mock.last_received != payload) return 22;
         // Short salamander PSK must fail cleanly.
         fm::UdpMaskEntry bad_sal{fm::UdpMaskKind::salamander, {}, {"abc", {}}, {}};
         if (fm::UdpMaskPipeline::create(std::span(&bad_sal, 1))) return 23;

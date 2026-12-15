@@ -226,7 +226,7 @@ export namespace vless::detail {
                 if (!shape) return std::unexpected("invalid TLS fingerprint configuration");
                 if (reality) {
                     if (verification_time<0 || static_cast<std::uint64_t>(verification_time)>std::numeric_limits<std::uint32_t>::max()) return std::unexpected("invalid Reality time");
-                    reality::Identity identity{{1,8,24},static_cast<std::uint32_t>(verification_time),reality->short_id};
+                    reality::Identity identity{{26,11,9},static_cast<std::uint32_t>(verification_time),reality->short_id};
                     reality::FallbackWebPkiConfig fb{};
                     if (reality_status) {
                         *reality_status = std::make_shared<reality::ClientVerifyStatus>();
@@ -254,7 +254,7 @@ export namespace vless::detail {
             if (!hello) return std::unexpected("invalid TLS server name or ClientHello");
             if (reality) {
                 if (verification_time<0 || static_cast<std::uint64_t>(verification_time)>std::numeric_limits<std::uint32_t>::max()) return std::unexpected("invalid Reality time");
-                reality::Identity identity{{1,8,24},static_cast<std::uint32_t>(verification_time),reality->short_id};
+                reality::Identity identity{{26,11,9},static_cast<std::uint32_t>(verification_time),reality->short_id};
                 reality::FallbackWebPkiConfig fb{};
                 if (reality_status) {
                     *reality_status = std::make_shared<reality::ClientVerifyStatus>();

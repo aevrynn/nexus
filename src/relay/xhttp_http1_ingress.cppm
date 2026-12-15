@@ -24,7 +24,7 @@ namespace relay::vless_xhttp {
             auto metadata = xhttp::metadata(request->target, endpoint.path);
             auto kind = metadata ? xhttp::classify(request->method, *metadata, profile.transport.mode, endpoint.version) : std::nullopt;
             bool download = kind == xhttp::RequestKind::download;
-            if (!kind || (!endpoint.authority.empty() && request->authority != endpoint.authority) ||
+            if (!kind || !xhttp::authority_matches(endpoint.authority, request->authority) ||
                 !xhttp::check_padding(profile.transport.padding, request->target, request->fields) ||
                 (download ? request->content_length != 0 || input.size() != request->consumed :
                     !request->content_length || request->content_length > profile.transport.limits.post_bytes)) {

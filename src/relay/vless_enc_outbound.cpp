@@ -42,12 +42,21 @@ namespace relay {
         struct EncLower {
             net::SocketByteStream<Socket>* raw = nullptr;
             websocket::VlessByteStream<Socket>* tls = nullptr;
+            std::vector<std::uint8_t> unread;
+            std::size_t unread_off = 0;
             auto cancel() noexcept -> void {
                 if (tls) tls->cancel();
                 else if (raw) raw->cancel();
             }
             auto read(std::span<std::uint8_t> out, tls::detail::ApplicationDeadline dl = {})
                 -> capy::task<std::expected<std::size_t, tls::detail::ByteStreamError>> {
+                if (unread_off < unread.size()) {
+                    auto const take = std::min(out.size(), unread.size() - unread_off);
+                    std::copy_n(unread.data() + unread_off, take, out.data());
+                    unread_off += take;
+                    if (unread_off == unread.size()) { unread.clear(); unread_off = 0; }
+                    co_return take;
+                }
                 if (tls) co_return co_await tls->read(out, dl);
                 if (!raw) co_return std::unexpected(tls::detail::ByteStreamError::state);
                 auto r = co_await raw->read(out, dl);
@@ -139,7 +148,15 @@ namespace relay {
                     enc_lower_ = {nullptr, tls_stream_.get()};
                 } else {
                     raw_stream_.emplace(socket_);
-                    enc_lower_ = {&*raw_stream_, nullptr};
+                    enc_lower_ = {&*raw_stream_, nullptr, {}, 0};
+                    if (profile_.transport) {
+                        if (profile_.transport->websocket()) co_return TunnelConnectResult::failed;
+                        auto up = co_await httpupgrade::connect(enc_lower_, *profile_.transport, deadline);
+                        if (stop_.stop_requested() || session_.closed) co_return TunnelConnectResult::failed;
+                        if (!up) co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::retryable;
+                        enc_lower_.unread = std::move(up->unread);
+                        enc_lower_.unread_off = 0;
+                    }
                 }
                 auto enc_ctx = profile_.encryption_context();
                 auto enc_res = co_await vless::encryption::client_handshake(enc_ctx, enc_lower_, deadline, &context_);
