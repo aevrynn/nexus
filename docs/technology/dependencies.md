@@ -41,7 +41,7 @@
 
 - **SQLite 3**（`3.55.0`，vendored 源码位于 `3rdparty/vendor/sqlite3/`，独立打包为 `desktop/sqlite3/`）：仅由桌面客户端 `nexus-desktop-bridge` 链接用于 Workspace v2 本地存储，独立内核 `nexus` 保持零数据库依赖。
 - **Slint C++ SDK**（`1.19.1`，recipe：`3rdparty/mcpp-index/pkgs/s/slint-cpp-sdk.lua`，锁定于 `desktop/mcpp.lock`）：仅导出纯 `extern "C"` Rust FFI，供 `nexus-desktop` GUI 构建。
-- **Web Dashboard**（`web/package.json`，经 `pnpm` 构建为预压缩静态资产并由 C++26 `#embed` 内置，零运行时 Node 依赖）：`@elelcode/lit-router`（`^2.1.7`，基于 Navigation API + URLPattern + View Transitions API）、`lit`（`^3.3.3`）、`typescript`（`^7.0.2`）、`vite`（`8.4.2`）。
+- **Web Dashboard**（`web/package.json`，经 `pnpm` 构建为预压缩静态资产并由 C++26 `#embed` 内置，零运行时 Node 依赖）：`@elelcode/lit-router`（`^2.1.7`，基于 Navigation API + URLPattern + View Transitions API）、`lit`（`^3.3.3`）、`typescript`（`^7.0.2`）、`vite`（`8.4.3`）。
 
 ## 依赖锁定与模块封装规范
 

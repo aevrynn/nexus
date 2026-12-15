@@ -7,7 +7,7 @@ lifecycle = "2.11.1"
 activityCompose = "1.13.0"
 composeBom = "2026.12.00"
 junit = "4.13.2"
-orgJson = "20260814"
+orgJson = "20261213"
 screenshotValidation = "0.0.1-alpha17"
 
 [libraries]
