@@ -76,7 +76,7 @@ class WorkspaceSyncCoordinator(
                     return@guardWorkspaceMutation coordinator.loadInitialState() to "导入内容为空"
                 }
                 val _ = runCatching {
-                    withContext(Dispatchers.IO) {
+                    coordinator.withWorkspaceLock {
                         coordinator.workspaceStore.importPortableJson(importedJson)
                     }
                 }.getOrElse { err ->
@@ -206,7 +206,7 @@ class WorkspaceSyncCoordinator(
                         return Triple(state, null, "远端为空")
                     }
                     val imported = runCatching {
-                        withContext(Dispatchers.IO) {
+                        coordinator.withWorkspaceLock {
                             WorkspaceJsonCodec.decode(decryptedJson)
                             WebDavSyncClient.createPrePullBackupJson(
                                 coordinator.workspaceStore.exportPortableJson(),

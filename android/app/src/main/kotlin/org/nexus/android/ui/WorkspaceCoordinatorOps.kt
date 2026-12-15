@@ -28,7 +28,7 @@ suspend fun WorkspaceCoordinator.saveGroup(
     isEdit: Boolean,
     running: Boolean,
 ): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
-    val savedGroup = withContext(Dispatchers.IO) {
+    val savedGroup = withWorkspaceLock {
         val doc = workspaceStore.loadOrInit()
         val exists = isEdit && doc.groups.any { it.id == group.id }
         val resolved = if (exists) {
@@ -65,7 +65,7 @@ suspend fun WorkspaceCoordinator.deleteGroup(
     if (groupId == WorkspaceDefaults.CANONICAL_PROXY_GROUP_ID) {
         return@guardWorkspaceMutation loadInitialState() to "默认组不可删除"
     }
-    withContext(Dispatchers.IO) {
+    withWorkspaceLock {
         val doc = workspaceStore.loadOrInit()
         val nextGroups = doc.groups.filterNot { it.id == groupId }.map { g ->
             g.copy(
@@ -90,7 +90,7 @@ suspend fun WorkspaceCoordinator.saveSubscription(
     fetchNow: Boolean,
     running: Boolean,
 ): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
-    val savedSub = withContext(Dispatchers.IO) {
+    val savedSub = withWorkspaceLock {
         val doc = workspaceStore.loadOrInit()
         val existing = doc.subscriptions.firstOrNull { it.id == sub.id }
         val resolved = if (existing != null) {
@@ -118,7 +118,7 @@ suspend fun WorkspaceCoordinator.deleteSubscription(
     subId: String,
     running: Boolean,
 ): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
-    withContext(Dispatchers.IO) {
+    withWorkspaceLock {
         val doc = workspaceStore.loadOrInit()
         val nextSubs = doc.subscriptions.filterNot { it.id == subId }
         val nextOutbounds = doc.outbounds.filterNot { it.subscriptionId == subId }
@@ -184,9 +184,9 @@ suspend fun WorkspaceCoordinator.selectRoutingScheme(
     schemeId: String,
     running: Boolean,
 ): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
-    val schemeName = withContext(Dispatchers.IO) {
+    val schemeName = withWorkspaceLock {
         val doc = workspaceStore.loadOrInit()
-        val found = doc.routingSchemes.firstOrNull { it.id == schemeId } ?: return@withContext ""
+        val found = doc.routingSchemes.firstOrNull { it.id == schemeId } ?: return@withWorkspaceLock ""
         workspaceStore.save(doc.copy(activeRoutingSchemeId = found.id))
         telemetryStore.setOutboundMode("rule")
         found.name
@@ -206,7 +206,7 @@ suspend fun WorkspaceCoordinator.createRoutingScheme(
     running: Boolean,
 ): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
     val cleanName = name.trim().ifBlank { "新方案" }
-    withContext(Dispatchers.IO) {
+    withWorkspaceLock {
         val doc = workspaceStore.loadOrInit()
         val newId = WorkspaceStore.makeUniqueId(WorkspaceStore.newSchemeId("rs"), doc.routingSchemes.map { it.id }.toSet())
         val created = RoutingSchemeItem(
@@ -234,9 +234,9 @@ suspend fun WorkspaceCoordinator.duplicateRoutingScheme(
     schemeId: String,
     running: Boolean,
 ): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
-    val copyName = withContext(Dispatchers.IO) {
+    val copyName = withWorkspaceLock {
         val doc = workspaceStore.loadOrInit()
-        val src = doc.routingSchemes.firstOrNull { it.id == schemeId } ?: return@withContext ""
+        val src = doc.routingSchemes.firstOrNull { it.id == schemeId } ?: return@withWorkspaceLock ""
         val newId = WorkspaceStore.makeUniqueId(WorkspaceStore.newSchemeId("rs"), doc.routingSchemes.map { it.id }.toSet())
         val dup = src.copy(id = newId, name = "${src.name} 副本", sourceSubscriptionId = "")
         workspaceStore.save(doc.copy(routingSchemes = doc.routingSchemes + dup, activeRoutingSchemeId = dup.id))
@@ -252,9 +252,9 @@ suspend fun WorkspaceCoordinator.deleteRoutingScheme(
     schemeId: String,
     running: Boolean,
 ): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
-    val deleted = withContext(Dispatchers.IO) {
+    val deleted = withWorkspaceLock {
         val doc = workspaceStore.loadOrInit()
-        if (doc.routingSchemes.size <= 1) return@withContext false
+        if (doc.routingSchemes.size <= 1) return@withWorkspaceLock false
         val next = doc.routingSchemes.filterNot { it.id == schemeId }
         val nextActive = if (doc.activeRoutingSchemeId == schemeId) next.first().id else doc.activeRoutingSchemeId
         workspaceStore.save(doc.copy(routingSchemes = next, activeRoutingSchemeId = nextActive))
@@ -271,7 +271,7 @@ suspend fun WorkspaceCoordinator.updateRoutingScheme(
     defaultTarget: String,
     running: Boolean,
 ): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
-    withContext(Dispatchers.IO) {
+    withWorkspaceLock {
         val doc = workspaceStore.loadOrInit()
         val next = doc.routingSchemes.map { sc ->
             if (sc.id == schemeId) {
@@ -288,7 +288,7 @@ suspend fun WorkspaceCoordinator.updateRoutingScheme(
 }
 
 suspend fun WorkspaceCoordinator.addRoutingRule(rule: RoutingRuleItem, running: Boolean): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
-    withContext(Dispatchers.IO) {
+    withWorkspaceLock {
         val doc = workspaceStore.loadOrInit()
         val active = doc.activeRoutingScheme()
         val next = doc.routingSchemes.map { sc ->
@@ -301,7 +301,7 @@ suspend fun WorkspaceCoordinator.addRoutingRule(rule: RoutingRuleItem, running: 
 }
 
 suspend fun WorkspaceCoordinator.toggleRoutingRule(ruleId: String, enabled: Boolean, running: Boolean): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
-    withContext(Dispatchers.IO) {
+    withWorkspaceLock {
         val doc = workspaceStore.loadOrInit()
         val active = doc.activeRoutingScheme()
         val next = doc.routingSchemes.map { sc ->
@@ -316,7 +316,7 @@ suspend fun WorkspaceCoordinator.toggleRoutingRule(ruleId: String, enabled: Bool
 }
 
 suspend fun WorkspaceCoordinator.deleteRoutingRule(ruleId: String, running: Boolean): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
-    withContext(Dispatchers.IO) {
+    withWorkspaceLock {
         val doc = workspaceStore.loadOrInit()
         val active = doc.activeRoutingScheme()
         val next = doc.routingSchemes.map { sc ->
@@ -331,7 +331,7 @@ suspend fun WorkspaceCoordinator.deleteRoutingRule(ruleId: String, running: Bool
 suspend fun WorkspaceCoordinator.saveRuleSetAsset(asset: RuleSetAsset, running: Boolean): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
     val tag = asset.tag.trim()
     if (tag.isEmpty()) return@guardWorkspaceMutation loadInitialState() to "标签不能为空"
-    withContext(Dispatchers.IO) {
+    withWorkspaceLock {
         val doc = workspaceStore.loadOrInit()
         val filtered = doc.ruleSets.filterNot { it.tag == tag }
         workspaceStore.save(doc.copy(ruleSets = filtered + asset.copy(tag = tag)))
@@ -341,7 +341,7 @@ suspend fun WorkspaceCoordinator.saveRuleSetAsset(asset: RuleSetAsset, running: 
 }
 
 suspend fun WorkspaceCoordinator.deleteRuleSetAsset(tag: String, running: Boolean): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
-    withContext(Dispatchers.IO) {
+    withWorkspaceLock {
         val doc = workspaceStore.loadOrInit()
         workspaceStore.save(doc.copy(ruleSets = doc.ruleSets.filterNot { it.tag == tag }))
     }
@@ -410,7 +410,7 @@ suspend fun WorkspaceCoordinator.saveRawConfig(
 }
 
 suspend fun WorkspaceCoordinator.deleteRawConfig(rawId: String, running: Boolean): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
-    val wasActive = withContext(Dispatchers.IO) {
+    val wasActive = withWorkspaceLock {
         val doc = workspaceStore.loadOrInit()
         val active = doc.activeRawConfigId == rawId
         val nextMode = if (active) WorkspaceDocument.CONFIG_MODE_WORKSPACE else doc.activeConfigMode
@@ -422,16 +422,16 @@ suspend fun WorkspaceCoordinator.deleteRawConfig(rawId: String, running: Boolean
 }
 
 suspend fun WorkspaceCoordinator.activateRawConfig(rawId: String, running: Boolean): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
-    val prevMode = withContext(Dispatchers.IO) {
+    val prevMode = withWorkspaceLock {
         val doc = workspaceStore.loadOrInit()
-        if (doc.rawConfigs.none { it.id == rawId }) return@withContext null
+        if (doc.rawConfigs.none { it.id == rawId }) return@withWorkspaceLock null
         val prev = doc.activeConfigMode
         workspaceStore.save(doc.copy(activeConfigMode = WorkspaceDocument.rawConfigMode(rawId)))
         prev
     } ?: return@guardWorkspaceMutation loadInitialState() to "未找到配置"
     val compose = composeForLaunch()
     if (!compose.ok) {
-        withContext(Dispatchers.IO) {
+        withWorkspaceLock {
             val doc = workspaceStore.loadOrInit()
             workspaceStore.save(doc.copy(activeConfigMode = prevMode), bumpRevision = false)
         }
@@ -442,7 +442,7 @@ suspend fun WorkspaceCoordinator.activateRawConfig(rawId: String, running: Boole
 }
 
 suspend fun WorkspaceCoordinator.exitRawConfig(running: Boolean): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
-    withContext(Dispatchers.IO) {
+    withWorkspaceLock {
         val doc = workspaceStore.loadOrInit()
         workspaceStore.save(doc.copy(activeConfigMode = WorkspaceDocument.CONFIG_MODE_WORKSPACE))
     }

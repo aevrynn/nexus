@@ -59,7 +59,7 @@ internal suspend fun WorkspaceCoordinator.importOvpnConfigInternal(
             val reason = converted.errors.firstOrNull() ?: "格式无效"
             return@guardWorkspaceMutation loadInitialState() to ".ovpn 导入失败: $reason"
         }
-        val (lastItem, addedCount) = withContext(Dispatchers.IO) {
+        val (lastItem, addedCount) = withWorkspaceLock {
             val doc = workspaceStore.loadOrInit()
             val ids = doc.outbounds.map { it.id }.toMutableSet()
             val added = OvpnImportBridge.toWorkspaceOutbounds(

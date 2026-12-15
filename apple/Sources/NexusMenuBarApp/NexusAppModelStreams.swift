@@ -87,7 +87,6 @@ extension NexusAppModel {
     /// Updates 1Hz counters while mutating structural status fields strictly on `!=`
     /// so steady-state ticks never cascade invalidation into root/header views.
     func applyStatusSnapshot(_ snap: StatusSnapshot) {
-        statusSnapshot = snap
         let nextRunning = snap.state.lowercased() == "running"
         if isRunning != nextRunning { isRunning = nextRunning }
         if nextRunning {

@@ -319,6 +319,7 @@ public extension WorkspaceSecretVault {
             && normalizeList(incoming.alpn) == normalizeList(local.alpn)
             && trim(incoming.realityPublicKey) == trim(local.realityPublicKey)
             && trim(incoming.realityShortId) == trim(local.realityShortId)
+            && trim(incoming.realityMldsa65Verify) == trim(local.realityMldsa65Verify)
             && trim(incoming.echMode).lowercased() == trim(local.echMode).lowercased()
             && trim(incoming.echConfig) == trim(local.echConfig)
             && normalizeHost(incoming.echQueryServerName) == normalizeHost(local.echQueryServerName)

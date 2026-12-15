@@ -64,7 +64,6 @@ final class NexusAppModel {
     var storageErrorMessage: String?
     var isStorageBlocked: Bool { storageErrorMessage != nil }
     var actionErrorMessage: String?
-    var statusSnapshot = StatusSnapshot()
     var runtimeComponents = RuntimeComponentsSnapshot()
     var statusRestartRequired = false
     var statusRestartReasons: [String] = []
@@ -131,26 +130,26 @@ final class NexusAppModel {
     var composerBridge: WorkspaceComposerBridge
     let daemonController = PrivilegedDaemonController()
     var clientDatabase: NexusClientDatabase
-    var networkGeneration: UInt64 = 0
-    var lastSampleUp: UInt64 = 0
-    var lastSampleDown: UInt64 = 0
-    var lastSampleAt: Date?
-    var monitorTask: Task<Void, Never>?
-    var wsStreamTask: Task<Void, Never>?
-    var elevationSaveTask: Task<Void, Never>?
-    var themeSaveTask: Task<Void, Never>?
-    var languageSaveTask: Task<Void, Never>?
-    var elevationSaveGeneration: UInt64 = 0
-    var themeSaveGeneration: UInt64 = 0
-    var languageSaveGeneration: UInt64 = 0
+    @ObservationIgnored var networkGeneration: UInt64 = 0
+    @ObservationIgnored var lastSampleUp: UInt64 = 0
+    @ObservationIgnored var lastSampleDown: UInt64 = 0
+    @ObservationIgnored var lastSampleAt: Date?
+    @ObservationIgnored var monitorTask: Task<Void, Never>?
+    @ObservationIgnored var wsStreamTask: Task<Void, Never>?
+    @ObservationIgnored var elevationSaveTask: Task<Void, Never>?
+    @ObservationIgnored var themeSaveTask: Task<Void, Never>?
+    @ObservationIgnored var languageSaveTask: Task<Void, Never>?
+    @ObservationIgnored var elevationSaveGeneration: UInt64 = 0
+    @ObservationIgnored var themeSaveGeneration: UInt64 = 0
+    @ObservationIgnored var languageSaveGeneration: UInt64 = 0
     var isWebSocketActive = false
-    var liveStreamGeneration: UInt64 = 0
+    @ObservationIgnored var liveStreamGeneration: UInt64 = 0
     var outboundModeTransition = OptimisticTransition(initial: "rule")
-    var logLevelGeneration: UInt64 = 0
-    var groupSelectionGenerations: [String: UInt64] = [:]
-    var groupSelectionTasks: [String: Task<Void, Never>] = [:]
-    var rawSelectionReplayTask: Task<Void, Never>?
-    var rawSelectionReplayGeneration: UInt64 = 0
+    @ObservationIgnored var logLevelGeneration: UInt64 = 0
+    @ObservationIgnored var groupSelectionGenerations: [String: UInt64] = [:]
+    @ObservationIgnored var groupSelectionTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var rawSelectionReplayTask: Task<Void, Never>?
+    @ObservationIgnored var rawSelectionReplayGeneration: UInt64 = 0
     @ObservationIgnored var dnsQueryTask: Task<Void, Never>?
     @ObservationIgnored var dnsQueryGeneration: UInt64 = 0
     @ObservationIgnored var inspectConnectionTask: Task<Void, Never>?

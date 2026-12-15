@@ -231,7 +231,10 @@ public extension EmbeddedCoreHooks {
         } catch {
             return (-1, "", error.localizedDescription)
         }
-        defer { try? FileManager.default.removeItem(at: dir) }
+        defer {
+            wipeDirectoryFiles(dir)
+            try? FileManager.default.removeItem(at: dir)
+        }
         do {
             return try body(dir)
         } catch {
@@ -239,9 +242,42 @@ public extension EmbeddedCoreHooks {
         }
     }
 
+    private static func wipeDirectoryFiles(_ dir: URL) {
+        guard let items = try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsSubdirectoryDescendants]
+        ) else { return }
+        for url in items {
+            if let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+               values.isRegularFile == true,
+               let size = values.fileSize, size > 0,
+               let fh = try? FileHandle(forWritingTo: url) {
+                let zeros = Data(count: min(size, 65536))
+                var rem = size
+                while rem > 0 {
+                    let chunk = min(rem, zeros.count)
+                    try? fh.write(contentsOf: chunk == zeros.count ? zeros : Data(count: chunk))
+                    rem -= chunk
+                }
+                try? fh.synchronize()
+                try? fh.close()
+            }
+        }
+    }
+
+    private static func readHandleBounded(_ handle: FileHandle, maxBytes: Int) -> Data {
+        var out = Data()
+        while out.count < maxBytes {
+            let chunk = (try? handle.read(upToCount: min(65536, maxBytes - out.count))) ?? Data()
+            if chunk.isEmpty { break }
+            out.append(chunk)
+        }
+        return out
+    }
+
     private static func runCoreProcess(
         executablePath: String,
-        arguments: [String]
+        arguments: [String],
+        timeoutSeconds: Double = 30.0
     ) -> (code: Int32, stdout: String, stderr: String) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executablePath)
@@ -261,17 +297,25 @@ public extension EmbeddedCoreHooks {
         let errHandle = errPipe.fileHandleForReading
         let group = DispatchGroup()
         let queue = DispatchQueue.global(qos: .userInitiated)
+        let maxPipeBytes = 16 * 1024 * 1024
         group.enter()
         queue.async {
-            outBox.set(outHandle.readDataToEndOfFile())
+            outBox.set(readHandleBounded(outHandle, maxBytes: maxPipeBytes))
             group.leave()
         }
         group.enter()
         queue.async {
-            errBox.set(errHandle.readDataToEndOfFile())
+            errBox.set(readHandleBounded(errHandle, maxBytes: 1024 * 1024))
             group.leave()
         }
-        group.wait()
+        let deadline = DispatchTime.now() + timeoutSeconds
+        if group.wait(timeout: deadline) == .timedOut {
+            if process.isRunning { process.terminate() }
+            _ = group.wait(timeout: .now() + 2.0)
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            process.waitUntilExit()
+            return (-1, "", "Core helper process timed out")
+        }
         process.waitUntilExit()
         return (
             process.terminationStatus,

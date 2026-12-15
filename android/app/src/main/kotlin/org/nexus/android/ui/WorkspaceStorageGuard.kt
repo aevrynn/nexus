@@ -1,6 +1,9 @@
 package org.nexus.android.ui
 
 import android.database.sqlite.SQLiteException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.nexus.android.bridge.workspace.ClientDatabaseSchemaException
 import org.nexus.android.bridge.workspace.CorruptDatabaseSchemaException
 import org.nexus.android.bridge.workspace.UnsupportedDatabaseVersionException
@@ -40,6 +43,12 @@ internal fun WorkspaceCoordinator.recordStorageError(err: Throwable): String {
 internal fun WorkspaceCoordinator.blockedState(): WorkspaceUiState = WorkspaceUiState(
     storageError = storageBlockReason,
 )
+
+internal suspend fun <T> WorkspaceCoordinator.withWorkspaceLock(
+    block: () -> T,
+): T = withContext(Dispatchers.IO) {
+    workspaceMutex.withLock { block() }
+}
 
 internal suspend fun WorkspaceCoordinator.guardWorkspaceMutation(
     block: suspend () -> Pair<WorkspaceUiState, String>,

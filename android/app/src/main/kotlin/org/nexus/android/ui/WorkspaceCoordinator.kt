@@ -314,9 +314,9 @@ class WorkspaceCoordinator(
     }
 
     suspend fun toggleOutboundPin(outboundId: String): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
-        val nextPin = withContext(Dispatchers.IO) {
+        val nextPin = withWorkspaceLock {
             val doc = workspaceStore.loadOrInit()
-            val target = doc.outbounds.firstOrNull { it.id == outboundId } ?: return@withContext false
+            val target = doc.outbounds.firstOrNull { it.id == outboundId } ?: return@withWorkspaceLock false
             val pinned = !target.pinned
             db.setOutboundPinned(outboundId, pinned)
             pinned
@@ -330,7 +330,7 @@ class WorkspaceCoordinator(
         kind: SubscriptionKind = SubscriptionKind.NODE_LIST,
         running: Boolean,
     ): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
-        val sub = withContext(Dispatchers.IO) {
+        val sub = withWorkspaceLock {
             val doc = workspaceStore.loadOrInit()
             val id = WorkspaceStore.makeUniqueId(name.ifBlank { "sub" }, doc.subscriptions.map { it.id }.toSet())
             val created = SubscriptionItem(
