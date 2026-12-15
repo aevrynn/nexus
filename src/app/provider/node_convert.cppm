@@ -112,7 +112,11 @@ export namespace provider {
         n.tls.client_key_pem = p.client_key_pem;
         n.tls.fragment = p.tls_fragment;
         n.tls.record_fragment = p.tls_record_fragment;
-        if (p.protocol == ProxyProtocol::ssh) n.extra.ssh_host_key_sha256 = p.certificate_sha256;
+        if (p.protocol == ProxyProtocol::ssh) {
+            n.extra.ssh_host_key_sha256 = p.certificate_sha256;
+            n.extra.ssh_private_key_passphrase = p.ssh_private_key_passphrase;
+            n.extra.ssh_client_version = p.ssh_client_version;
+        }
         else n.tls.cert_sha256 = p.certificate_sha256;
         n.tls.reality_public_key = p.reality_public_key;
         n.tls.reality_short_id = p.reality_short_id;

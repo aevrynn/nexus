@@ -312,6 +312,7 @@ internal struct NodeEndpointDraft: Sendable, Equatable {
         extra.ocTokenSecret = maskVaultRef(extra.ocTokenSecret, key: "extra.oc_token_secret", into: &refs)
         extra.snellUserKey = maskVaultRef(extra.snellUserKey, key: "extra.snell_userkey", into: &refs)
         extra.hy2SalamanderPassword = maskVaultRef(extra.hy2SalamanderPassword, key: "extra.hy2_salamander_password", into: &refs)
+        extra.sshPrivateKeyPassphrase = maskVaultRef(extra.sshPrivateKeyPassphrase, key: "extra.ssh_private_key_passphrase", into: &refs)
         let fmType = extra.finalmaskType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if fmType == "salamander" || WorkspaceSecretVault.hasAnyKeychainScheme(extra.finalmaskParam) {
             extra.finalmaskParam = maskVaultRef(extra.finalmaskParam, key: "extra.finalmask_param", into: &refs)
@@ -330,6 +331,7 @@ internal struct NodeEndpointDraft: Sendable, Equatable {
         extra.ocTokenSecret = restoreVaulted(extra.ocTokenSecret, key: "extra.oc_token_secret")
         extra.snellUserKey = restoreVaulted(extra.snellUserKey, key: "extra.snell_userkey")
         extra.hy2SalamanderPassword = restoreVaulted(extra.hy2SalamanderPassword, key: "extra.hy2_salamander_password")
+        extra.sshPrivateKeyPassphrase = restoreVaulted(extra.sshPrivateKeyPassphrase, key: "extra.ssh_private_key_passphrase")
         if extra.finalmaskType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "salamander" {
             extra.finalmaskParam = restoreVaulted(extra.finalmaskParam, key: "extra.finalmask_param")
         }

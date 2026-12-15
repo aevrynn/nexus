@@ -29,7 +29,7 @@ export namespace desktop {
     };
 
     struct OutboundGroupSnapshot {
-        std::string tag, display_name, mode, active, selected_display_name;
+        std::string tag, display_name, mode, active, selected_display_name, active_udp, selected_udp_display_name;
         bool manual_override = false;
         std::vector<OutboundMemberSnapshot> members;
         [[nodiscard]] auto label() const noexcept -> std::string_view {
@@ -37,6 +37,9 @@ export namespace desktop {
         }
         [[nodiscard]] auto selected_label() const noexcept -> std::string_view {
             return selected_display_name.empty() ? std::string_view(active) : std::string_view(selected_display_name);
+        }
+        [[nodiscard]] auto selected_udp_label() const noexcept -> std::string_view {
+            return selected_udp_display_name.empty() ? std::string_view(active_udp) : std::string_view(selected_udp_display_name);
         }
     };
 

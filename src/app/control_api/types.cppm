@@ -74,6 +74,8 @@ export namespace control_api {
         std::vector<GroupMemberMetric> members;
         std::string display_name;
         std::string selected_display_name;
+        std::string selected_udp;
+        std::string selected_udp_display_name;
     };
 
     struct ConnectionMetric {

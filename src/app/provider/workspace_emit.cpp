@@ -206,7 +206,7 @@ namespace provider::ws_detail {
             auto pe = lower_ascii(n.packet_encoding);
             if (!is_vision && !is_xhttp && tr != "grpc" && (pe == "xudp" || pe == "packetaddr" || pe == "fixed"))
                 os << "    packet-encoding " << kdl_quote(pe) << '\n';
-            bool allow_reality = tr.empty() || (is_xhttp && !is_h3);
+            bool allow_reality = !is_h3;
             if (n.tls.enabled || (!is_xhttp && !has_enc) || !n.tls.reality_public_key.empty() || is_h3) {
                 if (auto ok = emit_tls(ctx, os, n, tag, allow_reality,
                         !is_vision && n.tls.reality_public_key.empty() && !is_xhttp, true, true, !is_h3); !ok)
@@ -333,11 +333,20 @@ namespace provider::ws_detail {
                 auto kf = ctx.write_hashed_secret("ssh-key", n.password);
                 if (!kf) return std::unexpected(kf.error());
                 os << "    private-key-file " << kdl_quote(*kf) << '\n';
+                if (!n.extra.ssh_private_key_passphrase.empty()) {
+                    auto ppf = ctx.write_hashed_secret("ssh-passphrase", n.extra.ssh_private_key_passphrase);
+                    if (!ppf) return std::unexpected(ppf.error());
+                    os << "    private-key-passphrase-file " << kdl_quote(*ppf) << '\n';
+                }
             } else {
                 auto pf = ctx.write_hashed_secret("ssh-pass", n.password);
                 if (!pf) return std::unexpected(pf.error());
                 os << "    password-file " << kdl_quote(*pf) << '\n';
             }
+            if (!n.extra.ssh_client_version.empty() && n.extra.ssh_client_version.starts_with("SSH-2.0-") &&
+                n.extra.ssh_client_version.size() <= 128 &&
+                std::ranges::all_of(n.extra.ssh_client_version, [](unsigned char c) { return c >= 0x20 && c <= 0x7e; }))
+                os << "    client-version " << kdl_quote(n.extra.ssh_client_version) << '\n';
             if (n.method == "chacha20-poly1305@openssh.com" || n.method == "aes256-gcm@openssh.com" ||
                 n.method == "aes128-gcm@openssh.com") os << "    cipher " << kdl_quote(n.method) << '\n';
         } else if (proto == "masque") {

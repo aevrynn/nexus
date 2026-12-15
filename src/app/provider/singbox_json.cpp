@@ -354,6 +354,8 @@ namespace provider::detail {
                 if (!pkp.empty() && !allow_external_files)
                     return std::unexpected("external ssh private_key_path is not allowed in untrusted subscription: " + p.tag);
                 p.path = !pkp.empty() ? std::move(pkp) : get_str(ob, "private_key");
+                p.ssh_private_key_passphrase = get_str(ob, "private_key_passphrase");
+                p.ssh_client_version = get_str(ob, "client_version");
                 if (auto ok = sb_append_pin_list(ob.get("host_key"), p.certificate_sha256, "host_key"); !ok) return std::unexpected(ok.error());
                 return p;
             } else if (type == "socks") {

@@ -123,7 +123,7 @@ namespace provider::detail {
             if (has_enc) os << "    encryption " << kdl_escape(p.vless_encryption) << '\n';
             if (p.tls_enabled || (!is_xhttp && !has_enc) || !p.reality_public_key.empty()) {
                 if (auto ok = emit_tls_block(os, p, write_secret, fallback_ca,
-                        p.transport.empty() || is_xhttp,
+                        true,
                         !is_vision && p.reality_public_key.empty() && !is_xhttp, true, true); !ok)
                     return std::unexpected(ok.error());
             } else if (!p.certificate_sha256.empty()) {
@@ -260,11 +260,20 @@ namespace provider::detail {
                 auto kf = write_secret(p.tag + "-sshkey", p.path);
                 if (!kf) return std::unexpected(kf.error());
                 os << "    private-key-file " << kdl_escape(*kf) << '\n';
+                if (!p.ssh_private_key_passphrase.empty()) {
+                    auto ppf = write_secret(p.tag + "-sshpass", p.ssh_private_key_passphrase);
+                    if (!ppf) return std::unexpected(ppf.error());
+                    os << "    private-key-passphrase-file " << kdl_escape(*ppf) << '\n';
+                }
             } else {
                 auto pf = write_secret(p.tag + "-pass", p.secret);
                 if (!pf) return std::unexpected(pf.error());
                 os << "    password-file " << kdl_escape(*pf) << '\n';
             }
+            if (!p.ssh_client_version.empty() && p.ssh_client_version.starts_with("SSH-2.0-") &&
+                p.ssh_client_version.size() <= 128 &&
+                std::ranges::all_of(p.ssh_client_version, [](unsigned char c) { return c >= 0x20 && c <= 0x7e; }))
+                os << "    client-version " << kdl_escape(p.ssh_client_version) << '\n';
             if (p.method == "chacha20-poly1305@openssh.com" || p.method == "aes256-gcm@openssh.com" ||
                 p.method == "aes128-gcm@openssh.com")
                 os << "    cipher " << kdl_escape(p.method) << '\n';

@@ -108,6 +108,8 @@ export struct EndpointDraft {
     reality-mldsa65-verify: string,
     finalmask-type: string,
     finalmask-param: string,
+    ssh-private-key-passphrase: string,
+    ssh-client-version: string,
 }
 
 export struct OutboundNodeDraft {
@@ -184,5 +186,6 @@ export struct PolicyGroupDraft {
     probe-url: string,
     probe-interval-ms: string,
     tolerance-ms: string,
+    probe-expected-status: string,
     interrupt-exist: bool,
 }

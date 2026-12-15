@@ -410,10 +410,13 @@ export namespace cli::run_detail {
             auto generation = network ? std::optional(network->generation) : std::nullopt;
             for (std::size_t idx = 0; idx < running->selectors.size(); ++idx) {
                 auto const& group = running->selectors[idx];
+                std::string const udp_sel = (!group.selected_udp.empty() && group.selected_udp != group.selected)
+                    ? group.selected_udp : std::string{};
                 control_api::GroupMetric gm{group.name, std::string(control_group_mode(group.mode)),
                     group.selected, health && health->override_member(idx).has_value(), {},
                     std::string(running->outbound_display_name(group.name)),
-                    std::string(running->outbound_display_name(group.selected))};
+                    std::string(running->outbound_display_name(group.selected)),
+                    udp_sel, udp_sel.empty() ? std::string{} : std::string(running->outbound_display_name(udp_sel))};
                 for (std::size_t m = 0; m < group.members.size(); ++m) {
                     auto obs = health ? health->observe(*running, idx, m, generation) :
                         OutboundGroupHealth::Observation{.state = "not-probed"};

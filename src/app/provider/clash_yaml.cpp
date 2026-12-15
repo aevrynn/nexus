@@ -193,6 +193,9 @@ namespace provider::detail {
                 if (auto ok = append_yaml_pins(item.get("host-key-sha256"), p.certificate_sha256, "host-key-sha256"); !ok)
                     return std::unexpected(ok.error());
                 if (auto* ci = item.get("cipher")) p.method = ci->as_str();
+                if (auto* pp = item.get("private-key-passphrase")) p.ssh_private_key_passphrase = pp->as_str();
+                if (item.get("private-key-passphrase-file") && !allow_external_files) return std::unexpected("external ssh passphrase path rejected: " + p.tag);
+                if (auto* cv = item.get("client-version")) p.ssh_client_version = cv->as_str();
                 return p;
             } else if (kind == "socks5") {
                 p.protocol = ProxyProtocol::socks5;

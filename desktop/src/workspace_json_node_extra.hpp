@@ -102,6 +102,8 @@ namespace desktop::ws_codec {
             {"snell_obfs_uri", e.snell_obfs_uri}, {"snell_userkey", e.snell_userkey},
             {"shadowtls_strict_tls13", e.shadowtls_strict_tls13},
             {"ssh_host_key_sha256", json_from_string_vec(e.ssh_host_key_sha256)},
+            {"ssh_private_key_passphrase", e.ssh_private_key_passphrase},
+            {"ssh_client_version", e.ssh_client_version},
             {"endpoint_system", e.endpoint_system},
             {"endpoint_interface_name", e.endpoint_interface_name},
             {"endpoint_on_demand", e.endpoint_on_demand},
@@ -173,6 +175,8 @@ namespace desktop::ws_codec {
         e.snell_userkey = json_get_string(o, "snell_userkey");
         e.shadowtls_strict_tls13 = json_get_bool(o, "shadowtls_strict_tls13", true);
         e.ssh_host_key_sha256 = json_get_string_vec(o, "ssh_host_key_sha256");
+        e.ssh_private_key_passphrase = json_get_string(o, "ssh_private_key_passphrase");
+        e.ssh_client_version = json_get_string(o, "ssh_client_version");
         e.endpoint_system = json_get_bool(o, "endpoint_system", false);
         e.endpoint_interface_name = json_get_string(o, "endpoint_interface_name");
         e.endpoint_on_demand = json_get_bool(o, "endpoint_on_demand", false);

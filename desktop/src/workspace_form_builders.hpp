@@ -15,7 +15,7 @@ namespace desktop_ui_helpers {
         int snell_ver = 4;
         std::string snell_mode = "default", snell_obfs = "none", snell_obfs_host, snell_userkey;
         bool shadowtls_strict_tls13 = true;
-        std::string naive_proto = "h2", ssh_host_sha;
+        std::string naive_proto = "h2", ssh_host_sha, ssh_private_key_passphrase, ssh_client_version;
         std::string wg_peer_pbk, wg_psk, wg_local_cidr, wg_reserved, wg_mtu = "1420";
         std::string masque_mode = "connect-udp", masque_path, masque_local_cidr;
         std::string masque_authority, masque_version = "3", masque_remote_public_key, masque_advertise_routes, masque_mtu;
@@ -314,6 +314,8 @@ namespace desktop_ui_helpers {
             n.extra.naive_protocol = std::string(trim_ascii_ws(d.naive_proto));
         } else if (proto == "ssh") {
             n.extra.ssh_host_key_sha256 = split_csv_trim(d.ssh_host_sha);
+            n.extra.ssh_private_key_passphrase = std::string(trim_ascii_ws(d.ssh_private_key_passphrase));
+            n.extra.ssh_client_version = std::string(trim_ascii_ws(d.ssh_client_version));
         }
         if (proto == "vless" || proto == "trojan" || proto == "anytls" || proto == "tuic") {
             if (auto fm = trim_ascii_ws(d.finalmask_type); !fm.empty() && fm != "none") { n.extra.finalmask_type = std::string(fm); n.extra.finalmask_param = std::string(trim_ascii_ws(d.finalmask_param)); }

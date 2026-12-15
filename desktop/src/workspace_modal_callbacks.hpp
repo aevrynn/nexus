@@ -49,6 +49,8 @@ namespace desktop_ui_helpers {
                 .snell_userkey = std::string(d.ep.snell_userkey),
                 .shadowtls_strict_tls13 = d.ep.shadowtls_strict_tls13,
                 .naive_proto = std::string(d.naive_proto), .ssh_host_sha = std::string(d.ssh_host_sha),
+                .ssh_private_key_passphrase = std::string(d.ep.ssh_private_key_passphrase),
+                .ssh_client_version = std::string(d.ep.ssh_client_version),
                 .wg_peer_pbk = std::string(d.wg_peer_pbk), .wg_psk = std::string(d.wg_psk),
                 .wg_local_cidr = std::string(d.wg_local_cidr), .wg_reserved = std::string(d.wg_reserved),
                 .wg_mtu = std::string(d.wg_mtu),

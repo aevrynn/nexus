@@ -59,7 +59,7 @@ internal val SS_METHODS = listOf(
 
 private val UTLS_FINGERPRINTS = listOf("" to "默认", "chrome" to "Chrome", "firefox" to "Firefox", "safari" to "Safari", "ios" to "iOS", "android" to "Android", "edge" to "Edge", "randomized" to "随机", "tls13-grease" to "TLS1.3 GREASE", "native" to "Native")
 private val PQ_KEMS = listOf("" to "默认曲线", "x25519-mlkem768" to "X25519-MLKEM768 (抗量子)", "x25519-mlkem768-only" to "MLKEM768 Only", "x25519" to "X25519")
-private val TRANSPORTS = listOf("" to "TCP", "ws" to "WebSocket", "grpc" to "gRPC", "httpupgrade" to "HTTPUpgrade", "xhttp" to "XHTTP")
+private val TRANSPORTS = listOf("" to "TCP", "websocket" to "WebSocket", "grpc" to "gRPC", "httpupgrade" to "HTTPUpgrade", "xhttp" to "XHTTP")
 private val MUX_PROTOS = listOf("h2mux", "smux-v2")
 
 /**
@@ -247,6 +247,10 @@ internal fun NodeProtocolFields(
             }
             if (proto == "ssh") {
                 OutlinedTextField(node.extra.sshHostKeySha256.joinToString(", "), { raw -> onChange(node.copy(extra = node.extra.copy(sshHostKeySha256 = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }))) }, label = { Text("Host Key SHA256 (逗号分隔)") }, shape = RoundedCornerShape(8.dp), singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(node.extra.sshPrivateKeyPassphrase, { onChange(node.copy(extra = node.extra.copy(sshPrivateKeyPassphrase = it))) }, label = { Text("私钥口令 (可选)") }, shape = RoundedCornerShape(8.dp), singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(node.extra.sshClientVersion, { onChange(node.copy(extra = node.extra.copy(sshClientVersion = it))) }, label = { Text("Client Version") }, placeholder = { Text("SSH-2.0-OpenSSH_9.6") }, shape = RoundedCornerShape(8.dp), singleLine = true, modifier = Modifier.weight(1f))
+                }
             }
         }
     }

@@ -165,6 +165,7 @@ public enum NexusDisplayCopy {
         case "extra.ts_auth_key": return "授权密钥"
         case "extra.oc_cookie": return "会话 Cookie"
         case "extra.oc_token_secret": return "动态口令密钥"
+        case "extra.ssh_private_key_passphrase": return "SSH 私钥口令"
         case "url": return "订阅链接"
         default:
             if key.hasPrefix("more_urls.") {

@@ -79,6 +79,7 @@ internal object WorkspaceJsonEncoder {
                 put("tolerance_ms", g.probe.toleranceMs)
                 put("concurrency", g.probe.concurrency)
                 put("idle_timeout_ms", g.probe.idleTimeoutMs)
+                if (g.probe.expectedStatus.isNotEmpty()) put("expected_status", g.probe.expectedStatus)
             },
         )
         put("interrupt_exist_connections", g.interruptExistConnections)
@@ -176,6 +177,8 @@ internal object WorkspaceJsonEncoder {
         put("snell_userkey", e.snellUserkey)
         put("shadowtls_strict_tls13", e.shadowtlsStrictTls13)
         put("ssh_host_key_sha256", toJsonStringArray(e.sshHostKeySha256))
+        if (e.sshPrivateKeyPassphrase.isNotEmpty()) put("ssh_private_key_passphrase", e.sshPrivateKeyPassphrase)
+        if (e.sshClientVersion.isNotEmpty()) put("ssh_client_version", e.sshClientVersion)
         put("endpoint_system", e.endpointSystem)
         put("endpoint_interface_name", e.endpointInterfaceName)
         put("endpoint_on_demand", e.endpointOnDemand)

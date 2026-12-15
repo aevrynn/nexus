@@ -81,6 +81,7 @@ export namespace provider {
         std::string snell_userkey;
         bool shadowtls_strict_tls13 = true;
         std::vector<std::string> ssh_host_key_sha256;
+        std::string ssh_private_key_passphrase, ssh_client_version;
         bool endpoint_system = false;
         std::string endpoint_interface_name;
         bool endpoint_on_demand = false;
@@ -155,6 +156,7 @@ export namespace provider {
         std::uint32_t tolerance_ms = 50;
         std::uint16_t concurrency = 8;
         std::uint32_t idle_timeout_ms = 1800000;
+        std::string expected_status;
         auto operator==(WorkspaceGroupProbe const&) const -> bool = default;
     };
 

@@ -37,6 +37,8 @@ extension WorkspaceNodeExtraConfig: Codable {
         self.snellObfsUri = try c.decodeIfPresent(String.self, forKey: .snellObfsUri) ?? ""
         self.snellUserKey = try c.decodeIfPresent(String.self, forKey: .snellUserKey) ?? ""
         self.sshHostKeySha256 = try c.decodeIfPresent([String].self, forKey: .sshHostKeySha256) ?? []
+        self.sshPrivateKeyPassphrase = try c.decodeIfPresent(String.self, forKey: .sshPrivateKeyPassphrase) ?? ""
+        self.sshClientVersion = try c.decodeIfPresent(String.self, forKey: .sshClientVersion) ?? ""
         self.shadowtlsStrictTls13 = try c.decodeIfPresent(Bool.self, forKey: .shadowtlsStrictTls13) ?? true
         self.endpointSystem = try c.decodeIfPresent(Bool.self, forKey: .endpointSystem) ?? false
         self.endpointInterfaceName = try c.decodeIfPresent(String.self, forKey: .endpointInterfaceName) ?? ""
@@ -110,6 +112,8 @@ extension WorkspaceNodeExtraConfig: Codable {
         if masqueMtu > 0 { try c.encode(masqueMtu, forKey: .masqueMtu) }
         if !naiveProtocol.isEmpty { try c.encode(naiveProtocol, forKey: .naiveProtocol) }
         if !sshHostKeySha256.isEmpty { try c.encode(sshHostKeySha256, forKey: .sshHostKeySha256) }
+        if !sshPrivateKeyPassphrase.isEmpty { try c.encode(sshPrivateKeyPassphrase, forKey: .sshPrivateKeyPassphrase) }
+        if !sshClientVersion.isEmpty { try c.encode(sshClientVersion, forKey: .sshClientVersion) }
         if snellVersion > 0 && snellVersion != 4 { try c.encode(snellVersion, forKey: .snellVersion) }
         if !snellMode.isEmpty { try c.encode(snellMode, forKey: .snellMode) }
         if !snellObfs.isEmpty { try c.encode(snellObfs, forKey: .snellObfs) }

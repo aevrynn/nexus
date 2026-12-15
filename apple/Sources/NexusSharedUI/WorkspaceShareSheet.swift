@@ -97,6 +97,7 @@ internal struct GroupEditorSheet: View {
     @State private var includeRegex: String = ""
     @State private var excludeRegex: String = ""
     @State private var staticMembers: [String] = []
+    @State private var probeExpectedStatus: String = ""
     @State private var showMemberPicker: Bool = false
     @Environment(\.nexusTheme) private var theme
 
@@ -143,6 +144,15 @@ internal struct GroupEditorSheet: View {
                                     }
                                 }
                                 .scrollIndicators(.hidden)
+                            }
+
+                            if mode != "selector" {
+                                TextField("探活期望状态码（可选，如 200-399 / 204）", text: $probeExpectedStatus)
+                                    .textFieldStyle(.plain)
+                                    .font(.caption.monospaced())
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 8)
+                                    .background(theme.cardSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                             }
                         }
 
@@ -230,6 +240,9 @@ internal struct GroupEditorSheet: View {
                             mode: mode,
                             staticMembers: staticMembers,
                             filters: filters,
+                            probe: WorkspaceGroupProbe(
+                                expectedStatus: probeExpectedStatus.trimmingCharacters(in: .whitespacesAndNewlines)
+                            ),
                             sortOrder: workspace.groups.count
                         )
                         onSave(grp)

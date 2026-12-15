@@ -142,6 +142,8 @@ namespace provider::ws_detail {
                 os << "    idle-timeout-ms " << idle << '\n';
                 if (mode == "url-test")
                     os << "    tolerance-ms " << std::clamp<std::uint32_t>(g.probe.tolerance_ms, 0, 10000) << '\n';
+                if (!g.probe.expected_status.empty())
+                    os << "    probe-expected-status " << kdl_quote(g.probe.expected_status) << '\n';
             }
         }
         if (g.interrupt_exist_connections) os << "    interrupt-exist-connections #true\n";

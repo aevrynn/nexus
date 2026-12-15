@@ -33,6 +33,8 @@ data class OutboundGroupSnapshot(
     val mode: String,
     val active: String,
     val selectedDisplayName: String = "",
+    val activeUdp: String = "",
+    val selectedUdpDisplayName: String = "",
     val manualOverride: Boolean,
     val members: List<OutboundMemberSnapshot>,
 ) {
@@ -40,6 +42,14 @@ data class OutboundGroupSnapshot(
     val activeLabel: String
         get() = selectedDisplayName.ifBlank {
             members.firstOrNull { it.name == active }?.label ?: active
+        }
+    val activeUdpLabel: String
+        get() = if (activeUdp.isBlank() || activeUdp == active) {
+            ""
+        } else {
+            selectedUdpDisplayName.ifBlank {
+                members.firstOrNull { it.name == activeUdp }?.label ?: activeUdp
+            }
         }
 }
 
@@ -186,6 +196,8 @@ object OutboundJsonParser {
                 val mode = obj.optString("mode")
                 val active = obj.optString("selected").ifEmpty { obj.optString("active") }
                 val selectedDisplayName = obj.optString("selected_display_name", "")
+                val activeUdp = obj.optString("selected_udp", "")
+                val selectedUdpDisplayName = obj.optString("selected_udp_display_name", "")
                 val manualOverride = obj.optBoolean("override", false)
                 val memArr = obj.optJSONArray("members")
                 val members = buildList {
@@ -218,6 +230,8 @@ object OutboundJsonParser {
                         mode = mode,
                         active = active,
                         selectedDisplayName = selectedDisplayName,
+                        activeUdp = activeUdp,
+                        selectedUdpDisplayName = selectedUdpDisplayName,
                         manualOverride = manualOverride,
                         members = members,
                     ),

@@ -136,6 +136,8 @@ public struct OutboundGroupSnapshot: Sendable, Equatable, Codable, Identifiable 
     public let mode: String
     public let active: String
     public let selectedDisplayName: String?
+    public let activeUdp: String?
+    public let selectedUdpDisplayName: String?
     public let manualOverride: Bool
     public let members: [OutboundMemberSnapshot]
 
@@ -153,12 +155,22 @@ public struct OutboundGroupSnapshot: Sendable, Equatable, Codable, Identifiable 
         return active
     }
 
+    public var activeUdpDisplayTitle: String? {
+        guard let udp = activeUdp, !udp.isEmpty, udp != active else { return nil }
+        let trimmed = selectedUdpDisplayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmed.isEmpty { return trimmed }
+        if let member = members.first(where: { $0.name == udp }) { return member.displayTitle }
+        return udp
+    }
+
     enum CodingKeys: String, CodingKey {
         case tag = "name"
         case displayName = "display_name"
         case mode
         case active = "selected"
         case selectedDisplayName = "selected_display_name"
+        case activeUdp = "selected_udp"
+        case selectedUdpDisplayName = "selected_udp_display_name"
         case manualOverride = "override"
         case members
     }
@@ -174,6 +186,8 @@ public struct OutboundGroupSnapshot: Sendable, Equatable, Codable, Identifiable 
         mode: String,
         active: String,
         selectedDisplayName: String? = nil,
+        activeUdp: String? = nil,
+        selectedUdpDisplayName: String? = nil,
         manualOverride: Bool = false,
         members: [OutboundMemberSnapshot] = []
     ) {
@@ -182,6 +196,8 @@ public struct OutboundGroupSnapshot: Sendable, Equatable, Codable, Identifiable 
         self.mode = mode
         self.active = active
         self.selectedDisplayName = selectedDisplayName
+        self.activeUdp = activeUdp
+        self.selectedUdpDisplayName = selectedUdpDisplayName
         self.manualOverride = manualOverride
         self.members = members
     }
@@ -193,6 +209,8 @@ public struct OutboundGroupSnapshot: Sendable, Equatable, Codable, Identifiable 
         self.mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? ""
         self.active = try c.decodeIfPresent(String.self, forKey: .active) ?? ""
         self.selectedDisplayName = try c.decodeIfPresent(String.self, forKey: .selectedDisplayName)
+        self.activeUdp = try c.decodeIfPresent(String.self, forKey: .activeUdp)
+        self.selectedUdpDisplayName = try c.decodeIfPresent(String.self, forKey: .selectedUdpDisplayName)
         self.manualOverride = try c.decodeIfPresent(Bool.self, forKey: .manualOverride) ?? false
         self.members = try c.decodeIfPresent([OutboundMemberSnapshot].self, forKey: .members) ?? []
     }

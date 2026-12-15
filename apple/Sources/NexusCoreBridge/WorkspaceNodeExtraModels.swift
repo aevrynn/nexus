@@ -34,6 +34,8 @@ public struct WorkspaceNodeExtraConfig: Sendable, Equatable {
     // Naive / SSH
     public var naiveProtocol: String
     public var sshHostKeySha256: [String]
+    public var sshPrivateKeyPassphrase: String
+    public var sshClientVersion: String
     // Snell v4 / v6
     public var snellVersion: Int
     public var snellMode: String
@@ -123,6 +125,8 @@ public struct WorkspaceNodeExtraConfig: Sendable, Equatable {
         case masqueMtu = "masque_mtu"
         case naiveProtocol = "naive_protocol"
         case sshHostKeySha256 = "ssh_host_key_sha256"
+        case sshPrivateKeyPassphrase = "ssh_private_key_passphrase"
+        case sshClientVersion = "ssh_client_version"
         case snellVersion = "snell_version"
         case snellMode = "snell_mode"
         case snellObfs = "snell_obfs"
@@ -207,6 +211,8 @@ public struct WorkspaceNodeExtraConfig: Sendable, Equatable {
         snellObfsUri: String = "",
         snellUserKey: String = "",
         sshHostKeySha256: [String] = [],
+        sshPrivateKeyPassphrase: String = "",
+        sshClientVersion: String = "",
         shadowtlsStrictTls13: Bool = true,
         endpointSystem: Bool = false,
         endpointInterfaceName: String = "",
@@ -283,6 +289,8 @@ public struct WorkspaceNodeExtraConfig: Sendable, Equatable {
         self.snellObfsUri = snellObfsUri
         self.snellUserKey = snellUserKey
         self.sshHostKeySha256 = sshHostKeySha256
+        self.sshPrivateKeyPassphrase = sshPrivateKeyPassphrase
+        self.sshClientVersion = sshClientVersion
         self.shadowtlsStrictTls13 = shadowtlsStrictTls13
         self.endpointSystem = endpointSystem
         self.endpointInterfaceName = endpointInterfaceName

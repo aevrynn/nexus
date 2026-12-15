@@ -38,7 +38,11 @@ data class NodeTransportConfig(
     companion object {
         fun normalizeType(raw: String?): String {
             val lower = raw?.trim()?.lowercase().orEmpty()
-            return if (lower == "tcp" || lower == "raw") "" else lower
+            return when (lower) {
+                "tcp", "raw" -> ""
+                "ws" -> "websocket"
+                else -> lower
+            }
         }
     }
 }
@@ -106,6 +110,8 @@ data class NodeExtraConfig(
     val snellUserkey: String = "",
     val shadowtlsStrictTls13: Boolean = true,
     val sshHostKeySha256: List<String> = emptyList(),
+    val sshPrivateKeyPassphrase: String = "",
+    val sshClientVersion: String = "",
     val endpointSystem: Boolean = false,
     val endpointInterfaceName: String = "",
     val endpointOnDemand: Boolean = false,

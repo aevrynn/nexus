@@ -121,6 +121,8 @@ export interface OutboundGroup {
   mode: string;
   selected: string;
   selected_display_name?: string;
+  selected_udp?: string;
+  selected_udp_display_name?: string;
   override: boolean;
   members: OutboundMember[];
 }

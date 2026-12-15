@@ -380,6 +380,9 @@ export class NexusOutboundsPage extends LitElement {
                             ${groupSelectedLabel(group)
                               ? html`<span class="badge ok"><span class="dot" aria-hidden="true"></span>${groupSelectedLabel(group)}</span>`
                               : ''}
+                            ${group.selected_udp && group.selected_udp !== group.selected
+                              ? html`<span class="badge">UDP: ${group.selected_udp_display_name || group.selected_udp}</span>`
+                              : ''}
                             ${group.override
                               ? html`<span class="badge warn">${t('outbounds.override')}</span>`
                               : ''}

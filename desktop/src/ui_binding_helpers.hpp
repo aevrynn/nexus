@@ -125,6 +125,10 @@ namespace desktop_ui_helpers {
                 break;
             }
         }
+        if (!grp->active_udp.empty() && grp->active_udp != grp->active) {
+            node += " · UDP: ";
+            node += grp->selected_udp_label();
+        }
         ui.set_active_node(slint::SharedString(node));
         ui.set_active_node_tag(slint::SharedString(node_tag));
         ui.set_active_node_latency_ms(lat);

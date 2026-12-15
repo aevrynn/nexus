@@ -60,6 +60,7 @@ data class GroupProbeConfig(
     val toleranceMs: Int = 50,
     val concurrency: Int = 8,
     val idleTimeoutMs: Long = 300_000L,
+    val expectedStatus: String = "",
 )
 
 /**
@@ -403,7 +404,7 @@ object WorkspaceDefaults {
             encryption = parsed.vlessEncryption,
             packetEncoding = if (parsed.scheme.kdlType == "shadowsocks" && parsed.udp) "v2" else "",
             tls = NodeTlsConfig(
-                enabled = parsed.scheme.kdlType != "tor" && (
+                enabled = parsed.tlsEnabled && parsed.scheme.kdlType != "tor" && (
                     parsed.sni.isNotEmpty() || parsed.realityPublicKey.isNotEmpty() ||
                         parsed.scheme.kdlType in setOf(
                             "vless", "trojan", "anytls", "hysteria2", "tuic", "naive", "http-connect", "shadowtls",
@@ -451,6 +452,7 @@ object WorkspaceDefaults {
                 } else {
                     emptyList()
                 },
+                sshClientVersion = parsed.sshClientVersion,
             ),
         ),
         sortOrder = sortOrder,

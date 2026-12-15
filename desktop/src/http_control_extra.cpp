@@ -54,6 +54,8 @@ namespace desktop {
             grp.active = json_get_string(obj, "selected");
             if (grp.active.empty()) grp.active = json_get_string(obj, "active");
             grp.selected_display_name = json_get_string(obj, "selected_display_name");
+            grp.active_udp = json_get_string(obj, "selected_udp");
+            grp.selected_udp_display_name = json_get_string(obj, "selected_udp_display_name");
             grp.manual_override = json_get_bool(obj, "override", false);
 
             if (auto const* marr = json_find(obj, "members"); marr && marr->is_array()) {

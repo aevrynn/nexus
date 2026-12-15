@@ -79,6 +79,7 @@ internal fun GroupEditorSheet(
     var probeUrl by rememberSaveable(editKey) { mutableStateOf(editingGroup?.probe?.url ?: "https://www.gstatic.com/generate_204") }
     var probeSec by rememberSaveable(editKey) { mutableStateOf("${(editingGroup?.probe?.intervalMs ?: 300_000L) / 1000L}") }
     var toleranceMs by rememberSaveable(editKey) { mutableStateOf("${editingGroup?.probe?.toleranceMs ?: 50}") }
+    var expectedStatus by rememberSaveable(editKey) { mutableStateOf(editingGroup?.probe?.expectedStatus ?: "") }
     var interruptOld by rememberSaveable(editKey) { mutableStateOf(editingGroup?.interruptExistConnections ?: false) }
     var showMemberPicker by rememberSaveable(editKey) { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf("") }
@@ -156,6 +157,14 @@ internal fun GroupEditorSheet(
                     OutlinedTextField(probeSec, { probeSec = it.filter(Char::isDigit) }, label = { Text("间隔 (秒)") }, shape = RoundedCornerShape(8.dp), singleLine = true, modifier = Modifier.weight(0.23f))
                     OutlinedTextField(toleranceMs, { toleranceMs = it.filter(Char::isDigit) }, label = { Text("容差 (ms)") }, shape = RoundedCornerShape(8.dp), singleLine = true, modifier = Modifier.weight(0.23f))
                 }
+                OutlinedTextField(
+                    value = expectedStatus,
+                    onValueChange = { expectedStatus = it },
+                    label = { Text("期望状态码 (可选，如 200-399 / 204)") },
+                    shape = RoundedCornerShape(8.dp),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
 
             Surface(shape = RoundedCornerShape(8.dp), color = ext.wellSurface, modifier = Modifier.fillMaxWidth()) {
@@ -204,6 +213,7 @@ internal fun GroupEditorSheet(
                             url = probeUrl.trim().ifEmpty { "https://www.gstatic.com/generate_204" },
                             intervalMs = (probeSec.toLongOrNull() ?: 300L).coerceAtLeast(1L) * 1000L,
                             toleranceMs = (toleranceMs.toIntOrNull() ?: 50).coerceAtLeast(0),
+                            expectedStatus = expectedStatus.trim(),
                         ),
                         interruptExistConnections = interruptOld,
                         selectedTarget = editingGroup?.selectedTarget.orEmpty(),

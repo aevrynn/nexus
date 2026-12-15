@@ -100,6 +100,7 @@ export namespace desktop {
         std::string snell_userkey;
         bool shadowtls_strict_tls13 = true;
         std::vector<std::string> ssh_host_key_sha256;
+        std::string ssh_private_key_passphrase, ssh_client_version;
         // Shared L3 endpoint options
         bool endpoint_system = false;
         std::string endpoint_interface_name;
@@ -194,6 +195,7 @@ export namespace desktop {
         std::int64_t tolerance_ms = 50;
         std::int64_t concurrency = 8;
         std::int64_t idle_timeout_ms = 1800000;
+        std::string expected_status;
         auto operator==(GroupProbe const&) const -> bool = default;
     };
 

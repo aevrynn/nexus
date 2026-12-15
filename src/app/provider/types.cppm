@@ -142,6 +142,8 @@ export namespace provider {
         bool masque_disable_version_fallback = false;
         std::uint16_t masque_mtu = 0;
         std::vector<std::string> masque_local_addresses, masque_advertise_routes;
+        // SSH Wave 8 fields
+        std::string ssh_private_key_passphrase, ssh_client_version;
     };
 
     struct ProviderFilter {

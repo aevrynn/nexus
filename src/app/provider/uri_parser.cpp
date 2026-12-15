@@ -352,6 +352,7 @@ namespace provider {
         if (out.protocol == ProxyProtocol::ssh) {
             out.method = qget({"cipher"});
             out.path = qget({"private-key-file", "private_key_file", "private-key", "key"});
+            out.ssh_client_version = qget({"client-version", "client_version"});
         }
         if (out.protocol == ProxyProtocol::naive) {
             if (auto p = qget({"padding"}); !p.empty()) out.padding = is_truthy(p);

@@ -142,6 +142,7 @@ public struct WorkspaceSecretVault: Sendable {
         try body("extra.oc_token_secret", &outbound.node.extra.ocTokenSecret)
         try body("extra.snell_userkey", &outbound.node.extra.snellUserKey)
         try body("extra.hy2_salamander_password", &outbound.node.extra.hy2SalamanderPassword)
+        try body("extra.ssh_private_key_passphrase", &outbound.node.extra.sshPrivateKeyPassphrase)
         let fmType = outbound.node.extra.finalmaskType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if fmType == "salamander" || Self.hasAnyKeychainScheme(outbound.node.extra.finalmaskParam) {
             try body("extra.finalmask_param", &outbound.node.extra.finalmaskParam)

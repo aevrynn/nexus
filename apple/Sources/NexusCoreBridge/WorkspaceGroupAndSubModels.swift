@@ -32,6 +32,7 @@ public struct WorkspaceGroupProbe: Codable, Sendable, Equatable {
     public var toleranceMs: Int
     public var concurrency: Int
     public var idleTimeoutMs: Int64
+    public var expectedStatus: String
 
     enum CodingKeys: String, CodingKey {
         case url, concurrency
@@ -39,6 +40,7 @@ public struct WorkspaceGroupProbe: Codable, Sendable, Equatable {
         case timeoutMs = "timeout_ms"
         case toleranceMs = "tolerance_ms"
         case idleTimeoutMs = "idle_timeout_ms"
+        case expectedStatus = "expected_status"
     }
 
     public init(
@@ -47,7 +49,8 @@ public struct WorkspaceGroupProbe: Codable, Sendable, Equatable {
         timeoutMs: Int64 = 5_000,
         toleranceMs: Int = 50,
         concurrency: Int = 8,
-        idleTimeoutMs: Int64 = 300_000
+        idleTimeoutMs: Int64 = 300_000,
+        expectedStatus: String = ""
     ) {
         self.url = url
         self.intervalMs = intervalMs
@@ -55,6 +58,7 @@ public struct WorkspaceGroupProbe: Codable, Sendable, Equatable {
         self.toleranceMs = toleranceMs
         self.concurrency = max(1, concurrency)
         self.idleTimeoutMs = idleTimeoutMs
+        self.expectedStatus = expectedStatus
     }
 
     public init(from decoder: Decoder) throws {
@@ -65,6 +69,7 @@ public struct WorkspaceGroupProbe: Codable, Sendable, Equatable {
         self.toleranceMs = try c.decodeIfPresent(Int.self, forKey: .toleranceMs) ?? 50
         self.concurrency = max(1, try c.decodeIfPresent(Int.self, forKey: .concurrency) ?? 8)
         self.idleTimeoutMs = try c.decodeIfPresent(Int64.self, forKey: .idleTimeoutMs) ?? 300_000
+        self.expectedStatus = try c.decodeIfPresent(String.self, forKey: .expectedStatus) ?? ""
     }
 }
 

@@ -176,6 +176,7 @@ namespace desktop::ws_codec {
             {"url", g.probe.url}, {"interval_ms", g.probe.interval_ms},
             {"timeout_ms", g.probe.timeout_ms}, {"tolerance_ms", g.probe.tolerance_ms},
             {"concurrency", g.probe.concurrency}, {"idle_timeout_ms", g.probe.idle_timeout_ms},
+            {"expected_status", g.probe.expected_status},
         };
         return JsonValue(JsonObject{
             {"id", g.id}, {"tag", g.tag}, {"name", g.name}, {"source_name", g.source_name},
@@ -217,6 +218,7 @@ namespace desktop::ws_codec {
             g.probe.tolerance_ms = json_get_i64(po, "tolerance_ms", 50);
             g.probe.concurrency = json_get_i64(po, "concurrency", 8);
             g.probe.idle_timeout_ms = json_get_i64(po, "idle_timeout_ms", 1800000);
+            g.probe.expected_status = json_get_string(po, "expected_status");
         }
         g.interrupt_exist_connections = json_get_bool(o, "interrupt_exist_connections", false);
         g.selected_target = json_get_string(o, "selected_target");

@@ -27,6 +27,7 @@ data class ParsedOutbound(
     val secret: String,
     val username: String = "",
     val method: String = "",
+    val tlsEnabled: Boolean = true,
     val sni: String = "",
     val fingerprint: String = "",
     val certificateSha256: String = "",
@@ -53,6 +54,7 @@ data class ParsedOutbound(
     val congestionControl: String = "",
     val udpRelayMode: String = "",
     val privateKeyFile: String = "",
+    val sshClientVersion: String = "",
     val protocolName: String = "",
     val httpVersion: String = "",
     val padding: Boolean = false,
@@ -229,6 +231,9 @@ object ShareLinkParser {
         } else true
         // Reject untrusted filesystem paths from share URIs (prevents arbitrary local file disclosure via ssh://).
         val privateKeyFile = ""
+        val sshClientVersion = if (scheme == OutboundScheme.SSH) {
+            firstQuery(query, "client-version", "client_version")
+        } else ""
         val cipher = if (scheme == OutboundScheme.SSH) query["cipher"].orEmpty() else ""
         val padRaw = query["padding"]?.lowercase(Locale.ROOT).orEmpty()
         val paddingEnabled = if (scheme == OutboundScheme.NAIVE) {
@@ -267,6 +272,16 @@ object ShareLinkParser {
             hy2UpMbps = parsePositiveInt(firstQuery(query, "upmbps", "up"))
             hy2DownMbps = parsePositiveInt(firstQuery(query, "downmbps", "down"))
         }
+        val realityPublicKey = query["pbk"].orEmpty()
+        val securityParam = query["security"].orEmpty().lowercase(Locale.ROOT)
+        val explicitNoTls = securityParam == "none" || securityParam == "off" || securityParam == "plain"
+        val tlsEnabled = when {
+            scheme == OutboundScheme.TOR || scheme == OutboundScheme.SSH || scheme == OutboundScheme.SNELL -> false
+            realityPublicKey.isNotEmpty() -> true
+            explicitNoTls && (scheme == OutboundScheme.VLESS || scheme == OutboundScheme.HTTP_CONNECT) -> false
+            else -> true
+        }
+        val resolvedSni = if (tlsEnabled) firstQuery(query, "sni", "peer").ifEmpty { host } else ""
         ParsedOutbound(
             scheme = scheme,
             tag = tag,
@@ -275,11 +290,12 @@ object ShareLinkParser {
             secret = secret,
             username = username,
             method = cipher,
-            sni = firstQuery(query, "sni", "peer").ifEmpty { host },
+            tlsEnabled = tlsEnabled,
+            sni = resolvedSni,
             fingerprint = query["fp"].orEmpty(),
             certificateSha256 = certPin,
             flow = query["flow"].orEmpty(),
-            realityPublicKey = query["pbk"].orEmpty(),
+            realityPublicKey = realityPublicKey,
             realityShortId = query["sid"].orEmpty(),
             realityMldsa65Verify = realityMldsa65,
             vlessEncryption = vlessEncryption,
@@ -301,6 +317,7 @@ object ShareLinkParser {
             congestionControl = firstQuery(query, "congestion_control", "cc"),
             udpRelayMode = query["udp_relay_mode"].orEmpty(),
             privateKeyFile = privateKeyFile,
+            sshClientVersion = sshClientVersion,
             protocolName = naiveProto,
             httpVersion = httpVer,
             padding = paddingEnabled,

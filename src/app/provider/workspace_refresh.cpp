@@ -108,7 +108,8 @@ namespace provider {
                 ng.subscription_id = sub.id;
                 ng.mode = pg.type.empty() ? "selector" : pg.type;
                 ng.probe = {.url = pg.probe_url, .interval_ms = pg.interval_ms, .timeout_ms = pg.timeout_ms,
-                            .tolerance_ms = pg.tolerance_ms, .concurrency = 8, .idle_timeout_ms = 1800000};
+                            .tolerance_ms = pg.tolerance_ms, .concurrency = 8, .idle_timeout_ms = 1800000,
+                            .expected_status = pg.expected_status};
                 ng.interrupt_exist_connections = pg.interrupt_exist_connections;
                 ng.sort_order = static_cast<std::int32_t>(gi + 1);
                 if (src_name != "direct" && src_name != "block") raw_to_ref.try_emplace(src_name, ng.id);

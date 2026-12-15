@@ -103,6 +103,7 @@ internal object WorkspaceJsonDecoder {
                     toleranceMs = pObj.optInt("tolerance_ms", 50),
                     concurrency = pObj.optInt("concurrency", 8).coerceAtLeast(1),
                     idleTimeoutMs = pObj.optLong("idle_timeout_ms", 300_000L),
+                    expectedStatus = pObj.optString("expected_status", ""),
                 )
             } else {
                 GroupProbeConfig()
@@ -215,6 +216,8 @@ internal object WorkspaceJsonDecoder {
         snellUserkey = obj.optString("snell_userkey", ""),
         shadowtlsStrictTls13 = obj.optBoolean("shadowtls_strict_tls13", true),
         sshHostKeySha256 = readStringList(obj.optJSONArray("ssh_host_key_sha256")),
+        sshPrivateKeyPassphrase = obj.optString("ssh_private_key_passphrase", ""),
+        sshClientVersion = obj.optString("ssh_client_version", ""),
         endpointSystem = obj.optBoolean("endpoint_system", false),
         endpointInterfaceName = obj.optString("endpoint_interface_name", ""),
         endpointOnDemand = obj.optBoolean("endpoint_on_demand", false),

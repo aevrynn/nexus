@@ -99,8 +99,9 @@ internal fun GroupSummaryStrip(
                             contentColor = modeFg,
                         )
                     }
+                    val udpSuffix = group.activeUdpLabel.takeIf { it.isNotEmpty() }?.let { " · UDP: $it" }.orEmpty()
                     Text(
-                        text = if (isProbing) "测速中…" else group.activeLabel.ifEmpty { "-" },
+                        text = if (isProbing) "测速中…" else "${group.activeLabel.ifEmpty { "-" }}$udpSuffix",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -209,8 +210,9 @@ internal fun GroupRailCard(
                     )
                 }
             }
+            val udpPart = group.activeUdpLabel.takeIf { it.isNotEmpty() }?.let { " · UDP: $it" }.orEmpty()
             Text(
-                text = "${group.activeLabel.ifEmpty { "-" }} · ${stats.healthyCount}/${stats.total}",
+                text = "${group.activeLabel.ifEmpty { "-" }}$udpPart · ${stats.healthyCount}/${stats.total}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,

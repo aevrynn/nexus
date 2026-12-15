@@ -23,6 +23,7 @@ export component PolicyGroupEditorTab inherits VerticalLayout {
     in-out property <string> probe-url: WorkspaceState.editor-group-draft.probe-url;
     in-out property <string> probe-interval-ms: WorkspaceState.editor-group-draft.probe-interval-ms;
     in-out property <string> tolerance-ms: WorkspaceState.editor-group-draft.tolerance-ms;
+    in-out property <string> probe-expected-status: WorkspaceState.editor-group-draft.probe-expected-status;
     in-out property <bool> interrupt-exist: WorkspaceState.editor-group-draft.interrupt-exist;
 
     changed observed-rev => {
@@ -38,6 +39,7 @@ export component PolicyGroupEditorTab inherits VerticalLayout {
         root.probe-url = d.probe-url;
         root.probe-interval-ms = d.probe-interval-ms;
         root.tolerance-ms = d.tolerance-ms;
+        root.probe-expected-status = d.probe-expected-status;
         root.interrupt-exist = d.interrupt-exist;
     }
 
@@ -54,6 +56,7 @@ export component PolicyGroupEditorTab inherits VerticalLayout {
             probe-url: root.probe-url,
             probe-interval-ms: root.probe-interval-ms,
             tolerance-ms: root.tolerance-ms,
+            probe-expected-status: root.probe-expected-status,
             interrupt-exist: root.interrupt-exist,
         };
     }
@@ -138,6 +141,8 @@ export component PolicyGroupEditorTab inherits VerticalLayout {
             Text { width: 92px; text: root.strategy == "url-test" ? I18n.t("间隔 / 容差", "Interval / Tol") : I18n.t("测速间隔", "Interval"); font-size: 12px; color: Theme.text-secondary; vertical-alignment: center; }
             NexusInput { width: 96px; mono: true; text <=> root.probe-interval-ms; placeholder-text: "180000 ms"; }
             if root.strategy == "url-test" : NexusInput { width: 84px; mono: true; text <=> root.tolerance-ms; placeholder-text: "50 ms"; }
+            Text { text: I18n.t("状态码", "Status"); font-size: 12px; color: Theme.text-secondary; vertical-alignment: center; }
+            NexusInput { width: 108px; mono: true; text <=> root.probe-expected-status; placeholder-text: "200-399 / 204"; }
             Rectangle { horizontal-stretch: 1; }
         }
     }

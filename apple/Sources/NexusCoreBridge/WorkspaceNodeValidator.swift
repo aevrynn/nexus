@@ -141,6 +141,11 @@ public enum WorkspaceNodeValidator {
             if ex.sshHostKeySha256.filter({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }).isEmpty {
                 issues.append(.missingCredential("SSH 主机指纹"))
             }
+            let sshVer = ex.sshClientVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !sshVer.isEmpty && (!sshVer.hasPrefix("SSH-2.0-") || sshVer.utf8.count > 128
+                || !sshVer.utf8.allSatisfy({ $0 >= 0x20 && $0 <= 0x7e })) {
+                issues.append(.invalidField(field: "SSH 客户端版本", detail: "须以 SSH-2.0- 开头且为 <= 128 字节可见 ASCII"))
+            }
         case .socks5, .http:
             if n.username.isEmpty != n.password.isEmpty {
                 issues.append(.invalidField(field: "认证信息", detail: "用户名与密码必须同时填写或留空"))

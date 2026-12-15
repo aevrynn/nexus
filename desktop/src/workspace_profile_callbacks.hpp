@@ -198,6 +198,7 @@ namespace desktop_ui_helpers {
             if (g.probe.url.empty()) g.probe.url = "https://www.gstatic.com/generate_204";
             g.probe.interval_ms = std::max<std::int64_t>(500, parse_positive_i64_prefix(std::string_view(d.probe_interval_ms)));
             g.probe.tolerance_ms = std::max<std::int64_t>(0, parse_positive_i64_prefix(std::string_view(d.tolerance_ms)));
+            g.probe.expected_status = std::string(trim_ascii_ws(std::string_view(d.probe_expected_status)));
             g.interrupt_exist_connections = d.interrupt_exist;
 
             bool updated = false;
