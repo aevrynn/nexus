@@ -152,25 +152,29 @@ namespace relay::http_modern_detail {
             h2_hdrs.push_back({lower_names[i], values[i]});
         std::string tail = resp_buf.substr(header_end + 4);
         http::ChunkDecoder chunk_dec(http::ChunkOutput::payload);
+        bool chunk_done = false;
         auto emit_chunk = [&](std::string_view data, bool fin) -> capy::task<bool> {
             if (parsed.chunked) {
                 std::string decoded;
                 auto r = chunk_dec.consume_some(data, decoded);
                 if (r.status == http::ChunkStatus::malformed) co_return false;
+                chunk_done = (r.status == http::ChunkStatus::complete);
                 co_return co_await stream.send_raw_chunk(
                     {reinterpret_cast<std::uint8_t const*>(decoded.data()), decoded.size()},
-                    fin || r.status == http::ChunkStatus::complete, Clock::now() + std::chrono::seconds(60));
+                    fin || chunk_done, Clock::now() + std::chrono::seconds(60));
             }
             co_return co_await stream.send_raw_chunk(
                 {reinterpret_cast<std::uint8_t const*>(data.data()), data.size()}, fin, Clock::now() + std::chrono::seconds(60));
         };
         if (!stream.respond(h2_hdrs, false)) co_return;
-        if (!tail.empty()) if (!co_await emit_chunk(tail, false)) co_return;
+        if (!tail.empty()) {
+            if (!co_await emit_chunk(tail, false) || chunk_done) co_return;
+        }
         for (;;) {
             auto got = co_await read_upstream(child, rx);
             if (!got || !*got) { (void)co_await emit_chunk({}, true); co_return; }
             child.count_traffic(false, *got);
-            if (!co_await emit_chunk(std::string_view(reinterpret_cast<char const*>(rx.data()), *got), false)) co_return;
+            if (!co_await emit_chunk(std::string_view(reinterpret_cast<char const*>(rx.data()), *got), false) || chunk_done) co_return;
         }
     }
 

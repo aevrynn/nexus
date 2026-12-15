@@ -155,6 +155,8 @@ namespace relay::vless_xhttp {
             auto ended = co_await request.read(extra, until);
             if (!ended || *ended) co_return std::nullopt;
         } else {
+            charge = memory::Budget::reserve(profile.budget, max_bytes + 128);
+            if (!charge) co_return std::nullopt;
             std::array<std::uint8_t, 16384> chunk{};
             for (;;) {
                 auto size = co_await request.read(chunk, until);
@@ -164,8 +166,7 @@ namespace relay::vless_xhttp {
                 input.insert(input.end(), chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(*size));
             }
             if (input.empty()) co_return std::nullopt;
-            charge = memory::Budget::reserve(profile.budget, input.size() + 128);
-            if (!charge) co_return std::nullopt;
+            (void)charge->shrink(input.size() + 128);
         }
         auto [split, created] = profile.find(meta.session);
         if (!split) co_return std::nullopt;
@@ -282,15 +283,16 @@ namespace relay::vless_xhttp {
         }
         if (meta->kind == Kind::packet) {
             auto accepted = co_await accept_packet(request, profile, *meta, until);
+            std::optional<SplitOwner> orphan;
+            if (accepted && accepted->second) orphan.emplace(profile, meta->session, accepted->first, true, true);
             if (request.respond(profile, accepted ? "200" : "409", false)) (void)co_await request.wait_sent(until);
-            if (accepted && accepted->second) {
-                SplitOwner orphan{profile, meta->session, accepted->first, true, true};
+            if (orphan)
                 (void)co_await corosio::timeout(accepted->first->paired.wait(), accepted->first->sides.deadline);
-            }
             co_return;
         }
         auto [split, created] = profile.find(meta->session);
         if (!split || !split->sides.attach(meta->kind, Clock::now())) {
+            if (split && created) profile.retire(meta->session, split, true);
             if (request.respond(profile, "409", false)) (void)co_await request.wait_sent(until);
             co_return;
         }

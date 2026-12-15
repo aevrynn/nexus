@@ -6,6 +6,7 @@ import config;
 import capy;
 import corosio;
 import net.datagram_frame;
+import net.operation_token;
 import net.stream_relay;
 import mux.sing_wire;
 import :types;
@@ -204,7 +205,7 @@ namespace relay::mux_pool_detail {
                 if (auto c = pick_existing(false, exclude)) { if (was_reused) *was_reused = true; co_return c; }
                 co_return std::unexpected(TunnelConnectResult::failed);
             }
-            auto [lock_err, lock] = co_await corosio::timeout(starting_.scoped_lock(), deadline);
+            auto [lock_err, lock] = co_await net::OperationToken(corosio::timeout(starting_.scoped_lock(), deadline), stop);
             if (lock_err || stopped || stop.stop_requested() || Clock::now() >= deadline)
                 co_return std::unexpected(Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed);
             if (auto c = pick_existing(true, exclude)) { if (was_reused) *was_reused = true; co_return c; }

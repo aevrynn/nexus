@@ -448,9 +448,9 @@ namespace shadowtls {
         return VerifiedStream(std::move(*write), std::move(*read), std::move(ignore_handshake_hmac), std::move(seed));
     }
 
-    auto VerifiedStream::encode(std::span<std::uint8_t const> plaintext) -> std::expected<std::vector<std::uint8_t>, crypto::Error> {
-        std::vector<std::uint8_t> out;
-        if (plaintext.empty()) return out;
+    auto VerifiedStream::encode_into(std::span<std::uint8_t const> plaintext, std::vector<std::uint8_t>& out) -> std::expected<void, crypto::Error> {
+        out.clear();
+        if (plaintext.empty()) return {};
         auto const chunks = (plaintext.size() + max_plaintext_chunk - 1) / max_plaintext_chunk;
         out.reserve(plaintext.size() + chunks * tls_hmac_header_size);
         std::size_t offset = 0;
@@ -460,16 +460,16 @@ namespace shadowtls {
             auto mac = hmac_write_.snapshot(); if (!mac) return std::unexpected(mac.error());
             if (auto ok = hmac_write_.update(std::span(*mac).first(hmac_tag_size)); !ok) return std::unexpected(ok.error());
             auto len = static_cast<std::uint16_t>(hmac_tag_size + chunk.size());
-            out.push_back(tls_record_application_data);
-            out.push_back(3);
-            out.push_back(3);
-            out.push_back(static_cast<std::uint8_t>(len >> 8));
-            out.push_back(static_cast<std::uint8_t>(len));
+            out.push_back(tls_record_application_data); out.push_back(3); out.push_back(3);
+            out.push_back(static_cast<std::uint8_t>(len >> 8)); out.push_back(static_cast<std::uint8_t>(len));
             out.insert(out.end(), mac->begin(), mac->begin() + hmac_tag_size);
             out.insert(out.end(), chunk.begin(), chunk.end());
             offset += chunk.size();
         } while (offset < plaintext.size());
-        return out;
+        return {};
+    }
+    auto VerifiedStream::encode(std::span<std::uint8_t const> plaintext) -> std::expected<std::vector<std::uint8_t>, crypto::Error> {
+        std::vector<std::uint8_t> out; if (auto ok = encode_into(plaintext, out); !ok) return std::unexpected(ok.error()); return out;
     }
 
     auto VerifiedStream::decode(std::span<std::uint8_t const> record) -> Decoded {

@@ -172,7 +172,7 @@ namespace relay {
                 if (!result || session.closed) co_return std::nullopt;
                 co_return std::move(*result);
             }
-            co_return co_await reality_tcp::establish(session, context, *owned.reality, std::move(budget), start, deadline);
+            co_return co_await reality_tcp::establish(session, context, *owned.reality, std::move(budget), start, deadline, owned.transport ? "http/1.1" : "");
         }
 
         template<class Incoming>

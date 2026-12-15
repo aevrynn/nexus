@@ -1,6 +1,7 @@
 export module ssh.crypto;
 import std;
 import crypto;
+import crypto.aead_context;
 import ssh.wire;
 
 export namespace ssh {
@@ -222,6 +223,7 @@ export namespace ssh {
         std::array<std::uint8_t, 64> key_{};
         std::array<std::uint8_t, 12> iv_{};
         std::uint32_t packets_ = 0;
+        std::unique_ptr<crypto::AeadContext> aead_;
         auto increment_iv() noexcept -> void;
     public:
         PacketCipher() = default;
@@ -230,7 +232,7 @@ export namespace ssh {
         auto operator=(PacketCipher const&) -> PacketCipher& = delete;
         PacketCipher(PacketCipher&& other) noexcept
             : kind_(std::exchange(other.kind_, CipherKind::none)), key_(other.key_), iv_(other.iv_),
-              packets_(std::exchange(other.packets_, 0)) {
+              packets_(std::exchange(other.packets_, 0)), aead_(std::move(other.aead_)) {
             crypto::cleanse(other.key_); crypto::cleanse(other.iv_);
         }
         auto operator=(PacketCipher&& other) noexcept -> PacketCipher& {
@@ -239,6 +241,7 @@ export namespace ssh {
                 kind_ = std::exchange(other.kind_, CipherKind::none);
                 key_ = other.key_; iv_ = other.iv_;
                 packets_ = std::exchange(other.packets_, 0);
+                aead_ = std::move(other.aead_);
                 crypto::cleanse(other.key_); crypto::cleanse(other.iv_);
             }
             return *this;

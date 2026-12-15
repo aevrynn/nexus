@@ -46,10 +46,11 @@ namespace relay {
             for (std::size_t hops = 0; cur && hops < 64; ++hops) {
                 if (cur == this) { detour_target.reset(); detour_enabled = false; return; }
                 auto h = cur->detour_target.lock();
-                if (!h) break;
+                if (!h) { cur = nullptr; break; }
                 std::lock_guard lk(h->mu);
                 cur = h->server;
             }
+            if (cur) { detour_target.reset(); detour_enabled = false; return; }
             try { detour_target = target->ensure_detour_handle(); detour_enabled = true; }
             catch (...) { detour_target.reset(); detour_enabled = false; }
         } else { detour_target.reset(); detour_enabled = false; }

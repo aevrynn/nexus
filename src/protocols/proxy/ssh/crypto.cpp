@@ -141,6 +141,14 @@ namespace ssh {
 
     auto PacketCipher::activate(CipherKind kind, std::span<std::uint8_t const> key, std::span<std::uint8_t const> iv) -> bool {
         if (key.size() != cipher_key_bytes(kind) || iv.size() != cipher_iv_bytes(kind)) return false;
+        if (kind == CipherKind::aes128_gcm || kind == CipherKind::aes256_gcm) {
+            auto ctx = std::make_unique<crypto::AeadContext>();
+            auto algo = kind == CipherKind::aes128_gcm ? crypto::Aead::aes_128_gcm : crypto::Aead::aes_256_gcm;
+            if (!ctx->reset(algo, key)) return false;
+            aead_ = std::move(ctx);
+        } else {
+            aead_.reset();
+        }
         kind_ = kind;
         packets_ = 0;
         crypto::cleanse(key_); crypto::cleanse(iv_);
@@ -167,29 +175,29 @@ namespace ssh {
         write_be32(std::span<std::uint8_t, 4>(plain.data(), 4), pkt_len);
         plain[4] = static_cast<std::uint8_t>(pad_len);
         std::ranges::copy(payload, plain.begin() + 5);
-        std::vector<std::uint8_t> pad_rnd(pad_len);
-        if (!crypto::random_bytes(pad_rnd)) {
-            crypto::cleanse(pad_rnd);
+        std::array<std::uint8_t, 20> pad_rnd{};
+        auto pad_view = std::span(pad_rnd).first(pad_len);
+        if (!crypto::random_bytes(pad_view)) {
+            crypto::cleanse(pad_view);
             crypto::cleanse(plain);
             return std::unexpected("RNG failed");
         }
-        std::ranges::copy(pad_rnd, plain.begin() + 5 + payload.size());
-        crypto::cleanse(pad_rnd);
+        std::ranges::copy(pad_view, plain.begin() + 5 + payload.size());
+        crypto::cleanse(pad_view);
 
         if (kind_ == CipherKind::none) return plain;
 
         if (kind_ == CipherKind::aes128_gcm || kind_ == CipherKind::aes256_gcm) {
-            auto algo = kind_ == CipherKind::aes128_gcm ? crypto::Aead::aes_128_gcm : crypto::Aead::aes_256_gcm;
-            auto kspan = std::span<std::uint8_t const>(key_).first(cipher_key_bytes(kind_));
-            auto sealed = crypto::seal(algo, kspan, iv_,
+            if (!aead_ || !aead_->valid()) { crypto::cleanse(plain); return std::unexpected("SSH AES-GCM uninitialized"); }
+            std::vector<std::uint8_t> out(4u + pkt_len + 16u);
+            write_be32(std::span<std::uint8_t, 4>(out.data(), 4), pkt_len);
+            auto written = aead_->seal_to(std::span(out).subspan(4), iv_,
                 std::span(plain).subspan(4), std::span(plain).first(4));
             crypto::cleanse(plain);
-            if (!sealed) return std::unexpected("SSH AES-GCM encrypt failed");
+            if (!written) return std::unexpected("SSH AES-GCM encrypt failed");
             increment_iv();
             ++packets_;
-            std::vector<std::uint8_t> out(4 + sealed->size());
-            write_be32(std::span<std::uint8_t, 4>(out.data(), 4), pkt_len);
-            std::ranges::copy(*sealed, out.begin() + 4);
+            out.resize(4u + *written);
             return out;
         }
 
@@ -235,21 +243,21 @@ namespace ssh {
         if (kind_ == CipherKind::none) {
             std::ranges::copy(rest, plain.begin());
         } else if (kind_ == CipherKind::aes128_gcm || kind_ == CipherKind::aes256_gcm) {
-            auto algo = kind_ == CipherKind::aes128_gcm ? crypto::Aead::aes_128_gcm : crypto::Aead::aes_256_gcm;
-            auto kspan = std::span<std::uint8_t const>(key_).first(cipher_key_bytes(kind_));
-            auto opened = crypto::open(algo, kspan, iv_, rest, raw_hdr);
+            if (!aead_ || !aead_->valid()) return std::unexpected("SSH AES-GCM uninitialized");
+            auto opened = aead_->open_to(plain, iv_, rest, raw_hdr);
             if (!opened) return std::unexpected("SSH AES-GCM authentication failed");
             increment_iv();
-            plain = std::move(*opened);
+            plain.resize(*opened);
         } else {
             auto nonce = chacha_nonce(seqno);
             std::array<std::uint8_t, 32> otk_zeros{}, otk{};
             b::CRYPTO_chacha_20(otk.data(), otk_zeros.data(), otk.size(), key_.data(), nonce.data(), 0);
             std::array<std::uint8_t, 16> expected_tag{};
-            std::vector<std::uint8_t> mac_in(4u + cipher_body_sz);
-            std::ranges::copy(raw_hdr, mac_in.begin());
-            std::ranges::copy(rest.first(cipher_body_sz), mac_in.begin() + 4);
-            crypto::poly1305_to(expected_tag, otk, mac_in);
+            b::poly1305_state poly{};
+            b::CRYPTO_poly1305_init(&poly, otk.data());
+            b::CRYPTO_poly1305_update(&poly, raw_hdr.data(), raw_hdr.size());
+            if (cipher_body_sz > 0) b::CRYPTO_poly1305_update(&poly, rest.data(), cipher_body_sz);
+            b::CRYPTO_poly1305_finish(&poly, expected_tag.data());
             crypto::cleanse(otk);
             if (!crypto::constant_time_equal(expected_tag, rest.subspan(cipher_body_sz, 16)))
                 return std::unexpected("SSH ChaCha20-Poly1305 authentication failed");

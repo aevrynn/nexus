@@ -22,6 +22,7 @@ export namespace shadowtls {
         std::size_t unread_pos_ = 0;
         std::vector<std::uint8_t> decoded_;
         std::size_t decoded_pos_ = 0;
+        std::vector<std::uint8_t> tx_scratch_;
         capy::async_mutex write_lock_;
         bool alert_sent_ = false;
         bool eof_ = false;
@@ -49,10 +50,9 @@ export namespace shadowtls {
                 bool committed = false;
                 ~SendGuard() { if (!committed) self.cancel(); }
             } send_guard{*this};
-            auto encoded = crypto_.encode(bytes);
-            if (!encoded) co_return false;
-            if (encoded->empty()) { send_guard.committed = true; co_return true; }
-            auto ok = co_await transport_.send(*encoded, deadline);
+            if (!crypto_.encode_into(bytes, tx_scratch_)) co_return false;
+            if (tx_scratch_.empty()) { send_guard.committed = true; co_return true; }
+            auto ok = co_await transport_.send(tx_scratch_, deadline);
             send_guard.committed = ok;
             co_return ok;
         }
@@ -100,10 +100,14 @@ export namespace shadowtls {
                         cancel();
                         co_return std::unexpected("ShadowTLS record authentication failed");
                     }
-                    decoded_.assign(dec.payload.begin(), dec.payload.end());
-                    decoded_pos_ = 0;
+                    auto const n = std::min(output.size(), dec.payload.size());
+                    std::copy_n(dec.payload.begin(), n, output.begin());
+                    if (n < dec.payload.size()) {
+                        decoded_.assign(dec.payload.begin() + static_cast<std::ptrdiff_t>(n), dec.payload.end());
+                        decoded_pos_ = 0;
+                    }
                     reader_.consume();
-                    break;
+                    co_return n;
                 }
                 if (decoded_pos_ < decoded_.size() || eof_) continue;
                 unread_wire_.resize(16640);

@@ -366,6 +366,7 @@ export namespace shadowtls {
             std::span<std::uint8_t const, tls_random_size> server_random,
             std::optional<crypto::HmacSha1Context> ignore_handshake_hmac = {},
             bool keep_read_seed = false) -> std::expected<VerifiedStream, crypto::Error>;
+        [[nodiscard]] auto encode_into(std::span<std::uint8_t const> plaintext, std::vector<std::uint8_t>& out) -> std::expected<void, crypto::Error>;
         [[nodiscard]] auto encode(std::span<std::uint8_t const> plaintext) -> std::expected<std::vector<std::uint8_t>, crypto::Error>;
         [[nodiscard]] auto decode(std::span<std::uint8_t const> record) -> Decoded;
         // Server cutover probe (matching copyByFrameUntilHMACMatches): tests whether record is the

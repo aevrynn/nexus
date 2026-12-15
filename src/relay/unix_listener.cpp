@@ -101,7 +101,12 @@ namespace relay {
                         std::array<std::uint8_t,16384> buf{};
                         while (!session->closed) {
                             auto [ec,n]=co_await source.read_some(capy::mutable_buffer(buf.data(),buf.size()));
-                            if (ec || !n) { (void)co_await session->tunnel->close_output(); break; }
+                            if (ec) {
+                                if (ec==capy::cond::eof) (void)co_await session->tunnel->close_output();
+                                else session->close();
+                                break;
+                            }
+                            if (!n) { (void)co_await session->tunnel->close_output(); break; }
                             if (!co_await session->tunnel->send(std::span(buf).first(n))) { session->close(); break; }
                             session->touched=Clock::now();
                             session->count_traffic(true,n,true);
@@ -112,7 +117,8 @@ namespace relay {
                         std::array<std::uint8_t,16384> buf{};
                         while (!session->closed) {
                             auto n=co_await session->tunnel->read(buf);
-                            if (!n || !*n) { source.shutdown(io::local_stream_socket::shutdown_send); break; }
+                            if (!n) { session->close(); break; }
+                            if (!*n) { source.shutdown(io::local_stream_socket::shutdown_send); break; }
                             auto [ec,w]=co_await capy::write(source,capy::const_buffer(buf.data(),*n));
                             if (ec || w!=*n) { session->close(); break; }
                             session->touched=Clock::now();
