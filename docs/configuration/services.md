@@ -1,0 +1,159 @@
+# Nexus `services`、`http-clients`、`log`、`state`、`control`、`certificate` 与 `ntp` 配置详表
+
+本文档完整列出主配置（`schema-version 1`）中除入站/出站/DNS/路由/端点外的全部 7 个顶层基础设施块及其精确 KDL 2.0 键名、默认值与校验约束，与 `src/app/config/{services,service_types,http_clients,logging,state_options,extra_parse,config}.*` 源码严格一致。
+
+> **相关参考**：[主配置总纲](spec.md) · [HTTP 控制面参考](../reference/control-api.md) · [本地 IPC (`NEXUS/1`) 参考](../reference/ipc.md)
+
+---
+
+## 1. `services`（8 类常驻运维服务）
+
+顶层 `services {}` 无参数、无属性，最多可包含以下 8 种服务各 1 个：
+
+### 1.1 `memory-watchdog`（内存压力看门狗，仅属性）
+| 属性 | 类型 / 范围 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `soft-mb` | `>= 1` | `64` | 软水位（MiB），须满足 `soft-mb <= hard-mb <= emergency-mb`。 |
+| `hard-mb` | `>= 1` | `88` | 硬水位（MiB），开始主动回收池化缓冲。 |
+| `emergency-mb` | `>= 1` | `104` | 紧急水位（MiB），触发新连接准入泄载。 |
+| `cooldown-ms` | `100..600000` | `5000` | 两次内存回收动作的最小冷却间隔。 |
+
+### 1.2 `ssmapi`（Shadowsocks Server Management API，仅属性）
+声明 `ssmapi` 节点即自动启用（`enabled` 默认 `#true`）：
+| 属性 | 类型 / 范围 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `enabled` | `#bool` | `#true`（声明时） | 显式开关。 |
+| `prefix` | 以 `/` 开头且非 `"/"` | `"/ssmapi"` | 挂载在控制面 HTTP 服务下的路径前缀。 |
+| `cache-path` | 绝对路径 | `""` | 可选 `0600` JSON 用户/统计持久化路径。 |
+| `cache-save-interval-ms` | `1000..86400000` | `60000` | 异步落盘周期（停机时自动 flush）。 |
+
+### 1.3 `sni-demux`（TLS SNI/ALPN 前端分流）
+- **属性**：`listen-host`（默认 `"127.0.0.1"`）、`listen-port`（`1..65535`，默认 `443`）、`fallback-upstream`（默认 `"127.0.0.1:8443"`）。
+- **子节点**（可重复）：`rule "<host-pattern>" upstream="<host:port>" [alpn="<alpn>"] [role="<role, def proxy>"]`。
+
+### 1.4 `acme`（自动化证书签发与续期，保留 `certificate-provider "acme"`）
+- **必填属性**：`directory-url`（ACME 目录 URL）、`state-dir`（绝对目录路径）；**必填子节点**：至少 1 条 `domain "<fqdn>"`。
+- **可选属性**：
+  - `email`（联系邮箱）、`challenge`（`"http-01"` \| `"tls-alpn-01"` \| `"dns-01"`，默认 `"http-01"`）
+  - `http-listen-host`（默认 `"127.0.0.1"`）、`http-listen-port`（`0..65535`，默认 `0`）
+  - `tls-alpn-listen-host`（默认 `"127.0.0.1"`）、`tls-alpn-listen-port`（`0..65535`，默认 `0`）
+  - `ca-file`（自定义 ACME 服务端根证书）、`key-type`（`"p256"` \| `"p384"`，默认 `"p256"`）
+  - `renew-before-seconds`（`0..int64_max`，默认 `2592000` / 30 天）、`check-interval-ms`（`1..86400000`，默认 `3600000`）
+  - DNS-01（仅 `challenge="dns-01"`，支持属性或单参子节点）：`dns01-provider="file"|"cloudflare"|"alidns"`、`dns01-api-token-file`（Cloudflare）、`dns01-access-key-id-file` + `dns01-access-key-secret-file`（AliDNS）、`dns01-resolver`、`dns01-propagation-timeout-ms`（`0..3600000`，默认 `0`）、`dns01-poll-interval-ms`（`100..60000`，默认 `2000`）
+  - EAB（属性或子节点，成对）：`eab-kid`（`<= 256` B）+ `eab-hmac-file`（绝对路径）
+
+### 1.5 `reverse-tunnel`（内网穿透反向隧道，仅属性）
+- **必填**：`token="<secret>"`。
+- **可选**：`mode="server"|"client"`（默认 `"server"`）、`max-streams=<uint64>`（默认 `0` = 不限）、`heartbeat-timeout-ms=<1..86400000>`（默认 `30000`）、`control-host`（`"127.0.0.1"`）、`control-port`（`0..65535`，默认 `0`）、`expose-host`（`"127.0.0.1"`）、`expose-port`（`0`）、`target-host`（`"127.0.0.1"`）、`target-port`（`0`）。
+
+### 1.6 `bridge`（二/三层接口桥接，仅属性）
+- `tun-interface`（默认 `"nexus-tun0"`）、`physical-interface`（默认 `"eth0"`）、`mtu`（`576..65535`，默认 `1500`）、`allow-ipv4`（默认 `#true`）、`allow-ipv6`（默认 `#true`）、`drop-link-local`（默认 `#true`）。
+
+### 1.7 `tor`（Tor SOCKS/Control 桥接，仅属性）
+- `socks-host`（默认 `"127.0.0.1"`）、`socks-port`（`1..65535`，默认 `9050`）、`control-host`（默认 `"127.0.0.1"`）、`control-port`（`1..65535`，默认 `9051`）、`control-password`、`cookie-hex`、`isolate-streams`（默认 `#true`）、`allow-remote-socks`（默认 `#false`）。
+
+### 1.8 `derp-server`（Tailscale DERP + 可选 STUN 中继服务端）
+- **属性**：`max-peers`（`uint64`，默认 `1024`）、`listen-host`（`"127.0.0.1"`）、`listen-port`（`0..65535`，默认 `0`）、`cert-file` + `key-file`（绝对路径，必须成对）、`config-path`（持久化节点密钥文件）、`stun-enabled`（默认 `#false`）、`stun-host`（`"127.0.0.1"`）、`stun-port`（`0..65535`，默认 `3478`）、`keepalive-interval-ms`（`0..3600000`，默认 `60000`）、`keepalive-timeout-ms`（`0..7200000`，默认 `120000`）。
+- **子节点**（可重复，客户端鉴权白名单）：`verify-client-key "<pub>"`、`verify-client-url "http(s)://..."`、`verify-client-endpoint "<ep>"`。
+
+```kdl
+services {
+    memory-watchdog soft-mb=96 hard-mb=128 emergency-mb=160 cooldown-ms=5000
+    ssmapi prefix="/ssmapi" cache-path="/var/lib/nexus/ssmapi.json" cache-save-interval-ms=60000
+    acme directory-url="https://acme-v02.api.letsencrypt.org/directory" \
+         state-dir="/var/lib/nexus/acme" \
+         email="ops@example.com" \
+         challenge="tls-alpn-01" \
+         tls-alpn-listen-host="0.0.0.0" \
+         tls-alpn-listen-port=443 \
+         key-type="p256" {
+        domain "edge.example.com"
+    }
+    derp-server listen-host="0.0.0.0" listen-port=8443 \
+                cert-file="/etc/nexus/derp.crt" key-file="/etc/nexus/derp.key" \
+                config-path="/var/lib/nexus/derper.key" \
+                stun-enabled=#true stun-host="0.0.0.0" stun-port=3478 {
+        verify-client-endpoint "ts-mesh"
+    }
+}
+```
+
+---
+
+## 2. `certificate` 与 `ntp`
+
+- **`certificate {}`**：全局 TLS 根证书库回退源（自动填充所有未显式配置 `ca-file` 的 TLS 出站、端点、`http-clients` 与策略组 HTTPS 探活）。
+  - `ca-file "<abs-path>"`：显式 PEM 根证书路径。
+  - `store "system"|"custom"`（默认 `"custom"`）：设为 `"system"` 且未设 `ca-file` 时自动探测 `/etc/ssl/certs/ca-certificates.crt`、`/etc/pki/tls/certs/ca-bundle.crt`、`/etc/ssl/cert.pem`。最终必须解析出非空 CA 文件。
+- **`ntp {}`**：内置 SNTPv4 时钟偏移校准：
+  - `server host="<host>" [port=<1..65535, def 123>]`（**必填**，不支持单串简写）
+  - `interval-ms`（`1000..86400000`，默认 `1800000` / 30m）
+  - `timeout-ms`（`100..30000`，默认 `5000` / 5s）
+
+---
+
+## 3. `log` 结构化日志与环形缓冲
+
+| KDL 节点 | 类型 / 范围 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `level` | `"trace"` \| `"debug"` \| `"info"` \| `"warn"` \| `"error"` \| `"fatal"` \| `"off"` | `"info"` | 主输出最低日志级别。 |
+| `ring-level` | 同上 7 级 | `"trace"` | 内存环形缓冲（供 `/v1/logs` 与 IPC 观测）最低级别。 |
+| `ring-capacity` | `0..16384` | `2048` | 内存环形缓冲最大条数。 |
+| `format` | `"text"` \| `"jsonl"` | `"text"` | 文本或结构化 JSON Lines。 |
+| `timestamp` | `"rfc3339"` \| `"monotonic"` \| `"none"` | `"rfc3339"` | 时间戳格式。 |
+| `privacy` | `"redacted"` \| `"verbose"` | `"redacted"` | 脱敏或完整输出域名/IP。 |
+| `domain-levels { <domain> "<level>"; }` | 10 个子域：`core`/`net`/`tls`/`quic`/`dns`/`route`/`tun`/`proxy`/`control`/`state` | 沿用 `level` | 分模块精细调级。 |
+| `sink "<type>" [...]` | `1..4` 路唯一输出；`"stderr"` / `"journald"` / `"off"`（使用 `"off"` 时必须为唯一 sink） / `"file" path="<abs>" [max-size-mib=<1..4096>] [max-files=<1..128, def 1, 需 max-size-mib>]` | `sink "stderr"` | 文件路径禁止与任何凭据、证书、状态或规则集路径冲突；POSIX 校验权限与符号链接，Windows 校验私有 DACL 与重解析点。 |
+
+---
+
+## 4. `state` 持久化状态与缓存预算
+
+| KDL 节点 | 类型 / 范围 | 默认值 | 说明与约束 |
+| --- | --- | --- | --- |
+| `directory` | 规范绝对目录（无尾 `/`） | 未设置 | 存放 FakeIP 状态（`<dir>/fakeip`）与回退策略组选择状态；不得与 `cache-directory` 托管子目录（`dns`/`rulesets`/`nxmm`）重叠。 |
+| `cache-directory` | 规范绝对目录（无尾 `/`） | 未设置 | 可随时安全清空的 DNS 持久缓存与远程规则集 ETag 缓存目录。 |
+| `fakeip-crash-mode` | `"range-reserve"` \| `"per-mapping"` | `"range-reserve"` | 按段预留（低闪存磨损）或逐条同步落盘。 |
+| `dns-cache-max-bytes` | `4096..1073741824`（1 GiB） | `4194304`（4 MiB） | 磁盘 DNS 缓存容量预算。 |
+| `ruleset-cache-max-bytes` | `4096..1073741824`（1 GiB） | `67108864`（64 MiB） | 磁盘规则集缓存容量预算。 |
+
+---
+
+## 5. `control` 本地 IPC 与 HTTP 控制面
+
+必须设置 `socket` 与 `http-listen` 至少其一：
+
+| 属性 / 子节点 | 类型 / 范围 | 默认值 | 说明与约束 |
+| --- | --- | --- | --- |
+| `socket` | POSIX 绝对路径（`/` 开头、无尾 `/`）或 Windows Named Pipe | 未设置 | 本地 `NEXUS/1` IPC 监听通道。 |
+| `read-uid` | `0..4294967294` | 未设置 | 需 `socket`；授权指定 POSIX UID 只读观测权限。 |
+| `selector-state-directory` | 规范绝对目录（无尾 `/`） | 回退 `state.directory` | 持久化策略组手动选择目录（原子写入 `selectors.state`）。 |
+| `http-listen` | `"ipv4:port"` 或 `"[ipv6]:port"`（必须为数值 IP） | 未设置 | 启用 HTTP/1.1 + SSE + WebSocket 控制面；**非回环监听强制要求 `bearer-token-file`**。 |
+| `bearer-token-file` | 绝对文件路径（内容 `16..512` 字节） | 未设置 | 需 `http-listen`。 |
+| `metrics` | `#bool` | `#false` | 需 `http-listen`；启用 OpenMetrics `/metrics`（需 `metrics-openmetrics` 特性）。 |
+| `dashboard-root` | `"embedded"` 或不含 `..` 的目录路径 | `""`（关闭） | 需 `http-listen`；`"embedded"` 托管内置单包 Web 控制台。 |
+| `cors-allow-origin` | 逗号分隔属性和/或子节点 `cors-allow-origin "<o1>" "<o2>"` | 空 | 需 `http-listen`；仅允许 `"*"` 或精确 `http(s)://host[:port]`（无路径/查询/片段）。 |
+| `max-connections-per-page` | `0`（不限）或 `>= 1` | `4096` | 需 `http-listen`；`/v1/connections` 单页上限。 |
+| `max-total-out-bytes` | `0`（不限）或 `>= 65536` | `268435456`（256 MiB） | 需 `http-listen`；控制面全局总出队缓冲上限。 |
+| `max-peer-out-bytes` | `0`（不限）或 `>= 65536` | `16777216`（16 MiB） | 需 `http-listen`；单控制面客户端出队缓冲上限。 |
+
+---
+
+## 6. `http-clients` 具名 HTTP 客户端
+
+顶层 `http-clients {}` 内支持可选 `default "<client-name>"`（提升为全局默认客户端）与若干 `<name> { ... }`（禁止旧版 `client "<name>"` 写法）：
+
+| KDL 键 | 必填 | 类型 / 范围 | 默认值 | 说明与约束 |
+| --- | --- | --- | --- | --- |
+| `outbound` | **是** | 手动出站/端点/`selector` 标签 | — | 禁止 `block` 或自动策略组。 |
+| `domain-resolver` | 条件必填 | DNS 服务器名 | 回退 `dns { default }` | 二者均未设置时报错。 |
+| `ca-file` | 条件必填 | 绝对路径 | 回退 `certificate` | 回退后仍空时报错。 |
+| `protocol` | 否 | `"http/1.1"` \| `"h2"` \| `"h3"` \| `"auto"` | `"http/1.1"` | — |
+| `timeout-ms` | 否 | `1..3600000` | `10000` | 单请求总超时。 |
+| `max-response-bytes` | 否 | `1..268435456`（256 MiB） | `1048576`（1 MiB） | 响应体上限。 |
+| `max-redirects` | 否 | `0..100` | `10` | 允许跨源 HTTPS 重定向（自动剥离 `Authorization`/`Cookie`/`Proxy-Authorization`），禁止降级 `http://` 与环路。 |
+| `header` | 否 | 可重复 `header "<name>" "<val>"` | 空 | 小写唯一，总预算 `<= 16384` B，拒绝 14 个逐跳/保留头。 |
+| `fingerprint` | 否 | uTLS 指纹（同 [outbounds.md §2.2](outbounds.md#22-utls-fingerprint-全部枚举与版本别名)） | `"native"` | `tls12` 仅限 `http/1.1`/`h2`、`x25519` 及默认记录长度。 |
+| `key-exchange` | 否 | `"x25519"` \| `"x25519-mlkem768"` \| `"x25519-mlkem768-only"` | `"x25519"` | — |
+| `record-size-limit` | 否 | `64..16385` | 未设置 | 仅 `http/1.1` / `h2`。 |
+| `ech-config-file` / `max-udp-payload-size` / `disable-path-mtu-discovery` | 否 | 绝对路径 / `1200..1500` / `#bool` | 未设置 / `#false` | **仅 `protocol "h3"`**。 |

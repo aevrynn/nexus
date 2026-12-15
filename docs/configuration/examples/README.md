@@ -1,6 +1,6 @@
 # 配置示例
 
-本目录提供按部署场景组织的 KDL 2.0 配置文件示例，全部遵循规范 `schema-version 1` 语法（详见[配置规范](../spec.md)）。运行前可通过 `nexus check --config <file>` 校验语法、引用与编译特性边界。
+本目录提供按部署场景组织的 KDL 2.0 配置文件示例，全部遵循规范 `schema-version 1` 语法（详见 [主配置总纲](../spec.md)、[`inbounds` 详表](../inbounds.md)、[`outbounds` 详表](../outbounds.md)、[`dns` 与 `routing`](../dns-and-routing.md)、[顶层 `endpoints`](../endpoints.md) 与 [`services` 与基础设施](../services.md)）。运行前可通过 `nexus check --config <file>` 校验语法、引用与编译特性边界。
 
 ## 1. 客户端与低内存基线示例
 
@@ -42,7 +42,7 @@ dns {
 - [paired/server.kdl](paired/server.kdl)：对应的 VLESS/TLS 入站、受限 `direct` 出站与目标拒绝规则。
 - [paired/rules/blocked.kdl](paired/rules/blocked.kdl) 与 [paired/rules/private.kdl](paired/rules/private.kdl)：谓词规则集（`schema-version 2`）。
 
-部署前须替换文档占位域名/地址（`edge.example.net`、`192.0.2.*`）并自行生成、保护对应 `0600` 凭据文件（UUID、TLS 证书与私钥、控制面 token）；仓库不随附真实凭据。未设指纹或使用 `native` 时 TLS 出站默认采用 `x25519`，配置浏览器/随机 `fingerprint` 且省略 `key-exchange` 时默认启用后量子 `"x25519-mlkem768"`（可显式设为 `"x25519"` 或 `"x25519-mlkem768-only"`）；在 `vless` / `shadowsocks` 等出站中可通过 `bootstrap-resolver` 指定节点域名解析器。
+部署前须替换文档占位域名/地址（`edge.example.net`、`192.0.2.*`）并自行生成、保护对应 `0600` 凭据文件（UUID、TLS 证书与私钥、控制面 token）；仓库不随附真实凭据。未设指纹或使用 `native` 时常规 TLS 出站默认采用 `x25519`，配置浏览器/随机 `fingerprint` 或 VLESS REALITY 且省略 `key-exchange` 时默认启用后量子 `"x25519-mlkem768"`（可显式设为 `"x25519"` 或 `"x25519-mlkem768-only"`）；在 `vless` / `shadowsocks` 等出站中可通过 `bootstrap-resolver` 指定节点域名解析器。
 
 ### Trojan 成对示例（`trojan/`）
 

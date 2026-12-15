@@ -1,81 +1,112 @@
-# KDL 与 BEVE 规则集说明及互转
+# Nexus 规则集格式、外部源与全量谓词参考
 
-Nexus 谓词规则集统一使用 `schema-version 2`，支持 KDL 2.0 文本格式与 BEVE 二进制格式（`NXRULES`）的双向语义转换、零拷贝只读映射格式 `NXMM` 以及外部 SRS 二进制规则集导入。主配置可通过 `routing { rulesets { ... } }` 与 `dns { rulesets { ... } }` 直接加载本地或远程规则集。底层容器布局见[规则集二进制格式](../architecture/rule-set-format.md)与[决策 0006](../decisions/0006-rule-set-formats.md)。
+本文档说明 Nexus 规则集（`routing { rulesets { ... } }` 与 `dns { rulesets { ... } }`）的 3 种加载类型、9 种外部格式、独立 KDL 2.0 规则集（`schema-version 2`）、全部 40+ 谓词词汇表，以及 BEVE / NXMM / SRS 离线编译与互转规范，与 `src/app/config/rule_set_parse.cppm` 及 `src/net/rules/` 当前源码 100% 一致。
 
-## 1. 规则集结构与支持谓词
+> **相关参考**：[主配置总纲](spec.md) · [`dns` 与 `routing` 详表](dns-and-routing.md) · [规则集二进制格式架构](../architecture/rule-set-format.md) · [CLI `nexus rule`](../reference/cli.md)
 
-规则集文件须包含恰好一次 `schema-version 2`、一次 `kind "predicate"`，以及零个或多个有序 `rule` 节点：
+---
+
+## 1. 在主配置中声明规则集（`rulesets {}`）
+
+在 `routing { rulesets { ... } }` 或 `dns { rulesets { ... } }` 中以 `<tag> [属性...] [{ ... }]` 声明（`type`、`url`、`path`、`format`、`http-client`、`sha256`、`update-interval-ms` 既可写为行内属性，也可写为单参子节点）：
+
+### 1.1 三种来源类型（`type` 可省略自动推断）
+1. **本地文件（`type="local"`）**：必填 `path="<路径>"` 与 `format="<格式>"`。
+2. **远程 HTTPS（`type="remote"`）**：必填 `url="https://..."`（仅 HTTPS，`<= 2048` B）与 `format="<格式>"`；可选 `http-client="<名>"`（默认回退 `http-clients { default }`）、`sha256="<64位Hex>"`（同一归一化 URL 的重复引用必须一致）、`update-interval-ms=<1000..86400000>`（默认 `3600000` / 1h）。
+3. **内联谓词（`type="inline"`）**：无外部属性，子节点直接书写谓词（多条子节点自动包裹为 `or` / `any`）。
 
 ```kdl
-schema-version 2
-kind "predicate"
-rule type="domain-suffix" value="example.com"
-rule type="ip-cidr" value="192.0.2.0/24"
-```
-
-叶子规则通过 `type` 与 `value` 属性声明；逻辑组合节点 `and`、`or`（至少 1 个子 `rule`）与 `not`（恰好 1 个子 `rule`）不带 `value` 属性：
-
-```kdl
-schema-version 2
-kind "predicate"
-rule type="and" {
-    rule type="domain-suffix" value="example.com"
-    rule type="port-range" value="443-445"
-    rule type="network" value="tcp"
+routing {
+    rulesets {
+        lan-inline type="inline" {
+            domain-suffix "lan" "local"
+            ip-cidr "10.0.0.0/8"
+        }
+        geoip-cn path="/etc/nexus/rules/geoip-cn.nxmm" format="nxmm"
+        geosite-ads {
+            url "https://example.com/geosite-ads.srs"
+            format "srs"
+            http-client "direct-h2"
+            update-interval-ms 86400000
+        }
+    }
 }
 ```
 
-### 谓词语义与硬性上限
+### 1.2 支持的 9 种外部格式（`format`）
 
-- **容量限额**（见 `src/net/rules/rules.cppm`）：单文件输入/输出上限 **256 MiB**，单集合最多 **4,000,000** 条规则节点，最大嵌套深度 **32** 层，单个 BEVE 字符串上限 **255** 字节。未知版本、未知节点/类型、重复 BEVE 键或缺失字段均直接拒绝。
-- **三态顺序求值**：顶层规则按序求值（任一命中即匹配该规则集）。缺失上下文字段为 `unknown`：`AND(false, unknown) = false`、`OR(true, unknown) = true`、`NOT(unknown) = unknown`；仅最终结果为 `true` 时命中。
-- **域名与 IP 谓词**：
-  - `domain`、`domain-suffix`（标签边界匹配，忽略 ASCII 大小写，不做隐式 IDNA 转换）、`domain-keyword`（不区分大小写子串，上限 253B）、`domain-wildcard`（`*.example.com` 严格匹配单级子域）、`domain-regex`（加载期线性时间有限自动机编译，单模式上限 255B / 16 组 / 192 状态，禁止回溯特性）。
-  - `ip-cidr`、`ip-version`（`"4"` / `"6"`）、`ip-is-private`（`"true"`，含 RFC 1918 / ULA / 环回 / 链路本地 / 组播 / 未指定，取反用 `not`）、`source-ip-cidr`、`source-ip-is-private`。
-- **端口、网络、身份与主机上下文**：
-  - `port`、`port-range`（闭区间）、`source-port`、`source-port-range`、`network`（`tcp` / `udp`）、`query-type`（1..65535 DNS 问题类型）。
-  - `inbound`（入站名称，区分大小写）、`auth-user`（认证用户名，区分大小写）。
-  - 宿主与报文上下文：`source-uid`（回环 TCP socket UID）、`process-path` / `process-name` / `process-path-regex`（同 UID/挂载命名空间可见进程，单次扫描限 4096 目录 / 32768 FD / 20 ms 预算）、`source-interface`（TPROXY / routed TUN 接口名）、`dscp`（0..63）、`source-mac` 与 `gateway-mac`（Linux Netlink、macOS/iOS `PF_ROUTE`/`sysctl` 与 Windows `GetIpNetTable2` 实时邻接表与默认下一跳查询）。不可用或存在歧义时保持 `unknown`。
-- **编译索引**：`RouteProgram` 自动对大型规则集的域名/后缀与 IPv4/IPv6 CIDR 区间构建 $O(\log N)$ 零堆分配索引，并在保持原始规则顺序与三态逻辑的前提下执行匹配。
-
-## 2. SRS 二进制规则集导入
-
-启用 `--features srs` 构建后，可在 `routing` 或 `dns` 的 `rulesets` 块中加载 `format="srs"` 规则集，或使用 `nexus rule convert srs kdl <in> <out>` / `nexus rule convert srs beve <in> <out>` 离线转换为 Nexus 格式（不提供 SRS 写出）。
-
-- **校验与上限**：校验 SRS v1–v5 容器头、单一 zlib 流、校验和与规范变长整数；输入与解压输出均受 256 MiB 与解压膨胀比上限约束，兼容宽松域名跳过与 `:N` 开放起始端口范围，拒绝不支持的字段与非法正则。
-- **语义映射**：保留单条默认规则的源/目的地址与端口分组语义及逻辑 `and`/`or`/`invert`，并映射到 Nexus 三态求值模型。引用时可配置 `ip-cidr-match-source=#true` 将目的 IP CIDR 转为匹配来源地址；在 DNS 响应规则中可配置 `match-response=#true` 按 `evaluate` 答复地址匹配。
-
-## 3. 离线转换与规则诊断 CLI
-
-所有转换命令统一经 `nexus rule` 提供（详见[CLI 参考](../reference/cli.md)）：
-
-```sh
-nexus rule convert kdl beve input.kdl output.beve
-nexus rule convert beve kdl output.beve restored.kdl
-nexus rule convert srs beve input.srs output.beve
-nexus rule convert kdl nxmm input.kdl output.nxmm
-nexus rule explain config.kdl mixed-in tcp api.example.com:443
-```
-
-- 转换命令校验并重读验证输出后，在目标目录内私有临时目录写入并通过同文件系统原子发布；默认拒绝覆盖已有文件或符号链接以保护源文件，权限不高于 `0600`。
-- `nexus rule explain` 支持注入 `source-uid`、`process-path`、`source-interface`、`dscp`、`source-mac`、`gateway-mac` 等字段重放完整 DNS 与流量路由判定。
-
-## 4. 单一语义模型与双向转换约束
-
-```mermaid
-flowchart LR
-    K[KDL 2.0 规则集] <-->|读取或写出| A[KDL 适配器]
-    A <--> R[类型化规则模型与语义校验]
-    R <--> B[BEVE 适配与 NXRULES 封装]
-    B <-->|读取或写出| F[BEVE 二进制规则集]
-    R --> C[编译索引: RouteProgram / NXMM]
-```
-
-| 方向 | 流程与保证 |
+| `format` 值 | 说明 |
 | --- | --- |
-| KDL → BEVE | 解析 KDL → 校验版本、字段与谓词 → 归一化语义模型 → 编码 BEVE 并加 `NXRULES` 封装 → 重读验证 |
-| BEVE → KDL | 校验容器头与 BEVE profile → 解码 → 相同语义校验 → 写出规范化 KDL 2.0 |
+| `"kdl"` | Nexus 原生 KDL 2.0 谓词规则集（`schema-version 2; kind "predicate"`）。 |
+| `"beve"` | Nexus `NXRULES` BEVE 二进制逻辑规则集（支持与 KDL 语义无损互转）。 |
+| `"nxmm"` | Nexus 只读 mmap 索引二进制（O(1) 域名后缀树 + IP 基数树，支持 `ip-cidr-match-source`）。 |
+| `"srs"` | `sing-box` 二进制规则集（直接加载或离线导入转换，支持 `ip-cidr-match-source`）。 |
+| `"json"` | `sing-box` headless JSON 规则集。 |
+| `"domain-list"` | 纯文本域名列表（每行域名 / `+.suffix` / 注释）。 |
+| `"ipcidr-list"` | 纯文本 IP/CIDR 列表。 |
+| `"classical"` | Clash classical 规则列表（`DOMAIN`、`DOMAIN-SUFFIX`、`IP-CIDR` 等）。 |
+| `"adguard"` | AdGuard / AdBlock 域名屏蔽规则列表。 |
 
-- **语义等价与排版边界**：双向转换保证规则语义、顺序、逻辑嵌套与匹配行为完全等价；不保留原始注释、空白缩进或非规范数字拼写。
-- **可逆源与索引分离**：BEVE 保存完整可逆谓词树，`NXMM` 保存只读编译索引；升级 `3rdparty/mcpp-index` 中固定的 `hiykhello/glaze-kdl` 提交时须复跑黄金样本往返、匹配等价性与畸形输入负例测试。
-- **独立主配置 schema**：规则集 `schema-version 2` 与主配置 `schema-version 1` 独立版本化；可运行示例见[配置示例目录](examples/README.md)与[配置规范](spec.md)。
+### 1.3 防放大与解析安全边界（`src/net/rules/validate.cpp`）
+- 单文件最大解析体积：`256 MiB`（防 zip-bomb）。
+- 单规则集最大谓词节点数：`4,000,000`；最大逻辑嵌套深度：`32`；全局/规则集正则 NFA 总状态数上限：`2048`。
+
+---
+
+## 2. 独立 KDL 2.0 规则集格式（`schema-version 2`）
+
+独立 `.kdl` 规则集文件必须以 `schema-version 2` 与 `kind "predicate"` 开头，支持**规范写法**（`rule type="..." value="..."`）与**简写写法**（直接以谓词名作节点，如 `domain-suffix "example.com"`），逻辑节点支持 `and`（别名 `all`）、`or`（别名 `any`）与 `not`（恰好 1 个子节点）：
+
+```kdl
+schema-version 2
+kind "predicate"
+
+or {
+    domain-suffix "example.com"
+    domain-wildcard "*.corp.internal"
+    ip-cidr "203.0.113.0/24"
+    and {
+        network "tcp"
+        port-range "8000-8999"
+        not { ip-is-private #true }
+    }
+}
+```
+
+---
+
+## 3. 全量谓词词汇表（40+ 谓词）
+
+以下谓词统一用于 `routing.rules`、内联规则集、独立 KDL/BEVE 规则集（`dns.rules` 支持其子集，见 [dns-and-routing.md §1.4](dns-and-routing.md#14-dns--rules-------规则匹配与-6-种动作)）：
+
+| 分类 | 谓词名 | 取值格式与约束 |
+| --- | --- | --- |
+| **逻辑组合** | `and`（别名 `all`）、`or`（别名 `any`）、`not` | `and`/`or` 含 `1+` 子节点；`not` 含恰好 `1` 个子节点。 |
+| **域名匹配** | `domain`、`domain-suffix`、`domain-keyword`、`domain-wildcard`、`domain-regex` | 精确域名 / 后缀 / 子串 / `*.<domain>` 通配 / 有界 NFA 正则。 |
+| **目的 IP** | `ip-cidr`、`ip-version`、`ip-is-private`、`ip-is-cgnat`、`ip-accept-any` | CIDR；`"4"`\|`"6"`；后三者为 `#true`（路由简写中可省略参数）。 |
+| **源 IP** | `source-ip-cidr`、`source-ip-is-private`、`source-ip-is-cgnat`、`source-ip-accept-any` | CIDR；后三者为 `#true`（路由简写中可省略参数）。 |
+| **端口与传输** | `port`、`port-range`、`source-port`、`source-port-range`、`network`、`protocol`、`tls-ech`、`dscp`、`query-type` | 端口 `1..65535`；区间 `"a-b"`；`network` 为 `"tcp"`\|`"udp"`\|`"icmp"`；`protocol` 为 11 种嗅探协议（`http`/`tls`/`tls-ech`/`dns`/`ssh`/`stun`/`quic`/`bittorrent`/`dtls`/`rdp`/`ntp`）；`tls-ech` 为 `#bool`；`dscp` 为 `0..63`（支持多参或逗号列表）；`query-type` 为 `1..65535`。 |
+| **身份与进程** | `inbound`、`auth-user`、`source-uid`、`source-gid`、`source-user`、`process-name`、`process-path`、`process-path-regex`、`package-name`、`package-name-regex`、`client`、`route-mode` | `source-uid`/`source-gid` 为 `0..4294967294`；`process-path` 为绝对路径；`client` 为 `1..64` 字节 `[A-Za-z0-9._-]`；`route-mode` 为 `"rule"`\|`"global"`\|`"direct"`。 |
+| **链路与接口** | `source-interface`、`source-mac`、`gateway-mac`、`wifi-ssid`、`wifi-bssid`、`network-type`、`network-is-expensive`、`network-is-constrained`、`default-interface-address`、`network-interface-address` | `source-interface` `1..15` B；`wifi-bssid` 为 `XX:XX:XX:XX:XX:XX`；`network-type` 为 `"wifi"`\|`"cellular"`\|`"ethernet"`\|`"other"`；`default-interface-address` 为 CIDR；`network-interface-address` 为 `"<net-type>:<cidr>"`。 |
+| **VPN / DNS 上下文** | `dns-server-address`、`dns-search-domain` | 支持 `[server="<dns-srv-tag>"] "<ip\|cidr\|domain>"` 或 `"<tag>=<value>"`。 |
+| **规则集嵌套** | `rule-set` | 引用同作用域内已声明的其他规则集标签。 |
+
+---
+
+## 4. 离线校验、格式转换与编译命令
+
+```bash
+# 1. 离线校验任意规则集
+nexus rule validate -i rules.kdl
+
+# 2. KDL <-> BEVE 可逆无损互转
+nexus rule convert -i rules.kdl -o rules.beve --to beve
+nexus rule convert -i rules.beve -o rules-roundtrip.kdl --to kdl
+
+# 3. 编译为只读零拷贝 NXMM 索引（大规则集首选，支持 O(1) 内存映射查询）
+nexus rule compile -i geosite.srs --from srs -o geosite.nxmm
+
+# 4. 导入 sing-box SRS / Clash / AdGuard 并查看摘要
+nexus rule import -i geoip.srs --from srs -o geoip.kdl --to kdl
+nexus rule inspect -i geosite.nxmm
+```
