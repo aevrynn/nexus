@@ -72,6 +72,7 @@ BIN="${POS[0]:?usage: $0 [--dry-run] [--lib <lib-path>] [--app-bin <app-bin>] [-
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/${PKG_NAME}.XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$OUT_DIR"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 
 # 1. Standalone Core tarball
 mkdir -p \

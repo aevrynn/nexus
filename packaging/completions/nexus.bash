@@ -16,12 +16,29 @@ _nexus_completions() {
     local sysproxy_cmds="status on off --help"
     local service_cmds="install uninstall start stop restart status --help"
 
-    if [[ $COMP_CWORD -eq 1 ]]; then
-        COMPREPLY=( $(compgen -W "$top_cmds" -- "$cur") )
+    local cmd_idx=1
+    while [[ $cmd_idx -lt $COMP_CWORD ]]; do
+        case "${COMP_WORDS[$cmd_idx]}" in
+            -D|--directory)
+                cmd_idx=$((cmd_idx + 2))
+                ;;
+            *)
+                break
+                ;;
+        esac
+    done
+
+    if [[ $COMP_CWORD -eq $cmd_idx ]]; then
+        if [[ "$prev" == "-D" || "$prev" == "--directory" ]]; then
+            COMPREPLY=( $(compgen -d -- "$cur") )
+        else
+            COMPREPLY=( $(compgen -W "$top_cmds" -- "$cur") )
+        fi
         return 0
     fi
 
-    case "${COMP_WORDS[1]}" in
+    local sub_idx=$((cmd_idx + 1))
+    case "${COMP_WORDS[$cmd_idx]}" in
         run)
             if [[ "$prev" == "-c" || "$prev" == "--config" || "$prev" == "--host-override" ]]; then
                 COMPREPLY=( $(compgen -f -X '!*.kdl' -- "$cur") )
@@ -41,12 +58,12 @@ _nexus_completions() {
             fi
             ;;
         rule)
-            if [[ $COMP_CWORD -eq 2 ]]; then
+            if [[ $COMP_CWORD -eq $sub_idx ]]; then
                 COMPREPLY=( $(compgen -W "$rule_cmds" -- "$cur") )
             elif [[ "$prev" == "--cache-dir" ]]; then
                 COMPREPLY=( $(compgen -d -- "$cur") )
             else
-                case "${COMP_WORDS[2]}" in
+                case "${COMP_WORDS[$sub_idx]}" in
                     fetch|watch)
                         COMPREPLY=( $(compgen -W "--sha256 --cache-dir --ruleset-cache-max-bytes --offline-cache --help" -- "$cur") )
                         ;;
@@ -54,7 +71,7 @@ _nexus_completions() {
                         COMPREPLY=( $(compgen -W "kdl beve nxmm srs json domain-list ipcidr-list classical adguard --overwrite --lenient --help" -- "$cur") )
                         ;;
                     merge)
-                        COMPREPLY=( $(compgen -W "--format --output -o --help" -- "$cur") $(compgen -f -- "$cur") )
+                        COMPREPLY=( $(compgen -W "--overwrite --lenient --help" -- "$cur") $(compgen -f -- "$cur") )
                         ;;
                     *)
                         COMPREPLY=( $(compgen -f -- "$cur") )
@@ -63,31 +80,31 @@ _nexus_completions() {
             fi
             ;;
         control)
-            if [[ $COMP_CWORD -eq 2 ]]; then
+            if [[ $COMP_CWORD -eq $sub_idx ]]; then
                 COMPREPLY=( $(compgen -f -- "$cur") )
-            elif [[ $COMP_CWORD -eq 3 ]]; then
+            elif [[ $COMP_CWORD -eq $((sub_idx + 1)) ]]; then
                 COMPREPLY=( $(compgen -W "--server-uid $control_cmds" -- "$cur") )
             else
                 COMPREPLY=( $(compgen -W "$control_cmds show --auto" -- "$cur") )
             fi
             ;;
         state)
-            if [[ $COMP_CWORD -eq 2 ]]; then
+            if [[ $COMP_CWORD -eq $sub_idx ]]; then
                 COMPREPLY=( $(compgen -W "$state_cmds" -- "$cur") )
-            elif [[ "$prev" == "-c" || "$prev" == "--config" ]]; then
+            elif [[ "$prev" == "--config" ]]; then
                 COMPREPLY=( $(compgen -f -X '!*.kdl' -- "$cur") )
             elif [[ "$prev" == "--target" ]]; then
                 COMPREPLY=( $(compgen -W "fakeip selectors" -- "$cur") )
             else
-                case "${COMP_WORDS[2]}" in
+                case "${COMP_WORDS[$sub_idx]}" in
                     inspect)
-                        COMPREPLY=( $(compgen -W "-c --config --help" -- "$cur") )
+                        COMPREPLY=( $(compgen -W "--config --help" -- "$cur") )
                         ;;
                     clear-cache)
-                        COMPREPLY=( $(compgen -W "-c --config --dns --rulesets --help" -- "$cur") )
+                        COMPREPLY=( $(compgen -W "--config --dns --rulesets --help" -- "$cur") )
                         ;;
                     reset)
-                        COMPREPLY=( $(compgen -W "-c --config --target --confirm --help" -- "$cur") )
+                        COMPREPLY=( $(compgen -W "--config --target --confirm --help" -- "$cur") )
                         ;;
                 esac
             fi
@@ -99,12 +116,12 @@ _nexus_completions() {
             COMPREPLY=( $(compgen -W "$tools_cmds" -- "$cur") )
             ;;
         workspace)
-            if [[ $COMP_CWORD -eq 2 ]]; then
+            if [[ $COMP_CWORD -eq $sub_idx ]]; then
                 COMPREPLY=( $(compgen -W "$workspace_cmds" -- "$cur") )
             elif [[ "$prev" == "--format" ]]; then
                 COMPREPLY=( $(compgen -W "auto uri base64 clash sing-box sip008 ovpn" -- "$cur") )
             else
-                COMPREPLY=( $(compgen -W "--workspace --host --out --secrets-dir --format --help" -- "$cur") $(compgen -f -- "$cur") )
+                COMPREPLY=( $(compgen -W "--workspace --host --out --out-workspace --emit-kdl --secrets-dir --format --subscription-id --payload --passphrase-file --passphrase-env --envelope --uri --uri-file --id --json-result --raw-kdl --host-override --active --gc-secrets --help" -- "$cur") $(compgen -f -- "$cur") )
             fi
             ;;
         convert-config)
@@ -115,7 +132,7 @@ _nexus_completions() {
             fi
             ;;
         provider)
-            if [[ $COMP_CWORD -eq 2 ]]; then
+            if [[ $COMP_CWORD -eq $sub_idx ]]; then
                 COMPREPLY=( $(compgen -W "$provider_cmds" -- "$cur") )
             elif [[ "$prev" == "-c" || "$prev" == "--config" ]]; then
                 COMPREPLY=( $(compgen -f -X '!*.kdl' -- "$cur") )
@@ -126,17 +143,17 @@ _nexus_completions() {
             fi
             ;;
         system-proxy)
-            if [[ $COMP_CWORD -eq 2 ]]; then
+            if [[ $COMP_CWORD -eq $sub_idx ]]; then
                 COMPREPLY=( $(compgen -W "$sysproxy_cmds" -- "$cur") )
             else
                 COMPREPLY=( $(compgen -W "--host --port --http-port --socks-port --bypass --pac-url --dry-run --shell-env --json --help" -- "$cur") )
             fi
             ;;
         service)
-            if [[ $COMP_CWORD -eq 2 ]]; then
+            if [[ $COMP_CWORD -eq $sub_idx ]]; then
                 COMPREPLY=( $(compgen -W "$service_cmds" -- "$cur") )
             else
-                COMPREPLY=( $(compgen -W "--config --name --description --binary --workdir --log --user --output-dir --render-target --dry-run --json --help" -- "$cur") )
+                COMPREPLY=( $(compgen -W "-c --config --name --description --binary --workdir --log --user --output-dir --render-target --dry-run --json --help" -- "$cur") )
             fi
             ;;
         version)

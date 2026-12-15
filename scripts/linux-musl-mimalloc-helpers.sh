@@ -230,10 +230,10 @@ EOF
         _cleanup_dirs+=("$stage_dir")
         tar -C "$ROOT" \
             --exclude='./target' \
-            --exclude='./mcpp/linux-musl-mimalloc/target' \
+            --exclude='./mcpp/*/target' --exclude='./mcpp/*/.mcpp' --exclude='./tests/*/target' \
             --exclude='./src/target' --exclude='./src/*/*/target' --exclude='./src/*/target' --exclude='./3rdparty/*/target' --exclude='./.git' \
             --exclude='./android' --exclude='./apple' --exclude='./desktop' \
-            --exclude='./web' --exclude='./.mcpp' --exclude='./mcpp/linux-musl-mimalloc/.mcpp' \
+            --exclude='./web' --exclude='./.mcpp' --exclude='__pycache__' \
             -cf - . | tar -C "$stage_dir" -xf -
         local rdir="$stage_dir/mcpp/linux-musl-mimalloc/.mcpp/.xlings/data/runtimedir"
         mkdir -p "$rdir"

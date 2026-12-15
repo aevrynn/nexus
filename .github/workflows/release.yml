@@ -450,6 +450,7 @@ jobs:
         run: |
           pnpm --dir web install --frozen-lockfile
           pnpm --dir web exec tsc --noEmit
+          pnpm --dir web test
           pnpm --dir web build
           mkdir -p release-web
           tar -C web/dist -czf release-web/nexus-web-dashboard.tar.gz .

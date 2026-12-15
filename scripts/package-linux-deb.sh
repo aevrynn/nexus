@@ -48,7 +48,7 @@ while [ "$#" -gt 0 ]; do
         --only) ONLY="${2:?--only requires both|core|desktop}"; shift 2 ;;
         --only=*) ONLY="${1#*=}"; shift ;;
         -h|--help)
-            sed -n '4,16p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '4,17p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *) echo "error: unknown argument: $1" >&2; exit 2 ;;
@@ -153,6 +153,9 @@ EOF
     cat > "$CSTAGE/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
+if command -v systemd-sysusers >/dev/null 2>&1; then
+    systemd-sysusers /usr/lib/sysusers.d/nexus.conf >/dev/null 2>&1 || true
+fi
 if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload >/dev/null 2>&1 || true
 fi

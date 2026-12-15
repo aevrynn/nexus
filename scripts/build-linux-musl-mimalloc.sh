@@ -313,7 +313,9 @@ apk add --no-cache \
 mkdir -p /tmp/nexus-src
 tar -C /work \
     --exclude="./target" \
-    --exclude="./mcpp/linux-musl-mimalloc/target" \
+    --exclude="./mcpp/*/target" \
+    --exclude="./mcpp/*/.mcpp" \
+    --exclude="./tests/*/target" \
     --exclude="./src/target" \
     --exclude="./src/*/*/target" \
     --exclude="./src/*/target" \
@@ -324,7 +326,7 @@ tar -C /work \
     --exclude="./desktop" \
     --exclude="./web" \
     --exclude="./.mcpp" \
-    --exclude="./mcpp/linux-musl-mimalloc/.mcpp" \
+    --exclude="__pycache__" \
     -cf - . | tar -C /tmp/nexus-src -xf -
 
 rm -rf /tmp/nexus-src/mcpp/linux-musl-mimalloc/.mcpp

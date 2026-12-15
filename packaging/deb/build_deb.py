@@ -105,7 +105,7 @@ def build_deb(stage_dir: Path, out_deb: Path) -> None:
             if out_deb.exists():
                 out_deb.unlink()
             subprocess.run(
-                ["ar", "rcD", str(out_deb), "debian-binary", "control.tar.gz", "data.tar.xz"],
+                ["ar", "rcD", str(out_deb.resolve()), "debian-binary", "control.tar.gz", "data.tar.xz"],
                 cwd=tmp_dir,
                 check=True,
             )
@@ -177,6 +177,7 @@ def verify_debs(core_deb: Path | None, desktop_deb: Path | None) -> None:
         required_core = {
             "/usr/bin/nexus",
             "/usr/include/nexus/core_c_api.h",
+            "/usr/lib/sysusers.d/nexus.conf",
             "/usr/lib/systemd/system/nexus.service",
             "/usr/lib/systemd/system/nexus@.service",
             "/usr/share/polkit-1/rules.d/50-nexus.rules",

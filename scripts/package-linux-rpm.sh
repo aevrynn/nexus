@@ -147,6 +147,7 @@ verify_rpm_files() {
         for req in \
             /usr/bin/nexus \
             /usr/include/nexus/core_c_api.h \
+            /usr/lib/sysusers.d/nexus.conf \
             /usr/lib/systemd/system/nexus.service \
             /usr/lib/systemd/system/nexus@.service \
             /usr/share/polkit-1/rules.d/50-nexus.rules \

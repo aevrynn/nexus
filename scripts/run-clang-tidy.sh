@@ -96,6 +96,9 @@ build_plugin() {
 PLUGIN_ARGS=()
 if build_plugin; then
     PLUGIN_ARGS=(--load="$PLUGIN_SO")
+elif (( PLUGIN_ONLY == 1 || BUILD_ONLY == 1 )); then
+    printf 'FAIL: nexus-tidy plugin could not be built (missing clang-tidy dev headers?)\n' >&2
+    exit 1
 fi
 
 if (( BUILD_ONLY == 1 )); then
@@ -165,6 +168,11 @@ elif [[ -n "$CHECKS_OVERRIDE" ]]; then
 fi
 if (( WERROR == 1 )); then
     TIDY_ARGS+=(--warnings-as-errors='*')
+fi
+
+if (( ${#FILES[@]} == 0 )); then
+    printf 'FAIL: no C++ source files matched in %s\n' "$COMPDB" >&2
+    exit 1
 fi
 
 printf 'Running clang-tidy (%s jobs) on %d files using %s\n' "$JOBS" "${#FILES[@]}" "$COMPDB" >&2

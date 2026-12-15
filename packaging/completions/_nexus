@@ -145,6 +145,9 @@ _nexus() {
                     if (( CURRENT == 2 )); then
                         _files
                     else
+                        _arguments \
+                            '--server-uid[Expected server UID]:uid:' \
+                            '1:control command:->ctrl_cmd'
                         _describe -t control-commands 'control command' control_cmds
                     fi
                     ;;
@@ -153,7 +156,7 @@ _nexus() {
                         _describe -t state-commands 'state subcommand' state_cmds
                     else
                         _arguments \
-                            '(-c --config)'{-c,--config}'[Configuration file]:config file:_files -g "*.kdl"' \
+                            '--config[Configuration file]:config file:_files -g "*.kdl"' \
                             '--dns[Clear DNS cache]' \
                             '--rulesets[Clear ruleset cache]' \
                             '--target[Reset target]:target:(fakeip selectors)' \
@@ -181,8 +184,23 @@ _nexus() {
                             '--workspace[Workspace JSON file]:file:_files' \
                             '--host[Host config JSON file]:file:_files' \
                             '--out[Output path]:file:_files' \
+                            '--out-workspace[Output workspace JSON file]:file:_files' \
+                            '--emit-kdl[Emit composed KDL output]:file:_files' \
                             '--secrets-dir[Secrets directory]:dir:_files -/' \
                             '--format[Subscription format]:format:(auto uri base64 clash sing-box sip008 ovpn)' \
+                            '--subscription-id[Subscription identifier]:id:' \
+                            '--payload[Subscription payload file]:file:_files' \
+                            '--passphrase-file[Sync passphrase file]:file:_files' \
+                            '--passphrase-env[Sync passphrase env var]:var:' \
+                            '--envelope[Sync envelope file]:file:_files' \
+                            '--uri[Share URI string]:uri:' \
+                            '--uri-file[Share URI file]:file:_files' \
+                            '--id[Target item ID]:id:' \
+                            '--json-result[Emit structured JSON result]' \
+                            '--raw-kdl[Raw KDL override file]:file:_files -g "*.kdl"' \
+                            '--host-override[Host override KDL file]:file:_files -g "*.kdl"' \
+                            '--active[Active profile ID]:id:' \
+                            '--gc-secrets[Garbage-collect unreferenced secrets]' \
                             '--help[Show help]'
                     fi
                     ;;
@@ -231,7 +249,7 @@ _nexus() {
                         _describe -t service-commands 'service subcommand' service_cmds
                     else
                         _arguments \
-                            '--config[Configuration file]:config file:_files -g "*.kdl"' \
+                            '(-c --config)'{-c,--config}'[Configuration file]:config file:_files -g "*.kdl"' \
                             '--name[Service name]:name:' \
                             '--description[Service description]:desc:' \
                             '--binary[Binary path]:file:_files' \

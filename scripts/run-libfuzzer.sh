@@ -51,13 +51,19 @@ PY
 
 cd "$ROOT_DIR"
 printf 'Building full-workspace instrumented libFuzzer + ASan/UBSan targets: %s\n' "${TARGETS[*]}" >&2
-NEXUS_FUZZ_INSTRUMENT=1 mcpp --locked build -p fuzz-tests --profile fuzz
+build_out="$(NEXUS_FUZZ_INSTRUMENT=1 mcpp --locked build -p fuzz-tests --profile fuzz --print-fingerprint)"
+printf '%s\n' "$build_out"
+lineage="$(printf '%s\n' "$build_out" | awk '/^[[:space:]]*Lineage:[[:space:]]*/ { print $2; exit }')"
 
 mkdir -p "$CORPUS_ROOT" "$ARTIFACT_ROOT"
 seed_corpora
 
 for target in "${TARGETS[@]}"; do
-    bin="$(ls -t "$ROOT_DIR"/target/x86_64-linux-gnu/*/bin/fuzz-tests/"$target" 2>/dev/null | head -1 || true)"
+    if [[ -n "$lineage" ]]; then
+        bin="$(ls -t "$ROOT_DIR"/target/*/"$lineage"/bin/fuzz-tests/"$target" 2>/dev/null | head -1 || true)"
+    else
+        bin="$(ls -t "$ROOT_DIR"/target/*/*/bin/fuzz-tests/"$target" 2>/dev/null | head -1 || true)"
+    fi
     if [[ -z "$bin" || ! -x "$bin" ]]; then
         printf 'FAIL: built fuzz binary not found for %s\n' "$target" >&2
         exit 1
