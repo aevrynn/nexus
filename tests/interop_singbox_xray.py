@@ -297,10 +297,127 @@ routing {{ final "direct" }}
             run_pair("sing-box->Nexus VLESS+TLS", [str(nexus_bin), "run", "-c", str(nx_srv_cfg)], nx_srv_port,
                      [singbox_bin, "run", "-c", str(sb_cli_cfg)], sb_cli_port, echo_port)
 
+            # 5. Nexus client -> sing-box server (VLESS + Vision + TLS, >8 KiB record boundary)
+            sb_port, nx_port = free_port(), free_port()
+            sb_cfg = tmp / "sb_vision.json"
+            sb_cfg.write_text(json.dumps({
+                "log": {"level": "error"},
+                "inbounds": [{
+                    "type": "vless", "tag": "vl-vis", "listen": "127.0.0.1", "listen_port": sb_port,
+                    "users": [{"name": "u1", "uuid": uuid_str, "flow": "xtls-rprx-vision"}],
+                    "tls": {"enabled": True, "server_name": "interop.example.test",
+                            "certificate_path": str(cert), "key_path": str(key)},
+                }],
+                "outbounds": [{"type": "direct", "tag": "direct"}],
+            }))
+            nx_cfg = tmp / "nx_vision.kdl"
+            nx_cfg.write_text(f'''schema-version 1
+role "client"
+inbounds {{ inbound "in" type="socks5" {{ listen host="127.0.0.1" port={nx_port}; authentication "none"; }} }}
+outbounds {{
+    outbound "direct" type="direct"
+    outbound "vl" type="vless" {{
+        server host="127.0.0.1" port={sb_port}
+        authentication {{ uuid-file "{tmp / "uuid.txt"}" }}
+        flow "xtls-rprx-vision"
+        tls {{ server-name "interop.example.test"; ca-file "{cert}"; verify #true; }}
+    }}
+}}
+routing {{ final "vl" }}
+''')
+            run_pair("Nexus->sing-box VLESS+Vision+TLS", [singbox_bin, "run", "-c", str(sb_cfg)], sb_port,
+                     [str(nexus_bin), "run", "-c", str(nx_cfg)], nx_port, echo_port)
+
+            # 6. Nexus <-> Nexus VLESS Encryption (PQ zero-TLS) + plaintext HTTPUpgrade
+            gen = subprocess.check_output([str(nexus_bin), "generate", "vless-enc"], text=True)
+            dec_val = enc_val = ""
+            for line in gen.splitlines():
+                s = line.strip()
+                if s.startswith('"decryption":'):
+                    dec_val = s.split(":", 1)[1].strip().strip('"')
+                elif s.startswith('"encryption":'):
+                    enc_val = s.split(":", 1)[1].strip().strip('"')
+            if not dec_val or not enc_val:
+                raise RuntimeError(f"failed parsing generate vless-enc: {gen!r}")
+            nx_srv_port, nx_cli_port = free_port(), free_port()
+            (tmp / "nx_srv_enc_hu.kdl").write_text(f'''schema-version 1
+role "server"
+inbounds {{
+    inbound "vl" type="vless" {{
+        listen host="127.0.0.1" port={nx_srv_port}
+        authentication {{ user "u1" uuid-file="{tmp / "uuid.txt"}" }}
+        decryption "{dec_val}"
+        transport "httpupgrade" {{ path "/pq-hu"; host "interop.example.test"; }}
+    }}
+}}
+outbounds {{ outbound "direct" type="direct" }}
+routing {{ final "direct" }}
+''')
+            (tmp / "nx_cli_enc_hu.kdl").write_text(f'''schema-version 1
+role "client"
+inbounds {{ inbound "in" type="socks5" {{ listen host="127.0.0.1" port={nx_cli_port}; authentication "none"; }} }}
+outbounds {{
+    outbound "direct" type="direct"
+    outbound "vl" type="vless" {{
+        server host="127.0.0.1" port={nx_srv_port}
+        authentication {{ uuid-file "{tmp / "uuid.txt"}" }}
+        encryption "{enc_val}"
+        transport "httpupgrade" {{ path "/pq-hu"; host "interop.example.test"; }}
+    }}
+}}
+routing {{ final "vl" }}
+''')
+            run_pair("Nexus<->Nexus VLESS-Enc+HTTPUpgrade (zero-TLS)",
+                     [str(nexus_bin), "run", "-c", str(tmp / "nx_srv_enc_hu.kdl")], nx_srv_port,
+                     [str(nexus_bin), "run", "-c", str(tmp / "nx_cli_enc_hu.kdl")], nx_cli_port, echo_port)
+
+            # 7. Nexus FakeIP DNS Type 65 (HTTPS) NODATA suppression vs Type 1 (A) FakeIP
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as us:
+                us.bind(("127.0.0.1", 0))
+                dns_port = int(us.getsockname()[1])
+            s5_port = free_port()
+            (tmp / "nx_fakeip_dns.kdl").write_text(f'''schema-version 1
+role "client"
+state {{ directory "{tmp / "state"}" }}
+dns {{
+    listen host="127.0.0.1" port={dns_port}
+    servers {{
+        server "fip" type="udp" host="127.0.0.1" port=5354
+    }}
+    final "fip"
+    fake-ip server="fip" ipv4-pool="198.18.0.0/16"
+}}
+inbounds {{ inbound "in" type="socks5" {{ listen host="127.0.0.1" port={s5_port}; authentication "none"; }} }}
+outbounds {{ outbound "direct" type="direct" }}
+routing {{ final "direct" }}
+''')
+            dns_proc = subprocess.Popen([str(nexus_bin), "run", "-c", str(tmp / "nx_fakeip_dns.kdl")],
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            try:
+                wait_port(s5_port)
+                def dns_q(qid: int, qtype: int) -> bytes:
+                    hdr = struct.pack("!HHHHHH", qid, 0x0100, 1, 0, 0, 0)
+                    qname = b"\x07example\x03com\x00" + struct.pack("!HH", qtype, 1)
+                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as c:
+                        c.settimeout(3.0)
+                        c.sendto(hdr + qname, ("127.0.0.1", dns_port))
+                        return c.recv(4096)
+                r_a = dns_q(0x1234, 1)
+                r_https = dns_q(0x1235, 65)
+                if (struct.unpack("!H", r_a[2:4])[0] & 0x0f) != 0 or struct.unpack("!H", r_a[6:8])[0] != 1:
+                    raise RuntimeError(f"FakeIP A query failed: {r_a.hex()}")
+                if (struct.unpack("!H", r_https[2:4])[0] & 0x0f) != 0 or struct.unpack("!H", r_https[6:8])[0] != 0:
+                    raise RuntimeError(f"FakeIP HTTPS(65) did not return NOERROR NODATA: {r_https.hex()}")
+                print("PASS: Nexus FakeIP DNS A->FakeIP + HTTPS(65)->NOERROR NODATA")
+            finally:
+                dns_proc.terminate()
+                try: dns_proc.wait(timeout=4)
+                except subprocess.TimeoutExpired: dns_proc.kill(); dns_proc.wait()
+
             if xray_bin := (os.environ.get("NEXUS_XRAY_BIN") or shutil.which("xray")):
                 print(f"INFO: detected Xray-core at {xray_bin}; ready for extended PQ/FinalMask interop")
             else:
-                print("INFO: xray not in PATH (skipped optional Xray-core case; all 4 sing-box interop scenarios passed)")
+                print("INFO: xray not in PATH (all 7 sing-box & Wave 8-9 live interop scenarios passed)")
     finally:
         stop_echo.set()
 

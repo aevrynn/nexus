@@ -41,12 +41,21 @@ namespace relay {
         struct EncInboundLower {
             net::SocketByteStream<InSocket>* raw = nullptr;
             websocket::VlessByteStream<InSocket>* tls = nullptr;
+            std::vector<std::uint8_t> unread;
+            std::size_t unread_pos = 0;
             auto cancel() noexcept -> void {
                 if (tls) tls->cancel();
                 else if (raw) raw->cancel();
             }
             auto read(std::span<std::uint8_t> out, tls::detail::ApplicationDeadline dl = {})
                 -> capy::task<std::expected<std::size_t, tls::detail::ByteStreamError>> {
+                if (unread_pos < unread.size()) {
+                    auto n = std::min(out.size(), unread.size() - unread_pos);
+                    std::copy_n(unread.data() + unread_pos, n, out.data());
+                    unread_pos += n;
+                    if (unread_pos == unread.size()) { unread.clear(); unread_pos = 0; }
+                    co_return n;
+                }
                 if (tls) co_return co_await tls->read(out, dl);
                 if (!raw) co_return std::unexpected(tls::detail::ByteStreamError::state);
                 auto r = co_await raw->read(out, dl);
@@ -281,6 +290,12 @@ namespace relay {
             } else {
                 raw_stream.emplace(client_sock);
                 lower = {&*raw_stream, nullptr};
+                if (owned.transport) {
+                    auto up = co_await httpupgrade::accept(lower, *owned.transport, limit);
+                    if (!up || session.closed) { fail(); co_return; }
+                    lower.unread = std::move(up->unread);
+                    lower.unread_pos = 0;
+                }
             }
 
             auto state = owned.value.vless_handshake();
@@ -317,8 +332,8 @@ namespace relay {
         if (!srv_ctx && !has_tls) return std::unexpected("VLESS inbound requires TLS or decryption");
         if (finalmask && finalmask->has_tcp() && reality_config)
             return std::unexpected("VLESS inbound FinalMask TCP cannot be combined with REALITY");
-        if (transport && (!has_tls || reality_config))
-            return std::unexpected("HTTPUpgrade requires ordinary VLESS TLS");
+        if (transport && !has_tls && (!srv_ctx || transport->websocket))
+            return std::unexpected("VLESS WebSocket requires TLS (use HTTPUpgrade or raw TCP for zero-TLS decryption)");
         auto profile = !has_tls || reality_config ? vless::ServerProfile::load_users(users)
             : tls_rt.atomic_credential ? vless::ServerProfile::load_dynamic(std::static_pointer_cast<tls::AtomicServerCredential>(tls_rt.atomic_credential), users)
             : vless::ServerProfile::load(certificate, key, users);
