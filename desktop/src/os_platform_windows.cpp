@@ -143,7 +143,7 @@ namespace desktop::os {
         if (rc != ERROR_SUCCESS) return std::unexpected("failed to read executable DACL");
         struct SdGuard { PSECURITY_DESCRIPTOR p; ~SdGuard() { if (p) ::LocalFree(p); } } guard{sd};
         if (!dacl) return std::unexpected("executable has null DACL");
-        std::array<std::byte, SECURITY_MAX_SID_SIZE> world_b{}, users_b{};
+        alignas(DWORD) std::array<std::byte, SECURITY_MAX_SID_SIZE> world_b{}, users_b{};
         DWORD world_sz = static_cast<DWORD>(world_b.size()), users_sz = static_cast<DWORD>(users_b.size());
         bool const has_world = ::CreateWellKnownSid(WinWorldSid, nullptr, world_b.data(), &world_sz) != 0;
         bool const has_users = ::CreateWellKnownSid(WinBuiltinUsersSid, nullptr, users_b.data(), &users_sz) != 0;

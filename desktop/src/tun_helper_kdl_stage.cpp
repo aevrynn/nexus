@@ -50,7 +50,7 @@ namespace desktop {
                    k == "private-key-passphrase-file";
         }
 
-        auto is_filesystem_path_key(std::string_view k, std::string_view block_ctx) noexcept -> bool {
+        auto is_filesystem_path_key(std::string_view k, std::vector<std::string> const& block_stack) noexcept -> bool {
             if (is_secret_file_key(k)) return true;
             if (k.ends_with("-file") || k.ends_with("-dir") || k.ends_with("-directory") ||
                 k.ends_with("-root") || k.ends_with("-socket") || k == "unix-path" ||
@@ -58,7 +58,9 @@ namespace desktop {
                 k == "protect-path" || k == "netns") {
                 return true;
             }
-            if (k == "path" && (block_ctx == "log" || block_ctx == "rule-set" || block_ctx == "rulesets" || block_ctx == "state")) {
+            if (k == "path" && std::ranges::any_of(block_stack, [](std::string_view b) {
+                    return b == "log" || b == "rule-set" || b == "rulesets" || b == "rule-sets" || b == "state";
+                })) {
                 return true;
             }
             return false;
@@ -242,7 +244,7 @@ namespace desktop {
 
         for (std::size_t i = 0; i < kdl_text.size();) {
             if (i + 1 < kdl_text.size() && kdl_text[i] == '/' && kdl_text[i + 1] == '/') {
-                auto nl = kdl_text.find('\n', i);
+                auto nl = kdl_text.find_first_of("\n\r\v\f", i);
                 std::size_t end = nl == std::string_view::npos ? kdl_text.size() : nl + 1;
                 out.append(kdl_text.substr(i, end - i));
                 i = end;
@@ -294,7 +296,7 @@ namespace desktop {
                 out.push_back(kdl_text[i++]);
                 continue;
             }
-            if (ch == '\n' || ch == ';') {
+            if (ch == '\n' || ch == '\r' || ch == '\v' || ch == '\f' || ch == ';') {
                 node_name.clear();
                 prop_key.clear();
                 out.push_back(kdl_text[i++]);
@@ -354,7 +356,6 @@ namespace desktop {
             if (decoded.find('\0') != std::string::npos) return std::unexpected("NUL byte in elevated TUN config");
 
             auto const raw_token = kdl_text.substr(tok_start, i - tok_start);
-            std::string_view const block_ctx = block_stack.empty() ? std::string_view{} : std::string_view(block_stack.back());
             std::size_t const peek = skip_ws_and_comments(i);
             bool const is_prop_key = peek < kdl_text.size() && kdl_text[peek] == '=';
             bool const is_node_name = node_name.empty();
@@ -402,7 +403,7 @@ namespace desktop {
             if (is_secret_file_key(active_key)) {
                 return std::unexpected(std::format("secret directive '{}' must reference an existing file inside secrets_dir", active_key));
             }
-            if (is_filesystem_path_key(active_key, block_ctx)) {
+            if (is_filesystem_path_key(active_key, block_stack)) {
                 auto allowed = is_allowed_non_secret_path(decoded, active_key, norm_workdir, canon_workdir);
                 if (!allowed) return std::unexpected(allowed.error());
                 if (!*allowed) {

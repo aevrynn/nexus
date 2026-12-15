@@ -266,10 +266,11 @@ public extension EmbeddedCoreHooks {
 
     private static func readHandleBounded(_ handle: FileHandle, maxBytes: Int) -> Data {
         var out = Data()
-        while out.count < maxBytes {
-            let chunk = (try? handle.read(upToCount: min(65536, maxBytes - out.count))) ?? Data()
+        while true {
+            let chunk = (try? handle.read(upToCount: 65536)) ?? Data()
             if chunk.isEmpty { break }
-            out.append(chunk)
+            let room = maxBytes - out.count
+            if room > 0 { out.append(chunk.prefix(room)) }
         }
         return out
     }
@@ -313,6 +314,8 @@ public extension EmbeddedCoreHooks {
             if process.isRunning { process.terminate() }
             _ = group.wait(timeout: .now() + 2.0)
             if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            try? outHandle.close()
+            try? errHandle.close()
             process.waitUntilExit()
             return (-1, "", "Core helper process timed out")
         }
