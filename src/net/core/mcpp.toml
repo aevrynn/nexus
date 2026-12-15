@@ -171,7 +171,7 @@ sources = [
     "../transport/grpc/message.cppm", "../transport/grpc/headers.cppm",
     "../transport/mux/smux_wire.cppm", "../transport/mux/sing_wire.cppm", "../transport/mux/smux_streams.cppm", "../transport/mux/smux_session.cppm",
     "../socket/udp_socket.cppm", "../socket/udp_domain_cache.cppm", "../socket/udp_dial.cppm", "../socket/udp_dial.cpp", "../socket/udp_connect.cppm", "../socket/udp_route.cppm", "../socket/udp_route.cpp", "../socket/datagram_frame.cppm", "../socket/datagram_frame.cpp", "../socket/ordered_datagram.cppm",
-    "../socket/udp_authorization.cppm", "../socket/principal_bytes.cppm", "../socket/stream_relay.cppm", "../socket/happy_eyeballs.cppm", "../socket/tcp_connect.cppm", "../socket/tcp_fast_open.cppm", "../socket/connection_pool.cppm", "../socket/operation_token.cppm",
+    "../socket/udp_authorization.cppm", "../socket/principal_bytes.cppm", "../socket/stream_relay.cppm", "../socket/happy_eyeballs.cppm", "../socket/tcp_connect_plan.cppm", "../socket/tcp_connect.cppm", "../socket/tcp_fast_open.cppm", "../socket/connection_pool.cppm", "../socket/operation_token.cppm",
     "../socket/socket_stream.cppm", "../socket/tcp_fast_open_stream.cppm", "../socket/tcp_fast_open_stream.cpp", "../socket/buffered_input.cppm", "../socket/lazy_readers.cppm",
     "../sniff/tls.cppm", "../sniff/tls_record_fragment.cppm", "../sniff/extra_protocols.cppm", "../sniff/tcp.cppm", "../sniff/tcp_io.cppm", "../sniff/route_tcp.cppm", "../sniff/udp_quic_stub.cppm", "../sniff/stun.cppm",
 ]

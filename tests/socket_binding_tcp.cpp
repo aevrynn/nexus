@@ -164,7 +164,7 @@ namespace {
         if (srv.open(io::family::v4) || srv.bind(io::endpoint(io::ipv4_address::loopback(), 0)) || srv.listen(8))
             return false;
         auto ep = srv.local_endpoint();
-        bool ok_auto = false, ok_hybrid = false, ok_deadline = false, ok_cancel = false;
+        bool ok_auto = false, ok_hybrid = false, ok_deadline = false, ok_cancel = false, ok_fast_fail = false;
         auto run_client = [&]() -> capy::task<> {
             std::array<io::endpoint, 1> eps{ep};
             bool prep_failed = false;
@@ -213,46 +213,50 @@ namespace {
                 ok_deadline = bool(ec) && elapsed < std::chrono::milliseconds(1000);
                 sock.close();
             }
+            // RFC 8305 fast-fail wake: slot 0 fails fast (refused) -> slot 1 connects in <250ms without waiting 300ms.
+            {
+                io::tcp_acceptor unused(ctx);
+                (void)unused.open(ep.address().family());
+                (void)unused.bind(io::endpoint(io::ipv4_address::loopback(), 0));
+                auto closed_ep = unused.local_endpoint();
+                unused.close();
+                std::array<io::endpoint, 2> race_eps{closed_ep, ep};
+                io::tcp_socket sock(ctx);
+                auto t0 = std::chrono::steady_clock::now();
+                auto [ec, got] = co_await net::connect_tcp_candidates(
+                    sock, race_eps, cond, platform::TcpSocketOptions{}, prep_failed, t0 + std::chrono::seconds(3));
+                auto elapsed = std::chrono::steady_clock::now() - t0;
+                ok_fast_fail = (!ec && got == ep && elapsed < std::chrono::milliseconds(250));
+                sock.close();
+            }
             srv.close();
         };
-        auto accept_two = [&]() -> capy::task<> {
-            for (int i = 0; i < 2; ++i) {
-                auto [ec, peer] = co_await srv.accept();
-                if (ec) break;
-                peer.close();
-            }
-        };
-        // External stop_token cancellation propagates capy::cond::canceled from hybrid race.
+        // External stop_token cancellation propagates capy::cond::canceled from staggered racer.
         std::stop_source cancel_src;
+        cancel_src.request_stop();
         auto cancel_race = [&]() -> capy::task<> {
-            std::array<io::endpoint, 1> eps{ep};
+            std::array<io::endpoint, 2> eps{ep, ep};
             bool prep_failed = false;
             io::tcp_socket sock(ctx);
             platform::TcpSocketOptions opt;
-            opt.binding.network = std::make_shared<InterfaceSelection>([](bool) noexcept -> InterfaceCandidates {
-                InterfaceCandidates c{};
-                c.indices.push_back(999998); c.tiers.push_back(0);
-                c.indices.push_back(999999); c.tiers.push_back(1);
-                c.fallback_delay = std::chrono::milliseconds(5000);
-                c.hybrid_race = true;
-                return c;
-            });
             auto [ec, got] = co_await net::connect_tcp_candidates(
                 sock, eps, [](std::error_code const&, io::endpoint const&) { return true; },
                 opt, prep_failed, std::chrono::steady_clock::now() + std::chrono::seconds(5));
             ok_cancel = (ec == capy::cond::canceled);
             sock.close();
         };
-        auto trigger_cancel = [&]() -> capy::task<> {
-            (void)co_await corosio::delay(std::chrono::milliseconds(20));
-            cancel_src.request_stop();
+        auto accept_three = [&]() -> capy::task<> {
+            for (int i = 0; i < 3; ++i) {
+                auto [ec, peer] = co_await srv.accept();
+                if (ec) break;
+                peer.close();
+            }
         };
-        capy::run_async(ctx.get_executor(), [] {}, [](std::exception_ptr) noexcept {})(accept_two());
+        capy::run_async(ctx.get_executor(), [] {}, [](std::exception_ptr) noexcept {})(accept_three());
         capy::run_async(ctx.get_executor(), [] {}, [](std::exception_ptr) noexcept {})(run_client());
         capy::run_async(ctx.get_executor(), cancel_src.get_token(), [] {}, [](std::exception_ptr) noexcept {})(cancel_race());
-        capy::run_async(ctx.get_executor(), [] {}, [](std::exception_ptr) noexcept {})(trigger_cancel());
         (void)ctx.run_for(std::chrono::seconds(3));
-        return ok_auto && ok_hybrid && ok_deadline && ok_cancel;
+        return ok_auto && ok_hybrid && ok_deadline && ok_cancel && ok_fast_fail;
     }
 
     auto test_egress_reset_and_link_local_scope() -> bool {

@@ -1,283 +1,164 @@
 export module net.tcp_connect;
 import std;
-export import net.happy_eyeballs;
-export import platform.socket_options;
+export import :plan;
 import platform.network_state;
 import platform.network_selection;
 import capy;
 import corosio;
 
 export namespace net {
-    [[nodiscard]] inline auto select_default_egress_interface(platform::network::Snapshot const& snapshot, bool ipv6) noexcept -> std::uint32_t {
-        return platform::network::select_default_egress_interface(snapshot, ipv6);
-    }
-
     namespace detail {
-        [[nodiscard]] auto interface_name_to_index(std::string_view name) noexcept -> std::uint32_t;
-        template<class Endpoint>
-        [[nodiscard]] inline auto is_loopback_endpoint(Endpoint const& ep) noexcept -> bool {
-            if (ep.is_v6()) return ep.address().to_v6().is_loopback();
-            return ep.address().to_v4().to_bytes()[0] == 127;
-        }
-
-        [[nodiscard]] inline auto cached_network_snapshot() noexcept
-            -> std::shared_ptr<platform::network::Snapshot const> {
-            struct SnapshotCache {
-                std::mutex mu; std::condition_variable_any cv;
-                std::shared_ptr<platform::network::Snapshot const> snap;
-                std::atomic<std::int64_t> last_req_ms{std::chrono::duration_cast<std::chrono::milliseconds>(
-                    platform::network::Clock::now().time_since_epoch()).count()};
-                bool dirty = true;
-                std::jthread worker; // Declared last: stops and joins before mu/cv/snap destruction.
-                SnapshotCache() : worker([this](std::stop_token st) {
-                    platform::network::Monitor mon(false);
-                    while (!st.stop_requested()) {
-                        { std::unique_lock lk(mu); cv.wait(lk, st, [this] { return dirty; }); if (st.stop_requested()) break; dirty = false; }
-                        try {
-                            auto const now = platform::network::Clock::now();
-                            if (!mon.started()) (void)mon.start(now + std::chrono::milliseconds(20));
-                            else (void)mon.poll(now + std::chrono::milliseconds(5));
-                            if (auto live = mon.get()) { std::lock_guard lk(mu); snap = std::move(live); }
-                        } catch (...) {}
-                    }
-                    mon.stop();
-                }) {}
-                auto get() noexcept -> std::shared_ptr<platform::network::Snapshot const> {
-                    auto const now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                        platform::network::Clock::now().time_since_epoch()).count();
-                    auto prev = last_req_ms.load(std::memory_order_relaxed);
-                    bool const trigger = (now_ms - prev >= 2000) &&
-                        last_req_ms.compare_exchange_strong(prev, now_ms, std::memory_order_relaxed);
-                    std::shared_ptr<platform::network::Snapshot const> out;
-                    { std::lock_guard lk(mu); out = snap; if (trigger) dirty = true; }
-                    if (trigger) cv.notify_one();
-                    return out;
-                }
-            };
-            try { static SnapshotCache cache; return cache.get(); } catch (...) { return {}; }
-        }
-    }
-
-    [[nodiscard]] inline auto auto_detect_default_interface(bool ipv6) noexcept -> std::uint32_t {
-        if (auto snap = detail::cached_network_snapshot())
-            return platform::network::select_default_egress_interface(*snap, ipv6);
-        return 0;
-    }
-
-    template<class Endpoint>
-    [[nodiscard]] inline auto apply_link_local_scope(Endpoint endpoint, platform::TcpSocketOptions const& options) noexcept -> Endpoint {
-        if (!endpoint.is_v6()) return endpoint;
-        auto ip = endpoint.address().to_v6(); auto bytes = ip.to_bytes();
-        if (ip.scope_id() != 0 || bytes[0] != 0xfe || (bytes[1] & 0xc0u) != 0x80u) return endpoint;
-        std::uint32_t scope = options.binding.interface_index;
-        auto name = options.binding.interface_name();
-        if (!scope && !name.empty() && name.size() < 16) scope = detail::interface_name_to_index(name);
-        if (!scope && options.binding.auto_detect_interface) scope = auto_detect_default_interface(true);
-        return scope ? Endpoint(corosio::ipv6_address(bytes, scope), endpoint.port()) : endpoint;
-    }
-
-    // The source and deadline stay with the caller. Preparation opens only a
-    // physical socket and introduces no protocol-specific connection behavior.
-    template<class Socket,class Endpoint>
-    [[nodiscard]] auto prepare_tcp_socket(Socket& socket,Endpoint const& endpoint,
-        platform::TcpSocketOptions const& options,
-        platform::SocketDeadline deadline=platform::SocketDeadline::max()) noexcept -> std::error_code {
-        if (!options.configured()) return {};
-        if (!options.valid()) return std::make_error_code(std::errc::invalid_argument);
-        auto multipath=options.multipath_tcp.value_or(false);
-        if (multipath || !options.binding.network_namespace.empty()) {
-            auto fd=platform::open_physical_socket(endpoint.is_v6(),false,multipath,options.binding.network_namespace);
-            if(!fd)return fd.error();
-            if(auto error=socket.assign(*fd)) { platform::close_unadopted_socket(*fd);return error; }
-        } else if (auto error=socket.open(endpoint.address().family())) return error;
-        bool const auto_bind = options.binding.auto_detect_interface &&
-            options.binding.interface_name().empty() && !options.binding.interface_index &&
-            !options.binding.network && options.binding.network_namespace.empty() &&
-            !detail::is_loopback_endpoint(endpoint);
-        if (auto_bind) {
-            if (auto idx = auto_detect_default_interface(endpoint.is_v6())) {
-                auto effective = options;
-                effective.binding.auto_detect_interface = false;
-                effective.binding.interface_index = idx;
-                auto err = platform::apply_tcp_options(socket.native_handle(), effective, deadline);
-                if (err && platform::network::retry_interface_error(err)) {
-                    effective.binding.interface_index = 0;
-                    err = platform::apply_tcp_options(socket.native_handle(), effective, deadline);
-                }
-                if (err) return err;
-            } else if (auto error = platform::apply_tcp_options(socket.native_handle(), options, deadline)) {
-                return error;
-            }
-        } else if (auto error=platform::apply_tcp_options(socket.native_handle(),options,deadline)) {
-            return error;
-        }
-        platform::tune_tcp_low_latency(socket.native_handle());
-        if (endpoint.is_v4() && options.binding.inet4_bind_address)
-            return socket.bind(Endpoint(corosio::ipv4_address(*options.binding.inet4_bind_address),0));
-        if (endpoint.is_v6() && options.binding.inet6_bind_address)
-            return socket.bind(Endpoint(corosio::ipv6_address(*options.binding.inet6_bind_address),0));
-        return {};
-    }
-
-    namespace detail {
-        struct PlannedInterface {
-            std::uint32_t index = 0; std::uint8_t tier = 0, order = 0;
-            bool supports_v4 = false, supports_v6 = false, all_degraded = false;
+        struct RaceFailureSummary {
+            bool failed_v4 = false, failed_v6 = false;
+            bool non_eperm_v4 = false, non_eperm_v6 = false;
         };
 
-        struct InterfacePlan {
-            containers::inplace_vector<PlannedInterface, 16> entries;
-            std::chrono::milliseconds fallback_delay{};
-            bool parallel_fallback = false, hybrid_race = false, allow_unbound_fallback = false;
-            std::shared_ptr<platform::network::FallbackMemory> fallback_memory;
-        };
-
-        inline auto merge_candidates(InterfacePlan& plan, platform::network::InterfaceCandidates cands, bool ipv6) -> void {
-            if (!plan.fallback_memory && cands.fallback_memory) plan.fallback_memory = std::move(cands.fallback_memory);
-            if (plan.fallback_delay.count() == 0) plan.fallback_delay = cands.fallback_delay;
-            plan.parallel_fallback = plan.parallel_fallback || cands.parallel_fallback;
-            plan.hybrid_race = plan.hybrid_race || cands.hybrid_race;
-            for (std::size_t i = 0; i < cands.indices.size(); ++i) {
-                auto const idx = cands.indices[i];
-                auto const tier = i < cands.tiers.size() ? cands.tiers[i] : static_cast<std::uint8_t>(i);
-                auto it = std::ranges::find(plan.entries, idx, [](auto const& x) noexcept { return x.index; });
-                if (it == plan.entries.end()) {
-                    if (plan.entries.size() < plan.entries.capacity())
-                        plan.entries.push_back({idx, tier, static_cast<std::uint8_t>(plan.entries.size()), !ipv6, ipv6, false});
-                } else {
-                    it->tier = std::min(it->tier, tier);
-                    if (ipv6) it->supports_v6 = true; else it->supports_v4 = true;
-                }
-            }
-        }
-
-        [[nodiscard]] inline auto plan_tcp_interfaces(platform::TcpSocketOptions const& options,
-            bool has_v4,bool has_v6,std::int64_t now_ms) -> InterfacePlan {
-            InterfacePlan plan{};
-            auto finalize = [&]() -> InterfacePlan {
-                if (plan.parallel_fallback && plan.fallback_memory && plan.entries.size() >= 2) {
-                    for (auto& entry : plan.entries) {
-                        bool const v4_bad = !entry.supports_v4 || plan.fallback_memory->is_degraded(entry.index, now_ms, false);
-                        bool const v6_bad = !entry.supports_v6 || plan.fallback_memory->is_degraded(entry.index, now_ms, true);
-                        entry.all_degraded = (entry.supports_v4 || entry.supports_v6) && v4_bad && v6_bad;
-                    }
-                }
-                std::ranges::stable_sort(plan.entries, [](PlannedInterface const& a, PlannedInterface const& b) noexcept {
-                    return std::tie(a.all_degraded, a.tier, a.order) < std::tie(b.all_degraded, b.tier, b.order);
-                });
-                return plan;
-            };
-            if (options.binding.network) {
-                if (has_v4) merge_candidates(plan, (*options.binding.network)(false), false);
-                if (has_v6) merge_candidates(plan, (*options.binding.network)(true), true);
-                plan.allow_unbound_fallback = plan.parallel_fallback;
-                return finalize();
-            }
-            bool const implicit_iface = options.binding.interface_name().empty() && !options.binding.interface_index &&
-                options.binding.network_namespace.empty();
-            if (implicit_iface && options.binding.network_strategy) {
-                if (auto snap = cached_network_snapshot()) {
-                    platform::network::Policy pol{*options.binding.network_strategy,
-                        options.binding.network_type.value_or(platform::network::Type::ethernet), std::nullopt, {},
-                        *options.binding.network_strategy == platform::network::Strategy::hybrid
-                            ? std::chrono::milliseconds(0) : std::chrono::milliseconds(300)};
-                    if (has_v4) merge_candidates(plan, platform::network::select_interfaces(*snap, pol, false), false);
-                    if (has_v6) merge_candidates(plan, platform::network::select_interfaces(*snap, pol, true), true);
-                    if (!plan.entries.empty()) { plan.allow_unbound_fallback = true; return finalize(); }
-                }
-            }
-            if (implicit_iface && options.binding.auto_detect_interface) {
-                if (auto snap = cached_network_snapshot()) {
-                    auto add_auto = [&](bool ipv6) {
-                        if (auto idx = platform::network::select_default_egress_interface(*snap, ipv6)) {
-                            platform::network::InterfaceCandidates c{};
-                            c.indices.push_back(idx); c.tiers.push_back(0); c.parallel_fallback = true;
-                            merge_candidates(plan, std::move(c), ipv6);
-                        }
-                    };
-                    if (has_v4) add_auto(false); if (has_v6) add_auto(true);
-                    if (!plan.entries.empty()) { plan.allow_unbound_fallback = true; return finalize(); }
-                }
-            }
-            plan.entries.push_back({0, 0, 0, has_v4, has_v6, false});
-            return plan;
-        }
-
-        [[nodiscard]] inline auto plan_tcp_interfaces(platform::TcpSocketOptions const& options, bool has_v4, bool has_v6) -> InterfacePlan {
-            return plan_tcp_interfaces(options, has_v4, has_v6, std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
-        }
-        [[nodiscard]] inline auto tcp_planned_deadline(platform::SocketDeadline deadline, InterfacePlan const& plan, bool has_later_iface, bool has_later_ep, bool dual_stack, bool has_deferred) -> platform::SocketDeadline {
-            auto stop = deadline; auto const now = std::chrono::steady_clock::now();
-            if (has_later_iface || has_deferred) stop = std::min(stop, now + (plan.fallback_delay.count() > 0 ? plan.fallback_delay : kHappyEyeballsFallbackDelay));
-            if (dual_stack && has_later_ep) stop = std::min(stop, now + kHappyEyeballsFallbackDelay);
-            return stop;
-        }
-        [[nodiscard]] inline auto tcp_interface_options(platform::TcpSocketOptions const& options, std::uint32_t index, platform::TcpSocketOptions& selected) -> platform::TcpSocketOptions const& {
-            if (!options.binding.network && !options.binding.auto_detect_interface && !options.binding.network_strategy) return options;
-            selected = options; selected.binding.network.reset(); selected.binding.auto_detect_interface = false;
-            selected.binding.network_strategy.reset(); selected.binding.network_type.reset(); selected.binding.interface_index = index;
-            return selected;
-        }
-
+        // True RFC 8305 parallel staggered racer: earlier attempts stay in-flight while later
+        // candidates launch after `stagger_delay`, OR immediately when any running attempt fails.
         template<class Socket, class Endpoint>
-        auto race_hybrid_attempts(Socket& out_socket, std::span<std::pair<PlannedInterface, Endpoint> const> racers,
-            platform::TcpSocketOptions const& options, InterfacePlan const& plan,
-            platform::SocketDeadline deadline, bool& preparation_failed, bool& saw_bound_attempt,
-            bool& all_bound_eperm, std::error_code& last, std::uint32_t* connected_interface)
-            -> capy::task<std::optional<capy::results<Endpoint>>> {
-            if constexpr (!requires { Socket(out_socket.context()); }) { co_return std::nullopt; }
-            else {
-                constexpr std::size_t kMaxRacers = 4;
-                auto const count = std::min(racers.size(), kMaxRacers);
-                std::array<std::optional<Socket>, kMaxRacers> sockets;
-                std::optional<std::size_t> winner; std::optional<std::error_code> fatal_prep;
-                std::error_code cancel_ec;
-                auto race_one = [&](std::size_t slot) -> capy::task<capy::results<>> {
-                    auto const& [iface, ep] = racers[slot];
-                    if (slot > 0 && plan.fallback_delay.count() > 0) {
-                        auto const now = std::chrono::steady_clock::now();
-                        if (now >= deadline) co_return capy::results<>{};
-                        auto const stagger = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                            plan.fallback_delay * static_cast<long long>(slot));
-                        auto [de] = co_await corosio::delay(std::min(stagger, deadline - now));
-                        if (de == capy::cond::canceled) { if (!winner && !cancel_ec) cancel_ec = de; co_return capy::results<>{}; }
-                        if (de || winner) co_return capy::results<>{};
+        struct StaggeredRacer {
+            static constexpr std::size_t kMaxRacers = 8;
+            Socket& out_socket;
+            std::span<std::pair<PlannedInterface, Endpoint> const> racers;
+            platform::TcpSocketOptions const& options;
+            InterfacePlan const& plan;
+            std::chrono::milliseconds stagger_delay;
+            platform::SocketDeadline deadline;
+            bool unbound;
+            bool& preparation_failed;
+            bool& saw_bound_attempt;
+            bool& all_bound_eperm;
+            std::error_code& last;
+            std::uint32_t* connected_interface;
+            RaceFailureSummary& summary;
+
+            std::size_t count = 0;
+            std::array<std::optional<Socket>, kMaxRacers> sockets;
+            std::array<capy::async_event, kMaxRacers> start_ev;
+            capy::async_event fail_wake;
+            std::size_t finished_count = 0;
+            std::optional<std::size_t> winner;
+            std::optional<std::error_code> fatal_prep;
+            std::error_code cancel_ec;
+
+            auto mark_failed_slot(std::uint32_t bind_idx, bool is_v6, std::error_code ec) noexcept -> void {
+                bool const dynamic_bind = !unbound && bind_idx != 0 &&
+                    (options.binding.network || options.binding.auto_detect_interface || options.binding.network_strategy);
+                if (dynamic_bind && ec != std::errc::operation_not_permitted) all_bound_eperm = false;
+                if (is_v6) {
+                    summary.failed_v6 = true;
+                    if (ec != std::errc::operation_not_permitted) summary.non_eperm_v6 = true;
+                } else {
+                    summary.failed_v4 = true;
+                    if (ec != std::errc::operation_not_permitted) summary.non_eperm_v4 = true;
+                }
+                last = ec;
+            }
+
+            auto record_slot_done() noexcept -> void {
+                ++finished_count;
+                fail_wake.set();
+            }
+
+            auto schedule_slots() -> capy::task<capy::results<>> {
+                std::size_t next = 1;
+                while (!winner && !fatal_prep && next < count) {
+                    auto const now = std::chrono::steady_clock::now();
+                    if (now >= deadline) break;
+                    if (finished_count >= next) {
+                        start_ev[next++].set();
+                        continue;
                     }
-                    if (winner || std::chrono::steady_clock::now() >= deadline) co_return capy::results<>{};
-                    sockets[slot].emplace(out_socket.context());
-                    auto& sock = *sockets[slot];
-                    auto const bind_idx = (options.binding.auto_detect_interface && !options.binding.network &&
-                        is_loopback_endpoint(ep)) ? std::uint32_t{0} : iface.index;
-                    platform::TcpSocketOptions selected;
-                    auto const& settings = tcp_interface_options(options, bind_idx, selected);
-                    if (bind_idx != 0) saw_bound_attempt = true;
-                    if (settings.configured()) {
-                        if (auto err = prepare_tcp_socket(sock, ep, settings, deadline)) {
-                            sock.close();
-                            if (bind_idx != 0 && err != std::errc::operation_not_permitted) all_bound_eperm = false;
-                            if (bind_idx != 0 && platform::network::retry_interface_error(err)) { last = err; co_return capy::results<>{}; }
-                            if (!fatal_prep) fatal_prep = err;
+                    auto const wait = std::min(
+                        std::chrono::duration_cast<std::chrono::steady_clock::duration>(stagger_delay),
+                        deadline - now);
+                    fail_wake.clear();
+                    if (finished_count >= next) {
+                        start_ev[next++].set();
+                        continue;
+                    }
+                    auto [ec] = co_await corosio::timeout(fail_wake.wait(), now + wait);
+                    if (winner || fatal_prep) break;
+                    if (ec == capy::cond::canceled) {
+                        if (!cancel_ec) cancel_ec = ec;
+                        break;
+                    }
+                    start_ev[next++].set();
+                }
+                for (std::size_t i = next; i < count; ++i) start_ev[i].set();
+                co_return capy::results<>{};
+            }
+
+            auto run_slot(std::size_t slot) -> capy::task<capy::results<>> {
+                if (slot > 0) {
+                    auto [we] = co_await start_ev[slot].wait();
+                    if (we == capy::cond::canceled) {
+                        if (!winner && !fatal_prep && !cancel_ec) cancel_ec = we;
+                        co_return capy::results<>{};
+                    }
+                }
+                if (winner || fatal_prep || std::chrono::steady_clock::now() >= deadline) {
+                    record_slot_done();
+                    co_return capy::results<>{};
+                }
+                auto const& [iface, ep] = racers[slot];
+                sockets[slot].emplace(out_socket.context());
+                auto& sock = *sockets[slot];
+                auto const bind_idx = (unbound || (!options.binding.network && options.binding.auto_detect_interface &&
+                    is_loopback_endpoint(ep))) ? std::uint32_t{0} : iface.index;
+                platform::TcpSocketOptions selected;
+                auto const& settings = tcp_interface_options(options, bind_idx, selected);
+                bool const dynamic_bind = !unbound && bind_idx != 0 &&
+                    (options.binding.network || options.binding.auto_detect_interface || options.binding.network_strategy);
+                if (dynamic_bind) saw_bound_attempt = true;
+                if (settings.configured()) {
+                    if (auto err = prepare_tcp_socket(sock, ep, settings, deadline)) {
+                        sock.close();
+                        if (dynamic_bind && platform::network::retry_interface_error(err)) {
+                            mark_failed_slot(bind_idx, ep.is_v6(), err);
+                            record_slot_done();
                             co_return capy::results<>{};
                         }
-                    } else if (auto err = sock.open(ep.address().family())) {
-                        if (bind_idx != 0 && err != std::errc::operation_not_permitted) all_bound_eperm = false;
-                        last = err; co_return capy::results<>{};
-                    }
-                    auto const dial_ep = apply_link_local_scope(ep, settings);
-                    auto [ec] = co_await corosio::timeout(sock.connect(dial_ep), deadline);
-                    if (!ec && !winner) {
-                        winner = slot;
-                        if (!settings.configured()) platform::tune_tcp_low_latency(sock.native_handle());
+                        if (dynamic_bind && err != std::errc::operation_not_permitted) all_bound_eperm = false;
+                        if (!fatal_prep) fatal_prep = err;
+                        record_slot_done();
                         co_return capy::results<>{std::make_error_code(std::errc::operation_canceled)};
                     }
-                    sock.close();
-                    if (ec == capy::cond::canceled) { if (!winner && !cancel_ec) cancel_ec = ec; }
-                    else if (ec) { if (bind_idx != 0 && ec != std::errc::operation_not_permitted) all_bound_eperm = false; last = ec; }
+                } else if (auto err = sock.open(ep.address().family())) {
+                    mark_failed_slot(bind_idx, ep.is_v6(), err);
+                    record_slot_done();
                     co_return capy::results<>{};
-                };
-                if (count == 2) (void)co_await capy::when_all(race_one(0), race_one(1));
-                else if (count == 3) (void)co_await capy::when_all(race_one(0), race_one(1), race_one(2));
-                else if (count >= 4) (void)co_await capy::when_all(race_one(0), race_one(1), race_one(2), race_one(3));
+                }
+                auto const dial_ep = apply_link_local_scope(ep, settings);
+                auto [ec] = co_await corosio::timeout(sock.connect(dial_ep), deadline);
+                if (!ec && !winner) {
+                    winner = slot;
+                    if (!settings.configured()) platform::tune_tcp_low_latency(sock.native_handle());
+                    fail_wake.set();
+                    co_return capy::results<>{std::make_error_code(std::errc::operation_canceled)};
+                }
+                sock.close();
+                if (ec == capy::cond::canceled) {
+                    if (!winner && !fatal_prep && !cancel_ec) cancel_ec = ec;
+                } else if (ec) {
+                    mark_failed_slot(bind_idx, ep.is_v6(), ec);
+                }
+                record_slot_done();
+                co_return capy::results<>{};
+            }
+
+            auto run() -> capy::task<std::optional<capy::results<Endpoint>>> {
+                count = std::min(racers.size(), kMaxRacers);
+                if (count < 2) co_return std::nullopt;
+                std::vector<capy::task<capy::results<>>> tasks;
+                tasks.reserve(count + (stagger_delay.count() > 0 ? 1u : 0u));
+                if (stagger_delay.count() <= 0) {
+                    for (std::size_t i = 1; i < count; ++i) start_ev[i].set();
+                } else {
+                    tasks.push_back(schedule_slots());
+                }
+                for (std::size_t i = 0; i < count; ++i) tasks.push_back(run_slot(i));
+                (void)co_await capy::when_all(std::move(tasks));
                 if (winner) {
                     auto const slot = *winner;
                     for (std::size_t i = 0; i < count; ++i)
@@ -285,21 +166,44 @@ export namespace net {
                     if (out_socket.is_open()) out_socket.close();
                     out_socket = std::move(*sockets[slot]);
                     auto const& [iface, ep] = racers[slot];
-                    if (plan.fallback_memory && iface.index != 0) plan.fallback_memory->mark_healthy(iface.index, ep.is_v6());
-                    if (connected_interface) *connected_interface = iface.index;
+                    auto const bind_idx = (unbound || (!options.binding.network && options.binding.auto_detect_interface &&
+                        is_loopback_endpoint(ep))) ? std::uint32_t{0} : iface.index;
+                    if (!unbound && plan.fallback_memory && bind_idx != 0)
+                        plan.fallback_memory->mark_healthy(bind_idx, ep.is_v6());
+                    if (connected_interface) *connected_interface = bind_idx;
                     co_return capy::results<Endpoint>{std::error_code{}, ep};
                 }
-                for (std::size_t i = 0; i < count; ++i) if (sockets[i] && sockets[i]->is_open()) sockets[i]->close();
-                if (cancel_ec) co_return capy::results<Endpoint>{cancel_ec, Endpoint{}};
+                for (std::size_t i = 0; i < count; ++i)
+                    if (sockets[i] && sockets[i]->is_open()) sockets[i]->close();
                 if (fatal_prep) { preparation_failed = true; co_return capy::results<Endpoint>{*fatal_prep, Endpoint{}}; }
+                if (cancel_ec) co_return capy::results<Endpoint>{cancel_ec, Endpoint{}};
                 if (std::chrono::steady_clock::now() >= deadline)
                     co_return capy::results<Endpoint>{std::make_error_code(std::errc::timed_out), Endpoint{}};
                 co_return std::nullopt;
             }
+        };
+
+        template<class Socket, class Endpoint>
+        auto race_staggered_attempts(Socket& out_socket,
+            std::span<std::pair<PlannedInterface, Endpoint> const> racers,
+            platform::TcpSocketOptions const& options, InterfacePlan const& plan,
+            std::chrono::milliseconds stagger_delay, platform::SocketDeadline deadline, bool unbound,
+            bool& preparation_failed, bool& saw_bound_attempt, bool& all_bound_eperm,
+            std::error_code& last, std::uint32_t* connected_interface, RaceFailureSummary& summary)
+            -> capy::task<std::optional<capy::results<Endpoint>>> {
+            if constexpr (!requires { Socket(out_socket.context()); }) {
+                co_return std::nullopt;
+            } else {
+                StaggeredRacer<Socket, Endpoint> racer{
+                    out_socket, racers, options, plan, stagger_delay, deadline, unbound,
+                    preparation_failed, saw_bound_attempt, all_bound_eperm, last, connected_interface, summary};
+                co_return co_await racer.run();
+            }
         }
 
-        // Iterates interfaces (tier 0 before fallback tiers) and compatible endpoints with RFC 8305
-        // Happy Eyeballs, lazy condition admission, per-family degradation memory, hybrid racing, and EPERM recovery.
+        // Iterates interfaces (tier 0 before fallback tiers) and compatible endpoints with true RFC 8305
+        // parallel staggered Happy Eyeballs, lazy condition admission, per-family degradation memory,
+        // hybrid racing, and EPERM recovery.
         template<class Socket,std::ranges::input_range Range,class Condition>
         auto connect_prepared(Socket& socket,Range endpoints,Condition condition,
             platform::TcpSocketOptions const& options,bool& preparation_failed,platform::SocketDeadline deadline,
@@ -309,6 +213,12 @@ export namespace net {
             std::vector<Endpoint> ordered; bool has_v4 = false, has_v6 = false;
             for (auto&& item : endpoints) { ordered.emplace_back(item); (ordered.back().is_v6() ? has_v6 : has_v4) = true; }
             bool const dual_stack = has_v4 && has_v6;
+            if (dual_stack && ordered.size() >= 2) {
+                ordered = interleave_happy_eyeballs(
+                    std::span<Endpoint const>{ordered},
+                    [](Endpoint const& ep) noexcept { return ep.is_v6(); },
+                    ordered.front().is_v6());
+            }
             auto now_ms = []() noexcept {
                 return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
             };
@@ -333,9 +243,9 @@ export namespace net {
                 return ep.is_v6() ? iface.supports_v6 : iface.supports_v4;
             };
             bool saw_bound_attempt = false, all_bound_eperm = true;
-            containers::inplace_vector<std::pair<std::size_t, std::size_t>, 4> raced_pairs;
+            containers::inplace_vector<std::pair<std::size_t, std::size_t>, 8> raced_pairs;
             if (plan.hybrid_race && plan.entries.size() >= 2) {
-                containers::inplace_vector<std::pair<PlannedInterface, Endpoint>, 4> racers;
+                containers::inplace_vector<std::pair<PlannedInterface, Endpoint>, 8> racers;
                 for (std::size_t ii = 0; ii < plan.entries.size() && racers.size() < racers.capacity(); ++ii) {
                     for (std::size_t ep_idx = 0; ep_idx < ordered.size(); ++ep_idx) {
                         if (!compatible(plan.entries[ii], ordered[ep_idx]) || !admit(ep_idx)) continue;
@@ -345,9 +255,11 @@ export namespace net {
                     }
                 }
                 if (racers.size() >= 2) {
+                    RaceFailureSummary hybrid_summary{};
                     auto const race_span = std::span<std::pair<PlannedInterface, Endpoint> const>(racers.data(), racers.size());
-                    if (auto done = co_await race_hybrid_attempts(socket, race_span, options, plan, deadline,
-                            preparation_failed, saw_bound_attempt, all_bound_eperm, last, connected_interface))
+                    if (auto done = co_await race_staggered_attempts(socket, race_span, options, plan,
+                            plan.fallback_delay, deadline, false, preparation_failed, saw_bound_attempt,
+                            all_bound_eperm, last, connected_interface, hybrid_summary))
                         co_return std::move(*done);
                 } else { raced_pairs.clear(); }
             }
@@ -389,55 +301,110 @@ export namespace net {
                 if (dynamic_bind && error != std::errc::operation_not_permitted) all_bound_eperm = false;
                 last = error; co_return std::nullopt;
             };
+            auto const stagger = plan.fallback_delay.count() > 0 ? plan.fallback_delay : kHappyEyeballsFallbackDelay;
             for (std::size_t iface_idx = 0; iface_idx < plan.entries.size(); ++iface_idx) {
                 auto const& iface = plan.entries[iface_idx];
                 bool const has_later_iface = iface_idx + 1 < plan.entries.size();
-                bool failed_v4 = false, failed_v6 = false, non_eperm_v4 = false, non_eperm_v6 = false;
+                RaceFailureSummary iface_summary{};
                 auto is_ep_degraded = [&](Endpoint const& ep) noexcept {
                     return plan.parallel_fallback && plan.fallback_memory && iface.index != 0 &&
                         plan.fallback_memory->is_degraded(iface.index, plan_start_ms, ep.is_v6());
                 };
+                std::vector<std::size_t> active_eps;
                 for (std::size_t ep_idx = 0; ep_idx < ordered.size(); ++ep_idx) {
                     if (std::ranges::contains(raced_pairs, std::pair{iface_idx, ep_idx})) continue;
                     auto const& ep = ordered[ep_idx];
                     if (!compatible(iface, ep)) continue;
                     if (is_ep_degraded(ep)) { deferred.emplace_back(iface_idx, ep_idx); continue; }
                     if (!admit(ep_idx)) continue;
-                    bool has_later_ep = false, has_deferred = !deferred.empty();
-                    for (std::size_t j = ep_idx + 1; j < ordered.size(); ++j) {
-                        if (!compatible(iface, ordered[j])) continue;
-                        if (is_ep_degraded(ordered[j])) has_deferred = true; else has_later_ep = true;
-                        if (has_later_ep && has_deferred) break;
-                    }
-                    auto stop = tcp_planned_deadline(deadline, plan, has_later_iface, has_later_ep, dual_stack, has_deferred);
-                    if (auto done = co_await try_attempt(iface, ep_idx, stop, false)) {
-                        auto [done_ec, done_ep] = std::move(*done);
-                        if (!done_ec && plan.parallel_fallback && plan.fallback_memory && iface.index != 0) {
-                            auto const ts = now_ms();
-                            if (ep.is_v6() && failed_v4 && non_eperm_v4) plan.fallback_memory->mark_failed(iface.index, ts, false);
-                            if (!ep.is_v6() && failed_v6 && non_eperm_v6) plan.fallback_memory->mark_failed(iface.index, ts, true);
+                    active_eps.push_back(ep_idx);
+                }
+                bool const can_parallel = requires { Socket(socket.context()); };
+                if (can_parallel && active_eps.size() >= 2) {
+                    for (std::size_t base = 0; base < active_eps.size(); base += StaggeredRacer<Socket, Endpoint>::kMaxRacers) {
+                        containers::inplace_vector<std::pair<PlannedInterface, Endpoint>, 8> batch;
+                        auto const end = std::min(active_eps.size(), base + StaggeredRacer<Socket, Endpoint>::kMaxRacers);
+                        for (std::size_t k = base; k < end; ++k) batch.emplace_back(iface, ordered[active_eps[k]]);
+                        auto const batch_deadline = (has_later_iface || !deferred.empty() || end < active_eps.size())
+                            ? std::min(deadline, std::chrono::steady_clock::now() +
+                                stagger * static_cast<long long>(batch.size()))
+                            : deadline;
+                        if (batch.size() >= 2) {
+                            auto const span = std::span<std::pair<PlannedInterface, Endpoint> const>(batch.data(), batch.size());
+                            if (auto done = co_await race_staggered_attempts(socket, span, options, plan, stagger,
+                                    batch_deadline, false, preparation_failed, saw_bound_attempt,
+                                    all_bound_eperm, last, connected_interface, iface_summary)) {
+                                auto [done_ec, done_ep] = std::move(*done);
+                                if (!done_ec && plan.parallel_fallback && plan.fallback_memory && iface.index != 0) {
+                                    auto const ts = now_ms();
+                                    if (done_ep.is_v6() && iface_summary.failed_v4 && iface_summary.non_eperm_v4)
+                                        plan.fallback_memory->mark_failed(iface.index, ts, false);
+                                    if (!done_ep.is_v6() && iface_summary.failed_v6 && iface_summary.non_eperm_v6)
+                                        plan.fallback_memory->mark_failed(iface.index, ts, true);
+                                }
+                                if (done_ec != std::errc::timed_out || batch_deadline == deadline)
+                                    co_return {done_ec, std::move(done_ep)};
+                                last = done_ec;
+                            }
+                        } else if (auto done = co_await try_attempt(iface, active_eps[base], batch_deadline, false)) {
+                            co_return std::move(*done);
                         }
-                        co_return {done_ec, std::move(done_ep)};
                     }
-                    if (ep.is_v6()) { failed_v6 = true; if (last != std::errc::operation_not_permitted) non_eperm_v6 = true; }
-                    else { failed_v4 = true; if (last != std::errc::operation_not_permitted) non_eperm_v4 = true; }
+                } else {
+                    for (std::size_t k = 0; k < active_eps.size(); ++k) {
+                        auto const ep_idx = active_eps[k];
+                        auto const& ep = ordered[ep_idx];
+                        auto stop = tcp_planned_deadline(deadline, plan, has_later_iface, k + 1 < active_eps.size(),
+                            dual_stack, !deferred.empty());
+                        if (auto done = co_await try_attempt(iface, ep_idx, stop, false)) {
+                            auto [done_ec, done_ep] = std::move(*done);
+                            if (!done_ec && plan.parallel_fallback && plan.fallback_memory && iface.index != 0) {
+                                auto const ts = now_ms();
+                                if (ep.is_v6() && iface_summary.failed_v4 && iface_summary.non_eperm_v4)
+                                    plan.fallback_memory->mark_failed(iface.index, ts, false);
+                                if (!ep.is_v6() && iface_summary.failed_v6 && iface_summary.non_eperm_v6)
+                                    plan.fallback_memory->mark_failed(iface.index, ts, true);
+                            }
+                            co_return {done_ec, std::move(done_ep)};
+                        }
+                        if (ep.is_v6()) {
+                            iface_summary.failed_v6 = true;
+                            if (last != std::errc::operation_not_permitted) iface_summary.non_eperm_v6 = true;
+                        } else {
+                            iface_summary.failed_v4 = true;
+                            if (last != std::errc::operation_not_permitted) iface_summary.non_eperm_v4 = true;
+                        }
+                    }
                 }
                 if (plan.parallel_fallback && plan.fallback_memory && iface.index != 0 && plan.entries.size() > 1) {
                     auto const ts = now_ms();
-                    if (failed_v4 && non_eperm_v4) plan.fallback_memory->mark_failed(iface.index, ts, false);
-                    if (failed_v6 && non_eperm_v6) plan.fallback_memory->mark_failed(iface.index, ts, true);
+                    if (iface_summary.failed_v4 && iface_summary.non_eperm_v4) plan.fallback_memory->mark_failed(iface.index, ts, false);
+                    if (iface_summary.failed_v6 && iface_summary.non_eperm_v6) plan.fallback_memory->mark_failed(iface.index, ts, true);
                 }
             }
             for (std::size_t d = 0; d < deferred.size(); ++d) {
                 auto [iface_idx, ep_idx] = deferred[d];
                 if (!admit(ep_idx)) continue;
                 auto const& iface = plan.entries[iface_idx];
-                auto stop = (d + 1 < deferred.size()) ? std::min(deadline, std::chrono::steady_clock::now() +
-                    (plan.fallback_delay.count() > 0 ? plan.fallback_delay : kHappyEyeballsFallbackDelay)) : deadline;
+                auto stop = (d + 1 < deferred.size()) ? std::min(deadline, std::chrono::steady_clock::now() + stagger) : deadline;
                 if (auto done = co_await try_attempt(iface, ep_idx, stop, false)) co_return std::move(*done);
             }
             if (plan.allow_unbound_fallback && saw_bound_attempt && all_bound_eperm) {
                 PlannedInterface unbound{};
+                std::vector<std::pair<PlannedInterface, Endpoint>> unbound_batch;
+                for (std::size_t ep_idx = 0; ep_idx < ordered.size(); ++ep_idx)
+                    if (admit(ep_idx)) unbound_batch.emplace_back(unbound, ordered[ep_idx]);
+                if constexpr (requires { Socket(socket.context()); }) {
+                    if (unbound_batch.size() >= 2) {
+                        RaceFailureSummary unbound_summary{};
+                        auto const span = std::span<std::pair<PlannedInterface, Endpoint> const>(
+                            unbound_batch.data(), std::min(unbound_batch.size(), StaggeredRacer<Socket, Endpoint>::kMaxRacers));
+                        if (auto done = co_await race_staggered_attempts(socket, span, options, plan,
+                                kHappyEyeballsFallbackDelay, deadline, true, preparation_failed,
+                                saw_bound_attempt, all_bound_eperm, last, connected_interface, unbound_summary))
+                            co_return std::move(*done);
+                    }
+                }
                 for (std::size_t ep_idx = 0; ep_idx < ordered.size(); ++ep_idx) {
                     if (!admit(ep_idx)) continue;
                     auto stop = (dual_stack && ep_idx + 1 < ordered.size())
@@ -469,15 +436,14 @@ export namespace net {
         -> capy::task<capy::results<typename Socket::endpoint_type>> {
         if (connected_interface) *connected_interface=0;
         if (!options.configured()) {
-            bool dual_stack=false;
+            bool multi_candidate = false;
             if constexpr (std::ranges::forward_range<Range>) {
-                bool v4=false,v6=false;
-                for (auto const& item:endpoints) {
-                    if (item.is_v6()) v6=true; else v4=true;
-                    if (v4 && v6) { dual_stack=true; break; }
+                std::size_t count = 0;
+                for (auto const& _ : endpoints) {
+                    if (++count >= 2) { multi_candidate = true; break; }
                 }
             }
-            if (!dual_stack) return detail::connect_unconfigured_nodelay(socket,std::move(endpoints),std::move(condition));
+            if (!multi_candidate) return detail::connect_unconfigured_nodelay(socket,std::move(endpoints),std::move(condition));
         }
         return detail::connect_prepared(socket,std::move(endpoints),std::move(condition),options,preparation_failed,deadline,connected_interface);
     }

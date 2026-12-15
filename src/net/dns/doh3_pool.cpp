@@ -315,12 +315,22 @@ namespace dns {
                     interfaces=(*profile->binding.network)(peer.is_v6());
                 else interfaces.indices.push_back(profile->binding.interface_index);
                 auto connection=pool.find(*profile,peer,interfaces.indices);
+                bool const reused=static_cast<bool>(connection);
                 if (!connection) {
                     auto connected=co_await connect(pool,io,peer,std::min(deadline,now+profile->connect_timeout),interfaces,stop);
                     if (!connected) co_return std::unexpected(connected.error());
                     connection=std::move(*connected);
                 }
                 auto result=co_await connection->request(*request,deadline,stop);
+                if (reused && !result && result.error()==quic::Http3Error::transport &&
+                    !stop.stop_requested() && !pool.stopped() && Clock::now()<deadline) {
+                    connection->stop();
+                    pool.reap(Clock::now());
+                    auto connected=co_await connect(pool,io,peer,std::min(deadline,Clock::now()+profile->connect_timeout),interfaces,stop);
+                    if (!connected) co_return std::unexpected(connected.error());
+                    connection=std::move(*connected);
+                    result=co_await connection->request(*request,deadline,stop);
+                }
                 if (stop.stop_requested() || Clock::now()>=deadline) co_return std::unexpected(error());
                 if (!result) co_return std::unexpected(
                     result.error()==quic::Http3Error::response ? Error::protocol : Error::transport);

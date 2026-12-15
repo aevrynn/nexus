@@ -62,7 +62,7 @@ export namespace tls {
         int major = 0;
         int minor = 0;
         bool tx_aes_gcm = false;        // Linux >= 5.1 (TLS 1.3 AES-128/256-GCM TX)
-        bool rx_tls13 = false;          // Linux >= 5.1 (TLS 1.3 RX)
+        bool rx_tls13 = false;          // Linux >= 6.0 (TLS 1.3 RX)
         bool chacha20_poly1305 = false; // Linux >= 5.11 (TLS 1.3 ChaCha20-Poly1305)
         bool tx_zerocopy_ro = false;    // Linux >= 5.19 (TLS_TX_ZEROCOPY_RO)
         bool rx_expect_no_pad = false;  // Linux >= 6.0  (TLS_RX_EXPECT_NO_PAD)

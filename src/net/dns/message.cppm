@@ -123,15 +123,10 @@ export namespace dns {
         -> std::optional<std::uint32_t>;
     // A restricted ASCII hostname query; the caller supplies an unpredictable ID.
     [[nodiscard]] auto make_query(std::uint16_t id, Question const& question) -> std::expected<Bytes, MessageError>;
-    // EDNS(0), no options or DNSSEC request; payload is bounded to 512..4096 bytes.
+    // EDNS(0), no options or DNSSEC request; payload is bounded to 512..65535 bytes.
     [[nodiscard]] auto make_edns_query(std::uint16_t id, Question const& question, std::uint16_t payload)
         -> std::expected<Bytes, MessageError>;
-    // RFC 7873 / 7828 / 7830 / 8914 EDNS0 option codes.
-    inline constexpr std::uint16_t edns_option_cookie = 10;
-    inline constexpr std::uint16_t edns_option_padding = 12;
-    inline constexpr std::uint16_t edns_option_ede = 15;
-    // Returns true if every OPT option in response is either benign server-emitted
-    // metadata (PADDING/EDE/COOKIE) or a single ECS (option 8) when allow_ecs is true.
+    // Returns true if OPT options conform to RFC 6891 (and ECS constraints when allow_ecs/require_ecs is set).
     [[nodiscard]] auto edns_options_allowed(Response const& response, bool allow_ecs,
         bool require_ecs = false) noexcept -> bool;
     // Checks message identity, question and framing, not source endpoint or DNSSEC.

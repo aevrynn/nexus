@@ -360,11 +360,14 @@ export namespace dns::doq_detail {
             return nullptr;
         }
         auto acquire(Io& context, std::shared_ptr<Profile const> const& profile, Endpoint peer, Clock::time_point deadline,
-            bool replayable, std::optional<InterfaceAttempt> path = {}) -> std::expected<std::shared_ptr<Conn>, Error> {
+            bool replayable, std::optional<InterfaceAttempt> path = {}, bool* reused = nullptr) -> std::expected<std::shared_ptr<Conn>, Error> {
+            if (reused) *reused = false;
             if (stopped_) return std::unexpected(Error::canceled);
             auto key = make_key(profile.get(), peer, path.has_value(), path ? path->index : 0u);
-            if (auto c = find_matching(key, [&](Conn const& conn) { return conn.accepts(*profile, peer) && conn.matches(path); }))
+            if (auto c = find_matching(key, [&](Conn const& conn) { return conn.accepts(*profile, peer) && conn.matches(path); })) {
+                if (reused) *reused = true;
                 return c;
+            }
             if (lru_.size() >= max_connections_) prune_done();
             if (lru_.size() >= max_connections_) {
                 for (auto rit = lru_.rbegin(); rit != lru_.rend(); ++rit) {
@@ -446,40 +449,40 @@ export namespace dns::doq_detail {
                 (query.question.type == 1 || query.question.type == 28) && !query.edns;
             auto& pool = context.use_service<ConnPool>();
             if (!profile->binding.network || profile->datagram) {
-                auto connection = pool.acquire(context, profile, endpoint, deadline, replayable);
+                bool reused = false;
+                auto connection = pool.acquire(context, profile, endpoint, deadline, replayable, {}, &reused);
                 if (!connection) co_return std::unexpected(connection.error());
-                auto attempt = co_await exchange(**connection, std::move(frame), query, id, deadline, budget, stop, replayable);
+                auto attempt = co_await exchange(**connection, reused ? frame : std::move(frame), query, id, deadline, budget, stop, replayable);
+                if (reused && !attempt.result && attempt.result.error() == Error::transport && !stop.stop_requested() && Clock::now() < deadline) {
+                    (*connection)->stop();
+                    if (auto fresh = pool.acquire(context, profile, endpoint, deadline, replayable))
+                        attempt = co_await exchange(**fresh, std::move(frame), query, id, deadline, budget, stop, replayable);
+                }
                 co_return std::move(attempt.result);
             }
-
             auto interfaces = (*profile->binding.network)(endpoint.is_v6());
             if (auto connection = pool.find_ready(*profile, endpoint, interfaces.indices)) {
-                auto attempt = co_await exchange(*connection, std::move(frame), query, id, deadline, budget, stop, replayable);
-                co_return std::move(attempt.result);
+                auto attempt = co_await exchange(*connection, frame, query, id, deadline, budget, stop, replayable);
+                if (attempt.result || attempt.result.error() != Error::transport || stop.stop_requested() || Clock::now() >= deadline)
+                    co_return std::move(attempt.result);
+                connection->stop();
             }
             auto connect_by = std::min(deadline, Clock::now() + profile->connect_timeout);
             for (std::size_t index = 0; index < interfaces.indices.size(); ++index) {
                 if (stop.stop_requested()) co_return std::unexpected(Error::canceled);
                 auto now = Clock::now();
                 if (now >= connect_by) co_return std::unexpected(Error::timeout);
-                auto until = index + 1 < interfaces.indices.size() ?
-                    std::min(connect_by, now + interfaces.fallback_delay) : connect_by;
-                auto connection = pool.acquire(context, profile, endpoint, deadline, replayable,
-                    InterfaceAttempt{interfaces.indices[index], until});
+                auto until = index + 1 < interfaces.indices.size() ? std::min(connect_by, now + interfaces.fallback_delay) : connect_by;
+                auto connection = pool.acquire(context, profile, endpoint, deadline, replayable, InterfaceAttempt{interfaces.indices[index], until});
                 if (!connection) co_return std::unexpected(connection.error());
-                auto wire = index + 1 == interfaces.indices.size() ? std::move(frame) : frame;
-                auto attempt = co_await exchange(**connection, std::move(wire), query, id, deadline, budget, stop, replayable);
-                if (!attempt.retry_interface || index + 1 == interfaces.indices.size())
-                    co_return std::move(attempt.result);
+                auto attempt = co_await exchange(**connection, index + 1 == interfaces.indices.size() ? std::move(frame) : frame, query, id, deadline, budget, stop, replayable);
+                if (!attempt.retry_interface || index + 1 == interfaces.indices.size()) co_return std::move(attempt.result);
             }
             co_return std::unexpected(Error::transport);
         }
     };
-
-    template<class Policy>
-    auto stop_quic_queries_with(corosio::io_context& c) noexcept -> void { if (auto* p = c.find_service<Pool<Policy>>()) p->stop(); }
-    template<class Policy>
-    auto resume_quic_queries_with(corosio::io_context& c) noexcept -> void { if (auto* p = c.find_service<Pool<Policy>>()) p->resume(); }
+    template<class Policy> auto stop_quic_queries_with(corosio::io_context& c) noexcept -> void { if (auto* p = c.find_service<Pool<Policy>>()) p->stop(); }
+    template<class Policy> auto resume_quic_queries_with(corosio::io_context& c) noexcept -> void { if (auto* p = c.find_service<Pool<Policy>>()) p->resume(); }
     template<class Policy>
     auto make_quic_query_with(std::string_view server_name, std::string_view ca_file, platform::SocketBinding binding,
         std::chrono::milliseconds connect_timeout, bool early_data, QuicDnsDatagramFactory datagram)

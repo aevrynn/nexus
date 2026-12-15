@@ -104,7 +104,10 @@ export namespace dns {
         }
 
         auto stale_until(Entry const& entry) const noexcept -> Clock::time_point {
-            return entry.expires+stale_window_;
+            auto const max_tp = Clock::time_point::max();
+            auto const span = std::chrono::duration_cast<Clock::duration>(stale_window_);
+            if (span > max_tp - entry.expires) return max_tp;
+            return entry.expires + span;
         }
         static auto same(Key const& a,View const& view,std::span<std::uint8_t const> query) noexcept -> bool {
             return a.view.matches(view) && std::ranges::equal(a.query,query);
@@ -216,7 +219,7 @@ export namespace dns {
             : capacity_(std::clamp<std::size_t>(capacity, 1, max_capacity)),
               byte_capacity_(std::max<std::size_t>(byte_capacity, 4096)),
               max_pending_(std::clamp<std::size_t>(max_pending, 1, max_pending_limit)),
-              stale_window_(std::clamp(stale_window, std::chrono::seconds::zero(), std::chrono::seconds(2592000))),
+              stale_window_(std::max(stale_window, std::chrono::seconds::zero())),
               refresh_stop_(stale_window_.count() > 0 ? std::stop_source{} : std::stop_source{std::nostopstate}),
               hash_key_(init_hash_key(this)) {}
         [[nodiscard]] auto capacity() const noexcept -> std::size_t { return capacity_; }

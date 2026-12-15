@@ -5,7 +5,7 @@ namespace dns {
     namespace {
     struct Query { std::string domain; std::size_t question_end; std::optional<std::uint16_t> edns_size; };
     auto parse_query(std::span<std::uint8_t const> query,bool ipv6) -> std::expected<Query,FakeIpDnsError> {
-        if (query.size()<12 || query.size()>4096) return std::unexpected(FakeIpDnsError::malformed);
+        if (query.size()<12 || query.size()>65535) return std::unexpected(FakeIpDnsError::malformed);
         auto get16=[&](std::size_t i) { return static_cast<std::uint16_t>((unsigned{query[i]}<<8)|query[i+1]); };
         auto flags=get16(2);
         if ((flags & ~0x0130u)!=0 || get16(4)!=1 || get16(6)!=0 || get16(8)!=0 || get16(10)>1)
