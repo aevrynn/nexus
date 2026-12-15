@@ -81,7 +81,7 @@ final class ApplePathsAndStorageTests: XCTestCase {
         XCTAssertTrue(v4Inc.contains { $0.address == "198.18.0.0" && $0.mask == "255.255.0.0" })
         XCTAssertTrue(v6Inc.contains { $0.address == "fdfe:dcba:9876::2" && $0.prefix == 128 })
         XCTAssertTrue(v6Inc.contains { $0.address == "2001:2::" && $0.prefix == 48 })
-        let legacyProfile = AppleTunnelProfile(fakeIpInet6Range: "fc00::/18")
+        let legacyProfile = AppleTunnelProfile(fakeIpV6Pool: "fc00::/18")
         XCTAssertTrue(legacyProfile.ipv6IncludedRoutes().contains { $0.address == "fc00::" && $0.prefix == 18 })
     }
 
