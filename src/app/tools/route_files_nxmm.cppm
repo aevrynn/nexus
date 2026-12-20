@@ -3,6 +3,7 @@ export module cli.route_files_nxmm;
 import std;
 import blake3;
 import config;
+import config.routing;
 import platform.os_fs;
 import rules;
 import rules.rule_input;
@@ -169,7 +170,7 @@ export namespace cli::nxmm_detail {
     [[nodiscard]] inline auto rule_tcp_eligibility(rules::Rule const& r) noexcept -> TcpEligibility {
         if (r.type == "network") return r.value == "tcp" ? TcpEligibility{true, false} : TcpEligibility{false, true};
         if (r.type == "protocol")
-            return (r.value == "quic" || r.value == "stun" || r.value == "dtls" || r.value == "ntp")
+            return config::routing_detail::udp_only_protocol(r.value)
                 ? TcpEligibility{false, true} : TcpEligibility{true, true};
         if (r.type == "not" && r.children.size() == 1) {
             auto c = rule_tcp_eligibility(r.children[0]);

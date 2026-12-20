@@ -102,7 +102,7 @@ export namespace config::desugar_detail {
                kw == "source-port" || kw == "source-port-range" || kw == "source-interface" ||
                kw == "inbound" || kw == "auth-user" || kw == "network-type" ||
                kw == "network-is-expensive" || kw == "network-is-constrained" ||
-               kw == "wifi-ssid" || kw == "wifi-bssid" || kw == "default-interface-address" ||
+               kw == "wifi-ssid" || kw == "wifi-bssid" || kw == "gateway-mac" || kw == "default-interface-address" ||
                kw == "network-interface-address" || kw == "source-uid" || kw == "source-gid" ||
                kw == "source-user" || kw == "process-name" || kw == "process-path" ||
                kw == "process-path-regex" || kw == "package-name" || kw == "package-name-regex" ||

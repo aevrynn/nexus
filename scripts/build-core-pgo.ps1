@@ -51,7 +51,7 @@ function Write-ClientOnlyWindowsManifest([string]$StagePkg) {
 name = "nexus-windows-x64"
 version = "0.1.0"
 standard = "c++26"
-mcpp = ">=2026.12.13.2"
+mcpp = ">=2026.12.18.1"
 
 [toolchain]
 default = "llvm@23.1.6"

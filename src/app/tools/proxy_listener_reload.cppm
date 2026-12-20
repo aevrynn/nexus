@@ -1,5 +1,6 @@
 // Staged TCP/DNS listener reload ownership and atomic generation publication.
 export module cli.proxy_listener_reload;
+export import :options;
 import std;
 import platform.os_fs;
 import cli.cert_reloader;
@@ -58,35 +59,6 @@ export namespace cli::run_detail {
         relay::SharedWorkerPool* shared_pool = nullptr;
     };
 
-    inline auto provider_refresh_process_options_match(config::Config const& a, config::Config const& b) noexcept -> bool {
-        auto same_state = [](std::optional<config::StateOptions> const& x, std::optional<config::StateOptions> const& y) noexcept {
-            if (x.has_value() != y.has_value()) return false;
-            if (!x) return true;
-            return x->directory == y->directory && x->cache_directory == y->cache_directory &&
-                x->dns_cache_max_bytes == y->dns_cache_max_bytes &&
-                x->ruleset_cache_max_bytes == y->ruleset_cache_max_bytes &&
-                x->fakeip_per_mapping == y->fakeip_per_mapping;
-        };
-        auto same_ntp = [](std::optional<config::NtpConfig> const& x, std::optional<config::NtpConfig> const& y) noexcept {
-            if (x.has_value() != y.has_value()) return false;
-            if (!x) return true;
-            return x->host == y->host && x->port == y->port &&
-                x->interval_ms == y->interval_ms && x->timeout_ms == y->timeout_ms;
-        };
-        return a.workers == b.workers &&
-            a.control_socket == b.control_socket &&
-            a.control_read_uid == b.control_read_uid &&
-            a.control_http == b.control_http &&
-            a.selector_state_directory == b.selector_state_directory &&
-            a.shutdown_grace_ms == b.shutdown_grace_ms &&
-            a.sessions_per_listener == b.sessions_per_listener &&
-            a.tcp_splice_pipes == b.tcp_splice_pipes &&
-            same_state(a.state, b.state) &&
-            same_ntp(a.ntp, b.ntp) &&
-            a.services == b.services &&
-            a.direct_network == b.direct_network;
-    }
-
     struct ListenerReload {
         std::string process_identity, dns_policy_identity;
         bool identities_initialized = false;
@@ -138,6 +110,8 @@ export namespace cli::run_detail {
             auto& dns_key = precomputed->dns_policy;
             auto config = config::parse_kdl(input);
             if (!config) return std::unexpected(std::move(config.error()));
+            auto monitor = network;
+            config::attach_source_monitor(*config, monitor);
             if (!provider_refresh_process_options_match(*config, *reload_config))
                 return std::unexpected("configuration change requires restart");
             if (!system_endpoints_reload_compatible(*reload_config, *config))
@@ -221,14 +195,13 @@ export namespace cli::run_detail {
             auto candidate_reverse = config->dns && config->dns->reverse_mapping ?
                 ((reverse_cache && !rev_cap_diff) ? reverse_cache : make_reverse_cache(config->dns->cache_capacity))
                 : std::shared_ptr<dns::ReverseCache>{};
-            auto observe_neighbors = std::ranges::any_of(config->inbounds, uses_transparent_metadata);
-            auto monitor = network;
+            auto observe_neighbors = config->dns || config->ordered_tcp || std::ranges::any_of(config->inbounds, uses_transparent_metadata);
             if (!monitor && observe_neighbors) monitor = std::make_shared<::platform::network::Monitor>(true);
             if ((config->dns && config->dns->listen) || dns_messages.has_listeners()) {
                 candidate.messages = std::make_unique<cli::DnsMessageRuntime>(log);
                 if (config->dns) {
                     auto prepared = candidate.messages->prepare(*config, *protections,
-                        dns_rule_source(candidate.routes), &dns_messages, candidate_reverse, *shared_outbounds, next);
+                        dns_rule_source(candidate.routes, monitor), &dns_messages, candidate_reverse, *shared_outbounds, next);
                     if (!prepared) return std::unexpected("DNS listener: " + prepared.error());
                 }
             }
@@ -428,10 +401,11 @@ export namespace cli::run_detail {
         auto sync_meta = [&]() noexcept {
             if (update_outbound_names && running.config) route_outbound_names.swap(next_outbound_names);
         };
+        config::attach_source_monitor(requested, running.network);
         auto make_tun_rt = [&]() -> TunReloadRuntime {
             return {running.listeners, running.config, running.messages, running.routes, running.group_files,
                 running.group_health, running.identity, running.log, running.reverse_cache, running.remote_rulesets,
-                listener_reload.listener_generation, running.system_secrets_id};
+                listener_reload.listener_generation, running.system_secrets_id, running.network};
         };
         if (listener_reload.tcp_admission) {
             if (key == running.identity && !secrets_changed && !udp->has_listeners()) {

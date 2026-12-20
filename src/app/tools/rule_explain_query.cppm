@@ -12,7 +12,7 @@ export namespace cli::explain {
         "[process-name=NAME] [process-path=PATH] [package-name=NAME] [source-interface=NAME] "
         "[network-type=wifi|cellular|ethernet|other] [network-is-expensive=true|false] [network-is-constrained=true|false] "
         "[wifi-ssid=NAME] [wifi-bssid=MAC] [default-interface-address=IP] [route-mode=rule|global|direct] "
-        "[resolved-ip=IP] [auth-user=NAME] [protocol=http|tls|dns|ssh|stun|quic|bittorrent|dtls|rdp|ntp] [client=NAME] "
+        "[resolved-ip=IP] [auth-user=NAME] [protocol=http|tls|dns|ssh|stun|quic|bittorrent|dtls|rdp|ntp|wireguard|tailscale-disco] [client=NAME] "
         "[tls-ech=true|false] [dscp=0..63] [source-mac=MAC] [gateway-mac=MAC] [sniffed-domain=NAME|-] [fakeip-domain=NAME|-] [reverse-domain=NAME|-]\n";
 
     struct Query {

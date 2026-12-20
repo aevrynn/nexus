@@ -145,11 +145,15 @@ auto NamedHttpClient::create(config::Config config,std::string_view name,std::st
     if (selected->protocol==Protocol::http2 && !fetch::http2_enabled)
         return std::unexpected("HTTP/2 rule fetch is unavailable in this build");
 
-    if (config.direct_network) {
-        namespace network = ::platform::network;
-        auto monitor=std::make_shared<network::Monitor>();
+    namespace network = ::platform::network;
+    std::shared_ptr<network::Monitor> monitor;
+    config::attach_source_monitor(config, monitor);
+    if (config.direct_network || monitor) {
+        if (!monitor) monitor=std::make_shared<network::Monitor>();
         if (!monitor->start(network::Clock::now()+std::chrono::milliseconds(20)))
             return std::unexpected("cannot read the Linux network snapshot");
+    }
+    if (config.direct_network) {
         auto& binding=config.direct_tcp_options.binding;
         binding.network=std::make_shared<network::InterfaceSelection>(
             network::SystemInterfaceSelection(std::move(monitor),*config.direct_network,binding));
@@ -247,7 +251,12 @@ auto NamedHttpClient::get(NamedHttpRequest request,HttpBodyConsumer body,std::op
         started+std::chrono::milliseconds(config_.direct_connect_timeout_ms));
     auto& context=executor();
     auto destination=destination_;
-    if (request.alternative_port) destination.port=*request.alternative_port;
+    if (request.alternative_port) {
+        destination.port=*request.alternative_port;
+        // Only the Alt-Svc handshake competes with TCP. The body keeps the caller's full deadline.
+        auto budget=std::min((request.deadline-now)/3,Clock::duration(std::chrono::milliseconds(500)));
+        connect_by=std::min(connect_by,now+budget);
+    }
     Resolver resolver{context,*config_.dns,selected.resolver_index,destination,dns_transports_};
     auto policy=fetch::ResponsePolicy{request.allow_not_modified,request.allow_redirect};
     auto const* observe=headers ? &*headers : nullptr;

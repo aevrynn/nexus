@@ -131,8 +131,8 @@ namespace relay::naive_out_detail {
 
         H3Worker(OutboundContext const& env, std::string h, std::uint16_t p,
                  std::optional<std::size_t> bs, quic::Http3ClientProfile const& mp, quic_ech::Profile const& e,
-                 TcpSocketOptions opts, TunnelFactory const* lower, std::size_t max_sessions, bool dgram)
-            : Base(env, max_sessions), host(std::move(h)), port(p), bootstrap(bs),
+                 TcpSocketOptions opts, TunnelFactory const* lower, std::size_t max_sessions, std::uint32_t rotation_ms, bool dgram)
+            : Base(env, max_sessions, rotation_ms), host(std::move(h)), port(p), bootstrap(bs),
               client_profile(mp), ech(e), options(std::move(opts)), detour(lower), enable_datagrams(dgram) {}
 
         auto retire_conn(std::unique_ptr<Conn> conn) noexcept -> void {
@@ -184,6 +184,7 @@ namespace relay::naive_out_detail {
         std::optional<std::size_t> bootstrap;
         std::uint32_t timeout_ms = 10000;
         std::size_t max_sessions = 0;
+        std::uint32_t rotation_ms = 0;
         TcpSocketOptions options;
         std::unique_ptr<quic::Http3ClientProfile> client_profile;
         quic_ech::Profile ech;

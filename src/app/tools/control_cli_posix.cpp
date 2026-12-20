@@ -4,6 +4,8 @@ module;
 
 module cli.local_control;
 import std;
+import capy;
+import corosio;
 import cli.control_types;
 
 namespace cli {
@@ -86,18 +88,27 @@ namespace cli {
                 else if (auto v = next_val("--since")) since = std::string(*v);
                 else filters.push_back(std::string(arg));
             }
-            for (;;) {
-                std::vector<std::string> tokens{"logs", "since=" + since};
-                tokens.insert(tokens.end(), filters.begin(), filters.end());
-                auto res = control_detail::send_control_once(socket_path, owner, tokens);
-                if (!res) { std::cerr << res.error().second << (res.error().second.ends_with('\n') ? "" : "\n"); return res.error().first; }
-                auto const nl = res->find('\n');
-                auto const body = nl == std::string::npos ? std::string_view{} : std::string_view(*res).substr(nl + 1);
-                since = advance_control_logs_cursor(since, *res);
-                if (!follow) { std::cout << *res; return 0; }
-                if (!body.empty()) std::cout << body << std::flush;
-                std::this_thread::sleep_for(std::chrono::milliseconds(150));
-            }
+            auto read_logs = [&]() -> capy::task<int> {
+                for (;;) {
+                    std::vector<std::string> tokens{"logs", "since=" + since};
+                    tokens.insert(tokens.end(), filters.begin(), filters.end());
+                    auto res = control_detail::send_control_once(socket_path, owner, tokens);
+                    if (!res) { std::cerr << res.error().second << (res.error().second.ends_with('\n') ? "" : "\n"); co_return res.error().first; }
+                    auto const nl = res->find('\n');
+                    auto const body = nl == std::string::npos ? std::string_view{} : std::string_view(*res).substr(nl + 1);
+                    since = advance_control_logs_cursor(since, *res);
+                    if (!follow) { std::cout << *res; co_return 0; }
+                    if (!body.empty()) std::cout << body << std::flush;
+                    auto [error] = co_await corosio::delay(std::chrono::milliseconds(150));
+                    if (error) co_return 1;
+                }
+            };
+            corosio::io_context io;
+            int result = 1;
+            capy::run_async(io.get_executor(), [&](int code) noexcept { result = code; },
+                [](std::exception_ptr) noexcept {})(read_logs());
+            io.run();
+            return result;
         }
         std::vector<std::string> tokens;
         for (int i = first; i < argc; ++i) tokens.emplace_back(argv[i]);

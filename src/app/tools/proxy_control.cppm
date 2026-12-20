@@ -1,6 +1,7 @@
 // Private command adapter for the CLI host. Socket transport owns packet limits
 // and peer authorization; Session workers keep ownership of connection close.
 export module cli.proxy_control;
+export import :format;
 import std;
 import cli.control;
 import cli.dns_live_query;
@@ -14,7 +15,6 @@ import cli.proxy_selector_state;
 import config;
 import dns.reverse;
 import functional;
-import platform.ip_address;
 import platform.network_state;
 import relay;
 import state.core;
@@ -24,33 +24,6 @@ import state.maintenance;
 import state.ruleset_cache;
 
 export namespace cli::run_detail {
-    inline auto control_path(relay::ConnectPath path) noexcept -> std::string_view {
-        switch (path) {
-        case relay::ConnectPath::dialing: return "dialing"; case relay::ConnectPath::direct: return "direct";
-        case relay::ConnectPath::tunnel: return "tunnel"; case relay::ConnectPath::datagrams: return "datagrams";
-        }
-        return {};
-    }
-
-    inline auto control_endpoint(auto const& endpoint) -> std::string {
-        if (endpoint.family == 6) {
-            std::array<std::uint8_t, 16> v6{};
-            std::copy_n(endpoint.address.begin(), 16, v6.begin());
-            return std::format("[{}]:{}", platform::format_ipv6(v6), endpoint.port);
-        }
-        std::array<std::uint8_t, 4> v4{};
-        std::copy_n(endpoint.address.begin(), 4, v4.begin());
-        return std::format("{}:{}", platform::format_ipv4(v4), endpoint.port);
-    }
-
-    inline auto control_group_mode(config::OutboundGroupMode mode) noexcept -> std::string_view {
-        switch (mode) {
-        case config::OutboundGroupMode::select: return "selector"; case config::OutboundGroupMode::fallback: return "fallback";
-        case config::OutboundGroupMode::url_test: return "url-test"; case config::OutboundGroupMode::load_balance: return "load-balance";
-        }
-        std::unreachable();
-    }
-
     template<class Listeners>
     auto control_request(Listeners& listeners, std::optional<config::Config>& running, unsigned workers,
         std::span<std::string const> outbound_names, std::span<std::string_view const> args,
@@ -460,14 +433,25 @@ export namespace cli::run_detail {
             if (group->mode == config::OutboundGroupMode::url_test) {
                 if (!health) return std::unexpected("selection-unavailable");
                 auto generation = network ? std::optional(network->generation) : std::nullopt;
-                bool reset = (args[2] == "--auto"); std::string target_member;
-                if (reset) { auto best = health->best_up_member(*running, index, generation); target_member = best ? std::string(*best) : group->selected; }
-                else {
+                bool const reset = args[2] == "--auto";
+                auto const now = std::chrono::steady_clock::now();
+                std::string target_member;
+                if (reset) {
+                    auto best = health->best_up_member(*running, index, generation, now);
+                    target_member = best ? std::string(*best) : group->selected;
+                } else {
                     if (std::ranges::find(group->members, args[2]) == group->members.end())
                         return std::unexpected("unknown-group-member");
                     target_member = std::string(args[2]);
                 }
                 group->selected = target_member;
+                // Rebinding preserves an explicit UDP selection. Drop the old one
+                // so a manual choice or reset also moves UDP when supported.
+                group->selected_udp.clear();
+                if (!config::outbound_supports_udp(*running, target_member)) {
+                    if (auto udp = health->best_up_member(*running, index, generation, now, true))
+                        group->selected_udp = *udp;
+                }
                 auto candidate = config::reselect_outbounds(*running, requested);
                 if (!candidate) return std::unexpected(std::move(candidate.error()));
                 auto published = publish(*candidate, args[1], target_member, false);

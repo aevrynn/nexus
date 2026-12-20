@@ -80,6 +80,11 @@ namespace config {
                 else if (*v=="h2" || *v=="http/2") result.http_version=HttpProxyVersion::h2;
                 else if (*v=="h3" || *v=="http/3") result.http_version=HttpProxyVersion::h3;
                 else return error("HTTP proxy http-version must be h1, auto, h2 or h3");
+            } else if (child.name=="connection-rotation-interval" && protocol==TcpProxyProtocol::http_connect) {
+                auto value=scalar(child);
+                auto ms=value ? parse_duration_ms(*value) : std::nullopt;
+                if (result.connection_rotation_ms || !ms || !*ms) return error("invalid HTTP proxy connection-rotation-interval");
+                result.connection_rotation_ms=*ms;
             } else if (child.name=="max-sessions" && protocol==TcpProxyProtocol::http_connect) {
                 auto v=integer(child);
                 if (std::exchange(max_seen,true) || !v) return error("invalid HTTP proxy max-sessions");
@@ -139,6 +144,8 @@ namespace config {
                 if (!*option) return error("unsupported TCP proxy outbound field: "+child.name);
             }
         }
+        if (result.connection_rotation_ms && result.http_version==HttpProxyVersion::h1)
+            return error("connection rotation requires HTTP/2 or HTTP/3");
         if (!result.port) return error("TCP proxy outbound requires a server");
         if (result.tls && (result.tls->ech.dns || !result.tls->ech.config_file.empty()) &&
             result.tls->fingerprint==TlsFingerprint::tls12)

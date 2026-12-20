@@ -300,7 +300,7 @@ export namespace cli::tun_enabled {
                     complete_all(false); return;
                 }
                 auto traffic = host.routing.track_traffic(relay::TrafficProtocol::tun_udp, relay::ConnectPath::direct, source, client_ep.port, true);
-                it = direct_map.emplace(flow, std::make_unique<typename Impl::UdpDirectFlow>(&host.udp_binding, std::move(traffic), std::move(snapshot))).first;
+                it = direct_map.emplace(flow, std::make_unique<typename Impl::UdpDirectFlow>(&host.udp_binding, source.port, std::move(traffic), std::move(snapshot))).first;
             } else if (snapshot && it->second->route != snapshot) it->second->route = std::move(snapshot);
             if (!cached_out) {
                 if (can_cache_route) it->second->cached_route.set_route(client_ep, ingress, cur_mode, cur_global, 0, cur_gen);

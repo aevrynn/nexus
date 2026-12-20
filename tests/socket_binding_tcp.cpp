@@ -42,14 +42,14 @@ namespace {
         policy.binding.bind_interface[0]='l'; policy.binding.bind_interface[1]='o';
         policy.binding.inet4_bind_address=std::array<std::uint8_t,4>{127,0,0,2};
         std::array<std::uint8_t,16> local6{};local6[15]=1;policy.binding.inet6_bind_address=local6;
-        policy.binding.routing_mark=0x4201;policy.binding.reuse_addr=true;policy.bind_address_no_port=true;
+        policy.binding.reuse_addr=true;policy.bind_address_no_port=true;
         if (net::prepare_tcp_socket(socket,endpoint,policy)) return false;
         auto [interface_error,device]=socket.get_option<InterfaceOption>();
         auto [keepalive_error,keepalive]=socket.get_option<io::socket_option::keep_alive>();
         auto local=socket.local_endpoint();
         if (interface_error || device.bytes[0]!='l' || device.bytes[1]!='o' || device.bytes[2] ||
             keepalive_error || keepalive.value() || local.port()!=0 || local.is_v6()!=ipv6 ||
-            !read<36,1>(socket,0x4201) || !read<2,1>(socket,1) || !read<15,1>(socket,0) || !read<24,0>(socket,1)) return false;
+            !read<2,1>(socket,1) || !read<15,1>(socket,0) || !read<24,0>(socket,1)) return false;
         if (ipv6) { if (local.address().to_v6().to_bytes()!=local6) return false; }
         else if (local.address().to_v4().to_bytes()!=*policy.binding.inet4_bind_address) return false;
         socket.close();
@@ -87,6 +87,18 @@ namespace {
         if (platform::apply_tcp_options(-1,{}) || platform::apply_tcp_options(-1,enabled)!=std::errc::bad_file_descriptor) return false;
         invalid=enabled; invalid.keepalive=false;
         if (platform::apply_tcp_options(-1,invalid)!=std::errc::invalid_argument) return false;
+        socket.close();
+        // Keep the privileged operation separate so EPERM cannot mask a bind failure.
+        platform::TcpSocketOptions marked;
+        marked.binding.routing_mark = 0x4201;
+        auto const mark_error = net::prepare_tcp_socket(socket, endpoint, marked);
+        if (socket.is_open() && (mark_error == std::errc::operation_not_permitted ||
+                                 mark_error == std::errc::permission_denied)) {
+            std::println("SKIP SO_MARK ({}, IPv{}) - {}", uring ? "io_uring" : "epoll", ipv6 ? 6 : 4, mark_error.message());
+        } else if (mark_error || !read<36,1>(socket, 0x4201)) {
+            std::println("SO_MARK failed - {}", mark_error ? mark_error.message() : "mark readback mismatch");
+            return false;
+        }
         socket.close();
         return binding(socket,endpoint,ipv6);
     }
@@ -158,8 +170,14 @@ namespace {
         if (!hc.hybrid_race || !hc.parallel_fallback || hc.indices.size() != 2 || hc.indices[0] != 3 || hc.indices[1] != 2)
             return false;
 
+        return true;
+    }
+
+    auto test_loopback_connections(bool uring) -> bool {
+        using namespace platform::network;
+
         // Live connect_tcp_candidates with auto_detect_interface (loopback safe) and hybrid concurrent race.
-        auto ctx = io::make_io_context(false);
+        auto ctx = io::make_io_context(uring);
         io::tcp_acceptor srv(ctx);
         if (srv.open(io::family::v4) || srv.bind(io::endpoint(io::ipv4_address::loopback(), 0)) || srv.listen(8))
             return false;
@@ -256,7 +274,10 @@ namespace {
         capy::run_async(ctx.get_executor(), [] {}, [](std::exception_ptr) noexcept {})(run_client());
         capy::run_async(ctx.get_executor(), cancel_src.get_token(), [] {}, [](std::exception_ptr) noexcept {})(cancel_race());
         (void)ctx.run_for(std::chrono::seconds(3));
-        return ok_auto && ok_hybrid && ok_deadline && ok_cancel && ok_fast_fail;
+        if (ok_auto && ok_hybrid && ok_deadline && ok_cancel && ok_fast_fail) return true;
+        std::println("loopback results auto={} hybrid={} deadline={} cancel={} fast_fail={}",
+                     ok_auto, ok_hybrid, ok_deadline, ok_cancel, ok_fast_fail);
+        return false;
     }
 
     auto test_egress_reset_and_link_local_scope() -> bool {
@@ -351,13 +372,57 @@ namespace {
     }
 }
 
+auto test_source_prefix_selection() -> bool {
+    using namespace platform::network;
+    namespace abi = platform::network::constants;
+    Snapshot snap{};
+    snap.links = {{.index=2, .flags=abi::iff_up | abi::iff_lower_up, .name="eth0"}};
+    Address addr{.index=2, .family=abi::af_inet, .prefix=24, .scope=abi::rt_scope_universe};
+    addr.local[0]=192; addr.local[1]=168; addr.local[2]=10; addr.local[3]=42;
+    snap.addresses={addr};
+    snap.routes={{.table=abi::rt_table_main, .index=2, .family=abi::af_inet, .type=abi::rtn_unicast}};
+    snap.default_interface_index=2;
+    platform::SocketBinding binding{};
+    std::array<std::uint8_t,4> prefix{192,168,10,0};
+    auto selected=source_in_prefix(snap,binding,prefix,24);
+    if (!selected || *selected != std::array<std::uint8_t,4>{192,168,10,42}) return false;
+    prefix[2]=11;
+    return !source_in_prefix(snap,binding,prefix,24);
+}
+
 auto main() -> int {
-    if (!test_interface_plan()) return 1;
-    if (!test_auto_detect_and_hybrid()) return 2;
-    if (!test_egress_reset_and_link_local_scope()) return 3;
+    if (!test_interface_plan()) {
+        std::println("socket-binding deterministic test failed: interface plan");
+        return 1;
+    }
+    if (!test_auto_detect_and_hybrid()) {
+        std::println("socket-binding deterministic test failed: auto-detect and hybrid selection");
+        return 2;
+    }
+    if (!test_egress_reset_and_link_local_scope()) {
+        std::println("socket-binding deterministic test failed: egress reset and link-local scope");
+        return 3;
+    }
+    if (!test_source_prefix_selection()) {
+        std::println("socket-binding deterministic test failed: source prefix selection");
+        return 4;
+    }
+    auto const live = std::getenv("NEXUS_SOCKET_BINDING_LIVE");
+    if (!live || std::string_view(live) != "1") {
+        std::println("socket-binding deterministic tests passed; live host integration skipped (set NEXUS_SOCKET_BINDING_LIVE=1)");
+        return 0;
+    }
     for (bool uring:{false,true}) {
         if (uring && !io::has_uring) continue;
-        for (bool ipv6:{false,true}) if (!run(uring,ipv6)) return 1;
+        for (bool ipv6:{false,true}) if (!run(uring,ipv6)) {
+            std::println("socket-binding live integration failed: backend={}, family={}",
+                uring ? "io_uring" : "epoll", ipv6 ? "ipv6" : "ipv4");
+            return 5;
+        }
+        if (!test_loopback_connections(uring)) {
+            std::println("socket-binding loopback connection failed on {}", uring ? "io_uring" : "epoll");
+            return 6;
+        }
     }
-    std::println("TCP keepalive and physical bindings, no-port/source/mark/interface/reuse, auto-detect, hybrid race and explicit failures passed: two address families, {} backend(s)",io::has_uring ? 2 : 1);
+    std::println("socket-binding live checks completed for IPv4 and IPv6 on {} backend(s)",io::has_uring ? 2 : 1);
 }

@@ -166,7 +166,7 @@ stage_darwin_client_only_pkg() {
 name = "nexus-darwin-arm64"
 version = "0.1.0"
 standard = "c++26"
-mcpp = ">=2026.12.13.2"
+mcpp = ">=2026.12.18.1"
 
 [toolchain]
 default = "llvm@23.1.3"

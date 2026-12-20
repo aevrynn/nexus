@@ -448,6 +448,8 @@ routing { final "direct"; }
     // R2B1-L10: Reject fallback-delay on UDP-only rules; accept on TCP-capable rules.
     constexpr std::string_view kInb = "inbounds { socks5 \"s\" { listen \"127.0.0.1:1080\"; authentication \"none\"; }; }\n";
     for (std::string_view bad_rule : {
+        "- route-options fallback-delay=\"50ms\" { protocol \"wireguard\"; }",
+        "- route-options fallback-delay=\"50ms\" { protocol \"tailscale-disco\"; }",
         "- route-options fallback-delay=\"50ms\" { network \"udp\"; }", "- route-options fallback-delay=\"50ms\" { protocol \"quic\"; }",
         "- route-options fallback-delay=\"50ms\" { not { network \"tcp\"; }; }", "- route-options fallback-delay=\"50ms\" { and { network \"udp\"; port 443; }; }",
         "- route-options fallback-delay=\"50ms\" rule-set=\"udp-rs\"", "- route-options fallback-delay=\"50ms\" { and { rule-set \"udp-rs\"; port 443; }; }"

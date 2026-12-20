@@ -2,6 +2,7 @@
 // & stable http-clients across schemes (honoring per-client ca_file & domain_resolver).
 module provider.workspace_compose;
 import std;
+import rules;
 import platform.ip_address;
 import provider.secret_file;
 import :detail;
@@ -48,11 +49,6 @@ namespace provider::ws_detail {
             if (ec == std::errc{} && e == t.data() + t.size() && pv >= 1 && pv <= 65535)
                 return std::string(port_kw) + " " + std::to_string(pv);
             return std::nullopt;
-        }
-
-        auto is_valid_protocol_atom(std::string_view lp) noexcept -> bool {
-            return lp == "http" || lp == "tls" || lp == "tls-ech" || lp == "dns" || lp == "ssh" ||
-                   lp == "stun" || lp == "quic" || lp == "bittorrent" || lp == "dtls" || lp == "rdp" || lp == "ntp";
         }
 
         struct BuiltBranch {
@@ -116,7 +112,7 @@ namespace provider::ws_detail {
                 atoms.push_back("network " + kdl_quote(ln));
             } else if (k == "protocol") {
                 auto lp = lower_ascii(v);
-                if (!is_valid_protocol_atom(lp)) { err = "invalid protocol predicate '" + std::string(v) + "'"; return false; }
+                if (!rules::parse_protocol(lp)) { err = "invalid protocol predicate '" + std::string(v) + "'"; return false; }
                 atoms.push_back("protocol " + kdl_quote(lp));
             } else if (k == "process-name" || k == "process-path") {
                 if (!is_desktop) { err = "desktop process predicate unavailable on platform '" + ctx.host.platform + "'"; return false; }

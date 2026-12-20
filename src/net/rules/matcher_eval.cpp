@@ -147,7 +147,7 @@ namespace rules {
             return std::unexpected(Error{ErrorCode::invalid_query, "invalid DNS query type"});
         if (input.network && *input.network != Network::tcp && *input.network != Network::udp && *input.network != Network::icmp)
             return std::unexpected(Error{ErrorCode::invalid_query, "invalid network"});
-        if (input.protocol && (*input.protocol < Protocol::http || *input.protocol > Protocol::tls_ech))
+        if (input.protocol && (*input.protocol < Protocol::http || *input.protocol > Protocol::tailscale_disco))
             return std::unexpected(Error{ErrorCode::invalid_query, "invalid protocol"});
         if (!valid_meta_string(input.inbound))
             return std::unexpected(Error{ErrorCode::invalid_query, "invalid inbound name"});

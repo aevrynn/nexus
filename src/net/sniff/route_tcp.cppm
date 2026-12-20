@@ -117,14 +117,6 @@ export namespace sniff {
         return port==25 || port==110 || port==143 || port==465 || port==587 || port==993 || port==995;
     }
 
-    struct EchOuterNameFilter {
-        void const* context=nullptr;
-        bool (*matches_public_name)(void const*,std::string_view) noexcept = nullptr;
-        [[nodiscard]] auto is_public_name(std::string_view outer_sni) const noexcept -> bool {
-            return matches_public_name && matches_public_name(context,outer_sni);
-        }
-    };
-
     // Program, cursor, socket, sniffer and all input views outlive this task.
     // The owner must replay sniffer.wire() and any unaccepted prefetched tail
     // exactly once after routing. Resolve remains an explicit pending action;
@@ -135,7 +127,6 @@ export namespace sniff {
         rules::ProgramInput& input,TcpSniffer& sniffer,Reader& reader,
         std::chrono::steady_clock::time_point sniff_deadline,bool wait_unknown=true,
         UnknownRoutePolicy unknown_policy=UnknownRoutePolicy::pause,
-        EchOuterNameFilter ech_filter={},
         std::optional<std::span<std::uint16_t const>> skip_ports=std::nullopt)
         -> capy::task<RouteTcpResult> {
         std::optional<TcpReadResult> last_sniff;
@@ -192,12 +183,7 @@ export namespace sniff {
             last_sniff=co_await reader(sniffer,effective_deadline);
             if(last_sniff->stop==TcpReadStop::canceled)co_return finish(RouteTcpStop::canceled,step,{},last_sniff->error);
             if(last_sniff->stop==TcpReadStop::io_error)co_return finish(RouteTcpStop::io_error,step,{},last_sniff->error);
-            // Suppress outer SNI only when ECH is offered and the outer name
-            // matches a recorded ECH public name; GREASE ECH keeps the real SNI.
-            bool const ech_offered=last_sniff->sniff.name_kind==TcpNameKind::tls_outer_ech;
-            bool const suppress_outer_sni=ech_offered && last_sniff->sniff.domain &&
-                ech_filter.is_public_name(*last_sniff->sniff.domain);
-            input.sniffed_domain=last_sniff->sniff.status==TcpStatus::matched && !suppress_outer_sni
+            input.sniffed_domain=last_sniff->sniff.status==TcpStatus::matched
                 ? last_sniff->sniff.domain : std::nullopt;
             input.client=last_sniff->sniff.status==TcpStatus::matched ? last_sniff->sniff.client : std::nullopt;
             input.domain_absent[static_cast<std::size_t>(rules::DomainSource::sniffed)]=
@@ -235,10 +221,9 @@ export namespace sniff {
     auto run_tcp_route(rules::RouteProgram const& program,rules::ProgramCursor& cursor,rules::ProgramInput& input,
         Socket& socket,TcpSniffer& sniffer,std::chrono::steady_clock::time_point deadline,bool wait_unknown=true,
         UnknownRoutePolicy unknown_policy=UnknownRoutePolicy::pause,
-        EchOuterNameFilter ech_filter={},
         std::optional<std::span<std::uint16_t const>> skip_ports=std::nullopt) -> capy::task<RouteTcpResult> {
         auto reader=[&](TcpSniffer& target,auto limit) {return read_tcp_sniff(socket,target,limit);};
-        co_return co_await run_tcp_route_with_reader(program,cursor,input,sniffer,reader,deadline,wait_unknown,unknown_policy,ech_filter,skip_ports);
+        co_return co_await run_tcp_route_with_reader(program,cursor,input,sniffer,reader,deadline,wait_unknown,unknown_policy,skip_ports);
     }
 
     enum class ReplayStatus { ready,active,complete,failed };

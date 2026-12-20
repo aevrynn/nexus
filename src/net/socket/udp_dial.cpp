@@ -1,6 +1,7 @@
 module net.udp_dial;
 import std;
 import platform.socket_options;
+import platform.network_selection;
 
 namespace net {
     auto UdpDialSockets::split() const noexcept -> bool { return binding_ && binding_->separate_families(); }
@@ -11,16 +12,39 @@ namespace net {
         // A wildcard bind must only reserve this family's port when another
         // socket in the same association will bind that port for the other family.
         auto ipv6_only=separate && family==6;
-        auto result=binding ? socket.open(ipv6_only,binding->network_namespace) : socket.open(ipv6_only);
-        if (result && binding) {
-            if (auto error=platform::apply_socket_binding(socket.socket_handle(),*binding,true,deadline)) result=std::unexpected(error);
-            if (result && family==4 && binding->inet4_bind_address) {
-                UdpEndpoint local{.family=4,.port=binding->udp_bind_port.value_or(0)};
-                std::ranges::copy(*binding->inet4_bind_address,local.address.begin()); result=socket.bind(local);
-            } else if (result && family==6 && binding->inet6_bind_address)
-                result=socket.bind(UdpEndpoint{6,*binding->inet6_bind_address,binding->udp_bind_port.value_or(0)});
-            else if (result && binding->udp_bind_port)
-                result=socket.bind(UdpEndpoint{.family=separate ? family : std::uint8_t{6},.port=*binding->udp_bind_port});
+        auto port=binding ? binding->udp_bind_port.value_or(0) : std::uint16_t{};
+        UdpEndpoint local{.family=separate ? family : std::uint8_t{6},.port=port};
+        bool bind_local=avoid_local_port_ || (binding && binding->udp_bind_port);
+        if (binding && family==4 && binding->inet4_bind_address) {
+            auto source = platform::network::bind_source<4>(binding);
+            if (!source) return std::unexpected(source.error());
+            std::ranges::copy(*source,local.address.begin());
+            bind_local=true;
+        } else if (binding && family==6 && binding->inet6_bind_address) {
+            auto source = platform::network::bind_source<16>(binding);
+            if (!source) return std::unexpected(source.error());
+            local.address=*source;
+            bind_local=true;
+        }
+        auto prepare_once=[&]() -> std::expected<void,std::error_code> {
+            auto opened=binding ? socket.open(ipv6_only,binding->network_namespace) : socket.open(ipv6_only);
+            if (!opened) return opened;
+            if (binding) {
+                if (auto error=platform::apply_socket_binding(socket.socket_handle(),*binding,true,deadline))
+                    return std::unexpected(error);
+            }
+            if (bind_local) return socket.bind(local);
+            return {};
+        };
+        auto result=prepare_once();
+        if (result && avoid_local_port_ && !port && std::ranges::all_of(local.address,[](auto b){return b==0;})) {
+            auto chosen=socket.local_endpoint();
+            if (!chosen) result=std::unexpected(chosen.error());
+            else if (chosen->port==avoid_local_port_) {
+                // Keep the colliding port reserved until the replacement is bound.
+                UdpSocket held(std::move(socket));
+                result=prepare_once();
+            }
         }
         if (!result) socket.discard();
         return result;

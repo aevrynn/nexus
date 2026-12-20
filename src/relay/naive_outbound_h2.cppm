@@ -124,8 +124,8 @@ namespace relay::naive_out_detail {
         TcpSocketOptions options;
 
         H2Worker(tls::detail::TransportMode m, OutboundContext const& env, H2Profile const& p,
-                 TunnelFactory const* lower, TcpSocketOptions opts, std::size_t max_sessions)
-            : Base(env, max_sessions), mode(m), profile(p), detour(lower), options(std::move(opts)) {}
+                 TunnelFactory const* lower, TcpSocketOptions opts, std::size_t max_sessions, std::uint32_t rotation_ms)
+            : Base(env, max_sessions, rotation_ms), mode(m), profile(p), detour(lower), options(std::move(opts)) {}
 
         auto drained() const noexcept -> bool { return !reaper_active_ && !starting_conn && pool.drained(); }
         ~H2Worker() { stop(); if (!drained()) std::terminate(); }
@@ -152,6 +152,8 @@ namespace relay::naive_out_detail {
         std::optional<std::size_t> bootstrap;
         std::uint32_t timeout_ms = 10000;
         std::size_t max_sessions = 0;
+        std::uint32_t rotation_ms = 0;
+        std::size_t stream_window = 0, connection_window = 0;
         TcpSocketOptions options;
         tls::ShapedClientProfile tls;
         quic_ech::Profile ech;
@@ -188,7 +190,7 @@ namespace relay::naive_out_detail {
                 typename Conn::StartResult started;
                 {
                     std::stop_callback cb(caller_stop.get_token(), [p = conn.get()]() noexcept { p->stop(); });
-                    started = co_await conn->start(deadline);
+                    started = co_await conn->start(deadline, profile.stream_window, profile.connection_window);
                 }
                 if (caller_stop.stop_requested() || stopped) co_return AcquireResult{.error = TunnelConnectResult::failed};
                 if (started == Conn::StartResult::non_h2_tls && profile.allow_h1_fallback) {

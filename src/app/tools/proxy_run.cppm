@@ -129,10 +129,11 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true) -> int 
         ntp_config=config->ntp; services_config=config->services; if (services_config.acme) acme_credential=cli::make_atomic_credential_erased();
         cert_provider_configs=config->certificate_providers;
         if (auto ok=cert_providers.prepare(cert_provider_configs); !ok) return log_failure(logs,logging::Domain::core,"certificate-provider",ok.error());
-        auto observe_neighbors=std::ranges::any_of(config->inbounds,uses_transparent_metadata);
+        auto observe_neighbors=config->dns || config->ordered_tcp || std::ranges::any_of(config->inbounds,uses_transparent_metadata);
         if (config->direct_network || config->defaults.auto_detect_interface || config->defaults.default_network_strategy ||
-            !control_socket.empty() || control_http_config || observe_neighbors || config->ordered_tcp.has_value() || config->dns.has_value() || !config->selectors.empty())
+            !control_socket.empty() || control_http_config || observe_neighbors || !config->selectors.empty())
             network=std::make_shared<::platform::network::Monitor>(observe_neighbors);
+        config::attach_source_monitor(*config,network);
         if (!config->selectors.empty() || listener_reload.tcp_admission) group_hooks=std::make_shared<relay::GroupRuntimeHooks>(&notify_proxy_control_wakeup);
         need_interrupt_traffic = config->defaults.find_process || std::ranges::any_of(config->selectors, [](auto const& g) { return g.interrupt_exist_connections; });
         if (config->direct_network) {
@@ -245,7 +246,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true) -> int 
                 return log_failure(logs, logging::Domain::core, "TUN route-set", rec.error());
             if(auto result=publish_group_routes(listeners,*route_snapshots,*config,files,false,{},nullptr,{},0,*dns_transports,*shared_outbounds); !result) return log_failure(logs,logging::Domain::core,"traffic routes",result.error());
         }
-        if (config->dns) if (auto prepared=dns_messages.prepare(*config,*dns_transports,dns_rule_source(route_snapshots),nullptr,reverse_cache,*shared_outbounds,1); !prepared)
+        if (config->dns) if (auto prepared=dns_messages.prepare(*config,*dns_transports,dns_rule_source(route_snapshots,network),nullptr,reverse_cache,*shared_outbounds,1); !prepared)
             return log_failure(logs,logging::Domain::core,"DNS listener",prepared.error());
         if (reverse_cache) for (auto& listener : listeners)
             if (!listener.server->set_reverse_cache(reverse_cache))
@@ -300,8 +301,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true) -> int 
             else if (!network->poll(now+std::chrono::milliseconds(5))) retry_network=now+std::chrono::milliseconds(100);
         } catch (std::bad_alloc const&) { network->stop(); retry_network=now+std::chrono::seconds(1); }
     };
-    refresh_network();
-    auto admission_now=std::chrono::steady_clock::now();
+    refresh_network(); auto admission_now=std::chrono::steady_clock::now();
     for (auto const& listener:listeners) listener.server->publish_principal_bytes(admission_now);
     if (auto started=host.start(workers,traffic_stats || control.active() || http_control.active() || need_interrupt_traffic,listener_reload.tcp_admission); !started) {
         if (stopped.load(std::memory_order_relaxed)) return 0;

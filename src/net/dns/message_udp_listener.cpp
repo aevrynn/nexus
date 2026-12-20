@@ -63,7 +63,7 @@ namespace dns {
         auto& query = slot.request->query;
         policy::DnsContext input{.network = rules::Network::udp, .source_port = slot.peer.port(),
             .source_ip_bytes = std::span<std::uint8_t const>(slot.source).first(slot.source_size)};
-        apply_snapshot_dns_context(input, slot.snapshot.dns_context);
+        slot.snapshot.apply(input);
         auto deadline = Clock::now() + timeout_;
         auto result = co_await slot.program.run(query, deadline, input);
         if (stopped_) co_return;

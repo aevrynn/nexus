@@ -226,6 +226,10 @@ namespace config {
                         if (!s || !valid_ep_cidr(*s, true)) return error("invalid WireGuard peer allowed-ip CIDR");
                         p.allowed_ips.push_back(*s);
                     }
+                } else if (c.name == "mtu") {
+                    auto v = integer(c);
+                    if (p.mtu || !v || *v < 68 || *v > 1500) return error("WireGuard peer mtu must be 68..1500");
+                    p.mtu = static_cast<std::uint16_t>(*v);
                 } else if (c.name == "reserved") {
                     if (res) return error("duplicate WireGuard peer reserved");
                     if (auto ok = parse_wg_reserved(c, p.reserved); !ok) return std::unexpected(ok.error());
@@ -341,6 +345,13 @@ namespace config {
             if (!v4_set && v6_set) out.has_v4 = false;
             if (!out.has_v4 && !out.has_v6) return error("WireGuard endpoint requires at least one local-address");
             if (!out.peers.empty()) {
+                for (auto const& peer : out.peers) {
+                    if (!peer.mtu) continue;
+                    bool ipv6 = peer.allowed_ips.empty() ? out.has_v6 :
+                        std::ranges::any_of(peer.allowed_ips, [](auto const& ip) { return ip.contains(':'); });
+                    if (*peer.mtu > out.l3.mtu || (ipv6 && *peer.mtu < 1280))
+                        return error("WireGuard peer mtu exceeds interface mtu or is below IPv6 minimum");
+                }
                 out.host = out.peers.front().host;
                 out.port = out.peers.front().port;
                 out.peer_public_key_file = out.peers.front().peer_public_key_file;

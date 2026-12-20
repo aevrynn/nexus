@@ -24,7 +24,7 @@ export namespace rules {
     };
 
     enum class Network { tcp, udp, icmp };
-    enum class Protocol { http, tls, dns, ssh, stun, quic, bittorrent, dtls, rdp, ntp, tls_ech };
+    enum class Protocol { http, tls, dns, ssh, stun, quic, bittorrent, dtls, rdp, ntp, tls_ech, wireguard, tailscale_disco };
     [[nodiscard]] inline constexpr auto protocol_mask(Protocol protocol) noexcept -> std::uint32_t {
         return std::uint32_t{1} << static_cast<unsigned>(protocol);
     }

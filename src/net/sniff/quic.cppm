@@ -24,7 +24,6 @@ export namespace sniff {
         QuicSniffStatus status=QuicSniffStatus::need_more;
         // A visible outer SNI with ECH is not an authenticated inner name.
         std::optional<std::string_view> server_name;
-        bool ech_offered=false;
         std::optional<std::string_view> client{};
     };
     // One client Initial packet-number space. Callers bound the number and
@@ -60,7 +59,7 @@ export namespace sniff {
         std::uint32_t version_ = 0;
         std::optional<std::uint64_t> largest_;
         std::optional<std::string> name_, client_;
-        bool ech_ = false, finished_ = false, conflicted_ = false;
+        bool finished_ = false, conflicted_ = false;
 
         [[nodiscard]] auto hard_cap() const noexcept -> std::size_t {
             return max_crypto_ ? max_crypto_ : kTlsMaxHandshake;
@@ -190,11 +189,9 @@ namespace sniff {
         if (info.status != TlsStatus::matched) return {QuicSniffStatus::malformed};
         if (info.server_name) name_ = std::string(*info.server_name);
         if (auto client = classify_client(stats, info)) client_ = std::string(*client);
-        ech_ = info.ech_offered;
         finished_ = true;
         return {QuicSniffStatus::matched,
             name_ ? std::optional<std::string_view>{*name_} : std::nullopt,
-            ech_,
             client_ ? std::optional<std::string_view>{*client_} : std::nullopt};
     }
 
@@ -453,7 +450,6 @@ namespace sniff {
         if (conflicted_) return {QuicSniffStatus::malformed};
         if (finished_) return {QuicSniffStatus::matched,
             name_ ? std::optional<std::string_view>{*name_} : std::nullopt,
-            ech_,
             client_ ? std::optional<std::string_view>{*client_} : std::nullopt};
         if (max_crypto_ && datagram.size() > 65535) return {QuicSniffStatus::too_large};
         QuicSniffResult result{QuicSniffStatus::not_initial};

@@ -8,8 +8,9 @@ export namespace net {
         std::size_t max_sessions=0,min_idle=0; // 0 = unbounded (aligned with sing-box)
         std::chrono::milliseconds idle_timeout{30000},check_interval{30000};
         std::optional<std::size_t> max_leases{};
+        std::chrono::milliseconds rotation_interval{0};
         auto valid() const noexcept -> bool {
-            return (max_sessions==0 || min_idle<=max_sessions) &&
+            return rotation_interval.count()>=0 && (max_sessions==0 || min_idle<=max_sessions) &&
                 idle_timeout>=std::chrono::milliseconds(1) && idle_timeout<=std::chrono::hours(24) &&
                 check_interval>=std::chrono::milliseconds(1) && check_interval<=std::chrono::hours(24);
         }
@@ -24,9 +25,9 @@ export namespace net {
         struct Entry {
             std::unique_ptr<Connection> connection;
             std::uint64_t sequence;
-            PoolClock::time_point idle_since;
+            PoolClock::time_point idle_since,created;
             std::conditional_t<Shared,std::size_t,bool> leased=0;
-            bool retiring=false;
+            bool retiring=false,draining=false;
         };
         PoolOptions options_;
         std::vector<std::unique_ptr<Entry>> entries_;
@@ -41,10 +42,17 @@ export namespace net {
             if (entry.retiring) return;
             entry.retiring=true; entry.connection->cancel();
         }
+        // Rotation is checked on demand. An in-flight stream keeps its lease until release.
+        auto rotate(Entry& entry,PoolClock::time_point now) noexcept -> void {
+            if (!options_.rotation_interval.count() || entry.retiring) return;
+            if (now>=entry.created && now-entry.created>=options_.rotation_interval) entry.draining=true;
+            if (entry.draining && !entry.leased) retire(entry);
+        }
         auto release(Entry& entry,PoolClock::time_point now) noexcept -> void {
             if constexpr(Shared){--entry.leased;--leases_;if(!entry.leased)entry.idle_since=now;}
             else{entry.leased=false;entry.idle_since=now;}
             if (closed_ || !entry.connection->usable()) retire(entry);
+            else rotate(entry,now);
             if constexpr (requires(Connection& value) { { value.released() } noexcept; }) entry.connection->released();
         }
     public:
@@ -91,7 +99,7 @@ export namespace net {
                 auto& pool=*pool_;
                 if (pool.closed_) return std::unexpected(PoolError::closed);
                 if (!pool.next_sequence_) return std::unexpected(PoolError::exhausted);
-                auto entry=std::make_unique<Entry>(nullptr,pool.next_sequence_,now);
+                auto entry=std::make_unique<Entry>(nullptr,pool.next_sequence_,now,now);
                 auto* accepted=entry.get();
                 pool.entries_.push_back(std::move(entry));
                 accepted->connection=std::move(connection);
@@ -105,13 +113,15 @@ export namespace net {
         }
         ConnectionPool(ConnectionPool const&)=delete;
         auto operator=(ConnectionPool const&) -> ConnectionPool& = delete;
-        auto acquire(std::uint64_t exclude_seq = 0) noexcept -> std::optional<Lease> {
+        auto acquire(std::uint64_t exclude_seq = 0,PoolClock::time_point now=PoolClock::now()) noexcept -> std::optional<Lease> {
             if (closed_) return {};
             if constexpr(Shared)if(auto cap=lease_limit();cap && leases_+creating_>=cap)return {};
             Entry* selected=nullptr;
             for (auto& owned:entries_) {
                 auto& entry=*owned;
                 if (!entry.connection->usable()) { retire(entry); continue; }
+                rotate(entry,now);
+                if (entry.draining) continue;
                 if (exclude_seq && entry.sequence == exclude_seq) continue;
                 bool available;
                 if constexpr(Shared)available=entry.connection->available();else available=!entry.leased;
@@ -122,13 +132,14 @@ export namespace net {
         }
         auto active_count() const noexcept -> std::size_t {
             return static_cast<std::size_t>(std::ranges::count_if(entries_,[](auto const& entry) {
-                return !entry->retiring;
+                return !entry->retiring && !entry->draining;
             }));
         }
-        auto reserve() noexcept -> std::expected<Creation,PoolError> {
+        auto reserve(PoolClock::time_point now=PoolClock::now()) noexcept -> std::expected<Creation,PoolError> {
             if (closed_) return std::unexpected(PoolError::closed);
             if (!next_sequence_) return std::unexpected(PoolError::exhausted);
             if constexpr(Shared)if(auto cap=lease_limit();cap && leases_+creating_>=cap)return std::unexpected(PoolError::full);
+            if (options_.rotation_interval.count()) for (auto& entry:entries_) rotate(*entry,now);
             if (options_.max_sessions && active_count()+creating_>=options_.max_sessions) return std::unexpected(PoolError::full);
             return Creation(*this);
         }
@@ -153,6 +164,7 @@ export namespace net {
             return std::min(deficit,sess_headroom);
         }
         auto reap(PoolClock::time_point now,bool maintain_min_idle=true) noexcept -> void {
+            if (options_.rotation_interval.count()) for (auto& entry:entries_) rotate(*entry,now);
             auto idle=idle_count();
             auto minimum=maintain_min_idle ? options_.min_idle : 0;
             for (auto& owned:entries_) {

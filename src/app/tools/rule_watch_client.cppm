@@ -77,6 +77,8 @@ export namespace cli::rule_fetch_detail {
         auto push_binding = [&](auto const& b) {
             push(b.interface_name()); push(b.network_namespace); push(b.protect_path);
             raw += std::format("bi={};mk={};ad={};", b.interface_index, b.routing_mark.value_or(0), int(b.auto_detect_interface));
+            raw.push_back(static_cast<char>(b.inet4_prefix));
+            raw.push_back(static_cast<char>(b.inet6_prefix));
             if (b.inet4_bind_address) raw.append(reinterpret_cast<char const*>(b.inet4_bind_address->data()), 4);
             if (b.inet6_bind_address) raw.append(reinterpret_cast<char const*>(b.inet6_bind_address->data()), 16);
         };

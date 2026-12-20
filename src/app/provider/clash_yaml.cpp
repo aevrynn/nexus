@@ -124,6 +124,10 @@ namespace provider::detail {
                     if (auto* ot = smux->get("only-tcp")) p.mux_only_tcp = ot->as_bool(false);
                 }
             }
+            if (kind == "naive" || kind == "socks5" || kind == "http") {
+                if (auto* user = item.get("username")) p.username = user->as_str();
+                if (auto* pass = item.get("password")) p.secret = pass->as_str();
+            }
             if (kind == "vless") {
                 p.protocol = ProxyProtocol::vless;
                 p.secret = item.get("uuid") ? item.get("uuid")->as_str() : std::string{};
@@ -174,9 +178,12 @@ namespace provider::detail {
                 return p;
             } else if (kind == "naive") {
                 p.protocol = ProxyProtocol::naive;
-                p.username = item.get("username") ? item.get("username")->as_str() : std::string{};
-                p.secret = item.get("password") ? item.get("password")->as_str() : std::string{};
-                if (auto* v = item.get("network"); v && lower_ascii(v->as_str()) == "quic") p.naive_protocol = "h3";
+                p.udp = false;
+                if (auto* v = item.get("protocol")) {
+                    auto protocol = lower_ascii(v->as_str());
+                    if (protocol == "quic") p.naive_protocol = "h3";
+                    else if (protocol != "https") return std::unexpected("unsupported Naive protocol for " + p.tag);
+                } else if (auto* net = item.get("network"); net && lower_ascii(net->as_str()) == "quic") p.naive_protocol = "h3";
             } else if (kind == "ssh") {
                 p.protocol = ProxyProtocol::ssh;
                 p.tls_enabled = false;
@@ -201,23 +208,11 @@ namespace provider::detail {
                 p.protocol = ProxyProtocol::socks5;
                 p.tls_enabled = item.get("tls") && (item.get("tls")->as_bool(false) || item.get("tls")->kind == YamlVal::Kind::map_v);
                 if (p.tls_enabled) return std::unexpected("TLS over SOCKS5 is not supported: " + p.tag);
-                for (auto key : {"certificate-sha256", "certificate_sha256",
-                                 "certificate-public-key-sha256", "certificate_public_key_sha256"}) {
-                    if (auto ok = append_yaml_pins(item.get(key), p.certificate_sha256, key); !ok)
-                        return std::unexpected(ok.error());
-                }
-                if (!p.certificate_sha256.empty())
-                    return std::unexpected("TLS certificate pin over SOCKS5 is not supported: " + p.tag);
-                p.username = item.get("username") ? item.get("username")->as_str() : std::string{};
-                p.secret = item.get("password") ? item.get("password")->as_str() : std::string{};
-                return p;
             } else if (kind == "http") {
                 p.protocol = ProxyProtocol::http_connect;
                 if (auto* tv = item.get("tls"); tv && tv->kind == YamlVal::Kind::map_v)
                     return std::unexpected("unsupported nested tls map on HTTP proxy: " + p.tag);
                 p.tls_enabled = item.get("tls") ? item.get("tls")->as_bool(false) : false;
-                p.username = item.get("username") ? item.get("username")->as_str() : std::string{};
-                p.secret = item.get("password") ? item.get("password")->as_str() : std::string{};
             } else if (kind == "wireguard") {
                 p.protocol = ProxyProtocol::wireguard;
                 p.tls_enabled = false;
@@ -257,12 +252,17 @@ namespace provider::detail {
             } else {
                 return std::unexpected("unsupported Clash proxy type: " + kind);
             }
-            if (p.sni.empty() && p.tls_enabled) p.sni = p.host;
             for (auto key : {"certificate-sha256", "certificate_sha256",
                              "certificate-public-key-sha256", "certificate_public_key_sha256"}) {
                 if (auto ok = append_yaml_pins(item.get(key), p.certificate_sha256, key); !ok)
                     return std::unexpected(ok.error());
             }
+            if (p.protocol == ProxyProtocol::socks5) {
+                if (!p.certificate_sha256.empty())
+                    return std::unexpected("TLS certificate pin over SOCKS5 is not supported: " + p.tag);
+                return p;
+            }
+            if (p.sni.empty() && p.tls_enabled) p.sni = p.host;
             if (auto* ro = item.get("reality-opts")) {
                 if (auto* pk = ro->get("public-key")) p.reality_public_key = pk->as_str();
                 if (auto* sid = ro->get("short-id")) p.reality_short_id = sid->as_str();

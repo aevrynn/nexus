@@ -157,8 +157,7 @@ static auto fetch_once(int argc,char** argv,WatchState* watch=nullptr) -> int {
     auto request=[&](bool try_alternative) {
         using namespace std::chrono_literals;
         if (try_alternative && automatic && !cross_origin && watch->alternative && started<watch->alternative->expires && deadline-started>=75ms) {
-            auto budget=std::min((deadline-started)/3,Clock::duration(500ms));
-            run(started+budget,watch->alternative->port);
+            run(deadline,watch->alternative->port);
             used_alternative=result.has_value();
             if (!used_alternative) {
                 watch->alternative.reset();

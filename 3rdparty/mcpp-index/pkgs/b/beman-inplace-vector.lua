@@ -9,9 +9,9 @@ package = {
     type = "package",
     xpm = {
         linux = {
-            ["0.1.0"] = {
-                url = "https://github.com/bemanproject/inplace_vector/archive/c7fe76da307f0d6fda5023b2d2ebef7e3f7b18d1.tar.gz",
-                sha256 = "336fcdc77875fa75dc1e503b4dbbfc64f3483abce70d2e1669bb26f64e9ac2f3",
+            ["0.1.1"] = {
+                url = "https://github.com/bemanproject/inplace_vector/archive/2e882c00c555c3f6e80d9fa21d4446ebd0c034af.tar.gz",
+                sha256 = "28ca15e3934eb81b7c1cd26492f5bffb3079d91441e2c7e59b3bb33c8f8c4d08",
             },
         },
         macosx = { ref = "linux" },

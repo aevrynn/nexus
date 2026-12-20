@@ -1,6 +1,7 @@
 export module net.udp_connect;
 import std;
 import platform.socket_options;
+import platform.network_selection;
 import platform.udp_batch;
 import corosio;
 
@@ -29,10 +30,15 @@ export namespace net {
             platform::disable_udp_connreset(handle);
             auto port=binding ? binding->udp_bind_port.value_or(0) : std::uint16_t{};
             corosio::endpoint local;
-            if (peer.is_v6()) local={corosio::ipv6_address(binding ?
-                binding->inet6_bind_address.value_or(std::array<std::uint8_t,16>{}) : std::array<std::uint8_t,16>{}),port};
-            else local={corosio::ipv4_address(binding ?
-                binding->inet4_bind_address.value_or(std::array<std::uint8_t,4>{}) : std::array<std::uint8_t,4>{}),port};
+            if (peer.is_v6()) {
+                auto source = platform::network::bind_source<16>(binding);
+                if (!source) { socket.close(); return source.error(); }
+                local={corosio::ipv6_address(*source),port};
+            } else {
+                auto source = platform::network::bind_source<4>(binding);
+                if (!source) { socket.close(); return source.error(); }
+                local={corosio::ipv4_address(*source),port};
+            }
             auto error=binding ? platform::apply_socket_binding(handle,*binding,true,deadline) : std::error_code{};
             if (!error && std::chrono::steady_clock::now()>=deadline) error=std::make_error_code(std::errc::timed_out);
             if (!error) error=socket.bind(local);
@@ -55,8 +61,11 @@ export namespace net {
             // Hold the colliding socket open while re-binding so the OS assigns a distinct port.
             corosio::udp_socket colliding = std::move(socket);
             socket = corosio::udp_socket(colliding.context());
-            error = detail::prepare_udp_socket_once(socket, peer, binding, deadline);
-            if (error) socket = std::move(colliding);
+            if (auto retry = detail::prepare_udp_socket_once(socket, peer, binding, deadline)) return retry;
+            if (socket.local_endpoint().port() == avoid_local_port) {
+                socket.close();
+                return std::make_error_code(std::errc::address_in_use);
+            }
         }
         return {};
     }

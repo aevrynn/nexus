@@ -38,6 +38,46 @@ export namespace platform::network {
         return 0;
     }
 
+    // Resolve against one immutable view. Never substitute an unbound socket on a miss.
+    template<std::size_t N>
+    [[nodiscard]] auto source_in_prefix(Snapshot const& snapshot, SocketBinding const& binding,
+        std::array<std::uint8_t,N> const& prefix, unsigned bits) noexcept -> std::optional<std::array<std::uint8_t,N>> {
+        static_assert(N == 4 || N == 16);
+        if (bits > N * 8) return {};
+        auto preferred = select_default_egress_interface(snapshot, N == 16);
+        Address const* best = nullptr;
+        auto rank = [preferred](Address const& a) { return std::tuple{a.index != preferred, a.index, a.local}; };
+        for (auto const& addr : snapshot.addresses) {
+            if (addr.family != (N == 16 ? constants::af_inet6 : constants::af_inet) || !addr.usable() ||
+                (binding.interface_index && addr.index != binding.interface_index)) continue;
+            auto link = snapshot.find_link(addr.index);
+            if (!link || !link->up() || !link->carrier() ||
+                (binding.bind_interface.front() && link->name != binding.interface_name())) continue;
+            if (!std::equal(prefix.begin(), prefix.begin() + bits / 8, addr.local.begin())) continue;
+            if (bits % 8 && ((prefix[bits/8] ^ addr.local[bits/8]) >> (8 - bits % 8))) continue;
+            if (!best || rank(addr) < rank(*best)) best = &addr;
+        }
+        if (!best) return {};
+        std::array<std::uint8_t,N> result;
+        std::copy_n(best->local.begin(), N, result.begin());
+        return result;
+    }
+
+    template<std::size_t N>
+    [[nodiscard]] auto bind_source(SocketBinding const* binding) noexcept
+        -> std::expected<std::array<std::uint8_t,N>,std::error_code> {
+        if (!binding) return std::array<std::uint8_t,N>{};
+        auto const& addr = [&]() -> auto const& {
+            if constexpr (N == 4) return binding->inet4_bind_address;
+            else return binding->inet6_bind_address;
+        }();
+        auto bits = N == 4 ? binding->inet4_prefix : binding->inet6_prefix;
+        if (bits == N * 8) return addr.value_or(std::array<std::uint8_t,N>{});
+        if (addr && binding->source_monitor) if (auto view = binding->source_monitor->get())
+            if (auto selected = source_in_prefix(*view, *binding, *addr, bits)) return *selected;
+        return std::unexpected(std::make_error_code(std::errc::address_not_available));
+    }
+
     // The declared type is local policy. Route suitability and link state
     // come from the retained snapshot of the same namespace as the dials.
     [[nodiscard]] auto select_interfaces(Snapshot const& snapshot,Policy const& policy,bool ipv6,

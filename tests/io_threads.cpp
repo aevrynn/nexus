@@ -1,10 +1,7 @@
-#include <boost/capy/ex/run_async.hpp>
-#include <boost/capy/task.hpp>
-#include <boost/corosio/backend.hpp>
-#include <boost/corosio/io_context.hpp>
 import std;
 import capy;
-namespace io=boost::corosio;
+import corosio;
+namespace io = corosio;
 using namespace std::chrono_literals;
 
 struct Posted {
@@ -30,19 +27,18 @@ auto notify(std::promise<void>& signal) -> Posted {
     co_return;
 }
 
-auto failing_task() -> boost::capy::task<> {
+auto failing_task() -> capy::task<> {
     throw std::runtime_error("controlled task failure");
     co_return;
 }
 
-auto successful_task(std::atomic<unsigned>& success) -> boost::capy::task<> {
+auto successful_task(std::atomic<unsigned>& success) -> capy::task<> {
     ++success;
     co_return;
 }
 
-template<class Backend>
-auto check(Backend backend) -> bool {
-    io::io_context context{backend};
+auto check(bool use_uring) -> bool {
+    auto context = io::make_io_context(use_uring);
     auto executor=context.get_executor();
     std::atomic<unsigned> count=0;
     std::atomic<bool> wrong_thread=false;
@@ -93,24 +89,23 @@ auto check(Backend backend) -> bool {
     if (count!=1001 || wrong_thread) return false;
     context.restart();
     std::atomic<unsigned> success=0, errors=0, wrong=0;
-    boost::capy::run_async(executor, [] {}, [&](std::exception_ptr error) noexcept {
+    capy::run_async(executor, [] {}, [&](std::exception_ptr error) noexcept {
         if (!executor.running_in_this_thread()) ++wrong;
         try { std::rethrow_exception(error); }
         catch (std::runtime_error const& e) {
             if (std::string_view(e.what())=="controlled task failure") ++errors;
         } catch (...) { ++wrong; }
     })(failing_task());
-    boost::capy::run_async(executor)(successful_task(success));
+    capy::run_async(executor)(successful_task(success));
     std::thread failure_worker([&] { (void)context.run(); });
     failure_worker.join();
     return errors==1 && success==1 && wrong==0;
 }
 
-template<class Backend>
-auto check_work_helpers(Backend backend) -> bool {
+auto check_work_helpers(bool use_uring) -> bool {
     // 1. post_work: deferred (never inline), cross-thread move-only, and RAII cleanup on shutdown.
     {
-        io::io_context context{backend};
+        auto context = io::make_io_context(use_uring);
         auto ex = context.get_executor();
         bool inline_nested = false;
         bool nested_ran = false;
@@ -139,14 +134,14 @@ auto check_work_helpers(Backend backend) -> bool {
             ~Guard() noexcept { if (flag) flag->store(true, std::memory_order_release); }
         };
         {
-            io::io_context context{backend};
+            auto context = io::make_io_context(use_uring);
             capy::post_work(context.get_executor(), [g = Guard{destroyed}]() mutable noexcept { (void)g; });
         }
         if (!destroyed.load(std::memory_order_acquire)) return false;
     }
     // 3. BoundWake: coalesced cross-thread notify, with_lock_and_notify, post_work, notify_and_close, and shutdown cleanup.
     {
-        io::io_context context{backend};
+        auto context = io::make_io_context(use_uring);
         auto wake = std::make_shared<capy::BoundWake<io::io_context>>();
         wake->attach(context);
         std::atomic<unsigned> wakeups{0};
@@ -154,7 +149,7 @@ auto check_work_helpers(Backend backend) -> bool {
         std::atomic<bool> stop_loop{false};
         std::promise<void> entered;
         auto entered_f = entered.get_future();
-        auto waiter = [&]() -> boost::capy::task<> {
+        auto waiter = [&]() -> capy::task<> {
             bool signaled = false;
             while (!stop_loop.load(std::memory_order_acquire)) {
                 wake->event().clear();
@@ -166,7 +161,7 @@ auto check_work_helpers(Backend backend) -> bool {
             }
             done.store(true, std::memory_order_release);
         };
-        boost::capy::run_async(context.get_executor())(waiter());
+        capy::run_async(context.get_executor())(waiter());
         std::thread worker([&] { (void)context.run(); });
         if (entered_f.wait_for(2s) != std::future_status::ready) {
             stop_loop.store(true, std::memory_order_release);
@@ -210,7 +205,7 @@ auto check_work_helpers(Backend backend) -> bool {
     {
         std::weak_ptr<capy::BoundWake<io::io_context>> weak;
         {
-            io::io_context context{backend};
+            auto context = io::make_io_context(use_uring);
             auto wake = std::make_shared<capy::BoundWake<io::io_context>>();
             weak = wake;
             wake->attach(context);
@@ -223,9 +218,7 @@ auto check_work_helpers(Backend backend) -> bool {
 }
 
 auto main() -> int {
-    if (!check(io::epoll) || !check_work_helpers(io::epoll)) return 1;
-#if BOOST_COROSIO_HAVE_LIBURING
-    if (!check(io::uring) || !check_work_helpers(io::uring)) return 2;
-#endif
+    if (!check(false) || !check_work_helpers(false)) return 1;
+    if (io::has_uring && (!check(true) || !check_work_helpers(true))) return 2;
     std::println("Corosio cross-thread post, drain, restart, work_item helpers and task exception handling passed");
 }

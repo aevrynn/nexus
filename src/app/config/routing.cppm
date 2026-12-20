@@ -13,6 +13,13 @@ import rules.kdl_predicate;
 export namespace config::routing_detail {
     using namespace config::kdl;
 
+    [[nodiscard]] inline auto udp_only_protocol(std::string_view name) noexcept -> bool {
+        using enum rules::Protocol;
+        auto protocol = rules::parse_protocol(name);
+        return protocol == quic || protocol == stun || protocol == dtls || protocol == ntp ||
+               protocol == wireguard || protocol == tailscale_disco;
+    }
+
     struct NamedRouteFile { std::string name; BlockRules file; };
     struct PendingOrderedTcpRule {
         std::optional<std::string> set, outbound;
@@ -377,7 +384,7 @@ export namespace config::routing_detail {
                 if (!budget) return {true, true}; --budget;
                 if (r.type == "network") return r.value == "tcp" ? TcpDom{true, false} : TcpDom{false, true};
                 if (r.type == "protocol")
-                    return (r.value == "quic" || r.value == "stun" || r.value == "dtls" || r.value == "ntp") ? TcpDom{false, true} : TcpDom{true, true};
+                    return udp_only_protocol(r.value) ? TcpDom{false, true} : TcpDom{true, true};
                 if (r.type == "not" && r.children.size() == 1) { auto c = self(r.children[0], on_set); return {c.cf, c.ct}; }
                 if (r.type == "and" || r.type == "or") {
                     bool const is_and = r.type == "and"; TcpDom out{is_and, !is_and};

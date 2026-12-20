@@ -7,9 +7,9 @@ version = 2
 
 [package."beman-inplace-vector"]
 namespace = "mcpplibs"
-version = "0.1.0"
-source  = "index+mcpplibs@0.1.0"
-hash    = "fnv1a:ce39322db3bc7ece"
+version = "0.1.1"
+source  = "index+mcpplibs@0.1.1"
+hash    = "fnv1a:ce39332db3bc8081"
 
 [package."blake3"]
 namespace = "mcpplibs"
@@ -17,27 +17,25 @@ version = "1.8.9"
 source  = "index+mcpplibs@1.8.9"
 hash    = "fnv1a:9cab81799cc16fe3"
 
-[package."boringssl-crypto+pe70ed92fbb9d"]
+[package."boringssl-crypto+p23ec12379e11"]
 namespace = "mcpplibs"
-version = "0.1.11"
-source  = "index+mcpplibs@0.1.11"
-hash    = "fnv1a:2447078598398805"
-variant = "e70ed92fbb9d8a6c663e0ddcafda9cbf08164e0a2b536a15568852d759edbae4"
-patches = ["../../3rdparty/patches/boringssl/mcpp-exact.patch#sha256:4133f2b9c4a1214efaefa84a6487c2c24ff124c28f588fbc1a9d3d183c6c758a"]
+version = "0.1.12"
+source  = "index+mcpplibs@0.1.12"
+hash    = "fnv1a:084c5a9ef799d899"
+variant = "23ec12379e11c740745fdc1ccbace719b7d4ca7980a223825858b4c6f68d0f89"
+patches = ["../../3rdparty/patches/boringssl/mcpp-exact.patch#sha256:357cb04594c386e798f9a8dadd5fc3ccf9870965adae2c55364accd51c8c993f"]
 
 [package."capy"]
 namespace = "mcpplibs"
-version = "0.2.24"
-source  = "index+mcpplibs@0.2.24"
-hash    = "fnv1a:94c045aa3abacc2a"
+version = "0.2.25"
+source  = "index+mcpplibs@0.2.25"
+hash    = "fnv1a:94c046aa3abacddd"
 
-[package."corosio+pdae8466206ca"]
+[package."corosio"]
 namespace = "mcpplibs"
-version = "0.3.25"
-source  = "index+mcpplibs@0.3.25"
-hash    = "fnv1a:9e38eb49e2a47b1e"
-variant = "dae8466206cad33e4657fffa261eff4e01d245077870e0212c50254251e31cde"
-patches = ["../../3rdparty/patches/corosio/mcpp-exact.patch#sha256:725256d0122d88a7e04d3287ce4361e27fff82264d4b870f3b90db3f6fcbbdb9"]
+version = "0.3.26"
+source  = "index+mcpplibs@0.3.26"
+hash    = "fnv1a:2a64d0c53195a62c"
 
 [package."glaze-kdl"]
 namespace = "mcpplibs"

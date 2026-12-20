@@ -8,8 +8,7 @@ export namespace sniff {
         std::size_t consumed=0;
         // Points into the scratch buffer supplied to feed().
         std::optional<std::string_view> server_name;
-        // An ECH extension may be real or GREASE. Callers suppress the outer
-        // name when it matches a recorded ECH public name, preserving GREASE SNI.
+        // The visible SNI and ECH presence (including GREASE) are independent metadata.
         bool ech_offered=false;
         std::optional<std::string_view> client{};
     };

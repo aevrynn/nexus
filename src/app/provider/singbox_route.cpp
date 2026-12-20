@@ -135,7 +135,7 @@ namespace provider::detail {
         }
 
         auto map_list_predicate_key(std::string_view k) noexcept -> std::string_view {
-            constexpr std::array<std::pair<std::string_view, std::string_view>, 31> kMap{{
+            constexpr std::array<std::pair<std::string_view, std::string_view>, 32> kMap{{
                 {"inbound", "inbound"}, {"auth_user", "auth-user"}, {"client", "client"}, {"domain", "domain"},
                 {"domain_suffix", "domain-suffix"}, {"domain_keyword", "domain-keyword"}, {"domain_regex", "domain-regex"},
                 {"ip_cidr", "ip-cidr"}, {"source_ip_cidr", "source-ip-cidr"}, {"ip_version", "ip-version"},
@@ -144,7 +144,7 @@ namespace provider::detail {
                 {"process_path", "process-path"}, {"process_path_regex", "process-path-regex"},
                 {"package_name", "package-name"}, {"package_name_regex", "package-name-regex"},
                 {"network", "network"}, {"network_type", "network-type"}, {"wifi_ssid", "wifi-ssid"},
-                {"wifi_bssid", "wifi-bssid"}, {"default_interface_address", "default-interface-address"},
+                {"wifi_bssid", "wifi-bssid"}, {"gateway_mac_address", "gateway-mac"}, {"default_interface_address", "default-interface-address"},
                 {"user", "source-user"}, {"user_id", "source-uid"}, {"source_mac_address", "source-mac"},
                 {"dscp", "dscp"}, {"clash_mode", "route-mode"}, {"rule_set", "rule-set"}
             }};

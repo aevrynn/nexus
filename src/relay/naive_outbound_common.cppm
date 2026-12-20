@@ -40,10 +40,11 @@ namespace relay::naive_out_detail {
         bool stopped = false;
         bool reaper_active_ = false;
 
-        NaivePoolBase(OutboundContext const& env, std::size_t max_sessions)
+        NaivePoolBase(OutboundContext const& env, std::size_t max_sessions, std::uint32_t rotation_ms)
             : environment(env),
               pool(net::PoolOptions{.max_sessions = max_sessions, .min_idle = 0,
-                                    .idle_timeout = std::chrono::seconds(120), .max_leases = std::size_t{0}}) {}
+                                    .idle_timeout = std::chrono::seconds(120), .max_leases = std::size_t{0},
+                                    .rotation_interval = std::chrono::milliseconds(rotation_ms)}) {}
 
         auto reap_loop() -> capy::task<> {
             struct Done { bool& flag; ~Done() { flag = false; } } done{reaper_active_};

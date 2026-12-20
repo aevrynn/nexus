@@ -22,6 +22,10 @@ int main() {
     check(inspect("GET / HTTP/1.1\r\nHost: bad..test\r\n\r\n").status==SniffStatus::malformed,"invalid domain rejected");
     check(inspect("GET / HTTP/1.1\r\nHost: a.test:0\r\n\r\n").status==SniffStatus::malformed,"invalid port rejected");
     check(inspect("GET / HTTP/1.1\r\n\r\n").status==SniffStatus::malformed,"missing HTTP/1.1 Host rejected");
+    check(inspect("POST / HTTP/1.1\r\nContent-Length: 13\r\n\r\nHost: b.test\n").status==SniffStatus::malformed,
+          "body cannot supply a missing Host");
+    check(inspect("POST / HTTP/1.1\r\nHost: a.test\r\nContent-Length: 13\r\n\r\nHost: b.test\n").domain=="a.test",
+          "body cannot override Host");
     check(inspect("GET / HTTP/1.0\r\n\r\n").status==SniffStatus::matched,"HTTP/1.0 may omit Host");
     check(inspect("not http\r\n\r\n").status==SniffStatus::not_http,"non-HTTP rejected");
     check(!inspect("CONNECT other.test:443 HTTP/1.1\r\nHost: a.test\r\n\r\n").domain,"CONNECT authority not substituted");

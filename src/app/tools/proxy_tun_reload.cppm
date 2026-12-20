@@ -19,6 +19,7 @@ import dns.policy;
 import dns.reverse;
 import functional;
 import logging.cli;
+import platform.network_state;
 import relay;
 import rules;
 
@@ -36,6 +37,7 @@ export namespace cli::run_detail {
         RemoteRulesetManager& remote_rulesets;
         std::uint64_t config_generation = 0;
         std::string_view system_secrets_id{};
+        std::shared_ptr<::platform::network::Monitor const> network{};
     };
 
     namespace tun_reload_detail {
@@ -422,7 +424,7 @@ export namespace cli::run_detail {
                     return std::unexpected("changing DNS listen endpoint requires restart");
                 candidate_messages.emplace(rt.logs);
                 if (auto prepared = candidate_messages->prepare(next_cfg, *protections,
-                        dns_rule_source(rt.route_snapshots), &rt.dns_messages, rt.reverse_cache, running_outbounds, rt.config_generation); !prepared)
+                        dns_rule_source(rt.route_snapshots, rt.network), &rt.dns_messages, rt.reverse_cache, running_outbounds, rt.config_generation); !prepared)
                     return std::unexpected("DNS listener: " + prepared.error());
                 if (!rt.dns_messages.same_binding(*candidate_messages))
                     return std::unexpected("changing DNS listen endpoint requires restart");

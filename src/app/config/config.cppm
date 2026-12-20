@@ -4,6 +4,7 @@ export import containers.flat_hash_map;
 export import utility;
 import logging.options;
 import platform.socket_options;
+import platform.network_state;
 import platform.ip_address;
 import rules;
 export import dns.policy;
@@ -216,6 +217,7 @@ export namespace config {
         TcpProxyProtocol protocol=TcpProxyProtocol::socks5;
         bool udp=false;
         HttpProxyVersion http_version=HttpProxyVersion::h1;
+        std::uint32_t connection_rotation_ms=0;
         std::size_t max_sessions=0; // 0 = unbounded (aligned with Go http2.Transport)
         std::uint32_t handshake_timeout_ms=10000,idle_timeout_ms=60000;
         std::size_t native_bytes=8*1024*1024;
@@ -394,6 +396,7 @@ export namespace config {
     [[nodiscard]] auto validate_workers_spec(std::string_view spec) noexcept -> bool;
     [[nodiscard]] auto resolve_workers_spec(std::string_view spec, std::optional<unsigned> max_cap, unsigned host_parallelism,
         std::optional<unsigned> auto_parallelism = {}) -> std::expected<unsigned, std::string>;
+    void attach_source_monitor(Config&, std::shared_ptr<platform::network::Monitor>&);
     [[nodiscard]] auto parse_kdl(std::string_view input) -> std::expected<Config, std::string>; [[nodiscard]] auto parse_provider_manifest(std::string_view input) -> std::expected<Config, std::string>;
     auto outbound_index(Config const&,std::string_view,std::optional<std::string> const&,std::string_view) -> std::optional<std::size_t>;
     auto bind_outbound_selectors(Config&,std::string_view,std::optional<std::string> const&) -> std::expected<void,std::string>;

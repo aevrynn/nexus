@@ -14,8 +14,7 @@ namespace sniff {
             case QuicSniffStatus::matched:
                 return {QuicProbeStatus::matched,
                     result.server_name ? std::optional<std::string>(std::string(*result.server_name)) : std::nullopt,
-                    result.client ? std::optional<std::string>(std::string(*result.client)) : std::nullopt,
-                    result.ech_offered};
+                    result.client ? std::optional<std::string>(std::string(*result.client)) : std::nullopt};
             case QuicSniffStatus::not_initial:
             case QuicSniffStatus::authentication_failed:
             case QuicSniffStatus::unsupported: return {QuicProbeStatus::unrelated, {}};

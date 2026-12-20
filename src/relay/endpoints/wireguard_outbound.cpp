@@ -48,7 +48,7 @@ namespace relay {
         struct WgPeerConfig {
             std::string host; std::uint16_t port = 51820; wireguard::Key peer_public{};
             std::optional<wireguard::SecretKey> psk; std::vector<wireguard::AllowedPrefix> allowed_ips;
-            wireguard::ReservedProfile reserved{}; std::uint16_t keepalive_s = 0;
+            wireguard::ReservedProfile reserved{}; std::uint16_t keepalive_s = 0, mtu = 0;
             WgPeerConfig() = default; WgPeerConfig(WgPeerConfig&&) noexcept = default;
             auto operator=(WgPeerConfig&&) noexcept -> WgPeerConfig& = default;
             WgPeerConfig(WgPeerConfig const&) = delete; auto operator=(WgPeerConfig const&) -> WgPeerConfig& = delete;
@@ -243,7 +243,7 @@ namespace relay {
                         spec.endpoint = to_udp_endpoint(ep);
                         resolved_peers.push_back(spec.endpoint);
                         resolved_outer_excludes.push_back(raw_l3_detail::udp_host_cidr(spec.endpoint));
-                        spec.allowed_ips = pc.allowed_ips; spec.mtu = profile.l3.mtu;
+                        spec.allowed_ips = pc.allowed_ips; spec.mtu = pc.mtu ? pc.mtu : profile.l3.mtu;
                         spec.persistent_keepalive = std::chrono::seconds(pc.keepalive_s);
                         spec.reserved = pc.reserved; spec.on_demand = profile.on_demand;
                         spec.idle_timeout = std::chrono::seconds(profile.idle_timeout_s);
@@ -329,7 +329,7 @@ namespace relay {
                         ec.peer_public = pc.peer_public;
                         ec.allowed_ips = pc.allowed_ips;
                         ec.peer = target;
-                        ec.mtu = profile.l3.mtu;
+                        ec.mtu = pc.mtu ? pc.mtu : profile.l3.mtu;
                         ec.persistent_keepalive = std::chrono::seconds(pc.keepalive_s);
                         auto ph = pc.psk ? port->add_peer(std::move(ec), pc.psk->view()) : port->add_peer(std::move(ec));
                         if (!ph) { port = nullptr; port_holder.reset(); co_return false; }
@@ -437,6 +437,7 @@ namespace relay {
                     if (auto r = add_peer_entry(p.host, p.port, p.peer_public_key_file,
                         p.preshared_key_file ? std::optional<std::string_view>(*p.preshared_key_file) : std::nullopt,
                         p.allowed_ips, p.warp, p.reserved, p.keepalive_s); !r) return std::unexpected(r.error());
+                    profile->peers.back().mtu = p.mtu.value_or(cfg.l3.mtu);
                 }
             } else if (auto r = add_peer_entry(cfg.host, cfg.port, cfg.peer_public_key_file,
                 cfg.preshared_key_file ? std::optional<std::string_view>(*cfg.preshared_key_file) : std::nullopt,

@@ -64,6 +64,8 @@ export namespace config {
     };
 
     struct NaiveOutbound {
+        std::uint32_t connection_rotation_ms = 0;
+        std::size_t stream_window = 0, connection_window = 0;
         NaiveProtocol protocol = NaiveProtocol::h2;
         std::string host;
         std::uint16_t port = 443;

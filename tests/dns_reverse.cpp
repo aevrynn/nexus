@@ -171,12 +171,8 @@ int main() {
         }
     });
     for (auto& thread:threads) thread.join();
-    // HTTPS/SVCB ipv4hint/ipv6hint reverse mapping without ECH + _<port>._https. normalization + matches_ech_public_name.
+    // Service binding hints must never populate the DNS reverse cache.
     {
-        check(MessageProgram::normalize_https_owner("_8443._https.app.example", 65) == "app.example", "strip _port._https. on HTTPS RR");
-        check(MessageProgram::normalize_https_owner("_443._HTTPS.App.Example.", 65) == "App.Example.", "case-insensitive _https. strip");
-        check(MessageProgram::normalize_https_owner("_0._https.app.example", 65) == "_0._https.app.example", "reject port 0");
-        check(MessageProgram::normalize_https_owner("_8443._https.app.example", 64) == "_8443._https.app.example", "SVCB untouched");
         auto put16 = [](std::vector<std::uint8_t>& out, std::uint16_t v) { out.push_back(static_cast<std::uint8_t>(v >> 8)); out.push_back(static_cast<std::uint8_t>(v)); };
         auto put32 = [](std::vector<std::uint8_t>& out, std::uint32_t v) { for (int s = 24; s >= 0; s -= 8) out.push_back(static_cast<std::uint8_t>(v >> s)); };
         auto put_name = [](std::vector<std::uint8_t>& out, std::string_view n) {
@@ -202,24 +198,12 @@ int main() {
         put16(wire, static_cast<std::uint16_t>(rdata.size())); wire.insert(wire.end(), rdata.begin(), rdata.end());
         ReverseCache https_cache(32, 7, {0x3333, 0x4444});
         QueryMessage hq{0x5555, 0x0100, {"_8443._https.svc.example", 65, 1}, {}};
-        auto ech_cnt = MessageProgram::record_https_ech_reverse(https_cache, 9, hq, wire, 5000);
+        MessageProgram::record_reverse_answer(https_cache, 9, hq, wire);
         Address hv4{{198, 51, 100, 77}, 4};
         Address hv6{{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x77}, 16};
         auto got_v4 = https_cache.lookup(9, hv4, 5500);
         auto got_v6 = https_cache.lookup(9, hv6, 5500);
-        check(ech_cnt == 0 && got_v4 && got_v4->view() == "svc.example" && got_v6 && got_v6->view() == "svc.example",
-              "HTTPS ipv4hint/ipv6hint reverse-mapped without ECH and _port._https. normalized");
-        auto htok = https_cache.token();
-        check(https_cache.record_ech_public_name(9, "svc.example", "cover.cdn.example", 60, 5000, htok) == ReverseRecord::stored, "store ECH pub name");
-        check(https_cache.matches_ech_public_name(9, "COVER.CDN.EXAMPLE.", "svc.example", std::nullopt, 5500), "match recorded ECH public name");
-        check(!https_cache.matches_ech_public_name(9, "svc.example", "svc.example", std::nullopt, 5500), "GREASE real SNI does not match ECH public name");
-        check(https_cache.record_ech_public_name(9, "abcde.a", "c1.example", 60, 5000, htok) == ReverseRecord::stored &&
-              https_cache.record_ech_public_name(9, "abcde.i", "c2.example", 60, 5000, htok) == ReverseRecord::stored &&
-              https_cache.matches_ech_public_name(9, "c1.example", "abcde.a", std::nullopt, 5500) &&
-              !https_cache.matches_ech_public_name(9, "c1.example", "abcde.i", std::nullopt, 5500) &&
-              https_cache.ech_hash_for_test(9, "abcde.a") != https_cache.ech_hash_for_test(9, "abcde.i") &&
-              https_cache.ech_hash_for_test(9, "www.example.coa") != https_cache.ech_hash_for_test(9, "www.example.coq") &&
-              https_cache.ech_hash_for_test(9, "") != https_cache.ech_hash_for_test(9, "a"), "8k+7 ECH siphash collision-free");
+        check(!got_v4 && !got_v6, "HTTPS hints excluded from reverse mapping");
     }
     if (!failures) std::cout << "DNS reverse view, conflict, bounds, generations and concurrency passed\n";
     return failures ? 1 : 0;

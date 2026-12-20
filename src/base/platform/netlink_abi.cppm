@@ -17,6 +17,7 @@ namespace platform::netlink_abi_detail {
         short int revents;
     };
     extern "C" int socket (int __domain, int __type, int __protocol) noexcept (true);
+    extern "C" int setsockopt (int, int, int, void const*, unsigned int) noexcept (true);
     extern "C" int bind (int __fd, const struct sockaddr * __addr, unsigned int __len) noexcept (true);
     extern "C" int getsockname (int __fd, struct sockaddr * __addr, unsigned int * __len) noexcept (true);
     extern "C" std::ptrdiff_t sendto (int __fd, const void *__buf, std::size_t __n, int __flags, const struct sockaddr * __addr, unsigned int __addr_len);
@@ -50,6 +51,7 @@ export namespace platform::netlink_abi {
     using ::sigaddset;
     using ::pthread_sigmask;
     using platform::netlink_abi_detail::socket;
+    using platform::netlink_abi_detail::setsockopt;
     using platform::netlink_abi_detail::bind;
     using platform::netlink_abi_detail::getsockname;
     using platform::netlink_abi_detail::sendto;

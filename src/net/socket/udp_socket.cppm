@@ -25,6 +25,9 @@ export namespace net {
     public:
         UdpSocket()=default;
         ~UdpSocket();
+        UdpSocket(UdpSocket&& other) noexcept
+            : handle_(std::exchange(other.handle_,platform::kInvalidSocketHandle)), closed_(other.closed_),
+              bound_(std::exchange(other.bound_,false)), cached_local_(std::exchange(other.cached_local_,std::nullopt)) {}
         UdpSocket(UdpSocket const&)=delete;
         auto operator=(UdpSocket const&) -> UdpSocket& = delete;
         [[nodiscard]] auto open(bool ipv6_only=false,std::string const& network_namespace={}) -> std::expected<void,std::error_code>;

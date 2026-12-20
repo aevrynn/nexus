@@ -9,6 +9,7 @@ import dns.policy;
 import dns.reverse;
 import logging;
 import logging.cli;
+import platform.network_state;
 import relay;
 import rules;
 import rules.rule_input;
@@ -75,19 +76,22 @@ export namespace cli::run_detail {
 
     struct DnsRuleSource {
         std::shared_ptr<relay::RouteSnapshots> snapshots;
+        std::shared_ptr<::platform::network::Monitor const> network;
         auto operator()() const -> dns::MessageRuleSnapshot {
             if (!snapshots) return {};
             auto generation = snapshots->load(std::memory_order_acquire);
             if (!generation || generation->empty() || !generation->front().dns) return {};
             auto const& dns = generation->front().dns;
             auto result = dns::MessageRuleSnapshot{{dns, &dns->rules}, dns->view};
+            if (network) if (auto view = network->get()) result.gateway_macs = view->gateway_macs;
             result.transports = generation->front().dns_transports;
             return result;
         }
     };
 
-    inline auto dns_rule_source(std::shared_ptr<relay::RouteSnapshots> snapshots) -> DnsRuleSource {
-        return {std::move(snapshots)};
+    inline auto dns_rule_source(std::shared_ptr<relay::RouteSnapshots> snapshots,
+        std::shared_ptr<::platform::network::Monitor const> network = {}) -> DnsRuleSource {
+        return {std::move(snapshots), std::move(network)};
     }
 
     class RemoteRulesetManager {

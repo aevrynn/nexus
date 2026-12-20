@@ -77,27 +77,17 @@ export namespace cli::tun_enabled {
         }
 
         template<class Impl>
-        static auto inspect_alias_quic(Impl& host, typename Impl::UdpAliasFlow& flow, std::string_view domain,
+        static auto inspect_alias_quic(Impl& host, typename Impl::UdpAliasFlow& flow,
             std::span<std::uint8_t const> payload, Clock::time_point until,
             std::uint32_t max_packets = Impl::UdpAliasFlow::kMaxPendingPackets,
             std::uint32_t max_bytes = sniff::kDefaultSniffMaxCryptoBytes) -> capy::task<sniff::QuicProbeResult> {
             flow.max_pending_packets = max_packets;
             flow.max_pending_bytes = max_bytes ? std::max<std::size_t>(Impl::UdpAliasFlow::kMaxPendingBytes, std::size_t(max_bytes) * 4) : 0;
-            auto sanitize = [&](sniff::QuicProbeResult res) -> sniff::QuicProbeResult {
-                if (res.status == sniff::QuicProbeStatus::matched && res.domain && res.ech_offered && flow.session.reverse_cache) {
-                    auto now_v = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                        Clock::now().time_since_epoch()).count());
-                    if (flow.session.reverse_cache->matches_ech_public_name(flow.session.reverse_view, *res.domain,
-                            std::optional<std::string_view>(domain), std::nullopt, now_v))
-                        res.domain.reset();
-                }
-                return res;
-            };
             auto probe = sniff::make_quic_probe(max_bytes);
             if (!probe) co_return sniff::QuicProbeResult{};
             auto initial = probe->feed(payload);
             if (initial.status == sniff::QuicProbeStatus::matched) {
-                if (Clock::now() < until) co_return sanitize(std::move(initial));
+                if (Clock::now() < until) co_return initial;
                 co_return sniff::QuicProbeResult{};
             }
             if (initial.status != sniff::QuicProbeStatus::waiting) co_return sniff::QuicProbeResult{};
@@ -107,7 +97,7 @@ export namespace cli::tun_enabled {
                 if (index < flow.pending_packets.size()) {
                     auto observed = probe->feed(flow.pending_packets[index++].payload);
                     if (observed.status == sniff::QuicProbeStatus::matched) {
-                        if (Clock::now() < until) co_return sanitize(std::move(observed));
+                        if (Clock::now() < until) co_return observed;
                         co_return sniff::QuicProbeResult{};
                     }
                     if (observed.status == sniff::QuicProbeStatus::unknown) co_return sniff::QuicProbeResult{};
@@ -167,9 +157,9 @@ export namespace cli::tun_enabled {
             if (!domain_pa) co_return std::nullopt;
             if (session.ordered_tcp) {
                 auto route = relay::ordered_datagram_router(session, host.routing.executor_context(), source, true, true);
-                net::stream_datagrams::OrderedSniffer inspect = [&host, &flow, domain_sv = std::string_view(domain), payload](
+                net::stream_datagrams::OrderedSniffer inspect = [&host, &flow, payload](
                     Clock::time_point until, std::uint32_t max_pkts, std::uint32_t max_bytes) {
-                    return inspect_alias_quic(host, flow, domain_sv, payload, until, max_pkts, max_bytes);
+                    return inspect_alias_quic(host, flow, payload, until, max_pkts, max_bytes);
                 };
                 auto result = co_await route(*domain_pa, payload, received, deadline, inspect);
                 if (!result || result->outbound == 1) co_return std::nullopt;
@@ -422,7 +412,7 @@ export namespace cli::tun_enabled {
             }
             auto permit = host.routing.acquire_session();
             if (!permit) { (void)bridge.complete(id, token, false, now_ms()); return; }
-            auto flow = std::make_shared<typename Impl::UdpAliasFlow>(host.routing.executor_context(), &host.udp_binding, alias);
+            auto flow = std::make_shared<typename Impl::UdpAliasFlow>(host.routing.executor_context(), &host.udp_binding, alias, source.port);
             flow->route_generation = cur_gen;
             flow->route_mode = cur_mode;
             flow->global_outbound = cur_global;

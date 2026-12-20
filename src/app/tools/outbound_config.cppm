@@ -201,6 +201,8 @@ export namespace cli {
                         a.password_file == b.password_file && a.server_name == b.server_name && a.ca_file == b.ca_file &&
                         a.certificate_sha256 == b.certificate_sha256 && a.key_exchange == b.key_exchange &&
                         a.fingerprint == b.fingerprint && a.padding == b.padding && a.extra_headers == b.extra_headers &&
+                        a.connection_rotation_ms == b.connection_rotation_ms && a.stream_window == b.stream_window &&
+                        a.connection_window == b.connection_window &&
                         a.max_sessions == b.max_sessions && a.connect_timeout_ms == b.connect_timeout_ms &&
                         a.handshake_timeout_ms == b.handshake_timeout_ms && a.idle_timeout_ms == b.idle_timeout_ms &&
                         a.native_bytes == b.native_bytes && a.bootstrap_resolver == b.bootstrap_resolver &&
@@ -211,6 +213,7 @@ export namespace cli {
             if ((r = chk(running.tcp_proxy_outbounds, candidate.tcp_proxy_outbounds,
                 [](auto const& a, auto const& b) noexcept {
                     return a.protocol == b.protocol && a.udp == b.udp && a.http_version == b.http_version &&
+                        a.connection_rotation_ms == b.connection_rotation_ms &&
                         a.max_sessions == b.max_sessions && a.handshake_timeout_ms == b.handshake_timeout_ms &&
                         a.idle_timeout_ms == b.idle_timeout_ms && a.native_bytes == b.native_bytes &&
                         same_opt(a.tls, b.tls, [](auto const& x, auto const& y) noexcept {

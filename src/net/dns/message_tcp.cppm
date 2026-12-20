@@ -80,7 +80,7 @@ export namespace dns {
                     ~Release() { operation.reset(); }
                 } release{operation_};
                 auto request_context=context;
-                apply_snapshot_dns_context(request_context,snapshot.dns_context);
+                snapshot.apply(request_context);
                 auto response=co_await operation_->run(*query,deadline,request_context);
                 if(!response) {
                     if(response.error()==Error::canceled || canceled_)co_return std::unexpected(Error::canceled);

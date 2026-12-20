@@ -1,7 +1,7 @@
 [package]
 name = "net-core"
 version = "0.1.0"
-mcpp = ">=2026.12.13.2"
+mcpp = ">=2026.12.18.1"
 
 [defines.NEXUS_SNIFF_INLINE_BYTES]
 type    = "integer"
@@ -173,7 +173,7 @@ sources = [
     "../socket/udp_socket.cppm", "../socket/udp_domain_cache.cppm", "../socket/udp_dial.cppm", "../socket/udp_dial.cpp", "../socket/udp_connect.cppm", "../socket/udp_route.cppm", "../socket/udp_route.cpp", "../socket/datagram_frame.cppm", "../socket/datagram_frame.cpp", "../socket/ordered_datagram.cppm",
     "../socket/udp_authorization.cppm", "../socket/principal_bytes.cppm", "../socket/stream_relay.cppm", "../socket/happy_eyeballs.cppm", "../socket/tcp_connect_plan.cppm", "../socket/tcp_connect.cppm", "../socket/tcp_fast_open.cppm", "../socket/connection_pool.cppm", "../socket/operation_token.cppm",
     "../socket/socket_stream.cppm", "../socket/tcp_fast_open_stream.cppm", "../socket/tcp_fast_open_stream.cpp", "../socket/buffered_input.cppm", "../socket/lazy_readers.cppm",
-    "../sniff/tls.cppm", "../sniff/tls_record_fragment.cppm", "../sniff/extra_protocols.cppm", "../sniff/tcp.cppm", "../sniff/tcp_io.cppm", "../sniff/route_tcp.cppm", "../sniff/udp_quic_stub.cppm", "../sniff/stun.cppm",
+    "../sniff/tls.cppm", "../sniff/tls_record_fragment.cppm", "../sniff/extra_protocols.cppm", "../sniff/tcp.cppm", "../sniff/tcp_io.cppm", "../sniff/route_tcp.cppm", "../sniff/route_udp.cppm", "../sniff/udp_quic_stub.cppm", "../sniff/stun.cppm",
 ]
 
 [target.'cfg(not(os = "windows"))'.build]

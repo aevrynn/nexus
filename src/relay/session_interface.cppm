@@ -51,6 +51,12 @@ namespace relay {
         std::optional<bool> network_is_constrained;
         std::string wifi_ssid;
         std::optional<rules::MacAddress> wifi_bssid;
+        std::array<std::optional<rules::MacAddress>,2> gateways{};
+        auto gateway(std::optional<std::span<std::uint8_t const>> source) const noexcept -> std::optional<rules::MacAddress> {
+            if (source) return gateways[source->size()==16];
+            if (gateways[0] && gateways[1] && gateways[0]!=gateways[1]) return {};
+            return gateways[0] ? gateways[0] : gateways[1];
+        }
         std::vector<rules::ProgramAddress> default_interface_addresses;
     };
 
@@ -129,6 +135,7 @@ namespace relay {
                 if (!m.network_is_constrained) m.network_is_constrained = net->network_is_constrained;
                 if (!m.wifi_ssid && !net->wifi_ssid.empty()) m.wifi_ssid = net->wifi_ssid;
                 if (!m.wifi_bssid) m.wifi_bssid = net->wifi_bssid;
+                if (!m.gateway_mac) m.gateway_mac = net->gateway(m.source_ip_bytes);
                 if (!m.default_interface_addresses && !net->default_interface_addresses.empty())
                     m.default_interface_addresses = std::span<rules::ProgramAddress const>(net->default_interface_addresses);
             }
@@ -154,6 +161,7 @@ namespace relay {
                 if (!p.network_is_constrained) p.network_is_constrained = net->network_is_constrained;
                 if (!p.wifi_ssid && !net->wifi_ssid.empty()) p.wifi_ssid = net->wifi_ssid;
                 if (!p.wifi_bssid) p.wifi_bssid = net->wifi_bssid;
+                if (!p.gateway_mac) p.gateway_mac = net->gateway(p.source_ip_bytes);
                 if (!p.default_interface_addresses && !net->default_interface_addresses.empty())
                     p.default_interface_addresses = std::span<rules::ProgramAddress const>(net->default_interface_addresses);
             }
@@ -178,6 +186,7 @@ namespace relay {
                 if (!d.network_is_constrained) d.network_is_constrained = net->network_is_constrained;
                 if (!d.wifi_ssid && !net->wifi_ssid.empty()) d.wifi_ssid = net->wifi_ssid;
                 if (!d.wifi_bssid) d.wifi_bssid = net->wifi_bssid;
+                if (!d.gateway_mac) d.gateway_mac = net->gateway(d.source_ip_bytes);
                 if (d.default_interface_addresses.empty() && !net->default_interface_addresses.empty())
                     d.default_interface_addresses = std::span<rules::ProgramAddress const>(net->default_interface_addresses);
             }

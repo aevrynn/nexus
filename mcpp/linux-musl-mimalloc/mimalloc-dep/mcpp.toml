@@ -4,7 +4,7 @@
 name = "mimalloc-dep"
 version = "0.1.0"
 standard = "c++26"
-mcpp = ">=2026.12.13.2"
+mcpp = ">=2026.12.18.1"
 
 [indices]
 default = { path = "../../../3rdparty/mcpp-index" }

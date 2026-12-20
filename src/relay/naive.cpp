@@ -56,7 +56,7 @@ namespace relay::naive_out_detail {
                 auto it = std::ranges::find_if(vec, [](auto const& x) { return !x; });
                 bool append = it == vec.end();
                 if (append) vec.reserve(vec.size() + 1);
-                auto w = std::make_unique<H2Worker>(m, env, *raw, detour, opts, raw->max_sessions);
+                auto w = std::make_unique<H2Worker>(m, env, *raw, detour, opts, raw->max_sessions, raw->rotation_ms);
                 w->start_reaper();
                 if (!append) *it = std::move(w); else vec.push_back(std::move(w));
                 raw->workers_epoch.bump();
@@ -129,7 +129,7 @@ namespace relay::naive_out_detail {
                 bool append = it == arr.end();
                 if (append) arr.reserve(arr.size() + 1);
                 auto w = std::make_unique<H3Worker>(env, raw->host, raw->port, raw->bootstrap, *raw->client_profile, raw->ech,
-                    opts, detour, raw->max_sessions, enable_datagrams);
+                    opts, detour, raw->max_sessions, raw->rotation_ms, enable_datagrams);
                 w->start_reaper();
                 if (!append) *it = std::move(w); else arr.push_back(std::move(w));
                 raw->workers_epoch.bump();
@@ -236,10 +236,12 @@ namespace relay {
         if (cfg.protocol == config::NaiveProtocol::h3) {
             quic::TransportOptions opts{std::chrono::milliseconds(cfg.handshake_timeout_ms),
                                         std::chrono::milliseconds(cfg.idle_timeout_ms), cfg.native_bytes, false};
+            opts.receive_windows = {cfg.stream_window, cfg.stream_window, cfg.connection_window, cfg.connection_window};
             auto mp = make_h3_client_profile(*tls_id, cfg.server_name, cfg.port, opts, *fp);
             auto owner = std::make_unique<H3Profile>(
                 cfg.host, cfg.port, std::move(auth), cfg.extra_headers, cfg.padding,
                 cfg.bootstrap_index, cfg.connect_timeout_ms, cfg.max_sessions, cfg.tcp_options, std::move(mp), std::move(*ech));
+            owner->rotation_ms = cfg.connection_rotation_ms;
             return make_h3_factory(std::move(owner), cfg.connect_timeout_ms, cfg.tcp_options.configured(), false);
         }
         auto shaped = tls::ShapedClientProfile::create(std::move(*tls_id), *fp);
@@ -248,6 +250,9 @@ namespace relay {
         auto owner = std::make_unique<H2Profile>(
             cfg.host, cfg.port, std::move(auth), cfg.extra_headers, cfg.padding, false, fo,
             cfg.bootstrap_index, cfg.connect_timeout_ms, cfg.max_sessions, cfg.tcp_options, std::move(*shaped), std::move(*ech));
+        owner->stream_window = cfg.stream_window;
+        owner->connection_window = cfg.connection_window;
+        owner->rotation_ms = cfg.connection_rotation_ms;
         return make_h2_factory(std::move(owner), cfg.connect_timeout_ms, cfg.tcp_options.configured() || fo, fo);
     }
 
@@ -293,6 +298,7 @@ namespace relay {
             auto owner = std::make_unique<H3Profile>(
                 cfg.host, cfg.port, std::move(auth), std::vector<std::pair<std::string, std::string>>{}, false,
                 cfg.bootstrap_index, cfg.connect_timeout_ms, cfg.max_sessions, cfg.tcp_options, std::move(mp), std::move(*ech));
+            owner->rotation_ms = cfg.connection_rotation_ms;
             return make_h3_factory(std::move(owner), cfg.connect_timeout_ms, cfg.tcp_options.configured(), cfg.udp);
         }
         auto shaped = tls::ShapedClientProfile::create(std::move(*tls_id), *fp);
@@ -302,6 +308,7 @@ namespace relay {
             cfg.host, cfg.port, std::move(auth), std::vector<std::pair<std::string, std::string>>{}, false,
             cfg.http_version == config::HttpProxyVersion::auto_h2, fo,
             cfg.bootstrap_index, cfg.connect_timeout_ms, cfg.max_sessions, cfg.tcp_options, std::move(*shaped), std::move(*ech));
+        owner->rotation_ms = cfg.connection_rotation_ms;
         return make_h2_factory(std::move(owner), cfg.connect_timeout_ms, cfg.tcp_options.configured(), fo);
     }
 }

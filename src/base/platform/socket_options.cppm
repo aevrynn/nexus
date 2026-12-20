@@ -1,5 +1,6 @@
 export module platform.socket_options;
 import std;
+import platform.network_state;
 export import containers.inplace_vector;
 export import functional;
 import platform.platform_defaults;
@@ -127,6 +128,9 @@ export namespace platform {
         std::array<char, 16> bind_interface{};
         std::optional<std::array<std::uint8_t, 4>> inet4_bind_address;
         std::optional<std::array<std::uint8_t, 16>> inet6_bind_address;
+        std::uint8_t inet4_prefix = 32, inet6_prefix = 128;
+        std::shared_ptr<network::Monitor const> source_monitor;
+        [[nodiscard]] auto uses_prefix() const noexcept -> bool { return inet4_prefix != 32 || inet6_prefix != 128; }
         std::optional<std::uint32_t> routing_mark;
         std::optional<std::uint16_t> udp_bind_port;
         std::optional<bool> reuse_addr, udp_fragment;
@@ -142,7 +146,7 @@ export namespace platform {
             return network || inet4_bind_address || inet6_bind_address;
         }
         [[nodiscard]] auto valid() const noexcept -> bool;
-        auto operator==(SocketBinding const&) const -> bool = default;
+        auto operator==(SocketBinding const&) const noexcept -> bool;
     };
 
     struct TcpSocketOptions {

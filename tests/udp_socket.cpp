@@ -2,6 +2,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 import std;
+import net.udp_dial;
 import socks5.udp_direct;
 import platform.socket_options;
 namespace s=socks5;
@@ -53,6 +54,16 @@ auto run(int family) -> bool {
     }
     if (!packet || !packet->valid || packet->size!=0 || packet->source!=target) return false;
     consumed=socket.consume(); if (!consumed || !*consumed || **consumed!=0) return false;
+    net::UdpEndpoint remote{family==AF_INET ? std::uint8_t{4} : std::uint8_t{6},target.address,target.port};
+    net::UdpDialSockets direct(nullptr, 43123);
+    if (!direct.send(remote,payload)) return false;
+    auto local=direct.local_endpoints()[0];
+    if (!local || !local->port || local->port==43123) return false;
+    peer_len=sizeof(peer);
+    if (::recvfrom(fd,incoming.data(),incoming.size(),0,reinterpret_cast<sockaddr*>(&peer),&peer_len)!=3) return false;
+    auto source_port=family==AF_INET ? reinterpret_cast<sockaddr_in*>(&peer)->sin_port :
+                                      reinterpret_cast<sockaddr_in6*>(&peer)->sin6_port;
+    if (ntohs(source_port)!=local->port) return false;
     socket.close();
     return !socket.send(target,payload) && !socket.peek(incoming) && !socket.consume();
 }

@@ -3,7 +3,7 @@ package = {
   spec = "1", name = "capy", licenses = { "BSL-1.0" },
   description = "Pinned upstream Capy coroutine library", repo = "https://github.com/cppalliance/capy", type = "package",
   xpm = {
-    linux = { ["0.2.24"] = { url = "https://github.com/cppalliance/capy/archive/7c807613b4dbb747e0f92fe5951a95387a52cf78.tar.gz", sha256 = "63d009294fd87661f632f84abba77fe39206f303318e71f82fd65d7824473a75" } },
+    linux = { ["0.2.25"] = { url = "https://github.com/cppalliance/capy/archive/41298876bbe8f520ede7f9f7170ff239a92d8b72.tar.gz", sha256 = "c0291e1ed3442042ea91b79e030048f09c39f25bc94c5364469197a8d720b314" } },
     macosx = { ref = "linux" },
     windows = { ref = "linux" },
   },

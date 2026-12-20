@@ -57,7 +57,7 @@ export namespace policy {
         std::optional<bool> network_is_expensive{};
         std::optional<bool> network_is_constrained{};
         std::optional<std::string_view> wifi_ssid{};
-        std::optional<rules::MacAddress> wifi_bssid{};
+        std::optional<rules::MacAddress> wifi_bssid{},gateway_mac{};
         std::span<rules::ProgramAddress const> default_interface_addresses{};
         std::span<rules::NetworkInterfaceAddress const> network_interface_addresses{};
         std::optional<std::span<rules::DnsServerAddress const>> dns_server_addresses{};

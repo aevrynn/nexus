@@ -4,6 +4,7 @@ import glaze;
 import config.kdl_common;
 import platform.ip_address;
 import platform.socket_options;
+import platform.network_state;
 
 namespace config {
     auto dns_ipv4(std::string_view) -> std::optional<std::array<std::uint8_t,4>>;
@@ -50,12 +51,20 @@ namespace config {
             if (!text || text->empty() || text->find_first_of("[]%")!=text->npos || text->find('\0')!=text->npos ||
                 (ipv4 && (options.binding.inet4_bind_address || text->find(':')!=text->npos)) ||
                 (!ipv4 && options.binding.inet6_bind_address)) return std::unexpected("invalid or repeated " + node.name);
+            auto literal = std::string_view(*text);
+            if (auto slash = literal.find('/'); slash != literal.npos) {
+                auto& bits = ipv4 ? options.binding.inet4_prefix : options.binding.inet6_prefix;
+                auto [end, ec] = std::from_chars(literal.data() + slash + 1, literal.data() + literal.size(), bits);
+                if (ec != std::errc{} || end != literal.data() + literal.size() || bits > (ipv4 ? 32 : 128))
+                    return std::unexpected("invalid source prefix length for " + node.name);
+                literal = literal.substr(0, slash);
+            }
             if (ipv4) {
-                auto address=dns_ipv4(*text);
+                auto address=dns_ipv4(literal);
                 if (!address) return std::unexpected("inet4-bind-address requires a numeric IPv4 address without port");
                 options.binding.inet4_bind_address=*address;
             } else {
-                auto address=dns_ipv6(*text);
+                auto address=dns_ipv6(literal);
                 if (!address || (std::ranges::all_of(std::span(*address).first<10>(),[](auto c) { return c==0; }) &&
                     (*address)[10]==255 && (*address)[11]==255))
                     return std::unexpected("inet6-bind-address requires a numeric unscoped IPv6 address without IPv4 mapping");
@@ -273,6 +282,44 @@ namespace config {
         return filtered;
     }
 
+    namespace {
+        template<class Visit>
+        void visit_outbounds(Config& config, Visit visit) {
+            visit(config.vless_outbounds);
+            visit(config.shadowsocks_outbounds);
+            visit(config.trojan_outbounds);
+            visit(config.anytls_outbounds);
+            visit(config.hysteria2_outbounds);
+            visit(config.snell_outbounds);
+            visit(config.shadowtls_outbounds);
+            visit(config.tuic_outbounds);
+            visit(config.masque_outbounds);
+            visit(config.ssh_outbounds);
+            visit(config.naive_outbounds);
+            visit(config.tcp_proxy_outbounds);
+        }
+    }
+
+    void attach_source_monitor(Config& config, std::shared_ptr<platform::network::Monitor>& monitor) {
+        auto attach = [&](platform::SocketBinding& b) {
+            if (!b.uses_prefix()) return;
+            if (!monitor) monitor = std::make_shared<platform::network::Monitor>();
+            b.source_monitor = monitor;
+        };
+        attach(config.direct_tcp_options.binding);
+        visit_outbounds(config, [&](auto& outbounds) {
+            for (auto& entry : outbounds) {
+                if constexpr (requires { entry.config.connection; }) attach(entry.config.connection.tcp_options.binding);
+                else if constexpr (requires { entry.config.mutable_tcp_options(); }) {
+                    if (entry.config.tcp_options) attach(entry.config.tcp_options->binding);
+                } else attach(entry.config.tcp_options.binding);
+            }
+        });
+        for (auto& ep : config.endpoints) std::visit([&](auto& ob) {
+            if constexpr (requires { ob.tcp_options.binding; }) attach(ob.tcp_options.binding);
+        },ep.config);
+    }
+
     auto apply_routing_defaults(Config& config) -> std::expected<void, std::string> {
         auto& d = config.defaults;
         if (!d.configured()) return {};
@@ -331,18 +378,7 @@ namespace config {
                 }
             }
         };
-        inherit_outbound(config.vless_outbounds);
-        inherit_outbound(config.shadowsocks_outbounds);
-        inherit_outbound(config.trojan_outbounds);
-        inherit_outbound(config.anytls_outbounds);
-        inherit_outbound(config.hysteria2_outbounds);
-        inherit_outbound(config.snell_outbounds);
-        inherit_outbound(config.shadowtls_outbounds);
-        inherit_outbound(config.tuic_outbounds);
-        inherit_outbound(config.masque_outbounds);
-        inherit_outbound(config.ssh_outbounds);
-        inherit_outbound(config.naive_outbounds);
-        inherit_outbound(config.tcp_proxy_outbounds);
+        visit_outbounds(config, inherit_outbound);
         for (auto& ep : config.endpoints) {
             std::visit([&](auto& ob) {
                 if constexpr (requires { ob.detour; ob.tcp_options; ob.bootstrap_resolver; ob.bootstrap_index; }) {

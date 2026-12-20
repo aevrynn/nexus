@@ -378,7 +378,7 @@ routing {{
                 };
                 auto res = run_sync(sniff::run_tcp_route_with_reader(*prog, cursor, input, sn, reader,
                     std::chrono::steady_clock::now() + std::chrono::seconds(1), true, sniff::UnknownRoutePolicy::skip,
-                    {}, std::span<std::uint16_t const>(plaintext_only)));
+                    std::span<std::uint16_t const>(plaintext_only)));
                 check(reader_calls == 1 && res.stop == sniff::RouteTcpStop::terminal && res.step && res.step->action.outbound == 0,
                     "custom skip-ports override lets implicit-TLS ports (465/993/995) be sniffed");
             }
@@ -393,7 +393,7 @@ routing {{
                 };
                 auto res = run_sync(sniff::run_tcp_route_with_reader(*prog, cursor, input, sn, reader,
                     std::chrono::steady_clock::now() + std::chrono::seconds(1), true, sniff::UnknownRoutePolicy::skip,
-                    {}, std::span<std::uint16_t const>{}));
+                    std::span<std::uint16_t const>{}));
                 check(reader_calls == 1 && res.stop == sniff::RouteTcpStop::terminal, "empty skip-ports disables skipping on all ports");
             }
             {

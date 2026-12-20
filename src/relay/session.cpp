@@ -250,7 +250,7 @@ namespace relay {
                         std::optional<std::span<std::uint16_t const>> skip_ports;
                         if (policy.sniff_skip_ports) skip_ports = *policy.sniff_skip_ports;
                         auto step=co_await sniff::run_tcp_route(policy.program,cursor,owner.input,session.client,sniffer,
-                            sniff_limit,true,policy.unknown_policy,{},skip_ports);
+                            sniff_limit,true,policy.unknown_policy,skip_ports);
                         if (session.closed) { result={sniff::RouteTcpStop::canceled}; break; }
                         if (step.stop==sniff::RouteTcpStop::options) {
                             if (auto timeout=step.step->action.connect_timeout_ms) {

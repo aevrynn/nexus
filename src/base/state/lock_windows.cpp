@@ -44,18 +44,9 @@ namespace state {
                 ::CloseHandle(dir_h);
                 return {nullptr, nullptr};
             }
-            bool locked = false;
-            for (int attempt = 0; attempt < 20; ++attempt) {
-                OVERLAPPED ol{};
-                if (::LockFileEx(lock_h, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, MAXDWORD, MAXDWORD, &ol)) {
-                    locked = true;
-                    break;
-                }
+            OVERLAPPED ol{};
+            if (!::LockFileEx(lock_h, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, MAXDWORD, MAXDWORD, &ol)) {
                 err = ::GetLastError();
-                if (err != ERROR_LOCK_VIOLATION) break;
-                if (attempt + 1 < 20) std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            }
-            if (!locked) {
                 ::CloseHandle(lock_h);
                 ::CloseHandle(dir_h);
                 return {nullptr, nullptr};

@@ -43,7 +43,7 @@ sources = [
 sources = [
     "process_owner_linux.cpp", "socket_namespace_linux.cpp", "socket_fast_io_linux.cpp",
     "udp_batch_linux.cpp", "unix_socket_linux.cpp", "stream_peer_linux.cpp", "linux_random_linux.cpp",
-    "netlink_abi.cppm", "netlink_codec.cppm", "netlink_socket.cppm", "netlink_watch.cppm",
+    "netlink_abi.cppm", "netlink_codec.cppm", "netlink_socket.cppm", "netlink_watch.cppm", "netlink_watch.cpp",
     "network_state_backend_linux.cppm", "network_state.cpp",
     "dbus_wire.cppm", "resolved_bus.cppm", "resolved_bus.cpp",
     "resolved_types.cppm", "resolved_codec.cppm", "resolved_client.cppm",

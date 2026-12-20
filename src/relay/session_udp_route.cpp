@@ -16,6 +16,7 @@ import rules;
 import sniff.route_tcp;
 import sniff.tcp;
 import sniff.udp_quic;
+import sniff.route_udp;
 import socks5;
 import socks5.udp_direct;
 import socks5.udp_ingress;
@@ -75,7 +76,7 @@ namespace relay {
             }
 
             auto udp_inspect_quic(Session& session, socks5::UdpIngress& ingress, UdpResolution& resolution,
-                std::chrono::milliseconds timeout, std::optional<std::string_view> target_domain = {}) -> capy::task<sniff::QuicProbeResult> {
+                std::chrono::milliseconds timeout) -> capy::task<sniff::QuicProbeResult> {
                 using namespace std::chrono_literals;
                 auto metadata = ingress.route_metadata();
                 if (!metadata) co_return sniff::QuicProbeResult{};
@@ -125,20 +126,6 @@ namespace relay {
                 if (session.closed || resolution.canceled) co_return sniff::QuicProbeResult{};
                 if (Clock::now() >= limit) classification = {};
                 auto matched = classification.status == sniff::QuicProbeStatus::matched;
-                if (matched && classification.domain && classification.ech_offered && session.reverse_cache) {
-                    std::optional<dns::Address> addr;
-                    if (packet->address_type == 1 || packet->address_type == 4) {
-                        dns::Address a{};
-                        a.size = packet->address_type == 1 ? 4 : 16;
-                        std::copy_n(packet->address.begin(), a.size, a.bytes.begin());
-                        addr = a;
-                    }
-                    auto now_ms = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                        Clock::now().time_since_epoch()).count());
-                    if (session.reverse_cache->matches_ech_public_name(session.reverse_view, *classification.domain,
-                            target_domain, addr, now_ms))
-                        classification.domain.reset();
-                }
                 if (!ingress.remember_route_sniff(classification.domain, matched)) {
                     session.close(); co_return sniff::QuicProbeResult{};
                 }
@@ -317,12 +304,10 @@ namespace relay {
                             } else if (action.action.kind == rules::ProgramActionKind::sniff) {
                                 // Incomplete or unrecognized payloads retain unknown
                                 // metadata for the configured policy to handle.
-                                auto allowed = [&](rules::Protocol p) {
-                                    return action.action.sniff_protocols == 0 || (action.action.sniff_protocols & rules::protocol_mask(p)) != 0;
-                                };
+                                sniff::UdpSniffer sniffer{action.action.sniff_protocols};
                                 if (action.action.sniff_override_destination && input.route_mode == rules::RouteMode::rule)
                                     override_with_sniff = true;
-                                auto query = allowed(rules::Protocol::dns) ? dns::parse_query(packet->data)
+                                auto query = sniffer.allows(rules::Protocol::dns) ? dns::parse_query(packet->data)
                                     : std::expected<dns::QueryMessage, dns::MessageError>(std::unexpected(dns::MessageError::truncated));
                                 input.sniffed_domain.reset();
                                 if (query) {
@@ -330,22 +315,11 @@ namespace relay {
                                     if (rules::valid_domain(query->question.name)) {
                                         sniffed = std::move(query->question.name); input.sniffed_domain = sniffed;
                                     }
-                                } else if (allowed(rules::Protocol::stun) && sniff::stun_datagram(packet->data)) {
-                                    input.protocol = rules::Protocol::stun;
-                                    input.domain_absent[static_cast<std::size_t>(rules::DomainSource::sniffed)] = true;
-                                } else if (allowed(rules::Protocol::dtls) && sniff::inspect_dtls_udp(packet->data)) {
-                                    input.protocol = rules::Protocol::dtls;
-                                    input.domain_absent[static_cast<std::size_t>(rules::DomainSource::sniffed)] = true;
-                                } else if (allowed(rules::Protocol::ntp) && sniff::inspect_ntp_udp(packet->data)) {
-                                    input.protocol = rules::Protocol::ntp;
-                                    input.domain_absent[static_cast<std::size_t>(rules::DomainSource::sniffed)] = true;
-                                } else if (allowed(rules::Protocol::bittorrent) && sniff::inspect_bittorrent_udp(packet->data)) {
-                                    input.protocol = rules::Protocol::bittorrent;
-                                    input.domain_absent[static_cast<std::size_t>(rules::DomainSource::sniffed)] = true;
-                                } else if (allowed(rules::Protocol::quic)) {
+                                } else if (auto protocol = sniffer.inspect(packet->data)) {
+                                    sniff::apply_udp_protocol(input, *protocol);
+                                } else if (sniffer.allows(rules::Protocol::quic)) {
                                     auto to_ms = action.action.sniff_timeout_ms ? std::chrono::milliseconds(action.action.sniff_timeout_ms) : sniff_timeout;
-                                    auto quic = co_await udp_inspect_quic(session, ingress, resolution, to_ms,
-                                        domain ? domain : input.reverse_domain);
+                                    auto quic = co_await udp_inspect_quic(session, ingress, resolution, to_ms);
                                     if (quic.status == sniff::QuicProbeStatus::matched) {
                                         input.protocol = rules::Protocol::quic;
                                         if (quic.domain) {

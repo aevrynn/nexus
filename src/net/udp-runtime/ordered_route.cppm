@@ -4,6 +4,7 @@ import rules;
 import dns.message;
 import shadowsocks.udp_dispatch;
 import sniff.udp_quic;
+import sniff.route_udp;
 
 export namespace shadowsocks::detail {
     enum class OrderedUdpStop { resolve,sniff_wait,route,reject,uncertain,error };
@@ -64,8 +65,8 @@ export namespace shadowsocks::detail {
                 if(rules::valid_domain(query->question.name)) {
                     sniffed_=std::move(query->question.name);has_sniffed_=true;
                 }
-            } else if(sniff::stun_datagram(packet.packet.payload)) {
-                packet_protocol_=rules::Protocol::stun;
+            } else if (auto protocol = sniff::UdpSniffer{}.inspect(packet.packet.payload)) {
+                packet_protocol_ = protocol;
             } else {
                 auto quic=sniff::sniff_quic_datagram(packet.packet.payload,sniff_max_bytes_);
                 if (quic.status==sniff::QuicProbeStatus::matched) {
@@ -115,18 +116,17 @@ export namespace shadowsocks::detail {
                     if(input_.explicit_domain){pending_=step;return {OrderedUdpStop::resolve};}
                     if(!cursor_.complete(step))return {OrderedUdpStop::error};break;
                 case rules::ProgramActionKind::sniff: {
-                    input_.sniffed_domain.reset();
-                    input_.protocol=packet_protocol_;
-                    if (packet_protocol_==rules::Protocol::stun)
-                        input_.domain_absent[static_cast<std::size_t>(rules::DomainSource::sniffed)]=true;
-                    if(has_sniffed_)input_.sniffed_domain=sniffed_;
-                    else if(collect_quic && !sniff_complete_ && !packet_protocol_) {
+                    sniff::UdpSniffer sniffer{step.action.sniff_protocols};
+                    if (packet_protocol_ && sniffer.allows(*packet_protocol_)) {
+                        sniff::apply_udp_protocol(input_, *packet_protocol_);
+                        if (has_sniffed_) input_.sniffed_domain = sniffed_;
+                    } else if (collect_quic && !sniff_complete_ && !packet_protocol_ && sniffer.allows(rules::Protocol::quic)) {
                         auto probe=sniff::make_quic_probe(sniff_max_bytes_);
                         if(probe && probe->feed(payload).status==sniff::QuicProbeStatus::waiting) {
                             pending_=step;probe_=std::move(probe);return {OrderedUdpStop::sniff_wait};
                         }
                     }
-                    sniff_complete_=true;
+                    if (sniffer.allows(rules::Protocol::quic)) sniff_complete_=true;
                     if(!cursor_.complete(step))return {OrderedUdpStop::error};break;
                 }
                 }

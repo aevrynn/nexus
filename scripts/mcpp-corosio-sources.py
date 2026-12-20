@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the immutable Corosio descriptor from pinned sources and patches."""
+"""Generate the Corosio descriptor from the pinned upstream archive."""
 
 import argparse
 import hashlib
@@ -8,9 +8,9 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DESCRIPTOR = ROOT / "3rdparty/mcpp-index/pkgs/c/corosio.lua"
-VERSION = "0.3.25"
-REVISION = "bc70ae2a330ca42a08d897171e89a4ad6858e7ff"
-SHA256 = "004a58c008f4076e2b79347a7d7c382af030944d9482c2b9e0e68c5492e5e56d"
+VERSION = "0.3.26"
+REVISION = "86ed5dd466a11de5038e0d3b13285c0e6db80b48"
+SHA256 = "0dc7b640f8b208537718633397c5064a060ca594dd1e80d37a0ca9fb7142618d"
 SOURCE_ROOT = f"corosio-{REVISION}"
 
 
@@ -27,8 +27,8 @@ def archive_sources(archive: Path) -> list[str]:
                          for member in source.getmembers()
                          if member.isfile() and member.name.startswith(SOURCE_ROOT + "/src/corosio/src/")
                          and member.name.endswith(".cpp"))
-        if len(set(sources)) != len(sources):
-            raise ValueError("Corosio source list has duplicates")
+        if not sources or len(set(sources)) != len(sources):
+            raise ValueError("Corosio source list is empty or has duplicates")
     return sources
 
 
@@ -70,7 +70,7 @@ def main() -> None:
     if args.write:
         DESCRIPTOR.write_text(expected)
     elif DESCRIPTOR.read_text() != expected:
-        raise ValueError("Corosio descriptor differs from pinned sources and patches")
+        raise ValueError("Corosio descriptor differs from pinned sources")
     print(f"Corosio mcpp descriptor matches {VERSION}")
 
 

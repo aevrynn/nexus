@@ -136,6 +136,17 @@ namespace config {
                 for (auto const& h : cfg.extra_headers) hbytes += h.first.size() + h.second.size() + 32;
                 if (hbytes > 16384) return error("NaiveProxy extra-header exceeds total byte limit");
                 cfg.extra_headers.emplace_back(std::move(lowered), *val);
+            } else if (child.name == "connection-rotation-interval") {
+                auto value = scalar(child);
+                auto ms = value ? parse_duration_ms(*value) : std::nullopt;
+                if (cfg.connection_rotation_ms || !ms || !*ms) return error("invalid NaiveProxy connection-rotation-interval");
+                cfg.connection_rotation_ms = *ms;
+            } else if (child.name == "stream-receive-window" || child.name == "connection-receive-window") {
+                auto value = integer(child);
+                auto& window = child.name == "stream-receive-window" ? cfg.stream_window : cfg.connection_window;
+                if (window || !value || *value < 65536 || *value > 64 * 1024 * 1024)
+                    return error("invalid NaiveProxy receive window");
+                window = static_cast<std::size_t>(*value);
             } else if (child.name == "max-sessions") {
                 auto v = integer(child);
                 if (std::exchange(max_seen, true) || !v)
@@ -177,7 +188,11 @@ namespace config {
         }
         if (!server_seen || !auth_seen || !tls_seen)
             return error("NaiveProxy outbound requires server, authentication and tls");
+        if (cfg.stream_window > cfg.connection_window || (cfg.connection_window && !cfg.stream_window))
+            return error("NaiveProxy requires both receive windows and stream <= connection");
         if (cfg.protocol == NaiveProtocol::h3) {
+            if (cfg.connection_window && cfg.connection_window + 65536 > cfg.native_bytes)
+                return error("NaiveProxy H3 receive window exceeds native-bytes budget");
             if (cfg.fingerprint == TlsFingerprint::tls12)
                 return error("NaiveProxy H3/QUIC cannot use tls12 fingerprint");
             if (cfg.tls_fragment.enabled || cfg.tls_fragment.record_fragment)

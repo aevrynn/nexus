@@ -112,10 +112,14 @@ export namespace net {
             return error;
         }
         platform::tune_tcp_low_latency(socket.native_handle());
-        if (endpoint.is_v4() && options.binding.inet4_bind_address)
-            return socket.bind(Endpoint(corosio::ipv4_address(*options.binding.inet4_bind_address),0));
-        if (endpoint.is_v6() && options.binding.inet6_bind_address)
-            return socket.bind(Endpoint(corosio::ipv6_address(*options.binding.inet6_bind_address),0));
+        if (endpoint.is_v4() && options.binding.inet4_bind_address) {
+            auto source = platform::network::bind_source<4>(&options.binding);
+            return source ? socket.bind(Endpoint(corosio::ipv4_address(*source),0)) : source.error();
+        }
+        if (endpoint.is_v6() && options.binding.inet6_bind_address) {
+            auto source = platform::network::bind_source<16>(&options.binding);
+            return source ? socket.bind(Endpoint(corosio::ipv6_address(*source),0)) : source.error();
+        }
         return {};
     }
 

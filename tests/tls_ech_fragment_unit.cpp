@@ -463,30 +463,18 @@ routing { final "v" }
         std::error_code rm_ec; std::filesystem::remove(tmp_ca, rm_ec);
     }
 
-    // 4. DNS HTTPS (Type 65) RR ECHPublicName reverse-mapping.
+    // 4. HTTPS records with ECH and address hints leave reverse mapping unchanged.
     {
         auto ech_mat = make_ech_material(3, 0x0001, "public.cover.example");
-        auto pub = dns::MessageProgram::extract_https_ech_public_name(ech_mat.config_list_wire);
-        check(pub && *pub == "public.cover.example", "extract ECHPublicName from ECHConfigList");
-        std::array<std::uint8_t, 6> bad_ech{0, 4, 0xfe, 0x0d, 0, 99};
-        check(!dns::MessageProgram::extract_https_ech_public_name(bad_ech), "reject truncated ECHConfigList");
         auto dns_wire = make_https_ech_dns_response(0x4242, "app.hidden.example", ech_mat.config_list_wire);
         dns::QueryMessage q{0x4242, 0x0100, {"app.hidden.example", 65, 1}, {}};
         dns::ReverseCache cache(32, 7, {0x1111, 0x2222});
-        auto count = dns::MessageProgram::record_https_ech_reverse(cache, 5, q, dns_wire, 10000);
-        auto by_dom = cache.lookup_ech_public_name(5, "APP.HIDDEN.EXAMPLE.", 10500);
+        dns::MessageProgram::record_reverse_answer(cache, 5, q, dns_wire);
         dns::Address v4{{198, 51, 100, 42}, 4};
         dns::Address v6{{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x42}, 16};
-        auto by_v4 = cache.lookup_ech_public_name(5, v4, 10500);
-        auto by_v6 = cache.lookup_ech_public_name(5, v6, 10500);
-        check(count == 3 && by_dom && by_dom->view() == "public.cover.example" &&
-              by_v4 && by_v4->view() == "public.cover.example" && by_v6 && by_v6->view() == "public.cover.example" &&
-              !cache.lookup_ech_public_name(6, "app.hidden.example", 10500) &&
-              !cache.lookup_ech_public_name(5, "app.hidden.example", 70000) &&
-              cache.clear() && !cache.lookup_ech_public_name(5, v4, 10500),
-              "DNS HTTPS RR ECHPublicName domain + ipv4hint + ipv6hint reverse-mapping, TTL, view isolation, clear");
+        check(!cache.lookup(5, v4, 10500) && !cache.lookup(5, v6, 10500), "ECH hints excluded from reverse mapping");
     }
 
-    if (!failures) std::cout << "Wave 31 Track 31A (TLS fragmentation, Server ECH, query-server-name, DNS HTTPS ECH reverse) passed\n";
+    if (!failures) std::cout << "Wave 31 Track 31A (TLS fragmentation, Server ECH, query-server-name, HTTPS hints) passed\n";
     return failures ? 1 : 0;
 }

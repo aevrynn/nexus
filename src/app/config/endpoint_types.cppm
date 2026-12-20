@@ -69,6 +69,7 @@ export namespace config {
         std::array<std::uint8_t, 3> reserved{};
         bool warp = false;
         std::uint16_t keepalive_s = 0;
+        std::optional<std::uint16_t> mtu;
         auto operator==(WireGuardPeer const&) const -> bool = default;
     };
 

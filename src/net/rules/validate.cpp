@@ -77,6 +77,8 @@ namespace rules {
         if (value=="dtls") return Protocol::dtls;
         if (value=="rdp") return Protocol::rdp;
         if (value=="ntp") return Protocol::ntp;
+        if (value=="wireguard") return Protocol::wireguard;
+        if (value=="tailscale-disco") return Protocol::tailscale_disco;
         return {};
     }
 

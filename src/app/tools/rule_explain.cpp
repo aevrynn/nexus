@@ -91,7 +91,7 @@ namespace {
             .inbound=q.input.inbound,.auth_user=q.input.auth_user,.source_interface=q.input.source_interface,
             .network_type=q.input.network_type,.network_is_expensive=q.input.network_is_expensive,
             .network_is_constrained=q.input.network_is_constrained,.wifi_ssid=q.input.wifi_ssid,
-            .wifi_bssid=q.input.wifi_bssid,.default_interface_addresses=q.default_if_addrs,
+            .wifi_bssid=q.input.wifi_bssid,.gateway_mac=q.input.gateway_mac,.default_interface_addresses=q.default_if_addrs,
             .source_uid=q.input.source_uid,.source_gid=q.input.source_gid,.source_user=q.input.source_user,
             .process_name=q.process_name,.process_path=q.input.process_path,.package_name=q.input.package_name,
             .route_mode=q.input.route_mode,.client=q.input.client};

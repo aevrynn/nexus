@@ -11,6 +11,7 @@ export namespace net {
         std::array<UdpSocket,2> sockets_;
         platform::SocketBinding const* binding_=nullptr;
         std::error_code failure_;
+        std::uint16_t avoid_local_port_=0;
         std::uint8_t next_=0;
         std::int8_t peeked_=-1;
         bool closed_=false;
@@ -20,7 +21,8 @@ export namespace net {
         auto send_first(std::size_t index,UdpEndpoint target,std::span<std::uint8_t const> bytes,
             platform::SocketDeadline deadline) -> std::expected<void,std::error_code>;
     public:
-        explicit UdpDialSockets(platform::SocketBinding const* binding=nullptr) noexcept : binding_(binding) {}
+        explicit UdpDialSockets(platform::SocketBinding const* binding=nullptr,std::uint16_t avoid_local_port=0) noexcept
+            : binding_(binding),avoid_local_port_(avoid_local_port) {}
         UdpDialSockets(UdpDialSockets const&)=delete;
         auto operator=(UdpDialSockets const&) -> UdpDialSockets& = delete;
         [[nodiscard]] auto send(UdpEndpoint target,std::span<std::uint8_t const> bytes,

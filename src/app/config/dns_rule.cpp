@@ -334,7 +334,7 @@ namespace config {
         }
         for (auto field:{"network","source-ip-cidr","source-ip-is-private","source-ip-is-cgnat","source-ip-accept-any",
             "source-port","source-port-range","source-interface","inbound","auth-user",
-            "network-type","network-is-expensive","network-is-constrained","wifi-ssid","wifi-bssid",
+            "network-type","network-is-expensive","network-is-constrained","wifi-ssid","wifi-bssid","gateway-mac",
             "default-interface-address","source-uid","source-gid","source-user",
             "process-name","process-path","process-path-regex","package-name","route-mode","client",
             "dns-server-address","dns-search-domain"}) {

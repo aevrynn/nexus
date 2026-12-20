@@ -330,6 +330,15 @@ routing {{ final "direct"; }}
 )", bad_in));
             if (bad) { std::cerr << "expected failure for inbound: " << bad_in << '\n'; return 67; }
         }
+        for (auto const& [field, expected] : std::array<std::pair<std::string_view, std::uint8_t>, 2>{{{"inet4-bind-address", 24}, {"inet6-bind-address", 64}}}) {
+            auto cidr = parse("direct", std::format("{} "{}";", field, field == "inet4-bind-address" ? "192.168.10.0/24" : "2001:db8::/64"));
+            if (!cidr) { std::cerr << "CIDR source parse failed: " << cidr.error() << '\n'; return 68; }
+            auto const& binding = cidr->direct_tcp_options.binding;
+            if ((field == "inet4-bind-address" && binding.inet4_prefix != expected) ||
+                (field == "inet6-bind-address" && binding.inet6_prefix != expected)) return 69;
+        }
+        for (auto invalid : {R"(inet4-bind-address "192.168.1.0/33";)", R"(inet6-bind-address "2001:db8::/129";)"})
+            if (parse("direct", invalid)) return 70;
         std::println("Global routing defaults inheritance and shared inbound ListenOptions/detour validation passed");
     }
 }

@@ -88,7 +88,7 @@ namespace policy {
             type=="source-ip-is-cgnat" || type=="source-ip-accept-any" || type=="source-port" ||
             type=="source-port-range" || type=="source-interface" || type=="inbound" || type=="auth-user" ||
             type=="network-type" || type=="network-is-expensive" || type=="network-is-constrained" ||
-            type=="wifi-ssid" || type=="wifi-bssid" || type=="default-interface-address" ||
+            type=="wifi-ssid" || type=="wifi-bssid" || type=="gateway-mac" || type=="default-interface-address" ||
             type=="network-interface-address" || type=="source-uid" || type=="source-gid" ||
             type=="source-user" || type=="process-name" || type=="process-path" ||
             type=="process-path-regex" || type=="package-name" || type=="package-name-regex" ||
@@ -105,7 +105,7 @@ namespace policy {
             result.process |= type=="process-name" || type=="process-path" || type=="process-path-regex" ||
                 type=="package-name" || type=="package-name-regex";
             result.network_state |= type=="network-type" || type=="network-is-expensive" ||
-                type=="network-is-constrained" || type=="wifi-ssid" || type=="wifi-bssid" ||
+                type=="network-is-constrained" || type=="wifi-ssid" || type=="wifi-bssid" || type=="gateway-mac" ||
                 type=="default-interface-address" || type=="network-interface-address";
             result.dns_context |= type=="dns-server-address" || type=="dns-search-domain";
         };
@@ -136,7 +136,7 @@ namespace policy {
         scan.proc |= node.type=="process-name" || node.type=="process-path" || node.type=="process-path-regex" ||
             node.type=="package-name" || node.type=="package-name-regex";
         scan.net |= node.type=="network-type" || node.type=="network-is-expensive" || node.type=="network-is-constrained" ||
-            node.type=="wifi-ssid" || node.type=="wifi-bssid" || node.type=="default-interface-address" ||
+            node.type=="wifi-ssid" || node.type=="wifi-bssid" || node.type=="gateway-mac" || node.type=="default-interface-address" ||
             node.type=="network-interface-address";
         scan.dns_ctx |= node.type=="dns-server-address" || node.type=="dns-search-domain";
         bool is_ip = node.type=="ip-cidr" || node.type=="ip-is-private" || node.type=="ip-is-cgnat" ||
@@ -329,7 +329,7 @@ namespace policy {
             .source_ip_bytes=context.source_ip_bytes, .inbound=context.inbound, .auth_user=context.auth_user,
             .query_type=query_type, .source_uid=context.source_uid,
             .process_path=context.process_path ? context.process_path : context.process_name,
-            .source_interface=context.source_interface, .route_mode=context.route_mode,
+            .source_interface=context.source_interface, .gateway_mac=context.gateway_mac, .route_mode=context.route_mode,
             .network_type=context.network_type,
             .network_is_expensive=context.network_is_expensive, .network_is_constrained=context.network_is_constrained,
             .wifi_ssid=context.wifi_ssid, .wifi_bssid=context.wifi_bssid,

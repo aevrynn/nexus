@@ -1,31 +1,8 @@
-#include <boost/capy/buffers.hpp>
-#include <boost/capy/task.hpp>
-#include <boost/capy/error.hpp>
-#include <boost/capy/cond.hpp>
-#include <boost/capy/ex/run_async.hpp>
-#include <boost/corosio/io_context.hpp>
-#include <boost/corosio/backend.hpp>
-#include <boost/corosio/local_stream_socket.hpp>
-#include <boost/corosio/local_connect_pair.hpp>
-#include <boost/corosio/tcp_socket.hpp>
-#include <boost/corosio/tcp_acceptor.hpp>
-#include <boost/corosio/endpoint.hpp>
-#include <boost/corosio/ipv4_address.hpp>
-
 import std;
+import capy;
+import corosio;
 
-namespace capy = boost::capy;
-namespace corosio = boost::corosio;
 using namespace std::chrono_literals;
-
-static auto make_context(bool use_uring) -> corosio::io_context {
-#if BOOST_COROSIO_HAVE_LIBURING
-    return use_uring ? corosio::io_context(corosio::uring) : corosio::io_context();
-#else
-    (void)use_uring;
-    return corosio::io_context();
-#endif
-}
 
 struct Result {
     std::error_code error;
@@ -56,7 +33,7 @@ struct LocalFixture {
     Result canceled, token_canceled, stopped, eof;
     corosio::io_context ctx;
     corosio::local_stream_socket a{ctx}, b{ctx};
-    explicit LocalFixture(bool use_uring) : ctx(make_context(use_uring)) {}
+    explicit LocalFixture(bool use_uring) : ctx(corosio::make_io_context(use_uring)) {}
     ~LocalFixture() {
         a.close();
         b.close();
@@ -66,11 +43,11 @@ struct LocalFixture {
 
 struct TcpFixture {
     char buffer[4]{};
-    Result connected, accepted, sent, received;
+    Result connected, accepted, sent, received, readable, writable;
     corosio::io_context ctx;
     corosio::tcp_acceptor listener{ctx};
     corosio::tcp_socket client{ctx}, peer{ctx};
-    explicit TcpFixture(bool use_uring) : ctx(make_context(use_uring)) {}
+    explicit TcpFixture(bool use_uring) : ctx(corosio::make_io_context(use_uring)) {}
     ~TcpFixture() {
         client.close();
         peer.close();
@@ -231,6 +208,13 @@ static auto multi_owner_stop_test(bool use_uring) -> bool {
     return ok;
 }
 
+static auto wait_ready(corosio::tcp_socket& socket, corosio::wait_type kind, Result& result) -> capy::task<> {
+    result.started = true;
+    auto [error] = co_await socket.wait(kind);
+    result.error = error;
+    result.done = true;
+}
+
 static auto tcp_test(bool use_uring) -> bool {
     TcpFixture f(use_uring);
     if (!check(!f.listener.open(), "TCP listener open failed") ||
@@ -243,7 +227,16 @@ static auto tcp_test(bool use_uring) -> bool {
     run(f.ctx);
     if (!check(f.connected.done && f.accepted.done && !f.connected.error && !f.accepted.error,
                "TCP connect/accept failed")) return false;
+    // A write wait must not replace the pending read wait on the same socket.
+    capy::run_async(ex)(wait_ready(f.peer, corosio::wait_type::read, f.readable));
+    if (!check(parked(f.ctx, f.readable), "TCP read wait did not park")) return false;
+    capy::run_async(ex)(wait_ready(f.peer, corosio::wait_type::write, f.writable));
+    run(f.ctx, 100ms);
+    if (!check(f.writable.done && !f.writable.error && !f.readable.done,
+               "TCP write wait did not complete independently")) return false;
     capy::run_async(ex)(send_all(f.client, f.sent));
+    run(f.ctx);
+    if (!check(f.readable.done && !f.readable.error, "TCP read wait lost after write wait")) return false;
     capy::run_async(ex)(receive_all(f.peer, f.buffer, f.received));
     run(f.ctx);
     return check(f.sent.done && f.received.done && !f.sent.error && !f.received.error &&
@@ -263,20 +256,41 @@ static auto tcp_failure_test(bool use_uring) -> bool {
                  "connection to non-listening TCP port did not fail");
 }
 
+static auto udp_empty_test(bool use_uring) -> bool {
+    auto ctx = corosio::make_io_context(use_uring);
+    corosio::udp_socket sender{ctx}, receiver{ctx};
+    corosio::endpoint const loopback(corosio::ipv4_address::loopback(), 0);
+    if (!check(!sender.open() && !sender.bind(loopback) && !receiver.open() && !receiver.bind(loopback),
+               "UDP setup failed")) return false;
+
+    bool delivered = false;
+    auto exchange = [&]() -> capy::task<> {
+        auto [send_error, sent] = co_await sender.send_to(capy::const_buffer(nullptr, 0), receiver.local_endpoint());
+        if (send_error || sent != 0) co_return;
+        char byte{};
+        corosio::endpoint source;
+        auto [recv_error, received] = co_await receiver.recv_from(capy::mutable_buffer(&byte, 1), source);
+        delivered = !recv_error && received == 0 && source == sender.local_endpoint();
+    };
+    capy::run_async(ctx.get_executor())(exchange());
+    run(ctx);
+    sender.close();
+    receiver.close();
+    drain(ctx);
+    return check(delivered, "empty UDP datagram was not delivered");
+}
+
 int main() {
-#if defined(__cpp_exceptions)
     try {
-#endif
-        if (!local_test(false) || !multi_owner_stop_test(false) || !tcp_test(false) || !tcp_failure_test(false)) return 1;
-        std::cout << "epoll: local and TCP I/O, cancellation, stop and close passed\n";
-#if BOOST_COROSIO_HAVE_LIBURING
-        if (!local_test(true) || !multi_owner_stop_test(true) || !tcp_test(true) || !tcp_failure_test(true)) return 1;
-        std::cout << "io_uring: local and TCP I/O, cancellation, stop and close passed\n";
-#endif
-#if defined(__cpp_exceptions)
+        for (bool use_uring : {false, true}) {
+            if (use_uring && !corosio::has_uring) continue;
+            if (!local_test(use_uring) || !multi_owner_stop_test(use_uring) || !tcp_test(use_uring) ||
+                !tcp_failure_test(use_uring) || !udp_empty_test(use_uring)) return 1;
+            std::println("{}: local and TCP I/O, concurrent waits, cancellation and empty UDP passed",
+                         use_uring ? "io_uring" : "epoll");
+        }
     } catch (std::exception const& error) {
         std::cerr << "I/O test failed: " << error.what() << '\n';
         return 1;
     }
-#endif
 }

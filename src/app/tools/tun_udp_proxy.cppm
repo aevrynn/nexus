@@ -14,6 +14,7 @@ import relay;
 import rules;
 import sniff.route_tcp;
 import sniff.udp_quic;
+import sniff.route_udp;
 import udp;
 import uot;
 
@@ -232,72 +233,46 @@ export namespace cli::tun_enabled {
                 case rules::ProgramActionKind::sniff: {
                     cacheable = false;
                     saw_non_terminal = true;
-                    auto allowed = [&](rules::Protocol p) {
-                        return step.action.sniff_protocols == 0 || (step.action.sniff_protocols & rules::protocol_mask(p)) != 0;
-                    };
-                    auto apply_quic = [&](sniff::QuicProbeResult quic) -> bool {
-                        if (quic.status != sniff::QuicProbeStatus::matched) return false;
+                    sniff::UdpSniffer sniffer{step.action.sniff_protocols};
+                    auto apply_quic = [&](sniff::QuicProbeResult quic) {
+                        if (quic.status != sniff::QuicProbeStatus::matched) return;
                         input.protocol = rules::Protocol::quic;
-                        if (quic.domain) {
-                            bool suppress = false;
-                            if (quic.ech_offered && reverse_cache) {
-                                auto now_ms = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                    received.time_since_epoch()).count());
-                                suppress = reverse_cache->matches_ech_public_name(reverse_view, *quic.domain,
-                                    input.reverse_domain, target_addr, now_ms);
-                            }
-                            if (!suppress) name = std::move(*quic.domain);
-                        }
+                        if (quic.domain) name = std::move(*quic.domain);
                         if (quic.client) { client_name = std::move(*quic.client); input.client = client_name; }
-                        return true;
                     };
-                    if (pre_sniffed_quic && allowed(rules::Protocol::quic) &&
+                    if (pre_sniffed_quic && sniffer.allows(rules::Protocol::quic) &&
                         pre_sniffed_quic->status == sniff::QuicProbeStatus::matched) {
-                        (void)apply_quic(*pre_sniffed_quic);
+                        apply_quic(*pre_sniffed_quic);
                         if (!name.empty()) input.sniffed_domain = name;
                         break;
                     }
-                    auto query = allowed(rules::Protocol::dns) ? dns::parse_query(payload)
+                    auto query = sniffer.allows(rules::Protocol::dns) ? dns::parse_query(payload)
                         : std::expected<dns::QueryMessage, dns::MessageError>(std::unexpected(dns::MessageError::truncated));
                     if (query) {
                         input.protocol = rules::Protocol::dns;
                         if (rules::valid_domain(query->question.name)) name = std::move(query->question.name);
-                    } else if (allowed(rules::Protocol::stun) && sniff::stun_datagram(payload)) {
-                        input.protocol = rules::Protocol::stun;
-                        input.domain_absent[static_cast<std::size_t>(rules::DomainSource::sniffed)] = true;
-                    } else if (allowed(rules::Protocol::dtls) && sniff::inspect_dtls_udp(payload)) {
-                        input.protocol = rules::Protocol::dtls;
-                        input.domain_absent[static_cast<std::size_t>(rules::DomainSource::sniffed)] = true;
-                    } else if (allowed(rules::Protocol::ntp) && sniff::inspect_ntp_udp(payload)) {
-                        input.protocol = rules::Protocol::ntp;
-                        input.domain_absent[static_cast<std::size_t>(rules::DomainSource::sniffed)] = true;
-                    } else {
-                        bool matched_quic = false;
-                        if (allowed(rules::Protocol::quic)) {
-                            sniff::QuicProbeResult quic{};
-                            if (pre_sniffed_quic) {
-                                quic = *pre_sniffed_quic;
-                            } else if (waiting_probe) {
-                                if (auto probe = sniff::make_quic_probe(policy.sniff_max_bytes)) {
-                                    quic = probe->feed(payload);
-                                    if (quic.status == sniff::QuicProbeStatus::waiting) {
-                                        *waiting_probe = std::move(probe);
-                                        if (waiting_timeout)
-                                            *waiting_timeout = step.action.sniff_timeout_ms
-                                                ? std::chrono::milliseconds(step.action.sniff_timeout_ms)
-                                                : policy.sniff_timeout;
-                                        return std::nullopt;
-                                    }
+                    } else if (auto protocol = sniffer.inspect(payload)) {
+                        sniff::apply_udp_protocol(input, *protocol);
+                    } else if (sniffer.allows(rules::Protocol::quic)) {
+                        sniff::QuicProbeResult quic{};
+                        if (pre_sniffed_quic) {
+                            quic = *pre_sniffed_quic;
+                        } else if (waiting_probe) {
+                            if (auto probe = sniff::make_quic_probe(policy.sniff_max_bytes)) {
+                                quic = probe->feed(payload);
+                                if (quic.status == sniff::QuicProbeStatus::waiting) {
+                                    *waiting_probe = std::move(probe);
+                                    if (waiting_timeout)
+                                        *waiting_timeout = step.action.sniff_timeout_ms
+                                            ? std::chrono::milliseconds(step.action.sniff_timeout_ms)
+                                            : policy.sniff_timeout;
+                                    return std::nullopt;
                                 }
-                            } else {
-                                quic = sniff::sniff_quic_datagram(payload, policy.sniff_max_bytes);
                             }
-                            matched_quic = apply_quic(std::move(quic));
+                        } else {
+                            quic = sniff::sniff_quic_datagram(payload, policy.sniff_max_bytes);
                         }
-                        if (!matched_quic && allowed(rules::Protocol::bittorrent) && sniff::inspect_bittorrent_udp(payload)) {
-                            input.protocol = rules::Protocol::bittorrent;
-                            input.domain_absent[static_cast<std::size_t>(rules::DomainSource::sniffed)] = true;
-                        }
+                        apply_quic(std::move(quic));
                     }
                     if (!name.empty()) input.sniffed_domain = name;
                     break;

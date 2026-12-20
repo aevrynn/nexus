@@ -1,25 +1,15 @@
-#include <boost/capy/cond.hpp>
-#include <boost/capy/ex/run_async.hpp>
-#include <boost/capy/task.hpp>
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 import std;
+import capy;
 import corosio;
 
-namespace capy = boost::capy;
+static_assert(std::is_error_condition_enum_v<capy::cond>);
+static_assert(std::is_convertible_v<capy::cond, std::error_condition>);
 namespace io = ::corosio;
 using namespace std::chrono_literals;
-
-static auto make_context(bool use_uring) -> io::io_context {
-#if BOOST_COROSIO_HAVE_LIBURING
-    return use_uring ? io::io_context(io::uring) : io::io_context();
-#else
-    (void)use_uring;
-    return io::io_context();
-#endif
-}
 
 struct Fixture {
     io::io_context context;
@@ -28,7 +18,7 @@ struct Fixture {
     io::tcp_socket client{context};
     io::tcp_socket peer{context};
 
-    explicit Fixture(bool use_uring) : context(make_context(use_uring)) {}
+    explicit Fixture(bool use_uring) : context(io::make_io_context(use_uring)) {}
 
     ~Fixture() {
         client.close();
@@ -186,10 +176,11 @@ static auto pending_timeout_test(bool use_uring) -> bool {
 }
 
 int main() {
-    if (!retry_test(false) || !canceled_test(false) || !failure_cleanup_test(false) || !deadline_test(false) || !pending_timeout_test(false)) return 1;
-    std::cout << "epoll: Corosio candidate retry, failure cleanup, cancellation and timeout passed\n";
-#if BOOST_COROSIO_HAVE_LIBURING
-    if (!retry_test(true) || !canceled_test(true) || !failure_cleanup_test(true) || !deadline_test(true) || !pending_timeout_test(true)) return 1;
-    std::cout << "io_uring: Corosio candidate retry, failure cleanup, cancellation and timeout passed\n";
-#endif
+    for (bool use_uring : {false, true}) {
+        if (use_uring && !io::has_uring) continue;
+        if (!retry_test(use_uring) || !canceled_test(use_uring) || !failure_cleanup_test(use_uring) ||
+            !deadline_test(use_uring) || !pending_timeout_test(use_uring)) return 1;
+        std::println("{}: Corosio candidate retry, failure cleanup, cancellation and timeout passed",
+                     use_uring ? "io_uring" : "epoll");
+    }
 }

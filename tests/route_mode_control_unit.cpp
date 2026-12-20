@@ -25,23 +25,7 @@ namespace {
         }
     }
 
-    struct TempDir {
-        std::filesystem::path path;
-        explicit TempDir(std::string_view tag) {
-            auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-            path = std::filesystem::temp_directory_path() / std::format("nexus_w36_{}_{}", tag, stamp);
-            std::filesystem::create_directories(path);
-        }
-        ~TempDir() { std::error_code ec; std::filesystem::remove_all(path, ec); }
-    };
-
-    auto write_text(std::filesystem::path const& p, std::string_view text) -> void {
-        std::ofstream out(p, std::ios::binary | std::ios::trunc);
-        expect(bool(out), "open temp file");
-        out.write(text.data(), static_cast<std::streamsize>(text.size()));
-        out.flush();
-        expect(out.good(), "flush temp file");
-    }
+#include "support/route_mode_files.hpp"
 
     auto test_p1_1_tun_route_set_same_config_reload() -> void {
         TempDir dir("tun_rs");
@@ -140,8 +124,11 @@ outbounds {
     block
     socks5 "node-a" { server "127.0.0.1:1081"; }
     socks5 "node-b" { server "127.0.0.1:1082"; }
+    socks5 "node-c" { server "127.0.0.1:1083"; udp #true; }
+    socks5 "node-d" { server "127.0.0.1:1084"; udp #true; }
     selector "manual-grp" { member "node-a"; member "node-b"; selected "node-a"; }
     url-test "auto-grp" { member "node-a"; member "node-b"; probe-url "http://127.0.0.1:80/204"; probe-interval-ms 60000; probe-timeout-ms 1000; }
+    url-test "mixed-grp" { member "node-a"; member "node-c"; member "node-d"; probe-url "http://127.0.0.1:80/204"; }
 }
 routing { final "manual-grp"; }
 )kdl";
@@ -206,6 +193,20 @@ routing { final "manual-grp"; }
             nullptr, &*health, cli::ControlRole::administrator, ops, ctrl, nullptr, &route_mode).has_value(), "reset auto-grp --auto");
         expect(!health->override_member(1).has_value() && route_mode.shared->global_outbound.load() == *node_a,
             "P1-2 url-test --auto reset immediately syncs global mode outbound back to best node-a");
+
+        auto select_mixed = [&](std::string_view member) {
+            std::array<std::string_view, 3> cmd{"select", "mixed-grp", member};
+            expect(cli::run_detail::control_request(listeners, running, 1, names, cmd, publish_ok, std::nullopt,
+                nullptr, &*health, cli::ControlRole::administrator, ops, ctrl, nullptr, &route_mode).has_value(),
+                "select mixed-grp member");
+        };
+        expect(config::selected_udp_outbound(*running, "mixed-grp") == "node-c", "initial UDP-capable member");
+        select_mixed("node-d");
+        expect(config::selected_outbound(*running, "mixed-grp") == "node-d" &&
+               config::selected_udp_outbound(*running, "mixed-grp") == "node-d", "UDP follows capable manual choice");
+        select_mixed("node-a");
+        expect(config::selected_outbound(*running, "mixed-grp") == "node-a" &&
+               config::selected_udp_outbound(*running, "mixed-grp") == "node-c", "TCP-only choice retains UDP capability");
         std::cout << "  [PASS] P1-2 global mode immediately syncs outbound on manual select, url-test override & --auto reset\n";
     }
 

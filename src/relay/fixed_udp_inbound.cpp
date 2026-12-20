@@ -14,7 +14,7 @@ import platform.ip_address;
 import platform.socket_fast_io;
 import platform.udp_batch;
 import sniff.udp_quic;
-import sniff.stun;
+import sniff.route_udp;
 import dns.message;
 import capy;
 import corosio;
@@ -69,7 +69,6 @@ namespace relay {
             }
         };
 
-        auto raw_bytes_ptr(std::vector<std::uint8_t> const& v) noexcept -> std::uint8_t const* { static constexpr std::uint8_t kEmpty = 0; return v.empty() ? &kEmpty : v.data(); }
         auto endpoint_to_udp(io::endpoint const& ep) noexcept -> net::UdpEndpoint {
             net::UdpEndpoint u{}; u.port = ep.port();
             if (ep.address().is_v6()) { u.family = 6; std::ranges::copy(ep.address().to_v6().to_bytes(), u.address.begin()); }
@@ -79,8 +78,8 @@ namespace relay {
 
         auto detect_udp_protocol(std::span<std::uint8_t const> payload) noexcept -> std::optional<rules::Protocol> {
             if (dns::parse_query(payload).has_value()) return rules::Protocol::dns;
-            if (sniff::stun_datagram(payload)) return rules::Protocol::stun;
-            if (sniff::sniff_quic_datagram(payload).status != sniff::QuicProbeStatus::unrelated) return rules::Protocol::quic;
+            if (auto protocol = sniff::UdpSniffer{}.inspect(payload)) return protocol;
+            if (sniff::sniff_quic_datagram(payload).status == sniff::QuicProbeStatus::matched) return rules::Protocol::quic;
             return std::nullopt;
         }
     }
@@ -139,14 +138,14 @@ namespace relay {
                     auto const n = std::min(tx_down_.size(), platform::kUdpBatchMax);
                     std::array<udp_batch_platform::UdpBatchOutItem, platform::kUdpBatchMax> items{};
                     for (std::size_t i = 0; i < n; ++i)
-                        items[i] = {tx_down_[i].to, raw_bytes_ptr(tx_down_[i].data), tx_down_[i].data.size()};
+                        items[i] = {tx_down_[i].to, tx_down_[i].data.data(), tx_down_[i].data.size()};
                     if (auto sent = udp_batch_platform::try_send_udp_batch_multi(handle, std::span(items).first(n)); sent && *sent > 0) {
                         for (std::size_t i = 0; i < *sent; ++i) { buf_pool_.release(std::move(tx_down_.front().data)); tx_down_.pop_front(); }
                         continue;
                     }
                 }
                 auto pkt = std::move(tx_down_.front()); tx_down_.pop_front();
-                (void)co_await socket_.send_to(capy::const_buffer(raw_bytes_ptr(pkt.data), pkt.data.size()), pkt.to);
+                (void)co_await socket_.send_to(capy::const_buffer(pkt.data.data(), pkt.data.size()), pkt.to);
                 buf_pool_.release(std::move(pkt.data));
             }
         }
@@ -154,10 +153,10 @@ namespace relay {
             auto const& policy = flow.session.route_snapshot ? flow.session.route_snapshot->matcher : server_.routing_policy();
             auto pick = [&](std::size_t out) -> std::optional<std::size_t> { auto c = policy.choose_outbound(out, target_host_, true); return c == 1 ? std::nullopt : std::optional(c); };
             if (auto ov = flow.session.mode_override_outbound(target_host_, true)) return pick(*ov);
-            auto proto = detect_udp_protocol(payload);
             if (flow.session.ordered_tcp && flow.session.ordered_tcp->udp) {
                 auto const& ord = *flow.session.ordered_tcp;
-                rules::ProgramInput input{.port = target_port_, .network = rules::Network::udp, .source_port = flow.client.port(), .protocol = proto, .route_mode = flow.session.active_route_mode()};
+                auto proto = detect_udp_protocol(payload);
+                rules::ProgramInput input{.port = target_port_, .network = rules::Network::udp, .source_port = flow.client.port(), .route_mode = flow.session.active_route_mode()};
                 if (target_addr_.family == net::ProxyAddressFamily::domain) input.explicit_domain = target_host_; else input.ip = target_host_;
                 if (flow.session.inbound) input.inbound = *flow.session.inbound;
                 auto src_str = flow.client.address().to_string(); input.source_ip = src_str;
@@ -171,6 +170,9 @@ namespace relay {
                     }
                     if (next->kind == rules::ProgramPreflightKind::exhausted) return pick(ord.fallback);
                     auto step = *next->step;
+                    if (step.action.kind == rules::ProgramActionKind::sniff && proto &&
+                        sniff::UdpSniffer{step.action.sniff_protocols}.allows(*proto))
+                        sniff::apply_udp_protocol(input, *proto);
                     if (step.action.udp_timeout_ms) flow.idle_timeout = std::chrono::milliseconds(step.action.udp_timeout_ms);
                     else if (step.action.udp_adaptive_timeout)
                         flow.idle_timeout = std::chrono::milliseconds(rules::adaptive_udp_timeout_ms(proto, target_port_, static_cast<std::uint32_t>(idle_timeout_.count())));
@@ -224,7 +226,7 @@ namespace relay {
                             auto const n = std::min(flow->tx_queue.size(), platform::kUdpBatchMax);
                             std::array<udp_batch_platform::UdpBatchSlice, platform::kUdpBatchMax> items{};
                             for (std::size_t i = 0; i < n; ++i)
-                                items[i] = {raw_bytes_ptr(flow->tx_queue[i]), flow->tx_queue[i].size()};
+                                items[i] = {flow->tx_queue[i].data(), flow->tx_queue[i].size()};
                             auto sent = udp_batch_platform::try_send_udp_batch_single(handle, flow->resolved_target, std::span(items).first(n));
                             if (sent && *sent > 0) {
                                 std::size_t total = 0;
@@ -239,7 +241,7 @@ namespace relay {
                             }
                         }
                         auto pkt = std::move(flow->tx_queue.front()); flow->tx_queue.pop_front();
-                        auto [ec, n] = co_await flow->upstream->send_to(capy::const_buffer(raw_bytes_ptr(pkt), pkt.size()), flow->resolved_target);
+                        auto [ec, n] = co_await flow->upstream->send_to(capy::const_buffer(pkt.data(), pkt.size()), flow->resolved_target);
                         buf_pool_.release(std::move(pkt));
                         if (ec) { if (ec == std::errc::message_size) continue; break; }
                         flow->session.touched = flow->last_active = Clock::now(); if (n) flow->session.count_traffic(true, n, false);

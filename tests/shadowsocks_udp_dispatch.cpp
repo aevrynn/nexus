@@ -5,9 +5,40 @@ import std;
 import rules;
 import shadowsocks.udp_dispatch;
 import shadowsocks.udp_packet;
+import shadowsocks.udp_sessions;
+import ss_udp.ordered_route;
 namespace s=shadowsocks;
 using namespace std::chrono_literals;
+namespace {
+    auto sniff_outbound(std::vector<std::uint8_t> const& payload, std::uint32_t mask) -> std::size_t {
+        using enum rules::ProgramActionKind;
+        std::array program_rules{
+            rules::ProgramRule{{}, {.kind = sniff, .sniff_protocols = mask}},
+            rules::ProgramRule{{{{"client", "tailscale"}}}, {route, 1}},
+            rules::ProgramRule{{{{"protocol", "wireguard"}}}, {route, 2}},
+        };
+        auto program = rules::RouteProgram::compile(program_rules, 3);
+        if (!program) return 99;
+        shadowsocks::UdpAccepted packet{};
+        packet.packet.address = {1, 192, 0, 2, 1, 1, 187};
+        packet.packet.payload = payload;
+        packet.source = {4, {192, 0, 2, 2}, 1234};
+        shadowsocks::detail::OrderedUdpRoute decision(packet, *program, {});
+        auto result = decision.poll(true, 0);
+        if (result.stop != shadowsocks::detail::OrderedUdpStop::route) return 99;
+        return result.outbound;
+    }
+}
+
 int main() {
+    std::vector<std::uint8_t> disco{'T', 'S', 0xf0, 0x9f, 0x92, 0xac};
+    disco.resize(62);
+    auto wg_only = rules::protocol_mask(rules::Protocol::wireguard);
+    if (sniff_outbound(disco, 0) != 1 || sniff_outbound(disco, wg_only) != 0) return 91;
+    std::vector<std::uint8_t> handshake(148);
+    handshake[0] = 1;
+    if (sniff_outbound(handshake, wg_only) != 2) return 92;
+
     int fd=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0); sockaddr_in addr{};
     addr.sin_family=AF_INET; addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
     if (fd<0 || bind(fd,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))) return 1;

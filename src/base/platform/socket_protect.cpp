@@ -122,6 +122,17 @@ namespace platform {
         }
     }
 
+    auto SocketBinding::operator==(SocketBinding const& other) const noexcept -> bool {
+        return bind_interface == other.bind_interface && inet4_bind_address == other.inet4_bind_address &&
+            inet6_bind_address == other.inet6_bind_address && inet4_prefix == other.inet4_prefix &&
+            inet6_prefix == other.inet6_prefix && routing_mark == other.routing_mark &&
+            udp_bind_port == other.udp_bind_port && reuse_addr == other.reuse_addr &&
+            udp_fragment == other.udp_fragment && network == other.network &&
+            interface_index == other.interface_index && network_namespace == other.network_namespace &&
+            protect_path == other.protect_path && auto_detect_interface == other.auto_detect_interface &&
+            network_strategy == other.network_strategy && network_type == other.network_type;
+    }
+
     auto SocketBinding::interface_name() const noexcept -> std::string_view {
         auto end = std::ranges::find(bind_interface, '\0');
         return {bind_interface.data(), static_cast<std::size_t>(end - bind_interface.begin())};
@@ -138,6 +149,8 @@ namespace platform {
         auto absolute_path = [](std::string const& path, std::size_t capacity) {
             return path.empty() || (path.front() == '/' && path.size() < capacity && path.find('\0') == path.npos);
         };
+        if (inet4_prefix > 32 || inet6_prefix > 128 || (inet4_prefix != 32 && !inet4_bind_address) ||
+            (inet6_prefix != 128 && !inet6_bind_address) || (uses_prefix() && !network_namespace.empty())) return false;
         if (!absolute_path(network_namespace, 4096) || !absolute_path(protect_path, 108) ||
             ((network || auto_detect_interface) && !network_namespace.empty())) return false;
         auto name = interface_name();

@@ -11,6 +11,7 @@ import net.udp_socket;
 import packet;
 import packet.mux;
 import platform.socket_options;
+import platform.platform_defaults;
 import relay;
 import relay.dns_routing;
 import rules;
@@ -82,14 +83,18 @@ export namespace cli::tun_enabled {
             capy::async_event work;
             explicit UdpProxyFlow(corosio::io_context& ctx) : session(ctx) {}
         };
+        // Late utun replies can loop back to a wildcard socket using the application's port.
+        static constexpr auto avoid_udp_port(std::uint16_t source_port) noexcept -> std::uint16_t {
+            return platform::host_os_name() == "darwin" ? source_port : 0;
+        }
         struct UdpDirectFlow {
             net::UdpDialSockets socket;
             relay::TrafficRegistration traffic;
             std::shared_ptr<relay::RouteSnapshot const> route;
             CachedUdpRoute cached_route{};
-            UdpDirectFlow(platform::SocketBinding const* binding, relay::TrafficRegistration registration,
+            UdpDirectFlow(platform::SocketBinding const* binding, std::uint16_t source_port, relay::TrafficRegistration registration,
                 std::shared_ptr<relay::RouteSnapshot const> snapshot)
-                : socket(binding), traffic(std::move(registration)), route(std::move(snapshot)) {}
+                : socket(binding, avoid_udp_port(source_port)), traffic(std::move(registration)), route(std::move(snapshot)) {}
         };
 #ifdef NEXUS_ENABLE_FAKEIP
         struct UdpAliasFlow {
@@ -131,7 +136,8 @@ export namespace cli::tun_enabled {
             capy::async_event tx_work;
             [[nodiscard]] auto ready() const noexcept -> bool { return target.port != 0 || proxy_ready; }
             UdpAliasFlow(corosio::io_context& context, platform::SocketBinding const* binding,
-                net::UdpEndpoint original) : session(context), socket(binding), alias(original) {}
+                net::UdpEndpoint original, std::uint16_t source_port)
+                : session(context), socket(binding, avoid_udp_port(source_port)), alias(original) {}
         };
         using UdpAliases = containers::SlotMap<udp::FlowId, std::shared_ptr<UdpAliasFlow>, 20>;
         UdpAliases udp4_aliases, udp6_aliases;

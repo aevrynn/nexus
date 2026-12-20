@@ -131,7 +131,7 @@ auto replay(io::local_stream_socket& sender,io::local_stream_socket& receiver,bo
     passed=true;
 }
 
-auto ech_filter_route(bool& passed) -> c::task<> {
+auto ech_outer_name_route(bool& passed) -> c::task<> {
     namespace r = ::rules;
     auto build_ech_hello = [](std::string_view sni) {
         std::vector<std::uint8_t> exts;
@@ -166,26 +166,16 @@ auto ech_filter_route(bool& passed) -> c::task<> {
         {r::RuleSet{{},2},{r::ProgramActionKind::route,0}}
     };
     auto program = r::RouteProgram::compile(rules, 2); if (!program) co_return;
-    auto run_case = [&](s::EchOuterNameFilter filter) -> c::task<std::pair<std::optional<std::string>, std::size_t>> {
-        r::ProgramCursor cursor; r::ProgramInput input{.network=r::Network::tcp,.port=443};
-        s::TcpSniffer sniffer;
-        auto reader = [&](s::TcpSniffer& target, Clock::time_point) -> c::task<s::TcpReadResult> {
-            auto step = target.feed(hello);
-            co_return s::TcpReadResult{s::TcpReadStop::classified, step, {}};
-        };
-        auto res = co_await s::run_tcp_route_with_reader(*program, cursor, input, sniffer, reader,
-            Clock::now() + 1s, false, s::UnknownRoutePolicy::pause, filter);
-        if (res.stop != s::RouteTcpStop::terminal || !res.step || input.protocol != r::Protocol::tls || !input.tls_ech.value_or(false))
-            co_return {std::nullopt, 99};
-        co_return {input.sniffed_domain ? std::optional<std::string>(*input.sniffed_domain) : std::nullopt, res.step->action.outbound};
+    r::ProgramCursor cursor; r::ProgramInput input{.network=r::Network::tcp,.port=443};
+    s::TcpSniffer sniffer;
+    auto reader = [&](s::TcpSniffer& target, Clock::time_point) -> c::task<s::TcpReadResult> {
+        auto step = target.feed(hello);
+        co_return s::TcpReadResult{s::TcpReadStop::classified, step, {}};
     };
-    // Real ECH: outer SNI matches recorded public name -> suppressed, routes to fallback (0).
-    auto match_pub = [](void const*, std::string_view outer) noexcept -> bool { return outer == "outer.example"; };
-    auto [sup_dom, sup_out] = co_await run_case(s::EchOuterNameFilter{nullptr, match_pub});
-    // GREASE ECH: outer SNI not in ECH public-name cache -> real SNI preserved, routes to rule (1).
-    auto no_match = [](void const*, std::string_view) noexcept -> bool { return false; };
-    auto [gr_dom, gr_out] = co_await run_case(s::EchOuterNameFilter{nullptr, no_match});
-    passed = !sup_dom && sup_out == 0 && gr_dom == "outer.example" && gr_out == 1;
+    auto res = co_await s::run_tcp_route_with_reader(*program, cursor, input, sniffer, reader,
+        Clock::now() + 1s, false, s::UnknownRoutePolicy::pause);
+    passed = res.stop == s::RouteTcpStop::terminal && res.step && res.step->action.outbound == 1 &&
+             input.protocol == r::Protocol::tls && input.tls_ech.value_or(false) && input.sniffed_domain == "outer.example";
 }
 
 int main() {
@@ -224,7 +214,7 @@ int main() {
     if(!resolve_done || resolve_exception || !resolve_passed)return 10;
     auto ech_context=io::make_io_context(false);bool ech_passed=false,ech_done=false,ech_exception=false;
     c::run_async(ech_context.get_executor(),[&] {ech_done=true;},
-        [&](std::exception_ptr) noexcept {ech_done=true;ech_exception=true;})(ech_filter_route(ech_passed));
+        [&](std::exception_ptr) noexcept {ech_done=true;ech_exception=true;})(ech_outer_name_route(ech_passed));
     ech_context.run_for(2s);
     if(!ech_done || ech_exception || !ech_passed)return 11;
     std::cout << "TCP sniff deadline, cancellation, retained input and subsequent socket reads passed\n";

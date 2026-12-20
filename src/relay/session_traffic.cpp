@@ -36,11 +36,12 @@ namespace relay {
                 built->network_is_constrained = snap->network_is_constrained;
                 if (snap->wifi_ssid && !snap->wifi_ssid->empty()) built->wifi_ssid = *snap->wifi_ssid;
                 built->wifi_bssid = snap->wifi_bssid;
+                built->gateways = snap->gateway_macs;
                 auto addrs = snap->default_interface_addresses();
                 built->default_interface_addresses.reserve(addrs.size());
                 for (auto const& [bytes, size] : addrs) built->default_interface_addresses.push_back({bytes, size});
                 bool const has_any = built->network_type || built->network_is_expensive || built->network_is_constrained ||
-                    !built->wifi_ssid.empty() || built->wifi_bssid || !built->default_interface_addresses.empty();
+                    built->gateways[0] || built->gateways[1] || !built->wifi_ssid.empty() || built->wifi_bssid || !built->default_interface_addresses.empty();
                 auto result = has_any ? std::shared_ptr<NetworkMetadataSnapshot const>(std::move(built))
                                       : std::shared_ptr<NetworkMetadataSnapshot const>{};
                 if (monitor.version() == ver) cache = {mid, ver, result};

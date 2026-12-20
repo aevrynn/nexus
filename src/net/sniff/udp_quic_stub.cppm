@@ -10,7 +10,6 @@ export namespace sniff {
         QuicProbeStatus status = QuicProbeStatus::unknown;
         std::optional<std::string> domain;
         std::optional<std::string> client{};
-        bool ech_offered = false;
     };
     class QuicProbe {
         QuicProbe() = default;
@@ -26,6 +25,6 @@ export namespace sniff {
     // Returns null when this build has no QUIC sniffing. The caller bounds
     // probe count, lifetime and packet storage for each authenticated flow.
     [[nodiscard]] inline auto make_quic_probe(std::size_t = kDefaultSniffMaxCryptoBytes) -> std::unique_ptr<QuicProbe> { return {}; }
-    // A match requires a complete ClientHello; ech_offered flags outer ECH names for caller filtering.
+    // A match requires a complete ClientHello.
     [[nodiscard]] inline auto sniff_quic_datagram(std::span<std::uint8_t const>, std::size_t = kDefaultSniffMaxCryptoBytes) -> QuicProbeResult { return {}; }
 }

@@ -270,7 +270,7 @@ export namespace naive {
 
         enum class StartResult { connected, non_h2_tls, failed, timeout };
 
-        auto start(Clock::time_point deadline) -> capy::task<StartResult> {
+        auto start(Clock::time_point deadline, std::size_t stream_window = 0, std::size_t connection_window = 0) -> capy::task<StartResult> {
             if (Clock::now() >= deadline) co_return StartResult::timeout;
             if (starting_ || running_ || channel_ || canceled_ || !connector_) co_return StartResult::failed;
             starting_ = true;
@@ -281,15 +281,19 @@ export namespace naive {
                 guard.done = true;
                 co_return StartResult::non_h2_tls;
             }
-            co_return finish_adopt_connected(guard, deadline);
+            co_return finish_adopt_connected(guard, deadline, stream_window, connection_window);
         }
 
     private:
-        auto finish_adopt_connected(StartGuard& guard, Clock::time_point deadline) -> StartResult {
+        auto finish_adopt_connected(StartGuard& guard, Clock::time_point deadline,
+            std::size_t stream_window, std::size_t connection_window) -> StartResult {
             if (Clock::now() >= deadline) return StartResult::timeout;
             auto* app = connector_->application();
             if (!app) return StartResult::failed;
-            auto client = Client::create(make_h2_limits());
+            auto limits = make_h2_limits();
+            if (stream_window) limits.stream_window = stream_window;
+            if (connection_window) limits.connection_window = connection_window;
+            auto client = Client::create(limits);
             if (!client) return StartResult::failed;
             stream_.emplace(*app);
             channel_.emplace(*stream_, std::move(*client));

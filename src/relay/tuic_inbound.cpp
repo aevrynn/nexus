@@ -133,9 +133,8 @@ namespace relay {
             if (!credit) { if (drop_uninitialized()) break; continue; }
             auto auth = entry->sources.begin(item.dst);
             if (!auth) { if (drop_uninitialized()) break; continue; }
-            static constexpr std::uint8_t kEmpty = 0;
             auto [ec, sent] = co_await sock->send_to(
-                capy::const_buffer(item.payload.empty() ? &kEmpty : item.payload.data(), item.payload.size()),
+                capy::const_buffer(item.payload.data(), item.payload.size()),
                 udp_to_corosio(item.dst));
             bool const ok = !ec && sent == item.payload.size();
             (void)entry->sources.finish(*auth, ok);

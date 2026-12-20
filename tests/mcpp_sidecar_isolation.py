@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify profile-sidecar/embedded isolation, multi-platform mcpp-index, and portable sources."""
 
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -96,6 +97,7 @@ def check_index_descriptors() -> None:
     descriptors = sorted((ROOT / "3rdparty/mcpp-index/pkgs").glob("*/*.lua"))
     if not descriptors:
         raise SystemExit("no mcpp-index descriptors found")
+    available = {}
     for path in descriptors:
         subprocess.run(["mcpp", "xpkg", "parse", str(path), "--all-os"],
                        cwd=ROOT, check=True, capture_output=True, text=True)
@@ -103,6 +105,7 @@ def check_index_descriptors() -> None:
                               cwd=ROOT, check=True, capture_output=True, text=True)
         info = json.loads(proc.stdout)
         versions = info.get("data", {}).get("versions", {})
+        available[path.stem] = {v for platform in versions.values() for v in platform}
         if path.name in {"liburing.lua", "mimalloc.lua"}:
             required_platforms = ("linux",)
         elif path.name == "slint-cpp-sdk.lua":
@@ -114,6 +117,24 @@ def check_index_descriptors() -> None:
             if not versions.get(plat):
                 raise SystemExit(f"{path}: missing version entry for platform '{plat}'")
     print(f"mcpp-index descriptors ok ({len(descriptors)} packages validated)")
+
+    # A workspace refresh can retain obsolete patched variants alongside the new pin.
+    for lock in (ROOT / "mcpp.lock", ROOT / "desktop/mcpp.lock", *sorted((ROOT / "mcpp").glob("*/mcpp.lock"))):
+        packages = tomllib.loads(lock.read_text(encoding="utf-8"))["package"]
+        seen = set()
+        for key, package in packages.items():
+            name = key.partition("+p")[0]
+            if name in seen:
+                raise SystemExit(f"{lock}: duplicate dependency variants for {name}")
+            seen.add(name)
+            if package["version"] not in available.get(name, set()):
+                raise SystemExit(f"{lock}: {key} {package['version']} missing from mcpp-index")
+            for entry in package.get("patches", []):
+                filename, _, digest = entry.partition("#sha256:")
+                patch = lock.parent / filename
+                if not patch.is_file() or hashlib.sha256(patch.read_bytes()).hexdigest() != digest:
+                    raise SystemExit(f"{lock}: missing or stale patch for {key}: {filename}")
+    print("locked dependency versions and patch digests ok")
 
 
 def has_unguarded_linux_only(path: Path) -> str | None:
