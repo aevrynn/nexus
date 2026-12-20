@@ -1,16 +1,16 @@
--- Pinned Glaze KDL/BEVE fork commit (hiykhello/glaze-kdl). The archive checksum
+-- Pinned Glaze KDL/BEVE fork commit (aevrynn/glaze-kdl). The archive checksum
 -- pins the bytes independently of GitHub's branch state.
 package = {
     spec = "1",
     name = "glaze-kdl",
     description = "Pinned Glaze KDL and BEVE headers",
     licenses = { "MIT" },
-    repo = "https://github.com/hiykhello/glaze-kdl",
+    repo = "https://github.com/aevrynn/glaze-kdl",
     type = "package",
     xpm = {
         linux = {
             ["0.1.2"] = {
-                url = "https://github.com/hiykhello/glaze-kdl/archive/0cc1e93fa7720debdb657df530177d6b9b78ee89.tar.gz",
+                url = "https://github.com/aevrynn/glaze-kdl/archive/0cc1e93fa7720debdb657df530177d6b9b78ee89.tar.gz",
                 sha256 = "6052cb74b4223a7ab2a0a669f29ec63b69d4711fe83cc5132ca17be6dbfcb287",
             },
         },

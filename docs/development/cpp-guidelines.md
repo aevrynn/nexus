@@ -8,7 +8,7 @@
 
 项目代码优先使用标准库命名模块 `import std;`。宏、平台 API 和需要以头文件接入的第三方库仍位于 global module fragment，模块声明后再导入 `std`；不把头文件单元当作命名模块替代品。
 
-核心采用 **Clang（`llvm@23.1.6`，macOS/iOS 固定 `llvm@23.1.3`）+ 静态链接 `libc++` + C++26 Modules**（Linux 桌面端对齐预编译 Slint SDK 使用 `libstdc++`），不为兼容旧工具链退回过时写法。项目不启用 `-freflection` / `<meta>`；配置与规则集的元数据映射统一采用显式静态表分发与 `hiykhello/glaze-kdl` 标准路径（`GLZ_REFLECTION26 = 0`）。
+核心采用 **Clang（`llvm@23.1.6`，macOS/iOS 固定 `llvm@23.1.3`）+ 静态链接 `libc++` + C++26 Modules**（Linux 桌面端对齐预编译 Slint SDK 使用 `libstdc++`），不为兼容旧工具链退回过时写法。项目不启用 `-freflection` / `<meta>`；配置与规则集的元数据映射统一采用显式静态表分发与 `aevrynn/glaze-kdl` 标准路径（`GLZ_REFLECTION26 = 0`）。
 
 基础词汇与高性能容器收拢在独立叶子包中：
 - `containers`（`src/base/containers/`）：`containers::inplace_vector`、`RingQueue` / `SpscRingQueue` / `BoundedRing`（`containers.ring_queue`）、`FlatHashMap` / `FlatStringMap`、`FlatHashSet`、`FlatIdMap`（`containers.flat_id_map`）、`LruSlab`（`containers.lru_slab`）、`ClockTable` / `IntrusiveLruTable`（`containers.cache_index`）（访问器使用 C++23 显式对象参数 `this Self&` 与 `std::has_single_bit` 去重）

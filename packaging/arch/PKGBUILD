@@ -8,7 +8,7 @@ esac
 pkgver="${NEXUS_PKGVER:-0.1.0}"
 pkgrel="${NEXUS_PKGREL:-1}"
 arch=('x86_64' 'aarch64')
-url='https://github.com/hiykhello/nexus'
+url='https://github.com/aevrynn/nexus'
 license=('Apache-2.0')
 makedepends=('git' 'patch' 'pkgconf' 'binutils')
 options=('!debug' '!strip' '!lto')

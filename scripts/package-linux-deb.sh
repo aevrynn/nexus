@@ -75,7 +75,7 @@ write_copyright() {
     cat > "$dst" <<'EOF'
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: Nexus
-Source: https://github.com/hiykhello/nexus
+Source: https://github.com/aevrynn/nexus
 
 Files: *
 Copyright: Nexus Contributors
@@ -142,7 +142,7 @@ Priority: optional
 Architecture: ${DEB_ARCH}
 Installed-Size: ${INSTALLED_KB}
 Maintainer: Nexus Contributors <noreply@github.com>
-Homepage: https://github.com/hiykhello/nexus
+Homepage: https://github.com/aevrynn/nexus
 Recommends: ca-certificates
 Suggests: systemd
 Description: Nexus C++26 modular network proxy core
@@ -201,7 +201,7 @@ Priority: optional
 Architecture: ${DEB_ARCH}
 Installed-Size: ${INSTALLED_KB}
 Maintainer: Nexus Contributors <noreply@github.com>
-Homepage: https://github.com/hiykhello/nexus
+Homepage: https://github.com/aevrynn/nexus
 Depends: libc6 (>= 2.35), libstdc++6, libfontconfig1, libfreetype6, libxkbcommon0, libinput10, libudev1, libgbm1
 Recommends: ca-certificates, libgl1 | libegl1
 Description: Nexus Desktop GUI client with bundled private core

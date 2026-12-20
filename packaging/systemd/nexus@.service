@@ -1,6 +1,6 @@
 [Unit]
 Description=Nexus Network Proxy Service (instance %i)
-Documentation=https://github.com/hiykhello/nexus
+Documentation=https://github.com/aevrynn/nexus
 After=network-online.target nss-lookup.target
 Wants=network-online.target
 

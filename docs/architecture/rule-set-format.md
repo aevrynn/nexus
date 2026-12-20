@@ -18,7 +18,7 @@ BEVE 规则集文件由 16 字节固定头与紧随其后的单个 BEVE payload 
 
 - 顶层 BEVE 对象必须恰好包含 `schema_version`（u32，固定为 `2`）、`kind`（字符串 `"predicate"`）和 `rules`（规则节点数组）；任何缺失、重复或未知键均拒绝。
 - 每条规则节点支持 `type`、`value` 与递归子规则 `children`（表达 `and` / `or` / `not` 逻辑组合及全量谓词，包括域名、后缀、关键字、正则、IP/来源 IP CIDR、端口区间、网络、协议、入站、进程与用户身份等）。
-- 读写均通过固定提交的 `hiykhello/glaze-kdl`（来源见 `3rdparty/mcpp-index/pkgs/g/glaze-kdl.lua` 与 `mcpp.lock`）执行严格轮廓校验（`valid_beve_profile`），整文件输入/输出上限 256 MiB，并受最大规则数、单字符串长度（255B）与嵌套深度上限保护。
+- 读写均通过固定提交的 `aevrynn/glaze-kdl`（来源见 `3rdparty/mcpp-index/pkgs/g/glaze-kdl.lua` 与 `mcpp.lock`）执行严格轮廓校验（`valid_beve_profile`），整文件输入/输出上限 256 MiB，并受最大规则数、单字符串长度（255B）与嵌套深度上限保护。
 
 ## 2. 零拷贝映射格式（`NXMM`）
 
