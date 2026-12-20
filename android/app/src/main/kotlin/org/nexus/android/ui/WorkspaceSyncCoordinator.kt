@@ -82,8 +82,7 @@ class WorkspaceSyncCoordinator(
                 }.getOrElse { err ->
                     return@guardWorkspaceMutation coordinator.loadInitialState() to "解析失败: ${err.message ?: err.javaClass.simpleName}"
                 }
-                if (running) coordinator.reloadCurrentRunning()
-                coordinator.loadInitialState() to "已导入 ${res.importedIds.size} 项"
+                coordinator.finishChange(running, "已导入 ${res.importedIds.size} 项")
             } finally {
                 SecretFileIO.wipeAndDeleteFile(tmpWs)
                 SecretFileIO.wipeAndDeleteFile(tmpOut)
@@ -227,7 +226,8 @@ class WorkspaceSyncCoordinator(
                         )
                     }
                     if (running && imported.outbounds.isNotEmpty()) {
-                        coordinator.reloadCurrentRunning()
+                        val (applied, feedback) = coordinator.finishChange(true, "已下载")
+                        return Triple(applied, null, feedback)
                     }
                     return Triple(nextState, null, "已下载")
                 } finally {

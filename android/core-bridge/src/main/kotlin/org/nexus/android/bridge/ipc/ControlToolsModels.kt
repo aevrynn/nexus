@@ -276,69 +276,37 @@ object ControlToolsJsonParser {
     }.getOrNull()
 
     fun parseReloadReply(reply: ControlReply): ReloadResult {
-        val trimmed = reply.body.trim()
-        if (trimmed.startsWith("{")) {
-            return runCatching {
-                val root = JSONObject(trimmed)
-                val errObj = root.optJSONObject("error")
-                val errCode = errObj?.optString("code", "").orEmpty()
-                val rawState = root.optString("state", "")
-                val normalizedState = if (rawState == "restart-required") "restart_required" else rawState
-                val restartRequired = root.optBoolean("restart_required", false) ||
-                    normalizedState == "restart_required" ||
-                    errCode == "reload-unavailable"
-                val reasons = parseStringArray(root.optJSONArray("restart_reasons")).ifEmpty {
-                    if (errCode == "reload-unavailable") listOf("listeners") else emptyList()
-                }
-                val opId = root.optString("operation_id").toLongOrNull()
-                    ?: root.optLong("operation_id", 0L)
-                val detail = root.optString("detail", "")
-                    .ifBlank { errObj?.optString("message", "").orEmpty() }
-                ReloadResult(
-                    ok = reply.ok && !restartRequired,
-                    state = normalizedState.ifBlank {
-                        when {
-                            restartRequired -> "restart_required"
-                            reply.ok -> "succeeded"
-                            else -> "failed"
-                        }
-                    },
-                    operationId = opId,
-                    restartRequired = restartRequired,
-                    restartReasons = reasons,
-                    detail = detail,
-                    errorCode = errCode,
-                )
-            }.getOrElse {
-                ReloadResult(ok = reply.ok, state = if (reply.ok) "succeeded" else "failed", detail = trimmed)
-            }
+        val body = reply.body.trim()
+        val json = if (body.startsWith("{")) {
+            runCatching { JSONObject(body) }.getOrNull()
+                ?: return ReloadResult(false, state = "invalid", errorCode = "invalid-response")
+        } else null
+        // Unix operation replies put the outcome and restart reasons on separate lines.
+        val fields = if (json == null) parseWireKv(body.replace('\n', ' ')) else emptyMap()
+        val error = json?.optJSONObject("error")
+        val code = error?.optString("code").orEmpty().ifBlank {
+            if (!reply.ok && body == "reload-unavailable") body else ""
         }
-        val firstLine = trimmed.lineSequence().firstOrNull().orEmpty()
-        val kv = parseWireKv(firstLine)
-        val rawState = kv["state"].orEmpty()
-        val normalizedState = if (rawState == "restart-required") "restart_required" else rawState
-        val unavailable = !reply.ok && trimmed == "reload-unavailable"
-        val restartRequired = kv["restart-required"] == "1" || normalizedState == "restart_required" || unavailable
-        val reasons = kv["restart-reasons"]
-            ?.split(',')
-            ?.map { it.trim() }
-            ?.filter { it.isNotEmpty() }
-            .orEmpty()
-            .ifEmpty { if (unavailable) listOf("listeners") else emptyList() }
+        val raw = json?.optString("state") ?: fields["state"].orEmpty()
+        val restart = json?.optBoolean("restart_required") == true || fields["restart-required"] == "1" ||
+            raw == "restart-required" || raw == "restart_required" || code == "reload-unavailable"
+        val state = when {
+            restart -> "restart_required"
+            raw.isNotBlank() -> raw
+            !reply.ok -> "failed"
+            else -> "invalid"
+        }
+        val reasons = if (json != null) parseStringArray(json.optJSONArray("restart_reasons"))
+            else fields["restart-reasons"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }
         return ReloadResult(
-            ok = reply.ok && !restartRequired,
-            state = normalizedState.ifBlank {
-                when {
-                    restartRequired -> "restart_required"
-                    reply.ok -> "succeeded"
-                    else -> "failed"
-                }
-            },
-            operationId = kv["id"]?.toLongOrNull() ?: 0L,
-            restartRequired = restartRequired,
-            restartReasons = reasons,
-            detail = trimmed,
-            errorCode = if (unavailable) "reload-unavailable" else "",
+            ok = reply.ok && state == "succeeded",
+            state = state,
+            operationId = json?.optLong("operation_id", json.optLong("id", 0L)) ?: fields["id"]?.toLongOrNull() ?: 0L,
+            restartRequired = restart,
+            restartReasons = reasons.ifEmpty { if (code == "reload-unavailable") listOf("listeners") else emptyList() },
+            detail = if (json == null) fields["reason"] ?: body else json.optString("detail")
+                .ifBlank { json.optString("reason") }.ifBlank { error?.optString("message").orEmpty() },
+            errorCode = code,
         )
     }
 

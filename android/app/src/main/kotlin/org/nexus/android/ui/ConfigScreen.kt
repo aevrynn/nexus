@@ -153,7 +153,6 @@ fun ConfigScreen(
                 }
                 item(key = "storage", contentType = "storage") {
                     StorageSettingsCard(
-                        storage = workspaceState.storageInfo,
                         actions = workspaceActions,
                         onFeedback = onDiagnosticChange,
                     )
@@ -235,7 +234,6 @@ fun ConfigScreen(
             }
             item(key = "storage", contentType = "storage") {
                 StorageSettingsCard(
-                    storage = workspaceState.storageInfo,
                     actions = workspaceActions,
                     onFeedback = onDiagnosticChange,
                 )

@@ -70,13 +70,6 @@ data class SyncConflictUi(
     val message: String,
 )
 
-data class StorageInfoUi(
-    val dataPath: String = "",
-    val cachePath: String = "",
-    val logsPath: String = "",
-    val usage: StorageUsageBreakdown = StorageUsageBreakdown(0L, 0L, 0L),
-)
-
 /**
  * Unannotated container holding Workspace v2 `WorkspaceDocument` so Compose Strong Skipping
  * uses O(1) reference equality (`===`) instead of O(N) deep `.equals()`.
@@ -87,7 +80,6 @@ data class WorkspaceUiState(
     val outboundMode: String = "rule",
     val selectorTag: String = "proxy",
     val selectorMembers: List<String> = emptyList(),
-    val storageInfo: StorageInfoUi = StorageInfoUi(),
     val isRefreshingSub: Boolean = false,
     val isSyncing: Boolean = false,
     val syncConflict: SyncConflictUi? = null,
@@ -149,6 +141,7 @@ data class WorkspaceUiActions(
     val onExitRawConfig: suspend () -> String = { "" },
     // Settings -> Host / Storage / Sync / Share / Diagnostics
     val onUpdateHost: suspend (AndroidHostConfig) -> String = { "" },
+    val onStorageUsage: suspend () -> StorageUsageBreakdown? = { null },
     val onClearCache: suspend () -> String = { "" },
     val onRequestExportBackup: () -> Unit = {},
     val onRequestImportBackup: () -> Unit = {},

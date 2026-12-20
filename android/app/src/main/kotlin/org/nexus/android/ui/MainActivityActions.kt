@@ -106,6 +106,11 @@ internal fun buildMainWorkspaceActions(
     onUpdateHost = { host ->
         workspaceCoordinator.updateHost(host, running, onRestartNeeded).let { (n, m) -> applyWorkspace(n, null); m }
     },
+    onStorageUsage = {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            workspaceCoordinator.storagePaths?.computeUsage()
+        }
+    },
     onClearCache = {
         workspaceCoordinator.clearCache(running).let { (n, m) -> applyWorkspace(n, null); m }
     },

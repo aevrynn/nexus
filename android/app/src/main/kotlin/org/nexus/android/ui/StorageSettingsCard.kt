@@ -18,6 +18,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import org.nexus.android.bridge.model.StorageUsageBreakdown
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
@@ -39,7 +41,6 @@ import org.nexus.android.ui.theme.NexusTheme
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun StorageSettingsCard(
-    storage: StorageInfoUi,
     actions: WorkspaceUiActions,
     onFeedback: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -47,13 +48,18 @@ internal fun StorageSettingsCard(
     val scope = rememberCoroutineScope()
     val ext = NexusTheme.colors
     var clearing by remember { mutableStateOf(false) }
+    var usage by remember { mutableStateOf<StorageUsageBreakdown?>(null) }
+    LaunchedEffect(clearing) {
+        if (!clearing) usage = actions.onStorageUsage()
+    }
+    fun size(bytes: Long?) = bytes?.let { formatTrafficBytes(it) } ?: "—"
 
     OpticalCard(cornerRadius = 16.dp, modifier = modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(nxT("存储与备份", "Storage & Backup"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 StatusPill(
-                    text = formatTrafficBytes(storage.usage.totalBytes),
+                    text = size(usage?.totalBytes),
                     containerColor = ext.wellSurface,
                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     mono = true,
@@ -67,11 +73,11 @@ internal fun StorageSettingsCard(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StorageUsageRow(nxT("数据", "Data"), formatTrafficBytes(storage.usage.dataBytes))
+                    StorageUsageRow(nxT("数据", "Data"), size(usage?.dataBytes))
                     HorizontalDivider(color = ext.hairline)
-                    StorageUsageRow(nxT("缓存", "Cache"), formatTrafficBytes(storage.usage.cacheBytes))
+                    StorageUsageRow(nxT("缓存", "Cache"), size(usage?.cacheBytes))
                     HorizontalDivider(color = ext.hairline)
-                    StorageUsageRow(nxT("日志", "Logs"), formatTrafficBytes(storage.usage.logsBytes))
+                    StorageUsageRow(nxT("日志", "Logs"), size(usage?.logsBytes))
                 }
             }
 

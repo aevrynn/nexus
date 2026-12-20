@@ -99,15 +99,16 @@ class NexusControlClient(
         )
 
     suspend fun status(): ControlReply = sendUnix("status")
-    suspend fun reload(): ControlReply =
-        if (resolvedBaseUrl() != null) {
-            val httpReply = sendHttp("POST", "/v1/reload", "{}")
-            if (httpReply.statusCode != 0) httpReply else sendUnix("reload")
-        } else {
-            sendUnix("reload")
+    suspend fun reloadDetailed(): ReloadResult {
+        val http = resolvedBaseUrl() != null
+        // A lost HTTP reply can still mean the reload was queued. Never submit it twice.
+        val reply = if (http) sendHttp("POST", "/v1/reload", "{}") else sendUnix("reload")
+        if (reply.statusCode == 0) return ReloadResult(false, "pending")
+        return awaitReload(ControlToolsJsonParser.parseReloadReply(reply)) { id ->
+            val operation = if (http) sendHttp("GET", "/v1/operations/$id") else sendUnix("operation", id.toString())
+            ControlToolsJsonParser.parseReloadReply(operation)
         }
-
-    suspend fun reloadDetailed(): ReloadResult = ControlToolsJsonParser.parseReloadReply(reload())
+    }
 
     suspend fun selectOutbound(group: String, member: String): ControlReply =
         if (resolvedBaseUrl() != null) {
@@ -459,4 +460,21 @@ class NexusControlClient(
             return MetricsSummary(gen, active, up, down)
         }
     }
+}
+
+
+// Only the read is retried. A missing or unrelated operation cannot confirm a write.
+internal suspend fun awaitReload(initial: ReloadResult, read: suspend (Long) -> ReloadResult): ReloadResult {
+    if (initial.state != "pending" || initial.operationId <= 0L || initial.restartRequired) return initial
+    return kotlinx.coroutines.withTimeoutOrNull(3_000L) {
+        var backoff = 50L
+        while (true) {
+            val outcome = read(initial.operationId)
+            if (outcome.operationId != initial.operationId) break
+            if (outcome.state != "pending") return@withTimeoutOrNull outcome
+            kotlinx.coroutines.delay(backoff)
+            backoff = (backoff * 2).coerceAtMost(400L)
+        }
+        initial
+    } ?: initial
 }

@@ -55,6 +55,7 @@ class WorkspaceCoordinator(
     val telemetryStore = TelemetryStore(db)
     val composer = WorkspaceComposer(supervisor)
     private val hostMutex = Mutex()
+    private val selectionMutex = Mutex()
     internal val workspaceMutex = Mutex()
     internal val composeMutex = Mutex()
 
@@ -89,30 +90,18 @@ class WorkspaceCoordinator(
         return res
     }
 
-    internal suspend fun reloadCurrentRunning(): ReloadResult? {
-        val compose = composeForLaunch()
-        return if (compose.ok) performReload() else null
-    }
-
     suspend fun loadInitialState(): WorkspaceUiState = withContext(Dispatchers.IO) {
         runStorageGuarded(onBlocked = { blockedState() }) {
             val doc = workspaceStore.loadOrInit()
             val host = hostMutex.withLock { hostStore.load(socketPaths) }
             val telemetry = telemetryStore.load()
             storageBlockReason = ""
-            val storageInfo = StorageInfoUi(
-                dataPath = (storagePaths?.dataDir ?: dataDir).absolutePath,
-                cachePath = (storagePaths?.cacheDir ?: socketPaths.cacheDir).absolutePath,
-                logsPath = (storagePaths?.logsDir ?: socketPaths.logsDir).absolutePath,
-                usage = storagePaths?.computeUsage() ?: org.nexus.android.bridge.model.StorageUsageBreakdown(0L, 0L, 0L),
-            )
             WorkspaceUiState(
                 document = doc,
                 host = host,
                 outboundMode = telemetry.outboundMode,
                 selectorTag = lastCompose.selectorTag,
                 selectorMembers = lastCompose.selectorMembers,
-                storageInfo = storageInfo,
                 runtimeHealth = RuntimeHealthUi(
                     restartRequired = lastReloadRestartRequired,
                     restartReasons = lastReloadRestartReasons,
@@ -177,33 +166,34 @@ class WorkspaceCoordinator(
         groupId: String,
         targetId: String,
         running: Boolean,
-        onRestartNeeded: () -> Unit = {},
+        onRestartNeeded: (() -> Unit)? = null,
     ): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
-        val doc = withContext(Dispatchers.IO) { workspaceStore.loadOrInit() }
-        val group = doc.groups.firstOrNull { it.id == groupId || it.tag == groupId }
-            ?: doc.canonicalProxyGroup()
-        val resolvedTargetId = WorkspaceComposer.resolveIdFromTag(targetId, doc)
-        val targetTag = WorkspaceComposer.resolveImmutableTag(resolvedTargetId, doc)
-            .ifBlank { targetId }
-        val targetLabel = doc.resolveTargetName(resolvedTargetId)
+        selectionMutex.withLock {
+            val doc = withWorkspaceLock { workspaceStore.loadOrInit() }
+            val group = doc.groups.firstOrNull { it.id == groupId || it.tag == groupId }
+                ?: return@guardWorkspaceMutation loadInitialState() to "未找到策略组"
+            val targetIdResolved = WorkspaceComposer.resolveIdFromTag(targetId, doc)
+            val targetTag = WorkspaceComposer.resolveImmutableTag(targetIdResolved, doc).ifBlank { targetId }
+            val label = doc.resolveTargetName(targetIdResolved)
+            val live = running && targetTag.isNotBlank()
+            val selected = live && controlClient.selectOutbound(group.tag, targetTag).ok
+            withWorkspaceLock { workspaceStore.updateGroupSelectedTarget(group.id, targetIdResolved) }
+            if (!live) return@guardWorkspaceMutation loadInitialState() to "已选中 · $label"
+            if (selected) return@guardWorkspaceMutation loadInitialState() to "已切换 · $label"
 
-        withContext(Dispatchers.IO) {
-            workspaceStore.updateGroupSelectedTarget(group.id, resolvedTargetId)
-        }
-        if (running && targetTag.isNotBlank()) {
-            val reply = controlClient.selectOutbound(group.tag, targetTag)
-            if (reply.ok) {
-                return@guardWorkspaceMutation loadInitialState() to "已切换 · $targetLabel"
+            val reload = reloadCurrentRunning()
+            if (!reload.ok && !reload.restartRequired && reload.state != "pending") {
+                withWorkspaceLock {
+                    val current = workspaceStore.loadOrInit().groups.firstOrNull { it.id == group.id }
+                    if (current?.selectedTarget == targetIdResolved) {
+                        workspaceStore.updateGroupSelectedTarget(group.id, group.selectedTarget)
+                    }
+                }
+                return@guardWorkspaceMutation loadInitialState() to "切换失败 · $label"
             }
-            val compose = composeForLaunch()
-            if (compose.ok) {
-                val reload = performReload()
-                if (!reload.ok) onRestartNeeded()
-                return@guardWorkspaceMutation loadInitialState() to "已切换 · $targetLabel"
-            }
-            return@guardWorkspaceMutation loadInitialState() to "切换失败: ${compose.errors.firstOrNull() ?: "校验未通过"}"
+            val feedback = reload.feedback("已切换 · $label", onRestartNeeded)
+            loadInitialState() to feedback
         }
-        loadInitialState() to "已选中 · $targetLabel"
     }
 
     suspend fun persistLiveGroupSelection(groupTag: String, memberTag: String): WorkspaceUiState = guardWorkspaceState {
@@ -243,9 +233,8 @@ class WorkspaceCoordinator(
                 last to added.size
             }
         }
-        if (running) reloadCurrentRunning()
         val msg = if (addedCount > 1) "已导入 $addedCount 个出站" else "已导入 · ${lastItem.displayName}"
-        loadInitialState() to msg
+        finishChange(running, msg)
     }
 
     suspend fun saveOutbound(
@@ -288,8 +277,7 @@ class WorkspaceCoordinator(
                 resolved
             }
         } ?: return@guardWorkspaceSave WorkspaceSaveResult(loadInitialState(), "前置出站存在环路", saved = false)
-        if (running) reloadCurrentRunning()
-        WorkspaceSaveResult(loadInitialState(), "已保存 · ${savedItem.displayName}", saved = true)
+        finishSave(running, "已保存 · ${savedItem.displayName}")
     }
 
     suspend fun deleteOutbound(outboundId: String, running: Boolean): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
@@ -309,8 +297,7 @@ class WorkspaceCoordinator(
                 workspaceStore.save(doc.copy(outbounds = nextOutbounds, groups = nextGroups))
             }
         }
-        if (running) reloadCurrentRunning()
-        loadInitialState() to "已删除出站"
+        finishChange(running, "已删除出站")
     }
 
     suspend fun toggleOutboundPin(outboundId: String): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
@@ -401,8 +388,7 @@ class WorkspaceCoordinator(
                 }
             }.getOrElse { err -> false to "订阅更新失败: ${err.message}" }
         }
-        if (running && changed) reloadCurrentRunning()
-        loadInitialState() to msg
+        finishChange(running && changed, msg)
     }
 
     suspend fun mutateHost(
@@ -423,19 +409,10 @@ class WorkspaceCoordinator(
         if (!running) return@guardWorkspaceMutation loadInitialState() to (notice ?: "设置已保存")
         when (action) {
             HostRuntimeAction.NONE -> loadInitialState() to (notice ?: "已生效")
-            HostRuntimeAction.RELOAD_CORE -> {
-                val compose = composeForLaunch()
-                val reload = if (compose.ok) performReload() else null
-                if (reload?.ok == true) {
-                    loadInitialState() to (notice ?: "已重载")
-                } else {
-                    onRestartNeeded?.invoke()
-                    loadInitialState() to (notice ?: "正在重连")
-                }
-            }
+            HostRuntimeAction.RELOAD_CORE -> finishChange(true, notice ?: "已重载", onRestartNeeded)
             HostRuntimeAction.RESTART_VPN -> {
-                onRestartNeeded?.invoke()
-                loadInitialState() to (notice ?: "正在重连")
+                val status = restartMessage(onRestartNeeded)
+                loadInitialState() to listOfNotNull(notice, status).joinToString(" · ")
             }
         }
     }

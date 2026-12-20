@@ -78,9 +78,8 @@ internal suspend fun WorkspaceCoordinator.importOvpnConfigInternal(
             committedOutboundsRef.set(added)
             last to added.size
         }
-        if (running) reloadCurrentRunning()
         val msg = if (addedCount > 1) "已导入 $addedCount 个 OpenVPN 端点" else "已导入 OpenVPN · ${lastItem.displayName}"
-        loadInitialState() to msg
+        finishChange(running, msg)
     } catch (err: IOException) {
         val reason = err.message?.take(120)?.ifBlank { "存储访问失败" } ?: "存储访问失败"
         loadInitialState() to ".ovpn 导入失败: $reason"
