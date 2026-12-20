@@ -381,7 +381,7 @@ class MainActivity : ComponentActivity() {
                     },
                     onFetchConnections = {
                         val reply = controlClient.fetchConnectionsJson()
-                        if (reply.ok) OutboundJsonParser.parseConnections(reply.body) else emptyList()
+                        if (reply.ok) OutboundJsonParser.parseConnections(reply.body) else null
                     },
                     onInspectConnection = { id ->
                         val reply = controlClient.fetchConnectionDetailJson(id)

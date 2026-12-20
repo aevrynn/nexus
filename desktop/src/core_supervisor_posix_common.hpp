@@ -62,62 +62,11 @@ namespace desktop::sup_posix {
         std::string_view ok_fallback,
         std::string_view fail_fallback) -> ValidationResult {
         if (args.empty()) return {false, std::string(fail_fallback)};
-        int pipefd[2]{-1, -1};
-        if (::pipe(pipefd) != 0) return {false, "pipe failed"};
-        (void)::fcntl(pipefd[0], F_SETFD, FD_CLOEXEC);
-        (void)::fcntl(pipefd[1], F_SETFD, FD_CLOEXEC);
-
-        std::vector<char*> argv;
-        argv.reserve(args.size() + 1);
-        for (auto const& a : args) argv.push_back(const_cast<char*>(a.c_str()));
-        argv.push_back(nullptr);
-        int devnull = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
-
-        pid_t child = ::fork();
-        if (child < 0) {
-            if (devnull >= 0) ::close(devnull);
-            ::close(pipefd[0]);
-            ::close(pipefd[1]);
-            return {false, "fork failed"};
-        }
-        if (child == 0) {
-            ::close(pipefd[0]);
-            if (devnull >= 0) {
-                if (devnull == STDIN_FILENO) (void)::fcntl(devnull, F_SETFD, 0);
-                else (void)::dup2(devnull, STDIN_FILENO);
-            }
-            if (pipefd[1] == STDOUT_FILENO || pipefd[1] == STDERR_FILENO) (void)::fcntl(pipefd[1], F_SETFD, 0);
-            (void)::dup2(pipefd[1], STDOUT_FILENO);
-            (void)::dup2(pipefd[1], STDERR_FILENO);
-            ::execv(args[0].c_str(), argv.data());
-            ::_exit(127);
-        }
-        if (devnull >= 0) ::close(devnull);
-        ::close(pipefd[1]);
-        std::string output;
-        char buf[512];
-        bool timed_out = false;
-        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        for (;;) {
-            auto now = std::chrono::steady_clock::now();
-            if (now >= deadline) { timed_out = true; break; }
-            int rem_ms = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
-            pollfd pfd{pipefd[0], POLLIN, 0};
-            int pr = ::poll(&pfd, 1, std::max(1, rem_ms));
-            if (pr < 0) { if (errno == EINTR) continue; break; }
-            if (pr == 0) { timed_out = true; break; }
-            auto n = ::read(pipefd[0], buf, sizeof(buf));
-            if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) break;
-            if (output.size() < 4096) output.append(buf, static_cast<std::size_t>(n));
-        }
-        ::close(pipefd[0]);
-        if (timed_out) ::kill(child, SIGKILL);
-        int status = 0;
-        while (::waitpid(child, &status, 0) < 0 && errno == EINTR) {}
-        if (timed_out) return {false, "core check timed out"};
+        auto result = posix::capture(args, 4096, std::chrono::seconds(5), "core check timed out", true);
+        if (!result.launched) return {false, std::move(result.output)};
+        auto& output = result.output;
         while (!output.empty() && (output.back() == '\n' || output.back() == '\r')) output.pop_back();
-        bool ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+        bool ok = result.exit_code == 0;
         return {ok, output.empty() ? std::string(ok ? ok_fallback : fail_fallback) : std::move(output)};
     }
 
@@ -167,14 +116,9 @@ namespace desktop::sup_posix {
         if (devnull >= 0) ::close(devnull);
 
         int status = 0;
-        pid_t res = 0;
-        for (int i = 0; i < 8; ++i) {
-            res = ::waitpid(child, &status, WNOHANG);
-            if (res != 0) break;
-            std::this_thread::sleep_for(std::chrono::milliseconds(25));
-        }
+        auto res = posix::ChildExitWaiter(child).wait_for(status, std::chrono::milliseconds(200));
         if (res == child) { out.error = format_posix_exit_error(log_path, status); return out; }
-        if (res < 0 && errno != EINTR) { out.error = std::string("waitpid failed: ") + std::strerror(errno); return out; }
+        if (res < 0) { out.error = std::string("waitpid failed: ") + std::strerror(errno); return out; }
         out.ok = true;
         out.handle.pid = static_cast<std::int64_t>(child);
         out.handle.signal_pid = -1;
@@ -186,8 +130,8 @@ namespace desktop::sup_posix {
         pid_t const wait_pid = static_cast<pid_t>(h.pid);
         pid_t const sig_pid = static_cast<pid_t>(h.signal_pid > 0 ? h.signal_pid : h.pid);
         int status = 0;
-        pid_t early = ::waitpid(wait_pid, &status, WNOHANG);
-        if (early == wait_pid || (early < 0 && errno == ECHILD)) return;
+        posix::ChildExitWaiter waiter(wait_pid);
+        if (waiter.wait_until(status, posix::Clock::now()) != 0) return;
 
         bool const is_grandchild = (sig_pid > 0 && sig_pid != wait_pid);
         auto can_signal = [&]() -> bool {
@@ -195,21 +139,13 @@ namespace desktop::sup_posix {
         };
 
         if (can_signal()) (void)::kill(sig_pid, SIGTERM);
-        for (int i = 0; i < 30; ++i) {
-            pid_t res = ::waitpid(wait_pid, &status, WNOHANG);
-            if (res == wait_pid || (res < 0 && errno == ECHILD)) return;
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        }
+        if (waiter.wait_for(status, std::chrono::milliseconds(1500)) != 0) return;
 
         if (can_signal()) (void)::kill(sig_pid, SIGKILL);
-        if (!is_grandchild) {
-            while (::waitpid(wait_pid, &status, 0) < 0 && errno == EINTR) {}
+        if (is_grandchild) {
+            (void)waiter.wait_for(status, std::chrono::seconds(2));
         } else {
-            for (int i = 0; i < 40; ++i) {
-                pid_t res = ::waitpid(wait_pid, &status, WNOHANG);
-                if (res == wait_pid || (res < 0 && errno == ECHILD)) return;
-                std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            }
+            while (::waitpid(wait_pid, &status, 0) < 0 && errno == EINTR) {}
         }
     }
 }

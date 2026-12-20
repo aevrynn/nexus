@@ -35,6 +35,9 @@ extension NexusAppModel {
     }
 
     func toggleRunning() async {
+        guard !isChangingConnection else { return }
+        isChangingConnection = true
+        defer { isChangingConnection = false }
         await setServiceRunning(!isRunning)
     }
 

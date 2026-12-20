@@ -3,10 +3,6 @@ import Foundation
 import SwiftUI
 import NexusCoreBridge
 
-/// Full-width Hero Control Card (`16pt` border-first continuous card):
-/// left circular `power` toggle anchor, focal status/node/subtitle middle stack,
-/// right 3-row monospaced-digit telemetry (`延迟 / 监听 / 时长`), and embedded
-/// concentric `路由模式` segmented bar (`12pt` well -> `9pt` active pill).
 public struct CurrentOutboundCard: View {
     public let activeProfileName: String
     public let activeRttMs: Int64?
@@ -22,6 +18,8 @@ public struct CurrentOutboundCard: View {
     public let components: RuntimeComponentsSnapshot
     public let hasError: Bool
     public let compact: Bool
+    public let changingConnection: Bool
+    public let probing: Bool
     public let onToggleRunning: (() -> Void)?
     public let onSelectMode: ((String) -> Void)?
     public let onSelectRoutingScheme: ((String) -> Void)?
@@ -50,6 +48,8 @@ public struct CurrentOutboundCard: View {
         components: RuntimeComponentsSnapshot = RuntimeComponentsSnapshot(),
         hasError: Bool = false,
         compact: Bool = false,
+        changingConnection: Bool = false,
+        probing: Bool = false,
         onToggleRunning: (() -> Void)? = nil,
         onSelectMode: ((String) -> Void)? = nil,
         onSelectRoutingScheme: ((String) -> Void)? = nil,
@@ -70,6 +70,8 @@ public struct CurrentOutboundCard: View {
         self.components = components
         self.hasError = hasError
         self.compact = compact
+        self.changingConnection = changingConnection
+        self.probing = probing
         self.onToggleRunning = onToggleRunning
         self.onSelectMode = onSelectMode
         self.onSelectRoutingScheme = onSelectRoutingScheme
@@ -110,44 +112,21 @@ public struct CurrentOutboundCard: View {
     }
 
     private var statusLabel: String {
+        if changingConnection { return nxL("切换中…", "Switching…", isEnglish: isEn) }
         if hasError { return nxL("连接异常", "Error", isEnglish: isEn) }
         if isDegraded { return nxL("部分异常", "Degraded", isEnglish: isEn) }
         if isRunning { return nxL("已连接", "Connected", isEnglish: isEn) }
         return nxL("已停止", "Stopped", isEnglish: isEn)
     }
 
-    private var heroButtonDiameter: CGFloat {
-        compact ? 56 : 64
-    }
-
     public var body: some View {
         let shape = RoundedRectangle(cornerRadius: NexusCornerRadius.bento, style: .continuous)
         let increased = contrast == .increased
-        let stackVertically = dynamicTypeSize.isAccessibilitySize
-        let showRightMeta = !compact && !stackVertically
 
         VStack(alignment: .leading, spacing: compact ? 14 : 18) {
-            // Top Row: Power Anchor + Focal Node + Right Telemetry
-            if stackVertically {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(alignment: .center, spacing: 14) {
-                        circularPowerButton
-                        focalMiddleBlock(maxLines: 2, showInlineRtt: true)
-                    }
-                }
-            } else {
-                HStack(alignment: .center, spacing: compact ? 14 : 20) {
-                    circularPowerButton
-                    focalMiddleBlock(maxLines: 1, showInlineRtt: !showRightMeta)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if showRightMeta {
-                        rightTelemetryColumn
-                            .frame(minWidth: 184, alignment: .trailing)
-                    }
-                }
-            }
-
-            // Embedded Concentric Routing Mode Selector
+            focalMiddleBlock(maxLines: dynamicTypeSize.isAccessibilitySize ? 3 : 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            connectionAction
             if let onSelectMode {
                 VStack(alignment: .leading, spacing: 7) {
                     Text(nxL("路由模式", "Routing Mode", isEnglish: isEn))
@@ -159,7 +138,7 @@ public struct CurrentOutboundCard: View {
                         compact: compact,
                         onSelect: onSelectMode
                     )
-                    .frame(maxWidth: compact ? .infinity : 340, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                     if routingSchemes.count > 1, let onSelectRoutingScheme {
                         ScrollView(.horizontal) {
@@ -184,7 +163,11 @@ public struct CurrentOutboundCard: View {
                         .scrollIndicators(.hidden)
                     }
                 }
+                .disabled(changingConnection)
             }
+            Divider()
+            telemetry
+
         }
         .padding(compact ? 16 : 22)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -204,28 +187,27 @@ public struct CurrentOutboundCard: View {
     }
 
     @ViewBuilder
-    private var circularPowerButton: some View {
+    private var connectionAction: some View {
         if let onToggleRunning {
+            let title = isRunning ? nxL("断开连接", "Disconnect", isEnglish: isEn)
+                : hasError ? nxL("重试连接", "Retry connection", isEnglish: isEn)
+                : nxL("连接", "Connect", isEnglish: isEn)
             Button(action: onToggleRunning) {
-                Image(systemName: hasError ? "arrow.clockwise" : "power")
-                    .font(.system(size: compact ? 22 : 25, weight: .semibold))
-                    .frame(width: heroButtonDiameter, height: heroButtonDiameter)
+                Label(changingConnection ? statusLabel : title,
+                      systemImage: changingConnection ? "hourglass" : hasError && !isRunning ? "arrow.clockwise" : "power")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, minHeight: 32)
             }
-            .buttonStyle(
-                HeroPowerButtonStyle(
-                    isRunning: isRunning,
-                    hasError: hasError,
-                    diameter: heroButtonDiameter
-                )
-            )
-            .accessibilityLabel(hasError ? "重试连接" : (isRunning ? "断开连接" : "启动连接"))
+            .disabled(changingConnection)
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
             #if os(iOS)
             .sensoryFeedback(.impact(weight: .medium), trigger: isRunning)
             #endif
         }
     }
 
-    private func focalMiddleBlock(maxLines: Int, showInlineRtt: Bool) -> some View {
+    private func focalMiddleBlock(maxLines: Int) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 7) {
                 Circle()
@@ -236,26 +218,6 @@ public struct CurrentOutboundCard: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(hasError || isDegraded ? statusTint : theme.secondaryInk)
                     .lineLimit(1)
-
-                if showInlineRtt && isRunning && !isDirectActive {
-                    let rttText = (activeRttMs ?? -1) >= 0 ? "\(activeRttMs ?? 0) ms" : "--"
-                    let rttInk = (activeRttMs ?? -1) >= 0 ? theme.rttColor(latencyMs: activeRttMs, state: "up") : theme.secondaryInk
-                    if let onProbeActive {
-                        Button(action: onProbeActive) {
-                            Text(rttText)
-                                .font(.caption.weight(.bold).monospacedDigit())
-                                .foregroundStyle(rttInk)
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 2)
-                        }
-                        .buttonStyle(NexusSurfaceButtonStyle(cornerRadius: 6))
-                        .accessibilityHint(nxL("轻点测速当前节点", "Tap to probe active exit", isEnglish: isEn))
-                    } else if let rtt = activeRttMs, rtt >= 0 {
-                        Text("\(rtt) ms")
-                            .font(.caption.weight(.bold).monospacedDigit())
-                            .foregroundStyle(theme.rttColor(latencyMs: rtt, state: "up"))
-                    }
-                }
             }
 
             let titleLabel = Text(focalTitle)
@@ -267,7 +229,13 @@ public struct CurrentOutboundCard: View {
 
             if let onOpenProxies, !isDirectActive {
                 Button(action: onOpenProxies) {
-                    titleLabel.contentShape(Rectangle())
+                    HStack {
+                        titleLabel
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.forward").font(.caption).accessibilityHidden(true)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: compact ? 44 : 32, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(NexusSurfaceButtonStyle(cornerRadius: 6))
                 .accessibilityHint(nxL("轻点查看或切换节点", "Tap to switch proxy node", isEnglish: isEn))
@@ -284,18 +252,21 @@ public struct CurrentOutboundCard: View {
         }
     }
 
-    private var rightTelemetryColumn: some View {
+    private var telemetry: some View {
         VStack(spacing: 2) {
-            let canProbe = isRunning && !isDirectActive && onProbeActive != nil
+            let canProbe = isRunning && !isDirectActive && !changingConnection && onProbeActive != nil
+            let testing = canProbe && probing
+            let measured = isRunning && !isDirectActive && (activeRttMs ?? 0) > 0
+            let latency = measured ? "\(activeRttMs ?? 0) ms" : canProbe ? nxL("测试延迟", "Test latency", isEnglish: isEn) : "—"
             metaRow(
                 label: nxL("延迟", "RTT", isEnglish: isEn),
-                value: (isRunning && !isDirectActive && (activeRttMs ?? -1) >= 0) ? "\(activeRttMs ?? 0) ms" : "--",
-                valueColor: (isRunning && !isDirectActive && (activeRttMs ?? -1) >= 0)
+                value: testing ? nxL("测速中…", "Testing…", isEnglish: isEn) : latency,
+                valueColor: measured && !testing
                     ? theme.rttColor(latencyMs: activeRttMs, state: "up")
                     : theme.secondaryInk,
                 accessibilityHint: canProbe ? nxL("轻点测速当前节点", "Tap to probe active exit", isEnglish: isEn) : nil,
                 tooltip: canProbe ? nxL("点击测速当前节点", "Probe active exit", isEnglish: isEn) : nil,
-                action: (isRunning && !isDirectActive) ? onProbeActive : nil
+                action: canProbe && !testing ? onProbeActive : nil
             )
             if let listen = listenSummary, !listen.isEmpty {
                 metaRow(
@@ -342,10 +313,18 @@ public struct CurrentOutboundCard: View {
             Text(value)
                 .font(.caption.weight(.bold).monospacedDigit())
                 .foregroundStyle(valueColor)
-                .lineLimit(1)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
+                .multilineTextAlignment(.trailing)
+            if action != nil {
+                Image(systemName: "chevron.forward").font(.caption2).foregroundStyle(theme.secondaryInk)
+                    .accessibilityHidden(true)
+            }
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
+        #if os(iOS)
+        .frame(minHeight: action == nil ? 28 : 44)
+        #endif
         .contentShape(shape)
 
         if let action {
@@ -366,6 +345,7 @@ private struct EmbeddedModeSelector: View {
 
     @Environment(\.nexusTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.nexusIsEnglish) private var isEn
 
     private var modes: [(id: String, title: String)] {
@@ -378,12 +358,14 @@ private struct EmbeddedModeSelector: View {
 
     var body: some View {
         let wellShape = RoundedRectangle(cornerRadius: NexusCornerRadius.tile, style: .continuous)
-        HStack(spacing: 3) {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 3)) : AnyLayout(HStackLayout(spacing: 3))
+        layout {
             ForEach(modes, id: \.id) { item in
                 let active = activeMode == item.id
                 let pillShape = RoundedRectangle(cornerRadius: NexusCornerRadius.control, style: .continuous)
                 Button {
-                    onSelect(item.id)
+                    if !active { onSelect(item.id) }
                 } label: {
                     Text(item.title)
                         .font(.subheadline.weight(active ? .bold : .medium))
@@ -408,85 +390,6 @@ private struct EmbeddedModeSelector: View {
         #if os(iOS)
         .sensoryFeedback(.selection, trigger: activeMode)
         #endif
-    }
-}
-
-private struct HeroPowerButtonStyle: ButtonStyle {
-    let isRunning: Bool
-    let hasError: Bool
-    let diameter: CGFloat
-
-    func makeBody(configuration: Configuration) -> some View {
-        HeroPowerButtonBody(
-            configuration: configuration,
-            isRunning: isRunning,
-            hasError: hasError,
-            diameter: diameter
-        )
-    }
-}
-
-private struct HeroPowerButtonBody: View {
-    let configuration: ButtonStyleConfiguration
-    let isRunning: Bool
-    let hasError: Bool
-    let diameter: CGFloat
-
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.nexusTheme) private var theme
-    #if os(macOS)
-    @State private var isHovered = false
-    #endif
-
-    private var fillColor: Color {
-        if hasError { return theme.dangerFill }
-        if isRunning { return theme.accentFill }
-        #if os(macOS)
-        return isHovered ? theme.insetSurface : theme.wellSurface
-        #else
-        return theme.wellSurface
-        #endif
-    }
-
-    private var inkColor: Color {
-        if hasError { return Color.white }
-        if isRunning { return theme.accentFillInk }
-        return theme.secondaryInk
-    }
-
-    private var scaleFactor: CGFloat {
-        if reduceMotion { return 1.0 }
-        if configuration.isPressed { return 0.94 }
-        #if os(macOS)
-        if isHovered { return 1.025 }
-        #endif
-        return 1.0
-    }
-
-    var body: some View {
-        let increased = contrast == .increased
-        configuration.label
-            .foregroundStyle(inkColor)
-            .frame(width: diameter, height: diameter)
-            .background(fillColor, in: Circle())
-            .overlay(
-                Circle().strokeBorder(
-                    (!isRunning && !hasError)
-                        ? (increased ? theme.strongBorder : theme.hairlineBorder)
-                        : Color.clear,
-                    lineWidth: increased ? 1.5 : 1.25
-                )
-            )
-            .contentShape(Circle())
-            #if os(macOS)
-            .onHover { isHovered = $0 }
-            #endif
-            .scaleEffect(scaleFactor)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: configuration.isPressed)
-            #if os(macOS)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: isHovered)
-            #endif
     }
 }
 #endif

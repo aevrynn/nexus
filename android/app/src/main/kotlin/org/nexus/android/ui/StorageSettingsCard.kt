@@ -18,10 +18,13 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -43,7 +46,7 @@ internal fun StorageSettingsCard(
 ) {
     val scope = rememberCoroutineScope()
     val ext = NexusTheme.colors
-    val largeFont = LocalDensity.current.fontScale >= 1.5f
+    var clearing by remember { mutableStateOf(false) }
 
     OpticalCard(cornerRadius = 16.dp, modifier = modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -72,52 +75,35 @@ internal fun StorageSettingsCard(
                 }
             }
 
-            if (largeFont) {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = { scope.launch { onFeedback(actions.onClearCache()) } },
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text(nxT("清理缓存", "Clear Cache"), maxLines = 1) }
-                    FilledTonalButton(
-                        onClick = actions.onRequestExportBackup,
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text(nxT("导出备份", "Export"), maxLines = 1) }
-                    OutlinedButton(
-                        onClick = actions.onRequestImportBackup,
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text(nxT("导入备份", "Import"), maxLines = 1) }
-                }
-            } else {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { scope.launch { onFeedback(actions.onClearCache()) } },
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp),
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    ) { Text(nxT("清理缓存", "Clear Cache"), maxLines = 1) }
-                    FilledTonalButton(
-                        onClick = actions.onRequestExportBackup,
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp),
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    ) { Text(nxT("导出备份", "Export"), maxLines = 1) }
-                    OutlinedButton(
-                        onClick = actions.onRequestImportBackup,
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp),
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    ) { Text(nxT("导入备份", "Import"), maxLines = 1) }
-                }
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    enabled = !clearing,
+                    onClick = {
+                        clearing = true
+                        scope.launch {
+                            try { onFeedback(actions.onClearCache()) } finally { clearing = false }
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text(if (clearing) nxT("清理中…", "Clearing…") else nxT("清理缓存", "Clear Cache")) }
+                FilledTonalButton(
+                    onClick = actions.onRequestExportBackup,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text(nxT("导出备份", "Export"), maxLines = 1) }
+                OutlinedButton(
+                    onClick = actions.onRequestImportBackup,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text(nxT("导入备份", "Import"), maxLines = 1) }
             }
         }
     }

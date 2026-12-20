@@ -5,6 +5,7 @@ module;
 #include <cstring>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
+#include <notify.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -16,6 +17,7 @@ module;
 module desktop.tun_helper_protocol;
 
 import std;
+import desktop.posix_process;
 
 #include "tun_helper_macos_impl.hpp"
 

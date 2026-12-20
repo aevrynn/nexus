@@ -26,7 +26,7 @@ fun TrafficScreen(
     powerSave: Boolean,
     excludedPackages: Set<String>,
     perAppMode: AndroidPerAppMode,
-    onFetchConnections: suspend () -> List<ActiveConnectionSnapshot>,
+    onFetchConnections: suspend () -> List<ActiveConnectionSnapshot>?,
     wsActive: Boolean,
     wsConnections: List<ActiveConnectionSnapshot>?,
     onInspectConnection: suspend (Long) -> ActiveConnectionSnapshot?,

@@ -231,10 +231,15 @@ internal fun ProfileEditorSheet(
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     saving = true
                     scope.launch {
-                        val msg = workspaceActions.onSaveOutbound(built, isEdit)
-                        saving = false
-                        onFeedback(msg)
-                        onDismiss()
+                        try {
+                            val result = workspaceActions.onSaveOutbound(built, isEdit)
+                            if (result.saved) {
+                                onFeedback(result.message)
+                                onDismiss()
+                            } else errorMsg = result.message
+                        } finally {
+                            saving = false
+                        }
                     }
                 },
             ) {

@@ -42,6 +42,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.nexus.android.R
 import org.nexus.android.bridge.workspace.RoutingRuleItem
@@ -49,16 +50,19 @@ import org.nexus.android.bridge.workspace.WorkspaceDefaults
 import org.nexus.android.bridge.workspace.WorkspaceStore
 import org.nexus.android.ui.theme.NexusTheme
 
-private val ROUTE_MATCH_OPTIONS = listOf(
-    "domain-suffix" to "域名后缀",
-    "domain" to "完整域名",
-    "ip-cidr" to "IP CIDR",
-    "rule-set" to "规则集",
-    "port" to "端口",
-    "protocol" to "协议",
-    "network" to "传输层",
-    "android_packages" to "应用包名",
-)
+private enum class MatchKind(val key: String, val zh: String, val en: String) {
+    SUFFIX("domain-suffix", "域名后缀", "Domain suffix"),
+    DOMAIN("domain", "完整域名", "Domain"),
+    CIDR("ip-cidr", "IP CIDR", "IP CIDR"),
+    RULE_SET("rule-set", "规则集", "Rule set"),
+    PORT("port", "端口", "Port"),
+    PROTOCOL("protocol", "协议", "Protocol"),
+    NETWORK("network", "传输层", "Transport"),
+    PACKAGE("android_packages", "应用包名", "App package"),
+}
+
+internal fun parseRuleValues(raw: String): List<String> =
+    raw.split(',', '，').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 
 /**
  * Focused Add Routing Rule Modal Bottom Sheet (Workspace v2, 100% KDL-unaware).
@@ -78,14 +82,19 @@ internal fun RuleDnsModalSheet(
     val primary = MaterialTheme.colorScheme.primary
     val sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded))
 
-    var routeMatchType by rememberSaveable { mutableStateOf("domain-suffix") }
-    var routePattern by rememberSaveable { mutableStateOf("") }
+    var match by rememberSaveable { mutableStateOf(MatchKind.SUFFIX) }
+    val routeMatchType = match.key
+    var drafts by rememberSaveable { mutableStateOf(arrayOfNulls<String>(MatchKind.entries.size)) }
+    val routePattern = drafts[match.ordinal].orEmpty()
+    val items = remember(routePattern) { parseRuleValues(routePattern) }
     var selectedTarget by rememberSaveable { mutableStateOf(WorkspaceDefaults.CANONICAL_PROXY_GROUP_ID) }
     var routeTlsFragment by rememberSaveable { mutableStateOf(false) }
     var showTargetPicker by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var inlineError by remember { mutableStateOf("") }
 
+    val saved = nxT("已添加", "Rule added")
+    val saveError = nxT("保存失败，请检查规则后重试", "Could not save. Check the rule and retry.")
     val targetLabel = remember(selectedTarget, workspaceState.document) {
         workspaceState.document.resolveTargetName(selectedTarget)
     }
@@ -111,16 +120,18 @@ internal fun RuleDnsModalSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(painterResource(R.drawable.ic_rule), null, tint = primary, modifier = Modifier.size(18.dp))
-                Text("添加规则", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text(nxT("添加规则", "Add rule"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 IconButton(onClick = { if (!busy) onDismiss() }) {
-                    Icon(painterResource(R.drawable.ic_close), "关闭", Modifier.size(20.dp))
+                    Icon(painterResource(R.drawable.ic_close), nxT("关闭", "Close"), Modifier.size(20.dp))
                 }
             }
 
-            Text("匹配类型", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(nxT("匹配类型", "Match type"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                ROUTE_MATCH_OPTIONS.forEach { (key, label) ->
-                    ModalSelectPill(label, routeMatchType == key) { routeMatchType = key; inlineError = "" }
+                MatchKind.entries.forEach { kind ->
+                    ModalSelectPill(nxT(kind.zh, kind.en), match == kind) {
+                        if (!busy) { match = kind; inlineError = "" }
+                    }
                 }
             }
 
@@ -136,8 +147,16 @@ internal fun RuleDnsModalSheet(
             }
             OutlinedTextField(
                 value = routePattern,
-                onValueChange = { routePattern = it; inlineError = "" },
-                label = { Text(if (routeMatchType == "android_packages") "应用包名" else "匹配值", maxLines = 1) },
+                onValueChange = { value ->
+                    drafts = drafts.copyOf().also { it[match.ordinal] = value }
+                    inlineError = ""
+                },
+                enabled = !busy,
+                isError = inlineError.isNotEmpty(),
+                supportingText = {
+                    Text(nxT("多个值用逗号分隔 · 已填 ${items.size} 项", "Comma-separated values · ${items.size} entered"))
+                },
+                label = { Text(if (match == MatchKind.PACKAGE) nxT("应用包名", "App package") else nxT("匹配值", "Match values"), maxLines = 1) },
                 placeholder = { Text(hint, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 shape = RoundedCornerShape(12.dp),
                 singleLine = true,
@@ -145,14 +164,14 @@ internal fun RuleDnsModalSheet(
             )
 
             PickerTriggerRow(
-                label = "分流目标",
+                label = nxT("分流目标", "Destination"),
                 valueText = targetLabel,
-                onClick = { showTargetPicker = true },
+                onClick = { if (!busy) showTargetPicker = true },
             )
 
             Surface(shape = RoundedCornerShape(12.dp), color = ext.wellSurface, modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(12.dp)) {
-                    EditorSwitchRow("TLS 分片", routeTlsFragment) { routeTlsFragment = it }
+                    EditorSwitchRow(nxT("TLS 分片", "TLS fragmentation"), routeTlsFragment) { if (!busy) routeTlsFragment = it }
                 }
             }
 
@@ -170,11 +189,7 @@ internal fun RuleDnsModalSheet(
             Spacer(Modifier.height(2.dp))
             Button(
                 onClick = {
-                    val items = routePattern.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-                    if (items.isEmpty()) {
-                        inlineError = "请输入匹配值"
-                        return@Button
-                    }
+                    if (busy || items.isEmpty()) return@Button
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     busy = true
                     inlineError = ""
@@ -197,18 +212,25 @@ internal fun RuleDnsModalSheet(
                             androidPackages = if (routeMatchType == "android_packages") items else emptyList(),
                             tlsFragment = routeTlsFragment,
                         )
-                        val note = workspaceActions.onAddRoutingRule(rule)
-                        busy = false
-                        onResultFeedback(note.ifBlank { "已添加" })
-                        onDismiss()
+                        try {
+                            val note = workspaceActions.onAddRoutingRule(rule)
+                            onResultFeedback(note.ifBlank { saved })
+                            onDismiss()
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            inlineError = saveError
+                        } finally {
+                            busy = false
+                        }
                     }
                 },
-                enabled = !busy && routePattern.trim().isNotEmpty(),
+                enabled = !busy && items.isNotEmpty(),
                 shape = RoundedCornerShape(999.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             ) {
                 Text(
-                    text = if (busy) "保存中…" else "保存",
+                    text = if (busy) nxT("保存中…", "Saving…") else nxT("保存", "Save"),
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
                 )
@@ -218,7 +240,7 @@ internal fun RuleDnsModalSheet(
 
     if (showTargetPicker) {
         SingleTargetPickerModal(
-            title = "选择分流目标",
+            title = nxT("选择分流目标", "Choose destination"),
             options = remember(workspaceState.document) { buildRoutingTargetOptions(workspaceState.document) },
             selectedId = selectedTarget,
             onSelect = { selectedTarget = it },

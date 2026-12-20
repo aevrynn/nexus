@@ -300,18 +300,16 @@ struct OverviewPane: View {
                     )
                 }
 
-                // Card 1: Full-Width Hero Control Card (Power + Focal Node + 3 Telemetry Rows + Embedded Mode Bar)
-                OverviewHeroLeaf(model: model)
-
-                // Bottom Golden 62:38 Row: Unified Dual-Series Throughput Chart + Session & TUN/Inbound Card
-                OverviewGoldenSplitLayout(
-                    leadingRatio: 0.62,
+                OverviewColumns(
                     spacing: 16,
                     stackBelowWidth: 840,
                     forceStack: dynamicTypeSize.isAccessibilitySize
                 ) {
-                    OverviewLiveMetricsLeaf(model: model)
-                    OverviewSessionLeaf(model: model)
+                    OverviewHeroLeaf(model: model)
+                    VStack(spacing: 16) {
+                        OverviewLiveMetricsLeaf(model: model)
+                        OverviewSessionLeaf(model: model)
+                    }
                 }
             }
             .frame(maxWidth: 1080)
@@ -350,10 +348,12 @@ private struct OverviewHeroLeaf: View {
             components: model.runtimeComponents,
             hasError: !model.isRunning && (nonStorageError?.isEmpty == false),
             compact: false,
+            changingConnection: model.isChangingConnection,
+            probing: model.isProbingActiveExit,
             onToggleRunning: { Task { await model.toggleRunning() } },
             onSelectMode: { mode in Task { await model.setOutboundMode(mode) } },
             onSelectRoutingScheme: { id in Task { await model.selectRoutingScheme(id) } },
-            onProbeActive: { Task { await model.probeActiveExit() } },
+            onProbeActive: model.primaryGroup == nil ? nil : { _ = Task { await model.probeActiveExit() } },
             onOpenProxies: {
                 model.proxiesSubtab = .groups
                 model.selectedSection = .outbounds

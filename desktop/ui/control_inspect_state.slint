@@ -31,6 +31,10 @@ export global ControlInspectState {
     in property <string> tailscale-auth-url: "";
     in property <int> conn-proxy-count: 0;
     in property <int> conn-direct-count: 0;
+    in property <int> conn-closable-count: 0;
+    in property <int> filtered-udp-count: 0;
+    in property <int> filtered-direct-count: 0;
+    in property <bool> live-conn-can-close: false;
 
     // GET /v1/rules live runtime rules inspector & matched-rule rail
     in property <[LiveRuleRow]> live-rules: [];

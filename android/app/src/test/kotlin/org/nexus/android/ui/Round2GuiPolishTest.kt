@@ -28,6 +28,15 @@ import org.nexus.android.ui.theme.StudioAmberExtendedBase
 import kotlin.math.pow
 
 class Round2GuiPolishTest {
+    @Test
+    fun onlyTheCurrentExitAcceptsLatencyResults() {
+        val target = ActiveExitSummary(groupTag = "auto", memberName = "edge")
+        assertTrue(target.sameProbeTarget(target.copy(memberDisplayName = "Renamed", latencyMs = 42L)))
+        assertFalse(target.sameProbeTarget(target.copy(groupTag = "manual")))
+        assertFalse(target.sameProbeTarget(target.copy(memberName = "other")))
+        assertFalse(ActiveExitSummary().sameProbeTarget(ActiveExitSummary()))
+    }
+
 
     private fun linearChannel(v: Float): Double =
         if (v <= 0.03928f) v / 12.92 else ((v + 0.055) / 1.055).pow(2.4)
@@ -275,5 +284,24 @@ class Round2GuiPolishTest {
         val coreJson = host.toCoreJson()
         assertTrue(coreJson.contains("secret-lan-password"))
         assertTrue(coreJson.contains("address-dependent"))
+    }
+
+    @Test
+    fun connectionStatsUseTransportAndIncludeAllFilteredRows() {
+        val row = ActiveConnectionSnapshot(1, 0, "socks5", "direct", 443, 4, 7, source = "127.0.0.1:99", processPath = "Browser")
+        val rows = List(25) { row } + listOf("tun-udp", "xudp", "ss2022-uot", "udp/quic", "socks5-udp").map {
+            row.copy(protocol = it, path = "tunnel")
+        }
+        assertEquals(ConnectionStats(120, 210, 11, 5, 16), connectionStats(rows))
+        assertEquals(ConnectionStats(0, 0, 0, 0, 0), connectionStats(emptyList()))
+        assertTrue(row.matchesConnectionQuery("BROWSER"))
+        assertTrue(row.matchesConnectionQuery("127.0.0.1"))
+        assertFalse(row.matchesConnectionQuery("tun-udp"))
+    }
+
+    @Test
+    fun ruleDraftAcceptsBothCommaStylesAndKeepsFirstOccurrence() {
+        assertEquals(listOf("443", "80"), parseRuleValues(" 443，80, ,443，"))
+        assertTrue(parseRuleValues(" ，, ").isEmpty())
     }
 }

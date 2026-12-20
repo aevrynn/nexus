@@ -1,6 +1,6 @@
 import { I18n } from "../i18n.slint";
 import { Theme } from "../theme.slint";
-import { ActiveConnectionItem } from "../types.slint";
+import { ControlInspectState } from "../control_inspect_state.slint";
 
 component KpiBentoCard inherits Rectangle {
     in property <string> label;
@@ -63,42 +63,17 @@ component KpiBentoCard inherits Rectangle {
 
 // FlClash 4-Tile Bento Stat Strip for Live Connections
 export component ConnectionsKpiStrip inherits HorizontalLayout {
-    in property <[ActiveConnectionItem]> connections: [];
+    in property <int> total-count;
     in property <string> download-rate: "0.0 KB/s";
     in property <string> upload-rate: "0.0 KB/s";
     in property <string> download-total: "0 B";
     in property <string> upload-total: "0 B";
     in property <bool> compact: false;
 
-    pure function is-udp-at(list: [ActiveConnectionItem], i: int) -> int {
-        return i < list.length && (list[i].protocol == "udp/quic" || list[i].protocol == "udp" || list[i].protocol == "QUIC" || list[i].protocol == "UDP") ? 1 : 0;
-    }
-
-    pure function is-direct-at(list: [ActiveConnectionItem], i: int) -> int {
-        return i < list.length && (list[i].outbound == "direct" || list[i].outbound == "DIRECT" || list[i].path == "direct") ? 1 : 0;
-    }
-
-    property <int> total-count: root.connections.length;
-    property <int> sample-len: min(24, root.total-count);
-    property <int> sample-udp:
-        is-udp-at(root.connections, 0) + is-udp-at(root.connections, 1) + is-udp-at(root.connections, 2) + is-udp-at(root.connections, 3)
-        + is-udp-at(root.connections, 4) + is-udp-at(root.connections, 5) + is-udp-at(root.connections, 6) + is-udp-at(root.connections, 7)
-        + is-udp-at(root.connections, 8) + is-udp-at(root.connections, 9) + is-udp-at(root.connections, 10) + is-udp-at(root.connections, 11)
-        + is-udp-at(root.connections, 12) + is-udp-at(root.connections, 13) + is-udp-at(root.connections, 14) + is-udp-at(root.connections, 15)
-        + is-udp-at(root.connections, 16) + is-udp-at(root.connections, 17) + is-udp-at(root.connections, 18) + is-udp-at(root.connections, 19)
-        + is-udp-at(root.connections, 20) + is-udp-at(root.connections, 21) + is-udp-at(root.connections, 22) + is-udp-at(root.connections, 23);
-    property <int> sample-direct:
-        is-direct-at(root.connections, 0) + is-direct-at(root.connections, 1) + is-direct-at(root.connections, 2) + is-direct-at(root.connections, 3)
-        + is-direct-at(root.connections, 4) + is-direct-at(root.connections, 5) + is-direct-at(root.connections, 6) + is-direct-at(root.connections, 7)
-        + is-direct-at(root.connections, 8) + is-direct-at(root.connections, 9) + is-direct-at(root.connections, 10) + is-direct-at(root.connections, 11)
-        + is-direct-at(root.connections, 12) + is-direct-at(root.connections, 13) + is-direct-at(root.connections, 14) + is-direct-at(root.connections, 15)
-        + is-direct-at(root.connections, 16) + is-direct-at(root.connections, 17) + is-direct-at(root.connections, 18) + is-direct-at(root.connections, 19)
-        + is-direct-at(root.connections, 20) + is-direct-at(root.connections, 21) + is-direct-at(root.connections, 22) + is-direct-at(root.connections, 23);
-
-    property <int> udp-count: root.sample-len > 0 ? Math.round(root.sample-udp * root.total-count / root.sample-len) : 0;
+    property <int> udp-count: ControlInspectState.filtered-udp-count;
     property <int> tcp-count: max(0, root.total-count - root.udp-count);
-    property <int> direct-pct: root.sample-len > 0 ? Math.round(root.sample-direct * 100 / root.sample-len) : 0;
-    property <int> proxy-pct: root.sample-len > 0 ? max(0, 100 - root.direct-pct) : 0;
+    property <int> direct-pct: root.total-count > 0 ? Math.round(ControlInspectState.filtered-direct-count * 100 / root.total-count) : 0;
+    property <int> proxy-pct: 100 - root.direct-pct;
 
     vertical-stretch: 0;
     spacing: 12px;

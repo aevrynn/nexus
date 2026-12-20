@@ -27,6 +27,8 @@ final class NexusAppModel {
     var showCommandPalette = false
     var commandPaletteInitialQuery = ""
     var isRunning = false
+    var isChangingConnection = false
+    var isProbingActiveExit = false
     var connectedSince: Date?
     var uptimeSeconds: UInt64 = 0
     var outboundMode = "rule"

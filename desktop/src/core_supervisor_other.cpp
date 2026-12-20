@@ -4,7 +4,6 @@ module;
 #include <csignal>
 #include <cstring>
 #include <fcntl.h>
-#include <poll.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -12,6 +11,7 @@ module;
 module desktop.core_supervisor;
 
 import std;
+import desktop.posix_process;
 
 #include "core_supervisor_posix_common.hpp"
 

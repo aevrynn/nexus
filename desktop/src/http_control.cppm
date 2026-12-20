@@ -63,6 +63,15 @@ export namespace desktop {
         std::uint64_t download_bytes = 0;
         bool can_close = false;
 
+        [[nodiscard]] auto is_direct() const noexcept -> bool {
+            return outbound == "direct" || outbound == "DIRECT" || path == "direct";
+        }
+        [[nodiscard]] auto is_datagram() const noexcept -> bool {
+            return path == "datagrams" || protocol == "udp" || protocol == "udp/quic" ||
+                protocol == "UDP" || protocol == "QUIC" || protocol == "xudp" ||
+                protocol.ends_with("-udp") || protocol.ends_with("-uot");
+        }
+
         [[nodiscard]] auto outbound_label() const noexcept -> std::string_view {
             return outbound_display_name.empty() ? std::string_view(outbound) : std::string_view(outbound_display_name);
         }

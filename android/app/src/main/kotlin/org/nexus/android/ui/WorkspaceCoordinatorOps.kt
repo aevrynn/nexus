@@ -385,8 +385,8 @@ suspend fun WorkspaceCoordinator.saveRawConfig(
     rawConfig: RawConfigItem,
     isEdit: Boolean,
     running: Boolean,
-): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
-    if (rawConfig.kdl.isBlank()) return@guardWorkspaceMutation loadInitialState() to "配置内容为空"
+): WorkspaceSaveResult = guardWorkspaceSave {
+    if (rawConfig.kdl.isBlank()) return@guardWorkspaceSave WorkspaceSaveResult(loadInitialState(), "配置内容为空", saved = false)
     val (saved, isActive) = withContext(Dispatchers.IO) {
         workspaceMutex.withLock {
             val doc = workspaceStore.loadOrInit()
@@ -406,7 +406,7 @@ suspend fun WorkspaceCoordinator.saveRawConfig(
         }
     }
     if (running && isActive) reloadCurrentRunning()
-    loadInitialState() to "已保存 · ${saved.displayName}"
+    WorkspaceSaveResult(loadInitialState(), "已保存 · ${saved.displayName}", saved = true)
 }
 
 suspend fun WorkspaceCoordinator.deleteRawConfig(rawId: String, running: Boolean): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {

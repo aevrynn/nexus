@@ -354,7 +354,7 @@ extension NexusAppModel {
 
     func probeOutbound(tag: String) async {
         let title = workspace.targetDisplayName(for: tag)
-        probingOutbounds.insert(tag)
+        guard probingOutbounds.insert(tag).inserted else { return }
         defer { probingOutbounds.remove(tag) }
         do {
             let res = try await httpControl.probeOutbound(tag: tag)

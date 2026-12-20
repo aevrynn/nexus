@@ -3,6 +3,29 @@ import Foundation
 import SwiftUI
 import NexusCoreBridge
 
+internal struct ConnectionAggregates {
+    let filtered: [ActiveConnectionSnapshot]
+    let totalUpload: UInt64
+    let totalDownload: UInt64
+    let maxTotalBytes: UInt64
+
+    init(filtered: [ActiveConnectionSnapshot]) {
+        self.filtered = filtered
+        var up: UInt64 = 0
+        var down: UInt64 = 0
+        var peak: UInt64 = 1
+        for conn in filtered {
+            up &+= conn.uploadBytes
+            down &+= conn.downloadBytes
+            let total = conn.uploadBytes &+ conn.downloadBytes
+            if total > peak { peak = total }
+        }
+        self.totalUpload = up
+        self.totalDownload = down
+        self.maxTotalBytes = peak
+    }
+}
+
 /// Pure human-readable connection duration formatter (`480 ms`, `1.2s`, `04:12`, `1h 05m`).
 internal enum ConnectionDurationFormat {
     static func format(_ durationMs: UInt64) -> String {
@@ -159,8 +182,10 @@ internal struct ConnectionRowCard: View {
             }
             .buttonStyle(.plain)
 
-            ConnectionRowCloseButton(onClose: onClose)
-                .padding(.trailing, 12)
+            if conn.canClose {
+                ConnectionRowCloseButton(onClose: onClose)
+                    .padding(.trailing, 12)
+            }
         }
         .background(
             isSelected
@@ -222,6 +247,7 @@ internal struct ConnectionRowCard: View {
 }
 
 private struct ConnectionRowCloseButton: View {
+    @Environment(\.nexusIsEnglish) private var isEn
     let onClose: () -> Void
     @Environment(\.nexusTheme) private var theme
     #if os(macOS)
@@ -260,7 +286,7 @@ private struct ConnectionRowCloseButton: View {
         .onHover { isHovered = $0 }
         #endif
         .nexusTooltip("断开连接")
-        .accessibilityLabel("断开连接")
+        .accessibilityLabel(nxL("断开连接", "Disconnect", isEnglish: isEn))
     }
 }
 #endif

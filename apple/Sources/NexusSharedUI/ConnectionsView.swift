@@ -3,11 +3,6 @@ import Foundation
 import SwiftUI
 import NexusCoreBridge
 
-/// FlClash Material You Bento active connections browser:
-/// - Equal `22pt` continuous-corner Bento KPI stat cards (Active, Download, Upload)
-/// - `22pt` pill filter toolbar (search, path filter, sort, refresh, disconnect all)
-/// - `26pt` Bento container hosting `16pt` tonal connection row cards (zero flat table lines)
-/// - macOS dismissible `.inspector` / iOS `.sheet` hosting `26pt` `ConnectionDetailCard`
 public struct ConnectionsView: View {
     public let connections: [ActiveConnectionSnapshot]
     public let selectedDetail: ActiveConnectionSnapshot?
@@ -29,6 +24,15 @@ public struct ConnectionsView: View {
     @FocusState private var isFilterFocused: Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.nexusTheme) private var theme
+    @Environment(\.nexusIsEnglish) private var isEn
+
+    private var closableCount: Int {
+        connections.reduce(0) { $0 + ($1.canClose ? 1 : 0) }
+    }
+
+    private func label(_ zh: String, _ en: String) -> String {
+        nxL(zh, en, isEnglish: isEn)
+    }
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
@@ -86,7 +90,9 @@ public struct ConnectionsView: View {
             }
             guard !q.isEmpty else { return true }
             let normOut = NexusDisplayCopy.outboundTargetDisplayTitle(conn.outboundDisplayTitle, fallbackTag: conn.outbound).lowercased()
-            return conn.protocolName.lowercased().contains(q)
+            return conn.id.contains(q)
+                || conn.source.lowercased().contains(q)
+                || conn.protocolName.lowercased().contains(q)
                 || conn.path.lowercased().contains(q)
                 || conn.outbound.lowercased().contains(q)
                 || conn.outboundDisplayTitle.lowercased().contains(q)
@@ -111,29 +117,6 @@ public struct ConnectionsView: View {
                 }
                 return lhs.id < rhs.id
             }
-        }
-    }
-
-    private struct ConnectionAggregates {
-        let filtered: [ActiveConnectionSnapshot]
-        let totalUpload: UInt64
-        let totalDownload: UInt64
-        let maxTotalBytes: UInt64
-
-        init(filtered: [ActiveConnectionSnapshot]) {
-            self.filtered = filtered
-            var up: UInt64 = 0
-            var down: UInt64 = 0
-            var peak: UInt64 = 1
-            for conn in filtered {
-                up &+= conn.uploadBytes
-                down &+= conn.downloadBytes
-                let total = conn.uploadBytes &+ conn.downloadBytes
-                if total > peak { peak = total }
-            }
-            self.totalUpload = up
-            self.totalDownload = down
-            self.maxTotalBytes = peak
         }
     }
 
@@ -165,11 +148,11 @@ public struct ConnectionsView: View {
                         detail: detail,
                         maxTotalBytes: aggregates.maxTotalBytes,
                         onDiagnoseDomain: onDiagnoseDomain,
-                        onClose: {
+                        onClose: detail.canClose ? {
                             onClose(detail.id)
                             selectedRowID = nil
                             onDismissDetail()
-                        },
+                        } : nil,
                         onDismiss: {
                             selectedRowID = nil
                             onDismissDetail()
@@ -190,20 +173,20 @@ public struct ConnectionsView: View {
                             detail: detail,
                             maxTotalBytes: aggregates.maxTotalBytes,
                             onDiagnoseDomain: onDiagnoseDomain,
-                            onClose: {
+                            onClose: detail.canClose ? {
                                 onClose(detail.id)
                                 selectedRowID = nil
                                 onDismissDetail()
-                            },
+                            } : nil,
                             onDismiss: nil
                         )
                         .padding()
                     }
                     .background(theme.canvasBackground)
-                    .navigationTitle("连接详情")
+                    .navigationTitle(label("连接详情", "Connection details"))
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
-                            Button("完成") {
+                            Button(label("完成", "Done")) {
                                 selectedRowID = nil
                                 onDismissDetail()
                             }
@@ -214,12 +197,15 @@ public struct ConnectionsView: View {
         }
         #endif
         .confirmationDialog(
-            "断开全部 \(connections.count) 个连接？",
+            label("断开全部可断开的连接（\(closableCount)）？", "Disconnect all eligible connections (\(closableCount))?"),
             isPresented: $showCloseAllConfirm,
             titleVisibility: .visible
         ) {
-            Button("断开全部", role: .destructive, action: onCloseAll)
-            Button("取消", role: .cancel) {}
+            Button(label("断开全部", "Disconnect all"), role: .destructive, action: onCloseAll)
+                .disabled(closableCount == 0)
+            Button(label("取消", "Cancel"), role: .cancel) {}
+        } message: {
+            Text(label("包括当前筛选范围外的连接。", "This includes connections outside the current filter."))
         }
         .onAppear { consumePendingSearchFocusIfNeeded() }
         .onChange(of: focusSearchTrigger) { _, _ in consumePendingSearchFocusIfNeeded() }
@@ -258,11 +244,11 @@ public struct ConnectionsView: View {
     @ViewBuilder
     private func kpiCardsRow(aggregates: ConnectionAggregates) -> some View {
         let countCaption = aggregates.filtered.count == connections.count
-            ? "活跃会话"
-            : "筛选自 \(connections.count)"
+            ? label("活跃会话", "Active sessions")
+            : label("筛选自 \(connections.count)", "Of \(connections.count)")
         let cards = Group {
             NexusBentoKpiCard(
-                title: "活跃连接",
+                title: label("活跃连接", "Connections"),
                 value: "\(aggregates.filtered.count)",
                 subtitle: countCaption,
                 systemImage: "network",
@@ -270,17 +256,17 @@ public struct ConnectionsView: View {
                 compact: isCompactLayout
             )
             NexusBentoKpiCard(
-                title: "总下载",
+                title: label("总下载", "Downloaded"),
                 value: NexusByteFormat.bytes(aggregates.totalDownload),
-                subtitle: "下行流量",
+                subtitle: label("下行流量", "Inbound traffic"),
                 systemImage: "arrow.down",
                 tint: theme.rxLine,
                 compact: isCompactLayout
             )
             NexusBentoKpiCard(
-                title: "总上传",
+                title: label("总上传", "Uploaded"),
                 value: NexusByteFormat.bytes(aggregates.totalUpload),
-                subtitle: "上行流量",
+                subtitle: label("上行流量", "Outbound traffic"),
                 systemImage: "arrow.up",
                 tint: theme.txLine,
                 compact: isCompactLayout
@@ -293,28 +279,64 @@ public struct ConnectionsView: View {
         }
     }
 
+    private var searchField: some View {
+        NexusBentoSearchField(
+            label("搜索目标、进程、出站…", "Target, process or outbound…"),
+            text: $filterText,
+            accessibilityLabel: label("搜索连接", "Search connections"),
+            focus: $isFilterFocused
+        )
+        .frame(minWidth: 140)
+    }
+
+    private var toolbarActions: some View {
+        HStack(spacing: 8) {
+            sortMenuPill
+            refreshCircleButton
+            disconnectAllPillButton
+        }
+    }
+
     private var filterToolbar: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if isCompactLayout {
-                NexusBentoSearchField("搜索目标、协议、出站…", text: $filterText, accessibilityLabel: "搜索连接", focus: $isFilterFocused)
-                HStack(spacing: 8) {
-                    pathFilterPills
-                    Spacer(minLength: 4)
-                    sortMenuPill
-                    refreshCircleButton
-                    disconnectAllPillButton
-                }
-            } else {
-                HStack(spacing: 10) {
-                    NexusBentoSearchField("搜索目标、协议、出站…", text: $filterText, accessibilityLabel: "搜索连接", focus: $isFilterFocused)
-                    pathFilterPills
-                    sortMenuPill
-                    refreshCircleButton
-                    disconnectAllPillButton
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                searchField
+                pathFilterPills.fixedSize()
+                toolbarActions.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                searchField
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        pathFilterPills.fixedSize()
+                        Spacer(minLength: 4)
+                        toolbarActions.fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        ScrollView(.horizontal) { pathFilterPills }.scrollIndicators(.hidden)
+                        toolbarActions
+                    }
                 }
             }
         }
         .bentoCard(padding: 12, cornerRadius: NexusCornerRadius.modeBar)
+    }
+
+    private func pathTitle(_ path: PathFilter) -> String {
+        switch path {
+        case .all: label(path.rawValue, "All")
+        case .direct: label(path.rawValue, "Direct")
+        case .proxy: label(path.rawValue, "Proxy")
+        }
+    }
+
+    private func sortTitle(_ kind: SortKind) -> String {
+        switch kind {
+        case .downloadDesc: label(kind.rawValue, "Download")
+        case .uploadDesc: label(kind.rawValue, "Upload")
+        case .durationDesc: label(kind.rawValue, "Duration")
+        case .targetAsc: label(kind.rawValue, "Target")
+        }
     }
 
     private var pathFilterPills: some View {
@@ -324,7 +346,7 @@ public struct ConnectionsView: View {
                 Button {
                     pathFilter = item
                 } label: {
-                    Text(item.rawValue)
+                    Text(pathTitle(item))
                         .font(.caption.weight(active ? .bold : .semibold))
                         .foregroundStyle(active ? theme.accentFillInk : theme.secondaryInk)
                         .padding(.horizontal, 11)
@@ -346,9 +368,9 @@ public struct ConnectionsView: View {
                     sortKind = kind
                 } label: {
                     if sortKind == kind {
-                        Label(kind.rawValue, systemImage: "checkmark")
+                        Label(sortTitle(kind), systemImage: "checkmark")
                     } else {
-                        Text(kind.rawValue)
+                        Text(sortTitle(kind))
                     }
                 }
             }
@@ -357,7 +379,7 @@ public struct ConnectionsView: View {
                 Image(systemName: "arrow.up.arrow.down")
                     .font(.caption2.weight(.semibold))
                 if !isCompactLayout {
-                    Text(sortKind.rawValue)
+                    Text(sortTitle(sortKind))
                         .font(.caption.weight(.semibold))
                         .lineLimit(1)
                 }
@@ -376,8 +398,8 @@ public struct ConnectionsView: View {
         .menuIndicator(.hidden)
         .fixedSize()
         #endif
-        .nexusTooltip("排序方式")
-        .accessibilityLabel("排序：\(sortKind.rawValue)")
+        .nexusTooltip(label("排序方式", "Sort by"))
+        .accessibilityLabel(label("排序", "Sort") + " · " + sortTitle(sortKind))
     }
 
     private var refreshCircleButton: some View {
@@ -385,43 +407,44 @@ public struct ConnectionsView: View {
             systemImage: "arrow.clockwise",
             tint: theme.secondaryInk,
             fill: theme.wellSurface,
-            tooltip: "刷新连接",
+            tooltip: label("刷新连接", "Refresh connections"),
             action: onRefresh
         )
     }
 
     private var disconnectAllPillButton: some View {
-        Button(role: .destructive) {
+        let disabled = closableCount == 0
+        return Button(role: .destructive) {
             showCloseAllConfirm = true
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "xmark.circle")
                     .font(.caption.weight(.semibold))
                 if !isCompactLayout {
-                    Text("断开全部")
+                    Text(label("断开全部", "Disconnect all"))
                         .font(.caption.weight(.semibold))
                 }
             }
-            .foregroundStyle(connections.isEmpty ? theme.secondaryInk : theme.danger)
+            .foregroundStyle(disabled ? theme.secondaryInk : theme.danger)
             .padding(.horizontal, isCompactLayout ? 10 : 12)
             .padding(.vertical, 7)
             .background(
-                connections.isEmpty ? theme.wellSurface : theme.danger.opacity(theme.pillFillOpacity),
+                disabled ? theme.wellSurface : theme.danger.opacity(theme.pillFillOpacity),
                 in: Capsule()
             )
         }
         .buttonStyle(NexusPillButtonStyle())
-        .disabled(connections.isEmpty)
-        .accessibilityLabel("断开全部连接")
+        .disabled(disabled)
+        .accessibilityLabel(label("断开全部连接", "Disconnect all connections"))
     }
 
     @ViewBuilder
     private func mainContent(aggregates: ConnectionAggregates) -> some View {
         if connections.isEmpty {
             ContentUnavailableView {
-                Label("暂无连接", systemImage: "network")
+                Label(label("暂无连接", "No connections"), systemImage: "network")
             } actions: {
-                Button("刷新", action: onRefresh)
+                Button(label("刷新", "Refresh"), action: onRefresh)
                     .buttonStyle(NexusProminentButtonStyle())
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -430,11 +453,11 @@ public struct ConnectionsView: View {
             let trimmed = filterText.trimmingCharacters(in: .whitespacesAndNewlines)
             ContentUnavailableView {
                 Label(
-                    trimmed.isEmpty ? "无匹配连接" : "未找到“\(trimmed)”",
+                    trimmed.isEmpty ? label("无匹配连接", "No matches") : label("未找到“\(trimmed)”", "No results for “\(trimmed)”"),
                     systemImage: trimmed.isEmpty ? "line.3.horizontal.decrease.circle" : "magnifyingglass"
                 )
             } actions: {
-                Button("重置筛选") {
+                Button(label("重置筛选", "Clear filters")) {
                     filterText = ""
                     pathFilter = .all
                 }
@@ -454,12 +477,14 @@ public struct ConnectionsView: View {
                             onClose: { onClose(conn.id) }
                         )
                         .contextMenu {
-                            Button("查看详情") { triggerInspect(conn.id) }
+                            Button(label("查看详情", "Inspect")) { triggerInspect(conn.id) }
                             if let onDiagnoseDomain, !conn.target.isEmpty {
-                                Button("诊断域名") { onDiagnoseDomain(conn.target) }
+                                Button(label("诊断域名", "Diagnose domain")) { onDiagnoseDomain(conn.target) }
                             }
-                            Divider()
-                            Button("断开", role: .destructive) { onClose(conn.id) }
+                            if conn.canClose {
+                                Divider()
+                                Button(label("断开", "Disconnect"), role: .destructive) { onClose(conn.id) }
+                            }
                         }
                     }
                 }

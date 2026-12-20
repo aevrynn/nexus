@@ -4,14 +4,13 @@ module;
 #include <csignal>
 #include <cstring>
 #include <fcntl.h>
-#include <poll.h>
 #include <sys/stat.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 module desktop.os;
 
 import std;
+import desktop.posix_process;
 
 namespace desktop::os {
     auto ignore_sigpipe() noexcept -> void { std::signal(SIGPIPE, SIG_IGN); }
@@ -237,144 +236,12 @@ namespace desktop::os {
         std::size_t max_bytes,
         std::chrono::milliseconds timeout,
         std::string_view timeout_msg) -> CapturedProcResult {
-        if (args.empty() || args[0].empty()) return {false, -1, "empty command"};
-        int pipefd[2]{-1, -1};
-        if (::pipe(pipefd) != 0) return {false, -1, "pipe() failed"};
-        (void)::fcntl(pipefd[0], F_SETFD, FD_CLOEXEC);
-        (void)::fcntl(pipefd[1], F_SETFD, FD_CLOEXEC);
-
-        std::vector<char*> argv;
-        argv.reserve(args.size() + 1);
-        for (auto const& a : args) argv.push_back(const_cast<char*>(a.c_str()));
-        argv.push_back(nullptr);
-
-        int devnull = ::open("/dev/null", O_RDWR | O_CLOEXEC);
-        pid_t child = ::fork();
-        if (child < 0) {
-            if (devnull >= 0) ::close(devnull);
-            ::close(pipefd[0]);
-            ::close(pipefd[1]);
-            return {false, -1, "fork() failed"};
-        }
-        if (child == 0) {
-            ::close(pipefd[0]);
-            if (devnull >= 0) {
-                if (devnull == STDIN_FILENO) (void)::fcntl(devnull, F_SETFD, 0);
-                else (void)::dup2(devnull, STDIN_FILENO);
-                if (devnull == STDERR_FILENO) (void)::fcntl(devnull, F_SETFD, 0);
-                else (void)::dup2(devnull, STDERR_FILENO);
-            }
-            if (pipefd[1] == STDOUT_FILENO) (void)::fcntl(pipefd[1], F_SETFD, 0);
-            else (void)::dup2(pipefd[1], STDOUT_FILENO);
-            ::execv(args[0].c_str(), argv.data());
-            ::_exit(127);
-        }
-        if (devnull >= 0) ::close(devnull);
-        ::close(pipefd[1]);
-
-        int flags = ::fcntl(pipefd[0], F_GETFL, 0);
-        if (flags >= 0) (void)::fcntl(pipefd[0], F_SETFL, flags | O_NONBLOCK);
-
-        auto const deadline = std::chrono::steady_clock::now() + timeout;
-        std::string out;
-        char buf[4096];
-        bool timed_out = false;
-        bool eof = false;
-        while (!eof) {
-            auto now = std::chrono::steady_clock::now();
-            if (now >= deadline) { timed_out = true; break; }
-            int rem_ms = static_cast<int>(std::min<std::int64_t>(
-                200, std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count()));
-            pollfd pfd{pipefd[0], POLLIN, 0};
-            int pr = ::poll(&pfd, 1, std::max(1, rem_ms));
-            if (pr < 0 && errno == EINTR) continue;
-            if (pr < 0) break;
-            if (pr == 0) continue;
-            for (;;) {
-                auto n = ::read(pipefd[0], buf, sizeof(buf));
-                if (n > 0) {
-                    if (out.size() < max_bytes) {
-                        out.append(buf, std::min<std::size_t>(static_cast<std::size_t>(n), max_bytes - out.size()));
-                    }
-                    continue;
-                }
-                if (n == 0) { eof = true; break; }
-                if (errno == EINTR) continue;
-                if (errno == EAGAIN || errno == EWOULDBLOCK) break;
-                eof = true;
-                break;
-            }
-            if (!eof && (pfd.revents & (POLLHUP | POLLERR | POLLNVAL))) eof = true;
-        }
-        ::close(pipefd[0]);
-
-        int st = 0;
-        bool reaped = false;
-        if (!timed_out) {
-            for (;;) {
-                pid_t w = ::waitpid(child, &st, WNOHANG);
-                if (w == child || (w < 0 && errno != EINTR)) { reaped = true; break; }
-                if (std::chrono::steady_clock::now() >= deadline) { timed_out = true; break; }
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            }
-        }
-        if (timed_out) {
-            (void)::kill(child, SIGKILL);
-            while (::waitpid(child, &st, 0) < 0 && errno == EINTR) {}
-            return {false, -1, std::string(timeout_msg)};
-        }
-        if (!reaped) {
-            while (::waitpid(child, &st, 0) < 0 && errno == EINTR) {}
-        }
-        return {true, WIFEXITED(st) ? WEXITSTATUS(st) : -1, std::move(out)};
+        return posix::capture(args, max_bytes, timeout, timeout_msg, false);
     }
 
     auto run_execv_capture_combined(std::vector<std::string> const& args) -> CapturedProcResult {
-        CapturedProcResult res{};
-        if (args.empty() || args[0].empty()) return res;
-        int pipefd[2]{-1, -1};
-        if (::pipe(pipefd) != 0) return res;
-        (void)::fcntl(pipefd[0], F_SETFD, FD_CLOEXEC);
-        (void)::fcntl(pipefd[1], F_SETFD, FD_CLOEXEC);
-        std::vector<char*> argv;
-        argv.reserve(args.size() + 1);
-        for (auto const& a : args) argv.push_back(const_cast<char*>(a.c_str()));
-        argv.push_back(nullptr);
-        int devnull = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
-        pid_t child = ::fork();
-        if (child < 0) {
-            if (devnull >= 0) ::close(devnull);
-            ::close(pipefd[0]);
-            ::close(pipefd[1]);
-            return res;
-        }
-        if (child == 0) {
-            ::close(pipefd[0]);
-            if (devnull >= 0) {
-                if (devnull == STDIN_FILENO) (void)::fcntl(devnull, F_SETFD, 0);
-                else (void)::dup2(devnull, STDIN_FILENO);
-            }
-            if (pipefd[1] == STDOUT_FILENO || pipefd[1] == STDERR_FILENO) (void)::fcntl(pipefd[1], F_SETFD, 0);
-            (void)::dup2(pipefd[1], STDOUT_FILENO);
-            (void)::dup2(pipefd[1], STDERR_FILENO);
-            ::execv(args[0].c_str(), argv.data());
-            ::_exit(127);
-        }
-        if (devnull >= 0) ::close(devnull);
-        ::close(pipefd[1]);
-        res.launched = true;
-        char buf[512];
-        for (;;) {
-            auto n = ::read(pipefd[0], buf, sizeof(buf));
-            if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) break;
-            if (res.output.size() < 4096) res.output.append(buf, static_cast<std::size_t>(n));
-        }
-        ::close(pipefd[0]);
-        int status = 0;
-        while (::waitpid(child, &status, 0) < 0 && errno == EINTR) {}
-        if (WIFEXITED(status)) res.exit_code = WEXITSTATUS(status);
-        else if (WIFSIGNALED(status)) res.exit_code = 128 + WTERMSIG(status);
+        // An interactive authorization prompt controls its own deadline.
+        auto res = posix::capture(args, 4096, std::nullopt, {}, true);
         while (!res.output.empty() &&
                (res.output.back() == ' ' || res.output.back() == '\t' || res.output.back() == '\r' || res.output.back() == '\n')) {
             res.output.pop_back();

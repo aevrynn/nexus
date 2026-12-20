@@ -180,9 +180,14 @@ auto main() -> int {
         check(rules[1].index == 1 && rules[1].target_label() == "direct", "parse_rules_json fallback target");
 
         auto conns = desktop::parse_connections_json(
-            R"({"connections":[{"id":7,"inbound":"mixed-in","protocol":"tcp","source":"127.0.0.1:5000","target":"example.com:443","outbound":"ob_hk_12345678","outbound_display_name":"HK Edge"}]})");
+            R"({"connections":[{"id":7,"inbound":"mixed-in","protocol":"tcp","can_close":true,"source":"127.0.0.1:5000","target":"example.com:443","outbound":"ob_hk_12345678","outbound_display_name":"HK Edge"}]})");
         check(conns.size() == 1 && conns[0].outbound == "ob_hk_12345678" && conns[0].outbound_label() == "HK Edge",
               "parse_connections_json outbound_display_name");
+        check(conns[0].can_close && !conns[0].is_datagram(), "TCP close capability");
+        auto rows = desktop::parse_connections_json(
+            R"({"connections":[{"id":8,"protocol":"tun-udp","path":"direct"},{"id":9,"protocol":"ss2022-uot"},{"id":10,"protocol":"socks5"}]})");
+        check(rows.size() == 3 && rows[0].is_direct() && rows[0].is_datagram() && !rows[0].can_close &&
+              rows[1].is_datagram() && !rows[2].is_datagram(), "datagram family and absent close capability");
 
         auto mode = desktop::parse_mode_json(R"({"mode":"global","outbound":"ob_hk_12345678","outbound_display_name":"HK Edge"})");
         check(mode.mode == "global" && mode.outbound_label() == "HK Edge", "parse_mode_json outbound_display_name");

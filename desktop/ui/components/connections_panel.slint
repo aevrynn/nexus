@@ -42,7 +42,7 @@ export component ConnectionsPanel inherits VerticalLayout {
     property <bool> is-compact: LayoutMetrics.is-compact-w(root.window-width);
     property <bool> is-wide: LayoutMetrics.is-wide-w(root.window-width);
     property <bool> use-bottom-inspector: root.width < 760px;
-    property <bool> show-detail: root.selected-id != "" || root.selected-detail != "";
+    property <bool> show-detail: root.selected-id != "";
     property <bool> show-rule-col: !root.use-bottom-inspector && (!root.show-detail || root.width >= 960px);
 
     callback refresh-connections();
@@ -73,7 +73,7 @@ export component ConnectionsPanel inherits VerticalLayout {
 
     // 1. 4-Column Slim Live Connections KPI Strip
     ConnectionsKpiStrip {
-        connections: root.connections;
+        total-count: root.connections.length;
         download-rate: root.download-rate;
         upload-rate: root.upload-rate;
         download-total: root.download-total;
@@ -92,7 +92,7 @@ export component ConnectionsPanel inherits VerticalLayout {
             search-icon: true;
             text <=> root.filter-text;
             placeholder-text: I18n.t("搜索…", "Search…");
-            edited(q) => { root.filter-changed(q); }
+            edited(q) => { root.confirm-close-all = false; root.filter-changed(q); }
             accepted => { root.filter-changed(root.filter-text); }
         }
 
@@ -103,6 +103,7 @@ export component ConnectionsPanel inherits VerticalLayout {
             options: [I18n.t("全部", "All"), I18n.t("代理", "Proxy"), I18n.t("直连", "Direct")];
             current-index: root.route-filter;
             selected(idx) => {
+                root.confirm-close-all = false;
                 root.route-filter = idx;
                 root.route-filter-changed(idx);
             }
@@ -111,7 +112,7 @@ export component ConnectionsPanel inherits VerticalLayout {
         NexusButton {
             has-icon: true;
             icon: root.paused ? @image-url("../icons/play.svg") : @image-url("../icons/pause.svg");
-            label: root.paused ? I18n.t("已暂停", "Paused") : I18n.t("暂停", "Pause");
+            label: root.paused ? I18n.t("恢复", "Resume") : I18n.t("暂停", "Pause");
             warn: root.paused;
             clicked => {
                 root.paused = !root.paused;
@@ -124,7 +125,7 @@ export component ConnectionsPanel inherits VerticalLayout {
             icon: @image-url("../icons/close-all.svg");
             label: I18n.t("断开全部", "Close All");
             danger: true;
-            enabled: root.connections.length > 0;
+            enabled: ControlInspectState.conn-closable-count > 0;
             clicked => { root.confirm-close-all = true; }
         }
 
@@ -132,12 +133,13 @@ export component ConnectionsPanel inherits VerticalLayout {
             icon: @image-url("../icons/close-all.svg");
             label: I18n.t("断开全部", "Close All");
             danger: true;
-            enabled: root.connections.length > 0;
+            enabled: ControlInspectState.conn-closable-count > 0;
             clicked => { root.confirm-close-all = true; }
         }
 
         if root.confirm-close-all : NexusButton {
-            label: I18n.t("确认断开", "Confirm");
+            label: I18n.t("断开全部", "Close All") + " (" + ControlInspectState.conn-closable-count + ")?";
+            enabled: ControlInspectState.conn-closable-count > 0;
             danger: true;
             clicked => {
                 root.confirm-close-all = false;
@@ -158,35 +160,17 @@ export component ConnectionsPanel inherits VerticalLayout {
         }
     }
 
-    // Hydrate metadata only when an external detail string is already active (never auto-select on open!)
-    property <bool> hydrate-first: root.selected-id == "" && root.selected-detail != "" && root.connections.length > 0;
-    property <string> disp-id: root.hydrate-first ? root.connections[0].id : root.selected-id;
-    property <string> disp-proto: root.hydrate-first
-        ? (root.connections[0].protocol == "udp/quic" ? "QUIC"
-            : root.connections[0].protocol == "udp" ? "UDP"
-            : root.connections[0].protocol == "tcp/tls" ? "TLS"
-            : root.connections[0].protocol == "tcp" ? "TCP"
-            : root.connections[0].protocol)
-        : root.selected-proto;
-    property <string> disp-target: root.hydrate-first ? root.connections[0].target : root.selected-target;
-    property <string> disp-outbound: root.hydrate-first
-        ? (root.connections[0].outbound-display != "" ? root.connections[0].outbound-display : root.connections[0].outbound)
-        : root.selected-outbound;
-    property <string> disp-rule: root.hydrate-first ? root.connections[0].route-rule : root.selected-rule;
-    property <string> disp-process: root.hydrate-first ? root.connections[0].process-path : root.selected-process;
-    property <string> disp-source: root.hydrate-first ? root.connections[0].source : root.selected-source;
-    property <bool> has-live-sync: root.disp-id != "" && ControlInspectState.live-conn-id == root.disp-id;
+    property <bool> has-live-sync: root.selected-id != "" && ControlInspectState.live-conn-id == root.selected-id;
     property <string> disp-duration: root.has-live-sync ? ControlInspectState.live-conn-duration
-        : (root.hydrate-first ? root.connections[0].duration-text : root.selected-duration);
-    property <int> disp-port: root.hydrate-first ? root.connections[0].destination-port : root.selected-port;
+        : root.selected-duration;
     property <string> disp-up-text: root.has-live-sync ? ControlInspectState.live-conn-upload
-        : (root.hydrate-first ? root.connections[0].upload-text : root.selected-up-text);
+        : root.selected-up-text;
     property <string> disp-down-text: root.has-live-sync ? ControlInspectState.live-conn-download
-        : (root.hydrate-first ? root.connections[0].download-text : root.selected-down-text);
+        : root.selected-down-text;
     property <float> disp-up-ratio: root.has-live-sync ? ControlInspectState.live-conn-up-ratio
-        : (root.hydrate-first ? root.connections[0].up-ratio : root.selected-up-ratio);
+        : root.selected-up-ratio;
     property <bool> disp-has-traffic: root.has-live-sync ? ControlInspectState.live-conn-has-traffic
-        : (root.hydrate-first ? root.connections[0].has-traffic : root.selected-has-traffic);
+        : root.selected-has-traffic;
 
     // 3. Full-Width Connections Table + On-Demand Right Pop-Out Inspector
     HorizontalLayout {
@@ -250,7 +234,18 @@ export component ConnectionsPanel inherits VerticalLayout {
                                 Image { x: 14px; y: 14px; width: 20px; height: 20px; source: @image-url("../icons/connections.svg"); colorize: Theme.accent; }
                             }
                         }
-                        Text { text: I18n.t("暂无连接", "No connections"); font-size: 14px; font-weight: 700; color: Theme.text-primary; horizontal-alignment: center; }
+                        Text { text: root.filter-text != "" || root.route-filter != 0 ? I18n.t("无匹配连接", "No matching connections") : I18n.t("暂无连接", "No connections"); font-size: 14px; font-weight: 700; color: Theme.text-primary; horizontal-alignment: center; }
+                        if root.filter-text != "" || root.route-filter != 0 : HorizontalLayout {
+                            alignment: center;
+                            NexusButton {
+                                label: I18n.t("清除筛选", "Clear filters");
+                                clicked => {
+                                    root.confirm-close-all = false;
+                                    root.filter-text = ""; root.filter-changed("");
+                                    root.route-filter = 0; root.route-filter-changed(0);
+                                }
+                            }
+                        }
                     }
 
                     if root.connections.length > 0 : lv := ListView {
@@ -259,10 +254,10 @@ export component ConnectionsPanel inherits VerticalLayout {
                             width: lv.visible-width;
                             conn: conn;
                             row-index: idx;
-                            is-selected: root.disp-id != "" && root.disp-id == conn.id;
+                            is-selected: root.selected-id != "" && root.selected-id == conn.id;
                             show-rule-col: root.show-rule-col;
                             toggle-select(p-label, host) => {
-                                if (root.disp-id != "" && root.disp-id == conn.id) {
+                                if (root.selected-id != "" && root.selected-id == conn.id) {
                                     root.clear-selection();
                                 } else {
                                     lv.ensure-row-visible(idx, Motion.reduced ? ScrollBehavior.instant : ScrollBehavior.smooth);
@@ -271,7 +266,7 @@ export component ConnectionsPanel inherits VerticalLayout {
                             }
                             inspect-row(p-label, host) => { root.select-connection-row(conn, p-label, host); }
                             close-row => {
-                                if (root.disp-id != "" && root.disp-id == conn.id) { root.clear-selection(); }
+                                if (root.selected-id != "" && root.selected-id == conn.id) { root.clear-selection(); }
                                 root.close-connection(conn.id);
                             }
                             create-rule(h, p, pr, ob, act) => { root.create-rule-from-connection(h, p, pr, ob, act); }
@@ -283,9 +278,10 @@ export component ConnectionsPanel inherits VerticalLayout {
             // Narrow (<760px panel) on-demand bottom inspector drawer
             if root.use-bottom-inspector && root.show-detail : ConnectionInspectorCard {
                 vertical-stretch: 0;
-                conn-id: root.disp-id; protocol: root.disp-proto; target-host: root.disp-target;
-                dest-port: root.disp-port; outbound: root.disp-outbound;
-                route-rule: root.disp-rule; process-path: root.disp-process; source-addr: root.disp-source;
+                can-close: root.has-live-sync && ControlInspectState.live-conn-can-close;
+                conn-id: root.selected-id; protocol: root.selected-proto; target-host: root.selected-target;
+                dest-port: root.selected-port; outbound: root.selected-outbound;
+                route-rule: root.selected-rule; process-path: root.selected-process; source-addr: root.selected-source;
                 duration-text: root.disp-duration; upload-text: root.disp-up-text; download-text: root.disp-down-text;
                 up-ratio: root.disp-up-ratio; has-traffic: root.disp-has-traffic; raw-detail: root.selected-detail;
                 dismiss => { root.clear-selection(); }
@@ -304,9 +300,10 @@ export component ConnectionsPanel inherits VerticalLayout {
 
             ConnectionInspectorCard {
                 vertical-stretch: 0;
-                conn-id: root.disp-id; protocol: root.disp-proto; target-host: root.disp-target;
-                dest-port: root.disp-port; outbound: root.disp-outbound;
-                route-rule: root.disp-rule; process-path: root.disp-process; source-addr: root.disp-source;
+                can-close: root.has-live-sync && ControlInspectState.live-conn-can-close;
+                conn-id: root.selected-id; protocol: root.selected-proto; target-host: root.selected-target;
+                dest-port: root.selected-port; outbound: root.selected-outbound;
+                route-rule: root.selected-rule; process-path: root.selected-process; source-addr: root.selected-source;
                 duration-text: root.disp-duration; upload-text: root.disp-up-text; download-text: root.disp-down-text;
                 up-ratio: root.disp-up-ratio; has-traffic: root.disp-has-traffic; raw-detail: root.selected-detail;
                 dismiss => { root.clear-selection(); }

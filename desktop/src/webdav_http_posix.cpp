@@ -2,20 +2,18 @@ module;
 
 #include <arpa/inet.h>
 #include <cerrno>
-#include <csignal>
 #include <cstring>
 #include <fcntl.h>
 #include <netdb.h>
-#include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 module desktop.workspace_sync;
 
 import std;
+import desktop.os;
 
 #include "webdav_http_detail.hpp"
 
@@ -190,85 +188,17 @@ namespace desktop::webdav_detail {
             if (method == "HEAD") args.push_back("--head");
             if (!body.empty()) { args.push_back("--data-binary"); args.push_back("@" + body_p.string()); }
 
-            int pipefd[2]{-1, -1};
-            if (::pipe(pipefd) != 0) { cleanup(); res.error = "pipe failed"; return res; }
-            (void)::fcntl(pipefd[0], F_SETFD, FD_CLOEXEC);
-            (void)::fcntl(pipefd[1], F_SETFD, FD_CLOEXEC);
-            std::vector<char*> argv;
-            for (auto const& a : args) argv.push_back(const_cast<char*>(a.c_str()));
-            argv.push_back(nullptr);
-            int devnull = ::open("/dev/null", O_RDWR | O_CLOEXEC);
-            pid_t child = ::fork();
-            if (child < 0) {
-                if (devnull >= 0) ::close(devnull);
-                ::close(pipefd[0]);
-                ::close(pipefd[1]);
-                cleanup();
-                res.error = "fork failed";
-                return res;
-            }
-            if (child == 0) {
-                ::close(pipefd[0]);
-                if (devnull >= 0) {
-                    if (devnull == STDIN_FILENO) (void)::fcntl(devnull, F_SETFD, 0); else (void)::dup2(devnull, STDIN_FILENO);
-                    if (devnull == STDERR_FILENO) (void)::fcntl(devnull, F_SETFD, 0); else (void)::dup2(devnull, STDERR_FILENO);
-                }
-                if (pipefd[1] == STDOUT_FILENO) (void)::fcntl(pipefd[1], F_SETFD, 0); else (void)::dup2(pipefd[1], STDOUT_FILENO);
-                ::execv(args[0].c_str(), argv.data());
-                ::_exit(127);
-            }
-            if (devnull >= 0) ::close(devnull);
-            ::close(pipefd[1]);
-            int fl = ::fcntl(pipefd[0], F_GETFL, 0);
-            if (fl >= 0) (void)::fcntl(pipefd[0], F_SETFL, fl | O_NONBLOCK);
-            auto deadline = std::chrono::steady_clock::now() + kDavTimeout;
-            char buf[4096];
-            bool timed_out = false, eof = false;
-            while (!eof) {
-                if (std::chrono::steady_clock::now() >= deadline) { timed_out = true; break; }
-                struct pollfd pfd{pipefd[0], POLLIN, 0};
-                int pr = ::poll(&pfd, 1, 200);
-                if (pr < 0 && errno == EINTR) continue;
-                if (pr <= 0) continue;
-                for (;;) {
-                    auto rd_n = ::read(pipefd[0], buf, sizeof(buf));
-                    if (rd_n > 0) {
-                        if (res.body.size() < kMaxDavResponseBytes) {
-                            res.body.append(buf, std::min<std::size_t>(static_cast<std::size_t>(rd_n), kMaxDavResponseBytes - res.body.size()));
-                        }
-                        continue;
-                    }
-                    if (rd_n == 0) { eof = true; break; }
-                    if (errno == EINTR) continue;
-                    if (errno == EAGAIN || errno == EWOULDBLOCK) break;
-                    eof = true;
-                    break;
-                }
-                if (!eof && (pfd.revents & (POLLHUP | POLLERR | POLLNVAL))) eof = true;
-            }
-            ::close(pipefd[0]);
-            int st = 0;
-            bool reaped = false;
-            if (!timed_out) {
-                for (;;) {
-                    pid_t w = ::waitpid(child, &st, WNOHANG);
-                    if (w == child || (w < 0 && errno != EINTR)) { reaped = true; break; }
-                    if (std::chrono::steady_clock::now() >= deadline) { timed_out = true; break; }
-                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                }
-            }
-            if (timed_out) { (void)::kill(child, SIGKILL); }
-            if (!reaped) while (::waitpid(child, &st, 0) < 0 && errno == EINTR) {}
+            auto curl = os::run_capture_stdout_bounded(args, kMaxDavResponseBytes, kDavTimeout, "HTTPS WebDAV request timed out");
             std::ifstream hin(hdr_p, std::ios::binary);
             std::ostringstream hss;
             if (hin) hss << hin.rdbuf();
             cleanup();
-            if (timed_out) { res.body.clear(); res.error = "HTTPS WebDAV request timed out"; return res; }
-            if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
-                res.body.clear();
-                res.error = std::format("HTTPS WebDAV transport failed (curl exit {})", WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+            if (!curl.launched) { res.error = std::move(curl.output); return res; }
+            if (curl.exit_code != 0) {
+                res.error = std::format("HTTPS WebDAV transport failed (curl exit {})", curl.exit_code);
                 return res;
             }
+            res.body = std::move(curl.output);
             res.transport_ok = parse_http_headers(hss.str(), res.status_code, res.etag);
             if (!res.transport_ok) { res.body.clear(); res.error = "HTTPS WebDAV request failed (TLS or network error)"; }
             return res;

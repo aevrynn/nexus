@@ -187,6 +187,7 @@ private struct ActionIngressButton: View {
     let action: () -> Void
 
     @Environment(\.nexusTheme) private var theme
+    @Environment(\.nexusIsEnglish) private var isEn
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -221,8 +222,8 @@ private struct ActionIngressButton: View {
             .contentShape(shape)
         }
         .buttonStyle(NexusSurfaceButtonStyle(cornerRadius: 10))
-        .accessibilityLabel("\(title)，\(summary)")
-        .accessibilityHint("轻点进入详细参数调整")
+        .accessibilityLabel(isEn ? "\(title), \(summary)" : "\(title)，\(summary)")
+        .accessibilityHint(nxL("打开详细设置", "Open settings", isEnglish: isEn))
     }
 }
 
@@ -264,22 +265,17 @@ public struct OverviewEmptyNodesStrip: View {
     }
 }
 
-/// Responsive proportional `62:38` two-column `Layout` for Overview bottom cards:
-/// - Matches both card heights side-by-side when proposed width `>= stackBelowWidth` and `!forceStack`
-/// - Stacks vertically below `stackBelowWidth` (default `840pt`) or under Accessibility Dynamic Type
-public struct OverviewGoldenSplitLayout: Layout, Sendable {
-    public let leadingRatio: CGFloat
+/// Use the available detail width so sidebar changes and Dynamic Type preserve view identity.
+public struct OverviewColumns: Layout, Sendable {
     public let spacing: CGFloat
     public let stackBelowWidth: CGFloat
     public let forceStack: Bool
 
     public init(
-        leadingRatio: CGFloat = 0.62,
         spacing: CGFloat = 16,
         stackBelowWidth: CGFloat = 840,
         forceStack: Bool = false
     ) {
-        self.leadingRatio = leadingRatio
         self.spacing = spacing
         self.stackBelowWidth = stackBelowWidth
         self.forceStack = forceStack
@@ -313,8 +309,7 @@ public struct OverviewGoldenSplitLayout: Layout, Sendable {
 
         let totalWidth = finiteWidth ?? stackBelowWidth
         let availableWidth = max(0, totalWidth - spacing)
-        let clampedRatio = min(0.8, max(0.2, leadingRatio))
-        let leadingWidth = floor(availableWidth * clampedRatio)
+        let leadingWidth = min(400, floor(availableWidth * 0.44))
         let trailingWidth = max(0, availableWidth - leadingWidth)
 
         let leadingSize = subviews[0].sizeThatFits(ProposedViewSize(width: leadingWidth, height: nil))
@@ -346,23 +341,18 @@ public struct OverviewGoldenSplitLayout: Layout, Sendable {
         }
 
         let availableWidth = max(0, bounds.width - spacing)
-        let clampedRatio = min(0.8, max(0.2, leadingRatio))
-        let leadingWidth = floor(availableWidth * clampedRatio)
+        let leadingWidth = min(400, floor(availableWidth * 0.44))
         let trailingWidth = max(0, availableWidth - leadingWidth)
-
-        let leadingSize = subviews[0].sizeThatFits(ProposedViewSize(width: leadingWidth, height: nil))
-        let trailingSize = subviews[1].sizeThatFits(ProposedViewSize(width: trailingWidth, height: nil))
-        let rowHeight = max(leadingSize.height, trailingSize.height)
 
         subviews[0].place(
             at: CGPoint(x: bounds.minX, y: bounds.minY),
             anchor: .topLeading,
-            proposal: ProposedViewSize(width: leadingWidth, height: rowHeight)
+            proposal: ProposedViewSize(width: leadingWidth, height: nil)
         )
         subviews[1].place(
             at: CGPoint(x: bounds.minX + leadingWidth + spacing, y: bounds.minY),
             anchor: .topLeading,
-            proposal: ProposedViewSize(width: trailingWidth, height: rowHeight)
+            proposal: ProposedViewSize(width: trailingWidth, height: nil)
         )
     }
 }

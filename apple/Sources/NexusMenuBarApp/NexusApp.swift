@@ -336,18 +336,16 @@ private struct AdaptiveMobileRootView: View {
                         )
                     }
 
-                    // Card 1: Full-Width Hero Control Card (Power + Focal Node + Embedded Mode Bar)
-                    MobileOverviewHeroLeaf(model: model, compact: isCompact)
-
-                    // Bottom Golden 62:38 Row: Dual-Series Throughput Chart + Session & TUN/Routing Card
-                    OverviewGoldenSplitLayout(
-                        leadingRatio: 0.62,
+                    OverviewColumns(
                         spacing: isCompact ? 14 : 16,
                         stackBelowWidth: 840,
                         forceStack: isCompact || dynamicTypeSize.isAccessibilitySize
                     ) {
-                        MobileOverviewMetricsLeaf(model: model, compact: isCompact)
-                        MobileOverviewSessionLeaf(model: model, compact: isCompact)
+                        MobileOverviewHeroLeaf(model: model, compact: isCompact)
+                        VStack(spacing: 16) {
+                            MobileOverviewMetricsLeaf(model: model, compact: isCompact)
+                            MobileOverviewSessionLeaf(model: model, compact: isCompact)
+                        }
                     }
                 }
                 .padding()

@@ -425,18 +425,28 @@ public struct ProxiesGroupsView: View {
         let udpPart: String = {
             guard let activeUdp = group.activeUdp, let rawUdpTitle = group.activeUdpDisplayTitle else { return "" }
             let udpLabel = NexusDisplayCopy.outboundTargetDisplayTitle(rawUdpTitle, fallbackTag: activeUdp)
-            return " · UDP: \(udpLabel)"
+            return "UDP  \(udpLabel)"
         }()
         return VStack(alignment: .leading, spacing: 2) {
             Text("\(groupTitle) · \(NexusDisplayCopy.groupModeTitle(group.mode))")
                 .font(.headline)
                 .lineLimit(1)
-            Text("\(activeLabel)\(udpPart) · \(p50Part)\(summary.healthyCount)/\(summary.totalCount)")
+            Text(udpPart.isEmpty ? activeLabel : "TCP  " + activeLabel)
+                .font(.caption)
+                .lineLimit(2)
+                .truncationMode(.middle)
+                .nexusTooltip(activeLabel)
+            if !udpPart.isEmpty {
+                Text(udpPart)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .nexusTooltip(udpPart)
+            }
+            Text("\(p50Part)\(summary.healthyCount)/\(summary.totalCount)")
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .nexusTooltip(activeLabel + udpPart)
         }
     }
 

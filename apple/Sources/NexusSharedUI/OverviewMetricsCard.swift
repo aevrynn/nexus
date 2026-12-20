@@ -96,7 +96,9 @@ public struct OverviewMetricsSection: View {
             )
         )
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("上传 \(upParts.value) \(upParts.unit)，下载 \(downParts.value) \(downParts.unit)")
+        .accessibilityLabel(isEn
+            ? "Upload \(upParts.value) \(upParts.unit), download \(downParts.value) \(downParts.unit)"
+            : "上传 \(upParts.value) \(upParts.unit)，下载 \(downParts.value) \(downParts.unit)")
     }
 
     private func rateHeader(

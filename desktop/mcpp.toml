@@ -2,7 +2,7 @@
 name = "nexus-desktop"
 version = "0.1.0"
 standard = "c++26"
-mcpp = ">=2026.12.13.2"
+mcpp = ">=2026.12.18.1"
 
 [toolchain]
 default = "llvm@23.1.6"
@@ -98,6 +98,7 @@ sources = [
 
 [target.'cfg(not(os = "windows"))'.build]
 sources = [
+    "src/posix_process.cppm",
     "src/os_platform_posix.cpp",
     "src/os_platform_posix_net.cpp",
     "src/single_instance_posix.cpp",
@@ -107,6 +108,7 @@ sources = [
 [target.'cfg(os = "linux")'.build]
 sources = [
     "src/os_platform_linux.cpp",
+    "src/process_exit_linux.cpp",
     "src/core_supervisor_linux.cpp",
     "src/tray_linux_sni.cpp",
     "src/tray_notify_linux.cpp",
@@ -133,6 +135,7 @@ cxxflags = ["-fno-modules-reduced-bmi"]
 [target.'cfg(os = "macos")'.build]
 sources = [
     "src/os_platform_macos.cpp",
+    "src/process_exit_macos.cpp",
     "src/core_supervisor_macos.cpp",
     "src/system_proxy_macos.cpp",
     "src/tun_helper_platform_macos.cpp",
@@ -143,6 +146,7 @@ sources = [
 [target.'cfg(all(not(os = "linux"), not(os = "windows"), not(os = "macos")))'.build]
 sources = [
     "src/os_platform_other.cpp",
+    "src/process_exit_other.cpp",
     "src/core_supervisor_other.cpp",
     "src/tun_privilege_other.cpp",
 ]

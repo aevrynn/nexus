@@ -115,26 +115,34 @@ namespace desktop_ui_helpers {
             c.id, inb, src, dst, outb, mode, rule, c.duration_ms, proc);
     }
 
+    struct ConnectionCounts {
+        int direct = 0, closable = 0, filtered_udp = 0, filtered_direct = 0;
+    };
+
     inline auto build_ui_connection_items(
         std::vector<desktop::ActiveConnectionSnapshot> const& parsed,
         std::string filter,
-        int route_filter = 0) -> std::vector<nexus_ui::ActiveConnectionItem> {
+        int route_filter, ConnectionCounts& counts) -> std::vector<nexus_ui::ActiveConnectionItem> {
         filter = lower_ascii(filter);
         std::vector<desktop::ActiveConnectionSnapshot const*> matched;
         matched.reserve(parsed.size());
         double max_bytes = 0.0;
         for (auto const& c : parsed) {
-            bool const is_direct = (c.outbound == "direct");
+            bool const is_direct = c.is_direct();
+            counts.direct += is_direct;
+            counts.closable += c.can_close;
             if (route_filter == 1 && is_direct) continue;
             if (route_filter == 2 && !is_direct) continue;
             if (!filter.empty()) {
                 auto ob_disp = c.outbound_label();
-                auto hay = lower_ascii(std::format("{} {} {} {} {} {} {} {} {}",
-                    c.id, c.protocol, c.path, c.outbound, ob_disp, c.target, c.route_rule, c.process_path, c.destination_port));
+                auto hay = lower_ascii(std::format("{} {} {} {} {} {} {} {} {} {} {}",
+                    c.id, c.protocol, c.path, c.outbound, ob_disp, c.target, c.route_rule, c.process_path, c.destination_port, c.source, c.inbound));
                 if (!hay.contains(filter)) continue;
             }
             double total = static_cast<double>(c.upload_bytes) + static_cast<double>(c.download_bytes);
             if (total > max_bytes) max_bytes = total;
+            counts.filtered_udp += c.is_datagram();
+            counts.filtered_direct += is_direct;
             matched.push_back(&c);
         }
         std::vector<nexus_ui::ActiveConnectionItem> items;
@@ -163,6 +171,7 @@ namespace desktop_ui_helpers {
                 ratio,
                 scale,
                 total > 0.0,
+                c.can_close,
             });
         }
         return items;
@@ -175,16 +184,15 @@ namespace desktop_ui_helpers {
         std::string filter;
         int route_filter = 0;
         std::string selected_id;
+        ConnectionCounts counts;
 
         auto sync_selected_to_ui(nexus_ui::AppWindow& ui) const -> void {
             auto const& cs = ui.global<nexus_ui::ControlInspectState>();
-            int proxy_cnt = 0, direct_cnt = 0;
-            for (auto const& c : raw) {
-                if (c.outbound == "direct" || c.outbound == "DIRECT" || c.path == "direct") ++direct_cnt;
-                else ++proxy_cnt;
-            }
-            cs.set_conn_proxy_count(proxy_cnt);
-            cs.set_conn_direct_count(direct_cnt);
+            cs.set_conn_proxy_count(static_cast<int>(raw.size()) - counts.direct);
+            cs.set_conn_direct_count(counts.direct);
+            cs.set_conn_closable_count(counts.closable);
+            cs.set_filtered_udp_count(counts.filtered_udp);
+            cs.set_filtered_direct_count(counts.filtered_direct);
             if (selected_id.empty()) {
                 if (!cs.get_live_conn_id().empty()) cs.set_live_conn_id(slint::SharedString(""));
                 return;
@@ -194,6 +202,7 @@ namespace desktop_ui_helpers {
                 double total = static_cast<double>(c.upload_bytes) + static_cast<double>(c.download_bytes);
                 float ratio = total > 0.0 ? static_cast<float>(std::clamp(static_cast<double>(c.upload_bytes) / total, 0.0, 1.0)) : 0.0f;
                 cs.set_live_conn_id(slint::SharedString(selected_id));
+                cs.set_live_conn_can_close(c.can_close);
                 cs.set_live_conn_duration(slint::SharedString(format_duration_human(c.duration_ms)));
                 cs.set_live_conn_upload(slint::SharedString(format_bytes_human(c.upload_bytes)));
                 cs.set_live_conn_download(slint::SharedString(format_bytes_human(c.download_bytes)));
@@ -201,13 +210,17 @@ namespace desktop_ui_helpers {
                 cs.set_live_conn_has_traffic(total > 0.0);
                 return;
             }
+            cs.set_live_conn_id(slint::SharedString(""));
         }
 
-        auto apply() -> void { sync_vector_model(*model, build_ui_connection_items(raw, filter, route_filter)); }
+        auto apply() -> void {
+            counts = {};
+            sync_vector_model(*model, build_ui_connection_items(raw, filter, route_filter, counts));
+        }
         auto replace(std::vector<desktop::ActiveConnectionSnapshot> next) -> void { raw = std::move(next); apply(); }
         auto set_filter(std::string q) -> void { filter = std::move(q); apply(); }
         auto set_route_filter(int rf) -> void { route_filter = rf; apply(); }
-        auto clear() -> void { raw.clear(); selected_id.clear(); sync_vector_model(*model, {}); }
+        auto clear() -> void { raw.clear(); selected_id.clear(); apply(); }
     };
 
     struct LogsModelPipeline {

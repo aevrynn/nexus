@@ -332,25 +332,27 @@ fun ConnectionDetailContent(
                     }
                 }
             }
-            val closeInteraction = remember { MutableInteractionSource() }
-            Surface(
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onCloseConnection(detail.id)
-                },
-                interactionSource = closeInteraction,
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp).tactilePress(closeInteraction, pressedScale = 0.96f),
-                shape = RoundedCornerShape(10.dp),
-                color = ext.dangerContainer,
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp, horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
+            if (detail.canClose) {
+                val closeInteraction = remember { MutableInteractionSource() }
+                Surface(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onCloseConnection(detail.id)
+                    },
+                    interactionSource = closeInteraction,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).tactilePress(closeInteraction, pressedScale = 0.96f),
+                    shape = RoundedCornerShape(10.dp),
+                    color = ext.dangerContainer,
                 ) {
-                    Icon(painter = painterResource(R.drawable.ic_close), contentDescription = null, tint = ext.danger, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("断开连接", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = ext.danger, maxLines = 1)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp, horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(painter = painterResource(R.drawable.ic_close), contentDescription = null, tint = ext.danger, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(nxT("断开连接", "Disconnect"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = ext.danger, maxLines = 1)
+                    }
                 }
             }
         }

@@ -182,11 +182,14 @@ class WorkspaceCoordinatorTest {
             assertTrue(initial.storageError.contains("v1"))
             assertTrue(coordinator.isStorageBlocked)
 
-            val (afterSave, saveMsg) = coordinator.saveOutbound(
+            val (afterSave, saveMsg, saved) = coordinator.saveOutbound(
                 WorkspaceOutbound(id = "n1", name = "ShouldBlock"),
                 isEdit = false,
                 running = false,
             )
+            assertFalse(saved)
+            val raw = RawConfigItem(id = "draft", name = "Draft", kdl = "schema-version 1")
+            assertFalse(coordinator.saveRawConfig(raw, isEdit = false, running = false).saved)
             assertTrue(afterSave.isStorageBlocked)
             assertTrue(saveMsg.contains("存储已锁定"))
 

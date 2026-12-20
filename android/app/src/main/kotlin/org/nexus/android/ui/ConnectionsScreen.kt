@@ -42,6 +42,7 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -77,7 +78,7 @@ fun ConnectionsScreen(
     powerSave: Boolean = false,
     excludedPackages: Set<String>,
     perAppMode: AndroidPerAppMode = AndroidPerAppMode.EXCLUDE,
-    onFetchConnections: suspend () -> List<ActiveConnectionSnapshot>,
+    onFetchConnections: suspend () -> List<ActiveConnectionSnapshot>?,
     wsActive: Boolean = false,
     wsConnections: List<ActiveConnectionSnapshot>? = null,
     onInspectConnection: suspend (Long) -> ActiveConnectionSnapshot?,
@@ -94,7 +95,7 @@ fun ConnectionsScreen(
     uploadRateBps: Long = -1L,
     modifier: Modifier = Modifier,
 ) {
-    val scope = rememberCoroutineScope()
+    val scope = key(running) { rememberCoroutineScope() }
     val lifecycleOwner = LocalLifecycleOwner.current
     val haptic = LocalHapticFeedback.current
     val layoutDirection = LocalLayoutDirection.current
@@ -109,113 +110,111 @@ fun ConnectionsScreen(
     val latestInspect by rememberUpdatedState(onInspectConnection)
     val latestResolveOwner by rememberUpdatedState(onResolveOwnerPackage)
 
-    var polledConnections by remember { mutableStateOf<List<ActiveConnectionSnapshot>>(emptyList()) }
-    var pausedSnapshot by remember { mutableStateOf<List<ActiveConnectionSnapshot>?>(null) }
+    var polledConnections by remember(running) { mutableStateOf<List<ActiveConnectionSnapshot>>(emptyList()) }
+    var pausedSnapshot by remember(running) { mutableStateOf<List<ActiveConnectionSnapshot>?>(null) }
     var selectedId by rememberSaveable { mutableLongStateOf(initialSelectedConnection?.id ?: -1L) }
     var inspectedDetail by remember(initialSelectedConnection) { mutableStateOf(initialSelectedConnection) }
     var resolvedOwner by remember { mutableStateOf<String?>(null) }
     var actionFeedback by remember { mutableStateOf("") }
     var query by rememberSaveable { mutableStateOf("") }
-    var isPaused by rememberSaveable { mutableStateOf(false) }
-    var showCloseAllConfirm by rememberSaveable { mutableStateOf(false) }
+    val isPaused = pausedSnapshot != null
+    var showCloseAllConfirm by remember(running) { mutableStateOf(false) }
 
-    val connections = if (isPaused) {
-        pausedSnapshot ?: wsConnections ?: polledConnections
-    } else {
-        wsConnections ?: polledConnections
-    }
-
-    // Lifecycle-scoped polling fallback when multiplexed WebSocket is not active
-    val wsFeeding = wsActive || wsConnections != null
-    LaunchedEffect(running, powerSave, isPaused, wsFeeding, lifecycleOwner) {
+    // A manual result is valid only until a newer stream snapshot arrives.
+    var manualSnapshot by remember(running, wsConnections) { mutableStateOf<List<ActiveConnectionSnapshot>?>(null) }
+    val connections = if (!running) emptyList() else pausedSnapshot ?: manualSnapshot ?: wsConnections ?: polledConnections
+    var refreshVersion by remember(running) { mutableStateOf(0) }
+    var appliedVersion by remember(running) { mutableStateOf(0) }
+    val request = refreshVersion
+    LaunchedEffect(running, powerSave, isPaused, wsActive, wsConnections != null, lifecycleOwner, request) {
+        if (!running) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            if (wsConnections == null && !isPaused) polledConnections = latestFetch()
-            if (!running || isPaused || wsFeeding) return@repeatOnLifecycle
+            if (request == appliedVersion && (isPaused || wsConnections != null)) return@repeatOnLifecycle
             while (isActive) {
+                val fresh = latestFetch()
+                if (!isActive || request != refreshVersion) break
+                appliedVersion = request
+                if (fresh != null) {
+                    when {
+                        isPaused -> pausedSnapshot = fresh
+                        wsConnections != null -> manualSnapshot = fresh
+                        else -> polledConnections = fresh
+                    }
+                }
+                if (isPaused || wsActive || wsConnections != null) break
                 delay(if (powerSave) 5_000L else 2_000L)
-                if (!isPaused) polledConnections = latestFetch()
             }
         }
     }
 
-    LaunchedEffect(selectedId, connections) {
-        if (selectedId <= 0L) {
+    val selected = connections.firstOrNull { it.id == selectedId }
+    LaunchedEffect(selectedId, running) {
+        resolvedOwner = null
+        if (!running || selectedId <= 0L) {
             inspectedDetail = null
-            resolvedOwner = null
+            selectedId = -1L
             return@LaunchedEffect
         }
         val targetId = selectedId
-        val fromList = connections.firstOrNull { it.id == targetId }
-        if (inspectedDetail?.id != targetId) {
-            resolvedOwner = null
-            val fresh = latestInspect(targetId) ?: fromList
-            if (selectedId == targetId) {
-                inspectedDetail = fresh
-                val owner = fresh?.let { latestResolveOwner(it) }
-                if (selectedId == targetId) resolvedOwner = owner
-            }
-        } else if (fromList != null) {
-            val prev = inspectedDetail!!
-            inspectedDetail = fromList.copy(routeRule = fromList.routeRule.ifEmpty { prev.routeRule }, processPath = fromList.processPath.ifEmpty { prev.processPath })
-        }
+        val detail = latestInspect(targetId) ?: selected ?: inspectedDetail?.takeIf { it.id == targetId }
+        if (!isActive || selectedId != targetId) return@LaunchedEffect
+        inspectedDetail = detail
+        val owner = detail?.let { latestResolveOwner(it) }
+        if (isActive && selectedId == targetId) resolvedOwner = owner
     }
 
     val filtered = remember(connections, query) {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) connections
-        else connections.filter {
-            it.protocol.lowercase().contains(q) ||
-                it.path.lowercase().contains(q) ||
-                it.outbound.lowercase().contains(q) ||
-                it.outboundLabel.lowercase().contains(q) ||
-                it.inbound.lowercase().contains(q) ||
-                it.target.lowercase().contains(q) ||
-                it.routeRule.lowercase().contains(q) ||
-                it.destinationPort.toString().contains(q)
-        }
+        val q = query.trim()
+        if (q.isEmpty()) connections else connections.filter { it.matchesConnectionQuery(q) }
     }
-
-    val totalUpload = remember(filtered) { filtered.sumOf { it.uploadBytes } }
-    val totalDownload = remember(filtered) { filtered.sumOf { it.downloadBytes } }
-    val maxConnBytes = remember(filtered) { filtered.maxOfOrNull { it.downloadBytes + it.uploadBytes } ?: 0L }
-    val tcpCount = remember(filtered) { filtered.count { it.protocol.contains("tcp", ignoreCase = true) } }
-    val udpCount = filtered.size - tcpCount
-    val proxyPercent = remember(filtered) {
-        if (filtered.isEmpty()) 0
-        else {
-            val proxied = filtered.count { !it.outbound.equals("direct", ignoreCase = true) }
-            ((proxied * 100L) / filtered.size).toInt()
-        }
+    val stats = remember(filtered) { connectionStats(filtered) }
+    val closableCount = remember(connections) { connections.count { it.canClose } }
+    var closing by remember(running) { mutableStateOf(false) }
+    val canCloseAll = closableCount > 0 && !closing
+    val detail = inspectedDetail?.takeIf { it.id == selectedId && running }
+    val activeDetail = when {
+        selected == null -> detail?.copy(canClose = false)
+        detail == null -> selected
+        else -> selected.copy(
+            routeRule = selected.routeRule.ifEmpty { detail.routeRule },
+            processPath = selected.processPath.ifEmpty { detail.processPath },
+            canClose = selected.canClose && detail.canClose,
+        )
     }
-    val activeDetail = inspectedDetail ?: filtered.firstOrNull { it.id == selectedId }
 
     val dismissDetail: () -> Unit = {
         selectedId = -1L; inspectedDetail = null; resolvedOwner = null; actionFeedback = ""
     }
 
-    suspend fun reloadConnections() {
-        val fresh = latestFetch()
-        polledConnections = fresh
-        if (isPaused) pausedSnapshot = fresh
-    }
-
-    val refreshNow: () -> Unit = { scope.launch { reloadConnections() } }
+    val refreshNow: () -> Unit = { if (running) refreshVersion++ }
 
     val closeSingle: (Long) -> Unit = { id ->
-        scope.launch {
-            if (onCloseConnection(id)) {
-                if (selectedId == id) dismissDetail()
-                reloadConnections()
+        if (!closing && connections.any { it.id == id && it.canClose }) {
+            closing = true
+            scope.launch {
+                try {
+                    if (onCloseConnection(id)) {
+                        if (selectedId == id) dismissDetail()
+                        refreshNow()
+                    }
+                } finally {
+                    closing = false
+                }
             }
         }
     }
 
     val closeAllConfirmed: () -> Unit = {
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        closing = true
         scope.launch {
-            if (onCloseAllConnections()) {
-                dismissDetail()
-                reloadConnections()
+            try {
+                if (onCloseAllConnections()) {
+                    dismissDetail()
+                    refreshNow()
+                }
+            } finally {
+                closing = false
             }
         }
     }
@@ -253,13 +252,13 @@ fun ConnectionsScreen(
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("搜索…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                placeholder = { Text(nxT("搜索连接…", "Search connections…"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 shape = RoundedCornerShape(10.dp),
                 leadingIcon = { Icon(painterResource(R.drawable.ic_search), null, Modifier.size(18.dp)) },
                 trailingIcon = {
                     if (query.isNotEmpty()) {
                         IconButton(onClick = { query = "" }) {
-                            Icon(painterResource(R.drawable.ic_close), "清除", Modifier.size(18.dp))
+                            Icon(painterResource(R.drawable.ic_close), nxT("清除", "Clear"), Modifier.size(18.dp))
                         }
                     }
                 },
@@ -269,13 +268,7 @@ fun ConnectionsScreen(
             FilledTonalIconButton(
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    if (!isPaused) {
-                        pausedSnapshot = connections
-                        isPaused = true
-                    } else {
-                        pausedSnapshot = null
-                        isPaused = false
-                    }
+                    pausedSnapshot = if (isPaused) null else connections
                 },
                 colors = if (isPaused) {
                     IconButtonDefaults.filledTonalIconButtonColors(
@@ -288,41 +281,41 @@ fun ConnectionsScreen(
             ) {
                 Icon(
                     painter = painterResource(if (isPaused) R.drawable.ic_play else R.drawable.ic_pause),
-                    contentDescription = if (isPaused) "恢复实时刷新" else "暂停实时刷新",
+                    contentDescription = if (isPaused) nxT("恢复实时刷新", "Resume updates") else nxT("暂停实时刷新", "Pause updates"),
                     modifier = Modifier.size(18.dp),
                 )
             }
-            FilledTonalIconButton(onClick = refreshNow) {
-                Icon(painterResource(R.drawable.ic_refresh), "刷新", Modifier.size(20.dp))
+            FilledTonalIconButton(onClick = refreshNow, enabled = running) {
+                Icon(painterResource(R.drawable.ic_refresh), nxT("刷新", "Refresh"), Modifier.size(20.dp))
             }
             if (windowSizeClass == NexusWindowSizeClass.COMPACT) {
                 FilledTonalIconButton(
-                    enabled = connections.isNotEmpty(),
+                    enabled = canCloseAll,
                     onClick = { showCloseAllConfirm = true },
                     colors = IconButtonDefaults.filledTonalIconButtonColors(
                         containerColor = ext.dangerContainer,
                         contentColor = ext.danger,
                     ),
                 ) {
-                    Icon(painterResource(R.drawable.ic_delete), "全部断开", Modifier.size(18.dp))
+                    Icon(painterResource(R.drawable.ic_delete), nxT("全部断开", "Disconnect all"), Modifier.size(18.dp))
                 }
             } else {
                 Surface(
-                    onClick = { if (connections.isNotEmpty()) showCloseAllConfirm = true },
-                    enabled = connections.isNotEmpty(),
+                    onClick = { if (canCloseAll) showCloseAllConfirm = true },
+                    enabled = canCloseAll,
                     modifier = Modifier.minimumInteractiveComponentSize().heightIn(min = 48.dp),
                     shape = RoundedCornerShape(10.dp),
-                    color = if (connections.isNotEmpty()) ext.dangerContainer else ext.wellSurface,
+                    color = if (canCloseAll) ext.dangerContainer else ext.wellSurface,
                 ) {
                     Box(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "全部断开",
+                            text = nxT("全部断开", "Disconnect all"),
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (connections.isNotEmpty()) ext.danger else ext.muted,
+                            color = if (canCloseAll) ext.danger else ext.muted,
                         )
                     }
                 }
@@ -331,18 +324,18 @@ fun ConnectionsScreen(
 
         ConnectionsKpiStrip(
             activeCount = filtered.size,
-            tcpCount = tcpCount,
-            udpCount = udpCount,
+            tcpCount = filtered.size - stats.udp,
+            udpCount = stats.udp,
             downloadRateBps = downloadRateBps,
             uploadRateBps = uploadRateBps,
-            totalDownload = totalDownload,
-            totalUpload = totalUpload,
-            proxyPercent = proxyPercent,
+            totalDownload = stats.download,
+            totalUpload = stats.upload,
+            proxyPercent = stats.proxyPercent,
             compact = windowSizeClass == NexusWindowSizeClass.COMPACT,
         )
 
         if (isPaused) {
-            StatusPill(text = "实时刷新已暂停", containerColor = ext.warningContainer, contentColor = ext.warning)
+            StatusPill(text = nxT("实时刷新已暂停", "Updates paused"), containerColor = ext.warningContainer, contentColor = ext.warning)
         }
 
         // Zero-BoxWithConstraints master / on-demand list-detail workspace
@@ -350,9 +343,9 @@ fun ConnectionsScreen(
             if (filtered.isEmpty()) {
                 Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
                     EmptyStateCard(
-                        title = if (query.isNotEmpty()) "无匹配连接" else "暂无连接",
+                        title = if (query.isNotBlank()) nxT("无匹配连接", "No matches") else nxT("暂无连接", "No connections"),
                         iconRes = R.drawable.ic_nav_connections,
-                        actionLabel = if (query.isNotEmpty()) "清除搜索" else "刷新",
+                        actionLabel = if (query.isNotBlank()) nxT("清除搜索", "Clear search") else nxT("刷新", "Refresh"),
                         onAction = { if (query.isNotEmpty()) query = "" else refreshNow() },
                     )
                 }
@@ -375,26 +368,16 @@ fun ConnectionsScreen(
                             ConnectionItemCard(
                                 conn = conn,
                                 selected = selectedId == conn.id,
-                                maxTotalBytes = maxConnBytes,
+                                maxTotalBytes = stats.peak,
                                 onInspect = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     if (twoPane && selectedId == conn.id) {
                                         dismissDetail()
                                         return@ConnectionItemCard
                                     }
-                                    val targetId = conn.id
                                     actionFeedback = ""
                                     resolvedOwner = null
-                                    selectedId = targetId
-                                    inspectedDetail = conn
-                                    scope.launch {
-                                        val detail = latestInspect(targetId) ?: conn
-                                        if (selectedId == targetId) {
-                                            inspectedDetail = detail
-                                            val owner = latestResolveOwner(detail)
-                                            if (selectedId == targetId) resolvedOwner = owner
-                                        }
-                                    }
+                                    selectedId = conn.id
                                 },
                                 onClose = { closeSingle(conn.id) },
                             )
@@ -467,20 +450,22 @@ fun ConnectionsScreen(
     if (showCloseAllConfirm) {
         AlertDialog(
             onDismissRequest = { showCloseAllConfirm = false },
-            title = { Text("断开全部连接？") },
+            title = { Text(nxT("断开全部连接？", "Disconnect all?")) },
             text = {
                 Text(
-                    if (connections.isNotEmpty()) "将立即终止当前 ${connections.size} 条活跃会话。"
-                    else "将立即终止当前所有活跃会话。",
+                    nxT(
+                        "将断开所有可断开的连接（当前 $closableCount 条），包括筛选范围外的连接。",
+                        "Disconnect all eligible connections ($closableCount now), including those outside the filter.",
+                    ),
                 )
             },
             confirmButton = {
-                TextButton(onClick = { showCloseAllConfirm = false; closeAllConfirmed() }) {
-                    Text("全部断开", color = ext.danger, fontWeight = FontWeight.Bold)
+                TextButton(enabled = canCloseAll, onClick = { showCloseAllConfirm = false; closeAllConfirmed() }) {
+                    Text(nxT("全部断开", "Disconnect all"), color = ext.danger, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showCloseAllConfirm = false }) { Text("取消") }
+                TextButton(onClick = { showCloseAllConfirm = false }) { Text(nxT("取消", "Cancel")) }
             },
         )
     }

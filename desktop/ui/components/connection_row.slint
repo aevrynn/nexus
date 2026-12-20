@@ -94,6 +94,7 @@ export component ConnectionRow inherits Rectangle {
             }
             MenuItem {
                 title: I18n.t("断开", "Close");
+                enabled: root.conn.can-close;
                 activated => { root.close-row(); }
             }
         }
@@ -250,6 +251,7 @@ export component ConnectionRow inherits Rectangle {
                 IconActionButton {
                     icon: @image-url("../icons/x.svg");
                     label: I18n.t("断开", "Close");
+                    enabled: root.conn.can-close;
                     danger: true;
                     size: 24px;
                     clicked => { root.close-row(); }

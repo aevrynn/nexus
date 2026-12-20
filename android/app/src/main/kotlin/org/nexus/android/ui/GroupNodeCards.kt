@@ -99,14 +99,7 @@ internal fun GroupSummaryStrip(
                             contentColor = modeFg,
                         )
                     }
-                    val udpSuffix = group.activeUdpLabel.takeIf { it.isNotEmpty() }?.let { " · UDP: $it" }.orEmpty()
-                    Text(
-                        text = if (isProbing) "测速中…" else "${group.activeLabel.ifEmpty { "-" }}$udpSuffix",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    GroupExitLabels(group, isProbing = isProbing)
                 }
                 Column(
                     horizontalAlignment = Alignment.End,
@@ -210,14 +203,7 @@ internal fun GroupRailCard(
                     )
                 }
             }
-            val udpPart = group.activeUdpLabel.takeIf { it.isNotEmpty() }?.let { " · UDP: $it" }.orEmpty()
-            Text(
-                text = "${group.activeLabel.ifEmpty { "-" }}$udpPart · ${stats.healthyCount}/${stats.total}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            GroupExitLabels(group, summary = "${stats.healthyCount}/${stats.total}")
             if (stats.total > 0) {
                 LatencySpectrumBar(stats = stats, height = 3.dp)
             }
@@ -422,4 +408,32 @@ private fun LatencySignalBars(
                 }
             },
     )
+}
+
+@Composable
+private fun GroupExitLabels(group: OutboundGroupSnapshot, isProbing: Boolean = false, summary: String = "") {
+    val udp = group.activeUdpLabel
+    val active = group.activeLabel.ifEmpty { "—" }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = if (udp.isBlank()) active else "TCP  $active",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        if (summary.isNotEmpty() || isProbing) {
+            Text(if (isProbing) nxT("测速中…", "Testing…") else summary, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+    if (udp.isNotBlank()) {
+        Text(
+            text = "UDP  $udp",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }

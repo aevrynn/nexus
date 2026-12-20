@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,7 +35,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -72,12 +71,6 @@ data class ActiveExitSummary(
 internal fun shouldStackHeroHeader(fontScale: Float, isError: Boolean): Boolean =
     fontScale >= 1.4f || isError
 
-/**
- * Full-width Hero Control Card (`16dp` border-first card):
- * - Left circular `60dp` power anchor + middle status dot / bold clickable node / terse subtitle
- * - Embedded concentric `路由模式` segmented bar (`12dp` well -> `9dp` active pill, `>= 48dp` touch target)
- * - Conditional routing scheme quick selector shown ONLY when >= 2 schemes exist
- */
 @Composable
 internal fun FiveStateHeroCard(
     heroState: HeroConnectionState,
@@ -131,7 +124,8 @@ internal fun FiveStateHeroCard(
         activeTargetTitle.isNotEmpty() -> activeTargetTitle
         else -> nxT("未选择", "Unselected")
     }
-    val showRtt = isLive && !isDirect && (activeExit.latencyMs >= 0L || isLatencyFailed(activeExit.latencyMs, activeExit.state))
+    val hasMeasurement = activeExit.latencyMs > 0L || isLatencyFailed(activeExit.latencyMs, activeExit.state)
+    val showProbe = isLive && !isDirect && (hasMeasurement || onProbeActiveExit != null || isProbingExit)
     val customGroup = activeExit.groupLabel.takeIf { it.isNotBlank() && it != "默认" && !it.equals("Default", true) }.orEmpty()
     val protoLabel = activeExit.protocol.trim().uppercase()
     val subLine = when {
@@ -150,16 +144,16 @@ internal fun FiveStateHeroCard(
     }
 
     val buttonBgTarget = when (heroState) {
-        HeroConnectionState.CONNECTED, HeroConnectionState.DEGRADED -> scheme.primary
+        HeroConnectionState.CONNECTED, HeroConnectionState.DEGRADED -> scheme.secondaryContainer
         HeroConnectionState.STARTING -> scheme.primaryContainer
         HeroConnectionState.ERROR -> scheme.error
-        HeroConnectionState.STANDBY -> ext.wellSurface
+        HeroConnectionState.STANDBY -> scheme.primary
     }
     val buttonFgTarget = when (heroState) {
-        HeroConnectionState.CONNECTED, HeroConnectionState.DEGRADED -> scheme.onPrimary
+        HeroConnectionState.CONNECTED, HeroConnectionState.DEGRADED -> scheme.onSecondaryContainer
         HeroConnectionState.STARTING -> scheme.onPrimaryContainer
         HeroConnectionState.ERROR -> scheme.onError
-        HeroConnectionState.STANDBY -> scheme.onSurfaceVariant
+        HeroConnectionState.STANDBY -> scheme.onPrimary
     }
 
     val reducedMotion = isReducedMotionEnabled()
@@ -167,7 +161,7 @@ internal fun FiveStateHeroCard(
     val animatedButtonBg = animateColorAsState(buttonBgTarget, animSpec, label = "heroCtaBg").value
     val animatedButtonFg = animateColorAsState(buttonFgTarget, animSpec, label = "heroCtaFg").value
 
-    val circularPowerButton: @Composable () -> Unit = {
+    val connectionAction: @Composable () -> Unit = {
         val pwrInteraction = remember { MutableInteractionSource() }
         val actionDesc = when {
             isStarting -> nxT("连接中", "Starting")
@@ -184,16 +178,17 @@ internal fun FiveStateHeroCard(
             },
             enabled = !isStarting,
             interactionSource = pwrInteraction,
-            shape = CircleShape,
+            shape = MaterialTheme.shapes.large,
             color = animatedButtonBg,
             contentColor = animatedButtonFg,
-            border = if (heroState == HeroConnectionState.STANDBY) BorderStroke(1.25.dp, ext.hairlineStrong) else null,
-            modifier = Modifier
-                .size(60.dp)
-                .tactilePress(pwrInteraction, pressedScale = 0.94f)
-                .semantics { contentDescription = actionDesc },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                .tactilePress(pwrInteraction, pressedScale = 0.985f),
         ) {
-            Box(contentAlignment = Alignment.Center) {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 if (isStarting) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(24.dp),
@@ -205,21 +200,49 @@ internal fun FiveStateHeroCard(
                         painter = painterResource(if (isError) R.drawable.ic_refresh else R.drawable.ic_power),
                         contentDescription = null,
                         tint = animatedButtonFg,
-                        modifier = Modifier.size(26.dp),
+                        modifier = Modifier.size(22.dp),
                     )
+                }
+                Text(actionDesc, style = MaterialTheme.typography.titleMedium)
+            }
+        }
+    }
+
+    val latencyAction: @Composable () -> Unit = {
+        if (showProbe) {
+            val testLatency = nxT("测速", "Test latency")
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                modifier = Modifier
+                    .clip(MaterialTheme.shapes.small)
+                    .then(if (onProbeActiveExit != null) Modifier.clickable(
+                        enabled = !isProbingExit,
+                        role = Role.Button,
+                        onClickLabel = testLatency,
+                    ) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onProbeActiveExit()
+                    } else Modifier)
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .padding(horizontal = 6.dp),
+            ) {
+                if (isProbingExit) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Text(nxT("测速中", "Testing…"), style = MaterialTheme.typography.labelLarge)
+                } else {
+                    if (onProbeActiveExit != null) {
+                        Icon(painterResource(R.drawable.ic_speed), null, Modifier.size(18.dp), tint = scheme.primary)
+                    }
+                    if (hasMeasurement) LatencyReadoutText(latencyMs = activeExit.latencyMs, state = activeExit.state)
+                    else Text(testLatency, style = MaterialTheme.typography.labelLarge, color = scheme.primary)
                 }
             }
         }
     }
 
     val focalBlock: @Composable (Modifier) -> Unit = { mod ->
-        Column(
-            modifier = mod
-                .clip(RoundedCornerShape(8.dp))
-                .clickable(enabled = !isDirect, onClick = onOpenProxies)
-                .padding(vertical = 2.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
+        Column(modifier = mod, verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -229,40 +252,37 @@ internal fun FiveStateHeroCard(
                     text = statusTitle,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
                     color = if (isError) ext.danger else scheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = if (stackHero) 2 else 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (showRtt && !isExpanded) {
-                    val canProbe = onProbeActiveExit != null && !isProbingExit
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .then(
-                                if (canProbe) Modifier.clickable(onClickLabel = nxT("测速", "Probe latency")) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onProbeActiveExit()
-                                } else Modifier,
-                            )
-                            .padding(horizontal = 4.dp, vertical = 1.dp),
-                    ) {
-                        if (isProbingExit) {
-                            CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.6.dp, color = scheme.primary)
-                        } else {
-                            LatencyReadoutText(latencyMs = activeExit.latencyMs, state = activeExit.state)
-                        }
-                    }
-                }
+                if (!isExpanded && !stackHero) latencyAction()
             }
 
-            Text(
-                text = focalTitle,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = scheme.onSurface,
-                maxLines = if (stackHero) 2 else 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
+                    .then(if (isDirect) Modifier else Modifier.clickable(
+                        role = Role.Button, onClickLabel = nxT("选择出口", "Select outbound"), onClick = onOpenProxies,
+                    ))
+                    .heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = focalTitle,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = scheme.onSurface,
+                    maxLines = if (stackHero) 3 else 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (!isDirect) {
+                    Icon(painterResource(R.drawable.ic_chevron_right), null, Modifier.size(20.dp), tint = scheme.onSurfaceVariant)
+                }
+            }
+            if (!isExpanded && stackHero) latencyAction()
 
             if (subLine.isNotEmpty()) {
                 val copyableListen = !isExpanded && !isError && !isDirect && listenSummary.isNotBlank() && onCopyListen != null
@@ -270,7 +290,7 @@ internal fun FiveStateHeroCard(
                     text = subLine,
                     style = if (isError) MaterialTheme.typography.bodySmall else NexusNumericStyles.monoBadge,
                     color = if (isError) ext.danger else ext.muted,
-                    maxLines = if (isError) 2 else 1,
+                    maxLines = if (isError) 3 else if (stackHero) 2 else 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = if (copyableListen) {
                         Modifier
@@ -286,98 +306,52 @@ internal fun FiveStateHeroCard(
         }
     }
 
-    val expandedTelemetryColumn: @Composable () -> Unit = {
-        Column(
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            if (isLive && !isDirect) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .then(
-                            if (onProbeActiveExit != null && !isProbingExit) {
-                                Modifier.clickable(onClickLabel = nxT("测速", "Probe latency")) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onProbeActiveExit()
-                                }
-                            } else Modifier,
-                        )
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                ) {
-                    if (isProbingExit) {
-                        CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.8.dp, color = scheme.primary)
-                    } else {
-                        LatencyReadoutText(latencyMs = activeExit.latencyMs, state = activeExit.state)
-                    }
+    val expandedTelemetry: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (showProbe) OverviewMetric(nxT("延迟", "Latency")) { latencyAction() }
+            if (listenSummary.isNotBlank()) {
+                val copyAction = if (onCopyListen != null) {
+                    Modifier.clip(MaterialTheme.shapes.small)
+                        .clickable(onClickLabel = nxT("复制监听地址", "Copy listen address")) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onCopyListen(listenSummary)
+                        }
+                        .heightIn(min = 48.dp)
+                } else Modifier
+                OverviewMetric(nxT("监听地址", "Listen address"), copyAction) {
+                    Text(
+                        text = listenSummary,
+                        style = NexusNumericStyles.monoBadge,
+                        color = scheme.onSurfaceVariant,
+                        textAlign = TextAlign.End,
+                    )
                 }
             }
-            if (listenSummary.isNotBlank()) {
-                Text(
-                    text = listenSummary,
-                    style = NexusNumericStyles.monoBadge,
-                    color = scheme.onSurfaceVariant,
-                    maxLines = 1,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .then(
-                            if (onCopyListen != null) Modifier.clickable(onClickLabel = nxT("复制监听地址", "Copy listen address")) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onCopyListen(listenSummary)
-                            } else Modifier,
-                        )
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                )
-            }
             if (isLive && uptimeMs > 0L) {
-                Text(
-                    text = formatDurationClock(uptimeMs),
-                    style = NexusNumericStyles.monoBadge,
-                    color = ext.muted,
-                    maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                )
+                OverviewMetric(nxT("运行时长", "Uptime")) {
+                    Text(
+                        text = formatDurationClock(uptimeMs),
+                        style = NexusNumericStyles.monoBadge,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = ext.cardSurface,
-        border = BorderStroke(0.75.dp, ext.hairline),
+        shape = MaterialTheme.shapes.extraLarge,
+        color = scheme.surfaceContainerLow,
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            if (stackHero) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        circularPowerButton()
-                        focalBlock(Modifier.weight(1f))
-                    }
-                }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    circularPowerButton()
-                    focalBlock(Modifier.weight(1f))
-                    if (isExpanded) expandedTelemetryColumn()
-                }
-            }
+            focalBlock(Modifier.fillMaxWidth())
+            connectionAction()
+            if (isExpanded) expandedTelemetry()
 
-            // Embedded Concentric Routing Mode Selector (card 16dp -> well 12dp -> pill 9dp)
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(7.dp),
@@ -393,7 +367,7 @@ internal fun FiveStateHeroCard(
                     shape = RoundedCornerShape(12.dp),
                     color = ext.wellSurface,
                     border = BorderStroke(0.75.dp, ext.hairline),
-                    modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(3.dp),
@@ -460,7 +434,7 @@ private fun EmbeddedModeSegment(
 ) {
     val scheme = MaterialTheme.colorScheme
     Surface(
-        onClick = onClick,
+        onClick = { if (!selected) onClick() },
         shape = RoundedCornerShape(9.dp),
         color = if (selected) scheme.primary else Color.Transparent,
         contentColor = if (selected) scheme.onPrimary else scheme.onSurfaceVariant,
@@ -482,5 +456,22 @@ private fun EmbeddedModeSegment(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+}
+
+@Composable
+private fun OverviewMetric(label: String, modifier: Modifier = Modifier, value: @Composable () -> Unit) {
+    Row(
+        modifier = modifier.fillMaxWidth().heightIn(min = 32.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        Box(Modifier.weight(2f), contentAlignment = Alignment.CenterEnd) { value() }
     }
 }

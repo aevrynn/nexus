@@ -158,6 +158,7 @@ struct MenuBarPopoverView: View {
                     hasError: hasNonStorageError
                 )
             )
+            .disabled(model.isChangingConnection)
             .accessibilityLabel(hasNonStorageError ? "重试连接" : (model.isRunning ? "停止服务" : "启动服务"))
         }
         .padding(14)

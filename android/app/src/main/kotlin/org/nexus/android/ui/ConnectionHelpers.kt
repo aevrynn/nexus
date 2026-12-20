@@ -2,6 +2,7 @@ package org.nexus.android.ui
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import org.nexus.android.bridge.ipc.ActiveConnectionSnapshot
 import org.nexus.android.bridge.workspace.AndroidPerAppMode
 import org.nexus.android.ui.theme.NexusTheme
 import java.util.Locale
@@ -116,4 +117,40 @@ internal fun protocolContentColor(protocol: String) = when (formatProtocolLabel(
     "QUIC", "UDP" -> NexusTheme.colors.protocolQuic
     "TLS" -> NexusTheme.colors.protocolTls
     else -> MaterialTheme.colorScheme.onSurfaceVariant
+}
+
+internal data class ConnectionStats(
+    val upload: Long,
+    val download: Long,
+    val peak: Long,
+    val udp: Int,
+    val proxyPercent: Int,
+)
+
+internal fun ActiveConnectionSnapshot.isDirectPath(): Boolean =
+    outbound.equals("direct", ignoreCase = true) || path.equals("direct", ignoreCase = true)
+
+internal fun ActiveConnectionSnapshot.matchesConnectionQuery(query: String): Boolean =
+    target.contains(query, true) || outboundLabel.contains(query, true) || outbound.contains(query, true) ||
+        protocol.contains(query, true) || path.contains(query, true) || inbound.contains(query, true) ||
+        source.contains(query, true) || routeRule.contains(query, true) || processPath.contains(query, true) ||
+        destinationPort.toString().contains(query) || id.toString().contains(query)
+
+internal fun connectionStats(rows: List<ActiveConnectionSnapshot>): ConnectionStats {
+    var upload = 0L
+    var download = 0L
+    var peak = 0L
+    var udp = 0
+    var proxy = 0
+    for (row in rows) {
+        upload += row.uploadBytes
+        download += row.downloadBytes
+        peak = maxOf(peak, row.downloadBytes + row.uploadBytes)
+        val protocol = row.protocol.lowercase()
+        if (row.path == "datagrams" || protocol == "udp" || protocol == "udp/quic" || protocol == "quic" ||
+            protocol == "xudp" || protocol.endsWith("-udp") || protocol.endsWith("-uot")
+        ) udp++
+        if (!row.isDirectPath()) proxy++
+    }
+    return ConnectionStats(upload, download, peak, udp, if (rows.isEmpty()) 0 else (proxy * 100L / rows.size).toInt())
 }

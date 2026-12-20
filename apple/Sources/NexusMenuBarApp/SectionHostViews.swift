@@ -197,10 +197,12 @@ struct MobileOverviewHeroLeaf: View {
             components: model.runtimeComponents,
             hasError: !model.isRunning && (nonStorageError?.isEmpty == false),
             compact: compact,
+            changingConnection: model.isChangingConnection,
+            probing: model.isProbingActiveExit,
             onToggleRunning: { Task { await model.toggleRunning() } },
             onSelectMode: { mode in Task { await model.setOutboundMode(mode) } },
             onSelectRoutingScheme: { id in Task { await model.selectRoutingScheme(id) } },
-            onProbeActive: { Task { await model.probeActiveExit() } },
+            onProbeActive: model.primaryGroup == nil ? nil : { _ = Task { await model.probeActiveExit() } },
             onOpenProxies: {
                 model.proxiesSubtab = .groups
                 model.selectedSection = .outbounds

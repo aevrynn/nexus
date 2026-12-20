@@ -8,6 +8,7 @@ import { NexusButton, NexusQuietTab } from "nexus_buttons.slint";
 component HeroModePill inherits Rectangle {
     in property <string> label;
     in property <bool> active: false;
+    in property <bool> enabled: true;
     callback clicked();
 
     forward-focus: fs;
@@ -27,15 +28,25 @@ component HeroModePill inherits Rectangle {
 
     accessible-role: tab;
     accessible-label: root.label;
-    accessible-action-default => { root.clicked(); }
+    accessible-value: root.active ? I18n.t("已选中", "Selected") : "";
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled && !root.active) { root.clicked(); } }
 
     fs := FocusScope {
+        enabled: root.enabled;
         key-pressed(ev) => {
-            if (ev.text == Key.Return || ev.text == " ") { root.clicked(); return accept; }
+            if (ev.text == Key.Return || ev.text == " ") {
+                if (!root.active) { root.clicked(); }
+                return accept;
+            }
             reject
         }
     }
-    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    ta := TouchArea {
+        enabled: root.enabled && !root.active;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
 
     Text {
         text: root.label;
@@ -53,10 +64,11 @@ component HeroMetaRow inherits Rectangle {
     in property <string> value;
     in property <color> value-color: Theme.text-primary-color;
     in property <bool> clickable: false;
+    in property <string> action-label: "";
     callback clicked();
 
     forward-focus: fs;
-    height: 24px;
+    height: 32px;
     border-radius: 7px;
     border-width: (root.clickable && fs.has-focus) ? 2px : 0px;
     border-color: Theme.accent;
@@ -65,7 +77,7 @@ component HeroMetaRow inherits Rectangle {
 
     if root.clickable : Rectangle {
         accessible-role: button;
-        accessible-label: root.label + ": " + root.value;
+        accessible-label: root.label + " " + root.value + " " + root.action-label;
         accessible-action-default => { root.clicked(); }
     }
 
@@ -97,6 +109,7 @@ component HeroMetaRow inherits Rectangle {
         Rectangle { horizontal-stretch: 1; }
         Text {
             text: root.value;
+            min-width: 0px;
             font-size: 12.5px;
             font-weight: 700;
             font-family: Theme.mono-font;
@@ -116,6 +129,9 @@ export component DashboardTunnelCard inherits Rectangle {
     in property <string> active-profile: "";
     in property <string> active-node: "";
     in property <int> active-node-latency-ms: -1;
+    in property <bool> probing: false;
+    in property <bool> has-probe-target: false;
+    property <bool> can-probe: root.core-running && root.outbound-mode != "direct" && root.has-probe-target;
     in property <string> listen-summary: "";
     in property <string> selected-group-name: "";
     in property <bool> selected-group-canonical: true;
@@ -145,7 +161,6 @@ export component DashboardTunnelCard inherits Rectangle {
         root.is-error && root.core-error-message != "" ? root.core-error-message
         : root.core-running && root.outbound-mode == "direct" ? I18n.t("直连出口", "Direct egress")
         : WorkspaceState.active-outbound-proto;
-    property <length> power-sz: root.compact ? 56px : 64px;
 
     border-radius: Theme.radius-card;
     border-width: 1px;
@@ -156,257 +171,181 @@ export component DashboardTunnelCard inherits Rectangle {
         padding: root.compact ? 16px : 22px;
         spacing: root.compact ? 14px : 18px;
 
-        // Top Row: Power Button (left) + Focal Status & Node (middle) + 3 Tabular-Mono Metrics (right)
-        HorizontalLayout {
-            spacing: root.compact ? 14px : 20px;
+        alignment: start;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            alignment: center;
+            spacing: 4px;
 
-            // Single Focal Anchor: Circular Power Toggle
-            VerticalLayout {
-                horizontal-stretch: 0;
-                alignment: center;
+            HorizontalLayout {
+                padding-left: 4px;
+                spacing: 7px;
 
                 Rectangle {
-                    forward-focus: cta-fs;
-                    width: root.power-sz;
-                    height: root.power-sz;
-                    border-radius: root.power-sz / 2;
-                    border-width: cta-fs.has-focus ? 2px : (root.core-running || root.is-error) ? 0px : 1.5px;
-                    border-color: cta-fs.has-focus ? Theme.text-primary : Theme.well-border;
-                    background:
-                        root.is-error ? Theme.pill-danger-bot
-                        : root.core-running
-                            ? (cta-ta.pressed ? Theme.pill-active-bot
-                                : cta-ta.has-hover ? Theme.pill-active-top.brighter(0.08)
-                                : Theme.pill-active-top)
-                        : (cta-ta.pressed ? Theme.control-fill-pressed
-                            : cta-ta.has-hover ? Theme.inset-bg
-                            : Theme.well-bg);
-                    opacity: root.core-toggling ? 0.68 : 1.0;
-                    transform-scale: (cta-ta.pressed && !root.core-toggling) ? 0.94 : (cta-ta.has-hover && !root.core-toggling) ? 1.025 : 1.0;
-                    animate background { duration: Motion.fast; }
-                    animate opacity { duration: Motion.fast; }
-                    animate transform-scale { duration: Motion.micro; easing: cubic-bezier(0.23, 1.0, 0.32, 1.0); }
-
-                    accessible-role: button;
-                    accessible-label: root.core-running ? I18n.t("断开", "Disconnect") : I18n.t("连接", "Connect");
-                    accessible-action-default => { if (!root.core-toggling) { root.toggle-core(); } }
-
-                    cta-fs := FocusScope {
-                        key-pressed(ev) => {
-                            if (!root.core-toggling && (ev.text == Key.Return || ev.text == " ")) {
-                                root.toggle-core();
-                                return accept;
-                            }
-                            reject
-                        }
-                    }
-
-                    cta-ta := TouchArea {
-                        enabled: !root.core-toggling;
-                        mouse-cursor: root.core-toggling ? default : pointer;
-                        clicked => { root.toggle-core(); }
-                    }
-
-                    Image {
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                        width: root.compact ? 24px : 28px;
-                        height: self.width;
-                        source: @image-url("../icons/power.svg");
-                        colorize: (root.core-running || root.is-error) ? Theme.pill-active-fg : Theme.text-secondary;
-                    }
+                    width: 8px;
+                    height: 8px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 4px;
+                    background: root.is-error ? Theme.error-fg
+                        : (root.core-toggling || root.is-degraded || root.needs-restart) ? Theme.warn-fg
+                        : root.core-running ? Theme.live-emerald
+                        : Theme.offline-fg;
                 }
+
+                Text {
+                    text: root.is-error ? I18n.t("连接异常", "Connection Error")
+                        : root.core-toggling ? I18n.t("切换中", "Switching")
+                        : (root.is-degraded && ControlInspectState.endpoints-detail == "tailscale-needs_login")
+                            ? I18n.t("Tailscale 待登录授权", "Tailscale Login Required")
+                        : root.is-degraded
+                            ? (ControlInspectState.endpoints-detail != "" ? ControlInspectState.endpoints-detail
+                                : ControlInspectState.tun-detail != "" ? ControlInspectState.tun-detail
+                                : ControlInspectState.dns-detail != "" ? ControlInspectState.dns-detail
+                                : I18n.t("运行降级", "Degraded"))
+                        : root.core-running ? I18n.t("已连接", "Connected")
+                        : I18n.t("已停止", "Stopped");
+                    font-size: 12.5px;
+                    font-weight: 600;
+                    color: root.is-error ? Theme.error-fg
+                        : (root.core-toggling || root.is-degraded || root.needs-restart) ? Theme.warn-fg
+                        : root.core-running ? Theme.text-secondary
+                        : Theme.text-muted;
+                    vertical-alignment: center;
+                }
+
+                if root.core-running && ControlInspectState.tailscale-auth-url != "" : NexusButton {
+                    btn-height: 22px;
+                    warn: true;
+                    label: I18n.t("复制授权链接", "Copy Login URL");
+                    clicked => { ControlInspectState.copy-tailscale-auth-url(); }
+                }
+
+                if root.needs-restart : NexusButton {
+                    btn-height: 22px;
+                    warn: true;
+                    label: I18n.t("重启生效", "Restart");
+                    enabled: !root.core-toggling;
+                    clicked => { ControlInspectState.restart-core(); }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
             }
 
-            // Middle: Terse Status Dot + Focal Node Name + Single-Line Protocol Summary
-            VerticalLayout {
-                horizontal-stretch: 1;
-                min-width: 0px;
-                alignment: center;
-                spacing: 4px;
+            Rectangle {
+                forward-focus: node-fs;
+                height: root.compact ? 36px : 40px;
+                border-radius: 7px;
+                border-width: node-fs.has-focus ? 2px : 0px;
+                border-color: Theme.accent;
+                background: node-ta.has-hover ? Theme.well-bg : transparent;
+                animate background { duration: Motion.fast; }
+
+                accessible-role: button;
+                accessible-label: root.exit-title;
+                accessible-action-default => { root.open-proxies(); }
+
+                node-fs := FocusScope {
+                    key-pressed(ev) => {
+                        if (ev.text == Key.Return || ev.text == " ") { root.open-proxies(); return accept; }
+                        reject
+                    }
+                }
+
+                node-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-proxies(); }
+                }
 
                 HorizontalLayout {
                     padding-left: 4px;
-                    spacing: 7px;
-
-                    Rectangle {
-                        width: 8px;
-                        height: 8px;
-                        y: (parent.height - self.height) / 2;
-                        border-radius: 4px;
-                        background: root.is-error ? Theme.error-fg
-                            : (root.core-toggling || root.is-degraded || root.needs-restart) ? Theme.warn-fg
-                            : root.core-running ? Theme.live-emerald
-                            : Theme.offline-fg;
-                    }
-
+                    padding-right: 6px;
+                    spacing: 6px;
                     Text {
-                        text: root.is-error ? I18n.t("连接异常", "Connection Error")
-                            : root.core-toggling ? I18n.t("切换中", "Switching")
-                            : (root.is-degraded && ControlInspectState.endpoints-detail == "tailscale-needs_login")
-                                ? I18n.t("Tailscale 待登录授权", "Tailscale Login Required")
-                            : root.is-degraded
-                                ? (ControlInspectState.endpoints-detail != "" ? ControlInspectState.endpoints-detail
-                                    : ControlInspectState.tun-detail != "" ? ControlInspectState.tun-detail
-                                    : ControlInspectState.dns-detail != "" ? ControlInspectState.dns-detail
-                                    : I18n.t("运行降级", "Degraded"))
-                            : root.core-running ? I18n.t("已连接", "Connected")
-                            : I18n.t("已停止", "Stopped");
-                        font-size: 12.5px;
-                        font-weight: 600;
-                        color: root.is-error ? Theme.error-fg
-                            : (root.core-toggling || root.is-degraded || root.needs-restart) ? Theme.warn-fg
-                            : root.core-running ? Theme.text-secondary
-                            : Theme.text-muted;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: root.exit-title;
+                        font-size: root.compact ? 19px : 22px;
+                        font-weight: 700;
+                        color: Theme.text-primary;
                         vertical-alignment: center;
-                    }
-
-                    if root.core-running && ControlInspectState.tailscale-auth-url != "" : NexusButton {
-                        btn-height: 22px;
-                        warn: true;
-                        label: I18n.t("复制授权链接", "Copy Login URL");
-                        clicked => { ControlInspectState.copy-tailscale-auth-url(); }
-                    }
-
-                    if root.needs-restart : NexusButton {
-                        btn-height: 22px;
-                        warn: true;
-                        label: I18n.t("重启生效", "Restart");
-                        enabled: !root.core-toggling;
-                        clicked => { ControlInspectState.restart-core(); }
-                    }
-
-                    Rectangle { horizontal-stretch: 1; }
-                }
-
-                Rectangle {
-                    forward-focus: node-fs;
-                    height: root.compact ? 28px : 32px;
-                    border-radius: 7px;
-                    border-width: node-fs.has-focus ? 2px : 0px;
-                    border-color: Theme.accent;
-                    background: node-ta.has-hover ? Theme.well-bg : transparent;
-                    animate background { duration: Motion.fast; }
-
-                    accessible-role: button;
-                    accessible-label: root.exit-title;
-                    accessible-action-default => { root.open-proxies(); }
-
-                    node-fs := FocusScope {
-                        key-pressed(ev) => {
-                            if (ev.text == Key.Return || ev.text == " ") { root.open-proxies(); return accept; }
-                            reject
-                        }
-                    }
-
-                    node-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.open-proxies(); }
-                    }
-
-                    HorizontalLayout {
-                        padding-left: 4px;
-                        padding-right: 6px;
-                        spacing: 6px;
-                        Text {
-                            horizontal-stretch: 0;
-                            min-width: 0px;
-                            text: root.exit-title;
-                            font-size: root.compact ? 19px : 22px;
-                            font-weight: 700;
-                            color: Theme.text-primary;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                        if node-ta.has-hover || node-fs.has-focus : Image {
-                            width: 14px;
-                            height: 14px;
-                            y: (parent.height - self.height) / 2;
-                            source: @image-url("../icons/chevron-right.svg");
-                            colorize: Theme.text-muted;
-                        }
-                        Rectangle { horizontal-stretch: 1; }
-                    }
-                }
-
-                if root.tech-subtitle != "" : HorizontalLayout {
-                    padding-left: 4px;
-                    Text {
-                        text: root.tech-subtitle;
-                        font-size: 12px;
-                        color: root.is-error ? Theme.error-fg : Theme.text-muted;
                         overflow: elide;
+                    }
+                    Image {
+                        width: 14px;
+                        height: 14px;
+                        y: (parent.height - self.height) / 2;
+                        source: @image-url("../icons/chevron-right.svg");
+                        colorize: node-ta.has-hover || node-fs.has-focus ? Theme.accent : Theme.text-muted;
                     }
                 }
             }
 
-            // Right: 3 Right-Aligned Tabular-Mono Telemetry Rows (Wide layout)
-            if !root.compact : VerticalLayout {
-                horizontal-stretch: 0;
-                min-width: 184px;
-                alignment: center;
-                spacing: 4px;
-
-                HeroMetaRow {
-                    label: I18n.t("延迟", "Latency");
-                    value: root.core-running && root.active-node-latency-ms > 0
-                        ? "\{root.active-node-latency-ms} ms"
-                        : "--";
-                    value-color: root.core-running && root.active-node-latency-ms > 0
-                        ? Theme.latency-fg(root.active-node-latency-ms, "healthy")
-                        : Theme.text-muted;
-                    clickable: root.core-running;
-                    clicked => { root.probe-active(); }
-                }
-
-                HeroMetaRow {
-                    label: I18n.t("监听", "Listen");
-                    value: root.listen-summary != "" ? root.listen-summary : "--";
-                    value-color: root.listen-summary != "" ? Theme.text-primary-color : Theme.text-muted;
-                    clickable: root.listen-summary != "";
-                    clicked => { root.copy-listen(); }
-                }
-
-                HeroMetaRow {
-                    label: root.show-custom-group-meta ? I18n.t("策略", "Group") : I18n.t("时长", "Uptime");
-                    value: root.show-custom-group-meta ? root.selected-group-name
-                        : (root.core-running && root.core-uptime != "" ? root.core-uptime : "--");
-                    value-color: root.show-custom-group-meta ? Theme.text-primary-color
-                        : (root.core-running && root.core-uptime != "" ? Theme.text-secondary : Theme.text-muted);
-                    clickable: root.show-custom-group-meta;
-                    clicked => { root.open-proxies(); }
+            if root.tech-subtitle != "" : HorizontalLayout {
+                padding-left: 4px;
+                Text {
+                    text: root.tech-subtitle;
+                    min-width: 0px;
+                    font-size: 12px;
+                    color: root.is-error ? Theme.error-fg : Theme.text-muted;
+                    overflow: elide;
                 }
             }
         }
 
-        // Compact Inline Telemetry Strip (preserves Latency / Listen / Uptime on narrow viewports)
-        if root.compact : HorizontalLayout {
-            spacing: 8px;
+        NexusButton {
+            horizontal-stretch: 1;
+            btn-height: 44px;
+            primary: !root.core-running;
+            enabled: !root.core-toggling;
+            has-icon: true;
+            icon: @image-url("../icons/power.svg");
+            label: root.core-toggling ? I18n.t("切换中…", "Switching…")
+                : root.core-running ? I18n.t("断开连接", "Disconnect")
+                : root.is-error ? I18n.t("重试连接", "Retry connection") : I18n.t("连接", "Connect");
+            clicked => { root.toggle-core(); }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            alignment: center;
+            spacing: 4px;
+
             HeroMetaRow {
-                horizontal-stretch: 1;
-                label: I18n.t("延迟", "RTT");
-                value: root.core-running && root.active-node-latency-ms > 0 ? "\{root.active-node-latency-ms} ms" : "--";
-                value-color: root.core-running && root.active-node-latency-ms > 0 ? Theme.latency-fg(root.active-node-latency-ms, "healthy") : Theme.text-muted;
-                clickable: root.core-running;
+                label: I18n.t("延迟", "Latency");
+                value: !root.can-probe ? "—"
+                    : root.probing ? I18n.t("测速中…", "Testing…")
+                    : root.active-node-latency-ms > 0 ? "\{root.active-node-latency-ms} ms"
+                    : I18n.t("测试延迟", "Test latency");
+                value-color: !root.can-probe || root.probing ? Theme.text-muted
+                    : root.active-node-latency-ms > 0 ? Theme.latency-fg(root.active-node-latency-ms, "healthy")
+                    : Theme.accent;
+                action-label: I18n.t("测试延迟", "Test latency");
+                clickable: root.can-probe && !root.probing && !root.core-toggling;
                 clicked => { root.probe-active(); }
             }
+
             HeroMetaRow {
-                horizontal-stretch: 1;
                 label: I18n.t("监听", "Listen");
                 value: root.listen-summary != "" ? root.listen-summary : "--";
                 value-color: root.listen-summary != "" ? Theme.text-primary-color : Theme.text-muted;
+                action-label: I18n.t("复制监听地址", "Copy listen address");
                 clickable: root.listen-summary != "";
                 clicked => { root.copy-listen(); }
             }
+
             HeroMetaRow {
-                horizontal-stretch: 1;
-                label: I18n.t("时长", "Up");
-                value: root.core-running && root.core-uptime != "" ? root.core-uptime : "--";
-                value-color: root.core-running && root.core-uptime != "" ? Theme.text-secondary : Theme.text-muted;
+                label: root.show-custom-group-meta ? I18n.t("策略", "Group") : I18n.t("时长", "Uptime");
+                value: root.show-custom-group-meta ? root.selected-group-name
+                    : (root.core-running && root.core-uptime != "" ? root.core-uptime : "--");
+                value-color: root.show-custom-group-meta ? Theme.text-primary-color
+                    : (root.core-running && root.core-uptime != "" ? Theme.text-secondary : Theme.text-muted);
+                clickable: root.show-custom-group-meta;
+                clicked => { root.open-proxies(); }
             }
         }
 
-        // Embedded Bottom Row: Concentric Routing Mode Selector + Conditional Routing Scheme Tabs
         VerticalLayout {
             spacing: 7px;
 
@@ -417,55 +356,48 @@ export component DashboardTunnelCard inherits Rectangle {
                 color: Theme.text-secondary;
             }
 
-            HorizontalLayout {
-                spacing: 12px;
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 240px;
+                height: 40px;
+                border-radius: Theme.radius-md;
+                border-width: 1px;
+                border-color: Theme.hairline-subtle;
+                background: Theme.well-bg;
 
-                // Concentric well (card 16px -> well 12px -> active pill 9px with 3px padding)
-                Rectangle {
-                    horizontal-stretch: root.compact ? 1 : 0;
-                    preferred-width: root.compact ? 0px : 340px;
-                    max-width: root.compact ? 9999px : 340px;
-                    min-width: 240px;
-                    height: 40px;
-                    border-radius: Theme.radius-md;
-                    border-width: 1px;
-                    border-color: Theme.hairline-subtle;
-                    background: Theme.well-bg;
+                HorizontalLayout {
+                    padding: 3px;
+                    spacing: 3px;
 
-                    HorizontalLayout {
-                        padding: 3px;
-                        spacing: 3px;
-
-                        HeroModePill {
-                            label: I18n.t("规则", "Rule");
-                            active: root.outbound-mode != "global" && root.outbound-mode != "direct";
-                            clicked => { root.switch-outbound-mode("rule"); }
-                        }
-                        HeroModePill {
-                            label: I18n.t("全局", "Global");
-                            active: root.outbound-mode == "global";
-                            clicked => { root.switch-outbound-mode("global"); }
-                        }
-                        HeroModePill {
-                            label: I18n.t("直连", "Direct");
-                            active: root.outbound-mode == "direct";
-                            clicked => { root.switch-outbound-mode("direct"); }
-                        }
+                    HeroModePill {
+                        enabled: !root.core-toggling;
+                        label: I18n.t("规则", "Rule");
+                        active: root.outbound-mode != "global" && root.outbound-mode != "direct";
+                        clicked => { root.switch-outbound-mode("rule"); }
+                    }
+                    HeroModePill {
+                        enabled: !root.core-toggling;
+                        label: I18n.t("全局", "Global");
+                        active: root.outbound-mode == "global";
+                        clicked => { root.switch-outbound-mode("global"); }
+                    }
+                    HeroModePill {
+                        enabled: !root.core-toggling;
+                        label: I18n.t("直连", "Direct");
+                        active: root.outbound-mode == "direct";
+                        clicked => { root.switch-outbound-mode("direct"); }
                     }
                 }
+            }
 
-                if !root.compact : Rectangle { horizontal-stretch: 1; }
-
-                if !root.compact && WorkspaceState.routing-schemes.length > 1 : HorizontalLayout {
-                    horizontal-stretch: 0;
-                    spacing: 4px;
-                    for rs in WorkspaceState.routing-schemes : NexusQuietTab {
-                        tab-height: 32px;
-                        y: (parent.height - self.height) / 2;
-                        label: rs.name;
-                        active: rs.active && root.outbound-mode == "rule";
-                        clicked => { WorkspaceState.select-routing-scheme(rs.id); }
-                    }
+            if WorkspaceState.routing-schemes.length > 1 : VerticalLayout {
+                spacing: 4px;
+                for rs in WorkspaceState.routing-schemes : NexusQuietTab {
+                    tab-height: 32px;
+                    horizontal-stretch: 1;
+                    label: rs.name;
+                    active: rs.active && root.outbound-mode == "rule";
+                    clicked => { WorkspaceState.select-routing-scheme(rs.id); }
                 }
             }
         }

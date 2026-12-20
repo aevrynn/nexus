@@ -2,15 +2,21 @@ package org.nexus.android.ui
 
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
 import org.nexus.android.bridge.ipc.ActiveConnectionSnapshot
 import org.nexus.android.bridge.ipc.OutboundProbeResult
 import org.nexus.android.bridge.workspace.AndroidPerAppMode
+
+internal fun ActiveExitSummary.sameProbeTarget(other: ActiveExitSummary): Boolean =
+    memberName.isNotBlank() && groupTag == other.groupTag && memberName == other.memberName
 
 /**
  * Leaf host scoping 1Hz Overview telemetry reads (`uptimeMs`, `metrics`, `downloadRateBps`,
@@ -48,7 +54,9 @@ internal fun OverviewTabHost(
     onOpenTunSettings: () -> Unit = onOpenSettings,
     onOpenInboundSettings: () -> Unit = onOpenSettings,
 ) {
-    var probingExit by remember { mutableStateOf(false) }
+    val target = telemetry.activeExit
+    val probeScope = key(running, outboundMode, target.groupTag, target.memberName) { rememberCoroutineScope() }
+    var probingExit by remember(probeScope) { mutableStateOf(false) }
     val isEn = LocalNexusLang.current
     OverviewScreen(
         heroState = heroState,
@@ -108,14 +116,15 @@ internal fun OverviewTabHost(
         onProbeActiveExit = if (running && onProbeOutbound != null && telemetry.activeExit.memberName.isNotBlank()) {
             {
                 if (!probingExit) {
-                    scope.launch {
-                        probingExit = true
+                    probingExit = true
+                    probeScope.launch {
                         try {
+                            val res = onProbeOutbound(target.memberName)
+                            ensureActive()
                             val exit = telemetry.activeExit
-                            val res = onProbeOutbound(exit.memberName)
+                            if (!exit.sameProbeTarget(target)) return@launch
                             if (res.ok) {
-                                val fail = res.state.equals("timeout", true) || res.state.equals("unreachable", true) || res.state.equals("down", true) || res.state.equals("failed", true)
-                                val nextLat = if (fail) 0L else res.latencyMs
+                                val nextLat = if (isLatencyFailed(res.latencyMs, res.state)) 0L else res.latencyMs
                                 telemetry.activeExit = exit.copy(latencyMs = nextLat, state = res.state)
                                 onSetDiagnostic(if (nextLat > 0L) "${exit.displayLabel} · ${nextLat} ms" else "${exit.displayLabel} · ${if (isEn) "Unavailable" else "不可用"}")
                             } else {
@@ -155,7 +164,7 @@ internal fun TrafficTabHost(
     windowSizeClass: NexusWindowSizeClass,
     contentPadding: PaddingValues,
     scope: CoroutineScope,
-    onFetchConnections: suspend () -> List<ActiveConnectionSnapshot>,
+    onFetchConnections: suspend () -> List<ActiveConnectionSnapshot>?,
     onInspectConnection: suspend (Long) -> ActiveConnectionSnapshot?,
     onResolveOwnerPackage: suspend (ActiveConnectionSnapshot) -> String?,
     onCloseConnection: suspend (Long) -> Boolean,

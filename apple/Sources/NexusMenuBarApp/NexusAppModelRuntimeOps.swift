@@ -259,7 +259,10 @@ extension NexusAppModel {
     }
 
     func probeActiveExit() async {
-        guard let group = primaryGroup else { return }
+        guard isRunning, !isChangingConnection, !isProbingActiveExit,
+              outboundMode.lowercased() != "direct", let group = primaryGroup else { return }
+        isProbingActiveExit = true
+        defer { isProbingActiveExit = false }
         if !group.active.isEmpty {
             await probeOutbound(tag: group.active)
         } else {

@@ -21,7 +21,7 @@ internal fun buildMainWorkspaceActions(
             .let { (n, m) -> applyWorkspace(n, null); m }
     },
     onSaveOutbound = { ob, isEdit ->
-        workspaceCoordinator.saveOutbound(ob, isEdit, running).let { (n, m) -> applyWorkspace(n, null); m }
+        workspaceCoordinator.saveOutbound(ob, isEdit, running).also { applyWorkspace(it.state, null) }
     },
     onDeleteOutbound = { id ->
         workspaceCoordinator.deleteOutbound(id, running).let { (n, m) -> applyWorkspace(n, null); m }
@@ -92,7 +92,7 @@ internal fun buildMainWorkspaceActions(
         workspaceCoordinator.updateDns(dns, running, onRestartNeeded).let { (n, m) -> applyWorkspace(n, null); m }
     },
     onSaveRawConfig = { rc, isEdit ->
-        workspaceCoordinator.saveRawConfig(rc, isEdit, running).let { (n, m) -> applyWorkspace(n, null); m }
+        workspaceCoordinator.saveRawConfig(rc, isEdit, running).also { applyWorkspace(it.state, null) }
     },
     onDeleteRawConfig = { id ->
         workspaceCoordinator.deleteRawConfig(id, running).let { (n, m) -> applyWorkspace(n, null); m }

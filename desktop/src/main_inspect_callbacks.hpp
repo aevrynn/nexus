@@ -168,6 +168,8 @@ namespace desktop_ui_helpers {
             auto stoken = stream_stop.get_token();
             stream_active = true;
             stream_thread = std::thread([this, stoken] {
+                std::condition_variable_any retry;
+                std::mutex retry_mu;
                 int backoff_ms = 1000;
                 while (!stoken.stop_requested()) {
                     auto since = last_log_seq.load(std::memory_order_acquire);
@@ -219,11 +221,8 @@ namespace desktop_ui_helpers {
                         s->template global<nexus_ui::ControlInspectState>().set_logs_stream_connected(false);
                     });
                     if (stoken.stop_requested()) break;
-                    int slept = 0;
-                    while (slept < backoff_ms && !stoken.stop_requested()) {
-                        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                        slept += 100;
-                    }
+                    std::unique_lock lock(retry_mu);
+                    retry.wait_for(lock, stoken, std::chrono::milliseconds(backoff_ms), [] { return false; });
                     backoff_ms = std::min(8000, backoff_ms * 2);
                 }
                 std::lock_guard lk(stream_mu);
@@ -352,18 +351,20 @@ namespace desktop_ui_helpers {
                 if (!posted) cs.set_cache_action_busy(false);
             });
 
-            g.on_probe_member([this](slint::SharedString grp_s, slint::SharedString mem_s) {
+            g.on_probe_member([this](slint::SharedString, slint::SharedString mem_s) {
                 bool const en = is_en_ui(ui);
-                std::string grp(grp_s), mem(mem_s);
+                std::string mem(mem_s);
                 if (mem.empty() || !supervisor.running()) return;
                 auto const& cs = ui.global<nexus_ui::ControlInspectState>();
+                if (std::string_view(cs.get_probing_member_name()) == mem) return;
                 cs.set_probing_member_name(slint::SharedString(mem));
-                bool posted = probe_worker.post([this, en, grp = std::move(grp), mem = std::move(mem)] {
+                bool posted = probe_worker.post([this, en, mem = std::move(mem)] {
                     auto rep = http_ctrl.probe_outbound(mem, "https://www.gstatic.com/generate_204", 4000, "http");
                     auto res = desktop::parse_outbound_probe_json(rep.body);
-                    on_ui_thread(weak_ui, [this, en, grp, mem, ok = rep.ok && res.ok, res](auto& s) {
+                    on_ui_thread(weak_ui, [this, en, mem, ok = rep.ok && res.ok, res](auto& s) {
                         auto const& st = s->template global<nexus_ui::ControlInspectState>();
                         if (std::string_view(st.get_probing_member_name()) == mem) st.set_probing_member_name(slint::SharedString(""));
+                        if (!s->get_core_running()) return;
                         auto updated = cached_groups;
                         std::string label = mem;
                         for (auto& g_item : updated) {
@@ -376,7 +377,7 @@ namespace desktop_ui_helpers {
                             }
                         }
                         push_group_snapshot_to_ui(*s, cached_groups, std::move(updated),
-                            grp.empty() ? std::string(s->get_selected_group()) : grp, member_models,
+                            std::string(s->get_selected_group()), member_models,
                             std::string_view(s->get_member_filter()), std::string_view(s->get_member_sort()), &pinned_members);
                         if (sync_tray) sync_tray();
                         auto msg = ok ? std::format("{}: {} ms", label, std::max<std::int64_t>(1, res.latency_ms))

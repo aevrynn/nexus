@@ -252,7 +252,7 @@ class WorkspaceCoordinator(
         outbound: WorkspaceOutbound,
         isEdit: Boolean,
         running: Boolean,
-    ): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
+    ): WorkspaceSaveResult = guardWorkspaceSave {
         val savedItem = withContext(Dispatchers.IO) {
             workspaceMutex.withLock {
                 val doc = workspaceStore.loadOrInit()
@@ -287,9 +287,9 @@ class WorkspaceCoordinator(
                 workspaceStore.save(doc.copy(outbounds = nextList, groups = nextGroups))
                 resolved
             }
-        } ?: return@guardWorkspaceMutation loadInitialState() to "前置出站存在环路"
+        } ?: return@guardWorkspaceSave WorkspaceSaveResult(loadInitialState(), "前置出站存在环路", saved = false)
         if (running) reloadCurrentRunning()
-        loadInitialState() to "已保存 · ${savedItem.displayName}"
+        WorkspaceSaveResult(loadInitialState(), "已保存 · ${savedItem.displayName}", saved = true)
     }
 
     suspend fun deleteOutbound(outboundId: String, running: Boolean): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {

@@ -49,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
 import org.nexus.android.R
 import org.nexus.android.bridge.ipc.DnsQueryResult
 import org.nexus.android.bridge.ipc.FakeIpFlushResult
@@ -58,31 +59,6 @@ import org.nexus.android.ui.theme.NexusNumericStyles
 import org.nexus.android.ui.theme.NexusTheme
 
 private val DNS_QTYPES = listOf("A", "AAAA", "HTTPS", "TXT", "SRV")
-
-private fun formatLiveRuleType(type: String): String = when (type.trim().lowercase()) {
-    "domain", "domain-full" -> "域名"
-    "domain-suffix" -> "域名后缀"
-    "domain-keyword" -> "关键词"
-    "domain-regex" -> "正则"
-    "ip", "ip-cidr", "ip_cidr" -> "IP"
-    "rule-set", "rule_set", "ruleset" -> "规则集"
-    "port" -> "端口"
-    "protocol" -> "协议"
-    "network" -> "传输层"
-    "package", "android-package", "android_packages" -> "应用"
-    "default", "final" -> "默认"
-    "" -> "规则"
-    else -> type
-}
-
-private fun formatLiveRuleAction(action: String): String = when (action.trim().lowercase()) {
-    "route" -> "分流"
-    "reject", "block" -> "拦截"
-    "direct" -> "直连"
-    "hijack-dns" -> "DNS 劫持"
-    "" -> "分流"
-    else -> action
-}
 
 /**
  * Diagnostics & Live Control Sheet:
@@ -112,20 +88,37 @@ internal fun DiagnosticsSheet(
     var liveRules by remember { mutableStateOf<List<LiveRuleSnapshot>>(emptyList()) }
     var ruleFilter by rememberSaveable { mutableStateOf("") }
     var loadingRules by remember { mutableStateOf(false) }
+    var refreshRules by remember { mutableStateOf(0) }
 
     var dnsName by rememberSaveable { mutableStateOf("www.gstatic.com") }
     var dnsType by rememberSaveable { mutableStateOf("A") }
     var dnsServer by rememberSaveable { mutableStateOf("") }
-    var queryingDns by remember { mutableStateOf(false) }
-    var dnsResult by remember { mutableStateOf<DnsQueryResult?>(null) }
+    var queryingDns by remember(tab, running, dnsName, dnsType, dnsServer) { mutableStateOf(false) }
+    var dnsResult by remember(tab, running, dnsName, dnsType, dnsServer) { mutableStateOf<DnsQueryResult?>(null) }
+
+    LaunchedEffect(queryingDns, tab, running, dnsName, dnsType, dnsServer) {
+        if (!queryingDns) return@LaunchedEffect
+        try {
+            val result = onQueryDns(dnsName.trim(), dnsType, dnsServer.trim())
+            ensureActive()
+            dnsResult = result
+        } finally {
+            queryingDns = false
+        }
+    }
 
     var cacheBusy by remember { mutableStateOf(false) }
     var cacheNote by remember { mutableStateOf("") }
 
-    LaunchedEffect(tab, running) {
-        if (tab == "rules" && running) {
-            loadingRules = true
-            liveRules = onFetchLiveRules()
+    LaunchedEffect(tab, running, refreshRules) {
+        if (!running) liveRules = emptyList()
+        if (tab != "rules" || !running) return@LaunchedEffect
+        loadingRules = true
+        try {
+            val rules = onFetchLiveRules()
+            ensureActive()
+            liveRules = rules
+        } finally {
             loadingRules = false
         }
     }
@@ -211,11 +204,8 @@ internal fun DiagnosticsSheet(
                         enabled = running && !queryingDns && dnsName.isNotBlank(),
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            scope.launch {
-                                queryingDns = true
-                                dnsResult = onQueryDns(dnsName.trim(), dnsType, dnsServer.trim())
-                                queryingDns = false
-                            }
+                            dnsResult = null
+                            queryingDns = true
                         },
                         shape = RoundedCornerShape(999.dp),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
@@ -327,13 +317,7 @@ internal fun DiagnosticsSheet(
                         Text("实时规则 (${liveRules.size})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                         IconButton(
                             enabled = running && !loadingRules,
-                            onClick = {
-                                scope.launch {
-                                    loadingRules = true
-                                    liveRules = onFetchLiveRules()
-                                    loadingRules = false
-                                }
-                            },
+                            onClick = { refreshRules++ },
                         ) {
                             Icon(painterResource(R.drawable.ic_refresh), "刷新", Modifier.size(18.dp))
                         }
@@ -348,7 +332,7 @@ internal fun DiagnosticsSheet(
                     )
                     val q = ruleFilter.trim().lowercase()
                     val matched = remember(liveRules, q, doc) {
-                        if (q.isEmpty()) liveRules.take(60)
+                        if (q.isEmpty()) liveRules
                         else liveRules.filter {
                             val resolvedTarget = it.targetDisplayName.ifBlank { resolveDisplayTargetTag(it.target, doc) }
                             it.type.lowercase().contains(q) ||
@@ -356,7 +340,7 @@ internal fun DiagnosticsSheet(
                                 it.target.lowercase().contains(q) ||
                                 resolvedTarget.lowercase().contains(q) ||
                                 it.summary.lowercase().contains(q)
-                        }.take(60)
+                        }
                     }
                     if (!running) {
                         Text("未连接", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -369,7 +353,10 @@ internal fun DiagnosticsSheet(
                         Text("无匹配规则", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            matched.forEach { r ->
+                            var page by remember(q, matched) { mutableStateOf(0) }
+                            val start = page * 60
+                            val end = minOf(start + 60, matched.size)
+                            matched.subList(start, end).forEach { r ->
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = ext.wellSurface,
@@ -381,12 +368,28 @@ internal fun DiagnosticsSheet(
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                             StatusPill("#${r.index}", ext.insetSurface, MaterialTheme.colorScheme.onSurfaceVariant, mono = true)
                                             StatusPill(formatLiveRuleType(r.type), ext.telemetryDownloadContainer, ext.telemetryDownload)
-                                            StatusPill("${formatLiveRuleAction(r.action)} → $resolvedTarget", MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
                                         }
+                                        val action = formatLiveRuleAction(r.action)
+                                        Text(
+                                            text = if (resolvedTarget.isBlank()) action else "$action → $resolvedTarget",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
                                         if (r.summary.isNotBlank()) {
                                             Text(r.summary, style = NexusNumericStyles.monoBadge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
+                                }
+                            }
+                            if (matched.size > 60) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    OutlinedButton(enabled = page > 0, onClick = { page = maxOf(0, page - 1) }) { Text(nxT("上一页", "Previous")) }
+                                    Text("${start + 1}–$end / ${matched.size}", style = MaterialTheme.typography.labelMedium)
+                                    OutlinedButton(enabled = end < matched.size, onClick = { page = minOf(matched.lastIndex / 60, page + 1) }) { Text(nxT("下一页", "Next")) }
                                 }
                             }
                         }

@@ -5,7 +5,6 @@ module;
 #include <cstring>
 #include <fcntl.h>
 #include <libproc.h>
-#include <poll.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -14,6 +13,7 @@ module;
 module desktop.core_supervisor;
 
 import std;
+import desktop.posix_process;
 import desktop.os;
 import desktop.tun_helper_protocol;
 
@@ -83,12 +83,14 @@ namespace desktop::sup_os {
             while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n')) sv.remove_suffix(1);
             long parsed_pid = 0;
             auto [ptr, pec] = std::from_chars(sv.data(), sv.data() + sv.size(), parsed_pid, 10);
-            if (pec != std::errc{} || ptr != sv.data() + sv.size() || parsed_pid <= 0) {
+            if (pec != std::errc{} || ptr != sv.data() + sv.size() || parsed_pid <= 0 || parsed_pid > std::numeric_limits<pid_t>::max()) {
                 out.error = "Failed to capture elevated macOS core PID";
                 return out;
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
-            if (!macos_pid_matches_binary(static_cast<pid_t>(parsed_pid), canon_bin)) {
+            auto const pid = static_cast<pid_t>(parsed_pid);
+            posix::ChildExitWaiter watcher(pid);
+            auto const exited = watcher.exit_event_until(posix::Clock::now() + std::chrono::milliseconds(200));
+            if (exited.value_or(false) || !macos_pid_matches_binary(pid, canon_bin)) {
                 out.error = "Elevated core exited immediately after launch";
                 return out;
             }
@@ -102,12 +104,10 @@ namespace desktop::sup_os {
 
         auto stop_elevated_macos(pid_t pid, std::filesystem::path const& canonical_bin) -> void {
             if (!macos_pid_matches_binary(pid, canonical_bin)) return;
+            posix::ChildExitWaiter watcher(pid);
             if (::kill(pid, SIGTERM) == 0) {
-                for (int i = 0; i < 30; ++i) {
-                    if (!macos_pid_matches_binary(pid, canonical_bin)) return;
-                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-                }
-                if (macos_pid_matches_binary(pid, canonical_bin)) (void)::kill(pid, SIGKILL);
+                auto const exited = watcher.exit_event_until(posix::Clock::now() + std::chrono::milliseconds(1500));
+                if (exited && !*exited && macos_pid_matches_binary(pid, canonical_bin)) (void)::kill(pid, SIGKILL);
                 return;
             }
             if (!macos_pid_matches_binary(pid, canonical_bin)) return;

@@ -1,5 +1,7 @@
 #ifndef _WIN32
+#include <cerrno>
 #include <cstdio>
+#include <sys/wait.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -11,6 +13,7 @@ import desktop.core_supervisor;
 import desktop.desktop_host_config;
 import desktop.http_control;
 import desktop.paths;
+import desktop.os;
 import desktop.share_link;
 import desktop.telemetry_store;
 import desktop.workspace_composer;
@@ -33,6 +36,8 @@ namespace {
     }
 
 #ifndef _WIN32
+#include "process_lifecycle.hpp"
+
     auto pick_free_loopback_port() -> std::uint16_t {
         int fd = ::socket(AF_INET, SOCK_STREAM, 0);
         expect(fd >= 0, "socket for free port");
@@ -454,8 +459,30 @@ namespace {
     }
 }
 
-auto main() -> int {
+auto main(int argc, char** argv) -> int {
     try {
+#ifndef _WIN32
+        // Reuse this executable as a child so no shell, executable temp directory
+        // or artificial delay is needed to exercise the supervisor.
+        if (argc == 2 && std::string_view(argv[1]) == "--close-stdout") {
+            ::close(STDOUT_FILENO);
+            for (;;) ::pause();
+        }
+        if (argc == 6 && std::string_view(argv[1]) == "-D" && std::string_view(argv[3]) == "run" &&
+            std::string_view(argv[4]) == "--config") {
+            std::string mode;
+            std::ifstream(argv[5]) >> mode;
+            if (mode != "run") {
+                std::println(std::cerr, "startup-error");
+                return 9;
+            }
+            for (;;) ::pause();
+        }
+        test_process_lifecycle(std::filesystem::absolute(argv[0]));
+#else
+        (void)argc;
+        (void)argv;
+#endif
         test_standardized_gui_paths();
         test_live_core_v2_compose_refresh_and_hot_reload();
         test_ovpn_private_staging_and_custom_kdl_edit();

@@ -67,15 +67,13 @@ export component StatusCard inherits Rectangle {
 
     property <length> pad-x: root.window-width < 840px ? 16px : 28px;
     property <length> content-w: min(max(320px, dash-sv.visible-width - root.pad-x * 2), 1080px);
-    property <bool> is-compact: root.window-width < 840px;
+    property <bool> is-compact: root.content-w < 800px;
     property <bool> empty-workspace: WorkspaceState.outbounds.length == 0 && root.members.length == 0 && root.active-node == "";
     property <string> primary-listen:
         root.mixed-proxy-enabled ? (root.format-listen-host(root.mixed-proxy-host) + ":" + root.mixed-proxy-port)
         : root.socks-proxy-enabled ? (root.format-listen-host(root.socks-proxy-host) + ":" + root.socks-proxy-port)
         : root.http-proxy-enabled ? (root.format-listen-host(root.http-proxy-host) + ":" + root.http-proxy-port)
         : "";
-    property <length> lower-row-h: max(248px, min(344px, dash-sv.visible-height - (root.empty-workspace ? 388px : 320px)));
-
     clip: true;
 
     dash-sv := ScrollView {
@@ -171,110 +169,84 @@ export component StatusCard inherits Rectangle {
                 }
             }
 
-            // Card 1: Full-Width Hero Control Card (Power + Node + Telemetry + Embedded Mode Bar)
-            DashboardTunnelCard {
+            panels := Rectangle {
                 vertical-stretch: 0;
-                compact: root.is-compact;
-                core-running: root.core-running;
-                core-toggling: root.core-toggling;
-                core-uptime: root.core-uptime;
-                outbound-mode: root.outbound-mode;
-                active-profile: root.active-profile;
-                active-node: root.active-node;
-                active-node-latency-ms: root.active-node-latency-ms;
-                listen-summary: root.primary-listen;
-                selected-group-name: root.selected-group-name;
-                selected-group-canonical: root.selected-group-canonical;
-                core-error-message: root.core-error-message;
-                hero-state-override: root.hero-state-override;
-                toggle-core => { root.toggle-core(); }
-                switch-outbound-mode(m) => { root.switch-outbound-mode(m); }
-                copy-listen => {
-                    if (root.primary-listen != "") {
-                        root.copy-text(root.primary-listen);
-                        ToastState.push(I18n.t("已复制监听地址", "Listen address copied"), "success");
-                    }
-                }
-                probe-active => {
-                    let grp = root.selected-group != "" ? root.selected-group : "proxy";
-                    if (root.active-node-tag != "") {
-                        ControlInspectState.probe-member(grp, root.active-node-tag);
-                    } else {
-                        root.probe-group(grp);
-                    }
-                }
-                open-proxies => { root.open-profiles(); }
-            }
+                height: root.is-compact ? activity.y + activity.height : max(connection.height, activity.height);
 
-            // Bottom Golden 62:38 Row (Wide: one-screen composure without scrolling)
-            if !root.is-compact : HorizontalLayout {
-                vertical-stretch: 0;
-                height: root.lower-row-h;
-                spacing: 16px;
-
-                DashboardTrafficCard {
-                    horizontal-stretch: 62;
-                    preferred-width: 0px;
-                    min-width: 0px;
+                connection := DashboardTunnelCard {
+                    x: 0px;
+                    y: 0px;
+                    width: root.is-compact ? parent.width : min(400px, parent.width * 0.44);
+                    height: self.preferred-height;
+                    compact: root.is-compact;
                     core-running: root.core-running;
-                    down-speed-value: root.down-speed-value;
-                    down-speed-unit: root.down-speed-unit;
-                    up-speed-value: root.up-speed-value;
-                    up-speed-unit: root.up-speed-unit;
+                    core-toggling: root.core-toggling;
+                    core-uptime: root.core-uptime;
+                    outbound-mode: root.outbound-mode;
+                    active-profile: root.active-profile;
+                    active-node: root.active-node;
+                    active-node-latency-ms: root.active-node-latency-ms;
+                    has-probe-target: root.active-node-tag != "" || root.selected-group != "";
+                    probing: root.active-node-tag != "" && root.active-node-tag == ControlInspectState.probing-member-name;
+                    listen-summary: root.primary-listen;
+                    selected-group-name: root.selected-group-name;
+                    selected-group-canonical: root.selected-group-canonical;
+                    core-error-message: root.core-error-message;
+                    hero-state-override: root.hero-state-override;
+                    toggle-core => { root.toggle-core(); }
+                    switch-outbound-mode(m) => { root.switch-outbound-mode(m); }
+                    copy-listen => {
+                        if (root.primary-listen != "") {
+                            root.copy-text(root.primary-listen);
+                            ToastState.push(I18n.t("已复制监听地址", "Listen address copied"), "success");
+                        }
+                    }
+                    probe-active => {
+                        let grp = root.selected-group != "" ? root.selected-group : "proxy";
+                        if (root.active-node-tag != "") {
+                            ControlInspectState.probe-member(grp, root.active-node-tag);
+                        } else {
+                            root.probe-group(grp);
+                        }
+                    }
+                    open-proxies => { root.open-profiles(); }
                 }
 
-                DashboardSessionCard {
-                    horizontal-stretch: 38;
-                    preferred-width: 0px;
-                    min-width: 0px;
-                    active-sessions: root.active-sessions;
-                    active-rule-count: root.active-rule-count;
-                    upload-total: root.upload-total;
-                    download-total: root.download-total;
-                    tun-enabled: root.tun-enabled;
-                    mixed-enabled: root.mixed-proxy-enabled;
-                    mixed-port: root.mixed-proxy-port;
-                    socks-enabled: root.socks-proxy-enabled;
-                    socks-port: root.socks-proxy-port;
-                    http-enabled: root.http-proxy-enabled;
-                    http-port: root.http-proxy-port;
-                    open-connections => { root.open-connections(); }
-                    open-routing => { root.open-routing(); }
-                    open-tun => { root.open-tun(); }
-                    open-inbounds => { root.open-inbounds(); }
+                activity := VerticalLayout {
+                    x: root.is-compact ? 0px : connection.width + 16px;
+                    y: root.is-compact ? connection.height + 16px : 0px;
+                    width: parent.width - self.x;
+                    height: self.preferred-height;
+                    spacing: 16px;
+                    DashboardTrafficCard {
+                        compact: root.is-compact;
+                        height: root.is-compact ? 208px : 248px;
+                        core-running: root.core-running;
+                        down-speed-value: root.down-speed-value;
+                        down-speed-unit: root.down-speed-unit;
+                        up-speed-value: root.up-speed-value;
+                        up-speed-unit: root.up-speed-unit;
+                    }
+
+                    DashboardSessionCard {
+                        compact: root.is-compact;
+                        active-sessions: root.active-sessions;
+                        active-rule-count: root.active-rule-count;
+                        upload-total: root.upload-total;
+                        download-total: root.download-total;
+                        tun-enabled: root.tun-enabled;
+                        mixed-enabled: root.mixed-proxy-enabled;
+                        mixed-port: root.mixed-proxy-port;
+                        socks-enabled: root.socks-proxy-enabled;
+                        socks-port: root.socks-proxy-port;
+                        http-enabled: root.http-proxy-enabled;
+                        http-port: root.http-proxy-port;
+                        open-connections => { root.open-connections(); }
+                        open-routing => { root.open-routing(); }
+                        open-tun => { root.open-tun(); }
+                        open-inbounds => { root.open-inbounds(); }
+                    }
                 }
-            }
-
-            // Compact Stacked Fallback (< 760px content width)
-            if root.is-compact : DashboardTrafficCard {
-                vertical-stretch: 0;
-                height: 236px;
-                compact: true;
-                core-running: root.core-running;
-                down-speed-value: root.down-speed-value;
-                down-speed-unit: root.down-speed-unit;
-                up-speed-value: root.up-speed-value;
-                up-speed-unit: root.up-speed-unit;
-            }
-
-            if root.is-compact : DashboardSessionCard {
-                vertical-stretch: 0;
-                compact: true;
-                active-sessions: root.active-sessions;
-                active-rule-count: root.active-rule-count;
-                upload-total: root.upload-total;
-                download-total: root.download-total;
-                tun-enabled: root.tun-enabled;
-                mixed-enabled: root.mixed-proxy-enabled;
-                mixed-port: root.mixed-proxy-port;
-                socks-enabled: root.socks-proxy-enabled;
-                socks-port: root.socks-proxy-port;
-                http-enabled: root.http-proxy-enabled;
-                http-port: root.http-proxy-port;
-                open-connections => { root.open-connections(); }
-                open-routing => { root.open-routing(); }
-                open-tun => { root.open-tun(); }
-                open-inbounds => { root.open-inbounds(); }
             }
         }
     }

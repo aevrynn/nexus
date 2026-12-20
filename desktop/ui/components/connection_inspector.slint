@@ -176,6 +176,7 @@ component RuleToneSegment inherits Rectangle {
 }
 
 export component ConnectionInspectorCard inherits Rectangle {
+    in property <bool> can-close: false;
     in property <string> conn-id: "";
     in property <string> protocol: "";
     in property <string> target-host: "";
@@ -400,7 +401,7 @@ export component ConnectionInspectorCard inherits Rectangle {
                     clicked => { root.diagnose-target(root.display-target); }
                 }
 
-                if root.conn-id != "" : NexusButton {
+                if root.can-close && root.conn-id != "" : NexusButton {
                     btn-height: 34px;
                     label: I18n.t("断开", "Close");
                     danger: true;

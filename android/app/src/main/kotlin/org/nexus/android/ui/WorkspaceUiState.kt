@@ -115,10 +115,12 @@ data class WorkspaceUiState(
         get() = document.outbounds.isNotEmpty() || document.isRawConfigActive
 }
 
+data class WorkspaceSaveResult(val state: WorkspaceUiState, val message: String, val saved: Boolean)
+
 data class WorkspaceUiActions(
     // Proxies: Groups / Nodes / Subscriptions
     val onSelectGroupTarget: suspend (groupId: String, targetId: String) -> String = { _, _ -> "" },
-    val onSaveOutbound: suspend (outbound: WorkspaceOutbound, isEdit: Boolean) -> String = { _, _ -> "" },
+    val onSaveOutbound: suspend (outbound: WorkspaceOutbound, isEdit: Boolean) -> WorkspaceSaveResult = { _, _ -> WorkspaceSaveResult(WorkspaceUiState(), "", false) },
     val onDeleteOutbound: suspend (outboundId: String) -> String = { "" },
     val onToggleOutboundPin: suspend (outboundId: String) -> String = { "" },
     val onSaveGroup: suspend (group: WorkspaceGroup, isEdit: Boolean) -> String = { _, _ -> "" },
@@ -141,7 +143,7 @@ data class WorkspaceUiActions(
     val onDeleteRuleSetAsset: suspend (tag: String) -> String = { "" },
     val onUpdateDns: suspend (DnsConfig) -> String = { "" },
     // Settings -> Advanced -> Raw Configs (NEVER exposed in normal tabs)
-    val onSaveRawConfig: suspend (rawConfig: RawConfigItem, isEdit: Boolean) -> String = { _, _ -> "" },
+    val onSaveRawConfig: suspend (rawConfig: RawConfigItem, isEdit: Boolean) -> WorkspaceSaveResult = { _, _ -> WorkspaceSaveResult(WorkspaceUiState(), "", false) },
     val onDeleteRawConfig: suspend (rawId: String) -> String = { "" },
     val onActivateRawConfig: suspend (rawId: String) -> String = { "" },
     val onExitRawConfig: suspend () -> String = { "" },

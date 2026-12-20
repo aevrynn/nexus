@@ -224,13 +224,11 @@ namespace {
         auto stop() -> TunHelperReply {
             if (!refresh()) { wipe_macos_runtime_dir(); return {true, false, 0, "STOPPED"}; }
             (void)::kill(pid, SIGTERM);
-            for (int i = 0; i < 30; ++i) {
-                if (!refresh()) { wipe_macos_runtime_dir(); return {true, false, 0, "STOPPED"}; }
-                std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            }
-            (void)::kill(pid, SIGKILL);
             int st = 0;
-            while (::waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+            if (desktop::posix::ChildExitWaiter(pid).wait_for(st, std::chrono::milliseconds(1500)) == 0) {
+                (void)::kill(pid, SIGKILL);
+                while (::waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+            }
             pid = -1;
             wipe_macos_runtime_dir();
             return {true, false, 0, "STOPPED"};
@@ -279,11 +277,10 @@ namespace {
             if (log_fd >= 0) ::close(log_fd);
             if (devnull >= 0) ::close(devnull);
 
-            for (int i = 0; i < 10; ++i) {
-                int cst = 0;
-                pid_t r = ::waitpid(child, &cst, WNOHANG);
-                if (r == child) { wipe_macos_runtime_dir(); return {false, false, 0, "core exited immediately after launch"}; }
-                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            int cst = 0;
+            if (desktop::posix::ChildExitWaiter(child).wait_for(cst, std::chrono::milliseconds(250)) != 0) {
+                wipe_macos_runtime_dir();
+                return {false, false, 0, "core exited immediately after launch"};
             }
             pid = child;
             return {true, true, static_cast<std::uint64_t>(pid), "RUNNING"};
@@ -322,6 +319,7 @@ namespace {
             return 6;
         }
 
+        (void)::notify_post(desktop::kMacTunHelperReady);
         ChildProcess child{};
         while (!g_stop_requested) {
             (void)child.refresh();

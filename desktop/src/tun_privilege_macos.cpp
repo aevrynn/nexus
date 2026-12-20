@@ -1,6 +1,9 @@
 module;
 
+#include <cerrno>
 #include <mach-o/dyld.h>
+#include <notify.h>
+#include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -13,6 +16,31 @@ import desktop.tun_helper_protocol;
 namespace desktop {
     namespace {
         constexpr std::array<std::string_view, 1> kMacOsascriptDirs{"/usr/bin"};
+
+        // Register before ping so the transition to listening cannot be lost.
+        // Darwin notifications are hints. Only the peer-verified RPC establishes readiness.
+        auto wait_for_helper() -> bool {
+            int fd = -1, token = -1;
+            bool registered = ::notify_register_file_descriptor(kMacTunHelperReady, &fd, 0, &token) == NOTIFY_STATUS_OK;
+            auto ping = [] { return tun_helper_rpc(TunHelperCommand::ping, 1000).ok; };
+            bool ready = ping();
+            if (registered) {
+                auto const deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2250);
+                while (!ready) {
+                    auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+                    if (left.count() <= 0) break;
+                    pollfd event{fd, POLLIN, 0};
+                    int n = ::poll(&event, 1, static_cast<int>(left.count()));
+                    if (n < 0 && errno == EINTR) continue;
+                    if (n <= 0 || !(event.revents & POLLIN)) break;
+                    std::uint32_t notification{};
+                    if (::read(fd, &notification, sizeof(notification)) != sizeof(notification)) break;
+                    ready = ping();
+                }
+                (void)::notify_cancel(token);
+            }
+            return ready || ping();
+        }
 
         auto resolve_osascript() -> std::optional<std::filesystem::path> {
             return resolve_privileged_executable_path("osascript", kMacOsascriptDirs);
@@ -140,11 +168,8 @@ namespace desktop {
                 cancelled ? tr_msg(is_en, "已取消权限授权", "Authorization cancelled")
                           : (!out_msg.empty() ? out_msg : tr_msg(is_en, "macOS 授权安装失败", "macOS helper install failed"))};
         }
-        for (int i = 0; i < 15; ++i) {
-            if (tun_helper_rpc(TunHelperCommand::ping, 1000).ok) {
-                return {true, false, tr_msg(is_en, "已安装并启动 LaunchDaemon 持久授权", "macOS LaunchDaemon persistent helper active")};
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        if (wait_for_helper()) {
+            return {true, false, tr_msg(is_en, "已安装并启动 LaunchDaemon 持久授权", "macOS LaunchDaemon persistent helper active")};
         }
         return {false, false, tr_msg(is_en, "LaunchDaemon 已注册但未响应本地套接字", "LaunchDaemon registered but socket ping failed")};
     }

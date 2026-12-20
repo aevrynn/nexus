@@ -4,12 +4,11 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -126,7 +125,7 @@ fun OverviewScreen(
             uploadSamples = uploadSamples,
             onsetMarkers = onsetMarkers,
             onClick = onOpenTraffic,
-            fillHeight = isExpanded,
+            fillHeight = false,
             modifier = mod,
         )
     }
@@ -184,24 +183,22 @@ fun OverviewScreen(
             }
         }
 
-        item(key = "section_hero", contentType = "section_hero") {
-            heroSection(Modifier.fillMaxWidth())
-        }
-
         if (isExpanded) {
-            item(key = "expanded_lower_pair", contentType = "expanded_lower_pair") {
+            item(key = "connection_and_activity") {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(IntrinsicSize.Max),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
-                    trafficSection(Modifier.weight(0.62f).fillMaxHeight())
-                    sessionSection(Modifier.weight(0.38f).fillMaxHeight())
+                    heroSection(Modifier.weight(1f))
+                    Column(Modifier.weight(1.25f), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        trafficSection(Modifier.fillMaxWidth())
+                        sessionSection(Modifier.fillMaxWidth())
+                    }
                 }
             }
         } else {
+            item(key = "section_hero") { heroSection(Modifier.fillMaxWidth()) }
             item(key = "section_traffic", contentType = "section_traffic") {
                 trafficSection(Modifier.fillMaxWidth())
             }

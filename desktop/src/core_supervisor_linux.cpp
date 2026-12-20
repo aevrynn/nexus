@@ -4,7 +4,6 @@ module;
 #include <csignal>
 #include <cstring>
 #include <fcntl.h>
-#include <poll.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -13,6 +12,7 @@ module;
 module desktop.core_supervisor;
 
 import std;
+import desktop.posix_process;
 import desktop.tun_privilege;
 
 #include "core_supervisor_posix_common.hpp"
@@ -167,16 +167,6 @@ namespace desktop::sup_os {
             return -1;
         }
 
-        auto reap_child_bounded(pid_t child, int& status, int polls = 20, int sleep_ms = 25) -> bool {
-            for (int i = 0; i < polls; ++i) {
-                pid_t res = ::waitpid(child, &status, WNOHANG);
-                if (res == child || (res < 0 && errno == ECHILD)) return true;
-                if (res < 0 && errno != EINTR) return false;
-                std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
-            }
-            return false;
-        }
-
         auto start_elevated_linux(
             std::filesystem::path const& binary,
             std::filesystem::path const& config_path,
@@ -237,44 +227,42 @@ namespace desktop::sup_os {
 
             pid_t nexus_pid = -1;
             int status = 0;
-            for (int i = 0; i < 1200; ++i) {
-                pid_t res = ::waitpid(child, &status, WNOHANG);
-                if (res == child) {
-                    if (WIFEXITED(status) && (WEXITSTATUS(status) == 126 || WEXITSTATUS(status) == 127)) {
-                        out.cancelled = true;
-                        out.error = "Polkit session elevation cancelled";
-                    } else {
-                        out.error = sup_posix::format_posix_exit_error(log_path, status);
-                    }
-                    return out;
-                }
-                if (res < 0 && errno != EINTR) {
-                    out.error = std::string("waitpid failed: ") + std::strerror(errno);
-                    return out;
-                }
+            posix::ChildExitWaiter waiter(child);
+            auto const deadline = posix::Clock::now() + std::chrono::seconds(60);
+            while (posix::Clock::now() < deadline) {
                 nexus_pid = find_elevated_core_descendant(child, my_uid, canon_bin, cfg_str);
                 if (nexus_pid > 0) break;
-                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                // pkexec exposes no descendant-ready event. Watch its exit while
+                // bounding the interval between /proc scans and the overall budget.
+                auto const next = std::min(deadline, posix::Clock::now() + std::chrono::milliseconds(50));
+                auto const res = waiter.wait_until(status, next);
+                if (res == 0) continue;
+                if (res < 0) {
+                    out.error = std::string("waitpid failed: ") + std::strerror(errno);
+                } else if (WIFEXITED(status) && (WEXITSTATUS(status) == 126 || WEXITSTATUS(status) == 127)) {
+                    out.cancelled = true;
+                    out.error = "Polkit session elevation cancelled";
+                } else {
+                    out.error = sup_posix::format_posix_exit_error(log_path, status);
+                }
+                return out;
             }
             if (nexus_pid <= 0) {
                 if (pid_t late = find_elevated_core_descendant(child, my_uid, canon_bin, cfg_str); late > 0) {
                     (void)::kill(late, SIGTERM);
                 }
                 (void)::kill(child, SIGTERM);
-                (void)reap_child_bounded(child, status, 10, 25);
+                (void)waiter.wait_for(status, std::chrono::milliseconds(250));
                 out.error = "Timed out waiting for session elevation";
                 return out;
             }
-            for (int i = 0; i < 5; ++i) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(50));
-                pid_t res = ::waitpid(child, &status, WNOHANG);
-                if (res == child) {
-                    out.error = sup_posix::format_posix_exit_error(log_path, status);
-                    return out;
-                }
+            if (auto res = waiter.wait_for(status, std::chrono::milliseconds(250)); res != 0) {
+                out.error = res < 0 ? std::string("waitpid failed: ") + std::strerror(errno)
+                                    : sup_posix::format_posix_exit_error(log_path, status);
+                return out;
             }
             if (::kill(nexus_pid, 0) != 0) {
-                bool reaped = reap_child_bounded(child, status, 20, 25);
+                bool reaped = waiter.wait_for(status, std::chrono::milliseconds(500)) == child;
                 out.error = reaped ? sup_posix::format_posix_exit_error(log_path, status) : sup_posix::read_error_excerpt(log_path);
                 if (out.error.empty()) out.error = "Elevated core exited immediately after launch";
                 return out;

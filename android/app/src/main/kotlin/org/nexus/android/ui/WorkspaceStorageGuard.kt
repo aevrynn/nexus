@@ -52,32 +52,24 @@ internal suspend fun <T> WorkspaceCoordinator.withWorkspaceLock(
 
 internal suspend fun WorkspaceCoordinator.guardWorkspaceMutation(
     block: suspend () -> Pair<WorkspaceUiState, String>,
-): Pair<WorkspaceUiState, String> {
-    if (isStorageBlocked) return blockedState() to "存储已锁定 · $storageBlockReason"
-    return try {
-        block()
-    } catch (err: ClientDatabaseSchemaException) {
-        val reason = recordStorageError(err)
-        blockedState() to "存储已锁定 · $reason"
-    } catch (err: SQLiteException) {
-        val reason = recordStorageError(err)
-        blockedState() to "存储已锁定 · $reason"
-    }
+): Pair<WorkspaceUiState, String> = runStorageGuarded(
+    onBlocked = { blockedState() to "存储已锁定 · $it" },
+    block = { if (isStorageBlocked) blockedState() to "存储已锁定 · $storageBlockReason" else block() },
+)
+
+internal suspend fun WorkspaceCoordinator.guardWorkspaceSave(
+    block: suspend () -> WorkspaceSaveResult,
+): WorkspaceSaveResult {
+    fun blocked(reason: String) = WorkspaceSaveResult(blockedState(), "存储已锁定 · $reason", saved = false)
+    if (isStorageBlocked) return blocked(storageBlockReason)
+    return runStorageGuarded(onBlocked = { blocked(it) }, block = { block() })
 }
 
 internal suspend fun WorkspaceCoordinator.guardWorkspaceState(
     block: suspend () -> WorkspaceUiState,
 ): WorkspaceUiState {
     if (isStorageBlocked) return blockedState()
-    return try {
-        block()
-    } catch (err: ClientDatabaseSchemaException) {
-        recordStorageError(err)
-        blockedState()
-    } catch (err: SQLiteException) {
-        recordStorageError(err)
-        blockedState()
-    }
+    return runStorageGuarded(onBlocked = { blockedState() }, block = { block() })
 }
 
 internal inline fun <T> WorkspaceCoordinator.runStorageGuarded(

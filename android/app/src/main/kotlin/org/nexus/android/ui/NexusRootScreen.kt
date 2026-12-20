@@ -81,7 +81,7 @@ internal fun NexusRootScreen(
     onClearCache: suspend () -> Boolean,
     onClearCacheTarget: (suspend (String) -> Boolean)? = null,
     onFetchGroups: suspend () -> List<OutboundGroupSnapshot>,
-    onFetchConnections: suspend () -> List<ActiveConnectionSnapshot>,
+    onFetchConnections: suspend () -> List<ActiveConnectionSnapshot>?,
     onInspectConnection: suspend (Long) -> ActiveConnectionSnapshot?,
     onResolveOwnerPackage: suspend (ActiveConnectionSnapshot) -> String?,
     onCloseConnection: suspend (Long) -> Boolean,

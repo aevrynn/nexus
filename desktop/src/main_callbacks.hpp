@@ -253,8 +253,8 @@ namespace desktop_ui_helpers {
                 ctx.conn_models.sync_selected_to_ui(*s);
             });
         };
-        ctx.ui.on_filter_connections([&ctx](slint::SharedString q) { ctx.conn_models.set_filter(std::string(q)); });
-        ctx.ui.on_route_filter_changed([&ctx](int rf) { ctx.conn_models.set_route_filter(rf); });
+        ctx.ui.on_filter_connections([&ctx](slint::SharedString q) { ctx.conn_models.set_filter(std::string(q)); ctx.conn_models.sync_selected_to_ui(ctx.ui); });
+        ctx.ui.on_route_filter_changed([&ctx](int rf) { ctx.conn_models.set_route_filter(rf); ctx.conn_models.sync_selected_to_ui(ctx.ui); });
         ctx.ui.on_refresh_connections([&ctx, push_connections] {
             ctx.worker.post([&ctx, push_connections] {
                 if (auto reply = ctx.http_ctrl.connections(); reply.ok)
@@ -290,31 +290,29 @@ namespace desktop_ui_helpers {
                 });
             });
         });
-        ctx.ui.on_close_connection([&ctx, push_connections, inspect_seq](slint::SharedString id_str) {
-            inspect_seq->fetch_add(1, std::memory_order_acq_rel);
-            std::uint64_t id = 0;
-            std::string_view sv(id_str);
-            auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), id);
-            if (ec != std::errc{} || id == 0) return;
-            if (ctx.conn_models.selected_id == sv) {
-                ctx.conn_models.selected_id.clear();
-                ctx.conn_models.sync_selected_to_ui(ctx.ui);
-            }
+        auto disconnect = [&ctx, push_connections](std::optional<std::uint64_t> id) {
             ctx.worker.post([&ctx, push_connections, id] {
-                (void)ctx.http_ctrl.close_connection(id);
+                auto result = id ? ctx.http_ctrl.close_connection(*id) : ctx.http_ctrl.close_all_connections();
+                if (!result.ok) {
+                    on_ui_thread(ctx.weak_ui, [result = std::move(result)](auto& s) {
+                        push_toast(*s, sanitize_http_error(result.status_code, result.body, is_en_ui(*s)), "error");
+                    });
+                }
                 if (auto reply = ctx.http_ctrl.connections(); reply.ok)
                     push_connections(desktop::parse_connections_json(reply.body));
             });
+        };
+        ctx.ui.on_close_connection([&ctx, disconnect](slint::SharedString id_str) {
+            std::string_view sv(id_str);
+            std::uint64_t id = 0;
+            auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), id);
+            if (ec != std::errc{} || ptr != sv.data() + sv.size() || id == 0) return;
+            auto const& raw = ctx.conn_models.raw;
+            auto row = std::ranges::find(raw, id, &desktop::ActiveConnectionSnapshot::id);
+            if (row != raw.end() && row->can_close) disconnect(id);
         });
-        ctx.ui.on_close_all_connections([&ctx, push_connections, inspect_seq] {
-            inspect_seq->fetch_add(1, std::memory_order_acq_rel);
-            ctx.conn_models.selected_id.clear();
-            ctx.conn_models.sync_selected_to_ui(ctx.ui);
-            ctx.worker.post([&ctx, push_connections] {
-                (void)ctx.http_ctrl.close_all_connections();
-                if (auto reply = ctx.http_ctrl.connections(); reply.ok)
-                    push_connections(desktop::parse_connections_json(reply.body));
-            });
+        ctx.ui.on_close_all_connections([&ctx, disconnect] {
+            if (ctx.conn_models.counts.closable > 0) disconnect(std::nullopt);
         });
 
         ctx.ui.on_apply_log_level([&ctx](slint::SharedString level) {

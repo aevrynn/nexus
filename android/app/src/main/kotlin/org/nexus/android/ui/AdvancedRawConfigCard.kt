@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -63,6 +65,7 @@ internal fun AdvancedRawConfigCard(
     val doc = state.document
     val activeRawId = doc.activeRawConfigId
 
+    var deleteId by rememberSaveable { mutableStateOf<String?>(null) }
     var showEditor by rememberSaveable { mutableStateOf(false) }
     var editingRawId by rememberSaveable { mutableStateOf<String?>(null) }
     val editingRaw = remember(editingRawId, doc.rawConfigs) {
@@ -72,16 +75,16 @@ internal fun AdvancedRawConfigCard(
     OpticalCard(cornerRadius = 16.dp, modifier = modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("高级 · 原始配置", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text(nxT("高级 · 原始配置", "Raw configurations"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 FilledTonalButton(
                     onClick = { editingRawId = null; showEditor = true },
                     shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                ) { Text("新增") }
+                ) { Text(nxT("新增", "Add")) }
             }
 
             if (doc.rawConfigs.isEmpty()) {
-                Text("无原始配置", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(nxT("无原始配置", "No raw configurations"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
                 doc.rawConfigs.forEach { rc ->
                     val active = rc.id == activeRawId
@@ -105,9 +108,9 @@ internal fun AdvancedRawConfigCard(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 val flags = buildList {
-                                    if (active) add("运行中")
-                                    if (rc.untrusted) add("未验证")
-                                    if (rc.overrideDns) add("覆盖 DNS")
+                                    if (active) add(nxT("已启用", "Active"))
+                                    if (rc.untrusted) add(nxT("未验证", "Untrusted"))
+                                    if (rc.overrideDns) add(nxT("覆盖 DNS", "Override DNS"))
                                 }.joinToString(" · ")
                                 if (flags.isNotEmpty()) {
                                     Text(flags, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -118,19 +121,19 @@ internal fun AdvancedRawConfigCard(
                                     onClick = { scope.launch { onFeedback(actions.onExitRawConfig()) } },
                                     shape = RoundedCornerShape(10.dp),
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                ) { Text("退出") }
+                                ) { Text(nxT("退出", "Exit")) }
                             } else {
                                 FilledTonalButton(
                                     onClick = { scope.launch { onFeedback(actions.onActivateRawConfig(rc.id)) } },
                                     shape = RoundedCornerShape(10.dp),
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                ) { Text("启用") }
+                                ) { Text(nxT("启用", "Use")) }
                             }
                             IconButton(onClick = { editingRawId = rc.id; showEditor = true }) {
-                                Icon(painterResource(R.drawable.ic_edit), "编辑", tint = ext.muted, modifier = Modifier.size(18.dp))
+                                Icon(painterResource(R.drawable.ic_edit), nxT("编辑", "Edit"), tint = ext.muted, modifier = Modifier.size(18.dp))
                             }
-                            IconButton(onClick = { scope.launch { onFeedback(actions.onDeleteRawConfig(rc.id)) } }) {
-                                Icon(painterResource(R.drawable.ic_delete), "删除", tint = ext.muted, modifier = Modifier.size(18.dp))
+                            IconButton(onClick = { deleteId = rc.id }) {
+                                Icon(painterResource(R.drawable.ic_delete), nxT("删除", "Delete"), tint = ext.muted, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -139,15 +142,30 @@ internal fun AdvancedRawConfigCard(
         }
     }
 
+    doc.rawConfigs.firstOrNull { it.id == deleteId }?.let { item ->
+        val active = item.id == activeRawId
+        AlertDialog(
+            onDismissRequest = { deleteId = null },
+            title = { Text(nxT("删除原始配置？", "Delete raw configuration?")) },
+            text = {
+                Text(if (active) nxT("删除「${item.displayName}」后将切回工作区。", "Deleting “${item.displayName}” will switch back to the workspace.")
+                     else nxT("删除「${item.displayName}」后无法撤销。", "Deleting “${item.displayName}” cannot be undone."))
+            },
+            dismissButton = { TextButton(onClick = { deleteId = null }) { Text(nxT("取消", "Cancel")) } },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteId = null
+                    scope.launch { onFeedback(actions.onDeleteRawConfig(item.id)) }
+                }) { Text(nxT("删除", "Delete"), color = MaterialTheme.colorScheme.error) }
+            },
+        )
+    }
+
     if (showEditor) {
         RawConfigEditorSheet(
             editingRaw = editingRaw,
-            onSave = { item, isEdit ->
-                scope.launch {
-                    onFeedback(actions.onSaveRawConfig(item, isEdit))
-                    showEditor = false
-                }
-            },
+            onSave = actions.onSaveRawConfig,
+            onFeedback = onFeedback,
             onDismiss = { showEditor = false },
         )
     }
@@ -157,9 +175,13 @@ internal fun AdvancedRawConfigCard(
 @Composable
 private fun RawConfigEditorSheet(
     editingRaw: RawConfigItem?,
-    onSave: (RawConfigItem, Boolean) -> Unit,
+    onSave: suspend (RawConfigItem, Boolean) -> WorkspaceSaveResult,
+    onFeedback: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
     val isEdit = editingRaw != null
     val ext = NexusTheme.colors
     val sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded))
@@ -171,7 +193,7 @@ private fun RawConfigEditorSheet(
     var overrideDns by rememberSaveable(editKey) { mutableStateOf(editingRaw?.overrideDns ?: false) }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -186,15 +208,15 @@ private fun RawConfigEditorSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (isEdit) "编辑原始配置" else "新增原始配置", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                IconButton(onClick = onDismiss) {
-                    Icon(painterResource(R.drawable.ic_close), "关闭", Modifier.size(20.dp))
+                Text(if (isEdit) nxT("编辑原始配置", "Edit raw configuration") else nxT("新增原始配置", "Add raw configuration"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                IconButton(enabled = !saving, onClick = onDismiss) {
+                    Icon(painterResource(R.drawable.ic_close), nxT("关闭", "Close"), Modifier.size(20.dp))
                 }
             }
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
-                label = { Text("名称") },
+                label = { Text(nxT("名称", "Name")) },
                 shape = RoundedCornerShape(10.dp),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -202,7 +224,7 @@ private fun RawConfigEditorSheet(
             OutlinedTextField(
                 value = kdl,
                 onValueChange = { kdl = it },
-                label = { Text("配置内容") },
+                label = { Text(nxT("配置内容", "Configuration")) },
                 textStyle = NexusNumericStyles.codeBlock,
                 shape = RoundedCornerShape(10.dp),
                 minLines = 7,
@@ -216,20 +238,21 @@ private fun RawConfigEditorSheet(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    EditorSwitchRow("未验证（沙箱隔离）", untrusted) { untrusted = it }
+                    EditorSwitchRow(nxT("未验证（沙箱隔离）", "Untrusted (sandboxed)"), untrusted) { untrusted = it }
                     if (!untrusted) {
                         Text(
-                            text = "关闭沙箱后允许原始 KDL 引用本地文件，仅对完全可信配置关闭。",
+                            text = nxT("关闭沙箱后允许原始 KDL 引用本地文件，仅对完全可信配置关闭。", "Disabling the sandbox allows KDL to access local files. Only do this for trusted configurations."),
                             style = MaterialTheme.typography.labelSmall,
                             color = ext.warning,
                         )
                     }
                     HorizontalDivider(color = ext.hairline)
-                    EditorSwitchRow("覆盖 DNS", overrideDns) { overrideDns = it }
+                    EditorSwitchRow(nxT("覆盖 DNS", "Override DNS"), overrideDns) { overrideDns = it }
                 }
             }
+            if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
             Button(
-                enabled = kdl.isNotBlank(),
+                enabled = !saving && kdl.isNotBlank(),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 onClick = {
@@ -241,9 +264,21 @@ private fun RawConfigEditorSheet(
                         overrideDns = overrideDns,
                         kdl = kdl.trim(),
                     )
-                    onSave(item, isEdit)
+                    saving = true
+                    error = ""
+                    scope.launch {
+                        try {
+                            val result = onSave(item, isEdit)
+                            if (result.saved) {
+                                onFeedback(result.message)
+                                onDismiss()
+                            } else error = result.message
+                        } finally {
+                            saving = false
+                        }
+                    }
                 },
-            ) { Text("保存", fontWeight = FontWeight.Bold) }
+            ) { Text(if (saving) nxT("保存中…", "Saving…") else nxT("保存", "Save"), fontWeight = FontWeight.Bold) }
         }
     }
 }

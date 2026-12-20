@@ -2,7 +2,7 @@
 name = "nexus-slint-plugin"
 version = "0.1.0"
 standard = "c++26"
-mcpp = ">=2026.12.13.2"
+mcpp = ">=2026.12.18.1"
 
 [build]
 sources = ["src/slint_plugin.cppm"]

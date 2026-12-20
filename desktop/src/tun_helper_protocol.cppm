@@ -13,6 +13,7 @@ export namespace desktop {
     inline constexpr std::string_view kWinTunHelperRuntimeDirSddl = "D:P(A;OICI;GA;;;SY)";
 
     inline constexpr std::string_view kMacTunHelperLabel = "io.nexus.tun-helper";
+    inline constexpr char kMacTunHelperReady[] = "io.nexus.tun-helper.ready";
     inline constexpr std::string_view kMacTunHelperPlistPath = "/Library/LaunchDaemons/io.nexus.tun-helper.plist";
     inline constexpr std::string_view kMacTunHelperConfigPath = "/Library/Application Support/Nexus/tun-helper.conf";
     inline constexpr std::string_view kMacTunHelperBinDir = "/Library/Application Support/Nexus/bin";

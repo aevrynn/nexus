@@ -72,7 +72,7 @@ internal fun ConnectionsKpiStrip(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             BentoKpiTile(
-                label = "活跃连接",
+                label = nxT("活跃连接", "Active"),
                 value = "$activeCount",
                 sub = "TCP $tcpCount / UDP $udpCount",
                 valueColor = MaterialTheme.colorScheme.onSurface,
@@ -80,7 +80,7 @@ internal fun ConnectionsKpiStrip(
                 modifier = Modifier.weight(1.06f).fillMaxHeight(),
             )
             BentoKpiTile(
-                label = "下载",
+                label = nxT("下载", "Download"),
                 value = dlPrimary,
                 sub = formatTrafficBytes(totalDownload),
                 valueColor = ext.telemetryDownload,
@@ -88,7 +88,7 @@ internal fun ConnectionsKpiStrip(
                 modifier = Modifier.weight(0.97f).fillMaxHeight(),
             )
             BentoKpiTile(
-                label = "上传",
+                label = nxT("上传", "Upload"),
                 value = ulPrimary,
                 sub = formatTrafficBytes(totalUpload),
                 valueColor = ext.telemetryUpload,
@@ -97,9 +97,9 @@ internal fun ConnectionsKpiStrip(
             )
             if (!compact) {
                 BentoKpiTile(
-                    label = "代理占比",
+                    label = nxT("代理占比", "Proxied"),
                     value = proxyLabel,
-                    sub = if (activeCount > 0) "直连 ${100 - proxyPercent}%" else "空闲",
+                    sub = if (activeCount > 0) nxT("直连 ${100 - proxyPercent}%", "Direct ${100 - proxyPercent}%") else nxT("空闲", "Idle"),
                     valueColor = ext.success,
                     compact = false,
                     modifier = Modifier.weight(0.95f).fillMaxHeight(),
@@ -179,7 +179,7 @@ internal fun ConnectionItemCard(
         if (conn.destinationPort > 0) "${conn.path}:${conn.destinationPort}" else conn.path
     }
     val ruleBadge = conn.routeRule.substringBefore("->").trim().take(20)
-    val isDirect = conn.outbound.equals("direct", ignoreCase = true)
+    val isDirect = conn.isDirectPath()
     val connTotal = (conn.downloadBytes + conn.uploadBytes).coerceAtLeast(0L)
     val shareFrac = if (maxTotalBytes > 0L && connTotal > 0L) {
         (connTotal.toFloat() / maxTotalBytes.toFloat()).coerceIn(0.06f, 1f)
@@ -280,7 +280,7 @@ internal fun ConnectionItemCard(
                     }
                 }
             }
-            IconButton(onClick = onClose) {
+            if (conn.canClose) IconButton(onClick = onClose) {
                 Box(
                     modifier = Modifier
                         .size(28.dp)
@@ -289,7 +289,7 @@ internal fun ConnectionItemCard(
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.ic_close),
-                        contentDescription = "断开连接",
+                        contentDescription = nxT("断开连接", "Disconnect"),
                         tint = ext.danger,
                         modifier = Modifier.size(15.dp),
                     )
