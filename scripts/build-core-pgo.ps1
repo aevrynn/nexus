@@ -22,7 +22,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$RepoRootFwd = $RepoRoot -replace '\\', '/'
+$manifestDir = if ($ClientOnly) { "mcpp/desktop-client" } else { "mcpp/windows-x64" }
+$pkgDir = Join-Path $RepoRoot $manifestDir
 if (-not $Out) {
     $Out = Join-Path $RepoRoot $(if ($ClientOnly) { "target\windows-x64\nexus-client.exe" } else { "target\windows-x64\nexus.exe" })
 }
@@ -39,73 +40,9 @@ if ($DryRun) {
     Write-Host "  profile:     $Profile (-Oz + LTO when release/size)"
     Write-Host "  client-only: $($ClientOnly.IsPresent)"
     Write-Host "  pgo:         $(-not $NoPgo.IsPresent) (native build.mcpp NEXUS_PGO_GENERATE -> train -> llvm-profdata -> NEXUS_PGO_USE)"
-    Write-Host "  manifest:    $RepoRoot\mcpp\windows-x64\mcpp.toml"
+    Write-Host "  manifest:    $pkgDir\mcpp.toml"
     Write-Host "  out:         $Out"
     exit 0
-}
-
-function Write-ClientOnlyWindowsManifest([string]$StagePkg) {
-    New-Item -ItemType Directory -Force -Path $StagePkg | Out-Null
-    $manifest = @"
-[package]
-name = "nexus-windows-x64"
-version = "0.1.0"
-standard = "c++26"
-mcpp = ">=2026.12.18.1"
-
-[toolchain]
-default = "llvm@23.1.6"
-
-[target.x86_64-windows-msvc]
-sysroot = "msvc@system"
-
-[indices]
-default = { path = "$RepoRootFwd/3rdparty/mcpp-index" }
-
-[dependencies]
-nexus = { path = "$RepoRootFwd", default-features = false, features = [
-    "client-only", "http-connect-tls", "quic-sniff",
-    "vless-client", "xhttp-vless-client", "grpc-vless-client",
-    "trojan-client", "ss2022-client", "anytls-client",
-    "hy2-client", "tuic-client", "masque-ip-endpoint",
-    "wireguard-outbound", "snell", "shadowtls-proxy", "ssh", "naive-client", "openvpn", "openconnect",
-    "tls-resumption-client", "quic-resumption-client", "tls-certificate-compression",
-    "dns-https", "dns-quic-resumption", "dns-https3", "dns-fakeip", "dns-response",
-    "http-client-h2", "http-client-h3", "srs", "control-http-json",
-] }
-
-[build]
-lock_wait = "5m"
-# Disable Clang's reduced BMI on MSVC ABI so diamond module imports do not lose
-# implicitly-synthesized field destructors (MicrosoftCXXABI::EmitDestructorCall crash).
-dialect_cxxflags = ["-fno-modules-reduced-bmi"]
-sources = []
-
-[profile.release]
-opt = "z"
-lto = true
-strip = true
-
-[profile.size]
-opt = "z"
-lto = true
-strip = true
-
-[profile.speed]
-opt = 3
-lto = true
-strip = true
-
-[profile.pgo-gen]
-opt = "z"
-lto = false
-strip = false
-
-[targets.nexus]
-kind = "bin"
-main = { from = "nexus/nexus-cli" }
-"@
-    Set-Content -Path (Join-Path $StagePkg "mcpp.toml") -Value $manifest -Encoding UTF8
 }
 
 function Invoke-McppWindowsBuild([string]$PkgDir, [string]$DestExe, [string]$PgoMode, [string]$PgoPath, [string]$LogPath) {
@@ -155,14 +92,6 @@ $workRoot = Join-Path $RepoRoot ("target\pgo-win-" + [System.Guid]::NewGuid().To
 New-Item -ItemType Directory -Force -Path $workRoot | Out-Null
 try {
     $origReg = Join-Path $McppHome "registry"
-    $pkgDir = if ($ClientOnly) {
-        $staged = Join-Path $workRoot "pkg-client-only"
-        Write-ClientOnlyWindowsManifest $staged
-        $staged
-    } else {
-        Join-Path $RepoRoot "mcpp\windows-x64"
-    }
-
     if ($NoPgo) {
         Invoke-McppWindowsBuild $pkgDir $Out "none" "" (Join-Path $workRoot "mcpp-build.log")
     } else {

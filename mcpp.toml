@@ -3,7 +3,7 @@ members = ["3rdparty/mcpp-corosio", "src/net/core", "src/net/rules", "src/net/dn
 
 [workspace.package]
 standard = "c++26"
-mcpp = ">=2026.12.18.1"
+mcpp = ">=2026.12.20.1"
 
 [workspace.build]
 # Stack protector mode must match between the shared std BMI and every workspace member.
@@ -69,7 +69,9 @@ profile-linux = [
 ]
 # - profile-client-only: slim Linux client build (SOCKS5/HTTP/TUN local inbounds, all client outbounds,
 #   DNS/FakeIP/Rules/Control API JSON; excludes server-only protocol inbounds, svc_* daemons, and embedded web assets).
-profile-client-only = [
+profile-client-only = ["profile-desktop-client", "ktls"]
+# Shared client features for Windows, macOS and the Linux client.
+profile-desktop-client = [
     "client-only",
     "http-connect-tls", "quic-sniff",
     "vless-client", "xhttp-vless-client", "grpc-vless-client",
@@ -79,7 +81,7 @@ profile-client-only = [
     "tls-resumption-client", "quic-resumption-client", "tls-certificate-compression",
     "dns-https", "dns-quic-resumption", "dns-https3", "dns-fakeip", "dns-response",
     "http-client-h2", "http-client-h3", "srs",
-    "control-http-json", "ktls",
+    "control-http-json",
 ]
 client-only = { defines = ["NEXUS_CLIENT_ONLY"] }
 log-journald = ["net-core/log-journald"]

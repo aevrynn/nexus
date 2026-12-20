@@ -119,6 +119,8 @@ if [ "$TARGET" != "darwin-arm64" ]; then
     exit 2
 fi
 
+PKG_DIR="$ROOT/mcpp/darwin-arm64"
+if [ "$CLIENT_ONLY" -eq 1 ]; then PKG_DIR="$ROOT/mcpp/desktop-client"; fi
 OUT_BIN="${OUT_BIN:-$ROOT/target/darwin-arm64/nexus}"
 OUT_BIN="$(resolve_abs_path "$OUT_BIN")"
 
@@ -129,7 +131,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
     echo "  client-only: $CLIENT_ONLY"
     echo "  pgo:         $USE_PGO (native build.mcpp NEXUS_PGO_GENERATE -> train -> llvm-profdata -> NEXUS_PGO_USE)"
     echo "  features:    ${FEATURES:-<default>}"
-    echo "  manifest:    $ROOT/mcpp/darwin-arm64/mcpp.toml"
+    echo "  manifest:    $PKG_DIR/mcpp.toml"
     echo "  out:         $OUT_BIN"
     exit 0
 fi
@@ -158,64 +160,6 @@ find_darwin_llvm_profdata() {
     return 1
 }
 
-stage_darwin_client_only_pkg() {
-    local stage_pkg="$1"
-    mkdir -p "$stage_pkg"
-    cat > "$stage_pkg/mcpp.toml" <<EOF
-[package]
-name = "nexus-darwin-arm64"
-version = "0.1.0"
-standard = "c++26"
-mcpp = ">=2026.12.18.1"
-
-[toolchain]
-default = "llvm@23.1.3"
-
-[indices]
-default = { path = "$ROOT/3rdparty/mcpp-index" }
-
-[dependencies]
-nexus = { path = "$ROOT", default-features = false, features = [
-    "client-only", "http-connect-tls", "quic-sniff",
-    "vless-client", "xhttp-vless-client", "grpc-vless-client",
-    "trojan-client", "ss2022-client", "anytls-client",
-    "hy2-client", "tuic-client", "masque-ip-endpoint",
-    "wireguard-outbound", "snell", "shadowtls-proxy", "ssh", "naive-client", "openvpn", "openconnect",
-    "tls-resumption-client", "quic-resumption-client", "tls-certificate-compression",
-    "dns-https", "dns-quic-resumption", "dns-https3", "dns-fakeip", "dns-response",
-    "http-client-h2", "http-client-h3", "srs", "control-http-json",
-] }
-
-[build]
-lock_wait = "5m"
-sources = []
-
-[profile.release]
-opt = "z"
-lto = true
-strip = true
-
-[profile.size]
-opt = "z"
-lto = true
-strip = true
-
-[profile.speed]
-opt = 3
-lto = true
-strip = true
-
-[profile.pgo-gen]
-opt = "z"
-lto = false
-strip = false
-
-[targets.nexus]
-kind = "bin"
-main = { from = "nexus/nexus-cli" }
-EOF
-}
-
 build_darwin_stage() {
     local pkg_dir="$1" dest_bin="$2" pgo_mode="${3:-none}" pgo_path="${4:-}"
     local build_log="$WORK_DIR/mcpp-build-${pgo_mode}.log"
@@ -228,6 +172,7 @@ build_darwin_stage() {
         mcpp_cmd+=(--offline)
     fi
     mcpp_cmd+=(build --profile "$stage_profile" --print-fingerprint --cache=off)
+    if [ "$CLIENT_ONLY" -eq 1 ]; then mcpp_cmd+=(--toolchain llvm@23.1.3); fi
     if [ -n "$FEATURES" ]; then
         mcpp_cmd+=(--features "$FEATURES")
     fi
@@ -254,13 +199,6 @@ build_darwin_stage() {
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/nexus-darwin-pgo.XXXXXX")"
 _cleanup_dirs+=("$WORK_DIR")
 HOST_MCPP_HOME="${MCPP_HOME:-$HOME/.mcpp}"
-
-if [ "$CLIENT_ONLY" -eq 1 ]; then
-    PKG_DIR="$WORK_DIR/pkg-client-only"
-    stage_darwin_client_only_pkg "$PKG_DIR"
-else
-    PKG_DIR="$ROOT/mcpp/darwin-arm64"
-fi
 
 if [ "$USE_PGO" -eq 0 ]; then
     build_darwin_stage "$PKG_DIR" "$OUT_BIN" "none" ""

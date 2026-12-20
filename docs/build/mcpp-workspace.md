@@ -1,6 +1,6 @@
 # mcpp 工作区与构建参考
 
-Nexus 使用 `mcpp`（`>= 2026.12.18.1`）多包工作区统一组织全部 C++26 Modules、跨平台构建视图、原生 `build.mcpp` 构建插件、两阶段 LLVM PGO 流水线、特性裁剪与离线锁定依赖。包边界与可选 API 约定见[模块与可选功能](../development/module-feature-policy.md)，源码目录结构见[源码目录规划](../architecture/source-tree.md)。
+Nexus 使用 `mcpp`（`>= 2026.12.20.1`）多包工作区统一组织全部 C++26 Modules、跨平台构建视图、原生 `build.mcpp` 构建插件、两阶段 LLVM PGO 流水线、特性裁剪与离线锁定依赖。包边界与可选 API 约定见[模块与可选功能](../development/module-feature-policy.md)，源码目录结构见[源码目录规划](../architecture/source-tree.md)。
 
 ## 1. 工具链、统一优化档位与两阶段 LLVM PGO
 
@@ -46,8 +46,9 @@ Nexus 将 PGO 标志注入、GUI 源码生成、静态 musl 工具链装配与�
 
 各单项协议与子系统特性（`crypto`、`tls`、`ktls`、`vless`、`ss2022`、`trojan`、`anytls`、`http2`、`http2-client`、`hy2-cli`、`tuic`、`masque-*`、`wireguard-*`、`tailscale-*`、`tun-inbound`、`dns-fakeip`、`srs`、`control-http`、`metrics-openmetrics` 等；测试夹具开关 `test-bins` 独立定义于 `tests/fixtures/mcpp.toml`）均可独立按需组合，完整支持范围见[代理内核支持矩阵](../planning/proxy-kernel-support-matrix.md)与[QUIC 依赖边界](quic-dependencies.md)。
 
-### `mcpp/` 独立跨平台构建入口（6 个）
+### `mcpp/` 独立跨平台构建入口（7 个）
 
+- `mcpp/desktop-client` 共用 Windows 和 macOS 的精简客户端特性，macOS 构建显式选择 `--toolchain llvm@23.1.3`。
 - `mcpp/linux-musl-mimalloc`：全静态 `x86_64` / `aarch64` Linux `musl + mimalloc`（3.7.2，`-Wl,-z,stack-size=2097152`）发行产物
 - `mcpp/android-arm64`：Android `aarch64-linux-musl` 侧车与核心库
 - `mcpp/ios-arm64`：iOS `arm64` Network Extension 动态核心库（`nexus-core-ios`，`kind = "shared"`，供打包为 `XCFramework`）
@@ -56,6 +57,8 @@ Nexus 将 PGO 标志注入、GUI 源码生成、静态 musl 工具链装配与�
 - `mcpp/host-consumer`：独立外部消费者嵌入校验入口（验证 `relay.host` 与 `TunHost`）
 
 ## 4. 常用构建、打包与测试命令
+
+CI 和发布任务通过 `.github/actions/setup-mcpp` 安装并校验统一的 OpenKal 归档，由启动器选择本机架构。Linux CI 运行 `mcpp --locked test --profile ci --target x86_64-linux-gnu --strict` 和 `python3 tests/mcpp_module_incremental.py`。musl 容器使用宿主执行 `mcpp --locked fetch --features io-uring` 得到的依赖，容器内离线构建。
 
 离线验证要求本地缓存已包含 `mcpp.lock` 锁定的全部依赖归档：
 

@@ -85,6 +85,7 @@ def check_sidecar_features() -> None:
         ("mcpp/darwin-arm64/mcpp.toml", "profile-sidecar"),
         ("mcpp/windows-x64/mcpp.toml", "profile-sidecar"),
         ("mcpp/ios-arm64/mcpp.toml", "profile-embedded"),
+        ("mcpp/desktop-client/mcpp.toml", "profile-desktop-client"),
     ):
         data = tomllib.loads((ROOT / consumer).read_text(encoding="utf-8"))
         nexus_dep = data.get("dependencies", {}).get("nexus", {})
@@ -190,6 +191,7 @@ def check_subproject_opt_profiles() -> None:
         "mcpp/ios-arm64/mcpp.toml",
         "mcpp/darwin-arm64/mcpp.toml",
         "mcpp/windows-x64/mcpp.toml",
+        "mcpp/desktop-client/mcpp.toml",
         "mcpp/host-consumer/mcpp.toml",
     )
     for manifest in entrypoints:

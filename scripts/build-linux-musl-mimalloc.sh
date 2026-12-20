@@ -247,7 +247,6 @@ fi
 MCPP_OPT="${MCPP_OPT:-/opt/mcpp}"
 HOST_MCPP_HOME="${MCPP_HOME:-$HOME/.mcpp}"
 MCPP_REG="$HOST_MCPP_HOME/registry"
-MUSL_XPKG_CACHE="$HOST_MCPP_HOME/musl-xpkgs"
 if [ ! -x "$MCPP_OPT/bin/mcpp" ]; then
     echo "error: mcpp binary not found at $MCPP_OPT/bin/mcpp (set MCPP_OPT if installed elsewhere)" >&2
     exit 1
@@ -262,7 +261,6 @@ CONTAINER_ARGS=(
     --rm
     --platform "$DOCKER_PLATFORM"
     -v "$MCPP_REG:$MCPP_REG:ro"
-    -v "$MUSL_XPKG_CACHE:/musl-xpkgs:ro"
     -v "$MCPP_OPT:/opt/mcpp:ro"
     -v "$ROOT:/work:ro"
     -v "$OUT_DIR_ABS:/out:rw"
@@ -286,7 +284,6 @@ echo "==> Building static Linux $ARCH musl + mimalloc ($PROFILE, client-only=$CL
 "$ENGINE" run "${CONTAINER_ARGS[@]}" \
     -e HOME="$HOME" \
     -e MCPP_HOME="$HOST_MCPP_HOME" \
-    -e MCPP_VENDORED_XLINGS=/opt/mcpp/registry/bin/xlings \
     -e PATH="/opt/mcpp/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
     -e NEXUS_BUILD_ARCH="$ARCH" \
     -e NEXUS_BUILD_PROFILE="$PROFILE" \
@@ -330,7 +327,7 @@ tar -C /work \
     -cf - . | tar -C /tmp/nexus-src -xf -
 
 rm -rf /tmp/nexus-src/mcpp/linux-musl-mimalloc/.mcpp
-cp -a /musl-xpkgs/.mcpp /tmp/nexus-src/mcpp/linux-musl-mimalloc/.mcpp
+cp -a /work/mcpp/linux-musl-mimalloc/.mcpp /tmp/nexus-src/mcpp/linux-musl-mimalloc/.mcpp
 
 set -- --native --offline --arch "$NEXUS_BUILD_ARCH" --profile "$NEXUS_BUILD_PROFILE" --out "/out/$NEXUS_OUT_NAME" --no-verify
 if [ -n "$NEXUS_BUILD_FEATURES" ]; then

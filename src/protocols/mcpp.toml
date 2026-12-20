@@ -1,7 +1,7 @@
 [package]
 name = "protocols"
 version = "0.1.0"
-mcpp = ">=2026.12.18.1"
+mcpp = ">=2026.12.20.1"
 
 [defines.NEXUS_SS2022_POOL_BUF_BYTES]
 type    = "integer"

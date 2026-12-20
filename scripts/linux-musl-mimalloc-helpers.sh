@@ -170,7 +170,6 @@ prepare_client_only_musl_pkg() {
 bootstrap_host_mcpp_cache() {
     local host_home="$1"
     local mcpp_reg="$host_home/registry"
-    local xpkg_cache="$host_home/musl-xpkgs"
 
     if [ ! -d "$mcpp_reg/data/xpkgs/xim-x-llvm/23.1.6" ] || [ ! -d "$mcpp_reg/data/xpkgs/xim-x-ninja" ]; then
         if [ "${OFFLINE:-0}" -eq 1 ]; then
@@ -196,67 +195,18 @@ kind = "bin"
 main = "src/main.c"
 EOF
         printf 'int main(void) { return 0; }\n' > "$boot_dir/src/main.c"
-        local boot_flags=()
-        [ "${OFFLINE:-0}" -eq 1 ] && boot_flags+=(--offline)
-        (cd "$boot_dir" && MCPP_HOME="$host_home" mcpp "${boot_flags[@]}" build --sysroot glibc@system boot >/dev/null)
+        (cd "$boot_dir" && MCPP_HOME="$host_home" mcpp build --sysroot glibc@system boot >/dev/null)
         rm -rf "$boot_dir"
     fi
 
-    local lock_stamp
-    local expected_pkgs=(
-        mcpplibs-x-argon2 mcpplibs-x-beman-inplace-vector mcpplibs-x-blake3
-        mcpplibs-x-boringssl-crypto mcpplibs-x-brotli mcpplibs-x-capy
-        mcpplibs-x-corosio mcpplibs-x-glaze-kdl mcpplibs-x-liburing
-        mcpplibs-x-mimalloc mcpplibs-x-proxy mcpplibs-x-nghttp2
-        mcpplibs-x-nghttp3 mcpplibs-x-ngtcp2 mcpplibs-x-zlib mcpplibs-x-zstd
+    # Resolve the union of both builds once on the host. The container consumes
+    # the populated package directory offline, including local index overrides.
+    local fetch_flags=(--locked)
+    if [ "${OFFLINE:-0}" -eq 1 ]; then fetch_flags+=(--offline); fi
+    (
+        cd "$ROOT/mcpp/linux-musl-mimalloc"
+        MCPP_HOME="$host_home" mcpp "${fetch_flags[@]}" fetch --profile "$PROFILE" --features io-uring
     )
-    lock_stamp="$(sha256sum "$ROOT/mcpp/linux-musl-mimalloc/mcpp.lock" "$ROOT"/3rdparty/mcpp-index/pkgs/*/*.lua "$ROOT"/3rdparty/patches/*/*.patch | awk '{print $1}' | sha256sum | awk '{print $1}')"
-    local missing=0 pkg
-    if [ ! -f "$xpkg_cache/.lock-stamp" ] || [ "$(cat "$xpkg_cache/.lock-stamp")" != "$lock_stamp" ]; then
-        missing=1
-    else
-        for pkg in "${expected_pkgs[@]}"; do
-            if [ ! -d "$xpkg_cache/.mcpp/.xlings/data/xpkgs/$pkg" ]; then
-                missing=1
-                break
-            fi
-        done
-    fi
-
-    if [ "$missing" -eq 1 ]; then
-        echo "==> Fetching pinned upstream source packages into $xpkg_cache..."
-        local stage_dir
-        stage_dir="$(mktemp -d "${TMPDIR:-/tmp}/nexus-musl-fetch.XXXXXX")"
-        _cleanup_dirs+=("$stage_dir")
-        tar -C "$ROOT" \
-            --exclude='./target' \
-            --exclude='./mcpp/*/target' --exclude='./mcpp/*/.mcpp' --exclude='./tests/*/target' \
-            --exclude='./src/target' --exclude='./src/*/*/target' --exclude='./src/*/target' --exclude='./3rdparty/*/target' --exclude='./.git' \
-            --exclude='./android' --exclude='./apple' --exclude='./desktop' \
-            --exclude='./web' --exclude='./.mcpp' --exclude='__pycache__' \
-            -cf - . | tar -C "$stage_dir" -xf -
-        local rdir="$stage_dir/mcpp/linux-musl-mimalloc/.mcpp/.xlings/data/runtimedir"
-        mkdir -p "$rdir"
-        if [ -d "$ROOT/.mcpp/.xlings/data/runtimedir" ]; then
-            cp "$ROOT/.mcpp/.xlings/data/runtimedir"/*.tar.gz \
-               "$ROOT/.mcpp/.xlings/data/runtimedir"/*.tar.xz "$rdir/" 2>/dev/null || true
-        fi
-        if [ -d "$xpkg_cache/.mcpp/.xlings/data/runtimedir" ]; then
-            cp "$xpkg_cache/.mcpp/.xlings/data/runtimedir"/*.tar.gz \
-               "$xpkg_cache/.mcpp/.xlings/data/runtimedir"/*.tar.xz "$rdir/" 2>/dev/null || true
-        fi
-        (
-            cd "$stage_dir/mcpp/linux-musl-mimalloc"
-            local fetch_flags=(--locked)
-            [ "${OFFLINE:-0}" -eq 1 ] && fetch_flags=(--offline "${fetch_flags[@]}")
-            MCPP_HOME="$host_home" mcpp "${fetch_flags[@]}" fetch --profile "$PROFILE" --features io-uring
-        )
-        rm -rf "$xpkg_cache/.mcpp" "$xpkg_cache/.lock-stamp"
-        mkdir -p "$xpkg_cache"
-        cp -a "$stage_dir/mcpp/linux-musl-mimalloc/.mcpp" "$xpkg_cache/.mcpp"
-        printf '%s\n' "$lock_stamp" > "$xpkg_cache/.lock-stamp"
-        rm -rf "$stage_dir"
-    fi
 }
 
 find_llvm_profdata() {
