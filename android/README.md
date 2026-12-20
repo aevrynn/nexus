@@ -20,13 +20,15 @@
 
 ## 构建与预览
 
-本机配置 JDK 与 Android SDK 后，可离线运行单元测试、构建 APK 并渲染 Compose 预览：
+配置 JDK 21 和 Android SDK 后，在项目根目录运行以下命令。首次运行需要联网下载依赖，缓存齐全后可加 `--offline`。
 
 ```bash
 cd android
-./gradlew --offline :core-bridge:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug
+./gradlew :core-bridge:testDebugUnitTest :app:testDebugUnitTest :app:testDebugScreenshotTestDefaultTestSuite :app:assembleDebug
 android preview render :app -- --offline
 ```
+
+截图比对失败时，在 `app/build/reports/tests/testDebugScreenshotTestDefaultTestSuite/index.html` 查看差异。CI 也会将对比结果上传到 `nexus-android-test-reports`。确认界面变化符合预期后，在 `android/` 运行 `./gradlew :app:updateDebugScreenshotTestDefaultTestSuite` 更新基准，再运行 `./gradlew :app:testDebugScreenshotTestDefaultTestSuite` 验证。
 
 同步交叉编译好的 `aarch64-linux-musl` 静态内核并打包 Release APK：
 

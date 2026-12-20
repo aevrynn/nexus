@@ -109,7 +109,7 @@ jobs:
           path: web/dist
 
   android-apk:
-    name: Android APK & Unit Tests (arm64-v8a)
+    name: Android APK, unit and screenshot tests (arm64-v8a)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -119,20 +119,20 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v6
-        with:
-          gradle-version: "9.9.2"
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-      - name: Run Android unit tests & assemble debug APK
+      - name: Run Android unit and screenshot tests and assemble debug APK
         working-directory: android
-        run: gradle :core-bridge:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug --no-daemon
+        run: >-
+          ./gradlew :core-bridge:testDebugUnitTest :app:testDebugUnitTest
+          :app:testDebugScreenshotTestDefaultTestSuite :app:assembleDebug --no-daemon
       - uses: actions/upload-artifact@v7
         if: success()
         with:
           name: nexus-android-debug-apk
           path: android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: ignore
-      - name: Upload Android unit test reports on failure
+      - name: Upload Android test reports and screenshot comparisons on failure
         uses: actions/upload-artifact@v7
         if: failure()
         with:
@@ -140,6 +140,7 @@ jobs:
           path: |
             android/**/build/test-results/
             android/**/build/reports/tests/
+            android/app/build/intermediates/debug/testDebugScreenshotTestDefaultTestSuite/results/
           if-no-files-found: ignore
 
   desktop-windows:
