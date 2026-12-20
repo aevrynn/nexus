@@ -18,25 +18,7 @@ default = { path = "../../3rdparty/mcpp-index" }
 
 [dependencies]
 mimalloc-dep = { path = "mimalloc-dep" }
-nexus = { path = "../..", default-features = false, features = [
-    # Full Linux + SRS + RFC 8879 cert compression + Tailscale feature set
-    # (add --features io-uring for static source-compiled liburing with runtime epoll auto-fallback).
-    "http-connect-tls", "quic-sniff",
-    "vless", "trojan", "ss2022", "anytls",
-    "hy2-cli", "tuic", "wireguard-outbound",
-    "tls-resumption", "quic-resumption", "tls-certificate-compression",
-    "dns-https", "dns-quic-resumption", "dns-fakeip", "dns-response-ss",
-    "http-client-h2", "srs",
-    "dns-https3", "http-client-h3",
-    "xhttp-vless", "grpc-vless", "masque-ip-endpoint",
-    "snell", "shadowtls-proxy", "ssh", "naive",
-    "control-http", "metrics-openmetrics", "ntp",
-    "masque-ip-server", "log-journald", "tun-host-dns",
-    "tproxy-udp", "ktls", "memory-budget", "acme", "derp-server", "sni-demux",
-    "ssmapi", "reverse-tunnel", "bridge", "tor", "dns-dhcp", "dns-mdns",
-    "openvpn", "openconnect",
-    "tailscale-outbound",
-] }
+nexus = { path = "../..", default-features = false, features = ["profile-linux-base", "tailscale-outbound"] }
 
 [features]
 # Optional static io_uring backend (built from pinned liburing source in 3rdparty/mcpp-index).

@@ -61,8 +61,10 @@ profile-sidecar = [
     "snell", "shadowtls-proxy", "ssh", "naive",
     "control-http", "metrics-openmetrics", "ntp",
 ]
-profile-linux = [
-    "profile-sidecar", "io-uring", "masque-ip-server", "log-journald", "tun-host-dns",
+profile-linux = ["profile-linux-base", "io-uring"]
+# musl selects the backend separately so the same profile also builds on epoll.
+profile-linux-base = [
+    "profile-sidecar", "masque-ip-server", "log-journald", "tun-host-dns",
     "tproxy-udp", "ktls", "memory-budget", "acme", "derp-server", "sni-demux",
     "ssmapi", "reverse-tunnel", "bridge", "tor", "dns-dhcp", "dns-mdns",
     "openvpn", "openconnect",

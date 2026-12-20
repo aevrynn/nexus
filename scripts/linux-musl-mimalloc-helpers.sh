@@ -119,26 +119,9 @@ prepare_client_only_musl_pkg() {
 
     if [ "$client_only" -eq 1 ]; then
         awk '
-            BEGIN { sec = ""; in_nexus = 0; replaced = 0 }
-            /^\[/ {
-                if (in_nexus) exit 43
-                sec = $0
-            }
-            sec == "[dependencies]" && /^nexus = \{/ {
-                print "nexus = { path = \"../..\", default-features = false, features = [\"profile-client-only\"] }"
-                replaced++
-                if ($0 !~ /\] \}[[:space:]]*$/) in_nexus = 1
-                next
-            }
-            in_nexus {
-                if (/^\] \}[[:space:]]*$/) in_nexus = 0
-                next
-            }
+            /^nexus = / { replaced += sub(/features = \[.*\]/, "features = [\"profile-client-only\"]") }
             { print }
-            END {
-                if (in_nexus) exit 43
-                if (replaced != 1) exit 42
-            }
+            END { if (replaced != 1) exit 42 }
         ' "$src_pkg/mcpp.toml" > "$stage_pkg/mcpp.toml" || {
             echo "error: failed to rewrite [dependencies].nexus in $src_pkg/mcpp.toml" >&2
             return 1
@@ -149,7 +132,7 @@ prepare_client_only_musl_pkg() {
     # profile-client-only enables snell (argon2), srs (zlib), and tls-certificate-compression
     # (zlib/brotli/zstd), so it resolves the same pinned packages as the full Linux musl profile.
     # When io-uring is omitted (e.g. Android --no-io-uring), strip only the optional liburing entry
-    # so the staged build remains strictly --locked against the other 15 pinned packages.
+    # so the staged build remains --locked against all remaining packages.
     if [[ ",$features," == *",io-uring,"* ]]; then
         cp "$src_pkg/mcpp.lock" "$stage_pkg/mcpp.lock" || {
             echo "error: failed to copy $src_pkg/mcpp.lock to $stage_pkg/mcpp.lock" >&2

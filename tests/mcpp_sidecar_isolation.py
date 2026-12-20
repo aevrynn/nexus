@@ -48,6 +48,8 @@ def check_sidecar_features() -> None:
     for profile, required, expected_forbidden in (
         ("profile-sidecar", REQUIRED_SIDECAR, FORBIDDEN_SIDECAR),
         ("profile-embedded", REQUIRED_EMBEDDED, FORBIDDEN_EMBEDDED),
+        ("profile-desktop-client", {"client-only", "control-http-json", "trojan-client", "naive-client"},
+         {"ktls", "io-uring", "control-http", "trojan", "naive", "masque-ip-server"}),
     ):
         proc = subprocess.run(
             ["mcpp", "why", "features", "--format", "json", "--offline", "--locked", "--features", profile],
@@ -91,7 +93,7 @@ def check_sidecar_features() -> None:
         nexus_dep = data.get("dependencies", {}).get("nexus", {})
         if nexus_dep.get("default-features") is not False or expected_feature not in nexus_dep.get("features", []):
             raise SystemExit(f"{consumer}: must select default-features = false and {expected_feature}")
-    print("profile-sidecar & profile-embedded isolation ok")
+    print("sidecar, embedded and desktop client isolation ok")
 
 
 def check_index_descriptors() -> None:
@@ -186,16 +188,13 @@ def check_subproject_opt_profiles() -> None:
     if ws_profile.get("speed") != expected_speed:
         raise SystemExit(f"mcpp.toml: unexpected [workspace.profile.speed]: {ws_profile.get('speed')!r}")
 
-    entrypoints = (
-        "mcpp/android-arm64/mcpp.toml",
-        "mcpp/ios-arm64/mcpp.toml",
-        "mcpp/darwin-arm64/mcpp.toml",
-        "mcpp/windows-x64/mcpp.toml",
-        "mcpp/desktop-client/mcpp.toml",
-        "mcpp/host-consumer/mcpp.toml",
-    )
-    for manifest in entrypoints:
-        data = tomllib.loads((ROOT / manifest).read_text(encoding="utf-8"))
+    entrypoints = 0
+    for path in sorted(ROOT.glob("mcpp/*/mcpp.toml")):
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        if "nexus" not in data.get("dependencies", {}):
+            continue
+        manifest = path.relative_to(ROOT)
+        entrypoints += 1
         profile = data.get("profile", {})
         if profile.get("release") != expected_size:
             raise SystemExit(f"{manifest}: unexpected [profile.release]: {profile.get('release')!r}")
@@ -203,7 +202,9 @@ def check_subproject_opt_profiles() -> None:
             raise SystemExit(f"{manifest}: unexpected [profile.size]: {profile.get('size')!r}")
         if profile.get("speed") != expected_speed:
             raise SystemExit(f"{manifest}: unexpected [profile.speed]: {profile.get('speed')!r}")
-    print(f"workspace & subproject optimization profiles ok ({len(entrypoints)} entrypoints)")
+        if "pgo-gen" in profile and profile["pgo-gen"] != ws_profile["pgo-gen"]:
+            raise SystemExit(f"{manifest}: [profile.pgo-gen] must match the workspace")
+    print(f"workspace & subproject optimization profiles ok ({entrypoints} entrypoints)")
 
 
 def check_assignable_defines() -> None:

@@ -5,9 +5,9 @@ Nexus 使用 `mcpp`（`>= 2026.12.20.1`）多包工作区统一组织全部 C++2
 ## 1. 工具链、统一优化档位与两阶段 LLVM PGO
 
 - **统一工具链与方言基线**：核心采用 Clang（`llvm@23.1.6`，macOS/iOS 入口清单固定 `llvm@23.1.3`）+ 静态链接 `libc++` + C++26 Modules（`import std;`），零 `-freflection`；根工作区及 Linux/Android 入口清单启用 `dialect_cxxflags = ["-fstack-protector-strong"]`（Windows 入口清单设置 `dialect_cxxflags = ["-fno-modules-reduced-bmi"]`；Linux 桌面端为匹配预编译 Slint SDK 使用 `libstdc++`）。
-- **统一发布优化档位（零核心子包 `-O3` 覆写）**：所有核心成员（`src/*` 与 `3rdparty/mcpp-corosio`）均不设置单包 `-O3` 覆写。根工作区清单 `mcpp.toml` 定义以下完整档位集合，而 6 个独立跨平台入口清单 `mcpp/*/mcpp.toml` 仅声明发布档位 `release` / `size` / `speed`（其中支持 PGO 的 `linux-musl-mimalloc`、`darwin-arm64`、`windows-x64` 额外声明 `pgo-gen`，不重复声明 `dev`/`ci`/`asan`）：
+- **统一发布优化档位（零核心子包 `-O3` 覆写）**：所有核心成员（`src/*` 与 `3rdparty/mcpp-corosio`）均不设置单包 `-O3` 覆写。根工作区清单 `mcpp.toml` 定义以下完整档位集合，而各独立跨平台入口清单 `mcpp/*/mcpp.toml` 仅声明发布档位 `release` / `size` / `speed`（其中支持 PGO 的 `linux-musl-mimalloc`、`darwin-arm64`、`windows-x64`、`desktop-client` 额外声明 `pgo-gen`，不重复声明 `dev`/`ci`/`asan`）：
   - `[workspace.profile.release]` / `[workspace.profile.size]`（默认发布档）：`opt = "z"`（`-Oz`）、`lto = true`、`strip = true`，在保持极致二进制体积的同时由两阶段 LLVM PGO 引导热路径精准内联与代码布局。
-  - `[workspace.profile.pgo-gen]`（Stage 1 采样专用档，同步声明于 `mcpp.toml` 及 `mcpp/{linux-musl-mimalloc,darwin-arm64,windows-x64}/mcpp.toml`）：`opt = "z"`、`lto = false`、`strip = false`。
+  - `[workspace.profile.pgo-gen]`（Stage 1 采样专用档，同步声明于 `mcpp.toml` 及 `mcpp/{linux-musl-mimalloc,darwin-arm64,windows-x64,desktop-client}/mcpp.toml`）：`opt = "z"`、`lto = false`、`strip = false`。
   - `[workspace.profile.dev]`（根工作区清单）：`opt = 0`、`debug = true`、`bmi_cutoff = "ignore-locations"`。开启 `ignore-locations` 后，模块接口中的注释、空行与源码位置变动不改变 BMI 内容指纹，避免下游模块发生无关级联重编。
   - `[workspace.profile.speed]`（可选纯吞吐档：`opt = 3`、`lto = true`、`strip = true`），以及根工作区清单独有的 `[workspace.profile.ci]`（`opt = 0`、`debug = "lines"`）、`[workspace.profile.asan]`（`opt = 1`、`debug = true`、`address,undefined`）与 `[workspace.profile.fuzz]`（`opt = 1`、`debug = true`、`-DNEXUS_LIBFUZZER=1`、`fuzzer-no-link,address,undefined`）。
 - **两阶段 LLVM PGO 流水线**：
@@ -46,10 +46,10 @@ Nexus 将 PGO 标志注入、GUI 源码生成、静态 musl 工具链装配与�
 
 各单项协议与子系统特性（`crypto`、`tls`、`ktls`、`vless`、`ss2022`、`trojan`、`anytls`、`http2`、`http2-client`、`hy2-cli`、`tuic`、`masque-*`、`wireguard-*`、`tailscale-*`、`tun-inbound`、`dns-fakeip`、`srs`、`control-http`、`metrics-openmetrics` 等；测试夹具开关 `test-bins` 独立定义于 `tests/fixtures/mcpp.toml`）均可独立按需组合，完整支持范围见[代理内核支持矩阵](../planning/proxy-kernel-support-matrix.md)与[QUIC 依赖边界](quic-dependencies.md)。
 
-### `mcpp/` 独立跨平台构建入口（7 个）
+### `mcpp/` 独立跨平台构建入口
 
 - `mcpp/desktop-client` 共用 Windows 和 macOS 的精简客户端特性，macOS 构建显式选择 `--toolchain llvm@23.1.3`。
-- `mcpp/linux-musl-mimalloc`：全静态 `x86_64` / `aarch64` Linux `musl + mimalloc`（3.7.2，`-Wl,-z,stack-size=2097152`）发行产物
+- `mcpp/linux-musl-mimalloc` 为 `x86_64` 和 `aarch64` 构建全静态 Linux 发行产物，使用 musl 和 mimalloc 3.7.2，线程栈为 2 MiB。完整版使用 `profile-linux-base` 和 `tailscale-outbound`，精简版使用 `profile-client-only`。两者都可单独启用 `io-uring`。
 - `mcpp/android-arm64`：Android `aarch64-linux-musl` 侧车与核心库
 - `mcpp/ios-arm64`：iOS `arm64` Network Extension 动态核心库（`nexus-core-ios`，`kind = "shared"`，供打包为 `XCFramework`）
 - `mcpp/darwin-arm64`：macOS `aarch64-macos` 核心库与侧车
