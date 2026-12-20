@@ -257,10 +257,17 @@ bootstrap_host_mcpp_cache "$HOST_MCPP_HOME"
 OUT_DIR_ABS="$(mkdir -p "$(dirname "$OUT_BIN")" && cd "$(dirname "$OUT_BIN")" && pwd)"
 OUT_NAME="$(basename "$OUT_BIN")"
 
+# mcpp locks its install state even during offline builds. Keep the toolchain
+# read-only and give each container a private, writable copy of that small state.
+SUBOS_TMP="$(mktemp -d "${TMPDIR:-/tmp}/nexus-subos.XXXXXX")"
+_cleanup_dirs+=("$SUBOS_TMP")
+cp -a "$MCPP_REG/subos/." "$SUBOS_TMP/"
+
 CONTAINER_ARGS=(
     --rm
     --platform "$DOCKER_PLATFORM"
     -v "$MCPP_REG:$MCPP_REG:ro"
+    -v "$SUBOS_TMP:$MCPP_REG/subos:rw"
     -v "$MCPP_OPT:/opt/mcpp:ro"
     -v "$ROOT:/work:ro"
     -v "$OUT_DIR_ABS:/out:rw"
@@ -297,6 +304,7 @@ echo "==> Building static Linux $ARCH musl + mimalloc ($PROFILE, client-only=$CL
     -e NEXUS_HOST_GID="$(id -g)" \
     "$IMAGE" sh -euxc '
 cleanup_cache_perms() {
+    chown -R "${NEXUS_HOST_UID:-0}:${NEXUS_HOST_GID:-0}" "$MCPP_HOME/registry/subos"
     if [ "${NEXUS_USE_BUILD_CACHE:-0}" = "1" ] && [ -d "$MCPP_HOME/build-cache" ]; then
         chown -R "${NEXUS_HOST_UID:-0}:${NEXUS_HOST_GID:-0}" "$MCPP_HOME/build-cache" 2>/dev/null || true
     fi

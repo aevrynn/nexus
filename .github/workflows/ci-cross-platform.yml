@@ -145,7 +145,7 @@ jobs:
   desktop-windows:
     name: Desktop C++26 Bridge (Windows x64)
     runs-on: windows-latest
-    timeout-minutes: 35
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v7
       - name: Install pinned mcpp on Windows
@@ -188,13 +188,13 @@ jobs:
           call "%VCVARS%" x64 || exit /b 1
           mcpp --version || exit /b 1
           pushd mcpp\windows-x64 || exit /b 1
-          mcpp build --profile pgo-gen --strict nexus || exit /b 1
+          python ..\..\scripts\mcpp-windows-ci.py build --profile pgo-gen --strict nexus || exit /b 1
           mcpp clean --stale || exit /b 1
           popd || exit /b 1
           set "NEXUS_DISABLE_NATIVE_TRAY=1"
           cd desktop || exit /b 1
-          mcpp --locked build --profile release --strict --features tun-helper nexus-desktop-bridge nexus-tun-helper || exit /b 1
-          mcpp --locked test --strict || exit /b 1
+          python ..\scripts\mcpp-windows-ci.py --locked build --profile release --strict --features tun-helper nexus-desktop-bridge nexus-tun-helper || exit /b 1
+          python ..\scripts\mcpp-windows-ci.py --locked test --strict || exit /b 1
           mcpp clean --stale || exit /b 1
 
   apple-swift6:
@@ -260,10 +260,14 @@ jobs:
           "$DARWIN_BIN" --version --json | tee /dev/stderr | grep -q '"backend":"kqueue"'
           "$DARWIN_BIN" --help | grep -q 'usage: nexus'
 
-  linux-musl-static:
-    name: Linux Static Core (x86_64 musl + mimalloc + io_uring/epoll)
+  linux-musl-build:
+    name: Linux static ${{ matrix.binary }} (x86_64 musl + mimalloc)
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        binary: [nexus, nexus-client]
     steps:
       - uses: actions/checkout@v7
       - name: Install pinned mcpp & validate xpkg descriptors
@@ -285,26 +289,38 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.mcpp/musl-build-cache
-          key: musl-build-v2-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/linux-musl-mimalloc/**', 'scripts/build-linux-musl-mimalloc.sh', '3rdparty/**', 'src/**') }}
+          key: musl-build-v3-${{ matrix.binary }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/linux-musl-mimalloc/**', 'scripts/build-linux-musl-mimalloc.sh', '3rdparty/**', 'src/**') }}
           restore-keys: |
-            musl-build-v2-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
-      - name: Build static musl + mimalloc + io_uring full & client-only binaries
+            musl-build-v3-${{ matrix.binary }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
+      - name: Build static musl binary
+        env:
+          BINARY: ${{ matrix.binary }}
         run: |
           export NEXUS_MUSL_BUILD_CACHE="$HOME/.mcpp/musl-build-cache"
           mkdir -p dist-musl "$NEXUS_MUSL_BUILD_CACHE"
-          bash scripts/build-linux-musl-mimalloc.sh \
-            --engine docker \
-            --arch x86_64 \
-            --profile release \
-            --features io-uring \
-            --out dist-musl/nexus
-          bash scripts/build-linux-musl-mimalloc.sh \
-            --engine docker \
-            --arch x86_64 \
-            --profile release \
-            --features io-uring \
-            --client-only \
-            --out dist-musl/nexus-client
+          flags=()
+          if [[ "$BINARY" == nexus-client ]]; then flags+=(--client-only); fi
+          bash scripts/build-linux-musl-mimalloc.sh --engine docker --arch x86_64 \
+            --profile release --features io-uring "${flags[@]}" --out "dist-musl/$BINARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: musl-build-${{ matrix.binary }}
+          path: dist-musl/${{ matrix.binary }}
+          retention-days: 1
+
+  linux-musl-static:
+    name: Verify static cores (io_uring/epoll)
+    needs: [linux-musl-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: musl-build-*
+          merge-multiple: true
+          path: dist-musl
+      - run: chmod +x dist-musl/nexus dist-musl/nexus-client
       - name: Verify runtime io_uring -> epoll fallback (NEXUS_IO_BACKEND=epoll)
         run: |
           dist-musl/nexus --version --json | grep -q '"io-uring"'
@@ -534,7 +550,7 @@ jobs:
   linux-quality-gates:
     name: Linux Quality Gates (nexus-tidy AST + libFuzzer ASan/UBSan)
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 75
     container:
       image: archlinux:base-devel
     steps:
