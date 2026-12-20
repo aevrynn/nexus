@@ -113,8 +113,8 @@ struct NexusConnectionsLeaf: View {
             onInspect: { id in Task { await model.inspectConnection(id: id) } },
             onDismissDetail: { model.dismissConnectionDetail() },
             onDiagnoseDomain: { host in model.openCommandPalette(initialQuery: host) },
-            onClose: { id in Task { await model.closeConnection(id: id) } },
-            onCloseAll: { Task { await model.closeAllConnections() } }
+            onClose: { id in Task { await model.closeConnections(ids: [id]) } },
+            onCloseAll: { ids in Task { await model.closeConnections(ids: ids) } }
         )
     }
 }
@@ -167,8 +167,8 @@ struct MobileTrafficLeaf: View {
             onInspectConnection: { id in Task { await model.inspectConnection(id: id) } },
             onDismissConnectionDetail: { model.dismissConnectionDetail() },
             onDiagnoseDomain: { host in model.openCommandPalette(initialQuery: host) },
-            onCloseConnection: { id in Task { await model.closeConnection(id: id) } },
-            onCloseAllConnections: { Task { await model.closeAllConnections() } },
+            onCloseConnection: { id in Task { await model.closeConnections(ids: [id]) } },
+            onCloseAllConnections: { ids in Task { await model.closeConnections(ids: ids) } },
             onApplyLogLevel: { lvl in Task { await model.applyLogLevel(lvl) } },
             onRefreshLogs: { await model.refreshLogs() },
             onClearLogs: { model.clearLogs() },

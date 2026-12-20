@@ -14,7 +14,7 @@ public struct ConnectionsView: View {
     public let onDismissDetail: () -> Void
     public let onDiagnoseDomain: ((String) -> Void)?
     public let onClose: (String) -> Void
-    public let onCloseAll: () -> Void
+    public let onCloseAll: ([String]?) -> Void
 
     @State private var filterText: String = ""
     @State private var pathFilter: PathFilter = .all
@@ -26,10 +26,11 @@ public struct ConnectionsView: View {
     @Environment(\.nexusTheme) private var theme
     @Environment(\.nexusIsEnglish) private var isEn
 
-    private var closableCount: Int {
-        connections.reduce(0) { $0 + ($1.canClose ? 1 : 0) }
+    @State private var pendingClose: (ids: [String], filtered: Bool) = ([], false)
+    private var hasFilter: Bool { pathFilter != .all || !filterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private func closeLabel(_ filtered: Bool) -> String {
+        filtered ? label("断开匹配项", "Disconnect matching") : label("断开全部", "Disconnect all")
     }
-
     private func label(_ zh: String, _ en: String) -> String {
         nxL(zh, en, isEnglish: isEn)
     }
@@ -63,7 +64,7 @@ public struct ConnectionsView: View {
         onDismissDetail: @escaping () -> Void = {},
         onDiagnoseDomain: ((String) -> Void)? = nil,
         onClose: @escaping (String) -> Void,
-        onCloseAll: @escaping () -> Void
+        onCloseAll: @escaping ([String]?) -> Void
     ) {
         self.connections = connections
         self.selectedDetail = selectedDetail
@@ -136,7 +137,7 @@ public struct ConnectionsView: View {
         let aggregates = ConnectionAggregates(filtered: computeFilteredConnections())
         VStack(alignment: .leading, spacing: 12) {
             kpiCardsRow(aggregates: aggregates)
-            filterToolbar
+            filterToolbar(aggregates.closableIDs)
             mainContent(aggregates: aggregates)
         }
         .padding()
@@ -197,15 +198,14 @@ public struct ConnectionsView: View {
         }
         #endif
         .confirmationDialog(
-            label("断开全部可断开的连接（\(closableCount)）？", "Disconnect all eligible connections (\(closableCount))?"),
+            "\(closeLabel(pendingClose.filtered)) (\(pendingClose.ids.count))?",
             isPresented: $showCloseAllConfirm,
             titleVisibility: .visible
         ) {
-            Button(label("断开全部", "Disconnect all"), role: .destructive, action: onCloseAll)
-                .disabled(closableCount == 0)
+            Button(closeLabel(pendingClose.filtered), role: .destructive) {
+                onCloseAll(pendingClose.filtered ? pendingClose.ids : nil)
+            }.disabled(pendingClose.ids.isEmpty)
             Button(label("取消", "Cancel"), role: .cancel) {}
-        } message: {
-            Text(label("包括当前筛选范围外的连接。", "This includes connections outside the current filter."))
         }
         .onAppear { consumePendingSearchFocusIfNeeded() }
         .onChange(of: focusSearchTrigger) { _, _ in consumePendingSearchFocusIfNeeded() }
@@ -289,20 +289,20 @@ public struct ConnectionsView: View {
         .frame(minWidth: 140)
     }
 
-    private var toolbarActions: some View {
+    private func toolbarActions(_ ids: [String]) -> some View {
         HStack(spacing: 8) {
             sortMenuPill
             refreshCircleButton
-            disconnectAllPillButton
+            disconnectAllPillButton(ids)
         }
     }
 
-    private var filterToolbar: some View {
+    private func filterToolbar(_ ids: [String]) -> some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
                 searchField
                 pathFilterPills.fixedSize()
-                toolbarActions.fixedSize()
+                toolbarActions(ids).fixedSize()
             }
             VStack(alignment: .leading, spacing: 10) {
                 searchField
@@ -310,11 +310,11 @@ public struct ConnectionsView: View {
                     HStack(spacing: 8) {
                         pathFilterPills.fixedSize()
                         Spacer(minLength: 4)
-                        toolbarActions.fixedSize()
+                        toolbarActions(ids).fixedSize()
                     }
                     VStack(alignment: .leading, spacing: 8) {
                         ScrollView(.horizontal) { pathFilterPills }.scrollIndicators(.hidden)
-                        toolbarActions
+                        toolbarActions(ids)
                     }
                 }
             }
@@ -412,16 +412,17 @@ public struct ConnectionsView: View {
         )
     }
 
-    private var disconnectAllPillButton: some View {
-        let disabled = closableCount == 0
+    private func disconnectAllPillButton(_ ids: [String]) -> some View {
+        let disabled = ids.isEmpty
         return Button(role: .destructive) {
+            pendingClose = (ids, hasFilter)
             showCloseAllConfirm = true
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "xmark.circle")
                     .font(.caption.weight(.semibold))
                 if !isCompactLayout {
-                    Text(label("断开全部", "Disconnect all"))
+                    Text(closeLabel(hasFilter))
                         .font(.caption.weight(.semibold))
                 }
             }
@@ -435,7 +436,7 @@ public struct ConnectionsView: View {
         }
         .buttonStyle(NexusPillButtonStyle())
         .disabled(disabled)
-        .accessibilityLabel(label("断开全部连接", "Disconnect all connections"))
+        .accessibilityLabel(closeLabel(hasFilter))
     }
 
     @ViewBuilder

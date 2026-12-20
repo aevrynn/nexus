@@ -290,11 +290,24 @@ namespace desktop_ui_helpers {
                 });
             });
         });
-        auto disconnect = [&ctx, push_connections](std::optional<std::uint64_t> id) {
-            ctx.worker.post([&ctx, push_connections, id] {
-                auto result = id ? ctx.http_ctrl.close_connection(*id) : ctx.http_ctrl.close_all_connections();
-                if (!result.ok) {
-                    on_ui_thread(ctx.weak_ui, [result = std::move(result)](auto& s) {
+        using ClosePlan = ConnectionsModelPipeline::ClosePlan;
+        auto disconnect = [&ctx, push_connections](ClosePlan plan) {
+            ctx.worker.post([&ctx, push_connections, plan = std::move(plan)] {
+                std::optional<desktop::HttpReply> error;
+                if (plan.all) {
+                    auto result = ctx.http_ctrl.close_all_connections();
+                    if (!result.ok) error = std::move(result);
+                } else {
+                    for (auto id : plan.ids) {
+                        if (!ctx.supervisor.running()) break;
+                        auto result = ctx.http_ctrl.close_connection(id);
+                        if (result.ok) continue;
+                        error = std::move(result);
+                        if (!error->status_code || error->status_code == 401 || error->status_code == 403) break;
+                    }
+                }
+                if (error) {
+                    on_ui_thread(ctx.weak_ui, [result = std::move(*error)](auto& s) {
                         push_toast(*s, sanitize_http_error(result.status_code, result.body, is_en_ui(*s)), "error");
                     });
                 }
@@ -309,10 +322,15 @@ namespace desktop_ui_helpers {
             if (ec != std::errc{} || ptr != sv.data() + sv.size() || id == 0) return;
             auto const& raw = ctx.conn_models.raw;
             auto row = std::ranges::find(raw, id, &desktop::ActiveConnectionSnapshot::id);
-            if (row != raw.end() && row->can_close) disconnect(id);
+            if (row != raw.end() && row->can_close) disconnect({false, {id}});
+        });
+        ctx.ui.on_prepare_close_all([&ctx] {
+            auto& model = ctx.conn_models;
+            model.pending_close = ClosePlan{model.filter.empty() && model.route_filter == 0, model.counts.closable_ids};
         });
         ctx.ui.on_close_all_connections([&ctx, disconnect] {
-            if (ctx.conn_models.counts.closable > 0) disconnect(std::nullopt);
+            auto plan = std::exchange(ctx.conn_models.pending_close, std::nullopt);
+            if (plan && !plan->ids.empty()) disconnect(std::move(*plan));
         });
 
         ctx.ui.on_apply_log_level([&ctx](slint::SharedString level) {

@@ -427,25 +427,30 @@ extension NexusAppModel {
         }
     }
 
-    func closeConnection(id: String) async {
-        do {
-            try await httpControl.closeConnection(id: id)
-            if selectedConnectionDetail?.id == id { dismissConnectionDetail() }
-            actionErrorMessage = nil
-        } catch {
-            actionErrorMessage = "断开失败：\(NexusDisplayCopy.friendlyErrorMessage(error))"
+    func closeConnections(ids: [String]?) async {
+        let client = httpControl
+        var failure: String?
+        if let ids {
+            for id in ids {
+                guard !Task.isCancelled, isRunning, client === httpControl else { return }
+                do {
+                    try await client.closeConnection(id: id)
+                    if selectedConnectionDetail?.id == id { dismissConnectionDetail() }
+                } catch {
+                    failure = "断开失败 · \(NexusDisplayCopy.friendlyErrorMessage(error))"
+                    if error is URLError { break }
+                }
+            }
+        } else {
+            do {
+                try await client.closeAllConnections()
+                dismissConnectionDetail()
+            } catch {
+                failure = "断开全部失败 · \(NexusDisplayCopy.friendlyErrorMessage(error))"
+            }
         }
-        await refreshGroupsAndMetrics()
-    }
-
-    func closeAllConnections() async {
-        do {
-            try await httpControl.closeAllConnections()
-            dismissConnectionDetail()
-            actionErrorMessage = nil
-        } catch {
-            actionErrorMessage = "断开全部失败：\(NexusDisplayCopy.friendlyErrorMessage(error))"
-        }
+        guard !Task.isCancelled, client === httpControl else { return }
+        actionErrorMessage = failure
         await refreshGroupsAndMetrics()
     }
 

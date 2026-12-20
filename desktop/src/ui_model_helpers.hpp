@@ -116,7 +116,8 @@ namespace desktop_ui_helpers {
     }
 
     struct ConnectionCounts {
-        int direct = 0, closable = 0, filtered_udp = 0, filtered_direct = 0;
+        std::vector<std::uint64_t> closable_ids;
+        int direct = 0, filtered_udp = 0, filtered_direct = 0;
     };
 
     inline auto build_ui_connection_items(
@@ -130,7 +131,6 @@ namespace desktop_ui_helpers {
         for (auto const& c : parsed) {
             bool const is_direct = c.is_direct();
             counts.direct += is_direct;
-            counts.closable += c.can_close;
             if (route_filter == 1 && is_direct) continue;
             if (route_filter == 2 && !is_direct) continue;
             if (!filter.empty()) {
@@ -141,6 +141,7 @@ namespace desktop_ui_helpers {
             }
             double total = static_cast<double>(c.upload_bytes) + static_cast<double>(c.download_bytes);
             if (total > max_bytes) max_bytes = total;
+            if (c.can_close && c.id) counts.closable_ids.push_back(c.id);
             counts.filtered_udp += c.is_datagram();
             counts.filtered_direct += is_direct;
             matched.push_back(&c);
@@ -185,12 +186,18 @@ namespace desktop_ui_helpers {
         int route_filter = 0;
         std::string selected_id;
         ConnectionCounts counts;
+        struct ClosePlan {
+            bool all;
+            std::vector<std::uint64_t> ids;
+        };
+        std::optional<ClosePlan> pending_close;
+
 
         auto sync_selected_to_ui(nexus_ui::AppWindow& ui) const -> void {
             auto const& cs = ui.global<nexus_ui::ControlInspectState>();
             cs.set_conn_proxy_count(static_cast<int>(raw.size()) - counts.direct);
             cs.set_conn_direct_count(counts.direct);
-            cs.set_conn_closable_count(counts.closable);
+            cs.set_conn_closable_count(static_cast<int>(counts.closable_ids.size()));
             cs.set_filtered_udp_count(counts.filtered_udp);
             cs.set_filtered_direct_count(counts.filtered_direct);
             if (selected_id.empty()) {
@@ -220,7 +227,7 @@ namespace desktop_ui_helpers {
         auto replace(std::vector<desktop::ActiveConnectionSnapshot> next) -> void { raw = std::move(next); apply(); }
         auto set_filter(std::string q) -> void { filter = std::move(q); apply(); }
         auto set_route_filter(int rf) -> void { route_filter = rf; apply(); }
-        auto clear() -> void { raw.clear(); selected_id.clear(); apply(); }
+        auto clear() -> void { pending_close.reset(); raw.clear(); selected_id.clear(); apply(); }
     };
 
     struct LogsModelPipeline {

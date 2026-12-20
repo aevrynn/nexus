@@ -25,6 +25,14 @@ export component ConnectionsPanel inherits VerticalLayout {
     in property <string> upload-total: "0 B";
 
     in-out property <int> route-filter: 0; // 0: All | 1: Proxy | 2: Direct
+    private property <int> pending-count;
+    private property <string> close-label: root.filter-text != "" || root.route-filter != 0
+        ? I18n.t("断开匹配项", "Close matching") : I18n.t("断开全部", "Close all");
+    function prepare-close() {
+        root.pending-count = ControlInspectState.conn-closable-count;
+        root.prepare-close-all();
+        root.confirm-close-all = true;
+    }
     private property <bool> confirm-close-all: false;
     private property <string> selected-id: "";
     private property <string> selected-proto: "";
@@ -50,6 +58,7 @@ export component ConnectionsPanel inherits VerticalLayout {
     callback route-filter-changed(int);
     callback inspect-connection(string);
     callback close-connection(string);
+    callback prepare-close-all();
     callback close-all-connections();
     callback copy-text(string);
     callback create-rule-from-connection(string, int, string, string, string);
@@ -123,22 +132,22 @@ export component ConnectionsPanel inherits VerticalLayout {
         if root.is-wide && !root.confirm-close-all : NexusButton {
             has-icon: true;
             icon: @image-url("../icons/close-all.svg");
-            label: I18n.t("断开全部", "Close All");
+            label: root.close-label;
             danger: true;
             enabled: ControlInspectState.conn-closable-count > 0;
-            clicked => { root.confirm-close-all = true; }
+            clicked => { root.prepare-close(); }
         }
 
         if !root.is-wide && !root.confirm-close-all : IconActionButton {
             icon: @image-url("../icons/close-all.svg");
-            label: I18n.t("断开全部", "Close All");
+            label: root.close-label;
             danger: true;
             enabled: ControlInspectState.conn-closable-count > 0;
-            clicked => { root.confirm-close-all = true; }
+            clicked => { root.prepare-close(); }
         }
 
         if root.confirm-close-all : NexusButton {
-            label: I18n.t("断开全部", "Close All") + " (" + ControlInspectState.conn-closable-count + ")?";
+            label: root.close-label + " (" + root.pending-count + ")?";
             enabled: ControlInspectState.conn-closable-count > 0;
             danger: true;
             clicked => {

@@ -130,6 +130,7 @@ export component AppWindow inherits Window {
     callback reset-group-auto(string); callback probe-group(string); callback refresh-groups();
     callback refresh-connections(); callback filter-connections(string); callback route-filter-changed(int);
     callback inspect-connection(string); callback close-connection(string);
+    callback prepare-close-all();
     callback close-all-connections(); callback create-rule-from-connection(string, int, string, string, string);
     callback refresh-profiles();
     callback apply-log-level(string);
@@ -421,6 +422,7 @@ export component AppWindow inherits Window {
                                 route-filter-changed(rf) => { root.route-filter-changed(rf); }
                                 inspect-connection(id) => { root.inspect-connection(id); }
                                 close-connection(id) => { root.close-connection(id); }
+                                prepare-close-all => { root.prepare-close-all(); }
                                 close-all-connections => { root.close-all-connections(); }
                                 copy-text(t) => { root.copy-text(t); }
                                 create-rule-from-connection(h, p, pr, ob, act) => {

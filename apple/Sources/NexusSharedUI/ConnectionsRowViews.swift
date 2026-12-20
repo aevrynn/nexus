@@ -5,6 +5,7 @@ import NexusCoreBridge
 
 internal struct ConnectionAggregates {
     let filtered: [ActiveConnectionSnapshot]
+    let closableIDs: [String]
     let totalUpload: UInt64
     let totalDownload: UInt64
     let maxTotalBytes: UInt64
@@ -14,12 +15,15 @@ internal struct ConnectionAggregates {
         var up: UInt64 = 0
         var down: UInt64 = 0
         var peak: UInt64 = 1
+        var ids = [String]()
         for conn in filtered {
+            if conn.canClose && !conn.id.isEmpty { ids.append(conn.id) }
             up &+= conn.uploadBytes
             down &+= conn.downloadBytes
             let total = conn.uploadBytes &+ conn.downloadBytes
             if total > peak { peak = total }
         }
+        self.closableIDs = ids
         self.totalUpload = up
         self.totalDownload = down
         self.maxTotalBytes = peak
