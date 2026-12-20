@@ -191,7 +191,7 @@ internal fun NexusRootModals(
     onClearCacheTarget: (suspend (String) -> Boolean)?,
     onSwitchOutboundMode: suspend (String) -> String,
     onSelectMember: suspend (String, String) -> Boolean,
-    onFetchGroups: suspend () -> List<OutboundGroupSnapshot>,
+    onFetchGroups: suspend () -> List<OutboundGroupSnapshot>?,
     onProbeGroup: suspend (String) -> Boolean,
     onOpenSplitTunnel: () -> Unit,
     onCreateRuleFromConnection: suspend (String, String, String) -> String,

@@ -256,7 +256,7 @@ internal fun SampleRootPreview(
             onResetAuto = { true },
             onProbeGroup = { true },
             onProbeOutbound = { tag -> OutboundProbeResult(ok = true, outbound = tag, state = "healthy", latencyMs = 38L) },
-            onFetchLogs = { _, _ -> if (running) PREVIEW_SAMPLE_LOGS else emptyList() },
+            onFetchLogs = { if (running) PREVIEW_SAMPLE_LOGS else emptyList() },
             onShareLogs = {},
             previewMetrics = if (running) PREVIEW_SAMPLE_METRICS else MetricsSummary(),
             previewApps = PREVIEW_SAMPLE_APPS,

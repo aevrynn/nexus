@@ -160,33 +160,31 @@ object OutboundJsonParser {
         )
     }.getOrNull()
 
-    fun parseLogs(jsonText: String): LogsSnapshot = runCatching {
+    fun parseLogs(jsonText: String): LogsSnapshot? = runCatching {
         val root = JSONObject(jsonText)
         val latest = root.optString("latest_seq").toLongOrNull() ?: root.optLong("latest_seq", 0L)
         val evicted = root.optString("evicted").toLongOrNull() ?: root.optLong("evicted", 0L)
-        val arr = root.optJSONArray("entries")
+        val arr = root.getJSONArray("entries")
         val entries = buildList {
-            if (arr != null) {
-                for (i in 0 until arr.length()) {
-                    val e = arr.optJSONObject(i) ?: continue
-                    add(
-                        LogRingEntry(
-                            seq = e.optString("seq").toLongOrNull() ?: e.optLong("seq", 0L),
-                            level = e.optString("level", "info"),
-                            domain = e.optString("domain", "core"),
-                            eventCode = e.optInt("event", 0),
-                            message = e.optString("message", ""),
-                        ),
-                    )
-                }
+            for (i in 0 until arr.length()) {
+                val e = arr.optJSONObject(i) ?: continue
+                add(
+                    LogRingEntry(
+                        seq = e.optString("seq").toLongOrNull() ?: e.optLong("seq", 0L),
+                        level = e.optString("level", "info"),
+                        domain = e.optString("domain", "core"),
+                        eventCode = e.optInt("event", 0),
+                        message = e.optString("message", ""),
+                    ),
+                )
             }
         }
         LogsSnapshot(latestSeq = latest, evicted = evicted, entries = entries)
-    }.getOrDefault(LogsSnapshot())
+    }.getOrNull()
 
-    fun parse(jsonText: String): List<OutboundGroupSnapshot> = runCatching {
+    fun parseGroups(jsonText: String): List<OutboundGroupSnapshot>? = runCatching {
         val root = JSONObject(jsonText)
-        val arr = root.optJSONArray("groups") ?: return@runCatching emptyList()
+        val arr = root.getJSONArray("groups")
         buildList {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
@@ -238,7 +236,7 @@ object OutboundJsonParser {
                 )
             }
         }
-    }.getOrDefault(emptyList())
+    }.getOrNull()
 
     fun parseEndpoints(jsonText: String): List<EndpointStatusSnapshot> = runCatching {
         val root = JSONObject(jsonText)

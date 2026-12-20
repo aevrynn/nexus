@@ -48,7 +48,7 @@ fun ProxiesScreen(
     running: Boolean,
     workspaceState: WorkspaceUiState,
     workspaceActions: WorkspaceUiActions,
-    onFetchGroups: suspend () -> List<OutboundGroupSnapshot>,
+    onFetchGroups: suspend () -> List<OutboundGroupSnapshot>?,
     onSelectMember: suspend (group: String, member: String) -> Boolean,
     onResetAuto: suspend (group: String) -> Boolean,
     onProbeGroup: suspend (group: String) -> Boolean,
@@ -69,7 +69,7 @@ fun ProxiesScreen(
     var sortMode by rememberSaveable { mutableStateOf("default") }
     var feedback by remember { mutableStateOf("") }
     var isProbing by remember { mutableStateOf(false) }
-    var liveLatencies by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
+    var liveLatencies by remember(running) { mutableStateOf<Map<String, Long>>(emptyMap()) }
 
     var showOutboundEditor by rememberSaveable { mutableStateOf(false) }
     var editingOutboundId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -84,7 +84,8 @@ fun ProxiesScreen(
 
     LaunchedEffect(running, subTab) {
         if (running && subTab == 1) {
-            liveLatencies = deriveLiveLatencies(onFetchGroups())
+            onFetchGroups()?.let { liveLatencies = deriveLiveLatencies(it) }
+                ?: run { feedback = "策略组刷新失败" }
         }
     }
 
@@ -177,7 +178,11 @@ fun ProxiesScreen(
                             if (!isProbing) {
                                 scope.launch {
                                     isProbing = true
-                                    val liveGroups = onFetchGroups()
+                                    val liveGroups = onFetchGroups() ?: run {
+                                        feedback = "策略组刷新失败"
+                                        isProbing = false
+                                        return@launch
+                                    }
                                     val probeable = liveGroups.firstOrNull {
                                         !it.mode.equals("selector", true) && !it.mode.equals("select", true)
                                     }
@@ -185,8 +190,9 @@ fun ProxiesScreen(
                                         val ok = onProbeGroup(probeable.tag)
                                         if (ok) {
                                             delay(650L)
-                                            liveLatencies = deriveLiveLatencies(onFetchGroups())
-                                            feedback = "测速完成"
+                                            val fresh = onFetchGroups()
+                                            if (fresh != null) liveLatencies = deriveLiveLatencies(fresh)
+                                            feedback = if (fresh == null) "测速结果刷新失败" else "测速完成"
                                         } else {
                                             feedback = "测速失败"
                                         }

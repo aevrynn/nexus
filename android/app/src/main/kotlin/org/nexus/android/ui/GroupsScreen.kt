@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import org.nexus.android.R
 import org.nexus.android.bridge.ipc.OutboundGroupSnapshot
 import org.nexus.android.bridge.ipc.OutboundMemberSnapshot
@@ -64,7 +65,7 @@ import org.nexus.android.ui.theme.NexusTheme
 
 @Composable
 fun GroupsScreen(
-    onFetchGroups: suspend () -> List<OutboundGroupSnapshot>,
+    onFetchGroups: suspend () -> List<OutboundGroupSnapshot>?,
     onSelectMember: suspend (group: String, member: String) -> Boolean,
     onResetAuto: suspend (group: String) -> Boolean,
     onProbeGroup: suspend (group: String) -> Boolean,
@@ -87,7 +88,9 @@ fun GroupsScreen(
     val railListState = rememberLazyListState()
     val memberGridState = rememberLazyGridState()
 
-    var groups by remember { mutableStateOf<List<OutboundGroupSnapshot>>(emptyList()) }
+    var loadFailed by remember(running) { mutableStateOf(false) }
+    val refreshLock = remember(running) { kotlinx.coroutines.sync.Mutex() }
+    var groups by remember(running) { mutableStateOf<List<OutboundGroupSnapshot>>(emptyList()) }
     var selectedTag by rememberSaveable { mutableStateOf("") }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var sortMode by rememberSaveable { mutableStateOf(GROUPS_SORT_DEFAULT) }
@@ -100,8 +103,14 @@ fun GroupsScreen(
         if (onFeedback != null) onFeedback(msg) else feedback = msg
     }
 
-    suspend fun reload() {
+    suspend fun reload() = refreshLock.withLock {
+        if (!running) return@withLock
         val loaded = onFetchGroups()
+        loadFailed = loaded == null
+        if (loaded == null) {
+            if (groups.isNotEmpty()) emitFeedback("策略组刷新失败，已保留上次结果")
+            return@withLock
+        }
         groups = loaded
         if (selectedTag.isEmpty() || loaded.none { it.tag == selectedTag }) {
             selectedTag = loaded.firstOrNull()?.tag.orEmpty()
@@ -140,7 +149,7 @@ fun GroupsScreen(
 
     if (groups.isEmpty()) {
         val docGroups = workspaceState?.document?.groups.orEmpty()
-        if (workspaceState != null && docGroups.isNotEmpty()) {
+        if (!loadFailed && workspaceState != null && docGroups.isNotEmpty()) {
             StandbyGroupsList(
                 workspaceState = workspaceState,
                 contentPadding = PaddingValues(start = startPad, end = endPad, top = topPad, bottom = bottomPad),
@@ -160,7 +169,7 @@ fun GroupsScreen(
                 .padding(top = topPad, bottom = bottomPad, start = startPad, end = endPad),
         ) {
             EmptyStateCard(
-                title = if (openOverview != null) "未连接" else "暂无策略组",
+                title = if (loadFailed) "策略组加载失败" else if (openOverview != null) "未连接" else "暂无策略组",
                 iconRes = R.drawable.ic_nav_groups,
                 actionLabel = if (openOverview != null) "前往连接" else "刷新",
                 onAction = {

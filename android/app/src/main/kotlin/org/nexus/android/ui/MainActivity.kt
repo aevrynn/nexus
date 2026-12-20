@@ -377,7 +377,7 @@ class MainActivity : ComponentActivity() {
                     onClearCacheTarget = { target -> controlClient.clearCache(target).ok },
                     onFetchGroups = {
                         val reply = controlClient.fetchOutboundsJson()
-                        if (reply.ok) OutboundJsonParser.parse(reply.body) else emptyList()
+                        if (reply.ok) OutboundJsonParser.parseGroups(reply.body) else null
                     },
                     onFetchConnections = {
                         val reply = controlClient.fetchConnectionsJson()
@@ -419,11 +419,9 @@ class MainActivity : ComponentActivity() {
                     onSetCoreLogLevel = { level -> controlClient.setLogLevel(level).ok },
                     commandShortcutNonce = commandShortcutNonce,
                     wsStream = { channels, since, intervalMs -> wsClient.stream(channels = channels, since = since, intervalMs = intervalMs) },
-                    onFetchLogs = { level, search ->
-                        val reply = controlClient.fetchLogsJson(level = level, search = search, limit = 128)
-                        if (reply.ok) OutboundJsonParser.parseLogs(reply.body).entries.map { e ->
-                            UiLogLine(seq = e.seq, text = "[${e.level}] ${e.domain}: ${e.message}")
-                        } else emptyList()
+                    onFetchLogs = {
+                        val reply = controlClient.fetchLogsJson(limit = MAX_RING_LOGS)
+                        if (reply.ok) OutboundJsonParser.parseLogs(reply.body)?.entries?.map { it.toUiLine() } else null
                     },
                 )
                 }

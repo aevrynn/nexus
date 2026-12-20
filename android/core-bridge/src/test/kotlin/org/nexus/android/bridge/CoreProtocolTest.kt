@@ -43,9 +43,9 @@ class CoreProtocolTest {
         assertNotNull(probe)
         assertEquals("NEXUS/1 probe\u0000auto", probe!!.toString(Charsets.UTF_8))
 
-        val logs = OutboundJsonParser.parseLogs(
+        val logs = requireNotNull(OutboundJsonParser.parseLogs(
             """{"latest_seq":"5","evicted":"1","entries":[{"seq":"5","level":"trace","domain":"route","event":102,"message":"matched"}]}""",
-        )
+        ))
         assertEquals(5L, logs.latestSeq)
         assertEquals(1L, logs.evicted)
         assertEquals(1, logs.entries.size)

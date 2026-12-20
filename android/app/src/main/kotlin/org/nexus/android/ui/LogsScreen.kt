@@ -68,6 +68,7 @@ fun LogsScreen(
     onLogSearchChange: (String) -> Unit,
     logLevel: String,
     onLogLevelChange: (String) -> Unit,
+    logsUnavailable: Boolean = false,
     onRefreshLogs: () -> Unit,
     onShareLogs: (String) -> Unit,
     contentPadding: PaddingValues,
@@ -224,6 +225,9 @@ fun LogsScreen(
             }
         }
 
+        if (logsUnavailable) {
+            Text(nxT("日志刷新失败，请点刷新重试", "Couldn’t load logs. Tap refresh to retry."), color = ext.danger)
+        }
         LogDomainFilterRow(
             selectedDomain = selectedDomain,
             onSelectDomain = { selectedDomain = it },

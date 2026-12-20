@@ -271,7 +271,7 @@ class ControlToolsTest {
               ]
             }
         """.trimIndent()
-        val groups = OutboundJsonParser.parse(groupsJson)
+        val groups = requireNotNull(OutboundJsonParser.parseGroups(groupsJson))
         assertEquals(1, groups.size)
         assertEquals("proxy", groups[0].tag)
         assertEquals("默认代理", groups[0].label)

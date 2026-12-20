@@ -118,7 +118,9 @@ fun ConnectionsScreen(
     var actionFeedback by remember { mutableStateOf("") }
     var query by rememberSaveable { mutableStateOf("") }
     val isPaused = pausedSnapshot != null
-    var showCloseAllConfirm by remember(running) { mutableStateOf(false) }
+    var pendingIds by remember(running, query) { mutableStateOf<List<Long>?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val failedText = nxT("部分连接未能断开", "Couldn’t disconnect some connections")
 
     // A manual result is valid only until a newer stream snapshot arrives.
     var manualSnapshot by remember(running, wsConnections) { mutableStateOf<List<ActiveConnectionSnapshot>?>(null) }
@@ -168,9 +170,11 @@ fun ConnectionsScreen(
         if (q.isEmpty()) connections else connections.filter { it.matchesConnectionQuery(q) }
     }
     val stats = remember(filtered) { connectionStats(filtered) }
-    val closableCount = remember(connections) { connections.count { it.canClose } }
+    val matchingIds = remember(filtered) { closableIds(filtered) }
+    val hasFilter = query.isNotBlank()
+    val closeLabel = if (hasFilter) nxT("断开匹配项", "Disconnect matching") else nxT("全部断开", "Disconnect all")
     var closing by remember(running) { mutableStateOf(false) }
-    val canCloseAll = closableCount > 0 && !closing
+    val canCloseAll = matchingIds.isNotEmpty() && !closing
     val detail = inspectedDetail?.takeIf { it.id == selectedId && running }
     val activeDetail = when {
         selected == null -> detail?.copy(canClose = false)
@@ -204,15 +208,16 @@ fun ConnectionsScreen(
         }
     }
 
-    val closeAllConfirmed: () -> Unit = {
+    val closeAllConfirmed: (List<Long>) -> Unit = { ids ->
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         closing = true
         scope.launch {
             try {
-                if (onCloseAllConnections()) {
-                    dismissDetail()
-                    refreshNow()
-                }
+                val failed = if (hasFilter) disconnectMatching(ids, onCloseConnection)
+                    else if (onCloseAllConnections()) emptySet() else ids.toSet()
+                if (selectedId in ids && selectedId !in failed) dismissDetail()
+                if (failed.isNotEmpty()) android.widget.Toast.makeText(context, failedText, android.widget.Toast.LENGTH_SHORT).show()
+                refreshNow()
             } finally {
                 closing = false
             }
@@ -291,17 +296,17 @@ fun ConnectionsScreen(
             if (windowSizeClass == NexusWindowSizeClass.COMPACT) {
                 FilledTonalIconButton(
                     enabled = canCloseAll,
-                    onClick = { showCloseAllConfirm = true },
+                    onClick = { pendingIds = matchingIds },
                     colors = IconButtonDefaults.filledTonalIconButtonColors(
                         containerColor = ext.dangerContainer,
                         contentColor = ext.danger,
                     ),
                 ) {
-                    Icon(painterResource(R.drawable.ic_delete), nxT("全部断开", "Disconnect all"), Modifier.size(18.dp))
+                    Icon(painterResource(R.drawable.ic_delete), closeLabel, Modifier.size(18.dp))
                 }
             } else {
                 Surface(
-                    onClick = { if (canCloseAll) showCloseAllConfirm = true },
+                    onClick = { if (canCloseAll) pendingIds = matchingIds },
                     enabled = canCloseAll,
                     modifier = Modifier.minimumInteractiveComponentSize().heightIn(min = 48.dp),
                     shape = RoundedCornerShape(10.dp),
@@ -312,7 +317,7 @@ fun ConnectionsScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = nxT("全部断开", "Disconnect all"),
+                            text = closeLabel,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                             color = if (canCloseAll) ext.danger else ext.muted,
@@ -447,25 +452,23 @@ fun ConnectionsScreen(
         }
     }
 
-    if (showCloseAllConfirm) {
+    pendingIds?.let { ids ->
         AlertDialog(
-            onDismissRequest = { showCloseAllConfirm = false },
-            title = { Text(nxT("断开全部连接？", "Disconnect all?")) },
+            onDismissRequest = { pendingIds = null },
+            title = { Text(closeLabel) },
             text = {
                 Text(
-                    nxT(
-                        "将断开所有可断开的连接（当前 $closableCount 条），包括筛选范围外的连接。",
-                        "Disconnect all eligible connections ($closableCount now), including those outside the filter.",
-                    ),
+                    if (hasFilter) nxT("只断开已匹配的 ${ids.size} 条连接？", "Disconnect only these ${ids.size} matching connections?")
+                    else nxT("断开所有可断开的连接（当前 ${ids.size} 条）？", "Disconnect all eligible connections (${ids.size} now)?"),
                 )
             },
             confirmButton = {
-                TextButton(enabled = canCloseAll, onClick = { showCloseAllConfirm = false; closeAllConfirmed() }) {
-                    Text(nxT("全部断开", "Disconnect all"), color = ext.danger, fontWeight = FontWeight.Bold)
+                TextButton(enabled = canCloseAll, onClick = { pendingIds = null; closeAllConfirmed(ids) }) {
+                    Text(closeLabel, color = ext.danger, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showCloseAllConfirm = false }) { Text(nxT("取消", "Cancel")) }
+                TextButton(onClick = { pendingIds = null }) { Text(nxT("取消", "Cancel")) }
             },
         )
     }
