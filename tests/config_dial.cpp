@@ -71,6 +71,12 @@ auto main() -> int {
         if (physical.binding.interface_name()!="lo" || physical.binding.inet4_bind_address!=std::array<std::uint8_t,4>{127,0,0,2} ||
             physical.binding.inet6_bind_address!=loopback6 || physical.binding.routing_mark!=4294967295U || physical.binding.reuse_addr!=true || physical.binding.udp_fragment!=true ||
             physical.bind_address_no_port!=true || physical.keepalive!=false || !physical.valid()) return 11;
+        auto cidr = parse(protocol, R"(inet4-bind-address "192.168.10.0/24"; inet6-bind-address "2001:db8::/64";)");
+        if (!cidr) { std::cerr << cidr.error() << '\n'; return 68; }
+        auto const& binding = options(*cidr, protocol).binding;
+        if (!binding.uses_prefix() || binding.inet4_prefix != 24 || binding.inet6_prefix != 64) return 69;
+        auto host = parse(protocol, R"(inet4-bind-address "127.0.0.1/32"; inet6-bind-address "::1/128";)");
+        if (!host || options(*host, protocol).binding.uses_prefix()) return 70;
         for (auto valid:{R"(routing-mark 0;)",R"(routing-mark 0x4201;)",R"(reuse-addr #false;)",R"(bind-address-no-port #false;)",
             R"(udp-fragment #true;)",R"(udp-fragment #false;)",R"(inet4-bind-address "0.0.0.0";)",R"(inet6-bind-address "::";)"}) {
             auto value=parse(protocol,valid);if (!value || !options(*value,protocol).configured()) return 12;
@@ -80,7 +86,9 @@ auto main() -> int {
             R"(bind-interface #true;)",R"(bind-interface "lo" flag=1;)",R"(bind-interface "lo" { x; };)",
             R"(inet4-bind-address "::1";)",R"(inet6-bind-address "127.0.0.1";)",R"(inet4-bind-address "127.1";)",
             R"(inet4-bind-address "127.00.0.1";)",R"(inet4-bind-address "256.0.0.1";)",R"(inet4-bind-address "127.0.0.1:0";)",
-            R"(inet4-bind-address "127.0.0.1/32";)",R"(inet6-bind-address "[::1]";)",R"(inet6-bind-address "[::1]:0";)",
+            R"(inet4-bind-address "192.168.1.0/33";)",R"(inet6-bind-address "2001:db8::/129";)",
+            R"(inet4-bind-address "127.0.0.1/";)",R"(inet6-bind-address "::1/64x";)",
+            R"(inet6-bind-address "[::1]";)",R"(inet6-bind-address "[::1]:0";)",
             R"(inet6-bind-address "fe80::1%lo";)",R"(inet6-bind-address "::ffff:127.0.0.1";)",R"(inet6-bind-address "a.test";)",
             R"(inet4-bind-address "127.0.0.1"; inet4-bind-address "127.0.0.2";)",R"(inet6-bind-address "::1"; inet6-bind-address "::";)",
             R"(routing-mark -1;)",R"(routing-mark 4294967296;)",R"(routing-mark 0; routing-mark 0;)",R"(routing-mark "1";)",
@@ -330,15 +338,6 @@ routing {{ final "direct"; }}
 )", bad_in));
             if (bad) { std::cerr << "expected failure for inbound: " << bad_in << '\n'; return 67; }
         }
-        for (auto const& [field, expected] : std::array<std::pair<std::string_view, std::uint8_t>, 2>{{{"inet4-bind-address", 24}, {"inet6-bind-address", 64}}}) {
-            auto cidr = parse("direct", std::format("{} "{}";", field, field == "inet4-bind-address" ? "192.168.10.0/24" : "2001:db8::/64"));
-            if (!cidr) { std::cerr << "CIDR source parse failed: " << cidr.error() << '\n'; return 68; }
-            auto const& binding = cidr->direct_tcp_options.binding;
-            if ((field == "inet4-bind-address" && binding.inet4_prefix != expected) ||
-                (field == "inet6-bind-address" && binding.inet6_prefix != expected)) return 69;
-        }
-        for (auto invalid : {R"(inet4-bind-address "192.168.1.0/33";)", R"(inet6-bind-address "2001:db8::/129";)"})
-            if (parse("direct", invalid)) return 70;
         std::println("Global routing defaults inheritance and shared inbound ListenOptions/detour validation passed");
     }
 }
