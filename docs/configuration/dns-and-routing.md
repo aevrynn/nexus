@@ -24,7 +24,7 @@
 | `optimistic-cache-seconds` | `1..4294967295` | `0`（关闭） | 乐观缓存陈旧窗口秒数（无 30 天人为封顶）。 |
 | `disable-cache` | `#bool` | `#false` | 禁用 DNS 缓存。 |
 | `edns` | `#bool` | `#false` | 启用 EDNS(0)（RFC 6891，支持 `DO=1`、ECS 与标准选项）。 |
-| `reverse-mapping` | `#bool` | `#false` | 纯内存零 I/O IP→域名反查；使用路由 `domain-source="reverse"` 时**必填 `#true`**。 |
+| `reverse-mapping` | `#bool` | `#false` | 仅使用 A/AAAA 应答做内存 IP→域名反查，HTTPS/SVCB 地址提示不写入反查缓存；使用路由 `domain-source="reverse"` 时**必填 `#true`**。 |
 | `cache-flush-interval-ms` | `1000..3600000` | `60000` | 持久化 DNS 缓存落盘周期（配合 `state { cache-directory }`）。 |
 | `cache-capacity` | `1..2147483647` | 运行期默认 | 内存 DNS 缓存最大条目数。 |
 | `cache-max-bytes` | `0..size_t_max` | 运行期默认 | 内存 DNS 缓存字节上限（磁盘缓存上限见 `state { dns-cache-max-bytes }`）。 |
@@ -56,7 +56,7 @@
 - **规则集引用**：`rule-set="<name>"`（或子节点 `rule-set "a" "b"`，多值自动拆分为多条规则），可选 `ip-cidr-match-source=#bool`（需 `srs` 或 `nxmm` 格式）。
 - **查询类型与类**：`query-type`（`1..65535` 或不区分大小写 RR 名：`A`/`NS`/`CNAME`/`SOA`/`PTR`/`MX`/`TXT`/`AAAA`/`SRV`/`NAPTR`/`DNAME`/`DS`/`RRSIG`/`NSEC`/`DNSKEY`/`SVCB`/`HTTPS`/`SPF`/`ANY`/`CAA`）；`query-class`（`1..65535` 或 `IN`/`CH`/`HS`/`ANY`）。
 - **逻辑组合**：`invert=#bool`（默认 `#false`）；`mode="logical" logic="and"|"or"` 配合子谓词（`and`/`all`、`or`/`any`、`not` 等；不写 `mode` 时多个子谓词默认按 AND 组合）。
-- **上下文属性**（单规则最多 `24` 个，全 AND）：`network`、`source-ip-cidr`、`source-ip-is-private`（仅 `#true`）、`source-ip-is-cgnat`（仅 `#true`）、`source-ip-accept-any`（仅 `#true`）、`source-port`、`source-port-range`、`source-interface`、`inbound`、`auth-user`、`network-type`、`network-is-expensive`、`network-is-constrained`、`wifi-ssid`、`wifi-bssid`、`default-interface-address`、`source-uid`、`source-gid`、`source-user`、`process-name`、`process-path`、`process-path-regex`、`package-name`、`route-mode`、`client`、`dns-server-address`、`dns-search-domain`（子谓词/简写还额外支持 `network-interface-address` 与 `package-name-regex`）。
+- **上下文属性**（单规则最多 `24` 个，全 AND）：`network`、`source-ip-cidr`、`source-ip-is-private`（仅 `#true`）、`source-ip-is-cgnat`（仅 `#true`）、`source-ip-accept-any`（仅 `#true`）、`source-port`、`source-port-range`、`source-interface`、`inbound`、`auth-user`、`network-type`、`network-is-expensive`、`network-is-constrained`、`wifi-ssid`、`wifi-bssid`、`gateway-mac`、`default-interface-address`、`source-uid`、`source-gid`、`source-user`、`process-name`、`process-path`、`process-path-regex`、`package-name`、`route-mode`、`client`、`dns-server-address`、`dns-search-domain`（子谓词/简写还额外支持 `network-interface-address` 与 `package-name-regex`）。
 - **查询标志与响应匹配属性（需 `dns-response` 特性）**：
   - 查询标志：`query-dnssec=#bool`、`query-checking-disabled=#bool`、`query-authenticated-data=#bool`、`query-client-subnet="<ip/bits>"`。
   - 响应匹配：先声明 `match-response=#true` 或 `match-response="<evaluate-tag>"`（引用前序 `action="evaluate" tag="..."` 的结果，最多 `16` 个具名 tag），随后可用：`response-rcode`（`0..4095`）、`response-authenticated-data=#bool`、`response-record-type`、`response-section`（`"answer"`\|`"authority"`\|`"additional"`）、`response-ip-cidr`、`response-ip-is-private=#bool`、`response-ip-accept-any=#bool`、`response-record-name`、`response-record-class`、`response-record-data-hex`（`<= 8192` Hex 字符）、`response-record-ttl-min`/`response-record-ttl-max`、`response-cname-domain` / `-suffix` / `-keyword` / `-regex`。
@@ -111,9 +111,13 @@
 | `bypass` | 可选 `outbound`（别名 `to`，省略直连放行）。支持下方 `route-options` 的全部附加属性。 |
 | `route-options` | 禁 `outbound`。须至少设置以下 1 项：<br>• `connect-timeout-ms`（`1..3600000`，默认 `0`）<br>• `tls-record-fragment`（`#bool`，默认 `#false`）<br>• `tls-fragment-min` / `tls-fragment-max`（`1..16384`，须成对且 `min <= max`；开启 `tls-record-fragment` 且省略时默认 `16..64`）<br>• `tls-fragment-fallback-delay-ms`（`1..10000`，需 `tls-record-fragment=#true`）<br>• `tcp-prefix`（十六进制字符串，最多 `64` 字节）<br>• `udp-timeout-ms`（`1000..3600000`）、`udp-adaptive-timeout`（`#bool`）、`udp-disable-domain-unmapping`（`#bool`）<br>• `override-address`（合法 IP 或域名）、`override-port`（`1..65535`）<br>• `fallback-delay`（**仅允许时长字符串 `<= 60s`**，拒绝纯数字；仅允许用于纯 TCP 规则） |
 | `reject` | `method="default"|"drop"`（默认 `"default"` 发送 TCP RST）、`no-drop=#bool`（默认 `#false`）。 |
-| `sniff` | `sniffer="<逗号列表>"`（可选值：`http`/`tls`/`tls-ech`/`dns`/`ssh`/`stun`/`quic`/`bittorrent`/`dtls`/`rdp`/`ntp`）、`override-destination=#bool`（默认 `#false`）、`sniff-timeout-ms`（`1..10000`，`0` 沿用块默认）。 |
+| `sniff` | `sniffer="<逗号列表>"`（可选值：`http`/`tls`/`tls-ech`/`dns`/`ssh`/`stun`/`quic`/`bittorrent`/`dtls`/`rdp`/`ntp`/`wireguard`/`tailscale-disco`）、`override-destination=#bool`（默认 `#false`）、`sniff-timeout-ms`（`1..10000`，`0` 沿用块默认）。 |
 | `resolve` | `route-only=#bool`（默认 `#false`）、`strategy`（连字符/下划线皆可）、`server="<dns-srv>"`、`disable-cache=#bool`、`rewrite-ttl=<0..u32_max>`、`client-subnet="<ip[/bits]>"`。支持与 `sniff` 组合按嗅探域名解析。 |
 | `hijack-dns` | 无附加选项。需配置 `dns` 且存在 UDP 入站（`udp=#true`）或 TUN `dns-hijack-tcp=#true`。 |
+
+UDP 的 `wireguard` 识别握手和 Cookie 回复，仅在有效的 Tailscale 中继封装内识别传输数据包。`tailscale-disco` 同时设置 `client "tailscale"`，支持直连与中继报文。两种协议均不提供嗅探域名。
+
+TLS 和 QUIC 路由使用可见的 SNI。启用 ECH 时，该值可能是外层名称，不能据此推断加密的内层域名。TCP 的 `tls-ech` 谓词仍可独立判断 ECH 扩展是否存在。
 
 ### 2.4 综合示例（DNS 响应分流 + Predefined + Sub-Rule + 路由选项）
 

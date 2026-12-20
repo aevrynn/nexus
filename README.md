@@ -9,7 +9,7 @@ Nexus 是采用 **C++26 Modules**（Clang `llvm@23.1.6`、`libc++` 静态链接�
 ### 1. 独立代理内核（Standalone Core · `nexus`）
 
 - **单二进制、零数据库、低内存与无硬编码上限能力**：面向服务器、软路由、容器与高级 CLI 用户的独立代理核心，统一使用 KDL 2.0 主配置（`schema-version 1`）与无数据库崩溃安全状态存储；移除配置实体与运行期容器（QUIC、XUDP、SS-2022/Hy2 UDP、AnyTLS、gRPC、WireGuard 多 peer）的人为硬编码数量上限，默认值统一与 `sing-box` 对齐（如 `sessions-per-listener = 0`、REALITY `max-time-difference = 0`、Hysteria 2 `bbr`、保留上游 DNS TTL、嗅探默认上限对齐上游且支持 `0` 解除）；严格遵循五层无环模块架构（`src/base/` → 零代理依赖 `net-core`/`dns`/`policy`/`tun` → 协议家族零横向耦合 `protocols` → `relay-runtime` → `app`）。
-- **现代异步数据面与零分配热路径**：基于零补丁 [capy 0.2.24](https://github.com/cppalliance/capy) 以及 [corosio 0.3.25](https://github.com/cppalliance/corosio) 与 [ngcpp/proxy 4.1.0](https://github.com/ngcpp/proxy)；Linux 默认按 `NEXUS_IO_BACKEND=auto` 在启动期探测 `io_uring` 并在不可用时无缝回退 `epoll`，叠加 `splice(2)`、Linux kTLS、UDP GSO/GRO 批处理、Vision 明文快路径、DNS 最小堆过期淘汰、线程本地可回收缓冲池及全事件驱动 `AsyncLoop` / `signal_set`（零忙轮询、零虚继承、核心源码零 OS `#if`）。
+- **现代异步数据面与零分配热路径**：基于零补丁 [capy 0.2.25](https://github.com/cppalliance/capy) 以及 [corosio 0.3.26](https://github.com/cppalliance/corosio) 与 [ngcpp/proxy 4.1.0](https://github.com/ngcpp/proxy)；Linux 默认按 `NEXUS_IO_BACKEND=auto` 在启动期探测 `io_uring` 并在不可用时无缝回退 `epoll`，叠加 `splice(2)`、Linux kTLS、UDP GSO/GRO 批处理、Vision 明文快路径、DNS 最小堆过期淘汰、线程本地可回收缓冲池及全事件驱动 `AsyncLoop` / `signal_set`（零忙轮询、零虚继承、核心源码零 OS `#if`）。
 - **现代代理与抗封锁矩阵**：Direct / Block、SOCKS5 / Mixed、HTTP CONNECT（H1/H2/H3）、NaiveProxy（H2/H3 + padding）、SSHv2、Shadowsocks 2022（TCP / 原生 UDP / UoT v2 + `ssmapi`）、VLESS（TLS / REALITY + `ML-DSA-65` / VLESS Encryption `mlkem768x25519plus` / Vision / WS / HTTPUpgrade / gRPC / XHTTP / XUDP / `packetaddr`）、Trojan、AnyTLS、Hysteria 2（Brutal/BBR + 端口跳跃）、TUIC v5、正交 `FinalMask`（TCP/UDP 流量遮罩，接入 VLESS/Trojan/AnyTLS/TUIC）、Snell（出站 v4/v6、入站 v5/v6）、ShadowTLS v3、反向穿透、`bridge` 与外接 Tor 桥接；自研 uTLS 浏览器指纹默认启用后量子 `X25519MLKEM768` 并支持带有效期校验的叶证书 / SPKI SHA-256 pin-only 验签与 RFC 9345 Delegated Credentials；多路复用仅支持 `smux-v2` / `h2mux`（彻底移除 VMess、SOCKS4/4a、`smux-v1` 与经典 SS AEAD）。
 - **7 类顶层 L3 `endpoints` 与主动连接迁移**：统一支持用户态与跨平台 `system #true` OS TUN——WireGuard / WARP（事件驱动 `on-demand`）、Tailscale（支持 Userspace/System Detour、交互式登录 `auth_url`、多 Home DERP 抖动抑制与独立 `derp-server`）、OpenVPN（客户端/服务端 + `.ovpn` 导入）、OpenConnect（CSTP / DTLS 1.2）及 MASQUE（`CONNECT-IP` / `CONNECT-UDP`）；QUIC 协议族（Hysteria 2 / TUIC v5 / MASQUE / Naive H3 / XHTTP H3）支持 `ngtcp2` 主动连接迁移（在途换绑零丢包）。
 - **DNS、有序路由与热重载**：13 类 `dns.servers` 上游后端（`local`、`hosts`、`udp`、`tcp`、`tls`/DoT、`https`/DoH、`quic`/DoQ、`https3`/DoH3、`dhcp`、`mdns`、`tailscale`、`openvpn`、`openconnect`），并内置 `FakeIP` 引擎、`predefined` 规则动作、并发双栈 A/AAAA、乐观缓存与零 I/O `reverse-mapping`；KDL/BEVE/NXMM 规则集与 SRS 导入；可配置上限的 SBO 流式嗅探（默认对齐 `sing-box`，支持 `0` 解除上限）；非 TUN 1ms 路由/DNS 原子切换、统一 `ListenerReload` 换代与结构化 `restart_required` / `restart_reasons[]` 重启边界诊断契约。
@@ -20,13 +20,14 @@ Nexus 是采用 **C++26 Modules**（Clang `llvm@23.1.6`、`libc++` 静态链接�
 
 ### 2. 原生多端客户端（Native Multi-Platform Clients）
 
-严格分离**核心数据面**与**端侧交互外壳**，独立内核与 GUI 客户端可独立部署，也可在同一台设备上完全隔离并存（详见 [跨平台 OS 边界矩阵](docs/platform/cross-platform-os-boundaries.md)）。四端统一采用 V2 Sage-Neutral Daylight / Night Mist Dark 设计系统与 Workspace v2（SQLite 3 WAL），经回环 HTTP `/v1/*` + `/v1/ws` 及本地 IPC 操控核心：
+严格分离**核心数据面**与**端侧交互外壳**，独立内核与 GUI 客户端可独立部署，也可在同一台设备上完全隔离并存（详见 [跨平台 OS 边界矩阵](docs/platform/cross-platform-os-boundaries.md)）。四端统一遵循日常连接优先的交互流程，同时按平台使用原生控件和主题。Workspace v2（SQLite 3 WAL）由各端共享，经回环 HTTP `/v1/*` + `/v1/ws` 及本地 IPC 操控核心：
 
 | 客户端 | 技术栈 | 隔离与打包说明 | 文档 |
 | --- | --- | --- | --- |
 | **Desktop GUI（Linux / Windows，macOS 见下方 Apple）** | Slint v1.19.1 + C++26 `import std;` | 进程名 `nexus-desktop`，配置/状态/IPC 隔离于 `nexus-desktop` / `NexusDesktop` 目录，Linux 发行包**不包含** systemd 单元；`desktop/` 亦支持 macOS 构建及 `nexus-tun-helper` | [desktop/README.md](desktop/README.md) |
 | **Android** | Kotlin + Jetpack Compose Material3 | 零 JNI，基于 `VpnService` + 私有短路径 UDS `SCM_RIGHTS`（含 `d.sock` 本地 DNS 桥接）与 `aarch64-linux-musl` 子进程 | [android/README.md](android/README.md) |
 | **Apple（macOS / iOS）** | Swift 6 + SwiftUI + `NEPacketTunnelProvider` | App Group 沙箱隔离、Keychain 凭证管理、`sleep`/`wake` 恢复与 `NexusCoreBridge` 原生桥接 | [apple/README.md](apple/README.md) |
+| **GUI 使用流程** | 原生响应式客户端 | 日常连接优先，专业配置与诊断入口独立保留 | [docs/design-principles/client-experience.md](docs/design-principles/client-experience.md) |
 | **Web Dashboard** | Vite 8 + Lit + `@elelcode/lit-router` | 编译为预压缩静态资产并经 C++26 `#embed` 内置于 `nexus`（`dashboard-root="embedded"`），默认 `/v1/ws` 辅以反代场景 SSE 兜底 | [web/README.md](web/README.md) |
 
 ---
@@ -77,7 +78,7 @@ NEXUS_CORE_BIN=./nexus ./scripts/build-desktop.sh
 
 完整文档索引见 **[docs/README.md](docs/README.md)**：
 
-- **GUI 工程边界与界面蓝图**：[GUI 工程边界与硬性红线](docs/design-principles/gui-design-system.md) · [跨平台 GUI 界面与空间设计蓝图](docs/design-principles/gui-interface-blueprint.md)
+- [各端连接、配置与诊断](docs/design-principles/client-experience.md)
 - **跨平台路径与运维部署**：[跨平台 OS 边界矩阵](docs/platform/cross-platform-os-boundaries.md) · [发行打包与运维](packaging/README.md) · [Linux Systemd 部署指南](docs/operations/linux-service.md) · [配置示例](docs/configuration/examples/README.md)
 - **源码构建、架构与上游对照**：[mcpp 工作区构建](docs/build/mcpp-workspace.md) · [总体架构](docs/architecture/overview.md) · [源码目录规划](docs/architecture/source-tree.md) · [多内核上游对照](docs/planning/upstream-parity-watch.md) · [代理内核支持矩阵](docs/planning/proxy-kernel-support-matrix.md)
 - **开发与提交规范**：[Git 提交信息规范](docs/development/commit-convention.md) · [C++ 编码规范](docs/development/cpp-guidelines.md) · [文件行数规范](docs/development/file-sizes.md) · [上游问题与补丁边界](docs/development/upstream-issues.md)

@@ -17,7 +17,7 @@ Updated: 2026-12-14 (`[target.'cfg(...)'.build]` Cross-Platform Module Split + S
 
 | Subsystem | Files | Linux / POSIX Primitives | Android (`aarch64-linux-musl`) | Windows (`x86_64-windows-msvc`) | Apple (`arm64-apple-darwin/ios`) |
 | --- | --- | --- | --- | --- | --- |
-| **Event Loop** | Corosio 0.3.25 | `epoll` / `io_uring` | `epoll` (locked) | IOCP (`corosio/iocp`) | `kqueue` (`corosio/kqueue`) |
+| **Event Loop** | Corosio 0.3.26 | `epoll` / `io_uring` | `epoll` (locked) | IOCP (`corosio/iocp`) | `kqueue` (`corosio/kqueue`) |
 | **Socket Binding & UDP** | `src/base/platform/{socket_options.cppm,socket_namespace_{linux,darwin,windows}.cpp,udp_batch_{posix,windows}.cppm,udp_batch_{linux,posix,windows}.cpp}` | `SO_BINDTODEVICE`, `SO_MARK`, `TCP_USER_TIMEOUT`, `recvmmsg`/`sendmmsg`, GSO | `protect-socket` (`SCM_RIGHTS`) | `IP_UNICAST_IF` (BE) / `IPV6_UNICAST_IF` (HE) + `SIO_UDP_CONNRESET`, Winsock2 batch | `IP_BOUND_IF` / `IPV6_BOUND_IF` + `SO_NOSIGPIPE`, POSIX batch |
 | **Process Lookup / Splice** | `src/base/platform/process_owner_{linux,darwin,windows,other}.cpp`, `src/relay/socket_uid_{linux,other}.cpp`, `src/relay/process_owner_linux.cpp`, `src/relay/session_splice_{linux,stub}.cpp` | `SOCK_DIAG`, `/proc`, `splice(2)` | `/proc` + `app_process*` Zygote filter | IP Helper Table (`GetExtendedTcpTable`/`UdpTable` + `QueryFullProcessImageNameW`, PID `0`/`4`) | `sysctlbyname("net.inet.{tcp,udp}.pcblist_n")` (`408B`/`384B` stride) + `proc_pidpath` |
 | **Logging I/O** | `src/base/logging/{fd_posix.cppm,fd_windows.cppm,sink_posix.cpp,sink_windows.cpp}` | `writev`, `poll`, `open`, `SIGPIPE` | Native Linux (active) | `WriteFile`, `CreateFileW`, `MoveFileExW` | Native POSIX (`writev`/`poll`, `sigwait`) |
@@ -160,7 +160,7 @@ Path overrides are **strictly host-local** and MUST NEVER be serialized into por
 4. **Reset to Default**:
    - Clears `core_binary_path`, `data_dir`, `config_dir`, `cache_dir`, and `log_dir` back to `""`, restoring canonical OS defaults (applying the same safe DB presence check if an active database resides at a custom `data_dir`).
 5. **UI Isolation Boundary**:
-   - Path inspection, folder actions, and overrides live **exclusively** under `Settings → Storage` (and never appear in `Overview`, `Outbounds`, `Inbounds`, `Routing`, `DNS`, `Connections`, or `Logs`), consistent with [GUI 工程边界与硬性红线](../design-principles/gui-design-system.md#1-产品边界裸核-cli-vs-gui-客户端).
+   - Keep path inspection, folder actions and overrides in Settings → Storage. See the [client workflow](../design-principles/client-experience.md).
 
 ### 4.3 Core CLI & KDL Directory Primitives (Zero-Side-Channel Reuse)
 

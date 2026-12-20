@@ -4,8 +4,23 @@ All notable changes to Nexus are documented in this file.
 
 ## [0.1.0] - Unreleased (Release Candidate)
 
+### Current cleanup batch
+- Updated the native and web dashboards to put connection status and outbound selection first. Connection controls respect the core's close permissions.
+- Android keeps drafts open when a save fails and confirms raw configuration deletion. The web dashboard keeps new logs during refresh and cancels superseded searches.
+- Added HTTP/2 and HTTP/3 connection rotation with monotonic, lease-safe draining. Added NaiveProxy receive-window validation and per-peer WireGuard MTU validation.
+- Added CIDR source-address selection for TCP and UDP sockets. Selection uses the current network snapshot and fails closed when no usable address matches.
+- Added `gateway-mac` to DNS rule context propagation and removed the former GUI blueprint documents in favor of the platform-native client workflow.
+- Replaced core lock retry sleeps and CLI log-follow polling with non-blocking or asynchronous waits.
+- Desktop process supervision uses Linux `pidfd` and macOS `kqueue` exit events. Core validation, workspace commands and WebDAV share one deadline for output and child exit.
+- Socket-binding fixtures separate snapshot checks from opt-in live checks. Restricted Linux hosts can still exercise both address families when `SO_MARK` is denied.
+
+### Upstream alignment
+- UDP routing recognizes WireGuard handshakes and Tailscale Disco, including peer relay packets. Disco also sets the Tailscale client label.
+- DNS reverse mapping now uses A and AAAA answers only. TLS and QUIC sniffing retain visible SNI independently of DNS HTTPS records.
+- Darwin TUN direct UDP flows retry wildcard binds that reuse the source port. Mihomo Naive imports honor `protocol: https` and `protocol: quic`.
+
 ### Core Architecture & Performance
-- **C++26 Modular Zero-Overhead Architecture**: Clean 5-layer layout (`src/base/` → proxy-protocol-free Layer 2 `net-core`/`dns`/`rules`/`tun` → zero-horizontal-coupling `protocols` → `relay` → `app`), built with `mcpp 2026.12.13.2` + Clang `llvm@23.1.6` (`llvm@23.1.3` on macOS/iOS) + static `libc++` + zero-patch `capy 0.2.24` (`run_sync`/`sync_context`/`immediate`) + `corosio 0.3.25` (native `thread_local` fast paths, hardened local endpoints, `io_uring` limits, payload-preserving `timeout`, cross-platform `signal_set`) + `BoringSSL 0.1.11` (P-384 `nistz` assembly).
+- **C++26 Modular Zero-Overhead Architecture**: Clean 5-layer layout (`src/base/` → proxy-protocol-free Layer 2 `net-core`/`dns`/`rules`/`tun` → zero-horizontal-coupling `protocols` → `relay` → `app`), built with `mcpp 2026.12.18.1` + Clang `llvm@23.1.6` (`llvm@23.1.3` on macOS/iOS) + static `libc++` + zero-patch `capy 0.2.25` (`run_sync`/`sync_context`/`immediate`) + unpatched `corosio 0.3.26` (independent read, write and error waits on `io_uring`, native `thread_local` fast paths, hardened local endpoints, `io_uring` limits, payload-preserving `timeout`, cross-platform `signal_set`) + `BoringSSL 0.1.12` (P-384 `nistz` assembly).
 - **Dual Linux I/O Engine & Zero-Alloc Hot Paths**:
   - Native `io_uring` + `epoll` dual backend with runtime `NEXUS_IO_BACKEND=auto|io_uring|epoll` fallback, Linux `splice(2)` + per-worker pipe pool, UDP GSO/GRO batch I/O, and static 32-byte `LowerOps` dispatch tables (16-byte non-owning handle pair in `UnifiedStreamSocket`; zero virtual inheritance, zero Pimpl `Impl`, zero OS `#if` in core logic).
   - Flexibility-preserving zero-allocation hot paths across `L3Mux`, OpenConnect DTLS/CSTP framing, UDP datagram framing, and XHTTP `packet-up` dynamic ring reassembly; unified reclaimable `platform::ThreadLocalBytePool<Size, MaxCached>`; hot-path containers converged on open-addressing `containers::FlatHashMap` / `FlatIdMap`.
@@ -48,12 +63,10 @@ All notable changes to Nexus are documented in this file.
   - **Hysteria2 URI Parity**: Supports IPv6 port-hopping authorities (`[2001:db8::1]:443,5000-6000`), bracketed IPv6 default port `443`, and literal-plus-preserving percent-decoded userinfo.
   - ACME certificate automation with both `ES256` (P-256) and `ES384` (P-384) JWS/CSR rotation; Apple NetworkExtension `sleep()`/`wake()` and Android Doze wake recovery hooks.
 
-### Cross-Platform GUI Clients (V2 Sage-Neutral Daylight & Night Mist Dark)
-- **Unified V2 Design System** across **Desktop (Slint 1.19.1)**, **Web (Lit + `@elelcode/lit-router` Navigation API + Vite 8, C++26 `#embed`)**, **Apple (SwiftUI macOS/iOS)**, and **Android (Jetpack Compose)**:
-  - Border-first layered Sage-Neutral (`#F5F6F5 / #FFFFFF / #F0F2F1 / #4F6F69`) and Night Mist Dark (`#111413 / #181C1B / #202524 / #6E9C93`) surfaces with WCAG 2.1 AA contrast.
-  - Borderless scannable Connections table rows + 4-step vertical trace inspector (`Inbound → Protocol → Rule → Outbound`), high-density borderless structured Logs console with 2px left semantic accent bar & ring-buffer status footer, and 4-bar latency signal indicators on Outbound cards.
-  - Unified `/v1/ws` multiplexed WebSocket telemetry across Desktop, Android, and Apple (retaining Web Dashboard SSE fallback for WS-stripping reverse proxies).
-- **Workspace v2 & Node Editors**: Full URI / Clash YAML / sing-box JSON / Workspace v2 import, export, and structured GUI editing including Tailscale interactive auth, Snell v6, REALITY `ML-DSA-65` (including WS/HTTPUpgrade/gRPC transports), `VLESS Encryption` (including zero-TLS `security=none`), `FinalMask`, SSH `private-key-passphrase` (Keychain-vaulted on Apple) & `client-version`, policy group `probe-expected-status`, and split TCP/UDP `selected_udp` exit display across Web, Desktop, Apple, and Android.
+### Cross-Platform GUI Clients
+- Reworked Desktop Slint, Web Lit, Apple SwiftUI and Android Compose around a daily connection flow. Wide layouts keep connection control beside live traffic and session details, while narrow layouts preserve the same reading order in one column.
+- Kept advanced configuration, routing, DNS, logs and diagnostics in dedicated native screens. Web authorization and service reload are explicit toolbar actions, and disconnected telemetry is not shown as live data.
+- Shared Workspace v2 import, export and node editing remain available across clients, with platform-specific controls for Tailscale auth, WireGuard, REALITY, SSH and TUN endpoints.
 
 ### Verification, Quality Gates & Codebase Hygiene
 - **Cross-Platform CI (9/9 Green)**: Repo Audits, Web Dashboard, Android APK & Unit Tests, Windows x64 Clang-MSVC Core + Desktop Bridge, Apple Swift 6 strict concurrency + macOS arm64 Core, Linux static `musl` + `mimalloc` + `io_uring`/`epoll` (with `quic_active_migration.py`), Linux Desktop GUI + dual `.deb`/`.rpm`, Arch split packages (`nexus` + `nexus-desktop`), and `Linux Quality Gates` (custom `nexus-tidy` 8/8 AST plugin + full-workspace `libFuzzer` ASan/UBSan/LSan); shared `.github/actions/setup-mcpp` composite action across CI and Release workflows.

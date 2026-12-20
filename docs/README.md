@@ -35,8 +35,7 @@
 | [路由、DNS 与状态原则](design-principles/routing-dns-and-state.md) | 首命中与三态逻辑、多维 DNS 缓存键与乐观刷新、原子落盘与 FakeIP 段预留 |
 | [协议与出站策略组原则](design-principles/protocols-and-groups.md) | 协议线规边界、HTTP 连接池租约、EWMA/断路器/滞后选路状态机 |
 | [多平台集成与运维原则](design-principles/platform-and-operations.md) | Linux nftables/systemd、Android 免 Root VPN、macOS 验签、Windows 代理/防火墙与 OpenWrt |
-| [GUI 工程边界与硬性红线](design-principles/gui-design-system.md) | CLI/GUI 产品边界、KDL 无感与文案纪律、GPU/内存红线与四端能力基线 |
-| [跨平台 GUI 界面与空间设计蓝图](design-principles/gui-interface-blueprint.md) | `1+2` 一屏秩序、同心圆角与边框分层、三源融合架构、多主题 Token 与四端原生自适应蓝图 |
+| [各端连接、配置与诊断](design-principles/client-experience.md) | 日常连接、出口切换、异常恢复及各平台布局 |
 
 ---
 
@@ -66,6 +65,7 @@
 
 | 文档 | 内容 |
 | --- | --- |
+| [客户端连接、配置与诊断](design-principles/client-experience.md) | 四端日常连接流程、专业配置入口和异步状态反馈 |
 | [跨平台 OS 边界矩阵](platform/cross-platform-os-boundaries.md) | Linux / Android / Windows / Apple OS 原语、路径隔离边界与移植对照 |
 | [平台抽象与宿主集成](platform/abstraction.md) · [跨平台 TUN 防环回](platform/tun-routing-and-loopback.md) | 窄平台能力、句柄所有权与路由防环策略 |
 | [Linux 网络集成](platform/linux/networking.md) · [Linux 服务运维](operations/linux-service.md) · [内核性能基准记录](operations/benchmarks.md) · [发行打包与补全](../packaging/README.md) | nftables、策略路由、systemd 单元（仅独立 Core）、Nexus 自身实机基准基线、OpenWrt `procd` 与 Shell 补全 |

@@ -279,6 +279,8 @@ curl -sS -X PUT http://127.0.0.1:9090/v1/mode \
 - **响应（`200 OK`）**：`{"group": "proxy-auto", "selected": "hk-02", "result": "group=proxy-auto selected=hk-02 override=1\n"}`（`selector` 组不带 `override=1`）
 - 错误码：`400 invalid-group` / `invalid-body`、`404 unknown-group`、`409 Conflict`。
 
+手动切换 `url-test` 成员或恢复自动优选后，若新成员支持 UDP，新建的 TCP 和 UDP 连接都使用该成员。若新成员仅支持 TCP，内核优先选用探测成功且延迟最低的 UDP 成员。没有有效探测结果时，内核按组内顺序选择首个支持 UDP 的成员。可通过 `GET /v1/groups` 的 `selected_udp` 字段查看独立的 UDP 出口。
+
 ### `POST /v1/groups/{tag}/probe`
 
 异步触发指定自动策略组（`url-test` / `fallback` / `load-balance`）的全成员健康探活。

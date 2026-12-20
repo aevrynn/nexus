@@ -33,6 +33,17 @@ Linux 边界通过 `setsockopt`/`getsockopt` 执行绑定选项。设置或 bind
 - **配置与组件单测**：覆盖全部 5 类出站（`direct`、SS-2022、VLESS、Trojan、AnyTLS）的默认/显式 `false`/`0`、非法类型/地址/范围/重复及 detour 参数归属；`tests/config_dial.cpp`、`tests/tcp_socket_options.cpp`、`tests/udp_socket.cpp` 及 `tests/tun_inbound_e2e.py` 覆盖双族 IPv4/IPv6 接口绑定、源地址、`SO_MARK`/`SO_REUSEADDR`/`IP_BIND_ADDRESS_NO_PORT` 与 `udp-fragment` PMTU discovery 开关。
 - **轻量运行开销**：`UdpDialSockets` 保持 96B 固定内联布局，无新增堆分配 owner、转发协程或逐包选项 syscall，空绑定策略零额外 socket option 调用。
 
+`socket-binding-tcp` 默认使用合成网络快照验证接口规划、出口重置、IPv6 链路本地作用域和源地址前缀，无需操作主机网络。
+
+```sh
+mcpp --offline --locked run --target x86_64-linux-gnu \
+  -p nexus-fixtures --features profile-linux,test-bins socket-binding-tcp
+```
+
+设置 `NEXUS_SOCKET_BINDING_LIVE=1` 可额外验证真实接口、源地址、双栈 socket 和回环连接。Linux 上会检查 epoll，构建支持 io_uring 时也会检查该后端。
+
+`SO_MARK` 在独立的 socket 上验证。只有在 socket 已打开且设置标记返回 `EPERM` 或 `EACCES` 时，测试才会打印 `SKIP SO_MARK` 并继续其他检查。标记回读不匹配或其他错误仍会使测试失败。生产拨号遇到权限错误时仍返回系统错误。
+
 ## 物理承载矩阵
 
 | KDL 字段 | 物理 TCP | 直连 UDP | 物理 QUIC UDP | WireGuard 外层 UDP |
@@ -44,3 +55,7 @@ Linux 边界通过 `setsockopt`/`getsockopt` 执行绑定选项。设置或 bind
 | `netns`、`protect-path` | 创建及连接前 | 创建及绑定前 | 创建及握手前 | 具名出站外层创建及绑定前 |
 
 `net.udp_connect` 统一 Hysteria 2、TUIC 和 MASQUE 打开与绑定物理 UDP 的路径，已有 detour 保持由底层承载准备 socket。普通 TCP 的准备沿用 `net.tcp_connect`。
+
+## 按源地址前缀选择
+
+`inet4-bind-address "192.168.1.0/24"` 和 `inet6-bind-address "2001:db8::/64"` 在每次建立物理套接字时查询网络快照。先满足显式网卡约束，再优先选默认出口，最后按接口索引和地址排序。没有匹配时返回 `address_not_available`。前缀匹配不能跨网络命名空间。IPv4 的 `/32` 和 IPv6 的 `/128` 等同于指定单个地址。

@@ -7,14 +7,13 @@
 
 ---
 
-## 一、现保留本地补丁（4 份）
+## 一、现保留本地补丁（3 份）
 
-除下列 4 份精确补丁外，其余全部第三方依赖（含 `capy 0.2.24`、`glaze-kdl`、`nghttp2`、`nghttp3`、`liburing` 等）均**零本地补丁**直用：
+除下列 3 份精确补丁外，其余全部第三方依赖（含 `capy 0.2.25`、`corosio 0.3.26`、`glaze-kdl`、`nghttp2`、`nghttp3`、`liburing` 等）均**零本地补丁**直用：
 
 | 补丁文件 | 目标依赖与版本 | 修改边界 | 移除条件 |
 | --- | --- | --- | --- |
-| [corosio/mcpp-exact.patch](../../3rdparty/patches/corosio/mcpp-exact.patch) | `cppalliance/corosio` `0.3.25` | 将 `io_uring` 4 类 socket 的单槽 `wait_op_` 拆分为 `wait_rd_` / `wait_wr_` / `wait_er_`，防止 kTLS 等场景并发 `wait(read)` 与 `wait(write)` 互覆死锁。 | 上游 `uring_types.hpp` 原生拆分 `wait_op_` 为读写错三槽并通过 `io_uring` / `epoll` 双后端回归。 |
-| [boringssl/mcpp-exact.patch](../../3rdparty/patches/boringssl/mcpp-exact.patch) | `BoringSSL libcrypto` `0.1.11` | 在 `crypto/x509/x_pubkey.cc`（`x509_pubkey_changed`）清理不支持的 SPKI 算法错误时保留 `ERR_R_MALLOC_FAILURE`，使调用方可区分本地 OOM 与不支持算法。 | 上游在 `x509_pubkey_changed` 中不再清空分配失败错误码。 |
+| [boringssl/mcpp-exact.patch](../../3rdparty/patches/boringssl/mcpp-exact.patch) | `BoringSSL libcrypto` `0.1.12` | 在 `crypto/x509/x_pubkey.cc`（`x509_pubkey_changed`）清理不支持的 SPKI 算法错误时保留 `ERR_R_MALLOC_FAILURE`，使调用方可区分本地 OOM 与不支持算法。 | 上游在 `x509_pubkey_changed` 中不再清空分配失败错误码。 |
 | [proxy/mcpp-exact.patch](../../3rdparty/patches/proxy/mcpp-exact.patch) | `ngcpp/proxy` `4.1.0` | 仅在 `defined(__clang__) && defined(_MSC_VER)` 下生效：① 对 `reflection_meta` / `inplace_ptr` / `alloc_aware` 的空非 `final` 基类改用 `__declspec(empty_bases)` EBO，规避 `llvm#143245`；② 关闭 `PRO4D_DEBUG` 避免 `&accessor::fn` 跨模块触发 `llvm#167638`。 | Windows Clang 工具链包含 `llvm#143245` 与 `llvm#167638` 两项修复（或上游 `proxy` 原生内置对应兼容）。 |
 | [ngtcp2/mcpp-exact.patch](../../3rdparty/patches/ngtcp2/mcpp-exact.patch) | `ngtcp2` `1.26.0` | 项目专属扩展：① 在 `ngtcp2_conn` 内置 Hysteria 2 Brutal 拥塞控制钩子与运行时切换 `nexus_ngtcp2_set_brutal`；② 暴露 `nexus_ngtcp2_restart_pmtud`，支持 `EMSGSIZE` 后重置路径确认 MTU 并重启 PMTUD。 | 长期自持扩展（非上游缺陷）；每次升级 `ngtcp2` 时同步 rebase 并跑通 QUIC / Hy2 回归。 |
 
@@ -38,6 +37,7 @@
 | 上游仓库与追踪单 | 解决版本 / 提交 | 清理结果 |
 | --- | --- | --- |
 | `cppalliance/capy`：[#562](https://github.com/cppalliance/capy/issues/562) / [#563](https://github.com/cppalliance/capy/pull/563) | `capy 0.2.24`（`a93423ac` 缓冲 CPO 具名化 + `e65fb9b7` `ConstBufferSequence` 约束顺序） | 删除全部 `3rdparty/patches/capy/`，实现 **Capy 零本地补丁**。 |
+| `cppalliance/corosio` 的 `io_uring` 并发等待 | `corosio 0.3.26`（[1c39df617a](https://github.com/cppalliance/corosio/commit/1c39df617a)） | 上游 `uring_wait_slots` 为 TCP、UDP、本地流和本地数据报套接字分开管理读、写、错误等待。移除最后一份 Corosio 补丁，双后端回归见 [tests/io.cpp](../../tests/io.cpp)。 |
 | `cppalliance/corosio`：[#487](https://github.com/cppalliance/corosio/issues/487) / [#488](https://github.com/cppalliance/corosio/pull/488) | `corosio 0.3.25`（`9ca7f4e0` 原生 `thread_local` 替换 `thread_local_ptr`） | 从 `corosio/mcpp-exact.patch` 删除 `thread_local_ptr` 补丁段。 |
 | `cppalliance/corosio`：#455 | `corosio 0.3.24+`（`91f68f0c2a` 0 字节 UDP 发送修复） | 从 `corosio/mcpp-exact.patch` 删除 0 字节 UDP 发送补丁段。 |
 | `mcpp-community/mcpp`：[#527](https://github.com/mcpp-community/mcpp/issues/527)、[#1063](https://github.com/mcpp-community/mcpp/issues/1063) | `mcpp 2026.12.13.2` | 解决 `build.mcpp` 宿主模式与 `mcpp.lock` 补丁路径归一化（仓库零本机绝对路径）。 |

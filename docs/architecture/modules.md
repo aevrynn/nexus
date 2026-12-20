@@ -34,7 +34,7 @@
 通过 `mcpp` 源码级模块组合（C++26 命名模块 + 全程序 LTO / PGO 内联），上述解耦带来**零运行时性能损耗**（零虚派发、零额外 ABI 边界、零堆分配增加），同时形成 4 组可直接对外复用的纯基础/网络框架子包：
 
 - **`src/base/*`**（`containers` / `functional` / `utility` / `encoding` / `crypto` / `platform`）：纯 `import std;` 现代 C++26 叶子基础库。
-- **`src/net/core/`**（`net-core`）：独立异步网络框架（可脱离代理业务单独构建，例如 `mcpp build -p net-core --features tls,http2,quic-tls,http3-client,finalmask,quic-sniff,websocket,grpc-tls,h2mux`），并通过 `mcpp 2026.12.13.2+` 的 `[defines.<MACRO>]` 暴露 `NEXUS_SNIFF_INLINE_BYTES`、`NEXUS_STREAM_RELAY_LARGE_BYTES`、`NEXUS_STREAM_RELAY_POOL_CAP` 等带范围校验的编译期调优参数（`scope = "private"`，零宏泄漏；`mcpp why defines` 可查溯源）。
+- **`src/net/core/`**（`net-core`）：独立异步网络框架（可脱离代理业务单独构建，例如 `mcpp build -p net-core --features tls,http2,quic-tls,http3-client,finalmask,quic-sniff,websocket,grpc-tls,h2mux`），并通过 `mcpp` 的 `[defines.<MACRO>]` 暴露 `NEXUS_SNIFF_INLINE_BYTES`、`NEXUS_STREAM_RELAY_LARGE_BYTES`、`NEXUS_STREAM_RELAY_POOL_CAP` 等带范围校验的编译期调优参数（`scope = "private"`，零宏泄漏；`mcpp why defines` 可查溯源）。
 - **`src/net/tun/`**（`tun`）与 **`src/net/dns/`**（`dns`）：100% 零代理依赖的跨平台用户态包栈与全功能异步 DNS 引擎（含 `https3-query` 与泛型 `fakeip`，由 `tests/net-core-consumer/` 与 `tests/mcpp_sidecar_isolation.py` 持续门禁校验）。
 - **`src/net/rules/`**（`policy`）：可独立复用的高性能规则编译与 `NXMM` mmap 匹配引擎（例如 `mcpp build -p policy --features srs`）。
 

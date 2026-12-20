@@ -40,8 +40,8 @@ outbounds {
 | `netns` | POSIX 绝对路径（`< 4096` B） | 物理直连套接字 | 与 `auto-detect-interface` 及 `direct { network }` 互斥。 |
 | `protect-path` | POSIX 绝对路径（`< 108` B） | 物理直连套接字 | Android 免 Root `VpnService.protect()` UDS 保护套接字路径。 |
 | `bind-interface` | 合法网卡名（`1..15` B） | 物理直连套接字 | 与 `direct { network }` 互斥。 |
-| `inet4-bind-address` | 数值 IPv4（无端口） | 物理直连套接字 | 与 `direct { network }` 互斥。 |
-| `inet6-bind-address` | 数值 IPv6（无 zone、非 IPv4 映射） | 物理直连套接字 | 与 `direct { network }` 互斥。 |
+| `inet4-bind-address` | IPv4 地址或 CIDR（无端口） | 物理直连套接字 | 与 `direct { network }` 互斥。 |
+| `inet6-bind-address` | IPv6 地址或 CIDR（无 zone、非 IPv4 映射） | 物理直连套接字 | 与 `direct { network }` 互斥。 |
 | `udp-bind-port` | `0..65535` | 物理直连套接字 | 指定本地 UDP 绑定端口。 |
 | `routing-mark` | `0..4294967295` | 物理直连套接字 | Linux `SO_MARK`。 |
 | `reuse-addr` | `#bool` | 物理直连套接字 | — |
@@ -273,8 +273,15 @@ anytls "sg-anytls" {
 - **可选**：`private-key-passphrase-file`、`client-version`（须以 `"SSH-2.0-"` 开头，`<= 128` B）、`cipher`（`"chacha20-poly1305@openssh.com"`\|`"aes256-gcm@openssh.com"`\|`"aes128-gcm@openssh.com"`，默认自动协商）、`keepalive-interval-ms`（`0..3600000`，默认 `30000`，`0` 关闭）、`max-sessions`（`uint64`，默认 `0` 不限）、`tcp-fast-open`。
 
 ### 4.12 `naive` 出站（NaiveProxy H2 / H3）
+
+Naive 的 H2 和 H3 出站可同时设置 `stream-receive-window` 和 `connection-receive-window`，单位为字节，范围为 65536 到 67108864。流窗口不能超过连接窗口，H3 的 `native-bytes` 还需在连接窗口之外预留 65536 字节。省略两项时沿用协议默认值。
+
+Naive 和支持复用连接的 HTTP CONNECT 可用 `connection-rotation-interval "30m"` 指定连接寿命。默认关闭。到期的连接停止接收新请求，已有请求完成后释放。HTTP/1.1 不支持该选项。
+
 - **必填**：`server`、`authentication username="<u>" password-file="<abs>"`（**行内属性写法**，`username` 禁 `:`）、`tls`（§2.1）。
 - **可选**：`protocol`（`"h2"`\|`"https"`\|`"h3"`\|`"quic"`，默认 `"h2"`；**不支持 `"both"`**）、`padding`（`#bool`，默认 `#true`）、可重复 `extra-header "<lower-name>" "<val>"`（总预算 `<= 16384` B，禁保留头）、`max-sessions`（默认 `0` 不限）、`handshake-timeout-ms`（默认 `10000`）、`idle-timeout-ms`（默认 `60000`）、`native-bytes`（默认 `8388608`）、`tcp-fast-open`（`h3` 下禁 `#true`）。`h3` 同样禁 `tls12`、`tls-fragment` 与 TCP 拨号选项。
+
+导入 Mihomo YAML 时，Naive 的 `protocol: https`（默认）映射为 `h2`，`protocol: quic` 映射为 `h3`，均仅代理 TCP 目标。显式 `protocol` 优先于旧订阅的 `network: quic`。遇到不支持的协议值会跳过该节点并记录警告。`sni` 用作 TLS 服务器名称，拨号地址仍取 `server`。
 
 ### 4.13 `socks5` 与 `http-connect` 出站
 - **共有**：必填 `server`；可选行内 `authentication username="<u>" password-file="<abs>"`（`http-connect` 禁 `:`）、`udp`（默认 `#false`：`socks5` 启用时禁非 `direct` detour；`http-connect` 启用时要求 `http-version "h3"`）、`tcp-fast-open`（`h3` 下禁 `#true`）。

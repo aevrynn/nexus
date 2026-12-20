@@ -162,7 +162,7 @@ nexus rule explain <config.kdl> <inbound> <tcp|udp|icmp> <host[:port]> [options.
 | `network-type=<type>` / `network-is-expensive=<bool>` / `network-is-constrained=<bool>` / `wifi-ssid=<ssid>` / `wifi-bssid=<mac>` | 模拟宿主网络类型、计费/受限标记与 Wi-Fi SSID/BSSID 元数据。 |
 | `dscp=<0..63>` | 模拟 IP DSCP 标记。 |
 | `source-mac=<xx:xx:xx:xx:xx:xx>` / `gateway-mac=<...>` | 模拟源 MAC 或默认网关 MAC。 |
-| `protocol=<tls\|http\|quic\|bittorrent\|...>` / `sniffed-domain=<host\|->` / `client=<name>` / `tls-ech=<bool>` | 模拟协议嗅探结果、嗅探域名、客户端类型与 TLS ECH 标记。 |
+| `protocol=<tls\|http\|quic\|bittorrent\|wireguard\|tailscale-disco\|...>` / `sniffed-domain=<host\|->` / `client=<name>` / `tls-ech=<bool>` | 模拟协议嗅探结果、嗅探域名、客户端类型与 TLS ECH 标记。 |
 | `fakeip-domain=<host>` / `reverse-domain=<host>` | 模拟 FakeIP 权威反查域名或被动 DNS 反查域名。 |
 | `route-mode=<rule\|global\|direct>` | 覆盖当前推演使用的路由模式。 |
 
