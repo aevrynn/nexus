@@ -70,7 +70,7 @@ test('logs page uses capsule severity pills (ERR/WRN/INF/DBG/TRC), borderless co
   assert.equal(formatLevelPill('debug'), 'DBG');
   assert.equal(formatLevelPill('trace'), 'TRC');
 
-  const logsSrc = readWebSrc('pages/logs-page.ts');
+  const logsSrc = readWebSrc('pages/logs-page.ts') + readWebSrc('pages/log-styles.ts');
   assert.equal(logsSrc.includes('bento-bar'), true);
   assert.equal(logsSrc.includes('bento-panel'), true);
   assert.equal(logsSrc.includes('border-bottom: 1px solid var(--hairline)'), true);
@@ -183,7 +183,7 @@ test('GUI polish fixes keep h1 scale, warn button, mobile nav indicator, node fu
   const overviewCardsSrc = readWebSrc('pages/overview-cards.ts');
   const heroMetaBlock = overviewCardsSrc.slice(
     overviewCardsSrc.indexOf('<div class="hero-meta-col">'),
-    overviewCardsSrc.indexOf('<div class="mode-section">'),
+    overviewCardsSrc.indexOf('</section>', overviewCardsSrc.indexOf('<div class="hero-meta-col">')),
   );
   assert.equal(heroMetaBlock.includes("overview.mode"), false);
   assert.equal(overviewCardsSrc.includes('kv-chevron'), true);

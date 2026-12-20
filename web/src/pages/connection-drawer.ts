@@ -21,6 +21,11 @@ export function connectionOutboundTone(outbound: string): 'ok' | 'err' | 'accent
 }
 
 export const connectionDrawerStyles = css`
+  .protocol-row { gap: 5px; }
+  .protocol-row .chip { padding-inline: 9px; }
+  .protocol-filter { flex: 1; min-width: 90px; max-width: 180px; margin-inline-start: auto; }
+  button.disconnect { color: var(--error); border-color: var(--hairline); background: var(--card); }
+  button.disconnect:hover:not(:disabled) { background: var(--error-soft); border-color: var(--error); }
   .drawer-scrim {
     position: fixed; inset: 0; z-index: 90; background: var(--scrim);
     display: flex; justify-content: flex-end; align-items: stretch;
@@ -75,6 +80,7 @@ export const connectionDrawerStyles = css`
   .conn-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
   .conn-top { display: flex; align-items: center; gap: 7px; min-width: 0; }
   .conn-target { font-size: 13px; font-weight: 650; color: var(--text); min-width: 0; }
+  .conn-top .badge { max-width: 38%; overflow: hidden; text-overflow: ellipsis; }
   .conn-row.selected .conn-target { color: var(--primary-text); font-weight: 700; }
   .conn-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11px; color: var(--text-muted); }
   .proto-pill { background: var(--tone); color: var(--text-secondary); }
@@ -94,6 +100,10 @@ export const connectionDrawerStyles = css`
       border-radius: 12px 12px 0 0; padding-bottom: max(20px, env(safe-area-inset-bottom));
     }
     .conn-row { flex-direction: column; align-items: stretch; gap: 10px; }
+    .conn-top { flex-wrap: wrap; }
+    .conn-top .conn-target { width: 100%; }
+    .conn-top .badge { max-width: 100%; overflow-wrap: anywhere; }
+    .conn-rates { flex-wrap: wrap; gap: 4px 8px; }
     .conn-side { justify-content: space-between; }
     .conn-traffic { align-items: flex-start; flex: 1; min-width: 0; }
   }
@@ -148,6 +158,7 @@ export function renderConnectionRow(p: {
   conn: ConnectionItem;
   maxBytes: number;
   selected: boolean;
+  closing: boolean;
   onInspect: (id: string) => void;
   onClose: (id: string, ev: Event) => void;
 }) {
@@ -199,14 +210,12 @@ export function renderConnectionRow(p: {
             <span style="width:${upPct}%;background:var(--upload)"></span>
           </div>
         </div>
-        <button
-          type="button"
-          class="danger sm"
-          ?disabled=${!c.can_close}
-          @click=${(e: Event) => p.onClose(c.id, e)}
-        >
-          ${t('connections.closeOne')}
-        </button>
+        ${c.can_close ? html`
+          <button type="button" class="disconnect sm" ?disabled=${p.closing}
+            aria-label="${t('connections.closeOne')} · ${target}"
+            @click=${(e: Event) => p.onClose(c.id, e)}>
+            ${t('connections.closeOne')}
+          </button>` : ''}
       </div>
     </div>
   `;
@@ -214,7 +223,7 @@ export function renderConnectionRow(p: {
 
 export function renderConnectionDrawer(
   d: ConnectionItem | null,
-  handlers: { onCloseConn: (id: string, ev: Event) => void; onDismiss: () => void },
+  handlers: { closing: boolean; onCloseConn: (id: string, ev: Event) => void; onDismiss: () => void },
 ) {
   if (!d) return html``;
   const host = normalizeHostQuery(d.target ?? '');
@@ -224,7 +233,7 @@ export function renderConnectionDrawer(
 
   return html`
     <div class="drawer-scrim" @click=${(e: Event) => e.target === e.currentTarget && handlers.onDismiss()}>
-    <section class="drawer-card" role="dialog" aria-modal="true" aria-label=${t('connections.detail')}>
+    <section class="drawer-card" tabindex="-1" role="dialog" aria-modal="true" aria-label=${t('connections.detail')}>
       <div class="row between">
         <div class="row" style="min-width:0">
           <strong style="font-size:15.5px">${t('connections.detail')}</strong>
@@ -245,7 +254,7 @@ export function renderConnectionDrawer(
               </button>`
             : ''}
           ${d.can_close
-            ? html`<button type="button" class="danger sm" @click=${(e: Event) => handlers.onCloseConn(d.id, e)}>
+            ? html`<button type="button" class="danger sm" ?disabled=${handlers.closing} @click=${(e: Event) => handlers.onCloseConn(d.id, e)}>
                 ${t('connections.closeOne')}
               </button>`
             : ''}

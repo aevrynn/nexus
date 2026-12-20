@@ -6,7 +6,6 @@ import type {
   ConnectionsResponse,
   DiagnosticsResponse,
   DnsQueryResponse,
-  EndpointStatusItem,
   EventsResponse,
   FakeIpFlushResponse,
   GroupsResponse,
@@ -164,7 +163,8 @@ async function requestRaw(
     headers.set('Content-Type', 'application/json');
   }
   const resp = await fetch(path, { ...init, headers, cache: 'no-store' });
-  if (resp.status === 401 && !opts?.suppressUnauthorized) notifyUnauthorized();
+  init.signal?.throwIfAborted();
+  if (resp.status === 401 && !opts?.suppressUnauthorized && token === getBearerToken()) notifyUnauthorized();
   return resp;
 }
 
@@ -188,14 +188,15 @@ function parseApiError(resp: Response, text: string): ApiError {
 async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
   const resp = await requestRaw(path, init);
   const text = await resp.text();
+  init.signal?.throwIfAborted();
   if (!resp.ok) throw parseApiError(resp, text);
   return text ? (JSON.parse(text) as T) : ({} as T);
 }
 
-async function requestHealth(tokenOverride?: string): Promise<HealthResponse> {
+async function requestHealth(tokenOverride?: string, signal?: AbortSignal): Promise<HealthResponse> {
   const resp = await requestRaw(
     '/v1/health',
-    {},
+    { signal },
     tokenOverride !== undefined ? { token: tokenOverride, suppressUnauthorized: true } : undefined,
   );
   const text = await resp.text();
@@ -238,8 +239,8 @@ async function requestReload(): Promise<ReloadResponse> {
 }
 
 export const nexusApi = {
-  health: (tokenOverride?: string) => requestHealth(tokenOverride),
-  status: () => requestJson<StatusResponse>('/v1/status'),
+  health: requestHealth,
+  status: (signal?: AbortSignal) => requestJson<StatusResponse>('/v1/status', { signal }),
   operation: (id: number | string) =>
     requestJson<OperationResponse>(`/v1/operations/${encodeURIComponent(String(id))}`),
   mode: () => requestJson<ModeResponse>('/v1/mode'),
@@ -248,24 +249,25 @@ export const nexusApi = {
       method: 'PUT',
       body: JSON.stringify(outbound ? { mode, outbound } : { mode }),
     }),
-  groups: () => requestJson<GroupsResponse>('/v1/groups'),
-  endpoints: () => requestJson<{ endpoints: EndpointStatusItem[] }>('/v1/endpoints'),
-  selectGroup: (tag: string, member: string) =>
+  groups: (signal?: AbortSignal) => requestJson<GroupsResponse>('/v1/groups', { signal }),
+  selectGroup: (tag: string, member: string, signal?: AbortSignal) =>
     requestJson<{ group: string; selected: string; result: string }>(
       `/v1/groups/${encodeURIComponent(tag)}`,
-      { method: 'PUT', body: JSON.stringify({ member }) },
+      { method: 'PUT', body: JSON.stringify({ member }), signal },
     ),
-  probeGroup: (tag: string) =>
+  probeGroup: (tag: string, signal?: AbortSignal) =>
     requestJson<{ group: string; probe: string }>(`/v1/groups/${encodeURIComponent(tag)}/probe`, {
+      signal,
       method: 'POST',
       body: '{}',
     }),
-  probeOutbound: (tag: string, opts: OutboundProbeRequest = {}) =>
+  probeOutbound: (tag: string, opts: OutboundProbeRequest = {}, signal?: AbortSignal) =>
     requestJson<OutboundProbeResult>(`/v1/outbounds/${encodeURIComponent(tag)}/probe`, {
+      signal,
       method: 'POST',
       body: JSON.stringify(opts),
     }),
-  rules: () => requestJson<RulesResponse>('/v1/rules'),
+  rules: (signal?: AbortSignal) => requestJson<RulesResponse>('/v1/rules', { signal }),
   dnsQuery: (params: { name: string; type?: string; server?: string }, signal?: AbortSignal) =>
     requestJson<DnsQueryResponse>(buildDnsQueryUrl(params), signal ? { signal } : {}),
   flushFakeIp: () =>
@@ -275,35 +277,37 @@ export const nexusApi = {
       method: 'POST',
       body: JSON.stringify({ target }),
     }),
-  connections: () => requestJson<ConnectionsResponse>('/v1/connections'),
-  connectionDetail: (id: string) =>
-    requestJson<ConnectionItem>(`/v1/connections/${encodeURIComponent(id)}`),
-  closeConnection: (id: string) =>
+  connections: (signal?: AbortSignal) => requestJson<ConnectionsResponse>('/v1/connections', { signal }),
+  connectionDetail: (id: string, signal?: AbortSignal) =>
+    requestJson<ConnectionItem>(`/v1/connections/${encodeURIComponent(id)}`, { signal }),
+  closeConnection: (id: string, signal?: AbortSignal) =>
     requestJson<{ id: string; closed: boolean }>(`/v1/connections/${encodeURIComponent(id)}`, {
+      signal,
       method: 'DELETE',
     }),
-  closeAllConnections: () =>
-    requestJson<{ closed: number }>('/v1/connections', { method: 'DELETE' }),
-  logs: (params: { level?: string; domain?: string; search?: string; since?: number; limit?: number }) =>
-    requestJson<LogsResponse>(buildLogsQuery(params, false)),
-  setLogLevel: (level: string, domain = 'global') =>
+  closeAllConnections: (signal?: AbortSignal) =>
+    requestJson<{ closed: number }>('/v1/connections', { method: 'DELETE', signal }),
+  logs: (params: { level?: string; domain?: string; search?: string; since?: number; limit?: number }, signal?: AbortSignal) =>
+    requestJson<LogsResponse>(buildLogsQuery(params, false), { signal }),
+  setLogLevel: (level: string, domain = 'global', signal?: AbortSignal) =>
     requestJson<{ domain: string; level: string }>('/v1/log-level', {
       method: 'POST',
+      signal,
       body: JSON.stringify({ domain, level }),
     }),
-  diagnostics: () => requestJson<DiagnosticsResponse>('/v1/diagnostics'),
-  events: (cursor = 0) => requestJson<EventsResponse>(`/v1/events?cursor=${Math.max(0, cursor)}`),
+  diagnostics: (signal?: AbortSignal) => requestJson<DiagnosticsResponse>('/v1/diagnostics', { signal }),
+  events: (cursor = 0, signal?: AbortSignal) => requestJson<EventsResponse>(`/v1/events?cursor=${Math.max(0, cursor)}`, { signal }),
   reload: () => requestReload(),
-  networkChange: () =>
-    requestJson<NetworkChangeResponse>('/v1/network-change', { method: 'POST', body: '{}' }),
-  metricsText: async (): Promise<string> => {
-    const resp = await requestRaw('/metrics');
+  networkChange: (signal?: AbortSignal) =>
+    requestJson<NetworkChangeResponse>('/v1/network-change', { signal, method: 'POST', body: '{}' }),
+  metricsText: async (signal?: AbortSignal): Promise<string> => {
+    const resp = await requestRaw('/metrics', { signal });
     const text = await resp.text();
     if (!resp.ok) throw new ApiError(text.trim() || `HTTP ${resp.status}`, resp.status);
     return text;
   },
-  ssmapiUsers: () => requestJson<{ users: SsmapiUserItem[] }>('/ssmapi/users'),
-  ssmapiStats: () => requestJson<SsmapiStatsResponse>('/ssmapi/stats'),
+  ssmapiUsers: (signal?: AbortSignal) => requestJson<{ users: SsmapiUserItem[] }>('/ssmapi/users', { signal }),
+  ssmapiStats: (signal?: AbortSignal) => requestJson<SsmapiStatsResponse>('/ssmapi/stats', { signal }),
 };
 
 export function createStatusStream(
@@ -327,7 +331,10 @@ export function createStatusStream(
     onState,
     onError,
     onUnauthorized: notifyUnauthorized,
-    pollFallback: async () => onData(await nexusApi.status()),
+    pollFallback: async (signal) => {
+      const status = await nexusApi.status(signal);
+      if (!signal.aborted) onData(status);
+    },
     pollIntervalMs: Math.max(2000, intervalMs),
   });
 }
@@ -354,9 +361,9 @@ export function createConnectionsStream(
     onState,
     onError,
     onUnauthorized: notifyUnauthorized,
-    pollFallback: async () => {
-      const resp = await nexusApi.connections();
-      onData(resp.connections ?? []);
+    pollFallback: async (signal) => {
+      const resp = await nexusApi.connections(signal);
+      if (!signal.aborted) onData(resp.connections ?? []);
     },
     pollIntervalMs: Math.max(2500, intervalMs),
   });
@@ -384,9 +391,9 @@ export function createLogsStream(
     onState,
     onError,
     onUnauthorized: notifyUnauthorized,
-    pollFallback: async () => {
-      const f = getFilters();
-      onPollBatch(await nexusApi.logs({ ...f, limit: 250 }));
+    pollFallback: async (signal) => {
+      const batch = await nexusApi.logs({ ...getFilters(), limit: 250 }, signal);
+      if (!signal.aborted) onPollBatch(batch);
     },
     pollIntervalMs: 2000,
   });

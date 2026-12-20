@@ -144,6 +144,18 @@ export class NexusApp extends LitElement {
     document.title = `${t(cur.labelKey)} · Nexus`;
   }
 
+  protected updated(changed: Map<string, unknown>): void {
+    if (!changed.has('routePath')) return;
+    const nav = this.shadowRoot?.querySelector('nav');
+    const link = nav?.querySelector<HTMLElement>('a.active');
+    if (!nav || !link || nav.scrollWidth <= nav.clientWidth) return;
+    const bounds = nav.getBoundingClientRect();
+    const active = link.getBoundingClientRect();
+    if (active.left < bounds.left || active.right > bounds.right) {
+      nav.scrollLeft += active.left - bounds.left - (bounds.width - active.width) / 2;
+    }
+  }
+
   private handleRouteChange = (ev: CustomEvent<RouterChangeDetail>): void => {
     this.routePath = normalizeRoutePath(ev.detail.pathname);
     this.syncTitle();
@@ -226,8 +238,8 @@ export class NexusApp extends LitElement {
   };
 
   render() {
-    const st = appStore.streamState;
-    const connected = st === 'live' || st === 'polling';
+    const st = appStore.displayStreamState;
+    const connected = appStore.connected;
     const badgeCls = connected ? 'ok' : st === 'connecting' ? 'warn' : 'err';
     const streamLabel = t(`stream.${st}`);
     const locale = getLocale();
@@ -335,7 +347,7 @@ export class NexusApp extends LitElement {
           </nav>
 
           <div class="sidebar-foot">
-            ${this.routePath !== '/' && this.routePath !== '/connections'
+            ${appStore.connected && this.routePath !== '/' && this.routePath !== '/connections'
               ? html`
                   <div class="mini-rates mono">
                     <span class="mini-rate-row" style="color:var(--nx-down)">

@@ -1,3 +1,4 @@
+import { DashboardEvents } from './dashboard-events.ts';
 import {
   createStatusStream,
   formatErrorMessage,
@@ -17,6 +18,7 @@ import {
 import type {
   ConnectionItem,
   EndpointStatusItem,
+  GroupsResponse,
   HealthResponse,
   LogEntry,
   ModeResponse,
@@ -27,6 +29,7 @@ import type {
   RateSample,
   ReloadResponse,
   ResolvedTheme,
+  RouteMode,
   RuleItem,
   RuntimeComponents,
   StatusResponse,
@@ -40,19 +43,12 @@ export type { ReloadOutcome } from './runtime-state.ts';
 const MAX_HISTORY = 45;
 const MAX_ONSETS = 12;
 
-type StoreEvent =
-  | 'change'
-  | 'refresh'
-  | 'auth-required'
-  | 'transport-change'
-  | 'navigate'
-  | 'open-palette'
-  | 'open-auth'
-  | 'toast';
-
-export class AppStore extends EventTarget {
+export class AppStore extends DashboardEvents {
   status: StatusResponse | null = null;
   mode: ModeResponse | null = null;
+  pendingMode: RouteMode | null = null;
+  private modeRevision = 0;
+  private refreshRevision = 0;
   streamState: StreamState = 'connecting';
   streamTransport: 'ws' | 'sse' = 'ws';
   streamError = '';
@@ -68,10 +64,8 @@ export class AppStore extends EventTarget {
   latestGroups: OutboundGroup[] = [];
   latestEndpoints: EndpointStatusItem[] = [];
   latestRules: RuleItem[] = [];
-  pendingDnsDomain = '';
-  pendingRuleFilter = '';
 
-  private readonly runtimeHealth = new RuntimeHealthTracker();
+  private runtimeHealth = new RuntimeHealthTracker();
   private wsClient: ControlWsClient | null = null;
   private sseFallback: ManagedStream<StatusResponse> | null = null;
   private channelRefs: Record<'connections' | 'logs', number> = { connections: 0, logs: 0 };
@@ -90,6 +84,17 @@ export class AppStore extends EventTarget {
     super();
     this.themePref = loadThemePreference();
     this.resolvedTheme = resolveSystemTheme(this.themePref);
+  }
+
+  get displayStreamState(): StreamState {
+    if (this.authRequired) return 'unauthorized';
+    if (!this.status && (this.streamState === 'live' || this.streamState === 'polling')) return 'connecting';
+    return this.streamState;
+  }
+
+  get connected(): boolean {
+    const state = this.displayStreamState;
+    return state === 'live' || state === 'polling';
   }
 
   get components(): RuntimeComponents | null { return this.runtimeHealth.components; }
@@ -116,7 +121,7 @@ export class AppStore extends EventTarget {
     this.unsubAuth.push(
       onAuthEvent('unauthorized', () => {
         this.authRequired = true;
-        this.connectedSince = 0;
+        this.invalidateSession();
         this.streamState = 'unauthorized';
         this.wsClient?.stop();
         this.sseFallback?.stop();
@@ -125,6 +130,8 @@ export class AppStore extends EventTarget {
         this.emit('auth-required');
       }),
       onAuthEvent('token-changed', () => {
+        this.invalidateSession();
+        this.streamState = 'connecting';
         this.authRequired = false;
         this.streamTransport = 'ws';
         this.streamError = '';
@@ -154,7 +161,7 @@ export class AppStore extends EventTarget {
         this.dispatchEvent(new CustomEvent('ws-log', { detail: entry }));
       },
       onState: (st) => {
-        if (st === 'live' || st === 'unauthorized') {
+        if (st === 'live' || st === 'unauthorized' || (st === 'connecting' && this.streamTransport === 'ws')) {
           this.streamState = st;
           if (st === 'live') {
             this.streamTransport = 'ws';
@@ -183,6 +190,7 @@ export class AppStore extends EventTarget {
   stop(): void {
     if (!this.started) return;
     this.started = false;
+    this.invalidateSession();
     this.hiddenPaused = false;
     this.wsClient?.stop();
     this.wsClient = null;
@@ -224,14 +232,7 @@ export class AppStore extends EventTarget {
     return () => this.removeEventListener('ws-connections', handler);
   }
 
-  onWsLog(cb: (entry: LogEntry) => void): () => void {
-    const handler = (ev: Event) => cb((ev as CustomEvent<LogEntry>).detail);
-    this.addEventListener('ws-log', handler);
-    return () => this.removeEventListener('ws-log', handler);
-  }
-
   setGroupsCache(groups: OutboundGroup[]): void { this.latestGroups = groups; this.emit('change'); }
-  setEndpointsCache(endpoints: EndpointStatusItem[]): void { this.latestEndpoints = endpoints; this.emit('change'); }
   setRulesCache(rules: RuleItem[]): void { this.latestRules = rules; this.emit('change'); }
 
   recordOnset(label: string, kind: OnsetKind, ts = Date.now()): void {
@@ -250,51 +251,96 @@ export class AppStore extends EventTarget {
     this.onsetMarkers = this.onsetMarkers.filter((m) => m.ts >= minTs).slice(-MAX_ONSETS);
   }
 
-  requestNavigate(path: string): void { this.dispatchEvent(new CustomEvent('navigate', { detail: path })); }
-  requestOpenPalette(prefill = ''): void { this.dispatchEvent(new CustomEvent('open-palette', { detail: prefill })); }
-  requestOpenAuth(): void { this.dispatchEvent(new CustomEvent('open-auth')); }
-  notifyToast(message: string, kind: 'ok' | 'warn' | 'err' = 'ok'): void {
-    this.dispatchEvent(new CustomEvent('toast', { detail: { message, kind } }));
+  private resetRates(): void {
+    this.lastTs = this.upRate = this.downRate = 0;
+    this.history = [];
+    this.onsetMarkers = [];
   }
 
-  requestDnsQuery(domain: string): void {
-    this.pendingDnsDomain = domain.trim();
-    this.emit('change');
-    this.requestNavigate('/dns');
+  private invalidateSession(): void {
+    this.refreshRevision++;
+    this.modeRevision++;
+    this.pendingMode = null;
+    this.status = this.mode = null;
+    this.connectedSince = 0;
+    this.lastControlGen = this.lastInstance = '';
+    this.clearInstanceData();
   }
-  consumePendingDnsDomain(): string { const v = this.pendingDnsDomain; this.pendingDnsDomain = ''; return v; }
 
-  requestRuleFilter(rule: string): void {
-    this.pendingRuleFilter = rule.trim();
-    this.emit('change');
-    this.requestNavigate('/routing');
+  private clearInstanceData(): void {
+    this.runtimeHealth = new RuntimeHealthTracker();
+    this.logSince = 0;
+    this.latestGroups = [];
+    this.latestEndpoints = [];
+    this.latestConnections = [];
+    this.latestRules = [];
+    this.resetRates();
+    this.emit('session-reset');
   }
-  consumePendingRuleFilter(): string { const v = this.pendingRuleFilter; this.pendingRuleFilter = ''; return v; }
 
   async refreshNow(): Promise<void> {
+    const revision = ++this.refreshRevision;
+    const modeRevision = this.modeRevision;
+    const previousStatus = this.status;
     try {
-      const [s, m] = await Promise.all([nexusApi.status(), nexusApi.mode().catch(() => this.mode)]);
-      this.ingestStatus(s);
-      if (m) this.mode = m;
-      this.authRequired = false;
-      this.streamError = '';
+      const [s, m] = await Promise.all([nexusApi.status(), nexusApi.mode().catch(() => null)]);
+      if (revision !== this.refreshRevision) return;
+      const freshMode = modeRevision === this.modeRevision && !this.pendingMode ? m : null;
+      if (this.status === previousStatus) {
+        this.ingestStatus(s, false, freshMode);
+      } else if (freshMode) {
+        this.mode = freshMode;
+        this.emit('change');
+      }
     } catch (err) {
-      this.streamError = formatErrorMessage(err);
+      if (revision !== this.refreshRevision) return;
+      if (this.status === previousStatus) {
+        this.streamError = formatErrorMessage(err);
+        this.emit('change');
+      }
     }
-    this.emit('change');
     this.emit('refresh');
   }
 
   async refreshMode(): Promise<void> {
+    if (this.pendingMode || this.authRequired) return;
+    const revision = ++this.modeRevision;
     try {
-      this.mode = await nexusApi.mode();
+      const mode = await nexusApi.mode();
+      if (revision !== this.modeRevision) return;
+      this.mode = mode;
       this.emit('change');
     } catch {
       // mode endpoint optional or unauthorized
     }
   }
 
-  setModeLocal(mode: ModeResponse): void { this.mode = mode; this.emit('change'); }
+  async changeMode(mode: RouteMode): Promise<boolean> {
+    if (!this.connected || this.pendingMode || this.mode?.mode === mode) return false;
+    const revision = ++this.modeRevision;
+    this.pendingMode = mode;
+    this.emit('change');
+    try {
+      const result = await nexusApi.setMode(mode);
+      if (revision !== this.modeRevision) return false;
+      this.mode = result;
+      return true;
+    } finally {
+      if (revision === this.modeRevision) {
+        this.pendingMode = null;
+        this.modeRevision++;
+        this.emit('change');
+      }
+    }
+  }
+
+  cacheOverview(snapshot: GroupsResponse, rules?: RuleItem[]): void {
+    this.latestGroups = snapshot.groups ?? [];
+    // The core omits endpoints when the list is empty.
+    this.latestEndpoints = snapshot.endpoints ?? [];
+    if (rules) this.latestRules = rules;
+    this.emit('change');
+  }
   ingestHealth(h: HealthResponse): void { this.runtimeHealth.ingestHealth(h); this.emit('change'); }
   applyReloadResponse(res: ReloadResponse): void { this.runtimeHealth.applyReload(res, this.status); this.emit('change'); }
   applyOperation(op: OperationResponse): void { this.runtimeHealth.applyOperation(op); this.emit('change'); }
@@ -310,35 +356,6 @@ export class AppStore extends EventTarget {
     this.emit('change');
   }
 
-  subscribe(cb: () => void, event: StoreEvent = 'change'): () => void {
-    this.addEventListener(event, cb);
-    return () => this.removeEventListener(event, cb);
-  }
-
-  onNavigate(cb: (path: string) => void): () => void {
-    const handler = (ev: Event) => cb((ev as CustomEvent<string>).detail);
-    this.addEventListener('navigate', handler);
-    return () => this.removeEventListener('navigate', handler);
-  }
-
-  onOpenPalette(cb: (prefill: string) => void): () => void {
-    const handler = (ev: Event) => cb((ev as CustomEvent<string>).detail);
-    this.addEventListener('open-palette', handler);
-    return () => this.removeEventListener('open-palette', handler);
-  }
-
-  onOpenAuth(cb: () => void): () => void {
-    this.addEventListener('open-auth', cb);
-    return () => this.removeEventListener('open-auth', cb);
-  }
-
-  onToast(cb: (detail: { message: string; kind: 'ok' | 'warn' | 'err' }) => void): () => void {
-    const handler = (ev: Event) =>
-      cb((ev as CustomEvent<{ message: string; kind: 'ok' | 'warn' | 'err' }>).detail);
-    this.addEventListener('toast', handler);
-    return () => this.removeEventListener('toast', handler);
-  }
-
   private activeWsChannels(): WsChannel[] {
     const list: WsChannel[] = ['metrics'];
     if (this.channelRefs.connections > 0) list.push('connections');
@@ -348,6 +365,7 @@ export class AppStore extends EventTarget {
 
   private activateSseFallback(): void {
     if (!this.started || this.authRequired || this.hiddenPaused) return;
+    if (this.streamTransport === 'ws') this.streamState = 'connecting';
     this.streamTransport = 'sse';
     if (!this.sseFallback) {
       this.sseFallback = createStatusStream(
@@ -355,7 +373,11 @@ export class AppStore extends EventTarget {
         (st) => {
           if (this.wsLive) return;
           this.streamState = st;
-          if (st === 'offline' || st === 'unauthorized') this.connectedSince = 0;
+          if (st === 'offline' || st === 'unauthorized') {
+            this.connectedSince = 0;
+            this.status = null;
+            this.resetRates();
+          }
           if (st === 'live' || st === 'polling') {
             this.authRequired = false;
             this.streamError = '';
@@ -382,11 +404,7 @@ export class AppStore extends EventTarget {
     this.emit('change');
   }
 
-  private emit(name: StoreEvent): void {
-    this.dispatchEvent(new CustomEvent(name));
-  }
-
-  private ingestStatus(s: StatusResponse): void {
+  private ingestStatus(s: StatusResponse, fromStream = true, freshMode: ModeResponse | null = null): void {
     const now = Date.now();
     const instanceChanged = Boolean(this.lastInstance && s.instance && s.instance !== this.lastInstance);
     const genChanged = Boolean(
@@ -396,10 +414,13 @@ export class AppStore extends EventTarget {
     if (s.control_generation) this.lastControlGen = s.control_generation;
     if (instanceChanged) {
       this.connectedSince = now;
-      this.lastTs = 0;
-      this.logSince = 0;
+      this.clearInstanceData();
+      this.mode = null;
+      this.modeRevision++;
+      this.pendingMode = null;
     }
 
+    if (freshMode) this.mode = freshMode;
     const up = Number(s.upload_bytes_total || 0);
     const down = Number(s.download_bytes_total || 0);
     if (this.lastTs > 0 && now > this.lastTs) {
@@ -428,7 +449,7 @@ export class AppStore extends EventTarget {
     this.authRequired = false;
     this.streamError = '';
     this.emit('change');
-    if (instanceChanged || genChanged) {
+    if (fromStream && (instanceChanged || genChanged)) {
       void this.refreshMode();
       this.emit('refresh');
     }
@@ -439,7 +460,7 @@ export class AppStore extends EventTarget {
     if (document.visibilityState === 'hidden') {
       if (this.hiddenPaused) return;
       this.hiddenPaused = true;
-      this.lastTs = 0;
+      this.resetRates();
       this.wsClient?.stop();
       this.sseFallback?.stop();
       this.emit('transport-change');

@@ -53,6 +53,15 @@ export const nodeCardStyles = css`
     justify-content: space-between;
     gap: 8px;
   }
+  .node-select-btn .node-title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    min-width: 0;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
   .node-card.selected .node-select-btn {
     color: var(--primary-text);
     font-weight: 700;
@@ -74,6 +83,7 @@ export const nodeCardStyles = css`
   }
   .node-foot {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
@@ -137,6 +147,7 @@ export const nodeCardStyles = css`
     font-size: 11px;
     font-weight: 600;
   }
+  @media (pointer: coarse) { button.probe-pill { min-height: 44px; min-width: 44px; } }
   .endpoint-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -195,10 +206,7 @@ export function renderOutboundNodeCard(p: {
   const m = p.member;
   const label = memberLabel(m);
   const proto = classifyMemberProtocol(m);
-  const ms =
-    p.liveProbe && p.liveProbe.latency_ms !== undefined && p.liveProbe.latency_ms !== null
-      ? p.liveProbe.latency_ms
-      : (m.latency_ms ?? null);
+  const ms = p.liveProbe ? p.liveProbe.latency_ms ?? null : m.latency_ms ?? null;
   const st = p.liveProbe?.state ?? m.state;
   const stLower = (st ?? '').toLowerCase();
   const tier = m.breaker_open ? 'down' : getLatencyTier(ms, st);
@@ -236,7 +244,7 @@ export function renderOutboundNodeCard(p: {
           if (p.canSwitch && !p.busy) p.onSelect();
         }}
       >
-        <span class="truncate">${label}</span>
+        <span class="node-title">${label}</span>
         ${p.selected ? html`<span class="check-badge" aria-hidden="true">${icons.check(10)}</span>` : ''}
       </button>
       <div class="node-foot">

@@ -405,14 +405,14 @@ test('chart ARIA includes onset labels, paired theme-color metas sync, and log m
     session: 1,
     message: `m${seq}`,
   });
-  const merged = mergeLogEntries([mk(1), mk(2)], [mk(2), mk(3), mk(4)], 3);
+  const merged = mergeLogEntries([mk(1), mk(4)], [mk(2), mk(3), mk(4)], 3);
   assert.deepEqual(
     merged.map((e) => e.seq),
     [2, 3, 4],
   );
 });
 
-test('One-screen 1+2 blueprint CSS, layout invariants, and hard prohibitions stay locked', () => {
+test('Responsive overview CSS, layout invariants, and hard prohibitions stay locked', () => {
   assert.equal(runtimeHealthStyles.cssText.includes('opacity: 0.72'), false);
   assert.equal(runtimeHealthStyles.cssText.includes('border-radius: 12px'), true);
   assert.equal(throughputChartStyles.cssText.includes('.rate-badge'), true);
@@ -448,7 +448,7 @@ test('One-screen 1+2 blueprint CSS, layout invariants, and hard prohibitions sta
   assert.equal(/swatch-(?:btn|chip|dot)|theme-swatches/.test(mainSrc), false);
   assert.equal(mainSrc.includes('theme-segment'), true);
 
-  // Overview 1+2 golden 62:38 invariants + concentric 16/12/9 radii + ZERO TUN/LAN/Inbound/Memory/SystemProxy pills.
+  // Responsive column invariants + concentric 16/12/9 radii + ZERO TUN/LAN/Inbound/Memory/SystemProxy pills.
   const overviewPageSrc = readFileSync(new URL('../src/pages/overview-page.ts', import.meta.url), 'utf8');
   const overviewCardsSrc = readFileSync(new URL('../src/pages/overview-cards.ts', import.meta.url), 'utf8');
   const overviewSrc = overviewPageSrc + overviewCardsSrc;
@@ -461,7 +461,10 @@ test('One-screen 1+2 blueprint CSS, layout invariants, and hard prohibitions sta
   assert.equal(overviewCardsSrc.includes('var(--error-solid)'), true);
   assert.equal(overviewCardsSrc.includes('<span class="truncate">${p.heroLabel}</span>'), true);
   assert.equal(overviewCardsSrc.includes('border-radius: 7px'), false);
-  assert.equal(overviewSrc.includes('minmax(0, 62fr) minmax(0, 38fr)'), true);
+  assert.match(overviewSrc, /@container .*?\{\s*\.overview-panels \{ grid-template-columns: minmax\(0, 1fr\)/);
+  assert.match(overviewPageSrc, /busy: this.busy \|\| !connected \|\| appStore.authRequired/);
+  assert.match(overviewPageSrc, /activeSessions: connected \? st\?\.active_sessions : undefined/);
+  assert.equal(overviewCardsSrc.includes('hero-cta'), false);
   assert.equal(overviewSrc.includes('border-radius: 16px'), true);
   assert.equal(overviewSrc.includes('border-radius: 12px'), true);
   assert.equal(overviewSrc.includes('border-radius: 9px'), true);

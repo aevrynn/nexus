@@ -1,6 +1,7 @@
-import { LitElement, html, css, nothing } from 'lit';
+import { LitElement, html, css } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import {
+  effectiveRuleAction,
   formatBytes,
   formatErrorMessage,
   formatRuleAction,
@@ -32,6 +33,7 @@ export class NexusRulesServicesPage extends LitElement {
         overflow: hidden;
       }
       .rule-card {
+        position: relative;
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -44,9 +46,12 @@ export class NexusRulesServicesPage extends LitElement {
       .rule-card:last-child {
         border-bottom: none;
       }
-      .rule-card.clickable {
-        cursor: pointer;
-      }
+
+      .rule-card:focus-within { box-shadow: inset 0 0 0 2px var(--primary); }
+      button.dns-action { color: var(--primary-text); padding: 4px 6px; }
+      button.dns-action::after { content: ""; position: absolute; inset: 0; }
+      .rule-badges .badge { max-width: 100%; overflow-wrap: anywhere; }
+
       .rule-card.rule-hit {
         background: var(--primary-soft);
         box-shadow: inset 2.5px 0 0 var(--primary);
@@ -85,7 +90,7 @@ export class NexusRulesServicesPage extends LitElement {
         align-items: center;
         justify-content: flex-end;
         gap: 6px;
-        flex-shrink: 0;
+        max-width: 48%;
       }
       .service-list {
         display: flex;
@@ -114,7 +119,11 @@ export class NexusRulesServicesPage extends LitElement {
           align-items: stretch;
           gap: 8px;
         }
+        .rule-main { flex-wrap: wrap; }
+        .rule-summary { order: 1; flex-basis: 100%; }
+        .dns-action { margin-left: auto; }
         .rule-badges {
+          max-width: 100%;
           justify-content: flex-start;
         }
       }
@@ -131,12 +140,14 @@ export class NexusRulesServicesPage extends LitElement {
   @state() private error = '';
   @state() private loading = false;
 
+  private request?: AbortController;
   private unsubs: (() => void)[] = [];
 
   connectedCallback(): void {
     super.connectedCallback();
     this.unsubs.push(
       appStore.subscribe(() => void this.refresh(), 'refresh'),
+      appStore.subscribe(() => this.resetSession(), 'session-reset'),
       appStore.subscribe(() => this.consumeRuleFilter(), 'change'),
       onLocaleChange(() => this.requestUpdate()),
     );
@@ -154,32 +165,54 @@ export class NexusRulesServicesPage extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.resetSession();
     for (const u of this.unsubs) u();
     this.unsubs = [];
   }
 
+  private resetSession(): void {
+    this.request?.abort();
+    this.rules = [];
+    this.ssmAvailable = false;
+    this.ssmUsers = [];
+    this.ssmStats = null;
+    this.loading = false;
+    this.error = '';
+    this.selectedRuleIndex = -1;
+  }
+
   private async refresh(): Promise<void> {
+    this.request?.abort();
+    if (appStore.authRequired || !this.isConnected) return;
+    const { signal } = this.request = new AbortController();
     this.loading = true;
+    void this.refreshMetering(signal);
     try {
-      const rulesRes = await nexusApi.rules();
+      const rulesRes = await nexusApi.rules(signal);
+      if (signal.aborted) return;
       this.rules = rulesRes.rules ?? [];
+      if (!this.rules.some((r) => effectiveRuleAction(r) === this.actionFilter)) this.actionFilter = 'all';
       appStore.setRulesCache(this.rules);
       this.error = '';
     } catch (err) {
-      this.error = formatErrorMessage(err);
+      if (!signal.aborted) this.error = formatErrorMessage(err);
     } finally {
-      this.loading = false;
+      if (!signal.aborted) this.loading = false;
     }
+  }
 
+  private async refreshMetering(signal: AbortSignal): Promise<void> {
     try {
       const [usersRes, statsRes] = await Promise.all([
-        nexusApi.ssmapiUsers(),
-        nexusApi.ssmapiStats(),
+        nexusApi.ssmapiUsers(signal),
+        nexusApi.ssmapiStats(signal),
       ]);
+      if (signal.aborted) return;
       this.ssmUsers = usersRes.users ?? [];
       this.ssmStats = statsRes;
       this.ssmAvailable = true;
     } catch {
+      if (signal.aborted) return;
       this.ssmUsers = [];
       this.ssmStats = null;
       this.ssmAvailable = false;
@@ -204,31 +237,25 @@ export class NexusRulesServicesPage extends LitElement {
 
   private filteredRules(): RuleItem[] {
     return this.rules.filter((r) => {
-      if (this.actionFilter !== 'all' && r.action.toLowerCase() !== this.actionFilter) return false;
+      if (this.actionFilter !== 'all' && effectiveRuleAction(r) !== this.actionFilter) return false;
       return matchesRuleFilter(r, this.search);
     });
   }
 
-  private handleRuleClick(rule: RuleItem): void {
-    const domain = extractDomainFromRule(rule);
-    if (!domain) return;
+  private handleRuleClick(rule: RuleItem, domain: string): void {
     this.selectedRuleIndex = rule.index;
     appStore.requestDnsQuery(domain);
   }
 
   render() {
     const list = this.filteredRules();
-    const actions = Array.from(new Set(this.rules.map((r) => r.action.toLowerCase())));
+    const counts = new Map<string, number>();
+    for (const rule of this.rules) {
+      const action = effectiveRuleAction(rule);
+      counts.set(action, (counts.get(action) ?? 0) + 1);
+    }
+    const actions = [...counts.keys()];
     const hasFilter = this.search.trim().length > 0 || this.actionFilter !== 'all';
-    const routeCount = this.rules.filter((r) => {
-      const target = r.target.toLowerCase();
-      return r.action.toLowerCase() === 'route' && !['direct', 'bypass', 'reject', 'block'].includes(target);
-    }).length;
-    const directCount = this.rules.filter((r) => {
-      const a = r.action.toLowerCase();
-      return r.target.toLowerCase() === 'direct' || a === 'direct' || a === 'bypass';
-    }).length;
-    const rejectCount = this.rules.filter((r) => ['reject', 'block'].includes(r.action.toLowerCase())).length;
 
     return html`
       <div class="page">
@@ -262,9 +289,9 @@ export class NexusRulesServicesPage extends LitElement {
               <span class="badge tabular">${list.length} / ${this.rules.length}</span>
             </div>
             <div class="row">
-              <span class="badge accent">${t('rules.dist.route', { count: routeCount })}</span>
-              <span class="badge ok">${t('rules.dist.direct', { count: directCount })}</span>
-              <span class="badge err">${t('rules.dist.reject', { count: rejectCount })}</span>
+              <span class="badge accent">${t('rules.dist.route', { count: counts.get('route') ?? 0 })}</span>
+              <span class="badge ok">${t('rules.dist.direct', { count: counts.get('direct') ?? 0 })}</span>
+              <span class="badge err">${t('rules.dist.reject', { count: counts.get('reject') ?? 0 })}</span>
             </div>
           </div>
 
@@ -277,7 +304,7 @@ export class NexusRulesServicesPage extends LitElement {
               spellcheck="false"
               autocapitalize="none"
               autocorrect="off"
-              style="flex:1; min-width:220px"
+              style="flex:1; min-width:min(220px, 100%)"
               placeholder=${t('rules.search')}
               .value=${this.search}
               @input=${(e: Event) => (this.search = (e.target as HTMLInputElement).value)}
@@ -324,29 +351,25 @@ export class NexusRulesServicesPage extends LitElement {
                 <div class="rule-list" role="list">
                   ${list.map((r) => {
                     const domain = extractDomainFromRule(r);
-                    const targetText = formatTargetLabel(ruleTargetLabel(r));
+                    const action = effectiveRuleAction(r);
+                    const targetText = action === 'direct' || action === 'reject' ? '' : formatTargetLabel(ruleTargetLabel(r));
                     const hit = this.selectedRuleIndex === r.index;
                     return html`
                       <div
                         role="listitem"
                         class="rule-card ${domain ? 'clickable' : ''} ${hit ? 'rule-hit' : ''}"
-                        tabindex=${domain ? '0' : nothing}
-                        title=${domain ? `${t('dns.query')}: ${domain}` : ''}
-                        @click=${() => domain && this.handleRuleClick(r)}
-                        @keydown=${(e: KeyboardEvent) => {
-                          if (domain && e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
-                            e.preventDefault();
-                            this.handleRuleClick(r);
-                          }
-                        }}
                       >
                         <div class="rule-main">
                           <span class="rule-idx mono tabular">#${r.index}</span>
                           <span class="badge rule-type-pill">${formatRuleType(r.type)}</span>
                           <span class="rule-summary mono">${r.summary || '-'}</span>
+                          ${domain ? html`
+                            <button type="button" class="ghost sm dns-action"
+                              aria-label="${t('dns.query')} · ${domain}" title=${domain}
+                              @click=${() => this.handleRuleClick(r, domain)}>DNS ↗</button>` : ''}
                         </div>
                         <div class="rule-badges">
-                          <span class="badge ${this.actionBadge(r.action)}">${formatRuleAction(r.action)}</span>
+                          <span class="badge ${this.actionBadge(action)}">${formatRuleAction(action)}</span>
                           ${targetText
                             ? html`<span class="badge ${this.targetBadge(r.target)}">${targetText}</span>`
                             : ''}

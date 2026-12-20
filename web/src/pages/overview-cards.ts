@@ -4,7 +4,7 @@ import { icons } from '../icons.ts';
 import { t } from '../i18n.ts';
 
 export const overviewPageStyles = css`
-  .overview { display: flex; flex-direction: column; gap: 16px; }
+  .overview { container-type: inline-size; display: flex; flex-direction: column; gap: 16px; }
   .overview-head {
     display: flex; align-items: center; justify-content: space-between; gap: 12px;
   }
@@ -12,31 +12,21 @@ export const overviewPageStyles = css`
     margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.02em; color: var(--text);
   }
   .overview-head-actions { display: flex; align-items: center; gap: 8px; }
+  .overview-panels {
+    display: grid; grid-template-columns: minmax(290px, 40%) minmax(0, 1fr);
+    align-items: stretch; gap: 16px;
+  }
   .hero-card {
-    display: flex; flex-direction: column; gap: 18px;
-    padding: 22px; border-radius: 16px;
-    border: 1px solid var(--hairline); background: var(--card);
+    display: flex; flex-direction: column; gap: 22px; min-width: 0;
+    padding: 24px; border-radius: 16px; border: 1px solid var(--hairline);
+    background: linear-gradient(155deg, color-mix(in srgb, var(--primary) 9%, var(--card)), var(--card) 55%);
   }
-  .hero-top {
-    display: flex; align-items: center; justify-content: space-between; gap: 20px;
-  }
-  .hero-left {
-    display: flex; align-items: center; gap: 18px; flex: 1; min-width: 0;
-  }
-  button.hero-cta {
-    width: 64px; height: 64px; padding: 0; border-radius: 50%; border: none; flex-shrink: 0;
-    background: var(--primary-solid); color: var(--primary-fg);
-    transition: background 140ms ease-out, transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
-  }
-  button.hero-cta.err { background: var(--error-solid); color: #ffffff; }
-  button.hero-cta.warn {
-    background: var(--tone); color: var(--text-secondary); border: 1.5px solid var(--hairline-strong);
-  }
-  button.hero-cta svg { width: 25px; height: 25px; }
+  .hero-info { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .hero-meta-col { margin-top: auto; display: grid; gap: 12px; border-top: 1px solid var(--hairline); padding-top: 16px; }
+  .hero-status.err .status-dot { background: var(--error-solid); }
   @keyframes nx-spin { to { transform: rotate(360deg); } }
-  .spinning svg { animation: nx-spin 800ms linear infinite; }
-  .hero-info {
-    display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0;
+  @media (prefers-reduced-motion: no-preference) {
+    .spinning svg { animation: nx-spin 800ms linear infinite; }
   }
   .hero-status {
     display: inline-flex; align-items: center; gap: 7px;
@@ -48,18 +38,19 @@ export const overviewPageStyles = css`
     width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--success);
   }
   .hero-status.warn .status-dot { background: var(--warn); }
-  .hero-status.err .status-dot { background: var(--error); }
   button.hero-exit-btn {
-    align-self: flex-start; max-width: 100%; min-width: 0; justify-content: flex-start;
+    width: 100%; min-height: 44px; min-width: 0; justify-content: space-between;
     border: none; background: transparent; text-align: left;
     padding: 2px 4px; margin: -2px -4px; border-radius: 6px;
-    font-size: 22px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.25; color: var(--text);
+    font-size: clamp(21px, 3.3cqi, 29px); font-weight: 700; letter-spacing: -0.025em; line-height: 1.25; color: var(--text);
   }
+  button.hero-exit-btn .truncate {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+    white-space: normal; overflow-wrap: anywhere;
+  }
+  button.hero-exit-btn [aria-hidden] { color: var(--text-muted); font-size: 20px; }
   .hero-sub {
     font-size: 12px; color: var(--text-muted);
-  }
-  .hero-meta-col {
-    display: flex; flex-direction: column; gap: 8px; min-width: 184px; flex-shrink: 0;
   }
   .meta-row {
     display: flex; align-items: center; justify-content: space-between; gap: 12px;
@@ -68,9 +59,12 @@ export const overviewPageStyles = css`
   .meta-label { color: var(--text-muted); }
   .meta-val { font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
   button.meta-val-btn {
-    border: none; background: transparent; padding: 1px 4px; margin: -1px -4px;
-    border-radius: 6px; font-size: 12.5px; font-weight: 700; color: var(--text);
+    border: 1px solid var(--primary-border); background: var(--primary-soft);
+    min-height: 34px; gap: 5px; padding: 4px 10px; border-radius: 10px;
+    font: inherit; font-weight: 600; color: var(--primary-text); font-variant-numeric: tabular-nums;
   }
+  button.meta-val-btn svg { width: 15px; height: 15px; }
+  .probe-result { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px 10px; }
   .mode-section {
     display: flex; flex-direction: column; gap: 7px;
   }
@@ -78,29 +72,26 @@ export const overviewPageStyles = css`
     font-size: 12px; font-weight: 600; color: var(--text-secondary);
   }
   .mode-track {
-    width: 100%; max-width: 340px;
+    width: 100%;
     display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 3px; padding: 3px; border-radius: 12px;
     border: 1px solid var(--hairline); background: var(--tone);
   }
   button.mode-pill {
-    min-height: 34px; padding: 6px 10px; border-radius: 9px; border: none;
+    min-height: 44px; padding: 6px 4px; border-radius: 9px; border: none;
     background: transparent; color: var(--text-secondary); font-size: 13px; font-weight: 500;
   }
   button.mode-pill.active {
     background: var(--primary-solid); color: var(--primary-fg); font-weight: 700;
   }
-  .overview-lower {
-    display: grid; grid-template-columns: minmax(0, 62fr) minmax(0, 38fr); gap: 16px;
-    align-items: stretch;
-  }
   .session-card {
-    display: flex; flex-direction: column; gap: 10px;
-    padding: 20px; border-radius: 16px;
+    grid-column: 1 / -1; display: grid; align-items: center;
+    grid-template-columns: minmax(0, 1.35fr) 1px minmax(0, 1fr); gap: 8px 24px;
+    padding: 20px 24px; border-radius: 16px;
     border: 1px solid var(--hairline); background: var(--card); min-width: 0;
   }
   .session-title {
-    margin: 0 0 2px; font-size: 14.5px; font-weight: 700; color: var(--text);
+    grid-column: 1 / -1; margin: 0 0 2px; font-size: 14.5px; font-weight: 700; color: var(--text);
   }
   .kv-list { display: flex; flex-direction: column; gap: 4px; }
   .kv-row,
@@ -109,13 +100,15 @@ export const overviewPageStyles = css`
     min-height: 30px; padding: 3px 6px; border-radius: 9px; border: none; background: transparent;
     font-size: 12.5px; color: var(--text); text-align: left;
   }
+  .session-bytes { flex-wrap: wrap; justify-content: flex-end; gap: 4px 10px; }
+  .session-bytes span { white-space: nowrap; }
   .kv-label { color: var(--text-secondary); font-weight: 400; }
   .kv-value {
     display: inline-flex; align-items: center; gap: 5px;
     font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums;
   }
   .kv-chevron { color: var(--text-muted); font-weight: 600; }
-  .session-divider { height: 1px; background: var(--hairline); margin: auto 0 2px; }
+  .session-divider { align-self: stretch; background: var(--hairline); }
   .session-actions { display: flex; flex-direction: column; gap: 8px; }
   button.action-nav-row {
     width: 100%; min-height: 40px; padding: 8px 12px; border-radius: 10px;
@@ -131,24 +124,21 @@ export const overviewPageStyles = css`
     display: inline-flex; align-items: center; gap: 6px;
     font-size: 11.5px; font-weight: 600; color: var(--text-secondary);
   }
-  @media (max-width: 1020px) {
-    .overview-lower { grid-template-columns: 1fr; }
+  @container (max-width: 759px) {
+    .overview-panels { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+    .hero-card, .session-card { padding: 16px; gap: 14px; }
+    .session-card { grid-template-columns: minmax(0, 1fr); }
+    .session-divider { height: 1px; }
+    .overview-head-actions button { min-height: 40px; }
   }
-  @media (max-width: 840px) {
-    .hero-top { flex-direction: column; align-items: stretch; gap: 14px; }
-    .hero-meta-col { min-width: 0; border-top: 1px solid var(--hairline); padding-top: 12px; }
-  }
-  @media (max-width: 600px) {
-    .overview { gap: 12px; }
-    .hero-card, .session-card { padding: 16px; }
-    button.hero-cta { width: 56px; height: 56px; }
-    button.hero-exit-btn { font-size: 19px; }
-    .mode-track { max-width: none; }
+  @container (max-width: 430px) {
+    .overview-head { flex-wrap: wrap; gap: 8px; }
+    .overview-title { font-size: 20px; }
+    .overview-head-actions button { padding-inline: 9px; }
+    .kv-row { flex-wrap: wrap; }
+    .overview-head-actions { flex-wrap: wrap; }
   }
   @media (hover: hover) and (pointer: fine) {
-    button.hero-cta:hover:not(:disabled) { background: var(--primary-hover); transform: scale(1.025); }
-    button.hero-cta.err:hover:not(:disabled) { background: var(--error-solid); opacity: 0.92; }
-    button.hero-cta.warn:hover:not(:disabled) { background: var(--inset); }
     button.hero-exit-btn:hover, button.meta-val-btn:hover, button.kv-row-btn:hover { background: var(--tone); }
     button.kv-row-btn:hover .kv-chevron { color: var(--text-secondary); }
     button.mode-pill:hover:not(:disabled):not(.active) { background: var(--inset); color: var(--text); }
@@ -156,7 +146,7 @@ export const overviewPageStyles = css`
     button.action-nav-row:hover { background: var(--inset); border-color: var(--hairline-strong); }
   }
   @media (pointer: coarse) {
-    button.mode-pill, button.action-nav-row { min-height: 44px; }
+    button.kv-row-btn, button.meta-val-btn, button.action-nav-row { min-height: 44px; }
   }
 `;
 
@@ -165,74 +155,35 @@ export function renderHeroCard(p: {
   statusLabel: string;
   heroLabel: string;
   subtitle: string;
-  mode: RouteMode;
+  mode?: string;
   uptimeText: string;
   rttMs?: number;
   exitTier: LatencyTier;
   canProbeHero: boolean;
-  authRequired: boolean;
+  probing: boolean;
   busy: boolean;
-  reloading: boolean;
   onProbe: () => void;
-  onReload: () => void;
   onSelectMode: (mode: RouteMode) => void;
   onOpenOutbounds: () => void;
 }) {
+  const measured = p.rttMs != null && p.rttMs > 0 && p.exitTier !== 'down';
   return html`
     <section class="hero-card" aria-label=${t('overview.title')}>
-      <div class="hero-top">
-        <div class="hero-left">
-          <button
-            type="button"
-            class="hero-cta ${p.statusCls} ${p.reloading ? 'spinning' : ''}"
-            aria-label=${p.authRequired ? t('auth.openConfig') : t('overview.reload')}
-            title=${p.authRequired ? t('auth.openConfig') : t('overview.reload')}
-            ?disabled=${p.busy}
-            @click=${p.onReload}
-          >
-            ${p.authRequired ? icons.lock() : icons.refresh()}
-          </button>
-
-          <div class="hero-info">
-            <span class="hero-status ${p.statusCls}" role="status" aria-live="polite">
-              <span class="status-dot" aria-hidden="true"></span>
-              ${p.statusLabel}
-            </span>
-            <button
-              type="button"
-              class="hero-exit-btn"
-              title=${p.heroLabel}
-              @click=${p.onOpenOutbounds}
-            >
-              <span class="truncate">${p.heroLabel}</span>
-            </button>
-            ${p.subtitle ? html`<span class="hero-sub truncate">${p.subtitle}</span>` : ''}
-          </div>
-        </div>
-
-        <div class="hero-meta-col">
-          <div class="meta-row">
-            <span class="meta-label">${t('outbounds.sort.latency')}</span>
-            ${p.canProbeHero
-              ? html`
-                  <button
-                    type="button"
-                    class="meta-val-btn mono tabular ${p.rttMs && p.rttMs > 0 ? `lat-${p.exitTier}` : 'muted'}"
-                    aria-label=${t('overview.probeLatency')}
-                    title=${t('overview.probeLatency')}
-                    ?disabled=${p.busy}
-                    @click=${p.onProbe}
-                  >
-                    ${p.rttMs !== undefined && p.rttMs > 0 ? `${p.rttMs} ms` : '--'}
-                  </button>
-                `
-              : html`<span class="meta-val mono tabular muted">--</span>`}
-          </div>
-          <div class="meta-row">
-            <span class="meta-label">${t('overview.uptime')}</span>
-            <span class="meta-val mono tabular">${p.uptimeText || '--'}</span>
-          </div>
-        </div>
+      <div class="hero-info">
+        <span class="hero-status ${p.statusCls}" role="status" aria-live="polite">
+          <span class="status-dot" aria-hidden="true"></span>
+          ${p.statusLabel}
+        </span>
+        <button
+          type="button"
+          class="hero-exit-btn"
+          title=${p.heroLabel}
+          @click=${p.onOpenOutbounds}
+        >
+          <span class="truncate">${p.heroLabel}</span>
+          <span aria-hidden="true">›</span>
+        </button>
+        ${p.subtitle ? html`<span class="hero-sub truncate">${p.subtitle}</span>` : ''}
       </div>
 
       <div class="mode-section">
@@ -253,16 +204,40 @@ export function renderHeroCard(p: {
           )}
         </div>
       </div>
+
+      <div class="hero-meta-col">
+        <div class="meta-row">
+          <span class="meta-label">${t('outbounds.sort.latency')}</span>
+          <span class="probe-result">
+            ${measured
+              ? html`<span class="meta-val tabular lat-${p.exitTier}">${p.rttMs} ms</span>`
+              : p.canProbeHero && p.exitTier === 'down'
+                ? html`<span class="lat-down">${t('overview.unreachable')}</span>`
+                : ''}
+            ${p.canProbeHero
+              ? html`<button type="button" class="meta-val-btn"
+                  aria-busy=${p.probing ? 'true' : 'false'}
+                  ?disabled=${p.busy || p.probing} @click=${p.onProbe}>
+                  ${icons.bolt()}${p.probing ? t('overview.testing') : t('overview.probeLatency')}
+                </button>`
+              : measured ? '' : html`<span class="muted">—</span>`}
+          </span>
+        </div>
+        <div class="meta-row">
+          <span class="meta-label">${t('overview.uptime')}</span>
+          <span class="meta-val mono tabular">${p.uptimeText || '—'}</span>
+        </div>
+      </div>
     </section>
   `;
 }
 
 export function renderSessionOverviewCard(p: {
-  activeSessions: number;
+  activeSessions?: number;
   totalUp?: string | number;
   totalDown?: string | number;
-  rulesCount: number;
-  groupsCount: number;
+  rulesCount?: number;
+  groupsCount?: number;
   diagDegraded?: boolean;
   onOpenConnections: () => void;
   onOpenRules: () => void;
@@ -277,22 +252,22 @@ export function renderSessionOverviewCard(p: {
         <button type="button" class="kv-row-btn" @click=${p.onOpenConnections}>
           <span class="kv-label">${t('nav.connections')}</span>
           <span class="kv-value mono tabular">
-            ${p.activeSessions}<span class="kv-chevron" aria-hidden="true">›</span>
+            ${p.activeSessions ?? '—'}<span class="kv-chevron" aria-hidden="true">›</span>
           </span>
         </button>
 
         <div class="kv-row">
           <span class="kv-label">${t('overview.sessionTotal')}</span>
-          <span class="kv-value mono tabular" style="gap:10px">
-            <span>↑ ${formatBytes(p.totalUp ?? 0)}</span>
-            <span>↓ ${formatBytes(p.totalDown ?? 0)}</span>
+          <span class="kv-value mono tabular session-bytes">
+            <span>↑ ${p.totalUp == null ? '—' : formatBytes(p.totalUp)}</span>
+            <span>↓ ${p.totalDown == null ? '—' : formatBytes(p.totalDown)}</span>
           </span>
         </div>
 
         <button type="button" class="kv-row-btn" @click=${p.onOpenRules}>
           <span class="kv-label">${t('rules.tableTitle')}</span>
           <span class="kv-value mono tabular">
-            ${p.rulesCount > 0 ? p.rulesCount : '--'}<span class="kv-chevron" aria-hidden="true">›</span>
+            ${p.rulesCount ?? '—'}<span class="kv-chevron" aria-hidden="true">›</span>
           </span>
         </button>
       </div>
@@ -302,10 +277,10 @@ export function renderSessionOverviewCard(p: {
       <div class="session-actions">
         <button type="button" class="action-nav-row" @click=${p.onOpenOutbounds}>
           <span class="action-nav-left">
-            <span class="action-dot ok" aria-hidden="true"></span>
+            <span class="action-dot ${p.groupsCount ? 'ok' : ''}" aria-hidden="true"></span>
             <span>${t('nav.outbounds')}</span>
           </span>
-          <span class="action-nav-right mono tabular">${p.groupsCount > 0 ? p.groupsCount : '--'} ›</span>
+          <span class="action-nav-right mono tabular">${p.groupsCount ?? '—'} ›</span>
         </button>
 
         <button type="button" class="action-nav-row" @click=${p.onOpenDiagnostics}>
@@ -313,7 +288,7 @@ export function renderSessionOverviewCard(p: {
             <span class="action-dot ${p.diagDegraded ? 'warn' : ''}" aria-hidden="true"></span>
             <span>${t('nav.diagnostics')}</span>
           </span>
-          <span class="action-nav-right">›</span>
+          <span class="action-nav-right">${p.diagDegraded ? t('overview.heroDegraded') : ''} ›</span>
         </button>
       </div>
     </section>

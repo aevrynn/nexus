@@ -1,8 +1,11 @@
+import { effectiveRuleAction } from '../src/display-name.ts';
+import { closableIds, disconnectSelection, transportOf } from '../src/pages/connection-actions.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildDnsQueryUrl,
   buildLogsQuery,
+  createStatusStream,
   formatBytes,
   formatDuration,
   getLatencyTier,
@@ -10,8 +13,6 @@ import {
 import { getLocale, setLocale, t, toggleLocale } from '../src/i18n.ts';
 import { ManagedStream, SseParser } from '../src/sse.ts';
 import { AppStore } from '../src/store.ts';
-import { buildControlWsUrl, ControlWsClient, type WsChannel, type WsLike } from '../src/ws.ts';
-
 test('SseParser parses split chunks, CRLF, keepalive comments, and multiline data', () => {
   const parser = new SseParser();
   const f1 = parser.push(': keepalive\r\n\r\nevent: status\r\ndata: {"state":');
@@ -199,241 +200,145 @@ test('ManagedStream restart ignores stale connection aborts via connGen guard', 
   }
 });
 
-class MockWebSocket implements WsLike {
-  readyState = 0;
-  readonly sent: string[] = [];
-  closedWith: { code?: number; reason?: string } | null = null;
-  onopen: ((ev: unknown) => void) | null = null;
-  onmessage: ((ev: { data: unknown }) => void) | null = null;
-  onerror: ((ev: unknown) => void) | null = null;
-  onclose: ((ev: { code?: number; reason?: string }) => void) | null = null;
-
-  send(data: string): void {
-    this.sent.push(data);
-  }
-
-  close(code?: number, reason?: string): void {
-    this.readyState = 3;
-    this.closedWith = { code, reason };
-  }
-
-  triggerOpen(): void {
-    this.readyState = 1;
-    this.onopen?.({});
-  }
-
-  triggerMessage(payload: unknown): void {
-    this.onmessage?.({ data: JSON.stringify(payload) });
-  }
-
-  triggerClose(code = 1006, reason = ''): void {
-    this.readyState = 3;
-    this.onclose?.({ code, reason });
-  }
-}
-
-test('buildControlWsUrl produces ws(s) /v1/ws without token or secret query params', () => {
-  const httpUrl = buildControlWsUrl({ protocol: 'http:', host: '127.0.0.1:9090' });
-  const httpsUrl = buildControlWsUrl({ protocol: 'https:', host: 'console.example:8443' });
-  assert.equal(httpUrl, 'ws://127.0.0.1:9090/v1/ws');
-  assert.equal(httpsUrl, 'wss://console.example:8443/v1/ws');
-  for (const u of [httpUrl, httpsUrl]) {
-    assert.equal(u.includes('token='), false);
-    assert.equal(u.includes('secret='), false);
-    assert.equal(u.includes('?'), false);
-  }
+test('status fallback cancels the in-flight poll on stop and discards late responses', async (ctx) => {
+  const started = Promise.withResolvers<AbortSignal>();
+  const late = Promise.withResolvers<Response>();
+  ctx.mock.method(globalThis, 'fetch', async (input: string, init: RequestInit) => {
+    if (input.includes('stream=1')) return new Response(null, { status: 503 });
+    started.resolve(init.signal!);
+    return late.promise;
+  });
+  const events: string[] = [];
+  const stream = createStatusStream((s) => events.push(s.instance), (state) => events.push(state));
+  ctx.after(() => stream.stop());
+  stream.start();
+  const signal = await started.promise;
+  stream.stop();
+  assert.equal(signal.aborted, true);
+  late.resolve(Response.json({ instance: 'old' }));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, []);
 });
 
-test('ControlWsClient performs first-frame auth -> auth_ok -> subscribe and dispatches multiplexed channels', () => {
-  const seenUrls: string[] = [];
-  let sock: MockWebSocket | null = null;
-  const states: string[] = [];
-  const metricsEvents: unknown[] = [];
-  const connEvents: unknown[] = [];
-  const logEvents: unknown[] = [];
-  let channels: WsChannel[] = ['metrics', 'connections', 'logs'];
-  let recovered = 0;
-
-  const client = new ControlWsClient({
-    buildUrl: () => buildControlWsUrl({ protocol: 'http:', host: '127.0.0.1:9090' }),
-    getToken: () => 'secret-ws-token',
-    getSubscribe: () => ({ channels, since: 12, interval_ms: 1000 }),
-    onMetrics: (m) => metricsEvents.push(m),
-    onConnections: (c) => connEvents.push(c),
-    onLog: (l) => logEvents.push(l),
-    onState: (s) => states.push(s),
-    onRecovered: () => recovered++,
-    createSocket: (url) => {
-      seenUrls.push(url);
-      sock = new MockWebSocket();
-      return sock;
-    },
-    pingIntervalMs: 0,
+test('polling never overlaps a pending request and stops when SSE recovers', async (ctx) => {
+  const started = Promise.withResolvers<void>();
+  const late = Promise.withResolvers<void>();
+  const recovered = Promise.withResolvers<void>();
+  let attempts = 0;
+  let polls = 0;
+  let active: AbortSignal | undefined;
+  ctx.mock.method(globalThis, 'fetch', async () => {
+    if (++attempts === 1) return new Response(null, { status: 503 });
+    return new Response(new ReadableStream(), { headers: { 'content-type': 'text/event-stream' } });
   });
-
-  client.start();
-  assert.equal(seenUrls[0], 'ws://127.0.0.1:9090/v1/ws');
-  assert.ok(sock);
-
-  // Open with token -> ONLY first-frame auth sent (must wait for auth_ok before subscribe).
-  sock.triggerOpen();
-  assert.equal(sock.sent.length, 1);
-  assert.deepEqual(JSON.parse(sock.sent[0]), { type: 'auth', token: 'secret-ws-token' });
-  assert.equal(client.isLive, false);
-
-  // Server replies auth_ok -> client immediately subscribes and marks live.
-  sock.triggerMessage({ type: 'auth_ok' });
-  assert.equal(client.isLive, true);
-  assert.equal(recovered, 1);
-  assert.equal(sock.sent.length, 2);
-  assert.deepEqual(JSON.parse(sock.sent[1]), {
-    type: 'subscribe',
-    channels: ['metrics', 'connections', 'logs'],
-    since: 12,
-    interval_ms: 1000,
-  });
-
-  // Multiplexed channel dispatch
-  sock.triggerMessage({ type: 'metrics', data: { instance: 'nx', state: 'running', workers: 2 } });
-  sock.triggerMessage({ type: 'connections', data: { connections: [{ id: '9', protocol: 'tcp' }] } });
-  sock.triggerMessage({ type: 'log', data: { seq: 13, level: 'info', domain: 'route', message: 'ok' } });
-
-  assert.equal(metricsEvents.length, 1);
-  assert.equal(connEvents.length, 1);
-  assert.equal(logEvents.length, 1);
-
-  // Dynamic unsubscribe when leaving pages
-  channels = ['metrics'];
-  client.syncSubscriptions();
-  assert.deepEqual(JSON.parse(sock.sent[2]), { type: 'unsubscribe', channels: ['connections', 'logs'] });
-  assert.deepEqual(JSON.parse(sock.sent[3]), {
-    type: 'subscribe',
-    channels: ['metrics'],
-    since: 12,
-    interval_ms: 1000,
-  });
-
-  client.stop();
-  assert.equal(client.isLive, false);
-  assert.ok(states.includes('live'));
-});
-
-test('ControlWsClient handles 4401 auth rejection and triggers graceful SSE fallback on disconnect', () => {
-  let sock: MockWebSocket | null = null;
-  let unauthCount = 0;
-  let fallbackCount = 0;
-  const states: string[] = [];
-
-  const client = new ControlWsClient({
-    buildUrl: () => 'ws://127.0.0.1:9090/v1/ws',
-    getToken: () => 'bad-token',
-    getSubscribe: () => ({ channels: ['metrics'], since: 0, interval_ms: 1000 }),
-    onState: (s) => states.push(s),
-    onUnauthorized: () => unauthCount++,
-    onFallback: () => fallbackCount++,
-    createSocket: () => {
-      sock = new MockWebSocket();
-      return sock;
-    },
-    baseBackoffMs: 5000,
-    pingIntervalMs: 0,
-  });
-
-  // Case 1: Close 4401 triggers unauthorized without SSE fallback
-  client.start();
-  sock!.triggerOpen();
-  sock!.triggerClose(4401, 'unauthorized');
-  assert.equal(unauthCount, 1);
-  assert.equal(fallbackCount, 0);
-  assert.equal(states[states.length - 1], 'unauthorized');
-
-  // Case 2: Restart and fail upgrade (1006) -> invokes SSE fallback
-  client.restart();
-  sock!.triggerClose(1006, 'upgrade rejected');
-  assert.equal(fallbackCount, 1);
-  client.stop();
-});
-
-test('ControlWsClient empty-token mode resyncs channels acquired between onopen and subscribed ack', () => {
-  let sock: MockWebSocket | null = null;
-  let channels: WsChannel[] = ['metrics'];
-
-  const client = new ControlWsClient({
-    buildUrl: () => 'ws://127.0.0.1:9090/v1/ws',
+  const stream = new ManagedStream({
+    buildUrl: () => '/test',
     getToken: () => '',
-    getSubscribe: () => ({ channels, since: 5, interval_ms: 1000 }),
-    onState: () => {},
-    createSocket: () => {
-      sock = new MockWebSocket();
-      return sock;
+    onData: () => {},
+    onState: (state) => { if (state === 'live') recovered.resolve(); },
+    parseFrame: () => null,
+    pollFallback: async (signal) => {
+      polls++;
+      active = signal;
+      started.resolve();
+      await late.promise;
     },
-    pingIntervalMs: 0,
+    pollIntervalMs: 1,
+    baseBackoffMs: 15,
   });
-
-  client.start();
-  sock!.triggerOpen();
-  assert.equal(sock!.sent.length, 1);
-  assert.deepEqual(JSON.parse(sock!.sent[0]), {
-    type: 'subscribe',
-    channels: ['metrics'],
-    since: 5,
-    interval_ms: 1000,
-  });
-
-  // Channel added before server replies with subscribed ack
-  channels = ['metrics', 'connections'];
-  sock!.triggerMessage({ type: 'subscribed', channels: ['metrics'] });
-  assert.equal(client.isLive, true);
-  assert.equal(sock!.sent.length, 2);
-  assert.deepEqual(JSON.parse(sock!.sent[1]), {
-    type: 'subscribe',
-    channels: ['metrics', 'connections'],
-    since: 5,
-    interval_ms: 1000,
-  });
-  client.stop();
+  ctx.after(() => stream.stop());
+  stream.start();
+  await started.promise;
+  await recovered.promise;
+  late.resolve();
+  assert.equal(polls, 1);
+  assert.equal(active?.aborted, true);
 });
 
-test('AppStore emits transport-change on WS live and 4401 and gates SSE fallback cleanly', () => {
-  const origWs = globalThis.WebSocket;
-  const origFetch = globalThis.fetch;
-  const sockets: MockWebSocket[] = [];
-
-  globalThis.WebSocket = class {
-    constructor() {
-      const m = new MockWebSocket();
-      sockets.push(m);
-      return m as unknown as WebSocket;
-    }
-  } as unknown as typeof WebSocket;
-  globalThis.fetch = (async () =>
-    new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
-
+test('mode changes serialize writes, ignore older reads and recover from failed writes', async (ctx) => {
   const store = new AppStore();
-  let transportEvents = 0;
-  store.subscribe(() => transportEvents++, 'transport-change');
+  const stale = Promise.withResolvers<Response>();
+  const write = Promise.withResolvers<Response>();
+  let writes = 0;
+  let reads = 0;
+  ctx.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === '/v1/status') return Response.json({ instance: 'a' });
+    if (init.method === 'PUT') {
+      if (++writes === 1) return write.promise;
+      return new Response('mode rejected', { status: 400 });
+    }
+    return ++reads === 1 ? Response.json({ mode: 'rule' }) : stale.promise;
+  });
+  await store.refreshNow();
+  assert.equal(await store.changeMode('global'), false);
+  store.streamState = 'live';
+  assert.equal(await store.changeMode('rule'), false);
+  const read = store.refreshNow();
+  const pending = store.changeMode('global');
+  assert.equal(store.pendingMode, 'global');
+  assert.equal(store.mode?.mode, 'rule');
+  assert.equal(await store.changeMode('direct'), false);
+  assert.equal(writes, 1);
+  write.resolve(Response.json({ mode: 'global' }));
+  assert.equal(await pending, true);
+  stale.resolve(Response.json({ mode: 'rule' }));
+  await read;
+  assert.equal(store.mode?.mode, 'global');
+  await assert.rejects(store.changeMode('direct'), /mode rejected/);
+  assert.equal(store.pendingMode, null);
+  assert.equal(store.mode?.mode, 'global');
+});
 
-  try {
-    store.start();
-    // Connecting phase: MUST NOT trigger SSE fallback
-    assert.equal(store.shouldUseSseFallback, false);
-    assert.equal(sockets.length, 1);
-
-    // WS opens + subscribed -> emits transport-change even though streamTransport started as 'ws'
-    sockets[0].triggerOpen();
-    sockets[0].triggerMessage({ type: 'subscribed', channels: ['metrics'] });
-    assert.equal(store.wsLive, true);
-    assert.equal(store.shouldUseSseFallback, false);
-    assert.equal(transportEvents, 1);
-
-    // Close 4401 -> emits transport-change, marks authRequired, and MUST NOT enable SSE fallback
-    sockets[0].triggerClose(4401, 'unauthorized');
-    assert.equal(store.authRequired, true);
-    assert.equal(store.shouldUseSseFallback, false);
-    assert.equal(transportEvents, 2);
-  } finally {
-    store.stop();
-    globalThis.WebSocket = origWs;
-    globalThis.fetch = origFetch;
+test('transport filters recognize core protocol names, including datagrams carried over streams', () => {
+  for (const protocol of ['tcp/tls', 'tun-tcp', 'socks5', 'http-connect', 'vless']) {
+    assert.equal(transportOf({ protocol, path: 'tunnel' }), 'tcp');
   }
+  for (const protocol of ['UDP', 'UDP/QUIC', 'socks5-udp', 'tun-udp', 'xudp', 'ss2022-uot']) {
+    assert.equal(transportOf({ protocol, path: 'direct' }), 'udp');
+  }
+  assert.equal(transportOf({ protocol: 'unknown', path: 'datagrams' }), 'udp');
+});
+
+test('filtered disconnect keeps the confirmation snapshot and distinguishes failures from expired rows', async (ctx) => {
+  const rows = ['10', '20', '20', '30', '40'].map((id) => ({ id, can_close: id !== '10' }));
+  const snapshot = closableIds(rows);
+  rows.push({ id: '50', can_close: true });
+  const requests: string[] = [];
+  ctx.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(init.method, 'DELETE');
+    requests.push(url);
+    if (url.endsWith('/30')) return new Response(null, { status: 404 });
+    if (url.endsWith('/40')) return new Response(null, { status: 409 });
+    return Response.json({ closed: true });
+  });
+  const result = await disconnectSelection(snapshot, new AbortController().signal);
+  assert.deepEqual(requests, ['/v1/connections/20', '/v1/connections/30', '/v1/connections/40']);
+  assert.deepEqual(result, { closed: 1, failed: 1 });
+});
+
+test('disconnect workers stop draining queued IDs after a session reset', async (ctx) => {
+  const controller = new AbortController();
+  const gate = Promise.withResolvers<void>();
+  let calls = 0;
+  ctx.mock.method(globalThis, 'fetch', async () => {
+    calls++;
+    await gate.promise;
+    return Response.json({ closed: true });
+  });
+  const pending = disconnectSelection(Array.from({ length: 50 }, (_, i) => String(i + 1)), controller.signal);
+  assert.equal(calls, 6);
+  controller.abort();
+  gate.resolve();
+  await pending;
+  assert.equal(calls, 6);
+});
+
+test('routing badges and filters classify terminal actions regardless of their encoding', () => {
+  for (const target of ['direct', 'bypass', 'DIRECT']) {
+    assert.equal(effectiveRuleAction({ action: 'route', target }), 'direct');
+  }
+  assert.equal(effectiveRuleAction({ action: 'route', target: 'block' }), 'reject');
+  assert.equal(effectiveRuleAction({ action: 'reject', target: '' }), 'reject');
+  assert.equal(effectiveRuleAction({ action: 'route', target: 'proxy' }), 'route');
+  assert.equal(effectiveRuleAction({ action: 'resolve', target: 'direct' }), 'resolve');
 });

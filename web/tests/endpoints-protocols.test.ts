@@ -147,11 +147,13 @@ test('collectDetectedEndpoints merges explicit server/client endpoints with grou
 
 test('AppStore caches endpoints and runtime-health maps optional endpoints component & restart reasons', () => {
   const store = new AppStore();
-  store.setEndpointsCache([
+  store.cacheOverview({ groups: [], endpoints: [
     { name: 'wg0', type: 'wireguard', state: 'up', system: true, interface_name: 'wg0' },
-  ]);
+  ] });
   assert.equal(store.latestEndpoints.length, 1);
   assert.equal(store.latestEndpoints[0].interface_name, 'wg0');
+  store.cacheOverview({ groups: [] });
+  assert.deepEqual(store.latestEndpoints, []);
 
   const comps = normalizeRuntimeComponents({
     listeners: { state: 'running', healthy: true, count: 2 },

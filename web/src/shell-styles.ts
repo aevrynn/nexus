@@ -26,10 +26,11 @@ export const shellStyles = css`
   }
   .shell {
     display: grid;
-    grid-template-columns: 232px 1fr;
+    grid-template-columns: 232px minmax(0, 1fr);
     min-height: 100dvh;
   }
   aside {
+    min-width: 0;
     background: var(--page);
     padding: max(20px, env(safe-area-inset-top)) 14px max(16px, env(safe-area-inset-bottom))
       max(14px, env(safe-area-inset-left));
@@ -246,7 +247,8 @@ export const shellStyles = css`
   }
   @media (max-width: 860px) {
     .shell {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto 1fr;
     }
     aside {
       position: sticky;
@@ -261,6 +263,12 @@ export const shellStyles = css`
     }
     .brand-row {
       padding: 0 2px;
+    }
+    .brand-row .row {
+      justify-content: flex-end;
+    }
+    .mob-controls button.mob-btn {
+      padding-inline: 7px;
     }
     .palette-btn,
     .sidebar-foot {
@@ -279,6 +287,7 @@ export const shellStyles = css`
       display: none;
     }
     nav a {
+      flex-shrink: 0;
       padding: 7px 13px;
       white-space: nowrap;
       font-size: 13px;
@@ -296,5 +305,13 @@ export const shellStyles = css`
       padding: 14px max(14px, env(safe-area-inset-right))
         max(22px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
     }
+  }
+  @media (max-width: 455px) {
+    .brand-text { display: none; }
+  }
+  @media (max-width: 365px) {
+    .brand-row .badge { max-width: 7em; overflow-wrap: anywhere; }
+    .mob-controls { gap: 2px; }
+    .mob-controls button.mob-btn { padding-inline: 5px; }
   }
 `;

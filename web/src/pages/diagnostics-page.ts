@@ -26,8 +26,14 @@ export class NexusDiagnosticsPage extends LitElement {
     css`
       .diag-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(min(125px, 100%), 1fr));
         gap: 10px;
+      }
+      .diag-tile:first-child { grid-column: span 2; }
+      @media (max-width: 480px) {
+        .diag-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .diag-val { overflow-wrap: anywhere; }
+        .page-head .row:last-child { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
       }
       .diag-tile {
         display: flex;
@@ -96,12 +102,15 @@ export class NexusDiagnosticsPage extends LitElement {
   @state() private toast = '';
   @state() private toastKind: 'ok' | 'err' = 'ok';
 
+  private request?: AbortController;
+  private copyTimer?: ReturnType<typeof setTimeout>;
   private unsubs: (() => void)[] = [];
 
   connectedCallback(): void {
     super.connectedCallback();
     this.unsubs.push(
       appStore.subscribe(() => void this.refresh(), 'refresh'),
+      appStore.subscribe(() => this.resetSession(), 'session-reset'),
       onLocaleChange(() => this.requestUpdate()),
     );
     void this.refresh();
@@ -109,59 +118,68 @@ export class NexusDiagnosticsPage extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.resetSession();
     for (const u of this.unsubs) u();
     this.unsubs = [];
   }
 
-  private async refresh(): Promise<void> {
+  private resetSession(): void {
+    this.request?.abort();
+    clearTimeout(this.copyTimer);
+    this.copied = this.showRawMetrics = this.metricsEnabled = this.busy = false;
+    this.toast = this.metricsText = '';
+    this.events = [];
+    this.diag = this.health = null;
+  }
+
+  private async refresh(notifyNetwork = false): Promise<void> {
+    if (!this.isConnected || appStore.authRequired) return;
+    this.request?.abort();
+    const { signal } = this.request = new AbortController();
     this.busy = true;
+    this.toast = '';
     try {
-      const [diag, health, ev0] = await Promise.all([
-        nexusApi.diagnostics(),
-        nexusApi.health(),
-        nexusApi.events(0).catch(() => null),
+      if (notifyNetwork) await nexusApi.networkChange(signal);
+      if (signal.aborted) return;
+      const [diag, health, events, metrics] = await Promise.all([
+        nexusApi.diagnostics(signal),
+        nexusApi.health(undefined, signal),
+        this.recentEvents(signal),
+        nexusApi.metricsText(signal).catch(() => null),
       ]);
-      const evs =
-        ev0 && ev0.latest > ev0.next
-          ? await nexusApi.events(Math.max(0, ev0.latest - 30)).catch(() => ev0)
-          : ev0;
+      if (signal.aborted) return;
       this.diag = diag;
       this.health = health;
       appStore.ingestHealth(health);
-      this.events = (evs?.events ?? []).slice(-30).reverse();
+      this.events = events;
+      this.metricsText = metrics ?? '';
+      this.metricsEnabled = metrics !== null;
+      if (notifyNetwork) {
+        this.toast = t('diag.networkNotified');
+        this.toastKind = 'ok';
+      }
     } catch (err) {
+      if (signal.aborted) return;
+      this.resetSession();
       this.toast = formatErrorMessage(err);
       this.toastKind = 'err';
     } finally {
-      this.busy = false;
-    }
-
-    try {
-      this.metricsText = await nexusApi.metricsText();
-      this.metricsEnabled = true;
-    } catch {
-      this.metricsText = '';
-      this.metricsEnabled = false;
+      if (!signal.aborted) this.busy = false;
     }
   }
 
-  private async notifyNetworkChange(): Promise<void> {
-    this.busy = true;
-    try {
-      await nexusApi.networkChange();
-      this.toast = t('diag.networkNotified');
-      this.toastKind = 'ok';
-      await this.refresh();
-    } catch (err) {
-      this.toast = formatErrorMessage(err);
-      this.toastKind = 'err';
-    } finally {
-      this.busy = false;
-    }
+  private async recentEvents(signal: AbortSignal): Promise<ControlEventItem[]> {
+    const first = await nexusApi.events(0, signal).catch(() => null);
+    if (!first || signal.aborted) return [];
+    const batch = first.latest > first.next
+      ? await nexusApi.events(Math.max(0, first.latest - 30), signal).catch(() => first)
+      : first;
+    return batch.events.slice(-30).reverse();
   }
 
   private async copyJsonReport(): Promise<void> {
-    // Strictly redacted diagnostic snapshot — never includes bearer token or auth headers.
+    const signal = this.request?.signal;
+    if (!signal || signal.aborted || !this.diag || this.busy) return;
     const report = {
       captured_at: new Date().toISOString(),
       theme: appStore.resolvedTheme,
@@ -174,9 +192,12 @@ export class NexusDiagnosticsPage extends LitElement {
       recent_events: this.events,
       metrics_sample: this.metricsEnabled ? this.parsedMetricLines() : [],
     };
-    if (await copyTextSafe(JSON.stringify(report, null, 2))) {
+    const success = await copyTextSafe(JSON.stringify(report, null, 2));
+    if (signal.aborted) return;
+    clearTimeout(this.copyTimer);
+    if (success) {
       this.copied = true;
-      setTimeout(() => (this.copied = false), 1600);
+      this.copyTimer = setTimeout(() => (this.copied = false), 1600);
     } else {
       this.toast = t('common.copyFailed');
       this.toastKind = 'err';
@@ -210,7 +231,6 @@ export class NexusDiagnosticsPage extends LitElement {
               ? html`<span class="badge ${healthOk ? 'ok' : 'err'}">
                   <span class="dot" aria-hidden="true"></span>
                   ${healthOk ? t('overview.heroRunning') : t('overview.heroDegraded')}
-                  ${this.health.instance ? ` · ${this.health.instance}` : ''}
                 </span>`
               : ''}
           </div>
@@ -218,10 +238,10 @@ export class NexusDiagnosticsPage extends LitElement {
             <button type="button" class="sm" @click=${() => appStore.requestOpenAuth()}>
               ${icons.lock()} ${t('auth.openConfig')}
             </button>
-            <button type="button" class="sm" ?disabled=${this.busy} @click=${() => void this.notifyNetworkChange()}>
+            <button type="button" class="sm" ?disabled=${this.busy} @click=${() => void this.refresh(true)}>
               ${icons.bolt()} ${t('diag.networkChange')}
             </button>
-            <button type="button" class="sm" @click=${() => void this.copyJsonReport()}>
+            <button type="button" class="sm" ?disabled=${this.busy || !this.diag} @click=${() => void this.copyJsonReport()}>
               ${icons.copy()} ${this.copied ? t('common.copied') : t('diag.copySnapshot')}
             </button>
             <button type="button" class="primary sm" ?disabled=${this.busy} @click=${() => void this.refresh()}>
@@ -252,7 +272,7 @@ export class NexusDiagnosticsPage extends LitElement {
           ? html`
               <section class="bento-panel col" style="gap:12px" aria-label=${t('diag.summaryTitle')}>
                 <h2>${t('diag.summaryTitle')}</h2>
-                <div class="diag-grid">
+                <div class="diag-grid" aria-busy=${this.busy}>
                   <div class="diag-tile">
                     <span class="diag-label">${t('diag.instance')}</span>
                     <span class="diag-val mono truncate" title=${this.diag.instance}>${this.diag.instance}</span>
@@ -318,7 +338,7 @@ export class NexusDiagnosticsPage extends LitElement {
                 `
               : html`
                   <div class="diag-list" role="list">
-                    ${this.events.slice(0, 15).map(
+                    ${this.events.map(
                       (ev) => html`
                         <div class="diag-row" role="listitem">
                           <span class="mono muted tabular">#${ev.id}</span>
@@ -335,7 +355,7 @@ export class NexusDiagnosticsPage extends LitElement {
               <h2>${t('diag.metrics')}</h2>
               ${this.metricsEnabled
                 ? html`
-                    <button type="button" class="sm" @click=${() => (this.showRawMetrics = !this.showRawMetrics)}>
+                    <button type="button" class="sm" aria-pressed=${this.showRawMetrics} @click=${() => (this.showRawMetrics = !this.showRawMetrics)}>
                       ${this.showRawMetrics ? t('diag.summary') : t('diag.raw')}
                     </button>
                   `

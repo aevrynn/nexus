@@ -12,7 +12,6 @@ import {
   nexusApi,
   type DnsQueryResponse,
   type OutboundGroup,
-  type OutboundMember,
   type RouteMode,
   type RuleItem,
   type ThemePreference,
@@ -25,6 +24,7 @@ import { sharedStyles } from '../styles.ts';
 import {
   buildPaletteCommands,
   filterPaletteItems,
+  formatNodeDelay,
   findProbeableGroup,
   hasFakeIpAnswer,
   normalizeHostQuery,
@@ -77,17 +77,27 @@ export class NexusCommandPalette extends LitElement {
 
   private prevFocus: HTMLElement | null = null;
   private dnsTimer: ReturnType<typeof setTimeout> | null = null;
+  private dataRequest?: AbortController;
+  private unsubSession?: () => void;
   private dnsAbort: AbortController | null = null;
   private dnsSeq = 0;
   private unsubLocale: (() => void) | null = null;
 
   connectedCallback(): void {
     super.connectedCallback();
+    this.unsubSession = appStore.subscribe(() => {
+      this.dataRequest?.abort();
+      this.groups = [];
+      this.rules = [];
+      if (this.open) this.close();
+    }, 'session-reset');
     this.unsubLocale = onLocaleChange(() => this.requestUpdate());
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.dataRequest?.abort();
+    this.unsubSession?.();
     this.cancelDns();
     this.unsubLocale?.();
     this.unsubLocale = null;
@@ -112,28 +122,25 @@ export class NexusCommandPalette extends LitElement {
       });
     } else {
       this.cancelDns();
+      this.dataRequest?.abort();
       restoreFocusSafe(this.prevFocus);
       this.prevFocus = null;
     }
   }
 
   private async ensureData(): Promise<void> {
-    try {
-      const [gRes, rRes] = await Promise.all([
-        this.groups.length > 0 ? Promise.resolve(null) : nexusApi.groups().catch(() => null),
-        this.rules.length > 0 ? Promise.resolve(null) : nexusApi.rules().catch(() => null),
-      ]);
-      if (gRes?.groups) {
-        this.groups = gRes.groups;
-        appStore.setGroupsCache(gRes.groups);
-      }
-      if (rRes?.rules) {
-        this.rules = rRes.rules;
-        appStore.setRulesCache(rRes.rules);
-      }
-    } catch {
-      // ignore offline palette refresh
-    }
+    this.dataRequest?.abort();
+    if (appStore.authRequired) return;
+    const { signal } = this.dataRequest = new AbortController();
+    const [groups, rules] = await Promise.all([
+      this.groups.length ? null : nexusApi.groups(signal).catch(() => null),
+      this.rules.length ? null : nexusApi.rules(signal).catch(() => null),
+    ]);
+    if (signal.aborted) return;
+    if (groups?.groups && !appStore.latestGroups.length) appStore.cacheOverview(groups);
+    if (rules?.rules && !appStore.latestRules.length) appStore.setRulesCache(rules.rules);
+    this.groups = appStore.latestGroups;
+    this.rules = appStore.latestRules;
   }
 
   private cancelDns(): void {
@@ -223,7 +230,12 @@ export class NexusCommandPalette extends LitElement {
     try {
       if (id.startsWith('mode:')) {
         const m = id.slice(5) as RouteMode;
-        appStore.setModeLocal(await nexusApi.setMode(m));
+        if (!appStore.connected) {
+          this.statusMsg = t('err.offline');
+          this.statusKind = 'err';
+          return;
+        }
+        if (!await appStore.changeMode(m)) { this.close(); return; }
         appStore.recordOnset(t(`overview.mode.${m}`), 'mode');
         appStore.notifyToast(t('overview.modeUpdated', { mode: t(`overview.mode.${m}`) }), 'ok');
       } else if (id === 'action:probe') {
@@ -309,15 +321,6 @@ export class NexusCommandPalette extends LitElement {
         this.close();
       }
     }
-  }
-
-  private formatNodeDelay(m: OutboundMember): string {
-    if (m.breaker_open) return t('outbounds.breaker');
-    if (m.latency_ms !== undefined && m.latency_ms > 0) return `${m.latency_ms} ms`;
-    const st = (m.state ?? '').toLowerCase();
-    if (st === 'timeout') return t('state.timeout');
-    if (st === 'down' || st === 'unreachable' || st === 'error' || st === 'failed') return t('outbounds.down');
-    return t('outbounds.unprobed');
   }
 
   render() {
@@ -482,7 +485,7 @@ export class NexusCommandPalette extends LitElement {
                             ></span>`
                           : ''}
                       </span>
-                      <span class="badge lat-${tier} mono tabular">${this.formatNodeDelay(item.member)}</span>
+                      <span class="badge lat-${tier} mono tabular">${formatNodeDelay(item.member)}</span>
                     </button>
                   `;
                 })}

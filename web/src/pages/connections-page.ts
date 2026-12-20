@@ -8,6 +8,7 @@ import {
   nexusApi,
   type ConnectionItem,
 } from '../api.ts';
+import { closableIds, disconnectSelection, transportOf } from './connection-actions.ts';
 import { icons } from '../icons.ts';
 import { onLocaleChange, t } from '../i18n.ts';
 import type { ManagedStream } from '../sse.ts';
@@ -33,7 +34,11 @@ export class NexusConnectionsPage extends LitElement {
   @state() private protoFilter = 'all';
   @state() private sortBy: ConnSort = 'bytes';
   @state() private paused = false;
-  @state() private confirmMode: 'none' | 'all' | 'filtered' = 'none';
+  @state() private confirmation: 'all' | string[] | null = null;
+  @state() private closing = false;
+  private actions = new AbortController();
+  private inspection?: AbortController;
+  private refreshRequest?: AbortController;
   @state() private toast = '';
   @state() private toastKind: 'ok' | 'err' = 'ok';
 
@@ -52,6 +57,7 @@ export class NexusConnectionsPage extends LitElement {
         if (!this.paused) this.applyConnections(items);
       }),
       appStore.subscribe(() => this.syncTransport(), 'transport-change'),
+      appStore.subscribe(() => this.resetSession(), 'session-reset'),
       appStore.subscribe(() => this.requestUpdate(), 'change'),
       appStore.subscribe(() => void this.refreshOnce(), 'refresh'),
       onLocaleChange(() => this.requestUpdate()),
@@ -62,6 +68,7 @@ export class NexusConnectionsPage extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.resetSession();
     window.removeEventListener('keydown', this.handleWindowKeydown);
     this.stream?.stop();
     this.stream = null;
@@ -69,26 +76,41 @@ export class NexusConnectionsPage extends LitElement {
     this.unsubs = [];
   }
 
+  private resetSession(): void {
+    this.actions.abort();
+    this.actions = new AbortController();
+    this.refreshRequest?.abort();
+    this.dismissDetail();
+    this.confirmation = null;
+    this.closing = false;
+    this.paused = false;
+    this.connections = [];
+    this.toast = '';
+  }
+
   private handleWindowKeydown = (ev: KeyboardEvent): void => {
     if (ev.key !== 'Escape' || ev.defaultPrevented) return;
-    if (this.detail) {
+    if (this.drawerOriginId) {
       ev.preventDefault();
       this.dismissDetail(true);
-    } else if (this.confirmMode !== 'none') {
+    } else if (this.confirmation) {
       ev.preventDefault();
-      this.confirmMode = 'none';
+      this.confirmation = null;
     }
   };
 
   private applyConnections(items: ConnectionItem[]): void {
+    this.refreshRequest?.abort();
     this.connections = items;
     if (this.detail) {
       const live = items.find((c) => c.id === this.detail!.id);
-      if (live) this.detail = { ...this.detail, ...live };
+      this.detail = live ? { ...this.detail, ...live } : { ...this.detail, can_close: false };
     }
   }
 
   private dismissDetail(restoreFocus = false): void {
+    this.inspection?.abort();
+    this.inspection = undefined;
     const originId = this.drawerOriginId;
     this.detail = null;
     this.drawerOriginId = '';
@@ -126,10 +148,16 @@ export class NexusConnectionsPage extends LitElement {
   }
 
   private async refreshOnce(): Promise<void> {
+    this.refreshRequest?.abort();
+    if (!this.isConnected || appStore.authRequired) return;
+    const { signal } = this.refreshRequest = new AbortController();
     try {
-      const resp = await nexusApi.connections();
+      const resp = await nexusApi.connections(signal);
+      if (signal.aborted) return;
+      this.refreshRequest = undefined;
       this.applyConnections(resp.connections ?? []);
     } catch (err) {
+      if (signal.aborted) return;
       this.toast = formatErrorMessage(err);
       this.toastKind = 'err';
     }
@@ -137,71 +165,64 @@ export class NexusConnectionsPage extends LitElement {
 
   private togglePause(): void {
     this.paused = !this.paused;
+    this.refreshRequest?.abort();
     if (!this.paused) void this.refreshOnce();
   }
 
   private async inspect(id: string): Promise<void> {
+    this.dismissDetail();
+    this.confirmation = null;
     this.drawerOriginId = id;
+    const { signal } = this.inspection = new AbortController();
     try {
-      this.detail = await nexusApi.connectionDetail(id);
+      const detail = await nexusApi.connectionDetail(id, signal);
+      if (signal.aborted) return;
+      const live = this.connections.find((c) => c.id === id);
+      this.detail = { ...detail, can_close: detail.can_close && !!live?.can_close };
+      await this.updateComplete;
+      if (!signal.aborted) this.shadowRoot?.querySelector<HTMLElement>('.drawer-card')?.focus();
     } catch (err) {
+      if (signal.aborted) return;
+      this.dismissDetail();
       this.toast = formatErrorMessage(err);
       this.toastKind = 'err';
     }
   }
 
-  private async closeOne(id: string, ev: Event): Promise<void> {
+  private async disconnect(target: 'all' | string[]): Promise<void> {
+    if (this.closing || appStore.authRequired) return;
+    const { signal } = this.actions;
+    this.confirmation = null;
+    this.closing = true;
+    try {
+      const result = target === 'all'
+        ? { ...(await nexusApi.closeAllConnections(signal)), failed: 0 }
+        : await disconnectSelection(target, signal);
+      if (signal.aborted) return;
+      if (!result.failed && (target === 'all' || target.includes(this.drawerOriginId))) this.dismissDetail(true);
+      this.toast = result.failed
+        ? t('connections.partial', { count: result.closed, failed: result.failed })
+        : t('connections.closedCount', { count: result.closed });
+      this.toastKind = result.failed ? 'err' : 'ok';
+      await this.refreshOnce();
+    } catch (err) {
+      if (signal.aborted) return;
+      this.toast = formatErrorMessage(err);
+      this.toastKind = 'err';
+    } finally {
+      if (!signal.aborted) this.closing = false;
+    }
+  }
+
+  private closeOne(id: string, ev: Event): void {
     ev.stopPropagation();
-    try {
-      await nexusApi.closeConnection(id);
-      if (this.detail?.id === id) this.detail = null;
-      await this.refreshOnce();
-    } catch (err) {
-      this.toast = formatErrorMessage(err);
-      this.toastKind = 'err';
-    }
-  }
-
-  private async closeAll(): Promise<void> {
-    this.confirmMode = 'none';
-    try {
-      const res = await nexusApi.closeAllConnections();
-      this.detail = null;
-      this.toast = t('connections.closedCount', { count: res.closed ?? 0 });
-      this.toastKind = 'ok';
-      await this.refreshOnce();
-    } catch (err) {
-      this.toast = formatErrorMessage(err);
-      this.toastKind = 'err';
-    }
-  }
-
-  private async closeFiltered(list: ConnectionItem[]): Promise<void> {
-    this.confirmMode = 'none';
-    const closable = list.filter((c) => c.can_close);
-    let closed = 0;
-    const queue = [...closable];
-    const workers = Array.from({ length: Math.min(6, queue.length) }, async () => {
-      while (queue.length > 0) {
-        const c = queue.shift()!;
-        try {
-          await nexusApi.closeConnection(c.id);
-          closed++;
-        } catch {
-          // ignore already closed
-        }
-      }
-    });
-    await Promise.all(workers);
-    this.detail = null;
-    this.toast = t('connections.closedCount', { count: closed });
-    this.toastKind = 'ok';
-    await this.refreshOnce();
+    if (this.connections.some((c) => c.id === id && c.can_close)) void this.disconnect([id]);
   }
 
   private filteredList(): ConnectionItem[] {
     const list = this.connections.filter((c) => {
-      if (this.protoFilter !== 'all' && c.protocol.toLowerCase() !== this.protoFilter) return false;
+      if (this.protoFilter !== 'all' && transportOf(c) !== this.protoFilter &&
+          c.protocol.toLowerCase() !== this.protoFilter) return false;
       return matchesConnectionFilter(c, this.search);
     });
 
@@ -232,19 +253,20 @@ export class NexusConnectionsPage extends LitElement {
       totalUp += up;
       totalDown += down;
       if (up + down > maxBytes) maxBytes = up + down;
-      const proto = c.protocol.toLowerCase();
-      if (proto === 'tcp') tcpCount++;
-      else if (proto === 'udp') udpCount++;
+      if (transportOf(c) === 'udp') udpCount++;
+      else tcpCount++;
       const tone = connectionOutboundTone(c.outbound || c.path || '');
       if (tone === 'ok') directCount++;
       else if (tone === 'accent') routeCount++;
     }
 
-    const protos = Array.from(
-      new Set(['tcp', 'udp', ...this.connections.map((c) => c.protocol.toLowerCase())]),
-    );
+    const protocols = new Set(this.connections.map((c) => c.protocol.toLowerCase()));
+    protocols.add(this.protoFilter);
+    const specificProtocols = [...protocols].filter((p) => p && !['all', 'tcp', 'udp'].includes(p)).sort();
     const hasFilter = this.search.trim().length > 0 || this.protoFilter !== 'all';
-    const closableCount = list.filter((c) => c.can_close).length;
+    const ids = closableIds(list);
+    const confirmation = this.confirmation;
+    const allCount = hasFilter ? 0 : ids.length;
 
     return html`
       <div class="page">
@@ -266,41 +288,23 @@ export class NexusConnectionsPage extends LitElement {
             <button type="button" class="sm" @click=${() => void this.refreshOnce()}>
               ${icons.refresh()} ${t('common.refresh')}
             </button>
-            ${this.confirmMode === 'all'
+            ${confirmation
               ? html`
-                  <button type="button" class="danger sm" @click=${() => void this.closeAll()}>
-                    ${t('connections.confirmAll', { count: this.connections.length })}
+                  <button type="button" class="danger sm" ?disabled=${confirmation === 'all' && !allCount}
+                    @click=${() => void this.disconnect(confirmation)}>
+                    ${confirmation === 'all' ? t('connections.confirmAll', { count: allCount })
+                      : t('connections.confirmFiltered', { count: confirmation.length })}
                   </button>
-                  <button type="button" class="sm" @click=${() => (this.confirmMode = 'none')}>
+                  <button type="button" class="sm" @click=${() => (this.confirmation = null)}>
                     ${t('common.cancel')}
-                  </button>
-                `
-              : this.confirmMode === 'filtered'
-                ? html`
-                    <button type="button" class="danger sm" @click=${() => void this.closeFiltered(list)}>
-                      ${t('connections.confirmFiltered', { count: closableCount })}
-                    </button>
-                    <button type="button" class="sm" @click=${() => (this.confirmMode = 'none')}>
-                      ${t('common.cancel')}
-                    </button>
-                  `
-                : html`
-                    ${hasFilter && closableCount > 0
-                      ? html`
-                          <button type="button" class="danger sm" @click=${() => (this.confirmMode = 'filtered')}>
-                            ${t('connections.closeFiltered', { count: closableCount })}
-                          </button>
-                        `
-                      : ''}
-                    <button
-                      type="button"
-                      class="danger sm"
-                      ?disabled=${this.connections.length === 0}
-                      @click=${() => (this.confirmMode = 'all')}
-                    >
-                      ${icons.trash()} ${t('connections.closeAll')}
-                    </button>
-                  `}
+                  </button>`
+              : html`
+                  <button type="button" class="disconnect sm" ?disabled=${this.closing || !ids.length}
+                    @click=${() => (this.confirmation = hasFilter ? ids : 'all')}>
+                    ${icons.trash()}
+                    ${this.closing ? t('connections.closing') : hasFilter
+                      ? t('connections.closeFiltered', { count: ids.length }) : t('connections.closeAll')}
+                  </button>`}
           </div>
         </div>
 
@@ -342,10 +346,10 @@ export class NexusConnectionsPage extends LitElement {
               spellcheck="false"
               autocapitalize="none"
               autocorrect="off"
-              style="flex:1; min-width:200px"
+              style="flex:1; min-width:110px"
               placeholder=${t('connections.search')}
               .value=${this.search}
-              @input=${(e: Event) => (this.search = (e.target as HTMLInputElement).value)}
+              @input=${(e: Event) => { this.confirmation = null; this.search = (e.target as HTMLInputElement).value; }}
             />
             <select
               aria-label=${t('connections.sortLabel')}
@@ -359,31 +363,42 @@ export class NexusConnectionsPage extends LitElement {
               <option value="newest">${t('connections.sort.newest')}</option>
             </select>
           </div>
-          <div class="row">
+          <div class="row protocol-row">
             <button
               type="button"
               class="chip ${this.protoFilter === 'all' ? 'active' : ''}"
               aria-pressed=${this.protoFilter === 'all' ? 'true' : 'false'}
-              @click=${() => (this.protoFilter = 'all')}
+              @click=${() => { this.confirmation = null; this.protoFilter = 'all'; }}
             >
               ${t('common.all')}
             </button>
-            ${protos.map(
+            ${['tcp', 'udp'].map(
               (p) => html`
                 <button
                   type="button"
                   class="chip ${this.protoFilter === p ? 'active' : ''}"
                   aria-pressed=${this.protoFilter === p ? 'true' : 'false'}
-                  @click=${() => (this.protoFilter = p)}
+                  @click=${() => { this.confirmation = null; this.protoFilter = p; }}
                 >
                   ${p.toUpperCase()}
                 </button>
               `,
             )}
+            ${specificProtocols.length ? html`
+              <select class="protocol-filter" aria-label=${t('connections.protocol')}
+                .value=${specificProtocols.includes(this.protoFilter) ? this.protoFilter : ''}
+                @change=${(e: Event) => {
+                  this.confirmation = null;
+                  this.protoFilter = (e.target as HTMLSelectElement).value || 'all';
+                }}>
+                <option value="">${t('connections.protocol')}</option>
+                ${specificProtocols.map((p) => html`<option value=${p}>${p.toUpperCase()}</option>`)}
+              </select>` : ''}
           </div>
         </div>
 
         ${renderConnectionDrawer(this.detail, {
+          closing: this.closing,
           onCloseConn: (id, ev) => void this.closeOne(id, ev),
           onDismiss: () => this.dismissDetail(true),
         })}
@@ -394,7 +409,7 @@ export class NexusConnectionsPage extends LitElement {
                 <div class="empty-state">
                   <span>${t('connections.empty')}</span>
                   ${hasFilter
-                    ? html`<button type="button" class="sm" @click=${() => { this.search = ''; this.protoFilter = 'all'; }}>${t('common.clearFilters')}</button>`
+                    ? html`<button type="button" class="sm" @click=${() => { this.confirmation = null; this.search = ''; this.protoFilter = 'all'; }}>${t('common.clearFilters')}</button>`
                     : html`<button type="button" class="sm" @click=${() => void this.refreshOnce()}>${icons.refresh()} ${t('common.refresh')}</button>`}
                 </div>
               `
@@ -407,6 +422,7 @@ export class NexusConnectionsPage extends LitElement {
                       renderConnectionRow({
                         conn: c,
                         maxBytes,
+                        closing: this.closing,
                         selected: this.detail?.id === c.id,
                         onInspect: (id) => void this.inspect(id),
                         onClose: (id, ev) => void this.closeOne(id, ev),

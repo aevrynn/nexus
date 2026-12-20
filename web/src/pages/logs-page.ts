@@ -1,4 +1,5 @@
-import { LitElement, html, css } from 'lit';
+import { logStyles } from './log-styles.ts';
+import { LitElement, html } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import {
@@ -32,46 +33,7 @@ const CORE_LEVELS = ['off', 'fatal', 'error', 'warn', 'info', 'debug', 'trace'] 
 
 @customElement('nexus-logs-page')
 export class NexusLogsPage extends LitElement {
-  static styles = [
-    sharedStyles,
-    css`
-      .log-wrap { position: relative; }
-      .log-box {
-        max-height: 64dvh; min-height: 280px; overflow-y: auto; overscroll-behavior: contain;
-        display: flex; flex-direction: column;
-      }
-      .log-row {
-        display: grid; grid-template-columns: 50px 64px 44px 72px minmax(0, 1fr) auto; gap: 8px;
-        align-items: center; padding: 6px 14px;
-        border-bottom: 1px solid var(--hairline); border-left: 2px solid transparent;
-        line-height: 1.45; font-size: 12px;
-        content-visibility: auto; contain-intrinsic-size: auto 33px;
-        transition: background 120ms ease-out;
-      }
-      .log-row:last-child { border-bottom: none; }
-      .log-row.sev-err { border-left-color: var(--error); background: var(--error-soft); }
-      .log-row.sev-warn { border-left-color: var(--warn); background: var(--warn-soft); }
-      .log-row.sev-info { border-left-color: var(--primary); }
-      .sev-pill { justify-content: center; min-width: 40px; padding: 2px 6px; letter-spacing: 0.03em; }
-      .log-domain { font-size: 11px; font-weight: 700; color: var(--text-muted); }
-      .log-copy { padding: 3px 6px; border-radius: 6px; color: var(--text-muted); flex-shrink: 0; opacity: 0.35; }
-      .log-copy.ok { color: var(--success); opacity: 1; }
-      .log-footer {
-        display: flex; align-items: center; justify-content: space-between; gap: 10px;
-        padding: 8px 14px; border-top: 1px solid var(--hairline);
-        background: var(--tone); font-size: 11.5px; color: var(--text-muted);
-      }
-      .jump-pill { position: absolute; right: 12px; bottom: 12px; z-index: 5; transition: none; }
-      @media (hover: hover) and (pointer: fine) {
-        .log-row:hover { background: var(--tone); }
-        .log-row:hover .log-copy { opacity: 1; }
-        .log-row:hover .log-copy:not(.ok) { color: var(--text-secondary); }
-      }
-      .msg { color: var(--text); word-break: break-word; }
-      .log-row.sev-err .msg { color: var(--error); }
-      @media (max-width: 720px) { .log-row { grid-template-columns: 46px 44px minmax(0, 1fr) auto; } .hide-sm { display: none; } }
-    `,
-  ];
+  static styles = [sharedStyles, logStyles];
 
   @state() private entries: LogEntry[] = [];
   @state() private latestSeq = 0;
@@ -91,6 +53,8 @@ export class NexusLogsPage extends LitElement {
   private pendingEntries: LogEntry[] = [];
   private seenSeq = new Set<number>();
   private reloadToken = 0;
+  private snapshot?: AbortController;
+  @state() private levelRequest?: AbortController;
   private unsubs: (() => void)[] = [];
   private searchTimer: ReturnType<typeof setTimeout> | null = null;
   private copyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -108,7 +72,8 @@ export class NexusLogsPage extends LitElement {
         }
       }),
       appStore.subscribe(() => this.syncTransport(), 'transport-change'),
-      appStore.subscribe(() => void this.reloadStream(), 'refresh'),
+      appStore.subscribe(() => { if (!this.paused) void this.reloadStream(); }, 'refresh'),
+      appStore.subscribe(() => this.resetSession(), 'session-reset'),
       onLocaleChange(() => this.requestUpdate()),
     );
     void this.reloadStream();
@@ -119,14 +84,30 @@ export class NexusLogsPage extends LitElement {
     this.stream = null;
   }
 
-  disconnectedCallback(): void {
-    super.disconnectedCallback();
+  private cancelReload(): void {
     this.reloadToken++;
+    this.snapshot?.abort();
+    this.snapshot = undefined;
     this.stopStream();
+    if (this.searchTimer !== null) { clearTimeout(this.searchTimer); this.searchTimer = null; }
+  }
+
+  private resetSession(): void {
+    this.cancelReload();
     this.releaseLogsChannel?.();
     this.releaseLogsChannel = null;
-    if (this.searchTimer !== null) { clearTimeout(this.searchTimer); this.searchTimer = null; }
+    this.levelRequest?.abort();
+    this.levelRequest = undefined;
+    this.coreLevels = {};
+    this.replaceSnapshot([], 0);
+    this.toast = '';
+    this.copiedTarget = null;
     if (this.copyTimer !== null) { clearTimeout(this.copyTimer); this.copyTimer = null; }
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.resetSession();
     for (const u of this.unsubs) u();
     this.unsubs = [];
   }
@@ -141,7 +122,7 @@ export class NexusLogsPage extends LitElement {
   }
 
   private syncTransport(): void {
-    if (!appStore.shouldUseSseFallback) { this.stopStream(); return; }
+    if (this.paused || this.snapshot || this.searchTimer !== null || !appStore.shouldUseSseFallback) { this.stopStream(); return; }
     if (!this.stream && this.isConnected) this.startFallbackSse(this.reloadToken);
   }
 
@@ -157,8 +138,11 @@ export class NexusLogsPage extends LitElement {
   }
 
   private async reloadStream(): Promise<void> {
-    const token = ++this.reloadToken;
-    this.stopStream();
+    this.cancelReload();
+    if (appStore.authRequired) return;
+    const token = this.reloadToken;
+    const controller = this.snapshot = new AbortController();
+    this.toast = '';
 
     try {
       const snap = await nexusApi.logs({
@@ -166,9 +150,13 @@ export class NexusLogsPage extends LitElement {
         domain: this.domain === 'all' ? undefined : this.domain,
         search: this.search.trim() || undefined,
         limit: 250,
-      });
+      }, controller.signal);
       if (!this.isConnected || token !== this.reloadToken) return;
-      this.replaceSnapshot(snap.entries ?? [], snap.latest_seq ?? 0);
+      // Keep push events delivered while the HTTP snapshot was in flight.
+      const cursor = snap.latest_seq ?? 0;
+      const newer = [...this.entries, ...this.pendingEntries].filter((entry) =>
+        entry.seq > cursor && matchesLogFilters(entry, this.level, this.domain, this.search));
+      this.replaceSnapshot(mergeLogEntries(snap.entries ?? [], newer, MAX_ENTRIES), cursor);
       appStore.setLogCursor(this.latestSeq);
     } catch (err) {
       if (!this.isConnected || token !== this.reloadToken) return;
@@ -177,7 +165,8 @@ export class NexusLogsPage extends LitElement {
     }
 
     if (!this.isConnected || token !== this.reloadToken) return;
-    if (!this.releaseLogsChannel) {
+    this.snapshot = undefined;
+    if (!this.releaseLogsChannel && !this.paused) {
       this.releaseLogsChannel = appStore.acquireChannel('logs', this.latestSeq);
     }
     this.syncTransport();
@@ -269,8 +258,12 @@ export class NexusLogsPage extends LitElement {
     });
   }
 
-  private scheduleReload(): void {
-    if (this.searchTimer !== null) clearTimeout(this.searchTimer);
+  private filterChanged(debounce = false): void {
+    this.cancelReload();
+    const matches = [...this.entries, ...this.pendingEntries].filter((entry) =>
+      matchesLogFilters(entry, this.level, this.domain, this.search));
+    this.replaceSnapshot(matches, this.latestSeq);
+    if (!debounce) { void this.reloadStream(); return; }
     this.searchTimer = setTimeout(() => {
       this.searchTimer = null;
       void this.reloadStream();
@@ -278,12 +271,14 @@ export class NexusLogsPage extends LitElement {
   }
 
   private async updateCoreLevel(newLevel: string): Promise<void> {
-    if (!newLevel) return;
+    if (!newLevel || this.levelRequest) return;
+    const request = this.levelRequest = new AbortController();
     const targetDomain = this.domain === 'all' ? 'global' : this.domain;
     const prev = this.coreLevels[targetDomain] ?? '';
     this.coreLevels = { ...this.coreLevels, [targetDomain]: newLevel };
     try {
-      const res = await nexusApi.setLogLevel(newLevel, targetDomain);
+      const res = await nexusApi.setLogLevel(newLevel, targetDomain, request.signal);
+      if (request.signal.aborted) return;
       const applied = res.level || newLevel;
       this.coreLevels = { ...this.coreLevels, [targetDomain]: applied };
       this.toast = t('logs.levelApplied', {
@@ -292,9 +287,12 @@ export class NexusLogsPage extends LitElement {
       });
       this.toastKind = 'ok';
     } catch (err) {
+      if (request.signal.aborted) return;
       this.coreLevels = { ...this.coreLevels, [targetDomain]: prev };
       this.toast = formatErrorMessage(err);
       this.toastKind = 'err';
+    } finally {
+      if (request === this.levelRequest) this.levelRequest = undefined;
     }
   }
 
@@ -334,7 +332,9 @@ export class NexusLogsPage extends LitElement {
               type="button"
               class="sm ${this.paused ? 'warn' : ''}"
               aria-pressed=${this.paused ? 'true' : 'false'}
-              @click=${() => { this.paused = !this.paused; if (!this.paused) void this.reloadStream(); }}
+              @click=${() => { this.paused = !this.paused;
+                if (this.paused) this.cancelReload();
+                else void this.reloadStream(); }}
             >
               ${this.paused ? icons.play() : icons.pause()}
               ${this.paused ? t('common.resume') : t('common.pause')}
@@ -374,7 +374,7 @@ export class NexusLogsPage extends LitElement {
           : ''}
 
         <div class="bento-bar col" style="gap:10px">
-          <div class="row">
+          <div class="filters">
             <input
               data-search-input
               type="search"
@@ -383,27 +383,27 @@ export class NexusLogsPage extends LitElement {
               spellcheck="false"
               autocapitalize="none"
               autocorrect="off"
-              style="flex:1; min-width:200px"
               placeholder=${t('logs.search')}
               .value=${this.search}
               @input=${(e: Event) => {
                 this.search = (e.target as HTMLInputElement).value;
-                this.scheduleReload();
+                this.filterChanged(true);
               }}
-              @keydown=${(e: KeyboardEvent) => e.key === 'Enter' && void this.reloadStream()}
+              @keydown=${(e: KeyboardEvent) => e.key === 'Enter' && !e.isComposing && void this.reloadStream()}
             />
             <select
               aria-label=${t('logs.domainLabel')}
               .value=${this.domain}
               @change=${(e: Event) => {
                 this.domain = (e.target as HTMLSelectElement).value;
-                void this.reloadStream();
+                this.filterChanged();
               }}
             >
               ${LOG_DOMAINS.map((d) => html`<option value=${d}>${t('logs.domainPrefix', { domain: formatLogDomain(d) })}</option>`)}
             </select>
             <select
               aria-label=${t('logs.coreLevelLabel')}
+              ?disabled=${!!this.levelRequest}
               .value=${activeCoreLevel}
               @change=${(e: Event) => void this.updateCoreLevel((e.target as HTMLSelectElement).value)}
             >
@@ -413,6 +413,11 @@ export class NexusLogsPage extends LitElement {
           </div>
 
           <div class="row">
+            ${hasFilter ? html`<button type="button" class="ghost sm" @click=${() => {
+              this.level = this.domain = 'all';
+              this.search = '';
+              this.filterChanged();
+            }}>${icons.close()} ${t('common.clearFilters')}</button>` : ''}
             ${LOG_LEVELS.map((lvl) => {
               const cnt = chipCount(lvl);
               return html`
@@ -420,7 +425,7 @@ export class NexusLogsPage extends LitElement {
                   type="button"
                   class="chip ${this.level === lvl ? 'active' : ''}"
                   aria-pressed=${this.level === lvl ? 'true' : 'false'}
-                  @click=${() => { this.level = lvl; void this.reloadStream(); }}
+                  @click=${() => { this.level = lvl; this.filterChanged(); }}
                 >
                   ${lvl === 'all' ? t('common.all') : lvl.toUpperCase()}
                   ${cnt !== null && cnt > 0 ? html`<span class="muted tabular">${cnt}</span>` : ''}
@@ -448,7 +453,7 @@ export class NexusLogsPage extends LitElement {
                     <div class="empty-state">
                       <span>${t('logs.empty')}</span>
                       ${hasFilter
-                        ? html`<button type="button" class="sm" @click=${() => { this.level = 'all'; this.domain = 'all'; this.search = ''; void this.reloadStream(); }}>${t('common.clearFilters')}</button>`
+                        ? html`<button type="button" class="sm" @click=${() => { this.level = 'all'; this.domain = 'all'; this.search = ''; this.filterChanged(); }}>${t('common.clearFilters')}</button>`
                         : html`<button type="button" class="sm" @click=${() => void this.reloadStream()}>${icons.refresh()} ${t('common.refresh')}</button>`}
                     </div>
                   `

@@ -9,7 +9,7 @@
     "build": "vite build",
     "build:embedded": "vite build && python3 ../scripts/embed-web-dashboard.py",
     "preview": "vite preview",
-    "test": "node --test tests/dashboard.test.ts tests/instrument.test.ts tests/display-name-copy.test.ts tests/endpoints-protocols.test.ts tests/contrast-and-ui.test.ts tests/bento-pages.test.ts"
+    "test": "node --test tests/dashboard.test.ts tests/websocket.test.ts tests/instrument.test.ts tests/display-name-copy.test.ts tests/endpoints-protocols.test.ts tests/contrast-and-ui.test.ts tests/bento-pages.test.ts"
   },
   "dependencies": {
     "@elelcode/lit-router": "^2.1.7",

@@ -10,6 +10,7 @@ import {
 
 export const throughputChartStyles = css`
   .speed-card {
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
@@ -24,6 +25,7 @@ export const throughputChartStyles = css`
   .speed-head {
     display: flex;
     align-items: flex-start;
+    flex-wrap: wrap;
     justify-content: space-between;
     gap: 16px;
   }
@@ -31,7 +33,7 @@ export const throughputChartStyles = css`
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 24px;
+    gap: 16px 24px;
     min-width: 0;
   }
   .rate-block {
@@ -78,7 +80,7 @@ export const throughputChartStyles = css`
     min-width: 0;
   }
   .speed-value {
-    font-size: 19px;
+    font-size: clamp(18px, 4.4cqi, 26px);
     font-weight: 700;
     letter-spacing: -0.02em;
     line-height: 1.15;
@@ -110,6 +112,23 @@ export const throughputChartStyles = css`
     min-height: 148px;
     display: block;
   }
+  .chart-message {
+    position: absolute; inset: 0; display: grid; place-items: center; text-align: center;
+    color: var(--text-secondary); font-size: 13px; padding: 16px;
+  }
+  .chart-message span { background: var(--card); padding: 6px 10px; }
+  @container (max-width: 410px) {
+    .speed-head { gap: 8px; }
+    .rate-pair { flex: 1 0 100%; justify-content: space-between; }
+    .rate-block { gap: 6px; }
+    .rate-badge { width: 26px; height: 26px; border-radius: 8px; }
+    .speed-peak { margin-left: auto; }
+  }
+  @container (max-width: 300px) {
+    .rate-badge { display: none; }
+    .rate-label { font-size: 12px; }
+    .speed-figure { flex-wrap: wrap; }
+  }
   @media (max-width: 600px) {
     .speed-card {
       min-height: 224px;
@@ -129,20 +148,22 @@ export const throughputChartStyles = css`
 `;
 
 export function renderSpeedCards(p: {
+  connected: boolean;
   history: RateSample[];
   onsetMarkers: OnsetMarker[];
   downRate: number;
   upRate: number;
 }) {
-  const rxSamples = p.history.map((h) => h.down);
-  const txSamples = p.history.map((h) => h.up);
+  const history = p.connected ? p.history : [];
+  const rxSamples = history.map((h) => h.down);
+  const txSamples = history.map((h) => h.up);
   const sharedPeak = Math.max(
     rxSamples.reduce((a, v) => (Number.isFinite(v) && v > a ? v : a), 0),
     txSamples.reduce((a, v) => (Number.isFinite(v) && v > a ? v : a), 0),
   );
   const rxWave = buildSmoothWavePaths(rxSamples, 420, 140, 1024, sharedPeak);
   const txWave = buildSmoothWavePaths(txSamples, 420, 140, 1024, sharedPeak);
-  const markers = mapOnsetMarkersToX(p.onsetMarkers, p.history.slice(-60), 420);
+  const markers = mapOnsetMarkersToX(p.onsetMarkers, history.slice(-60), 420);
   const downParts = splitRateParts(p.downRate);
   const upParts = splitRateParts(p.upRate);
   const chartAria = formatChartAriaSummary(formatRate(sharedPeak), markers, t);
@@ -157,8 +178,8 @@ export function renderSpeedCards(p: {
             <div class="rate-meta">
               <span class="rate-label">${t('overview.upload')}</span>
               <div class="speed-figure">
-                <span class="speed-value mono">${upParts.value}</span>
-                <span class="speed-unit mono">${upParts.unit}</span>
+                <span class="speed-value mono">${p.connected ? upParts.value : '—'}</span>
+                <span class="speed-unit mono">${p.connected ? upParts.unit : ''}</span>
               </div>
             </div>
           </div>
@@ -168,15 +189,15 @@ export function renderSpeedCards(p: {
             <div class="rate-meta">
               <span class="rate-label">${t('overview.download')}</span>
               <div class="speed-figure">
-                <span class="speed-value mono">${downParts.value}</span>
-                <span class="speed-unit mono">${downParts.unit}</span>
+                <span class="speed-value mono">${p.connected ? downParts.value : '—'}</span>
+                <span class="speed-unit mono">${p.connected ? downParts.unit : ''}</span>
               </div>
             </div>
           </div>
         </div>
 
         ${sharedPeak > 0
-          ? html`<span class="speed-peak mono tabular" title=${t('overview.peak')}>${formatRate(sharedPeak)}</span>`
+          ? html`<span class="speed-peak mono tabular">${t('overview.peak')} ${formatRate(sharedPeak)}</span>`
           : ''}
       </div>
 
@@ -184,6 +205,7 @@ export function renderSpeedCards(p: {
         <svg
           class="speed-wave"
           role="img"
+          aria-hidden=${hasAny ? 'false' : 'true'}
           aria-label=${chartAria}
           viewBox="0 0 420 140"
           preserveAspectRatio="none"
@@ -249,6 +271,7 @@ export function renderSpeedCards(p: {
             `,
           )}
         </svg>
+        ${!hasAny ? html`<div class="chart-message"><span>${p.connected ? t('overview.idle') : t('overview.noMetrics')}</span></div>` : ''}
       </div>
     </section>
   `;

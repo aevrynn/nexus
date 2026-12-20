@@ -11,7 +11,7 @@ import {
   type OutboundMember,
   type RuleItem,
 } from '../api.ts';
-import type { I18nKey } from '../i18n.ts';
+import { t, type I18nKey } from '../i18n.ts';
 
 function isSwitchableGroup(group: OutboundGroup): boolean {
   return group.mode === 'selector' || group.mode === 'select' || group.mode === 'url-test';
@@ -378,4 +378,13 @@ export function filterPaletteItems(
   }
 
   return items.slice(0, 24);
+}
+
+export function formatNodeDelay(m: OutboundMember): string {
+  if (m.breaker_open) return t('outbounds.breaker');
+  if (m.latency_ms !== undefined && m.latency_ms > 0) return `${m.latency_ms} ms`;
+  const st = (m.state ?? '').toLowerCase();
+  if (st === 'timeout') return t('state.timeout');
+  if (st === 'down' || st === 'unreachable' || st === 'error' || st === 'failed') return t('outbounds.down');
+  return t('outbounds.unprobed');
 }

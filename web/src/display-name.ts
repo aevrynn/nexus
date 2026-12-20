@@ -83,6 +83,15 @@ export function connectionOutboundLabel(
   return displayNameOrTag(conn.outbound_display_name, conn.outbound || conn.path);
 }
 
+/** The core can express a terminal action either directly or as a route target. */
+export function effectiveRuleAction(rule: Pick<RuleItem, 'action' | 'target'>): string {
+  const action = rule.action.trim().toLowerCase();
+  const terminal = action === 'route' ? rule.target.trim().toLowerCase() : action;
+  if (terminal === 'direct' || terminal === 'bypass') return 'direct';
+  if (terminal === 'reject' || terminal === 'block') return 'reject';
+  return action;
+}
+
 export function ruleTargetLabel(rule: Pick<RuleItem, 'target' | 'target_display_name'>): string {
   return displayNameOrTag(rule.target_display_name, rule.target);
 }

@@ -98,6 +98,7 @@ export function mergeLogEntries(
     seen.add(item.seq);
     merged.push(item);
   }
+  merged.sort((a, b) => a.seq - b.seq);
   return merged.length > maxEntries ? merged.slice(-maxEntries) : merged;
 }
 

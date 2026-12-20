@@ -51,7 +51,7 @@ export interface ManagedStreamOptions<T> {
   onState: (state: StreamState) => void;
   onError?: (err: string, status?: number) => void;
   onUnauthorized?: () => void;
-  pollFallback: () => Promise<void>;
+  pollFallback: (signal: AbortSignal) => Promise<void>;
   pollIntervalMs?: number;
   baseBackoffMs?: number;
   maxBackoffMs?: number;
@@ -62,13 +62,13 @@ export class ManagedStream<T> {
   private running = false;
   private controller: AbortController | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private pollController: AbortController | null = null;
+  private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private backoffMs: number;
   private readonly baseBackoffMs: number;
   private readonly maxBackoffMs: number;
   private readonly pollIntervalMs: number;
   private state: StreamState = 'connecting';
-  private sseActive = false;
   private connGen = 0;
 
   constructor(opts: ManagedStreamOptions<T>) {
@@ -94,7 +94,6 @@ export class ManagedStream<T> {
 
   stop(): void {
     this.running = false;
-    this.sseActive = false;
     this.connGen++;
     this.clearTimers();
     if (this.controller) {
@@ -114,21 +113,20 @@ export class ManagedStream<T> {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    if (this.pollTimer !== null) {
-      clearInterval(this.pollTimer);
-      this.pollTimer = null;
-    }
+    this.stopPollingFallback();
   }
 
   private startPollingFallback(): void {
-    if (this.pollTimer !== null || !this.running) return;
+    if (this.pollController || !this.running) return;
+    this.pollController = new AbortController();
+    const { signal } = this.pollController;
     const tick = async (): Promise<void> => {
-      if (!this.running || this.sseActive) return;
+      if (signal.aborted) return;
       try {
-        await this.opts.pollFallback();
-        if (this.running && !this.sseActive) this.setState('polling');
+        await this.opts.pollFallback(signal);
+        if (!signal.aborted) this.setState('polling');
       } catch (err) {
-        if (!this.running || this.sseActive) return;
+        if (signal.aborted) return;
         const status = (err as { status?: number })?.status;
         if (status === 401) {
           this.handleUnauthorized();
@@ -137,20 +135,22 @@ export class ManagedStream<T> {
         this.setState('offline');
         this.opts.onError?.(err instanceof Error ? err.message : String(err), status);
       }
+      if (!signal.aborted) this.pollTimer = setTimeout(() => void tick(), this.pollIntervalMs);
     };
     void tick();
-    this.pollTimer = setInterval(() => void tick(), this.pollIntervalMs);
   }
 
   private stopPollingFallback(): void {
+    this.pollController?.abort();
+    this.pollController = null;
     if (this.pollTimer !== null) {
-      clearInterval(this.pollTimer);
+      clearTimeout(this.pollTimer);
       this.pollTimer = null;
     }
   }
 
   private handleUnauthorized(): void {
-    this.sseActive = false;
+    this.connGen++;
     this.clearTimers();
     if (this.controller) {
       this.controller.abort();
@@ -203,7 +203,6 @@ export class ManagedStream<T> {
 
       this.stopPollingFallback();
       this.backoffMs = this.baseBackoffMs;
-      this.sseActive = true;
       this.setState('live');
 
       reader = resp.body.getReader();
@@ -221,14 +220,12 @@ export class ManagedStream<T> {
         }
       }
       if (gen !== this.connGen) return;
-      this.sseActive = false;
       if (this.running) {
         this.startPollingFallback();
         this.scheduleReconnect();
       }
     } catch (err) {
       if (gen !== this.connGen) return;
-      this.sseActive = false;
       if (!this.running || signal.aborted) return;
       const status = (err as { status?: number })?.status;
       if (status === 401) {
