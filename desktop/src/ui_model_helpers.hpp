@@ -364,7 +364,7 @@ namespace desktop_ui_helpers {
                     std::string lat_lbl = m.latency_ms > 0 ? std::format("{}ms", m.latency_ms)
                         : (m.state == "down" || m.state == "timeout" || m.state == "unreachable" || m.state == "error" || m.state == "failed")
                             ? (is_en ? "timeout" : "超时") : "--";
-                    snap.quick_nodes.push_back({g.tag, std::string(m.label()), std::move(lat_lbl), m.selected});
+                    snap.quick_nodes.push_back({g.tag, m.name, std::move(lat_lbl), m.selected, m.display_name});
                 }
                 break;
             }

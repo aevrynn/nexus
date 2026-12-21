@@ -34,6 +34,7 @@ export namespace desktop {
         std::string name;
         std::string latency_label;
         bool active = false;
+        std::string display_name{};
     };
 
     struct TrayProfileEntry {

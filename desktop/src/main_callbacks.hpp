@@ -148,16 +148,11 @@ namespace desktop_ui_helpers {
                     push_group_models(desktop::parse_outbounds_json(reply.body), "");
             });
         });
-        // 1ms live PUT /v1/groups/{tag} on BOTH TUN and Non-TUN + optimistic UI & rollback on HTTP failure!
+        // UI, palette and tray send the stable tag. Display names need not be unique.
         ctx.ui.on_select_member([&ctx, push_group_models](slint::SharedString group, slint::SharedString member) {
             bool const en = is_en_ui(ctx.ui);
             std::string g(group), m(member);
-            for (auto const& cg : ctx.cached_groups) {
-                if (cg.tag != g) continue;
-                for (auto const& cm : cg.members) {
-                    if (cm.name == m || cm.display_name == m) { m = cm.name; break; }
-                }
-            }
+            if (g.empty() || m.empty()) return;
             std::string resolved_id = desktop::resolve_target_id_by_tag(ctx.ws_ctx.doc, m);
             if (resolved_id.empty()) resolved_id = m;
             std::string wg_id, prev_target;

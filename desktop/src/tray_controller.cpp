@@ -211,8 +211,8 @@ namespace desktop {
             sub.children.reserve(limit);
             for (std::size_t i = 0; i < limit; ++i) {
                 auto const& node = snap.quick_nodes[i];
-                std::string label = node.latency_label.empty()
-                    ? node.name : std::format("{}  {}", node.name, node.latency_label);
+                auto const& title = node.display_name.empty() ? node.name : node.display_name;
+                std::string label = node.latency_label.empty() ? title : std::format("{}  {}", title, node.latency_label);
                 sub.children.push_back({kMenuNodeBase + static_cast<std::int32_t>(i),
                     TrayMenuKind::radio, std::move(label), online, node.active, {}});
             }

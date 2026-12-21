@@ -226,6 +226,9 @@ namespace {
         expect(!tray.native_backend_active(), "native backend disabled under NEXUS_DISABLE_NATIVE_TRAY=1");
 
         auto snap = make_rich_snapshot(false);
+        snap.quick_nodes[0].display_name = "jp-tokyo-02";
+        snap.quick_nodes[1].display_name = "Shared";
+        snap.quick_nodes[2].display_name = "Shared";
         tray.update_snapshot(snap);
         expect(tray.state() == desktop::TrayState::running, "snapshot updates state");
         expect(tray.snapshot().active_node == "hk-edge-01", "snapshot getter returns latest snapshot");
@@ -244,6 +247,10 @@ namespace {
         expect(tray.dispatch_menu_id(mode_sub->children[0].id) && switched_mode == "rule", "dispatch rule mode");
 
         auto const* node_sub = find_by_label(menu, "快捷切换节点");
+        expect(node_sub->children[1].label.starts_with("Shared") && node_sub->children[2].label.starts_with("Shared"),
+               "quick nodes display labels independently of their tags");
+        expect(tray.dispatch_menu_id(node_sub->children[0].id) && selected_node == "hk-edge-01",
+               "a display name matching another tag cannot redirect a selection");
         expect(tray.dispatch_menu_id(node_sub->children[1].id) && selected_group == "Auto" && selected_node == "jp-tokyo-02",
             "dispatch quick node selection");
         expect(tray.dispatch_menu_id(node_sub->children[2].id) && selected_group == "Auto" && selected_node == "sg-core-03",
