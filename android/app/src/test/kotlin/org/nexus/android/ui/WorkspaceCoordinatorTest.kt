@@ -53,13 +53,13 @@ class WorkspaceCoordinatorTest {
 
     @Test
     fun originKeyAndHeaderSanitizerPreventCrossOriginAndCrlfLeaks() {
-        val orig = WorkspaceCoordinator.urlOriginKey(URL("https://sub.example.com/a"))
-        val same = WorkspaceCoordinator.urlOriginKey(URL("https://sub.example.com:443/b"))
-        val cross = WorkspaceCoordinator.urlOriginKey(URL("https://cdn.other.example/b"))
+        val orig = SubscriptionHttpFetcher.urlOriginKey(URL("https://sub.example.com/a"))
+        val same = SubscriptionHttpFetcher.urlOriginKey(URL("https://sub.example.com:443/b"))
+        val cross = SubscriptionHttpFetcher.urlOriginKey(URL("https://cdn.other.example/b"))
         assertEquals(orig, same)
         assertFalse(orig == cross)
 
-        val cleaned = WorkspaceCoordinator.sanitizeRequestHeaders(
+        val cleaned = SubscriptionHttpFetcher.sanitizeRequestHeaders(
             mapOf(
                 "Host" to "evil.example",
                 "X-Auth\r\nInjected" to "secret\r\nX-Bad: 1",

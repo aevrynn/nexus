@@ -2,6 +2,7 @@
 """Wave 33 Real-Core E2E verification against the live built `nexus` binary."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import gzip
 import hashlib
@@ -269,7 +270,7 @@ def ws_connect(port: int, path: str, extra: dict[str, str] | None = None) -> tup
     return status, s, buf
 
 
-def start_nexus(nexus_bin: Path, cfg: Path, http_port: int, auth: dict[str, str]) -> subprocess.Popen[str]:
+async def start_nexus(nexus_bin: Path, cfg: Path, http_port: int, auth: dict[str, str]) -> subprocess.Popen[str]:
     proc = subprocess.Popen([str(nexus_bin), "run", "--config", str(cfg)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     deadline = time.monotonic() + 10.0
     while time.monotonic() < deadline:
@@ -281,7 +282,7 @@ def start_nexus(nexus_bin: Path, cfg: Path, http_port: int, auth: dict[str, str]
                 return proc
         except OSError:
             pass
-        time.sleep(0.1)
+        await asyncio.sleep(0.1)
     proc.terminate()
     out, err = proc.communicate(timeout=3)
     raise RuntimeError(f"nexus not ready on :{http_port}: stdout={out}\nstderr={err}")
@@ -297,7 +298,7 @@ def stop_nexus(proc: subprocess.Popen[str]) -> None:
             proc.wait(timeout=2)
 
 
-def main() -> None:
+async def main() -> None:
     nexus_bin = find_nexus_bin()
     print(f"Using nexus binary: {nexus_bin}")
     auth = {"Authorization": f"Bearer {TOKEN}"}
@@ -327,7 +328,7 @@ role "client"
 workers 1
 state {{ directory "{state_dir}"; cache-directory "{cache_dir}"; }}
 log {{ level "info"; format "jsonl"; }}
-control http-listen="127.0.0.1:{http_port}" bearer-token-file="{token_file}"
+control http-listen="127.0.0.1:{http_port}" bearer-token-file="{token_file}" dashboard-root="embedded"
 inbounds {{ socks5 "socks-in" {{ listen "127.0.0.1:{socks_port}"; authentication "none"; }}; }}
 outbounds {{ direct; block; }}
 dns {{
@@ -355,7 +356,7 @@ routing {{
 }}
 ''')
 
-        proc = start_nexus(nexus_bin, cfg, http_port, auth)
+        proc = await start_nexus(nexus_bin, cfg, http_port, auth)
         try:
             # 1. Embedded Web Dashboard
             st, hdrs, html = http_req(http_port, "GET", "/")
@@ -457,7 +458,7 @@ routing {{
                 if st == 200 and int(json.loads(body)["control_generation"]) > gen_before:
                     reloaded = True
                     break
-                time.sleep(0.1)
+                await asyncio.sleep(0.1)
             assert reloaded, "local rule-set edit did not trigger automatic hot-reload"
             resp = socks5_http_get(socks_port, "127.0.0.1", probe_srv.port)
             assert resp and b"ctrl-e2e-ok" in resp, resp
@@ -467,7 +468,7 @@ routing {{
             st, _, body = http_req(http_port, "PUT", "/v1/mode", {**auth, "Content-Type": "application/json"}, b'{"mode":"direct"}')
             assert st == 200 and json.loads(body).get("mode") == "direct" and (state_dir / "route-mode.state").is_file(), (st, body)
             stop_nexus(proc)
-            proc = start_nexus(nexus_bin, cfg, http_port, auth)
+            proc = await start_nexus(nexus_bin, cfg, http_port, auth)
             status2 = json.loads(http_req(http_port, "GET", "/v1/status", auth)[2])
             assert len(status2.get("instance", "")) >= 16 and status2["instance"] != status1["instance"], (status1, status2)
             m1 = json.loads(http_req(http_port, "GET", "/v1/mode", auth)[2])
@@ -476,7 +477,7 @@ routing {{
             st, _, body = http_req(http_port, "PUT", "/v1/mode", {**auth, "Content-Type": "application/json"}, b'{"mode":"global","outbound":"direct"}')
             assert st == 200 and json.loads(body).get("mode") == "global", (st, body)
             stop_nexus(proc)
-            proc = start_nexus(nexus_bin, cfg, http_port, auth)
+            proc = await start_nexus(nexus_bin, cfg, http_port, auth)
             m2 = json.loads(http_req(http_port, "GET", "/v1/mode", auth)[2])
             assert m2.get("mode") == "global" and m2.get("outbound") == "direct", m2
             print("  [PASS] route-mode restart persistence (direct & global restored via NXST01)")
@@ -489,4 +490,4 @@ routing {{
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

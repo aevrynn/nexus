@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Wave 25 Track B: Control API SSE streaming (/v1/status, /v1/connections, /v1/logs) + ad-hoc outbound probe."""
 import argparse
+import asyncio
 import http.client
 import json
 import os
@@ -222,7 +223,7 @@ def unix_control_cmd(sock_path: Path, line: str) -> str:
         return reply[len("NEXUS/1 OK\n"):]
 
 
-def run_tests(binary: Path) -> None:
+async def run_tests(binary: Path) -> None:
     echo_srv, echo_port, echo_stop = start_tcp_server(handle_tcp_echo)
     probe_srv, probe_port, probe_stop = start_tcp_server(handle_probe_http)
     proxy_srv, proxy_port, proxy_stop = start_tcp_server(handle_http_connect)
@@ -289,7 +290,7 @@ routing {{
                         if st == 200:
                             break
                     except OSError:
-                        time.sleep(0.03)
+                        await asyncio.sleep(0.03)
                 else:
                     raise RuntimeError("nexus HTTP control did not become healthy")
 
@@ -444,7 +445,7 @@ routing {{
                     done_line = unix_control_cmd(ctrl_sock, f"probe-result {pid_tok}")
                     if "state=up" in done_line or "state=down" in done_line:
                         break
-                    time.sleep(0.02)
+                    await asyncio.sleep(0.02)
                 assert "state=up" in done_line and "status-code=204" in done_line and f"url={probe_url}" in done_line, done_line
 
                 print(f"WAVE 25 CONTROL SSE + AD-HOC PROBE PASSED [{binary.name}]", flush=True)
@@ -465,4 +466,4 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("binary", nargs="?", type=Path, default=None)
     ns = parser.parse_args()
-    run_tests(ns.binary.resolve(strict=True) if ns.binary else find_default_binary())
+    asyncio.run(run_tests(ns.binary.resolve(strict=True) if ns.binary else find_default_binary()))

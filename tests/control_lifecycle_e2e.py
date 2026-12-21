@@ -1,0 +1,143 @@
+"""Exercise resume, operation completion and connection cleanup on a local Linux core."""
+
+import asyncio
+import json
+import tempfile
+from contextlib import closing
+from pathlib import Path
+
+from control_sse_probe_e2e import handle_tcp_echo, recv_exact, socks5_connect, start_tcp_server
+from core_control_e2e import (
+    TOKEN, find_nexus_bin, free_port, http_req, start_nexus, stop_nexus, ws_connect, ws_frame, ws_recv,
+)
+
+AUTH = {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}
+
+
+def resources(pid):
+    root = Path(f"/proc/{pid}")
+    rss = next(line for line in (root / "status").read_text().splitlines() if line.startswith("VmRSS:"))
+    return len(list((root / "fd").iterdir())), len(list((root / "task").iterdir())), int(rss.split()[1])
+
+
+async def exercise(proc, port, socks, echo):
+    def request(path, payload=None, expected=200):
+        body = json.dumps(payload).encode() if payload is not None else None
+        code, _, data = http_req(port, "POST" if body else "GET", "/v1/" + path, AUTH, body)
+        assert code == expected, (path, code, data)
+        return json.loads(data)
+
+    async def until(check):
+        async with asyncio.timeout(6):
+            while not (value := check()):
+                await asyncio.sleep(0.025)
+            return value
+
+    def metrics(ws, buffer, minimum):
+        for _ in range(12):
+            op, frame = ws_recv(ws, buffer)
+            if op == 1:
+                msg = json.loads(frame)
+                if msg["type"] == "metrics" and int(msg["data"]["control_generation"]) >= minimum:
+                    return msg["data"]
+        raise AssertionError("no current metrics after resume")
+
+    def live_ids():
+        return {str(row["id"]) for row in request("connections")["connections"] if row["can_close"]}
+
+    status = request("status")
+    generation = int(status["control_generation"])
+    samples = []
+    print("Tracking FD, threads and RSS KiB after each session", flush=True)
+    for cycle in range(5):
+        code, ws, buffer = ws_connect(port, "/v1/ws", AUTH)
+        with closing(ws), closing(socks5_connect(socks, "127.0.0.1", echo)) as stream:
+            assert code == 101
+            ws.sendall(ws_frame(1, b'{"type":"subscribe","channels":["metrics"],"interval_ms":200}'))
+            first = metrics(ws, buffer, generation)
+            assert first["instance"] == status["instance"]
+            stream.sendall(b"before")
+            assert recv_exact(stream, 6) == b"before"
+            ids = await until(live_ids)
+            assert len(ids) == 1
+            for _ in range(4):
+                assert request("network-change", {})["accepted"]
+                generation += 1
+                stream.sendall(b"resume")
+                assert recv_exact(stream, 6) == b"resume"
+            latest = metrics(ws, buffer, generation)
+            assert int(latest["groups_version"]) > int(first["groups_version"])
+            ticket = request("groups/auto/probe", {}, 202)
+            assert ticket["state"] == "pending"
+            op_id = ticket["operation_id"]
+            def complete():
+                result = request(f"operations/{op_id}")
+                assert result["action"] == "probe" and result["id"] == op_id
+                return result if result["state"] != "pending" else None
+
+            assert (await until(complete))["state"] == "succeeded"
+            current = ids.pop()
+            request("connections/close", {"ids": [current, "bad"]}, 400)
+            assert current in live_ids()
+            result = request("connections/close", {"ids": [current, current, "999999999"]})
+            assert result == {"closed": 1, "expired": ["999999999"], "failed": []}, result
+            await until(lambda: not live_ids())
+            if cycle % 2:
+                ws.sendall(ws_frame(8, b"\x03\xe8"))
+        for _ in range(8):
+            code, transient, _ = ws_connect(port, "/v1/ws", AUTH)
+            transient.close()
+            assert code == 101
+        if cycle == 0:
+            reload = request("reload", {}, 202)
+            def published():
+                snap = request("status")
+                return snap if snap["reload_state"] == "succeeded" else None
+
+            confirmed = await until(published)
+            assert int(confirmed["reload_id"]) == reload["operation_id"]
+            generation = int(confirmed["control_generation"])
+        samples.append(resources(proc.pid))
+        print(cycle, samples[-1], flush=True)
+
+    base = samples[0]
+    await until(lambda: all(a <= b + budget for a, b, budget in zip(resources(proc.pid), base, (2, 0, 8192))))
+    print("PASS 5 sessions, 20 network notifications, 40 abrupt reconnects")
+
+
+async def main():
+    with tempfile.TemporaryDirectory(prefix="nexus-lifecycle-") as tmp:
+        root = Path(tmp)
+        token = root / "token"
+        token.write_text(TOKEN)
+        token.chmod(0o600)
+        cfg = root / "config.kdl"
+        port, socks = free_port(), free_port()
+        while port == socks:
+            socks = free_port()
+        cfg.write_text(f'''schema-version 1
+role "client"
+workers 1
+state {{ directory "{root}/state"; cache-directory "{root}/cache"; }}
+control http-listen="127.0.0.1:{port}" bearer-token-file="{token}"
+inbounds {{ socks5 "local" {{ listen "127.0.0.1:{socks}"; authentication "none"; }}; }}
+outbounds {{
+    direct
+    url-test "auto" {{ member "direct"; probe-url "http://127.0.0.1:{port}/v1/health"; probe-interval-ms 60000; }}
+}}
+routing {{ final "direct"; }}
+''')
+        proc = await start_nexus(find_nexus_bin(), cfg, port, AUTH)
+        try:
+            server, echo, stop = start_tcp_server(handle_tcp_echo)
+            try:
+                await exercise(proc, port, socks, echo)
+            finally:
+                stop.set()
+                server.close()
+        finally:
+            stop_nexus(proc)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
