@@ -7,7 +7,9 @@ export function transportOf(row: Pick<ConnectionItem, 'path' | 'protocol'>): 'ud
 }
 
 export function closableIds(rows: readonly Pick<ConnectionItem, 'can_close' | 'id'>[]): string[] {
-  return [...new Set(rows.filter((c) => c.can_close).map((c) => c.id))];
+  const ids = new Set<string>();
+  for (const row of rows) if (row.can_close) ids.add(row.id);
+  return [...ids];
 }
 
 // Work only on the IDs shown at confirmation time. A live stream may change

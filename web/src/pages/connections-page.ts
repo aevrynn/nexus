@@ -4,11 +4,10 @@ import { repeat } from 'lit/directives/repeat.js';
 import {
   createConnectionsStream,
   formatErrorMessage,
-  matchesConnectionFilter,
   nexusApi,
   type ConnectionItem,
 } from '../api.ts';
-import { closableIds, disconnectSelection, transportOf } from './connection-actions.ts';
+import { disconnectSelection } from './connection-actions.ts';
 import { icons } from '../icons.ts';
 import { onLocaleChange, t } from '../i18n.ts';
 import type { ManagedStream } from '../sse.ts';
@@ -16,13 +15,12 @@ import { appStore } from '../store.ts';
 import { sharedStyles } from '../styles.ts';
 import {
   connectionDrawerStyles,
-  connectionOutboundTone,
   renderConnectionDrawer,
   renderConnectionKpis,
   renderConnectionRow,
 } from './connection-drawer.ts';
 
-type ConnSort = 'bytes' | 'down' | 'up' | 'duration' | 'newest';
+import { buildConnectionView, type ConnSort } from './connection-view.ts';
 
 @customElement('nexus-connections-page')
 export class NexusConnectionsPage extends LitElement {
@@ -221,56 +219,30 @@ export class NexusConnectionsPage extends LitElement {
     if (this.connections.some((c) => c.id === id && c.can_close)) void this.disconnect([id]);
   }
 
-  private filteredList(): ConnectionItem[] {
-    const list = this.connections.filter((c) => {
-      if (this.protoFilter !== 'all' && transportOf(c) !== this.protoFilter &&
-          c.protocol.toLowerCase() !== this.protoFilter) return false;
-      return matchesConnectionFilter(c, this.search);
-    });
+  private view!: ReturnType<typeof buildConnectionView>;
 
-    const num = (v: string) => Number(v || 0);
-    return list.sort((a, b) => {
-      if (this.sortBy === 'down') return num(b.download_bytes) - num(a.download_bytes);
-      if (this.sortBy === 'up') return num(b.upload_bytes) - num(a.upload_bytes);
-      if (this.sortBy === 'duration') return b.duration_ms - a.duration_ms;
-      if (this.sortBy === 'newest') return b.id.length - a.id.length || b.id.localeCompare(a.id);
-      return (
-        num(b.upload_bytes) + num(b.download_bytes) - (num(a.upload_bytes) + num(a.download_bytes))
-      );
-    });
+  protected willUpdate(changed: Map<PropertyKey, unknown>): void {
+    if (!this.view || changed.has('connections') || changed.has('search') ||
+        changed.has('protoFilter') || changed.has('sortBy')) {
+      this.view = buildConnectionView(this.connections, this.search, this.protoFilter, this.sortBy);
+    }
+  }
+
+  private setFilters(search: string, protocol: string): void {
+    this.confirmation = null;
+    this.page = 0;
+    this.search = search;
+    this.protoFilter = protocol;
   }
 
   render() {
-    const list = this.filteredList();
+    const { list, totalDown, totalUp, tcpCount, udpCount, directCount, routeCount,
+      maxBytes, specificProtocols, ids } = this.view;
     const size = 64;
     const pages = Math.ceil(list.length / size);
     const page = Math.max(0, Math.min(this.page, pages - 1));
     const start = page * size;
-    let totalDown = 0;
-    let totalUp = 0;
-    let tcpCount = 0;
-    let udpCount = 0;
-    let directCount = 0;
-    let routeCount = 0;
-    let maxBytes = 1;
-    for (const c of list) {
-      const up = Number(c.upload_bytes || 0);
-      const down = Number(c.download_bytes || 0);
-      totalUp += up;
-      totalDown += down;
-      if (up + down > maxBytes) maxBytes = up + down;
-      if (transportOf(c) === 'udp') udpCount++;
-      else tcpCount++;
-      const tone = connectionOutboundTone(c.outbound || c.path || '');
-      if (tone === 'ok') directCount++;
-      else if (tone === 'accent') routeCount++;
-    }
-
-    const protocols = new Set(this.connections.map((c) => c.protocol.toLowerCase()));
-    protocols.add(this.protoFilter);
-    const specificProtocols = [...protocols].filter((p) => p && !['all', 'tcp', 'udp'].includes(p)).sort();
     const hasFilter = this.search.trim().length > 0 || this.protoFilter !== 'all';
-    const ids = closableIds(list);
     const confirmation = this.confirmation;
     const allCount = hasFilter ? 0 : ids.length;
 
@@ -355,12 +327,12 @@ export class NexusConnectionsPage extends LitElement {
               style="flex:1; min-width:110px"
               placeholder=${t('connections.search')}
               .value=${this.search}
-              @input=${(e: Event) => { this.confirmation = null; this.page = 0; this.search = (e.target as HTMLInputElement).value; }}
+              @input=${(e: Event) => this.setFilters((e.target as HTMLInputElement).value, this.protoFilter)}
             />
             <select
               aria-label=${t('connections.sortLabel')}
               .value=${this.sortBy}
-              @change=${(e: Event) => (this.sortBy = (e.target as HTMLSelectElement).value as ConnSort)}
+              @change=${(e: Event) => { this.page = 0; this.sortBy = (e.target as HTMLSelectElement).value as ConnSort; }}
             >
               <option value="bytes">${t('connections.sort.bytes')}</option>
               <option value="down">${t('connections.sort.down')}</option>
@@ -374,7 +346,7 @@ export class NexusConnectionsPage extends LitElement {
               type="button"
               class="chip ${this.protoFilter === 'all' ? 'active' : ''}"
               aria-pressed=${this.protoFilter === 'all' ? 'true' : 'false'}
-              @click=${() => { this.confirmation = null; this.page = 0; this.protoFilter = 'all'; }}
+              @click=${() => this.setFilters(this.search, 'all')}
             >
               ${t('common.all')}
             </button>
@@ -384,7 +356,7 @@ export class NexusConnectionsPage extends LitElement {
                   type="button"
                   class="chip ${this.protoFilter === p ? 'active' : ''}"
                   aria-pressed=${this.protoFilter === p ? 'true' : 'false'}
-                  @click=${() => { this.confirmation = null; this.page = 0; this.protoFilter = p; }}
+                  @click=${() => this.setFilters(this.search, p)}
                 >
                   ${p.toUpperCase()}
                 </button>
@@ -393,10 +365,7 @@ export class NexusConnectionsPage extends LitElement {
             ${specificProtocols.length ? html`
               <select class="protocol-filter" aria-label=${t('connections.protocol')}
                 .value=${specificProtocols.includes(this.protoFilter) ? this.protoFilter : ''}
-                @change=${(e: Event) => {
-                  this.confirmation = null;
-                  this.protoFilter = (e.target as HTMLSelectElement).value || 'all';
-                }}>
+                @change=${(e: Event) => this.setFilters(this.search, (e.target as HTMLSelectElement).value || 'all')}>
                 <option value="">${t('connections.protocol')}</option>
                 ${specificProtocols.map((p) => html`<option value=${p}>${p.toUpperCase()}</option>`)}
               </select>` : ''}
@@ -413,9 +382,9 @@ export class NexusConnectionsPage extends LitElement {
           ${list.length === 0
             ? html`
                 <div class="empty-state">
-                  <span>${t('connections.empty')}</span>
+                  <span role="status">${t(hasFilter ? 'connections.noMatches' : 'connections.empty')}</span>
                   ${hasFilter
-                    ? html`<button type="button" class="sm" @click=${() => { this.confirmation = null; this.page = 0; this.search = ''; this.protoFilter = 'all'; }}>${t('common.clearFilters')}</button>`
+                    ? html`<button type="button" class="sm" @click=${() => this.setFilters('', 'all')}>${t('common.clearFilters')}</button>`
                     : html`<button type="button" class="sm" @click=${() => void this.refreshOnce()}>${icons.refresh()} ${t('common.refresh')}</button>`}
                 </div>
               `

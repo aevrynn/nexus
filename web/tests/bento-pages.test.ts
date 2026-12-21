@@ -1,3 +1,4 @@
+import { buildConnectionView } from '../src/pages/connection-view.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -197,4 +198,19 @@ test('GUI polish fixes keep h1 scale, warn button, mobile nav indicator, node fu
   assert.equal(readWebSrc('store.ts').includes('visibilitychange'), true);
   assert.equal(readWebSrc('pages/logs-page.ts').includes("'fatal'"), true);
   assert.equal(readWebSrc('pages/logs-page.ts').includes("'off'"), true);
+});
+
+test('connection view orders by age across workers and aggregates only matching rows', () => {
+  const base = { id: '257', duration_ms: 8000, listener: 1, path: 'direct', protocol: 'tcp',
+    target: 'older', destination_port: 443, upload_bytes: '15', download_bytes: '10', can_close: true };
+  const rows = [base, { ...base, id: '2', protocol: 'xudp', duration_ms: 500, target: 'edge' }];
+  const latest = buildConnectionView(rows, '', 'all', 'newest');
+  assert.deepEqual(latest.ids, ['2', '257']);
+  assert.equal(rows[0].id, '257');
+  const filtered = buildConnectionView(rows, ' EDGE ', 'udp', 'down');
+  assert.deepEqual(filtered.ids, ['2']);
+  assert.deepEqual([filtered.totalUp, filtered.totalDown, filtered.udpCount, filtered.tcpCount], [15, 10, 1, 0]);
+  const empty = buildConnectionView(rows, '', 'socks5', 'bytes');
+  assert.deepEqual(empty.specificProtocols, ['socks5', 'xudp']);
+  assert.deepEqual(empty.ids, []);
 });
