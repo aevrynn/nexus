@@ -78,8 +78,15 @@ class WorkspaceCoordinator(
         lastReloadRestartReasons = emptyList()
     }
 
+    internal val pendingReload = kotlinx.coroutines.flow.MutableStateFlow<ReloadResult?>(null)
+
     internal suspend fun performReload(): ReloadResult {
-        val res = controlClient.reloadDetailed()
+        pendingReload.value = null
+        return controlClient.reloadDetailed().also(::recordReload)
+    }
+
+    internal fun recordReload(res: ReloadResult) {
+        pendingReload.value = res.takeIf { it.state == "pending" && it.operationId > 0L }
         if (res.restartRequired) {
             lastReloadRestartRequired = true
             lastReloadRestartReasons = res.restartReasons
@@ -87,7 +94,6 @@ class WorkspaceCoordinator(
             lastReloadRestartRequired = false
             lastReloadRestartReasons = emptyList()
         }
-        return res
     }
 
     suspend fun loadInitialState(): WorkspaceUiState = withContext(Dispatchers.IO) {
@@ -196,14 +202,20 @@ class WorkspaceCoordinator(
         }
     }
 
-    suspend fun persistLiveGroupSelection(groupTag: String, memberTag: String): WorkspaceUiState = guardWorkspaceState {
-        withContext(Dispatchers.IO) {
-            val doc = workspaceStore.loadOrInit()
-            val group = doc.groups.firstOrNull { it.tag == groupTag || it.id == groupTag } ?: return@withContext
-            val targetId = if (memberTag == "--auto") "" else WorkspaceComposer.resolveIdFromTag(memberTag, doc)
-            workspaceStore.updateGroupSelectedTarget(group.id, targetId)
+    suspend fun selectLive(groupTag: String, memberTag: String): WorkspaceUiState? = selectionMutex.withLock {
+        if (isStorageBlocked) return@withLock null
+        val reply = if (memberTag == "--auto") controlClient.resetGroupAuto(groupTag)
+            else controlClient.selectOutbound(groupTag, memberTag)
+        if (!reply.ok) return@withLock null
+        guardWorkspaceState {
+            withWorkspaceLock {
+                val doc = workspaceStore.loadOrInit()
+                val group = doc.groups.firstOrNull { it.tag == groupTag || it.id == groupTag } ?: return@withWorkspaceLock
+                val targetId = if (memberTag == "--auto") "" else WorkspaceComposer.resolveIdFromTag(memberTag, doc)
+                workspaceStore.updateGroupSelectedTarget(group.id, targetId)
+            }
+            loadInitialState()
         }
-        loadInitialState()
     }
 
     suspend fun importShareUri(uri: String, running: Boolean): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {

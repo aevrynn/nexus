@@ -29,6 +29,23 @@ class ReloadOperationTest {
         assertEquals(success, awaitReload(success) { error("must not poll completed operation") })
     }
 
+    @Test fun probeWaitsForItsRoundAndHonorsCancellation() = runBlocking {
+        val initial = parse("""{"operation_id":"1099511627777","state":"pending"}""", 202)
+        var reads = 0
+        val outcome = awaitReload(initial) { id ->
+            if (++reads == 1) initial else parse("id=$id action=probe state=succeeded")
+        }
+        assertTrue(outcome.ok)
+        assertEquals(2, reads)
+        assertEquals(initial, awaitReload(initial, 10L) { kotlinx.coroutines.awaitCancellation() })
+        try {
+            awaitReload(initial) { throw kotlinx.coroutines.CancellationException() }
+            fail("cancellation swallowed")
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            // Cancellation belongs to the caller.
+        }
+    }
+
     @Test fun unixRestartFieldsSurviveMultilineReply() = runBlocking {
         val outcome = parse("id=7 state=failed\nreason=reload-failed\nrestart-required=1\nrestart-reasons=tun,listeners\n")
         assertTrue(outcome.restartRequired)

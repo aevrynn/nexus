@@ -104,7 +104,12 @@ class NexusControlClient(
         // A lost HTTP reply can still mean the reload was queued. Never submit it twice.
         val reply = if (http) sendHttp("POST", "/v1/reload", "{}") else sendUnix("reload")
         if (reply.statusCode == 0) return ReloadResult(false, "pending")
-        return awaitReload(ControlToolsJsonParser.parseReloadReply(reply)) { id ->
+        return followOperation(ControlToolsJsonParser.parseReloadReply(reply), 3_000L)
+    }
+
+    suspend fun followOperation(initial: ReloadResult, timeout: Long): ReloadResult {
+        val http = resolvedBaseUrl() != null
+        return awaitReload(initial, timeout) { id ->
             val operation = if (http) sendHttp("GET", "/v1/operations/$id") else sendUnix("operation", id.toString())
             ControlToolsJsonParser.parseReloadReply(operation)
         }
@@ -239,12 +244,14 @@ class NexusControlClient(
     suspend fun closeAllConnections(): ControlReply =
         if (resolvedBaseUrl() != null) sendHttp("DELETE", "/v1/connections") else sendUnix("close-all")
 
-    suspend fun probeGroup(group: String): ControlReply =
-        if (resolvedBaseUrl() != null) {
+    suspend fun probeGroup(group: String): ReloadResult {
+        val reply = if (resolvedBaseUrl() != null) {
             sendHttp("POST", "/v1/groups/${encodePathSegment(group)}/probe", "{}")
         } else {
             sendUnix("probe", group)
         }
+        return followOperation(ControlToolsJsonParser.parseReloadReply(reply), 30_000L)
+    }
 
     suspend fun notifyNetworkChange(generation: Long): ControlReply {
         if (resolvedBaseUrl() != null) {
@@ -464,9 +471,9 @@ class NexusControlClient(
 
 
 // Only the read is retried. A missing or unrelated operation cannot confirm a write.
-internal suspend fun awaitReload(initial: ReloadResult, read: suspend (Long) -> ReloadResult): ReloadResult {
+internal suspend fun awaitReload(initial: ReloadResult, timeout: Long = 3_000L, read: suspend (Long) -> ReloadResult): ReloadResult {
     if (initial.state != "pending" || initial.operationId <= 0L || initial.restartRequired) return initial
-    return kotlinx.coroutines.withTimeoutOrNull(3_000L) {
+    return kotlinx.coroutines.withTimeoutOrNull(timeout) {
         var backoff = 50L
         while (true) {
             val outcome = read(initial.operationId)

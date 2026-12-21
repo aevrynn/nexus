@@ -46,6 +46,7 @@ export namespace cli::run_detail {
             Clock::time_point next = Clock::time_point::min();
             Clock::time_point last_activity = Clock::now();
             bool idle_paused = false;
+            std::shared_ptr<bool> requested{}, measuring{};
         };
         std::vector<Job> jobs_;
         std::size_t cursor_ = 0, next_member_ = 0;
@@ -153,16 +154,18 @@ export namespace cli::run_detail {
             auto now = Clock::now();
             inflight_.clear(); next_member_ = 0;
             for (auto& job : jobs_) {
+                job.measuring.reset();
                 job.next = now; job.last_activity = now; job.idle_paused = false; job.last_healthy.clear();
                 for (auto& m : job.members) { m.consecutive_failures = 0; m.breaker_until = {}; m.has_ewma = false; }
             }
         }
-        auto trigger_probe(std::size_t group, Clock::time_point now = Clock::now()) noexcept -> bool {
+        auto trigger_probe(std::size_t group, Clock::time_point now = Clock::now()) -> std::shared_ptr<bool> {
             auto* job = find_job(group);
-            if (!job) return false;
+            if (!job) return {};
+            if (!job->requested) job->requested = std::make_shared<bool>(false);
             job->next = now; job->last_activity = now; job->idle_paused = false;
             for (auto& m : job->members) { m.consecutive_failures = 0; m.breaker_until = {}; }
-            return true;
+            return job->requested;
         }
         [[nodiscard]] auto best_up_member(config::Config const& config, std::size_t index,
             std::optional<std::uint64_t> network_generation, Clock::time_point now = Clock::now(), bool udp_only = false) const noexcept
@@ -354,13 +357,14 @@ export namespace cli::run_detail {
                 it = inflight_.erase(it);
             }
             if (next_member_ == 0 && inflight_.empty()) {
-                if (group.probe.idle_timeout_ms > 0 &&
+                if (!job.requested && !job.measuring && group.probe.idle_timeout_ms > 0 &&
                     now >= job.last_activity + std::chrono::milliseconds(group.probe.idle_timeout_ms)) {
                     job.idle_paused = true; cursor_ = (cursor_ + 1) % jobs_.size(); return {};
                 }
                 if (now < job.next) { cursor_ = (cursor_ + 1) % jobs_.size(); return {}; }
                 job.idle_paused = false;
                 round_network_generation_ = network_generation;
+                if (!job.measuring) job.measuring = std::move(job.requested);
             }
             std::size_t const max_conc = std::clamp<std::size_t>(group.probe.probe_concurrency, 1u, 1024u);
             while (inflight_.size() < max_conc && next_member_ < group.members.size()) {
@@ -404,7 +408,11 @@ export namespace cli::run_detail {
                     (!best_udp || (group.mode != config::OutboundGroupMode::fallback && score(k) < score(*best_udp)))) best_udp = k;
             }
             next_member_ = 0; cursor_ = (cursor_ + 1) % jobs_.size();
-            job.next = round_network_generation_ == network_generation ? now + std::chrono::milliseconds(group.probe.interval_ms) : now;
+            // A request received mid-round must wait for a fresh round.
+            if (job.measuring && round_network_generation_ == network_generation) *job.measuring = true;
+            job.measuring.reset();
+            job.next = !job.requested && round_network_generation_ == network_generation ?
+                now + std::chrono::milliseconds(group.probe.interval_ms) : now;
             if (group.mode == config::OutboundGroupMode::load_balance) {
                 if (!any_up) std::fill(mask.begin(), mask.end(), true);
                 bool changed = (mask != job.last_healthy);

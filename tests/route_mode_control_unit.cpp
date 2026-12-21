@@ -65,25 +65,21 @@ routing {{
         cli::RuleFileInput r1(cfg_file.string());
         auto files1 = cli::load_route_files(*cfg, r1);
         expect(files1.has_value(), files1 ? "" : files1.error());
-
         cli::run_detail::TunLiveReload tun_reload;
         expect(tun_reload.record_initial_route_sets(*cfg, *files1).has_value(), "record initial TUN route sets");
         expect(cli::run_detail::publish_group_routes(listeners, snapshots, *cfg, *files1).has_value(), "initial publish");
         expect(snapshots.load()->front().generation == 1, "gen 1");
-
         // Unchanged rule-set files -> TUN route update callback MUST NOT run.
         int calls = 0;
         auto noop_ok = tun_reload.publish_same_config_routes_with(listeners, snapshots, *cfg, *files1, false, nullptr,
             [&](std::size_t, config::TunInbound const&) -> std::expected<bool, std::string> { ++calls; return true; });
         expect(noop_ok.has_value() && calls == 0 && snapshots.load()->front().generation == 2, "unchanged route-sets skip TUN update");
-
         // Modify ONLY inc.kdl & exc.kdl (main config text / identity 100% unchanged!).
         write_text(inc_file, "schema-version 2\nkind \"predicate\"\nrule type=\"ip-cidr\" value=\"10.10.0.0/16\"\nrule type=\"ip-cidr\" value=\"172.20.0.0/16\"\n");
         write_text(exc_file, "schema-version 2\nkind \"predicate\"\nrule type=\"ip-cidr\" value=\"172.20.1.0/24\"\n");
         cli::RuleFileInput r2(cfg_file.string());
         auto files2 = cli::load_route_files(*cfg, r2);
         expect(files2.has_value(), files2 ? "" : files2.error());
-
         // If TUN system route update fails, reload MUST fail BEFORE publishing new snapshot or updating applied_route_sets!
         auto fail_res = tun_reload.publish_same_config_routes_with(listeners, snapshots, *cfg, *files2, false, nullptr,
             [&](std::size_t, config::TunInbound const&) -> std::expected<bool, std::string> {
@@ -92,7 +88,6 @@ routing {{
             });
         expect(!fail_res.has_value() && calls == 1 && snapshots.load()->front().generation == 2,
             "failed TUN route update aborts reload before snapshot publish");
-
         // Succeeding TUN update receives expanded CIDRs, publishes gen 3, and persists applied CIDRs so re-running skips.
         config::TunInbound observed{};
         auto ok_res = tun_reload.publish_same_config_routes_with(listeners, snapshots, *cfg, *files2, false, nullptr,
@@ -107,7 +102,6 @@ routing {{
         expect(std::ranges::contains(observed.route_includes, std::string("172.20.0.0/16")) &&
                std::ranges::contains(observed.route_excludes, std::string("172.20.1.0/24")),
             "TUN update receives newly expanded include & exclude CIDRs");
-
         auto ok_again = tun_reload.publish_same_config_routes_with(listeners, snapshots, *cfg, *files2, false, nullptr,
             [&](std::size_t, config::TunInbound const&) -> std::expected<bool, std::string> { ++calls; return true; });
         expect(ok_again.has_value() && calls == 2 && snapshots.load()->front().generation == 4,
@@ -137,14 +131,12 @@ routing { final "manual-grp"; }
         auto node_a = config::distributed_outbound_index(*parsed, "node-a");
         auto node_b = config::distributed_outbound_index(*parsed, "node-b");
         expect(node_a && node_b && *node_a != *node_b, "distinct outbound indices for node-a & node-b");
-
         auto srv = relay::Server::create();
         expect(srv.has_value(), "create server");
         std::vector<cli::run_detail::Listener> listeners;
         listeners.push_back({std::move(*srv), 1080, relay::Inbound::socks5});
         auto health = cli::run_detail::OutboundGroupHealth::create(*parsed);
         expect(health.has_value(), health ? "" : health.error());
-
         // Populate healthy probe latency favoring node-a (15ms) over node-b (200ms) for --auto reset test.
         auto t0 = std::chrono::steady_clock::now();
         std::vector<std::shared_ptr<relay::OutboundProbe>> probes;
@@ -153,7 +145,6 @@ routing { final "manual-grp"; }
         probes[0]->result.store(17, std::memory_order_release); probes[0]->status_code.store(204, std::memory_order_relaxed);
         probes[1]->result.store(202, std::memory_order_release); probes[1]->status_code.store(204, std::memory_order_relaxed);
         (void)health->poll([](std::shared_ptr<relay::OutboundProbe>) { return true; }, *parsed, std::nullopt, t0 + std::chrono::milliseconds(50));
-
         std::optional<config::Config> running = *parsed;
         cli::run_detail::RuntimeRouteModeController route_mode;
         route_mode.sync(*running);
@@ -161,39 +152,33 @@ routing { final "manual-grp"; }
         cli::LocalControl ctrl;
         auto names = cli::outbound_names(*running);
         auto publish_ok = [](config::Config const&, std::string_view, std::string_view, bool) -> std::expected<bool, std::string> { return true; };
-
         // Enter global mode targeting manual-grp (initially node-a).
         std::array<std::string_view, 3> cmd_m1{"mode", "global", "manual-grp"};
         expect(cli::run_detail::control_request(listeners, running, 1, names, cmd_m1, publish_ok, std::nullopt,
             nullptr, &*health, cli::ControlRole::administrator, ops, ctrl, nullptr, &route_mode).has_value(), "mode global manual-grp");
         expect(route_mode.shared->mode.load() == rules::RouteMode::global &&
                route_mode.shared->global_outbound.load() == *node_a, "global manual-grp initially targets node-a");
-
         // Manual select switch manual-grp -> node-b MUST immediately sync route_mode global_outbound!
         std::array<std::string_view, 3> cmd_sel{"select", "manual-grp", "node-b"};
         expect(cli::run_detail::control_request(listeners, running, 1, names, cmd_sel, publish_ok, std::nullopt,
             nullptr, &*health, cli::ControlRole::administrator, ops, ctrl, nullptr, &route_mode).has_value(), "select manual-grp node-b");
         expect(route_mode.shared->global_outbound.load() == *node_b,
             "P1-2 manual select immediately updates global mode outbound to node-b");
-
         // Now global mode targeting url-test auto-grp: manual override to node-b -> syncs to node-b; --auto reset -> syncs back to node-a!
         std::array<std::string_view, 3> cmd_m2{"mode", "global", "auto-grp"};
         expect(cli::run_detail::control_request(listeners, running, 1, names, cmd_m2, publish_ok, std::nullopt,
             nullptr, &*health, cli::ControlRole::administrator, ops, ctrl, nullptr, &route_mode).has_value(), "mode global auto-grp");
         expect(route_mode.shared->global_outbound.load() == *node_a, "global auto-grp initially targets node-a");
-
         std::array<std::string_view, 3> cmd_ov{"select", "auto-grp", "node-b"};
         expect(cli::run_detail::control_request(listeners, running, 1, names, cmd_ov, publish_ok, std::nullopt,
             nullptr, &*health, cli::ControlRole::administrator, ops, ctrl, nullptr, &route_mode).has_value(), "override auto-grp node-b");
         expect(route_mode.shared->global_outbound.load() == *node_b,
             "P1-2 url-test manual override immediately updates global mode outbound to node-b");
-
         std::array<std::string_view, 3> cmd_rst{"select", "auto-grp", "--auto"};
         expect(cli::run_detail::control_request(listeners, running, 1, names, cmd_rst, publish_ok, std::nullopt,
             nullptr, &*health, cli::ControlRole::administrator, ops, ctrl, nullptr, &route_mode).has_value(), "reset auto-grp --auto");
         expect(!health->override_member(1).has_value() && route_mode.shared->global_outbound.load() == *node_a,
             "P1-2 url-test --auto reset immediately syncs global mode outbound back to best node-a");
-
         auto select_mixed = [&](std::string_view member) {
             std::array<std::string_view, 3> cmd{"select", "mixed-grp", member};
             expect(cli::run_detail::control_request(listeners, running, 1, names, cmd, publish_ok, std::nullopt,
@@ -383,7 +368,23 @@ routing { final "auto-grp"; })kdl";
                http_snap.groups[0].members[0].state == "up",
             "R3 P2-2 HTTP /v1/outbounds reports up (not stale) with net_gen=1 and no direct_network");
 
-        // R4 P2-5: HTTP-only mode (inactive UDS LocalControl) produces unique non-empty per-instance IDs.
+        auto ticket = ops.track_probe(health->trigger_probe(0));
+        auto state = [&](auto id) { return ops.operation(std::to_string(id)).value_or(""); };
+        expect(ops.track_probe(health->trigger_probe(0)) == ticket, "queued requests coalesce");
+        (void)health->poll([](auto) { return false; }, *parsed, net_snap.generation, t0 + std::chrono::seconds(1));
+        auto poll = [&] {
+            (void)health->poll([&](auto p) { probes.push_back(std::move(p)); return true; },
+                *parsed, net_snap.generation, t0 + std::chrono::seconds(1));
+        };
+        poll();
+        auto next = ops.track_probe(health->trigger_probe(0));
+        expect(next != ticket && state(ticket).contains("state=pending"), "in-flight probe needs fresh round");
+        probes.back()->result.store(22, std::memory_order_release);
+        poll();
+        expect(state(ticket).contains("state=succeeded") && state(next).contains("state=pending"), "matching round only");
+        health = cli::run_detail::OutboundGroupHealth::create(*parsed);
+        expect(state(next).contains("state=failed"), "discarded probe is terminal");
+
         cli::run_detail::ControlOperations ops2;
         auto meta1 = cli::run_detail::build_control_api_snapshot(listeners, running, 1, names, nullptr, nullptr,
             ops, ctrl, nullptr, control_api::SnapshotFields::meta);

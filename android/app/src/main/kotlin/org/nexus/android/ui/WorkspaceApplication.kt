@@ -1,6 +1,8 @@
 package org.nexus.android.ui
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
+import org.nexus.android.bridge.vpn.NexusVpnService
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.nexus.android.bridge.ipc.ReloadResult
@@ -53,4 +55,28 @@ internal suspend fun WorkspaceCoordinator.finishSchemeChange(running: Boolean, m
     }
     withContext(Dispatchers.IO) { telemetryStore.setOutboundMode("rule") }
     return loadInitialState() to message
+}
+
+internal suspend fun WorkspaceCoordinator.observeReload(
+    startedAt: Long,
+    publish: (WorkspaceUiState, String) -> Unit,
+) {
+    pendingReload.collectLatest { ticket ->
+        if (ticket == null) return@collectLatest
+        val outcome = controlClient.followOperation(ticket, 60_000L)
+        if (NexusVpnService.startedAtMs.value != startedAt || !NexusVpnService.runningState.value) return@collectLatest
+        composeMutex.withLock {
+            if (pendingReload.value !== ticket) return@withLock
+            val initial = loadInitialState()
+            if (outcome.state == "pending") {
+                publish(initial, "无法确认配置是否生效，请检查运行状态")
+                pendingReload.value = null
+            } else {
+                recordReload(outcome)
+                publish(initial.copy(runtimeHealth = initial.runtimeHealth.copy(
+                    restartRequired = outcome.restartRequired, restartReasons = outcome.restartReasons,
+                )), outcome.feedback("配置已生效"))
+            }
+        }
+    }
 }

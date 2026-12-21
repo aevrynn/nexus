@@ -31,7 +31,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.nexus.android.bridge.ipc.OutboundGroupSnapshot
 import org.nexus.android.bridge.ipc.OutboundProbeResult
@@ -189,7 +188,6 @@ fun ProxiesScreen(
                                     if (probeable != null) {
                                         val ok = onProbeGroup(probeable.tag)
                                         if (ok) {
-                                            delay(650L)
                                             val fresh = onFetchGroups()
                                             if (fresh != null) liveLatencies = deriveLiveLatencies(fresh)
                                             feedback = if (fresh == null) "测速结果刷新失败" else "测速完成"

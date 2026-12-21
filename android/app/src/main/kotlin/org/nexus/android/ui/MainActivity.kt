@@ -217,6 +217,12 @@ class MainActivity : ComponentActivity() {
                 val running by NexusVpnService.runningState.collectAsStateWithLifecycle()
                 val tunnelState by NexusVpnService.tunnelState.collectAsStateWithLifecycle()
                 val startedAtMs by NexusVpnService.startedAtMs.collectAsStateWithLifecycle()
+                LaunchedEffect(running, startedAtMs) {
+                    if (running) workspaceCoordinator.observeReload(startedAtMs) { state, message ->
+                        applyWorkspace(state)
+                        externalToast = message
+                    } else workspaceCoordinator.pendingReload.value = null
+                }
                 val lastError by NexusVpnService.lastError.collectAsStateWithLifecycle()
                 val powerSave by NexusVpnService.powerSaveMode.collectAsStateWithLifecycle()
                 val rawLocalLogs by NexusVpnService.recentLogs.collectAsStateWithLifecycle()
@@ -391,14 +397,10 @@ class MainActivity : ComponentActivity() {
                     onCloseConnection = { id -> controlClient.closeConnection(id).ok },
                     onCloseAllConnections = { controlClient.closeAllConnections().ok },
                     onSelectMember = { g, m ->
-                        val ok = controlClient.selectOutbound(g, m).ok
-                        if (ok) applyWorkspace(workspaceCoordinator.persistLiveGroupSelection(g, m))
-                        ok
+                        workspaceCoordinator.selectLive(g, m)?.also { applyWorkspace(it) } != null
                     },
                     onResetAuto = { g ->
-                        val ok = controlClient.resetGroupAuto(g).ok
-                        if (ok) applyWorkspace(workspaceCoordinator.persistLiveGroupSelection(g, "--auto"))
-                        ok
+                        workspaceCoordinator.selectLive(g, "--auto")?.also { applyWorkspace(it) } != null
                     },
                     onProbeGroup = { g -> controlClient.probeGroup(g).ok },
                     onProbeOutbound = { tag -> controlClient.probeOutbound(tag) },

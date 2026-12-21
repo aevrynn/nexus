@@ -228,9 +228,10 @@ export namespace cli::run_detail {
                 (group->mode != config::OutboundGroupMode::load_balance || group->probe.url.empty()))
                 return std::unexpected("not-probe-group");
             auto index = static_cast<std::size_t>(group - running->selectors.begin());
-            if (!health || !health->trigger_probe(index)) return std::unexpected("probe-unavailable");
-            operations.record(ControlOperations::EventKind::probe_triggered);
-            return std::format("group={} probe=triggered\n", control_name(group->name));
+            auto round = health ? health->trigger_probe(index) : nullptr;
+            if (!round) return std::unexpected("probe-unavailable");
+            return std::format("group={} probe=triggered id={} state=pending\n",
+                control_name(group->name), operations.track_probe(std::move(round)));
         }
         if (command == "operation" && args.size() == 2)
             return operations.operation(args[1]);

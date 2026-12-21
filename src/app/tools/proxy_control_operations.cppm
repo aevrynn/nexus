@@ -278,6 +278,11 @@ export namespace cli::run_detail {
         };
 
         std::array<Reload, 64> reloads_{};
+        // Separate bounded history so a burst of probes cannot evict an active reload.
+        static constexpr std::uint64_t probe_base = 1ull << 40;
+        struct Probe { std::uint64_t id{}; std::shared_ptr<bool> complete; };
+        std::array<Probe, 64> probes_{};
+        std::uint64_t probe_sequence_ = probe_base;
         std::array<Event, 128> events_{};
         std::uint64_t event_sequence_ = 0;
         std::uint64_t last_ = 0;
@@ -414,9 +419,24 @@ export namespace cli::run_detail {
             }
         }
 
+        auto track_probe(std::shared_ptr<bool> round) -> std::uint64_t {
+            for (auto const& p : probes_) if (p.complete == round) return p.id;
+            auto id = ++probe_sequence_;
+            probes_[id % probes_.size()] = {id, std::move(round)};
+            record(EventKind::probe_triggered, id);
+            return id;
+        }
+
         auto operation(std::string_view argument) const -> std::expected<std::string, std::string> {
             auto id = control_number(argument);
             if (!id || !*id) return std::unexpected("invalid-id");
+            if (*id > probe_base) {
+                auto const& probe = probes_[*id % probes_.size()];
+                if (probe.id != *id) return std::unexpected("unknown-operation");
+                // Only the history retains the marker if its job was discarded on reload.
+                auto state = *probe.complete ? "succeeded" : probe.complete.use_count() == 1 ? "failed" : "pending";
+                return std::format("id={} action=probe state={} control-generation={}\n", *id, state, generation_);
+            }
             auto const& record = reloads_[*id % reloads_.size()];
             if (record.id != *id) return std::unexpected("unknown-operation");
             auto state = record.state == State::pending ? "pending" :

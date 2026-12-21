@@ -128,16 +128,9 @@ class BootLaunchPolicyTest {
             assertEquals(composed, rebuilt)
             assertEquals(1, composeCalls)
 
-            // Already composed -> returns immediately without invoking composeOnDemand again
-            val cached = BootLaunchPolicy.resolveBootConfigTarget(
-                composedConfigFile = composed,
-                composeOnDemand = {
-                    composeCalls++
-                    true
-                },
-            )
-            assertEquals(composed, cached)
-            assertEquals(1, composeCalls)
+            // A stale file must never be used when current composition fails.
+            assertEquals(null, BootLaunchPolicy.resolveBootConfigTarget(composed) { composeCalls++; false })
+            assertEquals(2, composeCalls)
         } finally {
             dir.deleteRecursively()
         }

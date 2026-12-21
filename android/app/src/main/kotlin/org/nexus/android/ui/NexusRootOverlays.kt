@@ -31,7 +31,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.nexus.android.bridge.ipc.DnsQueryResult
 import org.nexus.android.bridge.ipc.FakeIpFlushResult
@@ -237,7 +236,10 @@ internal fun NexusRootModals(
             },
             onProbeAll = {
                 findProbeableGroupTag(telemetry.cachedGroups, telemetry.activeExit.groupTag)?.let { t ->
-                    scope.launch { if (onProbeGroup(t)) { delay(650L); telemetry.applyPrimaryGroups(onFetchGroups(), t) } }
+                    scope.launch {
+                        if (onProbeGroup(t)) telemetry.applyPrimaryGroups(onFetchGroups(), t)
+                        else onDiagnostic("未能确认测速结果")
+                    }
                 } ?: run { onDiagnostic("无可测速组") }
             },
             onFlushFakeIp = { scope.launch { onDiagnostic(onFlushFakeIp().message.ifBlank { "FakeIP 已刷新" }) } },

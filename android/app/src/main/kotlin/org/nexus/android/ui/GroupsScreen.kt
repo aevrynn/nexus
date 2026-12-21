@@ -52,7 +52,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import org.nexus.android.R
@@ -293,9 +292,11 @@ fun GroupsScreen(
                                         emitFeedback("$lbl 测速完成 (${probed.size}/${targets.size})")
                                     } else emitFeedback("测速失败")
                                 } else {
-                                    val ok = onProbeGroup(activeGroup.tag)
-                                    emitFeedback(if (ok) "测速中…" else "测速失败")
-                                    if (ok) { delay(650L); reload(); emitFeedback("$lbl 测速完成") }
+                                    emitFeedback("测速中…")
+                                    if (onProbeGroup(activeGroup.tag)) {
+                                        reload()
+                                        if (!loadFailed) emitFeedback("$lbl 测速完成")
+                                    } else emitFeedback("未能确认测速结果")
                                 }
                                 isProbing = false
                             }

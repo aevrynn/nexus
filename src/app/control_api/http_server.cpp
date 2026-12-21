@@ -232,7 +232,8 @@ namespace control_api {
                 return with_cors(json_error(code, code == 404 ? "Not Found" : "Conflict", res.error(), res.error()));
             }
             return with_cors(build_http_response(202, "Accepted", "application/json",
-                std::format("{{\"group\":{},\"probe\":\"triggered\"}}\n", json_escape(*tag))));
+                std::format("{{\"group\":{},\"probe\":\"triggered\",\"state\":\"pending\",\"operation_id\":{}}}\n",
+                    json_escape(*tag), json_escape(wire_kv(*res, "id")))));
         }
         if (method == "DELETE" && path == "/v1/connections") {
             std::array<std::string_view, 1> args{"close-all"};
