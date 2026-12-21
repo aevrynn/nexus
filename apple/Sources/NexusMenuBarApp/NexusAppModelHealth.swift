@@ -124,7 +124,7 @@ extension NexusAppModel {
         "\(configMode ?? currentActiveConfigMode)\u{1F}\(group)"
     }
 
-    func refreshGroupsAndMetrics(allowingSelectionKey: String? = nil) async {
+    func refreshGroupSnapshot(allowingSelectionKey: String? = nil) async {
         let configModeBefore = currentActiveConfigMode
         let generationsBefore = groupSelectionGenerations
         let activeTasksBefore = Set(groupSelectionTasks.keys)
@@ -137,6 +137,11 @@ extension NexusAppModel {
                 allowingSelectionKey: allowingSelectionKey
             )
         }
+    }
+
+    func refreshGroupsAndMetrics(allowingSelectionKey: String? = nil) async {
+        await refreshGroupSnapshot(allowingSelectionKey: allowingSelectionKey)
+        guard !Task.isCancelled else { return }
         if let conns = try? await httpControl.connections() { connections = conns }
         if let eps = try? await httpControl.fetchEndpoints() { endpoints = eps }
         if let snap = try? await httpControl.metrics() {

@@ -362,15 +362,16 @@ extension NexusAppModel {
     func probeOutbound(tag: String) async {
         let title = workspace.targetDisplayName(for: tag)
         guard probingOutbounds.insert(tag).inserted else { return }
-        defer { probingOutbounds.remove(tag) }
+        defer { if !Task.isCancelled { probingOutbounds.remove(tag) } }
         do {
             let res = try await httpControl.probeOutbound(tag: tag)
+            guard !Task.isCancelled else { return }
             let stateText = NexusDisplayCopy.coreStateTitle(res.state)
             lastProbeBanner = res.latencyMs.map { "\(title) · \(stateText) · \($0) ms" } ?? "\(title) · \(stateText)"
         } catch {
+            guard !Task.isCancelled else { return }
             lastProbeBanner = "\(title) · 测速失败"
         }
-        await refreshGroupsAndMetrics()
     }
 
     func refreshRules() async {

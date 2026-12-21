@@ -163,12 +163,13 @@ struct DashboardView: View {
                 probingOutbounds: model.probingOutbounds,
                 refreshingSubscriptionIds: model.refreshingSubscriptionIds,
                 lastProbeBanner: model.lastProbeBanner,
+                onCancelProbe: model.probeTask == nil ? nil : { model.cancelProbe() },
                 focusSearchTrigger: model.searchFocusTrigger,
                 shouldAutoFocusSearch: model.pendingSearchFocusSection == .outbounds,
                 onConsumeSearchFocus: { model.consumeSearchFocus(for: .outbounds) },
                 onSelectMember: { g, m in Task { await model.selectMember(group: g, member: m) } },
-                onProbeGroup: { g, targets in Task { await model.probeGroup(group: g, targets: targets) } },
-                onProbeOutbound: { tag in Task { await model.probeOutbound(tag: tag) } },
+                onProbeGroup: { g, targets in model.startProbe(group: g, targets: targets) },
+                onProbeOutbound: { tag in model.startProbe(outbound: tag) },
                 onResetGroupAuto: { g in Task { await model.resetGroupAuto(group: g) } },
                 onRefresh: { Task { await model.refreshGroupsAndMetrics() } },
                 onCreateGroup: { grp in Task { await model.createGroup(grp) } },
@@ -353,7 +354,7 @@ private struct OverviewHeroLeaf: View {
             onToggleRunning: { Task { await model.toggleRunning() } },
             onSelectMode: { mode in Task { await model.setOutboundMode(mode) } },
             onSelectRoutingScheme: { id in Task { await model.selectRoutingScheme(id) } },
-            onProbeActive: model.primaryGroup == nil ? nil : { _ = Task { await model.probeActiveExit() } },
+            onProbeActive: model.primaryGroup == nil ? nil : { model.startProbe() },
             onOpenProxies: {
                 model.proxiesSubtab = .groups
                 model.selectedSection = .outbounds

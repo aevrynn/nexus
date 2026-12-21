@@ -21,6 +21,7 @@ public struct ProxiesGroupsView: View {
     public let probingOutbounds: Set<String>
     public let refreshingSubscriptionIds: Set<String>
     public let lastProbeBanner: String?
+    public let onCancelProbe: (() -> Void)?
     public let focusSearchTrigger: Int
     public let shouldAutoFocusSearch: Bool
     public let onConsumeSearchFocus: () -> Void
@@ -60,6 +61,7 @@ public struct ProxiesGroupsView: View {
         probingOutbounds: Set<String> = [],
         refreshingSubscriptionIds: Set<String> = [],
         lastProbeBanner: String? = nil,
+        onCancelProbe: (() -> Void)? = nil,
         focusSearchTrigger: Int = 0,
         shouldAutoFocusSearch: Bool = false,
         onConsumeSearchFocus: @escaping () -> Void = {},
@@ -86,6 +88,7 @@ public struct ProxiesGroupsView: View {
         self.probingOutbounds = probingOutbounds
         self.refreshingSubscriptionIds = refreshingSubscriptionIds
         self.lastProbeBanner = lastProbeBanner
+        self.onCancelProbe = onCancelProbe
         self.focusSearchTrigger = focusSearchTrigger
         self.shouldAutoFocusSearch = shouldAutoFocusSearch
         self.onConsumeSearchFocus = onConsumeSearchFocus
@@ -212,8 +215,11 @@ public struct ProxiesGroupsView: View {
     ) -> some View {
         headerControls
         if let banner = lastProbeBanner, !banner.isEmpty {
-            Text(banner)
-                .font(.caption.monospacedDigit())
+            HStack {
+                if onCancelProbe != nil { ProgressView().controlSize(.small) }
+                Text(banner).font(.caption.monospacedDigit())
+                if let onCancelProbe { Button("取消", action: onCancelProbe).buttonStyle(.bordered) }
+            }
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
@@ -464,7 +470,7 @@ public struct ProxiesGroupsView: View {
         } label: {
             Label(targets.map { "测速 (\($0.count))" } ?? "整组测速", systemImage: "bolt.horizontal")
         }
-        .disabled(groups.isEmpty || visible.isEmpty || targets?.contains(where: probingOutbounds.contains) == true)
+        .disabled(groups.isEmpty || visible.isEmpty || onCancelProbe != nil)
         .buttonStyle(NexusProminentButtonStyle())
         #if os(iOS)
         .frame(minHeight: 44)

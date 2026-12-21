@@ -65,7 +65,7 @@ extension NexusAppModel {
             Task { await clearCache(scope: "dns") }
         case "probe.primary":
             if let tag = primaryGroup?.tag {
-                Task { await probeGroup(group: tag) }
+                startProbe(group: tag)
             }
         default:
             if actionID.hasPrefix("scheme.") {

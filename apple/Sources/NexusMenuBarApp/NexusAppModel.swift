@@ -26,7 +26,9 @@ final class NexusAppModel {
     var appLanguage: NexusAppLanguage = .system
     var showCommandPalette = false
     var commandPaletteInitialQuery = ""
-    var isRunning = false
+    var isRunning = false {
+        didSet { if !isRunning && oldValue { cancelProbe() } }
+    }
     var isChangingConnection = false
     var isProbingActiveExit = false
     var connectedSince: Date?
@@ -99,6 +101,7 @@ final class NexusAppModel {
     var probingOutbounds: Set<String> = []
     var refreshingSubscriptionIds: Set<String> = []
     var lastProbeBanner: String?
+    var probeTask: Task<Void, Never>?
 
     var rules: [RuleMetric] = []
     var dnsResponse: DnsQueryResponse?
@@ -123,7 +126,9 @@ final class NexusAppModel {
 
     let watcher = NetworkPathWatcher()
     var session: ControlSocketSession
-    var httpControl: HttpControlClient
+    var httpControl: HttpControlClient {
+        didSet { cancelProbe() }
+    }
     var activeControlURL: URL
     var activeControlToken: String?
     let keychainStore = KeychainTokenStore()
@@ -333,6 +338,7 @@ final class NexusAppModel {
                 guard let self, !Task.isCancelled else { break }
                 self.network = snap
                 if self.isRunning {
+                    self.cancelProbe()
                     self.networkGeneration += 1
                     do {
                         try await self.httpControl.notifyNetworkChange(generation: self.networkGeneration)

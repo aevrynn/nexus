@@ -249,11 +249,40 @@ extension NexusAppModel {
         await setServiceRunning(true)
     }
 
-    func probeActiveExit() async {
+    func cancelProbe() {
+        probeTask?.cancel()
+        probeTask = nil
+        probingOutbounds.removeAll()
+        isProbingActiveExit = false
+        lastProbeBanner = nil
+    }
+
+    func startProbe(group: String? = nil, targets: [String]? = nil, outbound: String? = nil) {
+        guard isRunning, probeTask == nil else { return }
+        lastProbeBanner = "测速中…"
+        probeTask = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            defer {
+                if !Task.isCancelled {
+                    self.probeTask = nil
+                    if self.lastProbeBanner == "测速中…" { self.lastProbeBanner = nil }
+                }
+            }
+            if let group {
+                await self.probeGroup(group: group, targets: targets)
+            } else if let outbound {
+                await self.probeOutbound(tag: outbound)
+            } else {
+                await self.probeActiveExit()
+            }
+        }
+    }
+
+    private func probeActiveExit() async {
         guard isRunning, !isChangingConnection, !isProbingActiveExit,
               outboundMode.lowercased() != "direct", let group = primaryGroup else { return }
         isProbingActiveExit = true
-        defer { isProbingActiveExit = false }
+        defer { if !Task.isCancelled { isProbingActiveExit = false } }
         if !group.active.isEmpty {
             await probeOutbound(tag: group.active)
         } else {
@@ -261,7 +290,7 @@ extension NexusAppModel {
         }
     }
 
-    func probeGroup(group: String, targets: [String]? = nil) async {
+    private func probeGroup(group: String, targets: [String]? = nil) async {
         guard isRunning, let target = effectiveGroups.first(where: { $0.tag == group }) else { return }
         let client = httpControl
         let title = NexusDisplayCopy.groupDisplayTitle(target)
@@ -270,16 +299,16 @@ extension NexusAppModel {
             let names = (targets ?? defaults).filter { allowed.contains($0) }
             guard !names.isEmpty else { return }
             var succeeded = 0
-            for name in names {
+            for (index, name) in names.enumerated() {
                 guard !Task.isCancelled, client === httpControl, isRunning else { return }
                 guard probingOutbounds.insert(name).inserted else { continue }
-                defer { probingOutbounds.remove(name) }
+                defer { if !Task.isCancelled { probingOutbounds.remove(name) } }
+                lastProbeBanner = "测速中 · \(title)（\(index + 1)/\(names.count)）"
                 if (try? await client.probeOutbound(tag: name)) != nil { succeeded += 1 }
             }
             guard !Task.isCancelled, client === httpControl, isRunning else { return }
             actionErrorMessage = nil
             lastProbeBanner = succeeded > 0 ? "已测速 · \(title)（\(succeeded)/\(names.count)）" : "测速失败 · \(title)"
-            await refreshGroupsAndMetrics()
             return
         }
 
@@ -288,7 +317,7 @@ extension NexusAppModel {
         guard !Task.isCancelled, client === httpControl, isRunning else { return }
         if succeeded { actionErrorMessage = nil }
         lastProbeBanner = succeeded ? "已测速 · \(title)" : "测速失败 · \(title)"
-        await refreshGroupsAndMetrics()
+        if succeeded { await refreshGroupSnapshot() }
     }
 }
 

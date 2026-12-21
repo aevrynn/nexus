@@ -202,7 +202,7 @@ struct MobileOverviewHeroLeaf: View {
             onToggleRunning: { Task { await model.toggleRunning() } },
             onSelectMode: { mode in Task { await model.setOutboundMode(mode) } },
             onSelectRoutingScheme: { id in Task { await model.selectRoutingScheme(id) } },
-            onProbeActive: model.primaryGroup == nil ? nil : { _ = Task { await model.probeActiveExit() } },
+            onProbeActive: model.primaryGroup == nil ? nil : { model.startProbe() },
             onOpenProxies: {
                 model.proxiesSubtab = .groups
                 model.selectedSection = .outbounds
