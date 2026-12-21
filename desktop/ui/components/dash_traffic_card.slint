@@ -50,13 +50,16 @@ component RateMetricHeader inherits HorizontalLayout {
                 color: Theme.text-primary;
                 vertical-alignment: bottom;
             }
-            Text {
-                text: root.unit;
-                font-size: 12px;
-                font-weight: 600;
-                font-family: Theme.mono-font;
-                color: Theme.text-secondary;
-                vertical-alignment: bottom;
+            VerticalLayout {
+                alignment: end;
+                padding-bottom: 3px;
+                Text {
+                    text: root.unit;
+                    font-size: 12px;
+                    font-weight: 600;
+                    font-family: Theme.mono-font;
+                    color: Theme.text-secondary;
+                }
             }
             Rectangle { horizontal-stretch: 1; }
         }

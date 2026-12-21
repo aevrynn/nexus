@@ -290,14 +290,14 @@ export component WorkspaceInboundsView inherits VerticalLayout {
 
             HorizontalLayout {
                 spacing: 8px;
-                Text {
-                    horizontal-stretch: 1;
-                    text: I18n.t("TUN 模式", "TUN Mode");
-                    font-size: 15px;
-                    font-weight: 800;
-                    color: Theme.text-primary;
-                    vertical-alignment: center;
+                VerticalLayout {
+                    alignment: center;
+                    NexusSwitch {
+                        text: I18n.t("启用 TUN", "Enable TUN");
+                        checked <=> WorkspaceState.host-enable-tun;
+                    }
                 }
+                Rectangle { horizontal-stretch: 1; }
                 NexusButton {
                     btn-height: 30px;
                     has-icon: true;
@@ -327,10 +327,6 @@ export component WorkspaceInboundsView inherits VerticalLayout {
                     subtle: true;
                     label: root.show-tun-details ? I18n.t("收起详细", "Collapse") : I18n.t("详细调整", "Details");
                     clicked => { root.show-tun-details = !root.show-tun-details; }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    NexusSwitch { a11y-label: I18n.t("TUN 模式", "TUN Mode"); checked <=> WorkspaceState.host-enable-tun; }
                 }
             }
 

@@ -196,7 +196,7 @@ export component AboutPanel inherits VerticalLayout {
 
     HorizontalLayout {
         vertical-stretch: 0;
-        padding-right: 18px;
+        padding-right: LayoutMetrics.scroll-gutter;
 
         SlidingSegmentBar {
             horizontal-stretch: root.is-compact ? 1 : 0;
@@ -236,7 +236,7 @@ export component AboutPanel inherits VerticalLayout {
             settings-col := VerticalLayout {
                 x: 0px;
                 y: 0px;
-                width: max(0px, sv.visible-width - 14px);
+                width: max(0px, sv.visible-width - LayoutMetrics.scroll-gutter);
                 padding-bottom: 18px;
                 spacing: 14px;
                 alignment: start;

@@ -297,17 +297,18 @@ export component AppWindow inherits Window {
                             animate y { duration: root.page-settling ? 0ms : Motion.normal; easing: cubic-bezier(0.23, 1.0, 0.32, 1.0); }
 
                         VerticalLayout {
-                            padding-left: active-tab == 0 ? 0px : 20px;
-                            padding-right: active-tab == 0 ? 0px : (active-tab == 2 || active-tab == 4 || active-tab == 7) ? 10px : 20px;
-                            padding-top: active-tab == 0 ? 0px : 18px;
-                            padding-bottom: active-tab == 0 ? 0px : 16px;
+                            padding-left: LayoutMetrics.page-inset;
+                            padding-right: LayoutMetrics.page-inset - ((active-tab == 0 || active-tab == 2 || active-tab == 4 || active-tab == 7)
+                                ? LayoutMetrics.scroll-gutter : 0px);
+                            padding-top: 18px;
+                            padding-bottom: 16px;
 
                             if WorkspaceState.raw-config-active : VerticalLayout {
                                 vertical-stretch: 0;
-                                padding-bottom: active-tab == 0 ? 0px : 12px;
+                                padding-bottom: 12px;
                                 Rectangle {
                                     height: 34px;
-                                    border-radius: active-tab == 0 ? 0px : Theme.radius-md;
+                                    border-radius: Theme.radius-md;
                                     background: Theme.warn-bg;
                                     border-width: 1px;
                                     border-color: Theme.warn-border;
@@ -329,7 +330,6 @@ export component AppWindow inherits Window {
                             }
 
                             if active-tab == 0 : StatusCard {
-                                window-width: root.width;
                                 vertical-stretch: 1;
                                 core-running: root.core-running; core-toggling: root.core-toggling; core-uptime: root.core-uptime;
                                 outbound-mode: root.outbound-mode;

@@ -98,7 +98,7 @@ component NavRailItem inherits Rectangle {
     }
 
     Image {
-        x: root.collapsed ? (parent.width - self.width) / 2 : 13px;
+        x: root.collapsed ? (parent.width - self.width) / 2 : 11px;
         y: (parent.height - self.height) / 2;
         width: 18px;
         height: 18px;
@@ -211,7 +211,7 @@ component RailUtilityButton inherits Rectangle {
     }
 
     if !root.collapsed : Text {
-        x: 38px;
+        x: 40px;
         y: 0px;
         width: max(0px, parent.width - 46px);
         height: 100%;
@@ -260,13 +260,13 @@ export component Sidebar inherits Rectangle {
         padding-right: 10px;
         padding-top: 16px;
         padding-bottom: 12px;
-        spacing: 6px;
+        spacing: root.height < 600px ? 3px : 6px;
 
         Rectangle {
             height: 38px;
 
             Image {
-                x: root.eff-collapsed ? (parent.width - self.width) / 2 : 8px;
+                x: root.eff-collapsed ? (parent.width - self.width) / 2 : 7px;
                 y: (parent.height - self.height) / 2;
                 width: 26px;
                 height: 26px;
@@ -274,7 +274,7 @@ export component Sidebar inherits Rectangle {
             }
 
             if !root.eff-collapsed : Text {
-                x: 42px;
+                x: 40px;
                 y: 0px;
                 width: max(0px, parent.width - 48px);
                 height: 100%;

@@ -1,18 +1,16 @@
 import { ScrollView } from "std-widgets.slint";
 import { ControlInspectState } from "../control_inspect_state.slint";
 import { ToastState } from "../feedback.slint";
+import { LayoutMetrics } from "../layout_metrics.slint";
 import { I18n } from "../i18n.slint";
-import { Theme } from "../theme.slint";
 import { OutboundMemberItem } from "../types.slint";
 import { WorkspaceState } from "../workspace_state.slint";
 import { DashboardSessionCard } from "dash_session_card.slint";
 import { DashboardTrafficCard } from "dash_traffic_card.slint";
 import { DashboardTunnelCard } from "dash_tunnel_card.slint";
-import { NexusButton } from "nexus_buttons.slint";
 import { NexusVScrollBar } from "nexus_primitives.slint";
 
 export component StatusCard inherits Rectangle {
-    in property <length> window-width: 1280px;
     in property <bool> core-running: false;
     in property <bool> core-toggling: false;
     in property <string> core-uptime: "";
@@ -63,8 +61,7 @@ export component StatusCard inherits Rectangle {
         : h
     }
 
-    property <length> pad-x: root.window-width < 840px ? 16px : 28px;
-    property <length> content-w: min(max(320px, dash-sv.visible-width - root.pad-x * 2), 1080px);
+    property <length> content-w: min(dash-sv.visible-width, 1440px);
     property <bool> is-compact: root.content-w < 800px;
     property <bool> empty-workspace: WorkspaceState.outbounds.length == 0 && root.members.length == 0 && root.active-node == "";
     property <string> primary-listen:
@@ -75,142 +72,106 @@ export component StatusCard inherits Rectangle {
     clip: true;
 
     dash-sv := ScrollView {
-        width: 100%;
+        x: 0px;
+        width: parent.width - LayoutMetrics.scroll-gutter;
         height: 100%;
         vertical-scrollbar-policy: ScrollBarPolicy.always-off;
         horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
         content-width: self.visible-width;
-        content-height: max(self.visible-height, canvas-col.preferred-height + 40px);
+        content-height: max(self.visible-height, panels.height);
 
-        canvas-col := VerticalLayout {
+        panels := Rectangle {
             x: (dash-sv.visible-width - root.content-w) / 2;
-            y: 22px;
+            y: 0px;
             width: root.content-w;
-            alignment: start;
-            spacing: 16px;
+            height: activity.y + activity.height;
+            property <length> lower-height: max(connection.details-preferred-height, session.preferred-height);
+            property <length> upper-height: clamp(dash-sv.visible-height - self.lower-height - 16px, 260px, 432px);
 
-            // Clean Minimal Page Title + Quiet Utility Actions
-            HorizontalLayout {
-                vertical-stretch: 0;
-                spacing: 10px;
-
-                Text {
-                    text: I18n.t("概览", "Overview");
-                    font-size: 22px;
-                    font-weight: 700;
-                    color: Theme.text-primary;
-                    vertical-alignment: center;
+            connection := DashboardTunnelCard {
+                x: 0px;
+                y: 0px;
+                width: root.is-compact ? parent.width : clamp(parent.width * 0.38, 352px, 480px);
+                height: self.preferred-height;
+                banner-height: root.is-compact ? 220px : panels.upper-height;
+                details-height: root.is-compact ? self.details-preferred-height : panels.lower-height;
+                compact: root.is-compact;
+                core-running: root.core-running;
+                core-toggling: root.core-toggling;
+                core-uptime: root.core-uptime;
+                outbound-mode: root.outbound-mode;
+                empty-workspace: root.empty-workspace;
+                active-profile: root.active-profile;
+                active-node: root.active-node;
+                active-node-latency-ms: root.active-node-latency-ms;
+                has-probe-target: root.active-node-tag != "" || root.selected-group != "";
+                probing: root.active-node-tag != "" && root.active-node-tag == ControlInspectState.probing-member-name;
+                listen-summary: root.primary-listen;
+                selected-group-name: root.selected-group-name;
+                selected-group-canonical: root.selected-group-canonical;
+                core-error-message: root.core-error-message;
+                hero-state-override: root.hero-state-override;
+                copy-proxy-env => { root.copy-proxy-env(); }
+                reload-config => { root.reload-config(); }
+                import-clipboard => { root.import-clipboard(); }
+                toggle-core => { root.toggle-core(); }
+                switch-outbound-mode(m) => { root.switch-outbound-mode(m); }
+                copy-listen => {
+                    if (root.primary-listen != "") {
+                        root.copy-text(root.primary-listen);
+                        ToastState.push(I18n.t("已复制监听地址", "Listen address copied"), "success");
+                    }
                 }
-
-                Rectangle { horizontal-stretch: 1; }
-
-                if root.empty-workspace : NexusButton {
-                    btn-height: 30px;
-                    primary: true;
-                    label: I18n.t("粘贴导入", "Paste to import");
-                    clicked => { root.import-clipboard(); }
+                probe-active => {
+                    let grp = root.selected-group != "" ? root.selected-group : "proxy";
+                    if (root.active-node-tag != "") {
+                        ControlInspectState.probe-member(grp, root.active-node-tag);
+                    } else {
+                        root.probe-group(grp);
+                    }
                 }
-
-                NexusButton {
-                    btn-height: 30px;
-                    has-icon: true;
-                    icon: @image-url("../icons/copy.svg");
-                    label: I18n.t("复制代理", "Copy Env");
-                    clicked => { root.copy-proxy-env(); }
-                }
-
-                NexusButton {
-                    btn-height: 30px;
-                    has-icon: true;
-                    icon: @image-url("../icons/reload.svg");
-                    label: I18n.t("重载", "Reload");
-                    clicked => { root.reload-config(); }
-                }
+                open-proxies => { root.open-profiles(); }
             }
 
-            panels := Rectangle {
-                vertical-stretch: 0;
-                height: root.is-compact ? activity.y + activity.height : max(connection.height, activity.height);
-
-                connection := DashboardTunnelCard {
-                    x: 0px;
-                    y: 0px;
-                    width: root.is-compact ? parent.width : min(400px, parent.width * 0.44);
-                    height: root.is-compact ? self.preferred-height : max(self.preferred-height, activity.height);
+            activity := VerticalLayout {
+                x: root.is-compact ? 0px : connection.width + 16px;
+                y: root.is-compact ? connection.height + 16px : 0px;
+                width: parent.width - self.x;
+                height: self.preferred-height;
+                spacing: 16px;
+                DashboardTrafficCard {
                     compact: root.is-compact;
+                    height: root.is-compact ? 212px : panels.upper-height;
                     core-running: root.core-running;
-                    core-toggling: root.core-toggling;
-                    core-uptime: root.core-uptime;
-                    outbound-mode: root.outbound-mode;
-                    empty-workspace: root.empty-workspace;
-                    active-profile: root.active-profile;
-                    active-node: root.active-node;
-                    active-node-latency-ms: root.active-node-latency-ms;
-                    has-probe-target: root.active-node-tag != "" || root.selected-group != "";
-                    probing: root.active-node-tag != "" && root.active-node-tag == ControlInspectState.probing-member-name;
-                    listen-summary: root.primary-listen;
-                    selected-group-name: root.selected-group-name;
-                    selected-group-canonical: root.selected-group-canonical;
-                    core-error-message: root.core-error-message;
-                    hero-state-override: root.hero-state-override;
-                    toggle-core => { root.toggle-core(); }
-                    switch-outbound-mode(m) => { root.switch-outbound-mode(m); }
-                    copy-listen => {
-                        if (root.primary-listen != "") {
-                            root.copy-text(root.primary-listen);
-                            ToastState.push(I18n.t("已复制监听地址", "Listen address copied"), "success");
-                        }
-                    }
-                    probe-active => {
-                        let grp = root.selected-group != "" ? root.selected-group : "proxy";
-                        if (root.active-node-tag != "") {
-                            ControlInspectState.probe-member(grp, root.active-node-tag);
-                        } else {
-                            root.probe-group(grp);
-                        }
-                    }
-                    open-proxies => { root.open-profiles(); }
+                    down-speed-value: root.down-speed-value;
+                    down-speed-unit: root.down-speed-unit;
+                    up-speed-value: root.up-speed-value;
+                    up-speed-unit: root.up-speed-unit;
                 }
 
-                activity := VerticalLayout {
-                    x: root.is-compact ? 0px : connection.width + 16px;
-                    y: root.is-compact ? connection.height + 16px : 0px;
-                    width: parent.width - self.x;
-                    height: self.preferred-height;
-                    spacing: 16px;
-                    DashboardTrafficCard {
-                        compact: root.is-compact;
-                        height: root.is-compact ? 212px : 286px;
-                        core-running: root.core-running;
-                        down-speed-value: root.down-speed-value;
-                        down-speed-unit: root.down-speed-unit;
-                        up-speed-value: root.up-speed-value;
-                        up-speed-unit: root.up-speed-unit;
-                    }
-
-                    DashboardSessionCard {
-                        compact: root.is-compact;
-                        active-sessions: root.active-sessions;
-                        upload-total: root.upload-total;
-                        download-total: root.download-total;
-                        tun-enabled: root.tun-enabled;
-                        mixed-enabled: root.mixed-proxy-enabled;
-                        mixed-port: root.mixed-proxy-port;
-                        socks-enabled: root.socks-proxy-enabled;
-                        socks-port: root.socks-proxy-port;
-                        http-enabled: root.http-proxy-enabled;
-                        http-port: root.http-proxy-port;
-                        open-connections => { root.open-connections(); }
-                        open-tun => { root.open-tun(); }
-                        open-inbounds => { root.open-inbounds(); }
-                    }
+                session := DashboardSessionCard {
+                    height: root.is-compact ? self.preferred-height : panels.lower-height;
+                    compact: root.is-compact;
+                    active-sessions: root.active-sessions;
+                    upload-total: root.upload-total;
+                    download-total: root.download-total;
+                    tun-enabled: root.tun-enabled;
+                    mixed-enabled: root.mixed-proxy-enabled;
+                    mixed-port: root.mixed-proxy-port;
+                    socks-enabled: root.socks-proxy-enabled;
+                    socks-port: root.socks-proxy-port;
+                    http-enabled: root.http-proxy-enabled;
+                    http-port: root.http-proxy-port;
+                    open-connections => { root.open-connections(); }
+                    open-tun => { root.open-tun(); }
+                    open-inbounds => { root.open-inbounds(); }
                 }
             }
         }
     }
 
     NexusVScrollBar {
-        x: parent.width - self.width - 4px;
+        x: parent.width - self.width;
         y: 8px;
         height: max(0px, parent.height - 16px);
         viewport-size: dash-sv.visible-height;

@@ -77,36 +77,6 @@ export component ThemeStudioCard inherits Rectangle {
 
         HorizontalLayout {
             vertical-stretch: 0;
-            spacing: 8px;
-
-            Text {
-                horizontal-stretch: 1;
-                min-width: 0px;
-                text: I18n.t("外观", "Appearance");
-                font-size: 16px;
-                font-weight: 800;
-                color: Theme.text-primary;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-
-            NexusButton {
-                btn-height: 28px;
-                label: I18n.t("重置", "Reset");
-                clicked => {
-                    Theme.apply-preference(ThemePreference.system);
-                    Theme.accent-preset = AccentPreset.sage;
-                    Theme.blur-enabled = false;
-                    Theme.window-opacity = 1.0;
-                    I18n.preference = LanguagePreference.system;
-                    root.prefs-changed();
-                }
-            }
-        }
-
-        // Clean segmented theme selector (zero miniature window preview cards)
-        HorizontalLayout {
-            vertical-stretch: 0;
             spacing: Theme.space-md;
             Text { width: 96px; text: I18n.t("主题", "Theme"); font-size: 13px; font-weight: 500; color: Theme.text-secondary; vertical-alignment: center; }
             SlidingSegmentBar {
@@ -258,6 +228,18 @@ export component ThemeStudioCard inherits Rectangle {
                 }
             }
             Rectangle { horizontal-stretch: 1; }
+            NexusButton {
+                btn-height: 28px;
+                label: I18n.t("重置外观", "Reset appearance");
+                clicked => {
+                    Theme.apply-preference(ThemePreference.system);
+                    Theme.accent-preset = AccentPreset.sage;
+                    Theme.blur-enabled = false;
+                    Theme.window-opacity = 1.0;
+                    I18n.preference = LanguagePreference.system;
+                    root.prefs-changed();
+                }
+            }
         }
     }
 }
