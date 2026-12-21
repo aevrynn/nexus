@@ -269,6 +269,7 @@ final class DisplayAndStateTests: XCTestCase {
         XCTAssertTrue(busy.isFailed)
         XCTAssertFalse(busy.restartRequired)
 
+        XCTAssertThrowsError(try HttpControlClient.decodeReload(Data(#"{"id":42}"#.utf8)))
         let pendingJSON = #"{"state":"pending","operation_id":42}"#
         let pending = try HttpControlClient.decodeReload(Data(pendingJSON.utf8))
         XCTAssertTrue(pending.isPending)

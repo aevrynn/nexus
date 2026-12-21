@@ -228,10 +228,12 @@ extension NexusAppModel {
             actionErrorMessage = "重载失败：\(NexusDisplayCopy.friendlyErrorMessage(error))"
             return .failed
         }
+        let client = httpControl
         let reloadResult: ReloadOperationResult
         do {
-            reloadResult = try await httpControl.reloadDetailed()
-        } catch {
+            reloadResult = try await client.reloadDetailed()
+        } catch let error as URLError where error.code == .cannotConnectToHost {
+            // Only a connection failure before submission is safe to retry over the socket.
             do {
                 let raw = try await session.reload()
                 reloadResult = ReloadOperationResult.parseWire(raw)
@@ -239,10 +241,19 @@ extension NexusAppModel {
                 actionErrorMessage = "重载失败：\(NexusDisplayCopy.friendlyErrorMessage(error))"
                 return .failed
             }
+        } catch {
+            actionErrorMessage = "无法确认配置是否已提交"
+            return .failed
         }
+        guard client === httpControl, !Task.isCancelled else { return .failed }
         let finalResult = reloadResult.isPending
             ? await pollReloadUntilTerminal(reloadResult)
             : reloadResult
+        guard client === httpControl, !Task.isCancelled else { return .failed }
+        if finalResult.isPending {
+            statusSummary = "配置已保存，等待重载确认"
+            return .failed
+        }
         if finalResult.isBusy {
             actionErrorMessage = "重载正在进行，请稍后再试"
             return .failed
@@ -425,38 +436,6 @@ extension NexusAppModel {
             cacheActionMessage = msg
             actionErrorMessage = msg
         }
-    }
-
-    func closeConnections(ids: [String]?) async {
-        let client = httpControl
-        var failure: String?
-        if let ids {
-            for start in stride(from: 0, to: ids.count, by: 256) {
-                guard !Task.isCancelled, isRunning, client === httpControl else { return }
-                let batch = Array(ids[start...].prefix(256))
-                do {
-                    let failed = try await client.closeBatch(ids: batch)
-                    guard !Task.isCancelled, isRunning, client === httpControl else { return }
-                    if !failed.isEmpty { failure = "部分连接未能断开" }
-                    if let id = selectedConnectionDetail?.id, batch.contains(id), !failed.contains(id) {
-                        dismissConnectionDetail()
-                    }
-                } catch {
-                    failure = "断开失败 · \(NexusDisplayCopy.friendlyErrorMessage(error))"
-                    if error is URLError { break }
-                }
-            }
-        } else {
-            do {
-                try await client.closeAllConnections()
-                dismissConnectionDetail()
-            } catch {
-                failure = "断开全部失败 · \(NexusDisplayCopy.friendlyErrorMessage(error))"
-            }
-        }
-        guard !Task.isCancelled, client === httpControl else { return }
-        actionErrorMessage = failure
-        await refreshGroupsAndMetrics()
     }
 
     func registerDaemon() {

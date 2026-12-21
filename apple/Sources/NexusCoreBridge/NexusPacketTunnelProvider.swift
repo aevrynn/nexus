@@ -170,51 +170,42 @@ private actor GenerationCounter {
 
 private final class PacketPumpState: @unchecked Sendable {
     private let lock = NSLock()
-    private var active = false
+    private var generation: UInt64 = 0
     private var flow: NEPacketTunnelFlow?
 
-    func start(flow: NEPacketTunnelFlow) {
-        lock.lock()
-        self.flow = flow
-        self.active = true
-        lock.unlock()
+    func start(flow: NEPacketTunnelFlow) -> UInt64 {
+        lock.withLock {
+            generation &+= 1
+            self.flow = flow
+            return generation
+        }
     }
 
     func stop() {
-        lock.lock()
-        self.active = false
-        self.flow = nil
-        lock.unlock()
+        lock.withLock { flow = nil }
     }
 
-    var isActive: Bool {
-        lock.lock()
-        let v = active
-        lock.unlock()
-        return v
+    // A read callback from the previous tunnel may arrive after a rapid reconnect.
+    private func current(_ token: UInt64) -> NEPacketTunnelFlow? {
+        lock.withLock { generation == token ? flow : nil }
     }
 
-    func writeOutbound(_ packet: Data) {
-        lock.lock()
-        let currentFlow = active ? flow : nil
-        lock.unlock()
+    func writeOutbound(_ packet: Data, token: UInt64) {
+        let currentFlow = current(token)
         guard let currentFlow, let firstByte = packet.first else { return }
         let version = firstByte >> 4
         let family: Int32 = (version == 6) ? AF_INET6 : AF_INET
         currentFlow.writePackets([packet], withProtocols: [NSNumber(value: family)])
     }
 
-    func scheduleReadLoop(embedded: EmbeddedCoreBridge) {
-        lock.lock()
-        let currentFlow = active ? flow : nil
-        lock.unlock()
-        guard let currentFlow else { return }
+    func scheduleReadLoop(embedded: EmbeddedCoreBridge, token: UInt64) {
+        guard let currentFlow = current(token) else { return }
         currentFlow.readPackets { [weak self] packets, _ in
-            guard let self, self.isActive else { return }
+            guard let self, self.current(token) != nil else { return }
             for packet in packets where !packet.isEmpty {
                 _ = embedded.injectTunPacket(packet)
             }
-            self.scheduleReadLoop(embedded: embedded)
+            self.scheduleReadLoop(embedded: embedded, token: token)
         }
     }
 }
@@ -310,12 +301,11 @@ open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendabl
         }
 
         let pumpState = packetPumpState
-        pumpState.start(flow: packetFlow)
-        try await embedded.enableTunBridge(mtu: UInt16(profile.mtu)) { packet in
-            pumpState.writeOutbound(packet)
-        }
-
+        let token = pumpState.start(flow: packetFlow)
         do {
+            try await embedded.enableTunBridge(mtu: UInt16(profile.mtu)) { packet in
+                pumpState.writeOutbound(packet, token: token)
+            }
             try await embedded.start(launchConfig: launch)
         } catch {
             pumpState.stop()
@@ -324,7 +314,7 @@ open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendabl
             throw error
         }
 
-        pumpState.scheduleReadLoop(embedded: embedded)
+        pumpState.scheduleReadLoop(embedded: embedded, token: token)
 
         let counter = generationCounter
         sessionState.watchTask = Task { [weak self, pathWatcher, client, embedded, counter] in
@@ -348,6 +338,7 @@ open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendabl
     }
 
     private func stopTunnelSession() async {
+        sessionState.activeControlClient = nil
         sessionState.takeWatchTask()?.cancel()
         pathWatcher.stop()
         packetPumpState.stop()
@@ -355,7 +346,6 @@ open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendabl
             await embedded.disableTunBridge()
             await embedded.stop()
         }
-        sessionState.activeControlClient = nil
     }
 
     open override func sleep() async {
@@ -367,14 +357,14 @@ open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendabl
     open override func wake() {
         let snap = sessionState.snapshotEndpoints()
         let embedded = snap.embedded
-        let client = snap.client
-        guard embedded != nil || client != nil else { return }
+        guard let client = snap.client else { return }
         let counter = generationCounter
         Task { [weak self, embedded, client, counter] in
             let nextGen = await counter.next()
+            guard self?.sessionState.activeControlClient === client else { return }
             if let embedded, (try? await embedded.requestNetworkChange()) != nil {
                 // Triggered directly via C FFI without loopback HTTP overhead
-            } else if let client {
+            } else if self?.sessionState.activeControlClient === client {
                 try? await client.notifyNetworkChange(generation: nextGen)
             }
             _ = await self?.enforceMemoryWatermark()

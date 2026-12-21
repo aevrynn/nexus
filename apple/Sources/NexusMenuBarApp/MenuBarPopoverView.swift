@@ -148,9 +148,15 @@ struct MenuBarPopoverView: View {
             Button {
                 Task { await model.toggleRunning() }
             } label: {
-                Image(systemName: hasNonStorageError ? "arrow.clockwise" : "power")
-                    .font(.system(size: 18, weight: .semibold))
-                    .frame(width: 44, height: 44)
+                Group {
+                    if model.isChangingConnection {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: hasNonStorageError ? "arrow.clockwise" : "power")
+                            .font(.system(size: 18, weight: .semibold))
+                    }
+                }
+                .frame(width: 44, height: 44)
             }
             .buttonStyle(
                 PopoverPowerButtonStyle(
@@ -158,7 +164,7 @@ struct MenuBarPopoverView: View {
                     hasError: hasNonStorageError
                 )
             )
-            .disabled(model.isChangingConnection)
+            .disabled(model.isChangingConnection || (!model.isRunning && model.isStorageBlocked))
             .accessibilityLabel(hasNonStorageError ? "重试连接" : (model.isRunning ? "停止服务" : "启动服务"))
         }
         .padding(14)

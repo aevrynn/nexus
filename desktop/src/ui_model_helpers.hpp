@@ -224,9 +224,13 @@ namespace desktop_ui_helpers {
             counts = {};
             sync_vector_model(*model, build_ui_connection_items(raw, filter, route_filter, counts));
         }
-        auto replace(std::vector<desktop::ActiveConnectionSnapshot> next) -> void { raw = std::move(next); apply(); }
-        auto set_filter(std::string q) -> void { filter = std::move(q); apply(); }
-        auto set_route_filter(int rf) -> void { route_filter = rf; apply(); }
+        auto replace(std::vector<desktop::ActiveConnectionSnapshot> next) -> void {
+            if (raw == next) return;
+            raw = std::move(next);
+            apply();
+        }
+        auto set_filter(std::string q) -> void { if (filter != q) { filter = std::move(q); apply(); } }
+        auto set_route_filter(int rf) -> void { if (route_filter != rf) { route_filter = rf; apply(); } }
         auto clear() -> void { pending_close.reset(); raw.clear(); selected_id.clear(); apply(); }
     };
 

@@ -10,6 +10,8 @@ import NexusSharedUI
 struct NexusMenuBarApp: App {
     @State private var model = NexusAppModel()
 
+    private var english: Bool { model.appLanguage.isEnglish }
+
     var body: some Scene {
         MenuBarExtra(
             "Nexus",
@@ -27,30 +29,38 @@ struct NexusMenuBarApp: App {
                 .nexusTheme(preset: model.themePreset)
                 .nexusLanguage(isEnglish: model.appLanguage.isEnglish)
         }
+        .defaultSize(width: 1080, height: 720)
         .commands {
-            CommandMenu("导航") {
-                Button("概览") { model.selectedSection = .overview }
+            CommandMenu(english ? "Navigation" : "导航") {
+                Button(model.isRunning ? (english ? "Disconnect" : "断开连接") : (english ? "Connect" : "连接")) {
+                    Task { await model.toggleRunning() }
+                }
+                .keyboardShortcut("d", modifiers: [.command, .shift])
+                .disabled(model.isChangingConnection || (!model.isRunning && model.isStorageBlocked))
+                Divider()
+                Button(AppSection.overview.localizedTitle(isEnglish: english)) { model.selectedSection = .overview }
                     .keyboardShortcut("1", modifiers: .command)
-                Button("出站") { model.selectedSection = .outbounds }
+                Button(AppSection.outbounds.localizedTitle(isEnglish: english)) { model.selectedSection = .outbounds }
                     .keyboardShortcut("2", modifiers: .command)
-                Button("入站") { model.selectedSection = .inbounds }
+                Button(AppSection.inbounds.localizedTitle(isEnglish: english)) { model.selectedSection = .inbounds }
                     .keyboardShortcut("3", modifiers: .command)
-                Button("路由") { model.selectedSection = .routing }
+                Button(AppSection.routing.localizedTitle(isEnglish: english)) { model.selectedSection = .routing }
                     .keyboardShortcut("4", modifiers: .command)
-                Button("DNS") { model.selectedSection = .dns }
+                Button(AppSection.dns.localizedTitle(isEnglish: english)) { model.selectedSection = .dns }
                     .keyboardShortcut("5", modifiers: .command)
-                Button("连接") { model.selectedSection = .connections }
+                Button(AppSection.connections.localizedTitle(isEnglish: english)) { model.selectedSection = .connections }
                     .keyboardShortcut("6", modifiers: .command)
-                Button("日志") { model.selectedSection = .logs }
+                Button(AppSection.logs.localizedTitle(isEnglish: english)) { model.selectedSection = .logs }
                     .keyboardShortcut("7", modifiers: .command)
-                Button("设置") { model.selectedSection = .settings }
+                Button(AppSection.settings.localizedTitle(isEnglish: english)) { model.selectedSection = .settings }
                     .keyboardShortcut("8", modifiers: .command)
                 Divider()
-                Button("重载配置") { Task { await model.reloadConfig() } }
+                Button(english ? "Reload Configuration" : "重载配置") { Task { await model.reloadConfig() } }
                     .keyboardShortcut("r", modifiers: .command)
-                Button("快捷命令") { model.openCommandPalette() }
+                    .disabled(!model.isRunning || model.isChangingConnection)
+                Button(english ? "Quick Commands" : "快捷命令") { model.openCommandPalette() }
                     .keyboardShortcut("k", modifiers: .command)
-                Button("查找") { model.triggerSearchFocus() }
+                Button(english ? "Find" : "查找") { model.triggerSearchFocus() }
                     .keyboardShortcut("f", modifiers: .command)
             }
         }
@@ -204,10 +214,12 @@ private struct AdaptiveMobileRootView: View {
         .onChange(of: scenePhase) { _, phase in
             model.handleScenePhaseChange(isActive: phase == .active)
         }
-        .task {
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
             await model.refreshStatus()
+            guard !Task.isCancelled else { return }
             await model.refreshGroupsAndMetrics()
-            if model.rules.isEmpty { await model.refreshRules() }
+            if !Task.isCancelled && model.rules.isEmpty { await model.refreshRules() }
         }
     }
 

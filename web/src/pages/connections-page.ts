@@ -34,6 +34,7 @@ export class NexusConnectionsPage extends LitElement {
   @state() private protoFilter = 'all';
   @state() private sortBy: ConnSort = 'bytes';
   @state() private paused = false;
+  @state() private page = 0;
   @state() private confirmation: 'all' | string[] | null = null;
   @state() private closing = false;
   private actions = new AbortController();
@@ -85,6 +86,7 @@ export class NexusConnectionsPage extends LitElement {
     this.closing = false;
     this.paused = false;
     this.connections = [];
+    this.page = 0;
     this.toast = '';
   }
 
@@ -231,7 +233,7 @@ export class NexusConnectionsPage extends LitElement {
       if (this.sortBy === 'down') return num(b.download_bytes) - num(a.download_bytes);
       if (this.sortBy === 'up') return num(b.upload_bytes) - num(a.upload_bytes);
       if (this.sortBy === 'duration') return b.duration_ms - a.duration_ms;
-      if (this.sortBy === 'newest') return Number(b.id) - Number(a.id);
+      if (this.sortBy === 'newest') return b.id.length - a.id.length || b.id.localeCompare(a.id);
       return (
         num(b.upload_bytes) + num(b.download_bytes) - (num(a.upload_bytes) + num(a.download_bytes))
       );
@@ -240,6 +242,10 @@ export class NexusConnectionsPage extends LitElement {
 
   render() {
     const list = this.filteredList();
+    const size = 64;
+    const pages = Math.ceil(list.length / size);
+    const page = Math.max(0, Math.min(this.page, pages - 1));
+    const start = page * size;
     let totalDown = 0;
     let totalUp = 0;
     let tcpCount = 0;
@@ -349,7 +355,7 @@ export class NexusConnectionsPage extends LitElement {
               style="flex:1; min-width:110px"
               placeholder=${t('connections.search')}
               .value=${this.search}
-              @input=${(e: Event) => { this.confirmation = null; this.search = (e.target as HTMLInputElement).value; }}
+              @input=${(e: Event) => { this.confirmation = null; this.page = 0; this.search = (e.target as HTMLInputElement).value; }}
             />
             <select
               aria-label=${t('connections.sortLabel')}
@@ -368,7 +374,7 @@ export class NexusConnectionsPage extends LitElement {
               type="button"
               class="chip ${this.protoFilter === 'all' ? 'active' : ''}"
               aria-pressed=${this.protoFilter === 'all' ? 'true' : 'false'}
-              @click=${() => { this.confirmation = null; this.protoFilter = 'all'; }}
+              @click=${() => { this.confirmation = null; this.page = 0; this.protoFilter = 'all'; }}
             >
               ${t('common.all')}
             </button>
@@ -378,7 +384,7 @@ export class NexusConnectionsPage extends LitElement {
                   type="button"
                   class="chip ${this.protoFilter === p ? 'active' : ''}"
                   aria-pressed=${this.protoFilter === p ? 'true' : 'false'}
-                  @click=${() => { this.confirmation = null; this.protoFilter = p; }}
+                  @click=${() => { this.confirmation = null; this.page = 0; this.protoFilter = p; }}
                 >
                   ${p.toUpperCase()}
                 </button>
@@ -409,14 +415,24 @@ export class NexusConnectionsPage extends LitElement {
                 <div class="empty-state">
                   <span>${t('connections.empty')}</span>
                   ${hasFilter
-                    ? html`<button type="button" class="sm" @click=${() => { this.confirmation = null; this.search = ''; this.protoFilter = 'all'; }}>${t('common.clearFilters')}</button>`
+                    ? html`<button type="button" class="sm" @click=${() => { this.confirmation = null; this.page = 0; this.search = ''; this.protoFilter = 'all'; }}>${t('common.clearFilters')}</button>`
                     : html`<button type="button" class="sm" @click=${() => void this.refreshOnce()}>${icons.refresh()} ${t('common.refresh')}</button>`}
                 </div>
               `
             : html`
+                ${pages > 1 ? html`
+                  <nav class="conn-pages" aria-label=${t('connections.title')}>
+                    <button type="button" ?disabled=${page === 0} @click=${() => (this.page = page - 1)}>
+                      ${t('connections.previous')}
+                    </button>
+                    <span class="mono" aria-live="polite">${start + 1}–${Math.min(start + size, list.length)} / ${list.length}</span>
+                    <button type="button" ?disabled=${page + 1 >= pages} @click=${() => (this.page = page + 1)}>
+                      ${t('connections.next')}
+                    </button>
+                  </nav>` : ''}
                 <div class="conn-list" role="list" aria-label=${t('connections.title')}>
                   ${repeat(
-                    list,
+                    list.slice(start, start + size),
                     (c) => c.id,
                     (c) =>
                       renderConnectionRow({

@@ -1,5 +1,10 @@
 package org.nexus.android.ui
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -267,23 +272,27 @@ internal fun MediumNavigationRail(
             }
         } else null,
     ) {
-        tabs.forEachIndexed { idx, tab ->
-            val tabLabel = tab.localizedLabel()
-            NavigationRailItem(
-                selected = !showSplitTunnel && selectedTab == idx,
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onSelectTab(idx)
-                },
-                icon = {
-                    Icon(
-                        painter = painterResource(tab.iconRes),
-                        contentDescription = tabLabel,
-                        modifier = Modifier.size(22.dp),
-                    )
-                },
-                label = { Text(tabLabel) },
-            )
+        val density = LocalDensity.current
+        val short = with(density) { LocalWindowInfo.current.containerSize.height.toDp() } < 480.dp
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            tabs.forEachIndexed { idx, tab ->
+                val tabLabel = tab.localizedLabel()
+                NavigationRailItem(
+                    selected = !showSplitTunnel && selectedTab == idx,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelectTab(idx)
+                    },
+                    icon = {
+                        Icon(
+                            painter = painterResource(tab.iconRes),
+                            contentDescription = tabLabel,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    },
+                    label = if (short || density.fontScale >= 1.5f) null else ({ Text(tabLabel) }),
+                )
+            }
         }
     }
 }

@@ -129,6 +129,8 @@ namespace {
     auto test_window_blur_helpers() -> void {
         auto s1 = desktop::compute_logical_blur_size(1920, 1280, 2.0f);
         expect(s1.width == 960 && s1.height == 640, "logical blur size divides by scale");
+        auto fractional = desktop::compute_logical_blur_size(1289, 901, 1.5f);
+        expect(fractional.width == 860 && fractional.height == 601, "fractional scale covers the final pixel");
         auto s0 = desktop::compute_logical_blur_size(0, 640, 1.0f);
         expect(s0.width == 0 && s0.height == 0, "zero size stays empty");
         expect(desktop::should_enable_native_blur(true, 0.72f), "frosted blur enables native backdrop");

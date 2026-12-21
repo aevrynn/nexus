@@ -43,6 +43,16 @@ fun OverviewPhoneStudioAmberScreenshot() = SampleRootPreview(
 )
 
 @PreviewTest
+@Preview(name = "OverviewLandscape", showBackground = true, widthDp = 880, heightDp = 390)
+@Composable
+fun OverviewLandscapeScreenshot() = SampleRootPreview(dark = false, running = true)
+
+@PreviewTest
+@Preview(name = "OverviewTabletLargeText", showBackground = true, widthDp = 900, heightDp = 720, fontScale = 1.6f)
+@Composable
+fun OverviewTabletLargeTextScreenshot() = SampleRootPreview(dark = true, running = false)
+
+@PreviewTest
 @Preview(name = "OverviewTabletDark", showBackground = true, widthDp = 1024, heightDp = 768, uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
 fun OverviewTabletDarkScreenshot() = SampleRootPreview(dark = true, running = true)

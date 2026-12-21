@@ -21,9 +21,11 @@ data class UiLogLine(
 @Composable
 fun rememberWindowSizeClass(): NexusWindowSizeClass {
     val density = LocalDensity.current
-    val widthDp = with(density) { LocalWindowInfo.current.containerSize.width.toDp() }
+    val (width, height) = LocalWindowInfo.current.containerSize
+    val widthDp = with(density) { width.toDp() }
+    val heightDp = with(density) { height.toDp() }
     return when {
-        widthDp >= 840.dp -> NexusWindowSizeClass.EXPANDED
+        widthDp >= 840.dp && heightDp >= 480.dp && density.fontScale < 1.5f -> NexusWindowSizeClass.EXPANDED
         widthDp >= 600.dp -> NexusWindowSizeClass.MEDIUM
         else -> NexusWindowSizeClass.COMPACT
     }

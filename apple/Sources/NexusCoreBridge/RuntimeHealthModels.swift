@@ -183,7 +183,7 @@ public struct ReloadOperationResult: Sendable, Equatable, Codable {
         } else if !errCode.isEmpty {
             self.state = "failed"
         } else {
-            self.state = "succeeded"
+            throw DecodingError.dataCorruptedError(forKey: .state, in: c, debugDescription: "Missing operation state")
         }
         self.operationId = try c.decodeIfPresent(UInt64.self, forKey: .operationId)
             ?? (try c.decodeIfPresent(UInt64.self, forKey: .id))

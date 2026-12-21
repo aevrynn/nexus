@@ -137,7 +137,11 @@ public actor HttpControlClient {
     }
 
     public func reload() async throws {
-        _ = try await send(method: "POST", path: "/v1/reload")
+        let submitted = try await reloadDetailed()
+        let outcome = try await followOperation(submitted, attempts: 15)
+        guard outcome.state == "succeeded", !outcome.restartRequired else {
+            throw HttpControlError.invalidResponse
+        }
     }
 
     public func clearCache(target: String = "all") async throws {

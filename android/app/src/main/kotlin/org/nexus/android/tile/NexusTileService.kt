@@ -22,22 +22,25 @@ import org.nexus.android.bridge.workspace.NexusClientDatabase
 import org.nexus.android.bridge.workspace.TelemetryStore
 import org.nexus.android.bridge.workspace.WorkspaceStore
 import org.nexus.android.ui.MainActivity
-import java.util.concurrent.Executors
-import org.nexus.android.bridge.ignoreFailure
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import org.nexus.android.boot.backgroundStarts
+import org.nexus.android.boot.startFromWorkspace
 
 private data class TileDiskMeta(
-    val configExists: Boolean,
+    val configured: Boolean,
     val targetLabel: String,
     val runMode: AndroidRunMode,
     val outboundMode: String,
 )
 
 class NexusTileService : TileService() {
+    private var startJob: Job? = null
     private var listenScope: CoroutineScope? = null
-    @Volatile private var cachedConfigReady: Boolean = false
-    @Volatile private var cachedTargetLabel: String = "默认"
-    @Volatile private var cachedRunMode: AndroidRunMode = AndroidRunMode.VPN
-    @Volatile private var cachedOutboundMode: String = "rule"
+    private var cachedConfigReady: Boolean = false
+    private var cachedTargetLabel: String = "默认"
+    private var cachedRunMode: AndroidRunMode = AndroidRunMode.VPN
+    private var cachedOutboundMode: String = "rule"
 
     override fun onStartListening() {
         super.onStartListening()
@@ -51,11 +54,11 @@ class NexusTileService : TileService() {
             ) { tunnelState, powerSave -> tunnelState to powerSave }
                 .collect { (tunnelState, powerSave) ->
                     val meta = withContext(Dispatchers.IO) { readTileDiskMeta() }
-                    cachedConfigReady = meta.configExists
+                    cachedConfigReady = meta.configured
                     cachedTargetLabel = meta.targetLabel
                     cachedRunMode = meta.runMode
                     cachedOutboundMode = meta.outboundMode
-                    applyTileState(tunnelState, powerSave, meta.configExists, meta.targetLabel, meta.outboundMode)
+                    applyTileState(tunnelState, powerSave, meta.configured, meta.targetLabel, meta.outboundMode)
                 }
         }
     }
@@ -68,6 +71,7 @@ class NexusTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
+        if (startJob?.isActive == true) return
         val state = NexusVpnService.tunnelState.value
         val activeOrStarting = state == VpnTunnelState.RUNNING ||
             state == VpnTunnelState.STARTING ||
@@ -81,59 +85,66 @@ class NexusTileService : TileService() {
         val configReady = cachedConfigReady
         val needsConsent = cachedRunMode == AndroidRunMode.VPN && VpnService.prepare(this) != null
         if (needsConsent || !configReady) {
-            val launch = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                val pending = PendingIntent.getActivity(
-                    this,
-                    0,
-                    launch,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-                startActivityAndCollapse(pending)
-            } else {
-                @Suppress("DEPRECATION")
-                startActivityAndCollapse(launch)
+            openDashboard()
+            return
+        }
+        applyTileState(VpnTunnelState.STARTING, false, true, cachedTargetLabel, cachedOutboundMode)
+        val app = applicationContext
+        startJob = backgroundStarts.launch {
+            val started = try {
+                startFromWorkspace(app, boot = false)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
             }
+            if (!started) withContext(Dispatchers.Main.immediate) {
+                if (listenScope != null) {
+                    applyTileState(VpnTunnelState.ERROR, false, true, cachedTargetLabel, cachedOutboundMode)
+                    openDashboard()
+                }
+            }
+        }
+    }
+
+    private fun openDashboard() {
+        val launch = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val pending = PendingIntent.getActivity(
+                this,
+                0,
+                launch,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            startActivityAndCollapse(pending)
         } else {
-            applyTileState(VpnTunnelState.STARTING, false, true, cachedTargetLabel, cachedOutboundMode)
-            val appContext = applicationContext
-            clickExecutor.execute {
-                ignoreFailure {
-                    val dbRef = NexusClientDatabase.open(appContext)
-                    TelemetryStore(dbRef).clearUnexpectedCrash()
-                }
-                ignoreFailure {
-                    appContext.startForegroundService(
-                        Intent(appContext, NexusVpnService::class.java).setAction(NexusVpnService.ACTION_START),
-                    )
-                }
-            }
+            @Suppress("DEPRECATION")
+            startActivityAndCollapse(launch)
         }
     }
 
     private fun readTileDiskMeta(): TileDiskMeta {
         val storage = AndroidStoragePaths.fromContext(this)
         val db = NexusClientDatabase.open(this)
-        val paths = storage.runtimeSockets()
-        val configExists = paths.composedConfigFile.isFile
         val runMode = runCatching {
             AndroidHostConfigStore(storage.hostConfigFile, db, storage.syncSecretsFile).load().android.runMode
         }.getOrDefault(AndroidRunMode.VPN)
         val outboundMode = runCatching { TelemetryStore(db).load().outboundMode }.getOrDefault("rule").ifBlank { "rule" }
-        val targetLabel = runCatching {
-            val doc = WorkspaceStore(storage.dataDir, db).loadOrInit()
+        val doc = runCatching { WorkspaceStore(storage.dataDir, db).loadOrInit() }.getOrNull()
+        val targetLabel = doc?.run {
             doc.activeRawConfig()?.displayName
                 ?: doc.canonicalProxyGroup().selectedTarget.takeIf { it.isNotBlank() }?.let { doc.resolveTargetName(it) }
                 ?: doc.outbounds.firstOrNull()?.displayName
                 ?: "默认"
-        }.getOrDefault("默认")
-        return TileDiskMeta(configExists, targetLabel, runMode, outboundMode)
+        }
+        val ready = doc != null && (doc.activeRawConfig() != null || doc.outbounds.isNotEmpty())
+        return TileDiskMeta(ready, targetLabel ?: "默认", runMode, outboundMode)
     }
 
     private fun applyTileState(
         state: VpnTunnelState,
         powerSave: Boolean,
-        configExists: Boolean,
+        configured: Boolean,
         label: String,
         outboundMode: String,
     ) {
@@ -144,13 +155,12 @@ class NexusTileService : TileService() {
         }
         qsTile?.apply {
             this.state = when {
-                !configExists && state == VpnTunnelState.STOPPED -> Tile.STATE_UNAVAILABLE
                 state == VpnTunnelState.RUNNING || state == VpnTunnelState.STARTING -> Tile.STATE_ACTIVE
                 else -> Tile.STATE_INACTIVE
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 subtitle = when {
-                    !configExists && state == VpnTunnelState.STOPPED -> "待配置"
+                    !configured && state == VpnTunnelState.STOPPED -> "待配置"
                     state == VpnTunnelState.STARTING -> "启动中…"
                     state == VpnTunnelState.RUNNING && powerSave -> "省电 · $label"
                     state == VpnTunnelState.RUNNING -> "$modeTag · $label"
@@ -159,12 +169,6 @@ class NexusTileService : TileService() {
                 }
             }
             updateTile()
-        }
-    }
-
-    companion object {
-        private val clickExecutor = Executors.newSingleThreadExecutor { r ->
-            Thread(r, "nexus-qs-tile-click").apply { isDaemon = true }
         }
     }
 }

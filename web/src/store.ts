@@ -116,6 +116,7 @@ export class AppStore extends DashboardEvents {
     }
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this.handleVisibilityChange);
+      document.defaultView?.addEventListener('online', this.handleOnline);
     }
 
     this.unsubAuth.push(
@@ -199,6 +200,7 @@ export class AppStore extends DashboardEvents {
     this.mediaQuery?.removeEventListener('change', this.handleMediaChange);
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+      document.defaultView?.removeEventListener('online', this.handleOnline);
     }
     for (const fn of this.unsubAuth) fn();
     this.unsubAuth = [];
@@ -455,6 +457,16 @@ export class AppStore extends DashboardEvents {
     }
   }
 
+  private handleOnline = (): void => {
+    if (!this.started || this.authRequired || this.hiddenPaused || this.wsLive) return;
+    this.resetRates();
+    this.sseFallback?.stop();
+    this.streamTransport = 'ws';
+    this.wsClient?.restart();
+    void this.refreshNow();
+    this.emit('transport-change');
+  };
+
   private handleVisibilityChange = (): void => {
     if (!this.started || typeof document === 'undefined') return;
     if (document.visibilityState === 'hidden') {
@@ -468,13 +480,8 @@ export class AppStore extends DashboardEvents {
     }
     if (!this.hiddenPaused) return;
     this.hiddenPaused = false;
-    this.lastTs = 0;
-    if (!this.authRequired) {
-      this.streamTransport = 'ws';
-      this.wsClient?.start();
-      void this.refreshNow();
-    }
-    this.emit('transport-change');
+    if (this.authRequired) this.emit('transport-change');
+    else this.handleOnline();
   };
 
   private handleMediaChange = (): void => {

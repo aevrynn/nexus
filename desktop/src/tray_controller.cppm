@@ -29,6 +29,7 @@ export namespace desktop {
     };
 
     struct TrayNodeEntry {
+        bool operator==(TrayNodeEntry const&) const = default;
         std::string group;
         std::string name;
         std::string latency_label;
@@ -36,12 +37,14 @@ export namespace desktop {
     };
 
     struct TrayProfileEntry {
+        bool operator==(TrayProfileEntry const&) const = default;
         std::string id;
         std::string name;
         bool active = false;
     };
 
     struct TraySnapshot {
+        bool operator==(TraySnapshot const&) const = default;
         TrayState state = TrayState::offline;
         bool core_running = false;
         bool window_visible = true;

@@ -14,9 +14,12 @@ export namespace desktop {
                                                  float scale_factor) noexcept -> BlurRegionSize {
         if (physical_width == 0 || physical_height == 0) return {};
         float safe_scale = std::isfinite(scale_factor) && scale_factor > 0.25f ? scale_factor : 1.0f;
-        int w = std::max(1, static_cast<int>(std::lround(static_cast<double>(physical_width) / safe_scale)));
-        int h = std::max(1, static_cast<int>(std::lround(static_cast<double>(physical_height) / safe_scale)));
-        return {w, h};
+        // Round outwards so fractional scaling leaves no uncovered edge.
+        auto logical = [safe_scale](std::uint32_t pixels) {
+            return static_cast<int>(std::clamp(std::ceil(static_cast<double>(pixels) / safe_scale),
+                1.0, static_cast<double>(std::numeric_limits<int>::max())));
+        };
+        return {logical(physical_width), logical(physical_height)};
     }
 
     /// Native compositor blur activates when blur is enabled and the window background is translucent.

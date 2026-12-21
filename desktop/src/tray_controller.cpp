@@ -452,12 +452,12 @@ namespace desktop {
 
     auto TrayController::update_snapshot(this TrayController& self, TraySnapshot snapshot) -> void {
         if (self.stopped_.load(std::memory_order_acquire)) return;
-        auto tip = format_tray_tooltip(snapshot);
-        self.state_.store(snapshot.state, std::memory_order_release);
         {
             std::lock_guard lk(self.mutex_);
+            if (!self.tooltip_text_.empty() && self.snap_ == snapshot) return;
+            self.tooltip_text_ = format_tray_tooltip(snapshot);
+            self.state_.store(snapshot.state, std::memory_order_release);
             self.snap_ = std::move(snapshot);
-            self.tooltip_text_ = std::move(tip);
         }
         if (self.backend_) detail::platform_tray_notify_snapshot(*self.backend_);
     }

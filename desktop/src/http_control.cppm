@@ -44,6 +44,7 @@ export namespace desktop {
     };
 
     struct ActiveConnectionSnapshot {
+        bool operator==(ActiveConnectionSnapshot const&) const = default;
         std::uint64_t id = 0;
         std::uint32_t listener = 0;
         std::string inbound;
