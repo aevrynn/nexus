@@ -143,7 +143,7 @@ export namespace cli::run_detail {
         auto note_group_activity(std::size_t group, Clock::time_point now = Clock::now()) noexcept -> void {
             if (auto* job = find_job(group)) {
                 if (now > job->last_activity) job->last_activity = now;
-                if (job->idle_paused) { job->idle_paused = false; job->next = std::min(job->next, now); }
+                if (job->idle_paused) { ++version_; job->idle_paused = false; job->next = std::min(job->next, now); }
             }
         }
         auto note_group_activity(std::string_view group_name, Clock::time_point now = Clock::now()) noexcept -> void {
@@ -347,6 +347,7 @@ export namespace cli::run_detail {
             Clock::time_point now = Clock::now()) -> std::optional<Selection> {
             if (jobs_.empty()) return {};
             if (network_generation_ != network_generation) {
+                ++version_;
                 network_generation_ = network_generation;
                 for (auto& entry : jobs_) { entry.next = now; entry.idle_paused = false; }
             }
@@ -368,6 +369,7 @@ export namespace cli::run_detail {
             if (next_member_ == 0 && inflight_.empty()) {
                 if (!job.requested && !job.measuring && group.probe.idle_timeout_ms > 0 &&
                     now >= job.last_activity + std::chrono::milliseconds(group.probe.idle_timeout_ms)) {
+                    if (!job.idle_paused) ++version_;
                     job.idle_paused = true; cursor_ = (cursor_ + 1) % jobs_.size(); return {};
                 }
                 if (now < job.next) { cursor_ = (cursor_ + 1) % jobs_.size(); return {}; }

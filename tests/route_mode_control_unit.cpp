@@ -26,7 +26,6 @@ namespace {
     }
 
 #include "support/route_mode_files.hpp"
-
     auto test_p1_1_tun_route_set_same_config_reload() -> void {
         TempDir dir("tun_rs");
         auto inc_file = dir.path / "inc.kdl";
@@ -108,7 +107,6 @@ routing {{
             "persisted applied_route_sets avoids redundant TUN updates");
         std::cout << "  [PASS] P1-1 TUN route-set same-config hot-reload syncs expanded CIDRs before publish\n";
     }
-
     auto test_p1_2_global_mode_selector_sync() -> void {
         constexpr std::string_view kdl = R"kdl(schema-version 1
 role "client"
@@ -194,7 +192,6 @@ routing { final "manual-grp"; }
                config::selected_udp_outbound(*running, "mixed-grp") == "node-c", "TCP-only choice retains UDP capability");
         std::cout << "  [PASS] P1-2 global mode immediately syncs outbound on manual select, url-test override & --auto reset\n";
     }
-
     auto test_r2_p2_3_route_mode_unconfirmed_persistence() -> void {
         constexpr std::string_view kdl = R"kdl(schema-version 1; role "client"
 inbounds { socks5 "in" { listen "127.0.0.1:1080"; authentication "none"; }; }
@@ -228,7 +225,6 @@ routing { final "direct"; })kdl";
             "R2 P2-3 keeps active in-memory direct mode and bumps control generation");
         std::cout << "  [PASS] R2 P2-3 unconfirmed route-mode persistence retains active mode and reports error\n";
     }
-
     auto test_r3_p1_2_outbound_secret_rotation_fingerprint() -> void {
         TempDir dir("sec_rot");
         auto pw_file = dir.path / "socks.pw";
@@ -252,7 +248,6 @@ routing {{ final "up"; }})kdl", pw_file.string());
             "R3 P1-2 password rotation changes outbound_secrets_fingerprint even when KDL/path unchanged");
         std::cout << "  [PASS] R3 P1-2 outbound credential file content fingerprint detects password rotation\n";
     }
-
     auto test_r3_p2_1_retired_tcp_inspect_and_close() -> void {
         auto active_srv = relay::Server::create();
         auto retired_srv = relay::Server::create();
@@ -368,6 +363,7 @@ routing { final "auto-grp"; })kdl";
                http_snap.groups[0].members[0].state == "up",
             "R3 P2-2 HTTP /v1/outbounds reports up (not stale) with net_gen=1 and no direct_network");
 
+        auto before = health->version();
         auto ticket = ops.track_probe(health->trigger_probe(0));
         auto state = [&](auto id) { return ops.operation(std::to_string(id)).value_or(""); };
         expect(ops.track_probe(health->trigger_probe(0)) == ticket, "queued requests coalesce");
@@ -377,11 +373,15 @@ routing { final "auto-grp"; })kdl";
                 *parsed, net_snap.generation, t0 + std::chrono::seconds(1));
         };
         poll();
+        expect(health->version() > before, "probe changes the group snapshot version");
         auto next = ops.track_probe(health->trigger_probe(0));
         expect(next != ticket && state(ticket).contains("state=pending"), "in-flight probe needs fresh round");
         probes.back()->result.store(22, std::memory_order_release);
         poll();
         expect(state(ticket).contains("state=succeeded") && state(next).contains("state=pending"), "matching round only");
+        before = health->version();
+        health->invalidate_network();
+        expect(health->version() > before, "network changes invalidate the group snapshot");
         health = cli::run_detail::OutboundGroupHealth::create(*parsed);
         expect(state(next).contains("state=failed"), "discarded probe is terminal");
 
