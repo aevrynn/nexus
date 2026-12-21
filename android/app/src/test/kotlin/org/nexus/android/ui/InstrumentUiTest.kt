@@ -45,6 +45,18 @@ class InstrumentUiTest {
     }
 
     @Test
+    fun memberSearchKeepsProbeTargetsWithinVisibleResults() {
+        val a = OutboundMemberSnapshot(name = "edge", displayName = "HK", state = "up", latencyMs = 40L, selected = true, overridden = false)
+        val b = a.copy(name = "west", displayName = "Seattle", latencyMs = 30L)
+        val rows = listOf(a, b, b.copy(name = "slow", state = "timeout", latencyMs = 0L))
+        assertTrue(rows === visibleMembers(rows, " ", GROUPS_SORT_DEFAULT, false))
+        assertEquals(listOf(b), visibleMembers(rows, " SEA ", GROUPS_SORT_DEFAULT, true))
+        assertEquals(listOf(a), visibleMembers(rows, "EDGE", GROUPS_SORT_DEFAULT, true))
+        assertTrue(visibleMembers(rows, "missing", GROUPS_SORT_LATENCY, false).isEmpty())
+        assertEquals(listOf(b, a), visibleMembers(rows, "", GROUPS_SORT_LATENCY, true))
+    }
+
+    @Test
     fun groupLatencySpectrumComputesMedianTiersAndRelativeMeter() {
         val members = listOf(
             OutboundMemberSnapshot(name = "ob_hk", displayName = "HK-01", state = "healthy", latencyMs = 40L, selected = true, overridden = false),

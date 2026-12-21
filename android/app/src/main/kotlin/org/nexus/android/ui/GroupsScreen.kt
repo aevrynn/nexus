@@ -56,7 +56,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import org.nexus.android.R
 import org.nexus.android.bridge.ipc.OutboundGroupSnapshot
-import org.nexus.android.bridge.ipc.OutboundMemberSnapshot
 import org.nexus.android.bridge.ipc.OutboundProbeResult
 import org.nexus.android.bridge.workspace.WorkspaceDefaults
 import org.nexus.android.bridge.workspace.WorkspaceGroup
@@ -94,7 +93,7 @@ fun GroupsScreen(
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var sortMode by rememberSaveable { mutableStateOf(GROUPS_SORT_DEFAULT) }
     var hideTimeout by rememberSaveable { mutableStateOf(false) }
-    var isProbing by remember { mutableStateOf(false) }
+    var probingGroup by remember(running) { mutableStateOf<String?>(null) }
     var probingMembers by remember { mutableStateOf<Set<String>>(emptySet()) }
     var feedback by remember { mutableStateOf("") }
 
@@ -123,21 +122,13 @@ fun GroupsScreen(
         val tag = activeGroup?.tag ?: return@remember null
         workspaceState?.document?.groups?.firstOrNull { it.tag == tag || it.id == tag }
     }
-    val filteredMembers = remember(activeGroup, searchQuery, sortMode, hideTimeout) {
-        val raw = activeGroup?.members.orEmpty()
-        val q = searchQuery.trim().lowercase()
-        val filtered = raw.filter { m ->
-            (!hideTimeout || !isLatencyFailed(m.latencyMs, m.state)) &&
-                (q.isEmpty() || m.label.lowercase().contains(q) || m.name.lowercase().contains(q))
-        }
-        when (sortMode) {
-            GROUPS_SORT_LATENCY -> filtered.sortedWith(
-                compareBy<OutboundMemberSnapshot> {
-                    if (it.latencyMs > 0L) it.latencyMs else Long.MAX_VALUE
-                }.thenBy { it.label.lowercase() },
-            )
-            else -> filtered
-        }
+    val filteredMembers = remember(activeGroup?.members, searchQuery, sortMode, hideTimeout) {
+        visibleMembers(activeGroup?.members.orEmpty(), searchQuery, sortMode, hideTimeout)
+    }
+    val probeVisible = activeGroup?.mode?.let { it.equals("selector", true) || it.equals("select", true) } == true
+    val isProbing = probingGroup != null && probingGroup == selectedTag
+    LaunchedEffect(selectedTag, searchQuery, sortMode, hideTimeout) {
+        memberGridState.scrollToItem(0)
     }
 
     val isExpanded = windowSizeClass == NexusWindowSizeClass.EXPANDED
@@ -244,7 +235,7 @@ fun GroupsScreen(
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        placeholder = { Text("搜索…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        placeholder = { Text(nxT("搜索节点", "Find node"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         shape = RoundedCornerShape(10.dp),
                         leadingIcon = { Icon(painterResource(R.drawable.ic_search), null, Modifier.size(18.dp)) },
                         trailingIcon = {
@@ -277,28 +268,31 @@ fun GroupsScreen(
                     hideTimeout = hideTimeout,
                     showResetAuto = activeGroup?.manualOverride == true,
                     isProbing = isProbing,
-                    onProbeGroup = if (activeGroup != null) {
+                    probeCount = if (probeVisible) filteredMembers.size else null,
+                    probeEnabled = probingGroup == null && filteredMembers.isNotEmpty(),
+                    onProbeGroup = if (activeGroup != null && (!probeVisible || onProbeOutbound != null)) {
                         {
-                            scope.launch {
-                                isProbing = true
-                                val isSel = activeGroup.mode.equals("selector", true) || activeGroup.mode.equals("select", true)
-                                val lbl = formatCanonicalGroupLabel(activeGroup.tag, activeGroup.displayName)
-                                if (isSel && onProbeOutbound != null && activeGroup.members.isNotEmpty()) {
-                                    val targets = if (filteredMembers.isNotEmpty()) filteredMembers else activeGroup.members
-                                    emitFeedback("测速中 (${targets.size})…")
-                                    val probed = probeMembersSequentially(targets, onProbeOutbound)
-                                    if (probed.isNotEmpty()) {
-                                        groups = applyMemberProbeMap(groups, activeGroup.tag, probed)
-                                        emitFeedback("$lbl 测速完成 (${probed.size}/${targets.size})")
-                                    } else emitFeedback("测速失败")
-                                } else {
-                                    emitFeedback("测速中…")
-                                    if (onProbeGroup(activeGroup.tag)) {
-                                        reload()
-                                        if (!loadFailed) emitFeedback("$lbl 测速完成")
-                                    } else emitFeedback("未能确认测速结果")
+                            if (probingGroup == null && filteredMembers.isNotEmpty()) scope.launch {
+                                probingGroup = activeGroup.tag
+                                try {
+                                    val lbl = formatCanonicalGroupLabel(activeGroup.tag, activeGroup.displayName)
+                                    if (probeVisible && onProbeOutbound != null) {
+                                        emitFeedback("测速中 (${filteredMembers.size})…")
+                                        val probed = probeMembersSequentially(filteredMembers, onProbeOutbound)
+                                        if (probed.isNotEmpty()) {
+                                            groups = applyMemberProbeMap(groups, activeGroup.tag, probed)
+                                            emitFeedback("$lbl 测速完成 (${probed.size}/${filteredMembers.size})")
+                                        } else emitFeedback("测速失败")
+                                    } else {
+                                        emitFeedback("整组测速中…")
+                                        if (onProbeGroup(activeGroup.tag)) {
+                                            reload()
+                                            if (!loadFailed) emitFeedback("$lbl 测速完成")
+                                        } else emitFeedback("未能确认测速结果")
+                                    }
+                                } finally {
+                                    probingGroup = null
                                 }
-                                isProbing = false
                             }
                         }
                     } else null,
@@ -333,9 +327,9 @@ fun GroupsScreen(
 
                 if (filteredMembers.isEmpty()) {
                     EmptyStateCard(
-                        title = "无匹配节点",
+                        title = if (activeGroup?.members.isNullOrEmpty()) nxT("暂无节点", "No nodes") else nxT("无匹配节点", "No matches"),
                         iconRes = R.drawable.ic_nav_groups,
-                        actionLabel = if (searchQuery.isNotEmpty() || hideTimeout) "重置过滤" else null,
+                        actionLabel = if (searchQuery.isNotEmpty() || hideTimeout) nxT("清除筛选", "Clear filters") else null,
                         onAction = if (searchQuery.isNotEmpty() || hideTimeout) {
                             { searchQuery = ""; hideTimeout = false }
                         } else null,

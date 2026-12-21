@@ -37,10 +37,25 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import org.nexus.android.R
 import org.nexus.android.bridge.ipc.OutboundGroupSnapshot
+import org.nexus.android.bridge.ipc.OutboundMemberSnapshot
 import org.nexus.android.ui.theme.NexusTheme
 
 internal const val GROUPS_SORT_DEFAULT = "default"
 internal const val GROUPS_SORT_LATENCY = "latency"
+
+internal fun visibleMembers(
+    members: List<OutboundMemberSnapshot>, search: String, sortMode: String, hideTimeout: Boolean,
+): List<OutboundMemberSnapshot> {
+    val query = search.trim()
+    val visible = if (query.isEmpty() && !hideTimeout) members else members.filter { member ->
+        (!hideTimeout || !isLatencyFailed(member.latencyMs, member.state)) &&
+            (query.isEmpty() || member.label.contains(query, true) || member.name.contains(query, true))
+    }
+    if (sortMode != GROUPS_SORT_LATENCY) return visible
+    return visible.sortedWith(compareBy<OutboundMemberSnapshot> {
+        if (it.latencyMs > 0L) it.latencyMs else Long.MAX_VALUE
+    }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.label })
+}
 
 internal fun formatGroupModeLabel(mode: String): String = when (mode.trim().lowercase()) {
     "selector", "select" -> "手动选择"
@@ -105,6 +120,8 @@ internal fun GroupFilterToolbar(
     hideTimeout: Boolean,
     showResetAuto: Boolean,
     isProbing: Boolean = false,
+    probeCount: Int? = null,
+    probeEnabled: Boolean = true,
     onProbeGroup: (() -> Unit)? = null,
     onSortChange: (String) -> Unit,
     onToggleHideTimeout: () -> Unit,
@@ -207,10 +224,11 @@ internal fun GroupFilterToolbar(
                         onProbeGroup()
                     }
                 },
-                enabled = !isProbing,
+                enabled = !isProbing && probeEnabled,
                 modifier = Modifier.minimumInteractiveComponentSize().heightIn(min = 44.dp),
                 shape = RoundedCornerShape(9.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
+                color = if (probeEnabled || isProbing) MaterialTheme.colorScheme.primaryContainer
+                    else MaterialTheme.colorScheme.surfaceContainerHigh,
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
@@ -226,13 +244,17 @@ internal fun GroupFilterToolbar(
                     } else {
                         Icon(
                             painter = painterResource(R.drawable.ic_speed),
-                            contentDescription = "测速",
+                            contentDescription = null,
                             tint = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.size(15.dp),
                         )
                     }
                     Text(
-                        text = if (isProbing) "测速中" else "测速",
+                        text = when {
+                            isProbing -> nxT("测速中", "Testing")
+                            probeCount != null -> nxT("测速 ($probeCount)", "Test ($probeCount)")
+                            else -> nxT("整组测速", "Test group")
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,

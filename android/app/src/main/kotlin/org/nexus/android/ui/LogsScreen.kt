@@ -111,12 +111,12 @@ fun LogsScreen(
     }
 
     val visibleLogs = remember(logs, logSearch, logLevel, selectedDomain) {
-        val q = logSearch.trim().lowercase()
-        logs.filter { entry ->
-            val lower = entry.text.lowercase()
-            val levelMatches = logLineMatchesThreshold(lower, logLevel)
-            val domainMatches = selectedDomain == "all" || parseLogDomain(entry.text) == selectedDomain
-            levelMatches && domainMatches && (q.isEmpty() || lower.contains(q))
+        val q = logSearch.trim()
+        val threshold = logLevel.trim().lowercase()
+        if (q.isEmpty() && threshold == "trace" && selectedDomain == "all") logs else logs.filter { entry ->
+            (q.isEmpty() || entry.text.contains(q, ignoreCase = true)) &&
+                (threshold == "trace" || logLineMatchesThreshold(entry.text.lowercase(), threshold)) &&
+                (selectedDomain == "all" || parseLogDomain(entry.text) == selectedDomain)
         }
     }
 
@@ -250,7 +250,7 @@ fun LogsScreen(
         }
 
         if (visibleLogs.isEmpty()) {
-            val hasFilter = logLevel != "trace" || selectedDomain != "all" || logSearch.isNotEmpty()
+            val hasFilter = logLevel != "trace" || selectedDomain != "all" || logSearch.isNotBlank()
             EmptyStateCard(
                 title = if (!hasFilter) nxT("暂无日志", "No logs yet") else nxT("无匹配日志", "No matching logs"),
                 iconRes = R.drawable.ic_nav_logs,
