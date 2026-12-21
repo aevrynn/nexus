@@ -9,6 +9,15 @@ export namespace desktop {
         std::string body;
     };
 
+    // Worker-owned cursor. Only acknowledge a delta once the ledger has stored it.
+    class OutboundLedger {
+        std::string instance_;
+        std::unordered_map<std::string, std::pair<std::uint64_t, std::uint64_t>> previous_;
+    public:
+        using Write = std::function<bool(std::string_view, std::int64_t, std::int64_t)>;
+        auto consume(std::string_view json, Write const& write) -> bool;
+    };
+
     struct OutboundMemberSnapshot {
         std::string name, display_name, state, protocol, kind, interface_name;
         std::int64_t latency_ms = -1, ewma_ms = -1;

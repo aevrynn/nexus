@@ -24,7 +24,7 @@ export component ProxiesPanel inherits HorizontalLayout {
     in property <bool> core-running: false;
     in property <bool> probing: false;
     private property <bool> manual: root.selected-group-mode == "selector" || root.selected-group-mode == "select";
-    private property <bool> testing: root.probing || (root.manual && ControlInspectState.probing-member-name != "");
+    private property <bool> testing: root.probing || ControlInspectState.probing-member-name != "";
     in-out property <string> member-filter: "";
     in-out property <string> member-sort: "default";
     in-out property <bool> hide-timeout: false;
@@ -261,9 +261,9 @@ export component ProxiesPanel inherits HorizontalLayout {
                 }
                 NexusButton {
                     btn-height: 34px; has-icon: true; primary: true;
-                    enabled: root.core-running && !root.testing && root.active-group-total > 0;
+                    enabled: root.core-running && (root.testing || root.active-group-total > 0);
                     icon: root.testing ? @image-url("../icons/loader.svg") : @image-url("../icons/bolt.svg");
-                    label: root.testing ? I18n.t("测速中", "Testing")
+                    label: root.testing ? I18n.t("取消测速", "Cancel test")
                         : root.manual ? I18n.t("测当前节点", "Test active") : I18n.t("整组测速", "Test group");
                     clicked => { root.probe-group(root.selected-group); }
                 }

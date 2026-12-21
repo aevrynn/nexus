@@ -35,6 +35,37 @@ namespace desktop {
         }
     }
 
+    auto OutboundLedger::consume(std::string_view json, Write const& write) -> bool {
+        auto parsed = json_parse(json);
+        if (!parsed || !parsed->is_object()) return false;
+        auto const& root = std::get<JsonObject>(parsed->data);
+        auto instance = json_get_string(root, "instance");
+        auto const* rows = json_find(root, "outbounds");
+        if (instance.empty() || !rows || !rows->is_array()) return false;
+        if (instance_ != instance) {
+            previous_.clear();
+            instance_ = std::move(instance);
+        }
+        bool stored = true;
+        for (auto const& row : std::get<JsonArray>(rows->data)) {
+            if (!row.is_object()) return false;
+            auto const& obj = std::get<JsonObject>(row.data);
+            auto tag = json_get_string(obj, "tag");
+            if (tag.empty()) continue;
+            auto& [up, down] = previous_[tag];
+            auto next_up = parse_u64_field(obj, "upload_bytes");
+            auto next_down = parse_u64_field(obj, "download_bytes");
+            if (next_up < up || next_down < down || (next_up == up && next_down == down)) continue;
+            if (!std::in_range<std::int64_t>(next_up - up) || !std::in_range<std::int64_t>(next_down - down))
+                return false;
+            if (write(tag, static_cast<std::int64_t>(next_up - up), static_cast<std::int64_t>(next_down - down))) {
+                up = next_up;
+                down = next_down;
+            } else stored = false;
+        }
+        return stored;
+    }
+
     auto parse_outbounds_json(std::string_view json) -> std::vector<OutboundGroupSnapshot> {
         std::vector<OutboundGroupSnapshot> groups;
         auto parsed = json_parse(json);

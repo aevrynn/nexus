@@ -31,7 +31,7 @@ namespace desktop_ui_helpers {
             std::make_shared<slint::VectorModel<nexus_ui::DnsAnswerRow>>();
 
         std::mutex stream_mu;
-        std::stop_source stream_stop;
+        std::stop_source stream_stop, probe_stop;
         std::thread stream_thread;
         bool stream_active = false;
         std::atomic<bool> ws_connected{false};
@@ -154,6 +154,11 @@ namespace desktop_ui_helpers {
             auto const cur_gen = http_ctrl.endpoint_generation();
             auto const prev_gen = last_endpoint_gen.exchange(cur_gen, std::memory_order_acq_rel);
             bool const endpoint_changed = (cur_gen != prev_gen);
+            if (!core_up || endpoint_changed) {
+                probe_stop.request_stop();
+                ui.set_groups_probing(false);
+                ui.global<nexus_ui::ControlInspectState>().set_probing_member_name({});
+            }
             if (!core_up) {
                 stop_log_stream();
                 return;
@@ -356,15 +361,18 @@ namespace desktop_ui_helpers {
                 std::string mem(mem_s);
                 if (mem.empty() || !supervisor.running()) return;
                 auto const& cs = ui.global<nexus_ui::ControlInspectState>();
-                if (std::string_view(cs.get_probing_member_name()) == mem) return;
+                if (ui.get_groups_probing() || !cs.get_probing_member_name().empty()) return;
+                probe_stop = std::stop_source{};
                 cs.set_probing_member_name(slint::SharedString(mem));
-                bool posted = probe_worker.post([this, en, mem = std::move(mem)] {
+                bool posted = probe_worker.post([this, en, mem = std::move(mem), stop = probe_stop.get_token()] {
+                    if (stop.stop_requested()) return;
                     auto rep = http_ctrl.probe_outbound(mem);
                     auto res = desktop::parse_outbound_probe_json(rep.body);
-                    on_ui_thread(weak_ui, [this, en, mem, ok = rep.ok && res.ok, res](auto& s) {
+                    on_ui_thread(weak_ui, [this, en, mem, ok = rep.ok && res.ok, res, stop, status = rep.status_code](auto& s) {
+                        if (stop.stop_requested()) return;
                         auto const& st = s->template global<nexus_ui::ControlInspectState>();
                         if (std::string_view(st.get_probing_member_name()) == mem) st.set_probing_member_name(slint::SharedString(""));
-                        if (!s->get_core_running()) return;
+                        if (!s->get_core_running() || status == 409) return;
                         auto updated = cached_groups;
                         std::string label = mem;
                         for (auto& g_item : updated) {

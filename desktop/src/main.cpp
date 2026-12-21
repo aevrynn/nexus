@@ -89,7 +89,9 @@ auto main(int argc, char** argv) -> int {
     std::atomic<bool> metrics_in_flight{false};
     std::atomic<bool> conns_in_flight{false};
     std::atomic<bool> lifecycle_busy{false};
-    std::uint64_t last_ledger_up = 0, last_ledger_down = 0;
+    desktop::OutboundLedger ledger;
+    std::atomic<bool> ledger_pending{false};
+    std::optional<std::pair<std::uint64_t, std::uint64_t>> last_sample;
     int conn_poll_tick = 0, hidden_metrics_tick = 0;
     desktop::AsyncWorker worker;
     desktop::AsyncWorker probe_worker;
@@ -136,18 +138,20 @@ auto main(int argc, char** argv) -> int {
     ui->set_tray_native_active(tray.native_backend_active());
 
     auto record_traffic_totals = [&](std::uint64_t up_total, std::uint64_t down_total) {
-        if (!client_db) return;
-        std::int64_t up_d = up_total >= last_ledger_up ? static_cast<std::int64_t>(up_total - last_ledger_up) : 0;
-        std::int64_t down_d = down_total >= last_ledger_down ? static_cast<std::int64_t>(down_total - last_ledger_down) : 0;
-        last_ledger_up = up_total;
-        last_ledger_down = down_total;
-        if (up_d > 0 || down_d > 0) {
-            auto hr = std::chrono::duration_cast<std::chrono::hours>(std::chrono::system_clock::now().time_since_epoch()).count();
-            std::string ob_id = desktop_ui_helpers::active_proxy_selected_id(ws_ctx.doc);
-            worker.post([db = client_db.get(), hr, ob_id = std::move(ob_id), up_d, down_d] {
-                (void)db->record_traffic_delta(hr, ob_id, up_d, down_d);
+        auto totals = std::pair{up_total, down_total};
+        if (!client_db || last_sample == totals || ledger_pending.exchange(true)) return;
+        bool posted = worker.post([&, totals] {
+            auto reply = http_ctrl.request("GET", "/v1/traffic/outbounds");
+            auto hour = std::chrono::floor<std::chrono::hours>(std::chrono::system_clock::now()).time_since_epoch().count();
+            bool stored = reply.ok && ledger.consume(reply.body, [&](auto tag, auto up, auto down) {
+                return client_db->record_traffic_delta(hour, tag, up, down).has_value();
             });
-        }
+            desktop_ui_helpers::on_ui_thread(weak_ui, [&, stored, totals](auto&) {
+                if (stored) last_sample = totals;
+                ledger_pending.store(false);
+            });
+        });
+        if (!posted) ledger_pending.store(false);
     };
 
     auto on_groups_synced = [&](std::vector<desktop::OutboundGroupSnapshot> const& groups,
@@ -249,7 +253,7 @@ auto main(int argc, char** argv) -> int {
     desktop_ui_helpers::DesktopCallbacksContext cb_ctx{
         *ui, weak_ui, worker, probe_worker, supervisor, http_ctrl, client_db.get(), ws_ctx,
         ws_ctx.config_path, cached_groups, pinned_members, member_models, conn_models, log_models,
-        rate_tracker, cached_logs, logs_mu, last_log_seq, sync_tray,
+        rate_tracker, cached_logs, logs_mu, last_log_seq, sync_tray, inspect_ctrl.probe_stop,
     };
     desktop_ui_helpers::CommandPaletteController palette_ctrl{
         *ui, weak_ui, probe_worker, supervisor, http_ctrl, ws_ctx, ws_ctx.config_path, cached_groups, persist_prefs,
@@ -322,7 +326,10 @@ auto main(int argc, char** argv) -> int {
             core_started_at.reset();
             ws_ctx.running_selector_members.clear();
             rate_tracker.reset();
-            last_ledger_up = 0; last_ledger_down = 0;
+            last_sample.reset();
+            inspect_ctrl.probe_stop.request_stop();
+            ui->set_groups_probing(false);
+            ui->global<nexus_ui::ControlInspectState>().set_probing_member_name({});
             ui->set_core_running(false);
             ui->set_system_proxy_enabled(false);
             worker.post([&sys_proxy] { (void)sys_proxy.restore(); });

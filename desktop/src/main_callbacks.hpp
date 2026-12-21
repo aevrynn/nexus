@@ -22,6 +22,7 @@ namespace desktop_ui_helpers {
         std::mutex& logs_mu;
         std::atomic<std::uint64_t>& last_log_seq;
         std::function<void()> sync_tray;
+        std::stop_source& probe_stop;
     };
 
     inline auto make_tray_callbacks(
@@ -94,25 +95,29 @@ namespace desktop_ui_helpers {
     // Schedule each read from the UI event loop. The worker remains available between reads.
     using OperationCallback = std::function<void(desktop::HttpReply)>;
     inline auto follow_operation(DesktopCallbacksContext& ctx, desktop::HttpReply reply,
-                                 OperationCallback done, std::uint64_t expected = 0, int remaining = 120) -> void {
+                                 OperationCallback done, std::uint64_t expected = 0, int remaining = 120,
+                                 std::stop_token stop = {}) -> void {
+        if (stop.stop_requested()) return;
         auto op = desktop::parse_reload_json(reply.body, reply.status_code);
         if (expected && reply.ok && expected != op.operation_id) return done({false, 409, "unexpected-operation"});
         if (!reply.ok || op.state != "pending" || op.restart_required) return done(std::move(reply));
         if (!op.operation_id || !remaining) return done({false, 408, "operation-unconfirmed"});
-        on_ui_thread(ctx.weak_ui, [&ctx, id = op.operation_id, done, remaining](auto&) {
-            slint::Timer::single_shot(std::chrono::milliseconds(250), [weak = ctx.weak_ui, &ctx, id, done, remaining] {
-                if (!weak.lock()) return;
-                if (!ctx.supervisor.running() || !ctx.worker.post([&ctx, id, done, remaining] {
+        on_ui_thread(ctx.weak_ui, [&ctx, id = op.operation_id, done, remaining, stop](auto&) {
+            slint::Timer::single_shot(std::chrono::milliseconds(250), [weak = ctx.weak_ui, &ctx, id, done, remaining, stop] {
+                if (stop.stop_requested() || !weak.lock()) return;
+                if (!ctx.supervisor.running() || !ctx.worker.post([&ctx, id, done, remaining, stop] {
+                    if (stop.stop_requested()) return;
                     auto result = ctx.http_ctrl.request("GET", std::format("/v1/operations/{}", id));
-                    follow_operation(ctx, std::move(result), done, id, remaining - 1);
+                    follow_operation(ctx, std::move(result), done, id, remaining - 1, stop);
                 })) done({false, 409, "operation-interrupted"});
             });
         });
     }
 
     inline auto bind_secondary_callbacks(DesktopCallbacksContext& ctx) -> void {
-        auto push_group_models = [&ctx](std::vector<desktop::OutboundGroupSnapshot> snapshot, std::string active_tag) {
-            on_ui_thread(ctx.weak_ui, [&ctx, snapshot = std::move(snapshot), active_tag = std::move(active_tag)](auto& s) mutable {
+        auto push_group_models = [&ctx](std::vector<desktop::OutboundGroupSnapshot> snapshot, std::string active_tag, std::stop_token stop = {}) {
+            on_ui_thread(ctx.weak_ui, [&ctx, snapshot = std::move(snapshot), active_tag = std::move(active_tag), stop](auto& s) mutable {
+                if (stop.stop_requested()) return;
                 push_group_snapshot_to_ui(
                     *s, ctx.cached_groups, std::move(snapshot), std::move(active_tag), ctx.member_models,
                     std::string_view(s->get_member_filter()), std::string_view(s->get_member_sort()), &ctx.pinned_members);
@@ -243,7 +248,14 @@ namespace desktop_ui_helpers {
         ctx.ui.on_probe_group([&ctx, push_group_models](slint::SharedString group) {
             bool const en = is_en_ui(ctx.ui);
             std::string g(group);
-            if (!ctx.supervisor.running() || ctx.ui.get_groups_probing()) return;
+            auto const& inspect = ctx.ui.global<nexus_ui::ControlInspectState>();
+            if (ctx.ui.get_groups_probing() || !inspect.get_probing_member_name().empty()) {
+                ctx.probe_stop.request_stop();
+                inspect.set_probing_member_name({});
+                ctx.ui.set_groups_probing(false);
+                return;
+            }
+            if (!ctx.supervisor.running()) return;
             auto group_it = std::ranges::find(ctx.cached_groups, g, &desktop::OutboundGroupSnapshot::tag);
             if (group_it == ctx.cached_groups.end()) return;
             if (group_it->mode.empty() || group_it->mode == "selector" || group_it->mode == "select") {
@@ -255,19 +267,24 @@ namespace desktop_ui_helpers {
                 return;
             }
             ctx.ui.set_groups_probing(true);
-            bool posted = ctx.worker.post([&ctx, push_group_models, en, g = std::move(g)] {
-                follow_operation(ctx, ctx.http_ctrl.probe_group(g), [&ctx, push_group_models, en, g](auto rep) {
+            ctx.probe_stop = std::stop_source{};
+            auto stop = ctx.probe_stop.get_token();
+            bool posted = ctx.worker.post([&ctx, push_group_models, en, g = std::move(g), stop] {
+                if (stop.stop_requested()) return;
+                follow_operation(ctx, ctx.http_ctrl.probe_group(g), [&ctx, push_group_models, en, g, stop](auto rep) {
+                    if (stop.stop_requested()) return;
                     std::string err;
                     if (!rep.ok || desktop::parse_reload_json(rep.body, rep.status_code).state != "succeeded") {
                         err = tr(en, "测速失败: ", "Probe failed: ") + sanitize_http_error(rep.status_code, rep.body, en);
                     } else if (auto reply = ctx.http_ctrl.groups(); reply.ok) {
-                        push_group_models(desktop::parse_outbounds_json(reply.body), g);
+                        push_group_models(desktop::parse_outbounds_json(reply.body), g, stop);
                     }
-                    on_ui_thread(ctx.weak_ui, [err = std::move(err)](auto& s) {
+                    on_ui_thread(ctx.weak_ui, [err = std::move(err), stop](auto& s) {
+                        if (stop.stop_requested()) return;
                         s->set_groups_probing(false);
                         if (!err.empty()) push_toast(*s, err, "error");
                     });
-                });
+                }, 0, 120, stop);
             });
             if (!posted) ctx.ui.set_groups_probing(false);
         });

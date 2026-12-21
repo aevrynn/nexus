@@ -149,6 +149,20 @@ namespace {
 }
 
 auto main() -> int {
+    {
+        desktop::OutboundLedger ledger;
+        std::map<std::string, std::int64_t> bytes;
+        auto write = [&](std::string_view tag, auto up, auto down) {
+            bytes[std::string(tag)] += up + down;
+            return true;
+        };
+        auto first = R"({"instance":"one","outbounds":[{"tag":"a","upload_bytes":"4","download_bytes":"2"},{"tag":"b","upload_bytes":"9","download_bytes":"1"}]})";
+        check(!ledger.consume(first, [](auto, auto, auto) { return false; }), "failed writes are retryable");
+        check(ledger.consume(first, write) && ledger.consume(first, write), "idempotent snapshot");
+        check(ledger.consume(R"({"instance":"one","outbounds":[{"tag":"b","upload_bytes":"10","download_bytes":"1"},{"tag":null,"upload_bytes":"8"}]})", write), "tag deltas");
+        check(ledger.consume(R"({"instance":"two","outbounds":[{"tag":"a","upload_bytes":"7","download_bytes":"1"}]})", write), "reset per instance");
+        check(bytes.size() == 2 && bytes["a"] == 14 && bytes["b"] == 11, "traffic follows actual leaf tags");
+    }
     // 1. Extended outbounds/groups JSON with display_name, selected_display_name, ewma_ms, last_status, breaker_open
     {
         auto groups = desktop::parse_outbounds_json(
