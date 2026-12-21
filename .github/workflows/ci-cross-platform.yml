@@ -393,26 +393,19 @@ jobs:
             dist-musl/nexus-client
             dist-musl/SHA256SUMS
 
-  linux-desktop-pkg:
-    name: Linux Desktop GUI & Dual .deb / .rpm Verification
-    needs: [linux-musl-static]
+  linux-desktop-build:
+    name: Linux Desktop GUI and test binaries
+    needs: audit
+    if: ${{ needs.audit.outputs.linux == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
-      - name: Download static musl core binaries
-        uses: actions/download-artifact@v8
-        with:
-          name: nexus-linux-x86_64-musl-mimalloc
-          path: dist-musl
-      - name: Install Linux desktop, packaging & verification tools
+      - name: Install Linux desktop build dependencies
         run: |
-          chmod +x dist-musl/nexus dist-musl/nexus-client
           sudo apt-get update -qq
-          sudo apt-get install -y -qq \
-            dpkg-dev rpm patchelf pkg-config \
-            libfontconfig1-dev libfreetype6-dev libxkbcommon-dev \
-            libgbm-dev libinput-dev libudev-dev
+          sudo apt-get install -y -qq pkg-config libfontconfig1-dev libfreetype6-dev \
+            libxkbcommon-dev libgbm-dev libinput-dev libudev-dev
       - name: Install pinned mcpp
         uses: ./.github/actions/setup-mcpp
       - name: Cache mcpp toolchain & Slint 1.19.1 xpkg SDK
@@ -435,14 +428,13 @@ jobs:
           key: desktop-linux-build-v${{ env.MCPP_VER }}-${{ hashFiles('desktop/mcpp.toml', 'desktop/mcpp.lock', 'desktop/build.mcpp', 'desktop/sqlite3/**', 'desktop/slint-plugin/**', 'desktop/src/**', 'desktop/ui/**', 'desktop/tests/**') }}
           restore-keys: |
             desktop-linux-build-v${{ env.MCPP_VER }}-
-      - name: Build Linux nexus-desktop GUI & run live Workspace v2 mcpp tests
+      - name: Build Linux desktop GUI and archive the test executables
         run: |
           mkdir -p target dist-desktop
           (
             set -o pipefail
             cd desktop
-            NEXUS_DISABLE_NATIVE_TRAY=1 NEXUS_CORE_BIN="$PWD/../dist-musl/nexus" \
-              mcpp --locked test --strict
+            mcpp --locked test --strict --no-run --archive ../target/desktop-tests.tar
             mcpp --locked build --profile release --strict --print-fingerprint --features gui nexus-desktop \
               2>&1 | tee ../target/desktop-linux-mcpp.log
           )
@@ -454,6 +446,80 @@ jobs:
             install -m 0755 "$BIN_DIR/libslint_cpp.so" dist-desktop/libslint_cpp.so
           fi
           (cd desktop && mcpp clean --stale)
+      - name: Upload desktop tests for live core verification
+        uses: actions/upload-artifact@v7
+        with:
+          name: nexus-desktop-tests
+          path: target/desktop-tests.tar
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload Linux desktop binary for packaging
+        uses: actions/upload-artifact@v7
+        with:
+          name: nexus-linux-desktop-bin
+          path: dist-desktop/*
+
+  linux-desktop-tests:
+    name: Desktop tests against the verified Linux core
+    needs: [linux-musl-static, linux-desktop-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-mcpp
+      - name: Restore mcpp providers
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.mcpp/registry
+            ~/.mcpp/cache
+            ~/.mcpp/indices
+          key: desktop-linux-mcpp-v${{ env.MCPP_VER }}-${{ hashFiles('desktop/mcpp.toml', 'desktop/mcpp.lock', 'desktop/build.mcpp', '3rdparty/mcpp-index/pkgs/s/slint-cpp-sdk.lua') }}
+          restore-keys: |
+            desktop-linux-mcpp-v${{ env.MCPP_VER }}-
+            musl-mcpp-v${{ env.MCPP_VER }}-
+      - uses: actions/download-artifact@v8
+        with:
+          name: nexus-linux-x86_64-musl-mimalloc
+          path: dist-musl
+      - uses: actions/download-artifact@v8
+        with:
+          name: nexus-desktop-tests
+          path: target
+      - name: Run archived Workspace v2 tests with the live core
+        run: |
+          chmod +x dist-musl/nexus
+          # mcpp 2026.12.20.2 stores test executables as 0644 (mcpp#1113).
+          if [[ "$MCPP_VER" == 2026.12.20.2 ]]; then
+            tar -C target -xf target/desktop-tests.tar
+            chmod +x target/desktop-tests/legs/*/tests/*/*
+            tar --format=ustar -cf target/desktop-tests.tar -C target desktop-tests
+          fi
+          cd desktop
+          NEXUS_DISABLE_NATIVE_TRAY=1 NEXUS_CORE_BIN="$PWD/../dist-musl/nexus" \
+            mcpp --locked test --strict --archive ../target/desktop-tests.tar
+
+  linux-desktop-pkg:
+    name: Linux Desktop dual .deb and .rpm verification
+    needs: [linux-musl-static, linux-desktop-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: nexus-linux-x86_64-musl-mimalloc
+          path: dist-musl
+      - uses: actions/download-artifact@v8
+        with:
+          name: nexus-linux-desktop-bin
+          path: dist-desktop
+      - name: Install Linux packaging and verification tools
+        run: |
+          chmod +x dist-musl/nexus dist-musl/nexus-client dist-desktop/nexus-desktop
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq dpkg-dev rpm patchelf libfontconfig1 libfreetype6 \
+            libxkbcommon0 libgbm1 libinput10 libudev1
       - name: Build & verify dual .deb packages (nexus WITH systemd vs nexus-desktop WITHOUT systemd)
         run: |
           SLINT_ARG=()
@@ -478,11 +544,6 @@ jobs:
             --version 0.1.0 \
             --arch x86_64 \
             --out-dir dist-rpm
-      - name: Upload Linux desktop binary for Arch split packaging
-        uses: actions/upload-artifact@v7
-        with:
-          name: nexus-linux-desktop-bin
-          path: dist-desktop/*
       - name: Upload verified dual .deb and .rpm artifacts
         uses: actions/upload-artifact@v7
         with:
@@ -495,7 +556,7 @@ jobs:
 
   arch-pkg:
     name: Arch Linux Split Packages (nexus + nexus-desktop)
-    needs: [linux-musl-static, linux-desktop-pkg]
+    needs: [linux-musl-static, linux-desktop-build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     container:
