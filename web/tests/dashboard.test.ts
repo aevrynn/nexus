@@ -1,3 +1,4 @@
+import { probeMembers } from '../src/pages/probe-task.ts';
 import { effectiveRuleAction } from '../src/display-name.ts';
 import { closableIds, disconnectSelection, transportOf } from '../src/pages/connection-actions.ts';
 import assert from 'node:assert/strict';
@@ -352,4 +353,15 @@ test('routing badges and filters classify terminal actions regardless of their e
   assert.equal(effectiveRuleAction({ action: 'reject', target: '' }), 'reject');
   assert.equal(effectiveRuleAction({ action: 'route', target: 'proxy' }), 'route');
   assert.equal(effectiveRuleAction({ action: 'resolve', target: 'direct' }), 'resolve');
+});
+
+test('probe cancellation discards a late result and stops the queue', async () => {
+  const task = new AbortController();
+  const steps: string[] = [];
+  await assert.rejects(probeMembers(['a', 'b'], task.signal,
+    (name, position) => steps.push(name + position), async () => {
+      task.abort();
+      return { state: 'up', outbound: 'a', latency_ms: 5 };
+    }));
+  assert.deepEqual(steps, ['a1/2']);
 });

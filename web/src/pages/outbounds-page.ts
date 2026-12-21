@@ -1,3 +1,4 @@
+import { probeMembers } from './probe-task.ts';
 import { LitElement, html, css } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
@@ -80,11 +81,15 @@ export class NexusOutboundsPage extends LitElement {
   @state() private toastKind: 'ok' | 'err' = 'ok';
 
   private unsubs: (() => void)[] = [];
+  private probe?: AbortController;
+  @state() private progress = '';
   private actions = new AbortController();
   private refreshRequest?: AbortController;
 
   connectedCallback(): void {
     super.connectedCallback();
+    window.addEventListener('offline', this.networkChanged);
+    window.addEventListener('online', this.networkChanged);
     this.unsubs.push(
       appStore.subscribe(() => void this.refresh(), 'refresh'),
       appStore.subscribe(() => this.resetSession(), 'session-reset'),
@@ -95,6 +100,7 @@ export class NexusOutboundsPage extends LitElement {
 
   private resetSession(): void {
     this.refreshRequest?.abort();
+    this.cancelProbe();
     this.actions.abort();
     this.actions = new AbortController();
     this.groups = [];
@@ -107,6 +113,8 @@ export class NexusOutboundsPage extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    window.removeEventListener('offline', this.networkChanged);
+    window.removeEventListener('online', this.networkChanged);
     this.resetSession();
     this.unsubs.forEach((u) => u());
     this.unsubs = [];
@@ -177,58 +185,53 @@ export class NexusOutboundsPage extends LitElement {
     }
   }
 
-  private async probeGroup(group: OutboundGroup): Promise<void> {
-    if (this.busy || appStore.authRequired) return;
-    const { signal } = this.actions;
-    this.busy = true;
+  private networkChanged = () => {
+    this.cancelProbe();
+    this.refreshRequest?.abort();
+    this.liveProbes = new Map();
+    this.toast = '';
+    if (navigator.onLine) void this.refresh();
+  };
+
+  private cancelProbe(): void {
+    this.probe?.abort();
+    this.probe = undefined;
+    this.probingNodes = new Set();
+    this.progress = '';
+  }
+
+  private async runProbe(label: string, tags: string[], group?: OutboundGroup): Promise<void> {
+    if (this.probe || this.busy || appStore.authRequired) return;
+    const { signal } = this.probe = new AbortController();
+    this.progress = label;
+    this.toast = '';
     try {
-      await nexusApi.probeGroup(group.name, signal);
-      if (signal.aborted) return;
       const probes = new Map(this.liveProbes);
-      for (const member of group.members) probes.delete(member.name);
+      if (!tags.length && group) {
+        await nexusApi.probeGroup(group.name, signal);
+        signal.throwIfAborted();
+        for (const member of group.members) probes.delete(member.name);
+        void this.refresh();
+      } else {
+        const results = await probeMembers(tags, signal, (tag, position) => {
+          this.probingNodes = new Set([tag]);
+          this.progress = `${label} · ${position}`;
+        }, (tag, signal) => nexusApi.probeOutbound(tag, {}, signal));
+        signal.throwIfAborted();
+        for (const [tag, result] of results) probes.set(tag, result);
+      }
       this.liveProbes = probes;
-      this.toast = t('outbounds.groupProbed', { group: groupLabel(group) });
-      this.toastKind = 'ok';
-      await this.refresh();
+      const res = !group && probes.get(tags[0]);
+      this.toast = res ? t('outbounds.nodeProbed', {
+        node: label, state: formatNodeState(res.state), rtt: res.latency_ms == null ? '' : ` (${res.latency_ms} ms)`,
+      }) : t('outbounds.groupProbed', { group: label });
+      this.toastKind = res && res.state !== 'up' ? 'err' : 'ok';
     } catch (err) {
       if (signal.aborted) return;
       this.toast = formatErrorMessage(err);
       this.toastKind = 'err';
     } finally {
-      if (!signal.aborted) this.busy = false;
-    }
-  }
-
-  private async probeTag(tag: string, label: string): Promise<void> {
-    if (this.probingNodes.has(tag) || appStore.authRequired) return;
-    const { signal } = this.actions;
-    const nextSet = new Set(this.probingNodes);
-    nextSet.add(tag);
-    this.probingNodes = nextSet;
-    try {
-      const res = await nexusApi.probeOutbound(tag, {}, signal);
-      if (signal.aborted) return;
-      const nextMap = new Map(this.liveProbes);
-      nextMap.set(tag, res);
-      this.liveProbes = nextMap;
-      const rtt = res.latency_ms !== undefined && res.latency_ms !== null ? ` (${res.latency_ms} ms)` : '';
-      this.toast = t('outbounds.nodeProbed', {
-        node: label,
-        state: formatNodeState(res.state),
-        rtt,
-      });
-      this.toastKind = res.state === 'up' ? 'ok' : 'err';
-      void this.refresh();
-    } catch (err) {
-      if (signal.aborted) return;
-      this.toast = `${label}: ${formatErrorMessage(err)}`;
-      this.toastKind = 'err';
-    } finally {
-      if (!signal.aborted) {
-        const doneSet = new Set(this.probingNodes);
-        doneSet.delete(tag);
-        this.probingNodes = doneSet;
-      }
+      if (!signal.aborted) this.cancelProbe();
     }
   }
 
@@ -286,6 +289,10 @@ export class NexusOutboundsPage extends LitElement {
           </button>
         </div>
 
+        ${this.progress ? html`<div class="toast" role="status">
+          <span>${t('state.pending')} · ${this.progress}</span>
+          <button type="button" class="sm" @click=${this.cancelProbe}>${t('common.cancel')}</button>
+        </div>` : ''}
         ${this.toast
           ? html`
               <div class="toast ${this.toastKind}" role="status" aria-live="polite">
@@ -369,7 +376,7 @@ export class NexusOutboundsPage extends LitElement {
                     onSearch: (val) => {
                       this.search = val;
                     },
-                    onProbe: (ep) => void this.probeTag(ep.name, endpointLabel(ep)),
+                    onProbe: (ep) => void this.runProbe(endpointLabel(ep), [ep.name]),
                   })
                 : group
                   ? html`
@@ -399,15 +406,15 @@ export class NexusOutboundsPage extends LitElement {
                                   </button>
                                 `
                               : ''}
-                            ${canProbeGroup
+                            ${canProbeGroup || members.length > 0
                               ? html`
                                   <button
                                     type="button"
                                     class="primary sm"
-                                    ?disabled=${this.busy}
-                                    @click=${() => void this.probeGroup(group)}
+                                    ?disabled=${this.busy || !!this.probe}
+                                    @click=${() => void this.runProbe(groupLabel(group), canProbeGroup ? [] : members.slice(0, 24).map(m => m.name), group)}
                                   >
-                                    ${icons.bolt()} ${t('outbounds.probeGroup')}
+                                    ${icons.bolt()} ${t('outbounds.probeGroup')} ${canProbeGroup ? '' : Math.min(24, members.length)}
                                   </button>
                                 `
                               : ''}
@@ -475,10 +482,10 @@ export class NexusOutboundsPage extends LitElement {
                                       selected: m.name === group.selected,
                                       canSwitch: canSwitch && (group.selected !== m.name ||
                                         (group.mode === 'url-test' && !group.override)),
-                                      busy: this.busy,
+                                      busy: this.busy || !!this.probe,
                                       probing: this.probingNodes.has(m.name),
                                       onSelect: () => void this.selectMember(group.name, m.name),
-                                      onProbe: () => void this.probeTag(m.name, memberLabel(m)),
+                                      onProbe: () => void this.runProbe(memberLabel(m), [m.name]),
                                     }),
                                 )}
                               </div>
