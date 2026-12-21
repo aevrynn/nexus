@@ -31,7 +31,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import org.nexus.android.bridge.vpn.VpnNetworkGeneration
 import org.nexus.android.bridge.ipc.OutboundGroupSnapshot
 import org.nexus.android.bridge.ipc.OutboundProbeResult
 import org.nexus.android.bridge.workspace.WorkspaceGroup
@@ -66,9 +71,11 @@ fun ProxiesScreen(
     var selectedSubFilter by rememberSaveable { mutableStateOf("all") }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var sortMode by rememberSaveable { mutableStateOf("default") }
-    var feedback by remember { mutableStateOf("") }
-    var isProbing by remember { mutableStateOf(false) }
-    var liveLatencies by remember(running) { mutableStateOf<Map<String, Long>>(emptyMap()) }
+    val network by VpnNetworkGeneration.current.collectAsState()
+    val probe = remember(running, network, subTab) { GroupProbeTask() }
+    DisposableEffect(probe) { onDispose { probe.cancel() } }
+    var feedback by remember(running, network, subTab) { mutableStateOf("") }
+    var liveLatencies by remember(running, network) { mutableStateOf<Map<String, Long>>(emptyMap()) }
 
     var showOutboundEditor by rememberSaveable { mutableStateOf(false) }
     var editingOutboundId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -81,7 +88,7 @@ fun ProxiesScreen(
         editingGroupId?.let { id -> workspaceState.document.groups.firstOrNull { it.id == id } }
     }
 
-    LaunchedEffect(running, subTab) {
+    LaunchedEffect(running, network, subTab) {
         if (running && subTab == 1) {
             onFetchGroups()?.let { liveLatencies = deriveLiveLatencies(it) }
                 ?: run { feedback = "策略组刷新失败" }
@@ -172,48 +179,41 @@ fun ProxiesScreen(
                             }
                         },
                         outboundLatencies = liveLatencies,
-                        isProbing = isProbing,
+                        isProbing = probe.running,
+                        probeProgress = probe.progress,
                         onProbeAll = {
-                            if (!isProbing) {
-                                scope.launch {
-                                    isProbing = true
-                                    val liveGroups = onFetchGroups() ?: run {
-                                        feedback = "策略组刷新失败"
-                                        isProbing = false
-                                        return@launch
-                                    }
-                                    val probeable = liveGroups.firstOrNull {
-                                        !it.mode.equals("selector", true) && !it.mode.equals("select", true)
-                                    }
-                                    if (probeable != null) {
-                                        val ok = onProbeGroup(probeable.tag)
-                                        if (ok) {
-                                            val fresh = onFetchGroups()
-                                            if (fresh != null) liveLatencies = deriveLiveLatencies(fresh)
-                                            feedback = if (fresh == null) "测速结果刷新失败" else "测速完成"
-                                        } else {
-                                            feedback = "测速失败"
-                                        }
-                                    } else if (onProbeOutbound != null) {
-                                        val tags = liveGroups.flatMap { it.members }.map { it.name }.distinct().take(24)
-                                        val nextMap = liveLatencies.toMutableMap()
-                                        var anyOk = false
-                                        for (t in tags) {
-                                            val r = onProbeOutbound(t)
-                                            if (r.ok) {
-                                                anyOk = true
-                                                val bad = r.state.equals("timeout", true) || r.state.equals("unreachable", true) || r.state.equals("down", true) || r.state.equals("failed", true)
-                                                nextMap[t] = if (bad) 0L else r.latencyMs
-                                            }
-                                        }
-                                        liveLatencies = nextMap
-                                        feedback = if (anyOk) "测速完成" else "测速失败"
-                                    } else {
-                                        feedback = "无可测速组"
-                                    }
-                                    isProbing = false
+                            if (probe.running) {
+                                probe.cancel()
+                                feedback = "已取消测速"
+                            } else if (running) probe.start(scope) {
+                                val liveGroups = onFetchGroups()
+                                currentCoroutineContext().ensureActive()
+                                if (liveGroups == null) {
+                                    feedback = "策略组刷新失败"
+                                    return@start
                                 }
-                            }
+                                val automatic = liveGroups.firstOrNull {
+                                    !it.mode.equals("selector", true) && !it.mode.equals("select", true)
+                                }
+                                if (automatic != null) {
+                                    val ok = onProbeGroup(automatic.tag)
+                                    currentCoroutineContext().ensureActive()
+                                    val fresh = if (ok) onFetchGroups() else null
+                                    currentCoroutineContext().ensureActive()
+                                    if (fresh != null) liveLatencies = deriveLiveLatencies(fresh)
+                                    feedback = when {
+                                        !ok -> "测速失败"
+                                        fresh == null -> "测速结果刷新失败"
+                                        else -> "测速完成"
+                                    }
+                                } else if (onProbeOutbound != null) {
+                                    val tags = liveGroups.asSequence().flatMap { it.members.asSequence() }
+                                        .map { it.name }.distinct().take(PROBE_BATCH_LIMIT).toList()
+                                    val result = measure(tags, onProbeOutbound)
+                                    liveLatencies = liveLatencies + result.mapValues { it.value.second }
+                                    feedback = if (result.isEmpty()) "测速失败" else "测速完成 (${result.size}/${tags.size})"
+                                } else feedback = "无可测速组"
+                            } else feedback = "请先连接"
                         },
                         onCreateOutbound = { editingOutboundId = null; showOutboundEditor = true },
                         onEditOutbound = { ob -> editingOutboundId = ob.id; showOutboundEditor = true },

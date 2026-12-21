@@ -12,7 +12,9 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import org.nexus.android.bridge.ipc.OutboundProbeResult
 
-/** Owned by the groups screen. Only the current job can publish a result. */
+internal const val PROBE_BATCH_LIMIT = 24
+
+/** Owned by the current screen. Only the current job can publish a result. */
 internal class GroupProbeTask {
     private var job by mutableStateOf<Job?>(null)
     val running get() = job != null

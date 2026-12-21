@@ -147,6 +147,7 @@ internal fun LazyListScope.outboundsPillarItems(
     onCycleSort: () -> Unit,
     outboundLatencies: Map<String, Long> = emptyMap(),
     isProbing: Boolean = false,
+    probeProgress: String = "",
     onProbeAll: () -> Unit = {},
     onCreateOutbound: () -> Unit,
     onEditOutbound: (WorkspaceOutbound) -> Unit,
@@ -169,6 +170,7 @@ internal fun LazyListScope.outboundsPillarItems(
             sortMode = sortMode,
             onCycleSort = onCycleSort,
             isProbing = isProbing,
+            probeProgress = probeProgress,
             onProbeAll = onProbeAll,
             onCreateOutbound = onCreateOutbound,
             onImportClipboard = onImportClipboard,
@@ -246,6 +248,7 @@ private fun NodesToolbarCard(
     sortMode: String,
     onCycleSort: () -> Unit,
     isProbing: Boolean,
+    probeProgress: String,
     onProbeAll: () -> Unit,
     onCreateOutbound: () -> Unit,
     onImportClipboard: () -> Unit,
@@ -276,7 +279,7 @@ private fun NodesToolbarCard(
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
-                EditorChoiceChip(if (isProbing) "测速中" else "测速", selected = isProbing, onClick = onProbeAll)
+                EditorChoiceChip(if (isProbing) "取消 $probeProgress".trimEnd() else "测速", selected = isProbing, onClick = onProbeAll)
                 EditorChoiceChip(sortLabel, selected = sortMode != "default", onClick = onCycleSort)
             }
 

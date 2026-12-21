@@ -274,7 +274,7 @@ fun GroupsScreen(
                     showResetAuto = activeGroup?.manualOverride == true,
                     isProbing = probe.running,
                     progress = probe.progress,
-                    probeCount = if (probeVisible) minOf(24, filteredMembers.size) else null,
+                    probeCount = if (probeVisible) minOf(PROBE_BATCH_LIMIT, filteredMembers.size) else null,
                     probeEnabled = filteredMembers.isNotEmpty(),
                     onProbeGroup = if (activeGroup != null && (!probeVisible || onProbeOutbound != null)) {
                         {
@@ -284,7 +284,7 @@ fun GroupsScreen(
                             } else if (filteredMembers.isNotEmpty()) probe.start(scope) {
                                 val lbl = formatCanonicalGroupLabel(activeGroup.tag, activeGroup.displayName)
                                 if (probeVisible && onProbeOutbound != null) {
-                                    val targets = filteredMembers.take(24).map { it.name }
+                                    val targets = filteredMembers.take(PROBE_BATCH_LIMIT).map { it.name }
                                     val probed = measure(targets, onProbeOutbound)
                                     if (probed.isNotEmpty()) {
                                         groups = applyMemberProbeMap(groups, activeGroup.tag, probed)
