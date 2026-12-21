@@ -37,6 +37,7 @@ namespace relay::session_udp_detail {
 #endif
 
     struct UotSlot {
+        std::size_t outbound = 1;
         pro::proxy<TunnelFacade> tunnel;
         socks5::UdpTunnelAuthorization authorization;
         net::DatagramFraming framing;
@@ -81,6 +82,6 @@ namespace relay::session_udp_detail {
 
     auto uot_read_framed(Session& session, socks5::UdpIngress& ingress,
         pro::proxy<TunnelFacade>& tunnel, socks5::UdpTunnelAuthorization& authorization, net::DatagramFraming framing,
-        net::ProxyAddress peer, socks5::UdpPeer const* alias = nullptr, bool const* closing = nullptr,
+        std::size_t outbound, net::ProxyAddress peer, socks5::UdpPeer const* alias = nullptr, bool const* closing = nullptr,
         Clock::time_point* touched = nullptr) -> capy::task<>;
 }

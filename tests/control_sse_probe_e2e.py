@@ -272,7 +272,7 @@ routing {{
     rules {{
         - domain "sel.probe.test" to="sel"
         - domain "dead.probe.test" to="dead"
-        - final "direct"
+        - final "sel"
     }}
 }}
 ''', encoding="utf-8")
@@ -298,6 +298,7 @@ routing {{
                 for path in (
                     "/v1/status?stream=1",
                     "/v1/connections?stream=1",
+                    "/v1/traffic/outbounds",
                     f"/v1/status?stream=1&token={token}",
                     f"/v1/connections?stream=true&token={token}",
                 ):
@@ -334,6 +335,11 @@ routing {{
                             saw_bytes = True
                             break
                     assert saw_bytes, "SSE /v1/status did not observe proxied byte counter increase"
+                    status, _, raw = http_req(ctrl_port, "GET", "/v1/traffic/outbounds", token)
+                    assert status == 200, raw
+                    rows = json.loads(raw)["outbounds"]
+                    assert rows == [{"tag": "upstream", "upload_bytes": str(len(blob)),
+                                     "download_bytes": str(len(blob))}], rows
                 finally:
                     st_sse.close()
 
@@ -353,7 +359,7 @@ routing {{
                             ev, data = conn_sse.next_event(2.0)
                             assert ev == "connections", ev
                             conns = json.loads(data)["connections"]
-                            if any(c.get("outbound") == "direct" and int(c.get("upload_bytes", 0)) >= 15 for c in conns):
+                            if any(c.get("outbound") == "upstream" and int(c.get("upload_bytes", 0)) >= 15 for c in conns):
                                 saw_active = True
                                 break
                         assert saw_active, "SSE /v1/connections did not observe active proxied session"

@@ -58,7 +58,7 @@ export namespace cli::run_detail {
     }
 
     inline auto handle_network_generation_change(auto& listeners, auto& dns_messages, auto& reverse_cache,
-        auto& group_health, auto& control_operations, auto const& network,
+        auto& group_health, auto& prober, auto& control_operations, auto const& network,
         ::platform::network::EgressResetTracker& tracker, std::optional<config::Config> const& active_config) -> void {
         auto snap = network ? network->get() : nullptr;
         if (!snap) return;
@@ -74,6 +74,7 @@ export namespace cli::run_detail {
         auto delta = tracker.observe_change(snap, scope);
         if (!delta) return;
         if (group_health) group_health->invalidate_network();
+        prober.invalidate_network();
         for (auto& l : listeners) l.server->request_network_change(delta->first, delta->second);
         dns_messages.reset_network();
         if (reverse_cache) (void)reverse_cache->clear();

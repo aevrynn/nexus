@@ -11,7 +11,8 @@ export namespace control_api {
         groups = 1u << 3,
         rules = 1u << 4,
         endpoints = 1u << 5,
-        all = (1u << 6) - 1,
+        outbound_traffic = 1u << 6,
+        all = (1u << 7) - 1,
     };
 
     [[nodiscard]] constexpr auto operator|(SnapshotFields a, SnapshotFields b) noexcept -> SnapshotFields {
@@ -133,6 +134,11 @@ export namespace control_api {
         std::vector<std::string> restart_reasons;
     };
 
+    struct OutboundTrafficMetric {
+        std::string tag;
+        std::uint64_t upload, download;
+    };
+
     struct ControlSnapshot {
         std::string instance;
         unsigned workers = 1;
@@ -143,6 +149,7 @@ export namespace control_api {
         std::uint64_t expired_requests = 0;
         std::uint64_t reply_failed = 0;
         std::vector<ListenerMetric> listeners;
+        std::vector<OutboundTrafficMetric> outbound_traffic;
         std::optional<ListenerMetric> endpoint_traffic;
         std::vector<GroupMetric> groups;
         std::vector<ConnectionMetric> connections;

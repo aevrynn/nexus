@@ -29,7 +29,7 @@ export namespace cli::run_detail {
             std::shared_ptr<relay::OutboundProbe> probe;
         };
 
-        std::uint64_t next_id_ = 1;
+        std::uint64_t next_id_ = 1, network_start_ = 1;
         std::optional<Entry> active_;
         std::deque<Entry> queue_;
         std::deque<Entry> results_;
@@ -131,7 +131,18 @@ export namespace cli::run_detail {
             return reply;
         }
 
+        auto invalidate_network() noexcept -> void {
+            // A worker may still own the old probe. Drop the only path back
+            // to the results cache and never reuse its ticket.
+            if (active_) active_->probe->stop.request_stop();
+            network_start_ = next_id_;
+            active_.reset();
+            queue_.clear();
+            results_.clear();
+        }
+
         auto result(std::uint64_t id) -> std::expected<std::string, std::string> {
+            if (id && id < network_start_) return std::unexpected("network-changed");
             reap(Clock::now());
             if (active_ && active_->id == id) return format_entry(*active_);
             for (auto const& e : queue_) if (e.id == id) return format_entry(e);
@@ -154,6 +165,7 @@ export namespace cli::run_detail {
                     store_completed(std::move(*active_));
                     active_.reset();
                 } else if (now >= active_->probe->deadline + std::chrono::seconds(1)) {
+                    active_->probe->stop.request_stop();
                     active_->state = State::down;
                     active_->completed_at = now;
                     active_->probe.reset();

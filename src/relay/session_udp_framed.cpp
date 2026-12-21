@@ -16,7 +16,7 @@ import uot;
 namespace relay::session_udp_detail {
     auto uot_read_framed(Session& session, socks5::UdpIngress& ingress,
         pro::proxy<TunnelFacade>& tunnel, socks5::UdpTunnelAuthorization& authorization, net::DatagramFraming framing,
-        net::ProxyAddress peer, socks5::UdpPeer const* alias, bool const* closing, Clock::time_point* touched)
+        std::size_t outbound, net::ProxyAddress peer, socks5::UdpPeer const* alias, bool const* closing, Clock::time_point* touched)
         -> capy::task<> {
         using namespace std::chrono_literals;
         auto active = [&] { return !session.closed && (!closing || !*closing); };
@@ -44,14 +44,14 @@ namespace relay::session_udp_detail {
                 }
                 if (active() && authorization.accepts(source)) {
                     while (active()) {
-                        auto queued = ingress.queue_tunnel_reply(alias ? *alias : source, packet->payload);
+                        auto queued = ingress.queue_tunnel_reply(alias ? *alias : source, packet->payload, outbound);
                         if (!queued) co_return;
                         if (*queued != socks5::UdpReplyStatus::busy) {
                             if (touched && *queued == socks5::UdpReplyStatus::queued) *touched = Clock::now();
                             break;
                         }
                         ingress.changed().clear();
-                        auto retry = ingress.queue_tunnel_reply(alias ? *alias : source, packet->payload);
+                        auto retry = ingress.queue_tunnel_reply(alias ? *alias : source, packet->payload, outbound);
                         if (!retry) co_return;
                         if (*retry != socks5::UdpReplyStatus::busy) {
                             if (touched && *retry == socks5::UdpReplyStatus::queued) *touched = Clock::now();

@@ -116,6 +116,7 @@ export namespace cli::run_detail {
         cli::OpenVpnServerRuntime* openvpn_servers = nullptr;
         cli::EndpointSystemTunRuntime* system_endpoints = nullptr;
         std::shared_ptr<relay::Server> endpoint_server{};
+        relay::OutboundTraffic::Binding outbound_counters{};
         dns::TlsQueryMaintenance shared_dns_maint{};
         std::optional<config::TorServiceConfig> tor_service{};
         std::vector<relay::TrafficBytes> reclaimed_bytes{};
@@ -234,7 +235,7 @@ export namespace cli::run_detail {
             for (std::size_t index = 0; index < listeners.size(); ++index) {
                 if (stopped.load(std::memory_order_relaxed)) return std::unexpected("startup canceled");
                 auto& listener = listeners[index];
-                if (traffic_stats && !listener.server->enable_traffic_stats(listener.packet_slots))
+                if (traffic_stats && !listener.server->enable_traffic_stats(listener.packet_slots, outbound_counters))
                     return std::unexpected("cannot enable traffic statistics");
                 if (listener.tun) {
                     auto name = tun.start(index, *listener.server);
@@ -273,7 +274,7 @@ export namespace cli::run_detail {
                 endpoint_server = std::shared_ptr<relay::Server>(std::move(*created));
                 if (memory_shed) endpoint_server->set_memory_shed(memory_shed);
             }
-            if (endpoint_server && traffic_stats && !endpoint_server->enable_traffic_stats(64))
+            if (endpoint_server && traffic_stats && !endpoint_server->enable_traffic_stats(64, outbound_counters))
                 return std::unexpected("cannot enable endpoint traffic statistics");
             if (auto ok = masque.start_endpoints(endpoint_server, workers); !ok)
                 return std::unexpected("cannot listen MASQUE server endpoint: " + ok.error());

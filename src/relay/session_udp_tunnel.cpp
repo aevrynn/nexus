@@ -92,6 +92,7 @@ namespace relay::session_udp_detail {
                 if (!slot.tunnel) {
                     state.active_deadline = std::min(*state.active_deadline, Clock::now() + std::chrono::milliseconds(factory.timeout_ms));
                     ingress.wake();
+                    slot.outbound = packet->outbound;
                     slot.tunnel = factory(session, context);
                     if (!slot.tunnel) { ingress.complete_tunnel(); continue; }
                     auto transport = slot.tunnel->packet_transport();
@@ -155,7 +156,7 @@ namespace relay::session_udp_detail {
                         slot.xudp_session = *id;
                     }
                     credit->complete(packet->packet.data.size());
-                    session.count_traffic(true, packet->packet.data.size(), true);
+                    session.count_traffic(true, packet->packet.data.size(), true, packet->outbound);
                     if (session.closed || Clock::now() >= *state.active_deadline) { session.close(); break; }
                     session.touched = Clock::now(); ingress.complete_tunnel(true); continue;
                 }
@@ -172,7 +173,7 @@ namespace relay::session_udp_detail {
                 auto sent = co_await slot.tunnel->send(tx_frame);
                 if (sent) {
                     credit->complete(packet->packet.data.size());
-                    session.count_traffic(true, packet->packet.data.size(), true);
+                    session.count_traffic(true, packet->packet.data.size(), true, packet->outbound);
                 }
                 sent = sent && !session.closed && Clock::now() < *state.active_deadline;
                 (void)slot.authorization.finish(*token, sent);
@@ -211,7 +212,7 @@ namespace relay::session_udp_detail {
                         socks5::UdpPeer source{reply->source->family == xudp::Family::ipv4 ? std::uint8_t{1} : std::uint8_t{4}, {}, reply->source->port};
                         std::copy_n(reply->source->bytes.begin(), reply->source->length, source.address.begin());
                         for (;;) {
-                            auto queued = ingress.queue_tunnel_reply(source, reply->payload);
+                            auto queued = ingress.queue_tunnel_reply(source, reply->payload, slot.outbound);
                             if (!queued) { session.close(); break; }
                             if (*queued != socks5::UdpReplyStatus::busy) break;
                             auto [error] = co_await io::delay(1ms); if (error || session.closed) { session.close(); break; }
@@ -221,7 +222,7 @@ namespace relay::session_udp_detail {
 #endif
                 {
                     auto peer = index < state.routed.soft_cap() ? net::ProxyAddress{} : uot_address(state.fixed.peer(index - state.routed.soft_cap()));
-                    co_await uot_read_framed(session, ingress, slot.tunnel, slot.authorization, slot.framing, peer, nullptr, &slot.rotating);
+                    co_await uot_read_framed(session, ingress, slot.tunnel, slot.authorization, slot.framing, slot.outbound, peer, nullptr, &slot.rotating);
                     if (!slot.rotating) session.close();
                 }
                 slot.reader_active = false; slot.reader_done.set();

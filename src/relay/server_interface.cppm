@@ -284,7 +284,7 @@ export namespace relay {
         [[nodiscard]] auto current_route_snapshot() const noexcept -> std::shared_ptr<RouteSnapshot const>;
         auto attach_session(Session&, SessionQuota::Lease&&, std::shared_ptr<RouteSnapshot const> snapshot = {}) -> void;
         // Enable before start. Worker servers share this listener's snapshot.
-        auto enable_traffic_stats(std::size_t packet_slots = 0) -> bool;
+        auto enable_traffic_stats(std::size_t packet_slots = 0, OutboundTraffic::Binding = {}) -> bool;
         [[nodiscard]] auto track_traffic(TrafficProtocol, ConnectPath, std::optional<net::UdpEndpoint> source,
             std::uint16_t destination_port, bool can_close = false) const -> TrafficRegistration;
         [[nodiscard]] auto traffic_totals() const -> TrafficTotals;

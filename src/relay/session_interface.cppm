@@ -235,8 +235,8 @@ namespace relay {
         std::string_view group_tag;
         GroupRuntimeHooks* group_hooks = nullptr;
         bool find_process = false;
-        auto count_traffic(bool upstream, std::size_t bytes, bool is_proxy) noexcept -> void {
-            traffic.count(upstream, bytes, is_proxy);
+        auto count_traffic(bool upstream, std::size_t bytes, bool is_proxy, std::optional<std::size_t> outbound = {}) noexcept -> void {
+            traffic.count(upstream, bytes, is_proxy, outbound);
             if (user_accounting) {
                 user_accounting->record_bytes(upstream, bytes);
                 if (!user_accounting->admits()) close();

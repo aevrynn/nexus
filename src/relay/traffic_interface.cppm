@@ -90,8 +90,45 @@ namespace relay {
         TrafficBytes bytes;
         std::vector<ActiveConnection> active;
     };
+    // Bind on the control thread. Workers keep the immutable index table for
+    // their listener generation, even after a reload reorders the same tags.
+    export class OutboundTraffic {
+        struct Counter {
+            std::atomic<std::uint64_t> upload{}, download{};
+        };
+        std::map<std::string, std::shared_ptr<Counter>> totals_;
+    public:
+        using Table = std::vector<std::shared_ptr<Counter>>;
+        using Binding = std::shared_ptr<Table const>;
+
+        auto bind(std::span<std::string const> names) -> Binding {
+            auto table = std::make_shared<Table>();
+            table->reserve(names.size());
+            for (auto const& name : names) {
+                // Block never forwards bytes. Reserve its slot for unknown routes.
+                auto& counter = totals_[table->size() == 1 ? std::string{} : name];
+                if (!counter) counter = std::make_shared<Counter>();
+                table->push_back(counter);
+            }
+            return table;
+        }
+        auto snapshot(auto&& emit) const -> void {
+            for (auto const& [tag, counter] : totals_) {
+                auto up = counter->upload.load(std::memory_order_relaxed);
+                auto down = counter->download.load(std::memory_order_relaxed);
+                if (up || down) emit(tag, up, down);
+            }
+        }
+        static auto count(Table const& table, std::size_t index, bool upstream, std::size_t bytes) noexcept -> void {
+            if (table.size() < 2) return;
+            auto& row = *table[index < table.size() ? index : 1];
+            (upstream ? row.upload : row.download).fetch_add(bytes, std::memory_order_relaxed);
+        }
+    };
+
     export class TrafficRegistry {
     public:
+        OutboundTraffic::Binding outbounds;
         struct Slot {
             ActiveConnection connection;
             std::size_t active_index = 0;
@@ -149,12 +186,17 @@ namespace relay {
         auto select_path(ConnectPath path) noexcept -> void {
             if (slot_) slot_->path.store(path, std::memory_order_relaxed);
         }
-        auto count(bool upstream, std::size_t bytes, bool is_proxy) noexcept -> void {
+        auto count(bool upstream, std::size_t bytes, bool is_proxy, std::optional<std::size_t> outbound = {}) noexcept -> void {
             if (slot_) {
                 auto& counter = is_proxy
                     ? (upstream ? slot_->proxy_upload : slot_->proxy_download)
                     : (upstream ? slot_->direct_upload : slot_->direct_download);
                 counter.fetch_add(bytes, std::memory_order_relaxed);
+                if (auto const& table = registry_->outbounds) {
+                    auto const& route = slot_->connection.route;
+                    auto index = outbound.value_or(route ? route->outbound : 1);
+                    OutboundTraffic::count(*table, is_proxy ? std::max(index, std::size_t{1}) : 0, upstream, bytes);
+                }
             }
         }
     };

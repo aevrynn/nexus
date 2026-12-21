@@ -7,6 +7,7 @@ import cli.proxy_group_health;
 import cli.proxy_http_control;
 import cli.proxy_listener;
 import cli.proxy_mode;
+import cli.proxy_outbound_probe;
 import cli.proxy_tun_reload;
 import cli.route_files;
 import config;
@@ -418,6 +419,7 @@ int main() {
     test_r3_p2_1_retired_tcp_inspect_and_close();
     test_r3_p2_2_group_health_network_generation();
     test_group_probe_deadlines();
+    test_outbound_traffic();
     test_shared_outbounds_cli_hook();
     std::cout << "BATCH 165 RUNTIME ROUTE MODE UNIT TESTS PASSED\n";
     return 0;

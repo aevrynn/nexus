@@ -8,7 +8,7 @@ import platform.socket_options;
 
 export namespace socks5 {
     using UdpDirectError = std::variant<UdpRouteError,Status,std::error_code>;
-    struct UdpDirectReply { UdpPeer client; std::vector<std::uint8_t> wire; std::size_t payload_size; bool is_proxy=false; };
+    struct UdpDirectReply { UdpPeer client; std::vector<std::uint8_t> wire; std::size_t payload_size; std::size_t outbound=0; };
     struct UdpDirectPacketView { UdpPeer client; std::span<std::uint8_t const> wire; std::size_t payload_size; };
     struct UdpSocketPacket { UdpPeer source; std::size_t size; bool valid; };
     // SOCKS address adapter for the protocol-independent datagram socket.

@@ -53,7 +53,7 @@ export namespace shadowsocks {
         std::vector<std::uint8_t> wire;
         UdpSessionHandle session;
         std::size_t payload_size=0;
-        bool is_proxy=false;
+        std::size_t outbound=0;
     };
     // One serialized owner for one PSK across all listeners and workers. The
     // caller must preserve it while that key is active. The first authenticated

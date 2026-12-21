@@ -166,6 +166,7 @@ export namespace cli::run_detail {
         }
         if (command == "network-change" && (args.size() == 1 || args.size() == 2)) {
             if (health) health->invalidate_network();
+            if (prober) prober->invalidate_network();
             notify_manual_network_change(listeners, retired_tcp, endpoint_server, network);
             if (reverse_cache) (void)reverse_cache->clear();
             operations.published();

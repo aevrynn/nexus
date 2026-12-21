@@ -46,10 +46,10 @@ export namespace socks5 {
     };
     struct UdpTrafficDelivery {
         void* owner=nullptr;
-        void (*record)(void*,bool,std::size_t,bool) noexcept=nullptr;
+        void (*record)(void*,bool,std::size_t,std::size_t) noexcept=nullptr;
         explicit operator bool() const noexcept { return record != nullptr; }
-        auto operator()(bool upstream,std::size_t size,bool is_proxy=false) const noexcept -> void {
-            if (record) record(owner,upstream,size,is_proxy);
+        auto operator()(bool upstream,std::size_t size,std::size_t outbound=0) const noexcept -> void {
+            if (record) record(owner,upstream,size,outbound);
         }
     };
     // Single-owner driver. The policy and association outlive it.
@@ -99,7 +99,7 @@ export namespace socks5 {
         bool parked_=false,replaying_=false,collecting_=false;
         auto poll_aliases(UdpIngressStep&) -> void;
         auto step_replies(UdpIngressStep&) -> void;
-        auto queue_reply(UdpDatagram,bool is_proxy=false) -> std::expected<UdpReplyStatus,UdpDirectError>;
+        auto queue_reply(UdpDatagram,std::size_t outbound=0) -> std::expected<UdpReplyStatus,UdpDirectError>;
         auto promote_parked() -> void;
         auto read_lookahead(UdpIngressStep&) -> std::expected<void,UdpDirectError>;
         std::optional<UdpSelection> tunnel_;
@@ -188,7 +188,7 @@ export namespace socks5 {
         auto complete_tunnel(bool delivered=false) noexcept -> void;
         // Caller verifies source against the particular tunnel's successful sends.
         // A busy result consumes nothing; queued data is owned until delivered.
-        [[nodiscard]] auto queue_tunnel_reply(UdpPeer source, std::span<std::uint8_t const> payload, bool is_proxy=true)
+        [[nodiscard]] auto queue_tunnel_reply(UdpPeer source, std::span<std::uint8_t const> payload, std::size_t outbound=1)
             -> std::expected<UdpReplyStatus,UdpDirectError>;
         auto close() noexcept -> void;
     };

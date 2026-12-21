@@ -218,6 +218,7 @@ namespace relay {
         if (!child || child.get() == this) return;
         std::lock_guard lock(mutex_);
         if (std::ranges::any_of(children_, [&](auto const& c) { return c.get() == child.get(); })) return;
+        child->outbounds = outbounds;
         children_.push_back(std::move(child));
         ++topology_epoch_;
     }
@@ -446,13 +447,14 @@ namespace relay {
         return child;
     }
 
-    auto Server::enable_traffic_stats(std::size_t packet_slots) -> bool {
+    auto Server::enable_traffic_stats(std::size_t packet_slots, OutboundTraffic::Binding outbounds) -> bool {
         if (running || !workers.empty() || !sessions.empty()) return false;
         auto const lim = quota.limit();
         traffic_slot_limit = packet_slots > std::numeric_limits<std::size_t>::max() - lim
             ? std::numeric_limits<std::size_t>::max()
             : lim + packet_slots;
         if (!traffic) traffic = std::make_shared<TrafficRegistry>(traffic_slot_limit);
+        if (outbounds) traffic->outbounds = std::move(outbounds);
         return true;
     }
 

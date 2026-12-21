@@ -30,11 +30,11 @@ export namespace net::stream_datagrams {
     }
 
     template<class State>
-    auto count_download(State& state, std::size_t payload_size, bool is_proxy) -> void {
+    auto count_download(State& state, std::size_t payload_size, bool is_proxy, std::size_t outbound) -> void {
         // Some transports return success for a deliberate drop and report
         // delivery at their own write-completion boundary.
         if constexpr (!requires { state.incoming.accounts_download; })
-            state.session.count_traffic(false, payload_size, is_proxy);
+            state.session.count_traffic(false, payload_size, is_proxy, outbound);
     }
 
     template<class Stream>
@@ -59,7 +59,7 @@ export namespace net::stream_datagrams {
 
     template<class State>
     auto try_send_reply_sync(State& state, ProxyAddress const& address, std::span<std::uint8_t const> payload,
-        bool is_proxy = false) -> SyncReplyResult {
+        bool is_proxy = false, std::size_t outbound = 1) -> SyncReplyResult {
         if constexpr (!has_sync_send_packet<std::remove_reference_t<decltype(state.incoming)>>) {
             (void)state; (void)address; (void)payload; (void)is_proxy;
             return SyncReplyResult::need_async;
@@ -76,7 +76,7 @@ export namespace net::stream_datagrams {
                 return SyncReplyResult::failed;
             }
             credit->complete(payload.size());
-            count_download(state, payload.size(), is_proxy);
+            count_download(state, payload.size(), is_proxy, outbound);
             state.session.touched = now;
             return SyncReplyResult::sent;
         }
@@ -84,7 +84,7 @@ export namespace net::stream_datagrams {
 
     template<class State>
     auto send_reply(State& state, ProxyAddress const& address, std::span<std::uint8_t const> payload,
-        Clock::time_point deadline = Clock::now() + std::chrono::seconds(300), bool is_proxy = false) -> capy::task<bool> {
+        Clock::time_point deadline = Clock::now() + std::chrono::seconds(300), bool is_proxy = false, std::size_t outbound = 1) -> capy::task<bool> {
         using namespace std::chrono_literals;
         // A transport with asynchronous datagram completion reserves and
         // settles its own replies, including deliberate transport drops.
@@ -113,7 +113,7 @@ export namespace net::stream_datagrams {
                 co_return false;
             }
             credit->complete(payload.size());
-            count_download(state, payload.size(), is_proxy);
+            count_download(state, payload.size(), is_proxy, outbound);
             state.session.touched = now;
             co_return true;
         } else if constexpr (requires { state.incoming.send_packet(address, payload); }) {
@@ -132,7 +132,7 @@ export namespace net::stream_datagrams {
             if (!co_await state.incoming.send(*wire, deadline)) co_return false;
         }
         credit->complete(payload.size());
-        count_download(state, payload.size(), is_proxy);
+        count_download(state, payload.size(), is_proxy, outbound);
         state.session.touched = Clock::now();
         co_return true;
     }

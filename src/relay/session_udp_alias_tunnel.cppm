@@ -199,7 +199,7 @@ namespace relay::session_udp_detail {
                 if (sent == Send::forwarded) credit->complete(packet.packet.data.size());
                 else if (sent == Send::retry) credit->complete(0);
                 if (sent == Send::forwarded && active()) {
-                    session.count_traffic(true, packet.packet.data.size(), true);
+                    session.count_traffic(true, packet.packet.data.size(), true, packet.outbound);
                     relay.touched = Clock::now();
                     co_return sent;
                 }
@@ -215,7 +215,7 @@ namespace relay::session_udp_detail {
             auto sent = co_await relay.tunnel->send(relay.tx_frame);
             if (sent) {
                 credit->complete(packet.packet.data.size());
-                session.count_traffic(true, packet.packet.data.size(), true);
+                session.count_traffic(true, packet.packet.data.size(), true, packet.outbound);
             }
             sent = sent && active();
             (void)relay.authorization.finish(*token, sent);
@@ -254,7 +254,7 @@ namespace relay::session_udp_detail {
                     continue;
                 }
                 while (!session.closed && !relay.closing) {
-                    auto queued = ingress.queue_tunnel_reply(relay.alias, event->payload);
+                    auto queued = ingress.queue_tunnel_reply(relay.alias, event->payload, relay.outbound);
                     if (!queued) co_return;
                     if (*queued != socks5::UdpReplyStatus::busy) {
                         if (*queued == socks5::UdpReplyStatus::queued) relay.touched = Clock::now();
@@ -284,7 +284,7 @@ namespace relay::session_udp_detail {
                 else
 #endif
                     co_await uot_read_framed(session, ingress, relay->tunnel, relay->authorization, relay->framing,
-                        uot_address(relay->target), &relay->alias, &relay->closing, &relay->touched);
+                        relay->outbound, uot_address(relay->target), &relay->alias, &relay->closing, &relay->touched);
                 relay->cancel();
                 relay->reader_finished = true;
                 if (!relay->deadline && entry.relay == relay) entry.relay.reset();

@@ -395,7 +395,7 @@ namespace relay::udp_runtime {
                 }
                 if (sent) {
                     credit->complete(packet->payload.size());
-                    slot.dispatcher->delivered(packet->session,true,packet->payload.size(),true);
+                    slot.dispatcher->delivered(packet->session,true,packet->payload.size(),slot.outbound);
                 }
                 slot.active_deadline.reset();
                 if(!sent || stopped_ || slot.closed){close(slot);break;}

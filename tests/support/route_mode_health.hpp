@@ -64,7 +64,20 @@ routing { final "auto-grp"; })kdl";
     poll();
     expect(state(ticket).contains("state=succeeded") && state(next).contains("state=pending"), "matching round only");
     before = health->version();
+    auto queued = ops.track_probe(health->trigger_probe(0));
     health->invalidate_network();
+    expect(state(queued).contains("state=failed"), "network switch also drops queued manual rounds");
+    cli::run_detail::AdHocOutboundProber adhoc;
+    auto submit = [&] { return adhoc.enqueue(*parsed, "node-a", {}, {}, {}, true).has_value(); };
+    expect(submit() && submit(), "two manual probes queued");
+    std::shared_ptr<relay::OutboundProbe> late;
+    adhoc.poll([&](auto p) { late = std::move(p); return true; });
+    adhoc.invalidate_network();
+    expect(late && late->stop.stop_requested() && !adhoc.has_pending(), "retire active and queued manual probes");
+    late->result.store(50);
+    expect(adhoc.result(1) == std::unexpected(std::string("network-changed")) &&
+           adhoc.result(2) == std::unexpected(std::string("network-changed")), "ignore stale completions");
+    expect(submit() && adhoc.result(3).value_or("").contains("state=pending"), "new network accepts fresh probes");
     expect(health->version() > before, "network changes invalidate the group snapshot");
     auto after = health->observe(*parsed, 0, 0, net_snap.generation);
     expect(after.state == "unknown" && !after.latency_ms && !health->best_up_member(*parsed, 0, net_snap.generation),
@@ -125,4 +138,29 @@ routing { final "first"; })kdl";
     (void)health->poll(accept, *cfg, 1, now + 4s);
     (void)health->poll(accept, *cfg, 2, now + 4010ms);
     expect(state(resumed).contains("state=failed"), "a network switch immediately retires the old round");
+}
+
+auto test_outbound_traffic() -> void {
+    relay::OutboundTraffic totals;
+    auto bind = [&](std::vector<std::string> names) {
+        auto server = relay::Server::create_routing_only();
+        expect(server && (*server)->enable_traffic_stats(0, totals.bind(names)), "bind generation counters");
+        return std::move(*server);
+    };
+    auto first = bind({"local", "drop", "a", "b"});
+    auto flow = first->track_traffic(relay::TrafficProtocol::socks_udp, relay::ConnectPath::datagrams, {}, 443);
+    flow.count(true, 7, true, 2);
+    flow.count(false, 8, true, 3);
+    auto second = bind({"local", "drop", "b", "a"});
+    auto next = second->track_traffic(relay::TrafficProtocol::socks5, relay::ConnectPath::direct, {}, 443);
+    next.count(true, 6, false);
+    next.count(false, 3, true, 3);
+    flow.count(true, 2, true, 2);
+    flow.count(false, 1, true, 999);
+    flow = {};
+    first.reset();
+    std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> rows;
+    totals.snapshot([&](auto const& tag, auto up, auto down) { rows[tag] = {up, down}; });
+    expect(rows == decltype(rows){{"local", {6, 0}}, {"a", {9, 3}}, {"b", {0, 8}}, {"", {0, 1}}},
+        "closed and active bytes follow leaf tags across listener replacement");
 }

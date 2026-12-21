@@ -69,6 +69,7 @@ export namespace cli::run_detail {
         }
         auto reset_cursor(std::size_t next_cursor) noexcept -> void {
             admission_deadline_.reset();
+            for (auto const& task : inflight_) task.probe->stop.request_stop();
             inflight_.clear(); next_member_ = 0;
             cursor_ = jobs_.empty() ? 0 : (next_cursor % jobs_.size());
         }
@@ -161,6 +162,7 @@ export namespace cli::run_detail {
             ++version_;
             reset_cursor(cursor_);
             for (auto& job : jobs_) {
+                job.requested.reset();
                 job.measuring.reset();
                 job.next = now; job.last_activity = now; job.idle_paused = false; job.last_healthy.clear();
                 // Manual resume can keep the same OS network generation.
@@ -363,16 +365,16 @@ export namespace cli::run_detail {
                 return {};
             }
             auto const& group = config.selectors[job.group];
-            for (auto it = inflight_.begin(); it != inflight_.end();) {
-                if (it->member >= job.members.size()) { it = inflight_.erase(it); continue; }
-                auto measurement = it->probe->result.load(std::memory_order_acquire);
-                if (!measurement && now < it->probe->deadline) { ++it; continue; }
-                // The worker can disappear during listener retirement. Ignore late results.
-                auto status = measurement ? it->probe->status_code.load(std::memory_order_relaxed) : std::uint16_t{};
-                apply_sample(job, it->member, it->outbound, measurement ? measurement : 1u,
-                    status, it->network_generation, group, now);
-                it = inflight_.erase(it);
-            }
+            std::erase_if(inflight_, [&](InFlight const& task) {
+                if (task.member >= job.members.size()) return true;
+                auto measurement = task.probe->result.load(std::memory_order_acquire);
+                if (!measurement && now < task.probe->deadline) return false;
+                if (!measurement) task.probe->stop.request_stop();
+                auto status = measurement ? task.probe->status_code.load(std::memory_order_relaxed) : std::uint16_t{};
+                apply_sample(job, task.member, task.outbound, measurement ? measurement : 1u,
+                    status, task.network_generation, group, now);
+                return true;
+            });
             if (next_member_ == 0 && inflight_.empty() && !admission_deadline_) {
                 if (!job.requested && !job.measuring && group.probe.idle_timeout_ms > 0 &&
                     now >= job.last_activity + std::chrono::milliseconds(group.probe.idle_timeout_ms)) {

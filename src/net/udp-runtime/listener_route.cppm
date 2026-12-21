@@ -56,8 +56,8 @@ export namespace shadowsocks::detail {
                 if (!decision.resolve_selected()) return fail(UdpResolveError::state);
                 return UdpResolvedAction::resolve_again;
             }
-            UdpTunnelReplySink sink = [&owner](UdpSessionHandle const& session, UdpPeer source, std::span<std::uint8_t const> payload) {
-                return owner.queue_tunnel_reply(session, source, payload);
+            UdpTunnelReplySink sink = [&owner, outbound = step.outbound](UdpSessionHandle const& session, UdpPeer source, std::span<std::uint8_t const> payload) {
+                return owner.queue_tunnel_reply(session, source, payload, outbound);
             };
             auto sent = owner.ordered_->send(owner.context_, owner.state_.dispatcher(), token, step.outbound,
                 decision.candidates(), decision.inbound(), deadline, std::move(sink));

@@ -291,7 +291,7 @@ namespace relay {
                     auto const pkt_len = pkt.size();
                     buf_pool_.release(std::move(pkt));
                     if (!ok || !co_await flow->tunnel->send(wire)) break;
-                    flow->session.touched = flow->last_active = Clock::now(); flow->session.count_traffic(true, pkt_len, true);
+                    flow->session.touched = flow->last_active = Clock::now(); flow->session.count_traffic(true, pkt_len, true, outbound);
                 }
                 flow->cancel();
                 co_return capy::results<>{};
@@ -309,7 +309,7 @@ namespace relay {
                         if (step.status == net::DatagramStatus::accepted) {
                             if (auto dg = dec.packet()) {
                                 flow->session.touched = flow->last_active = Clock::now();
-                                flow->session.count_traffic(false, dg->payload.size(), true);
+                                flow->session.count_traffic(false, dg->payload.size(), true, outbound);
                                 enqueue_reply(flow->client, dg->payload);
                             }
                             (void)dec.consume();

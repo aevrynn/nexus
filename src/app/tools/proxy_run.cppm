@@ -55,14 +55,12 @@ export import cli.proxy_control_operations;
 export import cli.proxy_mode;
 export import cli.proxy_control;
 export import cli.proxy_http_control;
-
 export namespace cli {
     inline auto request_proxy_stop() noexcept -> void { run_detail::stopped.store(true, std::memory_order_relaxed); run_detail::notify_proxy_control_wakeup(); }
     inline auto request_proxy_reload() noexcept -> void { run_detail::reload_requested.store(true, std::memory_order_relaxed); run_detail::notify_proxy_control_wakeup(); }
     inline auto request_proxy_network_change() noexcept -> void { run_detail::network_change_requested.store(true, std::memory_order_relaxed); run_detail::notify_proxy_control_wakeup(); }
     inline auto reset_proxy_signals() noexcept -> void { run_detail::stopped.store(false, std::memory_order_relaxed); run_detail::reload_requested.store(false, std::memory_order_relaxed); run_detail::traffic_requested.store(false, std::memory_order_relaxed); run_detail::network_change_requested.store(false, std::memory_order_relaxed); }
 }
-
 using namespace cli::run_detail;
 
 export template<class UdpRuntime,class Hy2Runtime,class MasqueRuntime,class TuicRuntime,class TunRuntime>
@@ -274,7 +272,8 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true) -> int 
     if (install_signals) if (auto ok = signal_guard.install(true, traffic_stats); !ok)
         return log_failure(logs, logging::Domain::core, ok.error());
     ControlEventBridge control_wake;
-    ProxyHost host{listeners,dns_messages,udp,hy2,masque,tuic,tun,listener_reload.retired_tcp,{},tun.owns_host_dns(),{},shared_io.get(),&control_wake,&openvpn_servers,&system_endpoints,endpoint_server};
+    ProxyHost host{listeners,dns_messages,udp,hy2,masque,tuic,tun,listener_reload.retired_tcp,{},tun.owns_host_dns(),{},shared_io.get(),&control_wake,&openvpn_servers,&system_endpoints,endpoint_server,
+        control_http_config ? listener_reload.outbound_traffic.emplace().bind(route_outbound_names) : nullptr};
     if (!control_socket.empty()) {
         auto started=control.start(control_socket,control_read_uid);
         if (!started) return log_failure(logs,logging::Domain::control,"control startup failed",started.error());
@@ -415,9 +414,10 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true) -> int 
     WinStopEventGuard win_stop; std::vector<relay::GroupDialFailure> dial_failures;
     while (!stopped.load(std::memory_order_relaxed) && !win_stop.signaled() && host.healthy()) {
         refresh_network();
-        handle_network_generation_change(listeners, dns_messages, reverse_cache, group_health, control_operations, network, network_reset, reload_config);
+        handle_network_generation_change(listeners, dns_messages, reverse_cache, group_health, outbound_prober, control_operations, network, network_reset, reload_config);
         if (network_change_requested.exchange(false, std::memory_order_relaxed)) {
             auto snap = network ? network->get() : nullptr;
+            outbound_prober.invalidate_network();
             if (group_health) group_health->invalidate_network();
             if (reverse_cache) (void)reverse_cache->clear();
             notify_manual_network_change(listeners, listener_reload.retired_tcp, host.endpoint_server.get(), snap.get());
@@ -433,7 +433,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true) -> int 
                         ? std::optional(capture_endpoint_runtime_health(masque, tun, &openvpn_servers, &system_endpoints)) : std::nullopt;
                     return build_control_api_snapshot(listeners, reload_config, workers, route_outbound_names, snapshot.get(),
                         group_health ? &*group_health : nullptr, control_operations, control, &route_mode, fields, cid, listener_reload.retired_tcp,
-                        host.reclaimed_traffic(), comp, &openvpn_servers, ep_health ? &*ep_health : nullptr, host.endpoint_server.get());
+                        host.reclaimed_traffic(), comp, &openvpn_servers, ep_health ? &*ep_health : nullptr, host.endpoint_server.get(), listener_reload.outbound_traffic);
                 },
                 [&](std::span<std::string_view const> args) { return manage(cli::ControlRole::administrator, args, true); });
         }

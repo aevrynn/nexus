@@ -91,7 +91,7 @@ namespace socks5 {
         }
         credit->complete(packet->data.size());
         route_delivery_(external_route_,{target,0,rule,predicate});
-        delivery_(true,packet->data.size(),false);
+        delivery_(true,packet->data.size(),0);
         discard_route();
         return {};
     }
@@ -113,7 +113,7 @@ namespace socks5 {
                 report.output_dropped=true;
                 continue;
             }
-            auto queued=queue_tunnel_reply(relay.alias,std::span(bytes).first(packet.size),false);
+            auto queued=queue_tunnel_reply(relay.alias,std::span(bytes).first(packet.size),0);
             if (!queued) report.output_error=queued.error();
             else if (*queued==UdpReplyStatus::queued) relay.touched=now;
             else report.output_dropped=true;
@@ -125,7 +125,7 @@ namespace socks5 {
         bool const had_pending=pending_.has_value();
         alias_turn_=!alias_turn_;
         if (!pending_ && alias_turn_ && !aliases_.empty()) poll_aliases(report);
-        auto send_reply=[&](UdpPeer const& client,std::span<std::uint8_t const> wire,std::size_t payload_size,bool from_pending,bool is_proxy) -> bool {
+        auto send_reply=[&](UdpPeer const& client,std::span<std::uint8_t const> wire,std::size_t payload_size,bool from_pending,std::size_t outbound) -> bool {
             auto credit=reserve_bytes(false,payload_size);
             if (!credit) { report.output_dropped=true; if (from_pending) pending_.reset(); return false; }
             auto const res=platform::send_raw_datagram(platform::to_socket_handle(fd_),reply_peer(client),std::as_bytes(wire));
@@ -133,7 +133,7 @@ namespace socks5 {
                 (res.error==std::errc::message_size || res.error==std::errc::network_unreachable ||
                  res.error==std::errc::host_unreachable || res.error==std::errc::connection_refused);
             if (res.status==platform::FastIoStatus::would_block) {
-                if (!from_pending) pending_=UdpDirectReply{client,{wire.begin(),wire.end()},payload_size,is_proxy};
+                if (!from_pending) pending_=UdpDirectReply{client,{wire.begin(),wire.end()},payload_size,outbound};
                 report.backpressured=true;
             } else if (droppable) {
                 report.output_dropped=true; if (from_pending) pending_.reset();
@@ -142,7 +142,7 @@ namespace socks5 {
                     ? res.error : std::make_error_code(std::errc::io_error)};
                 if (from_pending) pending_.reset();
             } else {
-                credit->complete(payload_size); delivery_(false,payload_size,is_proxy); report.delivered=true;
+                credit->complete(payload_size); delivery_(false,payload_size,outbound); report.delivered=true;
                 if (from_pending) pending_.reset();
             }
             return true;
@@ -154,7 +154,7 @@ namespace socks5 {
                 auto reply=direct_.poll_into({scratch.data,65568},&consumed);
                 if (!reply) report.output_error=reply.error();
                 else if (*reply) {
-                    if (!send_reply((*reply)->client,(*reply)->wire,(*reply)->payload_size,false,false)) {
+                    if (!send_reply((*reply)->client,(*reply)->wire,(*reply)->payload_size,false,0)) {
                         if (had_pending) changed_.set();
                         return;
                     }
@@ -169,7 +169,7 @@ namespace socks5 {
         if (!pending_ && !report.delivered && !report.output_dropped && !report.output_error &&
             !alias_turn_ && !aliases_.empty()) poll_aliases(report);
         if (pending_ && !report.backpressured) {
-            if (!send_reply(pending_->client,pending_->wire,pending_->payload_size,true,pending_->is_proxy)) {
+            if (!send_reply(pending_->client,pending_->wire,pending_->payload_size,true,pending_->outbound)) {
                 changed_.set();
                 return;
             }

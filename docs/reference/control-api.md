@@ -88,6 +88,7 @@ control socket="/run/nexus/control.sock" \
 | `GET /v1/status` | 实例、工作线程、监听器、上下行总量、组件健康与活动会话汇总 | 支持 `?stream=1` SSE（[§4](#4-健康检查状态与异步操作)） |
 | `GET /v1/operations/{id}` | 查询异步操作（如 `reload`）状态、`control_generation` 与 `restart_reasons` | 同步（[§4](#4-健康检查状态与异步操作)） |
 | `GET /v1/mode` / `PUT /v1/mode` | 读取或切换全局路由模式（`rule` / `global` / `direct`）及全局出站 | 同步（[§5](#5-模式策略组l3-端点与出站探活)） |
+| `GET /v1/traffic/outbounds` | 按实际出站标签累计上传和下载字节数 | 只读快照 |
 | `GET /v1/groups` / `GET /v1/outbounds` | 列出所有策略组及其成员状态、协议元数据、延迟与 `display_name`（等价别名） | 同步（[§5](#5-模式策略组l3-端点与出站探活)） |
 | `GET /v1/endpoints` | 列出所有顶层 L3 `endpoints` 的运行状态、类型、角色、系统 TUN 与地址摘要 | 同步（[§5](#5-模式策略组l3-端点与出站探活)） |
 | `PUT /v1/groups/{tag}` | 切换策略组选中成员，或恢复自动策略组优选（`{"auto":true}` / `{"member":"--auto"}`） | 同步（[§5](#5-模式策略组l3-端点与出站探活)） |
@@ -202,6 +203,14 @@ curl -sS -X PUT http://127.0.0.1:9090/v1/mode \
   -d '{"mode":"global","outbound":"hk-01"}'
 ```
 
+### `GET /v1/traffic/outbounds`
+
+```json
+{"instance":"example","outbounds":[{"tag":"node-a","upload_bytes":"4096","download_bytes":"8192"}]}
+```
+
+只列出有流量的出站。字节数为十进制字符串，包含当前和已关闭连接。以实际转发节点的配置标签汇总，直连使用配置中的直连标签，选择组不重复计数。缺少可靠归属的转发流量单列为 `tag: null`。热重载保留同名累计值及已移除节点的历史值。客户端计算增量时应在 `instance` 改变后重置基线。
+
 ### `GET /v1/groups` 与 `GET /v1/outbounds`
 
 两者为完全等价的路由别名，返回所有策略组、当前选中项、手动覆盖状态、每个成员的健康度、协议元数据与探活延迟，**绝不返回任何节点密钥、UUID 或密码**。
@@ -300,7 +309,7 @@ curl -sS -X PUT http://127.0.0.1:9090/v1/mode \
 对单个具名出站发起实时连通性与延迟探活。请求体为空或可选 JSON 对象 `{"url": "https://www.gstatic.com/generate_204", "timeout_ms": 5000, "mode": "http"}`（`mode` 可选 `"http"` 默认或 `"h2-ping"`）。
 
 - 服务器异步执行探活并在同一连接上等待完成后返回 **`200 OK`**（含 `outbound`、`resolved_outbound`、`state` (`"up"`/`"down"`)、`latency_ms`（数值或 `null`）、可选 `status_code`、`url`）。
-- 错误码：`400`（参数非法）、`404`（出站不存在）、`409`（探测不可用）、`429`（探测队列已满）。
+- 参数非法返回 `400`，出站不存在返回 `404`，探测不可用返回 `409`，队列已满返回 `429`。切换网络会取消旧网络上排队和执行中的探测，旧请求返回 `409 network-changed`，客户端应丢弃该轮结果。
 
 ---
 

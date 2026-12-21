@@ -20,7 +20,7 @@ export namespace shadowsocks {
     struct UdpTrafficObserver {
         void* owner=nullptr;
         void (*admitted)(void*,UdpSessionHandle,UdpPeer) noexcept=nullptr;
-        void (*delivered)(void*,UdpSessionHandle,bool,std::size_t,bool) noexcept=nullptr;
+        void (*delivered)(void*,UdpSessionHandle,bool,std::size_t,std::size_t) noexcept=nullptr;
     };
     class UdpDispatcher {
         using Clock=std::chrono::steady_clock;
@@ -47,8 +47,8 @@ export namespace shadowsocks {
         // Set by the serialized listener before starting receive tasks and
         // cleared after all sends and tunneled operations have drained.
         auto observe_traffic(UdpTrafficObserver observer) noexcept -> void { traffic_=observer; }
-        auto delivered(UdpSessionHandle session,bool upstream,std::size_t bytes,bool is_proxy=false) noexcept -> void {
-            if (traffic_.delivered) traffic_.delivered(traffic_.owner,session,upstream,bytes,is_proxy);
+        auto delivered(UdpSessionHandle session,bool upstream,std::size_t bytes,std::size_t outbound=0) noexcept -> void {
+            if (traffic_.delivered) traffic_.delivered(traffic_.owner,session,upstream,bytes,outbound);
         }
         // An optional listener policy must outlive the pending token, including
         // any asynchronous resolution and cancellation.

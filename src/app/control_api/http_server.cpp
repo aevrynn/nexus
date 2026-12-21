@@ -104,6 +104,17 @@ namespace control_api {
             return with_cors(build_http_response(200, "OK", "application/json", render_mode_json(fetch(SnapshotFields::meta))));
         if (method == "GET" && path == "/v1/endpoints")
             return with_cors(build_http_response(200, "OK", "application/json", render_endpoints_json(fetch(SnapshotFields::endpoints))));
+        if (method == "GET" && path == "/v1/traffic/outbounds") {
+            auto snap = fetch(SnapshotFields::outbound_traffic);
+            auto body = std::format("{{\"instance\":{},\"outbounds\":[", json_escape(snap.instance));
+            for (auto const& row : snap.outbound_traffic) {
+                if (body.back() != '[') body += ',';
+                body += std::format("{{\"tag\":{},\"upload_bytes\":\"{}\",\"download_bytes\":\"{}\"}}",
+                    row.tag.empty() ? "null" : json_escape(row.tag), row.upload, row.download);
+            }
+            body += "]}\n";
+            return with_cors(build_http_response(200, "OK", "application/json", body));
+        }
         if (method == "GET" && (path == "/v1/outbounds" || path == "/v1/groups"))
             return with_cors(build_http_response(200, "OK", "application/json",
                 render_outbounds_response_json(fetch(SnapshotFields::meta | SnapshotFields::groups | SnapshotFields::endpoints))));

@@ -51,7 +51,7 @@ namespace shadowsocks {
             auto result=server_.forward(entry.packet,candidate,entry.policy);
             if (result) {
                 auto const& accepted=entry.packet;
-                delivered({accepted.packet.session_id,accepted.generation,accepted.owner},true,accepted.packet.payload.size(),false);
+                delivered({accepted.packet.session_id,accepted.generation,accepted.owner},true,accepted.packet.payload.size());
                 return {};
             }
             if (auto e=std::get_if<UdpRouteError>(&result.error())) {
@@ -77,7 +77,7 @@ namespace shadowsocks {
             auto result=server_.forward_selected(entry.packet,candidate);
             if (result) {
                 auto const& accepted=entry.packet;
-                delivered({accepted.packet.session_id,accepted.generation,accepted.owner},true,accepted.packet.payload.size(),false);
+                delivered({accepted.packet.session_id,accepted.generation,accepted.owner},true,accepted.packet.payload.size());
                 return {};
             }
             if(auto error=std::get_if<UdpRouteError>(&result.error());error && *error==UdpRouteError::invalid_target)continue;

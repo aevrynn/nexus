@@ -161,9 +161,10 @@ namespace relay {
                 probe=std::move(pending_probes.front());
                 pending_probes.pop_front();
             }
+            if (probe->stop.stop_requested()) continue;
             active_probes.fetch_add(1,std::memory_order_acq_rel);
             try {
-                capy::run_async(context.get_executor(),[this] {active_probes.fetch_sub(1,std::memory_order_acq_rel);},
+                capy::run_async(context.get_executor(),probe->stop.get_token(),[this] {active_probes.fetch_sub(1,std::memory_order_acq_rel);},
                     [this,probe](std::exception_ptr) noexcept {
                         probe->result.store(1,std::memory_order_release);
                         active_probes.fetch_sub(1,std::memory_order_acq_rel);

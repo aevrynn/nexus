@@ -77,6 +77,7 @@ export namespace relay {
         std::uint16_t high = 299;
     };
     struct OutboundProbe {
+        std::stop_source stop;
         rules::RouteProgram route;
         socks5::Request target;
         std::string request;

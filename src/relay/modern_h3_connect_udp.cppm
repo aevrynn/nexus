@@ -134,7 +134,7 @@ namespace relay::naive_in_detail {
                 if (!pkt) break;
                 if (!net::encode_datagram_into(wire, framing, pa, *pkt) || !co_await child.tunnel->send(wire)) break;
                 child.touched = parent.touched = Clock::now();
-                child.count_traffic(true, pkt->size(), true);
+                child.count_traffic(true, pkt->size(), true, outbound);
             }
             child.close();
             co_return capy::results<>{};
@@ -155,7 +155,7 @@ namespace relay::naive_in_detail {
                                 child.close();
                                 co_return capy::results<>{};
                             }
-                            child.count_traffic(false, dg->payload.size(), true);
+                            child.count_traffic(false, dg->payload.size(), true, outbound);
                         }
                         (void)dec.consume();
                     } else if (step.status != net::DatagramStatus::incomplete) {

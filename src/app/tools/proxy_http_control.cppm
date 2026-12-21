@@ -251,7 +251,8 @@ export namespace cli::run_detail {
         std::optional<control_api::RuntimeComponents> const& components = std::nullopt,
         cli::OpenVpnServerRuntime const* openvpn_servers = nullptr,
         EndpointRuntimeHealth const* endpoint_health = nullptr,
-        relay::Server const* endpoint_server = nullptr) -> control_api::ControlSnapshot {
+        relay::Server const* endpoint_server = nullptr,
+        std::optional<relay::OutboundTraffic> const& traffic_by_tag = {}) -> control_api::ControlSnapshot {
         control_api::ControlSnapshot snap{};
         bool need_meta = control_api::has_field(fields, control_api::SnapshotFields::meta);
         bool need_listeners = control_api::has_field(fields, control_api::SnapshotFields::listeners);
@@ -259,6 +260,14 @@ export namespace cli::run_detail {
         bool need_groups = control_api::has_field(fields, control_api::SnapshotFields::groups);
         bool need_rules = control_api::has_field(fields, control_api::SnapshotFields::rules);
         bool need_endpoints = control_api::has_field(fields, control_api::SnapshotFields::endpoints);
+        if (traffic_by_tag && control_api::has_field(fields, control_api::SnapshotFields::outbound_traffic))
+            traffic_by_tag->snapshot([&](auto const& tag, auto up, auto down) {
+                snap.outbound_traffic.push_back({tag, up, down});
+            });
+        if (fields == control_api::SnapshotFields::outbound_traffic) {
+            snap.instance = std::string(operations.resolve_instance(control.instance()));
+            return snap;
+        }
         if (need_meta) {
             if (route_mode) {
                 snap.route_mode = std::string(route_mode->mode_name());

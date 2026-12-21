@@ -63,6 +63,7 @@ export namespace net::stream_datagrams {
                 :destination(target),payload(std::move(bytes)),received(at),deadline(at+budget),ingress(metadata) {}
         };
         struct Slot {
+            std::size_t outbound = 1;
             Tunnel tunnel; UdpAuthorization authorization; DatagramFraming framing;
             MultiplexStream<Tunnel> stream;
             std::unique_ptr<xudp::ClientIo<MultiplexStream<Tunnel>>> client;
@@ -151,6 +152,7 @@ export namespace net::stream_datagrams {
             if (!slot.tunnel) {
                 slot.active_deadline=std::min(*slot.active_deadline,Clock::now()+std::chrono::milliseconds(factory.timeout_ms));
                 state.timeout_wake.set();
+                slot.outbound=outbound+2;
                 slot.tunnel=factory(state.session,state.context);
                 if (!slot.tunnel) co_return false;
                 auto transport=slot.tunnel->packet_transport();
@@ -229,7 +231,7 @@ export namespace net::stream_datagrams {
         auto delivered=[&](auto& credit,bool ordered,UdpSelection const& selection) {
             credit.complete(frame.payload.size());
             state.session.record_datagram_route(ordered,selection);
-            state.session.count_traffic(true,frame.payload.size(),selection.outbound>=2);
+            state.session.count_traffic(true,frame.payload.size(),selection.outbound>=2,selection.outbound);
             state.session.touched=Clock::now();
         };
         if(state.ordered) {
@@ -416,7 +418,7 @@ export namespace net::stream_datagrams {
                         ProxyAddress source; source.family=reply->source->family==xudp::Family::ipv4 ? ProxyAddressFamily::ipv4 : ProxyAddressFamily::ipv6;
                         source.length=reply->source->length; source.port=reply->source->port;
                         std::copy_n(reply->source->bytes.begin(),source.length,source.bytes.begin());
-                        if (auto sr=try_send_reply_sync(state,source,reply->payload,true); sr==SyncReplyResult::failed || (sr==SyncReplyResult::need_async && !co_await send_reply(state,source,reply->payload,Clock::now()+300s,true))) { state.session.close(); break; }
+                        if (auto sr=try_send_reply_sync(state,source,reply->payload,true,slot.outbound); sr==SyncReplyResult::failed || (sr==SyncReplyResult::need_async && !co_await send_reply(state,source,reply->payload,Clock::now()+300s,true,slot.outbound))) { state.session.close(); break; }
                     }
                 } else {
                     auto peer=index<state.routed.soft_cap() ? ProxyAddress{} : peer_address(state.fixed.peer(index-state.routed.soft_cap()));
@@ -441,7 +443,7 @@ export namespace net::stream_datagrams {
                                 if (error && state.session.closed) break;
                             }
                             if (!state.session.closed && !slot.rotating && slot.authorization.accepts(source)) {
-                                if (auto sr=try_send_reply_sync(state,packet->destination,packet->payload,true); sr==SyncReplyResult::failed || (sr==SyncReplyResult::need_async && !co_await send_reply(state,packet->destination,packet->payload,Clock::now()+300s,true))) { state.session.close(); break; }
+                                if (auto sr=try_send_reply_sync(state,packet->destination,packet->payload,true,slot.outbound); sr==SyncReplyResult::failed || (sr==SyncReplyResult::need_async && !co_await send_reply(state,packet->destination,packet->payload,Clock::now()+300s,true,slot.outbound))) { state.session.close(); break; }
                             }
                             (void)decoder.consume();
                         }

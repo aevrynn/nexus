@@ -45,8 +45,37 @@ async def exercise(proc, port, socks, echo):
     def live_ids():
         return {str(row["id"]) for row in request("connections")["connections"] if row["can_close"]}
 
+    # Hold a local request until the worker actually tears it down. No timer
+    # drives the switch, and a late response must not be cached as a failure.
+    started, closed = asyncio.Event(), asyncio.Event()
+
+    async def hold(reader, writer):
+        try:
+            await reader.readuntil(b"\r\n\r\n")
+            started.set()
+            await reader.read()
+        finally:
+            writer.close()
+            closed.set()
+
+    async with await asyncio.start_server(hold, "127.0.0.1", 0) as slow, asyncio.timeout(5):
+        url = f"http://127.0.0.1:{slow.sockets[0].getsockname()[1]}/"
+        pending = asyncio.create_task(asyncio.to_thread(request, "outbounds/local/probe",
+                                                        {"url": url, "timeout_ms": 15000}, 409))
+        await started.wait()
+        assert request("network-change", {})["accepted"]
+        assert (await pending)["error"]["code"] == "network-changed"
+        await closed.wait()
+
     status = request("status")
     generation = int(status["control_generation"])
+    def check_bytes(size):
+        data = request("traffic/outbounds")
+        assert data["instance"] == status["instance"]
+        rows = data["outbounds"]
+        assert len(rows) == 1 and rows[0]["tag"] == "local", rows
+        assert int(rows[0]["upload_bytes"]) == int(rows[0]["download_bytes"]) == size, rows
+
     samples = []
     print("Tracking FD, threads and RSS KiB after each session", flush=True)
     for cycle in range(5):
@@ -60,6 +89,7 @@ async def exercise(proc, port, socks, echo):
             assert recv_exact(stream, 6) == b"before"
             ids = await until(live_ids)
             assert len(ids) == 1
+            check_bytes(30 * cycle + 6)
             for _ in range(4):
                 assert request("network-change", {})["accepted"]
                 generation += 1
@@ -82,6 +112,7 @@ async def exercise(proc, port, socks, echo):
             result = request("connections/close", {"ids": [current, current, "999999999"]})
             assert result == {"closed": 1, "expired": ["999999999"], "failed": []}, result
             await until(lambda: not live_ids())
+            check_bytes(30 * (cycle + 1))
             if cycle % 2:
                 ws.sendall(ws_frame(8, b"\x03\xe8"))
         for _ in range(8):
@@ -102,7 +133,7 @@ async def exercise(proc, port, socks, echo):
 
     base = samples[0]
     await until(lambda: all(a <= b + budget for a, b, budget in zip(resources(proc.pid), base, (2, 0, 8192))))
-    print("PASS 5 sessions, 20 network notifications, 40 abrupt reconnects")
+    print("PASS interrupted probe, 5 sessions, 21 network notifications, 40 abrupt reconnects")
 
 
 async def main():
@@ -122,10 +153,10 @@ state {{ directory "{root}/state"; cache-directory "{root}/cache"; }}
 control http-listen="127.0.0.1:{port}" bearer-token-file="{token}"
 inbounds {{ socks5 "local" {{ listen "127.0.0.1:{socks}"; authentication "none"; }}; }}
 outbounds {{
-    direct
-    url-test "auto" {{ member "direct"; probe-url "http://127.0.0.1:{port}/v1/health"; probe-interval-ms 60000; }}
+    direct "local"
+    url-test "auto" {{ member "local"; probe-url "http://127.0.0.1:{port}/v1/health"; probe-interval-ms 60000; }}
 }}
-routing {{ final "direct"; }}
+routing {{ final "local"; }}
 ''')
         proc = await start_nexus(find_nexus_bin(), cfg, port, AUTH)
         try:

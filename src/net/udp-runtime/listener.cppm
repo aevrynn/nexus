@@ -219,7 +219,7 @@ export namespace shadowsocks::detail {
                     udp_capy::const_buffer(response.wire.data(),response.wire.size()),target);
                 if (!error && size==response.wire.size()) {
                     credit->complete(response.payload_size);
-                    state_.dispatcher().delivered(response.session,false,response.payload_size,response.is_proxy);
+                    state_.dispatcher().delivered(response.session,false,response.payload_size,response.outbound);
                 }
             }
         }
@@ -241,7 +241,7 @@ export namespace shadowsocks::detail {
         }
         // The sender must verify its committed source authorization before
         // calling this sink. It is serialized on the listener executor.
-        auto queue_tunnel_reply(UdpSessionHandle const& session,UdpPeer source,std::span<std::uint8_t const> payload)
+        auto queue_tunnel_reply(UdpSessionHandle const& session,UdpPeer source,std::span<std::uint8_t const> payload,std::size_t outbound)
             -> UdpTunnelReplyResult {
             if(stopped_)return UdpTunnelReplyResult::error;
             if(send_pending_>=16)return UdpTunnelReplyResult::busy;
@@ -249,7 +249,7 @@ export namespace shadowsocks::detail {
             auto response=state_.dispatcher().tunnel_response(state_.key(),session,source,payload,Clock::now(),*seconds);
             if(!response)return UdpTunnelReplyResult::error;
             if(!*response)return UdpTunnelReplyResult::dropped;
-            (**response).is_proxy=true;
+            (**response).outbound=outbound;
             auto index=(**response).peer.ingress;
             if(index>=senders_.size())return UdpTunnelReplyResult::error;
             auto& sender=senders_[index];sender.push(std::move(**response));++send_pending_;
@@ -371,7 +371,7 @@ export namespace shadowsocks::detail {
                 platform::SocketPeer dst{response.peer.family, response.peer.address, response.peer.port, 0};
                 auto res = platform::try_sendto_nonblock(platform::to_socket_handle(sockets_[index]->native_handle()), dst, std::as_bytes(std::span(response.wire)));
                 if (res.status == platform::FastIoStatus::ok) {
-                    if (res.bytes == response.wire.size()) { credit->submit(); credit->complete(response.payload_size); state_.dispatcher().delivered(response.session, false, response.payload_size, response.is_proxy); }
+                    if (res.bytes == response.wire.size()) { credit->submit(); credit->complete(response.payload_size); state_.dispatcher().delivered(response.session, false, response.payload_size, response.outbound); }
                     return !stopped_;
                 }
                 if (res.status == platform::FastIoStatus::error) return !stopped_;

@@ -64,6 +64,7 @@ export namespace cli::run_detail {
         bool identities_initialized = false;
         std::shared_ptr<relay::TcpAdmission> tcp_admission;
         relay::PrincipalRegistry principals;
+        std::optional<relay::OutboundTraffic> outbound_traffic;
         std::uint64_t listener_generation = 1;
         std::vector<std::unique_ptr<RetiredTcpGeneration>> retired_tcp;
         std::chrono::milliseconds listener_grace{};
@@ -207,6 +208,7 @@ export namespace cli::run_detail {
             }
             auto const pipes = config->tcp_splice_pipes.value_or(default_tcp_splice_pipes());
             if (pipes && !platform::ignore_sigpipe()) return std::unexpected("cannot configure TCP splice");
+            auto counters = outbound_traffic ? outbound_traffic->bind(cli::outbound_names(*config)) : nullptr;
             bool const need_traffic = traffic_stats || config->defaults.find_process ||
                 std::ranges::any_of(config->selectors, [](auto const& g) { return g.interrupt_exist_connections; });
             for (auto const& entry : config->inbounds) {
@@ -236,7 +238,7 @@ export namespace cli::run_detail {
                 if (pipes && !(*server)->set_tcp_splice_pipes(pipes))
                     return std::unexpected("cannot configure TCP splice");
                 auto packet_slots = has_udp && entry.shadowsocks ? 64u * udp_shards : 0u;
-                if (need_traffic && !(*server)->enable_traffic_stats(packet_slots))
+                if (need_traffic && !(*server)->enable_traffic_stats(packet_slots, counters))
                     return std::unexpected("cannot enable traffic statistics");
                 if (auto bound = (*server)->bind_shared_dns(*candidate.dns, index, index * workers); !bound)
                     return std::unexpected("DNS shared setup: " + bound.error().message());
