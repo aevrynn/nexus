@@ -286,8 +286,8 @@ open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendabl
         let settings = TunnelSettingsBuilder.build(from: profile)
         try await setTunnelNetworkSettings(settings)
 
-        let token = KeychainTokenStore(accessGroup: launch.appGroupIdentifier).loadToken()
-        let client = HttpControlClient(port: launch.httpControlPort, bearerToken: token)
+        let bearerToken = KeychainTokenStore(accessGroup: launch.appGroupIdentifier).loadToken()
+        let client = HttpControlClient(port: launch.httpControlPort, bearerToken: bearerToken)
         sessionState.activeControlClient = client
 
         if let utun = packetFlow.value(forKeyPath: "socket.fileDescriptor") as? Int32, utun >= 0 {
@@ -301,10 +301,10 @@ open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendabl
         }
 
         let pumpState = packetPumpState
-        let token = pumpState.start(flow: packetFlow)
+        let pumpGeneration = pumpState.start(flow: packetFlow)
         do {
             try await embedded.enableTunBridge(mtu: UInt16(profile.mtu)) { packet in
-                pumpState.writeOutbound(packet, token: token)
+                pumpState.writeOutbound(packet, token: pumpGeneration)
             }
             try await embedded.start(launchConfig: launch)
         } catch {
@@ -314,7 +314,7 @@ open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendabl
             throw error
         }
 
-        pumpState.scheduleReadLoop(embedded: embedded, token: token)
+        pumpState.scheduleReadLoop(embedded: embedded, token: pumpGeneration)
 
         let counter = generationCounter
         sessionState.watchTask = Task { [weak self, pathWatcher, client, embedded, counter] in

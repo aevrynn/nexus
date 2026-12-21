@@ -20,6 +20,9 @@ env:
 
 jobs:
   audit:
+    permissions:
+      actions: read
+      contents: read
     name: Repo Audits (Lock, Lines, Style, Packaging)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -38,10 +41,18 @@ jobs:
       - name: Select affected jobs
         id: changes
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           python3 tests/ci_changes_test.py
-          python3 scripts/ci_changes.py | tee -a "$GITHUB_OUTPUT"
+          # A newer push can cancel the preceding run before it has tested its changes.
+          base="$PR_BASE"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            base="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci-cross-platform.yml \
+              --branch "$GITHUB_REF_NAME" --event push --status success --limit 1 \
+              --json headSha --jq '.[0].headSha // empty')" || base=""
+          fi
+          BASE_SHA="$base" python3 scripts/ci_changes.py | tee -a "$GITHUB_OUTPUT"
       - name: Install ripgrep & PyYAML
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep python3-yaml && rg --version
       - name: Line limits, shell/YAML syntax & hygiene audit
