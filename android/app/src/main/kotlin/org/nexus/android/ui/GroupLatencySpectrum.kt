@@ -16,7 +16,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.nexus.android.bridge.ipc.OutboundGroupSnapshot
 import org.nexus.android.bridge.ipc.OutboundMemberSnapshot
-import org.nexus.android.bridge.ipc.OutboundProbeResult
 import org.nexus.android.ui.theme.NexusExtendedColors
 import org.nexus.android.ui.theme.NexusTheme
 
@@ -264,21 +263,6 @@ private fun DrawScope.drawSpectrumSlice(
         drawRect(color = color, topLeft = Offset(cursorX, 0f), size = Size(w, size.height))
     }
     return cursorX + w + if (appendGap) gapPx else 0f
-}
-
-internal suspend fun probeMembersSequentially(
-    members: List<OutboundMemberSnapshot>,
-    onProbeOutbound: suspend (String) -> OutboundProbeResult,
-): Map<String, Pair<String, Long>> {
-    val out = HashMap<String, Pair<String, Long>>()
-    for (m in members) {
-        val r = onProbeOutbound(m.name)
-        if (r.ok) {
-            val bad = isLatencyFailed(r.latencyMs, r.state)
-            out[m.name] = r.state to if (bad) 0L else r.latencyMs
-        }
-    }
-    return out
 }
 
 internal fun applyMemberProbeMap(

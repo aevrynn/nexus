@@ -52,7 +52,12 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.DisposableEffect
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import org.nexus.android.bridge.vpn.VpnNetworkGeneration
 import kotlinx.coroutines.sync.withLock
 import org.nexus.android.R
 import org.nexus.android.bridge.ipc.OutboundGroupSnapshot
@@ -93,8 +98,9 @@ fun GroupsScreen(
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var sortMode by rememberSaveable { mutableStateOf(GROUPS_SORT_DEFAULT) }
     var hideTimeout by rememberSaveable { mutableStateOf(false) }
-    var probingGroup by remember(running) { mutableStateOf<String?>(null) }
-    var probingMembers by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val network by VpnNetworkGeneration.current.collectAsState()
+    val probe = remember(running, network, selectedTag) { GroupProbeTask() }
+    DisposableEffect(probe) { onDispose { probe.cancel() } }
     var feedback by remember { mutableStateOf("") }
 
     fun emitFeedback(msg: String) {
@@ -115,7 +121,7 @@ fun GroupsScreen(
         }
     }
 
-    LaunchedEffect(running) { reload() }
+    LaunchedEffect(running, network) { reload() }
 
     val activeGroup = groups.firstOrNull { it.tag == selectedTag }
     val matchingWorkspaceGroup = remember(activeGroup, workspaceState?.document?.groups) {
@@ -126,7 +132,6 @@ fun GroupsScreen(
         visibleMembers(activeGroup?.members.orEmpty(), searchQuery, sortMode, hideTimeout)
     }
     val probeVisible = activeGroup?.mode?.let { it.equals("selector", true) || it.equals("select", true) } == true
-    val isProbing = probingGroup != null && probingGroup == selectedTag
     LaunchedEffect(selectedTag, searchQuery, sortMode, hideTimeout) {
         memberGridState.scrollToItem(0)
     }
@@ -224,7 +229,7 @@ fun GroupsScreen(
                 }
 
                 if (activeGroup != null) {
-                    GroupSummaryStrip(group = activeGroup, isProbing = isProbing)
+                    GroupSummaryStrip(group = activeGroup, isProbing = probe.running)
                 }
 
                 Row(
@@ -267,31 +272,31 @@ fun GroupsScreen(
                     sortMode = sortMode,
                     hideTimeout = hideTimeout,
                     showResetAuto = activeGroup?.manualOverride == true,
-                    isProbing = isProbing,
-                    probeCount = if (probeVisible) filteredMembers.size else null,
-                    probeEnabled = probingGroup == null && filteredMembers.isNotEmpty(),
+                    isProbing = probe.running,
+                    progress = probe.progress,
+                    probeCount = if (probeVisible) minOf(24, filteredMembers.size) else null,
+                    probeEnabled = filteredMembers.isNotEmpty(),
                     onProbeGroup = if (activeGroup != null && (!probeVisible || onProbeOutbound != null)) {
                         {
-                            if (probingGroup == null && filteredMembers.isNotEmpty()) scope.launch {
-                                probingGroup = activeGroup.tag
-                                try {
-                                    val lbl = formatCanonicalGroupLabel(activeGroup.tag, activeGroup.displayName)
-                                    if (probeVisible && onProbeOutbound != null) {
-                                        emitFeedback("测速中 (${filteredMembers.size})…")
-                                        val probed = probeMembersSequentially(filteredMembers, onProbeOutbound)
-                                        if (probed.isNotEmpty()) {
-                                            groups = applyMemberProbeMap(groups, activeGroup.tag, probed)
-                                            emitFeedback("$lbl 测速完成 (${probed.size}/${filteredMembers.size})")
-                                        } else emitFeedback("测速失败")
-                                    } else {
-                                        emitFeedback("整组测速中…")
-                                        if (onProbeGroup(activeGroup.tag)) {
-                                            reload()
-                                            if (!loadFailed) emitFeedback("$lbl 测速完成")
-                                        } else emitFeedback("未能确认测速结果")
-                                    }
-                                } finally {
-                                    probingGroup = null
+                            if (probe.running) {
+                                probe.cancel()
+                                emitFeedback("已取消测速")
+                            } else if (filteredMembers.isNotEmpty()) probe.start(scope) {
+                                val lbl = formatCanonicalGroupLabel(activeGroup.tag, activeGroup.displayName)
+                                if (probeVisible && onProbeOutbound != null) {
+                                    val targets = filteredMembers.take(24).map { it.name }
+                                    val probed = measure(targets, onProbeOutbound)
+                                    if (probed.isNotEmpty()) {
+                                        groups = applyMemberProbeMap(groups, activeGroup.tag, probed)
+                                        emitFeedback("$lbl 测速完成 (${probed.size}/${targets.size})")
+                                    } else emitFeedback("测速失败")
+                                } else {
+                                    val ok = onProbeGroup(activeGroup.tag)
+                                    currentCoroutineContext().ensureActive()
+                                    if (ok) {
+                                        reload()
+                                        if (!loadFailed) emitFeedback("$lbl 测速完成")
+                                    } else emitFeedback("未能确认测速结果")
                                 }
                             }
                         }
@@ -354,7 +359,7 @@ fun GroupsScreen(
                             key = { "${activeGroup?.tag.orEmpty()}:${it.name}" },
                             contentType = { "member_card" },
                         ) { member ->
-                            val probingThis = member.name in probingMembers
+                            val probingThis = probe.member == member.name
                             GroupMemberCard(
                                 member = member,
                                 isProbing = probingThis,
@@ -367,28 +372,18 @@ fun GroupsScreen(
                                         reload()
                                     }
                                 },
-                                onProbe = if (onProbeOutbound != null) {
+                                onProbe = if (onProbeOutbound != null && !probe.running) {
                                     {
-                                        if (member.name !in probingMembers) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            scope.launch {
-                                                probingMembers = probingMembers + member.name
-                                                try {
-                                                    val res = onProbeOutbound(member.name)
-                                                    if (res.ok) {
-                                                        val fail = isLatencyFailed(res.latencyMs, res.state)
-                                                        val nextMs = if (fail) 0L else res.latencyMs
-                                                        groups = applyMemberProbeMap(groups, activeGroup?.tag.orEmpty(), mapOf(member.name to (res.state to nextMs)))
-                                                        val stateLabel = when (res.state.trim().lowercase()) {
-                                                            "healthy", "ok", "up" -> "可用"
-                                                            "timeout" -> "超时"
-                                                            else -> "不可用"
-                                                        }
-                                                        emitFeedback(if (nextMs > 0L) "${member.label} $nextMs ms" else "${member.label} $stateLabel")
-                                                    } else emitFeedback("${member.label} 测速失败")
-                                                } finally {
-                                                    probingMembers = probingMembers - member.name
-                                                }
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        probe.start(scope) {
+                                            val result = measure(listOf(member.name), onProbeOutbound)
+                                            val value = result[member.name]
+                                            if (value == null) emitFeedback("${member.label} 测速失败")
+                                            else {
+                                                groups = applyMemberProbeMap(groups, activeGroup?.tag.orEmpty(), result)
+                                                val label = if (value.second > 0L) "${value.second} ms"
+                                                    else if (isLatencyFailed(value.second, value.first)) "不可用" else "可用"
+                                                emitFeedback("${member.label} $label")
                                             }
                                         }
                                     }

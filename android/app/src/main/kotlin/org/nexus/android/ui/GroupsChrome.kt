@@ -121,6 +121,7 @@ internal fun GroupFilterToolbar(
     showResetAuto: Boolean,
     isProbing: Boolean = false,
     probeCount: Int? = null,
+    progress: String = "",
     probeEnabled: Boolean = true,
     onProbeGroup: (() -> Unit)? = null,
     onSortChange: (String) -> Unit,
@@ -219,12 +220,10 @@ internal fun GroupFilterToolbar(
         if (onProbeGroup != null) {
             Surface(
                 onClick = {
-                    if (!isProbing) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onProbeGroup()
-                    }
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onProbeGroup()
                 },
-                enabled = !isProbing && probeEnabled,
+                enabled = isProbing || probeEnabled,
                 modifier = Modifier.minimumInteractiveComponentSize().heightIn(min = 44.dp),
                 shape = RoundedCornerShape(9.dp),
                 color = if (probeEnabled || isProbing) MaterialTheme.colorScheme.primaryContainer
@@ -251,7 +250,7 @@ internal fun GroupFilterToolbar(
                     }
                     Text(
                         text = when {
-                            isProbing -> nxT("测速中", "Testing")
+                            isProbing -> nxT("取消", "Cancel") + if (progress.isEmpty()) "" else " $progress"
                             probeCount != null -> nxT("测速 ($probeCount)", "Test ($probeCount)")
                             else -> nxT("整组测速", "Test group")
                         },

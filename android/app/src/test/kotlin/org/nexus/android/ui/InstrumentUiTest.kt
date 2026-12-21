@@ -1,5 +1,8 @@
 package org.nexus.android.ui
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
+import org.nexus.android.bridge.ipc.OutboundProbeResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -14,6 +17,31 @@ import org.nexus.android.bridge.workspace.AndroidThemePreset
 import org.nexus.android.ui.theme.resolveEffectiveDarkTheme
 
 class InstrumentUiTest {
+    @Test fun cancelProbeStopsQueueAndAllowsImmediateRestart() = runBlocking {
+        val task = GroupProbeTask()
+        val seen = mutableListOf<String>()
+        val started = CompletableDeferred<Unit>()
+        val restarted = CompletableDeferred<Unit>()
+        task.start(this) {
+            measure(listOf("a", "b")) {
+                seen += it
+                started.complete(Unit)
+                CompletableDeferred<OutboundProbeResult>().await()
+            }
+        }
+        started.await()
+        assertEquals("1/2", task.progress)
+        task.cancel()
+        assertFalse(task.running)
+        task.start(this) {
+            measure(listOf("c")) { seen += it; OutboundProbeResult(true) }
+            restarted.complete(Unit)
+        }
+        restarted.await()
+        assertEquals(listOf("a", "c"), seen)
+        assertFalse(task.running)
+    }
+
 
     @Test
     fun themePresetPersistence() {

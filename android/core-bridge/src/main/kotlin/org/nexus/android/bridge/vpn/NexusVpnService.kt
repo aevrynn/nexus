@@ -86,7 +86,6 @@ class NexusVpnService : VpnService() {
     private var networkMonitor: DefaultNetworkMonitor? = null
     private var screenMonitor: ScreenStateMonitor? = null
     private var serviceScope: CoroutineScope? = null
-    private val networkGeneration = AtomicLong(0L)
     @Volatile private var lastRunMode: AndroidRunMode = AndroidRunMode.VPN
     @Volatile private var activeProfileLabel: String = ""
 
@@ -321,7 +320,7 @@ class NexusVpnService : VpnService() {
 
                 val monitor = DefaultNetworkMonitor(this, scope) { network, _ ->
                     ignoreFailure { setUnderlyingNetworks(if (network != null) arrayOf(network) else emptyArray()) }
-                    val gen = networkGeneration.incrementAndGet()
+                    val gen = VpnNetworkGeneration.advance()
                     scope.launch { ignoreFailure { controlClient.notifyNetworkChange(gen) } }
                 }.also { it.start() }
                 networkMonitor = monitor
@@ -351,7 +350,7 @@ class NexusVpnService : VpnService() {
             val screen = ScreenStateMonitor(this) { interactive, idle ->
                 val wokeFromDoze = _dozeMode.value && !idle
                 _dozeMode.value = idle
-                if (wokeFromDoze) scope.launch { ignoreFailure { controlClient.notifyNetworkChange(networkGeneration.incrementAndGet()) } }
+                if (wokeFromDoze) scope.launch { ignoreFailure { controlClient.notifyNetworkChange(VpnNetworkGeneration.advance()) } }
                 val paused = ScreenStateMonitor.shouldPausePolling(
                     interactive = interactive,
                     deviceIdle = idle,
