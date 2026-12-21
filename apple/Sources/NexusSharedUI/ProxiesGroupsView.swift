@@ -25,7 +25,7 @@ public struct ProxiesGroupsView: View {
     public let shouldAutoFocusSearch: Bool
     public let onConsumeSearchFocus: () -> Void
     public let onSelectMember: (String, String) -> Void
-    public let onProbeGroup: (String) -> Void
+    public let onProbeGroup: (String, [String]?) -> Void
     public let onProbeOutbound: (String) -> Void
     public let onResetGroupAuto: (String) -> Void
     public let onRefresh: () -> Void
@@ -64,7 +64,7 @@ public struct ProxiesGroupsView: View {
         shouldAutoFocusSearch: Bool = false,
         onConsumeSearchFocus: @escaping () -> Void = {},
         onSelectMember: @escaping (String, String) -> Void,
-        onProbeGroup: @escaping (String) -> Void,
+        onProbeGroup: @escaping (String, [String]?) -> Void,
         onProbeOutbound: @escaping (String) -> Void,
         onResetGroupAuto: @escaping (String) -> Void,
         onRefresh: @escaping () -> Void,
@@ -115,11 +115,10 @@ public struct ProxiesGroupsView: View {
     private func preparedMembers(for group: OutboundGroupSnapshot) -> [OutboundMemberSnapshot] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         var list = q.isEmpty ? group.members : group.members.filter {
-            let memberTitle = NexusDisplayCopy.outboundTargetDisplayTitle($0.displayTitle, fallbackTag: $0.name)
-            return memberTitle.lowercased().contains(q)
-                || $0.displayTitle.lowercased().contains(q)
-                || $0.name.lowercased().contains(q)
+            let title = $0.displayTitle
+            return title.lowercased().contains(q) || $0.name.lowercased().contains(q)
                 || $0.state.lowercased().contains(q)
+                || NexusDisplayCopy.outboundTargetDisplayTitle(title, fallbackTag: $0.name).lowercased().contains(q)
         }
         if sortByLatency {
             list.sort { lhs, rhs in
@@ -233,14 +232,14 @@ public struct ProxiesGroupsView: View {
             }
             if let group = currentActive {
                 let groupSummary = GroupLatencySummary.compute(members: group.members)
-                activeGroupToolbar(group, summary: groupSummary)
                 let members = preparedMembers(for: group)
+                activeGroupToolbar(group, summary: groupSummary, visible: members)
                 if members.isEmpty {
                     if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         ContentUnavailableView {
                             Label("未找到“\(searchText)”", systemImage: "magnifyingglass")
                         } actions: {
-                            Button("重置") { searchText = "" }
+                            Button("清除筛选") { searchText = "" }
                                 .buttonStyle(.bordered)
                         }
                     } else {
@@ -398,17 +397,17 @@ public struct ProxiesGroupsView: View {
         .scrollIndicators(.hidden)
     }
 
-    private func activeGroupToolbar(_ group: OutboundGroupSnapshot, summary: GroupLatencySummary) -> some View {
+    private func activeGroupToolbar(_ group: OutboundGroupSnapshot, summary: GroupLatencySummary, visible: [OutboundMemberSnapshot]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) {
                     groupTitleBlock(group, summary: summary)
                     Spacer(minLength: 8)
-                    groupActionButtons(group)
+                    groupActionButtons(group, visible: visible)
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     groupTitleBlock(group, summary: summary)
-                    HStack(spacing: 8) { groupActionButtons(group) }
+                    HStack(spacing: 8) { groupActionButtons(group, visible: visible) }
                 }
             }
             LatencySpectrumBar(summary: summary, barHeight: 3)
@@ -451,7 +450,8 @@ public struct ProxiesGroupsView: View {
     }
 
     @ViewBuilder
-    private func groupActionButtons(_ group: OutboundGroupSnapshot) -> some View {
+    private func groupActionButtons(_ group: OutboundGroupSnapshot, visible: [OutboundMemberSnapshot]) -> some View {
+        let targets = group.probeTargets(visible: visible)
         if group.manualOverride {
             Button("自动") { onResetGroupAuto(group.tag) }
                 .buttonStyle(.bordered)
@@ -460,10 +460,11 @@ public struct ProxiesGroupsView: View {
                 #endif
         }
         Button {
-            onProbeGroup(group.tag)
+            onProbeGroup(group.tag, targets)
         } label: {
-            Label("测速", systemImage: "bolt.horizontal")
+            Label(targets.map { "测速 (\($0.count))" } ?? "整组测速", systemImage: "bolt.horizontal")
         }
+        .disabled(groups.isEmpty || visible.isEmpty || targets?.contains(where: probingOutbounds.contains) == true)
         .buttonStyle(NexusProminentButtonStyle())
         #if os(iOS)
         .frame(minHeight: 44)

@@ -167,7 +167,7 @@ struct DashboardView: View {
                 shouldAutoFocusSearch: model.pendingSearchFocusSection == .outbounds,
                 onConsumeSearchFocus: { model.consumeSearchFocus(for: .outbounds) },
                 onSelectMember: { g, m in Task { await model.selectMember(group: g, member: m) } },
-                onProbeGroup: { g in Task { await model.probeGroup(group: g) } },
+                onProbeGroup: { g, targets in Task { await model.probeGroup(group: g, targets: targets) } },
                 onProbeOutbound: { tag in Task { await model.probeOutbound(tag: tag) } },
                 onResetGroupAuto: { g in Task { await model.resetGroupAuto(group: g) } },
                 onRefresh: { Task { await model.refreshGroupsAndMetrics() } },

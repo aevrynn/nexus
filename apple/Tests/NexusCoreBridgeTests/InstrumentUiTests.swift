@@ -5,6 +5,16 @@ import XCTest
 final class InstrumentUiTests: XCTestCase {
     private static func assertSendable<T: Sendable>(_: T.Type) {}
 
+    func testSelectorProbeScopePreservesFilteredOrderAndLimit() {
+        let members = (0..<30).map { OutboundMemberSnapshot(name: "node-\($0)", state: "up", latencyMs: 36) }
+        let manual = OutboundGroupSnapshot(tag: "g", mode: "select", active: "", members: members)
+        XCTAssertEqual(manual.probeTargets(visible: []), [])
+        XCTAssertEqual(manual.probeTargets(visible: [members[29], members[1]]), ["node-29", "node-1"])
+        XCTAssertEqual(manual.probeTargets(visible: members)?.count, 24)
+        let auto = OutboundGroupSnapshot(tag: "g", mode: "url-test", active: "", members: members)
+        XCTAssertNil(auto.probeTargets(visible: members))
+    }
+
     func testInstrumentTypesAreSendable() {
         Self.assertSendable(NexusThemePreset.self)
         Self.assertSendable(NexusThemeRGB.self)

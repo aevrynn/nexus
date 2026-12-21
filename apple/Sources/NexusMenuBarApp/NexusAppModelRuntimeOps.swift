@@ -261,34 +261,29 @@ extension NexusAppModel {
         }
     }
 
-    func probeGroupWithSelectorFallback(group: String) async {
-        let target = effectiveGroups.first(where: { $0.tag == group })
-        let title = target.map { NexusDisplayCopy.groupDisplayTitle($0) }
-            ?? NexusDisplayCopy.groupDisplayTitle(tag: group, displayName: workspace.targetDisplayName(for: group))
-        let normalizedMode = target?.mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-
-        if normalizedMode == "selector" || normalizedMode == "select" {
-            let members = Array((target?.members ?? []).prefix(24))
-            guard !members.isEmpty else {
-                lastProbeBanner = "测速失败 · \(title)"
-                return
-            }
+    func probeGroup(group: String, targets: [String]? = nil) async {
+        guard isRunning, let target = effectiveGroups.first(where: { $0.tag == group }) else { return }
+        let client = httpControl
+        let title = NexusDisplayCopy.groupDisplayTitle(target)
+        if let defaults = target.probeTargets(visible: target.members) {
+            let allowed = Set(target.members.map(\.name))
+            let names = (targets ?? defaults).filter { allowed.contains($0) }
+            guard !names.isEmpty else { return }
             var succeeded = 0
-            for member in members {
-                if Task.isCancelled { break }
-                probingOutbounds.insert(member.name)
-                if (try? await httpControl.probeOutbound(tag: member.name)) != nil {
-                    succeeded += 1
-                }
-                probingOutbounds.remove(member.name)
+            for name in names {
+                guard !Task.isCancelled, client === httpControl, isRunning else { return }
+                guard probingOutbounds.insert(name).inserted else { continue }
+                defer { probingOutbounds.remove(name) }
+                if (try? await client.probeOutbound(tag: name)) != nil { succeeded += 1 }
             }
+            guard !Task.isCancelled, client === httpControl, isRunning else { return }
             actionErrorMessage = nil
-            lastProbeBanner = succeeded > 0 ? "已测速 · \(title)（\(succeeded)/\(members.count)）" : "测速失败 · \(title)"
+            lastProbeBanner = succeeded > 0 ? "已测速 · \(title)（\(succeeded)/\(names.count)）" : "测速失败 · \(title)"
             await refreshGroupsAndMetrics()
             return
         }
 
-        let client = httpControl
+        guard targets == nil else { return }
         let succeeded = (try? await client.probeGroup(tag: group)) != nil
         guard !Task.isCancelled, client === httpControl, isRunning else { return }
         if succeeded { actionErrorMessage = nil }

@@ -175,9 +175,19 @@ public struct OutboundGroupSnapshot: Sendable, Equatable, Codable, Identifiable 
         case members
     }
 
+    public var isSelector: Bool {
+        let m = mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return m == "selector" || m == "select"
+    }
+
     public var supportsManualSelection: Bool {
-        let m = mode.lowercased()
-        return m == "selector" || m == "select" || m == "url-test"
+        isSelector || mode.lowercased() == "url-test"
+    }
+
+    // nil requests a kernel-managed round. An empty selection must never expand to all nodes.
+    public func probeTargets(visible: [OutboundMemberSnapshot]) -> [String]? {
+        guard isSelector else { return nil }
+        return visible.prefix(24).map(\.name)
     }
 
     public init(

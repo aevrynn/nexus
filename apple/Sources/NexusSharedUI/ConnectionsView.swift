@@ -49,6 +49,7 @@ public struct ConnectionsView: View {
         case downloadDesc = "下载最多"
         case uploadDesc = "上传最多"
         case durationDesc = "时长最长"
+        case newest = "最新"
         case targetAsc = "目标名称"
         var id: String { rawValue }
     }
@@ -81,7 +82,7 @@ public struct ConnectionsView: View {
 
     private func computeFilteredConnections() -> [ActiveConnectionSnapshot] {
         let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let filtered = connections.filter { conn in
+        var filtered = connections.filter { conn in
             switch pathFilter {
             case .all: break
             case .direct:
@@ -90,21 +91,16 @@ public struct ConnectionsView: View {
                 if conn.path.lowercased() == "direct" || conn.outbound.lowercased() == "direct" { return false }
             }
             guard !q.isEmpty else { return true }
-            let normOut = NexusDisplayCopy.outboundTargetDisplayTitle(conn.outboundDisplayTitle, fallbackTag: conn.outbound).lowercased()
-            return conn.id.contains(q)
-                || conn.source.lowercased().contains(q)
-                || conn.protocolName.lowercased().contains(q)
-                || conn.path.lowercased().contains(q)
-                || conn.outbound.lowercased().contains(q)
-                || conn.outboundDisplayTitle.lowercased().contains(q)
-                || normOut.contains(q)
-                || conn.inbound.lowercased().contains(q)
-                || conn.target.lowercased().contains(q)
-                || conn.routeRule.lowercased().contains(q)
-                || conn.processPath.lowercased().contains(q)
-                || String(conn.destinationPort).contains(q)
+            if conn.target.lowercased().contains(q) || conn.processPath.lowercased().contains(q)
+                || conn.outbound.lowercased().contains(q) || conn.id.contains(q)
+                || conn.source.lowercased().contains(q) || conn.protocolName.lowercased().contains(q)
+                || conn.path.lowercased().contains(q) || conn.inbound.lowercased().contains(q)
+                || conn.routeRule.lowercased().contains(q) || String(conn.destinationPort).contains(q) { return true }
+            let title = conn.outboundDisplayTitle
+            return title.lowercased().contains(q)
+                || NexusDisplayCopy.outboundTargetDisplayTitle(title, fallbackTag: conn.outbound).lowercased().contains(q)
         }
-        return filtered.sorted { lhs, rhs in
+        filtered.sort { lhs, rhs in
             switch sortKind {
             case .downloadDesc:
                 return lhs.downloadBytes != rhs.downloadBytes ? lhs.downloadBytes > rhs.downloadBytes : lhs.id < rhs.id
@@ -112,6 +108,8 @@ public struct ConnectionsView: View {
                 return lhs.uploadBytes != rhs.uploadBytes ? lhs.uploadBytes > rhs.uploadBytes : lhs.id < rhs.id
             case .durationDesc:
                 return lhs.durationMs != rhs.durationMs ? lhs.durationMs > rhs.durationMs : lhs.id < rhs.id
+            case .newest:
+                return lhs.durationMs != rhs.durationMs ? lhs.durationMs < rhs.durationMs : lhs.id < rhs.id
             case .targetAsc:
                 if lhs.target != rhs.target {
                     return lhs.target.localizedCaseInsensitiveCompare(rhs.target) == .orderedAscending
@@ -119,6 +117,7 @@ public struct ConnectionsView: View {
                 return lhs.id < rhs.id
             }
         }
+        return filtered
     }
 
     private var detailPresentedBinding: Binding<Bool> {
@@ -335,6 +334,7 @@ public struct ConnectionsView: View {
         case .downloadDesc: label(kind.rawValue, "Download")
         case .uploadDesc: label(kind.rawValue, "Upload")
         case .durationDesc: label(kind.rawValue, "Duration")
+        case .newest: label(kind.rawValue, "Newest")
         case .targetAsc: label(kind.rawValue, "Target")
         }
     }

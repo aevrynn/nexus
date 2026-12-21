@@ -359,10 +359,6 @@ extension NexusAppModel {
         await refreshGroupsAndMetrics()
     }
 
-    func probeGroup(group: String) async {
-        await probeGroupWithSelectorFallback(group: group)
-    }
-
     func probeOutbound(tag: String) async {
         let title = workspace.targetDisplayName(for: tag)
         guard probingOutbounds.insert(tag).inserted else { return }
