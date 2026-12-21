@@ -98,6 +98,7 @@ control socket="/run/nexus/control.sock" \
 | `POST /v1/reload` | 触发既有主配置热重载；入队及需重启边界均返回 `202 Accepted`（含 `restart_required` / `restart_reasons`） | `200`/`202`/`409`（[§7](#7-热重载诊断缓存与网络事件)） |
 | `GET /v1/diagnostics` / `GET /v1/events` | 控制面鉴权/超时诊断统计与操作/选择变更审计事件游标拉取 | 同步（[§7](#7-热重载诊断缓存与网络事件)） |
 | `POST /v1/cache/fakeip/flush` / `POST /v1/state/clear-cache` / `POST /v1/network-change` | 清空 FakeIP 映射、清理持久/内存缓存与通知宿主网络切换 | 同步（[§7](#7-热重载诊断缓存与网络事件)） |
+| `POST /v1/connections/close` | 按确认时的连接 ID 批量断开 | [请求格式与部分失败处理](control-api-streams.md#post-v1connectionsclose) |
 | `GET`/`DELETE /v1/connections[/{id}]` | 活动连接快照、单条详情与关闭控制 | 支持 `?stream=1` SSE（[扩展参考 §1](control-api-streams.md#1-活动连接与连接流-v1connections)） |
 | `GET /v1/logs` / `POST /v1/log-level` | 常驻环形日志查询、实时日志流与动态日志级别调整 | 支持 `?stream=1` SSE（[扩展参考 §2](control-api-streams.md#2-环形日志流与动态日志级别-v1logsv1log-level)） |
 | `GET /v1/ws` | 多路复用 RFC 6455 WebSocket（`logs` / `connections` / `metrics`） | 双向长连接（[扩展参考 §3](control-api-streams.md#3-多路复用-websocket-get-v1ws)） |
@@ -131,7 +132,7 @@ control socket="/run/nexus/control.sock" \
 
 ### `GET /v1/status`
 
-返回运行期全局聚合快照。注意 `control_generation`、`upload_bytes_total`、`download_bytes_total` 为 **十进制字符串**（避免 JavaScript 53 位整型精度丢失）。
+返回全局运行快照。版本号、重载 ID 和累计字节数使用十进制字符串。同一 `instance` 内，当 `groups_version` 改变时刷新策略组。`reload_id` 和 `reload_state` 反映最近一次重载。重新连接或实例改变时重新获取完整快照。
 
 ```json
 {
@@ -140,6 +141,9 @@ control socket="/run/nexus/control.sock" \
   "workers": 4,
   "listeners": 2,
   "control_generation": "7",
+  "groups_version": "12",
+  "reload_id": "3",
+  "reload_state": "succeeded",
   "active_sessions": 14,
   "upload_bytes_total": "1048576",
   "download_bytes_total": "18874368",
@@ -162,7 +166,7 @@ control socket="/run/nexus/control.sock" \
 
 ### `GET /v1/operations/{id}`
 
-查询由 `POST /v1/reload` 等异步控制操作返回的操作记录（最近保留 64 条）。
+用重载或策略组测速返回的 `operation_id` 查询对应操作。两类操作各保留最近 64 条记录。超时后可继续查询同一 ID，避免重复提交。实例切换后丢弃旧 ID。
 
 ```json
 {
@@ -175,7 +179,7 @@ control socket="/run/nexus/control.sock" \
 }
 ```
 
-- `state` 取值：`pending`、`succeeded`、`failed`；失败时附带 `"reason": "..."`（触及需重启边界时报告 `"state": "failed"`、`"reason": "reload-failed"`、`"restart_required": true` 与 `"restart_reasons": [...]`）。
+- `state` 取值：`pending`、`succeeded`、`failed`；重载失败时附带 `"reason": "..."`（触及需重启边界时报告 `"state": "failed"`、`"reason": "reload-failed"`、`"restart_required": true` 与 `"restart_reasons": [...]`）。
 - 错误码：`400 invalid-id`、`404 unknown-operation`。
 
 ---
@@ -285,7 +289,10 @@ curl -sS -X PUT http://127.0.0.1:9090/v1/mode \
 
 异步触发指定自动策略组（`url-test` / `fallback` / `load-balance`）的全成员健康探活。
 
-- **响应（`202 Accepted`）**：`{"group":"proxy-auto","probe":"triggered"}`
+收到 `202 Accepted` 表示请求已排队。例如 `{"group":"proxy-auto","probe":"triggered","state":"pending","operation_id":1099511627777}`。
+
+通过 `GET /v1/operations/{id}` 跟踪本轮测速。`succeeded` 表示本轮完成，成员是否可用需查看 `GET /v1/groups`。队列持续拒绝、网络切换或重载中断本轮时可返回 `failed`。手动选择组请使用下面的单节点接口。
+
 - 错误码：`400 invalid-group`、`404 unknown-group`、`409 Conflict`。
 
 ### `POST /v1/outbounds/{tag}/probe`

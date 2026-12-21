@@ -19,6 +19,10 @@
 
 ---
 
+### Windows 构建工具
+
+[mcpp #1115](https://github.com/mcpp-community/mcpp/issues/1115) 记录了 Windows 路径查询丢失盘符的问题。`2026.12.20.2` 在 Nexus 的严格构建中仍可复现。[构建脚本](../../scripts/mcpp-windows-ci.py) 只在所有降级诊断都匹配该问题时去掉 `--strict` 重试一次，其他错误直接失败。升级时先验证冷构建和增量构建，再决定是否删除重试。
+
 ## 二、Clang + MSVC ABI（Windows）编译器上游缺陷跟踪
 
 下表仅记录直接影响 `x86_64-pc-windows-msvc` + C++26 Modules 的 LLVM/Clang 上游缺陷（状态复核日期：**2026-12-14**）：

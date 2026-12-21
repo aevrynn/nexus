@@ -128,13 +128,13 @@ NEXUS/1 ERROR\n<error-code>\n
 | `close-any <id>` | 按连接 ID 在全部监听器中定位并关闭单个 `can-close=1` 会话。 |
 | `close-all` | 关闭全部可关闭活动会话，返回 `closed=<N>\n`。 |
 | `select <group> <member \| --auto> [gen [instance]]` | 原子发布 `selector` 手动选择或 `url-test` 临时覆盖（递增 `control-generation`，新连接立即生效，存量连接保持原代次）；传 `--auto` 清除 `url-test` 组的手动覆盖（`fallback` / `load-balance` 返回 `group-is-automatic`）。若配置了 `selector-state-directory`，先原子落盘 `selectors.state` 再发布。 |
-| `probe <group>` | 异步触发指定自动策略组的全成员探测。 |
-| `probe-outbound <tag> [url \| - [timeout-ms \| - [http \| h2-ping]]]` | 对单个具名出站发起实时探测，返回 `id=<qid> state=pending\n`（或同步完成的 JSON）。使用 `-` 占位可沿用默认 URL 或超时。 |
-| `probe-result <id>` | 轮询 `probe-outbound` 的结果；进行中返回 `state=pending\n`，完成后返回结构化 JSON 结果。 |
+| `probe <group>` | 触发自动组的全成员探测，返回 `group=<tag> probe=triggered id=<op_id> state=pending`。使用 `operation <op_id>` 查询完成状态，再查看 `group-health`。手动组返回 `not-probe-group`。 |
+| `probe-outbound <tag> [url \| - [timeout-ms \| - [http \| h2-ping]]]` | 对单个具名出站发起探测，返回 `id=<qid> outbound=... resolved=... state=pending`。使用 `-` 占位可沿用默认 URL 或超时。 |
+| `probe-result <id>` | 查询单节点探测的键值行。`state` 为 `pending`、`up` 或 `down`，可附带 `latency-ms`、`status-code`。结果最多保留 64 条，完成 60 秒后过期。 |
 | `group-health <group>` | 返回组类型、当前选中项及每个成员的物理出站、状态（`up`/`down`/`stale`/`unknown`/`not-probed`）、`probing=0\|1`、`latency-ms`、`ewma-ms`、`sample-age-ms` 与熔断标记。读取不触发探测。 |
 | `user-usage <listener>` | 返回指定监听器各认证用户的活跃连接/流数与累计字节配额状态。 |
 | `reload` | 将既有主配置热重载排入宿主主循环，返回 `id=<op_id> state=pending\n`（完成状态与 `restart-required` / `restart-reasons` 通过 `operation <id>` 或 `status` 查询）。 |
-| `operation <id>` | 查询最近 64 个异步操作的 `action`、`state`、`control-generation`、`restart-required`、`restart-reasons` 与可选 `reason`。 |
+| `operation <id>` | 按 ID 查询重载或策略组测速的 `action`、`state`、`control-generation`。重载还可附带 `restart-required`、`restart-reasons` 与 `reason`。两类操作各保留最近 64 条。 |
 | `events [after_id [instance]]` | 从最近 128 条操作与选择审计事件中读取最多 32 条；首行含 `instance`、`next`、`latest`、`gap=0\|1`。 |
 | `diagnostics` | 返回控制面鉴权通过数、拒绝数、请求超时数与回包失败数。 |
 | `log-level [global \| <domain> <level>]` | 无参数时返回全部 10 个日志域当前级别及队列统计（`dropped`/`sink-errors`/`queued`/`queue-high-water`）；带两参数时在线调整全局或单域级别。 |

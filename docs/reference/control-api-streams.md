@@ -52,6 +52,14 @@
 
 > `id`、`upload_bytes`、`download_bytes` 均为字符串。`inbound`、`source`、`target`、`outbound`、`outbound_display_name`、`route_mode`、`route_rule`、`process_path`、`source_uid` 仅在对应连接上下文具备该信息时出现。
 
+### `POST /v1/connections/close`
+
+只断开用户确认时选中的连接。客户端应冻结当时的 ID 列表，超过 256 条时分批发送。列表为空时无需发请求。
+
+请求体为 `{"ids":["42","43","44"]}`。仅接受 1 至 256 个非零无符号 64 位整数的十进制字符串，不含前导零。服务端先校验整批，再去重并逐个提交关闭请求。格式错误返回 `400 invalid-ids`，整批均不执行。
+
+成功处理请求返回 `200 OK`，例如 `{"closed":1,"failed":["43"],"expired":["44"]}`。`closed` 是已排队数量，`expired` 表示连接已消失，`failed` 列出其他未能排队的连接。需要关闭所有活动连接时显式使用下方的 DELETE 接口。DELETE 携带查询参数会返回 `400 unexpected-query`。
+
 ### `DELETE /v1/connections` 与 `DELETE /v1/connections/{id}`
 
 - `DELETE /v1/connections`：关闭所有标记 `can_close: true` 的活动连接，返回 `{"closed": 12}`。

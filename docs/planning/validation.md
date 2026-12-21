@@ -44,14 +44,12 @@
 
 ---
 
-## 5. `v0.1.0` 发布就绪核查清单（Release Readiness Checklist）
+## 5. 发布前检查
 
-> **发布策略**：GitHub 上的 `v0.1.0` Draft 发布草稿保持草稿态，仅在显式人工放行后正式发布。以下检查项作为最终出包前的硬门禁：
+为候选提交记录实际检查结果。旧版本的通过记录仅作为历史基线。发布草稿由维护者确认后再公开。
 
-- [x] **跨平台构建门禁**：`Nexus Cross-Platform CI` 9/9 全绿（Repo Audits、Web Dashboard Lit+Vite 8、Android `arm64-v8a` APK 与单测、Windows x64 Clang-MSVC Core + Desktop Bridge、Apple Swift 6 `NexusCoreBridge` + macOS `arm64` Core、Linux `x86_64` 静态 `musl + mimalloc + io_uring/epoll` Core 含 `quic_active_migration.py`、Linux Desktop Slint GUI + 双 `.deb`/`.rpm`、Arch 拆分包 `nexus` + `nexus-desktop`、以及 `Linux Quality Gates` `nexus-tidy` 8/8 AST 门禁 + 全工作区 `libFuzzer` ASan/UBSan/LSan）。
-- [x] **架构与代码洁净度门禁**：`./scripts/check-source-lines.sh` 全部手写源码 `<= 500` 行；`src/` 与 `desktop/src/` 零 OS `#if`、零 `Impl` Pimpl、零虚继承；`tests/mcpp_sidecar_isolation.py` 验证 Layer 2 `net-core` / `dns` / `rules` 100% 无代理依赖解耦。
-- [x] **现代抗封锁与后量子协议闭环**：REALITY `ML-DSA-65`、`VLESS Encryption`（`mlkem768x25519plus`）、`FinalMask`（VLESS / Trojan / AnyTLS / TUIC QUIC）与 Provider URI/Clash/sing-box/Workspace v2 全部通过双进程 E2E、对抗性 Fuzz 回归以及真实 `sing-box` 与 `Xray-core 26.11` 双向互通验证（`tests/vless_pq_finalmask_e2e.py`、`tests/provider_pq_vless_unit.cpp`、`tests/protocol/{reality_mldsa65,vless_encryption,finalmask,pq_finalmask_fuzz}.cpp`、`tests/interop_singbox_xray.py`、`tests/interop_xray.py`）。
-- [x] **上游对照与弱网边界清零**：Rounds 1–6 及 Wave 8–9（`sing-box` / `sing-tun` / `Xray-core` / `mihomo` / `Tailscale` / `Hysteria 2`）全部高信号缺陷与候选项已落地（Tailscale 多 Home DERP 抖动抑制、ACME P-384 轮换、Apple NE & Android Doze 唤醒恢复、FakeIP WAL 故障回滚、可配置上限 SBO 嗅探（默认对齐 `sing-box`））。
-- [x] **不可信输入面语料与变异 Fuzz 门禁**：`tests/parser_corpus_fuzz_unit.cpp`（KDL 2.0、Provider 订阅转换、SPKI DER、HTTP/1.1 走私与首行上限、DNS 指针环路、SBO TLS 嗅探）、`tests/protocol/utls_h3_corpus_fuzz.cpp`（11 组 uTLS 指纹与 RFC 9297/9298 HTTP/3 Datagram）、`tests/protocol/pq_finalmask_fuzz.cpp` 及接入 CI 的 `tests/corpus_cli_replay.py` 全部毫秒级通过。
-- [x] **独立内核性能与双后端 Soak 零泄漏基线归档**：在 `docs/operations/benchmarks.md` 完成 2026-12-15 基线快照（`mcpp 2026.12.13.2`、`llvm@23.1.6`、`capy 0.2.24`、`corosio 0.3.25`、`BoringSSL 0.1.11`）下 15 组全协议实机吞吐/CPS/延迟/RSS 基线刷新（Direct 单流 `129.53 Gbps`、VLESS+TLS 1.3 `42.12 Gbps`、REALITY `ML-DSA-65` `43.19 Gbps`、XHTTP `stream-one` `15.79 Gbps` / `packet-up` `9.29 Gbps`、WireGuard 空载 `5.0 wakes/s · 0.0 ms CPU`），以及 `io_uring` 与 `epoll` 双后端 15s 热重载 Soak（各 32 次在线热重载、`fd_delta = 0`）核验。
-- [ ] **人工最终签核（发版前执行）**：实机核对 Linux / macOS / Windows 桌面安装包与 Android / iOS 签名包，确认 `CHANGELOG` 与 Release Notes 后将 Draft 转为正式 Release。
+- 核对候选提交的[跨平台 CI](https://github.com/aevrynn/nexus/actions/workflows/ci-cross-platform.yml)。推送可能只检查部分平台，完整验证使用手动运行或同一提交的每周计划。各档位见[构建说明](../build/mcpp-workspace.md#日常-ci-与完整验证)。
+- 确认源码行数、依赖锁、架构检查、核心测试及安装包验证结果。核对连接重建、网络变化、测速超时和批量断开，参考[运行时与客户端记录](runtime-client-batches.md)。
+- 结合本次变更复核[上游差异](upstream-parity-watch.md)，对照[性能基线](../operations/benchmarks.md)注明平台、后端、工具链和负载。
+- 在目标设备验证安装、升级、连接授权、系统休眠和唤醒。Android 覆盖重启后首次解锁与磁贴，Apple 覆盖隧道扩展，桌面覆盖托盘与多显示器切换。
+- 核对签名、校验和、变更记录和发布说明，记录未覆盖的平台或场景。

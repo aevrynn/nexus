@@ -20,14 +20,13 @@ Nexus 是采用 **C++26 Modules**（Clang `llvm@23.1.6`、`libc++` 静态链接�
 
 ### 2. 原生多端客户端（Native Multi-Platform Clients）
 
-严格分离**核心数据面**与**端侧交互外壳**，独立内核与 GUI 客户端可独立部署，也可在同一台设备上完全隔离并存（详见 [跨平台 OS 边界矩阵](docs/platform/cross-platform-os-boundaries.md)）。四端统一遵循日常连接优先的交互流程，同时按平台使用原生控件和主题。Workspace v2（SQLite 3 WAL）由各端共享，经回环 HTTP `/v1/*` + `/v1/ws` 及本地 IPC 操控核心：
+严格分离**核心数据面**与**端侧交互外壳**，独立内核与 GUI 客户端可独立部署，也可在同一台设备上完全隔离并存（详见 [跨平台 OS 边界矩阵](docs/platform/cross-platform-os-boundaries.md)）。四端统一遵循[日常连接优先的交互流程](docs/design-principles/client-experience.md)，同时按平台使用原生控件和主题。Workspace v2（SQLite 3 WAL）由各端共享，经回环 HTTP `/v1/*` + `/v1/ws` 及本地 IPC 操控核心：
 
 | 客户端 | 技术栈 | 隔离与打包说明 | 文档 |
 | --- | --- | --- | --- |
 | **Desktop GUI（Linux / Windows，macOS 见下方 Apple）** | Slint v1.19.1 + C++26 `import std;` | 进程名 `nexus-desktop`，配置/状态/IPC 隔离于 `nexus-desktop` / `NexusDesktop` 目录，Linux 发行包**不包含** systemd 单元；`desktop/` 亦支持 macOS 构建及 `nexus-tun-helper` | [desktop/README.md](desktop/README.md) |
 | **Android** | Kotlin + Jetpack Compose Material3 | 零 JNI，基于 `VpnService` + 私有短路径 UDS `SCM_RIGHTS`（含 `d.sock` 本地 DNS 桥接）与 `aarch64-linux-musl` 子进程 | [android/README.md](android/README.md) |
 | **Apple（macOS / iOS）** | Swift 6 + SwiftUI + `NEPacketTunnelProvider` | App Group 沙箱隔离、Keychain 凭证管理、`sleep`/`wake` 恢复与 `NexusCoreBridge` 原生桥接 | [apple/README.md](apple/README.md) |
-| **GUI 使用流程** | 原生响应式客户端 | 日常连接优先，专业配置与诊断入口独立保留 | [docs/design-principles/client-experience.md](docs/design-principles/client-experience.md) |
 | **Web Dashboard** | Vite 8 + Lit + `@elelcode/lit-router` | 编译为预压缩静态资产并经 C++26 `#embed` 内置于 `nexus`（`dashboard-root="embedded"`），默认 `/v1/ws` 辅以反代场景 SSE 兜底 | [web/README.md](web/README.md) |
 
 ---
@@ -44,7 +43,7 @@ Nexus 是采用 **C++26 Modules**（Clang `llvm@23.1.6`、`libc++` 静态链接�
 # 3. 启动独立代理内核（Linux 可通过 NEXUS_IO_BACKEND=auto|io_uring|epoll 显式切换后端）
 ./nexus run -c docs/configuration/examples/socks5.kdl
 
-# 4. 通过本地 IPC 查询状态或在线热重载
+# 4. 以下命令仅适用于已在配置中启用该 IPC 路径的实例
 ./nexus control /run/nexus/control.sock status
 ./nexus control /run/nexus/control.sock reload
 
@@ -56,8 +55,7 @@ NEXUS_CORE_BIN=./nexus ./scripts/build-desktop.sh
 
 ## 质量门禁与跨平台验证
 
-- **9/9 跨平台 CI 全绿**（`Nexus Cross-Platform CI`）：Repo Audits、Web Dashboard（Lit + Vite 8）、Android `arm64-v8a` APK 与单测、Windows x64 Clang-MSVC Core + Desktop Bridge、Apple Swift 6 严格并发 `NexusCoreBridge` + macOS `arm64` Core、Linux 静态 `musl + mimalloc + io_uring/epoll` Core（含 `quic_active_migration.py`）、Linux Desktop Slint GUI + 双 `.deb`/`.rpm`、Arch 拆分包（`nexus` + `nexus-desktop`），以及 `Linux Quality Gates`（自研 `nexus-tidy` 8/8 AST 架构与编译器护栏插件 + 全工作区 `libFuzzer` ASan/UBSan/LSan 语料压测）。
-- **代码洁净度硬门禁**：全部手写源文件 `<= 500` 行（`./scripts/check-source-lines.sh`）；`src/` 与 `desktop/src/` 零 OS `#if`、零 Pimpl `Impl`、零虚继承；Layer 2 零代理依赖与 Layer 3 零协议横向耦合由 `tests/mcpp_sidecar_isolation.py` 持续守护。
+[跨平台 CI](https://github.com/aevrynn/nexus/actions/workflows/ci-cross-platform.yml) 按改动运行仓库审计、客户端构建与测试、Linux 核心回归、插桩检查和安装包验证。每周计划及手动触发覆盖全部平台。详见[构建档位](docs/build/mcpp-workspace.md#日常-ci-与完整验证)和[验证清单](docs/planning/validation.md)。
 
 ---
 
