@@ -1,4 +1,4 @@
-import { nexusApi } from './api.ts';
+import { followOperation, nexusApi } from './api.ts';
 import { normalizeRestartReasons } from './components/runtime-health.ts';
 import type {
   HealthResponse,
@@ -92,25 +92,16 @@ export async function runReloadWithPoll(
   const maxPolls = opts?.maxPolls ?? 15;
   const pollDelayMs = opts?.pollDelayMs ?? 250;
   if (!res.restart_required && res.state === 'pending' && res.operation_id) {
-    for (let i = 0; i < maxPolls; i++) {
-      await new Promise((r) => setTimeout(r, pollDelayMs));
-      try {
-        const op = await nexusApi.operation(res.operation_id);
-        tracker.applyOperation(op);
-        onUpdate();
-        if (op.state !== 'pending') {
-          return {
-            state: op.state,
-            operation_id: op.id,
-            restart_required: op.restart_required,
-            restart_reasons: normalizeRestartReasons(op.restart_reasons),
-            reason: op.reason,
-          };
-        }
-      } catch {
-        break;
-      }
-    }
+    const op = await followOperation(res.operation_id, 'reload', {
+      maxPolls, pollDelayMs, update: (value) => { tracker.applyOperation(value); onUpdate(); },
+    }).catch(() => undefined);
+    if (op) return {
+      state: op.state,
+      operation_id: op.id,
+      restart_required: op.restart_required,
+      restart_reasons: normalizeRestartReasons(op.restart_reasons),
+      reason: op.reason,
+    };
   }
   return {
     state: res.state,

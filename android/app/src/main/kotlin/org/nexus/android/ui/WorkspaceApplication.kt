@@ -5,16 +5,16 @@ import kotlinx.coroutines.flow.collectLatest
 import org.nexus.android.bridge.vpn.NexusVpnService
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.nexus.android.bridge.ipc.ReloadResult
+import org.nexus.android.bridge.ipc.ControlOperationResult
 import org.nexus.android.bridge.workspace.WorkspaceDefaults
 
 // Serialize writing the composed file with the operation that consumes it.
-internal suspend fun WorkspaceCoordinator.reloadCurrentRunning(): ReloadResult = withContext(Dispatchers.IO) {
+internal suspend fun WorkspaceCoordinator.reloadCurrentRunning(): ControlOperationResult = withContext(Dispatchers.IO) {
     composeMutex.withLock {
-        if (isStorageBlocked) return@withLock ReloadResult(false, "invalid", detail = storageBlockReason)
+        if (isStorageBlocked) return@withLock ControlOperationResult(false, "invalid", detail = storageBlockReason)
         val compose = composeForLaunchLocked()
         if (compose.ok) performReload()
-        else ReloadResult(false, "invalid", detail = compose.errors.firstOrNull().orEmpty())
+        else ControlOperationResult(false, "invalid", detail = compose.errors.firstOrNull().orEmpty())
     }
 }
 
@@ -24,7 +24,7 @@ internal fun restartMessage(onRestartNeeded: (() -> Unit)?): String {
     return "正在重连"
 }
 
-internal fun ReloadResult.feedback(success: String, onRestartNeeded: (() -> Unit)? = null): String = when {
+internal fun ControlOperationResult.feedback(success: String, onRestartNeeded: (() -> Unit)? = null): String = when {
     restartRequired -> "配置已保存 · " + restartMessage(onRestartNeeded)
     ok -> success
     state == "pending" -> "配置已保存 · 生效待确认"

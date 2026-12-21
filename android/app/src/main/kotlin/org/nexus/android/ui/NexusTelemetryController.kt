@@ -244,10 +244,16 @@ internal fun rememberNexusTelemetryState(
     LaunchedEffect(state, lifecycleOwner, powerSave) {
         if (!running || previewMetrics != null) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            fun version() = state.liveStatus?.let { Triple(it.instance, it.controlGeneration, it.groupsVersion) }
             while (isActive) {
+                val before = version()
                 val loaded = latestFetchGroups()
-                if (isActive) state.applyPrimaryGroups(loaded)
-                delay(if (powerSave) 20_000L else 5_000L)
+                if (isActive && version() == before) state.applyPrimaryGroups(loaded)
+                // A resync also covers wall-clock expiry of health observations.
+                val interval = if (loaded != null && before?.third != null) 60_000L else if (powerSave) 20_000L else 5_000L
+                kotlinx.coroutines.withTimeoutOrNull(interval) {
+                    snapshotFlow { version() }.first { it != before }
+                }
             }
         }
     }

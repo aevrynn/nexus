@@ -49,6 +49,7 @@ export namespace cli::run_detail {
             std::shared_ptr<bool> requested{}, measuring{};
         };
         std::vector<Job> jobs_;
+        std::uint64_t version_ = 0;
         std::size_t cursor_ = 0, next_member_ = 0;
         std::vector<InFlight> inflight_;
         std::optional<std::uint64_t> network_generation_, round_network_generation_;
@@ -98,6 +99,7 @@ export namespace cli::run_detail {
             prev = next;
         }
     public:
+        [[nodiscard]] auto version() const noexcept -> std::uint64_t { return version_; }
         struct Selection {
             std::size_t group;
             std::string_view member;
@@ -122,12 +124,14 @@ export namespace cli::run_detail {
         auto set_override(std::size_t group, std::string_view member) -> bool {
             auto* job = find_job(group);
             if (!job) return false;
+            ++version_;
             job->manual_override = std::string(member);
             return true;
         }
         auto clear_override(std::size_t group) -> bool {
             auto* job = find_job(group);
             if (!job) return false;
+            ++version_;
             job->manual_override.reset();
             job->next = Clock::now();
             return true;
@@ -152,6 +156,7 @@ export namespace cli::run_detail {
         }
         auto invalidate_network() noexcept -> void {
             auto now = Clock::now();
+            ++version_;
             inflight_.clear(); next_member_ = 0;
             for (auto& job : jobs_) {
                 job.measuring.reset();
@@ -162,7 +167,10 @@ export namespace cli::run_detail {
         auto trigger_probe(std::size_t group, Clock::time_point now = Clock::now()) -> std::shared_ptr<bool> {
             auto* job = find_job(group);
             if (!job) return {};
-            if (!job->requested) job->requested = std::make_shared<bool>(false);
+            if (!job->requested) {
+                job->requested = std::make_shared<bool>(false);
+                ++version_;
+            }
             job->next = now; job->last_activity = now; job->idle_paused = false;
             for (auto& m : job->members) { m.consecutive_failures = 0; m.breaker_until = {}; }
             return job->requested;
@@ -209,6 +217,7 @@ export namespace cli::run_detail {
             entry.outbound = config::configured_outbound_index(config, group.members[m]);
             entry.measurement = 1; entry.sampled = now; entry.network_generation = network_generation;
             entry.consecutive_failures = static_cast<std::uint8_t>(std::max<unsigned>(3u, entry.consecutive_failures + 1u));
+            ++version_;
             entry.breaker_until = now + std::chrono::milliseconds(std::max<std::uint64_t>(group.probe.interval_ms, 5000u));
             job->last_activity = now; job->idle_paused = false;
             job->next = std::min(job->next, now + std::chrono::milliseconds(std::min<std::uint32_t>(group.probe.interval_ms, 5000u)));
@@ -410,6 +419,7 @@ export namespace cli::run_detail {
             next_member_ = 0; cursor_ = (cursor_ + 1) % jobs_.size();
             // A request received mid-round must wait for a fresh round.
             if (job.measuring && round_network_generation_ == network_generation) *job.measuring = true;
+            ++version_;
             job.measuring.reset();
             job.next = !job.requested && round_network_generation_ == network_generation ?
                 now + std::chrono::milliseconds(group.probe.interval_ms) : now;

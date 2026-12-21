@@ -105,21 +105,21 @@ class ControlToolsTest {
         assertEquals(listOf("dns"), health.restartReasons)
         assertEquals("bind-failed", health.components.dns.detail)
 
-        val reloadOk = ControlToolsJsonParser.parseReloadReply(
+        val reloadOk = ControlToolsJsonParser.parseOperationReply(
             ControlReply(ok = true, statusCode = 200, body = """{"state":"succeeded","operation_id":9,"restart_required":false,"restart_reasons":[],"detail":"ok"}"""),
         )
         assertTrue(reloadOk.ok)
         assertFalse(reloadOk.restartRequired)
         assertEquals(9L, reloadOk.operationId)
 
-        val reloadRestartHttp = ControlToolsJsonParser.parseReloadReply(
+        val reloadRestartHttp = ControlToolsJsonParser.parseOperationReply(
             ControlReply(ok = false, statusCode = 409, body = """{"state":"restart_required","operation_id":10,"restart_required":true,"restart_reasons":["listeners","tun"],"detail":"restart"}"""),
         )
         assertFalse(reloadRestartHttp.ok)
         assertTrue(reloadRestartHttp.restartRequired)
         assertEquals(listOf("listeners", "tun"), reloadRestartHttp.restartReasons)
 
-        val reloadUnavailable = ControlToolsJsonParser.parseReloadReply(
+        val reloadUnavailable = ControlToolsJsonParser.parseOperationReply(
             ControlReply(ok = false, statusCode = 409, body = """{"error":{"code":"reload-unavailable","message":"reload-unavailable"},"restart_required":true,"restart_reasons":["listeners"]}"""),
         )
         assertFalse(reloadUnavailable.ok)
@@ -127,7 +127,7 @@ class ControlToolsTest {
         assertEquals(listOf("listeners"), reloadUnavailable.restartReasons)
         assertEquals("reload-unavailable", reloadUnavailable.errorCode)
 
-        val reloadWire = ControlToolsJsonParser.parseReloadReply(
+        val reloadWire = ControlToolsJsonParser.parseOperationReply(
             ControlReply(ok = true, statusCode = 200, body = "id=11 state=restart-required restart-required=1 restart-reasons=dns,tun\n"),
         )
         assertFalse(reloadWire.ok)

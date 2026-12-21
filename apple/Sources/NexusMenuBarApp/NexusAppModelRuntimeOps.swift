@@ -241,16 +241,7 @@ extension NexusAppModel {
     }
 
     func pollReloadUntilTerminal(_ initial: ReloadOperationResult) async -> ReloadOperationResult {
-        var current = initial
-        guard current.isPending, let opId = current.operationId else { return current }
-        for _ in 0..<15 {
-            if Task.isCancelled { break }
-            try? await Task.sleep(for: .milliseconds(250))
-            guard let polled = try? await httpControl.fetchOperation(id: opId) else { break }
-            current = polled
-            if !current.isPending { break }
-        }
-        return current
+        (try? await httpControl.followOperation(initial, attempts: 15)) ?? initial
     }
 
     func restartService() async {
@@ -297,13 +288,11 @@ extension NexusAppModel {
             return
         }
 
-        do {
-            try await httpControl.probeGroup(tag: group)
-            actionErrorMessage = nil
-            lastProbeBanner = "已测速 · \(title)"
-        } catch {
-            lastProbeBanner = "测速失败 · \(title)"
-        }
+        let client = httpControl
+        let succeeded = (try? await client.probeGroup(tag: group)) != nil
+        guard !Task.isCancelled, client === httpControl, isRunning else { return }
+        if succeeded { actionErrorMessage = nil }
+        lastProbeBanner = succeeded ? "已测速 · \(title)" : "测速失败 · \(title)"
         await refreshGroupsAndMetrics()
     }
 }

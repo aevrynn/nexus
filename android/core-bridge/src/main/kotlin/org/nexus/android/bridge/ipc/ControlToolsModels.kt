@@ -106,7 +106,7 @@ data class HealthSnapshot(
     val isHealthy: Boolean get() = status.equals("ok", ignoreCase = true) && components.allHealthy
 }
 
-data class ReloadResult(
+data class ControlOperationResult(
     val ok: Boolean,
     val state: String = "",
     val operationId: Long = 0L,
@@ -122,6 +122,7 @@ data class LiveStatusSnapshot(
     val workers: Int = 0,
     val listeners: Int = 0,
     val controlGeneration: Long = 0L,
+    val groupsVersion: Long? = null,
     val activeSessions: Long = 0L,
     val uploadBytes: Long = 0L,
     val downloadBytes: Long = 0L,
@@ -250,6 +251,7 @@ object ControlToolsJsonParser {
             state = root.optString("state", ""),
             workers = root.optInt("workers", 0),
             listeners = listenersCount,
+            groupsVersion = root.optString("groups_version").toLongOrNull(),
             controlGeneration = root.optString("control_generation").toLongOrNull()
                 ?: root.optLong("control_generation", 0L),
             activeSessions = root.optString("active_sessions").toLongOrNull()
@@ -275,11 +277,11 @@ object ControlToolsJsonParser {
         )
     }.getOrNull()
 
-    fun parseReloadReply(reply: ControlReply): ReloadResult {
+    fun parseOperationReply(reply: ControlReply): ControlOperationResult {
         val body = reply.body.trim()
         val json = if (body.startsWith("{")) {
             runCatching { JSONObject(body) }.getOrNull()
-                ?: return ReloadResult(false, state = "invalid", errorCode = "invalid-response")
+                ?: return ControlOperationResult(false, state = "invalid", errorCode = "invalid-response")
         } else null
         // Unix operation replies put the outcome and restart reasons on separate lines.
         val fields = if (json == null) parseWireKv(body.replace('\n', ' ')) else emptyMap()
@@ -298,7 +300,7 @@ object ControlToolsJsonParser {
         }
         val reasons = if (json != null) parseStringArray(json.optJSONArray("restart_reasons"))
             else fields["restart-reasons"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }
-        return ReloadResult(
+        return ControlOperationResult(
             ok = reply.ok && state == "succeeded",
             state = state,
             operationId = json?.optLong("operation_id", json.optLong("id", 0L)) ?: fields["id"]?.toLongOrNull() ?: 0L,

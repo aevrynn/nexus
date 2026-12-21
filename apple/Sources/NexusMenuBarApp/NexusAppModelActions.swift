@@ -431,11 +431,16 @@ extension NexusAppModel {
         let client = httpControl
         var failure: String?
         if let ids {
-            for id in ids {
+            for start in stride(from: 0, to: ids.count, by: 256) {
                 guard !Task.isCancelled, isRunning, client === httpControl else { return }
+                let batch = Array(ids[start...].prefix(256))
                 do {
-                    try await client.closeConnection(id: id)
-                    if selectedConnectionDetail?.id == id { dismissConnectionDetail() }
+                    let failed = try await client.closeBatch(ids: batch)
+                    guard !Task.isCancelled, isRunning, client === httpControl else { return }
+                    if !failed.isEmpty { failure = "部分连接未能断开" }
+                    if let id = selectedConnectionDetail?.id, batch.contains(id), !failed.contains(id) {
+                        dismissConnectionDetail()
+                    }
                 } catch {
                     failure = "断开失败 · \(NexusDisplayCopy.friendlyErrorMessage(error))"
                     if error is URLError { break }

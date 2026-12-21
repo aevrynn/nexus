@@ -219,26 +219,6 @@ auto main(int argc, char** argv) -> int {
         });
     });
 
-    ui->on_reload_config([&] {
-        bool en = is_en_ui(*ui);
-        if (!supervisor.running()) { desktop_ui_helpers::push_toast(*ui, tr(en, "未连接", "Disconnected"), "warn"); return; }
-        worker.post([&, weak_ui, en] {
-            auto hr = http_ctrl.reload();
-            auto res = desktop::parse_reload_json(hr.body, hr.status_code);
-            auto reasons = desktop_ui_helpers::format_restart_reasons(res.restart_reasons);
-            std::string msg = res.restart_required
-                ? (reasons.empty() ? tr(en, "需重启生效", "Restart required") : (tr(en, "需重启生效: ", "Restart required: ") + reasons))
-                : res.ok ? tr(en, "已重载", "Reloaded")
-                : (tr(en, "重载失败: ", "Reload failed: ")
-                   + (res.error.empty() ? desktop_ui_helpers::sanitize_http_error(hr.status_code, hr.body, en) : res.error));
-            on_ui_thread(weak_ui, [&rate_tracker, en, res = std::move(res), msg = std::move(msg)](auto& s) {
-                desktop_ui_helpers::apply_reload_status_to_ui(*s, res);
-                if (res.ok) rate_tracker.mark_onset(tr(en, "重载", "Reload"));
-                desktop_ui_helpers::push_toast(*s, msg, res.restart_required ? "warn" : res.ok ? "success" : "error");
-            });
-        });
-    });
-
     ui->global<nexus_ui::ControlInspectState>().on_restart_core([&] {
         bool en = is_en_ui(*ui);
         if (!supervisor.running()) { desktop_ui_helpers::push_toast(*ui, tr(en, "未连接", "Disconnected"), "warn"); return; }
@@ -288,6 +268,27 @@ auto main(int argc, char** argv) -> int {
             worker.stop();
         }
     } shutdown_guard{quit_once, inspect_ctrl, tray, worker, probe_worker};
+    ui->on_reload_config([&] {
+        bool en = is_en_ui(*ui);
+        if (!supervisor.running()) { desktop_ui_helpers::push_toast(*ui, tr(en, "未连接", "Disconnected"), "warn"); return; }
+        worker.post([&, weak_ui, en] {
+            desktop_ui_helpers::follow_operation(cb_ctx, http_ctrl.reload(), [&, weak_ui, en](auto hr) {
+                auto res = desktop::parse_reload_json(hr.body, hr.status_code);
+                auto reasons = desktop_ui_helpers::format_restart_reasons(res.restart_reasons);
+                std::string msg = res.restart_required
+                    ? (reasons.empty() ? tr(en, "需重启生效", "Restart required") : (tr(en, "需重启生效: ", "Restart required: ") + reasons))
+                    : res.ok ? tr(en, "已重载", "Reloaded")
+                    : (tr(en, "重载失败: ", "Reload failed: ")
+                       + (res.error.empty() ? desktop_ui_helpers::sanitize_http_error(hr.status_code, hr.body, en) : res.error));
+                on_ui_thread(weak_ui, [&rate_tracker, en, res = std::move(res), msg = std::move(msg)](auto& s) {
+                    desktop_ui_helpers::apply_reload_status_to_ui(*s, res);
+                    if (res.ok) rate_tracker.mark_onset(tr(en, "重载", "Reload"));
+                    desktop_ui_helpers::push_toast(*s, msg, res.restart_required ? "warn" : res.ok ? "success" : "error");
+                });
+            });
+        });
+    });
+
     desktop_ui_helpers::bind_secondary_callbacks(cb_ctx);
     inspect_ctrl.bind();
     palette_ctrl.bind();

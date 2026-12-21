@@ -11,6 +11,7 @@ import control_api.http_stream;
 import control_api.http_extra_routes;
 import control_api.dashboard_static;
 import control_api.http_ws;
+import control_api.http_connections;
 import crypto;
 import metrics;
 import platform.ip_address;
@@ -233,33 +234,13 @@ namespace control_api {
             }
             return with_cors(build_http_response(202, "Accepted", "application/json",
                 std::format("{{\"group\":{},\"probe\":\"triggered\",\"state\":\"pending\",\"operation_id\":{}}}\n",
-                    json_escape(*tag), json_escape(wire_kv(*res, "id")))));
+                    json_escape(*tag), wire_kv(*res, "id"))));
         }
-        if (method == "DELETE" && path == "/v1/connections") {
-            std::array<std::string_view, 1> args{"close-all"};
-            auto res = command(args);
-            if (!res) return with_cors(json_error(409, "Conflict", res.error(), res.error()));
-            std::string_view count = "0";
-            if (res->starts_with("closed=")) {
-                count = std::string_view(*res).substr(7);
-                while (!count.empty() && (count.back() == '\n' || count.back() == '\r')) count.remove_suffix(1);
-            }
-            return with_cors(build_http_response(200, "OK", "application/json",
-                std::format("{{\"closed\":{}}}\n", count.empty() ? "0" : count)));
-        }
-        if (method == "DELETE" && path.starts_with("/v1/connections/")) {
-            auto id = path.substr(16);
-            if (id.empty() || id.contains('/'))
-                return with_cors(json_error(400, "Bad Request", "invalid-id", "expected numeric connection id"));
-            std::array<std::string_view, 2> args{"close-any", id};
-            auto res = command(args);
-            if (!res) {
-                int code = res.error() == "unknown-connection" ? 404 : (res.error() == "invalid-id" ? 400 : 409);
-                return with_cors(json_error(code, code == 404 ? "Not Found" : (code == 400 ? "Bad Request" : "Conflict"),
-                    res.error(), res.error()));
-            }
-            return with_cors(build_http_response(200, "OK", "application/json",
-                std::format("{{\"id\":{},\"closed\":true}}\n", json_escape(id))));
+        if (method == "POST" && path == "/v1/connections/close")
+            return with_cors(handle_close_batch(body, command));
+        if (method == "DELETE" && (path == "/v1/connections" || path.starts_with("/v1/connections/"))) {
+            if (!query.empty()) return with_cors(json_error(400, "Bad Request", "unexpected-query", "use POST for ID lists"));
+            return with_cors(handle_delete_connection(path, command));
         }
         return with_cors(json_error(404, "Not Found", "not-found", "unknown control endpoint"));
     }

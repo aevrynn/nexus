@@ -238,11 +238,29 @@ async function requestReload(): Promise<ReloadResponse> {
   throw parseApiError(resp, text);
 }
 
+export async function followOperation(
+  id: string | number, action: 'probe' | 'reload',
+  opts: { signal?: AbortSignal; maxPolls?: number; pollDelayMs?: number; update?: (op: OperationResponse) => void } = {},
+): Promise<OperationResponse | undefined> {
+  const { signal, maxPolls = 60, pollDelayMs = 500 } = opts;
+  if (!/^[1-9][0-9]*$/.test(String(id))) throw new ApiError('Invalid operation ID', 502);
+  for (let i = 0; i < maxPolls; i++) {
+    signal?.throwIfAborted();
+    if (i) await new Promise<void>((resolve, reject) => {
+      const cancel = () => { clearTimeout(timer); reject(signal?.reason); };
+      const timer = setTimeout(() => { signal?.removeEventListener('abort', cancel); resolve(); }, pollDelayMs);
+      signal?.addEventListener('abort', cancel, { once: true });
+    });
+    const op = await requestJson<OperationResponse>('/v1/operations/' + id, { signal });
+    if (String(op.id) !== String(id) || op.action !== action) throw new ApiError('Unexpected operation', 502);
+    opts.update?.(op);
+    if (op.state !== 'pending') return op;
+  }
+}
+
 export const nexusApi = {
   health: requestHealth,
   status: (signal?: AbortSignal) => requestJson<StatusResponse>('/v1/status', { signal }),
-  operation: (id: number | string) =>
-    requestJson<OperationResponse>(`/v1/operations/${encodeURIComponent(String(id))}`),
   mode: () => requestJson<ModeResponse>('/v1/mode'),
   setMode: (mode: RouteMode, outbound?: string) =>
     requestJson<ModeResponse>('/v1/mode', {
@@ -255,12 +273,16 @@ export const nexusApi = {
       `/v1/groups/${encodeURIComponent(tag)}`,
       { method: 'PUT', body: JSON.stringify({ member }), signal },
     ),
-  probeGroup: (tag: string, signal?: AbortSignal) =>
-    requestJson<{ group: string; probe: string }>(`/v1/groups/${encodeURIComponent(tag)}/probe`, {
+  probeGroup: async (tag: string, signal?: AbortSignal) => {
+    const accepted = await requestJson<{ operation_id: number }>(`/v1/groups/${encodeURIComponent(tag)}/probe`, {
       signal,
       method: 'POST',
       body: '{}',
-    }),
+    });
+    const result = await followOperation(accepted.operation_id, 'probe', { signal });
+    if (result?.state !== 'succeeded') throw new ApiError(result?.reason || 'Probe unconfirmed', 502);
+    return result;
+  },
   probeOutbound: (tag: string, opts: OutboundProbeRequest = {}, signal?: AbortSignal) =>
     requestJson<OutboundProbeResult>(`/v1/outbounds/${encodeURIComponent(tag)}/probe`, {
       signal,
@@ -284,6 +306,10 @@ export const nexusApi = {
     requestJson<{ id: string; closed: boolean }>(`/v1/connections/${encodeURIComponent(id)}`, {
       signal,
       method: 'DELETE',
+    }),
+  closeBatch: (ids: readonly string[], signal?: AbortSignal) =>
+    requestJson<{ closed: number; failed: string[]; expired: string[] }>('/v1/connections/close', {
+      method: 'POST', body: JSON.stringify({ ids }), signal,
     }),
   closeAllConnections: (signal?: AbortSignal) =>
     requestJson<{ closed: number }>('/v1/connections', { method: 'DELETE', signal }),

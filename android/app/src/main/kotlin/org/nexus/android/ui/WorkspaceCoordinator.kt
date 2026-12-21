@@ -6,7 +6,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.nexus.android.bridge.core.CoreProcessSupervisor
 import org.nexus.android.bridge.ipc.NexusControlClient
-import org.nexus.android.bridge.ipc.ReloadResult
+import org.nexus.android.bridge.ipc.ControlOperationResult
 import org.nexus.android.bridge.model.AndroidStoragePaths
 import org.nexus.android.bridge.model.EndpointParser
 import org.nexus.android.bridge.model.RuntimeSocketPaths
@@ -78,14 +78,14 @@ class WorkspaceCoordinator(
         lastReloadRestartReasons = emptyList()
     }
 
-    internal val pendingReload = kotlinx.coroutines.flow.MutableStateFlow<ReloadResult?>(null)
+    internal val pendingReload = kotlinx.coroutines.flow.MutableStateFlow<ControlOperationResult?>(null)
 
-    internal suspend fun performReload(): ReloadResult {
+    internal suspend fun performReload(): ControlOperationResult {
         pendingReload.value = null
         return controlClient.reloadDetailed().also(::recordReload)
     }
 
-    internal fun recordReload(res: ReloadResult) {
+    internal fun recordReload(res: ControlOperationResult) {
         pendingReload.value = res.takeIf { it.state == "pending" && it.operationId > 0L }
         if (res.restartRequired) {
             lastReloadRestartRequired = true

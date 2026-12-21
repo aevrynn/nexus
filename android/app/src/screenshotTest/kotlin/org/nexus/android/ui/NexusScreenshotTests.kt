@@ -119,7 +119,7 @@ fun ConnectionsPhoneDarkScreenshot() {
             onFetchConnections = { PREVIEW_SAMPLE_CONNECTIONS },
             onInspectConnection = { PREVIEW_SAMPLE_CONNECTIONS.firstOrNull() },
             onResolveOwnerPackage = { "com.android.chrome (UID 10214)" },
-            onCloseConnection = { true },
+            onCloseMatching = { emptySet() },
             onCloseAllConnections = { true },
             onCreateRuleFromConnection = { host, _, _ -> "已添加 $host" },
             onBypassPackage = {},

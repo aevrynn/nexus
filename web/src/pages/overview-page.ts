@@ -40,7 +40,6 @@ export class NexusOverviewPage extends LitElement {
   private metaRequest?: AbortController;
   @state() private probing = false;
   private probeRequest?: AbortController;
-  private probeTimer: ReturnType<typeof setTimeout> | null = null;
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -74,10 +73,6 @@ export class NexusOverviewPage extends LitElement {
     this.probeRequest?.abort();
     this.probeRequest = undefined;
     this.probing = false;
-    if (this.probeTimer !== null) {
-      clearTimeout(this.probeTimer);
-      this.probeTimer = null;
-    }
   }
 
   private showToast(msg: string, kind: 'ok' | 'warn' | 'err' = 'ok'): void {
@@ -168,11 +163,7 @@ export class NexusOverviewPage extends LitElement {
         await nexusApi.probeGroup(group.name, signal);
         if (signal.aborted) return;
         this.showToast(t('outbounds.groupProbed', { group: groupLabel(group) }), 'ok');
-        // Group probes are queued by the core (HTTP 202).
-        this.probeTimer = setTimeout(() => {
-          this.probeTimer = null;
-          void this.refreshMeta();
-        }, 900);
+        await this.refreshMeta();
       }
     } catch (err) {
       if (!signal.aborted) this.showToast(formatErrorMessage(err), 'err');

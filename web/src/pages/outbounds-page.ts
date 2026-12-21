@@ -82,7 +82,6 @@ export class NexusOutboundsPage extends LitElement {
   private unsubs: (() => void)[] = [];
   private actions = new AbortController();
   private refreshRequest?: AbortController;
-  private probeRefreshTimers: ReturnType<typeof setTimeout>[] = [];
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -94,12 +93,10 @@ export class NexusOutboundsPage extends LitElement {
     void this.refresh();
   }
 
-  private clearProbeTimers(): void { this.probeRefreshTimers.forEach(clearTimeout); this.probeRefreshTimers = []; }
   private resetSession(): void {
     this.refreshRequest?.abort();
     this.actions.abort();
     this.actions = new AbortController();
-    this.clearProbeTimers();
     this.groups = [];
     this.explicitEndpoints = [];
     this.liveProbes = new Map();
@@ -192,10 +189,7 @@ export class NexusOutboundsPage extends LitElement {
       this.liveProbes = probes;
       this.toast = t('outbounds.groupProbed', { group: groupLabel(group) });
       this.toastKind = 'ok';
-      this.clearProbeTimers();
-      for (const delay of [900, 2500]) {
-        this.probeRefreshTimers.push(setTimeout(() => { if (this.isConnected) void this.refresh(); }, delay));
-      }
+      await this.refresh();
     } catch (err) {
       if (signal.aborted) return;
       this.toast = formatErrorMessage(err);

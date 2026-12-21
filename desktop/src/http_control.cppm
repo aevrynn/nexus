@@ -213,6 +213,7 @@ export namespace desktop {
     [[nodiscard]] auto parse_mode_json(std::string_view json) -> ModeSnapshot;
     [[nodiscard]] auto parse_dns_query_json(std::string_view json) -> DnsQueryResult;
     [[nodiscard]] auto parse_fakeip_flush_json(std::string_view json) -> FakeIpFlushResult;
+    [[nodiscard]] auto batch_succeeded(std::string_view json) -> bool;
     [[nodiscard]] auto parse_reload_json(std::string_view json, int status_code = 200) -> ReloadResult;
 
     [[nodiscard]] inline auto url_encode(std::string_view input) -> std::string {
@@ -387,6 +388,16 @@ export namespace desktop {
             if (!domain.empty() && domain != "all") path += std::format("&domain={}", url_encode(domain));
             if (!search.empty()) path += std::format("&search={}", url_encode(search));
             return self.request("GET", path);
+        }
+        [[nodiscard]] auto close_batch(this HttpControlClient const& self, std::span<std::uint64_t const> ids) -> HttpReply {
+            std::string payload = "{\"ids\":[";
+            for (auto id : ids) {
+                if (payload.back() != '[') payload += ',';
+                payload += std::format("\"{}\"", id);
+            }
+            auto reply = self.request("POST", "/v1/connections/close", payload + "]}");
+            if (reply.ok && !batch_succeeded(reply.body)) return {false, 409, "partial-close"};
+            return reply;
         }
         [[nodiscard]] auto close_all_connections(this HttpControlClient const& self) -> HttpReply {
             return self.request("DELETE", "/v1/connections");

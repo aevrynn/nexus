@@ -83,8 +83,11 @@ public actor HttpControlClient {
         return try Self.decodeLogs(try await send(method: "GET", path: path))
     }
 
-    public func closeConnection(id: String) async throws {
-        _ = try await send(method: "DELETE", path: "/v1/connections/\(Self.encodePathSegment(id))")
+    public func closeBatch(ids: [String]) async throws -> Set<String> {
+        struct Batch: Decodable { let failed: [String] }
+        let body = try JSONEncoder().encode(["ids": ids])
+        let data = try await send(method: "POST", path: "/v1/connections/close", body: body)
+        return Set(try JSONDecoder().decode(Batch.self, from: data).failed)
     }
 
     public func closeAllConnections() async throws {
@@ -92,7 +95,22 @@ public actor HttpControlClient {
     }
 
     public func probeGroup(tag: String) async throws {
-        _ = try await send(method: "POST", path: "/v1/groups/\(Self.encodePathSegment(tag))/probe", body: Data("{}".utf8))
+        let data = try await send(method: "POST", path: "/v1/groups/\(Self.encodePathSegment(tag))/probe", body: Data("{}".utf8))
+        let initial = try Self.decodeReload(data)
+        guard initial.isPending, initial.operationId != nil else { throw HttpControlError.invalidResponse }
+        let outcome = try await followOperation(initial, attempts: 120)
+        guard outcome.state == "succeeded" else { throw HttpControlError.invalidResponse }
+    }
+
+    public func followOperation(_ initial: ReloadOperationResult, attempts: Int) async throws -> ReloadOperationResult {
+        guard initial.isPending, let id = initial.operationId else { return initial }
+        for _ in 0..<attempts {
+            try await Task.sleep(for: .milliseconds(250))
+            let outcome = try await fetchOperation(id: id)
+            guard outcome.operationId == id else { throw HttpControlError.invalidResponse }
+            if !outcome.isPending { return outcome }
+        }
+        return initial
     }
 
     public func diagnostics() async throws -> DiagnosticsSnapshot {

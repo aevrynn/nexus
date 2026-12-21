@@ -398,7 +398,7 @@ suspend fun WorkspaceCoordinator.activateRawConfig(rawId: String, running: Boole
     } ?: return@guardWorkspaceMutation loadInitialState() to "未找到配置"
     val result = if (running) reloadCurrentRunning() else {
         val compose = composeForLaunch()
-        org.nexus.android.bridge.ipc.ReloadResult(compose.ok, detail = compose.errors.firstOrNull().orEmpty())
+        org.nexus.android.bridge.ipc.ControlOperationResult(compose.ok, detail = compose.errors.firstOrNull().orEmpty())
     }
     if (!result.ok && !result.restartRequired && result.state != "pending") {
         withWorkspaceLock {

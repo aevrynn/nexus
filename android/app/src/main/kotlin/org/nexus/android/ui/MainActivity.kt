@@ -394,7 +394,7 @@ class MainActivity : ComponentActivity() {
                         if (reply.ok) OutboundJsonParser.parseConnectionDetail(reply.body) else null
                     },
                     onResolveOwnerPackage = { conn -> tunnelCoordinator.resolveOwnerPackage(ownerResolver, conn) },
-                    onCloseConnection = { id -> controlClient.closeConnection(id).ok },
+                    onCloseMatching = { ids -> disconnectMatching(ids, controlClient::closeBatch) },
                     onCloseAllConnections = { controlClient.closeAllConnections().ok },
                     onSelectMember = { g, m ->
                         workspaceCoordinator.selectLive(g, m)?.also { applyWorkspace(it) } != null

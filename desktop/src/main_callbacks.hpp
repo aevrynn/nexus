@@ -91,6 +91,25 @@ namespace desktop_ui_helpers {
         };
     }
 
+    // Schedule each read from the UI event loop. The worker remains available between reads.
+    using OperationCallback = std::function<void(desktop::HttpReply)>;
+    inline auto follow_operation(DesktopCallbacksContext& ctx, desktop::HttpReply reply,
+                                 OperationCallback done, std::uint64_t expected = 0, int remaining = 120) -> void {
+        auto op = desktop::parse_reload_json(reply.body, reply.status_code);
+        if (expected && reply.ok && expected != op.operation_id) return done({false, 409, "unexpected-operation"});
+        if (!reply.ok || op.state != "pending" || op.restart_required) return done(std::move(reply));
+        if (!op.operation_id || !remaining) return done({false, 408, "operation-unconfirmed"});
+        on_ui_thread(ctx.weak_ui, [&ctx, id = op.operation_id, done, remaining](auto&) {
+            slint::Timer::single_shot(std::chrono::milliseconds(250), [weak = ctx.weak_ui, &ctx, id, done, remaining] {
+                if (!weak.lock()) return;
+                if (!ctx.supervisor.running() || !ctx.worker.post([&ctx, id, done, remaining] {
+                    auto result = ctx.http_ctrl.request("GET", std::format("/v1/operations/{}", id));
+                    follow_operation(ctx, std::move(result), done, id, remaining - 1);
+                })) done({false, 409, "operation-interrupted"});
+            });
+        });
+    }
+
     inline auto bind_secondary_callbacks(DesktopCallbacksContext& ctx) -> void {
         auto push_group_models = [&ctx](std::vector<desktop::OutboundGroupSnapshot> snapshot, std::string active_tag) {
             on_ui_thread(ctx.weak_ui, [&ctx, snapshot = std::move(snapshot), active_tag = std::move(active_tag)](auto& s) mutable {
@@ -232,16 +251,17 @@ namespace desktop_ui_helpers {
             if (!ctx.supervisor.running()) return;
             ctx.ui.set_groups_probing(true);
             bool posted = ctx.worker.post([&ctx, push_group_models, en, g = std::move(g)] {
-                auto rep = ctx.http_ctrl.probe_group(g);
-                std::string err;
-                if (!rep.ok) {
-                    err = tr(en, "测速失败: ", "Probe failed: ") + sanitize_http_error(rep.status_code, rep.body, en);
-                } else if (auto reply = ctx.http_ctrl.groups(); reply.ok) {
-                    push_group_models(desktop::parse_outbounds_json(reply.body), g);
-                }
-                on_ui_thread(ctx.weak_ui, [err = std::move(err)](auto& s) {
-                    s->set_groups_probing(false);
-                    if (!err.empty()) push_toast(*s, err, "error");
+                follow_operation(ctx, ctx.http_ctrl.probe_group(g), [&ctx, push_group_models, en, g](auto rep) {
+                    std::string err;
+                    if (!rep.ok || desktop::parse_reload_json(rep.body, rep.status_code).state != "succeeded") {
+                        err = tr(en, "测速失败: ", "Probe failed: ") + sanitize_http_error(rep.status_code, rep.body, en);
+                    } else if (auto reply = ctx.http_ctrl.groups(); reply.ok) {
+                        push_group_models(desktop::parse_outbounds_json(reply.body), g);
+                    }
+                    on_ui_thread(ctx.weak_ui, [err = std::move(err)](auto& s) {
+                        s->set_groups_probing(false);
+                        if (!err.empty()) push_toast(*s, err, "error");
+                    });
                 });
             });
             if (!posted) ctx.ui.set_groups_probing(false);
@@ -298,9 +318,11 @@ namespace desktop_ui_helpers {
                     auto result = ctx.http_ctrl.close_all_connections();
                     if (!result.ok) error = std::move(result);
                 } else {
-                    for (auto id : plan.ids) {
-                        if (!ctx.supervisor.running()) break;
-                        auto result = ctx.http_ctrl.close_connection(id);
+                    auto ids = std::span(plan.ids);
+                    while (!ids.empty() && ctx.supervisor.running()) {
+                        auto batch = ids.first(std::min<std::size_t>(ids.size(), 256));
+                        ids = ids.subspan(batch.size());
+                        auto result = ctx.http_ctrl.close_batch(batch);
                         if (result.ok) continue;
                         error = std::move(result);
                         if (!error->status_code || error->status_code == 401 || error->status_code == 403) break;

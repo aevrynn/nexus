@@ -137,6 +137,7 @@ export namespace control_api {
         std::string instance;
         unsigned workers = 1;
         std::uint64_t control_generation = 1;
+        std::uint64_t groups_version = 0;
         std::uint64_t authorized_requests = 0;
         std::uint64_t unauthorized_requests = 0;
         std::uint64_t expired_requests = 0;

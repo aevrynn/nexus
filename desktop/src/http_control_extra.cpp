@@ -238,6 +238,14 @@ namespace desktop {
         return out;
     }
 
+    auto batch_succeeded(std::string_view json) -> bool {
+        auto parsed = json_parse(json);
+        if (!parsed || !parsed->is_object()) return false;
+        auto const& obj = std::get<JsonObject>(parsed->data);
+        auto const* failed = json_find(obj, "failed");
+        return failed && failed->is_array() && std::get<JsonArray>(failed->data).empty();
+    }
+
     auto parse_reload_json(std::string_view json, int status_code) -> ReloadResult {
         ReloadResult out{};
         bool const http_ok = (status_code >= 200 && status_code < 300);
@@ -251,6 +259,7 @@ namespace desktop {
         auto const& obj = std::get<JsonObject>(parsed->data);
         out.state = json_get_string(obj, "state");
         out.operation_id = parse_u64_field(obj, "operation_id");
+        if (!out.operation_id) out.operation_id = parse_u64_field(obj, "id");
         out.restart_required = json_get_bool(obj, "restart_required", false)
             || out.state == "restart_required" || out.state == "restart-required";
         out.restart_reasons = json_get_string_vec(obj, "restart_reasons");

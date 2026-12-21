@@ -13,23 +13,20 @@ export function closableIds(rows: readonly Pick<ConnectionItem, 'can_close' | 'i
 // Work only on the IDs shown at confirmation time. A live stream may change
 // the filter results while the user is reading the prompt.
 export async function disconnectSelection(ids: readonly string[], signal: AbortSignal) {
-  let next = 0;
   let closed = 0;
   let failed = 0;
-  async function worker() {
-    while (!signal.aborted && next < ids.length) {
-      const id = ids[next++];
-      try {
-        const result = await nexusApi.closeConnection(id, signal);
-        if (result.closed) closed++;
-        else failed++;
-      } catch (error) {
-        if (signal.aborted) return;
-        // A session that expired naturally is already gone.
-        if ((error as { status?: number })?.status !== 404) failed++;
-      }
+  for (let offset = 0; offset < ids.length && !signal.aborted; offset += 256) {
+    const batch = ids.slice(offset, offset + 256);
+    try {
+      const result = await nexusApi.closeBatch(batch, signal);
+      closed += result.closed;
+      failed += result.failed.length;
+    } catch (error) {
+      if (signal.aborted) break;
+      if (!offset) throw error;
+      failed += ids.length - offset;
+      break;
     }
   }
-  await Promise.all(Array.from({ length: Math.min(ids.length, 6) }, worker));
   return { closed, failed };
 }

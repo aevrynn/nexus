@@ -245,6 +245,7 @@ namespace desktop_ui_helpers {
             auto reasons = format_restart_reasons(reload_res.restart_reasons);
             auto msg = !saved ? tr(en, "保存配置失败", "Save failed")
                 : need_restart ? (reasons.empty() ? tr(en, "需重启生效", "Restart required") : (tr(en, "需重启生效: ", "Restart required: ") + reasons))
+                : reload_res.state == "pending" ? tr(en, "已保存，等待重载", "Saved, reload pending")
                 : (reload_ok ? (was_running ? tr(en, "已重载", "Reloaded") : tr(en, "已保存", "Saved"))
                              : (tr(en, "重载失败: ", "Reload failed: ") + reload_err));
             on_ui_thread(ctx.weak_ui, [&ctx, composed = std::move(composed), ok = saved && (reload_ok || need_restart),

@@ -377,6 +377,13 @@ namespace {
         expect(nc.ok && nc.body.contains("\"accepted\":true"), "authenticated POST /v1/network-change 200 OK");
         auto close_miss = authed.close_connection(999999);
         expect(close_miss.status_code == 404, "DELETE /v1/connections/999999 returns 404");
+        for (auto bad : {R"({"ids":[]})", R"({"ids":["1","0"]})", R"({"ids":[1]})", R"({"ids":["1"]}junk)"})
+            expect(authed.request("POST", "/v1/connections/close", bad).status_code == 400, "reject invalid batch");
+        expect(authed.request("DELETE", "/v1/connections?ids=1").status_code == 400, "no ambiguous close-all");
+        std::array<std::uint64_t, 2> missing{999999, 999999};
+        auto batch = authed.close_batch(missing);
+        expect(batch.ok && batch.body.contains(R"("expired":["999999"])"), "deduplicate expired connections");
+        expect(!desktop::batch_succeeded(R"({"failed":["1"]})"), "report partial batch failure");
         auto close_all = authed.close_all_connections();
         expect(close_all.ok && close_all.body.contains("\"closed\":"), "DELETE /v1/connections returns 200 OK");
         auto probe_sel = authed.probe_group("proxy");

@@ -358,6 +358,7 @@ namespace desktop_ui_helpers {
                         auto rr = desktop::parse_reload_json(hr.body, hr.status_code);
                         op_ok = rr.ok || rr.restart_required;
                         ok_msg = rr.restart_required ? tr(en, "需重启生效", "Restart required")
+                            : rr.state == "pending" ? tr(en, "等待重载", "Reload pending")
                             : rr.ok ? tr(en, "TUN 已关闭", "TUN disabled")
                             : (tr(en, "重载失败: ", "Reload failed: ")
                                + (rr.error.empty() ? sanitize_http_error(hr.status_code, hr.body, en) : rr.error));

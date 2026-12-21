@@ -9,6 +9,7 @@ import {
   formatBytes,
   formatDuration,
   getLatencyTier,
+  followOperation,
 } from '../src/api.ts';
 import { getLocale, setLocale, t, toggleLocale } from '../src/i18n.ts';
 import { ManagedStream, SseParser } from '../src/sse.ts';
@@ -299,24 +300,34 @@ test('transport filters recognize core protocol names, including datagrams carri
   assert.equal(transportOf({ protocol: 'unknown', path: 'datagrams' }), 'udp');
 });
 
+test('only a matching probe operation can confirm a queued round', async (ctx) => {
+  let calls = 0;
+  ctx.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ id: ++calls > 2 ? 9 : 7, state: calls === 1 ? 'pending' : 'succeeded', action: 'probe' }));
+  const result = await followOperation(7, 'probe', { pollDelayMs: 0 });
+  assert.equal(result?.state, 'succeeded');
+  await assert.rejects(followOperation(7, 'probe'), /Unexpected operation/);
+  await assert.rejects(followOperation(7, 'probe', { signal: AbortSignal.abort() }));
+  assert.equal(calls, 3);
+});
+
 test('filtered disconnect keeps the confirmation snapshot and distinguishes failures from expired rows', async (ctx) => {
   const rows = ['10', '20', '20', '30', '40'].map((id) => ({ id, can_close: id !== '10' }));
   const snapshot = closableIds(rows);
   rows.push({ id: '50', can_close: true });
   const requests: string[] = [];
   ctx.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    assert.equal(init.method, 'DELETE');
+    assert.equal(init.method, 'POST');
     requests.push(url);
-    if (url.endsWith('/30')) return new Response(null, { status: 404 });
-    if (url.endsWith('/40')) return new Response(null, { status: 409 });
-    return Response.json({ closed: true });
+    assert.deepEqual(JSON.parse(String(init.body)), { ids: ['20', '30', '40'] });
+    return Response.json({ closed: 1, failed: ['40'], expired: ['30'] });
   });
   const result = await disconnectSelection(snapshot, new AbortController().signal);
-  assert.deepEqual(requests, ['/v1/connections/20', '/v1/connections/30', '/v1/connections/40']);
+  assert.deepEqual(requests, ['/v1/connections/close']);
   assert.deepEqual(result, { closed: 1, failed: 1 });
 });
 
-test('disconnect workers stop draining queued IDs after a session reset', async (ctx) => {
+test('disconnect batches stop draining queued IDs after a session reset', async (ctx) => {
   const controller = new AbortController();
   const gate = Promise.withResolvers<void>();
   let calls = 0;
@@ -325,12 +336,12 @@ test('disconnect workers stop draining queued IDs after a session reset', async 
     await gate.promise;
     return Response.json({ closed: true });
   });
-  const pending = disconnectSelection(Array.from({ length: 50 }, (_, i) => String(i + 1)), controller.signal);
-  assert.equal(calls, 6);
+  const pending = disconnectSelection(Array.from({ length: 512 }, (_, i) => String(i + 1)), controller.signal);
+  assert.equal(calls, 1);
   controller.abort();
   gate.resolve();
   await pending;
-  assert.equal(calls, 6);
+  assert.equal(calls, 1);
 });
 
 test('routing badges and filters classify terminal actions regardless of their encoding', () => {

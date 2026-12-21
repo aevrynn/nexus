@@ -6,7 +6,7 @@ import org.junit.Test
 import org.nexus.android.bridge.ipc.ActiveConnectionSnapshot
 import org.nexus.android.bridge.ipc.MetricsSummary
 import org.nexus.android.bridge.ipc.OutboundGroupSnapshot
-import org.nexus.android.bridge.ipc.ReloadResult
+import org.nexus.android.bridge.ipc.ControlOperationResult
 
 class TelemetryActionsTest {
     private val state = NexusTelemetryState(MetricsSummary(), emptyList(), emptyList(), ActiveExitSummary(), 0L)
@@ -53,20 +53,20 @@ class TelemetryActionsTest {
         val captured = closableIds(rows)
         rows.add(row.copy(id = 4))
         val closed = mutableListOf<Long>()
-        val failed = disconnectMatching(captured) { closed.add(it); it != 3L }
+        val failed = disconnectMatching(captured) { closed.addAll(it); setOf(3L) }
         assertEquals(listOf(1L, 3L), closed)
         assertEquals(setOf(3L), failed)
     }
 
     @Test fun onlyAnExplicitRestartRequestTriggersReconnect() {
         var restarts = 0
-        fun outcome(result: ReloadResult) = result.feedback("已切换") { restarts++ }
-        assertEquals("已切换", outcome(ReloadResult(true, "succeeded")))
-        assertTrue(outcome(ReloadResult(false, "pending")).contains("待确认"))
-        assertTrue(outcome(ReloadResult(false, "failed")).contains("失败"))
-        assertTrue(outcome(ReloadResult(false, "invalid")).contains("校验失败"))
+        fun outcome(result: ControlOperationResult) = result.feedback("已切换") { restarts++ }
+        assertEquals("已切换", outcome(ControlOperationResult(true, "succeeded")))
+        assertTrue(outcome(ControlOperationResult(false, "pending")).contains("待确认"))
+        assertTrue(outcome(ControlOperationResult(false, "failed")).contains("失败"))
+        assertTrue(outcome(ControlOperationResult(false, "invalid")).contains("校验失败"))
         assertEquals(0, restarts)
-        assertTrue(outcome(ReloadResult(false, restartRequired = true)).contains("正在重连"))
+        assertTrue(outcome(ControlOperationResult(false, restartRequired = true)).contains("正在重连"))
         assertEquals(1, restarts)
     }
 }

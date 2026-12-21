@@ -250,7 +250,7 @@ internal fun SampleRootPreview(
             onFetchConnections = { if (running) PREVIEW_SAMPLE_CONNECTIONS else emptyList() },
             onInspectConnection = { PREVIEW_SAMPLE_CONNECTIONS.firstOrNull() },
             onResolveOwnerPackage = { "com.android.chrome (UID 10214)" },
-            onCloseConnection = { true },
+            onCloseMatching = { emptySet() },
             onCloseAllConnections = { true },
             onSelectMember = { _, _ -> true },
             onResetAuto = { true },

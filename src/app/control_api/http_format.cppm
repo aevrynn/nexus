@@ -248,15 +248,16 @@ export namespace control_api::http_detail {
         if (snap.endpoint_traffic) add(*snap.endpoint_traffic);
         return std::format(
             "{{\"instance\":{},\"state\":\"running\",\"workers\":{},\"listeners\":{},\"control_generation\":\"{}\","
+            "\"groups_version\":\"{}\",\"reload_id\":\"{}\",\"reload_state\":{},"
             "\"active_sessions\":{},\"upload_bytes_total\":\"{}\",\"download_bytes_total\":\"{}\","
             "\"direct_upload_bytes_total\":\"{}\",\"direct_download_bytes_total\":\"{}\","
             "\"proxy_upload_bytes_total\":\"{}\",\"proxy_download_bytes_total\":\"{}\","
             "\"restart_required\":{},\"restart_reasons\":{},\"components\":{}}}\n",
-            json_escape(snap.instance), snap.workers, snap.listeners.size(), snap.control_generation, active, up, down,
+            json_escape(snap.instance), snap.workers, snap.listeners.size(), snap.control_generation,
+            snap.groups_version, snap.reload.last_operation_id, json_escape(snap.reload.last_state), active, up, down,
             dup, ddown, pup, pdown, snap.reload.restart_required ? "true" : "false",
             render_string_array_json(snap.reload.restart_reasons), render_components_json(snap));
     }
-
     inline auto render_mode_json(control_api::ControlSnapshot const& snap) -> std::string {
         std::string out = std::format("{{\"mode\":{},\"outbound\":{}", json_escape(snap.route_mode), json_escape(snap.global_outbound));
         if (!snap.global_outbound_display_name.empty()) out += std::format(",\"outbound_display_name\":{}", json_escape(snap.global_outbound_display_name));

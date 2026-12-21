@@ -83,7 +83,7 @@ fun ConnectionsScreen(
     wsConnections: List<ActiveConnectionSnapshot>? = null,
     onInspectConnection: suspend (Long) -> ActiveConnectionSnapshot?,
     onResolveOwnerPackage: suspend (ActiveConnectionSnapshot) -> String?,
-    onCloseConnection: suspend (Long) -> Boolean,
+    onCloseMatching: suspend (List<Long>) -> Set<Long>,
     onCloseAllConnections: suspend () -> Boolean,
     onCreateRuleFromConnection: suspend (targetHost: String, action: String, outbound: String) -> String,
     onBypassPackage: (packageName: String) -> Unit,
@@ -197,7 +197,7 @@ fun ConnectionsScreen(
             closing = true
             scope.launch {
                 try {
-                    if (onCloseConnection(id)) {
+                    if (onCloseMatching(listOf(id)).isEmpty()) {
                         if (selectedId == id) dismissDetail()
                         refreshNow()
                     }
@@ -213,7 +213,7 @@ fun ConnectionsScreen(
         closing = true
         scope.launch {
             try {
-                val failed = if (hasFilter) disconnectMatching(ids, onCloseConnection)
+                val failed = if (hasFilter) onCloseMatching(ids)
                     else if (onCloseAllConnections()) emptySet() else ids.toSet()
                 if (selectedId in ids && selectedId !in failed) dismissDetail()
                 if (failed.isNotEmpty()) android.widget.Toast.makeText(context, failedText, android.widget.Toast.LENGTH_SHORT).show()
