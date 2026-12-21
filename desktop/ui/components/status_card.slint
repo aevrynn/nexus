@@ -22,7 +22,6 @@ export component StatusCard inherits Rectangle {
     in property <string> active-node-tag: "";
     in property <int> active-node-latency-ms: -1;
     in property <int> active-sessions: 0;
-    in property <int> active-rule-count: 0;
     in property <bool> tun-enabled: false;
     in property <bool> mixed-proxy-enabled: true;
     in property <string> mixed-proxy-host: "127.0.0.1";
@@ -55,7 +54,6 @@ export component StatusCard inherits Rectangle {
     callback import-clipboard();
     callback open-connections();
     callback open-profiles();
-    callback open-routing();
     callback open-tun();
     callback open-inbounds();
 
@@ -106,6 +104,13 @@ export component StatusCard inherits Rectangle {
 
                 Rectangle { horizontal-stretch: 1; }
 
+                if root.empty-workspace : NexusButton {
+                    btn-height: 30px;
+                    primary: true;
+                    label: I18n.t("粘贴导入", "Paste to import");
+                    clicked => { root.import-clipboard(); }
+                }
+
                 NexusButton {
                     btn-height: 30px;
                     has-icon: true;
@@ -123,52 +128,6 @@ export component StatusCard inherits Rectangle {
                 }
             }
 
-            // Conditional Single-Line Onboarding Strip (ONLY when workspace has zero nodes)
-            if root.empty-workspace : Rectangle {
-                vertical-stretch: 0;
-                height: 52px;
-                border-radius: Theme.radius-md;
-                border-width: 1px;
-                border-color: Theme.card-border;
-                background: Theme.card-surface;
-
-                HorizontalLayout {
-                    padding-left: 16px;
-                    padding-right: 12px;
-                    spacing: 10px;
-
-                    Text {
-                        horizontal-stretch: 1;
-                        min-width: 0px;
-                        text: I18n.t("暂无出站", "No outbounds configured");
-                        font-size: 13px;
-                        font-weight: 600;
-                        color: Theme.text-secondary;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-
-                    VerticalLayout {
-                        alignment: center;
-                        NexusButton {
-                            btn-height: 30px;
-                            primary: true;
-                            label: I18n.t("粘贴导入", "Paste Import");
-                            clicked => { root.import-clipboard(); }
-                        }
-                    }
-
-                    VerticalLayout {
-                        alignment: center;
-                        NexusButton {
-                            btn-height: 30px;
-                            label: I18n.t("前往出站", "Open Outbounds");
-                            clicked => { root.open-profiles(); }
-                        }
-                    }
-                }
-            }
-
             panels := Rectangle {
                 vertical-stretch: 0;
                 height: root.is-compact ? activity.y + activity.height : max(connection.height, activity.height);
@@ -177,12 +136,13 @@ export component StatusCard inherits Rectangle {
                     x: 0px;
                     y: 0px;
                     width: root.is-compact ? parent.width : min(400px, parent.width * 0.44);
-                    height: self.preferred-height;
+                    height: root.is-compact ? self.preferred-height : max(self.preferred-height, activity.height);
                     compact: root.is-compact;
                     core-running: root.core-running;
                     core-toggling: root.core-toggling;
                     core-uptime: root.core-uptime;
                     outbound-mode: root.outbound-mode;
+                    empty-workspace: root.empty-workspace;
                     active-profile: root.active-profile;
                     active-node: root.active-node;
                     active-node-latency-ms: root.active-node-latency-ms;
@@ -220,7 +180,7 @@ export component StatusCard inherits Rectangle {
                     spacing: 16px;
                     DashboardTrafficCard {
                         compact: root.is-compact;
-                        height: root.is-compact ? 208px : 248px;
+                        height: root.is-compact ? 212px : 286px;
                         core-running: root.core-running;
                         down-speed-value: root.down-speed-value;
                         down-speed-unit: root.down-speed-unit;
@@ -231,7 +191,6 @@ export component StatusCard inherits Rectangle {
                     DashboardSessionCard {
                         compact: root.is-compact;
                         active-sessions: root.active-sessions;
-                        active-rule-count: root.active-rule-count;
                         upload-total: root.upload-total;
                         download-total: root.download-total;
                         tun-enabled: root.tun-enabled;
@@ -242,7 +201,6 @@ export component StatusCard inherits Rectangle {
                         http-enabled: root.http-proxy-enabled;
                         http-port: root.http-proxy-port;
                         open-connections => { root.open-connections(); }
-                        open-routing => { root.open-routing(); }
                         open-tun => { root.open-tun(); }
                         open-inbounds => { root.open-inbounds(); }
                     }

@@ -114,7 +114,7 @@ namespace desktop_ui_helpers {
 
     struct ConnectionCounts {
         std::vector<std::uint64_t> closable_ids;
-        int direct = 0, filtered_udp = 0, filtered_direct = 0;
+        int filtered_udp = 0, filtered_direct = 0;
     };
 
     inline auto build_ui_connection_items(
@@ -127,7 +127,6 @@ namespace desktop_ui_helpers {
         double max_bytes = 0.0;
         for (auto const& c : parsed) {
             bool const is_direct = c.is_direct();
-            counts.direct += is_direct;
             if (route_filter == 1 && is_direct) continue;
             if (route_filter == 2 && !is_direct) continue;
             if (!filter.empty()) {
@@ -192,8 +191,6 @@ namespace desktop_ui_helpers {
 
         auto sync_selected_to_ui(nexus_ui::AppWindow& ui) const -> void {
             auto const& cs = ui.global<nexus_ui::ControlInspectState>();
-            cs.set_conn_proxy_count(static_cast<int>(raw.size()) - counts.direct);
-            cs.set_conn_direct_count(counts.direct);
             cs.set_conn_closable_count(static_cast<int>(counts.closable_ids.size()));
             cs.set_filtered_udp_count(counts.filtered_udp);
             cs.set_filtered_direct_count(counts.filtered_direct);

@@ -232,7 +232,7 @@ component TrayMenuCard inherits Rectangle {
                 padding-bottom: 4px;
 
                 TraySwitchRow {
-                    title: I18n.t("快捷节点", "Quick Nodes");
+                    title: I18n.t("快捷切换出站", "Quick Switch");
                     checked <=> root.tray-show-nodes;
                     toggled => { root.prefs-changed(); }
                 }

@@ -108,7 +108,7 @@ namespace desktop_ui_helpers {
                 auto items = build_outbounds_from_ovpn_result(res, source_name, ids);
                 if (items.empty()) {
                     staged_secrets->cleanup();
-                    push_toast(*s, tr(en, "未找到 OpenVPN 节点", "No OpenVPN nodes"), "error");
+                    push_toast(*s, tr(en, "未找到 OpenVPN 出站", "No OpenVPN outbounds"), "error");
                     return;
                 }
                 std::string last_id = items.back().id;

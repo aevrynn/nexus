@@ -1,3 +1,4 @@
+import { TelemetryWaveState } from "../command_palette_state.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
 import { ControlInspectState } from "../control_inspect_state.slint";
 import { I18n } from "../i18n.slint";
@@ -94,8 +95,8 @@ export component ProxiesPanel inherits HorizontalLayout {
             }
 
             if WorkspaceState.ws-groups.length > 1 : glv := ListView {
-                vertical-stretch: 1;
-                min-height: 76px;
+                vertical-stretch: 0;
+                height: clamp(WorkspaceState.ws-groups.length * 36px, 76px, 180px);
                 for g in WorkspaceState.ws-groups : BentoRailItem {
                     width: glv.visible-width;
                     label: (g.canonical || g.tag == "proxy" || g.name == "Proxy")
@@ -219,7 +220,7 @@ export component ProxiesPanel inherits HorizontalLayout {
                     horizontal-stretch: 0;
                     min-width: 0px;
                     text: root.display-group-name;
-                    font-size: 16px;
+                    font-size: 20px;
                     font-weight: 800;
                     color: Theme.text-primary;
                     vertical-alignment: center;
@@ -264,7 +265,7 @@ export component ProxiesPanel inherits HorizontalLayout {
                     enabled: root.core-running && (root.testing || root.active-group-total > 0);
                     icon: root.testing ? @image-url("../icons/loader.svg") : @image-url("../icons/bolt.svg");
                     label: root.testing ? I18n.t("取消测速", "Cancel test")
-                        : root.manual ? I18n.t("测当前节点", "Test active") : I18n.t("整组测速", "Test group");
+                        : root.manual ? I18n.t("测当前出站", "Test active") : I18n.t("整组测速", "Test group");
                     clicked => { root.probe-group(root.selected-group); }
                 }
                 IconActionButton {
@@ -377,7 +378,7 @@ export component ProxiesPanel inherits HorizontalLayout {
                         alignment: start;
                         spacing: 14px;
 
-                        if root.is-group-view : GroupSpectrumHeader {
+                        if root.is-group-view && TelemetryWaveState.spectrum.has-data : GroupSpectrumHeader {
                             healthy-count: root.active-group-healthy;
                             total-count: root.active-group-total;
                         }
@@ -393,6 +394,7 @@ export component ProxiesPanel inherits HorizontalLayout {
                                 state: m.state;
                                 breaker-open: m.breaker-open;
                                 selected: m.selected;
+                                can-probe: root.core-running && !root.testing && ControlInspectState.probing-member-name == "";
                                 pinned: m.pinned;
                                 probing: ControlInspectState.probing-member-name == m.name;
                                 clicked => { root.select-member(root.selected-group, m.name); }

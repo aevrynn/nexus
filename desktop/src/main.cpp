@@ -253,7 +253,7 @@ auto main(int argc, char** argv) -> int {
     desktop_ui_helpers::DesktopCallbacksContext cb_ctx{
         *ui, weak_ui, worker, probe_worker, supervisor, http_ctrl, client_db.get(), ws_ctx,
         ws_ctx.config_path, cached_groups, pinned_members, member_models, conn_models, log_models,
-        rate_tracker, cached_logs, logs_mu, last_log_seq, sync_tray, inspect_ctrl.probe_stop,
+        cached_logs, logs_mu, last_log_seq, sync_tray, inspect_ctrl.probe_stop,
     };
     desktop_ui_helpers::CommandPaletteController palette_ctrl{
         *ui, weak_ui, probe_worker, supervisor, http_ctrl, ws_ctx, ws_ctx.config_path, cached_groups, persist_prefs,
@@ -284,9 +284,8 @@ auto main(int argc, char** argv) -> int {
                     : res.ok ? tr(en, "已重载", "Reloaded")
                     : (tr(en, "重载失败: ", "Reload failed: ")
                        + (res.error.empty() ? desktop_ui_helpers::sanitize_http_error(hr.status_code, hr.body, en) : res.error));
-                on_ui_thread(weak_ui, [&rate_tracker, en, res = std::move(res), msg = std::move(msg)](auto& s) {
+                on_ui_thread(weak_ui, [res = std::move(res), msg = std::move(msg)](auto& s) {
                     desktop_ui_helpers::apply_reload_status_to_ui(*s, res);
-                    if (res.ok) rate_tracker.mark_onset(tr(en, "重载", "Reload"));
                     desktop_ui_helpers::push_toast(*s, msg, res.restart_required ? "warn" : res.ok ? "success" : "error");
                 });
             });

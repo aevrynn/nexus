@@ -71,7 +71,7 @@ export component OutboundModalDialog inherits Rectangle {
                 if !root.is-editing : HorizontalLayout {
                     spacing: 6px;
                     NexusChip {
-                        chip-height: 26px; label: I18n.t("节点", "Outbound");
+                        chip-height: 26px; label: I18n.t("出站", "Outbound");
                         active: WorkspaceState.editor-kind == "outbound";
                         clicked => { WorkspaceState.request-new-outbound(); }
                     }

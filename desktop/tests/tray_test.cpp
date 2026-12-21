@@ -133,8 +133,8 @@ namespace {
         auto const* proxy_it = find_by_label(menu, "系统代理");
         auto const* tun_it = find_by_label(menu, "TUN 模式");
         auto const* mode_sub = find_exact_label(menu, "模式");
-        auto const* node_sub = find_by_label(menu, "快捷切换节点");
-        auto const* prof_sub = find_exact_label(menu, "节点");
+        auto const* node_sub = find_by_label(menu, "快捷切换出站");
+        auto const* prof_sub = find_exact_label(menu, "出站");
         auto const* probe_it = find_by_label(menu, "立即测速");
         auto const* fakeip_it = find_by_label(menu, "刷新 FakeIP");
         auto const* dns_it = find_by_label(menu, "清空 DNS 缓存");
@@ -192,13 +192,13 @@ namespace {
         expect(en_copy && !en_copy->enabled, "copy proxy disabled when command empty");
         auto const* en_modes = find_exact_label(en_menu, "Mode");
         expect(en_modes && en_modes->children[1].checked, "global radio checked");
-        auto const* en_nodes = find_by_label(en_menu, "Quick Nodes");
+        auto const* en_nodes = find_by_label(en_menu, "Quick Switch");
         expect(en_nodes && !en_nodes->enabled && en_nodes->children.size() == 8 && !en_nodes->children[0].enabled,
             "quick nodes capped at 8 and disabled when core offline");
 
         en_snap.show_nodes = false;
         auto hidden_nodes_menu = desktop::build_tray_menu(en_snap);
-        expect(find_by_label(hidden_nodes_menu, "Quick Nodes") == nullptr, "show_nodes=false omits Quick Nodes submenu");
+        expect(find_by_label(hidden_nodes_menu, "Quick Switch") == nullptr, "show_nodes=false omits Quick Switch submenu");
     }
 
     auto test_dispatch_and_clicks() -> void {
@@ -246,7 +246,7 @@ namespace {
         expect(tray.dispatch_menu_id(mode_sub->children[2].id) && switched_mode == "direct", "dispatch direct mode");
         expect(tray.dispatch_menu_id(mode_sub->children[0].id) && switched_mode == "rule", "dispatch rule mode");
 
-        auto const* node_sub = find_by_label(menu, "快捷切换节点");
+        auto const* node_sub = find_by_label(menu, "快捷切换出站");
         expect(node_sub->children[1].label.starts_with("Shared") && node_sub->children[2].label.starts_with("Shared"),
                "quick nodes display labels independently of their tags");
         expect(tray.dispatch_menu_id(node_sub->children[0].id) && selected_node == "hk-edge-01",
@@ -256,7 +256,7 @@ namespace {
         expect(tray.dispatch_menu_id(node_sub->children[2].id) && selected_group == "Auto" && selected_node == "sg-core-03",
             "empty node group falls back to active_group");
 
-        auto const* prof_sub = find_exact_label(menu, "节点");
+        auto const* prof_sub = find_exact_label(menu, "出站");
         expect(tray.dispatch_menu_id(prof_sub->children[1].id) && activated_profile == "work",
             "dispatch profile activation");
 

@@ -224,7 +224,6 @@ namespace desktop_ui_helpers {
         std::vector<nexus_ui::WorkspaceProfileRow> all_rows, filt_rows;
         int manual_count = 0;
         int endpoint_count = 0;
-        std::string active_proto;
         all_rows.reserve(ctx.doc.outbounds.size());
         for (auto const& ob : ctx.doc.outbounds) {
             std::string eff_sub = ob.subscription_id.empty() ? "manual" : ob.subscription_id;
@@ -242,14 +241,6 @@ namespace desktop_ui_helpers {
             auto sub_it = sub_names.find(eff_sub);
             auto d_it = delays.find(ob.id);
             bool const is_sel = (ob.id == proxy_sel);
-            if (is_sel) {
-                std::string proto_sum = badge;
-                if (!ob.node.tls.reality_public_key.empty()) proto_sum += " · REALITY";
-                if (!ob.node.tls.reality_mldsa65_verify.empty()) proto_sum += " · ML-DSA-65";
-                if (!ob.node.encryption.empty() && ob.node.encryption != "none") proto_sum += " · PQ";
-                if (!ob.node.extra.finalmask_type.empty() && ob.node.extra.finalmask_type != "none") proto_sum += " · MASK";
-                active_proto = det_name.empty() ? std::move(proto_sum) : (proto_sum + " → " + det_name);
-            }
             nexus_ui::WorkspaceProfileRow row{
                 slint::SharedString(ob.id), slint::SharedString(ob.tag), slint::SharedString(ob.name.empty() ? ob.id : ob.name),
                 slint::SharedString(badge), slint::SharedString(endpoint),
@@ -272,7 +263,6 @@ namespace desktop_ui_helpers {
         }
         ws.set_manual_outbound_count(manual_count);
         ws.set_endpoint_outbound_count(endpoint_count);
-        ws.set_active_outbound_proto(slint::SharedString(active_proto));
         sync_vector_model(*ctx.outbounds_model, all_rows);
         sync_vector_model(*ctx.filtered_outbounds_model, filt_rows);
 
@@ -359,7 +349,6 @@ namespace desktop_ui_helpers {
                     r.tls_fragment, r.locked, r.enabled,
                 });
             }
-            ctx.ui.set_active_rule_count(static_cast<int>(act_rs->rules.size()));
             ws.set_active_scheme_id(slint::SharedString(act_rs->id));
             ws.set_routing_domain_strategy(slint::SharedString(act_rs->domain_strategy.empty() ? "as-is" : act_rs->domain_strategy));
             ws.set_routing_default_target(slint::SharedString(act_rs->default_target));

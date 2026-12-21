@@ -206,7 +206,7 @@ namespace desktop {
         }});
 
         if (snap.show_nodes && !snap.quick_nodes.empty()) {
-            TrayMenuItem sub{kMenuNodesSubmenu, TrayMenuKind::submenu, en ? "Quick Nodes" : "快捷切换节点", online, false, {}};
+            TrayMenuItem sub{kMenuNodesSubmenu, TrayMenuKind::submenu, en ? "Quick Switch" : "快捷切换出站", online, false, {}};
             std::size_t const limit = std::min(snap.quick_nodes.size(), kMaxQuickNodes);
             sub.children.reserve(limit);
             for (std::size_t i = 0; i < limit; ++i) {
@@ -220,7 +220,7 @@ namespace desktop {
         }
 
         if (snap.profiles.size() > 1) {
-            TrayMenuItem sub{kMenuProfilesSubmenu, TrayMenuKind::submenu, en ? "Outbounds" : "节点", true, false, {}};
+            TrayMenuItem sub{kMenuProfilesSubmenu, TrayMenuKind::submenu, en ? "Outbounds" : "出站", true, false, {}};
             std::size_t const limit = std::min(snap.profiles.size(), kMaxProfiles);
             sub.children.reserve(limit);
             for (std::size_t i = 0; i < limit; ++i) {

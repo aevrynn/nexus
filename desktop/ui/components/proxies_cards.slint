@@ -3,7 +3,7 @@ import { Motion } from "../motion.slint";
 import { Theme } from "../theme.slint";
 import { IconActionButton } from "icon_button.slint";
 
-component LatencySignalBars inherits Rectangle {
+export component LatencySignalBars inherits Rectangle {
     in property <int> ms: -1;
     in property <string> state: "healthy";
 
@@ -109,6 +109,7 @@ export component ProxyGridCard inherits Rectangle {
     in property <string> state: "healthy";
     in property <bool> breaker-open: false;
     in property <bool> selected: false;
+    in property <bool> can-probe: false;
     in property <bool> pinned: false;
     in property <bool> show-pin: true;
     in property <bool> probing: false;
@@ -124,9 +125,9 @@ export component ProxyGridCard inherits Rectangle {
     height: 80px;
     border-radius: 12px;
     border-width: fs.has-focus ? 2px : 1px;
-    border-color: fs.has-focus ? Theme.accent : root.selected ? Theme.accent : Theme.card-border;
+    border-color: fs.has-focus || root.selected ? Theme.accent : Theme.card-border;
     background: root.selected
-        ? Theme.accent-soft
+        ? @linear-gradient(110deg, Theme.accent.with-alpha(0.19), Theme.accent.with-alpha(0.05))
         : ta.pressed ? Theme.control-fill-pressed
         : ta.has-hover ? Theme.well-bg
         : Theme.card-surface;
@@ -138,6 +139,7 @@ export component ProxyGridCard inherits Rectangle {
 
     accessible-role: button;
     accessible-label: root.name;
+    accessible-value: root.selected ? I18n.t("已选中", "Selected") : "";
     accessible-action-default => { root.clicked(); }
 
     fs := FocusScope {
@@ -170,7 +172,7 @@ export component ProxyGridCard inherits Rectangle {
                 horizontal-stretch: 1;
                 min-width: 0px;
                 text: root.name;
-                font-size: 13.5px;
+                font-size: 14px;
                 font-weight: root.selected ? 700 : 600;
                 color: root.selected ? Theme.accent : Theme.text-primary;
                 vertical-alignment: center;
@@ -241,10 +243,26 @@ export component ProxyGridCard inherits Rectangle {
                 overflow: elide;
             }
             Rectangle {
-                height: 22px;
+                horizontal-stretch: 0;
+                height: 24px;
                 border-radius: 6px;
-                background: lat-ta.has-hover ? Theme.inset-bg : transparent;
+                forward-focus: lat-fs;
+                border-width: lat-fs.has-focus ? 2px : 0px;
+                border-color: Theme.accent;
+                background: lat-ta.has-hover && root.can-probe ? Theme.inset-bg : transparent;
+                accessible-role: button;
+                accessible-enabled: root.can-probe;
+                accessible-label: I18n.t("测试延迟", "Test latency") + " " + root.name;
+                accessible-action-default => { if (root.can-probe) { root.probe-clicked(); } }
+                lat-fs := FocusScope {
+                    enabled: root.can-probe;
+                    key-pressed(ev) => {
+                        if (ev.text == Key.Return || ev.text == " ") { root.probe-clicked(); return accept; }
+                        reject
+                    }
+                }
                 lat-ta := TouchArea {
+                    enabled: root.can-probe;
                     mouse-cursor: pointer;
                     clicked => { root.probe-clicked(); }
                 }
@@ -363,7 +381,7 @@ export component OutboundGridCard inherits Rectangle {
             spacing: 5px;
             if root.delay-ms > 0 : VerticalLayout {
                 alignment: center;
-                LatencySignalBars { ms: root.delay-ms; state: "healthy"; }
+                LatencySignalBars { ms: root.delay-ms; }
             }
             Text {
                 horizontal-stretch: 1;

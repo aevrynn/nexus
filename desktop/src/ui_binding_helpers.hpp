@@ -107,6 +107,7 @@ namespace desktop_ui_helpers {
         if (groups.empty()) {
             ui.set_active_node(slint::SharedString(""));
             ui.set_active_node_tag(slint::SharedString(""));
+            ui.global<nexus_ui::WorkspaceState>().set_active_outbound_proto(slint::SharedString(""));
             ui.set_active_node_latency_ms(-1);
             return;
         }
@@ -116,12 +117,14 @@ namespace desktop_ui_helpers {
         }
         std::string node(grp->selected_label());
         std::string node_tag = grp->active;
+        std::string protocol;
         int lat = -1;
         for (auto const& m : grp->members) {
             if (m.name == grp->active || (grp->active.empty() && m.selected)) {
                 node = std::string(m.label());
                 node_tag = m.name;
                 lat = effective_node_latency(m);
+                protocol = compact_live_proto_badge(m.protocol, m.version);
                 break;
             }
         }
@@ -132,6 +135,7 @@ namespace desktop_ui_helpers {
         ui.set_active_node(slint::SharedString(node));
         ui.set_active_node_tag(slint::SharedString(node_tag));
         ui.set_active_node_latency_ms(lat);
+        ui.global<nexus_ui::WorkspaceState>().set_active_outbound_proto(slint::SharedString(protocol));
     }
 
     inline auto apply_runtime_health_to_ui(nexus_ui::AppWindow& ui, desktop::MetricsSnapshot const& m) -> void {
@@ -174,8 +178,6 @@ namespace desktop_ui_helpers {
         cs.set_tun_detail(slint::SharedString(""));
         cs.set_endpoints_healthy(true);
         cs.set_endpoints_detail(slint::SharedString(""));
-        cs.set_conn_proxy_count(0);
-        cs.set_conn_direct_count(0);
     }
 
     inline auto apply_metrics_to_ui(
@@ -196,7 +198,6 @@ namespace desktop_ui_helpers {
         wave.set_rx_line(slint::SharedString(rate.rx_line));
         wave.set_tx_area(slint::SharedString(rate.tx_area));
         wave.set_tx_line(slint::SharedString(rate.tx_line));
-        wave.set_scale_peak_text(slint::SharedString(rate.scale_peak));
         apply_runtime_health_to_ui(ui, m);
     }
 
@@ -217,7 +218,6 @@ namespace desktop_ui_helpers {
         wave.set_rx_line(slint::SharedString(""));
         wave.set_tx_area(slint::SharedString(""));
         wave.set_tx_line(slint::SharedString(""));
-        wave.set_scale_peak_text(slint::SharedString("8.0 KB/s"));
     }
 
     inline auto push_toast(nexus_ui::AppWindow const& ui, std::string const& msg, std::string_view tone = "info") -> void {

@@ -296,7 +296,7 @@ export component SubscriptionsPanel inherits VerticalLayout {
                     font-size: 15px; font-weight: 800; color: Theme.text-primary; vertical-alignment: center;
                 }
                 NexusChip {
-                    label: I18n.t("节点列表", "Nodes");
+                    label: I18n.t("出站列表", "Outbounds");
                     active: WorkspaceState.sub-kind != "full_config";
                     clicked => { WorkspaceState.sub-kind = "node_list"; }
                 }

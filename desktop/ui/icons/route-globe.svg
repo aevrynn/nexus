@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300" viewBox="0 0 300 300">
+  <defs>
+    <radialGradient id="sky">
+      <stop offset=".67" stop-color="#37efcd" stop-opacity=".32"/>
+      <stop offset="1" stop-color="#0cebc8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sea" cx=".64" cy=".78" r=".8">
+      <stop stop-color="#0c252f"/>
+      <stop offset=".7" stop-color="#135058"/>
+      <stop offset=".94" stop-color="#207877"/>
+      <stop offset="1" stop-color="#4dc5ad"/>
+    </radialGradient>
+    <radialGradient id="beacon">
+      <stop stop-color="#baffee"/>
+      <stop offset=".24" stop-color="#26ffd1" stop-opacity=".75"/>
+      <stop offset="1" stop-color="#3dffd4" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="land" width="4" height="4" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.3" fill="#83ecce"/>
+    </pattern>
+    <clipPath id="horizon"><circle cx="150" cy="150" r="108"/></clipPath>
+    <g id="point">
+      <circle r="16" fill="url(#beacon)"/>
+      <circle r="7" stroke="#8fffe5" stroke-opacity=".6" fill="none"/>
+      <circle r="3.2" fill="white"/>
+    </g>
+  </defs>
+  <circle cx="150" cy="150" r="149" fill="url(#sky)"/>
+  <g fill="none" stroke="#87ffe5">
+    <circle cx="150" cy="150" r="116" opacity=".23" stroke-width=".7"/>
+    <circle cx="150" cy="150" r="129" opacity=".42" stroke-dasharray="1 6"/>
+    <circle cx="150" cy="150" r="108" fill="url(#sea)" opacity=".96"/>
+  </g>
+  <g clip-path="url(#horizon)">
+    <g transform="rotate(-23 150 150)" stroke="#78f1db" fill="none" stroke-width=".65" opacity=".29">
+      <ellipse cx="150" cy="150" rx="98" ry="108"/>
+      <ellipse cx="150" cy="150" rx="72" ry="108"/>
+      <ellipse cx="150" cy="150" rx="39" ry="108"/>
+      <path d="M150 42v216M42 150Q150 199 258 150M42 114Q150 159 258 114M60 80Q150 114 240 80M90 56Q150 77 210 56M42 188Q150 232 258 188M68 222Q150 253 232 222"/>
+    </g>
+    <path fill="url(#land)" opacity=".76" d="M44 106l28-48 56-24 51 7 29 29-16 7-15-3-22 12-6 8 13 4 4 15-12-10-14 14 4 9-13 16-16 3 6 15-10 9-8-10-3 11 10 18-6 3-13-20-4-16-9-1-6 15-9 7-10-22-13 1zM164 128l12-13 2-12 4 11-6 15-16 6zM137 151l6 5-2 7 6 9-7 1-6-12zM122 178l11-6-1 17-10 4-7-9zM99 181l14 14 20 6-18-1zM150 184l16 2 10 11-18-3zM144 206l12-6 6 10 7-9 9 21-9 14-16-8-15 7-8-13 2-9zM201 228l5-11 4 7-14 18-5-2z"/>
+  </g>
+  <g fill="none" stroke-linecap="round">
+    <path d="M14 199Q54 54 141 123Q193 177 277 98" stroke="#9affde" stroke-dasharray="3 5" opacity=".72"/>
+    <path d="M64 132Q150 2 222 97M141 123Q166 114 178 211" stroke="#75fdd9" opacity=".7"/>
+    <path d="M23 167C44 277 269 123 266 69" stroke="#74e6db" opacity=".48"/>
+    <path d="M72 201Q107 120 169 153T281 160" stroke="#d1fff3" stroke-width="1.6"/>
+  </g>
+  <use href="#point" x="141" y="123"/>
+  <use href="#point" x="72" y="201"/>
+  <use href="#point" x="222" y="97"/>
+  <g fill="#b9fff5">
+    <circle cx="64" cy="132" r="2.4"/><circle cx="178" cy="211" r="2.6"/>
+    <circle cx="192" cy="42" r="2"/><circle cx="33" cy="94" r="1.6"/>
+    <circle cx="83" cy="38" r="1.5"/><circle cx="90" cy="249" r="2"/>
+  </g>
+</svg>

@@ -50,26 +50,17 @@ namespace desktop_ui_helpers {
         std::uint64_t prev_up = 0, prev_down = 0;
         Clock::time_point prev_ts{};
         std::vector<double> down_kib_s, up_kib_s;
-        OnsetMarkerTracker onset;
 
         struct Update {
             std::string up_rate;
             std::string down_rate;
             std::string down_value, down_unit, up_value, up_unit;
-            std::string rx_area, rx_line, tx_dashed_line, tx_area, tx_line, scale_peak;
-            bool has_onset = false;
-            float onset_ratio = -1.0f;
-            std::string onset_label;
+            std::string rx_area, rx_line, tx_area, tx_line;
         };
-
-        auto mark_onset(std::string label) -> void {
-            onset.mark(std::move(label));
-        }
 
         auto reset() -> void {
             has_prev = false; prev_up = 0; prev_down = 0;
             down_kib_s.clear(); up_kib_s.clear();
-            onset.reset();
         }
 
         auto record(std::uint64_t up_bytes, std::uint64_t down_bytes) -> Update {
@@ -87,29 +78,15 @@ namespace desktop_ui_helpers {
             if (down_kib_s.size() > kHistory) down_kib_s.erase(down_kib_s.begin());
             if (up_kib_s.size() > kHistory) up_kib_s.erase(up_kib_s.begin());
 
-            bool const has_onset = onset.active();
-            float const onset_ratio = onset.ratio(kSlots);
-            std::string onset_lbl = onset.label;
-            onset.advance(kSlots);
-
             auto dl_parts = split_rate_parts(down_kib);
             auto ul_parts = split_rate_parts(up_kib);
             auto dual = build_dual_speed_wave_paths(down_kib_s, up_kib_s, kSlots, 8.0, 560.0, 172.0);
-            if (!dual.has_signal) {
-                dual.rx_area.clear();
-                dual.rx_line.clear();
-                dual.tx_dashed_line.clear();
-                dual.tx_area.clear();
-                dual.tx_line.clear();
-            }
             return {
                 format_rate_human(up_kib), format_rate_human(down_kib),
                 std::move(dl_parts.value), std::move(dl_parts.unit),
                 std::move(ul_parts.value), std::move(ul_parts.unit),
-                std::move(dual.rx_area), std::move(dual.rx_line), std::move(dual.tx_dashed_line),
+                std::move(dual.rx_area), std::move(dual.rx_line),
                 std::move(dual.tx_area), std::move(dual.tx_line),
-                format_rate_human(dual.scale_top_kib),
-                has_onset, onset_ratio, std::move(onset_lbl),
             };
         }
     };
@@ -181,7 +158,7 @@ namespace desktop_ui_helpers {
         if (composed_text.empty()) {
             if (std::filesystem::exists(config_path, ec)) composed_text = read_file_text(config_path);
             if (composed_text.empty()) {
-                res.error_message = tr(is_en, "请先添加节点", "Add an outbound first");
+                res.error_message = tr(is_en, "请先添加出站", "Add an outbound first");
                 return res;
             }
         }

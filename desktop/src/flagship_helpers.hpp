@@ -1,4 +1,4 @@
-// Pure header-only UI diagnostic helpers (GroupLatencySpectrum, palette fuzzy matching, domain detection, onset tracker, runtime health).
+// Pure header-only UI diagnostic helpers (GroupLatencySpectrum, palette fuzzy matching, domain detection, runtime health).
 // Zero Slint dependencies so headless C++26 unit tests (ui_ops_test.cpp) can directly test every algorithm.
 #pragma once
 
@@ -330,34 +330,4 @@ namespace desktop_ui_helpers {
         if (!c.state.empty()) return c.state;
         return "disabled";
     }
-
-    // Track single active event onset marker across a 24-slot 1Hz ring window
-    struct OnsetMarkerTracker {
-        int age = -1;
-        std::string label;
-
-        auto mark(std::string text) -> void {
-            label.assign(truncate_utf8_bytes(text, 14));
-            age = 0;
-        }
-
-        auto reset() -> void {
-            age = -1;
-            label.clear();
-        }
-
-        auto advance(std::size_t capacity = 24) -> void {
-            if (age < 0) return;
-            ++age;
-            if (age >= static_cast<int>(capacity)) reset();
-        }
-
-        [[nodiscard]] auto active() const noexcept -> bool { return age >= 0; }
-
-        [[nodiscard]] auto ratio(std::size_t capacity = 24) const noexcept -> float {
-            if (age < 0 || capacity < 2) return -1.0f;
-            float r = 1.0f - static_cast<float>(age) / static_cast<float>(capacity - 1);
-            return std::clamp(r, 0.0f, 1.0f);
-        }
-    };
 }

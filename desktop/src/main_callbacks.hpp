@@ -17,7 +17,6 @@ namespace desktop_ui_helpers {
         MemberModelPipeline& member_models;
         ConnectionsModelPipeline& conn_models;
         LogsModelPipeline& log_models;
-        RateTracker& rate_tracker;
         std::deque<desktop::LogEntrySnapshot>& cached_logs;
         std::mutex& logs_mu;
         std::atomic<std::uint64_t>& last_log_seq;
@@ -173,8 +172,6 @@ namespace desktop_ui_helpers {
                 }
             }
             ctx.ws_ctx.telemetry.active_profile_id = active_proxy_selected_id(ctx.ws_ctx.doc);
-            std::string label = desktop::resolve_display_name(ctx.ws_ctx.doc, resolved_id, en);
-            ctx.rate_tracker.mark_onset(label);
             sync_workspace_to_ui(ctx.ws_ctx);
             if (!ctx.supervisor.running()) {
                 if (ctx.sync_tray) ctx.sync_tray();
@@ -231,7 +228,6 @@ namespace desktop_ui_helpers {
         ctx.ui.on_reset_group_auto([&ctx, push_group_models](slint::SharedString group) {
             bool const en = is_en_ui(ctx.ui);
             std::string g(group);
-            ctx.rate_tracker.mark_onset(tr(en, "自动", "Auto"));
             if (!ctx.supervisor.running()) return;
             ctx.worker.post([&ctx, push_group_models, en, g = std::move(g)] {
                 auto rep = ctx.http_ctrl.reset_group_auto(g);
@@ -260,7 +256,7 @@ namespace desktop_ui_helpers {
             if (group_it == ctx.cached_groups.end()) return;
             if (group_it->mode.empty() || group_it->mode == "selector" || group_it->mode == "select") {
                 if (group_it->active.empty()) {
-                    push_toast(ctx.ui, tr(en, "请先选择节点", "Select a node first"), "warn");
+                    push_toast(ctx.ui, tr(en, "请先选择出站", "Select an outbound first"), "warn");
                     return;
                 }
                 ctx.ui.global<nexus_ui::ControlInspectState>().invoke_probe_member(group, slint::SharedString(group_it->active));

@@ -301,13 +301,11 @@ namespace {
                r2.value == "2.0" && r2.unit == "MB/s",
             "split_rate_parts formats KB/s and MB/s cleanly");
 
-        // 2. Idle dual-series samples remain strictly on baseline y=80.0 and close area cleanly
+        // 2. Idle charts render a single baseline in Slint
         std::vector<double> idle(24, 0.0);
         auto w_idle = desktop_ui_helpers::build_dual_speed_wave_paths(idle, idle, 24, 8.0, 240.0, 80.0);
-        expect(w_idle.rx_line.starts_with("M 0.0 80.0 C ") &&
-               w_idle.rx_area.ends_with(" L 240.0 84.0 L 0.0 84.0 Z"),
-            "idle wave starts on baseline y=80.0 and closes area cleanly");
-        expect(!w_idle.rx_line.contains(" -"), "idle wave has no negative coordinates");
+        expect(!w_idle.has_signal && w_idle.rx_line.empty() && w_idle.tx_line.empty() &&
+               w_idle.rx_area.empty() && w_idle.tx_area.empty(), "idle chart skips path generation");
 
         // 3. Spiky samples + NaN/negative inputs: clamped non-negative Bezier control points + top headroom
         std::vector<double> spiky = {0.0, -10.0, std::numeric_limits<double>::quiet_NaN(), 500.0, 0.0, 1400.0, 40.0, 0.0, 900.0};
@@ -337,29 +335,17 @@ namespace {
     }
 
     auto test_flagship_diagnostic_helpers() -> void {
-        // 1. Dual-track wave paths share Y scale and emit pre-segmented dashed TX
+        // 1. Dual-track wave paths share a Y scale
         std::vector<double> rx = {10.0, 40.0, 220.0, 640.0, 380.0, 920.0, 500.0};
         std::vector<double> tx = {5.0, 20.0, 80.0, 140.0, 90.0, 210.0, 110.0};
         auto dual = desktop_ui_helpers::build_dual_speed_wave_paths(rx, tx, 24, 8.0, 560.0, 56.0);
         expect(dual.rx_line.starts_with("M 0.0 ") && dual.rx_area.ends_with(" L 560.0 60.0 L 0.0 60.0 Z"),
             "dual wave emits valid RX Bezier + area closing at y=60");
         expect(dual.scale_top_kib > 200.0, "dual wave shared scale reflects RX peak");
-        expect(dual.tx_dashed_line.starts_with("M ") && dual.tx_dashed_line.contains(" L "),
-            "dual wave emits pre-segmented dashed TX SVG commands");
-        std::size_t dash_moves = 0;
-        for (std::size_t p = 0; (p = dual.tx_dashed_line.find("M ", p)) != std::string::npos; p += 2) ++dash_moves;
-        expect(dash_moves >= 15, "dashed TX produces >= 15 distinct dash segments across 320px");
-        expect(!dual.tx_dashed_line.contains(" -"), "dashed TX has no negative coordinates");
-
-        // 2. Onset marker tracker advances linearly and expires after 24 ticks
-        desktop_ui_helpers::OnsetMarkerTracker onset;
-        expect(!onset.active() && onset.ratio(24) < 0.0f, "onset starts inactive");
-        onset.mark("HK-Edge-01");
-        expect(onset.active() && std::abs(onset.ratio(24) - 1.0f) < 1e-4f, "fresh onset sits at rightmost slot (1.0)");
-        for (int i = 0; i < 12; ++i) onset.advance(24);
-        expect(onset.active() && onset.ratio(24) > 0.4f && onset.ratio(24) < 0.55f, "onset shifts left across 24-slot window");
-        for (int i = 0; i < 12; ++i) onset.advance(24);
-        expect(!onset.active() && onset.ratio(24) < 0.0f, "onset expires cleanly after slot 23");
+        expect(dual.tx_line.starts_with("M 0.0 ") && dual.tx_line.contains(" C ") &&
+               dual.tx_area.starts_with(dual.tx_line) && dual.tx_area.ends_with(" L 560.0 60.0 L 0.0 60.0 Z"),
+            "upload curve and fill follow the same samples");
+        expect(!dual.tx_line.contains(" -"), "upload has no negative coordinates");
 
         // 3. GroupLatencySpectrum 5-tier buckets + P50 median + max_ms
         std::vector<desktop::OutboundMemberSnapshot> members = {
@@ -423,10 +409,6 @@ namespace {
             "unhealthy component triggers degraded state");
 
         // 5. UTF-8-safe CJK truncation (never splits multi-byte codepoints)
-        desktop_ui_helpers::OnsetMarkerTracker cjk_onset;
-        cjk_onset.mark("香港-高速专线-01");
-        expect(cjk_onset.label == "香港-高速" && cjk_onset.label.size() <= 14,
-            "OnsetMarkerTracker::mark truncates CJK labels at valid UTF-8 boundaries");
         auto ex_cjk = desktop_ui_helpers::parse_explain_summary("香港高速专线节点规则匹配演示超长文本测试截断逻辑验证");
         expect(ex_cjk.rule.size() <= 48 && ex_cjk.rule.size() % 3 == 0,
             "parse_explain_summary truncates CJK fallback lines at valid UTF-8 boundaries");

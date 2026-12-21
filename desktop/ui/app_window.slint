@@ -64,7 +64,6 @@ export component AppWindow inherits Window {
     in-out property <string> active-node-tag: "";
     in-out property <int> active-node-latency-ms: -1;
     in-out property <int> active-sessions: 0;
-    in-out property <int> active-rule-count: 0;
     in-out property <string> upload-rate: "0.0 KB/s";
     in-out property <string> download-rate: "0.0 KB/s";
     in-out property <string> upload-total: "0 B";
@@ -336,7 +335,6 @@ export component AppWindow inherits Window {
                                 outbound-mode: root.outbound-mode;
                                 active-profile: root.active-profile; active-node: root.active-node; active-node-tag: root.active-node-tag;
                                 active-node-latency-ms: root.active-node-latency-ms; active-sessions: root.active-sessions;
-                                active-rule-count: root.active-rule-count;
                                 tun-enabled: root.tun-enabled;
                                 mixed-proxy-enabled: root.mixed-proxy-enabled; mixed-proxy-host: root.mixed-proxy-host; mixed-proxy-port: root.mixed-proxy-port;
                                 socks-proxy-enabled: root.socks-proxy-enabled; socks-proxy-host: root.socks-proxy-host; socks-proxy-port: root.socks-proxy-port;
@@ -357,7 +355,6 @@ export component AppWindow inherits Window {
                                 probe-group(g) => { root.probe-group(g); }
                                 import-clipboard => { WorkspaceState.import-clipboard-uris(); }
                                 open-profiles => { root.active-tab = 1; root.refresh-profiles(); }
-                                open-routing => { root.active-tab = 3; root.refresh-profiles(); }
                                 open-connections => { root.active-tab = 5; root.refresh-connections(); }
                                 open-tun => { root.host-subtab = 0; root.active-tab = 2; }
                                 open-inbounds => { root.host-subtab = 1; root.active-tab = 2; }

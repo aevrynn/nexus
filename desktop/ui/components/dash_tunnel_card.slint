@@ -1,4 +1,6 @@
+import { LatencySignalBars } from "proxies_cards.slint";
 import { ControlInspectState } from "../control_inspect_state.slint";
+import { TooltipState } from "../feedback.slint";
 import { I18n } from "../i18n.slint";
 import { Motion } from "../motion.slint";
 import { Theme } from "../theme.slint";
@@ -64,6 +66,7 @@ component HeroMetaRow inherits Rectangle {
     in property <string> value;
     in property <color> value-color: Theme.text-primary-color;
     in property <bool> clickable: false;
+    in property <int> latency-ms: -1;
     in property <string> action-label: "";
     callback clicked();
 
@@ -107,6 +110,10 @@ component HeroMetaRow inherits Rectangle {
             vertical-alignment: center;
         }
         Rectangle { horizontal-stretch: 1; }
+        if root.latency-ms > 0 : VerticalLayout {
+            alignment: center;
+            LatencySignalBars { ms: root.latency-ms; }
+        }
         Text {
             text: root.value;
             min-width: 0px;
@@ -121,6 +128,7 @@ component HeroMetaRow inherits Rectangle {
 }
 
 export component DashboardTunnelCard inherits Rectangle {
+    in property <bool> empty-workspace: false;
     in property <bool> compact: false;
     in property <bool> core-running: false;
     in property <bool> core-toggling: false;
@@ -152,252 +160,298 @@ export component DashboardTunnelCard inherits Rectangle {
     property <bool> show-custom-group-meta: WorkspaceState.ws-groups.length > 1
         && !root.selected-group-canonical && root.selected-group-name != "" && root.selected-group-name != "Proxy";
     property <string> exit-title:
-        root.core-running && root.outbound-mode == "direct" ? I18n.t("直连", "Direct")
+        root.outbound-mode == "direct" ? I18n.t("直连", "Direct")
+        : root.empty-workspace ? I18n.t("添加出站", "Add outbound")
         : root.active-node != "" ? root.active-node
         : root.active-profile != ""
             ? (root.active-profile == "Proxy" ? I18n.t("默认出站", "Default") : root.active-profile)
         : I18n.t("未选择出站", "No Outbound");
-    property <string> tech-subtitle:
-        root.is-error && root.core-error-message != "" ? root.core-error-message
-        : root.core-running && root.outbound-mode == "direct" ? I18n.t("直连出口", "Direct egress")
-        : WorkspaceState.active-outbound-proto;
+    property <string> protocol: root.core-running && root.outbound-mode != "direct"
+        ? WorkspaceState.active-outbound-proto : "";
 
     border-radius: Theme.radius-card;
     border-width: 1px;
     border-color: Theme.card-border;
     background: Theme.card-surface;
 
+    property <color> signal: root.is-error ? #ffac9e
+        : root.core-toggling || root.is-degraded || root.needs-restart ? #ffda8c
+        : root.core-running ? #65ffce : #d6e0ec;
+    property <color> ink: root.core-running ? #0b252c : #1c2936;
+    clip: true;
+
     VerticalLayout {
-        padding: root.compact ? 16px : 22px;
-        spacing: root.compact ? 14px : 18px;
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: root.compact ? 200px : 240px;
+            background: @linear-gradient(115deg, root.ink, root.core-running ? #105054 : #394651);
+            clip: true;
 
-        alignment: start;
-        VerticalLayout {
-            horizontal-stretch: 1;
-            min-width: 0px;
-            alignment: center;
-            spacing: 4px;
-
-            HorizontalLayout {
-                padding-left: 4px;
-                spacing: 7px;
-
-                Rectangle {
-                    width: 8px;
-                    height: 8px;
-                    y: (parent.height - self.height) / 2;
-                    border-radius: 4px;
-                    background: root.is-error ? Theme.error-fg
-                        : (root.core-toggling || root.is-degraded || root.needs-restart) ? Theme.warn-fg
-                        : root.core-running ? Theme.live-emerald
-                        : Theme.offline-fg;
-                }
-
-                Text {
-                    text: root.is-error ? I18n.t("连接异常", "Connection Error")
-                        : root.core-toggling ? I18n.t("切换中", "Switching")
-                        : (root.is-degraded && ControlInspectState.endpoints-detail == "tailscale-needs_login")
-                            ? I18n.t("Tailscale 待登录授权", "Tailscale Login Required")
-                        : root.is-degraded
-                            ? (ControlInspectState.endpoints-detail != "" ? ControlInspectState.endpoints-detail
-                                : ControlInspectState.tun-detail != "" ? ControlInspectState.tun-detail
-                                : ControlInspectState.dns-detail != "" ? ControlInspectState.dns-detail
-                                : I18n.t("运行降级", "Degraded"))
-                        : root.core-running ? I18n.t("已连接", "Connected")
-                        : I18n.t("已停止", "Stopped");
-                    font-size: 12.5px;
-                    font-weight: 600;
-                    color: root.is-error ? Theme.error-fg
-                        : (root.core-toggling || root.is-degraded || root.needs-restart) ? Theme.warn-fg
-                        : root.core-running ? Theme.text-secondary
-                        : Theme.text-muted;
-                    vertical-alignment: center;
-                }
-
-                if root.core-running && ControlInspectState.tailscale-auth-url != "" : NexusButton {
-                    btn-height: 22px;
-                    warn: true;
-                    label: I18n.t("复制授权链接", "Copy Login URL");
-                    clicked => { ControlInspectState.copy-tailscale-auth-url(); }
-                }
-
-                if root.needs-restart : NexusButton {
-                    btn-height: 22px;
-                    warn: true;
-                    label: I18n.t("重启生效", "Restart");
-                    enabled: !root.core-toggling;
-                    clicked => { ControlInspectState.restart-core(); }
-                }
-
-                Rectangle { horizontal-stretch: 1; }
+            Image {
+                x: parent.width - self.width * 0.75;
+                y: (parent.height - self.height) / 2;
+                width: min(332px, parent.width * 0.84);
+                height: self.width;
+                source: @image-url("../icons/route-globe.svg");
+                opacity: root.core-running ? 1 : 0.34;
+                animate opacity { duration: Motion.fast; }
             }
 
             Rectangle {
-                forward-focus: node-fs;
-                height: root.compact ? 36px : 40px;
-                border-radius: 7px;
-                border-width: node-fs.has-focus ? 2px : 0px;
-                border-color: Theme.accent;
-                background: node-ta.has-hover ? Theme.well-bg : transparent;
-                animate background { duration: Motion.fast; }
+                background: @linear-gradient(90deg, root.ink 0%, root.ink.with-alpha(0.9) 36%, root.ink.with-alpha(0.58) 61%, root.ink.with-alpha(0.0) 90%);
+            }
 
-                accessible-role: button;
-                accessible-label: root.exit-title;
-                accessible-action-default => { root.open-proxies(); }
-
-                node-fs := FocusScope {
-                    key-pressed(ev) => {
-                        if (ev.text == Key.Return || ev.text == " ") { root.open-proxies(); return accept; }
-                        reject
-                    }
-                }
-
-                node-ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.open-proxies(); }
-                }
+            VerticalLayout {
+                padding: root.compact ? 16px : 24px;
+                spacing: 6px;
 
                 HorizontalLayout {
                     padding-left: 4px;
-                    padding-right: 6px;
-                    spacing: 6px;
-                    Text {
-                        horizontal-stretch: 1;
-                        min-width: 0px;
-                        text: root.exit-title;
-                        font-size: root.compact ? 19px : 22px;
-                        font-weight: 700;
-                        color: Theme.text-primary;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                    Image {
-                        width: 14px;
-                        height: 14px;
-                        y: (parent.height - self.height) / 2;
-                        source: @image-url("../icons/chevron-right.svg");
-                        colorize: node-ta.has-hover || node-fs.has-focus ? Theme.accent : Theme.text-muted;
-                    }
-                }
-            }
+                    spacing: 7px;
 
-            if root.tech-subtitle != "" : HorizontalLayout {
-                padding-left: 4px;
+                    Rectangle {
+                        width: 16px;
+                        height: 16px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 8px;
+                        background: root.signal.with-alpha(0.16);
+                        Rectangle {
+                            width: 8px;
+                            height: 8px;
+                            border-radius: 4px;
+                            background: root.signal;
+                        }
+                    }
+
+                    Text {
+                        text: root.is-error ? I18n.t("连接异常", "Connection Error")
+                            : root.core-toggling ? I18n.t("切换中", "Switching")
+                            : (root.is-degraded && ControlInspectState.endpoints-detail == "tailscale-needs_login")
+                                ? I18n.t("Tailscale 待登录授权", "Tailscale Login Required")
+                            : root.is-degraded
+                                ? (ControlInspectState.endpoints-detail != "" ? ControlInspectState.endpoints-detail
+                                    : ControlInspectState.tun-detail != "" ? ControlInspectState.tun-detail
+                                    : ControlInspectState.dns-detail != "" ? ControlInspectState.dns-detail
+                                    : I18n.t("运行降级", "Degraded"))
+                            : root.core-running ? I18n.t("已连接", "Connected")
+                            : I18n.t("已停止", "Stopped");
+                        font-size: 12.5px;
+                        font-weight: 600;
+                        color: root.signal;
+                        min-width: 0px;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+
+                    if root.core-running && ControlInspectState.tailscale-auth-url != "" : NexusButton {
+                        btn-height: 22px;
+                        warn: true;
+                        label: I18n.t("复制授权链接", "Copy Login URL");
+                        clicked => { ControlInspectState.copy-tailscale-auth-url(); }
+                    }
+
+                    if root.needs-restart : NexusButton {
+                        btn-height: 22px;
+                        warn: true;
+                        label: I18n.t("重启生效", "Restart");
+                        enabled: !root.core-toggling;
+                        clicked => { ControlInspectState.restart-core(); }
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+                }
+
+                Rectangle { vertical-stretch: 1; }
                 Text {
-                    text: root.tech-subtitle;
-                    min-width: 0px;
+                    text: root.empty-workspace && root.outbound-mode != "direct" ? I18n.t("尚未配置", "Not configured")
+                        : I18n.t("当前出站", "Current outbound") + (root.protocol != "" ? "  ·  " + root.protocol : "");
+                    color: #c1d8dc;
                     font-size: 12px;
-                    color: root.is-error ? Theme.error-fg : Theme.text-muted;
+                    font-weight: 500;
                     overflow: elide;
                 }
-            }
-        }
+                Rectangle {
+                    forward-focus: node-fs;
+                    height: root.compact ? 34px : 40px;
+                    border-radius: Theme.radius-sm;
+                    border-width: node-fs.has-focus ? 2px : 0px;
+                    border-color: #ffffff;
+                    background: node-ta.has-hover ? #ffffff20 : transparent;
+                    animate background { duration: Motion.fast; }
 
-        NexusButton {
-            horizontal-stretch: 1;
-            btn-height: 44px;
-            primary: !root.core-running;
-            enabled: !root.core-toggling;
-            has-icon: true;
-            icon: @image-url("../icons/power.svg");
-            label: root.core-toggling ? I18n.t("切换中…", "Switching…")
-                : root.core-running ? I18n.t("断开连接", "Disconnect")
-                : root.is-error ? I18n.t("重试连接", "Retry connection") : I18n.t("连接", "Connect");
-            clicked => { root.toggle-core(); }
-        }
+                    accessible-role: button;
+                    accessible-label: I18n.t("切换出站", "Switch outbound") + " " + root.exit-title;
+                    accessible-action-default => { root.open-proxies(); }
 
-        VerticalLayout {
-            horizontal-stretch: 1;
-            min-width: 0px;
-            alignment: center;
-            spacing: 4px;
+                    node-fs := FocusScope {
+                        key-pressed(ev) => {
+                            if (ev.text == Key.Return || ev.text == " ") { root.open-proxies(); return accept; }
+                            reject
+                        }
+                    }
 
-            HeroMetaRow {
-                label: I18n.t("延迟", "Latency");
-                value: !root.can-probe ? "—"
-                    : root.probing ? I18n.t("测速中…", "Testing…")
-                    : root.active-node-latency-ms > 0 ? "\{root.active-node-latency-ms} ms"
-                    : I18n.t("测试延迟", "Test latency");
-                value-color: !root.can-probe || root.probing ? Theme.text-muted
-                    : root.active-node-latency-ms > 0 ? Theme.latency-fg(root.active-node-latency-ms, "healthy")
-                    : Theme.accent;
-                action-label: I18n.t("测试延迟", "Test latency");
-                clickable: root.can-probe && !root.probing && !root.core-toggling;
-                clicked => { root.probe-active(); }
-            }
+                    node-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        changed has-hover => {
+                            if (self.has-hover && title.preferred-width > title.width) {
+                                TooltipState.show(root.exit-title, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                            } else if (!self.has-hover) {
+                                TooltipState.hide();
+                            }
+                        }
+                        clicked => { TooltipState.hide(); root.open-proxies(); }
+                    }
 
-            HeroMetaRow {
-                label: I18n.t("监听", "Listen");
-                value: root.listen-summary != "" ? root.listen-summary : "--";
-                value-color: root.listen-summary != "" ? Theme.text-primary-color : Theme.text-muted;
-                action-label: I18n.t("复制监听地址", "Copy listen address");
-                clickable: root.listen-summary != "";
-                clicked => { root.copy-listen(); }
-            }
-
-            HeroMetaRow {
-                label: root.show-custom-group-meta ? I18n.t("策略", "Group") : I18n.t("时长", "Uptime");
-                value: root.show-custom-group-meta ? root.selected-group-name
-                    : (root.core-running && root.core-uptime != "" ? root.core-uptime : "--");
-                value-color: root.show-custom-group-meta ? Theme.text-primary-color
-                    : (root.core-running && root.core-uptime != "" ? Theme.text-secondary : Theme.text-muted);
-                clickable: root.show-custom-group-meta;
-                clicked => { root.open-proxies(); }
-            }
-        }
-
-        VerticalLayout {
-            spacing: 7px;
-
-            Text {
-                text: I18n.t("路由模式", "Routing Mode");
-                font-size: 12px;
-                font-weight: 600;
-                color: Theme.text-secondary;
-            }
-
-            Rectangle {
-                horizontal-stretch: 1;
-                min-width: 240px;
-                height: 40px;
-                border-radius: Theme.radius-md;
-                border-width: 1px;
-                border-color: Theme.hairline-subtle;
-                background: Theme.well-bg;
+                    HorizontalLayout {
+                        padding-left: 4px;
+                        padding-right: 6px;
+                        spacing: 6px;
+                        title := Text {
+                            min-width: 0px;
+                            max-width: parent.width * 0.78;
+                            text: root.exit-title;
+                            font-size: root.compact ? 22px : 26px;
+                            font-weight: 700;
+                            color: white;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Image {
+                            width: 14px;
+                            height: 14px;
+                            y: (parent.height - self.height) / 2;
+                            source: @image-url("../icons/chevron-right.svg");
+                            colorize: white;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                }
+                if root.is-error && root.core-error-message != "" : Text {
+                    text: root.core-error-message;
+                    font-size: 12px;
+                    color: root.signal;
+                    overflow: elide;
+                }
+                Rectangle { vertical-stretch: 1; }
 
                 HorizontalLayout {
-                    padding: 3px;
-                    spacing: 3px;
-
-                    HeroModePill {
+                    padding-left: 4px;
+                    alignment: start;
+                    NexusButton {
+                        btn-height: 40px;
+                        min-width: 124px;
+                        primary: !root.core-running;
                         enabled: !root.core-toggling;
-                        label: I18n.t("规则", "Rule");
-                        active: root.outbound-mode != "global" && root.outbound-mode != "direct";
-                        clicked => { root.switch-outbound-mode("rule"); }
-                    }
-                    HeroModePill {
-                        enabled: !root.core-toggling;
-                        label: I18n.t("全局", "Global");
-                        active: root.outbound-mode == "global";
-                        clicked => { root.switch-outbound-mode("global"); }
-                    }
-                    HeroModePill {
-                        enabled: !root.core-toggling;
-                        label: I18n.t("直连", "Direct");
-                        active: root.outbound-mode == "direct";
-                        clicked => { root.switch-outbound-mode("direct"); }
+                        has-icon: true;
+                        icon: @image-url("../icons/power.svg");
+                        label: root.core-toggling ? I18n.t("切换中…", "Switching…")
+                            : root.core-running ? I18n.t("断开连接", "Disconnect")
+                            : root.is-error ? I18n.t("重试连接", "Retry connection") : I18n.t("连接", "Connect");
+                        clicked => { root.toggle-core(); }
                     }
                 }
             }
+        }
 
-            if WorkspaceState.routing-schemes.length > 1 : VerticalLayout {
+        VerticalLayout {
+            vertical-stretch: 0;
+            padding: root.compact ? 16px : 22px;
+            spacing: 18px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                alignment: center;
                 spacing: 4px;
-                for rs in WorkspaceState.routing-schemes : NexusQuietTab {
-                    tab-height: 32px;
+
+                HeroMetaRow {
+                    label: I18n.t("延迟", "Latency");
+                    latency-ms: root.can-probe && !root.probing ? root.active-node-latency-ms : -1;
+                    value: !root.can-probe ? "—"
+                        : root.probing ? I18n.t("测速中…", "Testing…")
+                        : root.active-node-latency-ms > 0 ? "\{root.active-node-latency-ms} ms"
+                        : I18n.t("测试延迟", "Test latency");
+                    value-color: !root.can-probe || root.probing ? Theme.text-muted
+                        : root.active-node-latency-ms > 0 ? Theme.latency-fg(root.active-node-latency-ms, "healthy")
+                        : Theme.accent;
+                    action-label: I18n.t("测试延迟", "Test latency");
+                    clickable: root.can-probe && !root.probing && !root.core-toggling;
+                    clicked => { root.probe-active(); }
+                }
+
+                HeroMetaRow {
+                    label: I18n.t("监听", "Listen");
+                    value: root.listen-summary != "" ? root.listen-summary : "--";
+                    value-color: root.listen-summary != "" ? Theme.text-primary-color : Theme.text-muted;
+                    action-label: I18n.t("复制监听地址", "Copy listen address");
+                    clickable: root.listen-summary != "";
+                    clicked => { root.copy-listen(); }
+                }
+
+                HeroMetaRow {
+                    label: root.show-custom-group-meta ? I18n.t("策略组", "Group") : I18n.t("时长", "Uptime");
+                    value: root.show-custom-group-meta ? root.selected-group-name
+                        : (root.core-running && root.core-uptime != "" ? root.core-uptime : "--");
+                    value-color: root.show-custom-group-meta ? Theme.text-primary-color
+                        : (root.core-running && root.core-uptime != "" ? Theme.text-secondary : Theme.text-muted);
+                    clickable: root.show-custom-group-meta;
+                    clicked => { root.open-proxies(); }
+                }
+            }
+
+            VerticalLayout {
+                spacing: 7px;
+
+                Text {
+                    text: I18n.t("路由模式", "Routing Mode");
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: Theme.text-secondary;
+                }
+
+                Rectangle {
                     horizontal-stretch: 1;
-                    label: rs.name;
-                    active: rs.active && root.outbound-mode == "rule";
-                    clicked => { WorkspaceState.select-routing-scheme(rs.id); }
+                    min-width: 240px;
+                    height: 40px;
+                    border-radius: Theme.radius-md;
+                    border-width: 1px;
+                    border-color: Theme.hairline-subtle;
+                    background: Theme.well-bg;
+
+                    HorizontalLayout {
+                        padding: 3px;
+                        spacing: 3px;
+
+                        HeroModePill {
+                            enabled: !root.core-toggling;
+                            label: I18n.t("规则", "Rule");
+                            active: root.outbound-mode != "global" && root.outbound-mode != "direct";
+                            clicked => { root.switch-outbound-mode("rule"); }
+                        }
+                        HeroModePill {
+                            enabled: !root.core-toggling;
+                            label: I18n.t("全局", "Global");
+                            active: root.outbound-mode == "global";
+                            clicked => { root.switch-outbound-mode("global"); }
+                        }
+                        HeroModePill {
+                            enabled: !root.core-toggling;
+                            label: I18n.t("直连", "Direct");
+                            active: root.outbound-mode == "direct";
+                            clicked => { root.switch-outbound-mode("direct"); }
+                        }
+                    }
+                }
+
+                if WorkspaceState.routing-schemes.length > 1 : VerticalLayout {
+                    spacing: 4px;
+                    for rs in WorkspaceState.routing-schemes : NexusQuietTab {
+                        tab-height: 32px;
+                        horizontal-stretch: 1;
+                        label: rs.name;
+                        active: rs.active && root.outbound-mode == "rule";
+                        clicked => { WorkspaceState.select-routing-scheme(rs.id); }
+                    }
                 }
             }
         }

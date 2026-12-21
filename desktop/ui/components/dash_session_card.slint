@@ -1,4 +1,3 @@
-import { ControlInspectState } from "../control_inspect_state.slint";
 import { I18n } from "../i18n.slint";
 import { Motion } from "../motion.slint";
 import { Theme } from "../theme.slint";
@@ -91,7 +90,7 @@ component ActionIngressRow inherits Rectangle {
     animate transform-scale { duration: Motion.micro; easing: cubic-bezier(0.23, 1.0, 0.32, 1.0); }
 
     accessible-role: button;
-    accessible-label: root.label;
+    accessible-label: root.label + " " + root.summary;
     accessible-action-default => { root.clicked(); }
 
     fs := FocusScope {
@@ -148,7 +147,6 @@ component ActionIngressRow inherits Rectangle {
 export component DashboardSessionCard inherits Rectangle {
     in property <bool> compact: false;
     in property <int> active-sessions: 0;
-    in property <int> active-rule-count: 0;
     in property <string> upload-total: "0 B";
     in property <string> download-total: "0 B";
     in property <bool> tun-enabled: false;
@@ -160,26 +158,18 @@ export component DashboardSessionCard inherits Rectangle {
     in property <string> http-port: "10809";
 
     callback open-connections();
-    callback open-routing();
     callback open-tun();
     callback open-inbounds();
 
-    property <int> eff-rules: ControlInspectState.live-rules.length > 0
-        ? ControlInspectState.live-rules.length
-        : root.active-rule-count;
     property <bool> eff-tun: root.tun-enabled;
-    property <bool> has-conn-split: (ControlInspectState.conn-proxy-count + ControlInspectState.conn-direct-count) > 0;
-    property <string> conn-summary: root.has-conn-split
-        ? "\{root.active-sessions} (\{ControlInspectState.conn-proxy-count} / \{ControlInspectState.conn-direct-count})"
-        : "\{root.active-sessions}";
     property <int> inbound-proto-count:
         (root.mixed-enabled ? 1 : 0) + (root.socks-enabled ? 1 : 0) + (root.http-enabled ? 1 : 0);
     property <string> inbound-summary:
         root.inbound-proto-count == 0 ? I18n.t("未开启", "Off")
-        : root.inbound-proto-count > 1 ? "\{root.inbound-proto-count} " + I18n.t("协议", "protos")
-        : root.mixed-enabled ? (":" + root.mixed-port)
-        : root.socks-enabled ? (":" + root.socks-port)
-        : (":" + root.http-port);
+        : root.inbound-proto-count > 1 ? "\{root.inbound-proto-count} " + I18n.t("个协议", "protocols")
+        : root.mixed-enabled ? ("Mixed  :" + root.mixed-port)
+        : root.socks-enabled ? ("SOCKS5  :" + root.socks-port)
+        : ("HTTP  :" + root.http-port);
 
     border-radius: Theme.radius-card;
     border-width: 1px;
@@ -191,7 +181,7 @@ export component DashboardSessionCard inherits Rectangle {
         spacing: 8px;
 
         Text {
-            text: I18n.t("会话概况", "Session Overview");
+            text: I18n.t("连接与入站", "Connections & Inbounds");
             font-size: 14.5px;
             font-weight: 700;
             color: Theme.text-primary;
@@ -201,23 +191,14 @@ export component DashboardSessionCard inherits Rectangle {
 
         SessionKvRow {
             label: I18n.t("活跃连接", "Connections");
-            value: root.conn-summary;
+            value: "\{root.active-sessions}";
             clickable: true;
             clicked => { root.open-connections(); }
         }
 
         SessionKvRow {
-            label: I18n.t("本会话总计", "Session Total");
+            label: I18n.t("本次流量", "Traffic");
             value: "↑ " + root.upload-total + "  ↓ " + root.download-total;
-        }
-
-        SessionKvRow {
-            label: I18n.t("规则规模", "Rules");
-            value: root.eff-rules > 0
-                ? ("\{root.eff-rules}" + I18n.t(" 条", ""))
-                : "--";
-            clickable: true;
-            clicked => { root.open-routing(); }
         }
 
         Rectangle { vertical-stretch: 1; min-height: 4px; }
@@ -229,7 +210,6 @@ export component DashboardSessionCard inherits Rectangle {
 
         Rectangle { height: 2px; }
 
-        // Direct actionable detail adjustment buttons (strictly NOT passive read-only status pills)
         ActionIngressRow {
             label: I18n.t("TUN 模式", "TUN Mode");
             active: root.eff-tun;
@@ -241,7 +221,7 @@ export component DashboardSessionCard inherits Rectangle {
         }
 
         ActionIngressRow {
-            label: "Mixed / HTTP / SOCKS5";
+            label: I18n.t("本地入站", "Local inbound");
             active: root.inbound-proto-count > 0;
             dot-color: Theme.accent;
             summary: root.inbound-summary;

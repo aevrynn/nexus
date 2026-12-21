@@ -299,7 +299,6 @@ export component ConnectionInspectorCard inherits Rectangle {
                 padding-right: 12px;
                 padding-top: 10px;
                 padding-bottom: 10px;
-                spacing: 0px;
 
                 TraceTimelineStep {
                     step-label: I18n.t("来源", "Source");
@@ -330,7 +329,6 @@ export component ConnectionInspectorCard inherits Rectangle {
         if root.has-selection : VerticalLayout {
             padding-left: 2px;
             padding-right: 2px;
-            spacing: 0px;
             MetaKeyValueRow { label: I18n.t("目标", "Target"); value: root.display-target; copyable: true; copy-clicked(v) => { root.copy-text(v); } }
             MetaKeyValueRow { label: I18n.t("进程", "Process"); value: root.process-path; show-divider: false; }
         }

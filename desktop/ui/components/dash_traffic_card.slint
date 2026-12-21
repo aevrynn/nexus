@@ -13,8 +13,8 @@ component RateMetricHeader inherits HorizontalLayout {
     spacing: 10px;
 
     Rectangle {
-        width: 34px;
-        height: 34px;
+        width: 40px;
+        height: 40px;
         y: (parent.height - self.height) / 2;
         border-radius: 10px;
         background: root.tint-bg;
@@ -44,7 +44,7 @@ component RateMetricHeader inherits HorizontalLayout {
             spacing: 4px;
             Text {
                 text: root.value;
-                font-size: 18px;
+                font-size: 24px;
                 font-weight: 700;
                 font-family: Theme.mono-font;
                 color: Theme.text-primary;
@@ -60,6 +60,30 @@ component RateMetricHeader inherits HorizontalLayout {
             }
             Rectangle { horizontal-stretch: 1; }
         }
+    }
+}
+
+// Keep the 560 × 172 sample coordinates independent of the panel aspect ratio.
+component RateWave inherits Rectangle {
+    in property <string> area;
+    in property <string> line;
+    in property <color> tint;
+
+    width: 560px;
+    height: 172px;
+
+    Path {
+        viewbox-width: 560;
+        viewbox-height: 172;
+        commands: root.area;
+        fill: @linear-gradient(180deg, root.tint.with-alpha(0.32), root.tint.with-alpha(0.03));
+    }
+    Path {
+        viewbox-width: 560;
+        viewbox-height: 172;
+        commands: root.line;
+        stroke: root.tint;
+        stroke-width: 2px;
     }
 }
 
@@ -104,13 +128,6 @@ export component DashboardTrafficCard inherits Rectangle {
                 tint-fg: Theme.telemetry-down;
                 tint-bg: Theme.telemetry-down-soft;
             }
-
-            if root.core-running && TelemetryWaveState.scale-peak-text != "" : Text {
-                text: TelemetryWaveState.scale-peak-text;
-                font-size: 11px;
-                font-family: Theme.mono-font;
-                color: Theme.text-muted;
-            }
         }
 
         // Shared Dual-Series Lightweight Area & Line Waveform Canvas
@@ -119,66 +136,36 @@ export component DashboardTrafficCard inherits Rectangle {
             min-height: root.compact ? 128px : 152px;
             clip: true;
 
-            property <length> plot-h: max(64px, self.height - 8px);
-
-            // 3 whisper horizontal guide lines + flush baseline
-            Rectangle { x: 0px; y: parent.height - plot-h * 0.75; width: 100%; height: 1px; background: Theme.hairline-subtle; }
-            Rectangle { x: 0px; y: parent.height - plot-h * 0.50; width: 100%; height: 1px; background: Theme.hairline-subtle; }
-            Rectangle { x: 0px; y: parent.height - plot-h * 0.25; width: 100%; height: 1px; background: Theme.hairline-subtle; }
-            Rectangle { x: 0px; y: parent.height - 1px; width: 100%; height: 1px; background: Theme.hairline-subtle; }
-
-            // Download (RX) area + line (Blue)
-            if TelemetryWaveState.rx-area != "" : Path {
-                x: 0px; y: parent.height - plot-h;
-                width: parent.width;
-                height: plot-h;
-                viewbox-width: 560;
-                viewbox-height: 172;
-                commands: TelemetryWaveState.rx-area;
-                fill: Theme.telemetry-down-stroke.with-alpha(Theme.dark ? 0.16 : 0.11);
-            }
-
-            if TelemetryWaveState.rx-line != "" : Path {
-                x: 0px; y: parent.height - plot-h;
-                width: parent.width;
-                height: plot-h;
-                viewbox-width: 560;
-                viewbox-height: 172;
-                commands: TelemetryWaveState.rx-line;
-                stroke: Theme.telemetry-down-stroke;
-                stroke-width: 2.0px;
-            }
-
-            // Upload (TX) area + line (Emerald)
-            if TelemetryWaveState.tx-area != "" : Path {
-                x: 0px; y: parent.height - plot-h;
-                width: parent.width;
-                height: plot-h;
-                viewbox-width: 560;
-                viewbox-height: 172;
-                commands: TelemetryWaveState.tx-area;
-                fill: Theme.telemetry-up-stroke.with-alpha(Theme.dark ? 0.15 : 0.11);
-            }
-
-            if TelemetryWaveState.tx-line != "" : Path {
-                x: 0px; y: parent.height - plot-h;
-                width: parent.width;
-                height: plot-h;
-                viewbox-width: 560;
-                viewbox-height: 172;
-                commands: TelemetryWaveState.tx-line;
-                stroke: Theme.telemetry-up-stroke;
-                stroke-width: 1.8px;
-            }
-
-            // Calm flat baseline when stopped or no samples yet
-            if TelemetryWaveState.rx-line == "" && TelemetryWaveState.tx-line == "" : Rectangle {
+            for guide in 4 : Rectangle {
                 x: 0px;
-                y: parent.height - 2px;
+                y: parent.height * (guide + 1) / 4 - 1px;
                 width: 100%;
-                height: 1.5px;
-                border-radius: 1px;
-                background: Theme.hairline-strong.with-alpha(0.45);
+                height: 1px;
+                background: Theme.hairline-subtle;
+            }
+
+            if TelemetryWaveState.rx-line != "" : RateWave {
+                transform-scale-x: parent.width / self.width;
+                transform-scale-y: parent.height / self.height;
+                area: TelemetryWaveState.rx-area;
+                line: TelemetryWaveState.rx-line;
+                tint: Theme.telemetry-down-stroke;
+            }
+            if TelemetryWaveState.tx-line != "" : RateWave {
+                transform-scale-x: parent.width / self.width;
+                transform-scale-y: parent.height / self.height;
+                area: TelemetryWaveState.tx-area;
+                line: TelemetryWaveState.tx-line;
+                tint: Theme.telemetry-up-stroke;
+            }
+
+            if TelemetryWaveState.rx-line == "" && TelemetryWaveState.tx-line == "" : Text {
+                text: root.core-running ? I18n.t("暂无流量", "No traffic") : I18n.t("连接后显示实时速率", "Connect to see live traffic");
+                color: Theme.text-muted;
+                font-size: 12px;
+                y: parent.height * 0.38 - self.height / 2;
+                height: self.preferred-height;
+                horizontal-alignment: center;
             }
         }
     }

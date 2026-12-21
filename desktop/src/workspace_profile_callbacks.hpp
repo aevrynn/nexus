@@ -71,7 +71,6 @@ namespace desktop_ui_helpers {
             auto decision = desktop::decide_live_group_switch(
                 ctx.supervisor.running(), ctx.running_selector_tag, ctx.running_selector_members, live_tag);
             if (decision.can_live_switch) {
-                ctx.rate_tracker.mark_onset(label);
                 if (ctx.cached_groups && ctx.member_models) {
                     auto optimistic = *ctx.cached_groups;
                     for (auto& cg : optimistic) {
@@ -293,7 +292,7 @@ namespace desktop_ui_helpers {
             if (!commit_workspace_mutation(ctx, std::move(next_doc))) return;
             sync_workspace_to_ui(ctx);
             if (ctx.sync_tray) ctx.sync_tray();
-            push_toast(ctx.ui, std::format("{} ({})", tr(en, "已导入节点", "Imported"), added), "success");
+            push_toast(ctx.ui, std::format("{} ({})", tr(en, "已导入出站", "Imported"), added), "success");
             recompose_active_workspace(ctx, last_id);
         });
 
