@@ -126,6 +126,13 @@ auto test_traffic_registry_children_and_ids() -> bool {
         totals.bytes.direct_upload != 100 || totals.bytes.proxy_upload != 200 ||
         totals.bytes.direct_download != 400 || totals.bytes.proxy_download != 300) return false;
 
+    auto child_id = a_slot->connection.id;
+    auto detail = parent->find_connection(child_id);
+    if (!detail || detail->id != child_id || detail->destination_port != 443 ||
+        detail->bytes.proxy_upload != 200 || detail->bytes.proxy_download != 300 ||
+        detail->group_tag != "grp" || !parent->find_connection(p_slot->connection.id) ||
+        parent->find_connection(0)) return false;
+
     // Close by ID propagates to attached children and respects can_close.
     if (parent->request_close(a_slot->connection.id) != p::TrafficCloseRequest::queued) return false;
     if (!a_slot->close_requested.load(std::memory_order_relaxed)) return false;
@@ -140,6 +147,7 @@ auto test_traffic_registry_children_and_ids() -> bool {
     child_a->remove(*a_slot);
     parent->detach_child(child_a.get());
     parent->detach_child(child_a.get()); // idempotent detach
+    if (parent->find_connection(child_id) || detail->group_tag != "grp") return false;
     auto snap2 = parent->snapshot();
     auto totals2 = parent->totals_snapshot();
     if (snap2.active.size() != 2 || snap2.bytes.upload() != 300 || snap2.bytes.download() != 700 ||

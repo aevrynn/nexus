@@ -205,6 +205,13 @@ namespace {
         active.back() = 128.0;
         auto w1 = desktop_ui_helpers::build_dual_speed_wave_paths(active, idle, 60, 8.0, 560.0, 172.0);
         expect(w1.has_signal, "non-zero samples report has_signal=true");
+        std::vector<double> stale(70, 0.0);
+        stale.front() = 100.0;
+        stale.back() = std::numeric_limits<double>::infinity();
+        auto flat = desktop_ui_helpers::build_dual_speed_wave_paths(stale, idle, 60);
+        expect(!flat.has_signal && flat.rx_line.empty() && flat.tx_line.empty(), "expired and invalid samples stay idle");
+        auto upload = desktop_ui_helpers::build_dual_speed_wave_paths(idle, active, 60);
+        expect(upload.has_signal && !upload.tx_line.empty(), "upload alone wakes the chart");
 
         // 4. Custom-node edit rejection uses Subscription terminology (never Group/分组)
         desktop::OutboundItem custom{};

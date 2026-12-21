@@ -1,4 +1,3 @@
-// Wave 33 unit & loopback tests for Core Control API RFC 6455 multiplexed WebSocket (GET /v1/ws).
 #if !defined(_WIN32)
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -17,7 +16,6 @@ import control_api.types;
 
 using namespace control_api;
 using namespace control_api::http_detail;
-
 namespace {
     void require(bool cond, std::string_view msg) {
         if (!cond) { std::cerr << "FAIL: " << msg << '\n'; std::exit(1); }
@@ -83,6 +81,8 @@ namespace {
     auto to_u8(std::string_view s) -> std::vector<std::uint8_t> {
         return {reinterpret_cast<std::uint8_t const*>(s.data()), reinterpret_cast<std::uint8_t const*>(s.data()) + s.size()};
     }
+
+#include "control_snapshot_tests.hpp"
 
     void test_accept_hash_and_origin() {
         // Official RFC 6455 §1.3 test vector.
@@ -486,6 +486,7 @@ namespace {
 }
 
 int main() {
+    test_control_snapshots();
     test_accept_hash_and_origin();
     test_upgrade_and_auth_rules();
     test_framing_auth_and_multiplexing();

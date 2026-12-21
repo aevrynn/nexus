@@ -1,5 +1,5 @@
-// Internal pure-C++ RFC 3174 SHA-1, Base64, RFC 6455 frame codec, and /v1/ws JSON helpers for desktop/src/http_ws.cpp.
-// Included inside module desktop.http_control after OS headers, `import std;`, and `import desktop.mini_json;`.
+// Internal pure-C++ RFC 3174 SHA-1, Base64, and RFC 6455 frame codec for desktop/src/http_ws.cpp.
+// Included inside module desktop.http_control after importing std and desktop.os.
 #pragma once
 
 #include "loopback_ipv6.hpp"
@@ -210,83 +210,11 @@ namespace desktop::ws_detail {
         return FrameStatus::ok;
     }
 
-    inline auto json_to_u64(JsonValue const* v) noexcept -> std::optional<std::uint64_t> {
-        if (!v) return std::nullopt;
-        if (v->is_i64()) {
-            auto n = std::get<std::int64_t>(v->data);
-            return n >= 0 ? std::optional<std::uint64_t>(static_cast<std::uint64_t>(n)) : std::nullopt;
-        }
-        if (v->is_string()) {
-            auto const& s = std::get<std::string>(v->data);
-            std::uint64_t out = 0;
-            auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), out);
-            if (ec == std::errc{} && ptr == s.data() + s.size()) return out;
-        }
-        return std::nullopt;
-    }
-
     inline auto compute_accept(std::string_view sec_ws_key) -> std::string {
         std::string combined;
         combined.reserve(sec_ws_key.size() + kWsMagicGuid.size());
         combined.append(sec_ws_key);
         combined.append(kWsMagicGuid);
         return base64_encode(sha1_digest(combined));
-    }
-
-    inline auto parse_envelope(std::string_view json) -> std::optional<WsEvent> {
-        auto parsed = json_parse(json);
-        if (!parsed || !parsed->is_object()) return std::nullopt;
-        auto const& obj = std::get<JsonObject>(parsed->data);
-        auto type = json_get_string(obj, "type");
-        if (type.empty()) return std::nullopt;
-        std::string data_json;
-        if (auto const* data_val = json_find(obj, "data")) data_json = json_stringify(*data_val, false);
-        return WsEvent{std::move(type), std::move(data_json)};
-    }
-
-    inline auto parse_component_health(JsonObject const& obj) -> ComponentHealthSnapshot {
-        ComponentHealthSnapshot c{};
-        c.state = json_get_string(obj, "state");
-        c.healthy = json_get_bool(obj, "healthy", true);
-        c.count = json_to_u64(json_find(obj, "count")).value_or(0);
-        c.detail = json_get_string(obj, "detail");
-        return c;
-    }
-
-    inline auto parse_metrics(std::string_view json) -> std::optional<MetricsSnapshot> {
-        auto parsed = json_parse(json);
-        if (!parsed || !parsed->is_object()) return std::nullopt;
-        auto const& obj = std::get<JsonObject>(parsed->data);
-        MetricsSnapshot out{};
-        bool any = false;
-        if (auto v = json_to_u64(json_find(obj, "control_generation"))) { out.control_generation = *v; any = true; }
-        if (auto v = json_to_u64(json_find(obj, "active_sessions"))) { out.active_sessions = *v; any = true; }
-        if (auto v = json_to_u64(json_find(obj, "upload_bytes_total"))) { out.upload_bytes = *v; any = true; }
-        if (auto v = json_to_u64(json_find(obj, "download_bytes_total"))) { out.download_bytes = *v; any = true; }
-        if (json_find(obj, "restart_required") != nullptr) {
-            out.restart_required = json_get_bool(obj, "restart_required", false);
-            out.has_runtime_health = true;
-            any = true;
-        }
-        if (auto const* reasons = json_find(obj, "restart_reasons"); reasons && reasons->is_array()) {
-            out.restart_reasons = json_get_string_vec(obj, "restart_reasons");
-            out.has_runtime_health = true;
-            any = true;
-        }
-        if (auto const* comps = json_find(obj, "components"); comps && comps->is_object()) {
-            auto const& cobj = std::get<JsonObject>(comps->data);
-            if (auto const* l = json_find(cobj, "listeners"); l && l->is_object())
-                out.components.listeners = parse_component_health(std::get<JsonObject>(l->data));
-            if (auto const* d = json_find(cobj, "dns"); d && d->is_object())
-                out.components.dns = parse_component_health(std::get<JsonObject>(d->data));
-            if (auto const* t = json_find(cobj, "tun"); t && t->is_object())
-                out.components.tun = parse_component_health(std::get<JsonObject>(t->data));
-            if (auto const* ep = json_find(cobj, "endpoints"); ep && ep->is_object())
-                out.components.endpoints = parse_component_health(std::get<JsonObject>(ep->data));
-            out.components.has_components = true;
-            out.has_runtime_health = true;
-            any = true;
-        }
-        return any ? std::optional<MetricsSnapshot>(std::move(out)) : std::nullopt;
     }
 }

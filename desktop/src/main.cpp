@@ -175,8 +175,9 @@ auto main(int argc, char** argv) -> int {
 
     on_window_shown = [&] {
         if (supervisor.running()) {
+            desktop_ui_helpers::refresh_speed_wave(*ui, rate_tracker);
             poll_telemetry(std::string_view(ui->get_active_node()).empty());
-            if (ui->get_active_tab() == 5 && !ui->get_connections_paused()) ui->invoke_refresh_connections();
+            if (ui->get_connections_live()) ui->invoke_refresh_connections();
             if (ui->get_active_tab() == 6) ui->invoke_refresh_logs();
             inspect_ctrl.sync_log_stream(true);
         }
@@ -355,7 +356,7 @@ auto main(int argc, char** argv) -> int {
             ui->set_core_uptime(slint::SharedString(desktop_ui_helpers::format_uptime(elapsed)));
             bool const ws_up = inspect_ctrl.ws_live();
             if (!ws_up) poll_telemetry(std::string_view(ui->get_active_node()).empty());
-            if (!ws_up && ui->get_active_tab() == 5 && !ui->get_connections_paused() && (++conn_poll_tick % 2 == 0) &&
+            if (!ws_up && ui->get_connections_live() && (++conn_poll_tick % 2 == 0) &&
                 !conns_in_flight.exchange(true, std::memory_order_acq_rel)) {
                 bool posted = worker.post([&, weak_ui] {
                     auto reply = http_ctrl.connections();
@@ -363,7 +364,7 @@ auto main(int argc, char** argv) -> int {
                     if (!reply.ok) return;
                     auto parsed = desktop::parse_connections_json(reply.body);
                     on_ui_thread(weak_ui, [&conn_models, parsed = std::move(parsed)](auto& s) mutable {
-                        if (!s->get_connections_paused()) {
+                        if (s->get_connections_live()) {
                             conn_models.replace(std::move(parsed));
                             conn_models.sync_selected_to_ui(*s);
                         }

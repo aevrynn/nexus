@@ -38,6 +38,7 @@ namespace desktop_ui_helpers {
         std::atomic<std::uint64_t> last_endpoint_gen{0};
         std::atomic<std::uint64_t> last_ctrl_gen{0};
         std::atomic<bool> logs_stream_enabled{true};
+        std::atomic<bool> connections_live{false};
         std::atomic<std::uint64_t> dns_seq{0};
 
         ~LiveInspectController() { stop_log_stream(); }
@@ -186,41 +187,40 @@ namespace desktop_ui_helpers {
                             refresh_groups_and_mode_async(!cached_rules.empty() || s->get_rule_modal_open());
                         });
                     };
-                    (void)http_ctrl.stream_ws({"logs", "connections", "metrics"}, [&](desktop::WsEvent const& ev) -> bool {
+                    (void)http_ctrl.stream_ws({"logs", "metrics"}, [&](desktop::WsEvent&& ev) -> bool {
                             if (stoken.stop_requested()) return false;
-                            if (ev.type == "log" && logs_stream_enabled.load(std::memory_order_acquire)) {
-                                if (auto entry = desktop::parse_log_entry_json(ev.data_json)) ingest_live_log(std::move(*entry));
-                            } else if (ev.type == "connections") {
-                                auto parsed = desktop::parse_connections_json(ev.data_json);
-                                on_ui_thread(weak_ui, [this, parsed = std::move(parsed)](auto& s) mutable {
-                                    if (!s->get_connections_paused()) {
+                            if (auto* entry = std::get_if<desktop::LogEntrySnapshot>(&ev.data)) {
+                                if (logs_stream_enabled.load(std::memory_order_acquire)) ingest_live_log(std::move(*entry));
+                            } else if (auto* rows = std::get_if<std::vector<desktop::ActiveConnectionSnapshot>>(&ev.data)) {
+                                if (!connections_live.load(std::memory_order_relaxed)) return true;
+                                on_ui_thread(weak_ui, [this, stoken, parsed = std::move(*rows)](auto& s) mutable {
+                                    if (!stoken.stop_requested() && s->get_connections_live()) {
                                         conn_models.replace(std::move(parsed));
                                         conn_models.sync_selected_to_ui(*s);
                                     }
                                 });
-                            } else if (ev.type == "metrics") {
-                                if (auto m = desktop::parse_status_metrics_json(ev.data_json)) {
-                                    // Mirror Core selector-changed / mode-changed / reload-succeeded via control_generation!
-                                    if (m->control_generation > 0) {
-                                        auto prev_cg = last_ctrl_gen.exchange(m->control_generation, std::memory_order_acq_rel);
-                                        if (prev_cg != 0 && prev_cg != m->control_generation) {
-                                            refresh_groups_and_mode_async(false);
-                                        }
+                            } else if (auto* m = std::get_if<desktop::MetricsSnapshot>(&ev.data)) {
+                                // Mirror Core selector-changed / mode-changed / reload-succeeded via control_generation!
+                                if (m->control_generation > 0) {
+                                    auto prev_cg = last_ctrl_gen.exchange(m->control_generation, std::memory_order_acq_rel);
+                                    if (prev_cg != 0 && prev_cg != m->control_generation) {
+                                        refresh_groups_and_mode_async(false);
                                     }
-                                    on_ui_thread(weak_ui, [this, m = std::move(*m)](auto& s) {
-                                        auto const& cs = s->template global<nexus_ui::ControlInspectState>();
-                                        bool prev_deg = cs.get_runtime_health_available() &&
-                                            (!cs.get_listeners_healthy() || !cs.get_dns_healthy() || !cs.get_tun_healthy() || !cs.get_endpoints_healthy());
-                                        apply_metrics_to_ui(*s, m, rate_tracker.record(m.upload_bytes, m.download_bytes));
-                                        bool next_deg = cs.get_runtime_health_available() &&
-                                            (!cs.get_listeners_healthy() || !cs.get_dns_healthy() || !cs.get_tun_healthy() || !cs.get_endpoints_healthy());
-                                        if (on_traffic_totals) on_traffic_totals(m.upload_bytes, m.download_bytes);
-                                        if (sync_tray && (prev_deg != next_deg || s->get_tray_show_speed())) sync_tray();
-                                    });
                                 }
+                                on_ui_thread(weak_ui, [this, m = std::move(*m)](auto& s) {
+                                    auto const& cs = s->template global<nexus_ui::ControlInspectState>();
+                                    bool prev_deg = cs.get_runtime_health_available() &&
+                                        (!cs.get_listeners_healthy() || !cs.get_dns_healthy() || !cs.get_tun_healthy() || !cs.get_endpoints_healthy());
+                                    apply_metrics_to_ui(*s, m, rate_tracker);
+                                    bool next_deg = cs.get_runtime_health_available() &&
+                                        (!cs.get_listeners_healthy() || !cs.get_dns_healthy() || !cs.get_tun_healthy() || !cs.get_endpoints_healthy());
+                                    if (on_traffic_totals) on_traffic_totals(m.upload_bytes, m.download_bytes);
+                                    if (sync_tray && (prev_deg != next_deg || s->get_tray_show_speed())) sync_tray();
+                                });
                             }
                             return !stoken.stop_requested();
-                        }, stoken, since, 1000, std::chrono::milliseconds{3000}, std::chrono::milliseconds{100}, on_ws_up);
+                        }, stoken, since, 1000, std::chrono::milliseconds{3000}, std::chrono::milliseconds{100}, on_ws_up,
+                        [this] { return connections_live.load(std::memory_order_relaxed); });
                     ws_connected.store(false, std::memory_order_release);
                     on_ui_thread(weak_ui, [](auto& s) {
                         s->template global<nexus_ui::ControlInspectState>().set_logs_stream_connected(false);
@@ -237,6 +237,13 @@ namespace desktop_ui_helpers {
 
         auto bind() -> void {
             auto const& g = ui.global<nexus_ui::ControlInspectState>();
+            ui.on_refresh_speed_wave([this] { refresh_speed_wave(ui, rate_tracker); });
+            connections_live.store(ui.get_connections_live(), std::memory_order_relaxed);
+            ui.on_connections_live_changed([this](bool live) {
+                connections_live.store(live, std::memory_order_relaxed);
+                // A WS subscription pushes its first snapshot immediately.
+                if (live && !ws_live() && supervisor.running()) ui.invoke_refresh_connections();
+            });
             g.set_live_rules(rules_model);
             g.set_dns_answers(dns_answers_model);
 

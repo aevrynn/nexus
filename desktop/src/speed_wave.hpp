@@ -23,6 +23,8 @@ namespace desktop_ui_helpers {
     }
 
     namespace wave_detail {
+        inline constexpr std::size_t kRadius = 4;
+
         struct SmoothedSeries {
             std::vector<double> heights;
             std::vector<double> slopes;
@@ -31,13 +33,15 @@ namespace desktop_ui_helpers {
         };
 
         inline auto smooth_series(std::span<const double> samples, std::size_t capacity) -> SmoothedSeries {
-            constexpr double kSigma = 1.5;
-            constexpr std::size_t kRadius = 4;
-            std::array<double, kRadius + 1> kernel{};
-            for (std::size_t d = 0; d <= kRadius; ++d) {
-                double fd = static_cast<double>(d);
-                kernel[d] = std::exp(-(fd * fd) / (2.0 * kSigma * kSigma));
-            }
+            static auto const kernel = [] {
+                constexpr double sigma = 1.5;
+                std::array<double, kRadius + 1> weights{};
+                for (std::size_t d = 0; d <= kRadius; ++d) {
+                    double fd = static_cast<double>(d);
+                    weights[d] = std::exp(-(fd * fd) / (2.0 * sigma * sigma));
+                }
+                return weights;
+            }();
             std::size_t const len = capacity + kRadius + 1;
             std::vector<double> padded(len, 0.0);
             std::size_t const take = std::min(samples.size(), len);
@@ -85,7 +89,14 @@ namespace desktop_ui_helpers {
             double const step = width / static_cast<double>(capacity - 1);
             std::string line;
             line.reserve(capacity * 42);
-            line += std::format("M 0.0 {:.1f}", to_y(s.heights[s.start]));
+            auto coord = [&](double value) {
+                char digits[std::numeric_limits<double>::max_exponent10 + 6];
+                auto end = std::to_chars(std::begin(digits), std::end(digits), value, std::chars_format::fixed, 1).ptr;
+                line.push_back(' ');
+                line.append(digits, end);
+            };
+            line += "M 0.0";
+            coord(to_y(s.heights[s.start]));
             for (std::size_t k = 1; k < capacity; ++k) {
                 std::size_t const i = s.start + k;
                 double const x0 = static_cast<double>(k - 1) * step;
@@ -95,7 +106,10 @@ namespace desktop_ui_helpers {
                 double const cx2 = x1 - step / 3.0;
                 double const cy2 = to_y(s.heights[i] - s.slopes[i] / 3.0);
                 double const y1 = to_y(s.heights[i]);
-                line += std::format(" C {:.1f} {:.1f} {:.1f} {:.1f} {:.1f} {:.1f}", cx1, cy1, cx2, cy2, x1, y1);
+                line += " C";
+                coord(cx1); coord(cy1);
+                coord(cx2); coord(cy2);
+                coord(x1); coord(y1);
             }
             return line;
         }
@@ -112,6 +126,11 @@ namespace desktop_ui_helpers {
         if (!(min_scale_kib > 0.0) || !std::isfinite(min_scale_kib)) min_scale_kib = 8.0;
         if (!(width > 0.0) || !std::isfinite(width)) width = 560.0;
         if (!(height > 4.0) || !std::isfinite(height)) height = 56.0;
+        auto active = [capacity](std::span<const double> values) {
+            auto window = std::min(values.size(), capacity + wave_detail::kRadius + 1);
+            return std::ranges::any_of(values.last(window), [](double v) { return v > 0 && std::isfinite(v); });
+        };
+        if (!active(rx_samples) && !active(tx_samples)) return {{}, {}, min_scale_kib, {}, {}, false};
         auto rx = wave_detail::smooth_series(rx_samples, capacity);
         auto tx = wave_detail::smooth_series(tx_samples, capacity);
         double const top = std::max(min_scale_kib, std::max(rx.max_h, tx.max_h) * 1.08);

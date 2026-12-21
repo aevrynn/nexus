@@ -27,13 +27,6 @@ namespace desktop_ui_helpers {
         return std::format("{} B", b);
     }
 
-    inline auto format_rate_human(double kib_s) -> std::string {
-        if (kib_s >= 1024.0) {
-            return std::format("{:.1f} MB/s", kib_s / 1024.0);
-        }
-        return std::format("{:.1f} KB/s", kib_s);
-    }
-
     inline auto format_uptime(std::chrono::seconds elapsed) -> std::string {
         auto total = std::max<long long>(0, elapsed.count());
         auto hrs = total / 3600;
@@ -44,7 +37,7 @@ namespace desktop_ui_helpers {
 
     struct RateTracker {
         static constexpr std::size_t kSlots = 60;
-        static constexpr std::size_t kHistory = kSlots + 5;
+        static constexpr std::size_t kHistory = kSlots + wave_detail::kRadius + 1;
         using Clock = std::chrono::steady_clock;
         bool has_prev = false;
         std::uint64_t prev_up = 0, prev_down = 0;
@@ -52,11 +45,12 @@ namespace desktop_ui_helpers {
         std::vector<double> down_kib_s, up_kib_s;
 
         struct Update {
-            std::string up_rate;
-            std::string down_rate;
-            std::string down_value, down_unit, up_value, up_unit;
-            std::string rx_area, rx_line, tx_area, tx_line;
+            SplitRate up, down;
         };
+
+        auto wave() const -> DualWavePaths {
+            return build_dual_speed_wave_paths(down_kib_s, up_kib_s, kSlots, 8.0, 560.0, 172.0);
+        }
 
         auto reset() -> void {
             has_prev = false; prev_up = 0; prev_down = 0;
@@ -78,16 +72,7 @@ namespace desktop_ui_helpers {
             if (down_kib_s.size() > kHistory) down_kib_s.erase(down_kib_s.begin());
             if (up_kib_s.size() > kHistory) up_kib_s.erase(up_kib_s.begin());
 
-            auto dl_parts = split_rate_parts(down_kib);
-            auto ul_parts = split_rate_parts(up_kib);
-            auto dual = build_dual_speed_wave_paths(down_kib_s, up_kib_s, kSlots, 8.0, 560.0, 172.0);
-            return {
-                format_rate_human(up_kib), format_rate_human(down_kib),
-                std::move(dl_parts.value), std::move(dl_parts.unit),
-                std::move(ul_parts.value), std::move(ul_parts.unit),
-                std::move(dual.rx_area), std::move(dual.rx_line),
-                std::move(dual.tx_area), std::move(dual.tx_line),
-            };
+            return {split_rate_parts(up_kib), split_rate_parts(down_kib)};
         }
     };
 

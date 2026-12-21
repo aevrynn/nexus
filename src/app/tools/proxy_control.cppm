@@ -25,6 +25,25 @@ import state.ruleset_cache;
 
 export namespace cli::run_detail {
     template<class Listeners>
+    auto find_control_connection(std::uint64_t id, Listeners const& listeners,
+        std::span<std::unique_ptr<RetiredTcpGeneration> const> retired_tcp, relay::Server const* endpoint_server)
+        -> std::optional<std::pair<std::size_t, relay::ActiveConnection>> {
+        for (std::size_t idx = 0; idx < listeners.size(); ++idx)
+            if (auto row = listeners[idx].server->find_connection(id)) return std::pair{idx, std::move(*row)};
+        for (auto const& gen : retired_tcp) {
+            if (!gen) continue;
+            auto const lim = std::max(std::size_t{1}, std::min(gen->bucket_cap, listeners.size()));
+            for (std::size_t idx = 0; idx < gen->listeners.size(); ++idx)
+                if (auto row = gen->listeners[idx].server->find_connection(id))
+                    return std::pair{std::min(idx, lim - 1), std::move(*row)};
+        }
+        if (endpoint_server) {
+            if (auto row = endpoint_server->find_connection(id)) return std::pair{std::size_t{0}, std::move(*row)};
+        }
+        return std::nullopt;
+    }
+
+    template<class Listeners>
     auto control_request(Listeners& listeners, std::optional<config::Config>& running, unsigned workers,
         std::span<std::string const> outbound_names, std::span<std::string_view const> args,
         functional::function_ref<std::expected<bool, std::string>(config::Config const&, std::string_view, std::string_view, bool)> publish,
@@ -83,22 +102,8 @@ export namespace cli::run_detail {
                 }
                 return out + "\n";
             };
-            for (std::size_t idx = 0; idx < listeners.size(); ++idx) {
-                auto snap = listeners[idx].server->traffic_snapshot();
-                for (auto const& row : snap.active) if (row.id == *id) return format_row(idx, row);
-            }
-            for (auto const& gen : retired_tcp) {
-                if (!gen) continue;
-                auto const lim = listeners.empty() ? std::size_t{1} : std::min(gen->bucket_cap, listeners.size());
-                for (std::size_t idx = 0; idx < gen->listeners.size(); ++idx) {
-                    auto snap = gen->listeners[idx].server->traffic_snapshot();
-                    for (auto const& row : snap.active) if (row.id == *id) return format_row(std::min(idx, lim - 1), row);
-                }
-            }
-            if (endpoint_server) {
-                auto snap = endpoint_server->traffic_snapshot();
-                for (auto const& row : snap.active) if (row.id == *id) return format_row(0, row);
-            }
+            if (auto hit = find_control_connection(*id, listeners, retired_tcp, endpoint_server))
+                return format_row(hit->first, hit->second);
             return std::unexpected("unknown-connection");
         }
         if (command == "events" && args.size() <= 3)

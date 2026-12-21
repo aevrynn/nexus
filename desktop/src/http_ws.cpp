@@ -2,7 +2,6 @@
 module desktop.http_control;
 
 import std;
-import desktop.mini_json;
 import desktop.os;
 
 #include "http_ws_codec.hpp"
@@ -11,18 +10,16 @@ namespace desktop {
     using namespace ws_detail;
 
     auto compute_ws_accept_key(std::string_view sec_ws_key) -> std::string { return compute_accept(sec_ws_key); }
-    auto parse_ws_envelope_json(std::string_view json) -> std::optional<WsEvent> { return parse_envelope(json); }
-    auto parse_status_metrics_json(std::string_view json) -> std::optional<MetricsSnapshot> { return parse_metrics(json); }
-
     auto HttpControlClient::stream_ws(this HttpControlClient const& self,
                                       std::vector<std::string> const& channels,
-                                      std::function<bool(WsEvent const&)> on_event,
+                                      std::function<bool(WsEvent&&)> on_event,
                                       std::stop_token stop,
                                       std::uint64_t since,
                                       std::uint32_t interval_ms,
                                       std::chrono::milliseconds connect_timeout,
                                       std::chrono::milliseconds poll_interval,
-                                      std::function<void()> on_connected)
+                                      std::function<void()> on_connected,
+                                      std::function<bool()> want_connections)
         -> std::expected<void, std::string> {
         std::string host, bearer_token;
         struct WipeToken { std::string& s; ~WipeToken() { for (volatile char& c : s) c = '\0'; s.clear(); } } wipe_tok{bearer_token};
@@ -70,7 +67,21 @@ namespace desktop {
         char buf[4096];
         auto const handshake_deadline = std::chrono::steady_clock::now() + std::max(connect_timeout, std::chrono::milliseconds{50});
 
+        bool connections_active = std::ranges::contains(channels, "connections");
         while (!stop.stop_requested()) {
+            // Only the socket owner sends frames. Keep log cursors and metrics live across tab changes.
+            if (upgraded && want_connections) {
+                bool const wanted = want_connections();
+                if (wanted != connections_active) {
+                    auto msg = wanted ? R"({"type":"subscribe","channels":["connections"]})"
+                                      : R"({"type":"unsubscribe","channels":["connections"]})";
+                    if (!send_all(encode_ws_client_frame(0x1u, msg))) {
+                        close_sock();
+                        return std::unexpected("WS subscription update failed");
+                    }
+                    connections_active = wanted;
+                }
+            }
             int poll_ms = wait_ms;
             if (!upgraded) {
                 auto now = std::chrono::steady_clock::now();
@@ -175,7 +186,7 @@ namespace desktop {
                     continue;
                 }
                 if (auto ev = parse_ws_envelope_json(full_msg)) {
-                    if (on_event && !on_event(*ev)) {
+                    if (on_event && !on_event(std::move(*ev))) {
                         (void)send_all(encode_ws_client_close(1000u));
                         close_sock();
                         return {};

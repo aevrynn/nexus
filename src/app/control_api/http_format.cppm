@@ -2,6 +2,7 @@
 export module control_api.http_format;
 import std;
 import control_api.types;
+export import control_api.http_connection_json;
 import encoding.hex;
 import encoding.json;
 
@@ -262,59 +263,6 @@ export namespace control_api::http_detail {
         std::string out = std::format("{{\"mode\":{},\"outbound\":{}", json_escape(snap.route_mode), json_escape(snap.global_outbound));
         if (!snap.global_outbound_display_name.empty()) out += std::format(",\"outbound_display_name\":{}", json_escape(snap.global_outbound_display_name));
         return out + "}\n";
-    }
-
-    inline auto render_connection_object(control_api::ConnectionMetric const& c) -> std::string {
-        std::string out = std::format(
-            "{{\"id\":\"{}\",\"listener\":{},\"protocol\":{},\"path\":{},\"destination_port\":{},"
-            "\"upload_bytes\":\"{}\",\"download_bytes\":\"{}\",\"direct_upload_bytes\":\"{}\","
-            "\"direct_download_bytes\":\"{}\",\"proxy_upload_bytes\":\"{}\",\"proxy_download_bytes\":\"{}\","
-            "\"duration_ms\":{},\"can_close\":{}",
-            c.id, c.listener, json_escape(c.protocol), json_escape(c.path),
-            c.destination_port, c.upload_bytes, c.download_bytes, c.direct_upload_bytes,
-            c.direct_download_bytes, c.proxy_upload_bytes, c.proxy_download_bytes,
-            c.duration_ms, c.can_close ? "true" : "false");
-        if (!c.inbound.empty()) out += std::format(",\"inbound\":{}", json_escape(c.inbound));
-        if (!c.source.empty()) out += std::format(",\"source\":{}", json_escape(c.source));
-        if (!c.target.empty()) out += std::format(",\"target\":{}", json_escape(c.target));
-        if (!c.outbound.empty()) out += std::format(",\"outbound\":{}", json_escape(c.outbound));
-        if (!c.outbound_display_name.empty()) out += std::format(",\"outbound_display_name\":{}", json_escape(c.outbound_display_name));
-        if (!c.route_mode.empty()) out += std::format(",\"route_mode\":{}", json_escape(c.route_mode));
-        if (!c.route_rule.empty()) out += std::format(",\"route_rule\":{}", json_escape(c.route_rule));
-        if (!c.process_path.empty()) out += std::format(",\"process_path\":{}", json_escape(c.process_path));
-        if (c.source_uid) out += std::format(",\"source_uid\":{}", *c.source_uid);
-        out.push_back('}');
-        return out;
-    }
-
-    inline constexpr std::size_t kMaxConnectionsPerPage = 4096;
-
-    inline auto render_connections_json(control_api::ControlSnapshot const& snap, std::optional<std::uint64_t> cursor = std::nullopt,
-        std::optional<std::size_t> limit = std::nullopt, std::size_t max_page = kMaxConnectionsPerPage) -> std::string {
-        auto const max_count = max_page == 0 ? limit.value_or(std::numeric_limits<std::size_t>::max())
-            : std::clamp<std::size_t>(limit.value_or(max_page), 1, max_page);
-        std::vector<control_api::ConnectionMetric const*> ptrs;
-        ptrs.reserve(snap.connections.size());
-        for (auto const& c : snap.connections) if (!cursor || c.id > *cursor) ptrs.push_back(&c);
-        if (cursor || ptrs.size() > max_count || (max_page > 0 && max_page <= kMaxConnectionsPerPage)) std::ranges::sort(ptrs, {}, [](auto const* x) noexcept { return x->id; });
-        std::string out = "{\"connections\":[";
-        std::size_t emitted = 0;
-        std::optional<std::uint64_t> last_id;
-        for (; emitted < ptrs.size() && emitted < max_count; ++emitted) {
-            auto obj = render_connection_object(*ptrs[emitted]);
-            if (max_page > 0 && max_page <= kMaxConnectionsPerPage && emitted > 0 && out.size() + obj.size() > 14u * 1024u * 1024u) break;
-            if (emitted) out.push_back(',');
-            out += obj;
-            last_id = ptrs[emitted]->id;
-        }
-        out += std::format("],\"total_active\":{}", snap.connections.size());
-        if (emitted < ptrs.size() && last_id) out += std::format(",\"next_cursor\":\"{}\"", *last_id);
-        out += "}\n";
-        return out;
-    }
-
-    inline auto render_connection_detail_json(control_api::ConnectionMetric const& c) -> std::string {
-        return render_connection_object(c) + "\n";
     }
 
     inline auto extract_bearer_token(std::string_view headers) noexcept -> std::string_view {

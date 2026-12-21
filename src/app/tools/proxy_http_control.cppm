@@ -305,9 +305,9 @@ export namespace cli::run_detail {
         if (need_listeners || need_connections) {
             auto now = std::chrono::steady_clock::now();
             if (need_listeners) snap.listeners.reserve(listeners.size());
-            auto collect_rows = [&](std::size_t index, std::span<relay::ActiveConnection const> active_rows) -> bool {
-                if (!need_connections) return false;
-                for (auto const& row : active_rows) {
+            auto collect_rows = [&](std::size_t index, std::span<relay::ActiveConnection> active_rows) {
+                if (snap.connections.empty() && !target_connection_id) snap.connections.reserve(active_rows.size());
+                for (auto& row : active_rows) {
                     if (target_connection_id && row.id != *target_connection_id) continue;
                     control_api::ConnectionMetric cm{};
                     cm.id = row.id;
@@ -321,9 +321,9 @@ export namespace cli::run_detail {
                     cm.direct_download_bytes = row.bytes.direct_download;
                     cm.proxy_upload_bytes = row.bytes.proxy_upload;
                     cm.proxy_download_bytes = row.bytes.proxy_download;
-                    cm.inbound = row.inbound_name;
+                    cm.inbound = std::move(row.inbound_name);
                     if (row.source) cm.source = control_endpoint(*row.source);
-                    cm.process_path = row.process_path;
+                    cm.process_path = std::move(row.process_path);
                     cm.source_uid = row.source_uid;
                     cm.can_close = row.can_close;
                     if (now >= row.started)
@@ -339,10 +339,13 @@ export namespace cli::run_detail {
                         }
                     }
                     snap.connections.push_back(std::move(cm));
-                    if (target_connection_id) return true;
                 }
-                return false;
             };
+            if (target_connection_id && fields == control_api::SnapshotFields::connections) {
+                if (auto hit = find_control_connection(*target_connection_id, listeners, retired_tcp, endpoint_server))
+                    collect_rows(hit->first, {&hit->second, 1});
+                return snap;
+            }
             auto add_listener = [](control_api::ListenerMetric& dst, std::size_t active, relay::TrafficBytes const& b) {
                 dst.active_sessions += active;
                 dst.upload_bytes += b.upload();
@@ -366,7 +369,7 @@ export namespace cli::run_detail {
                         add_listener(lm, traffic.active.size(), traffic.bytes);
                         snap.listeners.push_back(lm);
                     }
-                    if (collect_rows(index, traffic.active)) return snap;
+                    collect_rows(index, traffic.active);
                 }
             }
             auto add_orphan = [&](std::size_t active, relay::TrafficBytes const& b) {
@@ -389,7 +392,7 @@ export namespace cli::run_detail {
                             if (!snap.listeners.empty()) add_listener(snap.listeners[dst], traffic.active.size(), traffic.bytes);
                             else add_orphan(traffic.active.size(), traffic.bytes);
                         }
-                        if (collect_rows(dst, traffic.active)) return snap;
+                        collect_rows(dst, traffic.active);
                     }
                 }
             }
@@ -405,7 +408,7 @@ export namespace cli::run_detail {
                 } else {
                     auto traffic = endpoint_server->traffic_snapshot();
                     add_endpoint(traffic.active.size(), traffic.bytes);
-                    if (collect_rows(0, traffic.active)) return snap;
+                    collect_rows(0, traffic.active);
                 }
             }
             if (need_listeners) {

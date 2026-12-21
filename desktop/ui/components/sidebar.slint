@@ -233,7 +233,6 @@ export component Sidebar inherits Rectangle {
     callback toggle-sidebar-requested();
     callback prefs-changed();
     callback refresh-groups();
-    callback refresh-connections();
     callback refresh-profiles();
     callback refresh-logs();
 
@@ -336,7 +335,7 @@ export component Sidebar inherits Rectangle {
             tip-text: I18n.t("连接", "Connections") + " (" + Shortcuts.format-full(Shortcuts.tab-connections) + ")";
             collapsed: root.eff-collapsed;
             active: root.active-tab == 5;
-            triggered => { root.active-tab = 5; root.refresh-connections(); }
+            triggered => { root.active-tab = 5; }
         }
         NavRailItem {
             icon: @image-url("../icons/logs.svg");

@@ -288,6 +288,7 @@ export namespace relay {
         [[nodiscard]] auto track_traffic(TrafficProtocol, ConnectPath, std::optional<net::UdpEndpoint> source,
             std::uint16_t destination_port, bool can_close = false) const -> TrafficRegistration;
         [[nodiscard]] auto traffic_totals() const -> TrafficTotals;
+        [[nodiscard]] auto find_connection(std::uint64_t id) const -> std::optional<ActiveConnection>;
         [[nodiscard]] auto traffic_snapshot() const -> TrafficSnapshot;
         [[nodiscard]] auto request_traffic_close(std::uint64_t id) -> TrafficCloseRequest;
         [[nodiscard]] auto close_group_sessions(std::string_view group_tag, std::optional<std::size_t> outbound = {}) -> std::size_t;

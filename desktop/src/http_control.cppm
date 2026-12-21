@@ -199,7 +199,7 @@ export namespace desktop {
 
     struct WsEvent {
         std::string type;
-        std::string data_json;
+        std::variant<std::monostate, MetricsSnapshot, LogEntrySnapshot, std::vector<ActiveConnectionSnapshot>> data;
     };
 
     // RFC 6455 §1.3 Sec-WebSocket-Accept computation using standard GUID 258EAFA5-E914-47DA-95CA-C5AB0DC85B11.
@@ -218,7 +218,6 @@ export namespace desktop {
     [[nodiscard]] auto parse_connections_json(std::string_view json) -> std::vector<ActiveConnectionSnapshot>;
     [[nodiscard]] auto parse_connection_detail_json(std::string_view json) -> std::optional<ActiveConnectionSnapshot>;
     [[nodiscard]] auto parse_logs_json(std::string_view json) -> LogsSnapshot;
-    [[nodiscard]] auto parse_log_entry_json(std::string_view json) -> std::optional<LogEntrySnapshot>;
     [[nodiscard]] auto parse_rules_json(std::string_view json) -> std::vector<RuleEntrySnapshot>;
     [[nodiscard]] auto parse_mode_json(std::string_view json) -> ModeSnapshot;
     [[nodiscard]] auto parse_dns_query_json(std::string_view json) -> DnsQueryResult;
@@ -372,13 +371,14 @@ export namespace desktop {
         // Opens a loopback-only RFC 6455 multiplexed WebSocket stream to GET /v1/ws (Authorization: Bearer header only).
         [[nodiscard]] auto stream_ws(this HttpControlClient const& self,
                                      std::vector<std::string> const& channels,
-                                     std::function<bool(WsEvent const&)> on_event,
+                                     std::function<bool(WsEvent&&)> on_event,
                                      std::stop_token stop = {},
                                      std::uint64_t since = 0,
                                      std::uint32_t interval_ms = 1000,
                                      std::chrono::milliseconds connect_timeout = std::chrono::milliseconds{3000},
                                      std::chrono::milliseconds poll_interval = std::chrono::milliseconds{100},
-                                     std::function<void()> on_connected = {})
+                                     std::function<void()> on_connected = {},
+                                     std::function<bool()> want_connections = {})
             -> std::expected<void, std::string>;
         [[nodiscard]] auto connections(this HttpControlClient const& self) -> HttpReply {
             return self.request("GET", "/v1/connections");

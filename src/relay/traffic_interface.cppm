@@ -136,6 +136,13 @@ namespace relay {
             std::atomic_bool close_requested{false};
             std::atomic<std::uint64_t> direct_upload{0}, direct_download{0}, proxy_upload{0}, proxy_download{0};
             auto bytes() const noexcept -> TrafficBytes;
+            // The registry lock protects metadata, workers update path and bytes independently.
+            auto snapshot() const -> ActiveConnection {
+                auto row = connection;
+                row.path = path.load(std::memory_order_relaxed);
+                row.bytes = bytes();
+                return row;
+            }
         };
         explicit TrafficRegistry(std::size_t = 0);
         auto add(ActiveConnection) -> Slot*;
@@ -146,6 +153,19 @@ namespace relay {
         auto detach_child(TrafficRegistry const* child) noexcept -> void;
         auto totals_snapshot() const -> TrafficTotals;
         auto snapshot() const -> TrafficSnapshot;
+        [[nodiscard]] auto find_connection(std::uint64_t id) const -> std::optional<ActiveConnection> {
+            std::vector<std::shared_ptr<TrafficRegistry>> children;
+            {
+                std::lock_guard lock(mutex_);
+                for (auto const* slot : active_)
+                    if (slot->connection.id == id) return slot->snapshot();
+                children = children_;
+            }
+            // No parent lock while querying workers. IDs are unique across registries.
+            for (auto const& child : children)
+                if (auto row = child->find_connection(id)) return row;
+            return std::nullopt;
+        }
         auto request_close(std::uint64_t id) -> TrafficCloseRequest;
         auto close_group_sessions(std::string_view group_tag, std::optional<std::size_t> outbound = {}) -> std::size_t;
         auto set_close_wake(void* ctx, void (*fn)(void*) noexcept) noexcept -> void;

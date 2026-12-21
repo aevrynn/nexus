@@ -2,6 +2,7 @@ module desktop.http_control;
 
 import std;
 import desktop.os;
+import desktop.mini_json;
 
 namespace desktop {
     namespace {
@@ -19,118 +20,110 @@ namespace desktop {
             return false;
         }
 
-        auto decode_json_string_at(std::string_view s, std::size_t quote_pos, std::size_t& next_pos) -> std::string {
-            std::string out;
-            std::size_t i = quote_pos + 1;
-            while (i < s.size()) {
-                char c = s[i++];
-                if (c == '"') {
-                    next_pos = i;
-                    return out;
-                }
-                if (c == '\\' && i < s.size()) {
-                    char esc = s[i++];
-                    switch (esc) {
-                    case '"': out.push_back('"'); break;
-                    case '\\': out.push_back('\\'); break;
-                    case '/': out.push_back('/'); break;
-                    case 'b': out.push_back('\b'); break;
-                    case 'f': out.push_back('\f'); break;
-                    case 'n': out.push_back('\n'); break;
-                    case 'r': out.push_back('\r'); break;
-                    case 't': out.push_back('\t'); break;
-                    case 'u':
-                        if (i + 4 <= s.size()) {
-                            unsigned int cp = 0;
-                            auto [p, ec] = std::from_chars(s.data() + i, s.data() + i + 4, cp, 16);
-                            if (ec == std::errc{} && p == s.data() + i + 4) {
-                                i += 4;
-                                if (cp < 0x80) out.push_back(static_cast<char>(cp));
-                                else if (cp < 0x800) {
-                                    out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-                                    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-                                } else {
-                                    out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-                                    out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-                                    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-                                }
-                                break;
-                            }
-                        }
-                        out.push_back('u');
-                        break;
-                    default: out.push_back(esc); break;
-                    }
-                } else {
-                    out.push_back(c);
-                }
+        inline auto json_to_u64(JsonValue const* v) noexcept -> std::optional<std::uint64_t> {
+            if (!v) return std::nullopt;
+            if (v->is_u64()) return std::get<std::uint64_t>(v->data);
+            if (v->is_i64()) {
+                auto n = std::get<std::int64_t>(v->data);
+                return n >= 0 ? std::optional<std::uint64_t>(static_cast<std::uint64_t>(n)) : std::nullopt;
             }
-            next_pos = s.size();
-            return out;
-        }
-
-        // Finds a key's value offset strictly at depth 1 of a JSON object (ignoring nested objects/arrays).
-        auto find_json_value_pos(std::string_view obj, std::string_view key) -> std::size_t {
-            int depth = 0;
-            std::size_t i = 0;
-            while (i < obj.size()) {
-                char c = obj[i];
-                if (c == '{' || c == '[') { ++depth; ++i; continue; }
-                if (c == '}' || c == ']') { --depth; ++i; continue; }
-                if (c == '"') {
-                    std::size_t next = i;
-                    auto str = decode_json_string_at(obj, i, next);
-                    std::size_t j = next;
-                    while (j < obj.size() && (obj[j] == ' ' || obj[j] == '\t' || obj[j] == '\r' || obj[j] == '\n')) ++j;
-                    if (depth == 1 && j < obj.size() && obj[j] == ':' && str == key) {
-                        ++j;
-                        while (j < obj.size() && (obj[j] == ' ' || obj[j] == '\t' || obj[j] == '\r' || obj[j] == '\n')) ++j;
-                        return j;
-                    }
-                    i = next;
-                    continue;
-                }
-                ++i;
+            if (v->is_string()) {
+                auto const& s = std::get<std::string>(v->data);
+                std::uint64_t out = 0;
+                auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), out);
+                if (ec == std::errc{} && ptr == s.data() + s.size()) return out;
             }
-            return std::string_view::npos;
+            return std::nullopt;
         }
 
-        auto extract_json_string(std::string_view obj, std::string_view key) -> std::string {
-            auto pos = find_json_value_pos(obj, key);
-            if (pos == std::string_view::npos || pos >= obj.size() || obj[pos] != '"') return {};
-            std::size_t next = pos;
-            return decode_json_string_at(obj, pos, next);
+        inline auto parse_component_health(JsonObject const& obj) -> ComponentHealthSnapshot {
+            ComponentHealthSnapshot c{};
+            c.state = json_get_string(obj, "state");
+            c.healthy = json_get_bool(obj, "healthy", true);
+            c.count = json_to_u64(json_find(obj, "count")).value_or(0);
+            c.detail = json_get_string(obj, "detail");
+            return c;
         }
 
-        auto extract_json_bool(std::string_view obj, std::string_view key) -> bool {
-            auto pos = find_json_value_pos(obj, key);
-            if (pos == std::string_view::npos) return false;
-            return obj.substr(pos).starts_with("true");
-        }
-
-        auto extract_json_i64(std::string_view obj, std::string_view key, std::int64_t fallback) -> std::int64_t {
-            auto pos = find_json_value_pos(obj, key);
-            if (pos == std::string_view::npos) return fallback;
-            std::int64_t value = fallback;
-            auto [ptr, ec] = std::from_chars(obj.data() + pos, obj.data() + obj.size(), value);
-            return ec == std::errc{} ? value : fallback;
-        }
-
-        auto find_matching(std::string_view text, std::size_t open_pos, char open_ch, char close_ch) -> std::size_t {
-            int depth = 0;
-            bool in_str = false;
-            for (std::size_t i = open_pos; i < text.size(); ++i) {
-                char c = text[i];
-                if (in_str) {
-                    if (c == '\\' && i + 1 < text.size()) { ++i; continue; }
-                    if (c == '"') in_str = false;
-                    continue;
-                }
-                if (c == '"') { in_str = true; continue; }
-                if (c == open_ch) ++depth;
-                else if (c == close_ch && --depth == 0) return i;
+        inline auto parse_metrics(JsonObject const& obj) -> std::optional<MetricsSnapshot> {
+            MetricsSnapshot out{};
+            bool any = false;
+            if (auto v = json_to_u64(json_find(obj, "control_generation"))) { out.control_generation = *v; any = true; }
+            if (auto v = json_to_u64(json_find(obj, "active_sessions"))) { out.active_sessions = *v; any = true; }
+            if (auto v = json_to_u64(json_find(obj, "upload_bytes_total"))) { out.upload_bytes = *v; any = true; }
+            if (auto v = json_to_u64(json_find(obj, "download_bytes_total"))) { out.download_bytes = *v; any = true; }
+            if (json_find(obj, "restart_required") != nullptr) {
+                out.restart_required = json_get_bool(obj, "restart_required", false);
+                out.has_runtime_health = true;
+                any = true;
             }
-            return std::string_view::npos;
+            if (auto const* reasons = json_find(obj, "restart_reasons"); reasons && reasons->is_array()) {
+                out.restart_reasons = json_get_string_vec(obj, "restart_reasons");
+                out.has_runtime_health = true;
+                any = true;
+            }
+            if (auto const* comps = json_find(obj, "components"); comps && comps->is_object()) {
+                auto const& cobj = std::get<JsonObject>(comps->data);
+                if (auto const* l = json_find(cobj, "listeners"); l && l->is_object())
+                    out.components.listeners = parse_component_health(std::get<JsonObject>(l->data));
+                if (auto const* d = json_find(cobj, "dns"); d && d->is_object())
+                    out.components.dns = parse_component_health(std::get<JsonObject>(d->data));
+                if (auto const* t = json_find(cobj, "tun"); t && t->is_object())
+                    out.components.tun = parse_component_health(std::get<JsonObject>(t->data));
+                if (auto const* ep = json_find(cobj, "endpoints"); ep && ep->is_object())
+                    out.components.endpoints = parse_component_health(std::get<JsonObject>(ep->data));
+                out.components.has_components = true;
+                out.has_runtime_health = true;
+                any = true;
+            }
+            return any ? std::optional<MetricsSnapshot>(std::move(out)) : std::nullopt;
+        }
+
+        auto parse_one_connection(JsonObject const& obj) -> ActiveConnectionSnapshot {
+            ActiveConnectionSnapshot c{};
+            c.id = json_to_u64(json_find(obj, "id")).value_or(0);
+            c.listener = static_cast<std::uint32_t>(json_get_i64(obj, "listener"));
+            c.inbound = json_get_string(obj, "inbound");
+            c.protocol = json_get_string(obj, "protocol");
+            c.path = json_get_string(obj, "path");
+            c.source = json_get_string(obj, "source");
+            c.target = json_get_string(obj, "target");
+            c.outbound = json_get_string(obj, "outbound");
+            c.outbound_display_name = json_get_string(obj, "outbound_display_name");
+            c.route_mode = json_get_string(obj, "route_mode");
+            c.route_rule = json_get_string(obj, "route_rule");
+            c.process_path = json_get_string(obj, "process_path");
+            c.source_uid = json_get_i64(obj, "source_uid", -1);
+            c.destination_port = static_cast<std::uint16_t>(json_get_i64(obj, "destination_port", 0));
+            c.duration_ms = json_to_u64(json_find(obj, "duration_ms")).value_or(0);
+            c.upload_bytes = json_to_u64(json_find(obj, "upload_bytes")).value_or(0);
+            c.download_bytes = json_to_u64(json_find(obj, "download_bytes")).value_or(0);
+            c.can_close = json_get_bool(obj, "can_close");
+            return c;
+        }
+
+        auto parse_one_log(JsonObject const& obj) -> LogEntrySnapshot {
+            LogEntrySnapshot e{};
+            e.seq = json_to_u64(json_find(obj, "seq")).value_or(0);
+            e.level = json_get_string(obj, "level");
+            e.domain = json_get_string(obj, "domain");
+            auto ev_code = json_get_i64(obj, "event", 0);
+            e.event_code = static_cast<std::uint32_t>(std::max<std::int64_t>(0, ev_code));
+            e.message = json_get_string(obj, "message");
+            return e;
+        }
+
+        template<class T>
+        auto parse_rows(JsonObject const& obj, std::string_view key, T (*parse)(JsonObject const&)) -> std::vector<T> {
+            std::vector<T> rows;
+            auto const* field = json_find(obj, key);
+            if (!field || !field->is_array()) return rows;
+            auto const& items = std::get<JsonArray>(field->data);
+            rows.reserve(items.size());
+            for (auto const& item : items) {
+                if (item.is_object()) rows.push_back(parse(std::get<JsonObject>(item.data)));
+            }
+            return rows;
         }
     }
 
@@ -159,101 +152,54 @@ namespace desktop {
         return out;
     }
 
-    // parse_outbounds_json, parse_outbound_probe_json, parse_rules_json,
-    // parse_dns_query_json, parse_fakeip_flush_json, parse_log_entry_json
-    // live in http_control_extra.cpp.
-
-    namespace {
-        auto parse_one_connection(std::string_view obj) -> ActiveConnectionSnapshot {
-            ActiveConnectionSnapshot c{};
-            auto id_str = extract_json_string(obj, "id");
-            c.id = id_str.empty() ? static_cast<std::uint64_t>(extract_json_i64(obj, "id", 0)) : parse_u64(id_str);
-            c.listener = static_cast<std::uint32_t>(extract_json_i64(obj, "listener", 0));
-            c.inbound = extract_json_string(obj, "inbound");
-            c.protocol = extract_json_string(obj, "protocol");
-            c.path = extract_json_string(obj, "path");
-            c.source = extract_json_string(obj, "source");
-            c.target = extract_json_string(obj, "target");
-            c.outbound = extract_json_string(obj, "outbound");
-            c.outbound_display_name = extract_json_string(obj, "outbound_display_name");
-            c.route_mode = extract_json_string(obj, "route_mode");
-            c.route_rule = extract_json_string(obj, "route_rule");
-            c.process_path = extract_json_string(obj, "process_path");
-            c.source_uid = extract_json_i64(obj, "source_uid", -1);
-            c.destination_port = static_cast<std::uint16_t>(extract_json_i64(obj, "destination_port", 0));
-            auto dur_str = extract_json_string(obj, "duration_ms");
-            c.duration_ms = dur_str.empty() ? static_cast<std::uint64_t>(extract_json_i64(obj, "duration_ms", 0)) : parse_u64(dur_str);
-            auto up_str = extract_json_string(obj, "upload_bytes");
-            auto down_str = extract_json_string(obj, "download_bytes");
-            c.upload_bytes = up_str.empty() ? static_cast<std::uint64_t>(extract_json_i64(obj, "upload_bytes", 0)) : parse_u64(up_str);
-            c.download_bytes = down_str.empty() ? static_cast<std::uint64_t>(extract_json_i64(obj, "download_bytes", 0)) : parse_u64(down_str);
-            c.can_close = extract_json_bool(obj, "can_close");
-            return c;
-        }
-    }
-
     auto parse_connections_json(std::string_view json) -> std::vector<ActiveConnectionSnapshot> {
-        std::vector<ActiveConnectionSnapshot> out;
-        auto pos = json.find("\"connections\"");
-        if (pos == std::string_view::npos) return out;
-        auto arr_start = json.find('[', pos);
-        if (arr_start == std::string_view::npos) return out;
-        auto arr_end = find_matching(json, arr_start, '[', ']');
-        if (arr_end == std::string_view::npos) return out;
-
-        std::size_t cursor = arr_start + 1;
-        while (cursor < arr_end) {
-            auto obj_start = json.find('{', cursor);
-            if (obj_start == std::string_view::npos || obj_start >= arr_end) break;
-            auto obj_end = find_matching(json, obj_start, '{', '}');
-            if (obj_end == std::string_view::npos || obj_end > arr_end) break;
-            out.push_back(parse_one_connection(json.substr(obj_start, obj_end - obj_start + 1)));
-            cursor = obj_end + 1;
-        }
-        return out;
+        auto parsed = json_parse(json);
+        if (!parsed || !parsed->is_object()) return {};
+        return parse_rows(std::get<JsonObject>(parsed->data), "connections", parse_one_connection);
     }
 
     auto parse_connection_detail_json(std::string_view json) -> std::optional<ActiveConnectionSnapshot> {
-        auto obj_start = json.find('{');
-        if (obj_start == std::string_view::npos) return std::nullopt;
-        auto obj_end = find_matching(json, obj_start, '{', '}');
-        if (obj_end == std::string_view::npos) return std::nullopt;
-        auto parsed = parse_one_connection(json.substr(obj_start, obj_end - obj_start + 1));
-        if (parsed.id == 0) return std::nullopt;
-        return parsed;
+        auto parsed = json_parse(json);
+        if (!parsed || !parsed->is_object()) return std::nullopt;
+        auto row = parse_one_connection(std::get<JsonObject>(parsed->data));
+        if (!row.id) return std::nullopt;
+        return row;
     }
 
     auto parse_logs_json(std::string_view json) -> LogsSnapshot {
-        LogsSnapshot out{};
-        auto latest_str = extract_json_string(json, "latest_seq");
-        out.latest_seq = latest_str.empty() ? static_cast<std::uint64_t>(extract_json_i64(json, "latest_seq", 0)) : parse_u64(latest_str);
-        auto ev_str = extract_json_string(json, "evicted");
-        out.evicted = ev_str.empty() ? static_cast<std::uint64_t>(extract_json_i64(json, "evicted", 0)) : parse_u64(ev_str);
-        auto pos = json.find("\"entries\"");
-        if (pos == std::string_view::npos) return out;
-        auto arr_start = json.find('[', pos);
-        if (arr_start == std::string_view::npos) return out;
-        auto arr_end = find_matching(json, arr_start, '[', ']');
-        if (arr_end == std::string_view::npos) return out;
-        std::size_t cursor = arr_start + 1;
-        while (cursor < arr_end) {
-            auto obj_start = json.find('{', cursor);
-            if (obj_start == std::string_view::npos || obj_start >= arr_end) break;
-            auto obj_end = find_matching(json, obj_start, '{', '}');
-            if (obj_end == std::string_view::npos || obj_end > arr_end) break;
-            auto obj = json.substr(obj_start, obj_end - obj_start + 1);
-            LogEntrySnapshot entry{};
-            auto seq_str = extract_json_string(obj, "seq");
-            entry.seq = seq_str.empty() ? static_cast<std::uint64_t>(extract_json_i64(obj, "seq", 0)) : parse_u64(seq_str);
-            entry.level = extract_json_string(obj, "level");
-            entry.domain = extract_json_string(obj, "domain");
-            auto ev_code = extract_json_i64(obj, "event", 0);
-            entry.event_code = static_cast<std::uint32_t>(std::max<std::int64_t>(0, ev_code));
-            entry.message = extract_json_string(obj, "message");
-            out.entries.push_back(std::move(entry));
-            cursor = obj_end + 1;
+        auto parsed = json_parse(json);
+        if (!parsed || !parsed->is_object()) return {};
+        auto const& obj = std::get<JsonObject>(parsed->data);
+        return {json_to_u64(json_find(obj, "latest_seq")).value_or(0),
+                json_to_u64(json_find(obj, "evicted")).value_or(0),
+                parse_rows(obj, "entries", parse_one_log)};
+    }
+
+    auto parse_status_metrics_json(std::string_view json) -> std::optional<MetricsSnapshot> {
+        auto parsed = json_parse(json);
+        if (!parsed || !parsed->is_object()) return std::nullopt;
+        return parse_metrics(std::get<JsonObject>(parsed->data));
+    }
+
+    auto parse_ws_envelope_json(std::string_view json) -> std::optional<WsEvent> {
+        auto parsed = json_parse(json);
+        if (!parsed || !parsed->is_object()) return std::nullopt;
+        auto const& obj = std::get<JsonObject>(parsed->data);
+        WsEvent event{};
+        event.type = json_get_string(obj, "type");
+        if (event.type.empty()) return std::nullopt;
+        auto const* data = json_find(obj, "data");
+        if (!data || !data->is_object()) return event;
+        auto const& body = std::get<JsonObject>(data->data);
+        if (event.type == "connections") {
+            event.data = parse_rows(body, "connections", parse_one_connection);
+        } else if (event.type == "metrics") {
+            if (auto metrics = parse_metrics(body)) event.data = std::move(*metrics);
+        } else if (event.type == "log") {
+            auto row = parse_one_log(body);
+            if (!row.level.empty() || !row.message.empty()) event.data = std::move(row);
         }
-        return out;
+        return event;
     }
 
     auto HttpControlClient::request(this HttpControlClient const& self,

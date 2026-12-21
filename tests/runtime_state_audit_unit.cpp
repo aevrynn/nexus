@@ -463,11 +463,17 @@ routing {{
         cli::run_detail::ControlOperations ops; cli::LocalControl ctrl; std::optional<config::Config> rcfg; std::vector<relay::TrafficBytes> rec;
         auto pub = [](config::Config const&, std::string_view, std::string_view, bool) -> std::expected<bool, std::string> { return true; };
         { auto t1 = ret.front()->listeners[1].server->track_traffic(relay::TrafficProtocol::socks5, relay::ConnectPath::direct, std::nullopt, 443, true); t1.count(true, 200, false);
-            auto t1_id = std::to_string(ret.front()->listeners[1].server->traffic_snapshot().active.front().id);
+            auto id = ret.front()->listeners[1].server->traffic_snapshot().active.front().id;
+            auto t1_id = std::to_string(id);
             auto hs = cli::run_detail::build_control_api_snapshot(act, rcfg, 1, {}, nullptr, nullptr, ops, ctrl, nullptr, control_api::SnapshotFields::connections, std::nullopt, ret);
             auto cw = cli::run_detail::control_request(act, rcfg, 1, {}, std::array<std::string_view, 3>{"close", "0", t1_id}, pub, std::nullopt, nullptr, nullptr, cli::ControlRole::administrator, ops, ctrl, nullptr, nullptr, nullptr, true, ret);
             auto cr = cli::run_detail::control_request(act, rcfg, 1, {}, std::array<std::string_view, 3>{"close", "1", t1_id}, pub, std::nullopt, nullptr, nullptr, cli::ControlRole::administrator, ops, ctrl, nullptr, nullptr, nullptr, true, ret);
             ret.front()->bucket_cap = 1;
+            auto detail = cli::run_detail::build_control_api_snapshot(act, rcfg, 1, {}, nullptr, nullptr, ops, ctrl,
+                nullptr, control_api::SnapshotFields::connections, id, ret);
+            check(detail.connections.size() == 1 && detail.connections[0].id == id &&
+                  detail.connections[0].listener == 0 && detail.connections[0].upload_bytes == 200,
+                  "HTTP detail finds retired connection in remapped listener");
             auto cs = cli::run_detail::control_request(act, rcfg, 1, {}, std::array<std::string_view, 2>{"connection", t1_id}, pub, std::nullopt, nullptr, nullptr, cli::ControlRole::administrator, ops, ctrl, nullptr, nullptr, nullptr, true, ret);
             check(hs.connections.size() == 1 && hs.connections[0].listener == 1 && !cw && cw.error() == "unknown-connection" && cr && *cr == "queued\n" && cs && cs->contains("listener=0 "), "R4/R5 close, http conn, connection clamp"); }
         ret.front()->bucket_cap = 1; ret.front()->deadline = std::chrono::steady_clock::now() - std::chrono::seconds(1);

@@ -180,24 +180,32 @@ namespace desktop_ui_helpers {
         cs.set_endpoints_detail(slint::SharedString(""));
     }
 
+    inline auto refresh_speed_wave(nexus_ui::AppWindow& ui, RateTracker const& tracker) -> void {
+        if (ui.get_active_tab() != 0 || !ui.window().is_visible()) return;
+        auto paths = tracker.wave();
+        auto const& wave = ui.global<nexus_ui::TelemetryWaveState>();
+        if (!paths.has_signal && wave.get_rx_line().empty() && wave.get_tx_line().empty()) return;
+        wave.set_rx_area(slint::SharedString(paths.rx_area));
+        wave.set_rx_line(slint::SharedString(paths.rx_line));
+        wave.set_tx_area(slint::SharedString(paths.tx_area));
+        wave.set_tx_line(slint::SharedString(paths.tx_line));
+    }
+
     inline auto apply_metrics_to_ui(
         nexus_ui::AppWindow& ui,
         desktop::MetricsSnapshot const& m,
-        RateTracker::Update const& rate) -> void {
+        RateTracker& tracker) -> void {
+        auto rate = tracker.record(m.upload_bytes, m.download_bytes);
         ui.set_active_sessions(static_cast<int>(m.active_sessions));
-        ui.set_upload_rate(slint::SharedString(rate.up_rate));
-        ui.set_download_rate(slint::SharedString(rate.down_rate));
+        ui.set_upload_rate(slint::SharedString(rate.up.value + " " + rate.up.unit));
+        ui.set_download_rate(slint::SharedString(rate.down.value + " " + rate.down.unit));
         ui.set_upload_total(slint::SharedString(format_bytes_human(m.upload_bytes)));
         ui.set_download_total(slint::SharedString(format_bytes_human(m.download_bytes)));
-        ui.set_down_speed_value(slint::SharedString(rate.down_value));
-        ui.set_down_speed_unit(slint::SharedString(rate.down_unit));
-        ui.set_up_speed_value(slint::SharedString(rate.up_value));
-        ui.set_up_speed_unit(slint::SharedString(rate.up_unit));
-        auto const& wave = ui.global<nexus_ui::TelemetryWaveState>();
-        wave.set_rx_area(slint::SharedString(rate.rx_area));
-        wave.set_rx_line(slint::SharedString(rate.rx_line));
-        wave.set_tx_area(slint::SharedString(rate.tx_area));
-        wave.set_tx_line(slint::SharedString(rate.tx_line));
+        ui.set_down_speed_value(slint::SharedString(rate.down.value));
+        ui.set_down_speed_unit(slint::SharedString(rate.down.unit));
+        ui.set_up_speed_value(slint::SharedString(rate.up.value));
+        ui.set_up_speed_unit(slint::SharedString(rate.up.unit));
+        refresh_speed_wave(ui, tracker);
         apply_runtime_health_to_ui(ui, m);
     }
 
@@ -345,7 +353,7 @@ namespace desktop_ui_helpers {
                     auto const& cs = s->template global<nexus_ui::ControlInspectState>();
                     bool prev_deg = cs.get_runtime_health_available() &&
                         (!cs.get_listeners_healthy() || !cs.get_dns_healthy() || !cs.get_tun_healthy() || !cs.get_endpoints_healthy());
-                    apply_metrics_to_ui(*s, *m, rate_tracker.record(m->upload_bytes, m->download_bytes));
+                    apply_metrics_to_ui(*s, *m, rate_tracker);
                     bool next_deg = cs.get_runtime_health_available() &&
                         (!cs.get_listeners_healthy() || !cs.get_dns_healthy() || !cs.get_tun_healthy() || !cs.get_endpoints_healthy());
                     health_changed = (prev_deg != next_deg);

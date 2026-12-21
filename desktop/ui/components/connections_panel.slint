@@ -124,10 +124,7 @@ export component ConnectionsPanel inherits VerticalLayout {
             icon: root.paused ? @image-url("../icons/play.svg") : @image-url("../icons/pause.svg");
             label: root.paused ? I18n.t("恢复", "Resume") : I18n.t("暂停", "Pause");
             warn: root.paused;
-            clicked => {
-                root.paused = !root.paused;
-                if (!root.paused) { root.refresh-connections(); }
-            }
+            clicked => { root.paused = !root.paused; }
         }
 
         if root.is-wide && !root.confirm-close-all : NexusButton {

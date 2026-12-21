@@ -285,7 +285,6 @@ namespace desktop_ui_helpers {
                     ui.set_active_tab(tab);
                     if (tab == 1) { ui.invoke_refresh_groups(); ui.invoke_refresh_profiles(); }
                     else if (tab == 2 || tab == 3 || tab == 4) ui.invoke_refresh_profiles();
-                    else if (tab == 5) ui.invoke_refresh_connections();
                     else if (tab == 6) ui.invoke_refresh_logs();
                     return;
                 }

@@ -175,21 +175,6 @@ namespace desktop {
         return out;
     }
 
-    auto parse_log_entry_json(std::string_view json) -> std::optional<LogEntrySnapshot> {
-        auto parsed = json_parse(json);
-        if (!parsed || !parsed->is_object()) return std::nullopt;
-        auto const& obj = std::get<JsonObject>(parsed->data);
-        LogEntrySnapshot e{};
-        e.seq = parse_u64_field(obj, "seq");
-        e.level = json_get_string(obj, "level");
-        e.domain = json_get_string(obj, "domain");
-        auto ev_code = json_get_i64(obj, "event", 0);
-        e.event_code = static_cast<std::uint32_t>(std::max<std::int64_t>(0, ev_code));
-        e.message = json_get_string(obj, "message");
-        if (e.level.empty() && e.message.empty()) return std::nullopt;
-        return e;
-    }
-
     auto parse_rules_json(std::string_view json) -> std::vector<RuleEntrySnapshot> {
         std::vector<RuleEntrySnapshot> out;
         auto parsed = json_parse(json);

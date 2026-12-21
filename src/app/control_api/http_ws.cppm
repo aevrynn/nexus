@@ -165,21 +165,25 @@ export namespace control_api::http_detail {
         return true;
     }
 
-    inline auto encode_ws_frame(std::uint8_t opcode, std::string_view payload) -> std::string {
+    inline auto ws_frame_header(std::uint8_t opcode, std::size_t size) -> std::string {
         std::string out;
-        out.reserve(payload.size() + 10);
         out.push_back(static_cast<char>(0x80u | (opcode & 0x0fu)));
-        if (payload.size() < 126) {
-            out.push_back(static_cast<char>(payload.size()));
-        } else if (payload.size() <= 0xffffu) {
+        if (size < 126) {
+            out.push_back(static_cast<char>(size));
+        } else if (size <= 0xffffu) {
             out.push_back(static_cast<char>(126));
-            out.push_back(static_cast<char>((payload.size() >> 8) & 0xffu));
-            out.push_back(static_cast<char>(payload.size() & 0xffu));
+            out.push_back(static_cast<char>((size >> 8) & 0xffu));
+            out.push_back(static_cast<char>(size & 0xffu));
         } else {
             out.push_back(static_cast<char>(127));
-            std::uint64_t n = static_cast<std::uint64_t>(payload.size());
+            std::uint64_t n = static_cast<std::uint64_t>(size);
             for (int shift = 56; shift >= 0; shift -= 8) out.push_back(static_cast<char>((n >> shift) & 0xffu));
         }
+        return out;
+    }
+
+    inline auto encode_ws_frame(std::uint8_t opcode, std::string_view payload) -> std::string {
+        auto out = ws_frame_header(opcode, payload.size());
         out.append(payload);
         return out;
     }
@@ -272,7 +276,17 @@ export namespace control_api::http_detail {
         if (peer.max_out_bytes > 0 && peer.out.size() - peer.out_offset + frame.size() > peer.max_out_bytes) { peer.closing = true; return false; }
         peer.out += frame; return true;
     }
-    inline auto queue_ws_text(WsPeer& peer, std::string_view json) -> void { (void)append_ws_frame(peer, encode_ws_frame(0x1, json)); }
+    inline auto queue_ws_text(WsPeer& peer, std::string_view json, std::string_view data = {}, std::string_view suffix = {}) -> void {
+        auto size = json.size() + data.size() + suffix.size();
+        auto header = ws_frame_header(0x1, size);
+        size += header.size();
+        if (peer.max_out_bytes && peer.out.size() - peer.out_offset + size > peer.max_out_bytes) {
+            peer.closing = true;
+            return;
+        }
+        peer.out.reserve(peer.out.size() + size);
+        peer.out.append(header).append(json).append(data).append(suffix);
+    }
     inline auto queue_ws_close(WsPeer& peer, std::uint16_t code, std::string_view reason = {}) -> void {
         if (!peer.closing) { peer.closing = true; peer.out += encode_ws_close_frame(code, reason); }
     }
@@ -284,19 +298,24 @@ export namespace control_api::http_detail {
             auto parsed = parse_logs_wire(*res);
             advance_log_cursor(peer.log_cursor, parsed);
             for (auto const& entry : parsed.entry_jsons)
-                queue_ws_text(peer, std::format("{{\"type\":\"log\",\"data\":{}}}", entry));
+                queue_ws_text(peer, R"({"type":"log","data":)", entry, "}");
         }
     }
 
     inline auto push_ws_snapshots(WsPeer& peer, std::uint8_t mask, StreamSnapshotFn fetch_snap) -> void {
+        auto fields = SnapshotFields::none;
+        if (mask & kWsChanConnections) fields = SnapshotFields::connections;
+        if (mask & kWsChanMetrics) fields = fields | SnapshotFields::meta | SnapshotFields::listeners;
+        if (fields == SnapshotFields::none) return;
+        auto snap = fetch_snap(fields, std::nullopt);
         if (mask & kWsChanConnections) {
-            auto body = ws_strip_trailing_nl(render_connections_json(fetch_snap(SnapshotFields::connections, std::nullopt),
+            auto body = ws_strip_trailing_nl(render_connections_json(snap,
                 std::nullopt, std::nullopt, peer.max_connections_per_page));
-            queue_ws_text(peer, std::format("{{\"type\":\"connections\",\"data\":{}}}", body));
+            queue_ws_text(peer, R"({"type":"connections","data":)", body, "}");
         }
         if (mask & kWsChanMetrics) {
-            auto body = ws_strip_trailing_nl(render_status_json(fetch_snap(SnapshotFields::meta | SnapshotFields::listeners, std::nullopt)));
-            queue_ws_text(peer, std::format("{{\"type\":\"metrics\",\"data\":{}}}", body));
+            auto body = ws_strip_trailing_nl(render_status_json(snap));
+            queue_ws_text(peer, R"({"type":"metrics","data":)", body, "}");
         }
     }
 

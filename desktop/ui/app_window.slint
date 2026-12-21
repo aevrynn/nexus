@@ -90,6 +90,10 @@ export component AppWindow inherits Window {
     in-out property <string> connection-filter: "";
     in-out property <int> connection-route-filter: 0;
     in-out property <bool> connections-paused: false;
+    out property <bool> connections-live: root.active-tab == 5 && !root.connections-paused;
+    callback connections-live-changed(bool);
+    callback refresh-speed-wave();
+    changed connections-live => { root.connections-live-changed(root.connections-live); }
     in-out property <string> log-level: "info";
     in-out property <string> log-domain-filter: "all";
     in-out property <string> log-search: "";
@@ -199,6 +203,7 @@ export component AppWindow inherits Window {
     }
 
     changed active-tab => {
+        if (root.active-tab == 0 && root.core-running) { root.refresh-speed-wave(); }
         TooltipState.hide();
         if (root.tab-initialized) {
             root.page-settling = true;
@@ -250,7 +255,7 @@ export component AppWindow inherits Window {
             if (Shortcuts.matches(Shortcuts.tab-groups, event)) { root.rule-modal-open = false; root.outbound-modal-open = false; root.active-tab = 2; root.refresh-profiles(); return accept; }
             if (Shortcuts.matches(Shortcuts.tab-routing, event)) { root.rule-modal-open = false; root.outbound-modal-open = false; root.active-tab = 3; root.refresh-profiles(); return accept; }
             if (Shortcuts.matches(Shortcuts.tab-dns-host, event)) { root.rule-modal-open = false; root.outbound-modal-open = false; root.active-tab = 4; root.refresh-profiles(); return accept; }
-            if (Shortcuts.matches(Shortcuts.tab-connections, event)) { root.rule-modal-open = false; root.outbound-modal-open = false; root.active-tab = 5; root.refresh-connections(); return accept; }
+            if (Shortcuts.matches(Shortcuts.tab-connections, event)) { root.rule-modal-open = false; root.outbound-modal-open = false; root.active-tab = 5; return accept; }
             if (Shortcuts.matches(Shortcuts.tab-logs, event)) { root.rule-modal-open = false; root.outbound-modal-open = false; root.active-tab = 6; root.refresh-logs(); return accept; }
             if (Shortcuts.matches(Shortcuts.tab-settings, event)) { root.rule-modal-open = false; root.outbound-modal-open = false; root.active-tab = 7; return accept; }
             reject
@@ -276,7 +281,6 @@ export component AppWindow inherits Window {
                     }
                     prefs-changed => { root.ui-prefs-changed(); }
                     refresh-groups => { root.refresh-groups(); }
-                    refresh-connections => { root.refresh-connections(); }
                     refresh-profiles => { root.refresh-profiles(); }
                     refresh-logs => { root.refresh-logs(); }
                 }
@@ -355,7 +359,7 @@ export component AppWindow inherits Window {
                                 probe-group(g) => { root.probe-group(g); }
                                 import-clipboard => { WorkspaceState.import-clipboard-uris(); }
                                 open-profiles => { root.active-tab = 1; root.refresh-profiles(); }
-                                open-connections => { root.active-tab = 5; root.refresh-connections(); }
+                                open-connections => { root.active-tab = 5; }
                                 open-tun => { root.host-subtab = 0; root.active-tab = 2; }
                                 open-inbounds => { root.host-subtab = 1; root.active-tab = 2; }
                             }

@@ -275,11 +275,7 @@ namespace relay {
                 result.active.reserve(active_.size());
                 result.bytes = finished_;
                 for (auto const* slot : active_) {
-                    auto row = slot->connection;
-                    row.path = slot->path.load(std::memory_order_relaxed);
-                    row.bytes = slot->bytes();
-                    result.bytes += row.bytes;
-                    result.active.push_back(std::move(row));
+                    result.bytes += result.active.emplace_back(slot->snapshot()).bytes;
                 }
                 children = children_;
             }
@@ -494,5 +490,8 @@ namespace relay {
         return status;
     }
     auto Server::traffic_totals() const -> TrafficTotals { return traffic ? traffic->totals_snapshot() : TrafficTotals{}; }
+    auto Server::find_connection(std::uint64_t id) const -> std::optional<ActiveConnection> {
+        return traffic ? traffic->find_connection(id) : std::nullopt;
+    }
     auto Server::traffic_snapshot() const -> TrafficSnapshot { return traffic ? traffic->snapshot() : TrafficSnapshot{}; }
 }

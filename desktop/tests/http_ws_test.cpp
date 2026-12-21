@@ -175,7 +175,7 @@ auto main() -> int {
             R"({"type":"metrics","data":{"control_generation":"7","active_sessions":4,"upload_bytes_total":"1024","download_bytes_total":"8192",)"
             R"("restart_required":true,"restart_reasons":["listeners","dns-listen"],"components":{"listeners":{"state":"running","healthy":true,"count":2},"dns":{"state":"degraded","healthy":false,"count":1,"detail":"bind-failed"},"tun":{"state":"disabled","healthy":true,"count":0}}}})");
         check(ev && ev->type == "metrics", "parse_ws_envelope_json metrics");
-        auto m = desktop::parse_status_metrics_json(ev->data_json);
+        auto const* m = ev ? std::get_if<desktop::MetricsSnapshot>(&ev->data) : nullptr;
         check(m && m->control_generation == 7 && m->active_sessions == 4 && m->upload_bytes == 1024 && m->download_bytes == 8192,
               "parse_status_metrics_json fields");
         check(m && m->has_runtime_health && m->restart_required && m->restart_reasons.size() == 2 &&
@@ -185,10 +185,27 @@ auto main() -> int {
               "parse_status_metrics_json WS runtime health & restart_required fields");
     }
 
+    {
+        constexpr auto body = R"({"connections":[{"id":18446744073709551615,"upload_bytes":"18446744073709551615","duration_ms":"333","target":"\"test\" [a]","outbound_display_name":"\u9999\u6e2f","can_close":true}]})";
+        auto http = desktop::parse_connections_json(body);
+        auto ev = desktop::parse_ws_envelope_json(std::string(R"({"type":"connections","data":)") + body + "}");
+        auto const* rows = ev ? std::get_if<std::vector<desktop::ActiveConnectionSnapshot>>(&ev->data) : nullptr;
+        auto max = std::numeric_limits<std::uint64_t>::max();
+        check(rows && *rows == http && http.size() == 1 && http.front().id == max &&
+              http.front().upload_bytes == max && http.front().duration_ms == 333 && http.front().can_close &&
+              http.front().target == "\"test\" [a]" && http.front().outbound_display_name == "香港",
+              "HTTP and WS preserve unsigned counters, Unicode and quoted targets");
+        check(desktop::parse_connections_json(R"({"connections":[{"id":"1"}])").empty(),
+              "partial list is not accepted as a complete snapshot");
+        auto log = desktop::parse_ws_envelope_json(R"({"type":"log","data":{"seq":"77","event":42,"level":"info","message":"hello"}})");
+        auto const* entry = log ? std::get_if<desktop::LogEntrySnapshot>(&log->data) : nullptr;
+        check(entry && entry->seq == 77 && entry->event_code == 42 && entry->message == "hello", "typed WS log");
+    }
+
     // 3. Loopback-only guard rejects non-loopback host immediately
     {
         desktop::HttpControlClient remote("192.168.1.50", 19090, "secret");
-        auto res = remote.stream_ws({"logs"}, [](desktop::WsEvent const&) { return true; });
+        auto res = remote.stream_ws({"logs"}, [](desktop::WsEvent&&) { return true; });
         check(!res.has_value(), "non-loopback WS host rejected");
     }
 
@@ -233,8 +250,8 @@ auto main() -> int {
         desktop::HttpControlClient cli("127.0.0.1", mock.port, "ws-secret-tok");
         bool connected = false;
         std::vector<desktop::WsEvent> evs;
-        auto res = cli.stream_ws({"logs", "connections", "metrics"}, [&](desktop::WsEvent const& ev) {
-            evs.push_back(ev);
+        auto res = cli.stream_ws({"logs", "connections", "metrics"}, [&](desktop::WsEvent&& ev) {
+            evs.push_back(std::move(ev));
             return true;
         }, {}, 0, 1000, std::chrono::milliseconds{2000}, std::chrono::milliseconds{50}, [&] { connected = true; });
         mock.join();
@@ -254,7 +271,7 @@ auto main() -> int {
             (void)send_bytes(c, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         });
         desktop::HttpControlClient cli("127.0.0.1", mock.port);
-        auto res = cli.stream_ws({"logs"}, [](desktop::WsEvent const&) { return true; });
+        auto res = cli.stream_ws({"logs"}, [](desktop::WsEvent&&) { return true; });
         check(!res.has_value() && res.error().contains("404"), "WS 404 rejection triggers clean error for SSE fallback");
     }
 
@@ -283,7 +300,7 @@ auto main() -> int {
             }
         });
         desktop::HttpControlClient cli("127.0.0.1", mock.port);
-        auto res = cli.stream_ws({"logs"}, [](desktop::WsEvent const&) { return true; });
+        auto res = cli.stream_ws({"logs"}, [](desktop::WsEvent&&) { return true; });
         mock.join();
         check(!res.has_value() && close_code == 1009u, "WS oversize frame rejected with Close 1009");
     }
@@ -305,7 +322,7 @@ auto main() -> int {
         });
         desktop::HttpControlClient cli("127.0.0.1", mock.port);
         auto t0 = std::chrono::steady_clock::now();
-        auto res = cli.stream_ws({"logs"}, [](desktop::WsEvent const&) { return true; },
+        auto res = cli.stream_ws({"logs"}, [](desktop::WsEvent&&) { return true; },
                                  {}, 0, 1000, std::chrono::milliseconds{150}, std::chrono::milliseconds{25});
         auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0);
         check(!res.has_value() && res.error().contains("timed out") && elapsed < std::chrono::milliseconds{2000},
@@ -320,7 +337,7 @@ auto main() -> int {
             (void)send_bytes(c, "HTTP/1.1 101 Switching Protocols\r\n");
         });
         desktop::HttpControlClient cli("127.0.0.1", mock.port);
-        auto res = cli.stream_ws({"logs"}, [](desktop::WsEvent const&) { return true; });
+        auto res = cli.stream_ws({"logs"}, [](desktop::WsEvent&&) { return true; });
         check(!res.has_value() && res.error().contains("closed before upgrade"),
               "WS pre-upgrade EOF returns explicit error");
     }
@@ -353,10 +370,42 @@ auto main() -> int {
             }
         });
         desktop::HttpControlClient cli("127.0.0.1", mock.port);
-        auto res = cli.stream_ws({"logs"}, [](desktop::WsEvent const&) { return true; });
+        auto res = cli.stream_ws({"logs"}, [](desktop::WsEvent&&) { return true; });
         mock.join();
         check(!res.has_value() && res.error().contains("protocol error") && close_code == 1002u,
               "WS masked server frame rejected with Close 1002");
+    }
+
+    // Change the list subscription without reopening the metrics / log stream.
+    {
+        std::vector<std::string> messages;
+        LoopbackWsMock mock([&](SockHandle c) {
+            std::string rx;
+            while (!rx.contains("\r\n\r\n")) { if (!recv_exact(c, rx, rx.size() + 1)) return; }
+            auto sep = rx.find("\r\n\r\n");
+            auto accept = desktop::compute_ws_accept_key(extract_sec_ws_key(rx.substr(0, sep + 2)));
+            rx.erase(0, sep + 4);
+            (void)send_bytes(c, std::format("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n", accept));
+            for (int i = 0; i < 4; ++i) {
+                auto frame = read_client_frame(c, rx);
+                if (!frame.ok || !frame.masked || frame.opcode != 1) return;
+                messages.push_back(std::move(frame.payload));
+                if (i < 3) (void)send_bytes(c, make_server_frame(1, R"({"type":"metrics","data":{"active_sessions":1}})"));
+            }
+            (void)send_bytes(c, make_server_frame(8, ""));
+        });
+        desktop::HttpControlClient cli("127.0.0.1", mock.port);
+        bool live = false;
+        auto res = cli.stream_ws({"logs", "metrics"}, [&](desktop::WsEvent&& ev) {
+            if (ev.type != "metrics") return false;
+            live = !live;
+            return true;
+        }, {}, 42, 1000, std::chrono::milliseconds{2000}, std::chrono::milliseconds{50}, {}, [&] { return live; });
+        mock.join();
+        check(res && messages.size() == 4 && !messages[0].contains("connections") && messages[0].contains("\"since\":42") &&
+              messages[1] == R"({"type":"subscribe","channels":["connections"]})" &&
+              messages[2] == R"({"type":"unsubscribe","channels":["connections"]})" &&
+              messages[3] == messages[1], "WS only subscribes to connection rows on demand and resumes without replaying logs");
     }
 
     if (g_failures > 0) {

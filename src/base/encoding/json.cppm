@@ -55,13 +55,17 @@ export namespace encoding {
         return out;
     }
 
-    // Escapes and wraps a string value in JSON double quotes (RFC 8259 UTF-8 safe).
-    [[nodiscard]] inline auto json_quote(std::string_view in) -> std::string {
-        std::string out;
-        out.reserve(in.size() + 6);
+    // Append directly when serializing many values into one response.
+    inline auto append_json_quote(std::string& out, std::string_view in) -> void {
         out.push_back('"');
         detail::append_json_escaped(out, in);
         out.push_back('"');
+    }
+
+    [[nodiscard]] inline auto json_quote(std::string_view in) -> std::string {
+        std::string out;
+        out.reserve(in.size() + 6);
+        append_json_quote(out, in);
         return out;
     }
 }
