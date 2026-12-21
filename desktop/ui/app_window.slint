@@ -364,6 +364,7 @@ export component AppWindow inherits Window {
                             }
 
                             if active-tab == 1 : ProxiesPanel {
+                                core-running: root.core-running;
                                 window-width: root.width; vertical-stretch: 1;
                                 members: root.members;
                                 selected-group: root.selected-group;

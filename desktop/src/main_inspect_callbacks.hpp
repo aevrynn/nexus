@@ -359,7 +359,7 @@ namespace desktop_ui_helpers {
                 if (std::string_view(cs.get_probing_member_name()) == mem) return;
                 cs.set_probing_member_name(slint::SharedString(mem));
                 bool posted = probe_worker.post([this, en, mem = std::move(mem)] {
-                    auto rep = http_ctrl.probe_outbound(mem, "https://www.gstatic.com/generate_204", 4000, "http");
+                    auto rep = http_ctrl.probe_outbound(mem);
                     auto res = desktop::parse_outbound_probe_json(rep.body);
                     on_ui_thread(weak_ui, [this, en, mem, ok = rep.ok && res.ok, res](auto& s) {
                         auto const& st = s->template global<nexus_ui::ControlInspectState>();

@@ -455,6 +455,10 @@ auto main() -> int {
         test_ui_rule_and_proxy_actions();
         test_speed_wave_paths();
         test_flagship_diagnostic_helpers();
+        using namespace desktop_ui_helpers;
+        expect(contains_folded("HK 香港 Edge", "香港 edge") && contains_folded("", ""), "node name and UTF-8 search");
+        expect(!contains_folded("HK", "hk-1") && !contains_folded("", "abc"), "no partial query matches");
+        expect(label_before("alpha", "BRAVO") && !label_before("edge", "EDGE"), "case-insensitive node order");
         std::println("nexus-desktop-ui-ops-tests: ALL PASSED");
         return 0;
     } catch (std::exception const& e) {

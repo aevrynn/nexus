@@ -100,7 +100,8 @@ export component ConnectionsPanel inherits VerticalLayout {
             min-width: 120px;
             search-icon: true;
             text <=> root.filter-text;
-            placeholder-text: I18n.t("搜索…", "Search…");
+            placeholder-text: !root.is-wide ? I18n.t("搜索连接", "Find connection")
+                : I18n.t("搜索目标、进程或出站", "Target, process or outbound");
             edited(q) => { root.confirm-close-all = false; root.filter-changed(q); }
             accepted => { root.filter-changed(root.filter-text); }
         }

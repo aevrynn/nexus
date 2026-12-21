@@ -3,6 +3,19 @@
 #pragma once
 
 namespace desktop_ui_helpers {
+    inline auto fold_ascii(unsigned char ch) noexcept -> unsigned char {
+        return ch >= 'A' && ch <= 'Z' ? static_cast<unsigned char>(ch + ('a' - 'A')) : ch;
+    }
+
+    inline auto contains_folded(std::string_view text, std::string_view lower_query) noexcept -> bool {
+        return lower_query.empty() || !std::ranges::search(text, lower_query, std::ranges::equal_to{}, fold_ascii,
+            [](unsigned char c) { return c; }).empty();
+    }
+
+    inline auto label_before(std::string_view a, std::string_view b) noexcept -> bool {
+        return std::ranges::lexicographical_compare(a, b, std::ranges::less{}, fold_ascii, fold_ascii);
+    }
+
     struct GroupLatencySpectrum {
         float fast_ratio = 0.0f;    // < 80ms
         float good_ratio = 0.0f;    // 80..179ms

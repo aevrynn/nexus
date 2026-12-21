@@ -5,7 +5,7 @@ namespace desktop_ui_helpers {
     inline auto lower_ascii(std::string_view s) -> std::string {
         std::string out;
         out.reserve(s.size());
-        for (unsigned char c : s) out.push_back(static_cast<char>(std::tolower(c)));
+        for (unsigned char c : s) out.push_back(static_cast<char>(fold_ascii(c)));
         return out;
     }
 
@@ -25,14 +25,11 @@ namespace desktop_ui_helpers {
     }
 
     inline auto is_timeout_member_item(nexus_ui::OutboundMemberItem const& m) noexcept -> bool {
-        if (m.latency_ms > 0) return false;
-        std::string_view st(m.state);
-        return st == "timeout" || st == "unreachable" || st == "error" || st == "failed" || st == "unhealthy" || st == "down";
+        return m.latency_ms <= 0 && is_timeout_member_state(std::string_view(m.state));
     }
 
-    inline auto member_sort_label(nexus_ui::OutboundMemberItem const& m) -> std::string {
-        std::string_view sv = m.display_name.empty() ? std::string_view(m.name) : std::string_view(m.display_name);
-        return lower_ascii(sv);
+    inline auto member_sort_label(nexus_ui::OutboundMemberItem const& m) noexcept -> std::string_view {
+        return m.display_name.empty() ? std::string_view(m.name) : std::string_view(m.display_name);
     }
 
     // Slint 1.19 live FilterModel + SortModel pipeline for proxy group members
@@ -52,8 +49,8 @@ namespace desktop_ui_helpers {
                 raw, [f_lc, h_to](nexus_ui::OutboundMemberItem const& m) {
                     if (*h_to && is_timeout_member_item(m)) return false;
                     if (f_lc->empty()) return true;
-                    return lower_ascii(std::string_view(m.name)).contains(*f_lc)
-                        || lower_ascii(std::string_view(m.display_name)).contains(*f_lc);
+                    return contains_folded(std::string_view(m.name), *f_lc)
+                        || contains_folded(std::string_view(m.display_name), *f_lc);
                 });
             auto s_mode = sort_mode;
             sorted = std::make_shared<slint::SortModel<nexus_ui::OutboundMemberItem>>(
@@ -63,9 +60,9 @@ namespace desktop_ui_helpers {
                         bool ha = a.latency_ms > 0, hb = b.latency_ms > 0;
                         if (ha != hb) return ha > hb;
                         if (ha && a.latency_ms != b.latency_ms) return a.latency_ms < b.latency_ms;
-                        return member_sort_label(a) < member_sort_label(b);
+                        return label_before(member_sort_label(a), member_sort_label(b));
                     }
-                    if (*s_mode == "name") return member_sort_label(a) < member_sort_label(b);
+                    if (*s_mode == "name") return label_before(member_sort_label(a), member_sort_label(b));
                     return false;
                 });
         }
@@ -135,9 +132,9 @@ namespace desktop_ui_helpers {
             if (route_filter == 2 && !is_direct) continue;
             if (!filter.empty()) {
                 auto ob_disp = c.outbound_label();
-                auto hay = lower_ascii(std::format("{} {} {} {} {} {} {} {} {} {} {}",
-                    c.id, c.protocol, c.path, c.outbound, ob_disp, c.target, c.route_rule, c.process_path, c.destination_port, c.source, c.inbound));
-                if (!hay.contains(filter)) continue;
+                auto hay = std::format("{} {} {} {} {} {} {} {} {} {} {}",
+                    c.id, c.protocol, c.path, c.outbound, ob_disp, c.target, c.route_rule, c.process_path, c.destination_port, c.source, c.inbound);
+                if (!contains_folded(hay, filter)) continue;
             }
             double total = static_cast<double>(c.upload_bytes) + static_cast<double>(c.download_bytes);
             if (total > max_bytes) max_bytes = total;
@@ -184,7 +181,7 @@ namespace desktop_ui_helpers {
         std::vector<desktop::ActiveConnectionSnapshot> raw;
         std::string filter;
         int route_filter = 0;
-        std::string selected_id;
+        std::uint64_t selected_id = 0;
         ConnectionCounts counts;
         struct ClosePlan {
             bool all;
@@ -200,15 +197,15 @@ namespace desktop_ui_helpers {
             cs.set_conn_closable_count(static_cast<int>(counts.closable_ids.size()));
             cs.set_filtered_udp_count(counts.filtered_udp);
             cs.set_filtered_direct_count(counts.filtered_direct);
-            if (selected_id.empty()) {
+            if (!selected_id) {
                 if (!cs.get_live_conn_id().empty()) cs.set_live_conn_id(slint::SharedString(""));
                 return;
             }
             for (auto const& c : raw) {
-                if (std::to_string(c.id) != selected_id) continue;
+                if (c.id != selected_id) continue;
                 double total = static_cast<double>(c.upload_bytes) + static_cast<double>(c.download_bytes);
                 float ratio = total > 0.0 ? static_cast<float>(std::clamp(static_cast<double>(c.upload_bytes) / total, 0.0, 1.0)) : 0.0f;
-                cs.set_live_conn_id(slint::SharedString(selected_id));
+                cs.set_live_conn_id(slint::SharedString(std::to_string(selected_id)));
                 cs.set_live_conn_can_close(c.can_close);
                 cs.set_live_conn_duration(slint::SharedString(format_duration_human(c.duration_ms)));
                 cs.set_live_conn_upload(slint::SharedString(format_bytes_human(c.upload_bytes)));
@@ -231,7 +228,7 @@ namespace desktop_ui_helpers {
         }
         auto set_filter(std::string q) -> void { if (filter != q) { filter = std::move(q); apply(); } }
         auto set_route_filter(int rf) -> void { if (route_filter != rf) { route_filter = rf; apply(); } }
-        auto clear() -> void { pending_close.reset(); raw.clear(); selected_id.clear(); apply(); }
+        auto clear() -> void { pending_close.reset(); raw.clear(); selected_id = 0; apply(); }
     };
 
     struct LogsModelPipeline {
@@ -253,7 +250,9 @@ namespace desktop_ui_helpers {
             }
             if (!domain_filter.empty() && domain_filter != "all" && e.domain != domain_filter) return false;
             if (!search_lc.empty()) {
-                if (!(lower_ascii(e.domain) + " " + lower_ascii(e.message)).contains(search_lc)) return false;
+                if (search_lc.contains(' ')) {
+                    if (!contains_folded(e.domain + " " + e.message, search_lc)) return false;
+                } else if (!contains_folded(e.domain, search_lc) && !contains_folded(e.message, search_lc)) return false;
             }
             return true;
         }

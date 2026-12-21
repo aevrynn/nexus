@@ -243,7 +243,17 @@ namespace desktop_ui_helpers {
         ctx.ui.on_probe_group([&ctx, push_group_models](slint::SharedString group) {
             bool const en = is_en_ui(ctx.ui);
             std::string g(group);
-            if (!ctx.supervisor.running()) return;
+            if (!ctx.supervisor.running() || ctx.ui.get_groups_probing()) return;
+            auto group_it = std::ranges::find(ctx.cached_groups, g, &desktop::OutboundGroupSnapshot::tag);
+            if (group_it == ctx.cached_groups.end()) return;
+            if (group_it->mode.empty() || group_it->mode == "selector" || group_it->mode == "select") {
+                if (group_it->active.empty()) {
+                    push_toast(ctx.ui, tr(en, "请先选择节点", "Select a node first"), "warn");
+                    return;
+                }
+                ctx.ui.global<nexus_ui::ControlInspectState>().invoke_probe_member(group, slint::SharedString(group_it->active));
+                return;
+            }
             ctx.ui.set_groups_probing(true);
             bool posted = ctx.worker.post([&ctx, push_group_models, en, g = std::move(g)] {
                 follow_operation(ctx, ctx.http_ctrl.probe_group(g), [&ctx, push_group_models, en, g](auto rep) {
@@ -281,14 +291,14 @@ namespace desktop_ui_helpers {
             auto seq = inspect_seq->fetch_add(1, std::memory_order_acq_rel) + 1;
             std::string_view sv(id_str);
             if (sv.empty()) {
-                ctx.conn_models.selected_id.clear();
+                ctx.conn_models.selected_id = 0;
                 ctx.conn_models.sync_selected_to_ui(ctx.ui);
                 return;
             }
             std::uint64_t id = 0;
             auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), id);
-            if (ec != std::errc{} || id == 0) return;
-            ctx.conn_models.selected_id = std::string(sv);
+            if (ec != std::errc{} || ptr != sv.data() + sv.size() || id == 0) return;
+            ctx.conn_models.selected_id = id;
             ctx.conn_models.sync_selected_to_ui(ctx.ui);
             bool en = is_en_ui(ctx.ui);
             ctx.worker.post([&ctx, inspect_seq, seq, id, en] {
