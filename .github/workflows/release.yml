@@ -365,8 +365,6 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v6
-        with:
-          gradle-version: "9.9.2"
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
       - name: Bundle arm64-v8a core, test, sign & verify release APK
@@ -380,7 +378,7 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x "$NEXUS_CORE_BIN"
-          gradle :core-bridge:testDebugUnitTest :app:testDebugUnitTest :app:assembleRelease --no-daemon
+          ./gradlew :core-bridge:testDebugUnitTest :app:testDebugUnitTest :app:assembleRelease --no-daemon
           mkdir -p ../release-android
           RAW_APK="$(ls app/build/outputs/apk/release/*.apk | head -n 1)"
           test -f "$RAW_APK"

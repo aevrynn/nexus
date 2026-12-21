@@ -136,6 +136,14 @@ if [ "$MODE" = "container" ] && [ "$ARCH" != "$HOST_ARCH" ]; then
     exit 2
 fi
 
+if [[ ",$FEATURES," == *",client-only,"* || ",$FEATURES," == *",full,"* ]]; then
+    echo "error: use --client-only to select a preset, not --features" >&2
+    exit 2
+fi
+PRESET=full
+if [ "$CLIENT_ONLY" -eq 1 ]; then PRESET=client-only; fi
+BUILD_FEATURES="$PRESET${FEATURES:+,$FEATURES}"
+
 if [ "$DRY_RUN" -eq 1 ]; then
     PRESET_DESC="full (Linux+srs+tailscale)"
     [ "$CLIENT_ONLY" -eq 1 ] && PRESET_DESC="client-only (profile-client-only)"
@@ -150,7 +158,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
     echo "  arch:     $ARCH ($DOCKER_PLATFORM)"
     echo "  profile:  $PROFILE"
     echo "  preset:   $PRESET_DESC"
-    echo "  features: ${FEATURES:-<none>}"
+    echo "  features: $BUILD_FEATURES"
     echo "  pgo:      $PGO_DESC"
     echo "  manifest: $ROOT/mcpp/linux-musl-mimalloc/mcpp.toml"
     echo "  image:    $IMAGE"
@@ -192,13 +200,10 @@ if [ "$MODE" = "native" ]; then
         MCPP_CACHE_FLAG="--cache=global"
     fi
     BUILD_ARGS=(build --profile "$PROFILE" --print-fingerprint "$MCPP_CACHE_FLAG")
-    if [ -n "$FEATURES" ]; then
-        BUILD_ARGS+=(--features "$FEATURES")
-    fi
-    BUILD_ARGS+=(nexus)
+    BUILD_ARGS+=(--features "$BUILD_FEATURES" nexus)
 
-    if [ "$CLIENT_ONLY" -eq 1 ] || [[ ",$FEATURES," != *",io-uring,"* ]]; then
-        prepare_client_only_musl_pkg "$ROOT" "$WORK_TMP" "$CLIENT_ONLY" "$FEATURES"
+    if [[ ",$FEATURES," != *",io-uring,"* ]]; then
+        prepare_epoll_musl_pkg "$ROOT" "$WORK_TMP"
         PKG_DIR="$WORK_TMP/work/mcpp/linux-musl-mimalloc"
     else
         PKG_DIR="$ROOT/mcpp/linux-musl-mimalloc"

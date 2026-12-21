@@ -49,7 +49,7 @@ Nexus 将 PGO 标志注入、GUI 源码生成、静态 musl 工具链装配与�
 ### `mcpp/` 独立跨平台构建入口
 
 - `mcpp/desktop-client` 共用 Windows 和 macOS 的精简客户端特性，macOS 构建显式选择 `--toolchain llvm@23.1.3`。
-- `mcpp/linux-musl-mimalloc` 为 `x86_64` 和 `aarch64` 构建全静态 Linux 发行产物，使用 musl 和 mimalloc 3.7.2，线程栈为 2 MiB。完整版使用 `profile-linux-base` 和 `tailscale-outbound`，精简版使用 `profile-client-only`。两者都可单独启用 `io-uring`。
+- `mcpp/linux-musl-mimalloc` 为 `x86_64` 和 `aarch64` 构建全静态 Linux 发行产物，使用 musl 和 mimalloc 3.7.2，线程栈为 2 MiB。构建脚本默认使用 `full`，传入 `--client-only` 则使用 `client-only`。直接调用 mcpp 时请明确指定 `--features full,io-uring` 或 `--features client-only,io-uring`。前者启用 `profile-linux-base` 和 `tailscale-outbound`，后者启用 `profile-client-only`。仅用 epoll 时通过脚本生成不含 liburing 的临时锁文件。
 - `mcpp/android-arm64`：Android `aarch64-linux-musl` 侧车与核心库
 - `mcpp/ios-arm64`：iOS `arm64` Network Extension 动态核心库（`nexus-core-ios`，`kind = "shared"`，供打包为 `XCFramework`）
 - `mcpp/darwin-arm64`：macOS `aarch64-macos` 核心库与侧车

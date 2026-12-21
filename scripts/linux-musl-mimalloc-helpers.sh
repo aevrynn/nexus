@@ -88,11 +88,9 @@ verify_binary() {
     fi
 }
 
-prepare_client_only_musl_pkg() {
+prepare_epoll_musl_pkg() {
     local root_dir="$1"
     local stage_base="$2"
-    local client_only="${3:-1}"
-    local features="${4:-}"
     local stage_root="$stage_base/work"
     local stage_pkg="$stage_root/mcpp/linux-musl-mimalloc"
     local src_pkg="$root_dir/mcpp/linux-musl-mimalloc"
@@ -117,37 +115,16 @@ prepare_client_only_musl_pkg() {
         cp -a "$src_pkg/.mcpp" "$stage_pkg/.mcpp" || return 1
     fi
 
-    if [ "$client_only" -eq 1 ]; then
-        awk '
-            /^nexus = / { replaced += sub(/features = \[.*\]/, "features = [\"profile-client-only\"]") }
-            { print }
-            END { if (replaced != 1) exit 42 }
-        ' "$src_pkg/mcpp.toml" > "$stage_pkg/mcpp.toml" || {
-            echo "error: failed to rewrite [dependencies].nexus in $src_pkg/mcpp.toml" >&2
-            return 1
-        }
-    else
-        cp "$src_pkg/mcpp.toml" "$stage_pkg/mcpp.toml" || return 1
-    fi
-    # profile-client-only enables snell (argon2), srs (zlib), and tls-certificate-compression
-    # (zlib/brotli/zstd), so it resolves the same pinned packages as the full Linux musl profile.
-    # When io-uring is omitted (e.g. Android --no-io-uring), strip only the optional liburing entry
-    # so the staged build remains --locked against all remaining packages.
-    if [[ ",$features," == *",io-uring,"* ]]; then
-        cp "$src_pkg/mcpp.lock" "$stage_pkg/mcpp.lock" || {
-            echo "error: failed to copy $src_pkg/mcpp.lock to $stage_pkg/mcpp.lock" >&2
-            return 1
-        }
-    else
-        awk '
-            /^\[package\."liburing"\]/ { skip = 1; next }
-            /^\[/ { skip = 0 }
-            !skip { print }
-        ' "$src_pkg/mcpp.lock" > "$stage_pkg/mcpp.lock" || {
-            echo "error: failed to filter optional liburing from $src_pkg/mcpp.lock" >&2
-            return 1
-        }
-    fi
+    cp "$src_pkg/mcpp.toml" "$stage_pkg/mcpp.toml" || return 1
+    # The epoll-only graph omits liburing. Keep all other package pins intact.
+    awk '
+        /^\[package\."liburing"\]/ { skip = 1; next }
+        /^\[/ { skip = 0 }
+        !skip { print }
+    ' "$src_pkg/mcpp.lock" > "$stage_pkg/mcpp.lock" || {
+        echo "error: failed to filter optional liburing from $src_pkg/mcpp.lock" >&2
+        return 1
+    }
 }
 
 bootstrap_host_mcpp_cache() {
@@ -188,7 +165,7 @@ EOF
     if [ "${OFFLINE:-0}" -eq 1 ]; then fetch_flags+=(--offline); fi
     (
         cd "$ROOT/mcpp/linux-musl-mimalloc"
-        MCPP_HOME="$host_home" mcpp "${fetch_flags[@]}" fetch --profile "$PROFILE" --features io-uring
+        MCPP_HOME="$host_home" mcpp "${fetch_flags[@]}" fetch --profile "$PROFILE" --features full,io-uring
     )
 }
 

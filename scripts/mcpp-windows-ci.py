@@ -1,4 +1,4 @@
-"""Run strict Windows builds, retrying only the OpenKal 2026.12.20.1 drive-letter diagnostic."""
+"""Run strict Windows builds, retrying only the OpenKal 2026.12.20.2 drive-letter diagnostic."""
 
 import os
 import re
@@ -32,7 +32,7 @@ def main(args: list[str]) -> int:
                 failures.append(line)
     # mcpp counts degradations separately from ordinary advisory warnings.
     # Never accept a failed build or test. Re-run incrementally and require success.
-    if (proc.returncode == 1 and os.environ.get("MCPP_VER") == "2026.12.20.1"
+    if (proc.returncode == 1 and os.environ.get("MCPP_VER") == "2026.12.20.2"
             and "--strict" in args and count and len(failures) == 1
             and failures[0].startswith(f"error: {count} degradation(s) reported and --strict is set")):
         print(f"::warning::mcpp omitted drive letters in {count} file identity checks. Retrying incrementally.")

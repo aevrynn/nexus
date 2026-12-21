@@ -5,6 +5,8 @@ on:
     branches: [main, master]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: "24 19 * * 0"
 
 permissions:
   contents: read
@@ -21,8 +23,25 @@ jobs:
     name: Repo Audits (Lock, Lines, Style, Packaging)
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      web: ${{ steps.changes.outputs.web }}
+      android: ${{ steps.changes.outputs.android }}
+      windows: ${{ steps.changes.outputs.windows }}
+      apple: ${{ steps.changes.outputs.apple }}
+      linux: ${{ steps.changes.outputs.linux }}
+      core: ${{ steps.changes.outputs.core }}
+      quality: ${{ steps.changes.outputs.quality }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Select affected jobs
+        id: changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          python3 tests/ci_changes_test.py
+          python3 scripts/ci_changes.py | tee -a "$GITHUB_OUTPUT"
       - name: Install ripgrep & PyYAML
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep python3-yaml && rg --version
       - name: Line limits, shell/YAML syntax & hygiene audit
@@ -88,6 +107,8 @@ jobs:
           fi
 
   web-dashboard:
+    needs: audit
+    if: ${{ needs.audit.outputs.web == 'true' }}
     name: Web Dashboard (Lit + Vite 8)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -109,6 +130,8 @@ jobs:
           path: web/dist
 
   android-apk:
+    needs: audit
+    if: ${{ needs.audit.outputs.android == 'true' }}
     name: Android APK, unit and screenshot tests (arm64-v8a)
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -144,6 +167,8 @@ jobs:
           if-no-files-found: ignore
 
   desktop-windows:
+    needs: audit
+    if: ${{ needs.audit.outputs.windows == 'true' }}
     name: Desktop C++26 Bridge (Windows x64)
     runs-on: windows-latest
     timeout-minutes: 55
@@ -199,6 +224,8 @@ jobs:
           mcpp clean --stale || exit /b 1
 
   apple-swift6:
+    needs: audit
+    if: ${{ needs.audit.outputs.apple == 'true' }}
     name: Apple Swift 6 & macOS C++26 Core (arm64)
     runs-on: macos-latest
     timeout-minutes: 35
@@ -262,6 +289,8 @@ jobs:
           "$DARWIN_BIN" --help | grep -q 'usage: nexus'
 
   linux-musl-build:
+    needs: audit
+    if: ${{ needs.audit.outputs.linux == 'true' }}
     name: Linux static ${{ matrix.binary }} (x86_64 musl + mimalloc)
     runs-on: ubuntu-latest
     timeout-minutes: 50
@@ -283,14 +312,14 @@ jobs:
             ~/.mcpp/cache
             ~/.mcpp/indices
             mcpp/linux-musl-mimalloc/.mcpp
-          key: musl-mcpp-v${{ env.MCPP_VER }}-${{ hashFiles('mcpp.lock', 'mcpp/linux-musl-mimalloc/**', 'scripts/build-linux-musl-mimalloc.sh', '3rdparty/mcpp-index/**/*.lua', '3rdparty/patches/**') }}
+          key: musl-mcpp-v${{ env.MCPP_VER }}-${{ hashFiles('mcpp.lock', 'mcpp/linux-musl-mimalloc/mcpp.*', 'mcpp/linux-musl-mimalloc/build.mcpp', 'mcpp/linux-musl-mimalloc/mimalloc-dep/mcpp.toml', 'mcpp/linux-musl-mimalloc/mimalloc-dep/src/**', 'scripts/*linux-musl-mimalloc*.sh', '3rdparty/mcpp-index/**/*.lua', '3rdparty/patches/**') }}
           restore-keys: |
             musl-mcpp-v${{ env.MCPP_VER }}-
       - name: Cache Linux musl incremental mcpp build
         uses: actions/cache@v6
         with:
           path: ~/.mcpp/musl-build-cache
-          key: musl-build-v3-${{ matrix.binary }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/linux-musl-mimalloc/**', 'scripts/build-linux-musl-mimalloc.sh', '3rdparty/**', 'src/**') }}
+          key: musl-build-v3-${{ matrix.binary }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/linux-musl-mimalloc/mcpp.*', 'mcpp/linux-musl-mimalloc/build.mcpp', 'mcpp/linux-musl-mimalloc/mimalloc-dep/mcpp.toml', 'mcpp/linux-musl-mimalloc/mimalloc-dep/src/**', 'scripts/*linux-musl-mimalloc*.sh', '3rdparty/**', 'src/**') }}
           restore-keys: |
             musl-build-v3-${{ matrix.binary }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
       - name: Build static musl binary
@@ -528,6 +557,8 @@ jobs:
             dist-arch/SHA256SUMS
 
   linux-core-tests:
+    needs: audit
+    if: ${{ needs.audit.outputs.core == 'true' }}
     name: Linux core unit tests and incremental module builds
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -549,9 +580,11 @@ jobs:
         run: python3 tests/mcpp_module_incremental.py
 
   linux-quality-gates:
+    needs: audit
+    if: ${{ needs.audit.outputs.quality == 'true' }}
     name: Linux Quality Gates (nexus-tidy AST + libFuzzer ASan/UBSan)
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 100
     container:
       image: archlinux:base-devel
     steps:

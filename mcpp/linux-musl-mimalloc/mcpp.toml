@@ -18,9 +18,11 @@ default = { path = "../../3rdparty/mcpp-index" }
 
 [dependencies]
 mimalloc-dep = { path = "mimalloc-dep" }
-nexus = { path = "../..", default-features = false, features = ["profile-linux-base", "tailscale-outbound"] }
+nexus = { path = "../..", default-features = false }
 
 [features]
+full = ["nexus/profile-linux-base", "nexus/tailscale-outbound"]
+client-only = ["nexus/profile-client-only"]
 # Optional static io_uring backend (built from pinned liburing source in 3rdparty/mcpp-index).
 io-uring = ["nexus/io-uring"]
 android-sidecar = ["nexus/android-sidecar"]
