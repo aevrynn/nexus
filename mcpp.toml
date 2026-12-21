@@ -323,11 +323,12 @@ discover = [
     "tests/multi_worker_handoff_unit.cpp",
     "tests/socket_fast_io_unit.cpp",
     "tests/tcp_handoff_audit_unit.cpp",
+    "tests/route_mode_control_unit.cpp",
     "tests/parser_corpus_fuzz_unit.cpp",
 ]
 
 [target.'cfg(not(os = "linux"))'.test]
-discover = ["!tests/tcp_socket_options.cpp"]
+discover = ["!tests/tcp_socket_options.cpp", "!tests/route_mode_control_unit.cpp"]
 
 [target.'cfg(os = "windows")'.test]
 discover = ["!tests/dns_local_bridge_unit.cpp"]
@@ -374,5 +375,12 @@ ldflags = ["-fsanitize=address,undefined"]
 [workspace.profile.fuzz]
 opt = 1
 debug = true
+cxxflags = ["-DNEXUS_LIBFUZZER=1", "-fsanitize=fuzzer-no-link,address,undefined", "-fno-omit-frame-pointer"]
+ldflags = ["-fsanitize=fuzzer,address,undefined"]
+
+# Preserve instrumentation on every push without paying for optimized code and full debug info.
+[workspace.profile.fuzz-ci]
+opt = 0
+debug = "lines"
 cxxflags = ["-DNEXUS_LIBFUZZER=1", "-fsanitize=fuzzer-no-link,address,undefined", "-fno-omit-frame-pointer"]
 ldflags = ["-fsanitize=fuzzer,address,undefined"]

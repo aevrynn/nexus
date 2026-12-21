@@ -1,6 +1,7 @@
 """Local and CI regression tests for workflow dependency selection."""
 
 import sys
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -13,6 +14,20 @@ class JobSelection(unittest.TestCase):
         self.assertEqual(select(["docs/guide.md", "README.md"]), set())
         self.assertEqual(select(["android/App.kt", "apple/Menu.swift"]), {"android", "apple"})
         self.assertEqual(select(["desktop/main.cpp", "web/src/store.ts"]), {"windows", "linux", "web"})
+
+    def test_isolated_builds_and_checks(self):
+        self.assertEqual(select(["tests/route_mode_control_unit.cpp", "tests/support/route_mode_health.hpp"]), {"core"})
+        self.assertEqual(select(["tests/fuzz/fuzz_wire.cpp", "scripts/run-clang-tidy.sh"]), {"quality"})
+        self.assertEqual(select(["tests/control_lifecycle_e2e.py", "mcpp/linux-musl-mimalloc/mcpp.toml"]), {"linux"})
+        self.assertEqual(select(["mcpp/darwin-arm64/mcpp.toml", "scripts/mcpp-windows-ci.py"]), {"apple", "windows"})
+        self.assertEqual(select(["tests/config.cpp", "tests/fuzz/fuzz_wire.cpp"]), {"core", "quality"})
+        self.assertEqual(select(["tests/config.cpp", "src/app/config/config.cpp"]), JOBS)
+
+    def test_ci_instrumentation_matches_optimized_profile(self):
+        root = Path(__file__).resolve().parents[1]
+        profiles = tomllib.loads((root / "mcpp.toml").read_text())["workspace"]["profile"]
+        for key in ("cxxflags", "ldflags"):
+            self.assertEqual(profiles["fuzz-ci"][key], profiles["fuzz"][key])
 
     def test_dashboard_in_core(self):
         self.assertTrue({"core", "web", "linux"} <= select(["src/app/control_api/embedded_assets/index.html"]))

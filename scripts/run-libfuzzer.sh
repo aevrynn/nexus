@@ -51,7 +51,11 @@ PY
 
 cd "$ROOT_DIR"
 printf 'Building full-workspace instrumented libFuzzer + ASan/UBSan targets: %s\n' "${TARGETS[*]}" >&2
-build_out="$(NEXUS_FUZZ_INSTRUMENT=1 mcpp --locked build -p fuzz-tests --profile fuzz --print-fingerprint 2>&1)"
+profile="${NEXUS_FUZZ_PROFILE:-fuzz}"
+if ! build_out="$(NEXUS_FUZZ_INSTRUMENT=1 mcpp --locked build -p fuzz-tests --profile "$profile" --print-fingerprint 2>&1)"; then
+    printf '%s\n' "$build_out" >&2
+    exit 1
+fi
 printf '%s\n' "$build_out"
 lineage="$(printf '%s\n' "$build_out" | awk '/^[[:space:]]*Lineage:[[:space:]]*/ { print $2; exit }')"
 

@@ -9,7 +9,7 @@ Nexus 使用 `mcpp`（`>= 2026.12.20.1`）多包工作区统一组织全部 C++2
   - `[workspace.profile.release]` / `[workspace.profile.size]`（默认发布档）：`opt = "z"`（`-Oz`）、`lto = true`、`strip = true`，在保持极致二进制体积的同时由两阶段 LLVM PGO 引导热路径精准内联与代码布局。
   - `[workspace.profile.pgo-gen]`（Stage 1 采样专用档，同步声明于 `mcpp.toml` 及 `mcpp/{linux-musl-mimalloc,darwin-arm64,windows-x64,desktop-client}/mcpp.toml`）：`opt = "z"`、`lto = false`、`strip = false`。
   - `[workspace.profile.dev]`（根工作区清单）：`opt = 0`、`debug = true`、`bmi_cutoff = "ignore-locations"`。开启 `ignore-locations` 后，模块接口中的注释、空行与源码位置变动不改变 BMI 内容指纹，避免下游模块发生无关级联重编。
-  - `[workspace.profile.speed]`（可选纯吞吐档：`opt = 3`、`lto = true`、`strip = true`），以及根工作区清单独有的 `[workspace.profile.ci]`（`opt = 0`、`debug = "lines"`）、`[workspace.profile.asan]`（`opt = 1`、`debug = true`、`address,undefined`）与 `[workspace.profile.fuzz]`（`opt = 1`、`debug = true`、`-DNEXUS_LIBFUZZER=1`、`fuzzer-no-link,address,undefined`）。
+  - `[workspace.profile.speed]`（可选纯吞吐档：`opt = 3`、`lto = true`、`strip = true`），以及根工作区的 `[workspace.profile.ci]`（`opt = 0`、`debug = "lines"`）、`[workspace.profile.asan]`（`opt = 1`、`debug = true`、`address,undefined`）与 `[workspace.profile.fuzz]`（`opt = 1`、`debug = true`、`-DNEXUS_LIBFUZZER=1`、`fuzzer-no-link,address,undefined`）。
 - **两阶段 LLVM PGO 流水线**：
   - 由 `scripts/build-core-pgo.sh`（Linux 静态 musl / macOS arm64）、`scripts/build-core-pgo.ps1`（Windows x64）、`scripts/build-linux-musl-mimalloc.sh` 与 `scripts/pgo-train-loopback.py` 编排：
     1. **Stage 1（采样构建）**：当请求档位为 `release` 或 `size` 时，驱动脚本自动切换至 `pgo-gen` 档位（跳过高耗时 Full LTO）并注入 `NEXUS_PGO_GENERATE`；当请求 `--profile speed --pgo` 时 Stage 1 保持 `speed` 档位进行插桩采样；随后运行真实回环多协议训练载荷生成 `.profraw` 并经 `llvm-profdata` 合并为 `.profdata`。
@@ -59,6 +59,18 @@ Nexus 将 PGO 标志注入、GUI 源码生成、静态 musl 工具链装配与�
 ## 4. 常用构建、打包与测试命令
 
 CI 和发布任务通过 `.github/actions/setup-mcpp` 安装并校验统一的 OpenKal 归档，由启动器选择本机架构。Linux CI 运行 `mcpp --locked test --profile ci --target x86_64-linux-gnu --strict` 和 `python3 tests/mcpp_module_incremental.py`。musl 容器使用宿主执行 `mcpp --locked fetch --features io-uring` 得到的依赖，容器内离线构建。
+
+### 日常 CI 与完整验证
+
+| 任务 | 推送与拉取请求 | 每周计划与手动运行 |
+| --- | --- | --- |
+| macOS 和 Windows 侧车内核 | `ci`，不优化且不生成调试信息 | `pgo-gen`，按体积优化 |
+| Linux 插桩构建 | `fuzz-ci`，不优化，保留行号 | `fuzz`，一级优化，完整调试信息 |
+| Linux 静态内核、桌面 GUI 和安装包 | `release` | `release` |
+
+工作流按档位隔离增量缓存。两种插桩档位共用测试目标、运行时限和检查项，审计阶段验证编译与链接插桩选项一致。静态分析复用同一次构建生成的模块和编译数据库。直接运行 `scripts/run-libfuzzer.sh` 默认走 `fuzz`。发布工作流独立于这些日常档位。
+
+只改平台构建入口或测试文件时，`scripts/ci_changes.py` 选择受影响的任务。共享源码、无法识别的改动、定时与手动触发仍执行全量。Linux 核心单测已包含 `route_mode_control_unit`，直接覆盖网络恢复和策略组测速，无需单独构建夹具。
 
 离线验证要求本地缓存已包含 `mcpp.lock` 锁定的全部依赖归档：
 

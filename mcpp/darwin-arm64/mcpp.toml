@@ -38,6 +38,10 @@ opt = 3
 lto = true
 strip = true
 
+[profile.ci]
+opt = 0
+debug = false
+
 [profile.pgo-gen]
 opt = "z"
 lto = false

@@ -17,6 +17,9 @@ concurrency:
 
 env:
   MCPP_LOCK_WAIT: "5m"
+  # Scheduled and manual checks retain optimized builds. Release packaging has its own workflow.
+  SIDECAR_PROFILE: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && 'ci' || 'pgo-gen' }}
+  NEXUS_FUZZ_PROFILE: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && 'fuzz-ci' || 'fuzz' }}
 
 jobs:
   audit:
@@ -204,9 +207,9 @@ jobs:
             ${{ env.MCPP_HOME }}/build-cache
             desktop/target
             mcpp/windows-x64/target
-          key: desktop-win-build-v2-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/windows-x64/mcpp.toml', '3rdparty/**', 'src/**', 'desktop/mcpp.toml', 'desktop/mcpp.lock', 'desktop/build.mcpp', 'desktop/sqlite3/**', 'desktop/slint-plugin/**', 'desktop/src/**', 'desktop/tests/**') }}
+          key: desktop-win-build-v2-${{ env.SIDECAR_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/windows-x64/mcpp.toml', '3rdparty/**', 'src/**', 'desktop/mcpp.toml', 'desktop/mcpp.lock', 'desktop/build.mcpp', 'desktop/sqlite3/**', 'desktop/slint-plugin/**', 'desktop/src/**', 'desktop/tests/**') }}
           restore-keys: |
-            desktop-win-build-v2-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
+            desktop-win-build-v2-${{ env.SIDECAR_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
       - name: Build & link Windows Core (profile-sidecar) + Desktop Bridge & TUN helper (mcpp + llvm@23.1.6)
         shell: cmd
         run: |
@@ -225,7 +228,7 @@ jobs:
           call "%VCVARS%" x64 || exit /b 1
           mcpp --version || exit /b 1
           pushd mcpp\windows-x64 || exit /b 1
-          python ..\..\scripts\mcpp-windows-ci.py build --profile pgo-gen --strict nexus || exit /b 1
+          python ..\..\scripts\mcpp-windows-ci.py build --profile %SIDECAR_PROFILE% --strict nexus || exit /b 1
           mcpp clean --stale || exit /b 1
           popd || exit /b 1
           set "NEXUS_DISABLE_NATIVE_TRAY=1"
@@ -279,9 +282,9 @@ jobs:
           path: |
             ~/.mcpp/build-cache
             mcpp/darwin-arm64/target
-          key: apple-macos-build-v2-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/darwin-arm64/mcpp.toml', 'src/**', '3rdparty/**') }}
+          key: apple-macos-build-v2-${{ env.SIDECAR_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/darwin-arm64/mcpp.toml', 'src/**', '3rdparty/**') }}
           restore-keys: |
-            apple-macos-build-v2-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
+            apple-macos-build-v2-${{ env.SIDECAR_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
       - name: Build & verify macOS arm64 C++26 Core (profile-sidecar) & Apple packaging plans
         run: |
           bash scripts/build-apple-xcframework.sh --dry-run
@@ -290,7 +293,7 @@ jobs:
           (
             set -o pipefail
             cd mcpp/darwin-arm64
-            mcpp build --profile pgo-gen --strict --print-fingerprint nexus 2>&1 | tee ../../target/darwin-ci-mcpp.log
+            mcpp build --profile "$SIDECAR_PROFILE" --strict --print-fingerprint nexus 2>&1 | tee ../../target/darwin-ci-mcpp.log
             mcpp clean --stale
           )
           LINEAGE="$(awk '/^Lineage:[[:space:]]+/ { print $2; exit }' target/darwin-ci-mcpp.log)"
@@ -627,9 +630,9 @@ jobs:
           path: |
             ~/.mcpp/build-cache
             target
-          key: quality-build-v1-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/pgo-plugin/**', 'src/**', 'tests/fuzz/**') }}
+          key: quality-build-v1-${{ env.NEXUS_FUZZ_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/pgo-plugin/**', 'src/**', 'tests/fuzz/**') }}
           restore-keys: |
-            quality-build-v1-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
+            quality-build-v1-${{ env.NEXUS_FUZZ_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
       - name: Run full-workspace libFuzzer + ASan/UBSan/LSan seeded smoke campaign
         run: |
           rm -f target/*/*/compile_commands.json

@@ -1,4 +1,4 @@
-"""Select CI jobs for isolated client changes. Unknown inputs run the full suite."""
+"""Select CI jobs for isolated client, platform and test changes. Unknown inputs run the full suite."""
 
 import os
 import re
@@ -12,7 +12,24 @@ def select(paths):
     for path in paths:
         if path.startswith(("docs/", ".agents/")) or path in {"README.md", "LICENSE", "CONTRIBUTING.md"}:
             continue
-        if path.startswith("android/"):
+        if path.startswith(("tools/nexus-tidy/", "tests/fuzz/")) or path in {
+            "scripts/run-clang-tidy.sh", "scripts/run-libfuzzer.sh", "tests/nexus_tidy_plugin_test.py",
+        }:
+            jobs.add("quality")
+        elif path.startswith("mcpp/windows-x64/") or path == "scripts/mcpp-windows-ci.py":
+            jobs.add("windows")
+        elif path.startswith("mcpp/darwin-arm64/"):
+            jobs.add("apple")
+        elif path.startswith("mcpp/linux-musl-mimalloc/") or path in {
+            "scripts/build-linux-musl-mimalloc.sh", "scripts/linux-musl-mimalloc-helpers.sh",
+            "tests/control_lifecycle_e2e.py",
+            "tests/corpus_cli_replay.py", "tests/quic_active_migration.py",
+        }:
+            jobs.add("linux")
+        elif (path == "tests/mcpp_module_incremental.py"
+              or re.fullmatch(r"tests/(?:support/)?[^/]+\.(?:cpp|hpp)", path)):
+            jobs.add("core")
+        elif path.startswith("android/"):
             jobs.add("android")
         elif path.startswith("apple/"):
             jobs.add("apple")
