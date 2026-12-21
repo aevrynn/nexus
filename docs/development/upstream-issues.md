@@ -19,9 +19,11 @@
 
 ---
 
-### Windows 构建工具
+### mcpp 构建工具
 
-[mcpp #1115](https://github.com/mcpp-community/mcpp/issues/1115) 记录了 Windows 路径查询丢失盘符的问题。`2026.12.20.2` 在 Nexus 的严格构建中仍可复现。[构建脚本](../../scripts/mcpp-windows-ci.py) 只在所有降级诊断都匹配该问题时去掉 `--strict` 重试一次，其他错误直接失败。升级时先验证冷构建和增量构建，再决定是否删除重试。
+[mcpp #1115](https://github.com/mcpp-community/mcpp/issues/1115) 记录了 Windows 路径查询丢失盘符的问题。`2026.12.20.2` 在 Nexus 的严格构建中仍可复现。[构建脚本](../../scripts/mcpp-windows-ci.py) 只在所有降级诊断都匹配该问题时去掉 `--strict` 重试一次，其他错误直接失败。[2026-12-21 的 Windows 构建](https://github.com/aevrynn/nexus/actions/runs/50748928034/job/156601332715) 分别报告 132 和 7 次盘符丢失。升级后脚本直接执行原命令，严格冷构建和增量构建都通过后可删除包装脚本及对应测试。
+
+Linux 下 `2026.12.20.2` 的 `mcpp test --no-run --archive` 会把测试程序写成 `0644`。CI 只对该版本恢复归档中测试程序的执行权限。升级后验证解包权限和 13 项桌面测试，再删除修复步骤。[mcpp #1113](https://github.com/mcpp-community/mcpp/issues/1113) 报告了同版本打包加载器丢失执行权限的类似现象。
 
 ## 二、Clang + MSVC ABI（Windows）编译器上游缺陷跟踪
 

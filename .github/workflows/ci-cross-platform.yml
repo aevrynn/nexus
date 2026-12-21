@@ -314,11 +314,28 @@ jobs:
         binary: [nexus, nexus-client]
     steps:
       - uses: actions/checkout@v7
+      - name: Fingerprint static core inputs
+        id: inputs
+        run: |
+          # Include file names, executable bits, pinned tools and build flags.
+          # Desktop-only changes can reuse the core. Unknown inputs invalidate it.
+          digest="$(git ls-files --stage -z -- . ':!desktop' ':!android' ':!apple' ':!docs' \
+            ':!tests' ':!packaging' ':!web' | sha256sum | cut -d' ' -f1)"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Reuse identical static core on pushes and pull requests
+        id: binary
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
+        uses: actions/cache@v6
+        with:
+          path: dist-musl/${{ matrix.binary }}
+          key: musl-x86_64-v1-${{ matrix.binary }}-${{ steps.inputs.outputs.digest }}
       - name: Install pinned mcpp & validate xpkg descriptors
+        if: steps.binary.outputs.cache-hit != 'true'
         uses: ./.github/actions/setup-mcpp
         with:
           validate-xpkg: "true"
       - name: Cache mcpp toolchain & upstream archives
+        if: steps.binary.outputs.cache-hit != 'true'
         uses: actions/cache@v6
         with:
           path: |
@@ -330,6 +347,7 @@ jobs:
           restore-keys: |
             musl-mcpp-v${{ env.MCPP_VER }}-
       - name: Cache Linux musl incremental mcpp build
+        if: steps.binary.outputs.cache-hit != 'true'
         uses: actions/cache@v6
         with:
           path: ~/.mcpp/musl-build-cache
@@ -337,6 +355,7 @@ jobs:
           restore-keys: |
             musl-build-v3-${{ matrix.binary }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
       - name: Build static musl binary
+        if: steps.binary.outputs.cache-hit != 'true'
         env:
           BINARY: ${{ matrix.binary }}
         run: |
@@ -377,6 +396,7 @@ jobs:
           rm -rf "$TMP_SMOKE"
           python3 tests/corpus_cli_replay.py dist-musl/nexus
           NEXUS_IO_BACKEND=epoll python3 tests/control_lifecycle_e2e.py dist-musl/nexus
+          NEXUS_IO_BACKEND=epoll python3 tests/control_sse_probe_e2e.py dist-musl/nexus
           NEXUS_IO_BACKEND=epoll python3 tests/quic_active_migration.py dist-musl/nexus
           if dist-musl/nexus --version --json | grep -q '"backend":"io_uring"'; then
             python3 tests/quic_active_migration.py dist-musl/nexus
@@ -489,7 +509,7 @@ jobs:
       - name: Run archived Workspace v2 tests with the live core
         run: |
           chmod +x dist-musl/nexus
-          # mcpp 2026.12.20.2 stores test executables as 0644 (mcpp#1113).
+          # 2026.12.20.2 drops executable bits in test archives (related to mcpp#1113).
           if [[ "$MCPP_VER" == 2026.12.20.2 ]]; then
             tar -C target -xf target/desktop-tests.tar
             chmod +x target/desktop-tests/legs/*/tests/*/*

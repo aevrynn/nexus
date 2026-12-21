@@ -1,5 +1,6 @@
 """Local and CI regression tests for workflow dependency selection."""
 
+import runpy
 import sys
 import tomllib
 import unittest
@@ -18,7 +19,7 @@ class JobSelection(unittest.TestCase):
     def test_isolated_builds_and_checks(self):
         self.assertEqual(select(["tests/route_mode_control_unit.cpp", "tests/support/route_mode_health.hpp"]), {"core"})
         self.assertEqual(select(["tests/fuzz/fuzz_wire.cpp", "scripts/run-clang-tidy.sh"]), {"quality"})
-        self.assertEqual(select(["tests/control_lifecycle_e2e.py", "mcpp/linux-musl-mimalloc/mcpp.toml"]), {"linux"})
+        self.assertEqual(select(["tests/control_lifecycle_e2e.py", "tests/control_sse_probe_e2e.py", "mcpp/linux-musl-mimalloc/mcpp.toml"]), {"linux"})
         self.assertEqual(select(["mcpp/darwin-arm64/mcpp.toml", "scripts/mcpp-windows-ci.py"]), {"apple", "windows"})
         self.assertEqual(select(["tests/config.cpp", "tests/fuzz/fuzz_wire.cpp"]), {"core", "quality"})
         self.assertEqual(select(["tests/config.cpp", "src/app/config/config.cpp"]), JOBS)
@@ -28,6 +29,20 @@ class JobSelection(unittest.TestCase):
         profiles = tomllib.loads((root / "mcpp.toml").read_text())["workspace"]["profile"]
         for key in ("cxxflags", "ldflags"):
             self.assertEqual(profiles["fuzz-ci"][key], profiles["fuzz"][key])
+
+    def test_windows_drive_workaround_is_narrow(self):
+        script = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/mcpp-windows-ci.py"))
+        drive_warning, retry = script["drive_warning"], script["should_retry"]
+        warning = ("warning: whether D:/a/nexus lies within D:/_mcpp/engine "
+                   "could not be read: asking about /_mcpp/engine: not found")
+        self.assertTrue(drive_warning(warning))
+        self.assertFalse(drive_warning(warning.replace("about /", "about D:/")))
+        self.assertFalse(drive_warning(warning.replace("about /", "about /other/")))
+        failures = ["error: 7 degradation(s) reported and --strict is set"]
+        self.assertTrue(retry("2026.12.20.2", 1, 7, failures))
+        self.assertFalse(retry("2026.12.20.2", 1, 6, failures))
+        self.assertFalse(retry("2026.12.20.2", 1, 7, failures + ["error: build failed"]))
+        self.assertFalse(retry("next", 1, 7, failures))
 
     def test_dashboard_in_core(self):
         self.assertTrue({"core", "web", "linux"} <= select(["src/app/control_api/embedded_assets/index.html"]))
