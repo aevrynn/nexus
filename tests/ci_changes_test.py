@@ -16,6 +16,11 @@ class JobSelection(unittest.TestCase):
         self.assertEqual(select(["android/App.kt", "apple/Menu.swift"]), {"android", "apple"})
         self.assertEqual(select(["desktop/main.cpp", "web/src/store.ts"]), {"windows", "linux", "web"})
 
+    def test_shared_client_toolchains(self):
+        self.assertEqual(select([".github/actions/build-web/action.yml"]), {"web"})
+        self.assertEqual(select([".github/actions/setup-android/action.yml"]), {"android"})
+        self.assertEqual(select([".github/actions/setup-mcpp/action.yml"]), JOBS)
+
     def test_isolated_builds_and_checks(self):
         self.assertEqual(select(["tests/route_mode_control_unit.cpp", "tests/support/route_mode_health.hpp"]), {"core"})
         self.assertEqual(select(["tests/fuzz/fuzz_wire.cpp", "scripts/run-clang-tidy.sh"]), {"quality"})

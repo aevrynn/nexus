@@ -360,13 +360,7 @@ jobs:
         with:
           name: release-android-arm64-core
           path: dist-android-core
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: "21"
-      - uses: gradle/actions/setup-gradle@v6
-      - name: Accept Android SDK licenses
-        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+      - uses: ./.github/actions/setup-android
       - name: Bundle arm64-v8a core, test, sign & verify release APK
         working-directory: android
         env:
@@ -418,20 +412,9 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-        with:
-          version: 10
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-          cache: "pnpm"
-          cache-dependency-path: "web/pnpm-lock.yaml"
-      - name: Build & archive Web Dashboard
+      - uses: ./.github/actions/build-web
+      - name: Archive Web Dashboard
         run: |
-          pnpm --dir web install --frozen-lockfile
-          pnpm --dir web exec tsc --noEmit
-          pnpm --dir web test
-          pnpm --dir web build
           mkdir -p release-web
           tar -C web/dist -czf release-web/nexus-web-dashboard.tar.gz .
           ls -lh release-web/nexus-web-dashboard.tar.gz

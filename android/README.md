@@ -20,7 +20,7 @@
 
 ## 构建与预览
 
-配置 JDK 21 和 Android SDK 后，在项目根目录运行以下命令。首次运行需要联网下载依赖，缓存齐全后可加 `--offline`。
+配置 JDK 27 和 Android SDK 后，在项目根目录运行以下命令。首次运行需要联网下载依赖，缓存齐全后可加 `--offline`。
 
 ```bash
 cd android

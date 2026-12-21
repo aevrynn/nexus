@@ -128,16 +128,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-        with:
-          version: 10
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-          cache: "pnpm"
-          cache-dependency-path: "web/pnpm-lock.yaml"
-      - name: Install, type-check, test & build Web Dashboard
-        run: pnpm --dir web install --frozen-lockfile && pnpm --dir web exec tsc --noEmit && pnpm --dir web test && pnpm --dir web build && python3 scripts/embed-web-dashboard.py --check
+      - uses: ./.github/actions/build-web
       - uses: actions/upload-artifact@v7
         with:
           name: nexus-web-dist
@@ -151,13 +142,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: "21"
-      - uses: gradle/actions/setup-gradle@v6
-      - name: Accept Android SDK licenses
-        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+      - uses: ./.github/actions/setup-android
       - name: Run Android unit and screenshot tests and assemble debug APK
         working-directory: android
         run: >-

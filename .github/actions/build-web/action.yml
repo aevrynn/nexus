@@ -1,0 +1,23 @@
+name: Build and verify the Web dashboard
+description: Build and verify the Web dashboard for CI and releases.
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@v6
+      with:
+        version: "12.30.1"
+    - uses: actions/setup-node@v7
+      with:
+        node-version: "26.15.1"
+        cache: pnpm
+        cache-dependency-path: web/pnpm-lock.yaml
+    - name: Install, type-check, test and verify embedded assets
+      shell: bash
+      run: |
+        node --version
+        pnpm --version
+        pnpm --dir web install --frozen-lockfile
+        pnpm --dir web run typecheck
+        pnpm --dir web test
+        pnpm --dir web run build
+        python3 scripts/embed-web-dashboard.py --check

@@ -1,0 +1,16 @@
+name: Set up the Android Gradle toolchain
+description: Set up the Android Gradle toolchain for CI and releases.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: "27"
+        check-latest: true
+    - uses: gradle/actions/setup-gradle@v6
+    - name: Accept Android SDK licenses
+      shell: bash
+      run: |
+        set +o pipefail
+        yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null

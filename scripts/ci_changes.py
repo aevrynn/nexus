@@ -29,7 +29,7 @@ def select(paths):
         elif (path == "tests/mcpp_module_incremental.py"
               or re.fullmatch(r"tests/(?:support/)?[^/]+\.(?:cpp|hpp)", path)):
             jobs.add("core")
-        elif path.startswith("android/"):
+        elif path.startswith(("android/", ".github/actions/setup-android/")):
             jobs.add("android")
         elif path.startswith("apple/"):
             jobs.add("apple")
@@ -37,7 +37,7 @@ def select(paths):
             jobs.update(("windows", "linux"))
         elif path.startswith("packaging/"):
             jobs.add("linux")
-        elif path.startswith("web/"):
+        elif path.startswith(("web/", ".github/actions/build-web/")):
             jobs.add("web")
         elif path.startswith("src/app/control_api/embedded_assets/") or path == "src/app/control_api/embedded_dashboard_assets.inc":
             jobs.update(("web", "linux", "windows", "apple", "core"))
