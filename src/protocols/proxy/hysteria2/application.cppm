@@ -27,8 +27,8 @@ export namespace hysteria2 {
     private:
         Tls& tls_; Hooks& hooks_; nghttp3::nghttp3_mem memory_; Http3 http3_{*this}; Transport* transport_=nullptr;
         StreamStorage streams_{}; quic::StreamSlots<Streams> active_slots_;
-        StreamQueue<&State::tx> tx_ready_;
-        StreamQueue<&State::pending> requests_, masquerades_;
+        quic::StreamQueue<&State::tx> tx_ready_;
+        quic::StreamQueue<&State::pending> requests_, masquerades_;
         std::uint64_t next_generation_=1,time_=0;
         std::size_t receive_limit_;
         std::int64_t auth_stream_=-1; std::optional<ClientAuthHeaders> client_auth_;

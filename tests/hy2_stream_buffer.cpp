@@ -1,3 +1,4 @@
+import quic.stream_slots;
 import std;
 import hysteria2.stream_state;
 import hysteria2.receive_buffer;
@@ -52,11 +53,11 @@ namespace {
     }
 
     auto stream_queues() -> bool {
-        struct Entry { hysteria2::StreamLink pending, tx; };
+        struct Entry { quic::StreamLink pending, tx; };
         std::array<std::unique_ptr<Entry>, 5> streams;
         for (auto& stream : streams) stream = std::make_unique<Entry>();
-        hysteria2::StreamQueue<&Entry::pending> requests, masquerades;
-        hysteria2::StreamQueue<&Entry::tx> tx;
+        quic::StreamQueue<&Entry::pending> requests, masquerades;
+        quic::StreamQueue<&Entry::tx> tx;
         for (auto i : {3u, 1u, 4u, 2u}) {
             requests.push(streams, i);
             tx.push(streams, i);

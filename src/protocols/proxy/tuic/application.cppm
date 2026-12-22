@@ -38,21 +38,22 @@ export namespace tuic {
 
         enum class Phase : std::uint8_t { header, ready, closed };
 
-        static constexpr std::uint32_t kNoTx = std::numeric_limits<std::uint32_t>::max();
         struct StreamState {
             std::int64_t id = -1;
             std::uint64_t generation = 0;
-            std::uint32_t slot = 0, active_pos = 0, tx_prev = kNoTx, tx_next = kNoTx;
-            bool uni = false, local = false, window_expanded = false, tx_queued = false;
+            std::uint32_t slot = 0, active_pos = 0;
+            quic::StreamLink tx_link;
             Phase phase = Phase::ready;
+            bool uni : 1 = false, local : 1 = false, window_expanded : 1 = false;
+            bool local_fin : 1 = false, fin_queued : 1 = false, peer_fin : 1 = false, reset_flag : 1 = false;
+            bool accepted_connect : 1 = false, pending_connect : 1 = false, uni_done : 1 = false;
+            bool released : 1 = false, needs_reopen : 1 = false;
             detail::StreamRx<rx_buffer_capacity> rx;
             detail::StreamOutput<buffer_capacity> tx;
             std::size_t deferred_rx_credit = 0; std::uint64_t pre_auth_max_offset = 0;
-            bool local_fin = false, fin_queued = false, peer_fin = false, reset_flag = false;
-            bool accepted_connect = false, pending_connect = false, uni_done = false, released = false, needs_reopen = false;
             TargetAddress target{};
             StreamState(std::int64_t sid, std::uint64_t gen, std::uint32_t sl, bool u, bool loc, Phase ph) noexcept
-                : id(sid), generation(gen), slot(sl), uni(u), local(loc), phase(ph) {}
+                : id(sid), generation(gen), slot(sl), phase(ph), uni(u), local(loc) {}
         };
 
     private:
@@ -64,9 +65,9 @@ export namespace tuic {
         detail::PacketQueue<max_datagram_queue> datagrams_{};
         std::uint16_t next_pkt_id_ = 1;
         std::uint64_t next_gen_ = 1, time_ = 0, auth_timeout_ns_ = 5'000'000'000ULL, auth_deadline_ns_ = 0;
-        std::uint32_t tx_head_ = kNoTx, tx_tail_ = kNoTx;
-        std::size_t tx_count_ = 0, pre_auth_rx_bytes_ = 0, deferred_conn_credit_ = 0, pre_auth_freed_bidi_ = 0, pre_auth_freed_uni_ = 0;
-        bool handshake_ = false, authenticated_ = false, auth_failed_ = false, auth_flushed_ = false, stopping_ = false, joined_ = false, issue_tickets_ = false, tickets_issued_ = false;
+        quic::StreamQueue<&StreamState::tx_link> tx_ready_;
+        std::size_t pre_auth_rx_bytes_ = 0, deferred_conn_credit_ = 0, pre_auth_freed_bidi_ = 0, pre_auth_freed_uni_ = 0;
+        bool handshake_ = false, authenticated_ = false, auth_failed_ = false, auth_flushed_ = false, stopping_ = false, issue_tickets_ = false, tickets_issued_ = false;
         std::int64_t auth_stream_id_ = -1; detail::PacketQueue<kTuicPreAuthMaxDatagrams> early_datagrams_{};
         std::vector<std::int64_t> dataless_peer_resets_{};
         static inline char credited_stream_sentinel_ = 0, dataless_reset_sentinel_ = 0;
@@ -119,7 +120,7 @@ export namespace tuic {
         }
         auto release_raw_slot(std::size_t idx) noexcept -> void {
             auto& slot = streams_[idx]; if (!slot) return;
-            detail::UniInput::tx_remove(*this, static_cast<std::uint32_t>(idx));
+            tx_ready_.remove(streams_, static_cast<std::uint32_t>(idx));
             active_slots_.erase(streams_, idx);
         }
         auto rebuild_active_slots() noexcept -> void {
@@ -195,7 +196,7 @@ export namespace tuic {
         auto stamp_connection_id(std::span<std::uint8_t> cid) noexcept -> void { if constexpr (requires { hooks_.stamp_connection_id(cid); }) hooks_.stamp_connection_id(cid); }
         auto request_stop() noexcept -> void { if (!std::exchange(stopping_, true)) { hooks_.transport_closed(); signal(); } }
         auto stopping() const noexcept -> bool { return stopping_; }
-        auto joined() noexcept -> void { joined_ = true; }
+        auto joined() noexcept -> void {}
         auto drain() noexcept -> void {}
         auto authenticated() const noexcept -> bool { return authenticated_; }
         auto ready_for_traffic(bool zero_rtt) const noexcept -> bool { return authenticated_ || (!server_ && zero_rtt && early_.client_can_send()); }
@@ -222,7 +223,7 @@ export namespace tuic {
             auto* s = get(*slot);
             if (ngtcp2::ngtcp2_conn_open_uni_stream(transport_->native(), &s->id, s)) { release_raw_slot(slot->slot); return false; }
             if (!s->tx.append(wire)) { release_stream(*slot); return false; }
-            s->local_fin = true; detail::UniInput::tx_push(*this, s->slot);
+            s->local_fin = true; tx_ready_.push(streams_, s->slot);
             if (out_id) *out_id = s->id; return true;
         }
         auto handshake_complete(Transport& t) -> int {
@@ -262,19 +263,19 @@ export namespace tuic {
             if (auto err = ngtcp2::ngtcp2_conn_open_bidi_stream(transport_->native(), &s->id, s)) {
                 release_raw_slot(slot->slot); return std::unexpected(err);
             }
-            detail::UniInput::tx_push(*this, s->slot); signal(); return *slot;
+            tx_ready_.push(streams_, s->slot); signal(); return *slot;
         }
         auto send_stream(StreamHandle h, std::span<std::uint8_t const> bytes, bool fin = false) -> bool {
             auto* s = get(h);
             if (!s || stopping_ || s->reset_flag || s->local_fin || !s->tx.append(bytes)) return false;
-            if (fin) s->local_fin = true; detail::UniInput::tx_push(*this, s->slot); signal(); return true;
+            if (fin) s->local_fin = true; tx_ready_.push(streams_, s->slot); signal(); return true;
         }
         auto stream_eof(StreamHandle h) const noexcept -> bool { auto const* s = get(h); return !s || (s->rx.empty() && s->peer_fin); }
         auto stream_failed(StreamHandle h) const noexcept -> bool { auto const* s = get(h); return !s || s->reset_flag; }
         auto stream_fin_flushed(StreamHandle h) const noexcept -> bool { auto const* s = get(h); return s && !s->reset_flag && s->fin_queued && s->tx.empty(); }
         auto writable(StreamHandle h, std::size_t pending_bytes = 1) const noexcept -> bool { auto const* s = get(h); return s && !stopping_ && !s->reset_flag && !s->local_fin && pending_bytes <= s->tx.available(); }
         auto writable_bytes(StreamHandle h) const noexcept -> std::size_t { auto const* s = get(h); return (s && !stopping_ && !s->reset_flag && !s->local_fin) ? s->tx.available() : std::size_t{0}; }
-        auto close_stream_write(StreamHandle h) -> bool { auto* s = get(h); if (!s) return false; s->local_fin = true; detail::UniInput::tx_push(*this, s->slot); signal(); return true; }
+        auto close_stream_write(StreamHandle h) -> bool { auto* s = get(h); if (!s) return false; s->local_fin = true; tx_ready_.push(streams_, s->slot); signal(); return true; }
         auto release_stream(StreamHandle h) noexcept -> void {
             auto* s = get(h); if (!s) return;
             s->released = true; s->rx.clear();
@@ -426,7 +427,7 @@ export namespace tuic {
             signal(); return 0;
         }
         auto stream_limit(Transport&, std::int64_t id, std::uint64_t, void* owner) -> int {
-            if (auto* s = resolve(id, owner); s && !s->released && !s->needs_reopen && (s->tx.pending() || (s->local_fin && !s->fin_queued))) detail::UniInput::tx_push(*this, s->slot);
+            if (auto* s = resolve(id, owner); s && !s->released && !s->needs_reopen && (s->tx.pending() || (s->local_fin && !s->fin_queued))) tx_ready_.push(streams_, s->slot);
             signal(); return 0;
         }
         auto stream_limit(Transport&, bool, std::uint64_t) -> int { signal(); return 0; }

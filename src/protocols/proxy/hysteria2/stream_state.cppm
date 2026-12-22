@@ -1,5 +1,6 @@
 export module hysteria2.stream_state;
 import std;
+import quic.stream_slots;
 import hysteria2.dispatch;
 import hysteria2.wire;
 import quic.stream_output;
@@ -12,7 +13,7 @@ export namespace hysteria2 {
     template<std::size_t Window>
     using StreamBuffer = quic::StreamOutput<Window, 4096, 16384, 65536, 262144, 1048576>;
 
-    enum class StreamPhase { opening,request,routing,ready,rejected,reset,closed,masquerade };
+    enum class StreamPhase : std::uint8_t { opening,request,routing,ready,rejected,reset,closed,masquerade };
     enum class ApplicationError { state,capacity,header,authentication,flow_control,protocol,unsupported,exhausted };
     struct StreamHandle {
         std::uint32_t slot=0;
@@ -37,17 +38,16 @@ export namespace hysteria2 {
             return 1;
         }
     };
-    struct StreamLink {
-        static constexpr std::uint32_t none = std::numeric_limits<std::uint32_t>::max();
-        std::uint32_t prev = none, next = none;
-    };
     template<std::size_t Window> struct StreamState {
         std::int64_t id=-1;
         std::uint64_t generation=0,received=0;
         std::uint32_t slot=0,active_pos=0;
-        StreamLink tx, pending;
+        quic::StreamLink tx, pending;
         StreamPhase phase=StreamPhase::opening;
-        bool tcp=false,header_done=false,input_fin=false,output_fin=false,output_stopped=false,fin_accepted=false,transport_closed=false,abandoned=false,business_owned=false,masquerade_pending=false;
+        bool tcp : 1 = false, header_done : 1 = false, input_fin : 1 = false, output_fin : 1 = false;
+        bool output_stopped : 1 = false, fin_accepted : 1 = false, transport_closed : 1 = false;
+        bool abandoned : 1 = false, business_owned : 1 = false;
+        bool masquerade_pending = false;
         std::uint64_t reset_code=0;
         ReceiveBuffer input;
         StreamBuffer<Window> output;
@@ -77,39 +77,6 @@ export namespace hysteria2 {
                 if (auto request=decoder->request()) return request->address;
             }
             return {};
-        }
-    };
-    // TCP requests and HTTP/3 masquerade requests are mutually exclusive.
-    // They share one pending link, independent of the transmission queue.
-    template<auto Link>
-    struct StreamQueue {
-        static constexpr auto none = StreamLink::none;
-        std::uint32_t head = none, tail = none;
-        std::size_t count = 0;
-
-        auto push(auto& streams, std::uint32_t idx) noexcept -> void {
-            auto& link = (*streams[idx]).*Link;
-            if (head == idx || link.prev != none) return;
-            link.prev = tail;
-            if (tail != none) ((*streams[tail]).*Link).next = idx;
-            else head = idx;
-            tail = idx;
-            ++count;
-        }
-        auto remove(auto& streams, std::uint32_t idx) noexcept -> void {
-            auto& link = (*streams[idx]).*Link;
-            if (link.prev != none) ((*streams[link.prev]).*Link).next = link.next;
-            else if (head == idx) head = link.next;
-            else return;
-            if (link.next != none) ((*streams[link.next]).*Link).prev = link.prev;
-            else tail = link.prev;
-            link = {};
-            --count;
-        }
-        auto pop(auto& streams) noexcept -> std::uint32_t {
-            auto idx = head;
-            remove(streams, idx);
-            return idx;
         }
     };
 }

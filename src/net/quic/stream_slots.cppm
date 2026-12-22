@@ -56,4 +56,41 @@ export namespace quic {
             }
         }
     };
+
+    struct StreamLink {
+        static constexpr std::uint32_t none = std::numeric_limits<std::uint32_t>::max();
+        std::uint32_t prev = none, next = none;
+    };
+    // Each independent queue uses a separate link in the stream.
+    template<auto Link>
+    struct StreamQueue {
+        static constexpr auto none = StreamLink::none;
+        std::uint32_t head = none, tail = none;
+        std::size_t count = 0;
+
+        auto push(auto& streams, std::uint32_t idx) noexcept -> void {
+            auto& link = (*streams[idx]).*Link;
+            if (head == idx || link.prev != none) return;
+            link.prev = tail;
+            if (tail != none) ((*streams[tail]).*Link).next = idx;
+            else head = idx;
+            tail = idx;
+            ++count;
+        }
+        auto remove(auto& streams, std::uint32_t idx) noexcept -> void {
+            auto& link = (*streams[idx]).*Link;
+            if (link.prev != none) ((*streams[link.prev]).*Link).next = link.next;
+            else if (head == idx) head = link.next;
+            else return;
+            if (link.next != none) ((*streams[link.next]).*Link).prev = link.prev;
+            else tail = link.prev;
+            link = {};
+            --count;
+        }
+        auto pop(auto& streams) noexcept -> std::uint32_t {
+            auto idx = head;
+            remove(streams, idx);
+            return idx;
+        }
+    };
 }
