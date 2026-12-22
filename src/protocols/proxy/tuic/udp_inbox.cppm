@@ -17,7 +17,10 @@ export namespace tuic::detail {
         };
         struct Queue { Index head = none, tail = none, count = 0; };
         containers::FlatIdMap<std::uint16_t, Queue> queues_;
-        std::deque<Slot> slots_;
+        // Slots are addressed by stable integer indices and recycled through
+        // free_. A contiguous store avoids deque's segmented allocation while
+        // retaining the same index semantics.
+        std::vector<Slot> slots_;
         Index first_ = none, last_ = none, free_ = none;
         std::size_t count_ = 0, bytes_ = 0;
 
@@ -38,6 +41,8 @@ export namespace tuic::detail {
         }
 
     public:
+        UdpInbox() { slots_.reserve(max_packets); }
+
         auto open(std::uint16_t id) -> void { queues_.emplace(id); }
         auto contains(std::uint16_t id) const noexcept -> bool { return queues_.contains(id); }
 
