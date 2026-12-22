@@ -1,6 +1,22 @@
 # Nexus 内核性能基准记录
 
-> **记录纪律**：本文档仅记录 **Nexus 独立内核自身** 在当前主线基线下的实机性能、延迟、线程/FD 与内存数据，用于纵向回归跟踪与架构验证，**不记录任何第三方内核的横向对比数据**（更早发布前中间版本快照均保留于 Git 历史）。基准方法与验收纪律见[验证体系与验收准则](../planning/validation.md#4-性能验证准则与压测方法)，并发与数据面设计见[并发与多线程架构](../architecture/concurrency.md)与[性能与资源设计](../architecture/performance.md)。
+这里记录 Nexus 独立内核在同类构建下的版本对照。先按[验证准则](../planning/validation.md#按问题选择产物)选择产物，再核对每组测试的负载、计时范围与后端。历史记录中的本地 glibc、普通 CI 静态构建和发布 PGO 构建分开解读。架构说明见[并发与多线程](../architecture/concurrency.md)和[性能与资源设计](../architecture/performance.md)。
+
+## 获取可对照的 CI 内核
+
+从两次成功的[跨平台 CI](../../.github/workflows/ci-cross-platform.yml)下载同名产物。将 `BASE_RUN` 和 `CANDIDATE_RUN` 设置为对应的工作流运行编号。以下命令在仓库根目录执行，校验后用同一份压测程序在同一台机器上交错运行。
+
+```bash
+set -eu
+for run in "${BASE_RUN:?}" "${CANDIDATE_RUN:?}"; do
+  dir="target/benchmarks/ci-$run"
+  gh run view "$run" --json headSha,conclusion,url
+  gh run download "$run" -n nexus-linux-x86_64-musl-mimalloc -D "$dir"
+  (cd "$dir" && sha256sum -c SHA256SUMS && chmod +x nexus && ./nexus --version --json)
+done
+```
+
+只比较两份完整内核 `nexus`。记录各自的提交、SHA-256 和实际后端。发布包的验证使用[发布工作流](../../.github/workflows/release.yml)生成的 PGO 内核与配套报告。
 
 ## 2026-12-22 Linux 原生单流与并发基线
 

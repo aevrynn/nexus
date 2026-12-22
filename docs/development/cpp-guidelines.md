@@ -91,7 +91,8 @@ auto buffer_size(Sized auto const& value) -> std::size_t {
 
 如第三方 API 只能通过异常报告错误，应在明确的适配边界捕获可识别异常并转换为子系统错误；不要吞掉异常后返回成功，也不要在每一层堆叠宽泛的 `catch (...)`。
 
-热路径与有界队列的容器选择需兼顾容量上限与分配成本：
+选择容器前先确定[容量上限的来源](../design-principles/performance-and-datapath.md#消除堆分配的边界)。如果只知道常见长度，可用内联存储加动态回退。运行时可配置的集合保持动态容量。
+
 - 编译期确定容量上限的小列表与扩展集合，使用 `containers::inplace_vector<T, N>`，优先调用 `try_push_back` / `try_emplace_back` 以显式处理满容量而不分配堆内存。
 - 固定容量环形有界队列，使用 `containers.ring_queue` 导出的 `containers::RingQueue<Capacity>`、`SpscRingQueue<Capacity>` 或 `BoundedRing<T, Capacity, HeapBacked>`，显式返回满队/背压结果；单所有者结构无需引入无锁并发队列。
 - 需要高频增删与稳定查找的内部映射/LRU 结构，优先选用连续内存开放寻址的 `containers::FlatHashMap`、`containers::FlatStringMap`、`containers::FlatHashSet`、`containers::FlatIdMap`、`containers::LruSlab` 与 `containers::ClockTable` / `IntrusiveLruTable`（替代节点式 `std::unordered_map`）。

@@ -32,7 +32,7 @@
 | 文档 | 内容 |
 | --- | --- |
 | [核心架构原则](design-principles/core-architecture.md) | 类型注册分离、分阶段生命周期、协议与转发解耦、窄平台 Facade |
-| [性能与数据面原则](design-principles/performance-and-datapath.md) | 转发公平性、可证明加速切换（`splice`/kTLS）、内存回收、UDP 批处理与基准纪律 |
+| [性能与数据面原则](design-principles/performance-and-datapath.md) | 转发公平性、加速与回退、[消除堆分配的边界](design-principles/performance-and-datapath.md#消除堆分配的边界)、内存回收、UDP 批处理与基准纪律 |
 | [路由、DNS 与状态原则](design-principles/routing-dns-and-state.md) | 首命中与三态逻辑、多维 DNS 缓存键与乐观刷新、原子落盘与 FakeIP 段预留 |
 | [协议与出站策略组原则](design-principles/protocols-and-groups.md) | 协议线规边界、HTTP 连接池租约、EWMA/断路器/滞后选路状态机 |
 | [多平台集成与运维原则](design-principles/platform-and-operations.md) | Linux nftables/systemd、Android 免 Root VPN、macOS 验签、Windows 代理/防火墙与 OpenWrt |

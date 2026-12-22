@@ -4,7 +4,7 @@
 
 ## 设计目标
 
-同时评估吞吐、尾延迟、公平性、常驻内存、空闲开销与资源耗尽行为。优化必须保留报文、错误、关闭、取消、计数与路由语义；任何加速路径均须具备明确进入条件与可验证的常规回退路径。
+同时评估吞吐、尾延迟、公平性、常驻内存、空闲开销与资源耗尽行为。优化必须保留报文、错误、关闭、取消、计数与路由语义；任何加速路径均须具备明确进入条件与可验证的常规回退路径。内存优化遵循[消除堆分配的边界](../design-principles/performance-and-datapath.md#消除堆分配的边界)。
 
 实现统一采用 C++26 Modules、Corosio、concept、`ngcpp/proxy` / 静态 `LowerOps` 函数表与自研网络/TLS 协议栈，关键热路径缓冲与池容量通过 `mcpp` `[defines.*]` 支持编译期调优，遵循[C++ 编码规范](../development/cpp-guidelines.md)。
 
@@ -57,10 +57,14 @@ Linux 裸 TCP 直连路径在握手与已读前缀写完后进入零拷贝 `rela
 - **客户端加盐轮询 Initial `DCID[0]`**（`src/protocols/proxy/tuic/client.cppm`、`src/protocols/proxy/hysteria2/client.cppm`）：
   - `next_initial_dcid_byte()` 在进程初始化时通过 CSPRNG 生成随机 1 字节 `seed`，每协议、每进程以原子递增 `seed + lane.fetch_add(1, relaxed)` 按 256 次建连循环生成 Initial `DCID[0]`，其余字节保持密码学随机。该设计兼顾 RFC 9000 对 Initial DCID 不可预测性的要求与有界通道轮询：当 `worker_count` 整除 256 时一个完整 256 周期在各 worker 间精确均分；对非 2 的幂次 worker 数，完整周期无法严格等分，但各 worker 落点差值被严格限制在至多 1 次，显著降低回环或 `DCID[0]` 路由场景下的分配偏斜。
 - **中继分帧层低分配 UDP 转发路径**：
-  - **出站直写序列化与批量排空**（`src/relay/tuic.cpp`、`src/relay/hysteria2_outbound.cpp`）：在 relay 分帧层，TUIC 与 Hysteria2 出站 UDP 读路径直接将收到的数据报编码写入调用方缓冲区（`write_uot_frame` / `write_hy2_uot_frame`），并通过 `peek_udp()` / `udp_packet()` 循环批量合包排空，仅在调用方缓冲不足单帧时回退复用已保留容量的 scratch 缓冲；发路径在 relay 层复用 `udp_tx_target_` 与栈上 IPv4/域名 authority 格式化（IPv6 命中最近目标缓存），消除 relay 层每包目标字符串堆分配（注意 TUIC 下层 `src/protocols/proxy/tuic/wire.cpp` 的 UDP 分片发送路径在拆分超长报文时仍会按需分配分片向量）。
+  - TUIC 与 Hysteria2 出站 UDP 读路径通过 `write_uot_frame` / `write_hy2_uot_frame` 直接写入调用方缓冲区。读侧循环排空可用数据报，单帧放不下时回退到可复用的临时缓冲。发送侧复用目标地址，IPv4 和域名在栈上格式化，IPv6 命中时复用最近目标。
+  - TUIC 的 `for_each_udp_fragment` 按实际报文预算分片。单个编码片段在 1500 字节以内时使用栈缓冲，更大时按需扩展并在本次调用中复用堆缓冲。1500 字节只决定存储方式，分片数量和接收端重组仍受原有资源边界约束。
   - **入站单包直发与同步上行快路径**：TUIC 入站 `TuicHooks::udp_packet`（`src/relay/tuic_inbound_hooks.cppm`）在稳态关联上避免每包 `shared_ptr` 拷贝，POSIX 平台单包上行直接使用非阻塞 `::sendto`（避免单槽 `sendmmsg` 封装开销与冗余 128 字节 `sockaddr_storage` 零初始化）；Hysteria2 入站 `Hysteria2Business::UdpOwner::input`（`src/relay/hysteria2_business.cpp`）对无积压、非有序路由的直连 IP 目标提供同步上行快路径，绕过载荷堆拷贝、`pending` 队列与额外协程唤醒。
 - **内核批量 UDP 与高容量接收队列**（`src/net/socket/datagram_driver.cppm`、`src/base/platform/udp_batch_posix.cppm`、`src/base/platform/udp_batch_linux.cpp`）：
   - `DatagramDriver` 在 Linux 上自动尝试启用 `UDP_GRO`（`64 KiB` 合并接收缓冲 + `split_udp_gro` 顺序切分），不可用时使用 `recvmmsg`（单次最多 `kUdpBatchMax = 32` 包）；发包侧结合 `UDP_GSO`（`UDP_SEGMENT`，内核/网卡返回 `EIO`/`EINVAL`/`EOPNOTSUPP` 时由 `UdpGsoSender` 无损回退 `sendmmsg`）与默认 `8 MiB` `SO_RCVBUF`/`SO_SNDBUF` 缓冲调优。
+- **QUIC 流头与发送缓冲**
+  - Hy2 的 TCP 头解码器与 HTTP/3 字段在同一条流上互斥，`StreamState` 用 `std::variant` 共享空间，保留两种格式各自的容量与生命周期。
+  - TUIC v5 CONNECT 由调用方提供临时缓冲。最长编码为 261 字节，包含版本和命令 2 字节、地址类型和域名长度 2 字节、最长 255 字节的域名、端口 2 字节。编码器返回已写入的视图，调用方在缓冲失效前将内容追加到流发送队列。免分配范围仅覆盖连接头编码。
   - Hysteria 2 的 TCP 流和 TUIC 的 QUIC 流共用 `quic::StreamOutput`（`src/net/quic/stream_output.cppm`）。扩容时，旧缓冲区保留已提交和待发送的数据，直到收到覆盖这段数据的 ACK。部分写入后，下一次发送从原地址继续，ngtcp2 可在重传时合并相邻片段。每次最多提交两个连续片段，只有覆盖全部待发送字节时才允许携带 FIN。TUIC 的 0-RTT 被拒后，发送位置回退到首个未确认字节，重放无需复制或重新分配流数据。
   - **TUIC v5 流控与零定时器流转发**（`src/protocols/proxy/tuic/transport_options.cppm`、`application.cppm`、`stream_output.cppm`、`stream.cppm`）：当初始流窗口 `>= 256 KiB` 时开启 `ngtcp2` 自动窗口调优（`max_stream_window = min(4 MiB, max(window, native_bytes / 2))`，默认 8 MiB 下为 **`4 MiB`**；`max_window = 6 MiB`），接收缓冲 `StreamRx` 惰性扩展至 `2 MiB`、发送缓冲 `StreamOutput` 保持 `512 KiB`（`Window × 2`）以在吞吐与客户端 RSS 间取得平衡；`TcpStream::send()` 按 `writable_bytes()` 整块写入并通知驱动，稳态收发省略 `300 s` 每块 `corosio::timeout` 定时器包装（仅在显式提供 `Deadline` 或关闭写侧时启用）。
   - **O(1) 调度、过期最小堆与零分配加密/遮罩热路径**：QUIC `DatagramPort`（`src/net/quic/datagram_port.cppm`）使用索引二叉最小堆管理会话过期并提供可选侵入式双向链表可写队列（`enable_writable_tracking()` / `mark_writable()`），在 Hysteria 2 与 TUIC 服务端跳过空闲会话扫描；Hysteria 2 与 TUIC 协议状态机使用侵入式 FIFO 就绪流队列替代每包 O(N) 活跃流扫描；SS-2022 UDP 入站（`src/net/udp-runtime/listener_ingress.cppm`）按端点与随机密钥 SipHash-2-4 `FlatHashMap` 执行 O(1) 多用户 EIH 路由，有序发送器（`src/net/udp-runtime/ordered_sender.cpp`）以透明查找的 `exact_index_` / `mux_index_` 实现 O(1) 槽位命中；TUN UDP 流表（`src/net/udp/udp.cpp`）采用索引最小堆维护自定义空闲过期；HTTP/2（`streams_charge`）与 `h2mux` 维护 O(1) 活跃流计数，`smux` 仅按字节窗口背压（已移除人为帧计数限制）；WebSocket-over-TLS 提供零分配 `read_into` 与 64-bit XOR 掩码；WireGuard 缓存每会话 `EVP_AEAD_CTX`；SSH（`src/protocols/proxy/ssh/crypto.{cppm,cpp}`）缓存每会话 `crypto::AeadContext` 并使用流式 `CRYPTO_poly1305_{init,update,finish}` 消除每包 `mac_in` 堆分配；ShadowTLS v3（`src/protocols/proxy/shadowtls/{v3.cpp,stream.cppm}`）实现零拷贝 RX 视图直拷调用方缓冲（自动跳过空载荷记录）与 `tx_scratch_` 复用 `encode_into()`；FinalMask UDP（`src/net/transport/finalmask/udp_mask.cppm`）以双缓冲 `scratch_a_`/`scratch_b_` 实现零堆分配遮罩管线；Tailscale DERP 服务端提供 O(1) 客户端索引查找；VLESS Vision 在进入 `direct_`/`plain` 稳态后主动释放 24.8 KiB 暂存缓冲。
