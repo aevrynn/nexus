@@ -14,8 +14,10 @@ export namespace tuic::detail {
         std::unique_ptr<std::uint8_t[]> data_;
         std::size_t cap_ = 0, head_ = 0, size_ = 0;
 
-        static constexpr auto index_of(std::size_t pos, std::size_t cap) noexcept -> std::size_t {
-            return (cap & (cap - 1)) == 0 ? (pos & (cap - 1)) : (pos % cap);
+        // Head is inside the ring and a valid offset spans at most one full turn.
+        auto index_of(std::size_t offset) const noexcept -> std::size_t {
+            auto const pos = head_ + offset;
+            return pos < cap_ ? pos : pos - cap_;
         }
         auto linearize_into(std::uint8_t* dst) const noexcept -> void {
             if (!size_) return;
@@ -31,7 +33,7 @@ export namespace tuic::detail {
         [[nodiscard]] auto empty() const noexcept -> bool { return size_ == 0; }
         [[nodiscard]] auto size() const noexcept -> std::size_t { return size_; }
         [[nodiscard]] auto operator[](std::size_t i) const noexcept -> std::uint8_t {
-            return data_[index_of(head_ + i, cap_)];
+            return data_[index_of(i)];
         }
         auto append(std::span<std::uint8_t const> bytes) noexcept -> bool {
             if (bytes.size() > Capacity - size_) return false;
@@ -45,7 +47,7 @@ export namespace tuic::detail {
                 cap_ = target;
                 head_ = 0;
             }
-            auto const tail = index_of(head_ + size_, cap_);
+            auto const tail = index_of(size_);
             auto const first = std::min(bytes.size(), cap_ - tail);
             std::memcpy(data_.get() + tail, bytes.data(), first);
             if (first < bytes.size()) std::memcpy(data_.get(), bytes.data() + first, bytes.size() - first);
@@ -58,16 +60,13 @@ export namespace tuic::detail {
             auto const first = std::min(n, cap_ - head_);
             std::memcpy(out.data(), data_.get() + head_, first);
             if (first < n) std::memcpy(out.data() + first, data_.get(), n - first);
-            head_ = index_of(head_ + n, cap_);
-            size_ -= n;
-            if (!size_) head_ = 0;
+            consume(n);
             return n;
         }
         auto consume(std::size_t n) noexcept -> void {
             n = std::min(n, size_);
-            head_ = index_of(head_ + n, cap_);
             size_ -= n;
-            if (!size_) head_ = 0;
+            head_ = size_ ? index_of(n) : 0;
         }
         // Returns a contiguous view of all buffered bytes (zero-copy before first pull).
         [[nodiscard]] auto span() noexcept -> std::span<std::uint8_t const> {

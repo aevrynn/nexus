@@ -43,40 +43,46 @@ export namespace hysteria2 {
 
         auto append(std::span<std::uint8_t const> bytes) noexcept -> bool {
             if (bytes.size()>limit_-size_) return false;
-            auto* saved_tail=tail_;
-            auto saved_written=written_;
-            auto saved_size=size_;
-            while (!bytes.empty()) {
-                if (!tail_ || written_==tail_->data.size()) {
+            if (bytes.empty()) return true;
+            auto const first=tail_ ? std::min(bytes.size(),tail_->data.size()-written_) : 0;
+            // Allocate the overflow chain before writing the existing tail. A failed
+            // allocation leaves the queue and its memory accounting untouched.
+            if (first<bytes.size()) {
+                auto rest=bytes.subspan(first);
+                Block* chain=nullptr;
+                Block* last=nullptr;
+                std::size_t used=0;
+                while (!rest.empty()) {
                     auto* storage=memory_.malloc(sizeof(Block),memory_.user_data);
                     if (!storage) {
-                        auto* extra=saved_tail ? saved_tail->next : head_;
-                        if (saved_tail) saved_tail->next=nullptr;
-                        else head_=nullptr;
-                        while (extra) {
-                            auto* next=extra->next;
-                            std::destroy_at(extra);
-                            memory_.free(extra,memory_.user_data);
-                            extra=next;
+                        while (chain) {
+                            auto* next=chain->next;
+                            std::destroy_at(chain);
+                            memory_.free(chain,memory_.user_data);
+                            chain=next;
                         }
-                        tail_=saved_tail;
-                        written_=saved_written;
-                        size_=saved_size;
                         return false;
                     }
                     auto* block=::new(storage) Block;
                     block->next=nullptr;
-                    if (tail_) tail_->next=block;
-                    else head_=block;
-                    tail_=block;
-                    written_=0;
+                    if (last) last->next=block;
+                    else chain=block;
+                    last=block;
+                    used=std::min(rest.size(),block->data.size());
+                    std::memcpy(block->data.data(),rest.data(),used);
+                    rest=rest.subspan(used);
                 }
-                auto count=std::min(bytes.size(),tail_->data.size()-written_);
-                std::ranges::copy(bytes.first(count),tail_->data.begin()+written_);
-                written_+=count;
-                size_+=count;
-                bytes=bytes.subspan(count);
+                if (tail_) {
+                    if (first) std::memcpy(tail_->data.data()+written_,bytes.data(),first);
+                    tail_->next=chain;
+                } else head_=chain;
+                tail_=last;
+                written_=used;
+            } else {
+                std::memcpy(tail_->data.data()+written_,bytes.data(),first);
+                written_+=first;
             }
+            size_+=bytes.size();
             return true;
         }
         auto pull(std::span<std::uint8_t> output) noexcept -> std::size_t {
@@ -85,7 +91,7 @@ export namespace hysteria2 {
             while (!output.empty()) {
                 auto end=head_==tail_ ? written_ : head_->data.size();
                 auto count=std::min(output.size(),end-read_);
-                std::ranges::copy(std::span(head_->data).subspan(read_,count),output.begin());
+                std::memcpy(output.data(),head_->data.data()+read_,count);
                 read_+=count;
                 if (read_==end) discard_head();
                 output=output.subspan(count);

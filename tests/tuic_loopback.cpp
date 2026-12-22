@@ -107,6 +107,14 @@ namespace {
         if (rx.size() != 5000 || rx[0] != second[0]) return 55;
         rx.clear();
         if (!rx.empty() || rx.size() != 0) return 56;
+        tuic::detail::StreamRx<11> odd;
+        odd.consume(1);
+        if (!odd.append(std::span(first).first(9))) return 57;
+        odd.consume(7);
+        if (!odd.append(std::span(second).first(9)) || odd.size() != 11 ||
+            odd[0] != first[7] || odd[4] != second[2] || odd[10] != second[8]) return 58;
+        odd.consume(6);
+        if (!std::ranges::equal(odd.span(), std::span(second).subspan(4, 5))) return 59;
         return 0;
     }
 

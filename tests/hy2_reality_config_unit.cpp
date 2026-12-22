@@ -158,6 +158,14 @@ routing { final "direct"; }
         quic::NativeMemory<> small(16384);
         hysteria2::ReceiveBuffer denied(small.http3(),65536);
         check(!denied.append(sent) && !small.used(),"native budget rejection");
+        quic::NativeMemory<> two_blocks(32768);
+        hysteria2::ReceiveBuffer partial(two_blocks.http3(),65536);
+        check(partial.append(std::span(sent).first(15000)), "first block accepted");
+        auto const charged = two_blocks.used();
+        check(!partial.append(sent) && partial.size() == 15000 && two_blocks.used() == charged,
+              "failed extension releases only the newly allocated blocks");
+        check(partial.append(std::span(sent).subspan(15000)) && partial.pull(got) == sent.size()
+              && got == sent && !two_blocks.used(), "failed extension preserves the tail for retry");
         std::println("Hy2 KDL range and budget checks, ngtcp2 initial/max settings, and bounded receive storage passed");
     }
 
