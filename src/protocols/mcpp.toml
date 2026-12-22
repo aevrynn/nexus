@@ -81,7 +81,7 @@ wireguard = { sources = [
     "vpn/wireguard/endpoint.cppm", "vpn/wireguard/endpoint.cpp", "vpn/wireguard/endpoint_handshake.cpp",
     "vpn/wireguard/endpoint_timers.cpp", "vpn/wireguard/endpoint_cookie.cpp",
     "vpn/wireguard/registry.cppm", "vpn/wireguard/host.cppm", "vpn/wireguard/routing.cppm",
-    "vpn/wireguard/port_types.cppm", "vpn/wireguard/port.cppm", "vpn/wireguard/multi_peer_outbound.cppm", "vpn/wireguard/multi_peer_outbound.cpp",
+    "vpn/wireguard/port_types.cppm", "vpn/wireguard/port.cppm", "vpn/wireguard/multi_peer_outbound.cppm", "vpn/wireguard/multi_peer_outbound.cpp", "vpn/wireguard/multi_peer_tx.cpp",
 ] }
 
 tailscale = { sources = ["vpn/tailscale/derp.cppm", "vpn/tailscale/derp_messages.cppm", "vpn/tailscale/stun.cppm", "vpn/tailscale/stun_queries.cppm", "vpn/tailscale/box.cppm", "vpn/tailscale/derp_info.cppm", "vpn/tailscale/derp_info.cpp", "vpn/tailscale/derp_handshake.cppm", "vpn/tailscale/control.cppm"] }

@@ -17,6 +17,7 @@ import wireguard.endpoint;
 import wireguard.multi_peer_outbound;
 import wireguard.port_types;
 import wireguard.routing;
+import wireguard.registry;
 
 namespace {
     auto require(bool cond, std::string_view msg) -> void { if (!cond) { std::cerr << "FAIL: " << msg << '\n'; std::exit(1); } }
@@ -347,40 +348,25 @@ namespace {
         require(Endpoint::emplace_into(remote1, std::move(*p1_id), std::move(remote1_cfg)).has_value(), "remote1");
         require(Endpoint::emplace_into(remote2, std::move(*p2_id), std::move(remote2_cfg)).has_value(), "remote2");
 
-        // Verify Peer 2 emits ZERO handshakes while asleep!
-        auto tx0 = outbound.poll_tx(now, wall);
-        require(tx0 && tx0->size() == 1 && (*tx0)[0].peer == *h1 && (*tx0)[0].kind == OutboundKind::initiation,
-                "only eager peer1 emits initial handshake; on-demand peer2 stays silent");
-
-        auto pump_remote = [&](Endpoint& remote, EndpointAddress src, std::span<std::uint8_t const> wire,
-                               Clock::time_point t) -> std::vector<std::vector<std::uint8_t>> {
-            std::vector<std::uint8_t> clean(wire.begin(), wire.end());
-            if (clean.size() >= 4) clean[1] = clean[2] = clean[3] = 0;
-            auto rec = remote.receive(clean, src, true, t);
-            require(rec.has_value(), "remote receive");
-            std::vector<std::vector<std::uint8_t>> outs;
-            for (int i = 0; i < 4; ++i) {
-                auto p = remote.poll(t);
-                require(p.has_value(), "remote poll");
-                if (p->handshake) {
-                    auto eph = crypto::X25519Private::generate();
-                    auto dg = remote.respond(*p->handshake, 0x123400 + static_cast<std::uint32_t>(i), std::move(*eph), t);
-                    require(dg.has_value(), "remote respond");
-                    require(remote.complete_send(dg->serial, true, t).has_value(), "remote complete_send");
-                    outs.push_back(std::move(dg->bytes));
-                } else if (p->datagram) {
-                    require(remote.complete_send(p->datagram->serial, true, t).has_value(), "remote complete_send data");
-                    outs.push_back(std::move(p->datagram->bytes));
-                } else break;
-            }
-            return outs;
+        std::vector<OutboundDatagram> tx;
+        auto handshake = [&](PeerHandle peer, Endpoint& remote, EndpointAddress source) {
+            auto const& dg = tx.front();
+            require(dg.peer == peer && dg.kind == OutboundKind::initiation, "handshake selected peer");
+            for (auto const& packet : tx) require(outbound.complete_send(packet, true, now), "send completion");
+            require(!outbound.complete_send(dg, true, now), "duplicate completion rejected");
+            auto clean = dg.bytes;
+            clean[1] = clean[2] = clean[3] = 0;
+            require(remote.receive(clean, cli_ep, true, now).has_value(), "remote receive");
+            auto poll = remote.poll(now);
+            require(poll && poll->handshake, "remote response requested");
+            auto eph = crypto::X25519Private::generate();
+            auto reply = remote.respond(*poll->handshake, 0x123400, std::move(*eph), now);
+            require(reply && remote.complete_send(reply->serial, true, now), "remote send");
+            require(outbound.receive_udp(reply->bytes, source, now).value_or(false), "accept response");
         };
-
-        // Complete Peer 1 handshake.
-        for (auto const& resp : pump_remote(*remote1, cli_ep, (*tx0)[0].bytes, now)) {
-            auto r = outbound.receive_udp(resp, ep1, now);
-            require(r && *r, "outbound receive peer1 handshake response");
-        }
+        require(outbound.poll_tx(now, wall, tx) && tx.size() == 1 && !outbound.stats().tx_datagrams,
+                "only eager peer initiates and polling does not confirm delivery");
+        handshake(*h1, *remote1, ep1);
         require(outbound.peer_state(*h1) == PeerActivationState::active, "peer1 active after handshake");
         require(outbound.peer_state(*h2) == PeerActivationState::asleep, "peer2 still asleep");
 
@@ -390,25 +376,19 @@ namespace {
         require(routed && *routed == *h2, "LPM 10.10.5.0/24 beats 10.10.0.0/16 -> peer2");
         require(outbound.peer_state(*h2) == PeerActivationState::waking, "peer2 woke up on first packet");
 
-        auto tx1 = outbound.poll_tx(now, wall);
-        require(tx1 && !tx1->empty() && (*tx1)[0].peer == *h2 && (*tx1)[0].kind == OutboundKind::initiation,
-                "peer2 emits handshake initiation upon wake");
-        // Verify WARP reserved bytes applied to peer2 wire header!
-        require((*tx1)[0].bytes[1] == 0x11 && (*tx1)[0].bytes[2] == 0x22 && (*tx1)[0].bytes[3] == 0x33,
-                "peer2 WARP reserved bytes stamped");
-
-        for (auto const& resp : pump_remote(*remote2, cli_ep, (*tx1)[0].bytes, now)) {
-            auto r = outbound.receive_udp(resp, ep2, now);
-            require(r && *r, "outbound receive peer2 handshake response");
-        }
+        require(outbound.poll_tx(now, wall, tx) && !tx.empty(), "wake peer2");
+        auto it = std::ranges::find(tx, *h2, &OutboundDatagram::peer);
+        require(it != tx.end(), "peer2 initiation");
+        std::iter_swap(tx.begin(), it);
+        require(std::ranges::equal(std::span(tx[0].bytes).subspan(1, 3), warp_tag), "peer2 reserved bytes");
+        handshake(*h2, *remote2, ep2);
         require(outbound.peer_state(*h2) == PeerActivationState::active, "peer2 active after handshake");
 
         // Poll queued data packet out to peer2 and send an IPv6 reply back!
-        auto tx2 = outbound.poll_tx(now, wall);
-        require(tx2 && !tx2->empty() && (*tx2)[0].peer == *h2 && (*tx2)[0].kind == OutboundKind::data,
-                "peer2 flushed queued data packet");
+        require(outbound.poll_tx(now, wall, tx) && tx.size() == 1 && tx[0].peer == *h2 &&
+                tx[0].kind == OutboundKind::data && outbound.complete_send(tx[0], true, now), "peer2 data");
         {
-            std::vector<std::uint8_t> clean((*tx2)[0].bytes.begin(), (*tx2)[0].bytes.end());
+            auto clean = tx[0].bytes;
             clean[1] = clean[2] = clean[3] = 0;
             auto r2 = remote2->receive(clean, cli_ep, true, now);
             require(r2 && r2->packet == pkt_p2, "remote2 decrypted queued packet from client");
@@ -430,7 +410,16 @@ namespace {
 
         // Advance clock past peer2's 30s idle_timeout -> peer2 transitions cleanly back to asleep!
         auto later = now + std::chrono::seconds(35);
-        auto tx_idle = outbound.poll_tx(later, wall + std::chrono::seconds(35));
+        auto sent = outbound.stats().tx_datagrams;
+        require(outbound.enqueue_ip(pkt_p2, now) && outbound.poll_tx(now, wall, tx) && tx.size() == 1,
+                "prepare failed send");
+        require(outbound.complete_send(tx[0], false, now) && outbound.stats().tx_datagrams == sent &&
+                outbound.stats().tx_failed == 1, "failed send counted separately");
+        require(outbound.enqueue_ip(pkt_p2, now) && outbound.poll_tx(now, wall, tx) == now + std::chrono::seconds(1)
+                && tx.empty(), "next send waits for backoff");
+        require(outbound.poll_tx(now + std::chrono::seconds(1), wall, tx) && tx.size() == 1 &&
+                outbound.complete_send(tx[0], true, now + std::chrono::seconds(1)), "resume after failure");
+        auto tx_idle = outbound.poll_tx(later, wall + std::chrono::seconds(35), tx);
         require(tx_idle.has_value(), "poll_tx after idle timeout");
         require(outbound.peer_state(*h2) == PeerActivationState::asleep, "on-demand peer2 returned to asleep");
         require(outbound.peer_state(*h1) == PeerActivationState::active, "always-on peer1 stayed active");
@@ -441,7 +430,11 @@ namespace {
         auto pkt_wake2 = make_ipv4_udp({10, 10, 5, 1}, {10, 10, 5, 88}, 22222, 443, "wake-again");
         require(outbound.enqueue_ip(pkt_wake2, later).has_value(), "re-wake peer2");
         require(outbound.peer_state(*h2) == PeerActivationState::waking && outbound.stats().wakes == 2, "second wake recorded");
-        // P2-5: reject invalid endpoint without mutating existing endpoint!
+        require(outbound.poll_tx(later, wall + std::chrono::seconds(35), tx) && !tx.empty(), "second initiation");
+        auto pending = std::ranges::find(tx, *h2, &OutboundDatagram::peer);
+        require(pending != tx.end() && outbound.output_valid(*pending), "second wake outstanding");
+        require(outbound.update_peer_endpoint(*h2, ep1) && !outbound.complete_send(*pending, true, later),
+                "old path send invalidated");
         require(!outbound.update_peer_endpoint(*h1, EndpointAddress{4, {1, 2, 3, 4}, 0}).has_value(), "P2-5 reject port 0");
         outbound.close();
         // P2-8: verify MultiWorkerMeshHub rejects non-initial IPv4 fragments in dispatch_inbound.

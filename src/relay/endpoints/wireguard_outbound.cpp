@@ -23,13 +23,14 @@ import corosio;
 import relay.l3_mux;
 import :raw_l3_host;
 import :wireguard_detour;
+import relay.wireguard_udp;
 import :l3_tunnel;
 import :raw_l3_runner;
 
 namespace relay {
     namespace {
         using wg_detail::WireGuardDetour; using wg_detail::WireGuardOuterSocket;
-        using wg_detail::to_io_endpoint; using wg_detail::to_udp_endpoint;
+        using wg_detail::to_udp_endpoint;
         using WgPort = wireguard::UdpPort<32, 64, 2048, 1024, wireguard::PortNoHooks,
             wireguard::PortOuterAllowAll, wireguard::ReservedProfile, WireGuardOuterSocket>;
         auto now_ms() noexcept -> std::uint64_t {
@@ -105,25 +106,6 @@ namespace relay {
                 Host(io::io_context& ctx, WgProfile const& p, platform::SocketBinding selected, TunnelFactory const* lower)
                     : context(ctx), profile(p), binding(std::move(selected)), via(lower), mux(p.l3, &Host::send_ip, this) {}
 
-                static auto is_transient_udp_error(std::error_code ec) noexcept -> bool {
-                    return ec == std::errc::resource_unavailable_try_again || ec == std::errc::interrupted ||
-                           ec == std::errc::connection_reset || ec == std::errc::connection_refused ||
-                           ec == std::errc::message_size || ec == std::errc::network_unreachable ||
-                           ec == std::errc::host_unreachable || ec == std::errc::no_buffer_space;
-                }
-                static auto multi_rx_loop(Host* h, io::udp_socket* sock) -> capy::task<capy::results<>> {
-                    if (!sock) co_return capy::results<>{};
-                    std::array<std::uint8_t, 4096> buf{};
-                    while (!h->stopped && !h->stop_src.stop_requested() && h->multi) {
-                        io::endpoint src{};
-                        auto [ec, n] = co_await sock->recv_from(capy::mutable_buffer(buf.data(), buf.size()), src);
-                        if (h->stopped || h->stop_src.stop_requested() || !h->multi) break;
-                        if (ec) { if (is_transient_udp_error(ec)) continue; break; }
-                        if (n > 0) { (void)h->multi->receive_udp(std::span(buf).first(n), to_udp_endpoint(src), Clock::now()); h->wake_event.set(); }
-                    }
-                    h->stop(); co_return capy::results<>{};
-                }
-
                 static auto clamp_mux_wake(L3Mux const& mux, Clock::time_point now, std::uint64_t ms, Clock::time_point wake_at) noexcept -> Clock::time_point {
                     if (auto mux_ms = mux.next_tick_ms(ms)) {
                         auto mux_tp = now + std::chrono::milliseconds(*mux_ms > ms ? (*mux_ms - ms) : 1u);
@@ -133,20 +115,23 @@ namespace relay {
                 }
 
                 static auto multi_drive_loop(Host* h) -> capy::task<capy::results<>> {
+                    std::vector<wireguard::OutboundDatagram> out;
+                    std::size_t burst = 0;
                     while (!h->stopped && !h->stop_src.stop_requested() && h->multi) {
                         h->wake_event.clear();
-                        auto now = Clock::now();
-                        auto wall = std::chrono::system_clock::now();
-                        bool moved = false;
-                        auto out = h->multi->poll_tx(now, wall);
-                        if (!out) { h->stop(); break; }
-                        for (auto const& dg : *out) {
-                            auto& sock = dg.destination.family == 6 ? h->multi_udp_v6 : h->multi_udp_v4;
-                            if (sock && sock->is_open()) {
-                                (void)co_await sock->send_to(capy::const_buffer(dg.bytes.data(), dg.bytes.size()), to_io_endpoint(dg.destination));
-                                moved = true;
-                            }
+                        auto next = h->multi->poll_tx(Clock::now(), std::chrono::system_clock::now(), out);
+                        if (!next) { h->stop(); break; }
+                        bool moved = !out.empty();
+                        burst += out.size();
+                        std::span<wireguard::OutboundDatagram const> batch(out);
+                        while (!batch.empty()) {
+                            wg_detail::flush_ready(*h, batch);
+                            if (batch.empty()) break;
+                            co_await wg_detail::send_one(*h, batch.front());
+                            if (h->stopped || h->stop_src.stop_requested()) break;
+                            batch = batch.subspan(1);
                         }
+                        if (h->stopped || h->stop_src.stop_requested()) break;
                         auto ms = now_ms();
                         while (auto pkt = h->multi->take_rx()) {
                             if (h->raw_l3.on_rx_ip) h->raw_l3.on_rx_ip(pkt->ip_packet);
@@ -155,11 +140,13 @@ namespace relay {
                         }
                         h->mux.tick(ms);
                         if (h->stopped || h->stop_src.stop_requested()) break;
+                        if (burst >= 128) { burst = 0; co_await capy::yield_to_executor(); continue; }
                         if (moved || h->wake_event.is_set()) continue;
-                        auto base = Clock::now();
-                        auto wake_at = clamp_mux_wake(h->mux, base, ms,
-                            base + std::chrono::milliseconds(h->multi->stats().waking_peers > 0 ? 50 : 1000));
-                        auto [ec] = co_await io::timeout(h->wake_event.wait(), wake_at);
+                        burst = 0;
+                        auto wake_at = clamp_mux_wake(h->mux, Clock::now(), ms, *next);
+                        auto [ec] = wake_at == Clock::time_point::max()
+                            ? co_await h->wake_event.wait()
+                            : co_await io::timeout(h->wake_event.wait(), wake_at);
                         if (ec && ec != capy::cond::timeout) break;
                     }
                     h->stop();
@@ -212,8 +199,8 @@ namespace relay {
                     if (h->multi) {
                         (void)co_await capy::when_all(
                             multi_drive_loop(h.get()),
-                            multi_rx_loop(h.get(), h->multi_udp_v4 ? &*h->multi_udp_v4 : nullptr),
-                            multi_rx_loop(h.get(), h->multi_udp_v6 ? &*h->multi_udp_v6 : nullptr));
+                            wg_detail::multi_rx_loop(h.get(), h->multi_udp_v4 ? &*h->multi_udp_v4 : nullptr),
+                            wg_detail::multi_rx_loop(h.get(), h->multi_udp_v6 ? &*h->multi_udp_v6 : nullptr));
                     } else {
                         (void)co_await capy::when_all(poll_loop(h.get()), outer_io(h.get(), true), outer_io(h.get(), false));
                     }

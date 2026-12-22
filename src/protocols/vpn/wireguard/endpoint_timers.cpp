@@ -6,6 +6,32 @@ import wireguard.crypto;
 import wireguard.session;
 
 namespace wireguard {
+    // Called after an idle poll. Already due work is waiting for a prerequisite
+    // (response, rate limit or send completion), never reschedule it in a loop.
+    auto Endpoint::next_poll(Clock::time_point now) const noexcept -> Clock::time_point {
+        using namespace std::chrono_literals;
+        auto wake = Clock::time_point::max();
+        auto schedule = [&](Clock::time_point at) {
+            if (at > now) wake = std::min(wake, at);
+        };
+        for (auto const* generation : {&current_, &previous_, &pending_})
+            if (*generation) schedule(after((*generation)->born, reject_after_time));
+        if (window_) schedule(after(*window_, 90s));
+        if (attempt_) schedule(attempt_->phase == AttemptPhase::initiation_sent
+            ? attempt_->retry : attempt_->request.expires);
+        if (pending_) schedule(after(pending_->born, 15s));
+        if (receipt_owed_ && last_data_sent_) schedule(after(*last_data_sent_, 15s));
+        if (keepalive_owed_ && last_data_received_) schedule(after(*last_data_received_, 10s));
+        if (config_.persistent_keepalive.count()) schedule(next_persistent_);
+        if (last_handshake_ && !attempt_) {
+            auto allowed = after(*last_handshake_, 5s);
+            if (manual_ && !sending_ && allowed <= now) return now;
+            schedule(allowed);
+        } else if (manual_ && !attempt_ && !sending_) return now;
+        schedule(next_send_);
+        return wake;
+    }
+
     auto Endpoint::poll(Clock::time_point now) -> std::expected<EndpointPoll,EndpointFailure> {
         auto checked=observe(now); if (!checked) return std::unexpected(checked.error());
         prune(now);

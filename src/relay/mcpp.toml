@@ -57,7 +57,7 @@ transport-helpers = { implies = ["net-core/websocket", "net-core/grpc-tls"], sou
 grpc-pool = { implies = ["quic-ech", "net-core/grpc-tls"], sources = ["grpc_pool.cppm"] }
 l3-mux = { sources = ["l3_mux.cppm"] }
 l3-tunnel = { implies = ["l3-mux"], sources = ["l3_tunnel.cppm", "endpoints/raw_l3_runner.cppm"] }
-wireguard = { implies = ["l3-tunnel", "protocols/wireguard", "protocols/packet-stream-socket"], defines = ["NEXUS_ENABLE_WIREGUARD"], sources = ["endpoints/wireguard_detour.cppm", "endpoints/wireguard_outbound.cpp"] }
+wireguard = { implies = ["l3-tunnel", "net-core/datagram-driver", "protocols/wireguard", "protocols/packet-stream-socket"], defines = ["NEXUS_ENABLE_WIREGUARD"], sources = ["endpoints/wireguard_detour.cppm", "endpoints/wireguard_udp.cppm", "endpoints/wireguard_outbound.cpp"] }
 openvpn = { implies = ["l3-tunnel", "protocols/openvpn", "protocols/packet-stream-socket"], defines = ["NEXUS_ENABLE_OPENVPN"], sources = ["endpoints/vpn_dns_registry.cppm", "endpoints/openvpn_rekey.cppm", "endpoints/openvpn_transport.cppm", "endpoints/openvpn_rekey.cpp", "endpoints/openvpn_transport.cpp", "endpoints/openvpn_outbound.cpp", "endpoints/openvpn_server_pool.cppm", "endpoints/openvpn_server_pool.cpp", "endpoints/openvpn_server_session.cppm", "endpoints/openvpn_server_session.cpp", "endpoints/openvpn_server.cppm", "endpoints/openvpn_server.cpp"] }
 openconnect = { implies = ["l3-tunnel", "protocols/openconnect"], defines = ["NEXUS_ENABLE_OPENCONNECT"], sources = ["endpoints/vpn_dns_registry.cppm", "endpoints/openconnect_otp.cppm", "endpoints/openconnect_dtls.cppm", "endpoints/openconnect_helpers.cppm", "endpoints/openconnect_outbound.cpp"] }
 host-dns = { sources = ["endpoints/host_dns_types.cppm", "endpoints/resolved_dns.cppm"] }

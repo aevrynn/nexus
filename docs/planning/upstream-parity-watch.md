@@ -19,11 +19,11 @@
 
 | sing-box 当前行为 | Nexus 当前行为 | 处理建议 |
 | --- | --- | --- |
-| [UDP 出口与批量读](https://github.com/SagerNet/sing-box/commit/8218f6455025d08d81f84b0abe4a198e975c2bf9) 把 UDP 监听器传给 WireGuard 和 Tailscale。自动绑定且未指定网络命名空间时，拨号器可监听出口成员变化。系统 TUN 按设备能力选择批量读取。 | [多对端路径](../../src/relay/endpoints/wireguard_outbound.cpp#L114) 按地址族建套接字，逐包收发，收到每包都唤醒转发任务。[Tailscale TUN](../../src/protocols/vpn/tailscale/wireguard_tun.cpp#L225) 通过单包接口读取。 | 优先复用现有批量 UDP 接口，只排空已就绪报文。显式绑定和经其他出站转发的路径保持原有选择。测试双栈、切网、部分写入和单包回退。 |
+| [UDP 出口与批量读](https://github.com/SagerNet/sing-box/commit/8218f6455025d08d81f84b0abe4a198e975c2bf9) 把 UDP 监听器传给 WireGuard 和 Tailscale。自动绑定且未指定网络命名空间时，拨号器可监听出口成员变化。系统 TUN 按设备能力选择批量读取。 | [多对端路径](../../src/relay/endpoints/wireguard_udp.cppm) 按地址族收发，首包异步到达后批量读取已就绪数据报，每批唤醒一次。[Tailscale TUN](../../src/protocols/vpn/tailscale/wireguard_tun.cpp#L225) 通过单包接口读取。 | 保留显式绑定、单对端和经其他出站转发的路径。出口成员监听和 TUN 批读需按平台验证。 |
 | [按引用选择对端](https://github.com/SagerNet/sing-box/blob/8218f6455025d08d81f84b0abe4a198e975c2bf9/protocol/wireguard/peer.go#L22) 支持按标签选 WireGuard 对端，Tailscale 也可按引用选出口。 | Nexus 根据目的前缀选择 WireGuard 对端，回包校验来源。Tailscale 可在端点配置中指定出口。 | 如果增加按引用选择，选择结果只作用于本次路由。验证同目的地址的独立选路、反向来源校验和重载后的存量流。 |
-| [对端配置](https://github.com/SagerNet/sing-box/blob/8218f6455025d08d81f84b0abe4a198e975c2bf9/protocol/wireguard/endpoint.go#L133) 仍支持已弃用的 `allowed_ips`。任一对端使用该字段时，全部对端必须提供非空前缀且不能设置标签。新模式默认使用首个对端。 | [配置解析](../../src/app/config/endpoints.cpp#L221) 接受 `allowed-ips` 和 `allowed-ip`，[出站构造](../../src/relay/endpoints/wireguard_outbound.cpp#L406) 对省略前缀的对端补充双栈默认前缀。 | 保留现有 KDL 和最长前缀匹配。新增显式选择时单独定义冲突检查，避免把已有配置静默切换到首个对端。 |
+| [对端配置](https://github.com/SagerNet/sing-box/blob/8218f6455025d08d81f84b0abe4a198e975c2bf9/protocol/wireguard/endpoint.go#L133) 仍支持已弃用的 `allowed_ips`。任一对端使用该字段时，全部对端必须提供非空前缀且不能设置标签。新模式默认使用首个对端。 | [配置解析](../../src/app/config/endpoints.cpp#L221) 接受 `allowed-ips` 和 `allowed-ip`，[出站构造](../../src/relay/endpoints/wireguard_outbound.cpp) 对省略前缀的对端补充双栈默认前缀。 | 保留现有 KDL 和最长前缀匹配。新增显式选择时单独定义冲突检查，避免把已有配置静默切换到首个对端。 |
 
-**先核对发送完成时机。** Nexus 的 [多对端发送队列](../../src/protocols/vpn/wireguard/multi_peer_outbound.cpp#L392) 每轮默认最多输出 64 个数据报，在交给套接字前调用 `complete_send(..., true, ...)` 并累计 `tx_datagrams`。[实际发送](../../src/relay/endpoints/wireguard_outbound.cpp#L141) 没有检查 `send_to` 结果。当前计数反映已交付给转发层的数量。引入批量发送前，应区分排队、成功提交到套接字和失败，明确部分完成、失败与取消时剩余报文的所有权。
+**发送完成和唤醒**。[多对端队列](../../src/protocols/vpn/wireguard/multi_peer_tx.cpp) 每轮默认输出最多 64 个数据报，每个对端最多一个待确认报文。套接字接受后才累计 `tx_datagrams`。批量发送部分成功时只推进已发送的部分，无法继续时对首个未发送的报文使用异步单包接口。最终失败计入 `tx_failed`，不会重放内层报文。地址变更、对端重建或关闭会使旧回执失效。空闲时按握手、保活、退避、休眠及 L3 定时器中最早的期限唤醒，无期限时只等事件。见[实际 UDP 套接字用例](../../tests/wireguard_udp.cpp)和[按需唤醒用例](../../tests/tailscale_wg_unit.cpp)。
 
 ### 优先验证
 

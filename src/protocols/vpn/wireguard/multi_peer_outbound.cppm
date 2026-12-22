@@ -49,6 +49,8 @@ export namespace wireguard {
         EndpointAddress destination{};
         std::vector<std::uint8_t> bytes;
         OutboundKind kind = OutboundKind::data;
+        PeerHandle instance{};
+        std::uint64_t serial = 0;
     };
 
     struct InboundPacket {
@@ -64,6 +66,7 @@ export namespace wireguard {
         std::uint64_t wakes = 0;
         std::uint64_t sleeps = 0;
         std::uint64_t tx_datagrams = 0;
+        std::uint64_t tx_failed = 0;
         std::uint64_t rx_packets = 0;
         std::uint64_t route_misses = 0;
         std::uint64_t rpf_drops = 0;
@@ -86,7 +89,7 @@ export namespace wireguard {
             Timestamp saved_timestamp{};
             PeerActivationState state = PeerActivationState::active;
             Clock::time_point last_activity{};
-            std::optional<EndpointDatagram> pending_tx;
+            Clock::time_point next_poll{};
         };
 
         SecretKey private_bytes_;
@@ -118,7 +121,7 @@ export namespace wireguard {
         auto wake_slot(Slot& slot, Clock::time_point now) -> std::expected<void, MultiPeerError>;
         auto prepare_handshake(Slot& slot, HandshakeRequest req, Clock::time_point now,
                                std::chrono::system_clock::time_point wall)
-            -> std::expected<void, MultiPeerError>;
+            -> std::expected<std::optional<EndpointDatagram>, MultiPeerError>;
         auto sync_registry(Slot& slot) noexcept -> void;
 
         explicit MultiPeerOutbound(SecretKey private_bytes, crypto::X25519Private identity) noexcept;
@@ -152,11 +155,14 @@ export namespace wireguard {
                                        Clock::time_point now)
             -> std::expected<bool, MultiPeerError>;
 
-        // Advance timers, enforce on-demand idle-sleep transitions, and emit due
-        // outer UDP datagrams (handshakes, encrypted transport, keepalives).
+        // Reuse the caller's batch. Each peer has at most one outstanding output.
+        // When empty, the returned deadline is the next required timer wake.
         [[nodiscard]] auto poll_tx(Clock::time_point now, std::chrono::system_clock::time_point wall,
-                                   std::size_t max_datagrams = 64)
-            -> std::expected<std::vector<OutboundDatagram>, MultiPeerError>;
+                                   std::vector<OutboundDatagram>& out, std::size_t max_datagrams = 64)
+            -> std::expected<Clock::time_point, MultiPeerError>;
+        [[nodiscard]] auto output_valid(OutboundDatagram const& dg) const noexcept -> bool;
+        [[nodiscard]] auto complete_send(OutboundDatagram const& dg, bool success, Clock::time_point now)
+            -> bool;
 
         [[nodiscard]] auto take_rx() noexcept -> std::optional<InboundPacket>;
         [[nodiscard]] auto peer_state(PeerHandle handle) const noexcept

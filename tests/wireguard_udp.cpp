@@ -1,0 +1,122 @@
+import std;
+import capy;
+import corosio;
+import crypto;
+import net.udp_socket;
+import platform.udp_batch;
+import relay.wireguard_udp;
+import wireguard;
+import wireguard.crypto;
+import wireguard.endpoint;
+import wireguard.multi_peer_outbound;
+import wireguard.registry;
+import wireguard.routing;
+
+namespace {
+    using namespace wireguard;
+    namespace udp = relay::wg_detail;
+    namespace io = corosio;
+    using namespace std::chrono_literals;
+
+    auto require(bool ok, std::string_view message) -> void {
+        if (!ok) { std::cerr << message << '\n'; std::exit(1); }
+    }
+
+    struct Host {
+        std::unique_ptr<MultiPeerOutbound> multi;
+        std::optional<io::udp_socket> multi_udp_v4, multi_udp_v6;
+        bool stopped = false;
+        std::stop_source stop_src;
+    };
+
+    auto exercise(io::io_context& context, bool& done) -> capy::task<> {
+        io::udp_socket rx(context);
+        io::endpoint loopback(io::ipv4_address::loopback(), 0);
+        auto bind_local = [&](io::udp_socket& socket) {
+            require(!socket.open(loopback.address().family()) && !socket.bind(loopback), "bind loopback UDP");
+        };
+        bind_local(rx);
+        Host host;
+        bind_local(host.multi_udp_v4.emplace(context));
+        SecretKey local;
+        require(crypto::random_bytes(local.writable()).has_value(), "local key");
+        host.multi = MultiPeerOutbound::create(local.view()).value();
+        auto& peers = *host.multi;
+        auto sender_identity = crypto::X25519Private::from_bytes(local.view());
+        auto sender_pub = *sender_identity->public_key();
+        SecretKey remote;
+        require(crypto::random_bytes(remote.writable()).has_value(), "remote key");
+        auto remote_identity = crypto::X25519Private::from_bytes(remote.view());
+        auto now = Clock::now();
+        auto wall = std::chrono::system_clock::now();
+        std::vector<OutboundDatagram> out;
+        require(peers.poll_tx(now, wall, out) == Clock::time_point::max(), "no idle polling");
+        for (std::uint8_t i = 1; i <= 4; ++i) {
+            auto identity = crypto::X25519Private::generate();
+            OutboundPeerSpec spec{.peer_public = i == 1 ? *remote_identity->public_key() : *identity->public_key(),
+                .endpoint = udp::to_udp_endpoint(rx.local_endpoint()),
+                .allowed_ips = {{4, {10, 0, 0, i}, 32}}};
+            require(peers.add_peer(std::move(spec), now).has_value(), "add peer");
+        }
+        require(peers.poll_tx(now, wall, out) && out.size() == 4, "prepare four independent sends");
+        std::vector<OutboundDatagram> duplicate;
+        require(peers.poll_tx(now, wall, duplicate) == now + 5s && duplicate.empty(), "retry deadline");
+        // An oversized second entry forces a short batch on POSIX. Windows uses async sends.
+        out[1].bytes.resize(65536);
+        std::span<OutboundDatagram const> batch(out);
+        udp::flush_ready(host, batch);
+        auto const fd = udp::batch_fd(rx);
+        require(batch.size() == (fd >= 0 ? 3u : 4u), "only the committed prefix advances");
+        while (!batch.empty()) {
+            co_await udp::send_one(host, batch.front());
+            batch = batch.subspan(1);
+            udp::flush_ready(host, batch);
+        }
+        auto stats = peers.stats();
+        require(stats.tx_datagrams == 3 && stats.tx_failed == 1, "account for success and failure");
+        std::array<std::uint8_t, 512> buf;
+        for (auto i : {0, 2, 3}) {
+            io::endpoint sender;
+            auto [ec, n] = co_await rx.recv_from(capy::mutable_buffer(buf.data(), buf.size()), sender);
+            require(!ec && std::ranges::equal(std::span(buf).first(n), out[i].bytes), "exactly once, in order");
+        }
+        if (fd >= 0) {
+            std::array<platform::UdpRecvSlot, 1> slots{};
+            slots[0].data = buf.data();
+            slots[0].capacity = buf.size();
+            require(platform::recv_udp_batch(fd, slots) == 0u, "no duplicate packet");
+        }
+        if (fd >= 0) {
+            auto receiver = MultiPeerOutbound::create(remote.view()).value();
+            OutboundPeerSpec spec{.peer_public = sender_pub,
+                .endpoint = udp::to_udp_endpoint(host.multi_udp_v4->local_endpoint()),
+                .allowed_ips = {{4, {10, 1, 0, 1}, 32}}, .on_demand = true};
+            auto peer = receiver->add_peer(std::move(spec), now);
+            require(peer && receiver->poll_tx(now, wall, duplicate) == Clock::time_point::max(), "idle receiver");
+            std::vector<std::uint8_t> oversized(udp::receive_capacity + 1);
+            for (auto const* packet : {&oversized, &out[0].bytes}) {
+                auto [ec, n] = co_await host.multi_udp_v4->send_to(
+                    capy::const_buffer(packet->data(), packet->size()), rx.local_endpoint());
+                require(!ec && n == packet->size(), "send burst to receiver");
+            }
+            udp::drain_ready(rx, *receiver);
+            require(receiver->poll_tx(Clock::now(), wall, duplicate) && duplicate.size() == 1 &&
+                    duplicate[0].kind == OutboundKind::response, "valid packet after truncated packet");
+        }
+        auto later = now + 5s;
+        require(peers.poll_tx(later, wall + 5s, out, 2) && out.size() == 2, "bounded retry");
+        require(peers.poll_tx(later, wall + 5s, duplicate, 2) && duplicate.size() == 2 &&
+                duplicate.front().peer != out.front().peer, "fair continuation");
+        peers.close();
+        require(!peers.complete_send(out.front(), true, later), "close discards late completions");
+        done = true;
+    }
+}
+
+int main() {
+    auto context = corosio::make_io_context(false);
+    bool done = false;
+    capy::run_async(context.get_executor())(exercise(context, done));
+    context.run_for(std::chrono::seconds(5));
+    return done ? 0 : 1;
+}

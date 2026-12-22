@@ -373,6 +373,11 @@ kind = "bin"
 main = "../wireguard_identity_handshake.cpp"
 required_features = ["wireguard", "test-bins"]
 
+[targets.wireguard-udp-test]
+kind = "bin"
+main = "../wireguard_udp.cpp"
+required_features = ["wireguard-outbound", "test-bins"]
+
 [targets.wireguard-port-test]
 kind = "bin"
 main = "../wireguard_port.cpp"

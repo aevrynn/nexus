@@ -2,7 +2,6 @@ module wireguard.multi_peer_outbound;
 import std;
 import crypto;
 import net.udp_socket;
-import platform.linux_random;
 import wireguard;
 import wireguard.crypto;
 import wireguard.endpoint;
@@ -12,12 +11,6 @@ import wireguard.registry;
 import wireguard.routing;
 
 namespace wireguard {
-    namespace {
-        auto fill_random(std::span<std::uint8_t> out) noexcept -> bool {
-            return platform::secure_random(std::as_writable_bytes(out)).has_value();
-        }
-    }
-
     MultiPeerOutbound::MultiPeerOutbound(SecretKey private_bytes, crypto::X25519Private identity) noexcept
         : private_bytes_(std::move(private_bytes)),
           identity_(std::move(identity)),
@@ -141,13 +134,13 @@ namespace wireguard {
         auto psk = slot.spec.psk ? std::span<std::uint8_t const>(slot.spec.psk->view()) : std::span<std::uint8_t const>{};
         auto created = Endpoint::emplace_into(slot.endpoint, std::move(*id), std::move(cfg), psk);
         if (!created) return std::unexpected(MultiPeerError::configuration);
+        slot.next_poll = {};
         slot.endpoint->seed_initiation_timestamp(slot.saved_timestamp);
         return {};
     }
 
     auto MultiPeerOutbound::sleep_slot(Slot& slot) noexcept -> void {
         if (!slot.occupied || slot.state == PeerActivationState::asleep) return;
-        slot.pending_tx.reset();
         if (slot.endpoint) {
             if (auto ts = slot.endpoint->last_initiation_timestamp(); ts > slot.saved_timestamp) slot.saved_timestamp = ts;
             slot.endpoint->close(); slot.endpoint.reset();
@@ -196,7 +189,7 @@ namespace wireguard {
         auto& slot = *slots_[*free_idx];
         slot.occupied = true; slot.handle = PeerHandle{*free_idx, next_public_gen_++};
         slot.internal_handle = {}; slot.saved_timestamp = {}; slot.spec = std::move(spec);
-        slot.last_activity = now; slot.pending_tx.reset();
+        slot.last_activity = now;
         if (auto bound = bind_internal_handle(slot); !bound) { slot.occupied = false; return std::unexpected(bound.error()); }
         if (slot.spec.on_demand) { slot.endpoint.reset(); slot.state = PeerActivationState::asleep; }
         else {
@@ -209,7 +202,6 @@ namespace wireguard {
     auto MultiPeerOutbound::remove_peer(PeerHandle handle) noexcept -> std::expected<void, MultiPeerError> {
         auto* slot = find_by_public(handle);
         if (!slot) return std::unexpected(MultiPeerError::peer_not_found);
-        slot->pending_tx.reset();
         if (slot->endpoint) { slot->endpoint->close(); slot->endpoint.reset(); }
         if (slot->spec.psk) slot->spec.psk->clear();
         unbind_internal_handle(*slot);
@@ -227,6 +219,7 @@ namespace wireguard {
             if (!slot->endpoint->change_path(endpoint, false))
                 return std::unexpected(MultiPeerError::configuration);
         }
+        slot->next_poll = {};
         slot->spec.endpoint = endpoint;
         return {};
     }
@@ -257,6 +250,7 @@ namespace wireguard {
         } else {
             slot->last_activity = now;
         }
+        slot->next_poll = {};
         auto enq = slot->endpoint->enqueue(ip_packet, now);
         if (!enq) {
             if (enq.error().code == EndpointError::queue_full)
@@ -264,48 +258,6 @@ namespace wireguard {
             return std::unexpected(MultiPeerError::protocol);
         }
         return slot->handle;
-    }
-
-    auto MultiPeerOutbound::prepare_handshake(Slot& slot, HandshakeRequest req, Clock::time_point now,
-                                              std::chrono::system_clock::time_point wall)
-        -> std::expected<void, MultiPeerError> {
-        sync_registry(slot);
-        SecretKey eph_bytes;
-        if (!fill_random(eph_bytes.writable())) return std::unexpected(MultiPeerError::entropy);
-        auto ephemeral = crypto::X25519Private::from_bytes(eph_bytes.view());
-        if (!ephemeral) return std::unexpected(MultiPeerError::protocol);
-        std::array<std::uint8_t, 4> seed{};
-        if (!fill_random(seed)) return std::unexpected(MultiPeerError::entropy);
-        auto index = registry_.reserve(slot.internal_handle, req.ticket, load_le32(seed));
-        if (!index) return std::unexpected(MultiPeerError::full);
-
-        std::expected<EndpointDatagram, EndpointFailure> out =
-            std::unexpected(EndpointFailure{EndpointError::protocol, {}});
-        if (req.reason == HandshakeReason::response) {
-            out = slot.endpoint->respond(req, index->index, std::move(*ephemeral), now, IndexMode::exact);
-        } else {
-            auto secs = std::chrono::duration_cast<std::chrono::seconds>(wall.time_since_epoch());
-            auto nanos = std::chrono::duration_cast<std::chrono::nanoseconds>(wall.time_since_epoch() - secs);
-            auto ts = secs.count() < 0
-                ? std::expected<Timestamp, Error>(std::unexpected(Error::invalid_timestamp))
-                : make_timestamp(secs.count(), nanos.count());
-            if (!ts) {
-                (void)registry_.release(*index);
-                return std::unexpected(MultiPeerError::clock);
-            }
-            out = slot.endpoint->initiate(req, index->index, std::move(*ephemeral), *ts,
-                                          std::chrono::milliseconds(0), now, IndexMode::exact);
-        }
-        if (!out) {
-            (void)registry_.release(*index);
-            sync_registry(slot);
-            if (out.error().code == EndpointError::not_due || out.error().code == EndpointError::stale_attempt)
-                return {};
-            return std::unexpected(MultiPeerError::protocol);
-        }
-        sync_registry(slot);
-        slot.pending_tx = std::move(*out);
-        return {};
     }
 
     auto MultiPeerOutbound::receive_udp(std::span<std::uint8_t const> wire, EndpointAddress source,
@@ -342,6 +294,7 @@ namespace wireguard {
             if (was_asleep) {
                 if (auto created = create_endpoint_for(*slot); !created) return std::unexpected(created.error());
             }
+            slot->next_poll = {};
             auto res = slot->endpoint->receive_selected(std::move(*rec->selected), keys_.view(), now, routes_.view(ih));
             if (!res) {
                 if (was_asleep) { slot->endpoint->close(); slot->endpoint.reset(); }
@@ -369,6 +322,7 @@ namespace wireguard {
         auto* slot = find_by_internal(binding->peer);
         if (!slot || !slot->endpoint) return false;
         if (has_nonzero_reserved && slot->spec.reserved.provider() == Provider::standard) return false;
+        slot->next_poll = {};
         auto res = slot->endpoint->receive(canonical, source, true, now, false, routes_.view(slot->internal_handle));
         sync_registry(*slot);
         if (!res) {
@@ -387,64 +341,6 @@ namespace wireguard {
             }
         }
         return true;
-    }
-
-    auto MultiPeerOutbound::poll_tx(Clock::time_point now, std::chrono::system_clock::time_point wall,
-                                    std::size_t max_datagrams)
-        -> std::expected<std::vector<OutboundDatagram>, MultiPeerError> {
-        if (auto ok = observe(now); !ok) return std::unexpected(ok.error());
-        std::vector<OutboundDatagram> out;
-        auto const n = slots_.size();
-        if (!n) return out;
-        for (std::size_t step = 0; step < n && out.size() < max_datagrams; ++step) {
-            std::size_t idx = (next_poll_slot_ + step) % n;
-            if (!slots_[idx]) continue;
-            auto& slot = *slots_[idx];
-            if (!slot.occupied) continue;
-            if (slot.spec.on_demand && slot.state != PeerActivationState::asleep) {
-                bool idle_expired = now >= slot.last_activity &&
-                    std::chrono::duration_cast<std::chrono::seconds>(now - slot.last_activity) >= slot.spec.idle_timeout;
-                if (idle_expired && (!slot.endpoint || slot.endpoint->queued_packets() == 0)) {
-                    sleep_slot(slot);
-                    continue;
-                }
-            }
-            if (slot.state == PeerActivationState::asleep || !slot.endpoint) continue;
-
-            for (unsigned burst = 0; burst < 8 && out.size() < max_datagrams; ++burst) {
-                if (!slot.pending_tx) {
-                    auto polled = slot.endpoint->poll(now);
-                    if (!polled) return std::unexpected(MultiPeerError::protocol);
-                    if (polled->handshake) {
-                        if (auto prep = prepare_handshake(slot, *polled->handshake, now, wall); !prep)
-                            return std::unexpected(prep.error());
-                    } else if (polled->datagram) {
-                        slot.pending_tx = std::move(*polled->datagram);
-                    } else {
-                        break;
-                    }
-                }
-                if (!slot.pending_tx) break;
-                if (!slot.endpoint->output_valid(slot.pending_tx->serial)) {
-                    slot.pending_tx.reset();
-                    continue;
-                }
-                auto dgram = std::move(*slot.pending_tx);
-                slot.pending_tx.reset();
-                auto complete = slot.endpoint->complete_send(dgram.serial, true, now);
-                if (!complete) return std::unexpected(MultiPeerError::protocol);
-                if (dgram.kind == OutboundKind::data) {
-                    slot.state = PeerActivationState::active;
-                    slot.last_activity = now;
-                }
-                if (!slot.spec.reserved.apply(dgram.bytes))
-                    return std::unexpected(MultiPeerError::protocol);
-                out.push_back({slot.handle, dgram.destination, std::move(dgram.bytes), dgram.kind});
-                ++stats_.tx_datagrams;
-            }
-        }
-        next_poll_slot_ = (next_poll_slot_ + 1) % n;
-        return out;
     }
 
     auto MultiPeerOutbound::take_rx() noexcept -> std::optional<InboundPacket> {
@@ -480,7 +376,6 @@ namespace wireguard {
         for (auto& sp : slots_) {
             if (!sp || !sp->occupied) continue;
             auto& slot = *sp;
-            slot.pending_tx.reset();
             if (slot.endpoint) { slot.endpoint->close(); slot.endpoint.reset(); }
             if (slot.spec.psk) slot.spec.psk->clear();
             unbind_internal_handle(slot);

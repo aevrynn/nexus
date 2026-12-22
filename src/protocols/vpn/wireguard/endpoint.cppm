@@ -216,6 +216,7 @@ export namespace wireguard {
         // Failed sends consume their nonce and never replay an inner packet.
         [[nodiscard]] auto output_valid(std::uint64_t serial) const noexcept -> bool;
         [[nodiscard]] auto complete_send(std::uint64_t serial,bool success,Clock::time_point) -> std::expected<void,EndpointFailure>;
+        [[nodiscard]] auto next_poll(Clock::time_point now) const noexcept -> Clock::time_point;
         [[nodiscard]] auto status() const noexcept -> EndpointStatus;
         [[nodiscard]] auto queued_packets() const noexcept -> std::size_t { return queue_.size(); }
         [[nodiscard]] auto queued_bytes() const noexcept -> std::size_t { return queued_bytes_; }

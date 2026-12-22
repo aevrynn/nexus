@@ -1,5 +1,6 @@
 module relay:wireguard_detour;
 import std;
+import relay.wireguard_udp;
 import containers.ring_queue;
 import proxy.v4;
 import net.udp_socket;
@@ -16,29 +17,6 @@ import :tunnel_facade;
 import :session_interface;
 
 namespace relay::wg_detail {
-    namespace io = ::corosio;
-
-    inline auto to_io_endpoint(net::UdpEndpoint const& ep) noexcept -> io::endpoint {
-        if (ep.family == 6) return io::endpoint(io::ipv6_address(ep.address), ep.port);
-        io::ipv4_address::bytes_type b{};
-        std::copy_n(ep.address.begin(), 4, b.begin());
-        return io::endpoint(io::ipv4_address(b), ep.port);
-    }
-
-    inline auto to_udp_endpoint(io::endpoint const& ep) noexcept -> net::UdpEndpoint {
-        net::UdpEndpoint out{};
-        out.port = ep.port();
-        if (ep.is_v6()) {
-            out.family = 6;
-            out.address = ep.address().to_v6().to_bytes();
-        } else {
-            out.family = 4;
-            auto b = ep.address().to_v4().to_bytes();
-            std::ranges::copy(b, out.address.begin());
-        }
-        return out;
-    }
-
     inline auto proxy_to_io_endpoint(net::ProxyAddress const& addr) noexcept -> std::optional<io::endpoint> {
         if (!addr.port) return std::nullopt;
         if (addr.family == net::ProxyAddressFamily::ipv4 && addr.length == 4) {
