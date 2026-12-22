@@ -148,6 +148,7 @@ export namespace net {
             auto slab=datagram_detail::recv_batch_slab(platform::kUdpGroBufferSize);
             if (!slab) { fail({DatagramError::allocation}); return false; }
             constexpr std::size_t kMaxGroPackets=512,kMaxGroSyscalls=32;
+            std::array<platform::UdpGroSegment,64> segs{};
             std::size_t delivered=0,syscalls=0;
             while (!stopped_ && delivered<kMaxGroPackets && syscalls<kMaxGroSyscalls) {
                 ++syscalls;
@@ -164,9 +165,9 @@ export namespace net {
                 auto peer=datagram_detail::decode_udp_peer(&rx->peer,rx->peer_len>0 ? static_cast<std::size_t>(rx->peer_len) : 0u);
                 if (!peer) continue;
                 auto const now=DatagramClock::now(); if (stopped_ || expired(now)) return false;
-                std::array<platform::UdpGroSegment,64> segs{}; std::size_t offset=0;
+                std::size_t offset=0;
                 std::span<std::uint8_t> const payload(rx->data,rx->received);
-                while (!stopped_) {
+                do {
                     auto const n=platform::split_udp_gro(payload,rx->segment_size,offset,segs);
                     if (n==0) break;
                     for (std::size_t i=0;i<n && !stopped_;++i) {
@@ -177,7 +178,7 @@ export namespace net {
                         if (!invoke([&] { return protocol_.receive(*peer,std::span(segs[i].data,segs[i].size),now); })) return false;
                         ++delivered;
                     }
-                }
+                } while (!stopped_ && offset<payload.size());
             }
             if (stopped_) return false;
             if (delivered>0) notify();
