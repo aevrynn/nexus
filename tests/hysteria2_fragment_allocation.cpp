@@ -60,8 +60,7 @@ auto main() -> int {
         allowance=0;
         failed=assembly.feed(owner->handle,{1,1,1,2,"x:1",b},now);
         allowance=-1;
-        if (failed!=h::ReassemblyStatus::allocation_failed || assembly.pending_packets()!=1 || assembly.buffered_bytes()!=2 || live!=before+1) return 4;
-        if (assembly.feed(owner->handle,{1,1,1,2,"x:1",b},now)!=h::ReassemblyStatus::accepted || live!=before) return 5;
+        if (failed!=h::ReassemblyStatus::accepted || assembly.pending_packets() || assembly.buffered_bytes() || live!=before) return 4;
         auto packet=assembly.packet(now);
         if (!packet || !std::ranges::equal(packet->payload,std::array<std::uint8_t,4>{1,2,3,4}) || !assembly.consume()) return 6;
         if (assembly.feed(owner->handle,{1,2,0,2,"x:1",a},now)!=h::ReassemblyStatus::incomplete) return 7;
@@ -170,17 +169,20 @@ auto main() -> int {
            budget.used() || !assembly.consume())return 48;
     }
     {
-        h::UdpMemoryBudget budget(16);h::UdpSessions<1> sessions;
+        h::UdpMemoryBudget budget(6);h::UdpSessions<1> sessions;
         auto now=h::UdpClock::time_point{}+1s;auto owner=sessions.acquire(1,now);if(!owner)return 49;
         h::UdpReassembler<h::UdpSessions<1>,1,2> assembly(sessions,1024,1024,5s,&budget);
         std::array<std::uint8_t,2> a{1,2},b{3,4};
         if(assembly.feed(owner->handle,{1,1,0,1,"x:1",a},now)!=h::ReassemblyStatus::accepted ||
            assembly.feed(owner->handle,{1,2,0,2,"x:1",a},now)!=h::ReassemblyStatus::incomplete)return 50;
-        allowance=1;
+        allowance=0;
         auto result=assembly.feed(owner->handle,{1,2,1,2,"x:1",b},now);allowance=-1;
         if(result!=h::ReassemblyStatus::allocation_failed || budget.used()!=2 || assembly.buffered_bytes()!=2 || live!=before+1)return 51;
-        if(assembly.feed(owner->handle,{1,2,1,2,"x:1",b},now)!=h::ReassemblyStatus::accepted ||
-           budget.used()!=4 || !assembly.consume() || !assembly.consume() || budget.used())return 52;
+        allowance=1; // Only the extra ready buffer needs storage.
+        result=assembly.feed(owner->handle,{1,2,1,2,"x:1",b},now);
+        allowance=-1;
+        if(result!=h::ReassemblyStatus::accepted || budget.used()!=4 ||
+           !assembly.consume() || !assembly.consume() || budget.used())return 52;
     }
     if(live!=before)return 53;
     std::println("Hy2 fragment and lazy ready-buffer allocation failures preserve queued packets, prior fragments and all owned storage");

@@ -184,18 +184,34 @@ export namespace hysteria2 {
             if (input.payload.size()>max_bytes_-buffered_) return ReassemblyStatus::full;
             if (!selected) selected=available;
             if (!selected) return ReassemblyStatus::full;
+            // The completing fragment is borrowed until feed returns. Prepare
+            // the output first so a failed growth leaves all prior parts intact.
+            if (selected->active && selected->received+1==selected->count) {
+                auto size=selected->bytes+input.payload.size();
+                auto capacity=ensure_ready(size);
+                if (capacity!=ReassemblyStatus::accepted) return capacity;
+                auto* output=ready_bytes(ready_slots_.tail());
+                for (std::size_t i=0;i<selected->count;++i) {
+                    auto part=i==input.fragment ? input.payload :
+                        std::span<std::uint8_t const>(selected->fragments[i].get(),selected->lengths[i]);
+                    if (!part.empty()) output=std::ranges::copy(part,output).out;
+                }
+                auto& ready=next_ready();
+                std::copy_n(selected->address.begin(),selected->address_size,ready.address.begin());
+                ready.address_size=selected->address_size;
+                ready.owner=selected->owner;
+                ready.session=selected->session;
+                ready.size=size;
+                ready_slots_.commit();
+                clear(*selected);
+                return ReassemblyStatus::accepted;
+            }
             std::unique_ptr<std::uint8_t[]> bytes;
             if (!input.payload.empty()) {
                 if (budget_ && !budget_->acquire(input.payload.size())) return ReassemblyStatus::full;
                 try { bytes=std::make_unique_for_overwrite<std::uint8_t[]>(input.payload.size()); }
                 catch (std::bad_alloc const&) {if (budget_) budget_->release(input.payload.size());return ReassemblyStatus::allocation_failed; }
                 std::ranges::copy(input.payload,bytes.get());
-            }
-            if (selected->active && selected->received+1==selected->count) {
-                auto capacity=ensure_ready(selected->bytes+input.payload.size());
-                if (capacity!=ReassemblyStatus::accepted) {
-                    bytes.reset();if (budget_) budget_->release(input.payload.size());return capacity;
-                }
             }
             if (!selected->active) {
                 selected->active=true; selected->owner=owner; selected->session=input.session; selected->id=input.packet;
@@ -206,16 +222,7 @@ export namespace hysteria2 {
             selected->lengths[input.fragment]=static_cast<std::uint16_t>(input.payload.size());
             selected->present[input.fragment]=true;
             ++selected->received; selected->bytes+=input.payload.size(); buffered_+=input.payload.size();
-            if (selected->received!=selected->count) return ReassemblyStatus::incomplete;
-            auto& ready=next_ready();std::size_t offset=0;
-            for (std::size_t i=0;i<selected->count;++i) {
-                auto length=selected->lengths[i];
-                if (length) std::copy_n(selected->fragments[i].get(),length,ready_bytes(ready_slots_.tail())+offset);
-                offset+=length;
-            }
-            std::copy_n(selected->address.begin(),selected->address_size,ready.address.begin());ready.address_size=selected->address_size;
-            ready.owner=selected->owner;ready.session=selected->session;ready.size=offset;ready_slots_.commit();
-            clear(*selected); return ReassemblyStatus::accepted;
+            return ReassemblyStatus::incomplete;
         }
         auto packet(UdpClock::time_point now) const noexcept -> std::optional<ReassembledPacket> {
             if (ready_slots_.empty() || (observed_ && now<*observed_)) return {};

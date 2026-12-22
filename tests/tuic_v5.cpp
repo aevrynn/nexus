@@ -93,5 +93,13 @@ int main() {
     defrag.clear_association(7);
     if (defrag.active_entries() != 0) return 20;
 
+    // Complete in the middle, including an empty retained fragment.
+    std::array<std::uint8_t, 2> tail{3, 4}, middle{1, 2};
+    if (!defrag.feed({{7, 43, 3, 2, 2, {}}, tail}) ||
+        !defrag.feed({{7, 43, 3, 0, 0, dom}, {}})) return 21;
+    auto done = defrag.feed({{7, 43, 3, 1, 2, {}}, middle});
+    if (!done || !*done || (*done)->destination != dom || defrag.active_entries() ||
+        (*done)->payload != std::vector<std::uint8_t>{1, 2, 3, 4}) return 22;
+
     std::println("TUIC v5 TLS exporter token, commands, address encoding and UDP defragmentation passed");
 }

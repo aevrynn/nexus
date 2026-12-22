@@ -380,14 +380,16 @@ namespace tuic {
             }
         }
         if (!target) {
+            // Allocate before evicting an older packet or publishing a new slot.
+            Entry fresh;
+            fresh.assoc_id = h.assoc_id;
+            fresh.packet_id = h.packet_id;
+            fresh.created_ns = now_ns;
+            fresh.frag_total = h.frag_total;
+            fresh.destination = h.destination;
+            fresh.fragments.resize(h.frag_total);
             target = empty ? empty : oldest;
-            target->emplace();
-            (*target)->assoc_id = h.assoc_id;
-            (*target)->packet_id = h.packet_id;
-            (*target)->created_ns = now_ns;
-            (*target)->frag_total = h.frag_total;
-            (*target)->destination = h.destination;
-            (*target)->fragments.resize(h.frag_total);
+            target->emplace(std::move(fresh));
         } else {
             if ((*target)->frag_total != h.frag_total) { target->reset(); return std::unexpected(WireError::conflict); }
             if (h.destination.type != AddressType::none) {
@@ -401,18 +403,24 @@ namespace tuic {
             target->reset();
             return std::unexpected(WireError::too_large);
         }
-        entry.stamp = ++clock_;
-        entry.received_mask |= std::uint64_t{1} << h.frag_id;
-        entry.fragments[h.frag_id].assign(packet.payload.begin(), packet.payload.end());
-        entry.total_bytes += packet.payload.size();
-        ++entry.received_count;
-        if (entry.received_count < entry.frag_total) return std::optional<Completed>{};
+        if (entry.received_count + 1 < entry.frag_total) {
+            entry.fragments[h.frag_id].assign(packet.payload.begin(), packet.payload.end());
+            entry.stamp = ++clock_;
+            entry.received_mask |= std::uint64_t{1} << h.frag_id;
+            entry.total_bytes += packet.payload.size();
+            ++entry.received_count;
+            return std::optional<Completed>{};
+        }
+        // The last arrival can be at any position in the original packet.
         Completed completed;
         completed.assoc_id = entry.assoc_id;
         completed.packet_id = entry.packet_id;
+        completed.payload.reserve(entry.total_bytes + packet.payload.size());
+        for (std::size_t i = 0; i < entry.fragments.size(); ++i) {
+            auto part = i == h.frag_id ? packet.payload : std::span<std::uint8_t const>(entry.fragments[i]);
+            if (!part.empty()) completed.payload.insert(completed.payload.end(), part.begin(), part.end());
+        }
         completed.destination = std::move(entry.destination);
-        completed.payload.reserve(entry.total_bytes);
-        for (auto const& part : entry.fragments) completed.payload.insert(completed.payload.end(), part.begin(), part.end());
         target->reset();
         return std::optional<Completed>{std::move(completed)};
     }
