@@ -292,26 +292,42 @@ namespace {
                            "NETLINK_SOCK_DIAG need_process=false returns uid without proc scan");
 
         cli::tun_enabled::TunUdpOwnerCache ucache;
-        rules::Matcher m_uid;
         auto r_uid = rules::RouteProgram::compile_policy(std::array{rules::ProgramRule{{.version = 2, .rules = {{.type = "source-uid", .value = std::to_string(::getuid())}}}, {rules::ProgramActionKind::route, 0}}},
             0, 1, rules::SourceMetadata::provided);
         require(r_uid.has_value(), "compile source-uid rule");
         struct DummyOrd { rules::RouteProgram const& program; };
         DummyOrd const* no_ord = nullptr;
-        auto c_res = cli::tun_enabled::lookup_tun_owner_cached(ucache, 1000, lo, ntohs(csa.sin_port), lo, ntohs(sa.sin_port), *r_uid, no_ord);
-        require(ucache.size() == 1, "TunUdpOwnerCache inserted entry");
-        (void)cli::tun_enabled::lookup_tun_owner_cached(ucache, 2000, lo, ntohs(csa.sin_port), lo, ntohs(sa.sin_port), *r_uid, no_ord);
-        require(ucache.size() == 1, "TunUdpOwnerCache hot hit keeps size");
-        (void)cli::tun_enabled::lookup_tun_owner_cached(ucache, 7000, lo, ntohs(csa.sin_port), lo, ntohs(sa.sin_port), *r_uid, no_ord);
-        require(ucache.size() == 1, "TunUdpOwnerCache TTL overwrite updates slot in place");
+        // UDP lookups only cache successful matches. Keep distinct source ports
+        // alive throughout the capacity test, even on a busy host.
+        std::array<FdGuard, 6> sources{};
+        std::array<std::uint16_t, 6> ports{};
+        for (std::size_t i = 0; i < sources.size(); ++i) {
+            auto& fd = sources[i].fd;
+            fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+            require(fd >= 0 && ::connect(fd, reinterpret_cast<sockaddr const*>(&sa), salen) == 0, "connect udp");
+            require(::getsockname(fd, reinterpret_cast<sockaddr*>(&csa), &csalen) == 0, "getsockname udp");
+            ports[i] = ntohs(csa.sin_port);
+        }
+        auto lookup = [&](auto& cache, std::uint64_t now, std::uint16_t port) {
+            return cli::tun_enabled::lookup_tun_owner_cached(cache, now, lo, port, lo, ntohs(sa.sin_port), *r_uid, no_ord);
+        };
+        auto first = lookup(ucache, 1000, ports.front());
+        require(first && first->uid == ::getuid() && ucache.size() == 1, "TunUdpOwnerCache inserted entry");
+        require(lookup(ucache, 7000, ports.front()).has_value() && ucache.size() == 1,
+                "TunUdpOwnerCache TTL overwrite updates slot in place");
         cli::tun_enabled::TunUdpOwnerCache bounded_cache(4);
-        for (std::uint16_t p = 1; p <= 6; ++p)
-            (void)cli::tun_enabled::lookup_tun_owner_cached(bounded_cache, 1000, lo, p, lo, ntohs(sa.sin_port), *r_uid, no_ord);
+        for (auto port : ports)
+            require(lookup(bounded_cache, 1000, port).has_value(), "TunUdpOwnerCache found UDP owner");
         require(bounded_cache.size() == 4, "TunUdpOwnerCache ClockTable enforces capacity bound");
         cli::tun_enabled::TunUdpOwnerCache zero_cache(0);
-        (void)cli::tun_enabled::lookup_tun_owner_cached(zero_cache, 1000, lo, 1, lo, ntohs(sa.sin_port), *r_uid, no_ord);
-        require(zero_cache.size() == 0, "TunUdpOwnerCache zero capacity bypasses upsert safely");
-        (void)c_res;
+        require(lookup(zero_cache, 1000, ports.front()).has_value() && zero_cache.size() == 0,
+                "TunUdpOwnerCache zero capacity bypasses upsert safely");
+        ::close(std::exchange(sources.front().fd, -1));
+        require(lookup(ucache, 8000, ports.front()).has_value() && ucache.size() == 1,
+                "TunUdpOwnerCache hot hit survives socket close");
+        require(!lookup(ucache, 12000, ports.front()), "TunUdpOwnerCache expires at TTL");
+        cli::tun_enabled::TunUdpOwnerCache empty;
+        require(!lookup(empty, 12000, ports.front()) && empty.size() == 0, "TunUdpOwnerCache skips misses");
     }
     auto list_open_pipes() -> std::set<std::string> {
         std::set<std::string> out;
@@ -373,15 +389,27 @@ namespace {
 
         auto srv = relay::Server::create();
         require(srv.has_value(), "splice test server create");
+        require((*srv)->enable_traffic_stats(), "track fixed TCP sessions");
         require((*srv)->set_tcp_splice_pipes(64), "enable splice pipe pool");
         require((*srv)->set_fixed_tcp_target("127.0.0.1", origin_port), "set fixed tcp target");
         auto bound = (*srv)->start(0, relay::Inbound::fixed_tcp, 1);
         require(bound.has_value(), "start splice fixed_tcp server");
 
         std::atomic<bool> stop_poll{false};
+        std::atomic<bool> awaiting_idle{false};
         std::thread poll_thr([&] {
-            while (!stop_poll.load()) (*srv)->poll(std::chrono::milliseconds(5));
+            while (!stop_poll.load()) {
+                (*srv)->poll(std::chrono::milliseconds(5));
+                if (awaiting_idle.load() && (*srv)->traffic_totals().active_sessions == 0) {
+                    awaiting_idle.store(false);
+                    awaiting_idle.notify_one();
+                }
+            }
         });
+        auto await_idle = [&] {
+            awaiting_idle.store(true);
+            awaiting_idle.wait(true);
+        };
 
         auto connect_proxy = [&]() -> int {
             int fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -408,16 +436,15 @@ namespace {
                 require(r > 0, "clean echo recv");
                 got.append(buf.data(), static_cast<std::size_t>(r));
             }
+            await_idle();
             require(got == sent, "clean splice echo exact payload (zero cross-conn bleed)");
         };
 
         // 1 & 2: Two clean half-closed relays -> pipe reused cleanly without leak.
         run_clean_echo('A', 64 * 1024);
-        std::this_thread::sleep_for(std::chrono::milliseconds(25));
         auto pipes_after_1 = list_open_pipes();
         require(pipes_after_1.size() > baseline_pipes.size(), "clean splice returned pipe(s) to pool");
         run_clean_echo('B', 64 * 1024);
-        std::this_thread::sleep_for(std::chrono::milliseconds(25));
         auto pipes_after_2 = list_open_pipes();
         require(pipes_after_2.size() <= pipes_after_1.size(), "clean splice reused pooled pipes without growth");
 
@@ -426,9 +453,10 @@ namespace {
             FdGuard dirty{connect_proxy()};
             linger lg{1, 0};
             (void)::setsockopt(dirty.fd, SOL_SOCKET, SO_LINGER, &lg, sizeof(lg));
-            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            char first{};
+            require(::recv(dirty.fd, &first, 1, MSG_PEEK) == 1 && first == 'X', "dirty relay has unread data");
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        await_idle();
 
         // 4: Subsequent clean relay MUST see zero 'X' bytes from aborted pipe.
         run_clean_echo('C', 32 * 1024);

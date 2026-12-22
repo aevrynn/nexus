@@ -91,7 +91,13 @@ struct Destination {
             std::memcpy(request + 8, &addr.sin_port, 2);
             client.transfer(request, true);
             client.transfer(reply, false);
-            if (reply[0] != 5 || reply[1] || reply[2] || reply[3] != 1) fail("SOCKS CONNECT rejected");
+            if (reply[0] != 5 || reply[1] || reply[2] || reply[3] != 1) {
+                std::fprintf(stderr, "SOCKS CONNECT failed, destination 127.0.0.1:%u, "
+                                    "version=%u status=%u reserved=%u address_type=%u\n",
+                             unsigned(ntohs(addr.sin_port)), unsigned(reply[0]), unsigned(reply[1]),
+                             unsigned(reply[2]), unsigned(reply[3]));
+                std::_Exit(1);
+            }
         }
         unsigned char marker[]{0x5a};
         client.transfer(marker, true);
