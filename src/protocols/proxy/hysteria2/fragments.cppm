@@ -47,13 +47,13 @@ export namespace hysteria2 {
     template<class Sessions,std::size_t PacketCapacity=64,std::size_t ReadyCapacity=1>
     class UdpReassembler {
         static_assert(PacketCapacity>0 && PacketCapacity<=256 && ReadyCapacity>0 && ReadyCapacity<=64);
-        struct Fragment {
-            std::unique_ptr<std::uint8_t[]> bytes;
-            std::size_t size=0;
-            bool present=false;
-        };
+        static_assert(max_udp_payload<=std::numeric_limits<std::uint16_t>::max());
         struct Packet {
-            std::array<Fragment,255> fragments;
+            // An empty fragment is still present. Store lengths separately
+            // to avoid padding every fragment to pointer alignment.
+            std::array<std::unique_ptr<std::uint8_t[]>,255> fragments;
+            std::array<std::uint16_t,255> lengths;
+            std::bitset<255> present;
             std::array<char,max_address_bytes> address{};
             UdpSessionHandle owner;
             UdpClock::time_point started{};
@@ -102,18 +102,22 @@ export namespace hysteria2 {
             if (!ready_slots_.empty()) ready_slots_.consume();
             if (ready_slots_.empty()) release_extra();
         }
+        auto release_fragments(Packet& packet) noexcept -> void {
+            buffered_-=packet.bytes;
+            for (std::size_t i=0;i<packet.count;++i) packet.fragments[i].reset();
+            packet.present.reset();
+            if (budget_ && packet.bytes) budget_->release(packet.bytes);
+            packet.bytes=packet.received=packet.count=0;
+        }
         auto clear(Packet& packet) noexcept -> void {
             if (!packet.active) return;
-            buffered_-=packet.bytes; --active_;
-            for (std::size_t i=0;i<packet.count;++i) { auto& fragment=packet.fragments[i]; fragment.bytes.reset(); fragment.size=0; fragment.present=false; }
-            if (budget_) budget_->release(packet.bytes);
-            packet.active=packet.discarded=false; packet.bytes=packet.received=packet.address_size=0; packet.count=0;
+            release_fragments(packet);
+            --active_;
+            packet.active=packet.discarded=false;
         }
         auto discard(Packet& packet) noexcept -> void {
-            buffered_-=packet.bytes;
-            for (std::size_t i=0;i<packet.count;++i) { auto& fragment=packet.fragments[i]; fragment.bytes.reset(); fragment.size=0; fragment.present=false; }
-            if (budget_) budget_->release(packet.bytes);
-            packet.bytes=packet.received=0; packet.discarded=true;
+            release_fragments(packet);
+            packet.discarded=true;
         }
         auto same_address(Packet const& packet,std::string_view address) const noexcept -> bool {
             return address==std::string_view(packet.address.data(),packet.address_size);
@@ -155,25 +159,31 @@ export namespace hysteria2 {
                 return ReassemblyStatus::accepted;
             }
             Packet* selected=nullptr;
-            for (auto& packet:packets_) if (packet.active && packet.owner==owner && packet.id==input.packet) { selected=&packet; break; }
+            Packet* available=nullptr;
+            for (auto& packet:packets_) {
+                if (!packet.active) {
+                    if (!available) available=&packet;
+                } else if (packet.owner==owner && packet.id==input.packet) {
+                    selected=&packet;
+                    break;
+                }
+            }
             if (selected && selected->discarded) return ReassemblyStatus::expired;
             if (selected && (selected->session!=input.session || selected->count!=input.count || !same_address(*selected,input.address))) {
                 discard(*selected); return ReassemblyStatus::malformed;
             }
-            if (selected && selected->fragments[input.fragment].present) {
+            if (selected && selected->present[input.fragment]) {
                 auto const& previous=selected->fragments[input.fragment];
-                if (previous.size!=input.payload.size() || !std::equal(input.payload.begin(),input.payload.end(),previous.bytes.get())) {
+                if (selected->lengths[input.fragment]!=input.payload.size() ||
+                    (!input.payload.empty() && !std::equal(input.payload.begin(),input.payload.end(),previous.get()))) {
                     discard(*selected); return ReassemblyStatus::malformed;
                 }
                 return ReassemblyStatus::duplicate;
             }
             if (selected && input.payload.size()>max_packet_-selected->bytes) { discard(*selected); return ReassemblyStatus::too_large; }
             if (input.payload.size()>max_bytes_-buffered_) return ReassemblyStatus::full;
-            if (!selected) {
-                auto free=std::ranges::find_if(packets_,[](auto const& packet) { return !packet.active; });
-                if (free==packets_.end()) return ReassemblyStatus::full;
-                selected=&*free;
-            }
+            if (!selected) selected=available;
+            if (!selected) return ReassemblyStatus::full;
             std::unique_ptr<std::uint8_t[]> bytes;
             if (!input.payload.empty()) {
                 if (budget_ && !budget_->acquire(input.payload.size())) return ReassemblyStatus::full;
@@ -192,15 +202,16 @@ export namespace hysteria2 {
                 selected->count=input.count; selected->started=now; selected->address_size=input.address.size();
                 std::ranges::copy(input.address,selected->address.begin()); ++active_;
             }
-            auto& fragment=selected->fragments[input.fragment];
-            fragment.bytes=std::move(bytes); fragment.size=input.payload.size(); fragment.present=true;
+            selected->fragments[input.fragment]=std::move(bytes);
+            selected->lengths[input.fragment]=static_cast<std::uint16_t>(input.payload.size());
+            selected->present[input.fragment]=true;
             ++selected->received; selected->bytes+=input.payload.size(); buffered_+=input.payload.size();
             if (selected->received!=selected->count) return ReassemblyStatus::incomplete;
             auto& ready=next_ready();std::size_t offset=0;
             for (std::size_t i=0;i<selected->count;++i) {
-                auto const& part=selected->fragments[i];
-                if (part.size) std::copy_n(part.bytes.get(),part.size,ready_bytes(ready_slots_.tail())+offset);
-                offset+=part.size;
+                auto length=selected->lengths[i];
+                if (length) std::copy_n(selected->fragments[i].get(),length,ready_bytes(ready_slots_.tail())+offset);
+                offset+=length;
             }
             std::copy_n(selected->address.begin(),selected->address_size,ready.address.begin());ready.address_size=selected->address_size;
             ready.owner=selected->owner;ready.session=selected->session;ready.size=offset;ready_slots_.commit();

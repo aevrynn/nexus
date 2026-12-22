@@ -33,6 +33,19 @@ auto main() -> int {
     using namespace std::chrono_literals;
     auto before=live;
     {
+        h::UdpSessions<0> sessions;
+        auto now=h::UdpClock::time_point{}+1s;
+        auto first=sessions.acquire(1,now);
+        if (!first) return 60;
+        allowance=0;
+        auto released=sessions.release(first->handle);
+        auto second=sessions.acquire(2,now);
+        allowance=-1;
+        if (!released || !second || first->handle.slot!=second->handle.slot ||
+            sessions.valid(first->handle) || sessions.find(2,now)!=second->handle) return 61;
+    }
+    if (live!=before) return 62;
+    {
         h::UdpSessions<1> sessions;
         auto now=h::UdpClock::time_point{}+1s;
         auto owner=sessions.acquire(1,now); if (!owner) return 1;

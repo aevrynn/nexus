@@ -173,7 +173,50 @@ auto shared_budget() -> bool {
     if(!bounded || budget.used()!=0 || !budget.acquire(12))return false;
     budget.release(12);return budget.used()==0;
 }
+template<std::size_t Capacity>
+auto session_churn() -> bool {
+    h::UdpSessions<Capacity> sessions(10ms);
+    auto now=h::UdpClock::time_point{}+1s;
+    std::array<h::UdpSessionHandle,64> handles{};
+    for (std::uint32_t round=0;round<32;++round) {
+        for (std::uint32_t i=0;i<64;++i) {
+            auto id=0xffffffffu-i*64;
+            auto admitted=sessions.acquire(id,now);
+            if (!admitted || !admitted->created || sessions.valid(handles[i])) return false;
+            handles[i]=admitted->handle;
+        }
+        if constexpr (Capacity) if (sessions.acquire(0,now)) return false;
+        for (std::uint32_t i=0;i<64;i+=2)
+            if (!sessions.release(handles[i]) || sessions.find(0xffffffffu-i*64,now)) return false;
+        for (std::uint32_t i=1;i<64;i+=2)
+            if (sessions.find(0xffffffffu-i*64,now)!=handles[i]) return false;
+        now+=10ms;
+        if (sessions.expire(now,[](auto,auto){})!=32 || sessions.size()) return false;
+    }
+    return true;
+}
+auto fragment_limits() -> bool {
+    h::UdpSessions<1> sessions;
+    auto now=h::UdpClock::time_point{}+1s;
+    auto owner=sessions.acquire(0,now);
+    if (!owner) return false;
+    h::UdpReassembler<h::UdpSessions<1>,1> assembly(sessions);
+    std::vector<std::uint8_t> bytes(h::max_udp_payload,42);
+    for (int round=0;round<2;++round) {
+        for (int i=254;i>0;--i) {
+            h::UdpPacket empty{0,1,static_cast<std::uint8_t>(i),255,"x:1",{}};
+            if (assembly.feed(owner->handle,empty,now)!=h::ReassemblyStatus::incomplete ||
+                assembly.feed(owner->handle,empty,now)!=h::ReassemblyStatus::duplicate) return false;
+        }
+        if (assembly.feed(owner->handle,{0,1,0,255,"x:1",bytes},now)!=h::ReassemblyStatus::accepted) return false;
+        auto ready=assembly.packet(now);
+        if (!ready || !std::ranges::equal(ready->payload,bytes) || !assembly.consume()) return false;
+    }
+    return true;
+}
 auto main() -> int {
+    if (!session_churn<64>() || !session_churn<0>()) return 7;
+    if (!fragment_limits()) return 8;
     if (!wire_vectors()) return 1;
     if (!session_generations()) return 2;
     if (!shuffled_fragments()) return 3;
