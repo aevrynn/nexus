@@ -41,11 +41,6 @@ export namespace tuic::detail {
         }
 
     public:
-        UdpInbox() {
-            slots_.reserve(max_packets);
-            queues_.reserve(max_packets);
-        }
-
         auto open(std::uint16_t id) -> void { queues_.emplace(id); }
         auto contains(std::uint16_t id) const noexcept -> bool { return queues_.contains(id); }
 
@@ -58,6 +53,8 @@ export namespace tuic::detail {
             if (queues_.size() > 1 && queue.count >= max_per_assoc) return false;
             Index index = free_;
             if (index == none) {
+                // Preserve pointers returned by peek across subsequent pushes.
+                if (slots_.empty()) slots_.reserve(max_packets);
                 index = static_cast<Index>(slots_.size());
                 slots_.emplace_back();
             } else free_ = slots_[index].next;

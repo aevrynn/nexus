@@ -56,6 +56,12 @@ export namespace containers {
         }
         [[nodiscard]] auto front(this RingQueue const& self) noexcept -> std::size_t {return self.head_;}
         auto commit(this RingQueue& self) noexcept -> void {++self.size_;}
+        // The caller must have space and supply the new front without throwing.
+        auto prepend(this RingQueue& self) noexcept -> std::size_t {
+            self.head_=self.head_ ? self.head_-1 : Capacity-1;
+            ++self.size_;
+            return self.head_;
+        }
         auto consume(this RingQueue& self) noexcept -> void {
             --self.size_;
             self.head_=self.size_ ? (self.head_+1)%Capacity : 0;

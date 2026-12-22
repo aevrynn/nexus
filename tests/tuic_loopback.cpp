@@ -3,6 +3,7 @@ import crypto;
 import tuic.wire;
 import tuic.stream_output;
 import tuic.application;
+import tuic.early_data;
 import tuic.client;
 import tuic.udp_inbox;
 import tuic.server;
@@ -17,6 +18,26 @@ namespace io = ::corosio;
 using Clock = std::chrono::steady_clock;
 
 namespace {
+    auto test_datagram_ring() -> bool {
+        tuic::detail::PacketQueue<3> queue;
+        std::array<std::uint8_t,1> data{1};
+        for (unsigned i=0;i<16;++i) {
+            queue.emplace_back(data.begin(),data.end());
+            queue.emplace_back(data.begin(),data.end());
+            queue.pop_front();
+            queue.push_front({2});
+            queue.emplace_back(data.begin(),data.end());
+            if (queue.size()!=3 || queue.front()[0]!=2) return false;
+            queue.pop_front();
+            if (queue.front()[0]!=1) return false;
+            queue.pop_front();
+            queue.pop_front();
+        }
+        queue.push_front({3});
+        queue.clear();
+        queue.push_front({4});
+        return queue.size()==1 && queue.front()[0]==4;
+    }
     auto test_udp_inbox() -> bool {
         tuic::detail::UdpInbox inbox;
         auto packet = [](std::uint16_t id, std::uint16_t tag, std::size_t length = 1) {
@@ -208,6 +229,7 @@ namespace {
 }
 
 auto main() -> int {
+    if (!test_datagram_ring()) return 91;
     if (!test_udp_inbox()) return 90;
     if (int rc = test_tuic_lazy_buffers(); rc != 0) return rc;
     auto tmp = make_temp_files();

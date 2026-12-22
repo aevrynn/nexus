@@ -3,48 +3,40 @@ export module tuic.early_data;
 import std;
 import ngtcp2;
 import containers.inplace_vector;
+import containers.ring_queue;
 
 export namespace tuic::detail {
     template<std::size_t Capacity>
     class PacketQueue {
-        static_assert(Capacity > 0);
-        std::vector<std::vector<std::uint8_t>> slots_;
-        std::size_t head_ = 0, size_ = 0;
+        using Packet = std::vector<std::uint8_t>;
+        std::unique_ptr<Packet[]> slots_;
+        containers::RingQueue<Capacity> ring_;
 
         auto prepare() -> void {
-            if (slots_.empty()) slots_.resize(Capacity);
+            if (ring_.full()) throw std::length_error("TUIC packet queue full");
+            if (!slots_) slots_ = std::make_unique<Packet[]>(Capacity);
         }
     public:
-        auto empty() const noexcept -> bool { return size_ == 0; }
-        auto size() const noexcept -> std::size_t { return size_; }
+        auto empty() const noexcept -> bool { return ring_.empty(); }
+        auto size() const noexcept -> std::size_t { return ring_.size(); }
         auto clear() noexcept -> void {
-            if (!slots_.empty()) for (auto& slot : slots_) slot.clear();
-            head_ = size_ = 0;
+            slots_.reset();
+            ring_.reset();
         }
-        auto front() noexcept -> std::vector<std::uint8_t>& { return slots_[head_]; }
-        auto front() const noexcept -> std::vector<std::uint8_t> const& { return slots_[head_]; }
+        auto front() noexcept -> Packet& { return slots_[ring_.front()]; }
         auto pop_front() noexcept -> void {
-            slots_[head_].clear();
-            head_ = (head_ + 1) % Capacity;
-            --size_;
+            front().clear();
+            ring_.consume();
         }
-        auto push_front(std::vector<std::uint8_t> packet) -> void {
+        auto push_front(Packet packet) -> void {
             prepare();
-            if (size_ == Capacity) throw std::bad_alloc();
-            head_ = (head_ + Capacity - 1) % Capacity;
-            slots_[head_] = std::move(packet);
-            ++size_;
-        }
-        auto push_back(std::vector<std::uint8_t> packet) -> void {
-            prepare();
-            if (size_ == Capacity) throw std::bad_alloc();
-            auto const index = (head_ + size_) % Capacity;
-            slots_[index] = std::move(packet);
-            ++size_;
+            slots_[ring_.prepend()] = std::move(packet);
         }
         template<class It>
         auto emplace_back(It first, It last) -> void {
-            push_back(std::vector<std::uint8_t>(first, last));
+            prepare();
+            slots_[ring_.tail()].assign(first, last);
+            ring_.commit();
         }
     };
 
@@ -61,7 +53,7 @@ export namespace tuic::detail {
         // Replay storage has a protocol-defined cap and only uses stack-like
         // push/pop operations. Keep the vector objects inline with the state.
         containers::inplace_vector<std::vector<std::uint8_t>, max_replay_datagrams> client_sent_datagrams;
-        std::deque<std::vector<std::uint8_t>> server_early_uni_packets;
+        PacketQueue<max_early_uni_packets> server_early_uni_packets;
 
         [[nodiscard]] auto client_can_send() const noexcept -> bool {
             return phase == EarlyPhase::available;
