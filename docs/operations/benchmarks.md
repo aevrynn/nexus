@@ -2,6 +2,29 @@
 
 > **记录纪律**：本文档仅记录 **Nexus 独立内核自身** 在当前主线基线下的实机性能、延迟、线程/FD 与内存数据，用于纵向回归跟踪与架构验证，**不记录任何第三方内核的横向对比数据**（更早发布前中间版本快照均保留于 Git 历史）。基准方法与验收纪律见[验证体系与验收准则](../planning/validation.md#4-性能验证准则与压测方法)，并发与数据面设计见[并发与多线程架构](../architecture/concurrency.md)与[性能与资源设计](../architecture/performance.md)。
 
+## 2026-12-22 双后端回环基线
+
+使用 `bc15b862` 的内核源码和 `a9e23203` 的基准脚本。测试机为 i9-13900H，Linux 7.3.9-1-cachyos，回环 MTU 65536，内核与 Python 测试进程共享 CPU 0–11。使用 mcpp 2026.12.22.1、Clang 23.1.6、glibc 和 `profile-linux,tailscale-outbound` 的 release 配置编译，开启 LTO，未使用 PGO。二进制大小为 19,895,640 字节，SHA-256 为 `b827b33909a6e28d0f9aec42f1b89bf54f32cff88756301d810a33c7e242aadc`。
+
+每个后端各跑 3 轮，每轮每个场景串行建立 10 条流，每条流发送 8 MiB 并校验等量回显。第 2 轮交换后端顺序。下表分别取 3 轮吞吐、连接 P50 和 P95 的中位数。测试包含 Python 异步回显端和内容校验开销，不能与 12 月 15 日的多线程压测或旧版 Python 测试直接比较。
+
+| 场景 | epoll 双向 Gbit/s | epoll P50 / P95 毫秒 | io_uring 双向 Gbit/s | io_uring P50 / P95 毫秒 |
+| --- | ---: | ---: | ---: | ---: |
+| SOCKS5 直连 | 9.26 | 0.250 / 0.394 | 9.18 | 0.242 / 0.380 |
+| HTTP CONNECT 直连 | 9.57 | 0.236 / 0.319 | 9.55 | 0.229 / 0.334 |
+| mixed SOCKS5 直连 | 9.35 | 0.253 / 0.316 | 9.50 | 0.241 / 0.328 |
+| Hysteria 2 | 10.47 | 0.331 / 0.581 | 10.62 | 0.318 / 0.513 |
+| TUIC v5 | 10.53 | 0.233 / 0.474 | 11.01 | 0.235 / 0.319 |
+
+所有轮次中，直连进程和 QUIC 两端的 FD 增量均为 0。最终 RSS 的最大值为直连 11.26 MiB、Hysteria 2 客户端 13.98 MiB 和服务端 13.46 MiB、TUIC 客户端 15.48 MiB 和服务端 14.16 MiB。
+
+```bash
+for backend in epoll io_uring io_uring epoll epoll io_uring; do
+  NEXUS_IO_BACKEND="$backend" taskset -c 0-11 python3 tests/bench_protocols.py \
+    --nexus ./nexus --commit "$COMMIT" --payload-mib 8 --iterations 10
+done
+```
+
 ## Linux 发布基准
 
 发布工作流用最终的 Linux x86-64 PGO 内核运行 `tests/release_benchmarks.py`。每个后端测试 SOCKS5 直连、HTTP CONNECT 直连、mixed SOCKS5 直连、Hysteria 2 和 TUIC v5。QUIC 场景分别启动客户端与服务端，先传输 64 KiB 预热连接，再通过 SOCKS5 入口建立新流。每种场景传输两次，每次 2 MiB，逐字节核对回显。
