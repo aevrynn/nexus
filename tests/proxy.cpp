@@ -1,7 +1,6 @@
 #include <errno.h>
 #include <arpa/inet.h>
 #include <poll.h>
-#include <stdlib.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -35,6 +34,46 @@ static auto timeout(int fd) -> void {
     (void)::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
 }
 
+using Clock = std::chrono::steady_clock;
+
+static auto wait_ready(int fd, short events, Clock::time_point deadline) -> bool {
+    pollfd event{fd, events, 0};
+    while (fd >= 0) {
+        auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
+        if (remaining <= 0ms) return false;
+        auto ready = ::poll(&event, 1, static_cast<int>(remaining.count()));
+        if (ready < 0 && errno == EINTR) continue;
+        return ready > 0 && (event.revents & (events | POLLHUP | POLLERR));
+    }
+    return false;
+}
+
+static auto accept_client(int listener) -> int {
+    auto deadline = Clock::now() + 3s;
+    while (wait_ready(listener, POLLIN, deadline)) {
+        auto fd = ::accept(listener, nullptr, nullptr);
+        if (fd < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+        return fd;
+    }
+    return -1;
+}
+
+static auto expect_eof(int fd, std::string_view label) -> bool {
+    auto deadline = Clock::now() + 3s;
+    std::uint8_t extra{};
+    while (wait_ready(fd, POLLIN, deadline)) {
+        auto n = ::recv(fd, &extra, 1, MSG_DONTWAIT);
+        if (n == 0) return true;
+        auto error = errno;
+        if (n < 0 && (error == EINTR || error == EAGAIN || error == EWOULDBLOCK)) continue;
+        if (n < 0) std::cerr << label << " EOF failed, errno=" << error << '\n';
+        else std::cerr << label << " unexpected trailing byte\n";
+        return false;
+    }
+    std::cerr << label << " failed waiting for EOF\n";
+    return false;
+}
+
 static auto connect_to(std::uint16_t port) -> int {
     int fd = ::socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
@@ -45,11 +84,8 @@ static auto connect_to(std::uint16_t port) -> int {
     address.sin_port = htons(port);
     if (::connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
         if (errno != EINTR) { ::close(fd); return -1; }
-        pollfd event{fd, POLLOUT, 0};
-        int ready;
-        do { ready = ::poll(&event, 1, 3000); } while (ready < 0 && errno == EINTR);
         int error = 0; socklen_t length = sizeof(error);
-        if (ready <= 0 || ::getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) != 0 || error != 0) {
+        if (!wait_ready(fd, POLLOUT, Clock::now() + 3s) || ::getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) != 0 || error != 0) {
             ::close(fd); return -1;
         }
     }
@@ -120,7 +156,7 @@ static auto failures(std::uint16_t proxy_port) -> bool {
 }
 
 static auto transfer(std::uint16_t proxy_port, bool domain = false) -> bool {
-    Fd listener(::socket(AF_INET, SOCK_STREAM, 0));
+    Fd listener(::socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0));
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -133,15 +169,12 @@ static auto transfer(std::uint16_t proxy_port, bool domain = false) -> bool {
     for (std::size_t n = 0; n < payload.size(); ++n) payload[n] = static_cast<std::uint8_t>(n);
     std::atomic_bool target_ok{false};
     std::jthread target([&] {
-        pollfd pending{listener.fd, POLLIN, 0};
-        if (::poll(&pending, 1, 3000) <= 0) return;
-        Fd socket(::accept(listener.fd, nullptr, nullptr));
+        Fd socket(accept_client(listener.fd));
         if (socket.fd < 0) return;
         timeout(socket.fd);
         std::vector<std::uint8_t> received(payload.size());
         if (!read_all(socket.fd, received) || received != payload) return;
-        std::uint8_t extra{};
-        if (::recv(socket.fd, &extra, 1, 0) != 0) return;
+        if (!expect_eof(socket.fd, "target")) return;
         std::array<std::uint8_t, 5> response{'r','e','p','l','y'};
         target_ok = send_all(socket.fd, response);
     });
@@ -160,14 +193,13 @@ static auto transfer(std::uint16_t proxy_port, bool domain = false) -> bool {
         reply[4] != 127 || reply[5] != 0 || reply[6] != 0 || reply[7] != 1 ||
         (reply[8] == 0 && reply[9] == 0) ||
         !read_all(client.fd, response) || response != std::array<std::uint8_t, 5>{'r','e','p','l','y'}) return false;
-    std::uint8_t extra{};
-    if (::recv(client.fd, &extra, 1, 0) != 0) return false;
+    if (!expect_eof(client.fd, "client")) return false;
     target.join();
     return target_ok;
 }
 
 static auto transfer_ipv6(std::uint16_t proxy_port) -> bool {
-    Fd listener(::socket(AF_INET6, SOCK_STREAM, 0));
+    Fd listener(::socket(AF_INET6, SOCK_STREAM | SOCK_NONBLOCK, 0));
     sockaddr_in6 address{};
     address.sin6_family = AF_INET6;
     address.sin6_addr = in6addr_loopback;
@@ -181,9 +213,7 @@ static auto transfer_ipv6(std::uint16_t proxy_port) -> bool {
     auto const port = ntohs(address.sin6_port);
     std::atomic_bool target_ok{false};
     std::jthread target([&] {
-        pollfd pending{listener.fd, POLLIN, 0};
-        if (::poll(&pending, 1, 3000) <= 0) return;
-        Fd socket(::accept(listener.fd, nullptr, nullptr));
+        Fd socket(accept_client(listener.fd));
         if (socket.fd < 0) return;
         timeout(socket.fd);
         std::array<std::uint8_t, 1> byte{};
@@ -277,7 +307,7 @@ static auto credential_lifecycle() -> bool {
 }
 
 static auto active_relay_stop(unsigned workers) -> bool {
-    Fd listener(::socket(AF_INET, SOCK_STREAM, 0));
+    Fd listener(::socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0));
     sockaddr_in address{}; address.sin_family=AF_INET; address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
     if (listener.fd<0 || ::bind(listener.fd,reinterpret_cast<sockaddr*>(&address),sizeof(address)) ||
         ::listen(listener.fd,1)) return false;
@@ -293,73 +323,48 @@ static auto active_relay_stop(unsigned workers) -> bool {
     std::array<std::uint8_t,10> destination{5,1,0,1,127,0,0,1,
         static_cast<std::uint8_t>(target>>8),static_cast<std::uint8_t>(target)};
     bool ok=client.fd>=0 && greet(client.fd) && request(client.fd,destination,0);
-    pollfd pending{listener.fd,POLLIN,0};
-    Fd peer(ok && ::poll(&pending,1,3000)>0 ? ::accept(listener.fd,nullptr,nullptr) : -1);
+    Fd peer(ok ? accept_client(listener.fd) : -1);
     if (peer.fd>=0) timeout(peer.fd);
     std::array<std::uint8_t,1> ping{'x'}, received{};
     ok=ok && peer.fd>=0 && send_all(client.fd,ping) && read_all(peer.fd,received) && received==ping;
     stop=true; loop.join();
-    std::uint8_t byte{};
-    auto client_end=::recv(client.fd,&byte,1,0);
-    auto peer_end=peer.fd>=0 ? ::recv(peer.fd,&byte,1,0) : -2;
-    if (!ok || client_end!=0 || peer_end!=0)
-        std::cerr << "active relay stop: transfer=" << ok << " client=" << client_end << " peer=" << peer_end << '\n';
-    ok=ok && client_end==0 && peer_end==0;
+    ok = ok && expect_eof(client.fd, "active client") && expect_eof(peer.fd, "active peer");
     auto restarted=server.start(0,relay::Inbound::socks5,workers);
     if (restarted) server.stop();
     else std::cerr << "active relay restart failed: " << restarted.error().message() << '\n';
     return ok && restarted.has_value();
 }
 
-static auto slow_resolver_test(unsigned workers) -> bool {
-    if (!std::getenv("NEXUS_TEST_SLOW_RESOLVER")) return true;
-    int ready_pipe[2], gate_pipe[2];
-    if (::pipe(ready_pipe) != 0) return false;
-    Fd ready_read(ready_pipe[0]), ready_write(ready_pipe[1]);
-    if (::pipe(gate_pipe) != 0) return false;
-    Fd gate_read(gate_pipe[0]), gate_write(gate_pipe[1]);
-    auto ready = std::to_string(ready_write.fd);
-    auto gate = std::to_string(gate_read.fd);
-    if (::setenv("NEXUS_TEST_RESOLVER_READY_FD", ready.c_str(), 1) != 0 ||
-        ::setenv("NEXUS_TEST_RESOLVER_GATE_FD", gate.c_str(), 1) != 0) return false;
+static auto pending_dns_stop(unsigned workers) -> bool {
+    Fd upstream(::socket(AF_INET, SOCK_DGRAM, 0));
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t size = sizeof(address);
+    if (upstream.fd < 0 || ::bind(upstream.fd, reinterpret_cast<sockaddr*>(&address), size) != 0 ||
+        ::getsockname(upstream.fd, reinterpret_cast<sockaddr*>(&address), &size) != 0) return false;
+    relay::DnsRouting routing;
+    routing.strategy = relay::DnsStrategy::ipv4_only;
+    auto& resolver = routing.servers.emplace_back();
+    resolver.address = {127, 0, 0, 1};
+    resolver.port = ntohs(address.sin_port);
     relay::Server server;
-    auto port = server.start(0,relay::Inbound::socks5,workers);
+    if (!server.set_dns_routing(std::move(routing))) return false;
+    auto port = server.start(0, relay::Inbound::socks5, workers);
     if (!port) return false;
-    std::atomic_bool stop{false}, stopped{false};
-    std::jthread loop([&] { while (!stop) server.poll(20ms); server.stop(); stopped = true; });
-    Fd missing(connect_to(*port));
-    std::vector<std::uint8_t> missing_request{5, 1, 0, 3, 18,
-        'n','e','x','u','s','-','m','i','s','s','i','n','g','.','t','e','s','t', 0, 80};
-    bool ok = missing.fd >= 0 && greet(missing.fd) && request(missing.fd, missing_request, 4);
+    std::atomic_bool stop{false};
+    std::jthread loop([&] { while (!stop) server.poll(20ms); server.stop(); });
     Fd client(connect_to(*port));
-    std::vector<std::uint8_t> request{5, 1, 0, 3, 16, 'n','e','x','u','s','-','d','e','l','a','y','.','t','e','s','t', 0, 80};
-    ok = ok && client.fd >= 0 && greet(client.fd) && send_all(client.fd, request);
-    pollfd ready_event{ready_read.fd, POLLIN, 0};
-    int ready_result;
-    do { ready_result=::poll(&ready_event,1,3000); } while (ready_result<0 && errno==EINTR);
-    ok = ok && ready_result==1;
-    Fd during_resolution(connect_to(*port));
-    ok = ok && during_resolution.fd>=0 && greet(during_resolution.fd);
-    pollfd client_event{client.fd, POLLIN | POLLHUP, 0};
-    int client_result;
-    do { client_result=::poll(&client_event,1,12000); } while (client_result<0 && errno==EINTR);
-    ok = ok && client_result==1;
-    std::uint8_t closed_byte{};
-    ssize_t received;
-    do { received=::recv(client.fd,&closed_byte,1,0); } while (received<0 && errno==EINTR);
-    ok = ok && received==0;
+    std::array<std::uint8_t, 23> request{5, 1, 0, 3, 16,
+        'n','e','x','u','s','-','d','e','l','a','y','.','t','e','s','t', 0, 80};
+    // Leave the query unanswered while another client connects and the relay stops.
+    bool ok = client.fd >= 0 && greet(client.fd) && send_all(client.fd, request) &&
+              wait_ready(upstream.fd, POLLIN, Clock::now() + 3s);
     Fd concurrent(connect_to(*port));
     ok = ok && concurrent.fd >= 0 && greet(concurrent.fd);
     stop = true;
-    std::this_thread::sleep_for(100ms);
-    ok = ok && !stopped;
-    char byte = 'x';
-    (void)::write(gate_write.fd, &byte, 1);
     loop.join();
-    ok = ok && stopped;
-    ::unsetenv("NEXUS_TEST_RESOLVER_READY_FD");
-    ::unsetenv("NEXUS_TEST_RESOLVER_GATE_FD");
-    return ok;
+    return ok && expect_eof(client.fd, "pending DNS") && expect_eof(concurrent.fd, "concurrent client");
 }
 
 int main(int argc, char** argv) {
@@ -376,13 +381,9 @@ int main(int argc, char** argv) {
     ok = ok && check(stalled.fd >= 0, "stalled connect") && check(greet(stalled.fd), "stalled greet") && check(send_all(stalled.fd, partial), "stalled send");
     stop = true;
     loop.join();
-    if (stalled.fd >= 0) {
-        std::uint8_t byte{};
-        auto n = ::recv(stalled.fd, &byte, 1, 0);
-        ok = ok && check(n == 0, "stalled close");
-    }
+    ok = ok && expect_eof(stalled.fd, "stalled client");
     ok = ok && check(policy_test(relay::RuleFormat::kdl), "KDL policy") && check(policy_test(relay::RuleFormat::beve), "BEVE policy") &&
-         check(slow_resolver_test(workers), "slow resolver") && check(credential_lifecycle(), "credential lifecycle") &&
+         check(pending_dns_stop(workers), "pending DNS stop") && check(credential_lifecycle(), "credential lifecycle") &&
          check(active_relay_stop(workers), "active relay stop");
     if (!ok) { std::cerr << "proxy end-to-end test failed\n"; return 1; }
     std::cout << "SOCKS5 direct TCP, DNS, block rules, pipelining, half-close and stop passed\n";
