@@ -213,13 +213,13 @@ jobs:
           call "%VCVARS%" x64 || exit /b 1
           mcpp --version || exit /b 1
           pushd mcpp\windows-x64 || exit /b 1
-          python ..\..\scripts\mcpp-windows-ci.py build --profile %SIDECAR_PROFILE% --strict nexus || exit /b 1
+          mcpp build --profile %SIDECAR_PROFILE% --strict nexus || exit /b 1
           mcpp clean --stale || exit /b 1
           popd || exit /b 1
           set "NEXUS_DISABLE_NATIVE_TRAY=1"
           cd desktop || exit /b 1
-          python ..\scripts\mcpp-windows-ci.py --locked build --profile release --strict --features tun-helper nexus-desktop-bridge nexus-tun-helper || exit /b 1
-          python ..\scripts\mcpp-windows-ci.py --locked test --strict || exit /b 1
+          mcpp --locked build --profile release --strict --features tun-helper nexus-desktop-bridge nexus-tun-helper || exit /b 1
+          mcpp --locked test --strict || exit /b 1
           mcpp clean --stale || exit /b 1
 
   apple-swift6:
@@ -494,12 +494,6 @@ jobs:
       - name: Run archived Workspace v2 tests with the live core
         run: |
           chmod +x dist-musl/nexus
-          # 2026.12.20.2 drops executable bits in test archives (related to mcpp#1113).
-          if [[ "$MCPP_VER" == 2026.12.20.2 ]]; then
-            tar -C target -xf target/desktop-tests.tar
-            chmod +x target/desktop-tests/legs/*/tests/*/*
-            tar --format=ustar -cf target/desktop-tests.tar -C target desktop-tests
-          fi
           cd desktop
           NEXUS_DISABLE_NATIVE_TRAY=1 NEXUS_CORE_BIN="$PWD/../dist-musl/nexus" \
             mcpp --locked test --strict --archive ../target/desktop-tests.tar

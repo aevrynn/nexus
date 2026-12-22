@@ -1,6 +1,6 @@
 # HTTP/1.1、HTTPS、HTTP/2 与 HTTP/3 架构
 
-按[决策 0005](../decisions/0005-http-stack.md)，Nexus 自研 HTTP/1.1 协议核心并与自研 TLS 组合构成 HTTPS；HTTP/2 基于无网络 I/O 的静态 `libnghttp2`（`1.71.0`）核心；HTTP/3 基于无网络 I/O 的静态 `ngtcp2` / `nghttp3` 核心。整套 HTTP 栈统一支撑代理入出站、传输层承载（WebSocket、HTTPUpgrade、gRPC、XHTTP、H2Mux、Naive）、DoH / DoH3、具名 HTTP 客户端与 HTTP 控制面。
+按[决策 0005](../decisions/0005-http-stack.md)，Nexus 自研 HTTP/1.1 协议核心并与自研 TLS 组合构成 HTTPS；HTTP/2 基于无网络 I/O 的静态 `libnghttp2`（`1.72.0`）核心；HTTP/3 基于无网络 I/O 的静态 `ngtcp2` / `nghttp3` 核心。整套 HTTP 栈统一支撑代理入出站、传输层承载（WebSocket、HTTPUpgrade、gRPC、XHTTP、H2Mux、Naive）、DoH / DoH3、具名 HTTP 客户端与 HTTP 控制面。
 
 ## 分层边界
 

@@ -1,11 +1,11 @@
 # QUIC 与 HTTP/3 依赖边界
 
-正式包和命名模块已加入工作区，当前固定版本为 `ngtcp2 1.26.0` / `nghttp3 1.19.0`；中央组合图及 Hy2 / TUIC / MASQUE 的支持范围以 [支持矩阵](../planning/proxy-kernel-support-matrix.md) 为准。
+正式包和命名模块已加入工作区，当前固定版本为 `ngtcp2 1.27.0` / `nghttp3 1.20.0`；中央组合图及 Hy2 / TUIC / MASQUE 的支持范围以 [支持矩阵](../planning/proxy-kernel-support-matrix.md) 为准。
 
 | C core | 固定 release | recipe 版本 | archive SHA-256 |
 | --- | --- | --- | --- |
-| ngtcp2 | 1.26.0 | `1.26.0` | `7804aa0fa1c39942ba322a90805824c37231f7675b08d0c3cc4332858a7b085e` |
-| nghttp3 | 1.19.0 | `1.19.0` | `228e17f5cc3d4de7bfced9912bd09de30e7f45741cc47503cf88d3fa9209e155` |
+| ngtcp2 | 1.27.0 | `1.27.0` | `47a45831928b84f6829834326820b25ecc5728a4971dd1b0cbd7dd4aed99c4d7` |
+| nghttp3 | 1.20.0 | `1.20.0` | `f1a1e398cf4351e9f9949165cb8e5051888762e1c69dc0b0d47deb348d1d7864` |
 
 只编译上游 `lib/CMakeLists.txt` 列出的核心 C 源；nghttp3 的 bundled sfparse 通过编译宏加私有前缀避免与 `nghttp2` 同名符号冲突。不包含上游示例、事件循环、TLS helper 或第三方 `libssl`；Nexus 拥有全部 UDP I/O、自研 TLS、密码回调与对象生命周期。
 

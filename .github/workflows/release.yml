@@ -228,7 +228,7 @@ jobs:
           $vcvars = & $vswhere -latest -prerelease -products * -find VC\Auxiliary\Build\vcvarsall.bat | Select-Object -First 1
           if (-not $vcvars) { throw "vcvarsall.bat not found" }
           New-Item -ItemType Directory -Force -Path "target" | Out-Null
-          $cmd = "call `"$vcvars`" x64 && set NEXUS_SLINT_DIR=$slintRoot && set NEXUS_DISABLE_NATIVE_TRAY=1 && cd /d desktop && python ..\scripts\mcpp-windows-ci.py --locked test --strict && python ..\scripts\mcpp-windows-ci.py --locked build --profile release --strict --print-fingerprint --features gui,tun-helper nexus-desktop nexus-tun-helper"
+          $cmd = "call `"$vcvars`" x64 && set NEXUS_SLINT_DIR=$slintRoot && set NEXUS_DISABLE_NATIVE_TRAY=1 && cd /d desktop && mcpp --locked test --strict && mcpp --locked build --profile release --strict --print-fingerprint --features gui,tun-helper nexus-desktop nexus-tun-helper"
           cmd /c $cmd 2>&1 | Tee-Object -FilePath "target\desktop-win-mcpp.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package Windows Core & Desktop zip bundles

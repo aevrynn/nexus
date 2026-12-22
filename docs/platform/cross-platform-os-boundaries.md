@@ -17,7 +17,7 @@ Updated: 2026-12-14 (`[target.'cfg(...)'.build]` Cross-Platform Module Split + S
 
 | Subsystem | Files | Linux / POSIX Primitives | Android (`aarch64-linux-musl`) | Windows (`x86_64-windows-msvc`) | Apple (`arm64-apple-darwin/ios`) |
 | --- | --- | --- | --- | --- | --- |
-| **Event Loop** | Corosio 0.3.26 | `epoll` / `io_uring` | `epoll` (locked) | IOCP (`corosio/iocp`) | `kqueue` (`corosio/kqueue`) |
+| **Event Loop** | Corosio 0.3.27 | `epoll` / `io_uring` | `epoll` (locked) | IOCP (`corosio/iocp`) | `kqueue` (`corosio/kqueue`) |
 | **Socket Binding & UDP** | `src/base/platform/{socket_options.cppm,socket_namespace_{linux,darwin,windows}.cpp,udp_batch_{posix,windows}.cppm,udp_batch_{linux,posix,windows}.cpp}` | `SO_BINDTODEVICE`, `SO_MARK`, `TCP_USER_TIMEOUT`, `recvmmsg`/`sendmmsg`, GSO | `protect-socket` (`SCM_RIGHTS`) | `IP_UNICAST_IF` (BE) / `IPV6_UNICAST_IF` (HE) + `SIO_UDP_CONNRESET`, Winsock2 batch | `IP_BOUND_IF` / `IPV6_BOUND_IF` + `SO_NOSIGPIPE`, POSIX batch |
 | **Process Lookup / Splice** | `src/base/platform/process_owner_{linux,darwin,windows,other}.cpp`, `src/relay/socket_uid_{linux,other}.cpp`, `src/relay/process_owner_linux.cpp`, `src/relay/session_splice_{linux,stub}.cpp` | `SOCK_DIAG`, `/proc`, `splice(2)` | `/proc` + `app_process*` Zygote filter | IP Helper Table (`GetExtendedTcpTable`/`UdpTable` + `QueryFullProcessImageNameW`, PID `0`/`4`) | `sysctlbyname("net.inet.{tcp,udp}.pcblist_n")` (`408B`/`384B` stride) + `proc_pidpath` |
 | **Logging I/O** | `src/base/logging/{fd_posix.cppm,fd_windows.cppm,sink_posix.cpp,sink_windows.cpp}` | `writev`, `poll`, `open`, `SIGPIPE` | Native Linux (active) | `WriteFile`, `CreateFileW`, `MoveFileExW` | Native POSIX (`writev`/`poll`, `sigwait`) |

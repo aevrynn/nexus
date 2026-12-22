@@ -23,13 +23,13 @@ version = "1.8.9"
 source  = "index+mcpplibs@1.8.9"
 hash    = "fnv1a:9cab81799cc16fe3"
 
-[package."boringssl-crypto+p23ec12379e11"]
+[package."boringssl-crypto+p5bfa80ba10d3"]
 namespace = "mcpplibs"
-version = "0.1.12"
-source  = "index+mcpplibs@0.1.12"
-hash    = "fnv1a:084c5a9ef799d899"
-variant = "23ec12379e11c740745fdc1ccbace719b7d4ca7980a223825858b4c6f68d0f89"
-patches = ["../../3rdparty/patches/boringssl/mcpp-exact.patch#sha256:357cb04594c386e798f9a8dadd5fc3ccf9870965adae2c55364accd51c8c993f"]
+version = "0.1.13"
+source  = "index+mcpplibs@0.1.13"
+hash    = "fnv1a:f7f85e3b3759c005"
+variant = "5bfa80ba10d3c740181a55c7234d39c04aca88c9206288b6b075f6551f9050d4"
+patches = ["../../3rdparty/patches/boringssl/mcpp-exact.patch#sha256:6a7d2ef8057bd25714a0ea1b69eee63fc3aa05397aa13b99e69be7919f76a5f0"]
 
 [package."brotli"]
 namespace = "mcpplibs"
@@ -39,15 +39,15 @@ hash    = "fnv1a:2019e4d0974c138b"
 
 [package."capy"]
 namespace = "mcpplibs"
-version = "0.2.25"
-source  = "index+mcpplibs@0.2.25"
-hash    = "fnv1a:94c046aa3abacddd"
+version = "0.2.26"
+source  = "index+mcpplibs@0.2.26"
+hash    = "fnv1a:94c043aa3abac8c4"
 
 [package."corosio"]
 namespace = "mcpplibs"
-version = "0.3.26"
-source  = "index+mcpplibs@0.3.26"
-hash    = "fnv1a:2a64d0c53195a62c"
+version = "0.3.27"
+source  = "index+mcpplibs@0.3.27"
+hash    = "fnv1a:2a64d1c53195a7df"
 
 [package."glaze-kdl"]
 namespace = "mcpplibs"
@@ -69,23 +69,23 @@ hash    = "fnv1a:bd3c8c07a9bdd945"
 
 [package."nghttp2"]
 namespace = "mcpplibs"
-version = "1.71.0"
-source  = "index+mcpplibs@1.71.0"
-hash    = "fnv1a:972339ef935c2559"
+version = "1.72.0"
+source  = "index+mcpplibs@1.72.0"
+hash    = "fnv1a:a01e64ef9889a63c"
 
 [package."nghttp3"]
 namespace = "mcpplibs"
-version = "1.19.0"
-source  = "index+mcpplibs@1.19.0"
-hash    = "fnv1a:af1cd869293bfd5a"
+version = "1.20.0"
+source  = "index+mcpplibs@1.20.0"
+hash    = "fnv1a:bc0f77513d8944ba"
 
-[package."ngtcp2+p3b31d27a04db"]
+[package."ngtcp2+p4d6c2e145655"]
 namespace = "mcpplibs"
-version = "1.26.0"
-source  = "index+mcpplibs@1.26.0"
-hash    = "fnv1a:30b253732af39d34"
-variant = "3b31d27a04dba1a36f1b490d6b8fab33e947748136a5247bf6a7e30a4c2d6ed4"
-patches = ["../../3rdparty/patches/ngtcp2/mcpp-exact.patch#sha256:5e0095333dbbb52a20f50bad133a353b3131bc0adcec58185c1122d687d7e117"]
+version = "1.27.0"
+source  = "index+mcpplibs@1.27.0"
+hash    = "fnv1a:4de7209d2b0f5eca"
+variant = "4d6c2e1456551f3f0133ef964135611c8703750f6cdb4eb3a1c8b9e10c4a3130"
+patches = ["../../3rdparty/patches/ngtcp2/mcpp-exact.patch#sha256:f84ab2546adc1bc1dd92fdc25984086c7e1b372a9177fb7e81862a4e1c260d10"]
 
 [package."proxy+p3fafc5528f2a"]
 namespace = "mcpplibs"

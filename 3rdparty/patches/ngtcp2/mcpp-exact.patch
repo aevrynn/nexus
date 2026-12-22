@@ -1,5 +1,5 @@
 --- /dev/null
-+++ b/ngtcp2-1.26.0/lib/nexus_brutal.h
++++ b/ngtcp2-1.27.0/lib/nexus_brutal.h
 @@ -0,0 +1,141 @@
 +#ifndef NEXUS_NGTCP2_BRUTAL_H
 +#define NEXUS_NGTCP2_BRUTAL_H
@@ -142,19 +142,19 @@
 +  return due>now ? due : now;
 +}
 +#endif
---- a/ngtcp2-1.26.0/lib/ngtcp2_conn.c
-+++ b/ngtcp2-1.26.0/lib/ngtcp2_conn.c
-@@ -44,6 +44,9 @@
+--- a/ngtcp2-1.27.0/lib/ngtcp2_conn.c
++++ b/ngtcp2-1.27.0/lib/ngtcp2_conn.c
+@@ -43,6 +43,9 @@
+ #include "ngtcp2_tstamp.h"
  #include "ngtcp2_frame_chain.h"
  #include "ngtcp2_conn_info.h"
- 
++
 +/* The declaration precedes ACK-only packet writing. */
 +int nexus_brutal_is_active(const ngtcp2_cc *cc);
-+
+ 
  /* NGTCP2_FLOW_WINDOW_RTT_FACTOR is the factor of RTT when flow
     control window auto-tuning is triggered. */
- #define NGTCP2_FLOW_WINDOW_RTT_FACTOR 2
-@@ -2281,7 +2284,7 @@
+@@ -2307,7 +2310,7 @@
      return;
    }
  
@@ -163,7 +163,7 @@
      conn->tx.pacing.compensation += ts - conn->tx.pacing.next_ts;
    }
  
-@@ -2297,7 +2300,9 @@
+@@ -2323,7 +2326,9 @@
      return 0;
    }
  
@@ -174,7 +174,7 @@
    conn->tx.pacing.next_ts = UINT64_MAX;
  
    return 1;
-@@ -4938,6 +4943,11 @@
+@@ -5016,6 +5021,11 @@
      switch (fr->hd.type) {
      case NGTCP2_FRAME_ACK:
      case NGTCP2_FRAME_ACK_ECN:
@@ -186,10 +186,12 @@
        break;
      default:
        conn->tx.pacing.pktlen += (size_t)nwrite;
-@@ -5142,6 +5152,24 @@
-   conn->pmtud = NULL;
- }
+@@ -5227,6 +5237,24 @@
+   ngtcp2_pmtud_del(conn->pmtud);
  
+   conn->pmtud = NULL;
++}
++
 +/* Nexus: restart path MTU discovery after a local EMSGSIZE.  The public
 +   ngtcp2 API does not expose a way to lower the confirmed path MTU. */
 +int nexus_ngtcp2_restart_pmtud(ngtcp2_conn *conn, int reset_path) {
@@ -206,12 +208,10 @@
 +      ngtcp2_conn_get_path_max_tx_udp_payload_size2(conn);
 +  }
 +  return conn_start_pmtud(conn);
-+}
-+
+ }
+ 
  static ngtcp2_ssize conn_write_pmtud_probe(ngtcp2_conn *conn,
-                                            ngtcp2_pkt_info *pi, uint8_t *dest,
-                                            size_t destlen, ngtcp2_tstamp ts) {
-@@ -14555,6 +14583,114 @@
+@@ -14812,12 +14840,130 @@
    return strm->stream_user_data;
  }
  
@@ -326,10 +326,12 @@
  void ngtcp2_conn_update_pkt_tx_time(ngtcp2_conn *conn, ngtcp2_tstamp ts) {
    ngtcp2_duration wait, d;
  
-@@ -14564,6 +14700,16 @@
-     return;
-   }
+   conn_update_timestamp(conn, ts);
  
+   if (conn->tx.pacing.pktlen == 0) {
++    return;
++  }
++
 +  if (conn->cc.on_pkt_acked == nexus_brutal_acked) {
 +    brutal_controller *b = &conn->brutal.controller;
 +    b->max_packet = conn->cstat.max_tx_udp_payload_size;
@@ -337,14 +339,11 @@
 +    conn->tx.pacing.pktlen = 0;
 +    conn->tx.pacing.next_ts = brutal_next(b, ts);
 +    if (conn->tx.pacing.next_ts <= ts) conn->tx.pacing.next_ts = UINT64_MAX;
-+    return;
-+  }
-+
-   wait = (ngtcp2_duration)((conn->tx.pacing.pktlen *
-                             conn->cstat.pacing_interval_m) >>
-                            10);
---- a/ngtcp2-1.26.0/lib/ngtcp2_conn.h
-+++ b/ngtcp2-1.26.0/lib/ngtcp2_conn.h
+     return;
+   }
+ 
+--- a/ngtcp2-1.27.0/lib/ngtcp2_conn.h
++++ b/ngtcp2-1.27.0/lib/ngtcp2_conn.h
 @@ -42,6 +42,7 @@
  #include "ngtcp2_log.h"
  #include "ngtcp2_pq.h"
@@ -353,7 +352,7 @@
  #include "ngtcp2_bbr.h"
  #include "ngtcp2_pv.h"
  #include "ngtcp2_pmtud.h"
-@@ -641,6 +642,7 @@
+@@ -666,6 +667,7 @@
    ngtcp2_rst rst;
    union {
      ngtcp2_cc cc;
@@ -361,9 +360,9 @@
      ngtcp2_cc_reno reno;
      ngtcp2_cc_cubic cubic;
      ngtcp2_cc_bbr bbr;
---- a/ngtcp2-1.26.0/lib/ngtcp2_rtb.c
-+++ b/ngtcp2-1.26.0/lib/ngtcp2_rtb.c
-@@ -467,6 +467,11 @@
+--- a/ngtcp2-1.27.0/lib/ngtcp2_rtb.c
++++ b/ngtcp2-1.27.0/lib/ngtcp2_rtb.c
+@@ -487,6 +487,11 @@
    return 0;
  }
  
@@ -375,7 +374,7 @@
  static int rtb_on_pkt_lost(ngtcp2_rtb *rtb, ngtcp2_rtb_entry *ent,
                             ngtcp2_conn_stat *cstat, ngtcp2_conn *conn,
                             ngtcp2_pktns *pktns, ngtcp2_tstamp ts) {
-@@ -487,6 +492,14 @@
+@@ -507,6 +512,14 @@
    if (ent->flags &
        (NGTCP2_RTB_ENTRY_FLAG_PMTUD_PROBE | NGTCP2_RTB_ENTRY_FLAG_SKIP)) {
      ++rtb->num_lost_ignore_pkts;
@@ -390,9 +389,9 @@
    } else {
      ++cstat->pkt_lost;
      cstat->bytes_lost += ent->pktlen;
-@@ -754,7 +767,10 @@
+@@ -777,7 +790,10 @@
  
-   ngtcp2_rst_update_rate_sample(rtb->rst, ent, ts);
+   assert(ent->hd.pkt_num >= rtb->cc_pkt_num);
  
 -  if (cc->on_pkt_acked) {
 +  /* quic-go removes declared-lost packets before reporting ACK samples. */

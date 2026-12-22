@@ -9,21 +9,19 @@
 
 ## 一、现保留本地补丁（3 份）
 
-除下列 3 份精确补丁外，其余全部第三方依赖（含 `capy 0.2.25`、`corosio 0.3.26`、`glaze-kdl`、`nghttp2`、`nghttp3`、`liburing` 等）均**零本地补丁**直用：
+除下列 3 份精确补丁外，其余全部第三方依赖（含 `capy 0.2.26`、`corosio 0.3.27`、`glaze-kdl`、`nghttp2`、`nghttp3`、`liburing` 等）均**零本地补丁**直用：
 
 | 补丁文件 | 目标依赖与版本 | 修改边界 | 移除条件 |
 | --- | --- | --- | --- |
-| [boringssl/mcpp-exact.patch](../../3rdparty/patches/boringssl/mcpp-exact.patch) | `BoringSSL libcrypto` `0.1.12` | 在 `crypto/x509/x_pubkey.cc`（`x509_pubkey_changed`）清理不支持的 SPKI 算法错误时保留 `ERR_R_MALLOC_FAILURE`，使调用方可区分本地 OOM 与不支持算法。 | 上游在 `x509_pubkey_changed` 中不再清空分配失败错误码。 |
+| [boringssl/mcpp-exact.patch](../../3rdparty/patches/boringssl/mcpp-exact.patch) | `BoringSSL libcrypto` `0.1.13` | 在 `crypto/x509/x_pubkey.cc`（`x509_pubkey_changed`）清理不支持的 SPKI 算法错误时保留 `ERR_R_MALLOC_FAILURE`，使调用方可区分本地 OOM 与不支持算法。 | 上游在 `x509_pubkey_changed` 中不再清空分配失败错误码。 |
 | [proxy/mcpp-exact.patch](../../3rdparty/patches/proxy/mcpp-exact.patch) | `ngcpp/proxy` `4.1.0` | 仅在 `defined(__clang__) && defined(_MSC_VER)` 下生效：① 对 `reflection_meta` / `inplace_ptr` / `alloc_aware` 的空非 `final` 基类改用 `__declspec(empty_bases)` EBO，规避 `llvm#143245`；② 关闭 `PRO4D_DEBUG` 避免 `&accessor::fn` 跨模块触发 `llvm#167638`。 | Windows Clang 工具链包含 `llvm#143245` 与 `llvm#167638` 两项修复（或上游 `proxy` 原生内置对应兼容）。 |
-| [ngtcp2/mcpp-exact.patch](../../3rdparty/patches/ngtcp2/mcpp-exact.patch) | `ngtcp2` `1.26.0` | 项目专属扩展：① 在 `ngtcp2_conn` 内置 Hysteria 2 Brutal 拥塞控制钩子与运行时切换 `nexus_ngtcp2_set_brutal`；② 暴露 `nexus_ngtcp2_restart_pmtud`，支持 `EMSGSIZE` 后重置路径确认 MTU 并重启 PMTUD。 | 长期自持扩展（非上游缺陷）；每次升级 `ngtcp2` 时同步 rebase 并跑通 QUIC / Hy2 回归。 |
+| [ngtcp2/mcpp-exact.patch](../../3rdparty/patches/ngtcp2/mcpp-exact.patch) | `ngtcp2` `1.27.0` | 项目专属扩展：① 在 `ngtcp2_conn` 内置 Hysteria 2 Brutal 拥塞控制钩子与运行时切换 `nexus_ngtcp2_set_brutal`；② 暴露 `nexus_ngtcp2_restart_pmtud`，支持 `EMSGSIZE` 后重置路径确认 MTU 并重启 PMTUD。 | 长期自持扩展（非上游缺陷）；每次升级 `ngtcp2` 时同步 rebase 并跑通 QUIC / Hy2 回归。 |
 
 ---
 
 ### mcpp 构建工具
 
-[mcpp #1115](https://github.com/mcpp-community/mcpp/issues/1115) 记录了 Windows 路径查询丢失盘符的问题。`2026.12.20.2` 在 Nexus 的严格构建中仍可复现。[构建脚本](../../scripts/mcpp-windows-ci.py) 只在所有降级诊断都匹配该问题时去掉 `--strict` 重试一次，其他错误直接失败。[2026-12-21 的 Windows 构建](https://github.com/aevrynn/nexus/actions/runs/50748928034/job/156601332715) 分别报告 132 和 7 次盘符丢失。升级后脚本直接执行原命令，严格冷构建和增量构建都通过后可删除包装脚本及对应测试。
-
-Linux 下 `2026.12.20.2` 的 `mcpp test --no-run --archive` 会把测试程序写成 `0644`。CI 只对该版本恢复归档中测试程序的执行权限。升级后验证解包权限和 13 项桌面测试，再删除修复步骤。[mcpp #1113](https://github.com/mcpp-community/mcpp/issues/1113) 报告了同版本打包加载器丢失执行权限的类似现象。
+CI 和发布流程使用 [mcpp 2026.12.22.1](https://github.com/mcpp-community/mcpp/releases/tag/v2026.12.22.1)。该版本恢复了按可用处理器和内存自动并行编译，修复了 [Windows 盘符丢失](https://github.com/mcpp-community/mcpp/issues/1115) 和 [文件复制时丢失执行权限](https://github.com/mcpp-community/mcpp/issues/1113)。Windows 直接执行严格构建，Linux 直接运行 `mcpp test --no-run --archive` 生成的测试归档。
 
 ## 二、Clang + MSVC ABI（Windows）编译器上游缺陷跟踪
 

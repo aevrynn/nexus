@@ -82,9 +82,9 @@ typedef struct ngtcp2_vec {
   uint8_t *base;
   size_t len;
 } ngtcp2_vec;
-              void ngtcp2_cid_init(ngtcp2_cid *cid, const uint8_t *data,
+ void ngtcp2_cid_init(ngtcp2_cid *cid, const uint8_t *data,
                                    size_t datalen);
-              int ngtcp2_cid_eq(const ngtcp2_cid *a, const ngtcp2_cid *b);
+ int ngtcp2_cid_eq(const ngtcp2_cid *a, const ngtcp2_cid *b);
 typedef struct ngtcp2_pkt_hd {
   ngtcp2_cid dcid;
   ngtcp2_cid scid;
@@ -340,18 +340,18 @@ typedef struct ngtcp2_crypto_ctx {
   uint64_t max_encryption;
   uint64_t max_decryption_failure;
 } ngtcp2_crypto_ctx;
-              ngtcp2_ssize ngtcp2_transport_params_encode_versioned(
+ ngtcp2_ssize ngtcp2_transport_params_encode_versioned(
   uint8_t *dest, size_t destlen, int transport_params_version,
   const ngtcp2_transport_params *params);
-              int
+ int
 ngtcp2_transport_params_decode_versioned(int transport_params_version,
                                          ngtcp2_transport_params *params,
                                          const uint8_t *data, size_t datalen);
-              int
+ int
 ngtcp2_transport_params_decode_new(ngtcp2_transport_params **pparams,
                                    const uint8_t *data, size_t datalen,
                                    const ngtcp2_mem *mem);
-              void ngtcp2_transport_params_del(ngtcp2_transport_params *params,
+ void ngtcp2_transport_params_del(ngtcp2_transport_params *params,
                                                const ngtcp2_mem *mem);
 typedef struct ngtcp2_version_cid {
   uint32_t version;
@@ -360,24 +360,24 @@ typedef struct ngtcp2_version_cid {
   const uint8_t *scid;
   size_t scidlen;
 } ngtcp2_version_cid;
-              int ngtcp2_pkt_decode_version_cid(ngtcp2_version_cid *dest,
+ int ngtcp2_pkt_decode_version_cid(ngtcp2_version_cid *dest,
                                                 const uint8_t *data,
                                                 size_t datalen,
                                                 size_t short_dcidlen);
-              ngtcp2_ssize ngtcp2_pkt_decode_hd_long(ngtcp2_pkt_hd *dest,
+ ngtcp2_ssize ngtcp2_pkt_decode_hd_long(ngtcp2_pkt_hd *dest,
                                                      const uint8_t *pkt,
                                                      size_t pktlen);
-              ngtcp2_ssize ngtcp2_pkt_decode_hd_short(ngtcp2_pkt_hd *dest,
+ ngtcp2_ssize ngtcp2_pkt_decode_hd_short(ngtcp2_pkt_hd *dest,
                                                       const uint8_t *pkt,
                                                       size_t pktlen,
                                                       size_t dcidlen);
-              ngtcp2_ssize ngtcp2_pkt_write_stateless_reset(
+ ngtcp2_ssize ngtcp2_pkt_write_stateless_reset(
   uint8_t *dest, size_t destlen, const uint8_t *stateless_reset_token,
   const uint8_t *rand, size_t randlen);
-              ngtcp2_ssize ngtcp2_pkt_write_stateless_reset2(
+ ngtcp2_ssize ngtcp2_pkt_write_stateless_reset2(
   uint8_t *dest, size_t destlen, const ngtcp2_stateless_reset_token *token,
   const uint8_t *rand, size_t randlen);
-              ngtcp2_ssize ngtcp2_pkt_write_version_negotiation(
+ ngtcp2_ssize ngtcp2_pkt_write_version_negotiation(
   uint8_t *dest, size_t destlen, uint8_t unused_random, const uint8_t *dcid,
   size_t dcidlen, const uint8_t *scid, size_t scidlen, const uint32_t *sv,
   size_t nsv);
@@ -578,175 +578,177 @@ typedef struct ngtcp2_callbacks {
   ngtcp2_stream_close2 stream_close2;
   ngtcp2_extend_max_data extend_max_data;
 } ngtcp2_callbacks;
-              ngtcp2_ssize ngtcp2_pkt_write_connection_close(
+ ngtcp2_ssize ngtcp2_pkt_write_connection_close(
   uint8_t *dest, size_t destlen, uint32_t version, const ngtcp2_cid *dcid,
   const ngtcp2_cid *scid, uint64_t error_code, const uint8_t *reason,
   size_t reasonlen, ngtcp2_encrypt encrypt, const ngtcp2_crypto_aead *aead,
   const ngtcp2_crypto_aead_ctx *aead_ctx, const uint8_t *iv,
   ngtcp2_hp_mask hp_mask, const ngtcp2_crypto_cipher *hp,
   const ngtcp2_crypto_cipher_ctx *hp_ctx);
-              ngtcp2_ssize ngtcp2_pkt_write_retry(
+ ngtcp2_ssize ngtcp2_pkt_write_retry(
   uint8_t *dest, size_t destlen, uint32_t version, const ngtcp2_cid *dcid,
   const ngtcp2_cid *scid, const ngtcp2_cid *odcid, const uint8_t *token,
   size_t tokenlen, ngtcp2_encrypt encrypt, const ngtcp2_crypto_aead *aead,
   const ngtcp2_crypto_aead_ctx *aead_ctx);
-              int ngtcp2_accept(ngtcp2_pkt_hd *dest, const uint8_t *pkt,
+ int ngtcp2_accept(ngtcp2_pkt_hd *dest, const uint8_t *pkt,
                                 size_t pktlen);
-              int ngtcp2_conn_client_new_versioned(
+ int ngtcp2_conn_client_new_versioned(
   ngtcp2_conn **pconn, const ngtcp2_cid *dcid, const ngtcp2_cid *scid,
   const ngtcp2_path *path, uint32_t client_chosen_version,
   int callbacks_version, const ngtcp2_callbacks *callbacks,
   int settings_version, const ngtcp2_settings *settings,
   int transport_params_version, const ngtcp2_transport_params *params,
   const ngtcp2_mem *mem, void *user_data);
-              int ngtcp2_conn_server_new_versioned(
+ int ngtcp2_conn_server_new_versioned(
   ngtcp2_conn **pconn, const ngtcp2_cid *dcid, const ngtcp2_cid *scid,
   const ngtcp2_path *path, uint32_t client_chosen_version,
   int callbacks_version, const ngtcp2_callbacks *callbacks,
   int settings_version, const ngtcp2_settings *settings,
   int transport_params_version, const ngtcp2_transport_params *params,
   const ngtcp2_mem *mem, void *user_data);
-              void ngtcp2_conn_del(ngtcp2_conn *conn);
-              int
+ void ngtcp2_conn_del(ngtcp2_conn *conn);
+ int
 ngtcp2_conn_read_pkt_versioned(ngtcp2_conn *conn, const ngtcp2_path *path,
                                int pkt_info_version, const ngtcp2_pkt_info *pi,
                                const uint8_t *pkt, size_t pktlen,
                                ngtcp2_tstamp ts);
-              ngtcp2_ssize ngtcp2_conn_write_pkt_versioned(
+ ngtcp2_ssize ngtcp2_conn_write_pkt_versioned(
   ngtcp2_conn *conn, ngtcp2_path *path, int pkt_info_version,
   ngtcp2_pkt_info *pi, uint8_t *dest, size_t destlen, ngtcp2_tstamp ts);
-              int ngtcp2_conn_continue_handshake(ngtcp2_conn *conn,
+ int ngtcp2_conn_continue_handshake(ngtcp2_conn *conn,
                                                  ngtcp2_tstamp ts);
-              void ngtcp2_conn_tls_handshake_completed(ngtcp2_conn *conn);
-              int ngtcp2_conn_get_handshake_completed(ngtcp2_conn *conn);
-              int ngtcp2_conn_get_handshake_completed2(const ngtcp2_conn *conn);
-              int ngtcp2_conn_install_initial_key(
+ void ngtcp2_conn_tls_handshake_completed(ngtcp2_conn *conn);
+ int ngtcp2_conn_get_handshake_completed(ngtcp2_conn *conn);
+ int ngtcp2_conn_get_handshake_completed2(const ngtcp2_conn *conn);
+ int ngtcp2_conn_install_initial_key(
   ngtcp2_conn *conn, const ngtcp2_crypto_aead_ctx *rx_aead_ctx,
   const uint8_t *rx_iv, const ngtcp2_crypto_cipher_ctx *rx_hp_ctx,
   const ngtcp2_crypto_aead_ctx *tx_aead_ctx, const uint8_t *tx_iv,
   const ngtcp2_crypto_cipher_ctx *tx_hp_ctx, size_t ivlen);
-              int ngtcp2_conn_install_vneg_initial_key(
+ int ngtcp2_conn_install_vneg_initial_key(
   ngtcp2_conn *conn, uint32_t version,
   const ngtcp2_crypto_aead_ctx *rx_aead_ctx, const uint8_t *rx_iv,
   const ngtcp2_crypto_cipher_ctx *rx_hp_ctx,
   const ngtcp2_crypto_aead_ctx *tx_aead_ctx, const uint8_t *tx_iv,
   const ngtcp2_crypto_cipher_ctx *tx_hp_ctx, size_t ivlen);
-              int ngtcp2_conn_install_rx_handshake_key(
+ int ngtcp2_conn_install_rx_handshake_key(
   ngtcp2_conn *conn, const ngtcp2_crypto_aead_ctx *aead_ctx, const uint8_t *iv,
   size_t ivlen, const ngtcp2_crypto_cipher_ctx *hp_ctx);
-              int ngtcp2_conn_install_tx_handshake_key(
+ int ngtcp2_conn_install_tx_handshake_key(
   ngtcp2_conn *conn, const ngtcp2_crypto_aead_ctx *aead_ctx, const uint8_t *iv,
   size_t ivlen, const ngtcp2_crypto_cipher_ctx *hp_ctx);
-              int ngtcp2_conn_install_0rtt_key(
+ int ngtcp2_conn_install_0rtt_key(
   ngtcp2_conn *conn, const ngtcp2_crypto_aead_ctx *aead_ctx, const uint8_t *iv,
   size_t ivlen, const ngtcp2_crypto_cipher_ctx *hp_ctx);
-              int ngtcp2_conn_install_rx_key(
+ int ngtcp2_conn_install_rx_key(
   ngtcp2_conn *conn, const uint8_t *secret, size_t secretlen,
   const ngtcp2_crypto_aead_ctx *aead_ctx, const uint8_t *iv, size_t ivlen,
   const ngtcp2_crypto_cipher_ctx *hp_ctx);
-              int ngtcp2_conn_install_tx_key(
+ int ngtcp2_conn_install_tx_key(
   ngtcp2_conn *conn, const uint8_t *secret, size_t secretlen,
   const ngtcp2_crypto_aead_ctx *aead_ctx, const uint8_t *iv, size_t ivlen,
   const ngtcp2_crypto_cipher_ctx *hp_ctx);
-              int ngtcp2_conn_initiate_key_update(ngtcp2_conn *conn,
+ int ngtcp2_conn_initiate_key_update(ngtcp2_conn *conn,
                                                   ngtcp2_tstamp ts);
-              void ngtcp2_conn_set_tls_error(ngtcp2_conn *conn, int liberr);
-              int ngtcp2_conn_get_tls_error(ngtcp2_conn *conn);
-              int ngtcp2_conn_get_tls_error2(const ngtcp2_conn *conn);
-              void ngtcp2_conn_set_tls_alert(ngtcp2_conn *conn, uint8_t alert);
-              uint8_t ngtcp2_conn_get_tls_alert(ngtcp2_conn *conn);
-              uint8_t ngtcp2_conn_get_tls_alert2(const ngtcp2_conn *conn);
-              void ngtcp2_conn_set_keep_alive_timeout(ngtcp2_conn *conn,
+ void ngtcp2_conn_set_tls_error(ngtcp2_conn *conn, int liberr);
+ int ngtcp2_conn_get_tls_error(ngtcp2_conn *conn);
+ int ngtcp2_conn_get_tls_error2(const ngtcp2_conn *conn);
+ void ngtcp2_conn_set_tls_alert(ngtcp2_conn *conn, uint8_t alert);
+ uint8_t ngtcp2_conn_get_tls_alert(ngtcp2_conn *conn);
+ uint8_t ngtcp2_conn_get_tls_alert2(const ngtcp2_conn *conn);
+ void ngtcp2_conn_set_keep_alive_timeout(ngtcp2_conn *conn,
                                                       ngtcp2_duration timeout);
-              ngtcp2_tstamp ngtcp2_conn_get_expiry(ngtcp2_conn *conn);
-              ngtcp2_tstamp ngtcp2_conn_get_expiry2(const ngtcp2_conn *conn);
-              int ngtcp2_conn_handle_expiry(ngtcp2_conn *conn,
+ ngtcp2_tstamp ngtcp2_conn_get_expiry(ngtcp2_conn *conn);
+ ngtcp2_tstamp ngtcp2_conn_get_expiry2(const ngtcp2_conn *conn);
+ int ngtcp2_conn_handle_expiry(ngtcp2_conn *conn,
                                             ngtcp2_tstamp ts);
-              ngtcp2_duration ngtcp2_conn_get_pto(ngtcp2_conn *conn);
-              ngtcp2_duration ngtcp2_conn_get_pto2(const ngtcp2_conn *conn);
-              int ngtcp2_conn_decode_and_set_remote_transport_params(
+ ngtcp2_duration ngtcp2_conn_get_pto(ngtcp2_conn *conn);
+ ngtcp2_duration ngtcp2_conn_get_pto2(const ngtcp2_conn *conn);
+ int ngtcp2_conn_decode_and_set_remote_transport_params(
   ngtcp2_conn *conn, const uint8_t *data, size_t datalen);
-              const ngtcp2_transport_params *
+ const ngtcp2_transport_params *
 ngtcp2_conn_get_remote_transport_params(ngtcp2_conn *conn);
-              const ngtcp2_transport_params *
+ const ngtcp2_transport_params *
 ngtcp2_conn_get_remote_transport_params2(const ngtcp2_conn *conn);
+
 ngtcp2_ssize ngtcp2_conn_encode_0rtt_transport_params(ngtcp2_conn *conn,
                                                       uint8_t *dest,
                                                       size_t destlen);
+
 ngtcp2_ssize ngtcp2_conn_encode_0rtt_transport_params2(const ngtcp2_conn *conn,
                                                        uint8_t *dest,
                                                        size_t destlen);
-              int ngtcp2_conn_decode_and_set_0rtt_transport_params(
+ int ngtcp2_conn_decode_and_set_0rtt_transport_params(
   ngtcp2_conn *conn, const uint8_t *data, size_t datalen);
-              int ngtcp2_conn_set_local_transport_params_versioned(
+ int ngtcp2_conn_set_local_transport_params_versioned(
   ngtcp2_conn *conn, int transport_params_version,
   const ngtcp2_transport_params *params);
-              const ngtcp2_transport_params *
+ const ngtcp2_transport_params *
 ngtcp2_conn_get_local_transport_params(ngtcp2_conn *conn);
-              const ngtcp2_transport_params *
+ const ngtcp2_transport_params *
 ngtcp2_conn_get_local_transport_params2(const ngtcp2_conn *conn);
-              ngtcp2_ssize ngtcp2_conn_encode_local_transport_params(
+ ngtcp2_ssize ngtcp2_conn_encode_local_transport_params(
   ngtcp2_conn *conn, uint8_t *dest, size_t destlen);
-              ngtcp2_ssize ngtcp2_conn_encode_local_transport_params2(
+ ngtcp2_ssize ngtcp2_conn_encode_local_transport_params2(
   const ngtcp2_conn *conn, uint8_t *dest, size_t destlen);
-              int ngtcp2_conn_open_bidi_stream(ngtcp2_conn *conn,
+ int ngtcp2_conn_open_bidi_stream(ngtcp2_conn *conn,
                                                int64_t *pstream_id,
                                                void *stream_user_data);
-              int ngtcp2_conn_open_uni_stream(ngtcp2_conn *conn,
+ int ngtcp2_conn_open_uni_stream(ngtcp2_conn *conn,
                                               int64_t *pstream_id,
                                               void *stream_user_data);
-              int ngtcp2_conn_shutdown_stream(ngtcp2_conn *conn, uint32_t flags,
+ int ngtcp2_conn_shutdown_stream(ngtcp2_conn *conn, uint32_t flags,
                                               int64_t stream_id,
                                               uint64_t app_error_code);
-              int ngtcp2_conn_shutdown_stream_write(ngtcp2_conn *conn,
+ int ngtcp2_conn_shutdown_stream_write(ngtcp2_conn *conn,
                                                     uint32_t flags,
                                                     int64_t stream_id,
                                                     uint64_t app_error_code);
-              int ngtcp2_conn_shutdown_stream_read(ngtcp2_conn *conn,
+ int ngtcp2_conn_shutdown_stream_read(ngtcp2_conn *conn,
                                                    uint32_t flags,
                                                    int64_t stream_id,
                                                    uint64_t app_error_code);
-              ngtcp2_ssize ngtcp2_conn_write_stream_versioned(
+ ngtcp2_ssize ngtcp2_conn_write_stream_versioned(
   ngtcp2_conn *conn, ngtcp2_path *path, int pkt_info_version,
   ngtcp2_pkt_info *pi, uint8_t *dest, size_t destlen, ngtcp2_ssize *pdatalen,
   uint32_t flags, int64_t stream_id, const uint8_t *data, size_t datalen,
   ngtcp2_tstamp ts);
-              ngtcp2_ssize ngtcp2_conn_writev_stream_versioned(
+ ngtcp2_ssize ngtcp2_conn_writev_stream_versioned(
   ngtcp2_conn *conn, ngtcp2_path *path, int pkt_info_version,
   ngtcp2_pkt_info *pi, uint8_t *dest, size_t destlen, ngtcp2_ssize *pdatalen,
   uint32_t flags, int64_t stream_id, const ngtcp2_vec *datav, size_t datavcnt,
   ngtcp2_tstamp ts);
-              ngtcp2_ssize ngtcp2_conn_write_datagram_versioned(
+ ngtcp2_ssize ngtcp2_conn_write_datagram_versioned(
   ngtcp2_conn *conn, ngtcp2_path *path, int pkt_info_version,
   ngtcp2_pkt_info *pi, uint8_t *dest, size_t destlen, int *paccepted,
   uint32_t flags, uint64_t dgram_id, const uint8_t *data, size_t datalen,
   ngtcp2_tstamp ts);
-              ngtcp2_ssize ngtcp2_conn_writev_datagram_versioned(
+ ngtcp2_ssize ngtcp2_conn_writev_datagram_versioned(
   ngtcp2_conn *conn, ngtcp2_path *path, int pkt_info_version,
   ngtcp2_pkt_info *pi, uint8_t *dest, size_t destlen, int *paccepted,
   uint32_t flags, uint64_t dgram_id, const ngtcp2_vec *datav, size_t datavcnt,
   ngtcp2_tstamp ts);
-              int ngtcp2_conn_in_closing_period(ngtcp2_conn *conn);
-              int ngtcp2_conn_in_closing_period2(const ngtcp2_conn *conn);
-              int ngtcp2_conn_in_draining_period(ngtcp2_conn *conn);
-              int ngtcp2_conn_in_draining_period2(const ngtcp2_conn *conn);
-              int ngtcp2_conn_extend_max_stream_offset(ngtcp2_conn *conn,
+ int ngtcp2_conn_in_closing_period(ngtcp2_conn *conn);
+ int ngtcp2_conn_in_closing_period2(const ngtcp2_conn *conn);
+ int ngtcp2_conn_in_draining_period(ngtcp2_conn *conn);
+ int ngtcp2_conn_in_draining_period2(const ngtcp2_conn *conn);
+ int ngtcp2_conn_extend_max_stream_offset(ngtcp2_conn *conn,
                                                        int64_t stream_id,
                                                        uint64_t datalen);
-              void ngtcp2_conn_extend_max_offset(ngtcp2_conn *conn,
+ void ngtcp2_conn_extend_max_offset(ngtcp2_conn *conn,
                                                  uint64_t datalen);
-              void ngtcp2_conn_extend_max_streams_bidi(ngtcp2_conn *conn,
+ void ngtcp2_conn_extend_max_streams_bidi(ngtcp2_conn *conn,
                                                        size_t n);
-              void ngtcp2_conn_extend_max_streams_uni(ngtcp2_conn *conn,
+ void ngtcp2_conn_extend_max_streams_uni(ngtcp2_conn *conn,
                                                       size_t n);
-              const ngtcp2_cid *ngtcp2_conn_get_dcid(ngtcp2_conn *conn);
-              const ngtcp2_cid *ngtcp2_conn_get_dcid2(const ngtcp2_conn *conn);
-              const ngtcp2_cid *
+ const ngtcp2_cid *ngtcp2_conn_get_dcid(ngtcp2_conn *conn);
+ const ngtcp2_cid *ngtcp2_conn_get_dcid2(const ngtcp2_conn *conn);
+ const ngtcp2_cid *
 ngtcp2_conn_get_client_initial_dcid(ngtcp2_conn *conn);
-              const ngtcp2_cid *
+ const ngtcp2_cid *
 ngtcp2_conn_get_client_initial_dcid2(const ngtcp2_conn *conn);
-              size_t ngtcp2_conn_get_scid(ngtcp2_conn *conn, ngtcp2_cid *dest);
-              size_t ngtcp2_conn_get_scid2(const ngtcp2_conn *conn,
+ size_t ngtcp2_conn_get_scid(ngtcp2_conn *conn, ngtcp2_cid *dest);
+ size_t ngtcp2_conn_get_scid2(const ngtcp2_conn *conn,
                                            ngtcp2_cid *dest);
 typedef struct ngtcp2_cid_token {
   uint64_t seq;
@@ -755,7 +757,7 @@ typedef struct ngtcp2_cid_token {
   uint8_t token[16];
   uint8_t token_present;
 } ngtcp2_cid_token;
-              size_t ngtcp2_conn_get_active_dcid(ngtcp2_conn *conn,
+ size_t ngtcp2_conn_get_active_dcid(ngtcp2_conn *conn,
                                                  ngtcp2_cid_token *dest);
 typedef struct ngtcp2_cid_token2 {
   uint64_t seq;
@@ -764,91 +766,99 @@ typedef struct ngtcp2_cid_token2 {
   ngtcp2_stateless_reset_token token;
   uint8_t token_present;
 } ngtcp2_cid_token2;
-              size_t ngtcp2_conn_get_active_dcid2(ngtcp2_conn *conn,
+ size_t ngtcp2_conn_get_active_dcid2(ngtcp2_conn *conn,
                                                   ngtcp2_cid_token2 *dest);
-              size_t ngtcp2_conn_get_active_dcid3(const ngtcp2_conn *conn,
+ size_t ngtcp2_conn_get_active_dcid3(const ngtcp2_conn *conn,
                                                   ngtcp2_cid_token2 *dest);
-              uint32_t ngtcp2_conn_get_client_chosen_version(ngtcp2_conn *conn);
-              uint32_t
+typedef struct ngtcp2_cid_token3 {
+  uint64_t seq;
+  ngtcp2_cid cid;
+  ngtcp2_stateless_reset_token token;
+  uint8_t token_present;
+} ngtcp2_cid_token3;
+ size_t ngtcp2_conn_get_active_dcid4(const ngtcp2_conn *conn,
+                                                  ngtcp2_cid_token3 *dest);
+ uint32_t ngtcp2_conn_get_client_chosen_version(ngtcp2_conn *conn);
+ uint32_t
 ngtcp2_conn_get_client_chosen_version2(const ngtcp2_conn *conn);
-              uint32_t ngtcp2_conn_get_negotiated_version(ngtcp2_conn *conn);
-              uint32_t
+ uint32_t ngtcp2_conn_get_negotiated_version(ngtcp2_conn *conn);
+ uint32_t
 ngtcp2_conn_get_negotiated_version2(const ngtcp2_conn *conn);
-              int ngtcp2_conn_tls_early_data_rejected(ngtcp2_conn *conn);
-              int ngtcp2_conn_get_tls_early_data_rejected(ngtcp2_conn *conn);
-              int
+ int ngtcp2_conn_tls_early_data_rejected(ngtcp2_conn *conn);
+ int ngtcp2_conn_get_tls_early_data_rejected(ngtcp2_conn *conn);
+ int
 ngtcp2_conn_get_tls_early_data_rejected2(const ngtcp2_conn *conn);
-              void ngtcp2_conn_get_conn_info_versioned(ngtcp2_conn *conn,
+ void ngtcp2_conn_get_conn_info_versioned(ngtcp2_conn *conn,
                                                        int conn_info_version,
                                                        ngtcp2_conn_info *cinfo);
-              void ngtcp2_conn_get_conn_info2_versioned(
+ void ngtcp2_conn_get_conn_info2_versioned(
   const ngtcp2_conn *conn, int conn_info_version, ngtcp2_conn_info *cinfo);
-              int
+ int
 ngtcp2_conn_submit_crypto_data(ngtcp2_conn *conn,
                                ngtcp2_encryption_level encryption_level,
                                const uint8_t *data, const size_t datalen);
-              int ngtcp2_conn_submit_new_token(ngtcp2_conn *conn,
+ int ngtcp2_conn_submit_new_token(ngtcp2_conn *conn,
                                                const uint8_t *token,
                                                size_t tokenlen);
-              void ngtcp2_conn_set_local_addr(ngtcp2_conn *conn,
+ void ngtcp2_conn_set_local_addr(ngtcp2_conn *conn,
                                               const ngtcp2_addr *addr);
-              void ngtcp2_conn_set_path_user_data(ngtcp2_conn *conn,
+ void ngtcp2_conn_set_path_user_data(ngtcp2_conn *conn,
                                                   void *path_user_data);
-              const ngtcp2_path *ngtcp2_conn_get_path(ngtcp2_conn *conn);
-              const ngtcp2_path *ngtcp2_conn_get_path2(const ngtcp2_conn *conn);
-              size_t ngtcp2_conn_get_max_tx_udp_payload_size(ngtcp2_conn *conn);
-              size_t
+ const ngtcp2_path *ngtcp2_conn_get_path(ngtcp2_conn *conn);
+ const ngtcp2_path *ngtcp2_conn_get_path2(const ngtcp2_conn *conn);
+ size_t ngtcp2_conn_get_max_tx_udp_payload_size(ngtcp2_conn *conn);
+ size_t
 ngtcp2_conn_get_max_tx_udp_payload_size2(const ngtcp2_conn *conn);
-              size_t
+ size_t
 ngtcp2_conn_get_path_max_tx_udp_payload_size(ngtcp2_conn *conn);
-              size_t
+ size_t
 ngtcp2_conn_get_path_max_tx_udp_payload_size2(const ngtcp2_conn *conn);
-              int ngtcp2_conn_initiate_immediate_migration(
+ int ngtcp2_conn_initiate_immediate_migration(
   ngtcp2_conn *conn, const ngtcp2_path *path, ngtcp2_tstamp ts);
-              int ngtcp2_conn_initiate_migration(ngtcp2_conn *conn,
+ int ngtcp2_conn_initiate_migration(ngtcp2_conn *conn,
                                                  const ngtcp2_path *path,
                                                  ngtcp2_tstamp ts);
-              uint64_t ngtcp2_conn_get_max_data_left(ngtcp2_conn *conn);
-              uint64_t ngtcp2_conn_get_max_data_left2(const ngtcp2_conn *conn);
-              uint64_t
+ uint64_t ngtcp2_conn_get_max_data_left(ngtcp2_conn *conn);
+ uint64_t ngtcp2_conn_get_max_data_left2(const ngtcp2_conn *conn);
+ uint64_t
 ngtcp2_conn_get_max_data_left_write_thresh(const ngtcp2_conn *conn);
-              uint64_t ngtcp2_conn_get_max_stream_data_left(ngtcp2_conn *conn,
+ uint64_t ngtcp2_conn_get_max_stream_data_left(ngtcp2_conn *conn,
                                                             int64_t stream_id);
-              uint64_t ngtcp2_conn_get_max_stream_data_left2(
+ uint64_t ngtcp2_conn_get_max_stream_data_left2(
   const ngtcp2_conn *conn, int64_t stream_id);
-              uint64_t ngtcp2_conn_get_streams_bidi_left(ngtcp2_conn *conn);
-              uint64_t
+ uint64_t ngtcp2_conn_get_streams_bidi_left(ngtcp2_conn *conn);
+ uint64_t
 ngtcp2_conn_get_streams_bidi_left2(const ngtcp2_conn *conn);
-              uint64_t ngtcp2_conn_get_streams_uni_left(ngtcp2_conn *conn);
-              uint64_t
+ uint64_t ngtcp2_conn_get_streams_uni_left(ngtcp2_conn *conn);
+ uint64_t
 ngtcp2_conn_get_streams_uni_left2(const ngtcp2_conn *conn);
-              uint64_t ngtcp2_conn_get_cwnd_left(ngtcp2_conn *conn);
-              uint64_t ngtcp2_conn_get_cwnd_left2(const ngtcp2_conn *conn);
-              void
+ uint64_t ngtcp2_conn_get_cwnd_left(ngtcp2_conn *conn);
+ uint64_t ngtcp2_conn_get_cwnd_left2(const ngtcp2_conn *conn);
+ void
 ngtcp2_conn_set_initial_crypto_ctx(ngtcp2_conn *conn,
                                    const ngtcp2_crypto_ctx *ctx);
-              const ngtcp2_crypto_ctx *
+ const ngtcp2_crypto_ctx *
 ngtcp2_conn_get_initial_crypto_ctx(ngtcp2_conn *conn);
-              const ngtcp2_crypto_ctx *
+ const ngtcp2_crypto_ctx *
 ngtcp2_conn_get_initial_crypto_ctx2(const ngtcp2_conn *conn);
-              void ngtcp2_conn_set_crypto_ctx(ngtcp2_conn *conn,
+ void ngtcp2_conn_set_crypto_ctx(ngtcp2_conn *conn,
                                               const ngtcp2_crypto_ctx *ctx);
-              const ngtcp2_crypto_ctx *
+ const ngtcp2_crypto_ctx *
 ngtcp2_conn_get_crypto_ctx(ngtcp2_conn *conn);
-              const ngtcp2_crypto_ctx *
+ const ngtcp2_crypto_ctx *
 ngtcp2_conn_get_crypto_ctx2(const ngtcp2_conn *conn);
-              void
+ void
 ngtcp2_conn_set_0rtt_crypto_ctx(ngtcp2_conn *conn,
                                 const ngtcp2_crypto_ctx *ctx);
-              const ngtcp2_crypto_ctx *
+ const ngtcp2_crypto_ctx *
 ngtcp2_conn_get_0rtt_crypto_ctx(ngtcp2_conn *conn);
-              const ngtcp2_crypto_ctx *
+ const ngtcp2_crypto_ctx *
 ngtcp2_conn_get_0rtt_crypto_ctx2(const ngtcp2_conn *conn);
-              void *ngtcp2_conn_get_tls_native_handle(ngtcp2_conn *conn);
-              void *ngtcp2_conn_get_tls_native_handle2(const ngtcp2_conn *conn);
-              void ngtcp2_conn_set_tls_native_handle(ngtcp2_conn *conn,
+ void *ngtcp2_conn_get_tls_native_handle(ngtcp2_conn *conn);
+ void *ngtcp2_conn_get_tls_native_handle2(const ngtcp2_conn *conn);
+ void ngtcp2_conn_set_tls_native_handle(ngtcp2_conn *conn,
                                                      void *tls_native_handle);
-              void
+ void
 ngtcp2_conn_set_retry_aead(ngtcp2_conn *conn, const ngtcp2_crypto_aead *aead,
                            const ngtcp2_crypto_aead_ctx *aead_ctx);
 typedef enum ngtcp2_ccerr_type {
@@ -866,103 +876,103 @@ typedef struct ngtcp2_ccerr {
   const uint8_t *reason;
   size_t reasonlen;
 } ngtcp2_ccerr;
-              void ngtcp2_ccerr_default(ngtcp2_ccerr *ccerr);
-              void ngtcp2_ccerr_set_transport_error(ngtcp2_ccerr *ccerr,
+ void ngtcp2_ccerr_default(ngtcp2_ccerr *ccerr);
+ void ngtcp2_ccerr_set_transport_error(ngtcp2_ccerr *ccerr,
                                                     uint64_t error_code,
                                                     const uint8_t *reason,
                                                     size_t reasonlen);
-              void ngtcp2_ccerr_set_liberr(ngtcp2_ccerr *ccerr, int liberr,
+ void ngtcp2_ccerr_set_liberr(ngtcp2_ccerr *ccerr, int liberr,
                                            const uint8_t *reason,
                                            size_t reasonlen);
-              void ngtcp2_ccerr_set_tls_alert(ngtcp2_ccerr *ccerr,
+ void ngtcp2_ccerr_set_tls_alert(ngtcp2_ccerr *ccerr,
                                               uint8_t tls_alert,
                                               const uint8_t *reason,
                                               size_t reasonlen);
-              void ngtcp2_ccerr_set_application_error(ngtcp2_ccerr *ccerr,
+ void ngtcp2_ccerr_set_application_error(ngtcp2_ccerr *ccerr,
                                                       uint64_t error_code,
                                                       const uint8_t *reason,
                                                       size_t reasonlen);
-              ngtcp2_ssize ngtcp2_conn_write_connection_close_versioned(
+ ngtcp2_ssize ngtcp2_conn_write_connection_close_versioned(
   ngtcp2_conn *conn, ngtcp2_path *path, int pkt_info_version,
   ngtcp2_pkt_info *pi, uint8_t *dest, size_t destlen, const ngtcp2_ccerr *ccerr,
   ngtcp2_tstamp ts);
-              const ngtcp2_ccerr *ngtcp2_conn_get_ccerr(ngtcp2_conn *conn);
-              const ngtcp2_ccerr *
+ const ngtcp2_ccerr *ngtcp2_conn_get_ccerr(ngtcp2_conn *conn);
+ const ngtcp2_ccerr *
 ngtcp2_conn_get_ccerr2(const ngtcp2_conn *conn);
-              int ngtcp2_conn_is_local_stream(ngtcp2_conn *conn,
+ int ngtcp2_conn_is_local_stream(ngtcp2_conn *conn,
                                               int64_t stream_id);
-              int ngtcp2_conn_is_local_stream2(const ngtcp2_conn *conn,
+ int ngtcp2_conn_is_local_stream2(const ngtcp2_conn *conn,
                                                int64_t stream_id);
-              int ngtcp2_conn_is_server(ngtcp2_conn *conn);
-              int ngtcp2_conn_is_server2(const ngtcp2_conn *conn);
-              int ngtcp2_conn_after_retry(ngtcp2_conn *conn);
-              int ngtcp2_conn_after_retry2(const ngtcp2_conn *conn);
-              int ngtcp2_conn_set_stream_user_data(ngtcp2_conn *conn,
+ int ngtcp2_conn_is_server(ngtcp2_conn *conn);
+ int ngtcp2_conn_is_server2(const ngtcp2_conn *conn);
+ int ngtcp2_conn_after_retry(ngtcp2_conn *conn);
+ int ngtcp2_conn_after_retry2(const ngtcp2_conn *conn);
+ int ngtcp2_conn_set_stream_user_data(ngtcp2_conn *conn,
                                                    int64_t stream_id,
                                                    void *stream_user_data);
-              void *ngtcp2_conn_get_stream_user_data(ngtcp2_conn *conn,
+ void *ngtcp2_conn_get_stream_user_data(ngtcp2_conn *conn,
                                                      int64_t stream_id);
-              void *ngtcp2_conn_get_stream_user_data2(const ngtcp2_conn *conn,
+ void *ngtcp2_conn_get_stream_user_data2(const ngtcp2_conn *conn,
                                                       int64_t stream_id);
-              void ngtcp2_conn_update_pkt_tx_time(ngtcp2_conn *conn,
+ void ngtcp2_conn_update_pkt_tx_time(ngtcp2_conn *conn,
                                                   ngtcp2_tstamp ts);
-              size_t ngtcp2_conn_get_send_quantum(ngtcp2_conn *conn);
-              size_t ngtcp2_conn_get_send_quantum2(const ngtcp2_conn *conn);
-              size_t ngtcp2_conn_get_stream_loss_count(ngtcp2_conn *conn,
+ size_t ngtcp2_conn_get_send_quantum(ngtcp2_conn *conn);
+ size_t ngtcp2_conn_get_send_quantum2(const ngtcp2_conn *conn);
+ size_t ngtcp2_conn_get_stream_loss_count(ngtcp2_conn *conn,
                                                        int64_t stream_id);
-              size_t ngtcp2_conn_get_stream_loss_count2(const ngtcp2_conn *conn,
+ size_t ngtcp2_conn_get_stream_loss_count2(const ngtcp2_conn *conn,
                                                         int64_t stream_id);
 typedef ngtcp2_ssize (*ngtcp2_write_pkt)(ngtcp2_conn *conn, ngtcp2_path *path,
                                          ngtcp2_pkt_info *pi, uint8_t *dest,
                                          size_t destlen, ngtcp2_tstamp ts,
                                          void *user_data);
-              ngtcp2_ssize ngtcp2_conn_write_aggregate_pkt_versioned(
+ ngtcp2_ssize ngtcp2_conn_write_aggregate_pkt_versioned(
   ngtcp2_conn *conn, ngtcp2_path *path, int pkt_info_version,
   ngtcp2_pkt_info *pi, uint8_t *buf, size_t buflen, size_t *pgsolen,
   ngtcp2_write_pkt write_pkt, ngtcp2_tstamp ts);
-              ngtcp2_ssize ngtcp2_conn_write_aggregate_pkt2_versioned(
+ ngtcp2_ssize ngtcp2_conn_write_aggregate_pkt2_versioned(
   ngtcp2_conn *conn, ngtcp2_path *path, int pkt_info_version,
   ngtcp2_pkt_info *pi, uint8_t *buf, size_t buflen, size_t *pgsolen,
   ngtcp2_write_pkt write_pkt, size_t num_pkts, ngtcp2_tstamp ts);
-              ngtcp2_tstamp ngtcp2_conn_get_timestamp(const ngtcp2_conn *conn);
-              const char *ngtcp2_strerror(int liberr);
-              int ngtcp2_err_is_fatal(int liberr);
-              uint64_t ngtcp2_err_infer_quic_transport_error_code(int liberr);
-              ngtcp2_addr *ngtcp2_addr_init(ngtcp2_addr *dest,
+ ngtcp2_tstamp ngtcp2_conn_get_timestamp(const ngtcp2_conn *conn);
+ const char *ngtcp2_strerror(int liberr);
+ int ngtcp2_err_is_fatal(int liberr);
+ uint64_t ngtcp2_err_infer_quic_transport_error_code(int liberr);
+ ngtcp2_addr *ngtcp2_addr_init(ngtcp2_addr *dest,
                                             const ngtcp2_sockaddr *addr,
                                             ngtcp2_socklen addrlen);
-              void ngtcp2_addr_copy_byte(ngtcp2_addr *dest,
+ void ngtcp2_addr_copy_byte(ngtcp2_addr *dest,
                                          const ngtcp2_sockaddr *addr,
                                          ngtcp2_socklen addrlen);
-              void ngtcp2_path_storage_init(ngtcp2_path_storage *ps,
+ void ngtcp2_path_storage_init(ngtcp2_path_storage *ps,
                                             const ngtcp2_sockaddr *local_addr,
                                             ngtcp2_socklen local_addrlen,
                                             const ngtcp2_sockaddr *remote_addr,
                                             ngtcp2_socklen remote_addrlen,
                                             void *user_data);
-              void ngtcp2_path_storage_zero(ngtcp2_path_storage *ps);
-              void ngtcp2_settings_default_versioned(int settings_version,
+ void ngtcp2_path_storage_zero(ngtcp2_path_storage *ps);
+ void ngtcp2_settings_default_versioned(int settings_version,
                                                      ngtcp2_settings *settings);
-              void
+ void
 ngtcp2_transport_params_default_versioned(int transport_params_version,
                                           ngtcp2_transport_params *params);
-              const ngtcp2_mem *ngtcp2_mem_default(void);
+ const ngtcp2_mem *ngtcp2_mem_default(void);
 typedef struct ngtcp2_info {
   int age;
   int version_num;
   const char *version_str;
 } ngtcp2_info;
-              const ngtcp2_info *ngtcp2_version(int least_version);
-              int ngtcp2_is_bidi_stream(int64_t stream_id);
-              void ngtcp2_path_copy(ngtcp2_path *dest, const ngtcp2_path *src);
-              int ngtcp2_path_eq(const ngtcp2_path *a, const ngtcp2_path *b);
-              int ngtcp2_is_supported_version(uint32_t version);
-              int ngtcp2_is_reserved_version(uint32_t version);
-              uint32_t ngtcp2_select_version(const uint32_t *preferred_versions,
+ const ngtcp2_info *ngtcp2_version(int least_version);
+ int ngtcp2_is_bidi_stream(int64_t stream_id);
+ void ngtcp2_path_copy(ngtcp2_path *dest, const ngtcp2_path *src);
+ int ngtcp2_path_eq(const ngtcp2_path *a, const ngtcp2_path *b);
+ int ngtcp2_is_supported_version(uint32_t version);
+ int ngtcp2_is_reserved_version(uint32_t version);
+ uint32_t ngtcp2_select_version(const uint32_t *preferred_versions,
                                              size_t preferred_versionslen,
                                              const uint32_t *offered_versions,
                                              size_t offered_versionslen);
-              void ngtcp2_secure_clear(void *data, size_t len);
+ void ngtcp2_secure_clear(void *data, size_t len);
 }
 inline constexpr auto proto_ver_v1 = ((uint32_t)0x00000001U);
 inline constexpr auto callbacks_version = 6;

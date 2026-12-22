@@ -139,13 +139,13 @@ zstd = "=1.6.0"
 crypto = { path = "../../base/crypto" }
 
 [feature-deps.quic-native]
-ngtcp2 = { version = "=1.26.0", patches = ["../../../3rdparty/patches/ngtcp2/mcpp-exact.patch"], embed = true }
+ngtcp2 = { version = "=1.27.0", patches = ["../../../3rdparty/patches/ngtcp2/mcpp-exact.patch"], embed = true }
 
 [feature-deps.http3-core]
-nghttp3 = { version = "=1.19.0", embed = true }
+nghttp3 = { version = "=1.20.0", embed = true }
 
 [feature-deps.http2-client]
-nghttp2 = { version = "=1.71.0", embed = true }
+nghttp2 = { version = "=1.72.0", embed = true }
 
 [feature-deps.state]
 crypto = { path = "../../base/crypto" }

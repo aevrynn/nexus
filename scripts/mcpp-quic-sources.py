@@ -14,12 +14,12 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PINS = {
-    "ngtcp2": ("1.26.0", "7804aa0fa1c39942ba322a90805824c37231f7675b08d0c3cc4332858a7b085e"),
-    "nghttp3": ("1.19.0", "228e17f5cc3d4de7bfced9912bd09de30e7f45741cc47503cf88d3fa9209e155"),
+    "ngtcp2": ("1.27.0", "47a45831928b84f6829834326820b25ecc5728a4971dd1b0cbd7dd4aed99c4d7"),
+    "nghttp3": ("1.20.0", "f1a1e398cf4351e9f9949165cb8e5051888762e1c69dc0b0d47deb348d1d7864"),
 }
 # Recipe revisions are immutable install identities. Upstream release numbers
 # remain in URLs, source roots and PINS; earlier development installs survive.
-PACKAGE_VERSIONS = {"ngtcp2": "1.26.0", "nghttp3": "1.19.0"}
+PACKAGE_VERSIONS = {"ngtcp2": "1.27.0", "nghttp3": "1.20.0"}
 CONFIG = {
     "ngtcp2": {
         "HAVE_ARPA_INET_H": "1", "HAVE_NETINET_IN_H": "1", "HAVE_NETINET_IP_H": "1",
@@ -30,6 +30,7 @@ CONFIG = {
     "nghttp3": {
         "HAVE_ARPA_INET_H": "1", "HAVE_UNISTD_H": "1", "HAVE_ENDIAN_H": "1",
         "HAVE_BYTESWAP_H": "1", "HAVE_DECL_BE64TOH": "1", "HAVE_DECL_BSWAP_64": "1",
+        "HAVE_CLOCK_GETTIME": "1", "HAVE_DECL_CLOCK_MONOTONIC": "1",
     },
 }
 
@@ -96,6 +97,8 @@ def descriptor(name: str, archive: Path) -> str:
     else:
         macros = "\n".join([
             "#if defined(_WIN32)",
+            "#define HAVE_WINDOWS_H 1",
+            "#define HAVE_QUERYPERFORMANCECOUNTER 1",
             "#if defined(_MSC_VER)",
             "#include <BaseTsd.h>",
             "#ifndef ssize_t",
@@ -105,6 +108,8 @@ def descriptor(name: str, archive: Path) -> str:
             "#else",
             "#define HAVE_ARPA_INET_H 1",
             "#define HAVE_UNISTD_H 1",
+            "#define HAVE_CLOCK_GETTIME 1",
+            "#define HAVE_DECL_CLOCK_MONOTONIC 1",
             "#endif",
             "#if defined(__linux__)",
             "#define HAVE_ENDIAN_H 1",

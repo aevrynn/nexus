@@ -16,7 +16,7 @@ def select(paths):
             "scripts/run-clang-tidy.sh", "scripts/run-libfuzzer.sh", "tests/nexus_tidy_plugin_test.py",
         }:
             jobs.add("quality")
-        elif path.startswith("mcpp/windows-x64/") or path == "scripts/mcpp-windows-ci.py":
+        elif path.startswith("mcpp/windows-x64/"):
             jobs.add("windows")
         elif path.startswith("mcpp/darwin-arm64/"):
             jobs.add("apple")

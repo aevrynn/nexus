@@ -188,6 +188,9 @@ nghttp3_qpack_encoder_ack_everything(nghttp3_qpack_encoder *encoder);
 nghttp3_qpack_encoder_get_num_blocked_streams(nghttp3_qpack_encoder *encoder);
  size_t nghttp3_qpack_encoder_get_num_blocked_streams2(
   const nghttp3_qpack_encoder *encoder);
+ void
+nghttp3_qpack_encoder_set_max_concurrent_streams(nghttp3_qpack_encoder *encoder,
+                                                 size_t max_concurrent_streams);
 typedef struct nghttp3_qpack_stream_context nghttp3_qpack_stream_context;
  int
 nghttp3_qpack_stream_context_new(nghttp3_qpack_stream_context **psctx,
@@ -460,6 +463,11 @@ nghttp3_conn_get_stream_priority2_versioned(const nghttp3_conn *conn,
                                                         nghttp3_pri *dest,
                                                         const uint8_t *value,
                                                         size_t len);
+ int nghttp3_pri_parse_priority2_versioned(int pri_version,
+                                                         nghttp3_pri *dest,
+                                                         const nghttp3_pri *ini,
+                                                         const uint8_t *value,
+                                                         size_t len);
 typedef struct nghttp3_info {
   int age;
   int version_num;

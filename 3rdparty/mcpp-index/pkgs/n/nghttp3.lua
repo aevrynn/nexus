@@ -6,9 +6,9 @@ package = {
   repo = "https://github.com/ngtcp2/nghttp3", type = "package",
   archs = { "x86_64", "arm64", "aarch64" },
   xpm = {
-    linux = { ["1.19.0"] = {
-      url = "https://github.com/ngtcp2/nghttp3/releases/download/v1.19.0/nghttp3-1.19.0.tar.xz",
-      sha256 = "228e17f5cc3d4de7bfced9912bd09de30e7f45741cc47503cf88d3fa9209e155",
+    linux = { ["1.20.0"] = {
+      url = "https://github.com/ngtcp2/nghttp3/releases/download/v1.20.0/nghttp3-1.20.0.tar.xz",
+      sha256 = "f1a1e398cf4351e9f9949165cb8e5051888762e1c69dc0b0d47deb348d1d7864",
     } },
     macosx = { ref = "linux" },
     windows = { ref = "linux" },
@@ -18,6 +18,8 @@ package = {
 #ifndef NEXUS_NGHTTP3_MCPP_CONFIG_H
 #define NEXUS_NGHTTP3_MCPP_CONFIG_H
 #if defined(_WIN32)
+#define HAVE_WINDOWS_H 1
+#define HAVE_QUERYPERFORMANCECOUNTER 1
 #if defined(_MSC_VER)
 #include <BaseTsd.h>
 #ifndef ssize_t
@@ -27,6 +29,8 @@ package = {
 #else
 #define HAVE_ARPA_INET_H 1
 #define HAVE_UNISTD_H 1
+#define HAVE_CLOCK_GETTIME 1
+#define HAVE_DECL_CLOCK_MONOTONIC 1
 #endif
 #if defined(__linux__)
 #define HAVE_ENDIAN_H 1

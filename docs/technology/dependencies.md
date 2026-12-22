@@ -16,13 +16,13 @@
 
 ## 协程与异步 I/O：cppalliance/corosio 与 capy
 
-- **来源**：[cppalliance/corosio](https://github.com/cppalliance/corosio)（`0.3.26`，零补丁）与 [cppalliance/capy](https://github.com/cppalliance/capy)（`0.2.25`，零补丁）。
+- **来源**：[cppalliance/corosio](https://github.com/cppalliance/corosio)（`0.3.27`，零补丁）与 [cppalliance/capy](https://github.com/cppalliance/capy)（`0.2.26`，零补丁）。
 - **职责**：提供跨平台 C++ 协程任务模型（`capy::task`、`capy::run_sync`/`sync_context`/`immediate`）、事件循环、定时器与异步网络原语（Linux 支持静态 `liburing 2.15.0` 的 `io_uring` 与 `epoll` 双后端，运行期默认自动探测 `io_uring -> epoll` 回退）。
 - 仅引入 I/O 与协程核心。Corosio 原生支持在同一套接字上并发等待读、写与错误事件，见[上游问题与补丁边界](../development/upstream-issues.md)。
 
 ## 密码学原语：BoringSSL libcrypto 与独立辅助原语
 
-- **BoringSSL `libcrypto`**（`0.1.12`，含 P-384 `nistz` 汇编加速，recipe：`3rdparty/mcpp-index/pkgs/b/boringssl-crypto.lua`）：按[决策 0007](../decisions/0007-boringssl-libcrypto-and-ktls.md)，仅构建并静态链接 `crypto` 原语目标，为自研 TLS 1.3 状态机、证书校验、QUIC 加密、REALITY 及各类代理协议提供加解密、摘要、密钥交换与随机数能力；严格不编译、不链接 `libssl` 或任何系统 OpenSSL。
+- **BoringSSL `libcrypto`**（`0.1.13`，含 P-384 `nistz` 汇编加速，recipe：`3rdparty/mcpp-index/pkgs/b/boringssl-crypto.lua`）：按[决策 0007](../decisions/0007-boringssl-libcrypto-and-ktls.md)，仅构建并静态链接 `crypto` 原语目标，为自研 TLS 1.3 状态机、证书校验、QUIC 加密、REALITY 及各类代理协议提供加解密、摘要、密钥交换与随机数能力；严格不编译、不链接 `libssl` 或任何系统 OpenSSL。
 - **独立轻量原语与静态压缩 / `liburing`**（全部位于自有 `3rdparty/mcpp-index/pkgs/`）：
   - `zlib`（`1.4.0`，`3rdparty/mcpp-index/pkgs/z/zlib.lua`）、`brotli`（`1.2.1`，`3rdparty/mcpp-index/pkgs/b/brotli.lua`）与 `zstd`（`1.6.0`，`3rdparty/mcpp-index/pkgs/z/zstd.lua`）：全平台静态源码编译，支撑 SRS 规则集与 RFC 8879 TLS 证书压缩。
   - `liburing`（`2.15.0`，`3rdparty/mcpp-index/pkgs/l/liburing.lua`）：Linux（glibc 与 musl）静态源码编译，支撑 `io_uring` 异步 I/O 与 Multishot Buffer Ring。
@@ -34,8 +34,8 @@
 ## HTTP/1.1、HTTP/2 与 QUIC / HTTP/3 核心
 
 - **HTTP/1.1 与 HTTPS**：HTTP/1.1 解析与状态机完全自研，HTTPS 由自研 HTTP 与自研 TLS 组合构成。
-- **HTTP/2**：采用无网络 I/O 的 [nghttp2](https://github.com/nghttp2/nghttp2)（`1.71.0`）静态核心库，支撑 gRPC、H2Mux、Naive H2、XHTTP H2、DoH2 与 `http-client-h2`，不引入其工具/示例及其附带 TLS/事件循环依赖。详见[HTTP 架构](../architecture/http.md)。
-- **QUIC 与 HTTP/3**：采用无网络 I/O 的 [ngtcp2](https://github.com/ngtcp2/ngtcp2)（`1.26.0`）与 [nghttp3](https://github.com/ngtcp2/nghttp3)（`1.19.0`）静态核心库，配合自研 TLS 引擎与共享 UDP 传输层支撑 Hysteria 2（含独立维护的 Brutal 拥塞控制与 PMTUD 重启补丁）、TUIC v5、Naive H3、MASQUE 与 DoQ/DoH3。详见[QUIC 依赖边界](../build/quic-dependencies.md)。
+- **HTTP/2**：采用无网络 I/O 的 [nghttp2](https://github.com/nghttp2/nghttp2)（`1.72.0`）静态核心库，支撑 gRPC、H2Mux、Naive H2、XHTTP H2、DoH2 与 `http-client-h2`，不引入其工具/示例及其附带 TLS/事件循环依赖。详见[HTTP 架构](../architecture/http.md)。
+- **QUIC 与 HTTP/3**：采用无网络 I/O 的 [ngtcp2](https://github.com/ngtcp2/ngtcp2)（`1.27.0`）与 [nghttp3](https://github.com/ngtcp2/nghttp3)（`1.20.0`）静态核心库，配合自研 TLS 引擎与共享 UDP 传输层支撑 Hysteria 2（含独立维护的 Brutal 拥塞控制与 PMTUD 重启补丁）、TUIC v5、Naive H3、MASQUE 与 DoQ/DoH3。详见[QUIC 依赖边界](../build/quic-dependencies.md)。
 
 ## 桌面端与 Web 控制台外围依赖（与独立内核解耦）
 

@@ -17,25 +17,25 @@ version = "1.8.9"
 source  = "index+mcpplibs@1.8.9"
 hash    = "fnv1a:9cab81799cc16fe3"
 
-[package."boringssl-crypto+p23ec12379e11"]
+[package."boringssl-crypto+p5bfa80ba10d3"]
 namespace = "mcpplibs"
-version = "0.1.12"
-source  = "index+mcpplibs@0.1.12"
-hash    = "fnv1a:084c5a9ef799d899"
-variant = "23ec12379e11c740745fdc1ccbace719b7d4ca7980a223825858b4c6f68d0f89"
-patches = ["../../3rdparty/patches/boringssl/mcpp-exact.patch#sha256:357cb04594c386e798f9a8dadd5fc3ccf9870965adae2c55364accd51c8c993f"]
+version = "0.1.13"
+source  = "index+mcpplibs@0.1.13"
+hash    = "fnv1a:f7f85e3b3759c005"
+variant = "5bfa80ba10d3c740181a55c7234d39c04aca88c9206288b6b075f6551f9050d4"
+patches = ["../../3rdparty/patches/boringssl/mcpp-exact.patch#sha256:6a7d2ef8057bd25714a0ea1b69eee63fc3aa05397aa13b99e69be7919f76a5f0"]
 
 [package."capy"]
 namespace = "mcpplibs"
-version = "0.2.25"
-source  = "index+mcpplibs@0.2.25"
-hash    = "fnv1a:94c046aa3abacddd"
+version = "0.2.26"
+source  = "index+mcpplibs@0.2.26"
+hash    = "fnv1a:94c043aa3abac8c4"
 
 [package."corosio"]
 namespace = "mcpplibs"
-version = "0.3.26"
-source  = "index+mcpplibs@0.3.26"
-hash    = "fnv1a:2a64d0c53195a62c"
+version = "0.3.27"
+source  = "index+mcpplibs@0.3.27"
+hash    = "fnv1a:2a64d1c53195a7df"
 
 [package."glaze-kdl"]
 namespace = "mcpplibs"
