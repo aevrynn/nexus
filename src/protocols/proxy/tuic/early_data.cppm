@@ -2,6 +2,7 @@
 export module tuic.early_data;
 import std;
 import ngtcp2;
+import containers.inplace_vector;
 
 export namespace tuic::detail {
     enum class EarlyPhase : std::uint8_t { inactive, available, accepted, rejected };
@@ -14,7 +15,9 @@ export namespace tuic::detail {
         bool accepted = false;
         bool rejected = false;
         bool server_early_accepted = false;
-        std::deque<std::vector<std::uint8_t>> client_sent_datagrams;
+        // Replay storage has a protocol-defined cap and only uses stack-like
+        // push/pop operations. Keep the vector objects inline with the state.
+        containers::inplace_vector<std::vector<std::uint8_t>, max_replay_datagrams> client_sent_datagrams;
         std::deque<std::vector<std::uint8_t>> server_early_uni_packets;
 
         [[nodiscard]] auto client_can_send() const noexcept -> bool {

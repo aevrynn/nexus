@@ -41,7 +41,10 @@ export namespace tuic::detail {
         }
 
     public:
-        UdpInbox() { slots_.reserve(max_packets); }
+        UdpInbox() {
+            slots_.reserve(max_packets);
+            queues_.reserve(max_packets);
+        }
 
         auto open(std::uint16_t id) -> void { queues_.emplace(id); }
         auto contains(std::uint16_t id) const noexcept -> bool { return queues_.contains(id); }
