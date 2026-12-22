@@ -57,7 +57,8 @@ if ! build_out="$(NEXUS_FUZZ_INSTRUMENT=1 mcpp --locked build -p fuzz-tests --pr
     exit 1
 fi
 printf '%s\n' "$build_out"
-lineage="$(printf '%s\n' "$build_out" | awk '/^[[:space:]]*Lineage:[[:space:]]*/ { print $2; exit }')"
+# An early awk exit must not interrupt a pipe writer under pipefail on long logs.
+lineage="$(awk '/^[[:space:]]*Lineage:[[:space:]]*/ { print $2; exit }' <<<"$build_out")"
 
 mkdir -p "$CORPUS_ROOT" "$ARTIFACT_ROOT"
 seed_corpora
