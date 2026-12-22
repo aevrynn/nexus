@@ -106,7 +106,11 @@ routing {{
     auto r1 = run_query(0, "inline.example", 1), r2 = run_query(0, "v6.localtest", 28), r3 = run_query(0, "app-alias.localtest", 28);
     auto r4 = run_query(0, "missing.localtest", 1), r5 = run_query(2, "example.com", 1);
     require(r1 && r1->rcode == 0 && r1->records.size() == 1 && r2 && r2->rcode == 0 && r2->records.size() == 1, "hosts inline A and file AAAA");
-    require(r3 && r3->rcode == 0 && r3->records.empty() && r4 && r4->rcode == 3 && r5 && r5->rcode == 3, "hosts NODATA/NXDOMAIN and mDNS non-.local NXDOMAIN");
+    require(r3 && r3->rcode == 0 && r3->records.size() == 1 &&
+            r3->records.front().section == dns::Section::authority && r3->records.front().type == 6,
+            "hosts NODATA has only an authority SOA");
+    require(r4 && r4->rcode == 3, "missing hosts name returns NXDOMAIN");
+    require(r5 && r5->rcode == 3, "non-.local mDNS query returns NXDOMAIN");
 
     // 3. Batch 169: DoQ/DoT stop_quic_queries/stop_tls_queries complete pending queries < 500ms
     {
