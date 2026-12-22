@@ -4,6 +4,7 @@ import tuic.wire;
 import tuic.stream_output;
 import tuic.application;
 import tuic.client;
+import tuic.udp_inbox;
 import tuic.server;
 import quic.cid_registry;
 import quic.datagram_port;
@@ -16,6 +17,69 @@ namespace io = ::corosio;
 using Clock = std::chrono::steady_clock;
 
 namespace {
+    auto test_udp_inbox() -> bool {
+        tuic::detail::UdpInbox inbox;
+        auto packet = [](std::uint16_t id, std::uint16_t tag, std::size_t length = 1) {
+            tuic::IncomingUdpPacket p;
+            p.assoc_id = id;
+            p.destination.port = tag;
+            p.payload.resize(length);
+            return p;
+        };
+        if (inbox.push(packet(42, 0))) return false;
+        inbox.open(42);
+        for (unsigned i = 0; i < 1024; ++i) if (!inbox.push(packet(42, static_cast<std::uint16_t>(i)))) return false;
+        if (inbox.push(packet(42, 0))) return false;
+        inbox.open(7);
+        for (unsigned i = 0; i < 512; ++i) {
+            auto p = inbox.take();
+            if (!p || p->destination.port != i) return false;
+        }
+        if (inbox.push(packet(42, 0)) || !inbox.push(packet(7, 1))) return false;
+        inbox.close(42);
+        if (inbox.contains(42) || inbox.peek(42) || !inbox.peek() || inbox.take()->assoc_id != 7) return false;
+        for (unsigned i = 0; i < 32; ++i) if (!inbox.push(packet(7, static_cast<std::uint16_t>(i), 32768))) return false;
+        if (inbox.push(packet(7, 0))) return false;
+        inbox.open(65535);
+        inbox.close(7);
+        if (!inbox.push(packet(65535, 1, 1)) || !inbox.take(65535) || inbox.peek()) return false;
+        inbox.clear();
+        if (inbox.contains(65535) || inbox.take()) return false;
+
+        // Compare indexed reads and removals against a single arrival-order FIFO.
+        std::deque<std::pair<std::uint16_t, std::uint16_t>> expected;
+        for (std::uint16_t i = 0; i < 256; ++i) inbox.open(i);
+        std::minstd_rand random(47);
+        for (std::uint16_t i = 0; i < 20000; ++i) {
+            auto const id = static_cast<std::uint16_t>(random() % 256);
+            if (i % 31 == 0) {
+                inbox.close(id);
+                std::erase_if(expected, [&](auto item) { return item.first == id; });
+                inbox.open(id);
+            }
+            if (expected.size() < 900 && i % 5 != 0) {
+                if (!inbox.push(packet(id, i))) return false;
+                expected.emplace_back(id, i);
+            } else {
+                auto wanted = i % 3 ? std::optional{id} : std::nullopt;
+                auto it = std::ranges::find_if(expected, [&](auto item) { return !wanted || item.first == id; });
+                auto peek = inbox.peek(wanted);
+                if (bool(peek) != (it != expected.end()) || (peek && peek->destination.port != it->second)) return false;
+                auto p = inbox.take(wanted);
+                if (bool(p) != (it != expected.end())) return false;
+                if (p) {
+                    if (p->assoc_id != it->first || p->destination.port != it->second) return false;
+                    expected.erase(it);
+                }
+            }
+        }
+        for (auto [id, tag] : expected) {
+            auto p = inbox.take();
+            if (!p || p->assoc_id != id || p->destination.port != tag) return false;
+        }
+        return !inbox.peek() && !inbox.take();
+    }
+
     struct TempDir {
         std::filesystem::path dir;
         std::string cert_file, key_file, uuid_file, pass_file, bad_pass_file;
@@ -144,6 +208,7 @@ namespace {
 }
 
 auto main() -> int {
+    if (!test_udp_inbox()) return 90;
     if (int rc = test_tuic_lazy_buffers(); rc != 0) return rc;
     auto tmp = make_temp_files();
     if (!tmp) return 1;

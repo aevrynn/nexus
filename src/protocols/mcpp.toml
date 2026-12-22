@@ -136,7 +136,7 @@ shadowtls = { sources = ["proxy/shadowtls/v3.cppm", "proxy/shadowtls/v3.cpp"] }
 shadowtls-runtime = { implies = ["shadowtls", "net-core/tls"], sources = ["proxy/shadowtls/stream.cppm"] }
 
 tuic-core = { implies = ["net-core/tls"], sources = ["proxy/tuic/wire.cppm", "proxy/tuic/wire.cpp"] }
-tuic-client = { implies = ["tuic-core", "net-core/quic-tls-client", "net-core/quic-shared-port", "net-core/finalmask"], sources = ["proxy/tuic/transport_options.cppm", "proxy/tuic/stream_output.cppm", "proxy/tuic/stream_input.cppm", "proxy/tuic/early_data.cppm", "proxy/tuic/application.cppm", "proxy/tuic/stream.cppm", "proxy/tuic/client.cppm", "proxy/tuic/client_profile.cpp"] }
+tuic-client = { implies = ["tuic-core", "net-core/quic-tls-client", "net-core/quic-shared-port", "net-core/finalmask"], sources = ["proxy/tuic/transport_options.cppm", "proxy/tuic/stream_output.cppm", "proxy/tuic/stream_input.cppm", "proxy/tuic/early_data.cppm", "proxy/tuic/application.cppm", "proxy/tuic/stream.cppm", "proxy/tuic/udp_inbox.cppm", "proxy/tuic/client.cppm", "proxy/tuic/client_profile.cpp"] }
 tuic = { implies = ["tuic-client", "net-core/quic-tls-server", "net-core/quic-retry"], sources = ["proxy/tuic/server.cppm"] }
 
 masque-client = { implies = ["masque-session", "net-core/quic-tls-client", "net-core/quic-shared-port", "net-core/quic-native-memory"], sources = ["vpn/masque/client_profile.cppm", "vpn/masque/client_profile.cpp", "vpn/masque/client_hooks.cppm", "vpn/masque/client_http.cppm", "vpn/masque/client_session.cppm"] }
