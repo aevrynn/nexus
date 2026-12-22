@@ -22,7 +22,7 @@
 | --- | --- |
 | [运行时与多端维护记录](planning/runtime-client-batches.md) · [验证清单](planning/validation.md) | 分批变更、上游问题对照、回归数据及待验证的设备场景 |
 | [总体架构与项目定位](architecture/overview.md) | 平台目标、`client`/`server` 角色定义、核心分层与技术约束 |
-| [代理内核支持矩阵](planning/proxy-kernel-support-matrix.md) · **[多内核上游对照](planning/upstream-parity-watch.md)** | 已接入协议、入口边界与主流内核（sing-box / Xray-core / mihomo / Tailscale / Hysteria2）持续对照策略 |
+| [代理内核支持矩阵](planning/proxy-kernel-support-matrix.md) · **[多内核上游对照](planning/upstream-parity-watch.md)** | 已支持的协议、各上游当前版本和待验证的改进 |
 | [依赖与选型](technology/dependencies.md) | 核心依赖职责、BoringSSL `libcrypto` 底座与边界约束 |
 
 ---

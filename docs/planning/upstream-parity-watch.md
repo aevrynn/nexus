@@ -1,56 +1,45 @@
-# 多内核上游对照与持续演进机制（Upstream Parity Watch）
+# 上游内核对照
 
-为了在不引入历史包袱的前提下持续消灭边界缺陷并紧跟前沿抗封锁能力，Nexus 对主流开源代理 / VPN 内核建立**按领域分治、定期巡检、直接调研后直修复**的长期跟踪机制。
+按当前跟踪分支的最新源码核对 Nexus。这里记录上游版本、适用范围和待验证事项。现有能力以[内核支持矩阵](proxy-kernel-support-matrix.md)为准，性能数据见[基准记录](../operations/benchmarks.md)。
 
----
+## 2026-12-22 复核
 
-## 一、上游分域对照矩阵
-
-| 上游内核 | 主责对照领域 | 对 Nexus 的核心价值 | 源码对应区域 |
+| 上游 | 分支 | 当前提交 | 对照重点 |
 | --- | --- | --- | --- |
-| **sing-box** | 全平台 TUN（Linux / Darwin / Wintun / Android `VpnService` / iOS `NetworkExtension`）、FakeIP、DNS、Rule-Set、通用代理语义与防环回策略 | 跨平台系统网络栈与核心架构的主对照基线 | `src/net/tun/`、`src/net/dns/`、`src/net/rules/`、`src/relay/endpoints/` |
-| **Xray-core** | VLESS / Vision / REALITY / XHTTP / XUDP、`FinalMask`（TLS 分片与流量遮罩）、`VLESS Encryption`（`mlkem768x25519plus`）、REALITY `ML-DSA-65` | 现代抗封锁协议原厂规范、后量子抗主动探测与 DPI 边界兼容性 | `src/protocols/proxy/vless/`、`src/net/tls/`、`src/net/transport/xhttp/` |
-| **mihomo (Clash Meta)** | Clash YAML / Provider 订阅解析、URL-Test / 健康检查、Sniffer、REST / WS 控制面与桌面端系统代理兼容坑点 | 高频客户端日常体验与真实机场订阅 / 桌面操作系统边界兼容 | `src/app/provider/`、`src/app/control_api/`、`src/net/sniff/`、`src/base/platform/` |
-| **Tailscale** | DERP 中继、MagicDNS、`MapResponse` 增量更新、网络切换漫游重连与 Exit Node 防环回 | Mesh VPN 在弱网漫游、NAT 穿透与动态路由下发下的稳定性 | `src/protocols/vpn/tailscale/`、`src/app/tools/tailscale_*` |
-| **Hysteria 2** | QUIC 拥塞控制（Brutal/BBR）、Salamander 混淆与多端口跳跃（Port Hopping） | QUIC 高丢包弱网恢复与速率/连接生命周期边界 | `src/protocols/proxy/hysteria2/`、`src/net/quic/` |
+| SagerNet/sing-box | `testing` | [`8218f645`](https://github.com/SagerNet/sing-box/commit/8218f6455025d08d81f84b0abe4a198e975c2bf9) | 出站引用、网络质量、协议转发、平台和客户端 |
+| SagerNet/sing-tun | `dev` | [`f52e7506`](https://github.com/SagerNet/sing-tun/commit/f52e7506fe1f09176ff303ae1efb8c1caaec94d4) | TUN 收发、路由、半关闭和 Windows 批量读 |
+| XTLS/Xray-core | `main` | [`f964526e`](https://github.com/XTLS/Xray-core/commit/f964526e3d8c14b9b9195a4a372b97a9802c6e75) | HTTP/2、XHTTP、MASQUE、UDP、超时与关闭 |
+| MetaCubeX/mihomo | `Alpha` | [`d46a8e8b`](https://github.com/MetaCubeX/mihomo/commit/d46a8e8b64a55df47bcf6a6d79f19f6402656031) | Naive、订阅数值范围、客户端调度和测试 |
+| tailscale/tailscale | `main` | [`d8f26741`](https://github.com/tailscale/tailscale/commit/d8f26741e3e1eb86447299c3d59620b72a03c9ff) | 任务队列关闭、构建和发布流程 |
+| HyNetworks/hysteria | `master` | [`9e099131`](https://github.com/HyNetworks/hysteria/commit/9e099131c474a699d2c310bab676d0d717c497f0) | Hy2 会话、分片、端口跳跃和路径 MTU |
 
----
+## 对 Nexus 的影响
 
-## 二、三条准入红线（保持内核纯净）
+### WireGuard 与 Tailscale
 
-每次对照上游 Release、Security Advisory 或关键 PR 时，仅吸纳满足以下三类之一的内容；**调研确认属于有效边界问题后直接排期/动手修复，不额外复制历史包袱**：
+| sing-box 当前行为 | Nexus 当前行为 | 处理建议 |
+| --- | --- | --- |
+| [UDP 出口与批量读](https://github.com/SagerNet/sing-box/commit/8218f6455025d08d81f84b0abe4a198e975c2bf9) 把 UDP 监听器传给 WireGuard 和 Tailscale。自动绑定且未指定网络命名空间时，拨号器可监听出口成员变化。系统 TUN 按设备能力选择批量读取。 | [多对端路径](../../src/relay/endpoints/wireguard_outbound.cpp#L114) 按地址族建套接字，逐包收发，收到每包都唤醒转发任务。[Tailscale TUN](../../src/protocols/vpn/tailscale/wireguard_tun.cpp#L225) 通过单包接口读取。 | 优先复用现有批量 UDP 接口，只排空已就绪报文。显式绑定和经其他出站转发的路径保持原有选择。测试双栈、切网、部分写入和单包回退。 |
+| [按引用选择对端](https://github.com/SagerNet/sing-box/blob/8218f6455025d08d81f84b0abe4a198e975c2bf9/protocol/wireguard/peer.go#L22) 支持按标签选 WireGuard 对端，Tailscale 也可按引用选出口。 | Nexus 根据目的前缀选择 WireGuard 对端，回包校验来源。Tailscale 可在端点配置中指定出口。 | 如果增加按引用选择，选择结果只作用于本次路由。验证同目的地址的独立选路、反向来源校验和重载后的存量流。 |
+| [对端配置](https://github.com/SagerNet/sing-box/blob/8218f6455025d08d81f84b0abe4a198e975c2bf9/protocol/wireguard/endpoint.go#L133) 仍支持已弃用的 `allowed_ips`。任一对端使用该字段时，全部对端必须提供非空前缀且不能设置标签。新模式默认使用首个对端。 | [配置解析](../../src/app/config/endpoints.cpp#L221) 接受 `allowed-ips` 和 `allowed-ip`，[出站构造](../../src/relay/endpoints/wireguard_outbound.cpp#L406) 对省略前缀的对端补充双栈默认前缀。 | 保留现有 KDL 和最长前缀匹配。新增显式选择时单独定义冲突检查，避免把已有配置静默切换到首个对端。 |
 
-1. **互操作与安全缺陷修复**：握手状态机边界、密码校验、长度与重放限制、句柄/内存/协程泄漏、死锁与数据竞争。
-2. **操作系统与弱网边角 Bug**：Linux / macOS / Windows / Android / iOS 的 TUN 创建与路由撤销、scoped IPv6、`DNS`/hosts 读取、`sleep/wake` 恢复与连接半开状态。
-3. **高价值且正交的抗封锁能力**：例如 `Xray-core` 的混合后量子（`ML-KEM-768` / `ML-DSA-65`）握手扩展、TLS ClientHello 分片与正交遮罩层。
+**先核对发送完成时机。** Nexus 的 [多对端发送队列](../../src/protocols/vpn/wireguard/multi_peer_outbound.cpp#L392) 每轮默认最多输出 64 个数据报，在交给套接字前调用 `complete_send(..., true, ...)` 并累计 `tx_datagrams`。[实际发送](../../src/relay/endpoints/wireguard_outbound.cpp#L141) 没有检查 `send_to` 结果。当前计数反映已交付给转发层的数量。引入批量发送前，应区分排队、成功提交到套接字和失败，明确部分完成、失败与取消时剩余报文的所有权。
 
-**明确拒绝项**：
-- 绝不为了对齐而引入已淘汰弱密码套件（经典 SS、CBC/RC4、LZO/LZ4、VLESS 明文回退等）。
-- 绝不为第三方内核历史配置语法保留核心解析分支或兼容开关（所有外部订阅差异统一隔离于 `src/app/provider/` 转换边界）。
+### 优先验证
 
----
+- **关闭与排空**。sing-box 和 sing-tun 都调整了对端关闭后的转发处理。Xray-core 让 XDNS 读取服从截止时间，并在关闭 DoH 解析器时释放 HTTP/2 连接。Tailscale 让已关闭的执行队列直接返回错误。核对 Nexus 的 TCP 半关闭、长时间无回包、DNS 关闭和任务取消，覆盖仍有待写数据的情况。
+- **Naive 与 HTTP**。sing-box 修复了填充字节进入应用数据和读超时后丢数据的问题，统一了 Host 与 TLS 服务名回退。mihomo 增加 Naive 入站和 UDP over TCP，调整客户端回调与 QUIC 数据报调度。Nexus 已有 H2/H3 和 CONNECT-UDP，优先验证分段读取、超时恢复、IPv6 Host 及显式 Host 优先级。UDP over TCP 需单独确认线格式。
+- **配置与路由**。mihomo 修复整数区间溢出和越界。核对订阅转换中的端口、范围端点与单位换算，避免先窄化再判定。
+- **接入与重试**。核对 MASQUE 客户端通告路由的授权与临时拨号错误处理。Xray-core 还调整了 TUN 流准入、组播及受限广播处理、UDP 缓冲与超长数据报处理。验证目标地址分类、长度边界、配额和取消，避免把临时错误重试扩展到永久拒绝。
 
-## 三、上游对照台账
+### 性能与平台
 
-| 上游仓库 | 跟踪分支 | 当前水位 Commit | 已落地对照基线 | 待追踪候选项（验证稳定后直修接入） |
-| --- | --- | --- | --- | --- |
-| **SagerNet/sing-box** | `testing`（`v1.15.0-alpha.x` / dev） | [`cabe4b23`](https://github.com/SagerNet/sing-box/commit/cabe4b2386ce26fac20e9309bc1e59d45e84170d)（2026-12-20 复核） | 7 类顶层 `endpoints`、全平台 `system #true` TUN、Snell v6、VLESS/Hy2/TUIC/MASQUE、RFC 8305 并行错峰 Happy Eyeballs（300ms stagger）、陈旧池化连接单次重建重试、跨源 HTTPS 重定向（剥离鉴权头与防降级）、VLESS XUDP 有序路由与按用户 Vision `flow` 覆盖、REALITY+WS/HTTPUpgrade/gRPC 与客户端 WebPKI 伪装站回退校验、`url-test`/`fallback` 独立 TCP/UDP 选路、SSH RSA 与 `bcrypt_pbkdf` 加密私钥及随机 Banner、OpenVPN `P_DATA_V1` 回退、macOS/Windows 事件驱动网络监听与 ARP/NDP 邻居表、DERP 持久密钥/准入/内置 STUN、ACME SAN 续期校验与 TLS-ALPN-01/DNS-01、SSMAPI `/server/v1/` 与 `0600` 统计持久化 | 后续 `testing` 增量演进 |
-| **SagerNet/sing-tun** | `dev` | [`e96f28ab`](https://github.com/SagerNet/sing-tun/commit/e96f28ab2245d35dba8acb6b2ecef66ebd03caa8)（2026-12-20 复核） | 全平台 TUN、`ENOBUFS`/`ENOMEM`/`EINTR` 全链路可恢复读/写、`nftables` `NFT_EXPR_BITWISE` 掩码保留外部 `fwmark`、link-local 绕过与 `include_uids`/本机地址优先于 53 端口劫持、53 端口 DNS 劫持优先于 `route_exclude_address`/`route_address`（对照 `4a3549f4`）、UDP NAT 回包刷新超时（对照 `95a9e7c9`）、禁止伪造 FakeIP ICMP 回包、Linux `strict_route` 禁用协议族 `FR_ACT_UNREACHABLE` 防泄漏规则 | 后续 `dev` 增量演进 |
-| **XTLS/Xray-core** | `main` | [`88227214`](https://github.com/XTLS/Xray-core/commit/8822721443495f2e03a5eb468924d522b87d6b7d)（2026-12-20 复核） | VLESS Vision（跨 chunk `>8 KiB` 内层 TLS 1.3 应用记录精确边界切直通、服务端 deadline 透传）/REALITY（`ML-DSA-65` 后量子签名/验签、CalVer `{26,11,9}` 兼容 `minClientVer`、43 字符 base64url 公钥）/VLESS 响应 `255B` addon 解析/XHTTP（`post_bytes=1,000,000`、大小写不敏感去端口 authority、`?x_padding=` referer 回退、base62 padding、H1/H2/H3 `text/event-stream`、H2/H3 无 `content-length` 流式 `packet-up`）/XUDP `Kind::end` 路由表清理、出站 TLS 分片（`UnifiedStreamSocket` stagger、`TCP_NODELAY`、`offsetof(tcp_info, tcpi_unacked)`）、`VLESS Encryption`（无硬上限票据重放集、FIFO 淘汰、0-RTT EOF 缓存失效、明文 HTTPUpgrade 支持）、`FinalMask`（默认 DNS `"www.baidu.com"` 31B、按 peer 噪声先于真实包发送、TCP 伪装头先于 `tlshello` 分片） | Xray-core 后续 XHTTP / FinalMask / 后量子增量演进 |
-| **MetaCubeX/mihomo** | `Alpha` | [`4cd419e2`](https://github.com/MetaCubeX/mihomo/commit/4cd419e204b2a60b1ea28399983fce9403f42951)（2026-12-20 复核） | 嗅探器（HTTP 方法快速拒绝与 FQDN 末尾 `.` 去除、`TcpSniffer` 顺序协议放宽重评、QUIC 合并 Initial 提前退出、DNS `override-destination` 保护）、代理组健康检查（继承全局 `ca_file`、Clash 范围/列表状态码表达式）、Clash YAML/URI/Rule-Provider（区分证书 `fingerprint` 与 `client-fingerprint`、`v2ray-http-upgrade`/`ech-opts`/`smux`/Snell v6/Hy2 `ports` 与带宽单位/WG `peers:`/`include-all`+`filter`/`exclude-filter`、科学计数法 `subscription-userinfo`、`socks5h://`、`anytls://` `user:pass`+`hpkp`、`rules:` 与行内注释及 `DOMAIN-REGEX` 逗号保留）、FakeIP 抑制 Type 64/65 `SVCB`/`HTTPS` NODATA、全平台 OS/进程/DNS/TUN/系统代理（Windows FriendlyName 与双栈 UDP 绑定、macOS `KERN_PROCARGS2`/Windows 双栈 UDP 与 ESTAB TCP/Linux `AF_INET6` UDP 与 UID 回退、`/etc/resolv.conf` >6 search 截断、Windows 网关与 metric 排序 DNS、TUN UDP IPv4-mapped IPv6 回包与 Wintun 确定性 GUID、WinINet CIDR 转通配符与 KDE `XDG_CURRENT_DESKTOP` 优先检测） | `Alpha` 分支后续增量演进 |
-| **tailscale/tailscale** | `main` | [`6f3a7a0d`](https://github.com/tailscale/tailscale/commit/6f3a7a0da92249fbf42880a18bb4649567fda9cb)（2026-12-20 复核） | 零静态 Pin `/key` 引导、动态 `DERPMap`（含自定义 `DERPPort`）、MagicDNS、DNS UDP 最小 TC 截断（对照 `581b1bda`）、DoQ IP-SAN、停机窗口拦截延迟 `MapResponse` / `Device::closed_` / 取消 `/key` 与退避定时器、DERP `CallMeMaybe` 与未知端点动态 NAT 穿透、多 Home DERP 抖动抑制（EWMA 平滑 + 最小绝对差值 + 驻留窗口）、ACME P-384 密钥与 CSR 轮换 | 后续 `tailscale/tailscale` 增量演进 |
-| **HyNetworks/hysteria** | `master` | [`9e099131`](https://github.com/HyNetworks/hysteria/commit/9e099131c474a699d2c310bab676d0d717c497f0)（2026-12-20 复核） | Salamander、`ngtcp2` / `nghttp3` 承载、端口跳跃、UDP 255 分片硬上限校验与带宽解析溢出防护、无端口方括号 IPv6 URI 默认 443 端口、TUN 普通/FakeIP UDP 多包 `QuicProbe` 重组队列、直连 UDP 按流有界域名缓存 | 后续 MTU/PMTU 上游演进 |
+- **批量收发**。sing-tun 增加直读帧、内存 TUN、接口路由、UDP 批量出口与成员变更通知，Windows 支持批量读包。Nexus 已有 UDP 批处理与 GRO，TUN 到端点仍应分别验证突发吞吐、公平性、网络切换和回退。
+- **系统集成**。Nexus 在 Windows 和 macOS 已对进程名及路径做 ASCII 大小写折叠，Windows 还统一路径分隔符。Wintun 搜索已包含应用目录。后续检查非 ASCII 路径及多包读取的取消行为。
+- **协议资源**。Xray-core 调整了 XHTTP 的 HTTP/2 内存使用、ALPN、握手期限与会话票据过期检查。复核连接池驻留、超时传播和休眠恢复，不直接套用其他实现的缓冲大小或超时值。Hysteria 当前跟踪版本未变。
+- **客户端与诊断**。sing-box 更新网络质量采样计时与错误上报、停机超时诊断、Windows 报告及入站筛选。核对测速取消和网络切换时的结果归属，保留实际失败阶段。另有 Tailscale SSH 终端、Taildrop、USB/IP 与 F5 SAML 接口调整，按各自功能范围独立评估。
+- **构建与测试**。mihomo 的 wazero 更新、测试监听重试，sing-box 的 F-Droid 镜像维护，以及 Tailscale 的 Nix 元数据与合并流程属于各自工程。Nexus 保留现有工具链和测试失败记录。
 
-### 2026-12-20 复核范围
+## 采用原则
 
-表中提交标记本次检查到的分支位置。sing-box 的 `testing` 与 sing-tun 的 `dev` 均改写过历史，旧水位分别为 `d1abdf6e` 和 `587e0212`，重排的提交按行为核对。
-
-- **sing-box** 对照 `986559c5` 增加 WireGuard 和 Tailscale Disco 的 UDP 识别。按 `731fba60` 将 DNS 反向映射限制在 A/AAAA 应答，移除 ECH 公共名称缓存及外层 SNI 过滤。HTTPS 地址提示仍供 DNS 响应规则使用。
-- **Xray-core** 对照 `d0a99089`，Darwin TUN 直连及 FakeIP 直连在通配地址临时端口与来源端口相同时保留旧套接字并重新绑定一次。对照 `6298aebd` 增加 HTTP 首部结束后正文含 Host 行的回归测试。
-- **Mihomo** 按 `4cd419e2` 在订阅转换层解析 Naive 的 `protocol` 与 `sni`。本次未引入隧道定时轮换。
-- **Hysteria 2** 核对 `2c6e7e6f` 与 `3e4b6059`。现有连接池已单独处理流容量不足，UDP 拨号也已按对端地址族建套接字。
-- **sing-tun / Tailscale** 继续跟踪按对端路径 MTU、隧道在线变更和分流 DNS。Tailscale 能力版本 154 依赖系统解析器回退语义，暂不提升声明版本。
-
----
-
-> 历史四轮（Round 1–4，2026-12-03 至 2026-12-09）已完成并合入 `main` 的全部缺陷直修与特性落地摘要见根目录 [CHANGELOG.md](../../CHANGELOG.md) 与 Git 提交记录；本文仅维持当前上游基线水位与后续持续追踪台账。
+优先处理可复现的互操作、正确性和资源回收问题。新能力需符合 Nexus 的配置与平台模型。订阅格式差异留在 `src/app/provider/`，不引入已淘汰的弱算法或明文降级。遵循[消除堆分配的边界](../design-principles/performance-and-datapath.md#消除堆分配的边界)，关联改动按[批次验证](validation.md#按批次验证)。
