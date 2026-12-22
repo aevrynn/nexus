@@ -441,7 +441,10 @@ namespace relay::udp_runtime {
                 slot->routing->inbound=slot->inbound ? std::optional<std::string_view>{*slot->inbound} : std::nullopt;
                 slot->routing->datagram_source=endpoint(slot->source);
                 slot->tunnel=server_.open_packet_tunnel(*slot->routing,outbound);if(!slot->tunnel)return std::unexpected(Error::dispatch);
-                selected=slot.get();slots_.reserve(slots_.size()+1);register_exact(*selected);slots_.push_back(std::move(slot));
+                selected=slot.get();
+                slots_.push_back(std::move(slot));
+                try { register_exact(*selected); }
+                catch (...) { slots_.pop_back(); throw; }
             }
             selected->queue.push_back({token,ticket->target,deadline,std::move(sink)});++pending_;
             try {start_timer();timer_wake_.set();if(!selected->writer)start_writer(*selected);}

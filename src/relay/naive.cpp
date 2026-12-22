@@ -53,12 +53,8 @@ namespace relay::naive_out_detail {
                     : (opts.tcp_fast_open.value_or(raw->fast_open) ? Mode::fast_open : Mode::physical);
                 auto& vec = m == Mode::layered ? raw->layered : m == Mode::fast_open ? raw->fast : raw->physical;
                 for (auto const& x : vec) if (x && &x->environment.context == &env.context) return false;
-                auto it = std::ranges::find_if(vec, [](auto const& x) { return !x; });
-                bool append = it == vec.end();
-                if (append) vec.reserve(vec.size() + 1);
                 auto w = std::make_unique<H2Worker>(m, env, *raw, detour, opts, raw->max_sessions, raw->rotation_ms);
-                w->start_reaper();
-                if (!append) *it = std::move(w); else vec.push_back(std::move(w));
+                start_profile_worker(vec, std::move(w), [](auto& item) { item.start_reaper(); });
                 raw->workers_epoch.bump();
                 return true;
             };
@@ -125,13 +121,9 @@ namespace relay::naive_out_detail {
                 auto const& opts = direct ? *env.direct_options : raw->options;
                 auto& arr = detour ? raw->layered : raw->physical;
                 for (auto const& x : arr) if (x && &x->environment.context == &env.context) return false;
-                auto it = std::ranges::find_if(arr, [](auto const& x) { return !x; });
-                bool append = it == arr.end();
-                if (append) arr.reserve(arr.size() + 1);
                 auto w = std::make_unique<H3Worker>(env, raw->host, raw->port, raw->bootstrap, *raw->client_profile, raw->ech,
                     opts, detour, raw->max_sessions, raw->rotation_ms, enable_datagrams);
-                w->start_reaper();
-                if (!append) *it = std::move(w); else arr.push_back(std::move(w));
+                start_profile_worker(arr, std::move(w), [](auto& item) { item.start_reaper(); });
                 raw->workers_epoch.bump();
                 return true;
             };

@@ -221,13 +221,9 @@ namespace relay {
             std::lock_guard lock(profile.mutex);
             if (ssh_find<Mode>(profile, env.context)) return false;
             auto& entries = ssh_slots<Mode>(profile);
-            auto slot = std::ranges::find_if(entries, [](auto const& w) { return !w; });
             if (direct && !env.direct_options) return false;
-            bool append = slot == entries.end();
-            if (append) entries.reserve(entries.size() + 1);
             auto worker = std::make_unique<SshWorker<Mode>>(env, profile, detour, direct ? *env.direct_options : profile.options);
-            worker->start_reaper();
-            if (!append) *slot = std::move(worker); else entries.push_back(std::move(worker));
+            start_profile_worker(entries, std::move(worker), [](auto& item) { item.start_reaper(); });
             profile.workers_epoch.bump();
             return true;
         }

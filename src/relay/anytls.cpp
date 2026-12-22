@@ -165,14 +165,10 @@ namespace relay {
             std::lock_guard lock(profile.mutex);
             if (find(profile,mode,environment.context)) return false;
             auto& entries=slots(profile,mode);
-            auto slot=std::ranges::find_if(entries,[](auto const& worker) { return !worker; });
             auto padding=a::PaddingScheme::parse(a::default_padding_scheme);
             if (!padding || (direct && !environment.direct_options)) return false;
-            bool append=slot==entries.end();
-            if (append) entries.reserve(entries.size()+1);
             auto worker=std::make_unique<Worker>(environment,profile,detour,direct ? *environment.direct_options : profile.options,mode,std::move(*padding));
-            worker->client.start();
-            if (!append) *slot=std::move(worker); else entries.push_back(std::move(worker));
+            start_profile_worker(entries, std::move(worker), [](auto& item) { item.client.start(); });
             profile.workers_epoch.bump();
             return true;
         }

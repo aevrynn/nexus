@@ -15,6 +15,7 @@ import net.unified_stream;
 import capy;
 import corosio;
 import :snell_common;
+import :relay_pool;
 
 namespace relay::snell_detail {
     template<class Traits> struct SnellOutboundWorker;
@@ -326,13 +327,9 @@ namespace relay::snell_detail {
         std::lock_guard lock(profile.mutex);
         if (snell_find<Traits>(profile, mode, env.context) || (direct && !env.direct_options)) return false;
         auto& slots = snell_slots(profile, mode);
-        auto slot = std::ranges::find_if(slots, [](auto const& value) { return !value; });
-        bool append = slot == slots.end();
-        if (append) slots.reserve(slots.size() + 1);
         auto worker = std::make_unique<SnellOutboundWorker<Traits>>(
             mode, env, profile, direct ? *env.direct_options : profile.options, detour);
-        worker->pool.start();
-        if (!append) *slot = std::move(worker); else slots.push_back(std::move(worker));
+        start_profile_worker(slots, std::move(worker), [](auto& item) { item.pool.start(); });
         profile.workers_epoch.bump();
         return true;
     }

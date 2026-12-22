@@ -126,6 +126,21 @@ namespace relay {
         [[nodiscard]] auto has_idle() const noexcept -> bool { return !free_.empty(); }
     };
 
+    // Under the profile lock, finish any vector growth before starting
+    // asynchronous work. Retired entries are reusable without allocation.
+    template<class Workers, class Worker, class Start>
+    auto start_profile_worker(Workers& slots, Worker worker, Start start) -> void {
+        auto const it = std::ranges::find_if(slots, [](auto const& entry) { return !entry; });
+        bool const append = it == slots.end();
+        auto& destination = append ? slots.emplace_back() : *it;
+        try { start(*worker); }
+        catch (...) {
+            if (append) slots.pop_back();
+            throw;
+        }
+        destination = std::move(worker);
+    }
+
     // Monotonic profile ID + epoch for lock-free thread-local worker lookup caches.
     struct WorkerEpoch {
         static auto next_id() noexcept -> std::uint64_t {

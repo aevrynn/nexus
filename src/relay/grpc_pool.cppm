@@ -382,10 +382,8 @@ namespace relay::grpc_pool {
         auto slot = std::ranges::find_if(entries, [](auto const& value) { return !value; });
         auto worker = make_worker(direct ? *environment.direct_options : profile.options);
         if (!worker) return false;
-        bool append = slot == entries.end();
-        if (append) entries.reserve(entries.size() + 1);
-        if (!append) *slot = std::move(worker);
-        else entries.push_back(std::move(worker));
+        if (slot == entries.end()) entries.push_back(std::move(worker));
+        else *slot = std::move(worker);
         profile.workers_epoch.bump();
         return true;
     }
