@@ -6,6 +6,19 @@ import ngtcp2;
 import quic.connection;
 
 namespace {
+    auto response_body() -> bool {
+        hysteria2::Http3ResponseBody body{std::vector<std::uint8_t>(16385)};
+        std::uint32_t flags = 0;
+        std::array<nghttp3::nghttp3_vec, 1> vectors{};
+        if (body.read({}, flags) != nghttp3::err_wouldblock || body.sent || flags) return false;
+        if (body.read(vectors, flags) != 1 || vectors[0].base != body.bytes.data() ||
+            vectors[0].len != 16384 || flags) return false;
+        if (body.read(vectors, flags) != 1 || vectors[0].base != body.bytes.data() + 16384 ||
+            vectors[0].len != 1 || !(flags & nghttp3::data_flag_eof)) return false;
+        flags = 0;
+        return body.read({}, flags) == 0 && (flags & nghttp3::data_flag_eof);
+    }
+
     struct Writer {
         std::size_t limit;
         std::vector<std::uint8_t> received;
@@ -73,6 +86,7 @@ namespace {
 }
 
 auto main() -> int {
+    if (!response_body()) return 17;
     if (!growth_and_fin()) return 14;
     if (!wrapped_next_ring()) return 16;
     using hysteria2::StreamBuffer;

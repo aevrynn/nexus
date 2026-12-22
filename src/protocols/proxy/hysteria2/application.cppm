@@ -35,6 +35,10 @@ export namespace hysteria2 {
         std::optional<CongestionPolicy> congestion_; std::optional<std::pair<std::uint64_t,bool>> pending_congestion_;
         bool server_,handshake_=false,authenticated_=false,stopping_=false,io_joined_=false; std::uint8_t output_turn_=0;
         auto signal() noexcept -> void { static_assert(noexcept(hooks_.changed())); hooks_.changed(); }
+        auto stream_progress() noexcept -> void {
+            if constexpr (requires { hooks_.stream_progress(); }) hooks_.stream_progress();
+            else signal();
+        }
         auto stop_business() noexcept -> void { if (std::exchange(stopping_,true)) return; if constexpr (requires {hooks_.stopping();}) hooks_.stopping(); signal(); }
         auto set_phase(State& s,StreamPhase p) noexcept -> void {
             if (s.tcp && s.phase==StreamPhase::request) --pending_requests_;
@@ -84,6 +88,7 @@ export namespace hysteria2 {
         auto reject(State& state,std::uint64_t code=0x100) -> int { set_phase(state,StreamPhase::reset); state.reset_code=code; signal(); return ngtcp2::ngtcp2_conn_shutdown_stream(transport_->native(),0,state.id,code); }
         auto tcp_input(State& state,std::span<std::uint8_t const> bytes,bool fin) -> int {
             if (state.phase==StreamPhase::reset || state.transport_closed) return 0;
+            bool header_ready=false;
             if (!state.header_done) {
                 auto parsed=std::visit([&](auto& decoder) { return decoder.feed(bytes); },state.decoder);
                 if (parsed.status!=WireStatus::incomplete && parsed.status!=WireStatus::accepted) return reject(state);
@@ -93,12 +98,16 @@ export namespace hysteria2 {
                     state.header_done=true;
                     set_phase(state,server_ ? StreamPhase::request :
                         (std::get<TcpResponseDecoder>(state.decoder).response()->status==TcpStatus::success ? StreamPhase::ready : StreamPhase::rejected));
-                    signal();
+                    header_ready=true;
                 } else if (fin) return reject(state);
             }
+            // A reader waits only when the queue is empty. Coalesce subsequent
+            // STREAM frames until the reader drains it, but always announce FIN.
+            bool const readable=!bytes.empty() && !state.input.size();
             if (!state.input.append(bytes)) return ngtcp2::err_callback_failure;
             if (fin) state.input_fin=true;
-            if (!bytes.empty() || fin) signal();
+            if (header_ready || fin) signal();
+            else if (readable) stream_progress();
             return 0;
         }
         template<std::size_t Count> static auto fields(std::array<http::HeaderField,Count> const& source) noexcept -> std::array<nghttp3::nghttp3_nv,Count> {
@@ -238,7 +247,7 @@ export namespace hysteria2 {
         auto send(StreamHandle id,std::span<std::uint8_t const> bytes,bool early=false) noexcept -> std::expected<std::size_t,ApplicationError> {
             auto* state=get(id); if (!state || !writable(*state,early) || state->output_fin || state->output_stopped || stopping_) return std::unexpected(ApplicationError::state);
             auto size=std::min(bytes.size(),state->output.available()); if (!state->output.append(bytes.first(size))) return std::unexpected(ApplicationError::flow_control);
-            if (size) { tx_ready_.push(streams_,state->slot); signal(); } return size;
+            if (size) { tx_ready_.push(streams_,state->slot); stream_progress(); } return size;
         }
         auto close_output(StreamHandle id,bool early=false) noexcept -> bool {
             auto* state=get(id); if (!state || !writable(*state,early) || state->output_stopped || stopping_) return false;
@@ -252,7 +261,7 @@ export namespace hysteria2 {
             if (state->phase!=StreamPhase::ready && state->phase!=StreamPhase::closed) return std::unexpected(ApplicationError::state);
             auto size=state->input.pull(output);
             if (size && !state->transport_closed && credit(state->id,size)) return std::unexpected(ApplicationError::flow_control);
-            if (size) signal(); return StreamRead{size,state->input_fin && !state->input.size()};
+            if (size) stream_progress(); return StreamRead{size,state->input_fin && !state->input.size()};
         }
         auto release(StreamHandle id) noexcept -> bool {
             auto* state=get(id); if (!state || !state->transport_closed) return false;
@@ -318,7 +327,11 @@ export namespace hysteria2 {
         }
         auto stream_acked(Transport&,std::int64_t id,std::uint64_t offset,std::uint64_t size,void* owner) -> int {
             auto* state=resolve(id,owner);
-            if (state && !uses_http3(*state)) { if (!state->output.acknowledge(offset,size)) return ngtcp2::err_callback_failure; signal(); return 0; }
+            if (state && !uses_http3(*state)) {
+                if (!state->output.acknowledge(offset,size)) return ngtcp2::err_callback_failure;
+                stream_progress();
+                return 0;
+            }
             return http3_.active() ? http3_.acknowledged(id,size) : 0;
         }
         auto stream_close(Transport&,std::uint32_t flags,std::int64_t id,std::uint64_t rx,std::uint64_t tx,void* owner) -> int {
@@ -431,14 +444,7 @@ export namespace hysteria2 {
         auto read_data(Http3&,std::int64_t id,std::span<nghttp3::nghttp3_vec> vectors,std::uint32_t& flags,void*) -> nghttp3::nghttp3_ssize {
             auto* state=find(id);
             if (!state || !state->http3_body) return nghttp3::err_wouldblock;
-            auto& body=*state->http3_body;
-            auto remaining=body.bytes.size()-body.sent;
-            if (!remaining) { flags|=nghttp3::data_flag_eof; return 0; }
-            auto chunk=std::min<std::size_t>(remaining,16384);
-            vectors[0]={body.bytes.data()+body.sent,chunk};
-            body.sent+=chunk;
-            if (body.sent==body.bytes.size()) flags|=nghttp3::data_flag_eof;
-            return 1;
+            return state->http3_body->read(vectors,flags);
         }
         auto output(std::span<std::uint8_t> output,std::uint64_t now,ngtcp2::ngtcp2_path* path=nullptr) -> std::expected<std::size_t,int> {
             time_=now; if (stopping_) return std::unexpected(ngtcp2::err_callback_failure);
@@ -446,9 +452,12 @@ export namespace hysteria2 {
             for (unsigned attempt=0;attempt<3;++attempt) {
                 auto kind=(first+attempt)%3;
                 if (kind==0 && http3_.active()) {
-                    std::array<nghttp3::nghttp3_vec,16> vectors{}; auto pending=http3_.write(vectors); if (!pending) return std::unexpected(pending.error());
+                    // nghttp3 initializes exactly the prefix returned in pending->vectors.
+                    std::array<nghttp3::nghttp3_vec,16> vectors;
+                    auto pending=http3_.write(vectors); if (!pending) return std::unexpected(pending.error());
                     if (pending->stream!=-1) {
-                        std::array<ngtcp2::ngtcp2_vec,16> data{}; for (std::size_t i=0;i<pending->vectors;++i) data[i]={vectors[i].base,vectors[i].len};
+                        std::array<ngtcp2::ngtcp2_vec,16> data;
+                        for (std::size_t i=0;i<pending->vectors;++i) data[i]={vectors[i].base,vectors[i].len};
                         auto result=transport_->write_stream(output,path,nullptr,pending->stream,std::span(data).first(pending->vectors),pending->fin,now);
                         if (!result) { if (result.error()!=ngtcp2::err_stream_data_blocked) return std::unexpected(result.error()); http3_.block(pending->stream); }
                         else { if (result->stream_bytes>=0) if (auto error=http3_.accepted(pending->stream,result->stream_bytes)) return std::unexpected(error); if (result->packet_bytes) return result->packet_bytes; }

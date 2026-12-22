@@ -22,6 +22,19 @@ export namespace hysteria2 {
     struct Http3ResponseBody {
         std::vector<std::uint8_t> bytes;
         std::size_t sent=0,acked=0;
+
+        auto read(std::span<nghttp3::nghttp3_vec> vectors, std::uint32_t& flags) noexcept -> nghttp3::nghttp3_ssize {
+            if (sent == bytes.size()) {
+                flags |= nghttp3::data_flag_eof;
+                return 0;
+            }
+            if (vectors.empty()) return nghttp3::err_wouldblock;
+            auto const chunk = std::min<std::size_t>(bytes.size() - sent, 16384);
+            vectors.front() = {bytes.data() + sent, chunk};
+            sent += chunk;
+            if (sent == bytes.size()) flags |= nghttp3::data_flag_eof;
+            return 1;
+        }
     };
     template<std::size_t Window> struct StreamState {
         static constexpr std::uint32_t kNoTx = std::numeric_limits<std::uint32_t>::max();

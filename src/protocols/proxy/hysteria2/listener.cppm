@@ -46,7 +46,10 @@ export namespace hysteria2 {
             std::optional<std::size_t> user;
             std::uint8_t worker_index=0;
             std::uint16_t worker_count=1;
-            auto changed() noexcept -> void {listener.port_.mark_writable(owner);work.set();}
+            // Existing channels wait on the datagram driver. Only lifecycle changes
+            // need the listener monitor to scan sessions for new requests or stops.
+            auto stream_progress() noexcept -> void { listener.port_.mark_writable(owner); }
+            auto changed() noexcept -> void { stream_progress(); work.set(); }
             auto stamp_connection_id(std::span<std::uint8_t> cid) noexcept -> void {
                 if(worker_count>1 && !cid.empty())cid[0]=worker_index;
             }
