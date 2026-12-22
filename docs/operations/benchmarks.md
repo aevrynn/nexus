@@ -18,6 +18,14 @@ done
 
 只比较两份完整内核 `nexus`。记录各自的提交、SHA-256 和实际后端。发布包的验证使用[发布工作流](../../.github/workflows/release.yml)生成的 PGO 内核与配套报告。
 
+## 2026-12-22 WireGuard 修复与 Hy2 复测
+
+最新复测使用 [0ce1e3b5](https://github.com/aevrynn/nexus/commit/0ce1e3b5) 的 CI 静态内核，SHA-256 为 `291448fead88e20e533595a342c5a87f2b344201bba6d749b375c9ec211dba4d`，基线为 `12660026`，SHA-256 为 `bb6ab3e3be684e86d759be3d28f30c0f041f16b14c317c24732546a9f5de07ab`。完整原始数据在 [`target/benchmarks/2026-12-22/ci-0ce1e3b5`](../../target/benchmarks/2026-12-22/ci-0ce1e3b5) 生成。
+
+- 修复前的 WireGuard 多对端发送路径在双栈 16 路并发时，两种后端均可能停滞。修复后使用独立网络命名空间创建两个外层对端，IPv4 和 IPv6 各测内层 IPv4、IPv6。`epoll` 与 `io_uring` 各连续三次通过，空闲 11 秒后重连也通过。
+- 80 组交叉基准显示，Hy2 CPS 在 `epoll` / `io_uring` 分别为 `+3.50%` / `+2.76%`，TUIC 分别为 `+1.72%` / `−1.10%`。Hy2 `io_uring` 八路上传吞吐为 `−2.03%`，固定 CPU 复测为 `−1.52%`，该方向暂不宣称提升。
+- 固定 CPU 的 Hy2 建连复测为 `+4.19%`。八路下载主测试中位数方向不稳定，固定 CPU 后为 `+4.79%`，逐轮配对中位数为 `−0.32%`，继续保留为待跟踪项。
+
 ## 2026-12-22 Linux CI 静态内核批次对照
 
 比较下列两次跨平台 CI 的完整内核。两份产物均为 Clang 23.1.6 编译的 x86-64 静态 musl + mimalloc Release，功能列表一致，已核对工作流提供的 `SHA256SUMS`。这组数据只反映普通 CI 构建在本机回环下的表现，发布 PGO 构建需另测。
