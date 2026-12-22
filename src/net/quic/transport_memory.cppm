@@ -1,6 +1,5 @@
 export module quic.transport_memory;
 import std;
-import memory.budget;
 import ngtcp2;
 
 export namespace quic {
@@ -13,26 +12,46 @@ export namespace quic {
     template<class Heap = NativeHeap>
     class NativeTransportMemory {
         struct alignas(std::max_align_t) Header { std::size_t bytes; };
-        memory::Budget budget_;
-        std::size_t used_=0;
-    public:
-        explicit NativeTransportMemory(std::size_t limit) noexcept : budget_(limit) {
-            (void)budget_.attach(this,[](void* owner) noexcept {
-                return static_cast<NativeTransportMemory*>(owner)->used_;
-            });
+        static constexpr std::size_t block_charge = 16 * 1024;
+        std::size_t limit_, used_ = 0;
+        // One common receive block per live connection, shared across all streams.
+        Header* spare_ = nullptr;
+
+        auto trim() noexcept -> void {
+            if (spare_) Heap::release(std::exchange(spare_, nullptr));
         }
-        ~NativeTransportMemory() { if (used_) std::terminate(); }
+    public:
+        explicit NativeTransportMemory(std::size_t limit) noexcept : limit_(limit) {}
+        ~NativeTransportMemory() {
+            if (used_) std::terminate();
+            trim();
+        }
         NativeTransportMemory(NativeTransportMemory const&) = delete;
         auto operator=(NativeTransportMemory const&) -> NativeTransportMemory& = delete;
         auto used() const noexcept -> std::size_t { return used_; }
-        auto limit() const noexcept -> std::size_t { return budget_.limit(); }
+        auto reserved() const noexcept -> std::size_t { return used_ + (spare_ ? block_charge : 0); }
+        auto limit() const noexcept -> std::size_t { return limit_; }
+
         static auto allocate(std::size_t bytes, void* owner) noexcept -> void* {
             auto& self = *static_cast<NativeTransportMemory*>(owner);
             if (bytes > std::numeric_limits<std::size_t>::max() - sizeof(Header)) return nullptr;
-            auto charge = std::max<std::size_t>(bytes, 1) + sizeof(Header);
-            auto used=self.budget_.used();
-            if (used>self.limit() || charge>self.limit()-used) return nullptr;
+            auto const charge = std::max<std::size_t>(bytes, 1) + sizeof(Header);
+            if (charge > self.limit_ - self.used_) return nullptr;
+            if constexpr (std::same_as<Heap, NativeHeap>) {
+                if (self.spare_) {
+                    if (charge == block_charge) {
+                        self.used_ += charge;
+                        return std::exchange(self.spare_, nullptr) + 1;
+                    }
+                    // A cached block must never deny an otherwise admissible request.
+                    if (charge > self.limit_ - self.reserved()) self.trim();
+                }
+            }
             auto* memory = static_cast<Header*>(Heap::allocate(charge));
+            if (!memory && self.spare_) {
+                self.trim();
+                memory = static_cast<Header*>(Heap::allocate(charge));
+            }
             if (!memory) return nullptr;
             memory->bytes = charge;
             self.used_ += charge;
@@ -43,6 +62,13 @@ export namespace quic {
             auto& self = *static_cast<NativeTransportMemory*>(owner);
             auto* memory = static_cast<Header*>(pointer) - 1;
             self.used_ -= memory->bytes;
+            if constexpr (std::same_as<Heap, NativeHeap>) {
+                if (!self.used_) self.trim();
+                else if (memory->bytes == block_charge && !self.spare_) {
+                    self.spare_ = memory;
+                    return;
+                }
+            }
             Heap::release(memory);
         }
         static auto zero(std::size_t count, std::size_t bytes, void* owner) noexcept -> void* {
@@ -55,9 +81,10 @@ export namespace quic {
         static auto resize(void* pointer, std::size_t bytes, void* owner) noexcept -> void* {
             if (!pointer) return allocate(bytes, owner);
             if (!bytes) { release(pointer, owner); return nullptr; }
+            auto const old = (static_cast<Header*>(pointer) - 1)->bytes - sizeof(Header);
+            if (old == bytes) return pointer;
             auto* memory = allocate(bytes, owner);
             if (!memory) return nullptr;
-            auto old = (static_cast<Header*>(pointer) - 1)->bytes - sizeof(Header);
             std::memcpy(memory, pointer, std::min(old, bytes));
             release(pointer, owner);
             return memory;

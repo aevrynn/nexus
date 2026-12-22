@@ -5,7 +5,67 @@ struct Heap {
     static auto allocate(std::size_t bytes) noexcept -> void* {if(fail)return nullptr;auto* p=std::malloc(bytes);if(p)++blocks;return p;}
     static auto release(void* p) noexcept -> void {--blocks;std::free(p);}
 };
+namespace {
+    constexpr std::size_t block = 16384;
+    constexpr std::size_t payload = block - alignof(std::max_align_t);
+
+    auto shared_cache() -> bool {
+        quic::NativeMemory<> memory(2 * block);
+        auto h3 = memory.http3();
+        auto transport = memory.transport();
+        auto* anchor = transport.malloc(128, transport.user_data);
+        auto const live = memory.used();
+        auto* first = h3.malloc(payload, h3.user_data);
+        if (!anchor || !first || memory.used() != live + block) return false;
+        std::memset(first, 0xab, payload);
+        h3.free(first, h3.user_data);
+        if (memory.used() != live || memory.reserved() != live + block) return false;
+        for (unsigned i = 0; i < 10000; ++i) {
+            auto* reused = transport.malloc(payload, transport.user_data);
+            if (reused != first || memory.reserved() != memory.used()) return false;
+            h3.free(reused, h3.user_data);
+        }
+        auto* clean = h3.calloc(payload, 1, h3.user_data);
+        if (clean != first || !std::ranges::all_of(std::span(static_cast<unsigned char*>(clean), payload),
+                                                  [](auto b) { return b == 0; })) return false;
+        transport.free(clean, transport.user_data);
+        // An incompatible request can consume the entire remaining budget.
+        auto const remaining = memory.limit() - live - alignof(std::max_align_t);
+        auto* large = h3.malloc(remaining, h3.user_data);
+        if (!large || memory.reserved() != memory.limit() || memory.used() != memory.limit()) return false;
+        if (h3.realloc(large, remaining, h3.user_data) != large ||
+            h3.realloc(large, remaining + 1, h3.user_data)) return false;
+        h3.free(large, h3.user_data);
+        auto* last = h3.malloc(payload, h3.user_data);
+        h3.free(last, h3.user_data);
+        transport.free(anchor, transport.user_data);
+        return last && !memory.used() && !memory.reserved();
+    }
+
+    auto bounded_cache() -> bool {
+        quic::NativeMemory<> memory(3 * block);
+        auto h3 = memory.http3();
+        auto* anchor = h3.malloc(1, h3.user_data);
+        auto* a = h3.malloc(payload, h3.user_data);
+        auto* b = h3.malloc(payload, h3.user_data);
+        if (!anchor || !a || !b) return false;
+        h3.free(a, h3.user_data);
+        h3.free(b, h3.user_data);
+        if (memory.reserved() != memory.used() + block) return false;
+        h3.free(anchor, h3.user_data);
+        quic::NativeMemory<Heap> custom(3 * block);
+        auto api = custom.http3();
+        anchor = api.malloc(1, api.user_data);
+        a = api.malloc(payload, api.user_data);
+        api.free(a, api.user_data);
+        if (Heap::blocks != 1 || custom.used() != custom.reserved()) return false;
+        api.free(anchor, api.user_data);
+        return !Heap::blocks && !memory.reserved();
+    }
+}
+
 auto main()->int {
+    if (!shared_cache() || !bounded_cache()) return 12;
     using Memory=quic::NativeMemory<Heap>;Memory memory(4096);auto transport=memory.transport();auto h3=memory.http3();
     auto* first=transport.malloc(64,transport.user_data);if(!first || reinterpret_cast<std::uintptr_t>(first)%alignof(std::max_align_t))return 1;
     auto old=memory.used();std::memset(first,0x5a,64);

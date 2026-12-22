@@ -8,7 +8,7 @@ export namespace quic {
     struct NativeMemory : NativeTransportMemory<Heap> {
         using NativeTransportMemory<Heap>::NativeTransportMemory;
         auto http3() noexcept -> nghttp3::nghttp3_mem {
-            return {this, this->allocate, this->release, this->zero, this->resize};
+            return {static_cast<NativeTransportMemory<Heap>*>(this), this->allocate, this->release, this->zero, this->resize};
         }
     };
 }

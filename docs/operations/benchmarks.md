@@ -20,7 +20,7 @@ done
 
 ## 2026-12-22 WireGuard 修复与 Hy2 复测
 
-最新复测使用 [0ce1e3b5](https://github.com/aevrynn/nexus/commit/0ce1e3b5) 的 CI 静态内核，SHA-256 为 `291448fead88e20e533595a342c5a87f2b344201bba6d749b375c9ec211dba4d`，基线为 `12660026`，SHA-256 为 `bb6ab3e3be684e86d759be3d28f30c0f041f16b14c317c24732546a9f5de07ab`。完整原始数据在 [`target/benchmarks/2026-12-22/ci-0ce1e3b5`](../../target/benchmarks/2026-12-22/ci-0ce1e3b5) 生成。
+最新复测使用 [0ce1e3b5](https://github.com/aevrynn/nexus/commit/0ce1e3b5) 的 CI 静态内核，SHA-256 为 `291448fead88e20e533595a342c5a87f2b344201bba6d749b375c9ec211dba4d`，基线为 `12660026`，SHA-256 为 `bb6ab3e3be684e86d759be3d28f30c0f041f16b14c317c24732546a9f5de07ab`。原始数据保存在本地 `target/benchmarks/2026-12-22/ci-0ce1e3b5`。
 
 - 修复前的 WireGuard 多对端发送路径在双栈 16 路并发时，两种后端均可能停滞。修复后使用独立网络命名空间创建两个外层对端，IPv4 和 IPv6 各测内层 IPv4、IPv6。`epoll` 与 `io_uring` 各连续三次通过，空闲 11 秒后重连也通过。
 - 80 组交叉基准显示，Hy2 CPS 在 `epoll` / `io_uring` 分别为 `+3.50%` / `+2.76%`，TUIC 分别为 `+1.72%` / `−1.10%`。Hy2 `io_uring` 八路上传吞吐为 `−2.03%`，固定 CPU 复测为 `−1.52%`，该方向暂不宣称提升。

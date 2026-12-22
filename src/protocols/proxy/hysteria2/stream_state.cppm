@@ -46,16 +46,16 @@ export namespace hysteria2 {
         std::uint64_t generation=0,received=0;
         std::uint32_t slot=0,active_pos=0;
         StreamLink tx, pending;
+        StreamPhase phase=StreamPhase::opening;
+        bool tcp=false,header_done=false,input_fin=false,output_fin=false,output_stopped=false,fin_accepted=false,transport_closed=false,abandoned=false,business_owned=false,masquerade_pending=false;
+        std::uint64_t reset_code=0;
+        ReceiveBuffer input;
+        StreamBuffer<Window> output;
         StreamDispatch dispatch;
         // A stream carries either a TCP header or HTTP/3 fields, never both.
         using Headers = quic::Http3Headers<>;
         std::variant<TcpRequestDecoder, TcpResponseDecoder, Headers> header;
         std::optional<Http3ResponseBody> http3_body;
-        ReceiveBuffer input;
-        StreamBuffer<Window> output;
-        StreamPhase phase=StreamPhase::opening;
-        bool tcp=false,header_done=false,input_fin=false,output_fin=false,output_stopped=false,fin_accepted=false,transport_closed=false,abandoned=false,business_owned=false,masquerade_pending=false;
-        std::uint64_t reset_code=0;
         StreamState(std::int64_t id,std::uint64_t generation,bool server,nghttp3::nghttp3_mem memory,std::size_t input_limit)
             :id(id),generation(generation),input(memory,input_limit) {
             if (!server) header.template emplace<TcpResponseDecoder>();

@@ -44,44 +44,45 @@ export namespace hysteria2 {
         auto append(std::span<std::uint8_t const> bytes) noexcept -> bool {
             if (bytes.size()>limit_-size_) return false;
             if (bytes.empty()) return true;
-            auto const first=tail_ ? std::min(bytes.size(),tail_->data.size()-written_) : 0;
+            auto const first=tail_ ? tail_->data.size()-written_ : 0;
+            if (bytes.size() <= first) {
+                std::memcpy(tail_->data.data()+written_,bytes.data(),bytes.size());
+                written_+=bytes.size();
+                size_+=bytes.size();
+                return true;
+            }
             // Allocate the overflow chain before writing the existing tail. A failed
             // allocation leaves the queue and its memory accounting untouched.
-            if (first<bytes.size()) {
-                auto rest=bytes.subspan(first);
-                Block* chain=nullptr;
-                Block* last=nullptr;
-                std::size_t used=0;
-                while (!rest.empty()) {
-                    auto* storage=memory_.malloc(sizeof(Block),memory_.user_data);
-                    if (!storage) {
-                        while (chain) {
-                            auto* next=chain->next;
-                            std::destroy_at(chain);
-                            memory_.free(chain,memory_.user_data);
-                            chain=next;
-                        }
-                        return false;
+            auto rest=bytes.subspan(first);
+            Block* chain=nullptr;
+            Block* last=nullptr;
+            std::size_t used=0;
+            while (!rest.empty()) {
+                auto* storage=memory_.malloc(sizeof(Block),memory_.user_data);
+                if (!storage) {
+                    while (chain) {
+                        auto* next=chain->next;
+                        std::destroy_at(chain);
+                        memory_.free(chain,memory_.user_data);
+                        chain=next;
                     }
-                    auto* block=::new(storage) Block;
-                    block->next=nullptr;
-                    if (last) last->next=block;
-                    else chain=block;
-                    last=block;
-                    used=std::min(rest.size(),block->data.size());
-                    std::memcpy(block->data.data(),rest.data(),used);
-                    rest=rest.subspan(used);
+                    return false;
                 }
-                if (tail_) {
-                    if (first) std::memcpy(tail_->data.data()+written_,bytes.data(),first);
-                    tail_->next=chain;
-                } else head_=chain;
-                tail_=last;
-                written_=used;
-            } else {
-                std::memcpy(tail_->data.data()+written_,bytes.data(),first);
-                written_+=first;
+                auto* block=::new(storage) Block;
+                block->next=nullptr;
+                if (last) last->next=block;
+                else chain=block;
+                last=block;
+                used=std::min(rest.size(),block->data.size());
+                std::memcpy(block->data.data(),rest.data(),used);
+                rest=rest.subspan(used);
             }
+            if (tail_) {
+                if (first) std::memcpy(tail_->data.data()+written_,bytes.data(),first);
+                tail_->next=chain;
+            } else head_=chain;
+            tail_=last;
+            written_=used;
             size_+=bytes.size();
             return true;
         }

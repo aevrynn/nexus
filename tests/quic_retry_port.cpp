@@ -49,7 +49,9 @@ struct Factory {
     auto destroy(q::SessionHandle owner,Session& session)noexcept->void{valid&=session.stops==1&&session.drains==1;++destroyed;sessions[owner.slot].reset();}
 };
 using Port=q::DatagramPort<Factory,2,3>;
-static_assert(sizeof(Port)==544);
+// Enabling Retry must not add per-session storage to the shared port.
+struct DataOnly { using Session = ::Session; };
+static_assert(sizeof(Port) == sizeof(q::DatagramPort<DataOnly, 2, 3>));
 static_assert(std::same_as<Port::Failure,std::variant<q::DatagramPortError,q::RetryFailure>>);
 auto initial(std::span<std::uint8_t const> destination,std::span<std::uint8_t const> source,std::span<std::uint8_t const> token={}) -> std::array<std::uint8_t,1200>{
     std::array<std::uint8_t,1200> packet{};packet[0]=0xc0;packet[4]=1;std::size_t at=5;
@@ -98,5 +100,5 @@ auto main()->int{
         Factory factory;Port port(factory);require(bool(port.receive(peer,packet,now)),"native error queued");auto failed=port.output(std::span(output).first(1),now);
         require(!failed && std::holds_alternative<q::RetryFailure>(failed.error()) && std::get<q::RetryFailure>(failed.error()).native<0,"actual native output error reaches port");port.request_stop();port.stop();require(port.drained(),"native error drains");
     }
-    std::println("QUIC Retry shared port={} preserves old layout; control sealed output/expiry/actual commit/joined cancel, no native before valid token, CID routing and typed local faults pass",sizeof(Port));
+    std::println("QUIC Retry shared port={} matches data-only layout; control sealed output/expiry/actual commit/joined cancel, no native before valid token, CID routing and typed local faults pass",sizeof(Port));
 }
