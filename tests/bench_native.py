@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Run the Linux C++ loopback load generator against the selected Nexus core."""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hashlib
+import json
+import os
+from pathlib import Path
+import socket
+import tempfile
+
+from bench_protocols import baseline, drained, find_nexus_bin, metadata, transfer
+from quic_loopback import free_port, generate_self_signed, quic_pair, run_core, wait_tcp
+
+ROUTES = ("loopback", "socks5-direct", "hysteria2", "tuic")
+CASES = [(kind, lanes) for lanes in (1, 8) for kind in ("upload", "download")] + [("connections", 32)]
+
+
+def parse(text, mib, connections, roles):
+    rows = []
+    for line, expected in zip(text.splitlines(), CASES, strict=True):
+        kind, *fields = line.split()
+        lanes, amount, elapsed, p50, p95, *cpu = map(int, fields)
+        cps = kind == "connections"
+        if (kind, lanes) != expected or amount != (connections if cps else mib << 20) or elapsed <= 0:
+            raise ValueError(f"invalid native workload: {line}")
+        if any(value < 0 for value in cpu) or (cps and not 0 < p50 <= p95 <= elapsed):
+            raise ValueError(f"invalid time measurements: {line}")
+        row = dict(kind=kind, lanes=lanes, elapsed_ns=elapsed, cpu_ns=dict(zip(roles, cpu, strict=True)),
+                   cpu_cores=round(sum(cpu) / elapsed, 4))
+        if cps:
+            row.update(connections=amount, cps=round(amount * 1e9 / elapsed, 1),
+                       p50_ready_ms=p50 / 1e6, p95_ready_ms=p95 / 1e6)
+        else:
+            row.update(bytes=amount, gbps=round(amount * 8 / elapsed, 3),
+                       cpu_ms_per_gib=round(sum(cpu) * (1 << 30) / amount / 1e6, 3))
+        rows.append(row)
+    return rows
+
+
+async def measure(args, name, port, **pids):
+    if "server" in pids:
+        # Count the reusable QUIC session in the baseline, as in sequential-v2.
+        with socket.socket() as dst:
+            dst.bind(("127.0.0.1", 0))
+            dst.listen()
+            dst.setblocking(False)
+            async with asyncio.timeout(15):
+                await transfer(port, dst, bytes(65536), bytearray(65536), False)
+    before = await asyncio.gather(*(baseline(pid) for pid in pids.values()))
+    command = [args.load, str(port), str(args.mib), str(args.connections), *map(str, pids.values())]
+    if args.load_cpus:
+        command = ["taskset", "-c", args.load_cpus, *command]
+    proc = await asyncio.create_subprocess_exec(*command, stdout=asyncio.subprocess.PIPE)
+    try:
+        async with asyncio.timeout(args.timeout):
+            output, _ = await proc.communicate()
+    finally:
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            await proc.wait()
+    if proc.returncode:
+        raise RuntimeError(f"{name} load generator exited {proc.returncode}")
+    rows = parse(output.decode(), args.mib, args.connections, pids)
+    usage = await asyncio.gather(*(drained(pid, start) for pid, start in zip(pids.values(), before, strict=True)))
+    return dict(protocol=name, samples=rows, resources=dict(zip(pids, usage, strict=True)))
+
+
+async def run(args, root):
+    nexus = find_nexus_bin(args.nexus)
+    binary = await asyncio.to_thread(metadata, nexus)
+    results = []
+    if "loopback" in args.routes:
+        results.append(await measure(args, "loopback", 0))
+    if "socks5-direct" in args.routes:
+        port = free_port(socket.SOCK_STREAM)
+        config = root / "direct.kdl"
+        config.write_text('schema-version 1\nrole "client"\n'
+                          f'inbounds {{ inbound "socks" type="socks5" {{ listen host="127.0.0.1" port={port}; '
+                          'authentication "none"; }; }\noutbounds { outbound "direct" type="direct"; }\n'
+                          'routing { final "direct"; }\n')
+        async with run_core(nexus, config) as pid:
+            await asyncio.wait_for(wait_tcp(port), 8)
+            results.append(await measure(args, "socks5-direct", port, client=pid))
+    quic = [proto for proto in ROUTES[2:] if proto in args.routes]
+    if quic:
+        cert, key = await asyncio.to_thread(generate_self_signed, root)
+        for proto in quic:
+            async with quic_pair(nexus, root, cert, key, proto) as (client, server, port, _, _):
+                results.append(await measure(args, proto, port, client=client, server=server))
+    return dict(method="native-v1", binary=binary, load_sha256=hashlib.sha256(args.load.read_bytes()).hexdigest(),
+                core_cpus=sorted(os.sched_getaffinity(0)),
+                load_cpus=args.load_cpus or "inherit", benchmarks=results)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--nexus")
+    parser.add_argument("--load", required=True, type=Path, help="compiled tests/bench/loopback.cpp")
+    parser.add_argument("--load-cpus", help="taskset CPU list for the load generator only")
+    parser.add_argument("--routes", choices=ROUTES, nargs="+", default=ROUTES)
+    parser.add_argument("--mib", type=int, default=1024, help="total MiB per direction and stream count")
+    parser.add_argument("--connections", type=int, default=4096)
+    parser.add_argument("--timeout", type=int, default=90, help="deadline per route in seconds")
+    args = parser.parse_args()
+    args.load = args.load.resolve(strict=True)
+    if args.mib < 8 or args.mib % 8 or not 32 <= args.connections <= 1000000 or args.timeout <= 0:
+        parser.error("use a positive multiple of 8 MiB, 32–1000000 connections and a positive timeout")
+    with tempfile.TemporaryDirectory(prefix="nexus-native-") as td:
+        print(json.dumps(asyncio.run(run(args, Path(td))), indent=2, allow_nan=False))
+
+
+if __name__ == "__main__":
+    main()

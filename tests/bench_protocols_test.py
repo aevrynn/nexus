@@ -4,6 +4,7 @@ import socket
 import unittest
 
 from bench_protocols import DIRECT, METHOD, QUICK, QUIC, pump, receive, summarize
+from bench_native import parse
 from release_benchmarks import verify
 
 
@@ -29,6 +30,24 @@ class TransferTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ReportTests(unittest.TestCase):
+    def test_native_accounts_for_both_processes_once(self):
+        text = """upload 1 1073741824 1000000000 0 0 900000000 600000000
+download 1 1073741824 1000000000 0 0 800000000 800000000
+upload 8 1073741824 500000000 0 0 400000000 400000000
+download 8 1073741824 500000000 0 0 400000000 400000000
+connections 32 2048 1000000000 200000 300000 900000000 100000000"""
+        roles = ("client", "server")
+        rows = parse(text, 1024, 2048, roles)
+        self.assertEqual(rows[0]["cpu_cores"], 1.5)
+        self.assertEqual(rows[0]["cpu_ms_per_gib"], 1500)
+        self.assertEqual(rows[2]["gbps"], 17.18)
+        self.assertEqual(rows[4]["cps"], 2048)
+        self.assertEqual(rows[4]["p95_ready_ms"], 0.3)
+        for bad in (text.rsplit("\n", 1)[0], text.replace("upload 8", "upload 1"),
+                    text.replace("1073741824", "134217728"), text.replace("300000 ", "-1 ")):
+            with self.assertRaises(ValueError):
+                parse(bad, 1024, 2048, roles)
+
     def test_costs_are_separate(self):
         samples = [(i, 1_000_000, 3_000_000) for i in range(1, 21)]
         stats = summarize("loopback", 1024 * 1024, samples)
