@@ -164,7 +164,7 @@ sources = [
     "../../base/coro/quitter.cppm", "../../base/coro/async_scheduler.cppm", "../../base/logging/options.cppm",
     "../../../3rdparty/modules/capy.cppm", "../../../3rdparty/modules/corosio.cppm",
     "../http/header.cppm", "../http/connect.cppm", "../http/connect.cpp", "../http/forward.cpp", "../http/request.cpp", "../http/chunk.cpp", "../http/response.cpp", "../http/sniff.cppm",
-    "../quic/receive_windows.cppm",
+    "../quic/receive_windows.cppm", "../quic/diagnostics.cppm",
     "../transport/xhttp/config.cppm", "../transport/xhttp/wire.cppm",
     "../transport/finalmask/config.cppm",
     "../transport/httpupgrade/httpupgrade.cppm", "../transport/httpupgrade/stream.cppm",

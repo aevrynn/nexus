@@ -414,9 +414,9 @@ export namespace control_api::http_detail {
         for (auto const& l : snap.listeners) active += l.active_sessions;
         return std::format(
             "{{\"instance\":{},\"control_generation\":\"{}\",\"authorized_requests\":{},\"unauthorized_requests\":{},"
-            "\"expired_requests\":{},\"reply_failed\":{},\"listeners\":{},\"active_connections\":{}}}\n",
+            "\"expired_requests\":{},\"reply_failed\":{},\"quic_excessive_load\":{},\"listeners\":{},\"active_connections\":{}}}\n",
             json_escape(snap.instance), snap.control_generation, snap.authorized_requests, snap.unauthorized_requests,
-            snap.expired_requests, snap.reply_failed, snap.listeners.size(), active);
+            snap.expired_requests, snap.reply_failed, snap.quic_excessive_load, snap.listeners.size(), active);
     }
 
     inline auto render_events_json(std::string_view wire) -> std::string {

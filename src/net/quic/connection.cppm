@@ -1,12 +1,15 @@
 export module quic.connection;
 import std;
 import crypto;
+import quic.diagnostics;
 import quic.packet_keys;
 import quic.packet_protection;
 import ngtcp2;
 
 export namespace quic {
     struct StreamWrite { std::size_t packet_bytes; std::ptrdiff_t stream_bytes; };
+    // stable_tail promises that a partially consumed vector resumes in the same allocation.
+    enum class StreamStorage { default_storage, stable_tail };
     struct DatagramWrite { std::size_t packet_bytes; bool accepted; };
     // Synchronous QUIC core: the host supplies UDP I/O, a monotonic clock,
     // bounded allocation callbacks, deadlines, cancellation and queue owners.
@@ -50,11 +53,15 @@ export namespace quic {
             if (!connection_ || busy_ || time<last_time_ || (terminal_ && !terminal_allowed)) return false;
             busy_=true; last_time_=time; return true;
         }
+        auto set_terminal(int error) noexcept -> void {
+            if (!terminal_ && error==ngtcp2::err_excessive_load) record_excessive_load();
+            terminal_=error;
+        }
         auto write_result(ngtcp2::ngtcp2_ssize result) noexcept -> std::expected<std::size_t,int> {
             expiry_handled_=false;
             if (result>=0) return static_cast<std::size_t>(result);
             auto error=static_cast<int>(result);
-            if (ngtcp2::ngtcp2_err_is_fatal(error) || error==ngtcp2::err_draining || error==ngtcp2::err_closing) terminal_=error;
+            if (ngtcp2::ngtcp2_err_is_fatal(error) || error==ngtcp2::err_draining || error==ngtcp2::err_closing) set_terminal(error);
             return std::unexpected(error);
         }
         static auto callbacks() noexcept -> ngtcp2::ngtcp2_callbacks {
@@ -218,7 +225,7 @@ export namespace quic {
                     if (!error) error=guarded([&] {return start_client_tls();});
                 }
             }
-            if (error) { terminal_=error; stop(); }
+            if (error) { set_terminal(error); stop(); }
             return error;
         }
         auto stop() noexcept -> void {
@@ -255,7 +262,7 @@ export namespace quic {
             if (!begin_call(time)) return ngtcp2::err_invalid_argument;
             Call call{*this};
             auto error=ngtcp2::ngtcp2_conn_read_pkt_versioned(connection_,&path,ngtcp2::pkt_info_version,info,packet.data(),packet.size(),time);
-            if (error) terminal_=error;
+            if (error) set_terminal(error);
             return error;
         }
         auto write_packet(std::span<std::uint8_t> packet,ngtcp2::ngtcp2_path* path,ngtcp2::ngtcp2_pkt_info* info,std::uint64_t time) -> std::expected<std::size_t,int> {
@@ -264,12 +271,15 @@ export namespace quic {
             return write_result(ngtcp2::ngtcp2_conn_write_pkt_versioned(connection_,path,ngtcp2::pkt_info_version,info,packet.data(),packet.size(),time));
         }
         auto write_stream(std::span<std::uint8_t> packet,ngtcp2::ngtcp2_path* path,ngtcp2::ngtcp2_pkt_info* info,std::int64_t stream,
-            std::span<ngtcp2::ngtcp2_vec const> data,bool fin,std::uint64_t time) -> std::expected<StreamWrite,int> {
+            std::span<ngtcp2::ngtcp2_vec const> data,bool fin,std::uint64_t time,
+            StreamStorage storage=StreamStorage::default_storage) -> std::expected<StreamWrite,int> {
             using namespace ngtcp2;
             if (!begin_call(time)) return std::unexpected(err_invalid_argument);
             Call call{*this}; ngtcp2_ssize consumed=-1;
+            auto flags=fin ? write_stream_flag_fin : write_stream_flag_none;
+            if (storage==StreamStorage::stable_tail) flags|=write_stream_flag_allow_tail_split_merge;
             auto result=write_result(ngtcp2_conn_writev_stream_versioned(connection_,path,pkt_info_version,info,packet.data(),packet.size(),&consumed,
-                fin ? write_stream_flag_fin : write_stream_flag_none,stream,data.data(),data.size(),time));
+                flags,stream,data.data(),data.size(),time));
             if (!result) return std::unexpected(result.error());
             return StreamWrite{*result,consumed};
         }
@@ -294,7 +304,7 @@ export namespace quic {
         auto expire(std::uint64_t time) -> int {
             if (!begin_call(time)) return ngtcp2::err_invalid_argument;
             Call call{*this}; auto error=ngtcp2::ngtcp2_conn_handle_expiry(connection_,time);
-            if (error) terminal_=error;
+            if (error) set_terminal(error);
             else expiry_handled_=true;
             return error;
         }

@@ -238,7 +238,9 @@ export namespace dns::doq_detail {
                 if (query->fin_sent) continue;
                 auto bytes = std::span(query->wire).subspan(query->written);
                 n::ngtcp2_vec vector{bytes.data(), bytes.size()};
-                auto written = transport_->write_stream(packet, path, nullptr, id, {&vector, 1}, true, now);
+                // Query owns the complete frame until stream close. Only the offset advances.
+                auto written = transport_->write_stream(packet, path, nullptr, id, {&vector, 1}, true, now,
+                                                        quic::StreamStorage::stable_tail);
                 if (!written) {
                     if (written.error() == n::err_stream_data_blocked) continue;
                     return std::unexpected(written.error());

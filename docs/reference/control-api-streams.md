@@ -154,6 +154,7 @@
 | 指标名称 | 类型 | 标签 | 说明 |
 | --- | --- | --- | --- |
 | `nexus_control_generation` | `gauge` | 无 | 当前控制面配置/选择发布代次 |
+| `nexus_quic_excessive_load_total` | `counter` | 无 | 当前进程因 ngtcp2 过载限制而终止的 QUIC 连接总数，与 `/v1/diagnostics` 的 `quic_excessive_load` 一致 |
 | `nexus_active_sessions` | `gauge` | `listener` | 各监听器（`"0"`、`"1"`、…、`"endpoint"`）当前活动会话数 |
 | `nexus_traffic_upload_bytes_total` | `counter` | `listener` | 各监听器累计上行有效载荷字节数 |
 | `nexus_traffic_download_bytes_total` | `counter` | `listener` | 各监听器累计下行有效载荷字节数 |

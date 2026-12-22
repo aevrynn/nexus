@@ -992,6 +992,7 @@ inline constexpr auto seconds = ((ngtcp2_duration)(1000ULL * ((ngtcp2_duration)(
 inline constexpr auto max_cidlen = 20;
 inline constexpr auto write_stream_flag_none = 0x00U;
 inline constexpr auto write_stream_flag_fin = 0x02U;
+inline constexpr auto write_stream_flag_allow_tail_split_merge = 0x08U;
 inline constexpr auto write_datagram_flag_none = 0x00U;
 inline constexpr auto stream_data_flag_fin = 0x01U;
 inline constexpr auto stream_data_flag_0rtt = 0x02U;
@@ -1003,6 +1004,7 @@ inline constexpr auto err_transport_param = -225;
 inline constexpr auto err_malformed_transport_param = -216;
 inline constexpr auto err_decrypt = -218;
 inline constexpr auto err_callback_failure = -502;
+inline constexpr auto err_excessive_load = -503;
 inline constexpr auto err_stream_data_blocked = -208;
 inline constexpr auto err_stream_id_blocked = -206;
 inline constexpr auto err_draining = -224;
@@ -1129,6 +1131,7 @@ export namespace ngtcp2 {
     using ngtcp2_abi::max_cidlen;
     using ngtcp2_abi::write_stream_flag_none;
     using ngtcp2_abi::write_stream_flag_fin;
+    using ngtcp2_abi::write_stream_flag_allow_tail_split_merge;
     using ngtcp2_abi::write_datagram_flag_none;
     using ngtcp2_abi::stream_data_flag_fin;
     using ngtcp2_abi::stream_data_flag_0rtt;
@@ -1140,6 +1143,7 @@ export namespace ngtcp2 {
     using ngtcp2_abi::err_malformed_transport_param;
     using ngtcp2_abi::err_decrypt;
     using ngtcp2_abi::err_callback_failure;
+    using ngtcp2_abi::err_excessive_load;
     using ngtcp2_abi::err_stream_data_blocked;
     using ngtcp2_abi::err_stream_id_blocked;
     using ngtcp2_abi::err_draining;

@@ -31,6 +31,10 @@ export namespace metrics {
         out += "# TYPE nexus_control_generation gauge\n";
         out += std::format("nexus_control_generation {}\n", snap.control_generation);
 
+        out += "# HELP nexus_quic_excessive_load QUIC connections terminated by ngtcp2 excessive load limits.\n";
+        out += "# TYPE nexus_quic_excessive_load counter\n";
+        out += std::format("nexus_quic_excessive_load_total {}\n", snap.quic_excessive_load);
+
         auto emit_listener = [&](auto fn) {
             for (auto const& l : snap.listeners) out += fn(std::to_string(l.index), l);
             if (snap.endpoint_traffic) out += fn("endpoint", *snap.endpoint_traffic);

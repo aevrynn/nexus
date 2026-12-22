@@ -5,6 +5,7 @@ import quic.varint;
 import quic.packet_keys;
 import quic.packet_protection;
 import quic.connection;
+import quic.diagnostics;
 import ngtcp2;
 
 namespace q=quic;
@@ -173,6 +174,24 @@ namespace {
         if (connection.native() || connection.active() || connection.key_slots() || memory.used || memory.allocations!=memory.frees || app.closed_calls!=1 || app.close_error) return 7;
         std::println("ngtcp2 reference Initial native allocations={} peak={} bytes; sizeof connection={} protection={}",memory.allocations,memory.peak,sizeof(Connection),sizeof(q::PacketProtection<>));
         return 0;
+    }
+    struct FailingHandshake : Collector {
+        int error;
+        auto supports_early_data() const noexcept -> bool { return true; }
+        template<class C> auto start(C&) -> int { return error; }
+    };
+    auto excessive_load_accounting() -> bool {
+        auto const before=q::excessive_load_total();
+        for (int error : {n::err_handshake_timeout,n::err_excessive_load}) {
+            Memory memory; Path path(false); FailingHandshake tls{{},error}; Application app;
+            q::Connection connection(tls,app);
+            if (connection.start(false,cid(hex<8>("8394c8f03e515708")),cid({}),path.value,settings(),
+                                 parameters(false),memory.callbacks())!=error) return false;
+            connection.stop();
+            if (app.closed_calls!=1 || app.close_error!=error || memory.used) return false;
+            if (q::excessive_load_total()!=before+(error==n::err_excessive_load)) return false;
+        }
+        return true;
     }
     auto delayed_probe_timeout() -> int {
         Memory memory; Path path(false); Collector collector; Application app; Connection connection(collector,app);
@@ -356,6 +375,7 @@ namespace {
 auto main() -> int {
     try {
         if (auto result=reference_initial()) { std::println("QUIC reference Initial case {} failed",result); return result; }
+        if (!excessive_load_accounting()) { std::println("QUIC excessive load accounting failed"); return 130; }
         if (auto result=delayed_probe_timeout()) { std::println("QUIC delayed probe case {} failed",result); return 120+result; }
         if (auto result=retry_integrity()) { std::println("QUIC Retry case {} failed",result); return 20+result; }
         if (auto result=callback_lifetimes()) { std::println("QUIC callback lifetime case {} failed",result); return 40+result; }

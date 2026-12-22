@@ -204,7 +204,8 @@ namespace {
 
     struct HandshakeResult { int rc = 0; bool ech_accepted = false, ech_rejected = false; std::string sni; crypto::Bytes retry_configs; };
     template<class ClientTls, class ServerTls>
-    auto run_quic_handshake(ClientTls& client_tls, ServerTls& server_tls, std::string_view stream_payload = {}) -> HandshakeResult {
+    auto run_quic_handshake(ClientTls& client_tls, ServerTls& server_tls, std::string_view stream_payload = {},
+                            bool drop_partial = false) -> HandshakeResult {
         auto finish = [&](int code) -> HandshakeResult {
             auto rv = client_tls.ech_retry_configs();
             return {code, server_tls.ech_accepted(), server_tls.ech_rejected(), std::string(server_tls.negotiated_sni()), {rv.begin(), rv.end()}};
@@ -252,16 +253,18 @@ namespace {
                 if (!fin) {
                     std::array<std::uint8_t, 1500> out{};
                     n::ngtcp2_vec v{const_cast<std::uint8_t*>(reinterpret_cast<std::uint8_t const*>(stream_payload.data() + off)), stream_payload.size() - off};
-                    auto wr = client.write_stream(out, nullptr, nullptr, strm, std::span(&v, 1), true, now += 1000000);
+                    auto wr = client.write_stream(out, nullptr, nullptr, strm, std::span(&v, 1), true, now += 1000000,
+                                                  q::StreamStorage::stable_tail);
                     if (!wr) return finish(-5);
                     if (wr->stream_bytes >= 0) { off += static_cast<std::size_t>(wr->stream_bytes); fin = (off == stream_payload.size()); }
-                    if (wr->packet_bytes) if (int e = server.read(sp.value, nullptr, std::span(out).first(wr->packet_bytes), now += 1000000)) return finish(e);
+                    if (drop_partial && wr->stream_bytes > 0 && !fin) drop_partial = false;
+                    else if (wr->packet_bytes) if (int e = server.read(sp.value, nullptr, std::span(out).first(wr->packet_bytes), now += 1000000)) return finish(e);
                 }
                 if (int e = step(client, server, sp)) return finish(e);
                 if (int e = step(server, client, cp)) return finish(e);
                 if (int e = tick_expiry()) return finish(e);
             }
-            if (std::string_view(reinterpret_cast<char const*>(sapp.rx.data()), sapp.rx.size()) != stream_payload) return finish(-6);
+            if (drop_partial || std::string_view(reinterpret_cast<char const*>(sapp.rx.data()), sapp.rx.size()) != stream_payload) return finish(-6);
         }
         return finish(0);
     }
@@ -329,7 +332,9 @@ outbounds { outbound "direct" type="direct" }; routing { final "direct" })kdl");
         {
             q::TlsClient<PkiVerify> c(make_client_hello("first.quic.test", 0x1301), 29, PkiVerify{cert_a.cert_der, "first.quic.test", cert_a.valid_time}, "h3");
             q::TlsServer s(atomic, "h3");
-            require(run_quic_handshake(c, s, "hello-a").rc == 0, "TlsServer Cert A");
+            std::string payload(4096, 'a');
+            for (std::size_t i=0; i<payload.size(); ++i) payload[i]=static_cast<char>(i%251);
+            require(run_quic_handshake(c, s, payload, true).rc == 0, "Cert A and split stream retransmission");
         }
         require(atomic->update(cert_b.to_credential()) == 2, "gen 2");
         {

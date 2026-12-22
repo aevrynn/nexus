@@ -16,6 +16,7 @@ import config;
 import control_api;
 import control_api.types;
 import platform.network_state;
+import quic.diagnostics;
 import relay;
 import rules;
 
@@ -280,6 +281,7 @@ export namespace cli::run_detail {
             snap.instance = std::string(operations.resolve_instance(control.instance()));
             snap.workers = workers;
             snap.control_generation = operations.generation();
+            snap.quic_excessive_load = quic::excessive_load_total();
             snap.groups_version = health ? health->version() : 0;
             auto rs = operations.reload_status();
             snap.reload = {rs.last_operation_id, std::move(rs.last_state), rs.restart_required, std::move(rs.restart_reasons)};
