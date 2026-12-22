@@ -239,7 +239,6 @@ namespace relay {
         constexpr auto flags = SPLICE_F_MOVE | SPLICE_F_NONBLOCK;
         auto const chunk = std::min<std::size_t>(pipe.capacity, SplicePipePool::kTargetPipeSize);
         constexpr std::size_t kYieldBurst = 256 * 1024;
-        std::size_t sent_since_yield = 0;
 
         while (!session.closed) {
             int const in_fd = input.native_handle();
@@ -262,7 +261,6 @@ namespace relay {
                     co_return false;
                 }
                 flush_accounting();
-                sent_since_yield = 0;
                 auto [wait_error] = co_await input.wait(io::wait_type::read);
                 if (wait_error || session.closed) co_return false;
                 continue;
@@ -285,7 +283,6 @@ namespace relay {
                     auto size = static_cast<std::size_t>(written);
                     burst_delivered += size;
                     remaining -= size;
-                    sent_since_yield += size;
                     continue;
                 }
                 if (written == 0) {
@@ -302,7 +299,6 @@ namespace relay {
                     co_return false;
                 }
                 flush_accounting();
-                sent_since_yield = 0;
                 if (!backpressure) {
                     pipe_lease.mark_dirty();
                     if (!co_await drain_splice_pipe(pipe, output, session, upstream, remaining)) co_return false;
@@ -311,11 +307,11 @@ namespace relay {
                 auto [wait_error] = co_await output.wait(io::wait_type::write);
                 if (wait_error || session.closed) co_return false;
             }
+            if (burst_delivered < kYieldBurst) continue;
             auto const active_sessions = session.registry ? session.registry->size() : std::size_t{1};
             auto const yield_limit = active_sessions <= 32 ? (kYieldBurst * 8) : kYieldBurst;
-            if (!session.closed && sent_since_yield >= yield_limit) {
+            if (!session.closed && burst_delivered >= yield_limit) {
                 flush_accounting();
-                sent_since_yield = 0;
                 co_await capy::yield_to_executor();
             }
         }
