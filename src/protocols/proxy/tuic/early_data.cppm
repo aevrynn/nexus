@@ -5,6 +5,49 @@ import ngtcp2;
 import containers.inplace_vector;
 
 export namespace tuic::detail {
+    template<std::size_t Capacity>
+    class PacketQueue {
+        static_assert(Capacity > 0);
+        std::vector<std::vector<std::uint8_t>> slots_;
+        std::size_t head_ = 0, size_ = 0;
+
+        auto prepare() -> void {
+            if (slots_.empty()) slots_.resize(Capacity);
+        }
+    public:
+        auto empty() const noexcept -> bool { return size_ == 0; }
+        auto size() const noexcept -> std::size_t { return size_; }
+        auto clear() noexcept -> void {
+            if (!slots_.empty()) for (auto& slot : slots_) slot.clear();
+            head_ = size_ = 0;
+        }
+        auto front() noexcept -> std::vector<std::uint8_t>& { return slots_[head_]; }
+        auto front() const noexcept -> std::vector<std::uint8_t> const& { return slots_[head_]; }
+        auto pop_front() noexcept -> void {
+            slots_[head_].clear();
+            head_ = (head_ + 1) % Capacity;
+            --size_;
+        }
+        auto push_front(std::vector<std::uint8_t> packet) -> void {
+            prepare();
+            if (size_ == Capacity) throw std::bad_alloc();
+            head_ = (head_ + Capacity - 1) % Capacity;
+            slots_[head_] = std::move(packet);
+            ++size_;
+        }
+        auto push_back(std::vector<std::uint8_t> packet) -> void {
+            prepare();
+            if (size_ == Capacity) throw std::bad_alloc();
+            auto const index = (head_ + size_) % Capacity;
+            slots_[index] = std::move(packet);
+            ++size_;
+        }
+        template<class It>
+        auto emplace_back(It first, It last) -> void {
+            push_back(std::vector<std::uint8_t>(first, last));
+        }
+    };
+
     enum class EarlyPhase : std::uint8_t { inactive, available, accepted, rejected };
 
     struct EarlyDataState {

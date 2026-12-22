@@ -61,13 +61,13 @@ export namespace tuic {
         std::array<std::uint8_t, 16> client_uuid_{}; std::string client_password_;
         std::span<UserCredential const> server_users_; detail::UserIndex const* server_user_index_ = nullptr;
         StreamStorage streams_{}; quic::StreamSlots<Streams> active_slots_;
-        std::deque<std::vector<std::uint8_t>> datagrams_{};
+        detail::PacketQueue<max_datagram_queue> datagrams_{};
         std::uint16_t next_pkt_id_ = 1;
         std::uint64_t next_gen_ = 1, time_ = 0, auth_timeout_ns_ = 5'000'000'000ULL, auth_deadline_ns_ = 0;
         std::uint32_t tx_head_ = kNoTx, tx_tail_ = kNoTx;
         std::size_t tx_count_ = 0, pre_auth_rx_bytes_ = 0, deferred_conn_credit_ = 0, pre_auth_freed_bidi_ = 0, pre_auth_freed_uni_ = 0;
         bool handshake_ = false, authenticated_ = false, auth_failed_ = false, auth_flushed_ = false, stopping_ = false, joined_ = false, issue_tickets_ = false, tickets_issued_ = false;
-        std::int64_t auth_stream_id_ = -1; std::deque<std::vector<std::uint8_t>> early_datagrams_{};
+        std::int64_t auth_stream_id_ = -1; detail::PacketQueue<kTuicPreAuthMaxDatagrams> early_datagrams_{};
         std::vector<std::int64_t> dataless_peer_resets_{};
         static inline char credited_stream_sentinel_ = 0, dataless_reset_sentinel_ = 0;
         detail::EarlyDataState early_{};
