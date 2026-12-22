@@ -52,6 +52,18 @@ export namespace quic {
         auto available() const noexcept -> std::size_t {
             return static_cast<std::size_t>(std::min<std::uint64_t>(Capacity - size(), max_offset - end()));
         }
+        // A fresh stream always starts at offset zero in a contiguous ring.
+        // Do not publish a partial prefix if the encoder rejects the input.
+        template<class Encode>
+        auto write_prefix(std::size_t length, Encode&& encode) noexcept -> bool {
+            if (end() || !length || length > available() || !ensure_space(length)) return false;
+            auto& ring = rings_[last_];
+            std::span<std::uint8_t> out{ring.data.get(), length};
+            static_assert(noexcept(encode(out)));
+            if (!encode(out)) return false;
+            ring.end = length;
+            return true;
+        }
         auto append(std::span<std::uint8_t const> bytes) noexcept -> bool {
             if (bytes.empty()) return true;
             if (bytes.size() > available() || !ensure_space(bytes.size())) return false;

@@ -62,6 +62,7 @@ export namespace tuic {
 
     [[nodiscard]] auto parse_uuid(std::string_view text) noexcept -> std::optional<std::array<std::uint8_t, 16>>;
     [[nodiscard]] auto encoded_address_size(TargetAddress const& addr) noexcept -> std::optional<std::size_t>;
+    [[nodiscard]] auto encode_address(TargetAddress const& addr, std::vector<std::uint8_t>& out) -> bool;
     [[nodiscard]] auto decode_address(std::span<std::uint8_t const> input)
         -> std::expected<std::pair<TargetAddress, std::size_t>, WireError>;
 
@@ -77,7 +78,8 @@ export namespace tuic {
     [[nodiscard]] auto decode_authenticate(std::span<std::uint8_t const> input)
         -> std::expected<Authenticate, WireError>;
 
-    [[nodiscard]] auto encode_connect(TargetAddress const& target, std::span<std::uint8_t, max_connect_size> out) noexcept
+    [[nodiscard]] auto encode_connect(TargetAddress const& target) -> std::expected<std::vector<std::uint8_t>, WireError>;
+    [[nodiscard]] auto encode_connect(TargetAddress const& target, std::span<std::uint8_t> out) noexcept
         -> std::expected<std::span<std::uint8_t const>, WireError>;
     [[nodiscard]] auto decode_connect(std::span<std::uint8_t const> input)
         -> std::expected<std::pair<TargetAddress, std::size_t>, WireError>;

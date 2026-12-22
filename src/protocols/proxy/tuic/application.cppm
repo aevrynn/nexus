@@ -4,6 +4,7 @@ import crypto;
 import tuic.wire;
 export import tuic.transport_options;
 import quic.connection;
+import quic.stream_slots;
 import ngtcp2;
 export import tuic.stream_output;
 import tuic.stream_input;
@@ -56,16 +57,15 @@ export namespace tuic {
 
     private:
         using StreamStorage = std::conditional_t<kDynamicStreams, std::vector<std::unique_ptr<StreamState>>, std::array<std::unique_ptr<StreamState>, Streams ? Streams : 1>>;
-        using ActiveStorage = std::conditional_t<kDynamicStreams, std::vector<std::uint32_t>, std::array<std::uint32_t, Streams ? Streams : 1>>;
         Tls& tls_; Hooks& hooks_; Transport* transport_ = nullptr; bool server_ = false;
         std::array<std::uint8_t, 16> client_uuid_{}; std::string client_password_;
         std::span<UserCredential const> server_users_; detail::UserIndex const* server_user_index_ = nullptr;
-        StreamStorage streams_{}; ActiveStorage active_slots_{}; std::vector<std::uint32_t> free_slots_{};
+        StreamStorage streams_{}; quic::StreamSlots<Streams> active_slots_;
         std::deque<std::vector<std::uint8_t>> datagrams_{};
         std::uint16_t next_pkt_id_ = 1;
         std::uint64_t next_gen_ = 1, time_ = 0, auth_timeout_ns_ = 5'000'000'000ULL, auth_deadline_ns_ = 0;
         std::uint32_t tx_head_ = kNoTx, tx_tail_ = kNoTx;
-        std::size_t active_count_ = 0, tx_count_ = 0, pre_auth_rx_bytes_ = 0, deferred_conn_credit_ = 0, pre_auth_freed_bidi_ = 0, pre_auth_freed_uni_ = 0;
+        std::size_t tx_count_ = 0, pre_auth_rx_bytes_ = 0, deferred_conn_credit_ = 0, pre_auth_freed_bidi_ = 0, pre_auth_freed_uni_ = 0;
         bool handshake_ = false, authenticated_ = false, auth_failed_ = false, auth_flushed_ = false, stopping_ = false, joined_ = false, issue_tickets_ = false, tickets_issued_ = false;
         std::int64_t auth_stream_id_ = -1; std::deque<std::vector<std::uint8_t>> early_datagrams_{};
         std::vector<std::int64_t> dataless_peer_resets_{};
@@ -93,7 +93,7 @@ export namespace tuic {
             if (!err) ngtcp2::ngtcp2_conn_extend_max_offset(transport_->native(), n);
             return err;
         }
-        auto find(std::int64_t id) noexcept -> StreamState* { for (std::size_t i = 0; i < active_count_; ++i) if (auto& s = streams_[active_slots_[i]]; s->id == id) return s.get(); return nullptr; }
+        auto find(std::int64_t id) noexcept -> StreamState* { for (std::size_t i = 0; i < active_slots_.size(); ++i) if (auto& s = streams_[active_slots_[i]]; s->id == id) return s.get(); return nullptr; }
         auto resolve(std::int64_t id, void* owner) noexcept -> StreamState* {
             if (owner == &credited_stream_sentinel_ || owner == &dataless_reset_sentinel_) return nullptr;
             auto* s = static_cast<StreamState*>(owner); return s && s->id == id ? s : find(id);
@@ -110,35 +110,20 @@ export namespace tuic {
         auto get(StreamHandle h) noexcept -> StreamState* { return (h.slot < streams_.size() && streams_[h.slot] && !streams_[h.slot]->released && streams_[h.slot]->generation == h.generation) ? streams_[h.slot].get() : nullptr; }
         auto get(StreamHandle h) const noexcept -> StreamState const* { return (h.slot < streams_.size() && streams_[h.slot] && !streams_[h.slot]->released && streams_[h.slot]->generation == h.generation) ? streams_[h.slot].get() : nullptr; }
         auto allocate_slot(std::int64_t id, bool uni, bool local, Phase phase) noexcept -> std::optional<StreamHandle> {
-            if (!next_gen_) return {};
+            if (!next_gen_ || (Streams && active_slots_.size() == Streams)) return {};
             try {
-                auto created = std::make_unique<StreamState>(id, next_gen_, 0, uni, local, phase);
-                std::uint32_t i = 0;
-                if constexpr (kDynamicStreams) {
-                    if (!free_slots_.empty()) { i = free_slots_.back(); free_slots_.pop_back(); }
-                    else { auto const next = streams_.size() + 1; if (active_slots_.size() < next) active_slots_.resize(next); free_slots_.reserve(next); streams_.emplace_back(); i = static_cast<std::uint32_t>(next - 1); }
-                } else {
-                    auto it = std::ranges::find_if(streams_, [](auto const& p) { return !p; });
-                    if (it == streams_.end()) return {};
-                    i = static_cast<std::uint32_t>(it - streams_.begin());
-                }
-                auto gen = next_gen_++; created->slot = i; created->active_pos = static_cast<std::uint32_t>(active_count_);
-                active_slots_[active_count_++] = i; streams_[i] = std::move(created); return StreamHandle{i, gen};
+                auto* state = active_slots_.insert(streams_, std::make_unique<StreamState>(id, next_gen_, 0, uni, local, phase));
+                if (!state) return {};
+                return StreamHandle{state->slot, next_gen_++};
             } catch (...) { return {}; }
         }
         auto release_raw_slot(std::size_t idx) noexcept -> void {
             auto& slot = streams_[idx]; if (!slot) return;
             detail::UniInput::tx_remove(*this, static_cast<std::uint32_t>(idx));
-            auto const pos = slot->active_pos, last = active_slots_[--active_count_];
-            if (pos < active_count_) { active_slots_[pos] = last; streams_[last]->active_pos = pos; }
-            slot.reset(); if constexpr (kDynamicStreams) try { free_slots_.push_back(static_cast<std::uint32_t>(idx)); } catch (...) {}
+            active_slots_.erase(streams_, idx);
         }
         auto rebuild_active_slots() noexcept -> void {
-            active_count_ = 0;
-            if constexpr (kDynamicStreams) free_slots_.clear();
-            for (std::size_t i = 0; i < streams_.size(); ++i)
-                if (streams_[i]) { streams_[i]->active_pos = static_cast<std::uint32_t>(active_count_); active_slots_[active_count_++] = static_cast<std::uint32_t>(i); }
-                else if constexpr (kDynamicStreams) try { free_slots_.push_back(static_cast<std::uint32_t>(i)); } catch (...) {}
+            active_slots_.rebuild(streams_);
             detail::UniInput::tx_rebuild(*this);
         }
         auto free_slot(std::unique_ptr<StreamState>& slot) noexcept -> void {
@@ -231,7 +216,7 @@ export namespace tuic {
         auto max_udp_payload() const noexcept -> std::uint16_t { return max_udp_payload_; }
 
         auto open_uni_write(std::span<std::uint8_t const> wire, std::int64_t* out_id = nullptr, bool for_auth = false) -> bool {
-            if (!server_ && !authenticated_ && !for_auth && ((!kDynamicStreams && active_count_ + 1 >= Streams) || ngtcp2_abi::ngtcp2_conn_get_streams_uni_left2(transport_->native()) <= 1)) return false;
+            if (!server_ && !authenticated_ && !for_auth && ((!kDynamicStreams && active_slots_.size() + 1 >= Streams) || ngtcp2_abi::ngtcp2_conn_get_streams_uni_left2(transport_->native()) <= 1)) return false;
             auto slot = allocate_slot(-1, true, true, Phase::ready);
             if (!slot) return false;
             auto* s = get(*slot);
@@ -265,17 +250,18 @@ export namespace tuic {
             bool const can_early = !server_ && early_.client_can_send();
             if (server_ || (!authenticated_ && !can_early) || stopping_ || !transport_ || !transport_->active())
                 return std::unexpected(ngtcp2::err_callback_failure);
-            if constexpr (!kDynamicStreams) if (!authenticated_ && active_count_ + 1 >= Streams) return std::unexpected(ngtcp2::err_nomem);
-            std::array<std::uint8_t, max_connect_size> buffer;
-            auto hdr = encode_connect(target, buffer);
-            if (!hdr) return std::unexpected(ngtcp2::err_invalid_argument);
+            if constexpr (!kDynamicStreams) if (!authenticated_ && active_slots_.size() + 1 >= Streams) return std::unexpected(ngtcp2::err_nomem);
+            auto const address_size = encoded_address_size(target);
+            if (!address_size || target.type == AddressType::none) return std::unexpected(ngtcp2::err_invalid_argument);
             auto slot = allocate_slot(-1, false, true, Phase::ready);
             if (!slot) return std::unexpected(ngtcp2::err_nomem);
             auto* s = get(*slot);
+            if (!s->tx.write_prefix(2 + *address_size, [&](auto out) noexcept { return encode_connect(target, out).has_value(); })) {
+                release_raw_slot(slot->slot); return std::unexpected(ngtcp2::err_nomem);
+            }
             if (auto err = ngtcp2::ngtcp2_conn_open_bidi_stream(transport_->native(), &s->id, s)) {
                 release_raw_slot(slot->slot); return std::unexpected(err);
             }
-            if (!s->tx.append(*hdr)) { release_stream(*slot); return std::unexpected(ngtcp2::err_invalid_argument); }
             detail::UniInput::tx_push(*this, s->slot); signal(); return *slot;
         }
         auto send_stream(StreamHandle h, std::span<std::uint8_t const> bytes, bool fin = false) -> bool {
@@ -317,7 +303,7 @@ export namespace tuic {
             if (!count) return false;
             if (over_stream) {
                 std::size_t const reserve = (!server_ && !authenticated_) ? 1u : 0u;
-                if (ngtcp2_abi::ngtcp2_conn_get_streams_uni_left2(transport_->native()) < *count + reserve || (!kDynamicStreams && (active_count_ >= Streams || Streams - active_count_ < *count + reserve))) return false;
+                if (ngtcp2_abi::ngtcp2_conn_get_streams_uni_left2(transport_->native()) < *count + reserve || (!kDynamicStreams && (active_slots_.size() >= Streams || Streams - active_slots_.size() < *count + reserve))) return false;
                 if (auto r = for_each_udp_fragment(assoc_id, pkt_id, addr, payload, max_sz, [&](std::span<std::uint8_t const> f) { return open_uni_write(f); }); !r || !*r) return false;
             } else {
                 if (datagrams_.size() + *count > max_datagram_queue) return false;
@@ -455,7 +441,7 @@ export namespace tuic {
             return bytes[1] == static_cast<std::uint8_t>(Command::packet) ? process_packet_wire(bytes, false) : ngtcp2::err_callback_failure;
         }
         auto connection_closed(Transport&, int) noexcept -> void {
-            for (std::size_t i = active_count_; i > 0; --i) {
+            for (std::size_t i = active_slots_.size(); i > 0; --i) {
                 auto sl = active_slots_[i - 1]; auto& entry = streams_[sl]; if (!entry) continue;
                 clear_user_data(entry->id); entry->phase = Phase::closed; entry->reset_flag = true;
                 if (entry->uni || entry->released || (!entry->local && !entry->accepted_connect)) release_raw_slot(sl);

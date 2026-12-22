@@ -5,8 +5,52 @@ import hysteria2.wire;
 import nghttp3;
 import ngtcp2;
 import quic.connection;
+import quic.stream_slots;
 
 namespace {
+    template<std::size_t Limit>
+    auto reuse_slots() -> bool {
+        struct State { std::uint32_t slot{}, active_pos{}; };
+        quic::StreamSlots<Limit> slots;
+        using Owner = std::unique_ptr<State>;
+        std::conditional_t<Limit == 0, std::vector<Owner>, std::array<Owner, Limit>> streams{};
+        auto insert = [&] { return slots.insert(streams, std::make_unique<State>()); };
+        auto const count = Limit ? Limit : 513;
+        auto* first = insert();
+        for (std::size_t i = 1; i < count; ++i) if (!insert()) return false;
+        if (first != streams.front().get() || slots.size() != count) return false;
+        if constexpr (Limit) if (insert()) return false;
+        slots.erase(streams, 1);
+        if (streams[1] || streams.back()->active_pos != 1 || slots[1] != count - 1) return false;
+        auto* reused = insert();
+        if (!reused || reused->slot != 1 || streams.size() != count) return false;
+        // TUIC early rejection may leave holes without going through erase().
+        for (std::size_t i = 0; i < count; i += 2) streams[i].reset();
+        slots.rebuild(streams);
+        if (slots.size() != count / 2) return false;
+        while (slots.size() < count) if (!insert()) return false;
+        for (std::size_t i = 0; i < count; ++i)
+            if (!streams[i] || streams[i]->slot != i || slots[streams[i]->active_pos] != i) return false;
+        while (slots.size()) slots.erase(streams, slots[0]);
+        return streams.size() == count && std::ranges::none_of(streams, [](auto const& s) { return bool(s); });
+    }
+
+    auto stream_prefix() -> bool {
+        using namespace hysteria2;
+        std::string address(max_address_bytes, 'a');
+        std::vector<std::uint8_t> padding(max_padding_bytes, 0x7b);
+        auto header = TcpHeader::request(address, padding);
+        auto bytes = encode_tcp_request(address, padding);
+        if (!header || !bytes || header->size() != bytes->size()) return false;
+        StreamBuffer<8192> output;
+        auto encode = [&](auto out) noexcept { return header->write(out); };
+        if (output.write_prefix(8193, encode) || output.write_prefix(header->size() - 1, encode) || !output.empty()) return false;
+        if (!output.write_prefix(header->size(), encode) || output.write_prefix(header->size(), encode)) return false;
+        if (!std::ranges::equal(output.view()[0], *bytes)) return false;
+        if (!output.accept(bytes->size()) || !output.acknowledge(0, bytes->size())) return false;
+        return !output.write_prefix(header->size(), encode) && output.empty();
+    }
+
     auto stream_headers() -> bool {
         using namespace hysteria2;
         using State = StreamState<262144>;
@@ -111,6 +155,8 @@ namespace {
 }
 
 auto main() -> int {
+    if (!reuse_slots<0>() || !reuse_slots<5>()) return 19;
+    if (!stream_prefix()) return 20;
     if (!stream_headers()) return 18;
     if (!response_body()) return 17;
     if (!growth_and_fin()) return 14;

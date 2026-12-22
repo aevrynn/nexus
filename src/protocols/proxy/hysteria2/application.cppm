@@ -5,6 +5,7 @@ import hysteria2.dispatch;
 import hysteria2.wire;
 import hysteria2.stream_state;
 import quic.connection;
+import quic.stream_slots;
 import quic.http3;
 import http.header;
 import ngtcp2;
@@ -19,17 +20,16 @@ export namespace hysteria2 {
         static constexpr std::size_t kInitialStreams = Streams ? Streams : std::size_t{1024};
         using State=StreamState<Window>;
         using StreamStorage = std::conditional_t<kDynamicStreams, std::vector<std::unique_ptr<State>>, std::array<std::unique_ptr<State>, Streams ? Streams : 1>>;
-        using ActiveStorage = std::conditional_t<kDynamicStreams, std::vector<std::uint32_t>, std::array<std::uint32_t, Streams ? Streams : 1>>;
     public:
         using Transport=quic::Connection<Tls,Application>;
         using Http3=quic::Http3<Application>;
         static constexpr std::size_t stream_capacity=Streams,window_bytes=Window;
     private:
         Tls& tls_; Hooks& hooks_; nghttp3::nghttp3_mem memory_; Http3 http3_{*this}; Transport* transport_=nullptr;
-        StreamStorage streams_{}; ActiveStorage active_slots_{}; std::vector<std::uint32_t> free_slots_{};
+        StreamStorage streams_{}; quic::StreamSlots<Streams> active_slots_;
         TxReadyQueue tx_ready_{};
         std::uint64_t next_generation_=1,time_=0;
-        std::size_t active_count_=0,pending_requests_=0,pending_masquerades_=0,receive_limit_;
+        std::size_t pending_requests_=0,pending_masquerades_=0,receive_limit_;
         std::int64_t auth_stream_=-1; std::optional<ClientAuthHeaders> client_auth_;
         ServerAuth local_auth_{false,true,0}; std::optional<ServerAuth> peer_auth_;
         std::optional<CongestionPolicy> congestion_; std::optional<std::pair<std::uint64_t,bool>> pending_congestion_;
@@ -56,31 +56,19 @@ export namespace hysteria2 {
             auto& st=streams_[sl]; if (!st) return;
             tx_ready_.remove(streams_,static_cast<std::uint32_t>(sl));
             set_phase(*st,StreamPhase::closed); set_masquerade_pending(*st,false);
-            auto const pos=st->active_pos; auto const last=active_slots_[--active_count_];
-            if (pos<active_count_) { active_slots_[pos]=last; streams_[last]->active_pos=pos; }
-            st.reset();
-            if constexpr (kDynamicStreams) try { free_slots_.push_back(static_cast<std::uint32_t>(sl)); } catch (...) {}
+            active_slots_.erase(streams_,sl);
         }
-        auto find(std::int64_t id) noexcept -> State* { for (std::size_t i=0;i<active_count_;++i) if (auto& s=streams_[active_slots_[i]]; s->id==id) return &*s; return nullptr; }
+        auto find(std::int64_t id) noexcept -> State* { for (std::size_t i=0;i<active_slots_.size();++i) if (auto& s=streams_[active_slots_[i]]; s->id==id) return &*s; return nullptr; }
         auto resolve(std::int64_t id,void* owner) noexcept -> State* { auto* s=static_cast<State*>(owner); return s && s->id==id ? s : ((id&2) ? nullptr : find(id)); }
         auto clear_user_data(std::int64_t id) noexcept -> void { if (transport_ && transport_->native() && id>=0) (void)ngtcp2::ngtcp2_conn_set_stream_user_data(transport_->native(),id,nullptr); }
         auto uses_http3(State const& state) const noexcept -> bool { return !state.tcp && (!server_ || state.dispatch.route()==StreamRoute::http3); }
         auto get(StreamHandle handle) noexcept -> State* { return (handle.slot<streams_.size() && streams_[handle.slot] && streams_[handle.slot]->generation==handle.generation) ? &*streams_[handle.slot] : nullptr; }
         auto create(std::int64_t id) -> State* {
-            if (!next_generation_) return nullptr;
+            if (!next_generation_ || (Streams && active_slots_.size() == Streams)) return nullptr;
             try {
-                auto created=std::make_unique<State>(id,next_generation_,server_,memory_,receive_limit_);
-                std::uint32_t slot=0;
-                if constexpr (kDynamicStreams) {
-                    if (!free_slots_.empty()) { slot=free_slots_.back(); free_slots_.pop_back(); }
-                    else { auto const next=streams_.size()+1; if (active_slots_.size()<next) active_slots_.resize(next); free_slots_.reserve(next); streams_.emplace_back(); slot=static_cast<std::uint32_t>(next-1); }
-                } else {
-                    auto it=std::ranges::find_if(streams_,[](auto const& p){ return !p; });
-                    if (it==streams_.end()) return nullptr;
-                    slot=static_cast<std::uint32_t>(it-streams_.begin());
-                }
-                ++next_generation_; created->slot=slot; created->active_pos=static_cast<std::uint32_t>(active_count_);
-                streams_[slot]=std::move(created); active_slots_[active_count_++]=slot; return streams_[slot].get();
+                auto* state = active_slots_.insert(streams_, std::make_unique<State>(id,next_generation_,server_,memory_,receive_limit_));
+                if (state) ++next_generation_;
+                return state;
             } catch (std::bad_alloc const&) { return nullptr; }
         }
         auto handle(State const& state) const noexcept -> StreamHandle { return {state.slot,state.generation}; }
@@ -152,13 +140,13 @@ export namespace hysteria2 {
         }
         auto joined() noexcept -> void {
             io_joined_=true;
-            for (std::size_t i=0;i<active_count_;++i) streams_[active_slots_[i]]->input.clear();
+            for (std::size_t i=0;i<active_slots_.size();++i) streams_[active_slots_[i]]->input.clear();
         }
         auto drain() noexcept -> void { http3_.stop(); }
         auto clean() const noexcept -> bool { return !http3_.native() && (!transport_ || !transport_->native()); }
         auto pending() noexcept -> std::optional<StreamHandle> {
             if (!pending_requests_) return {};
-            for (std::size_t i=0;i<active_count_;++i) if (auto& s=*streams_[active_slots_[i]]; s.tcp && s.phase==StreamPhase::request) return handle(s);
+            for (std::size_t i=0;i<active_slots_.size();++i) if (auto& s=*streams_[active_slots_[i]]; s.tcp && s.phase==StreamPhase::request) return handle(s);
             return {};
         }
         auto claim(StreamHandle id) noexcept -> bool {
@@ -167,7 +155,7 @@ export namespace hysteria2 {
         }
         auto pending_masquerade() noexcept -> std::optional<StreamHandle> {
             if (!pending_masquerades_) return {};
-            for (std::size_t i=0;i<active_count_;++i) if (auto& s=*streams_[active_slots_[i]]; !s.tcp && s.masquerade_pending && s.phase==StreamPhase::masquerade) return handle(s);
+            for (std::size_t i=0;i<active_slots_.size();++i) if (auto& s=*streams_[active_slots_[i]]; !s.tcp && s.masquerade_pending && s.phase==StreamPhase::masquerade) return handle(s);
             return {};
         }
         auto claim_masquerade(StreamHandle id) noexcept -> bool {
@@ -227,15 +215,21 @@ export namespace hysteria2 {
         }
         auto open(std::string_view address,std::span<std::uint8_t const> padding={}) -> std::expected<StreamHandle,ApplicationError> {
             if (server_ || !authenticated_ || stopping_) return std::unexpected(ApplicationError::state);
-            auto encoded=encode_tcp_request(address,padding); if (!encoded) return std::unexpected(ApplicationError::header);
+            auto header=TcpHeader::request(address,padding); if (!header) return std::unexpected(ApplicationError::header);
             auto* state=create(-1); if (!state) return std::unexpected(ApplicationError::capacity);
             auto id=handle(*state);
+            if (!state->output.write_prefix(header->size(), [&](auto out) noexcept { return header->write(out); })) {
+                free_slot(id.slot);
+                return std::unexpected(ApplicationError::capacity);
+            }
             if (ngtcp2::ngtcp2_conn_open_bidi_stream(transport_->native(),&state->id,state)) { free_slot(id.slot); return std::unexpected(ApplicationError::capacity); }
-            state->tcp=true; state->business_owned=true; state->output.append(*encoded); tx_ready_.push(streams_,state->slot); signal(); return id;
+            state->tcp=true; state->business_owned=true; tx_ready_.push(streams_,state->slot); signal(); return id;
         }
         auto respond(StreamHandle id,TcpStatus status,std::string_view message={},std::span<std::uint8_t const> padding={}) -> std::expected<void,ApplicationError> {
             auto* state=get(id); if (!server_ || !state || (state->phase!=StreamPhase::request && state->phase!=StreamPhase::routing) || stopping_) return std::unexpected(ApplicationError::state);
-            auto encoded=encode_tcp_response(status,message,padding); if (!encoded || !state->output.append(*encoded)) return std::unexpected(ApplicationError::header);
+            auto header=TcpHeader::response(status,message,padding);
+            if (!header || !state->output.write_prefix(header->size(), [&](auto out) noexcept { return header->write(out); }))
+                return std::unexpected(ApplicationError::header);
             state->business_owned=true;
             set_phase(*state,status==TcpStatus::success ? StreamPhase::ready : StreamPhase::rejected);
             if (status!=TcpStatus::success) state->output_fin=true;
@@ -279,12 +273,12 @@ export namespace hysteria2 {
             if(!stopping_)try{(void)reject(*state);}catch(...){}
         }
         auto closing(Http3&,int) noexcept -> bool { stop_business(); return io_joined_ && (!transport_ || !transport_->native()); }
-        auto connection_closed(Http3&,int) noexcept -> void { for (std::size_t i=0;i<active_count_;++i) streams_[active_slots_[i]]->clear_headers(); }
+        auto connection_closed(Http3&,int) noexcept -> void { for (std::size_t i=0;i<active_slots_.size();++i) streams_[active_slots_[i]]->clear_headers(); }
         auto connection_closed(Transport&,int) noexcept -> void {
             request_stop();
-            for (std::size_t i=0;i<active_count_;++i) { auto& state=streams_[active_slots_[i]]; state->transport_closed=true; if (state->phase!=StreamPhase::reset && state->phase!=StreamPhase::rejected) set_phase(*state,state->input_fin && state->header_done ? StreamPhase::closed : StreamPhase::reset); }
+            for (std::size_t i=0;i<active_slots_.size();++i) { auto& state=streams_[active_slots_[i]]; state->transport_closed=true; if (state->phase!=StreamPhase::reset && state->phase!=StreamPhase::rejected) set_phase(*state,state->input_fin && state->header_done ? StreamPhase::closed : StreamPhase::reset); }
             http3_.stop(); tls_.cancel(); signal();
-            for(std::size_t i=active_count_;i>0;--i){auto sl=active_slots_[i-1]; if(streams_[sl]->abandoned || !streams_[sl]->business_owned) free_slot(sl);}
+            for(std::size_t i=active_slots_.size();i>0;--i){auto sl=active_slots_[i-1]; if(streams_[sl]->abandoned || !streams_[sl]->business_owned) free_slot(sl);}
         }
         auto handshake_complete(Transport& transport) -> int {
             if (!tls_.complete() || &transport!=transport_ || stopping_) return ngtcp2::err_callback_failure;

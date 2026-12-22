@@ -11,6 +11,23 @@ export namespace hysteria2 {
     struct TcpRequest { std::string_view address; };
     struct TcpResponse { TcpStatus status; std::string_view message; };
 
+    // Borrow the input only until write() returns. The status octets 0 and 1
+    // have the same wire representation as their one-byte QUIC integers.
+    class TcpHeader {
+        std::uint64_t tag_;
+        std::string_view text_;
+        std::span<std::uint8_t const> padding_;
+        TcpHeader(std::uint64_t tag, std::string_view text, std::span<std::uint8_t const> padding) noexcept
+            : tag_(tag), text_(text), padding_(padding) {}
+    public:
+        static auto request(std::string_view address, std::span<std::uint8_t const> padding = {}) noexcept
+            -> std::expected<TcpHeader, WireStatus>;
+        static auto response(TcpStatus status, std::string_view message = {}, std::span<std::uint8_t const> padding = {}) noexcept
+            -> std::expected<TcpHeader, WireStatus>;
+        auto size() const noexcept -> std::size_t;
+        auto write(std::span<std::uint8_t> output) const noexcept -> bool;
+    };
+
     [[nodiscard]] auto encode_tcp_request(std::string_view address,std::span<std::uint8_t const> padding={})
         -> std::expected<std::vector<std::uint8_t>,WireStatus>;
     [[nodiscard]] auto encode_tcp_response(TcpStatus status,std::string_view message={},std::span<std::uint8_t const> padding={})

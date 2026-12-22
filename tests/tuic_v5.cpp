@@ -38,13 +38,23 @@ int main() {
     for (auto const& addr : {dom, v4, v6, longest}) {
         auto enc = t::encode_connect(addr, buffer);
         if (!enc || enc->data() != buffer.data() || (addr == longest && enc->size() != buffer.size())) return 5;
+        auto owned = t::encode_connect(addr);
+        if (!owned || !std::ranges::equal(*owned, *enc)) return 5;
+        std::vector<std::uint8_t> address{t::version, static_cast<std::uint8_t>(t::Command::connect)};
+        if (!t::encode_address(addr, address) || address != *owned) return 5;
+        buffer.fill(0x55);
+        auto short_result = t::encode_connect(addr, std::span(buffer).first(owned->size() - 1));
+        if (short_result || short_result.error() != t::WireError::too_large ||
+            !std::ranges::all_of(buffer, [](auto b) { return b == 0x55; })) return 5;
+        enc = t::encode_connect(addr, std::span(buffer).first(owned->size()));
+        if (!enc || !std::ranges::equal(*enc, *owned)) return 5;
         auto dec = t::decode_connect(*enc);
         if (!dec || dec->first != addr || dec->second != enc->size()) return 6;
     }
     longest.domain.push_back('b');
     for (auto const& invalid : {t::TargetAddress{}, longest, t::TargetAddress{t::AddressType::domain, {}, {}, 443}}) {
         auto enc = t::encode_connect(invalid, buffer);
-        if (enc || enc.error() != t::WireError::invalid) return 7;
+        if (enc || enc.error() != t::WireError::invalid || t::encode_connect(invalid)) return 7;
     }
 
     auto dissoc = t::encode_dissociate(0x1234);

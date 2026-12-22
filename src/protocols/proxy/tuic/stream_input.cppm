@@ -126,7 +126,7 @@ export namespace tuic::detail {
         template<class App>
         static auto tx_rebuild(App& app) noexcept -> void {
             app.tx_head_ = app.tx_tail_ = App::kNoTx; app.tx_count_ = 0;
-            for (std::size_t i = 0; i < app.active_count_; ++i) {
+            for (std::size_t i = 0; i < app.active_slots_.size(); ++i) {
                 auto const idx = app.active_slots_[i];
                 auto& s = *app.streams_[idx];
                 s.tx_prev = s.tx_next = App::kNoTx; s.tx_queued = false;

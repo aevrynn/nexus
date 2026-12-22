@@ -92,6 +92,15 @@ namespace tuic {
         return {};
     }
 
+    auto encode_address(TargetAddress const& addr, std::vector<std::uint8_t>& out) -> bool {
+        auto const size = encoded_address_size(addr);
+        if (!size || *size > out.max_size() - out.size()) return false;
+        auto const start = out.size();
+        out.resize(start + *size);
+        encode_address_into(addr, out.data() + start);
+        return true;
+    }
+
     auto decode_address(std::span<std::uint8_t const> input)
         -> std::expected<std::pair<TargetAddress, std::size_t>, WireError> {
         if (input.empty()) return std::unexpected(WireError::incomplete);
@@ -164,9 +173,19 @@ namespace tuic {
         return msg;
     }
 
-    auto encode_connect(TargetAddress const& target, std::span<std::uint8_t, max_connect_size> out) noexcept
+    auto encode_connect(TargetAddress const& target) -> std::expected<std::vector<std::uint8_t>, WireError> {
+        auto const size = encoded_address_size(target);
+        if (target.type == AddressType::none || !size) return std::unexpected(WireError::invalid);
+        std::vector<std::uint8_t> out(2 + *size);
+        if (auto encoded = encode_connect(target, out); !encoded) return std::unexpected(encoded.error());
+        return out;
+    }
+
+    auto encode_connect(TargetAddress const& target, std::span<std::uint8_t> out) noexcept
         -> std::expected<std::span<std::uint8_t const>, WireError> {
-        if (target.type == AddressType::none || !encoded_address_size(target)) return std::unexpected(WireError::invalid);
+        auto const size = encoded_address_size(target);
+        if (target.type == AddressType::none || !size) return std::unexpected(WireError::invalid);
+        if (out.size() < 2 + *size) return std::unexpected(WireError::too_large);
         out[0] = version;
         out[1] = static_cast<std::uint8_t>(Command::connect);
         return out.first(2 + encode_address_into(target, out.data() + 2));
