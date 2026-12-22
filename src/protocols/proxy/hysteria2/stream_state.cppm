@@ -2,12 +2,15 @@ export module hysteria2.stream_state;
 import std;
 import hysteria2.dispatch;
 import hysteria2.wire;
-import hysteria2.stream_buffer;
+import quic.stream_output;
 import hysteria2.receive_buffer;
 import quic.http3_headers;
 import nghttp3;
 
 export namespace hysteria2 {
+    template<std::size_t Window>
+    using StreamBuffer = quic::StreamOutput<Window, 4096, 16384, 65536, 262144, 1048576>;
+
     enum class StreamPhase { opening,request,routing,ready,rejected,reset,closed,masquerade };
     enum class ApplicationError { state,capacity,header,authentication,flow_control,protocol,unsupported,exhausted };
     struct StreamHandle {

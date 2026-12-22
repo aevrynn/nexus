@@ -42,21 +42,15 @@ export namespace tuic::detail {
             return true;
         }
         template<class StreamsArray, class DatagramQueue>
-        auto reject_client(ngtcp2::ngtcp2_conn* native, StreamsArray& streams, DatagramQueue& pending_datagrams) -> bool {
+        auto reject_client(ngtcp2::ngtcp2_conn* native, StreamsArray& streams, DatagramQueue& pending_datagrams) -> void {
             phase = EarlyPhase::rejected;
             rejected = true;
-            bool ok = true;
             for (auto& slot : streams) {
                 if (!slot || !slot->local) continue;
                 if (native && slot->id >= 0) (void)ngtcp2::ngtcp2_conn_set_stream_user_data(native, slot->id, nullptr);
                 if (slot->released) { slot.reset(); continue; }
                 slot->id = -1;
-                if (!slot->tx.rewind_for_replay()) {
-                    if (slot->uni) slot.reset();
-                    else { slot->reset_flag = true; slot->needs_reopen = false; }
-                    ok = false;
-                    continue;
-                }
+                slot->tx.rewind_for_replay();
                 slot->fin_queued = false;
                 slot->needs_reopen = true;
             }
@@ -65,7 +59,6 @@ export namespace tuic::detail {
                     pending_datagrams.push_front(std::move(client_sent_datagrams.back()));
                 client_sent_datagrams.pop_back();
             }
-            return ok;
         }
         template<class StreamsArray>
         auto reopen_rejected_streams(ngtcp2::ngtcp2_conn* native, StreamsArray& streams) -> int {

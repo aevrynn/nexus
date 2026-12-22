@@ -1,7 +1,56 @@
 import std;
-import hysteria2.stream_buffer;
+import hysteria2.stream_state;
+import hysteria2.receive_buffer;
+import nghttp3;
+import ngtcp2;
+import quic.connection;
+
+namespace {
+    struct Writer {
+        std::size_t limit;
+        std::vector<std::uint8_t> received;
+        bool fin = false;
+        auto write_stream(std::span<std::uint8_t>, ngtcp2::ngtcp2_path*, ngtcp2::ngtcp2_pkt_info*,
+                          std::int64_t, std::span<ngtcp2::ngtcp2_vec const> data, bool end,
+                          std::uint64_t, quic::StreamStorage storage) -> std::expected<quic::StreamWrite, int> {
+            if (storage != quic::StreamStorage::stable_tail) return std::unexpected(ngtcp2::err_invalid_argument);
+            std::size_t taken = 0;
+            for (auto part : data) {
+                auto n = std::min(part.len, limit - taken);
+                received.insert(received.end(), part.base, part.base + n);
+                taken += n;
+            }
+            fin = end;
+            return quic::StreamWrite{1, static_cast<std::ptrdiff_t>(taken)};
+        }
+    };
+
+    auto growth_and_fin() -> bool {
+        hysteria2::StreamBuffer<65536> output;
+        std::vector<std::uint8_t> payload(32900);
+        for (std::size_t i = 0; i < payload.size(); ++i) payload[i] = static_cast<std::uint8_t>(i % 251);
+        auto bytes = std::span(payload);
+        if (!output.append(bytes.first(3900))) return false;
+        auto const* tail = output.view()[0].data() + 2500;
+        Writer writer{2500, {}};
+        if (!output.write_to(writer, {}, nullptr, 0, false, 1) || !output.acknowledge(0, 2500)) return false;
+        // Even when the entire submitted prefix is ACKed, growth must preserve the split vector.
+        if (!output.append(bytes.subspan(3900, 12000)) || !output.append(bytes.subspan(15900))) return false;
+        if (output.view()[0].data() != tail || output.accept(output.pending() + 1)) return false;
+        writer.limit = payload.size();
+        // Two vectors cannot include all three rings. The next write is clipped by flow control.
+        if (!output.write_to(writer, {}, nullptr, 0, true, 2) || writer.fin || output.offset() != 15900) return false;
+        if (!output.write_to(writer, {}, nullptr, 0, true, 3, 1700) || writer.fin || output.offset() != 17600) return false;
+        if (!output.acknowledge(2500, 15100) || output.acknowledge(17600, 1)) return false;
+        if (!output.write_to(writer, {}, nullptr, 0, true, 4) || !writer.fin || writer.received != payload) return false;
+        if (!output.acknowledge(17600, 15300) || !output.empty()) return false;
+        writer.fin = false;
+        return output.write_to(writer, {}, nullptr, 0, true, 5) && writer.fin && writer.received == payload;
+    }
+}
 
 auto main() -> int {
+    if (!growth_and_fin()) return 14;
     using hysteria2::StreamBuffer;
     StreamBuffer<11> output;
     std::array<std::uint8_t,9> first{1,2,3,4,5,6,7,8,9};
@@ -17,7 +66,7 @@ auto main() -> int {
     std::array<std::uint8_t,8> expected{8,9,10,11,12,13,14,15};
     std::vector<std::uint8_t> joined; joined.insert(joined.end(),pending[0].begin(),pending[0].end()); joined.insert(joined.end(),pending[1].begin(),pending[1].end());
     if (!std::ranges::equal(joined,expected) || !output.accept(8) || !output.acknowledge(5,10) || output.size()) return 6;
-    StreamBuffer<11> input; if (!input.append(first)) return 7;
+    hysteria2::ReceiveBuffer input(*nghttp3_abi::nghttp3_mem_default(),11); if (!input.append(first)) return 7;
     std::array<std::uint8_t,6> pulled{}; if (input.pull(pulled)!=6 || !input.append(second)) return 8;
     std::array<std::uint8_t,9> all{}; if (input.pull(all)!=9) return 9;
     if (all!=std::array<std::uint8_t,9>{7,8,9,10,11,12,13,14,15}) return 10;

@@ -141,19 +141,8 @@ export namespace tuic::detail {
             bool const pending = s.tx.pending(), need_fin = s.local_fin && !s.fin_queued && !pending;
             if (!pending && !need_fin) return 0;
             if (budget && pending && *budget == 0) return 0;
-            auto segments = s.tx.view();
-            std::size_t const view_bytes = segments[0].size() + segments[1].size();
-            std::size_t const limit = budget.value_or(view_bytes);
-            std::array<ngtcp2::ngtcp2_vec, 2> vectors{};
-            std::size_t count = 0, total = 0;
-            for (auto bytes : segments) {
-                if (bytes.empty() || total >= limit) break;
-                auto const take = std::min(bytes.size(), limit - total);
-                vectors[count++] = {const_cast<std::uint8_t*>(bytes.data()), take};
-                total += take;
-            }
-            bool const send_fin = (total == view_bytes) && s.local_fin && s.tx.view_reaches_end();
-            auto nwritten = app.transport_->write_stream(out, path, nullptr, s.id, std::span(vectors).first(count), send_fin, now);
+            auto nwritten = s.tx.write_to(*app.transport_, out, path, s.id, s.local_fin, now,
+                                          budget.value_or(std::numeric_limits<std::size_t>::max()));
             if (!nwritten) {
                 if (nwritten.error() == ngtcp2::err_stream_data_blocked) {
                     if (stream_blocked) *stream_blocked = true;
@@ -161,8 +150,7 @@ export namespace tuic::detail {
                 }
                 return std::unexpected(nwritten.error());
             }
-            if (nwritten->stream_bytes > 0) s.tx.submit(static_cast<std::size_t>(nwritten->stream_bytes));
-            if (send_fin && !s.tx.pending() && nwritten->stream_bytes >= 0) {
+            if (s.local_fin && !s.tx.pending() && nwritten->stream_bytes >= 0) {
                 s.fin_queued = true;
                 if (!app.server_ && s.id == app.auth_stream_id_) app.auth_flushed_ = true;
             }

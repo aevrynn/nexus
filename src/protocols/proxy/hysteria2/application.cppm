@@ -460,10 +460,9 @@ export namespace hysteria2 {
                             auto const idx=tx_ready_.pop(streams_); auto& state=streams_[idx];
                             if (!state || !state->tcp || state->transport_closed || state->output_stopped || state->phase==StreamPhase::reset || (!state->output.pending() && (!state->output_fin || state->fin_accepted))) continue;
                             if (state->output.pending() && !stream_credit) { tx_ready_.push(streams_,idx); continue; }
-                            auto spans=state->output.view(); std::array<ngtcp2::ngtcp2_vec,2> data{{{const_cast<std::uint8_t*>(spans[0].data()),spans[0].size()},{const_cast<std::uint8_t*>(spans[1].data()),spans[1].size()}}};
-                            auto result=transport_->write_stream(output,path,nullptr,state->id,data,state->output_fin,now);
+                            auto result=state->output.write_to(*transport_,output,path,state->id,state->output_fin,now);
                             if (!result) { if (result.error()==ngtcp2::err_stream_data_blocked) continue; return std::unexpected(result.error()); }
-                            if (result->stream_bytes>=0) { state->output.accept(result->stream_bytes); if (state->output_fin && !state->output.pending()) state->fin_accepted=true; }
+                            if (result->stream_bytes>=0 && state->output_fin && !state->output.pending()) state->fin_accepted=true;
                             if (state->output.pending() || (state->output_fin && !state->fin_accepted)) tx_ready_.push(streams_,idx);
                             if (result->packet_bytes) return result->packet_bytes;
                         }

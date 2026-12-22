@@ -104,7 +104,7 @@ quic-core = { sources = ["../quic/varint.cppm"] }
 quic-crypto = { implies = ["quic-core"], sources = ["../quic/packet_keys.cppm", "../quic/packet_keys.cpp"] }
 quic-sniff = { implies = ["quic-crypto"], sources = ["../sniff/quic.cppm", "../sniff/udp_quic_enabled.cppm", "../sniff/udp_quic_enabled.cpp", "!../sniff/udp_quic_stub.cppm"] }
 quic-native = { sources = ["../../../3rdparty/modules/ngtcp2.cppm"] }
-quic-transport = { implies = ["quic-native", "quic-crypto", "memory-budget"], sources = ["../quic/packet_protection.cppm", "../quic/connection.cppm", "../quic/transport_parameters.cppm", "../quic/transport_parameters.cpp", "../quic/transport_memory.cppm", "../quic/transport_options.cppm"] }
+quic-transport = { implies = ["quic-native", "quic-crypto", "memory-budget"], sources = ["../quic/packet_protection.cppm", "../quic/connection.cppm", "../quic/stream_output.cppm", "../quic/transport_parameters.cppm", "../quic/transport_parameters.cpp", "../quic/transport_memory.cppm", "../quic/transport_options.cppm"] }
 quic-tls-client = { implies = ["quic-transport", "tls"], sources = ["../quic/tls_common.cppm", "../quic/tls_client.cppm", "../quic/optional_client_resumption_disabled.cppm"] }
 quic-tls-server = { implies = ["quic-tls-client"], sources = ["../quic/tls_server.cppm"] }
 quic-tls = ["quic-tls-server"]

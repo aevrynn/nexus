@@ -66,14 +66,14 @@ namespace {
         static_assert(sizeof(Rx) < 128, "StreamRx must lazily heap-allocate rather than embedding 64 KiB");
 
         Out out;
-        if (!out.empty() || out.pending() || !out.view_reaches_end()) return 40;
+        if (!out.empty() || out.pending()) return 40;
         std::vector<std::uint8_t> first(900);
         for (std::size_t i = 0; i < first.size(); ++i) first[i] = static_cast<std::uint8_t>(i * 3u + 1u);
         if (!out.append(first) || !out.pending()) return 41;
         auto v0 = out.view();
         if (v0[0].size() != 900 || !v0[1].empty()) return 42;
         auto const* retained_ptr = v0[0].data();
-        out.submit(900);
+        if (!out.accept(900)) return 46;
 
         // Grow across 1K -> 4K -> 16K while first 900 bytes stay un-ACKed (must retire old ring at stable address).
         std::vector<std::uint8_t> second(5000);
@@ -81,17 +81,17 @@ namespace {
         if (!out.append(second)) return 43;
         if (retained_ptr[0] != first[0] || retained_ptr[899] != first[899]) return 44;
 
-        // 0-RTT rewind_unsent: consolidates retired + active into one ring so view_reaches_end() is true
-        // and the full first + second payload is replayed with identical STREAM/FIN packetization.
-        out.rewind_unsent();
-        if (!out.view_reaches_end()) return 45;
+        // 0-RTT rejection replays both allocations without copying the payload.
+        auto const* second_ptr = out.view()[0].data();
+        out.rewind_for_replay();
         auto va = out.view();
+        if (va[0].data() != retained_ptr || va[1].data() != second_ptr) return 45;
         std::vector<std::uint8_t> seen(va[0].begin(), va[0].end());
         seen.insert(seen.end(), va[1].begin(), va[1].end());
         std::vector<std::uint8_t> expected(first.begin(), first.end());
         expected.insert(expected.end(), second.begin(), second.end());
         if (seen != expected) return 48;
-        out.submit(expected.size());
+        if (!out.accept(expected.size())) return 47;
         if (!out.acknowledge(0, 900) || !out.acknowledge(900, second.size()) || !out.empty()) return 49;
 
         // StreamRx wraparound + lazy growth + span linearization.
