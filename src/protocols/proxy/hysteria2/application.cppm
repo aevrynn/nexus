@@ -60,7 +60,7 @@ export namespace hysteria2 {
             set_phase(*st,StreamPhase::closed); set_masquerade_pending(*st,false);
             active_slots_.erase(streams_,sl);
         }
-        auto find(std::int64_t id) noexcept -> State* { for (std::size_t i=0;i<active_slots_.size();++i) if (auto& s=streams_[active_slots_[i]]; s->id==id) return &*s; return nullptr; }
+        auto find(std::int64_t id) noexcept -> State* { return active_slots_.find(streams_, id); }
         auto resolve(std::int64_t id,void* owner) noexcept -> State* { auto* s=static_cast<State*>(owner); return s && s->id==id ? s : ((id&2) ? nullptr : find(id)); }
         auto clear_user_data(std::int64_t id) noexcept -> void { if (transport_ && transport_->native() && id>=0) (void)ngtcp2::ngtcp2_conn_set_stream_user_data(transport_->native(),id,nullptr); }
         auto uses_http3(State const& state) const noexcept -> bool { return !state.tcp && (!server_ || state.dispatch.route()==StreamRoute::http3); }

@@ -214,7 +214,23 @@ auto fragment_limits() -> bool {
     }
     return true;
 }
+template<std::size_t Limit>
+auto session_deadlines() -> bool {
+    h::UdpSessions<Limit> sessions(20ms);
+    auto now=h::UdpClock::time_point{}+1s;
+    auto a=sessions.acquire(1,now),b=sessions.acquire(2,now+1ms);
+    if (!a || !b || sessions.expiry()!=now+20ms) return false;
+    if (!sessions.touch(a->handle,now+4ms) || sessions.expiry()!=now+21ms) return false;
+    unsigned removed=0;
+    auto callback=[&](auto handle,auto id) {removed+=handle==b->handle && id==2 ? 1 : 100;};
+    if (sessions.expire(now+20ms,callback) || sessions.expire(now+21ms,callback)!=1 ||
+        removed!=1 || sessions.expiry()!=now+24ms) return false;
+    if (!sessions.release(a->handle) || sessions.expiry()) return false;
+    auto last=h::UdpClock::time_point::max();
+    return sessions.acquire(3,last-1ms) && sessions.expiry()==last && !sessions.expire(last,callback);
+}
 auto main() -> int {
+    if (!session_deadlines<0>() || !session_deadlines<2>()) return 9;
     if (!session_churn<64>() || !session_churn<0>()) return 7;
     if (!fragment_limits()) return 8;
     if (!wire_vectors()) return 1;

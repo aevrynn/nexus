@@ -10,12 +10,31 @@ export namespace quic {
         using Storage = std::conditional_t<Limit == 0, std::vector<Index>, std::array<Index, Limit>>;
         Storage indices_{};
         std::size_t size_ = 0;
+        Index recent_ = 0;
     public:
         StreamSlots() noexcept {
             if constexpr (Limit != 0) std::iota(indices_.begin(), indices_.end(), Index{0});
         }
         auto size() const noexcept -> std::size_t { return size_; }
         auto operator[](std::size_t pos) const noexcept -> Index { return indices_[pos]; }
+
+        // Consecutive header callbacks often lack an owner. Cache a slot,
+        // never a pointer: erasure, 0-RTT rebuild and ID changes are legal.
+        template<class Streams>
+        auto find(Streams& streams, std::int64_t id) noexcept -> decltype(streams[0].get()) {
+            if (recent_ < streams.size()) {
+                auto* state = streams[recent_].get();
+                if (state && state->id == id && id >= 0) return state;
+            }
+            for (std::size_t i = 0; i < size_; ++i) {
+                auto slot = indices_[i];
+                if (streams[slot]->id == id) {
+                    recent_ = slot;
+                    return streams[slot].get();
+                }
+            }
+            return nullptr;
+        }
 
         template<class Streams, class State>
         auto insert(Streams& streams, std::unique_ptr<State> state) -> State* {

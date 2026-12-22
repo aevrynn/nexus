@@ -1,4 +1,3 @@
-import quic.stream_slots;
 import std;
 import hysteria2.stream_state;
 import hysteria2.receive_buffer;
@@ -11,7 +10,7 @@ import quic.stream_slots;
 namespace {
     template<std::size_t Limit>
     auto reuse_slots() -> bool {
-        struct State { std::uint32_t slot{}, active_pos{}; };
+        struct State { std::uint32_t slot{}, active_pos{}; std::int64_t id = -1; };
         quic::StreamSlots<Limit> slots;
         using Owner = std::unique_ptr<State>;
         std::conditional_t<Limit == 0, std::vector<Owner>, std::array<Owner, Limit>> streams{};
@@ -21,13 +20,20 @@ namespace {
         for (std::size_t i = 1; i < count; ++i) if (!insert()) return false;
         if (first != streams.front().get() || slots.size() != count) return false;
         if constexpr (Limit) if (insert()) return false;
+        streams[1]->id = 73;
+        if (slots.find(streams, 73) != streams[1].get() || slots.find(streams, 73) != streams[1].get()) return false;
         slots.erase(streams, 1);
+        if (slots.find(streams, 73)) return false;
         if (streams[1] || streams.back()->active_pos != 1 || slots[1] != count - 1) return false;
         auto* reused = insert();
         if (!reused || reused->slot != 1 || streams.size() != count) return false;
+        if (slots.find(streams, 73)) return false;
+        streams[2]->id = 82;
+        if (slots.find(streams, 82) != streams[2].get()) return false;
         // TUIC early rejection may leave holes without going through erase().
         for (std::size_t i = 0; i < count; i += 2) streams[i].reset();
         slots.rebuild(streams);
+        if (slots.find(streams, 82)) return false;
         if (slots.size() != count / 2) return false;
         while (slots.size() < count) if (!insert()) return false;
         for (std::size_t i = 0; i < count; ++i)

@@ -37,6 +37,14 @@ export namespace hysteria2 {
         std::uint64_t next_=1;
         std::size_t size_=0;
         std::optional<UdpClock::time_point> observed_;
+        // Time only moves forward. A new session cannot precede a known
+        // oldest one. Publish a new minimum only after all callbacks return.
+        std::optional<UdpClock::time_point> oldest_;
+        auto refresh(Entry& entry,UdpClock::time_point now) noexcept -> void {
+            if (entry.touched==now) return;
+            if (entry.touched==oldest_) oldest_.reset();
+            entry.touched=now;
+        }
         auto observe(UdpClock::time_point now) noexcept -> bool {
             if (observed_ && now<*observed_) return false;
             observed_=now; return true;
@@ -62,6 +70,7 @@ export namespace hysteria2 {
                 while (*link!=slot+1) link=&entries_[*link-1].link;
                 *link=entry.link;
             }
+            if (entry.touched==oldest_) oldest_.reset();
             entry.generation=0;
             entry.link=free_;
             free_=slot+1;
@@ -92,7 +101,7 @@ export namespace hysteria2 {
                 auto& entry=entries_[*existing];
                 UdpSessionHandle handle{*existing,entry.generation};
                 if (!live(handle,now)) return std::unexpected(UdpSessionError::expired);
-                entry.touched=now;
+                refresh(entry,now);
                 return UdpAdmission{handle,false};
             }
             if (!next_) return std::unexpected(UdpSessionError::exhausted);
@@ -115,12 +124,13 @@ export namespace hysteria2 {
             }
             free_=entries_[slot].link;
             entries_[slot]={next_++,now,id,link};
+            if (!size_) oldest_=now;
             ++size_;
             return UdpAdmission{{slot,entries_[slot].generation},true};
         }
         auto touch(UdpSessionHandle handle,UdpClock::time_point now) noexcept -> bool {
             if (!observe(now) || !live(handle,now)) return false;
-            entries_[handle.slot].touched=now; return true;
+            refresh(entries_[handle.slot],now); return true;
         }
         auto release(UdpSessionHandle handle) noexcept -> bool {
             if (!valid(handle)) return false;
@@ -129,16 +139,21 @@ export namespace hysteria2 {
         template<class Expired>
         auto expire(UdpClock::time_point now,Expired&& expired) -> std::size_t {
             if (!observe(now)) return 0;
-            if (!size_) return 0;
+            if (!size_ || (oldest_ && now-*oldest_<idle_)) return 0;
+            std::optional<UdpClock::time_point> oldest;
             std::size_t removed=0,seen=0,target=size_;
             for (std::size_t i=0;i<entries_.size() && seen<target;++i) {
                 auto& entry=entries_[i];
                 if (!entry.generation) continue;
                 ++seen;
-                if (now<entry.touched || now-entry.touched<idle_) continue;
+                if (now-entry.touched<idle_) {
+                    if (!oldest || entry.touched<*oldest) oldest=entry.touched;
+                    continue;
+                }
                 auto handle=UdpSessionHandle{static_cast<std::uint32_t>(i),entry.generation}; auto id=entry.id;
                 deactivate(static_cast<std::uint32_t>(i)); ++removed; expired(handle,id);
             }
+            oldest_=oldest;
             return removed;
         }
         template<class Closed>
@@ -159,13 +174,16 @@ export namespace hysteria2 {
         }
         auto expiry() const noexcept -> std::optional<UdpClock::time_point> {
             if (!size_) return {};
-            std::optional<UdpClock::time_point> result;
-            std::size_t seen=0;
-            for(auto const& entry:entries_)if(entry.generation){
-                auto value=entry.touched>UdpClock::time_point::max()-idle_ ? UdpClock::time_point::max() : entry.touched+idle_;
-                if(!result || value<*result)result=value;
-                if(++seen==size_) break;
-            }return result;
+            auto oldest=oldest_.value_or(UdpClock::time_point::max());
+            if (!oldest_) {
+                std::size_t seen=0;
+                for (auto const& entry:entries_) if (entry.generation) {
+                    oldest=std::min(oldest,entry.touched);
+                    if (++seen==size_) break;
+                }
+            }
+            auto limit=UdpClock::time_point::max();
+            return oldest>limit-idle_ ? limit : oldest+idle_;
         }
     };
 }

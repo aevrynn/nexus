@@ -94,7 +94,7 @@ export namespace tuic {
             if (!err) ngtcp2::ngtcp2_conn_extend_max_offset(transport_->native(), n);
             return err;
         }
-        auto find(std::int64_t id) noexcept -> StreamState* { for (std::size_t i = 0; i < active_slots_.size(); ++i) if (auto& s = streams_[active_slots_[i]]; s->id == id) return s.get(); return nullptr; }
+        auto find(std::int64_t id) noexcept -> StreamState* { return active_slots_.find(streams_, id); }
         auto resolve(std::int64_t id, void* owner) noexcept -> StreamState* {
             if (owner == &credited_stream_sentinel_ || owner == &dataless_reset_sentinel_) return nullptr;
             auto* s = static_cast<StreamState*>(owner); return s && s->id == id ? s : find(id);
