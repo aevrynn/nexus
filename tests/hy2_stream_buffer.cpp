@@ -51,6 +51,28 @@ namespace {
         return !output.write_prefix(header->size(), encode) && output.empty();
     }
 
+    auto stream_queues() -> bool {
+        struct Entry { hysteria2::StreamLink pending, tx; };
+        std::array<std::unique_ptr<Entry>, 5> streams;
+        for (auto& stream : streams) stream = std::make_unique<Entry>();
+        hysteria2::StreamQueue<&Entry::pending> requests, masquerades;
+        hysteria2::StreamQueue<&Entry::tx> tx;
+        for (auto i : {3u, 1u, 4u, 2u}) {
+            requests.push(streams, i);
+            tx.push(streams, i);
+            requests.push(streams, i);
+        }
+        requests.remove(streams, 1);
+        requests.remove(streams, 1);
+        requests.remove(streams, 2);
+        masquerades.push(streams, 1);
+        if (requests.count != 2 || requests.pop(streams) != 3 || requests.pop(streams) != 4) return false;
+        if (masquerades.pop(streams) != 1 || requests.count || masquerades.count) return false;
+        for (auto i : {3u, 1u, 4u, 2u}) if (tx.pop(streams) != i) return false;
+        requests.push(streams, 1);
+        return !tx.count && requests.pop(streams) == 1 && !requests.count;
+    }
+
     auto stream_headers() -> bool {
         using namespace hysteria2;
         using State = StreamState<262144>;
@@ -157,6 +179,7 @@ namespace {
 auto main() -> int {
     if (!reuse_slots<0>() || !reuse_slots<5>()) return 19;
     if (!stream_prefix()) return 20;
+    if (!stream_queues()) return 21;
     if (!stream_headers()) return 18;
     if (!response_body()) return 17;
     if (!growth_and_fin()) return 14;

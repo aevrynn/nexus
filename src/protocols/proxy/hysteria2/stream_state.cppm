@@ -37,11 +37,15 @@ export namespace hysteria2 {
             return 1;
         }
     };
+    struct StreamLink {
+        static constexpr std::uint32_t none = std::numeric_limits<std::uint32_t>::max();
+        std::uint32_t prev = none, next = none;
+    };
     template<std::size_t Window> struct StreamState {
-        static constexpr std::uint32_t kNoTx = std::numeric_limits<std::uint32_t>::max();
         std::int64_t id=-1;
         std::uint64_t generation=0,received=0;
-        std::uint32_t slot=0,active_pos=0,tx_prev=kNoTx,tx_next=kNoTx;
+        std::uint32_t slot=0,active_pos=0;
+        StreamLink tx, pending;
         StreamDispatch dispatch;
         // A stream carries either a TCP header or HTTP/3 fields, never both.
         using Headers = quic::Http3Headers<>;
@@ -50,7 +54,7 @@ export namespace hysteria2 {
         ReceiveBuffer input;
         StreamBuffer<Window> output;
         StreamPhase phase=StreamPhase::opening;
-        bool tcp=false,header_done=false,input_fin=false,output_fin=false,output_stopped=false,fin_accepted=false,transport_closed=false,abandoned=false,business_owned=false,masquerade_pending=false,tx_queued=false;
+        bool tcp=false,header_done=false,input_fin=false,output_fin=false,output_stopped=false,fin_accepted=false,transport_closed=false,abandoned=false,business_owned=false,masquerade_pending=false;
         std::uint64_t reset_code=0;
         StreamState(std::int64_t id,std::uint64_t generation,bool server,nghttp3::nghttp3_mem memory,std::size_t input_limit)
             :id(id),generation(generation),input(memory,input_limit) {
@@ -75,26 +79,37 @@ export namespace hysteria2 {
             return {};
         }
     };
-    struct TxReadyQueue {
-        static constexpr std::uint32_t kNone = std::numeric_limits<std::uint32_t>::max();
-        std::uint32_t head=kNone,tail=kNone;
-        std::size_t count=0;
-        template<class Storage> auto push(Storage& streams,std::uint32_t idx) noexcept -> void {
-            auto& s=*streams[idx];
-            if (s.tx_queued) return;
-            s.tx_queued=true; s.tx_prev=tail; s.tx_next=kNone;
-            if (tail!=kNone) streams[tail]->tx_next=idx; else head=idx;
-            tail=idx; ++count;
+    // TCP requests and HTTP/3 masquerade requests are mutually exclusive.
+    // They share one pending link, independent of the transmission queue.
+    template<auto Link>
+    struct StreamQueue {
+        static constexpr auto none = StreamLink::none;
+        std::uint32_t head = none, tail = none;
+        std::size_t count = 0;
+
+        auto push(auto& streams, std::uint32_t idx) noexcept -> void {
+            auto& link = (*streams[idx]).*Link;
+            if (head == idx || link.prev != none) return;
+            link.prev = tail;
+            if (tail != none) ((*streams[tail]).*Link).next = idx;
+            else head = idx;
+            tail = idx;
+            ++count;
         }
-        template<class Storage> auto remove(Storage& streams,std::uint32_t idx) noexcept -> void {
-            auto& s=*streams[idx];
-            if (!s.tx_queued) return;
-            if (s.tx_prev!=kNone) streams[s.tx_prev]->tx_next=s.tx_next; else head=s.tx_next;
-            if (s.tx_next!=kNone) streams[s.tx_next]->tx_prev=s.tx_prev; else tail=s.tx_prev;
-            s.tx_prev=s.tx_next=kNone; s.tx_queued=false; --count;
+        auto remove(auto& streams, std::uint32_t idx) noexcept -> void {
+            auto& link = (*streams[idx]).*Link;
+            if (link.prev != none) ((*streams[link.prev]).*Link).next = link.next;
+            else if (head == idx) head = link.next;
+            else return;
+            if (link.next != none) ((*streams[link.next]).*Link).prev = link.prev;
+            else tail = link.prev;
+            link = {};
+            --count;
         }
-        template<class Storage> auto pop(Storage& streams) noexcept -> std::uint32_t {
-            auto idx=head; remove(streams,idx); return idx;
+        auto pop(auto& streams) noexcept -> std::uint32_t {
+            auto idx = head;
+            remove(streams, idx);
+            return idx;
         }
     };
 }

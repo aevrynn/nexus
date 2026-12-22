@@ -27,9 +27,10 @@ export namespace hysteria2 {
     private:
         Tls& tls_; Hooks& hooks_; nghttp3::nghttp3_mem memory_; Http3 http3_{*this}; Transport* transport_=nullptr;
         StreamStorage streams_{}; quic::StreamSlots<Streams> active_slots_;
-        TxReadyQueue tx_ready_{};
+        StreamQueue<&State::tx> tx_ready_;
+        StreamQueue<&State::pending> requests_, masquerades_;
         std::uint64_t next_generation_=1,time_=0;
-        std::size_t pending_requests_=0,pending_masquerades_=0,receive_limit_;
+        std::size_t receive_limit_;
         std::int64_t auth_stream_=-1; std::optional<ClientAuthHeaders> client_auth_;
         ServerAuth local_auth_{false,true,0}; std::optional<ServerAuth> peer_auth_;
         std::optional<CongestionPolicy> congestion_; std::optional<std::pair<std::uint64_t,bool>> pending_congestion_;
@@ -40,17 +41,18 @@ export namespace hysteria2 {
             else signal();
         }
         auto stop_business() noexcept -> void { if (std::exchange(stopping_,true)) return; if constexpr (requires {hooks_.stopping();}) hooks_.stopping(); signal(); }
-        auto set_phase(State& s,StreamPhase p) noexcept -> void {
-            if (s.tcp && s.phase==StreamPhase::request) --pending_requests_;
-            if (!s.tcp && s.masquerade_pending && s.phase==StreamPhase::masquerade) --pending_masquerades_;
-            s.phase=p;
-            if (s.tcp && s.phase==StreamPhase::request) ++pending_requests_;
-            if (!s.tcp && s.masquerade_pending && s.phase==StreamPhase::masquerade) ++pending_masquerades_;
+        auto set_phase(State& s, StreamPhase phase) noexcept -> void {
+            if (s.phase == phase) return;
+            if (s.phase == StreamPhase::request) requests_.remove(streams_, s.slot);
+            if (s.phase == StreamPhase::masquerade && s.masquerade_pending) masquerades_.remove(streams_, s.slot);
+            s.phase = phase;
+            if (s.phase == StreamPhase::request) requests_.push(streams_, s.slot);
+            if (s.phase == StreamPhase::masquerade && s.masquerade_pending) masquerades_.push(streams_, s.slot);
         }
-        auto set_masquerade_pending(State& s,bool v) noexcept -> void {
-            if (!s.tcp && s.masquerade_pending && s.phase==StreamPhase::masquerade) --pending_masquerades_;
-            s.masquerade_pending=v;
-            if (!s.tcp && s.masquerade_pending && s.phase==StreamPhase::masquerade) ++pending_masquerades_;
+        auto set_masquerade_pending(State& s, bool pending) noexcept -> void {
+            if (std::exchange(s.masquerade_pending, pending) == pending || s.phase != StreamPhase::masquerade) return;
+            if (pending) masquerades_.push(streams_, s.slot);
+            else masquerades_.remove(streams_, s.slot);
         }
         auto free_slot(std::size_t sl) noexcept -> void {
             auto& st=streams_[sl]; if (!st) return;
@@ -145,18 +147,16 @@ export namespace hysteria2 {
         auto drain() noexcept -> void { http3_.stop(); }
         auto clean() const noexcept -> bool { return !http3_.native() && (!transport_ || !transport_->native()); }
         auto pending() noexcept -> std::optional<StreamHandle> {
-            if (!pending_requests_) return {};
-            for (std::size_t i=0;i<active_slots_.size();++i) if (auto& s=*streams_[active_slots_[i]]; s.tcp && s.phase==StreamPhase::request) return handle(s);
-            return {};
+            if (!requests_.count) return {};
+            return handle(*streams_[requests_.head]);
         }
         auto claim(StreamHandle id) noexcept -> bool {
             auto* state=get(id);if(!server_ || !state || state->phase!=StreamPhase::request || stopping_)return false;
             set_phase(*state,StreamPhase::routing);state->business_owned=true;return true;
         }
         auto pending_masquerade() noexcept -> std::optional<StreamHandle> {
-            if (!pending_masquerades_) return {};
-            for (std::size_t i=0;i<active_slots_.size();++i) if (auto& s=*streams_[active_slots_[i]]; !s.tcp && s.masquerade_pending && s.phase==StreamPhase::masquerade) return handle(s);
-            return {};
+            if (!masquerades_.count) return {};
+            return handle(*streams_[masquerades_.head]);
         }
         auto claim_masquerade(StreamHandle id) noexcept -> bool {
             auto* state=get(id);if(!server_ || !state || !state->masquerade_pending || state->phase!=StreamPhase::masquerade || stopping_)return false;
