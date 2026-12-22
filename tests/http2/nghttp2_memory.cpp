@@ -1,6 +1,8 @@
 import std;
 import nghttp2;
 import http2.headers;
+import http2.client;
+import http2.server_streams;
 
 namespace h2 = ::nghttp2;
 
@@ -142,7 +144,76 @@ auto bounded_test() -> bool {
     return ok;
 }
 
+auto header_budget() -> bool {
+    auto transfer = [](auto& sender, auto& receiver) {
+        std::array<std::uint8_t, 127> buffer{};
+        for (;;) {
+            auto size = sender.output(buffer);
+            if (!size) return false;
+            if (!*size) return true;
+            if (receiver.receive(std::span(buffer).first(*size)) != *size) return false;
+        }
+    };
+    http2::ClientLimits limits;
+    limits.header_bytes = 512;
+    auto client = http2::Client::create(limits);
+    auto server = http2::ServerStreams::create();
+    if (!client || !server) return false;
+    using http2::FieldView;
+    std::array request{FieldView{":method","GET"}, FieldView{":scheme","https"},
+                       FieldView{":authority","example.test"}, FieldView{":path","/"}};
+    // :status 200 costs 42 bytes, the x field costs 33 plus its value.
+    for (auto length : {438u, 437u}) {
+        auto ticket = (*client)->submit(request);
+        if (!ticket || !transfer(**client, **server)) return false;
+        auto incoming = (*server)->accept();
+        std::string value(length, 'a');
+        std::array response{FieldView{":status","200"}, FieldView{"x",value}};
+        if (!incoming || !(*server)->respond(*incoming, response, true) ||
+            !transfer(**server, **client) || !transfer(**client, **server)) return false;
+        auto result = (*client)->response(*ticket);
+        if (!result || (*client)->failure() || (*server)->failure()) return false;
+        if (length == 438) {
+            if (!result->failure || result->failure->error != http2::ClientError::reset) return false;
+        } else if (result->failure || result->status != 200 || !result->remote_end) return false;
+    }
+    return true;
+}
+
+auto advertised_limits() -> bool {
+    auto check = [](auto& sender, h2::nghttp2_session* peer, std::uint32_t expected) {
+        std::array<std::uint8_t, 17> fragment{};
+        for (;;) {
+            auto size = sender.output(fragment);
+            if (!size) return false;
+            if (!*size) break;
+            if (h2::nghttp2_session_mem_recv2(peer, fragment.data(), *size) != static_cast<h2::nghttp2_ssize>(*size))
+                return false;
+        }
+        return h2::nghttp2_session_get_remote_settings(peer, h2::NGHTTP2_SETTINGS_MAX_HEADER_LIST_SIZE) == expected;
+    };
+    http2::ClientLimits limits;
+    limits.header_bytes = 513;
+    auto client = http2::Client::create(limits);
+    limits.header_bytes = 2049;
+    auto server = http2::ServerStreams::create(limits);
+    if (!client || !server) return false;
+    h2::nghttp2_session_callbacks* callbacks = nullptr;
+    if (h2::nghttp2_session_callbacks_new(&callbacks)) return false;
+    h2::nghttp2_session *rx_client = nullptr, *rx_server = nullptr;
+    bool ok = !h2::nghttp2_session_client_new(&rx_client, callbacks, nullptr) &&
+              !h2::nghttp2_session_server_new(&rx_server, callbacks, nullptr) &&
+              check(**client, rx_server, 513) && check(**server, rx_client, 2049) &&
+              h2::nghttp2_session_get_remote_settings(rx_server, h2::NGHTTP2_SETTINGS_ENABLE_PUSH) == 0;
+    if (rx_client) h2::nghttp2_session_del(rx_client);
+    if (rx_server) h2::nghttp2_session_del(rx_server);
+    h2::nghttp2_session_callbacks_del(callbacks);
+    return ok;
+}
+
 int main() {
+    if (!advertised_limits()) return 8;
+    if (!header_budget()) return 9;
     h2::nghttp2_session_callbacks* callbacks = nullptr;
     if (h2::nghttp2_session_callbacks_new(&callbacks) != 0) return 1;
     h2::nghttp2_session_callbacks_set_on_header_callback(callbacks, header_callback);

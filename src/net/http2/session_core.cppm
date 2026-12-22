@@ -231,13 +231,16 @@ export namespace http2::detail {
             auto const conn_window=std::max<std::size_t>(limits.connection_window,65535u);
             if (!rc) rc=h2::nghttp2_session_set_local_window_size(session_,0,0,static_cast<std::int32_t>(conn_window));
             auto const clamped_frame=std::clamp(limits.max_frame_size,std::uint32_t{16384},std::uint32_t{16777215});
-            std::array<h2::nghttp2_settings_entry,5> settings{{
+            auto const header_limit=std::min<std::size_t>(limits.header_bytes,std::numeric_limits<std::uint32_t>::max());
+            std::array<h2::nghttp2_settings_entry,6> settings{{
                 {h2::NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS,limits.concurrent_streams},
                 {h2::NGHTTP2_SETTINGS_INITIAL_WINDOW_SIZE,static_cast<std::uint32_t>(limits.stream_window)},
                 {h2::NGHTTP2_SETTINGS_HEADER_TABLE_SIZE,limits.decoder_table},
                 {h2::NGHTTP2_SETTINGS_MAX_FRAME_SIZE,clamped_frame},
+                {h2::NGHTTP2_SETTINGS_MAX_HEADER_LIST_SIZE,static_cast<std::uint32_t>(header_limit)},
                 {h2::NGHTTP2_SETTINGS_ENABLE_PUSH,0}}};
-            if (!rc) rc=h2::nghttp2_submit_settings(session_,0,settings.data(),role==Role::client ? 5 : 4);
+            // ENABLE_PUSH is client-only and must stay last.
+            if (!rc) rc=h2::nghttp2_submit_settings(session_,0,settings.data(),settings.size()-(role==Role::server));
             if (rc) { policy_.core_fail(CoreError::http2,rc); return std::unexpected(*failure()); }
             return {};
         }

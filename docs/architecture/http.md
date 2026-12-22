@@ -25,6 +25,7 @@
 
 Nexus 仅静态链接 `libnghttp2` 核心库，绝不引入其 CLI 工具、示例服务器及其 TLS/事件循环栈。
 
+- 客户端和服务端通过 `SETTINGS_MAX_HEADER_LIST_SIZE` 通告 `header_bytes`（默认 8192 字节）。nghttp2 按解压后的字段名、值和每个字段 32 字节开销执行限制，超限时重置对应流。Nexus 另行检查字段数量和本地内存占用。
 - **内存 I/O 与防重入**：驱动通过 `nghttp2_session_mem_recv2` / `nghttp2_session_mem_send2` 与纯内存字节交互，C 回调不承载协程且严禁在回调内重入 send/recv；每次会话操作由所属执行器串行化，错误统一转换为子系统 `std::expected` / 状态码，防止异常穿越 C 边界。
 - **显式流控与窗口确认**：关闭 `nghttp2` 自动窗口更新；业务消费完成 DATA 后经 `consume(StreamTicket, std::size_t)` 显式确认并归还窗口（内部配合 `nghttp2_session_resume_data` 恢复暂停输入），同时通过 `CoreLimits::outbound_ack`（默认 `64`）限制输出停滞时的控制帧积压。
 - **逐会话分配器与共享逻辑预算**：

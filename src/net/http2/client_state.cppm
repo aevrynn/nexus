@@ -143,12 +143,9 @@ export namespace http2::detail {
         template<class Core>
         auto receive_headers(Core& core,ClientStream& stream,bool end) noexcept -> int {
             auto fields=core.headers().fields();
-            std::size_t list_bytes=0; unsigned status=0; bool length_seen=false,status_seen=false;
+            unsigned status=0; bool length_seen=false,status_seen=false;
             std::optional<std::size_t> length;
             for (auto const& field:fields) {
-                auto size=field.name.size()+field.value.size()+32;
-                if (size>limits.header_bytes-list_bytes) return reject(core,stream,ClientError::headers);
-                list_bytes+=size;
                 if (field.name==":status") {
                     std::size_t parsed=0;
                     if (stream.status || status_seen || field.value.size()!=3 || !unsigned_field(field.value,parsed) || parsed<100 || parsed>599 || parsed==101)
