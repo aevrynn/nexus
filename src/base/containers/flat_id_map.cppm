@@ -96,9 +96,8 @@ export namespace containers {
             else { if (capacity_ >= SwissSlotIndex::kMaxCap) throw std::bad_array_new_length(); rehash_to(capacity_ * 2); }
         }
 
-        [[nodiscard]] auto find_bucket(Id id) const noexcept -> std::size_t {
+        [[nodiscard]] auto find_bucket(Id id, std::uint64_t h) const noexcept -> std::size_t {
             if (!capacity_ || items_.empty()) return capacity_;
-            auto const h = hash_id(id);
             auto const tag = h2(h);
             auto const mask = capacity_ - 1;
             for (SwissProbeSeq seq(h1(h), mask); ; seq.next()) {
@@ -109,6 +108,10 @@ export namespace containers {
                 }
                 if (g.match_empty()) return capacity_;
             }
+        }
+
+        [[nodiscard]] auto find_bucket(Id id) const noexcept -> std::size_t {
+            return find_bucket(id, hash_id(id));
         }
 
         [[nodiscard]] auto find_bucket_for_slot(Id id, std::uint32_t slot) const noexcept -> std::size_t {
@@ -207,13 +210,13 @@ export namespace containers {
 
         template<class... Args>
         auto emplace(Id id, Args&&... args) -> std::pair<iterator, bool> {
-            if (auto const pos = find_bucket(id); pos < capacity_)
+            auto const h = hash_id(id);
+            if (auto const pos = find_bucket(id, h); pos < capacity_)
                 return {items_.begin() + static_cast<std::ptrdiff_t>(slots_[pos]), false};
             ensure_insert_space();
             auto const idx = static_cast<std::uint32_t>(items_.size());
             items_.emplace_back(std::piecewise_construct, std::forward_as_tuple(id),
                                 std::forward_as_tuple(std::forward<Args>(args)...));
-            auto const h = hash_id(id);
             auto const pos = find_first_non_full(h1(h)).first;
             if (is_empty(ctrl_[pos])) --growth_left_;
             set_ctrl(pos, h2(h));
@@ -227,8 +230,6 @@ export namespace containers {
         }
 
         auto operator[](Id id) -> Value& {
-            auto it = find(id);
-            if (it != end()) return it->second;
             return emplace(id).first->second;
         }
 
