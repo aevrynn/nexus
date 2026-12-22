@@ -362,6 +362,16 @@ namespace {
             }
             return 0;
         };
+        {
+            std::array<std::string, 3> filters{"level=warn", "domain=test", "search=long term"};
+            auto check_args = [&](std::span<std::string_view const> args) -> std::expected<std::string, std::string> {
+                require(args.size() == 6 && args[0] == "logs" && args[2] == "limit=64" &&
+                        std::ranges::equal(args.subspan(3), filters), "SSE log filter order");
+                return std::string(args[1]);
+            };
+            for (std::string_view cursor : {"0", "18446744073709551615", "184467440737095516150"})
+                require(poll_logs(check_args, cursor, filters) == std::format("since={}", cursor), "log cursor preserved");
+        }
         auto backlog_cmd = [&](std::span<std::string_view const> args) -> std::expected<std::string, std::string> {
             auto since = parse_kv(args, "since=");
             auto limit = parse_kv(args, "limit=");
@@ -375,61 +385,36 @@ namespace {
             return out;
         };
 
-        // 1. WebSocket log subscription drains 100 un-evicted entries across 2 pages (1..64, 65..100) without skipping.
+        // WS and SSE must deliver the same two contiguous pages.
         {
-            WsPeer p{}; p.auth = WsAuthState::authenticated; p.channels = kWsChanLogs;
-            p.idle_deadline = now + kWsIdleTimeout; p.last_ping_sent = now;
-            push_ws_logs(p, backlog_cmd);
-            require(p.log_cursor == "64", "WS page 1 advances cursor to last delivered seq 64, not 100");
-            std::vector<std::uint64_t> got;
-            while (auto f = pop_server_frame(p.out)) {
-                auto pos = f->payload.find(R"("seq":)");
-                require(pos != std::string::npos, "WS log frame has seq");
-                std::uint64_t seq = 0;
-                std::from_chars(f->payload.data() + pos + 6, f->payload.data() + f->payload.size(), seq);
-                got.push_back(seq);
-            }
-            require(got.size() == 64 && got.front() == 1 && got.back() == 64, "WS page 1 delivers 1..64");
-
-            push_ws_logs(p, backlog_cmd);
-            require(p.log_cursor == "100", "WS page 2 advances cursor to 100");
-            while (auto f = pop_server_frame(p.out)) {
-                auto pos = f->payload.find(R"("seq":)");
-                require(pos != std::string::npos, "WS page 2 log frame has seq");
-                std::uint64_t seq = 0;
-                std::from_chars(f->payload.data() + pos + 6, f->payload.data() + f->payload.size(), seq);
-                got.push_back(seq);
-            }
-            require(got.size() == 100 && got.back() == 100, "WS delivers all 100 entries without gaps");
-            for (std::uint64_t i = 0; i < 100; ++i) require(got[i] == i + 1, "WS entries strictly contiguous 1..100");
-
-            push_ws_logs(p, backlog_cmd);
-            require(p.log_cursor == "100" && p.out.empty(), "WS page 3 caught up");
-        }
-
-        // 2. SSE log subscription drains 100 un-evicted entries across 2 pages (1..64, 65..100) without skipping.
-        {
-            Peer p{}; p.stream = StreamKind::logs; p.last_sse_write = now;
-            tick_sse_peer(p, now, snap_fn, backlog_cmd);
-            require(p.stream_cursor == "64", "SSE page 1 advances cursor to 64, not 100");
-            std::vector<std::uint64_t> got;
-            auto collect_sse = [&](std::string_view wire) {
+            WsPeer ws{}; ws.auth = WsAuthState::authenticated; ws.channels = kWsChanLogs;
+            ws.idle_deadline = now + kWsIdleTimeout; ws.last_ping_sent = now;
+            Peer sse{}; sse.stream = StreamKind::logs; sse.last_sse_write = now;
+            std::uint64_t ws_seq = 0, sse_seq = 0;
+            auto collect = [](std::string_view wire, std::uint64_t& last) {
                 std::size_t pos = 0;
                 while ((pos = wire.find(R"("seq":)", pos)) != std::string_view::npos) {
-                    std::uint64_t seq = 0;
-                    std::from_chars(wire.data() + pos + 6, wire.data() + wire.size(), seq);
-                    got.push_back(seq);
                     pos += 6;
+                    std::uint64_t seq = 0;
+                    auto parsed = std::from_chars(wire.data() + pos, wire.data() + wire.size(), seq);
+                    require(parsed.ec == std::errc{} && seq == last + 1, "log sequences strictly contiguous");
+                    last = seq;
                 }
             };
-            collect_sse(p.out);
-            require(got.size() == 64 && got.front() == 1 && got.back() == 64, "SSE page 1 delivers 1..64");
-
-            tick_sse_peer(p, now + std::chrono::milliseconds(100), snap_fn, backlog_cmd);
-            require(p.stream_cursor == "100", "SSE page 2 advances cursor to 100");
-            collect_sse(p.out);
-            require(got.size() == 100 && got.back() == 100, "SSE delivers all 100 entries without gaps");
-            for (std::uint64_t i = 0; i < 100; ++i) require(got[i] == i + 1, "SSE entries strictly contiguous 1..100");
+            for (auto expected : {64u, 100u}) {
+                push_ws_logs(ws, backlog_cmd);
+                while (auto f = pop_server_frame(ws.out)) {
+                    auto prev = ws_seq;
+                    collect(f->payload, ws_seq);
+                    require(ws_seq == prev + 1, "one log per WS frame");
+                }
+                tick_sse_peer(sse, expected == 64 ? now : now + std::chrono::milliseconds(100), snap_fn, backlog_cmd);
+                collect(sse.out, sse_seq);
+                require(ws_seq == expected && ws.log_cursor == std::to_string(expected), "WS page cursor");
+                require(sse_seq == expected && sse.stream_cursor == ws.log_cursor, "SSE page cursor");
+            }
+            push_ws_logs(ws, backlog_cmd);
+            require(ws.log_cursor == "100" && ws.out.empty(), "WS page 3 caught up");
         }
 
         // 3. Empty evicted/filtered batch advances to latest_seq; future cursor never regresses; partial 60 KiB batch uses last entry seq.

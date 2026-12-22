@@ -292,9 +292,7 @@ export namespace control_api::http_detail {
     }
 
     inline auto push_ws_logs(WsPeer& peer, StreamCommandFn command) -> void {
-        std::string since = "since=" + peer.log_cursor;
-        std::array<std::string_view, 3> args{"logs", since, "limit=64"};
-        if (auto res = command(args); res) {
+        if (auto res = poll_logs(command, peer.log_cursor); res) {
             auto parsed = parse_logs_wire(*res);
             advance_log_cursor(peer.log_cursor, parsed);
             for (auto const& entry : parsed.entry_jsons)

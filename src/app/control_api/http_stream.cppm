@@ -122,6 +122,25 @@ export namespace control_api::http_detail {
         return {};
     }
 
+    inline constexpr std::array<std::string_view, 3> log_filter_keys{"level", "domain", "search"};
+
+    inline auto poll_logs(StreamCommandFn command, std::string_view cursor,
+        std::span<std::string const> filters = {}) -> std::expected<std::string, std::string> {
+        // Normal cursors are decimal uint64 values. Preserve longer client inputs.
+        constexpr std::string_view prefix = "since=";
+        std::array<char, prefix.size() + 20> storage;
+        std::string overflow;
+        std::string_view since;
+        if (cursor.size() <= 20) {
+            std::ranges::copy(cursor, std::ranges::copy(prefix, storage.begin()).out);
+            since = {storage.data(), prefix.size() + cursor.size()};
+        } else since = overflow.assign(prefix).append(cursor);
+        std::array<std::string_view, 3 + log_filter_keys.size()> args{"logs", since, "limit=64"};
+        if (filters.size() > log_filter_keys.size()) return std::unexpected("too-many-log-filters");
+        std::ranges::copy(filters, args.begin() + 3);
+        return command(std::span(args).first(3 + filters.size()));
+    }
+
     inline auto setup_sse_peer(Peer& peer, StreamKind kind, std::string_view query,
         StreamClock::time_point now, StreamSnapshotFn fetch_snap,
         std::size_t max_out = kMaxSseOutBytes, std::size_t max_page = kMaxConnectionsPerPage) -> void {
@@ -141,7 +160,8 @@ export namespace control_api::http_detail {
         peer.deadline = now + kSseStallDeadline;
         if (kind == StreamKind::logs) {
             if (auto v = parse_query_param(query, "since"); v && !v->empty()) peer.stream_cursor = *v;
-            for (std::string_view k : {"level", "domain", "search"})
+            peer.stream_filters.clear();
+            for (auto k : log_filter_keys)
                 if (auto v = parse_query_param(query, k); v && !v->empty())
                     peer.stream_filters.push_back(std::string(k) + "=" + *v);
             peer.stream_interval = std::chrono::milliseconds(100);
@@ -160,12 +180,7 @@ export namespace control_api::http_detail {
         std::size_t max_out = kMaxSseOutBytes, std::size_t max_page = kMaxConnectionsPerPage) -> void {
         peer.next_stream_poll = now + peer.stream_interval;
         if (peer.stream == StreamKind::logs) {
-            std::vector<std::string> owned{"logs", "since=" + peer.stream_cursor, "limit=64"};
-            owned.insert(owned.end(), peer.stream_filters.begin(), peer.stream_filters.end());
-            std::vector<std::string_view> args;
-            args.reserve(owned.size());
-            for (auto const& s : owned) args.emplace_back(s);
-            if (auto res = command(args); res) {
+            if (auto res = poll_logs(command, peer.stream_cursor, peer.stream_filters); res) {
                 peer.out = format_sse_logs(*res, peer.stream_cursor);
                 cap_sse_frame(peer.out, max_out);
                 if (peer.out.empty() && now - peer.last_sse_write >= kSseKeepalive)
