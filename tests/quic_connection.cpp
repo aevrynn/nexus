@@ -174,6 +174,23 @@ namespace {
         std::println("ngtcp2 reference Initial native allocations={} peak={} bytes; sizeof connection={} protection={}",memory.allocations,memory.peak,sizeof(Connection),sizeof(q::PacketProtection<>));
         return 0;
     }
+    auto delayed_probe_timeout() -> int {
+        Memory memory; Path path(false); Collector collector; Application app; Connection connection(collector,app);
+        if (start(connection,memory,path,false)) return 1;
+        std::array<std::uint8_t,1500> packet{};
+        auto first=connection.write_packet(packet,nullptr,nullptr,2);
+        if (!first || *first<1200) return 2;
+        // Process multiple elapsed probe intervals in one wakeup, before the handshake deadline.
+        auto const now=5*n::seconds;
+        auto due=connection.expiry();
+        if (!due || *due>=now || connection.expire(now)) return 3;
+        if (auto next=connection.expiry(); next && *next<=now) return 4;
+        auto probe=connection.write_packet(packet,nullptr,nullptr,now);
+        if (!probe || !*probe) return 5;
+        auto rearmed=connection.expiry();
+        if (!rearmed || *rearmed<=now || *rearmed>=settings().handshake_timeout) return 6;
+        return 0;
+    }
     auto retry_integrity() -> int {
         Memory memory; Path path(false); Collector collector; Application app; Connection connection(collector,app);
         if (start(connection,memory,path,false)) return 1;
@@ -339,6 +356,7 @@ namespace {
 auto main() -> int {
     try {
         if (auto result=reference_initial()) { std::println("QUIC reference Initial case {} failed",result); return result; }
+        if (auto result=delayed_probe_timeout()) { std::println("QUIC delayed probe case {} failed",result); return 120+result; }
         if (auto result=retry_integrity()) { std::println("QUIC Retry case {} failed",result); return 20+result; }
         if (auto result=callback_lifetimes()) { std::println("QUIC callback lifetime case {} failed",result); return 40+result; }
         for (auto suite:{q::PacketSuite::aes128_gcm_sha256,q::PacketSuite::chacha20_poly1305_sha256}) if (auto result=key_slot_lifetimes(suite)) { std::println("QUIC key slot case {} failed",result); return 80+result; }

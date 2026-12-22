@@ -29,7 +29,7 @@ export namespace quic {
         std::uint64_t last_time_=0;
         int terminal_=0;
         bool started_=false,server_=false,busy_=false,stop_requested_=false,remote_parameters_=false,tls_finished_=false;
-        bool client_tls_started_=false,server_early_accepted_=false;
+        bool client_tls_started_=false,server_early_accepted_=false,expiry_handled_=false;
         struct Call { Connection& owner; ~Call() { owner.busy_=false; if (owner.stop_requested_) owner.stop(); } };
         template<class Function> static auto guarded(Function&& function) noexcept -> int {
             try { return std::forward<Function>(function)(); }
@@ -51,6 +51,7 @@ export namespace quic {
             busy_=true; last_time_=time; return true;
         }
         auto write_result(ngtcp2::ngtcp2_ssize result) noexcept -> std::expected<std::size_t,int> {
+            expiry_handled_=false;
             if (result>=0) return static_cast<std::size_t>(result);
             auto error=static_cast<int>(result);
             if (ngtcp2::ngtcp2_err_is_fatal(error) || error==ngtcp2::err_draining || error==ngtcp2::err_closing) terminal_=error;
@@ -284,12 +285,17 @@ export namespace quic {
         }
         auto expiry() const noexcept -> std::optional<std::uint64_t> {
             if (!connection_ || terminal_) return {};
-            return ngtcp2::ngtcp2_conn_get_expiry2(connection_);
+            auto next=ngtcp2::ngtcp2_conn_get_expiry2(connection_);
+            // A late PTO can still point into the past until ngtcp2 writes the probe.
+            // Keep future timers armed even if the socket is waiting to send.
+            if (expiry_handled_ && next<=last_time_) return {};
+            return next;
         }
         auto expire(std::uint64_t time) -> int {
             if (!begin_call(time)) return ngtcp2::err_invalid_argument;
             Call call{*this}; auto error=ngtcp2::ngtcp2_conn_handle_expiry(connection_,time);
             if (error) terminal_=error;
+            else expiry_handled_=true;
             return error;
         }
         auto write_close(std::span<std::uint8_t> packet,ngtcp2::ngtcp2_path* path,ngtcp2::ngtcp2_pkt_info* info,
