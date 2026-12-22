@@ -21,6 +21,7 @@ export namespace quic {
             if (spare_) Heap::release(std::exchange(spare_, nullptr));
         }
     public:
+        static constexpr std::size_t receive_block_bytes = block_charge - sizeof(Header);
         explicit NativeTransportMemory(std::size_t limit) noexcept : limit_(limit) {}
         ~NativeTransportMemory() {
             if (used_) std::terminate();

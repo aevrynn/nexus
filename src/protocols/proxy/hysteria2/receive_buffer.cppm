@@ -1,21 +1,18 @@
 export module hysteria2.receive_buffer;
 import std;
+import quic.transport_memory;
 import nghttp3;
 
 export namespace hysteria2 {
     // Receive bytes have no borrowed readers. Free consumed blocks promptly,
     // and charge every block to the connection's QUIC/HTTP3 allocator.
     class ReceiveBuffer {
-        // Reserve room for both Block::next and quic::NativeMemory's max_align_t
-        // allocation header so every block malloc lands exactly in mimalloc's
-        // 16 KiB bin instead of spilling into the 20 KiB size class.
-        static constexpr std::size_t kAllocatorHeaderBytes=alignof(std::max_align_t);
-        static constexpr std::size_t kTargetAllocBytes=16384;
+        static constexpr auto block_bytes=quic::NativeTransportMemory<>::receive_block_bytes;
         struct Block {
             Block* next;
-            std::array<std::uint8_t,kTargetAllocBytes-kAllocatorHeaderBytes-sizeof(Block*)> data;
+            std::array<std::uint8_t,block_bytes-sizeof(Block*)> data;
         };
-        static_assert(sizeof(Block)+kAllocatorHeaderBytes==kTargetAllocBytes);
+        static_assert(sizeof(Block)==block_bytes);
         nghttp3::nghttp3_mem memory_;
         Block* head_=nullptr;
         Block* tail_=nullptr;

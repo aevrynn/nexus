@@ -7,7 +7,7 @@ struct Heap {
 };
 namespace {
     constexpr std::size_t block = 16384;
-    constexpr std::size_t payload = block - alignof(std::max_align_t);
+    constexpr std::size_t payload = quic::NativeMemory<>::receive_block_bytes;
 
     auto shared_cache() -> bool {
         quic::NativeMemory<> memory(2 * block);
@@ -30,7 +30,7 @@ namespace {
                                                   [](auto b) { return b == 0; })) return false;
         transport.free(clean, transport.user_data);
         // An incompatible request can consume the entire remaining budget.
-        auto const remaining = memory.limit() - live - alignof(std::max_align_t);
+        auto const remaining = memory.limit() - live - (block - payload);
         auto* large = h3.malloc(remaining, h3.user_data);
         if (!large || memory.reserved() != memory.limit() || memory.used() != memory.limit()) return false;
         if (h3.realloc(large, remaining, h3.user_data) != large ||
