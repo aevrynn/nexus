@@ -8,17 +8,18 @@ the open TCP stream, across multiple consecutive handoffs.
 """
 from __future__ import annotations
 
+import asyncio
 import http.client
 import os
 import pathlib
+import random
 import socket
 import struct
 import subprocess
 import sys
 import tempfile
-import threading
-import time
 import uuid
+from contextlib import asynccontextmanager
 
 
 def free_port(kind: int) -> int:
@@ -51,69 +52,66 @@ def list_process_udp_ports(pid: int) -> set[int]:
     return ports
 
 
-class EchoServer:
-    def __init__(self) -> None:
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.sock.bind(("127.0.0.1", 0))
-        self.port = self.sock.getsockname()[1]
-        self.sock.listen(16)
-        self.sock.settimeout(0.5)
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._serve, daemon=True)
-        self._thread.start()
+async def echo(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    try:
+        while data := await reader.read(4096):
+            writer.write(data)
+            await writer.drain()
+    finally:
+        writer.close()
+        await writer.wait_closed()
 
-    def _handle(self, conn: socket.socket) -> None:
-        with conn:
-            while not self._stop.is_set():
+
+async def wait_tcp(port: int) -> None:
+    while True:
+        try:
+            _, writer = await asyncio.open_connection("127.0.0.1", port)
+        except OSError:
+            await asyncio.sleep(0.02)
+            continue
+        writer.close()
+        await writer.wait_closed()
+        return
+
+
+async def wait_udp(pid: int, previous: set[int], expected: int | None = None) -> set[int]:
+    while True:
+        ports = list_process_udp_ports(pid)
+        if ports - previous and (expected is None or expected in ports):
+            return ports
+        await asyncio.sleep(0.01)
+
+
+@asynccontextmanager
+async def run_core(binary: pathlib.Path, config: pathlib.Path):
+    with tempfile.TemporaryFile() as log:
+        proc = await asyncio.create_subprocess_exec(
+            binary, "run", "--config", config, stdout=asyncio.subprocess.DEVNULL, stderr=log)
+        try:
+            yield proc.pid
+        finally:
+            if proc.returncode is None:
                 try:
-                    data = conn.recv(4096)
-                except OSError:
-                    break
-                if not data:
-                    break
-                conn.sendall(data)
-
-    def _serve(self) -> None:
-        while not self._stop.is_set():
-            try:
-                conn, _ = self.sock.accept()
-            except TimeoutError:
-                continue
-            except OSError:
-                break
-            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
-
-    def close(self) -> None:
-        self._stop.set()
-        try:
-            self.sock.close()
-        except OSError:
-            pass
+                    proc.terminate()
+                    await asyncio.wait_for(proc.wait(), 3)
+                except asyncio.TimeoutError:
+                    proc.kill()
+                    await proc.wait()
+                except ProcessLookupError:
+                    await proc.wait()
+            if proc.returncode:
+                log.seek(0)
+                print(config.name, proc.returncode, log.read().decode(errors="replace"), file=sys.stderr)
 
 
-def wait_tcp(port: int, timeout: float = 8.0) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.25):
-                return
-        except OSError:
-            time.sleep(0.05)
-    raise AssertionError(f"TCP port {port} did not open within {timeout}s")
-
-
-def socks5_connect(proxy_port: int, dst_port: int) -> socket.socket:
-    s = socket.create_connection(("127.0.0.1", proxy_port), timeout=5.0)
-    s.settimeout(5.0)
-    s.sendall(b"\x05\x01\x00")
-    if s.recv(2) != b"\x05\x00":
+async def socks5_connect(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, dst_port: int) -> None:
+    writer.write(b"\x05\x01\x00")
+    if await reader.readexactly(2) != b"\x05\x00":
         raise AssertionError("SOCKS5 greeting failed")
-    s.sendall(b"\x05\x01\x00\x01" + socket.inet_aton("127.0.0.1") + struct.pack("!H", dst_port))
-    rep = s.recv(10)
-    if len(rep) < 4 or rep[1] != 0:
-        raise AssertionError(f"SOCKS5 CONNECT failed: {rep!r}")
-    return s
+    writer.write(b"\x05\x01\x00\x01" + socket.inet_aton("127.0.0.1") + struct.pack("!H", dst_port))
+    reply = await reader.readexactly(10)
+    if reply[:4] != b"\x05\x00\x00\x01":
+        raise AssertionError(f"SOCKS5 CONNECT failed: {reply!r}")
 
 
 def trigger_network_change(ctrl_port: int, token: str) -> None:
@@ -131,16 +129,6 @@ def trigger_network_change(ctrl_port: int, token: str) -> None:
         conn.close()
 
 
-def recv_exact(sock: socket.socket, n: int) -> bytes:
-    buf = bytearray()
-    while len(buf) < n:
-        chunk = sock.recv(n - len(buf))
-        if not chunk:
-            raise AssertionError(f"stream closed early after {len(buf)}/{n} bytes")
-        buf.extend(chunk)
-    return bytes(buf)
-
-
 def generate_self_signed(root: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
     cert = root / "server.crt"
     key = root / "server.key"
@@ -155,11 +143,13 @@ def generate_self_signed(root: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path
     return cert, key
 
 
-def verify_protocol(binary: pathlib.Path, root: pathlib.Path, cert: pathlib.Path, key: pathlib.Path,
-                    echo_port: int, proto: str) -> None:
+async def verify_protocol(binary: pathlib.Path, root: pathlib.Path, cert: pathlib.Path, key: pathlib.Path,
+                          echo_port: int, proto: str) -> None:
     server_port = free_port(socket.SOCK_DGRAM)
     socks_port = free_port(socket.SOCK_STREAM)
     ctrl_port = free_port(socket.SOCK_STREAM)
+    while ctrl_port == socks_port:
+        ctrl_port = free_port(socket.SOCK_STREAM)
     token = "mig-secret-token"
     pw_file = root / f"{proto}_pw.txt"
     pw_file.write_text("super-secret-password\n", encoding="utf-8")
@@ -227,86 +217,47 @@ def verify_protocol(binary: pathlib.Path, root: pathlib.Path, cert: pathlib.Path
         encoding="utf-8",
     )
 
-    srv = subprocess.Popen([str(binary), "run", "--config", str(srv_cfg)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    cli = subprocess.Popen([str(binary), "run", "--config", str(cli_cfg)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    try:
+    async with run_core(binary, srv_cfg) as server, run_core(binary, cli_cfg) as client:
+        await asyncio.wait_for(asyncio.gather(
+            wait_tcp(socks_port), wait_tcp(ctrl_port), wait_udp(server, set(), server_port)), 8)
+        reader, writer = await asyncio.open_connection("127.0.0.1", socks_port)
         try:
-            wait_tcp(socks_port)
-            wait_tcp(ctrl_port)
-        except AssertionError:
-            srv_err = (srv.stderr.read().decode("utf-8", errors="replace") if srv.poll() is not None and srv.stderr else "")
-            cli_err = (cli.stderr.read().decode("utf-8", errors="replace") if cli.poll() is not None and cli.stderr else "")
-            raise AssertionError(f"{proto} startup failed\nsrv(rc={srv.poll()}): {srv_err}\ncli(rc={cli.poll()}): {cli_err}")
-        time.sleep(0.15)
-
-        with socks5_connect(socks_port, echo_port) as stream:
-            p1 = f"{proto}:BEFORE_MIGRATION:".encode() + b"A" * 2048
-            stream.sendall(p1)
-            if recv_exact(stream, len(p1)) != p1:
-                raise AssertionError(f"{proto}: pre-migration echo mismatch")
-
-            ports_before = list_process_udp_ports(cli.pid)
-            if not ports_before:
-                raise AssertionError(f"{proto}: expected active client UDP port before migration")
-
-            # Handoff #1 mid-stream
-            trigger_network_change(ctrl_port, token)
-            time.sleep(0.2)
-            ports_after_1 = list_process_udp_ports(cli.pid)
-            if not ports_after_1 or ports_after_1 == ports_before:
-                raise AssertionError(
-                    f"{proto}: expected client UDP port to change on migration #1 "
-                    f"(before={ports_before}, after={ports_after_1})"
-                )
-
-            p2 = f"{proto}:AFTER_MIGRATION_1:".encode() + b"B" * 4096
-            stream.sendall(p2)
-            if recv_exact(stream, len(p2)) != p2:
-                raise AssertionError(f"{proto}: post-migration #1 echo mismatch")
-
-            # Handoff #2 mid-stream
-            trigger_network_change(ctrl_port, token)
-            time.sleep(0.2)
-            ports_after_2 = list_process_udp_ports(cli.pid)
-            if not ports_after_2 or ports_after_2 == ports_after_1:
-                raise AssertionError(
-                    f"{proto}: expected client UDP port to change on migration #2 "
-                    f"(after1={ports_after_1}, after2={ports_after_2})"
-                )
-
-            p3 = f"{proto}:AFTER_MIGRATION_2:".encode() + b"C" * 4096
-            stream.sendall(p3)
-            if recv_exact(stream, len(p3)) != p3:
-                raise AssertionError(f"{proto}: post-migration #2 echo mismatch")
-
-        print(f"PASS: {proto} active QUIC path migration preserved live stream across 2 handoffs "
-              f"(UDP ports: {sorted(ports_before)} -> {sorted(ports_after_1)} -> {sorted(ports_after_2)})")
-    finally:
-        for proc in (cli, srv):
-            proc.terminate()
-            try:
-                proc.wait(timeout=3.0)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=2.0)
+            await asyncio.wait_for(socks5_connect(reader, writer, echo_port), 5)
+            payload = random.Random(proto)
+            ports: list[set[int]] = []
+            # Cross ring boundaries with distinct bytes to catch dropped or reordered fragments.
+            for step, size in enumerate((2048, 128 * 1024 + 13, 512 * 1024 + 37)):
+                if step:
+                    await asyncio.to_thread(trigger_network_change, ctrl_port, token)
+                    ports.append(await asyncio.wait_for(wait_udp(client, ports[-1]), 5))
+                data = payload.randbytes(size)
+                writer.write(data)
+                await asyncio.wait_for(writer.drain(), 5)
+                if await asyncio.wait_for(reader.readexactly(size), 5) != data:
+                    raise AssertionError(f"{proto}: echo mismatch after {step} handoffs")
+                if not step:
+                    ports.append(await asyncio.wait_for(wait_udp(client, set()), 5))
+        finally:
+            writer.close()
+            await writer.wait_closed()
+        path = " -> ".join(str(sorted(value)) for value in ports)
+        print(f"PASS: {proto} preserved the live stream across 2 handoffs (UDP ports: {path})")
 
 
-def main() -> int:
+async def main() -> int:
     if len(sys.argv) != 2:
         print(f"usage: {sys.argv[0]} <path-to-nexus-binary>", file=sys.stderr)
         return 2
     binary = pathlib.Path(sys.argv[1]).resolve(strict=True)
-    echo = EchoServer()
-    try:
-        with tempfile.TemporaryDirectory(prefix="nexus-quic-mig-") as td:
-            root = pathlib.Path(td)
-            cert, key = generate_self_signed(root)
-            verify_protocol(binary, root, cert, key, echo.port, "hysteria2")
-            verify_protocol(binary, root, cert, key, echo.port, "tuic")
-    finally:
-        echo.close()
+    with tempfile.TemporaryDirectory(prefix="nexus-quic-mig-") as td:
+        root = pathlib.Path(td)
+        cert, key = await asyncio.to_thread(generate_self_signed, root)
+        async with await asyncio.start_server(echo, "127.0.0.1", 0) as server:
+            echo_port = server.sockets[0].getsockname()[1]
+            for proto in ("hysteria2", "tuic"):
+                await verify_protocol(binary, root, cert, key, echo_port, proto)
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(asyncio.run(main()))
