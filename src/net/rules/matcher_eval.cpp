@@ -40,10 +40,13 @@ namespace rules {
             return (network[bytes] & mask) == (candidate[bytes] & mask);
         }
 
+        auto mapped_ipv4(std::array<std::uint8_t, 16> const& bytes) noexcept -> bool {
+            constexpr std::array<std::uint8_t, 12> prefix{0,0,0,0,0,0,0,0,0,0,0xff,0xff};
+            return std::ranges::starts_with(bytes, prefix);
+        }
+
         auto private_address(std::array<std::uint8_t, 16> const& bytes, unsigned family) noexcept -> bool {
-            auto mapped = family == af_inet6 &&
-                std::all_of(bytes.begin(), bytes.begin() + 10, [](auto byte) { return byte == 0; }) &&
-                bytes[10] == 0xff && bytes[11] == 0xff;
+            auto mapped = family == af_inet6 && mapped_ipv4(bytes);
             if (family == af_inet || mapped) {
                 auto offset = mapped ? 12u : 0u;
                 auto a = bytes[offset], b = bytes[offset + 1];
@@ -57,9 +60,7 @@ namespace rules {
         }
 
         auto cgnat_address(std::array<std::uint8_t, 16> const& bytes, unsigned family) noexcept -> bool {
-            auto mapped = family == af_inet6 &&
-                std::all_of(bytes.begin(), bytes.begin() + 10, [](auto b) { return b == 0; }) &&
-                bytes[10] == 0xff && bytes[11] == 0xff;
+            auto mapped = family == af_inet6 && mapped_ipv4(bytes);
             if (family != af_inet && !mapped) return false;
             auto off = mapped ? 12u : 0u;
             return bytes[off] == 100 && (bytes[off + 1] & 0xc0) == 64;
@@ -68,9 +69,7 @@ namespace rules {
         auto cidr_matches_addr(std::array<std::uint8_t, 16> const& net, unsigned prefix, unsigned net_family,
                                std::array<std::uint8_t, 16> const& addr, unsigned addr_family, bool mapped_v4) noexcept -> bool {
             if (net_family == addr_family && prefix_matches(net, addr, prefix)) return true;
-            if (mapped_v4 && net_family == af_inet && addr_family == af_inet6 &&
-                std::all_of(addr.begin(), addr.begin() + 10, [](auto b) { return b == 0; }) &&
-                addr[10] == 0xff && addr[11] == 0xff) {
+            if (mapped_v4 && net_family == af_inet && addr_family == af_inet6 && matcher_detail::mapped_ipv4(addr)) {
                 std::array<std::uint8_t, 16> mapped{};
                 std::copy(addr.begin() + 12, addr.end(), mapped.begin());
                 return prefix_matches(net, mapped, prefix);
@@ -428,15 +427,15 @@ namespace rules {
             std::array<char, 253> normalized;
             auto name = *prepared.input.domain;
             if (!prepared.domain_normalized && std::ranges::any_of(name, [](char c) { return c >= 'A' && c <= 'Z'; })) {
-                for (std::size_t i = 0; i < name.size(); ++i) {
-                    auto c = name[i];
-                    normalized[i] = c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
-                }
+                std::ranges::transform(name, normalized.begin(), [](char c) {
+                    return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
+                });
                 name = std::string_view(normalized.data(), name.size());
             }
             if ((idx_mask & 0x01u) && !domains_.empty()) domain_lookup(domains_, name);
-            if ((idx_mask & 0x02u) && !suffixes_.empty()) for (;;) {
+            if (best > first && (idx_mask & 0x02u) && !suffixes_.empty()) for (;;) {
                 domain_lookup(suffixes_, name);
+                if (best == first) break;
                 auto dot = name.find('.');
                 if (dot == std::string_view::npos) break;
                 name.remove_prefix(dot + 1);
@@ -444,6 +443,7 @@ namespace rules {
         }
         auto ip_lookup = [&](IpIndex const& index, std::array<std::uint8_t, 16> const& address) {
             for (auto const& group : index) {
+                if (best == first) break;
                 auto network = matcher_detail::network_address(address, group.prefix);
                 auto found = std::lower_bound(group.entries.begin(), group.entries.end(), network,
                     [first](IndexedIp const& item, auto const& value) {
@@ -458,9 +458,7 @@ namespace rules {
                 if ((idx_mask & 0x04u) && !ipv4_.empty()) ip_lookup(ipv4_, addr);
             } else {
                 if ((idx_mask & 0x08u) && !ipv6_.empty()) ip_lookup(ipv6_, addr);
-                if ((idx_mask & 0x04u) && !ipv4_.empty() && prepared.match_mapped_ipv4 &&
-                    std::all_of(addr.begin(), addr.begin() + 10, [](auto byte) { return byte == 0; }) &&
-                    addr[10] == 0xff && addr[11] == 0xff) {
+                if ((idx_mask & 0x04u) && !ipv4_.empty() && prepared.match_mapped_ipv4 && matcher_detail::mapped_ipv4(addr)) {
                     std::array<std::uint8_t, 16> mapped{};
                     std::copy(addr.begin() + 12, addr.end(), mapped.begin());
                     ip_lookup(ipv4_, mapped);

@@ -103,6 +103,13 @@ int main() {
 
     dns::mdns::MdnsCache cache;
     cache.ingest(*rrs, 1000);
+    auto& record = rrs->front();
+    record.name = "PRINTER.Local";
+    record.cache_flush = false;
+    cache.ingest(*rrs, 1000);
+    auto hits = cache.lookup("Printer.LOCAL.", 255, 1059);
+    require(cache.size() == 1 && hits.size() == 1 && hits[0].name == "printer.local");
+    require(cache.lookup("printer.local.", 28, 1059).empty());
     require(cache.lookup("printer.local.", 1, 1059).size() == 1);
     require(cache.lookup("printer.local", 1, 1060).empty());
     require(cache.prune_expired(1060) == 1 && cache.size() == 0);

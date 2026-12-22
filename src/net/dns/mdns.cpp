@@ -4,12 +4,10 @@ import platform.ip_address;
 
 namespace dns::mdns {
     namespace {
-        auto ascii_lower(std::string_view in) -> std::string {
-            std::string out(in);
+        auto ascii_lower(std::string& out) noexcept -> void {
             for (char& c : out) {
                 if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
             }
-            return out;
         }
 
         auto ascii_ci_eq(std::string_view a, std::string_view b) noexcept -> bool {
@@ -178,24 +176,18 @@ namespace dns::mdns {
     auto MdnsCache::ingest(std::span<MdnsRecord const> records, std::uint64_t now_sec) -> void {
         std::lock_guard lock(mutex_);
         for (auto const& r : records) {
-            std::string key_name = ascii_lower(r.name);
-            if (r.cache_flush) {
-                std::erase_if(entries_, [&](Entry const& e) {
-                    return e.record.type == r.type && ascii_ci_eq(e.record.name, key_name);
-                });
-            } else {
-                std::erase_if(entries_, [&](Entry const& e) {
-                    return e.record.type == r.type && ascii_ci_eq(e.record.name, key_name) &&
-                           e.record.target == r.target && e.record.address.has_value() == r.address.has_value() &&
-                           (!r.address || (e.record.address->size == r.address->size &&
-                                           std::ranges::equal(e.record.address->view(), r.address->view())));
-                });
-            }
+            std::erase_if(entries_, [&](Entry const& e) {
+                auto const& cached = e.record;
+                if (cached.type != r.type || !ascii_ci_eq(cached.name, r.name)) return false;
+                return r.cache_flush || (cached.target == r.target &&
+                    cached.address.has_value() == r.address.has_value() &&
+                    (!r.address || std::ranges::equal(cached.address->view(), r.address->view())));
+            });
             if (r.ttl == 0) continue;
             std::uint64_t exp = now_sec + r.ttl;
             if (entries_.size() >= max_entries_ && !entries_.empty()) entries_.erase(entries_.begin());
             MdnsRecord copy = r;
-            copy.name = std::move(key_name);
+            ascii_lower(copy.name);
             entries_.push_back({std::move(copy), exp});
         }
     }
@@ -204,10 +196,10 @@ namespace dns::mdns {
         -> std::vector<MdnsRecord> {
         std::lock_guard lock(mutex_);
         std::vector<MdnsRecord> out;
+        name = strip_trailing_dot(name);
         for (auto const& e : entries_) {
-            if (e.expires_at_sec <= now_sec) continue;
-            if (!ascii_ci_eq(e.record.name, strip_trailing_dot(name))) continue;
-            if (type == 255 || e.record.type == type) out.push_back(e.record);
+            if (e.expires_at_sec <= now_sec || (type != 255 && e.record.type != type)) continue;
+            if (ascii_ci_eq(e.record.name, name)) out.push_back(e.record);
         }
         return out;
     }
