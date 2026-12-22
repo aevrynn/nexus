@@ -342,12 +342,15 @@ namespace cli {
     }
 
     auto RuleFileInput::read(std::string const& path) -> std::expected<std::string_view,std::string> {
-        if (auto found=files_.find(path);found!=files_.end()) return std::string_view(found->second);
+        if (auto found=files_.find(path);found!=files_.end()) {
+            if (auto* local=std::get_if<std::string>(&found->second)) return std::string_view(*local);
+            return std::string_view(*std::get<std::shared_ptr<std::string const>>(found->second));
+        }
         auto target = resolve_rule_path(config_path_, path);
         if (!target) return std::unexpected(std::move(target.error()));
         auto data=rulefile::read_regular_file(target->string(), rules::max_input_bytes);
         if (!data) return std::unexpected(std::move(data.error()));
-        return std::string_view(files_.emplace(path,std::move(*data)).first->second);
+        return std::string_view(std::get<std::string>(files_.emplace(path,std::move(*data)).first->second));
     }
 
     auto RuleFileInput::open_mapped(std::string const& path, std::size_t max_bytes)
@@ -372,14 +375,13 @@ namespace cli {
             std::max<std::uint64_t>(rules::max_input_bytes, nxmm_max_bytes), std::numeric_limits<std::uint32_t>::max()));
         std::vector<std::filesystem::path> active_nxmm;
         std::size_t total_inline=0, total_mapped=0;
-        std::vector<std::string> keys;
+        std::map<std::string,std::size_t,std::less<>> keys;
         auto read=[&](config::BlockRules const& file, bool allow_mmap) -> std::expected<std::size_t,std::string> {
             if (file.inline_rules) {
                 if (file.inline_kdl.empty()) return std::unexpected("inline rule-set encoding unavailable");
                 result.data.emplace_back(file.inline_kdl);
                 result.data_mmaps.emplace_back();
-                keys.emplace_back();
-                return keys.size()-1;
+                return result.data.size()-1;
             }
             if (!file.url.empty() && !file.sha256.empty()) {
                 if (auto seeded=input.read(file.url)) {
@@ -392,8 +394,7 @@ namespace cli {
             auto key=!file.url.empty() ? file.url : file.path;
             if ((file.format==config::RuleFormat::srs || file.format==config::RuleFormat::nxmm) && file.ip_cidr_match_source)
                 key.append("#src");
-            auto previous=std::ranges::find(keys,key);
-            if(previous!=keys.end())return static_cast<std::size_t>(previous-keys.begin());
+            if (auto previous=keys.find(key);previous!=keys.end()) return previous->second;
             std::string content;
             std::shared_ptr<rules::MmapMatcher const> mapped;
             if (!file.url.empty()) {
@@ -431,10 +432,10 @@ namespace cli {
                 total_inline += content.size();
                 if (total_inline > rules::max_input_bytes) return std::unexpected("routing rules exceed 256 MiB total");
             }
-            keys.push_back(std::move(key));
+            keys.emplace(std::move(key),result.data.size());
             result.data.emplace_back(std::move(content));
             result.data_mmaps.emplace_back(std::move(mapped));
-            return keys.size()-1;
+            return result.data.size()-1;
         };
 
         if(config.ordered_tcp) {

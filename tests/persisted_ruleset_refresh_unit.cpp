@@ -294,6 +294,14 @@ namespace {
 
         // 1-2. Cold start fetches once; cold restart within interval makes 0 upstream HTTP requests!
         check(cold_start(m1, k1, in1) && srv.rs_a_hits.load() == 1, "RS initial cold start fetched once");
+        cli::RuleFileInput staged_input(cfg_path);
+        auto original = in1.read(url_a);
+        auto staged = m1.prepare_reload(*c1, k1, staged_input);
+        auto cached = staged_input.read(url_a);
+        check(staged && original && cached && original->data() == cached->data(), "RS unchanged reload shares immutable body");
+        if (staged) m1.commit_reload(std::move(*staged));
+        in1.seed(url_a, "replacement");
+        check(cached && *cached == kRsBodyA, "RS replacing one input preserves other readers");
         auto r1 = remaining_ms(m1.next_refresh_for(url_a));
         check(r1 > 0 && r1 <= 3'600'000, "RS initial next_refresh within (0, interval]");
         check(cold_start(m2, k1, in2) && srv.rs_a_hits.load() == 1, "RS fresh cold restart made 0 upstream HTTP requests");

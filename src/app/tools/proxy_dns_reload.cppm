@@ -28,7 +28,7 @@ export namespace cli::run_detail {
     inline auto load_dns_rules(config::DnsRouting& routing, RuleFileInput& input) -> std::expected<void, std::string> {
         if (routing.rule_files.empty()) return {};
         routing.cache_rule_fingerprints.clear();
-        std::vector<std::string> keys;
+        std::set<std::string_view> keys;
         std::size_t total = 0, nodes = 0;
         for (auto const& reference : routing.rule_files) {
             std::optional<::rules::RuleSet> parsed;
@@ -46,10 +46,9 @@ export namespace cli::run_detail {
                     if (auto ok = cli::verify_remote_ruleset_sha256(reference.file, *data); !ok)
                         return std::unexpected("DNS rule-set: " + ok.error());
                 }
-                if (std::ranges::find(keys, key) == keys.end()) {
+                if (keys.insert(key).second) {
                     total += data->size();
                     if (total > ::rules::max_input_bytes) return std::unexpected("DNS rule sets exceed 256 MiB total");
-                    keys.push_back(key);
                 }
                 if (!routing.unified_cache_root.empty() || routing.fakeip) {
                     auto hash = ::state::fingerprint(std::as_bytes(std::span(*data)));
@@ -97,7 +96,8 @@ export namespace cli::run_detail {
     class RemoteRulesetManager {
         struct Entry {
             config::BlockRules spec;
-            std::string body, etag, client_sig;
+            std::shared_ptr<std::string const> body;
+            std::string etag, client_sig;
             std::uint64_t fetched_at = 0;
             std::chrono::steady_clock::time_point fetched_steady{};
             std::chrono::steady_clock::time_point next_refresh{};
@@ -124,11 +124,13 @@ export namespace cli::run_detail {
 
         static auto collect(config::Config const& config) -> std::expected<std::vector<config::BlockRules>, std::string> {
             std::vector<config::BlockRules> out;
+            // Views point into config, not the growing output vector.
+            std::map<std::string_view, std::string_view> hashes;
             auto add = [&](config::BlockRules const& spec) -> std::expected<void, std::string> {
                 if (spec.url.empty()) return {};
-                auto it = std::ranges::find_if(out, [&](auto const& e) { return e.url == spec.url; });
-                if (it != out.end()) {
-                    if (!sha256_equal_ci(it->sha256, spec.sha256))
+                auto [it, inserted] = hashes.emplace(spec.url, spec.sha256);
+                if (!inserted) {
+                    if (!sha256_equal_ci(it->second, spec.sha256))
                         return std::unexpected("conflicting sha256 declarations for remote rule-set URL: " + spec.url);
                     return {};
                 }
@@ -187,9 +189,10 @@ export namespace cli::run_detail {
             for (auto const& spec : specs) {
                 auto csig = cli::http_client_signature(config, spec.http_client);
                 if (auto fresh = cli::probe_fresh_managed_ruleset_cache(config, source, spec, now_unix)) {
-                    input.seed(spec.url, fresh->body);
+                    auto body = std::make_shared<std::string const>(std::move(fresh->body));
+                    input.seed_shared(spec.url, body);
                     auto elapsed_ms = static_cast<std::uint64_t>(spec.update_interval_ms) - fresh->remaining_ms;
-                    loaded.push_back({spec, std::move(fresh->body), std::move(fresh->etag), std::move(csig),
+                    loaded.push_back({spec, std::move(body), std::move(fresh->etag), std::move(csig),
                         fresh->fetched_at, now - std::chrono::milliseconds(elapsed_ms),
                         now + std::chrono::milliseconds(fresh->remaining_ms)});
                     continue;
@@ -200,8 +203,9 @@ export namespace cli::run_detail {
                     return std::unexpected(std::move(ok.error()));
                 auto done_steady = std::chrono::steady_clock::now();
                 auto fetched_at = fetched->fetched_at ? fetched->fetched_at : cli::current_unix_seconds();
-                input.seed(spec.url, fetched->body);
-                loaded.push_back({spec, std::move(fetched->body), std::move(fetched->etag), std::move(csig),
+                auto body = std::make_shared<std::string const>(std::move(fetched->body));
+                input.seed_shared(spec.url, body);
+                loaded.push_back({spec, std::move(body), std::move(fetched->etag), std::move(csig),
                     fetched_at, done_steady, done_steady + std::chrono::milliseconds(spec.update_interval_ms)});
             }
             std::lock_guard lock(mutex_);
@@ -212,7 +216,7 @@ export namespace cli::run_detail {
 
         auto seed_cached(RuleFileInput& input) -> void {
             std::lock_guard lock(mutex_);
-            for (auto const& entry : entries_) input.seed(entry.spec.url, entry.body);
+            for (auto const& entry : entries_) input.seed_shared(entry.spec.url, entry.body);
         }
 
         auto prepare_reload(config::Config const& config, std::string_view source, RuleFileInput& input)
@@ -220,21 +224,24 @@ export namespace cli::run_detail {
             auto specs_exp = collect(config);
             if (!specs_exp) return std::unexpected(std::move(specs_exp.error()));
             auto const& specs = *specs_exp;
+            StagedReload staged{};
+            if (specs.empty()) return staged;
             std::vector<Entry> existing;
             {
                 std::lock_guard lock(mutex_);
                 existing = entries_;
             }
-            StagedReload staged{};
+            std::map<std::string_view, Entry const*> by_url;
+            for (auto const& entry : existing) by_url.emplace(entry.spec.url, &entry);
             staged.entries_.reserve(specs.size());
             auto now = std::chrono::steady_clock::now();
             auto now_unix = cli::current_unix_seconds();
             for (auto const& spec : specs) {
                 auto csig = cli::http_client_signature(config, spec.http_client);
-                auto it = std::ranges::find_if(existing, [&](auto const& e) {
-                    return same_identity(e, spec, csig) && !e.body.empty();
-                });
-                if (it != existing.end() && cli::verify_remote_ruleset_sha256(spec, it->body).has_value()) {
+                auto found = by_url.find(spec.url);
+                auto const* it = found == by_url.end() ? nullptr : found->second;
+                if (it && same_identity(*it, spec, csig) && it->body && !it->body->empty() &&
+                    cli::verify_remote_ruleset_sha256(spec, *it->body).has_value()) {
                     auto rem_unix = cli::compute_remaining_refresh_ms(it->fetched_at, now_unix, spec.update_interval_ms);
                     auto steady_elapsed_ms = (it->fetched_steady != std::chrono::steady_clock::time_point{})
                         ? std::chrono::duration_cast<std::chrono::milliseconds>(now - it->fetched_steady).count() : 0;
@@ -246,7 +253,7 @@ export namespace cli::run_detail {
                                 static_cast<std::uint64_t>(spec.update_interval_ms) - static_cast<std::uint64_t>(steady_elapsed_ms));
                             next_refresh = now + std::chrono::milliseconds(rem_ms);
                         }
-                        input.seed(spec.url, it->body);
+                        input.seed_shared(spec.url, it->body);
                         staged.entries_.push_back({spec, it->body, it->etag, std::move(csig),
                             it->fetched_at, it->fetched_steady, next_refresh});
                         continue;
@@ -258,8 +265,9 @@ export namespace cli::run_detail {
                     return std::unexpected(std::move(ok.error()));
                 auto done_steady = std::chrono::steady_clock::now();
                 auto fetched_at = fetched->fetched_at ? fetched->fetched_at : cli::current_unix_seconds();
-                input.seed(spec.url, fetched->body);
-                staged.entries_.push_back({spec, std::move(fetched->body), std::move(fetched->etag), std::move(csig),
+                auto body = std::make_shared<std::string const>(std::move(fetched->body));
+                input.seed_shared(spec.url, body);
+                staged.entries_.push_back({spec, std::move(body), std::move(fetched->etag), std::move(csig),
                     fetched_at, done_steady, done_steady + std::chrono::milliseconds(spec.update_interval_ms)});
             }
             return staged;
@@ -269,9 +277,10 @@ export namespace cli::run_detail {
             bool now_empty = staged.entries_.empty();
             {
                 std::lock_guard lock(mutex_);
-                entries_ = std::move(staged.entries_);
+                entries_.swap(staged.entries_);
                 ++generation_;
             }
+            staged.entries_.clear(); // Release old bodies outside the manager lock.
             if (now_empty) stop();
             else loop_.notify();
         }
@@ -297,18 +306,18 @@ export namespace cli::run_detail {
                     }
                 }
                 if (changed) {
+                    std::map<std::string_view, Entry const*> by_url;
+                    for (auto const& entry : entries_) by_url.emplace(entry.spec.url, &entry);
                     std::vector<Entry> next;
                     next.reserve(specs.size());
                     for (auto const& spec : specs) {
                         auto csig = cli::http_client_signature(config, spec.http_client);
-                        auto it = std::ranges::find_if(entries_, [&](auto const& e) {
-                            return same_identity(e, spec, csig);
-                        });
-                        if (it != entries_.end())
-                            next.push_back({spec, std::move(it->body), std::move(it->etag), std::move(csig),
-                                it->fetched_at, it->fetched_steady, it->next_refresh});
-                        else
-                            next.push_back({spec, {}, {}, std::move(csig), 0, {}, now});
+                        auto found = by_url.find(spec.url);
+                        if (found != by_url.end() && same_identity(*found->second, spec, csig)) {
+                            auto const& prior = *found->second;
+                            next.push_back({spec, prior.body, prior.etag, std::move(csig),
+                                prior.fetched_at, prior.fetched_steady, prior.next_refresh});
+                        } else next.push_back({spec, {}, {}, std::move(csig), 0, {}, now});
                     }
                     entries_ = std::move(next);
                     ++generation_;
@@ -362,13 +371,13 @@ export namespace cli::run_detail {
                     entries_[idx].fetched_at = res->fetched_at ? res->fetched_at : cli::current_unix_seconds();
                     entries_[idx].fetched_steady = done_steady;
                     if (!res->etag.empty()) entries_[idx].etag = res->etag;
-                    if (!res->unchanged && !res->body.empty() && res->body != entries_[idx].body) {
+                    if (!res->unchanged && !res->body.empty() && (!entries_[idx].body || res->body != *entries_[idx].body)) {
                         if (auto ok = cli::verify_remote_ruleset_sha256(spec, res->body); !ok) {
                             logs.emit(logging::Level::warn, logging::Domain::route, 103, {},
                                 "remote rule-set refresh failed: {}", logs.private_text(ok.error()));
                             continue;
                         }
-                        entries_[idx].body = std::move(res->body);
+                        entries_[idx].body = std::make_shared<std::string const>(std::move(res->body));
                         any_changed = true;
                     }
                 }
