@@ -36,15 +36,18 @@ def find_nexus_bin(cli_arg: str | None) -> pathlib.Path:
     return binaries[0]
 
 
+def file_sha256(path: pathlib.Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 def metadata(nexus: pathlib.Path) -> dict:
     info = json.loads(subprocess.check_output([nexus, "--version", "--json"], timeout=10))
     requested = os.environ.get("NEXUS_IO_BACKEND", "auto")
     if requested not in ("auto", info["backend"]):
         raise RuntimeError(f"requested {requested}, binary selected {info['backend']}")
-    with nexus.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
     return {**{k: info[k] for k in ("version", "backend", "os", "arch", "compiler")},
-            "sha256": digest, "kernel": platform.release()}
+            "sha256": file_sha256(nexus), "kernel": platform.release()}
 
 
 def resources(pid: int) -> tuple[float, int]:

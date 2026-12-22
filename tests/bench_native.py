@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import hashlib
 import json
 import os
 from pathlib import Path
 import socket
 import tempfile
 
-from bench_protocols import baseline, drained, find_nexus_bin, metadata, transfer
+from bench_protocols import baseline, drained, file_sha256, find_nexus_bin, metadata, transfer
 from quic_loopback import free_port, generate_self_signed, quic_pair, run_core, wait_tcp
 
 ROUTES = ("loopback", "socks5-direct", "hysteria2", "tuic")
@@ -73,7 +72,8 @@ async def measure(args, name, port, **pids):
 
 async def run(args, root):
     nexus = find_nexus_bin(args.nexus)
-    binary = await asyncio.to_thread(metadata, nexus)
+    binary, load_digest = await asyncio.gather(asyncio.to_thread(metadata, nexus),
+                                               asyncio.to_thread(file_sha256, args.load))
     results = []
     if "loopback" in args.routes:
         results.append(await measure(args, "loopback", 0))
@@ -93,7 +93,7 @@ async def run(args, root):
         for proto in quic:
             async with quic_pair(nexus, root, cert, key, proto) as (client, server, port, _, _):
                 results.append(await measure(args, proto, port, client=client, server=server))
-    return dict(method="native-v1", binary=binary, load_sha256=hashlib.sha256(args.load.read_bytes()).hexdigest(),
+    return dict(method="native-v1", binary=binary, load_sha256=load_digest,
                 core_cpus=sorted(os.sched_getaffinity(0)),
                 load_cpus=args.load_cpus or "inherit", benchmarks=results)
 

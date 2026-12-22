@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Generate and verify both Linux reports before packaging a release."""
 import argparse
-import hashlib
 import json
 import math
 import os
@@ -10,7 +9,7 @@ import statistics
 import subprocess
 import sys
 
-from bench_protocols import DIRECT, METHOD, QUICK, QUIC
+from bench_protocols import DIRECT, METHOD, QUICK, QUIC, file_sha256
 
 BACKENDS = ("epoll", "io_uring")
 
@@ -72,8 +71,7 @@ def main():
     if not args.commit:
         parser.error("supply the build commit with --commit or GITHUB_SHA")
     args.out.mkdir(parents=True, exist_ok=True)
-    with args.nexus.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    digest = file_sha256(args.nexus)
     for backend in BACKENDS:
         result = subprocess.check_output(
             [sys.executable, Path(__file__).with_name("bench_protocols.py"), "--quick",
