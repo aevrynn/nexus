@@ -4,7 +4,14 @@ All notable changes to Nexus are documented in this file.
 
 ## [0.1.0] - Unreleased (Release Candidate)
 
-### Current cleanup batch
+### December 22 candidate update
+- Hysteria 2 and TUIC keep partially sent stream data in place across buffer growth. TUIC can replay rejected 0-RTT streams without copying the outstanding payload. DoQ also uses ngtcp2 retransmission merging.
+- HTTP/2 peers advertise their header budget. Diagnostics and OpenMetrics expose QUIC connections terminated for excessive load.
+- Traffic accounting follows the selected outbound. Network changes cancel outdated probes across the core and clients. Desktop focuses on the active outbound and live traffic.
+- Updated mcpp to 2026.12.22.1, ngtcp2 to 1.27.0, nghttp2 to 1.72.0, nghttp3 to 1.20.0, TypeScript to 7.1.2 and Vite to 8.4.4.
+- Linux releases include verified epoll and io_uring loopback reports for three direct routes, Hysteria 2 and TUIC v5.
+
+### Earlier changes
 - Updated the native and web dashboards to put connection status and outbound selection first. Connection controls respect the core's close permissions.
 - Android keeps drafts open when a save fails and confirms raw configuration deletion. The web dashboard keeps new logs during refresh and cancels superseded searches.
 - Added HTTP/2 and HTTP/3 connection rotation with monotonic, lease-safe draining. Added NaiveProxy receive-window validation and per-peer WireGuard MTU validation.

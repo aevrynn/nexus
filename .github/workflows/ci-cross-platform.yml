@@ -385,6 +385,7 @@ jobs:
           NEXUS_IO_BACKEND=epoll python3 tests/quic_active_migration.py dist-musl/nexus
           if dist-musl/nexus --version --json | grep -q '"backend":"io_uring"'; then
             python3 tests/quic_active_migration.py dist-musl/nexus
+            python3 tests/release_benchmarks.py dist-musl/nexus target/benchmark-smoke
           fi
           (cd dist-musl && sha256sum nexus nexus-client > SHA256SUMS)
           ls -lh dist-musl/nexus dist-musl/nexus-client

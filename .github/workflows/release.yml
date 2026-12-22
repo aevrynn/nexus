@@ -438,26 +438,15 @@ jobs:
       - name: Run the release binary benchmark on both I/O backends
         run: |
           chmod +x dist-linux-bins/nexus
-          for backend in epoll io_uring; do
-            NEXUS_IO_BACKEND="$backend" python3 tests/bench_protocols.py \
-              --nexus dist-linux-bins/nexus --quick \
-              --json-out "benchmark-${backend}.json"
-          done
-          python3 - <<'PY'
-          import json
-          from pathlib import Path
-          for path in sorted(Path('.').glob('benchmark_*.json')):
-              report = json.loads(path.read_text())
-              assert report['binary']['backend'] in {'epoll', 'io_uring'}
-              assert report['fd_delta'] <= 8
-              assert len(report['benchmarks']) == 3
-              print(path, report['binary'], report['rss_end_mib'], report['fd_delta'])
-          PY
+          python3 tests/release_benchmarks.py dist-linux-bins/nexus reports
       - name: Upload benchmark reports
         uses: actions/upload-artifact@v7
         with:
           name: release-assets-benchmark
-          path: benchmark_*.json
+          if-no-files-found: error
+          path: |
+            reports/benchmark-epoll.json
+            reports/benchmark-io_uring.json
 
   publish-release:
     name: Generate SHA256SUMS & Publish Release
@@ -485,6 +474,8 @@ jobs:
         run: |
           mkdir -p release-final
           find release-assets -type f -exec mv -t release-final {} +
+          test -s release-final/benchmark-epoll.json
+          test -s release-final/benchmark-io_uring.json
           (cd release-final && LC_ALL=C sha256sum * | sort -k2 > SHA256SUMS)
           ls -lh release-final
           cat release-final/SHA256SUMS
@@ -505,7 +496,11 @@ jobs:
           if [ "${IS_DRAFT}" = "true" ]; then
             DRAFT_ARGS=(--draft)
           fi
-          if gh release view "$TAG" >/dev/null 2>&1; then
+          if EXISTING_DRAFT="$(gh release view "$TAG" --json isDraft --jq '.isDraft' 2>/dev/null)"; then
+            if [[ "$IS_DRAFT" == true && "$EXISTING_DRAFT" != true ]]; then
+              echo "Refusing to overwrite published assets from a draft build" >&2
+              exit 1
+            fi
             gh release upload "$TAG" release-final/* --clobber
           else
             TARGET_ARGS=()

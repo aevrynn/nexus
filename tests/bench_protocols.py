@@ -1,257 +1,194 @@
 #!/usr/bin/env python3
-"""Batch 158 full-protocol loopback throughput & RSS stability benchmark harness."""
+"""Measure verified Linux loopback transfers through direct, Hysteria 2 and TUIC routes."""
 from __future__ import annotations
 
 import argparse
+import asyncio
+import hashlib
 import json
+import math
 import os
 import pathlib
 import platform
+import random
 import socket
 import statistics
 import subprocess
-import sys
 import tempfile
-import threading
 import time
 
+from quic_loopback import echo, free_port, generate_self_signed, quic_pair, run_core, socks5_connect, wait_tcp
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-
-
-def free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+DIRECT = ("socks5-direct", "http-connect-direct", "mixed-socks5-direct")
+QUIC = ("hysteria2", "tuic")
 
 
 def find_nexus_bin(cli_arg: str | None) -> pathlib.Path:
-    for p in [cli_arg, os.environ.get("NEXUS_BIN")]:
-        if p and pathlib.Path(p).is_file():
-            return pathlib.Path(p)
-    for cand in sorted((ROOT / "target").glob("*/*/bin/nexus")):
-        if cand.is_file():
-            return cand
-    raise FileNotFoundError("nexus binary not found; pass --nexus <path>")
+    requested = cli_arg or os.environ.get("NEXUS_BIN")
+    if requested:
+        return pathlib.Path(requested).resolve(strict=True)
+    binaries = sorted((ROOT / "target").glob("*/*/bin/nexus"))
+    if len(binaries) != 1:
+        raise ValueError("pass --nexus to select exactly one binary")
+    return binaries[0]
 
 
-def read_binary_metadata(nexus: pathlib.Path) -> dict[str, str]:
-    """Capture the binary identity alongside measurements for reproducible reports."""
-    try:
-        raw = subprocess.check_output(
-            [str(nexus), "--version", "--json"], text=True, stderr=subprocess.STDOUT,
-        )
-        value = json.loads(raw)
-    except (OSError, subprocess.CalledProcessError, json.JSONDecodeError):
-        value = {}
-    return {
-        "version": str(value.get("version", "unknown")),
-        "backend": os.environ.get("NEXUS_IO_BACKEND", "default"),
-        "os": platform.system().lower(),
-        "arch": platform.machine(),
-    }
+def metadata(nexus: pathlib.Path) -> dict:
+    info = json.loads(subprocess.check_output([nexus, "--version", "--json"], timeout=10))
+    requested = os.environ.get("NEXUS_IO_BACKEND", "auto")
+    if requested not in ("auto", info["backend"]):
+        raise RuntimeError(f"requested {requested}, binary selected {info['backend']}")
+    with nexus.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    return {**{k: info[k] for k in ("version", "backend", "os", "arch", "compiler")},
+            "sha256": digest, "kernel": platform.release()}
 
 
-def read_rss_mib_and_fds(pid: int) -> tuple[float, int]:
-    status = pathlib.Path(f"/proc/{pid}/status").read_text(encoding="utf-8")
-    rss_kib = 0.0
-    for line in status.splitlines():
-        if line.startswith("VmRSS:"):
-            rss_kib = float(line.split()[1])
+def resources(pid: int) -> tuple[float, int]:
+    proc = pathlib.Path("/proc") / str(pid)
+    status = (proc / "status").read_text().splitlines()
+    rss = next(line for line in status if line.startswith("VmRSS:"))
+    return int(rss.split()[1]) / 1024, len(list((proc / "fd").iterdir()))
+
+
+async def baseline(pid: int) -> tuple[float, int]:
+    # Readiness sockets may briefly remain open on the core after the client closes.
+    last = resources(pid)
+    for _ in range(20):
+        await asyncio.sleep(0.025)
+        current = resources(pid)
+        if current[1] == last[1]:
+            return current
+        last = current
+    raise RuntimeError("file descriptor count did not stabilize")
+
+
+async def drained(pid: int, start: tuple[float, int]) -> dict:
+    # Splice pipes are pooled until idle. Stop sampling as soon as the baseline returns.
+    deadline = time.monotonic() + 3
+    while True:
+        rss, fds = resources(pid)
+        if fds <= start[1] or time.monotonic() >= deadline:
             break
-    fd_count = len(list(pathlib.Path(f"/proc/{pid}/fd").iterdir()))
-    return rss_kib / 1024.0, fd_count
+        await asyncio.sleep(0.025)
+    delta = fds - start[1]
+    if delta > 8 or rss > 96:
+        raise RuntimeError(f"resource budget exceeded: {delta=}, {rss=:.2f} MiB")
+    return {"rss_start_mib": round(start[0], 2), "rss_end_mib": round(rss, 2),
+            "fds_start": start[1], "fds_end": fds, "fd_delta": delta}
 
 
-class EchoServer:
-    def __init__(self) -> None:
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.sock.bind(("127.0.0.1", 0))
-        self.sock.listen(64)
-        self.sock.settimeout(0.2)
-        self.port = self.sock.getsockname()[1]
-        self.stop_ev = threading.Event()
-        threading.Thread(target=self._run, daemon=True).start()
-
-    def _serve(self, c: socket.socket) -> None:
-        with c:
-            while data := c.recv(65536):
-                c.sendall(data)
-
-    def _run(self) -> None:
-        while not self.stop_ev.is_set():
-            try:
-                conn, _ = self.sock.accept()
-                threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
-            except TimeoutError:
-                continue
-            except OSError:
-                break
-
-    def close(self) -> None:
-        self.stop_ev.set()
-        self.sock.close()
-
-
-def _echo_full_duplex(s: socket.socket, payload: bytes) -> None:
-    send_err: list[BaseException] = []
-
-    def _sender() -> None:
-        try:
-            s.sendall(payload)
-        except BaseException as exc:
-            send_err.append(exc)
-
-    th = threading.Thread(target=_sender, daemon=True)
-    th.start()
-    got = 0
-    view = memoryview(payload)
-    while got < len(payload):
-        chunk = s.recv(65536)
-        assert chunk, "unexpected EOF"
-        assert chunk == view[got : got + len(chunk)].tobytes(), "payload corruption"
-        got += len(chunk)
-    th.join(timeout=10.0)
-    assert not th.is_alive(), "sender thread stalled"
-    if send_err:
-        raise send_err[0]
-
-
-def socks5_transfer(proxy_port: int, dst_port: int, payload: bytes) -> float:
-    t0 = time.perf_counter()
-    with socket.create_connection(("127.0.0.1", proxy_port), timeout=10.0) as s:
-        s.sendall(b"\x05\x01\x00")
-        assert s.recv(2) == b"\x05\x00"
-        req = b"\x05\x01\x00\x01" + socket.inet_aton("127.0.0.1") + dst_port.to_bytes(2, "big")
-        s.sendall(req)
-        rep = s.recv(10)
-        assert len(rep) >= 4 and rep[1] == 0
-        lat_ms = (time.perf_counter() - t0) * 1000.0
-        _echo_full_duplex(s, payload)
-    return lat_ms
-
-
-def http_connect_transfer(proxy_port: int, dst_port: int, payload: bytes) -> float:
-    t0 = time.perf_counter()
-    with socket.create_connection(("127.0.0.1", proxy_port), timeout=10.0) as s:
-        s.sendall(f"CONNECT 127.0.0.1:{dst_port} HTTP/1.1\r\nHost: 127.0.0.1:{dst_port}\r\n\r\n".encode())
-        buf = b""
-        while b"\r\n\r\n" not in buf:
-            c = s.recv(1024)
-            assert c
-            buf += c
-        assert b"200" in buf.split(b"\r\n", 1)[0]
-        lat_ms = (time.perf_counter() - t0) * 1000.0
-        _echo_full_duplex(s, payload)
-    return lat_ms
-
-
-def wait_port(port: int, proc: subprocess.Popen[str]) -> None:
-    deadline = time.monotonic() + 8.0
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            o, e = proc.communicate()
-            raise RuntimeError(f"nexus exited early rc={proc.returncode}\n{o}\n{e}")
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                return
-        except OSError:
-            time.sleep(0.05)
-    raise RuntimeError(f"timeout waiting for 127.0.0.1:{port}")
-
-
-def run_benchmark(nexus: pathlib.Path, payload_mib: int, iterations: int) -> dict[str, object]:
-    echo = EchoServer()
-    s5_port, http_port, mix_port = free_port(), free_port(), free_port()
-    payload = os.urandom(payload_mib * 1024 * 1024)
-    results: list[dict[str, object]] = []
+async def transfer(port: int, dst: int, payload: bytes, http: bool) -> float:
+    begin = time.perf_counter()
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
     try:
-        with tempfile.TemporaryDirectory(prefix="nexus-bench-") as td:
-            cfg = pathlib.Path(td) / "bench.kdl"
-            cfg.write_text(
-                f'schema-version 1\nrole "client"\n'
-                f'inbounds {{\n'
-                f'  inbound "s5" type="socks5" {{ listen host="127.0.0.1" port={s5_port}; authentication "none"; }}\n'
-                f'  inbound "hc" type="http" {{ listen host="127.0.0.1" port={http_port}; authentication "none"; }}\n'
-                f'  inbound "mx" type="mixed" {{ listen host="127.0.0.1" port={mix_port}; authentication "none"; }}\n'
-                f'}}\n'
-                f'outbounds {{\n'
-                f'  outbound "direct" type="direct"\n'
-                f'}}\n'
-                f'routing {{ final "direct"; }}\n',
-                encoding="utf-8",
-            )
-            proc = subprocess.Popen(
-                [str(nexus), "run", "--config", str(cfg)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            try:
-                wait_port(mix_port, proc)
-                rss_start, fds_start = read_rss_mib_and_fds(proc.pid)
-                cases = [
-                    ("socks5-direct", lambda: socks5_transfer(s5_port, echo.port, payload)),
-                    ("http-connect-direct", lambda: http_connect_transfer(http_port, echo.port, payload)),
-                    ("mixed-socks5-direct", lambda: socks5_transfer(mix_port, echo.port, payload)),
-                ]
-                for name, fn in cases:
-                    lats = []
-                    t_begin = time.perf_counter()
-                    for _ in range(iterations):
-                        lats.append(fn())
-                    elapsed = time.perf_counter() - t_begin
-                    mbps = (len(payload) * iterations * 2 * 8) / elapsed / 1_000_000.0
-                    lats_sorted = sorted(lats)
-                    p95 = lats_sorted[min(len(lats_sorted) - 1, int(len(lats_sorted) * 0.95))]
-                    results.append({
-                        "protocol": name,
-                        "payload_mib": payload_mib,
-                        "iterations": iterations,
-                        "throughput_mbps": round(mbps, 2),
-                        "p50_connect_ms": round(statistics.median(lats_sorted), 3),
-                        "p95_connect_ms": round(p95, 3),
-                    })
-                # Wait past SplicePipePool's 500 ms idle TTL so pooled pipes are reclaimed before FD leak check.
-                time.sleep(0.8)
-                rss_end, fds_end = read_rss_mib_and_fds(proc.pid)
-            finally:
-                proc.terminate()
-                proc.wait(timeout=5)
-    finally:
-        echo.close()
+        if http:
+            host = f"127.0.0.1:{dst}"
+            writer.write(f"CONNECT {host} HTTP/1.1\r\nHost: {host}\r\n\r\n".encode())
+            response = await reader.readuntil(b"\r\n\r\n")
+            if response.split(b"\r\n", 1)[0].split()[1] != b"200":
+                raise RuntimeError(f"CONNECT failed: {response[:120]!r}")
+        else:
+            await socks5_connect(reader, writer, dst)
+        latency = (time.perf_counter() - begin) * 1000
+        data = memoryview(payload)
 
-    fd_delta = fds_end - fds_start
-    assert rss_end <= 96.0, f"RSS budget exceeded: {rss_end:.2f} MiB > 96 MiB"
-    assert fd_delta <= 8, f"FD leak detected: delta={fd_delta}"
+        async def send():
+            for pos in range(0, len(data), 65536):
+                writer.write(data[pos:pos + 65536])
+                await writer.drain()
+
+        async with asyncio.TaskGroup() as group:
+            group.create_task(send())
+            pos = 0
+            while pos < len(data):
+                chunk = await reader.read(min(65536, len(data) - pos))
+                if not chunk or chunk != data[pos:pos + len(chunk)]:
+                    raise RuntimeError(f"incorrect echo or early EOF at byte {pos}")
+                pos += len(chunk)
+        return latency
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
+
+async def measure(name: str, port: int, dst: int, payload: bytes, iterations: int) -> dict:
+    samples = []
+    begin = time.perf_counter()
+    for _ in range(iterations):
+        async with asyncio.timeout(30):
+            samples.append(await transfer(port, dst, payload, name == "http-connect-direct"))
+    elapsed = time.perf_counter() - begin
     return {
-        "binary": read_binary_metadata(nexus),
-        "rss_start_mib": round(rss_start, 2),
-        "rss_end_mib": round(rss_end, 2),
-        "fds_start": fds_start,
-        "fds_end": fds_end,
-        "fd_delta": fd_delta,
-        "benchmarks": results,
+        "protocol": name, "payload_mib": len(payload) // (1024 * 1024), "iterations": iterations,
+        "throughput_mbps": round(len(payload) * iterations * 16 / elapsed / 1_000_000, 2),
+        "p50_connect_ms": round(statistics.median(samples), 3),
+        "p95_connect_ms": round(sorted(samples)[math.ceil(0.95 * iterations) - 1], 3),
     }
 
 
-def main() -> int:
+async def benchmark(nexus: pathlib.Path, root: pathlib.Path, dst: int, mib: int, iterations: int) -> dict:
+    payload = random.Random(0).randbytes(mib * 1024 * 1024)
+    ports = []
+    while len(ports) < len(DIRECT):
+        port = free_port(socket.SOCK_STREAM)
+        if port not in ports:
+            ports.append(port)
+    cfg = root / "bench.kdl"
+    entries = "".join(
+        f'  inbound "{kind}" type="{kind}" {{ listen host="127.0.0.1" port={port}; authentication "none"; }}\n'
+        for kind, port in zip(("socks5", "http", "mixed"), ports, strict=True))
+    cfg.write_text('schema-version 1\nrole "client"\ninbounds {\n' + entries +
+                   '}\noutbounds { outbound "direct" type="direct"; }\nrouting { final "direct"; }\n')
+    results = []
+    async with run_core(nexus, cfg) as pid:
+        await asyncio.wait_for(asyncio.gather(*(wait_tcp(port) for port in ports)), 8)
+        start = await baseline(pid)
+        for name, port in zip(DIRECT, ports, strict=True):
+            results.append(await measure(name, port, dst, payload, iterations))
+        usage = await drained(pid, start)
+
+    cert, key = await asyncio.to_thread(generate_self_signed, root)
+    for proto in QUIC:
+        async with quic_pair(nexus, root, cert, key, proto) as (client, server, port, _, _):
+            # Establish the QUIC session before measuring new streams on that connection.
+            async with asyncio.timeout(15):
+                await transfer(port, dst, payload[:65536], False)
+            before = await asyncio.gather(baseline(client), baseline(server))
+            result = await measure(proto, port, dst, payload, iterations)
+            result["client"], result["server"] = await asyncio.gather(
+                drained(client, before[0]), drained(server, before[1]))
+            results.append(result)
+    return {**usage, "benchmarks": results}
+
+
+async def run(args) -> dict:
+    nexus = find_nexus_bin(args.nexus)
+    binary = await asyncio.to_thread(metadata, nexus)
+    mib, iterations = (2, 2) if args.quick else (args.payload_mib, args.iterations)
+    with tempfile.TemporaryDirectory(prefix="nexus-bench-") as td:
+        async with await asyncio.start_server(echo, "127.0.0.1", 0) as server:
+            report = await benchmark(nexus, pathlib.Path(td), server.sockets[0].getsockname()[1], mib, iterations)
+    return {"binary": binary, "commit": args.commit, **report}
+
+
+def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--nexus", default=None)
-    ap.add_argument("--quick", action="store_true", help="run fast 2 MiB x 2 iterations per case")
+    ap.add_argument("--nexus")
+    ap.add_argument("--commit", default=os.environ.get("GITHUB_SHA"), help="commit used to build the supplied binary")
+    ap.add_argument("--quick", action="store_true", help="2 MiB x 2 iterations per case")
     ap.add_argument("--payload-mib", type=int, default=8)
     ap.add_argument("--iterations", type=int, default=3)
-    ap.add_argument("--json-out", default=None)
+    ap.add_argument("--json-out", type=pathlib.Path)
     args = ap.parse_args()
-    mib = 2 if args.quick else args.payload_mib
-    iters = 2 if args.quick else args.iterations
-    report = run_benchmark(find_nexus_bin(args.nexus), mib, iters)
-    text = json.dumps(report, indent=2)
+    if min(args.payload_mib, args.iterations) <= 0:
+        ap.error("payload and iterations must be positive")
+    text = json.dumps(asyncio.run(run(args)), indent=2, allow_nan=False)
     if args.json_out:
-        pathlib.Path(args.json_out).write_text(text + "\n", encoding="utf-8")
+        args.json_out.write_text(text + "\n", encoding="utf-8")
     print(text)
-    return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

@@ -2,11 +2,20 @@
 
 > **记录纪律**：本文档仅记录 **Nexus 独立内核自身** 在当前主线基线下的实机性能、延迟、线程/FD 与内存数据，用于纵向回归跟踪与架构验证，**不记录任何第三方内核的横向对比数据**（更早发布前中间版本快照均保留于 Git 历史）。基准方法与验收纪律见[验证体系与验收准则](../planning/validation.md#4-性能验证准则与压测方法)，并发与数据面设计见[并发与多线程架构](../architecture/concurrency.md)与[性能与资源设计](../architecture/performance.md)。
 
-## 发布基准自动化
+## Linux 发布基准
 
-每次发布构建完成后，`Nexus Release` 工作流会使用最终 Linux x86-64 内核分别运行 `epoll` 和 `io_uring` 基准。每个后端执行 2 MiB 负载、每种入口 2 次传输，覆盖 SOCKS5、HTTP CONNECT 和 mixed SOCKS5。报告随发布产物保存为 `benchmark-epoll.json` 和 `benchmark-io_uring.json`，字段包括二进制版本、后端、系统、架构、吞吐、连接延迟、RSS 和 FD 变化。
+发布工作流用最终的 Linux x86-64 PGO 内核运行 `tests/release_benchmarks.py`。每个后端测试 SOCKS5 直连、HTTP CONNECT 直连、mixed SOCKS5 直连、Hysteria 2 和 TUIC v5。QUIC 场景分别启动客户端与服务端，先传输 64 KiB 预热连接，再通过 SOCKS5 入口建立新流。每种场景传输两次，每次 2 MiB，逐字节核对回显。
 
-发布任务会拒绝结构不完整的报告，也会拒绝 FD 增长超过 8 个的结果。快速报告用于发布回归门禁，不能替代本节后续的长流、多并发和跨平台实机记录。
+- `benchmark-epoll.json` 和 `benchmark-io_uring.json` 随安装包发布，并列入 `SHA256SUMS`。报告记录构建提交、内核文件 SHA-256、版本、实际后端、编译器和运行环境。报告内的哈希对应解包后的可执行文件。
+- 吞吐按收发字节之和计算，计时包括建立连接和校验回显。延迟从打开 TCP 连接算到入口握手完成。两次采样的 P95 等于较慢的一次，仅供快速检查。
+- 顶层 RSS 和 FD 记录三个直连入口所在的进程。QUIC 行分别记录两端的进程。脚本异步观察 FD 回落，最多等待 3 秒。任一进程最终 RSS 超过 96 MiB 或 FD 增量超过 8 时检查失败。
+- 缺件、实测后端与要求不符、场景不完整、构建标识不一致或数据校验失败都会中断发布。吞吐不设跨机器的固定阈值。
+
+在 Linux x86-64 上使用 Python 3.11 以上版本和 OpenSSL 复现，`COMMIT` 指向二进制对应的提交。
+
+```bash
+python3 tests/release_benchmarks.py ./nexus ./reports --commit "$COMMIT"
+```
 
 ---
 
