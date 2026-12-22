@@ -23,15 +23,12 @@ namespace {
 }
 
 int main() {
-    // 1. System trust bundle fallback works with empty ca-file.
-    auto trust = tls::load_system_trust_bundle();
-    require(trust.has_value(), "system trust bundle");
-    auto tls_profile = tls::ClientProfile::load("example.com", "");
-    require(tls_profile.has_value(), "tls profile with system CA fallback");
+    require(tls::load_system_trust_bundle().has_value(), "system trust bundle");
+    require(tls::ClientProfile::load("example.com", "").has_value(), "tls profile with system CA fallback");
 
     std::random_device rd;
     auto const run_tag = std::format("{}_{:08x}_{:08x}", std::chrono::steady_clock::now().time_since_epoch().count(), rd(), rd());
-    // 2. Config parsing for hosts, dhcp, mdns, DoH/DoT without ca-file, and detoured plain DNS.
+    // Config parsing for hosts, dhcp, mdns, DoH/DoT without ca-file, and detoured plain DNS.
     auto hosts_path = std::filesystem::temp_directory_path() / ("nexus_dns_hosts_" + run_tag + ".txt");
     {
         std::ofstream out(hosts_path);
@@ -80,7 +77,7 @@ routing {{
     require(cfg->dns->servers[3].upstream && cfg->dns->servers[3].upstream->tls && cfg->dns->servers[3].upstream->tls->ca_file.empty(), "empty ca_file");
     require(cfg->dns->servers[4].upstream && cfg->dns->servers[4].upstream->detour == std::optional<std::string>("proxy"), "detour proxy");
 
-    // 3. Transport preparation + executing hosts queries (A, AAAA, NODATA, NXDOMAIN) + mDNS non-.local fast NXDOMAIN.
+    // Transport preparation + executing hosts queries (A, AAAA, NODATA, NXDOMAIN) + mDNS non-.local fast NXDOMAIN.
     auto transports = cli::prepare_dns_transports(*cfg);
     std::filesystem::remove(hosts_path);
     require(transports.has_value() && transports->size() == 5, transports ? "5 transports" : transports.error());
@@ -112,7 +109,7 @@ routing {{
     require(r4 && r4->rcode == 3, "missing hosts name returns NXDOMAIN");
     require(r5 && r5->rcode == 3, "non-.local mDNS query returns NXDOMAIN");
 
-    // 3. Batch 169: DoQ/DoT stop_quic_queries/stop_tls_queries complete pending queries < 500ms
+    // Stop both transports while queries are pending.
     {
         auto quic_q = dns::make_quic_query("example.com", "", {});
         auto tls_q = dns::make_tls_query("example.com", "", {});
@@ -123,16 +120,12 @@ routing {{
         dns::QueryMessage msg{99, 0x0100, {"stop.test", 1}, std::nullopt};
         auto unreach = corosio::endpoint(corosio::ipv4_address({127, 0, 0, 1}), 65432);
         std::stop_source ss;
-        auto run_q = [&]() -> capy::task<> {
-            (void)co_await (*quic_q)(stop_io, unreach, msg, 99, dl, dns::default_upstream_receive_budget(), ss.get_token());
-            q_done = true;
+        auto run_pending = [&](auto& query, bool& done) -> capy::task<> {
+            (void)co_await query(stop_io, unreach, msg, 99, dl, dns::default_upstream_receive_budget(), ss.get_token());
+            done = true;
         };
-        auto run_t = [&]() -> capy::task<> {
-            (void)co_await (*tls_q)(stop_io, unreach, msg, 99, dl, dns::default_upstream_receive_budget(), ss.get_token());
-            t_done = true;
-        };
-        capy::run_async(stop_io.get_executor())(run_q());
-        capy::run_async(stop_io.get_executor())(run_t());
+        capy::run_async(stop_io.get_executor())(run_pending(*quic_q, q_done));
+        capy::run_async(stop_io.get_executor())(run_pending(*tls_q, t_done));
         auto t0 = std::chrono::steady_clock::now();
         stop_io.run_for(std::chrono::milliseconds(25));
         dns::stop_quic_queries(stop_io);
@@ -144,7 +137,6 @@ routing {{
         require(q_done && t_done && elapsed < std::chrono::milliseconds(500), "DoQ & DoT abort cleanly under 500ms");
     }
 
-    // 4. Batch 169: stop_system_local_snapshots + lazy restart
     {
         auto s1 = dns::system_local_snapshots().acquire();
         require(static_cast<bool>(s1), "initial local snapshot");
@@ -154,7 +146,7 @@ routing {{
         dns::stop_system_local_snapshots();
     }
 
-    // 5. DoT dead reused connection 2s liveness timeout + 1-shot retry & DNS exchange failure classification.
+    // DoT dead reused connection 2s liveness timeout + 1-shot retry & DNS exchange failure classification.
     {
         require(!dns::should_warn_resolve_error(dns::detail::ResolveError::canceled) && !dns::should_warn_resolve_error(dns::detail::ResolveError::policy_rejected) &&
             !dns::should_warn_resolve_error(dns::detail::ResolveError::policy_dropped) && !dns::should_warn_resolve_error(dns::detail::ResolveError::no_data) &&
@@ -215,7 +207,7 @@ routing {{
             "DoT reused connection blackhole triggers 2s liveness timeout and 1-shot retry");
     }
 
-    // 6. DoT RFC 7828 EDNS0 TCP Keepalive negotiation, stripping, timeout=0 non-reuse, custom idle expiry, and ECS preservation.
+    // DoT RFC 7828 EDNS0 TCP Keepalive negotiation, stripping, timeout=0 non-reuse, custom idle expiry, and ECS preservation.
     {
         struct KeepaliveDotStream {
             std::shared_ptr<int> saw_keepalive_opt;
@@ -442,7 +434,7 @@ routing {{
         }
     }
 
-    // 7. DHCP DNS per-lease retention (>24h, expire never, independent TTLs, A->B->A non-rearm, dhclient expire).
+    // DHCP DNS per-lease retention (>24h, expire never, independent TTLs, A->B->A non-rearm, dhclient expire).
     {
         using Clock = std::chrono::steady_clock;
         auto parsed_flat = dns::parse_dhcp_lease_text("DNS=192.0.2.10\nLIFETIME_SEC=45\n"), no_ttl_flat = dns::parse_dhcp_lease_text("DNS=192.0.2.11\n");
@@ -500,5 +492,5 @@ routing {{
         require(st.active.size() == 2 && !st.active[1].unlimited, "partial_failure preserves still-valid retained lease C alongside B with 1h grace");
         dns::reconcile_dhcp_retention(st, {}, t0 + std::chrono::hours(50) + std::chrono::seconds(2), true); require(st.active.empty(), "authoritative empty clears retained leases");
     }
-    std::cout << "BATCH 166 EXTRA DNS TRANSPORTS UNIT TESTS PASSED\n"; return 0;
+    std::cout << "DNS hosts, DHCP, mDNS, DoT and DoQ tests passed\n";
 }
