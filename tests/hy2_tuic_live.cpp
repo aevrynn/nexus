@@ -399,11 +399,9 @@ namespace {
                     }
                     // Pre-auth uni stream limit is 8; 1 must remain reserved for Authenticate => at most 7 sent early.
                     if (sent_early == 0 || sent_early >= static_cast<int>(tuic::kTuicPreAuthMaxStreamsUni)) { u_rc = 307; co_return capy::results<>{}; }
-                    for (int i = 0; i < 40 && !cli.authenticated(); ++i) (void)co_await io::delay(std::chrono::milliseconds(15));
-                    if (!cli.authenticated() || !cli.early_accepted()) { u_rc = 308; co_return capy::results<>{}; }
-                    if (!cli.send_udp(5, tgt, as_u8("uos-post-auth"))) { u_rc = 309; co_return capy::results<>{}; }
-                    // F3-L2: explicitly match post-auth payload AND independently verify early UoS echoes (server caps pre-auth uni queue at 4).
-                    bool saw_post = false;
+                    // The local Authenticate write consumes the last pre-auth stream.
+                    // Wait for server echoes and the accompanying stream credit before sending again.
+                    bool sent_post = false, saw_post = false;
                     std::set<int> early_seen;
                     auto const expect_early = std::min<int>(sent_early, 4);
                     auto u_dl = Clock::now() + std::chrono::seconds(3);
@@ -411,12 +409,17 @@ namespace {
                         auto pkt = co_await cli.wait_udp(u_dl, 5);
                         if (!pkt) break;
                         std::string_view sv(reinterpret_cast<char const*>(pkt->payload.data()), pkt->payload.size());
-                        if (sv == "uos-post-auth") { saw_post = true; continue; }
+                        if (sent_post && sv == "uos-post-auth") { saw_post = true; continue; }
                         if (!sv.starts_with("uos0-")) { u_rc = 311; co_return capy::results<>{}; }
                         int idx = -1;
                         auto [ptr, ec] = std::from_chars(sv.data() + 5, sv.data() + sv.size(), idx);
                         if (ec != std::errc{} || ptr != sv.data() + sv.size() || idx < 0 || idx >= sent_early) { u_rc = 312; co_return capy::results<>{}; }
                         early_seen.insert(idx);
+                        if (!sent_post && static_cast<int>(early_seen.size()) >= expect_early) {
+                            if (!cli.authenticated() || !cli.early_accepted()) { u_rc = 308; co_return capy::results<>{}; }
+                            sent_post = cli.send_udp(5, tgt, as_u8("uos-post-auth"));
+                            if (!sent_post) { u_rc = 309; co_return capy::results<>{}; }
+                        }
                     }
                     if (!saw_post || static_cast<int>(early_seen.size()) < expect_early) { u_rc = 310; co_return capy::results<>{}; }
                     co_return capy::results<>{};
