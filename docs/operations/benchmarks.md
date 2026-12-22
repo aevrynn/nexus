@@ -2,6 +2,12 @@
 
 > **记录纪律**：本文档仅记录 **Nexus 独立内核自身** 在当前主线基线下的实机性能、延迟、线程/FD 与内存数据，用于纵向回归跟踪与架构验证，**不记录任何第三方内核的横向对比数据**（更早发布前中间版本快照均保留于 Git 历史）。基准方法与验收纪律见[验证体系与验收准则](../planning/validation.md#4-性能验证准则与压测方法)，并发与数据面设计见[并发与多线程架构](../architecture/concurrency.md)与[性能与资源设计](../architecture/performance.md)。
 
+## 发布基准自动化
+
+每次发布构建完成后，`Nexus Release` 工作流会使用最终 Linux x86-64 内核分别运行 `epoll` 和 `io_uring` 基准。每个后端执行 2 MiB 负载、每种入口 2 次传输，覆盖 SOCKS5、HTTP CONNECT 和 mixed SOCKS5。报告随发布产物保存为 `benchmark-epoll.json` 和 `benchmark-io_uring.json`，字段包括二进制版本、后端、系统、架构、吞吐、连接延迟、RSS 和 FD 变化。
+
+发布任务会拒绝结构不完整的报告，也会拒绝 FD 增长超过 8 个的结果。快速报告用于发布回归门禁，不能替代本节后续的长流、多并发和跨平台实机记录。
+
 ---
 
 ## 2026-12-15 — `mcpp 2026.12.13.2` / `capy 0.2.24` / `corosio 0.3.25` / `BoringSSL 0.1.11` / Wave 8–9 全上游对齐（`sing-box` + `Xray-core` + `mihomo`）后复测基线

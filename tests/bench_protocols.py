@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import pathlib
+import platform
 import socket
 import statistics
 import subprocess
@@ -31,6 +32,23 @@ def find_nexus_bin(cli_arg: str | None) -> pathlib.Path:
         if cand.is_file():
             return cand
     raise FileNotFoundError("nexus binary not found; pass --nexus <path>")
+
+
+def read_binary_metadata(nexus: pathlib.Path) -> dict[str, str]:
+    """Capture the binary identity alongside measurements for reproducible reports."""
+    try:
+        raw = subprocess.check_output(
+            [str(nexus), "--version", "--json"], text=True, stderr=subprocess.STDOUT,
+        )
+        value = json.loads(raw)
+    except (OSError, subprocess.CalledProcessError, json.JSONDecodeError):
+        value = {}
+    return {
+        "version": str(value.get("version", "unknown")),
+        "backend": os.environ.get("NEXUS_IO_BACKEND", "default"),
+        "os": platform.system().lower(),
+        "arch": platform.machine(),
+    }
 
 
 def read_rss_mib_and_fds(pid: int) -> tuple[float, int]:
@@ -207,6 +225,7 @@ def run_benchmark(nexus: pathlib.Path, payload_mib: int, iterations: int) -> dic
     assert rss_end <= 96.0, f"RSS budget exceeded: {rss_end:.2f} MiB > 96 MiB"
     assert fd_delta <= 8, f"FD leak detected: delta={fd_delta}"
     return {
+        "binary": read_binary_metadata(nexus),
         "rss_start_mib": round(rss_start, 2),
         "rss_end_mib": round(rss_end, 2),
         "fds_start": fds_start,

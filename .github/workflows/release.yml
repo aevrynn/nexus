@@ -424,6 +424,41 @@ jobs:
           name: release-assets-web
           path: release-web/nexus-web-dashboard.tar.gz
 
+  linux-benchmark:
+    name: Linux benchmark reports (epoll + io_uring)
+    needs: [resolve-version, linux-x86_64-pgo-and-gui]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-linux-bins
+          path: dist-linux-bins
+      - name: Run the release binary benchmark on both I/O backends
+        run: |
+          chmod +x dist-linux-bins/nexus
+          for backend in epoll io_uring; do
+            NEXUS_IO_BACKEND="$backend" python3 tests/bench_protocols.py \
+              --nexus dist-linux-bins/nexus --quick \
+              --json-out "benchmark-${backend}.json"
+          done
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          for path in sorted(Path('.').glob('benchmark_*.json')):
+              report = json.loads(path.read_text())
+              assert report['binary']['backend'] in {'epoll', 'io_uring'}
+              assert report['fd_delta'] <= 8
+              assert len(report['benchmarks']) == 3
+              print(path, report['binary'], report['rss_end_mib'], report['fd_delta'])
+          PY
+      - name: Upload benchmark reports
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-assets-benchmark
+          path: benchmark_*.json
+
   publish-release:
     name: Generate SHA256SUMS & Publish Release
     permissions:
@@ -436,6 +471,7 @@ jobs:
       - macos-arm64-pgo-and-gui
       - android-arm64-apk
       - web-dashboard
+      - linux-benchmark
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
