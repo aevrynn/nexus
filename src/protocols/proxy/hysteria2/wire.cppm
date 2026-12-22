@@ -25,7 +25,8 @@ export namespace hysteria2 {
         enum class Field { tag,length,text,padding_length,padding,done,failed,closed };
         Field field_=Field::tag;
         quic::VarintDecoder integer_;
-        std::array<char,max_address_bytes> text_{};
+        // Only the initialized prefix [0, size_) is exposed after acceptance.
+        std::array<char,max_address_bytes> text_;
         std::size_t size_=0,remaining_=0;
         TcpStatus response_=TcpStatus::success;
         WireStatus status_=WireStatus::incomplete;
@@ -33,7 +34,7 @@ export namespace hysteria2 {
             field_=Field::failed; status_=status; return {status,consumed};
         }
     public:
-        TcpHeaderDecoder()=default;
+        TcpHeaderDecoder() noexcept {}
         TcpHeaderDecoder(TcpHeaderDecoder const&)=delete;
         auto operator=(TcpHeaderDecoder const&) -> TcpHeaderDecoder& = delete;
         auto feed(std::span<std::uint8_t const> input) noexcept -> WireFeed;

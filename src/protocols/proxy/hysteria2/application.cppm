@@ -90,14 +90,14 @@ export namespace hysteria2 {
             if (state.phase==StreamPhase::reset || state.transport_closed) return 0;
             bool header_ready=false;
             if (!state.header_done) {
-                auto parsed=std::visit([&](auto& decoder) { return decoder.feed(bytes); },state.decoder);
+                auto parsed=server_ ? std::get<TcpRequestDecoder>(state.header).feed(bytes) : std::get<TcpResponseDecoder>(state.header).feed(bytes);
                 if (parsed.status!=WireStatus::incomplete && parsed.status!=WireStatus::accepted) return reject(state);
                 if (auto error=credit(state.id,parsed.consumed)) return error;
                 bytes=bytes.subspan(parsed.consumed);
                 if (parsed.status==WireStatus::accepted) {
                     state.header_done=true;
                     set_phase(state,server_ ? StreamPhase::request :
-                        (std::get<TcpResponseDecoder>(state.decoder).response()->status==TcpStatus::success ? StreamPhase::ready : StreamPhase::rejected));
+                        (std::get<TcpResponseDecoder>(state.header).response()->status==TcpStatus::success ? StreamPhase::ready : StreamPhase::rejected));
                     header_ready=true;
                 } else if (fin) return reject(state);
             }
@@ -176,7 +176,7 @@ export namespace hysteria2 {
         }
         auto http3_request_headers(StreamHandle id) const noexcept -> std::span<http::HeaderField const> {
             if (id.slot>=streams_.size() || !streams_[id.slot] || streams_[id.slot]->generation!=id.generation) return {};
-            return streams_[id.slot]->headers.fields();
+            return streams_[id.slot]->headers();
         }
         auto respond_http3(StreamHandle id,std::uint16_t status,std::span<std::pair<std::string,std::string> const> extra_headers,
             std::vector<std::uint8_t> body,bool omit_body=false) -> bool {
@@ -279,7 +279,7 @@ export namespace hysteria2 {
             if(!stopping_)try{(void)reject(*state);}catch(...){}
         }
         auto closing(Http3&,int) noexcept -> bool { stop_business(); return io_joined_ && (!transport_ || !transport_->native()); }
-        auto connection_closed(Http3&,int) noexcept -> void { for (std::size_t i=0;i<active_count_;++i) streams_[active_slots_[i]]->headers.clear(); }
+        auto connection_closed(Http3&,int) noexcept -> void { for (std::size_t i=0;i<active_count_;++i) streams_[active_slots_[i]]->clear_headers(); }
         auto connection_closed(Transport&,int) noexcept -> void {
             request_stop();
             for (std::size_t i=0;i<active_count_;++i) { auto& state=streams_[active_slots_[i]]; state->transport_closed=true; if (state->phase!=StreamPhase::reset && state->phase!=StreamPhase::rejected) set_phase(*state,state->input_fin && state->header_done ? StreamPhase::closed : StreamPhase::reset); }
@@ -382,20 +382,20 @@ export namespace hysteria2 {
         auto remove_connection_id(Transport&,ngtcp2::ngtcp2_cid const& id) -> int { if constexpr(requires{hooks_.remove_connection_id(id);}) return hooks_.remove_connection_id(id); else return 0; }
         auto begin_headers(Http3&,std::int64_t id,bool trailer,void*) -> int {
             auto* state=find(id); if (!state || trailer || state->tcp) return nghttp3::err_callback_failure;
-            state->headers.clear(); return 0;
+            state->begin_headers(); return 0;
         }
         auto header(Http3&,std::int64_t id,std::int32_t,nghttp3::nghttp3_rcbuf* name,nghttp3::nghttp3_rcbuf* value,std::uint8_t,bool,void*) -> int {
-            auto* state=find(id); return state && state->headers.append(name,value) ? 0 : nghttp3::err_callback_failure;
+            auto* state=find(id); return state && state->append_header(name,value) ? 0 : nghttp3::err_callback_failure;
         }
         auto end_headers(Http3& owner,std::int64_t id,bool,bool,void*) -> int {
             auto* state=find(id); if (!state) return nghttp3::err_callback_failure;
             if (!server_) {
                 if (id!=auth_stream_ || authenticated_) return nghttp3::err_callback_failure;
-                auto auth=parse_server_auth(state->headers.fields()); if (!auth) return nghttp3::err_callback_failure;
+                auto auth=parse_server_auth(state->headers()); if (!auth) return nghttp3::err_callback_failure;
                 if(congestion_)pending_congestion_=std::pair{client_congestion(*congestion_,*auth),!congestion_->disable_compensation};
                 peer_auth_=*auth; authenticated_=true; signal(); return 0;
             }
-            auto auth=parse_client_auth(state->headers.fields());
+            auto auth=parse_client_auth(state->headers());
             // A repeated well-formed request keeps the authenticated identity
             // and the initially selected controller.
             if (auth && authenticated_) {

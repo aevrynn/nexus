@@ -1,11 +1,36 @@
 import std;
 import hysteria2.stream_state;
 import hysteria2.receive_buffer;
+import hysteria2.wire;
 import nghttp3;
 import ngtcp2;
 import quic.connection;
 
 namespace {
+    auto stream_headers() -> bool {
+        using namespace hysteria2;
+        using State = StreamState<262144>;
+        auto const memory = *nghttp3_abi::nghttp3_mem_default();
+        State incoming(0, 1, true, memory, 262144);
+        State outgoing(0, 2, false, memory, 262144);
+        auto const encoded = encode_tcp_request("example.org:443");
+        if (!encoded || !std::holds_alternative<TcpResponseDecoder>(outgoing.header)) return false;
+        auto& decoder = std::get<TcpRequestDecoder>(incoming.header);
+        for (auto const& byte : *encoded) {
+            if (decoder.feed({&byte, 1}).consumed != 1) return false;
+        }
+        incoming.clear_headers();
+        if (incoming.address() != "example.org:443" || !incoming.headers().empty()) return false;
+        outgoing.begin_headers();
+        if (!std::holds_alternative<State::Headers>(outgoing.header) || !outgoing.address().empty()) return false;
+        outgoing.clear_headers();
+        static_assert(sizeof(incoming.header) < sizeof(std::variant<TcpRequestDecoder, TcpResponseDecoder>) + sizeof(State::Headers));
+        std::println("Hy2 stream state {} bytes, shared header {} bytes, separate decoders and fields {} bytes",
+                     sizeof(State), sizeof(incoming.header),
+                     sizeof(std::variant<TcpRequestDecoder, TcpResponseDecoder>) + sizeof(State::Headers));
+        return outgoing.headers().empty();
+    }
+
     auto response_body() -> bool {
         hysteria2::Http3ResponseBody body{std::vector<std::uint8_t>(16385)};
         std::uint32_t flags = 0;
@@ -86,6 +111,7 @@ namespace {
 }
 
 auto main() -> int {
+    if (!stream_headers()) return 18;
     if (!response_body()) return 17;
     if (!growth_and_fin()) return 14;
     if (!wrapped_next_ring()) return 16;

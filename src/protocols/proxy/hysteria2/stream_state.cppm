@@ -6,6 +6,7 @@ import quic.stream_output;
 import hysteria2.receive_buffer;
 import quic.http3_headers;
 import nghttp3;
+import http.header;
 
 export namespace hysteria2 {
     template<std::size_t Window>
@@ -42,8 +43,9 @@ export namespace hysteria2 {
         std::uint64_t generation=0,received=0;
         std::uint32_t slot=0,active_pos=0,tx_prev=kNoTx,tx_next=kNoTx;
         StreamDispatch dispatch;
-        std::variant<TcpRequestDecoder,TcpResponseDecoder> decoder;
-        quic::Http3Headers<> headers;
+        // A stream carries either a TCP header or HTTP/3 fields, never both.
+        using Headers = quic::Http3Headers<>;
+        std::variant<TcpRequestDecoder, TcpResponseDecoder, Headers> header;
         std::optional<Http3ResponseBody> http3_body;
         ReceiveBuffer input;
         StreamBuffer<Window> output;
@@ -52,10 +54,22 @@ export namespace hysteria2 {
         std::uint64_t reset_code=0;
         StreamState(std::int64_t id,std::uint64_t generation,bool server,nghttp3::nghttp3_mem memory,std::size_t input_limit)
             :id(id),generation(generation),input(memory,input_limit) {
-            if (!server) decoder.template emplace<TcpResponseDecoder>();
+            if (!server) header.template emplace<TcpResponseDecoder>();
+        }
+        auto begin_headers() noexcept -> void { header.template emplace<Headers>(); }
+        auto clear_headers() noexcept -> void {
+            if (auto* fields = std::get_if<Headers>(&header)) fields->clear();
+        }
+        auto append_header(nghttp3::nghttp3_rcbuf* name, nghttp3::nghttp3_rcbuf* value) noexcept -> bool {
+            auto* fields = std::get_if<Headers>(&header);
+            return fields && fields->append(name, value);
+        }
+        auto headers() const noexcept -> std::span<http::HeaderField const> {
+            if (auto* fields = std::get_if<Headers>(&header)) return fields->fields();
+            return {};
         }
         auto address() const noexcept -> std::string_view {
-            if (auto* decoder=std::get_if<TcpRequestDecoder>(&this->decoder)) {
+            if (auto* decoder=std::get_if<TcpRequestDecoder>(&header)) {
                 if (auto request=decoder->request()) return request->address;
             }
             return {};
