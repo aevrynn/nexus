@@ -48,6 +48,7 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           python3 tests/ci_changes_test.py
+          python3 tests/bench_protocols_test.py
           # A newer push can cancel the preceding run before it has tested its changes.
           base="$PR_BASE"
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then

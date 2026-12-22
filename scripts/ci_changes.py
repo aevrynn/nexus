@@ -23,7 +23,8 @@ def select(paths):
         elif path.startswith("mcpp/linux-musl-mimalloc/") or path in {
             "scripts/build-linux-musl-mimalloc.sh", "scripts/linux-musl-mimalloc-helpers.sh",
             "tests/control_lifecycle_e2e.py", "tests/control_sse_probe_e2e.py",
-            "tests/corpus_cli_replay.py", "tests/quic_active_migration.py",
+            "tests/corpus_cli_replay.py", "tests/quic_active_migration.py", "tests/quic_loopback.py",
+            "tests/bench_protocols.py", "tests/bench_protocols_test.py", "tests/release_benchmarks.py",
         }:
             jobs.add("linux")
         elif (path == "tests/mcpp_module_incremental.py"

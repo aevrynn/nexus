@@ -6,10 +6,11 @@ import json
 import math
 import os
 from pathlib import Path
+import statistics
 import subprocess
 import sys
 
-from bench_protocols import DIRECT, QUIC
+from bench_protocols import DIRECT, METHOD, QUICK, QUIC
 
 BACKENDS = ("epoll", "io_uring")
 
@@ -29,15 +30,34 @@ def verify(report, backend, commit, digest):
     if not binary["version"] or binary["os"] != "linux" or binary["arch"] != "x86_64":
         raise ValueError("expected a versioned Linux x86_64 binary")
     check_usage(report)
+    if report["method"] != METHOD or report["control"]["protocol"] != "loopback":
+        raise ValueError("incorrect measurement method or missing loopback control")
     rows = report["benchmarks"]
     if tuple(row["protocol"] for row in rows) != DIRECT + QUIC:
         raise ValueError("missing, duplicate or unexpected benchmark scenario")
-    for row in rows:
-        if (row["payload_mib"], row["iterations"]) != (2, 2):
+    for row in [report["control"], *rows]:
+        if (row["payload_mib"], row["iterations"]) != QUICK:
             raise ValueError("unexpected release workload")
         rate, p50, p95 = (row[k] for k in ("throughput_mbps", "p50_connect_ms", "p95_connect_ms"))
         if not (0 < rate < math.inf and 0 <= p50 <= p95 < math.inf):
             raise ValueError("invalid throughput or latency")
+        bits = row["payload_mib"] * 1024 * 1024 * 8 * row["iterations"]
+        up, down = row["upload_ns"], row["download_ns"]
+        samples = row["samples"]
+        if len(samples) != row["iterations"] or any(not 0 <= s["connect_ms"] < math.inf for s in samples):
+            raise ValueError("invalid benchmark samples")
+        latencies = sorted(s["connect_ms"] for s in samples)
+        if (p50 != round(statistics.median(latencies), 3)
+                or p95 != round(latencies[math.ceil(len(latencies) * 0.95) - 1], 3)):
+            raise ValueError("inconsistent connection latency")
+        for field in ("upload_ns", "download_ns"):
+            times = [s[field] for s in samples]
+            if any(not 0 < t < math.inf for t in times) or sum(times) != row[field]:
+                raise ValueError("invalid transfer duration")
+        if (row["upload_mbps"] != round(bits * 1000 / up, 2)
+                or row["download_mbps"] != round(bits * 1000 / down, 2)
+                or rate != round(bits * 2000 / (up + down), 2)):
+            raise ValueError("inconsistent directional throughput")
         if row["protocol"] in QUIC:
             check_usage(row["client"])
             check_usage(row["server"])
