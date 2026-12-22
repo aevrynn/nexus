@@ -4,7 +4,11 @@ import corosio;
 import crypto;
 import net.udp_socket;
 import platform.udp_batch;
+import packet;
 import relay.wireguard_udp;
+import relay.l3_mux;
+import tcp.send;
+import tcp.receive;
 import wireguard;
 import wireguard.crypto;
 import wireguard.endpoint;
@@ -20,6 +24,65 @@ namespace {
 
     auto require(bool ok, std::string_view message) -> void {
         if (!ok) { std::cerr << message << '\n'; std::exit(1); }
+    }
+
+    auto test_blocked_tcp() -> void {
+        unsigned attempts = 0;
+        auto send = [](void* ctx, std::span<std::uint8_t const>) {
+            auto n = ++*static_cast<unsigned*>(ctx);
+            return n == 1 || n >= 4; // accept SYN, refuse the first two data attempts
+        };
+        relay::L3Mux mux({}, send, &attempts);
+        auto flow = mux.open_tcp(io::endpoint(io::ipv4_address::loopback(), 443), 9, 100);
+        require(flow && attempts == 1, "TCP open");
+        flow->send.emplace(tcp::TimedSend::create(10, 65536).value());
+        flow->recv.emplace(tcp::ReceiveBuffer::create(100, 65536).value());
+        flow->state = relay::L3Mux::TcpFlow::State::established;
+        std::array<std::uint8_t, 64> payload{};
+        require(flow->send->enqueue(payload).has_value(), "queue TCP payload");
+        mux.flush_tx(*flow, 100);
+        require(!flow->send->in_flight() && mux.next_tick_ms(100) == 101, "blocked first segment");
+        mux.tick(100);
+        require(attempts == 2, "no busy retry");
+        mux.tick(101);
+        require(attempts == 3 && mux.next_tick_ms(101) == 103, "retry backs off");
+        mux.tick(103);
+        require(attempts == 4 && flow->send->in_flight() == payload.size() &&
+                mux.next_tick_ms(103) == flow->send->deadline(), "resume without a peer ACK");
+        mux.tick(104);
+        require(attempts == 4, "no duplicate while waiting for ACK");
+        require(flow->send->acknowledge(74, 105) && !mux.next_tick_ms(105), "idle after ACK");
+    }
+
+    auto test_lost_ack() -> void {
+        struct Sink { bool full = false; std::uint32_t ack = 0; } sink;
+        auto send = [](void* ctx, std::span<std::uint8_t const> bytes) {
+            auto& target = *static_cast<Sink*>(ctx);
+            if (target.full) return false;
+            target.ack = packet::parse_tcp4(bytes).value().acknowledgement;
+            return true;
+        };
+        relay::L3Mux mux({}, send, &sink);
+        auto flow = mux.open_tcp(io::endpoint(io::ipv4_address::loopback(), 443), 9, 100);
+        packet::Tcp4View segment{{127, 0, 0, 1}, mux.endpoint().local_v4, 443, flow->local_port,
+                                 99, 10, 0x12, 65535, 0, {}, {}};
+        mux.on_ip_packet(packet::make_tcp4(segment).value(), 101);
+        require(sink.ack == 100, "SYN-ACK accepted");
+        sink.full = true;
+        std::array<std::uint8_t, 128> data{};
+        segment.flags = 0x18;
+        segment.sequence = 100;
+        segment.payload = data;
+        auto bytes = packet::make_tcp4(segment).value();
+        mux.on_ip_packet(bytes, 102);
+        require(sink.ack == 100 && mux.next_tick_ms(102) == 103, "ACK blocked by queue");
+        require(flow->recv->read(data) == data.size(), "read before ACK retry");
+        sink.full = false;
+        mux.tick(103);
+        require(sink.ack == 228 && !mux.next_tick_ms(103), "deferred ACK sent");
+        sink.ack = 0;
+        mux.on_ip_packet(bytes, 104);
+        require(sink.ack == 228 && !flow->recv->read(data), "ACK old retransmit without redelivery");
     }
 
     struct Host {
@@ -114,6 +177,8 @@ namespace {
 }
 
 int main() {
+    test_blocked_tcp();
+    test_lost_ack();
     auto context = corosio::make_io_context(false);
     bool done = false;
     capy::run_async(context.get_executor())(exercise(context, done));

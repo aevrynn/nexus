@@ -39,7 +39,8 @@ export namespace relay {
             std::uint32_t fin_seq = 0;
             std::uint64_t fin_deadline = 0;
             unsigned fin_retries = 0;
-            std::uint64_t persist_deadline = 0;
+            std::uint64_t persist_deadline = 0, write_retry = 0, ack_retry = 0;
+            unsigned write_failures = 0;
             unsigned persist_retries = 0;
             capy::async_event changed;
         };
@@ -149,6 +150,7 @@ export namespace relay {
         PortTable<TcpFlow> tcp_;
         PortTable<UdpFlow> udp_;
         packet::Bytes tx_scratch_;
+        std::vector<std::shared_ptr<TcpFlow>> tick_scratch_;
 
         auto alloc_tcp_port() -> std::optional<std::uint16_t> {
             if (port_pool_) return port_pool_->acquire_tcp(worker_id_);
@@ -228,6 +230,18 @@ export namespace relay {
             return static_cast<std::uint16_t>(std::min<std::size_t>(r.window(), 65535));
         }
 
+        auto send_ack(TcpFlow& f, std::uint64_t now) -> void {
+            auto const seq = f.fin_sent ? f.fin_seq + 1 : f.send->next();
+            auto const rw = win16(*f.recv);
+            if (emit_tcp(f, seq, f.recv->next(), 0x10, rw, {}, {})) {
+                f.last_rx_win = rw;
+                f.ack_retry = 0;
+            } else {
+                // Coalesce failed ACKs. Retry with the latest sequence and receive window.
+                f.ack_retry = now + (f.ack_retry ? 25 : 1);
+            }
+        }
+
         auto handle_tcp_seg(bool is_v6, std::span<std::uint8_t const> src_ip, std::uint16_t sport, std::uint16_t dport,
                             std::uint32_t seq, std::uint32_t ack, std::uint16_t flags, std::uint16_t peer_win,
                             std::span<std::uint8_t const> opts, std::span<std::uint8_t const> payload, std::uint64_t now) -> void {
@@ -252,8 +266,7 @@ export namespace relay {
                 f.peer_window = peer_win;
                 f.send->set_peer_window(peer_win);
                 f.state = TcpFlow::State::established;
-                auto const rw = win16(*f.recv);
-                if (emit_tcp(f, f.iss + 1, f.recv->next(), 0x10, rw, {}, {})) f.last_rx_win = rw;
+                send_ack(f, now);
                 f.changed.set();
                 return;
             }
@@ -273,17 +286,16 @@ export namespace relay {
                 f.changed.set();
             }
             if (!payload.empty()) {
-                auto ins = f.recv->insert(seq, payload);
-                if (ins.accepted > 0 || ins.duplicate > 0) need_ack = true;
+                // A retransmission below the read cursor still needs a cumulative ACK.
+                (void)f.recv->insert(seq, payload);
+                need_ack = true;
             }
             if (flags & 0x01) {
                 auto fr = f.recv->insert_fin(seq + static_cast<std::uint32_t>(payload.size()));
                 if (fr == tcp::FinResult::accepted || fr == tcp::FinResult::duplicate) need_ack = true;
             }
             if (need_ack) {
-                auto s = f.fin_sent ? f.fin_seq + 1 : f.send->next();
-                auto const rw = win16(*f.recv);
-                if (emit_tcp(f, s, f.recv->next(), 0x10, rw, {}, {})) f.last_rx_win = rw;
+                if (!f.ack_retry) send_ack(f, now);
                 f.changed.set();
             }
         }
@@ -341,24 +353,33 @@ export namespace relay {
             flush_tx(f, now);
         }
 
-        auto on_rx_read(TcpFlow& f) -> void {
+        auto on_rx_read(TcpFlow& f, std::uint64_t now) -> void {
             if (f.state != TcpFlow::State::established || !f.recv || f.recv->finished()) return;
             auto const rw = win16(*f.recv);
             if (rw > f.last_rx_win && (f.last_rx_win < f.peer_mss || rw - f.last_rx_win >= 16384 || rw == 65535)) {
-                auto s = f.fin_sent ? f.fin_seq + 1 : f.send->next();
-                if (emit_tcp(f, s, f.recv->next(), 0x10, rw, {}, {})) f.last_rx_win = rw;
+                if (!f.ack_retry) send_ack(f, now);
             }
         }
 
         auto flush_tx(TcpFlow& f, std::uint64_t now) -> void {
             if (f.state != TcpFlow::State::established) return;
+            f.write_retry = 0;
             auto const cap = std::min<std::size_t>(32768, f.peer_window);
             while (f.send->in_flight() < cap) {
                 auto const budget = std::min<std::size_t>(f.peer_mss, cap - f.send->in_flight());
                 auto slice = f.send->unsent_view(budget);
                 if (slice.empty()) break;
                 auto const rw = win16(*f.recv);
-                if (!emit_tcp(f, slice.sequence, f.recv->next(), 0x18, rw, {}, slice.head, slice.tail)) break;
+                if (!emit_tcp(f, slice.sequence, f.recv->next(), 0x18, rw, {}, slice.head, slice.tail)) {
+                    // A refused first segment has no ACK or retransmit timer to resume it.
+                    if (!f.send->in_flight()) {
+                        f.write_retry = now + (1ull << f.write_failures);
+                        if (f.write_failures < 8) ++f.write_failures;
+                    }
+                    break;
+                }
+                f.write_failures = 0;
+                f.ack_retry = 0;
                 f.last_rx_win = rw;
                 if (!f.send->sent(slice.size(), now)) break;
             }
@@ -446,48 +467,20 @@ export namespace relay {
             }
         }
 
-        auto tick(std::uint64_t now) -> void {
-            std::vector<std::shared_ptr<TcpFlow>> snap(tcp_.items().begin(), tcp_.items().end());
-            for (auto& f : snap) {
-                if (f->state == TcpFlow::State::closed) continue;
-                if (f->state == TcpFlow::State::syn_sent && now >= f->syn_deadline) {
-                    if (f->syn_retries >= 4) { f->state = TcpFlow::State::closed; f->changed.set(); continue; }
-                    ++f->syn_retries;
-                    f->syn_deadline = now + (1000ull << std::min(f->syn_retries, 3u));
-                    (void)emit_syn(*f);
-                } else if (f->state == TcpFlow::State::established) {
-                    if (f->send->expired(now)) { f->state = TcpFlow::State::closed; f->changed.set(); continue; }
-                    auto const rtx_max = f->peer_window ? std::min<std::size_t>(f->peer_mss, f->peer_window) : std::size_t{f->peer_mss};
-                    if (auto d = f->send->due_view(now, rtx_max); d && *d) {
-                        auto const rw = win16(*f->recv);
-                        if (emit_tcp(*f, (*d)->sequence, f->recv->next(), 0x18, rw, {}, (*d)->head, (*d)->tail)) {
-                            f->last_rx_win = rw;
-                            (void)f->send->retransmitted(now);
-                        }
-                    } else if (f->peer_window == 0 && f->send->in_flight() == 0 && f->send->queued() > 0 &&
-                               f->persist_deadline && now >= f->persist_deadline) {
-                        if (f->persist_retries >= 8) { f->state = TcpFlow::State::closed; f->changed.set(); continue; }
-                        ++f->persist_retries;
-                        f->persist_deadline = now + (500ull << std::min(f->persist_retries, 4u));
-                        auto const rw = win16(*f->recv);
-                        if (emit_tcp(*f, f->send->una() - 1, f->recv->next(), 0x10, rw, {}, {})) f->last_rx_win = rw;
-                    } else if (f->fin_sent && !f->fin_acked && now >= f->fin_deadline) {
-                        if (f->fin_retries >= 8) { f->state = TcpFlow::State::closed; f->changed.set(); continue; }
-                        ++f->fin_retries;
-                        f->fin_deadline = now + (1000ull << std::min(f->fin_retries, 3u));
-                        auto const rw = win16(*f->recv);
-                        if (emit_tcp(*f, f->fin_seq, f->recv->next(), 0x11, rw, {}, {})) f->last_rx_win = rw;
-                    }
-                }
-            }
-        }
+        auto tick(std::uint64_t now) -> void;
         [[nodiscard]] auto next_tick_ms(std::uint64_t now) const noexcept -> std::optional<std::uint64_t> {
             std::optional<std::uint64_t> next;
             auto clamp = [&](std::uint64_t t) noexcept { if (!next || t < *next) next = t; };
             for (auto const& f : tcp_.items()) {
                 if (f->state == TcpFlow::State::syn_sent) clamp(f->syn_deadline);
                 else if (f->state == TcpFlow::State::established) {
-                    if (f->send && f->send->in_flight() > 0) clamp(now + 25);
+                    if (f->ack_retry) clamp(f->ack_retry);
+                    if (f->write_retry) clamp(f->write_retry);
+                    if (f->send && f->send->fast_retransmit_pending()) clamp(now + 1);
+                    else if (f->send && f->send->deadline()) {
+                        auto at = *f->send->deadline();
+                        clamp(at > now ? at : now + 25);
+                    }
                     if (f->persist_deadline) clamp(f->persist_deadline);
                     if (f->fin_sent && !f->fin_acked) clamp(f->fin_deadline);
                 }
