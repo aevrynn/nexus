@@ -24,7 +24,8 @@ export namespace tuic {
     public:
         TcpStream(App& app, Driver& driver, StreamHandle handle) noexcept
             : app_(app), driver_(driver), handle_(handle) {}
-        ~TcpStream() { app_.release_stream(handle_); driver_.notify(); }
+        // Application mutations signal the driver through Hooks::changed().
+        ~TcpStream() { app_.release_stream(handle_); }
         TcpStream(TcpStream const&) = delete;
         auto operator=(TcpStream const&) -> TcpStream& = delete;
 
@@ -40,7 +41,6 @@ export namespace tuic {
                 if (avail > 0) {
                     auto const chunk = std::min(data.size() - off, avail);
                     if (!app_.send_stream(handle_, data.subspan(off, chunk))) co_return false;
-                    driver_.notify();
                     off += chunk;
                     continue;
                 }
@@ -54,7 +54,7 @@ export namespace tuic {
                 if (canceled_) co_return std::unexpected("TUIC stream canceled");
                 auto n = app_.read_stream(handle_, out);
                 if (!n) co_return std::unexpected("TUIC stream reset");
-                if (*n > 0) { driver_.notify(); co_return *n; }
+                if (*n > 0) co_return *n;
                 if (app_.stream_eof(handle_)) co_return std::size_t{0};
                 if (app_.stream_failed(handle_) || app_.stopping() || !driver_.running())
                     co_return std::unexpected("TUIC stream closed");
@@ -67,7 +67,6 @@ export namespace tuic {
             if (ec || canceled_) co_return false;
             if (!app_.close_stream_write(handle_)) co_return false;
             output_closed_ = true;
-            driver_.notify();
             auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(300);
             while (!app_.stream_fin_flushed(handle_)) {
                 if (canceled_ || app_.stopping() || app_.stream_failed(handle_) || !driver_.running()) co_return false;

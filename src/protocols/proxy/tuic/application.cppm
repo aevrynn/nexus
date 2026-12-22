@@ -266,7 +266,8 @@ export namespace tuic {
             if (server_ || (!authenticated_ && !can_early) || stopping_ || !transport_ || !transport_->active())
                 return std::unexpected(ngtcp2::err_callback_failure);
             if constexpr (!kDynamicStreams) if (!authenticated_ && active_count_ + 1 >= Streams) return std::unexpected(ngtcp2::err_nomem);
-            auto hdr = encode_connect(target);
+            std::array<std::uint8_t, max_connect_size> buffer;
+            auto hdr = encode_connect(target, buffer);
             if (!hdr) return std::unexpected(ngtcp2::err_invalid_argument);
             auto slot = allocate_slot(-1, false, true, Phase::ready);
             if (!slot) return std::unexpected(ngtcp2::err_nomem);

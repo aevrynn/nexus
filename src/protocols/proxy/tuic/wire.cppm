@@ -6,6 +6,7 @@ import tls.schedule;
 
 export namespace tuic {
     inline constexpr std::uint8_t version = 5;
+    inline constexpr std::size_t max_connect_size = 2 + 1 + 1 + 255 + 2; // command, domain type, length, name, port
     inline constexpr std::size_t authenticate_size = 50;
     inline constexpr std::size_t dissociate_size = 4;
     inline constexpr std::size_t heartbeat_size = 2;
@@ -61,7 +62,6 @@ export namespace tuic {
 
     [[nodiscard]] auto parse_uuid(std::string_view text) noexcept -> std::optional<std::array<std::uint8_t, 16>>;
     [[nodiscard]] auto encoded_address_size(TargetAddress const& addr) noexcept -> std::optional<std::size_t>;
-    [[nodiscard]] auto encode_address(TargetAddress const& addr, std::vector<std::uint8_t>& out) -> bool;
     [[nodiscard]] auto decode_address(std::span<std::uint8_t const> input)
         -> std::expected<std::pair<TargetAddress, std::size_t>, WireError>;
 
@@ -77,7 +77,8 @@ export namespace tuic {
     [[nodiscard]] auto decode_authenticate(std::span<std::uint8_t const> input)
         -> std::expected<Authenticate, WireError>;
 
-    [[nodiscard]] auto encode_connect(TargetAddress const& target) -> std::expected<std::vector<std::uint8_t>, WireError>;
+    [[nodiscard]] auto encode_connect(TargetAddress const& target, std::span<std::uint8_t, max_connect_size> out) noexcept
+        -> std::expected<std::span<std::uint8_t const>, WireError>;
     [[nodiscard]] auto decode_connect(std::span<std::uint8_t const> input)
         -> std::expected<std::pair<TargetAddress, std::size_t>, WireError>;
 

@@ -33,13 +33,19 @@ int main() {
     t::TargetAddress dom{t::AddressType::domain, "example.com", {}, 443};
     t::TargetAddress v4{t::AddressType::ipv4, {}, {127, 0, 0, 1}, 8443};
     t::TargetAddress v6{t::AddressType::ipv6, {}, {0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, 53};
-    for (auto const& addr : {dom, v4, v6}) {
-        auto enc = t::encode_connect(addr);
-        if (!enc) return 5;
+    std::array<std::uint8_t, t::max_connect_size> buffer;
+    t::TargetAddress longest{t::AddressType::domain, std::string(255, 'a'), {}, 65535};
+    for (auto const& addr : {dom, v4, v6, longest}) {
+        auto enc = t::encode_connect(addr, buffer);
+        if (!enc || enc->data() != buffer.data() || (addr == longest && enc->size() != buffer.size())) return 5;
         auto dec = t::decode_connect(*enc);
         if (!dec || dec->first != addr || dec->second != enc->size()) return 6;
     }
-    if (t::encode_connect(t::TargetAddress{}).error() != t::WireError::invalid) return 7;
+    longest.domain.push_back('b');
+    for (auto const& invalid : {t::TargetAddress{}, longest, t::TargetAddress{t::AddressType::domain, {}, {}, 443}}) {
+        auto enc = t::encode_connect(invalid, buffer);
+        if (enc || enc.error() != t::WireError::invalid) return 7;
+    }
 
     auto dissoc = t::encode_dissociate(0x1234);
     auto dissoc_dec = t::decode_dissociate(dissoc);

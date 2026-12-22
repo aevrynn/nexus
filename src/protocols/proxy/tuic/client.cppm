@@ -340,7 +340,6 @@ export namespace tuic {
             if (!factory_.bundle) return std::unexpected("TUIC client not ready");
             auto h = factory_.bundle->app.open_connect(target);
             if (!h) return std::unexpected("failed opening TUIC TCP stream");
-            driver_.notify();
             return std::make_unique<Channel>(factory_.bundle->app, driver_, *h);
         }
 
@@ -351,7 +350,6 @@ export namespace tuic {
             while (active() && (!canceled || !*canceled)) {
                 auto h = factory_.bundle->app.open_connect(target);
                 if (h) {
-                    driver_.notify();
                     co_return std::make_unique<Channel>(factory_.bundle->app, driver_, *h);
                 }
                 if (h.error() != ngtcp2::err_stream_id_blocked && h.error() != ngtcp2::err_nomem)
