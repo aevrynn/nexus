@@ -10,6 +10,7 @@ namespace {
         std::size_t limit;
         std::vector<std::uint8_t> received;
         bool fin = false;
+        bool over_report = false;
         auto write_stream(std::span<std::uint8_t>, ngtcp2::ngtcp2_path*, ngtcp2::ngtcp2_pkt_info*,
                           std::int64_t, std::span<ngtcp2::ngtcp2_vec const> data, bool end,
                           std::uint64_t, quic::StreamStorage storage) -> std::expected<quic::StreamWrite, int> {
@@ -21,9 +22,26 @@ namespace {
                 taken += n;
             }
             fin = end;
-            return quic::StreamWrite{1, static_cast<std::ptrdiff_t>(taken)};
+            return quic::StreamWrite{1, static_cast<std::ptrdiff_t>(taken + over_report)};
         }
     };
+
+    auto wrapped_next_ring() -> bool {
+        hysteria2::StreamBuffer<65536> output;
+        std::vector<std::uint8_t> payload(12024);
+        for (std::size_t i = 0; i < payload.size(); ++i) payload[i] = static_cast<std::uint8_t>(i % 251);
+        auto bytes = std::span(payload);
+        for (unsigned i = 0; i < 3; ++i) {
+            if (!output.append(bytes.first(4096)) || !output.accept(4096) || !output.acknowledge(i * 4096, 4096))
+                return false;
+        }
+        // The new 16 KiB ring starts at offset 13312. Its wrap needs a third vector.
+        if (!output.append(bytes.first(1024)) || !output.append(bytes.subspan(1024))) return false;
+        Writer writer{payload.size(), {}};
+        if (!output.write_to(writer, {}, nullptr, 0, true, 1) || writer.fin || writer.received.size() != 4096)
+            return false;
+        return output.write_to(writer, {}, nullptr, 0, true, 2) && writer.fin && writer.received == payload;
+    }
 
     auto growth_and_fin() -> bool {
         hysteria2::StreamBuffer<65536> output;
@@ -37,6 +55,11 @@ namespace {
         // Even when the entire submitted prefix is ACKed, growth must preserve the split vector.
         if (!output.append(bytes.subspan(3900, 12000)) || !output.append(bytes.subspan(15900))) return false;
         if (output.view()[0].data() != tail || output.accept(output.pending() + 1)) return false;
+        auto const clipped = output.view(1500);
+        if (clipped[0].size() != 1400 || clipped[1].size() != 100 || clipped[1][99] != payload[3999]) return false;
+        Writer invalid{100, {}, false, true};
+        auto const result = output.write_to(invalid, {}, nullptr, 0, true, 1, 100);
+        if (result || result.error() != ngtcp2::err_callback_failure || output.offset() != 2500) return false;
         writer.limit = payload.size();
         // Two vectors cannot include all three rings. The next write is clipped by flow control.
         if (!output.write_to(writer, {}, nullptr, 0, true, 2) || writer.fin || output.offset() != 15900) return false;
@@ -51,6 +74,7 @@ namespace {
 
 auto main() -> int {
     if (!growth_and_fin()) return 14;
+    if (!wrapped_next_ring()) return 16;
     using hysteria2::StreamBuffer;
     StreamBuffer<11> output;
     std::array<std::uint8_t,9> first{1,2,3,4,5,6,7,8,9};
@@ -63,6 +87,9 @@ auto main() -> int {
     if (!output.append(second) || output.append(second)) return 4;
     if (retained[0]!=6 || retained[1]!=7 || retained.data()+2!=output.view()[0].data()) return 13;
     pending=output.view(); if (pending[0].size()!=4 || pending[1].size()!=4) return 5;
+    auto const zero = output.view(0);
+    auto const prefix = output.view(6);
+    if (!zero[0].empty() || !zero[1].empty() || prefix[0].size()!=4 || prefix[1].size()!=2 || prefix[1][1]!=13) return 15;
     std::array<std::uint8_t,8> expected{8,9,10,11,12,13,14,15};
     std::vector<std::uint8_t> joined; joined.insert(joined.end(),pending[0].begin(),pending[0].end()); joined.insert(joined.end(),pending[1].begin(),pending[1].end());
     if (!std::ranges::equal(joined,expected) || !output.accept(8) || !output.acknowledge(5,10) || output.size()) return 6;

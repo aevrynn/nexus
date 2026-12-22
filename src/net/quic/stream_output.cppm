@@ -16,8 +16,9 @@ export namespace quic {
             std::size_t capacity = 0;
             std::uint64_t end = 0;
             auto index(std::uint64_t offset) const noexcept -> std::size_t {
-                return std::has_single_bit(capacity) ? static_cast<std::size_t>(offset) & (capacity - 1)
-                                                     : static_cast<std::size_t>(offset % capacity);
+                if constexpr (std::has_single_bit(Capacity) && (std::has_single_bit(Tiers) && ...))
+                    return static_cast<std::size_t>(offset) & (capacity - 1);
+                return static_cast<std::size_t>(offset % capacity);
             }
         };
         // Growth always advances at least one tier. ACKs remove whole leading rings.
@@ -62,22 +63,26 @@ export namespace quic {
             ring.end += bytes.size();
             return true;
         }
-        // Gather up to two vectors, across a wrap or an allocation boundary.
-        auto view() const noexcept -> std::array<std::span<std::uint8_t const>, 2> {
-            std::array<std::span<std::uint8_t const>, 2> spans{};
-            auto pos = sent_;
-            std::size_t count = 0;
-            for (std::size_t i = 0; i <= last_ && count < spans.size(); ++i) {
-                auto const& ring = rings_[i];
-                if (pos >= ring.end) continue;
-                auto const index = ring.index(pos);
-                auto const length = static_cast<std::size_t>(ring.end - pos);
-                auto const first = std::min(length, ring.capacity - index);
-                spans[count++] = {ring.data.get() + index, first};
-                if (first < length && count < spans.size()) spans[count++] = {ring.data.get(), length - first};
-                pos = ring.end;
-            }
-            return spans;
+        // Most writes start in the newest allocation, even while older rings await ACKs.
+        auto view(std::size_t budget = Capacity) const noexcept -> std::array<std::span<std::uint8_t const>, 2> {
+            auto const bytes = std::min(budget, pending());
+            if (!bytes) return {};
+            auto i = last_;
+            while (i && sent_ < rings_[i - 1].end) --i;
+            auto const& ring = rings_[i];
+            auto const pos = ring.index(sent_);
+            auto const remaining = static_cast<std::size_t>(ring.end - sent_);
+            auto const length = std::min(bytes, remaining);
+            auto const first = std::min(length, ring.capacity - pos);
+            std::span<std::uint8_t const> head{ring.data.get() + pos, first};
+            if (first == bytes) return {head, {}};
+            // A second vector either wraps this ring or starts the next allocation.
+            if (first < length) return {head, {ring.data.get(), length - first}};
+            auto const& next = rings_[i + 1];
+            auto const start = next.index(ring.end);
+            auto const available = static_cast<std::size_t>(next.end - ring.end);
+            auto const tail = std::min(bytes - first, std::min(available, next.capacity - start));
+            return {head, {next.data.get() + start, tail}};
         }
         auto accept(std::size_t bytes) noexcept -> bool {
             if (bytes > pending()) return false;
@@ -103,18 +108,19 @@ export namespace quic {
         auto write_to(Transport& transport, std::span<std::uint8_t> out, ngtcp2::ngtcp2_path* path,
                       std::int64_t id, bool fin, std::uint64_t now,
                       std::size_t budget = std::numeric_limits<std::size_t>::max()) -> std::expected<StreamWrite, int> {
-            std::array<ngtcp2::ngtcp2_vec, 2> vectors{};
-            std::size_t count = 0, total = 0;
-            for (auto bytes : view()) {
-                if (bytes.empty() || total == budget) break;
-                auto const take = std::min(bytes.size(), budget - total);
-                vectors[count++] = {const_cast<std::uint8_t*>(bytes.data()), take};
-                total += take;
-            }
+            auto const [head, tail] = view(budget);
+            auto const total = head.size() + tail.size();
+            std::array<ngtcp2::ngtcp2_vec, 2> vectors{{
+                {const_cast<std::uint8_t*>(head.data()), head.size()},
+                {const_cast<std::uint8_t*>(tail.data()), tail.size()}}};
+            auto const count = head.empty() ? 0u : tail.empty() ? 1u : 2u;
             auto result = transport.write_stream(out, path, nullptr, id, std::span(vectors).first(count),
                                                  fin && total == pending(), now, StreamStorage::stable_tail);
-            if (result && result->stream_bytes > 0 && !accept(static_cast<std::size_t>(result->stream_bytes)))
-                return std::unexpected(ngtcp2::err_callback_failure);
+            if (result && result->stream_bytes > 0) {
+                auto const accepted = static_cast<std::size_t>(result->stream_bytes);
+                if (accepted > total) return std::unexpected(ngtcp2::err_callback_failure);
+                sent_ += accepted;
+            }
             return result;
         }
     };
