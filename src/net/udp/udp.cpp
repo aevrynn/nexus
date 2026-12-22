@@ -188,7 +188,8 @@ namespace udp {
     template <typename Endpoint>
     auto BasicFlowTable<Endpoint>::lru_touch(std::uint32_t idx) noexcept -> void {
         if (slots_[idx].idle_override_ms) {
-            (void)heap_upsert(idx);
+            // A touch can only move this deadline later.
+            heap_sift_down(slots_[idx].heap_pos);
             return;
         }
         if (idx == lru_tail_) return;
@@ -355,8 +356,10 @@ namespace udp {
         if (filtering_ != Filtering::endpoint_independent && !flow->has_peer(key))
             flow->add_peer(key);
         flow->sent = true;
-        flow->touched = now;
-        lru_touch(slot_index(id));
+        if (!flow->idle_override_ms || flow->touched != now) {
+            flow->touched = now;
+            lru_touch(slot_index(id));
+        }
         return {};
     }
 
@@ -409,8 +412,10 @@ namespace udp {
         if (filtering_ == Filtering::address_dependent) key.port = 0;
         if (!flow->sent || (filtering_ != Filtering::endpoint_independent && !flow->has_peer(key)))
             return std::unexpected(Error::forbidden);
-        flow->touched = now;
-        lru_touch(slot_index(id));
+        if (!flow->idle_override_ms || flow->touched != now) {
+            flow->touched = now;
+            lru_touch(slot_index(id));
+        }
         return flow->local;
     }
 

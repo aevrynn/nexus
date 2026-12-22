@@ -465,11 +465,11 @@ namespace relay::mux_pool_detail {
             std::lock_guard lock(profile->mutex);
             for (auto const& w : profile->workers) if (w && &w->env.context == &env.context) return false;
             auto slot = std::ranges::find_if(profile->workers, [](auto const& w) { return !w; });
-            bool append = slot == profile->workers.end();
-            if (append) profile->workers.reserve(profile->workers.size() + 1);
+            // Obtain a reusable slot before starting the reaper, so publishing cannot throw.
+            auto& target = slot == profile->workers.end() ? profile->workers.emplace_back() : *slot;
             auto w = std::make_unique<WorkerT>(env, *profile->inner, profile->cfg, d, dir);
             w->start_reaper();
-            if (!append) *slot = std::move(w); else profile->workers.push_back(std::move(w));
+            target = std::move(w);
             profile->workers_epoch.bump();
             return true;
         };

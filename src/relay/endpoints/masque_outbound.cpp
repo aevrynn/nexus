@@ -153,7 +153,6 @@ namespace relay {
                 entry->active_streams = 1;
                 entry->last_used = Clock::now();
                 entry->ready = true;
-                pool_->entries.reserve(pool_->entries.size() + 1);
                 entry->conn = dialing_;
                 pool_->entries.push_back(entry);
                 guard.committed = true;

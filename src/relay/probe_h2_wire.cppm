@@ -42,17 +42,19 @@ namespace relay::probe_h2_detail {
         if (!co_await write_all(std::span<std::uint8_t const>(kPrefaceSettingsPing))) {
             co_return std::nullopt;
         }
-        std::vector<std::uint8_t> buf;
-        buf.reserve(512);
-        std::array<std::uint8_t, 512> chunk{};
+        // Only PING needs its payload. Keep read-ahead for the next frame
+        // and stream past larger payloads without materializing them.
+        std::array<std::uint8_t, 512> chunk;
+        std::span<std::uint8_t> buf;
         unsigned frames = 0;
-
         while (!session.closed && Clock::now() < deadline && frames < 32) {
-            while (buf.size() < 9) {
-                auto n = co_await read_some(chunk);
-                if (!n || *n == 0 || Clock::now() >= deadline) co_return std::nullopt;
-                if (buf.size() + *n > 16384) co_return std::nullopt;
-                buf.insert(buf.end(), chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(*n));
+            while (buf.size() < 9 || (buf[3] == 0x06 && buf.size() < 17)) {
+                if (buf.size() >= 9 && (buf[0] || buf[1] || buf[2] != 8)) co_return std::nullopt;
+                auto kept = buf.size();
+                if (kept && buf.data() != chunk.data()) std::memmove(chunk.data(), buf.data(), kept);
+                auto n = co_await read_some(std::span(chunk).subspan(kept));
+                if (!n || !*n || *n > chunk.size() - kept || Clock::now() >= deadline) co_return std::nullopt;
+                buf = std::span(chunk).first(kept + *n);
             }
             std::uint32_t len = (static_cast<std::uint32_t>(buf[0]) << 16) |
                 (static_cast<std::uint32_t>(buf[1]) << 8) |
@@ -65,18 +67,11 @@ namespace relay::probe_h2_detail {
                 static_cast<std::uint32_t>(buf[8]);
             if (len > 16384) co_return std::nullopt;
 
-            while (buf.size() < 9u + len) {
-                auto n = co_await read_some(chunk);
-                if (!n || *n == 0 || Clock::now() >= deadline) co_return std::nullopt;
-                if (buf.size() + *n > 32768) co_return std::nullopt;
-                buf.insert(buf.end(), chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(*n));
-            }
-
             ++frames;
             if (type == 0x06) { // PING
                 if (len != 8 || stream_id != 0) co_return std::nullopt;
                 if ((flags & 0x01u) != 0) {
-                    if (!std::ranges::equal(std::span(buf).subspan(9, 8), kPingOpaque)) co_return std::nullopt;
+                    if (!std::ranges::equal(buf.subspan(9, 8), kPingOpaque)) co_return std::nullopt;
                     auto rtt = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - ping_sent);
                     co_return static_cast<std::uint32_t>(std::max<std::int64_t>(0, rtt.count()));
                 }
@@ -85,7 +80,16 @@ namespace relay::probe_h2_detail {
                     buf[9], buf[10], buf[11], buf[12], buf[13], buf[14], buf[15], buf[16]
                 };
                 if (!co_await write_all(std::span<std::uint8_t const>(pong))) co_return std::nullopt;
-            } else if (type == 0x04) { // SETTINGS
+            }
+            std::size_t remaining = 9u + len;
+            while (remaining > buf.size()) {
+                remaining -= buf.size();
+                auto n = co_await read_some(chunk);
+                if (!n || !*n || *n > chunk.size() || Clock::now() >= deadline) co_return std::nullopt;
+                buf = std::span(chunk).first(*n);
+            }
+            buf = buf.subspan(remaining);
+            if (type == 0x04) { // SETTINGS
                 if (stream_id != 0) co_return std::nullopt;
                 if ((flags & 0x01u) == 0) {
                     if (!co_await write_all(std::span<std::uint8_t const>(kSettingsAck))) co_return std::nullopt;
@@ -93,7 +97,6 @@ namespace relay::probe_h2_detail {
             } else if (type == 0x07) { // GOAWAY
                 co_return std::nullopt;
             }
-            buf.erase(buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>(9u + len));
         }
         co_return std::nullopt;
     }

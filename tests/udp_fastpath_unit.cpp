@@ -249,6 +249,15 @@ namespace {
         auto ex2 = ft.expire(1400);
         require(ex2 && *ex2 == 1 && ft.size() == 0, "custom idle fallback expiry");
 
+        auto a = ft.open_send(ep_a, rem, 1500);
+        auto b = ft.open_send(ep_b, rem, 1500);
+        require(a && b && ft.finish_send(a->first, a->second, true, 1500) &&
+                ft.finish_send(b->first, b->second, true, 1500), "send both custom flows");
+        require(ft.set_flow_idle_ms(a->first, 100) && ft.set_flow_idle_ms(b->first, 120), "custom flow deadlines");
+        require(ft.accept_reply(a->first, rem, 1550) && ft.accept_reply(a->first, rem, 1550) &&
+                ft.expire(1620) == 1 && ft.accept_reply(a->first, rem, 1620) &&
+                ft.expire(1720) == 1, "touch moves heap root later, same-time replies retain deadline");
+
         std::array<std::size_t, 2> caps{1, 1};
         dns_shared::GroupSnapshot gs(caps, dns_shared::GroupSnapshot::SharedCapacity{16}, 1, 5000);
         auto rdr = gs.reader(0);

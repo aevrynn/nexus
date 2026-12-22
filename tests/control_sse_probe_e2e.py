@@ -15,6 +15,9 @@ import threading
 import time
 from pathlib import Path
 
+from control_h2_probe import check_h2_probe
+from quic_loopback import generate_self_signed
+
 
 def reserve_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -231,6 +234,7 @@ async def run_tests(binary: Path) -> None:
     try:
         with tempfile.TemporaryDirectory(prefix="nexus-w25-ctrl-") as tmpdir:
             root = Path(tmpdir)
+            cert, key = await asyncio.to_thread(generate_self_signed, root)
             front_port, ctrl_port = reserve_port(), reserve_port()
             while ctrl_port == front_port:
                 ctrl_port = reserve_port()
@@ -243,6 +247,7 @@ async def run_tests(binary: Path) -> None:
             # Intentionally NO url-test or fallback groups: proves ad-hoc probe works standalone!
             cfg.write_text(f'''schema-version 1
 role "client"
+certificate {{ ca-file "{cert}"; }}
 workers 2
 shutdown-grace-ms 400
 log {{ level "info"; ring-level "info"; ring-capacity 256; }}
@@ -387,6 +392,7 @@ routing {{
                     log_sse.close()
 
                 # 5. Ad-hoc single-outbound delay probe (POST /v1/outbounds/{tag}/probe)
+                await check_h2_probe(cert, key, http_req, ctrl_port, token)
                 probe_url = f"http://127.0.0.1:{probe_port}/generate_204"
                 probe_500 = f"http://127.0.0.1:{probe_port}/status500"
 
