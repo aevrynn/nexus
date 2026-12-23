@@ -29,7 +29,7 @@ struct ConnectionRibbon: View {
     }
 }
 
-private struct RibbonSlices: View, Animatable {
+private struct RibbonSlices: Animatable {
     var level: Double
     var phase: Double
     let accent: Color
@@ -38,7 +38,9 @@ private struct RibbonSlices: View, Animatable {
         get { AnimatablePair(level, phase) }
         set { level = newValue.first; phase = newValue.second }
     }
+}
 
+extension RibbonSlices: View {
     var body: some View {
         Canvas { context, size in
             let width = size.width / 12
