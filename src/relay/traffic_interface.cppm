@@ -93,8 +93,24 @@ namespace relay {
     // Bind on the control thread. Workers keep the immutable index table for
     // their listener generation, even after a reload reorders the same tags.
     export class OutboundTraffic {
-        struct Counter {
+        struct Bytes {
             std::atomic<std::uint64_t> upload{}, download{};
+        };
+        // Direct traffic from every worker shares one tag. Spread writes across
+        // cache lines without multiplying storage for every configured proxy.
+        struct alignas(64) Lane : Bytes {};
+        using Lanes = std::array<Lane, 32>;
+        struct Counter : Bytes {
+            std::unique_ptr<Lanes> lanes;
+            explicit Counter(bool direct) {
+                if (direct) lanes = std::make_unique<Lanes>();
+            }
+            auto writer() noexcept -> Bytes& {
+                if (!lanes) return *this;
+                static std::atomic<std::size_t> next{0};
+                thread_local auto const index = next.fetch_add(1, std::memory_order_relaxed) % std::tuple_size_v<Lanes>;
+                return (*lanes)[index];
+            }
         };
         std::map<std::string, std::shared_ptr<Counter>> totals_;
     public:
@@ -107,7 +123,7 @@ namespace relay {
             for (auto const& name : names) {
                 // Block never forwards bytes. Reserve its slot for unknown routes.
                 auto& counter = totals_[table->size() == 1 ? std::string{} : name];
-                if (!counter) counter = std::make_shared<Counter>();
+                if (!counter) counter = std::make_shared<Counter>(table->empty());
                 table->push_back(counter);
             }
             return table;
@@ -116,12 +132,18 @@ namespace relay {
             for (auto const& [tag, counter] : totals_) {
                 auto up = counter->upload.load(std::memory_order_relaxed);
                 auto down = counter->download.load(std::memory_order_relaxed);
+                if (counter->lanes) {
+                    for (auto const& lane : *counter->lanes) {
+                        up += lane.upload.load(std::memory_order_relaxed);
+                        down += lane.download.load(std::memory_order_relaxed);
+                    }
+                }
                 if (up || down) emit(tag, up, down);
             }
         }
         static auto count(Table const& table, std::size_t index, bool upstream, std::size_t bytes) noexcept -> void {
-            if (table.size() < 2) return;
-            auto& row = *table[index < table.size() ? index : 1];
+            if (!bytes || table.size() < 2) return;
+            auto& row = table[index < table.size() ? index : 1]->writer();
             (upstream ? row.upload : row.download).fetch_add(bytes, std::memory_order_relaxed);
         }
     };
@@ -218,15 +240,19 @@ namespace relay {
             if (slot_) slot_->path.store(path, std::memory_order_relaxed);
         }
         auto count(bool upstream, std::size_t bytes, bool is_proxy, std::optional<std::size_t> outbound = {}) noexcept -> void {
-            if (slot_) {
+            if (slot_ && bytes) {
                 auto& counter = is_proxy
                     ? (upstream ? slot_->proxy_upload : slot_->proxy_download)
                     : (upstream ? slot_->direct_upload : slot_->direct_download);
                 counter.fetch_add(bytes, std::memory_order_relaxed);
                 if (auto const& table = registry_->outbounds) {
-                    auto const& route = slot_->connection.route;
-                    auto index = outbound.value_or(route ? route->outbound : 1);
-                    OutboundTraffic::count(*table, is_proxy ? std::max(index, std::size_t{1}) : 0, upstream, bytes);
+                    std::size_t index = 0;
+                    if (is_proxy) {
+                        if (outbound) index = *outbound;
+                        else if (auto const& route = slot_->connection.route) index = route->outbound;
+                        if (!index) index = 1;
+                    }
+                    OutboundTraffic::count(*table, index, upstream, bytes);
                 }
             }
         }

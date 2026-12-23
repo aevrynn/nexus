@@ -163,4 +163,14 @@ auto test_outbound_traffic() -> void {
     totals.snapshot([&](auto const& tag, auto up, auto down) { rows[tag] = {up, down}; });
     expect(rows == decltype(rows){{"local", {6, 0}}, {"a", {9, 3}}, {"b", {0, 8}}, {"", {0, 1}}},
         "closed and active bytes follow leaf tags across listener replacement");
+    auto table = totals.bind(std::array<std::string, 2>{"local", "drop"});
+    {
+        std::vector<std::jthread> writers;
+        for (unsigned i=0; i<40; ++i) writers.emplace_back([&,i] {
+            for (unsigned j=0; j<1000; ++j) relay::OutboundTraffic::count(*table, 0, i%2==0, 3);
+        });
+    }
+    totals.snapshot([&](auto const& tag, auto up, auto down) { rows[tag] = {up, down}; });
+    expect(rows.at("local")==std::pair<std::uint64_t,std::uint64_t>{60006,60000},
+        "direct counters survive concurrent workers, lane reuse and worker exit");
 }
