@@ -23,17 +23,17 @@ hash    = "fnv1a:ce39332db3bc8081"
 
 [package."blake3"]
 namespace = "mcpplibs"
-version = "1.8.9"
-source  = "index+mcpplibs@1.8.9"
-hash    = "fnv1a:9cab81799cc16fe3"
+version = "1.8.10"
+source  = "index+mcpplibs@1.8.10"
+hash    = "fnv1a:f8f7e4a55cc7e671"
 
-[package."boringssl-crypto+p5bfa80ba10d3"]
+[package."boringssl-crypto+p0b294755f90c"]
 namespace = "mcpplibs"
-version = "0.1.13"
-source  = "index+mcpplibs@0.1.13"
-hash    = "fnv1a:f7f85e3b3759c005"
-variant = "5bfa80ba10d3c740181a55c7234d39c04aca88c9206288b6b075f6551f9050d4"
-patches = ["3rdparty/patches/boringssl/mcpp-exact.patch#sha256:6a7d2ef8057bd25714a0ea1b69eee63fc3aa05397aa13b99e69be7919f76a5f0"]
+version = "0.1.14"
+source  = "index+mcpplibs@0.1.14"
+hash    = "fnv1a:04e0299b2bb5fd41"
+variant = "0b294755f90c34390f7b1b18a531724200ebef7bb8a0fced27523af8add6e8d9"
+patches = ["3rdparty/patches/boringssl/mcpp-exact.patch#sha256:b785b4caf2fd7bd9812524fd1f3595f0c491d28d1538ae98f571314bb536b693"]
 
 [package."brotli"]
 namespace = "mcpplibs"
@@ -49,9 +49,9 @@ hash    = "fnv1a:94c043aa3abac8c4"
 
 [package."corosio"]
 namespace = "mcpplibs"
-version = "0.3.27"
-source  = "index+mcpplibs@0.3.27"
-hash    = "fnv1a:2a64d1c53195a7df"
+version = "0.3.28"
+source  = "index+mcpplibs@0.3.28"
+hash    = "fnv1a:2a64d6c53195b05e"
 
 [package."glaze-kdl"]
 namespace = "mcpplibs"

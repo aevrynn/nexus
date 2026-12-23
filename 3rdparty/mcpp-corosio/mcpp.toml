@@ -10,7 +10,7 @@ nexus-pgo-plugin = { path = "../../mcpp/pgo-plugin", host-module = true }
 # Build both together with embed = true: Corosio consumes Capy's headers, and
 # separate source-only index packages have no sibling include edge.
 capy = { version = "=0.2.26", embed = true }
-corosio = { version = "=0.3.27", embed = true }
+corosio = { version = "=0.3.28", embed = true }
 
 [features]
 io-uring = ["corosio/uring"]

@@ -6,9 +6,9 @@ package = {
   repo = "https://github.com/BLAKE3-team/BLAKE3", type = "package",
   archs = { "x86_64", "arm64", "aarch64" },
   xpm = {
-    linux = { ["1.8.9"] = {
-      url = "https://github.com/BLAKE3-team/BLAKE3/archive/3d2992d47ca48a023da9f20dd458d1dadc3ab895.tar.gz",
-      sha256 = "969b47fbfc84810c94626107b503327f2cb7a8c287cc8155947f47185a18a1f6",
+    linux = { ["1.8.10"] = {
+      url = "https://github.com/BLAKE3-team/BLAKE3/archive/5598db50296ffeb363f7fe37e81c99fa5eb35121.tar.gz",
+      sha256 = "696dc8e981958d1ebcdd63a1f9b19f0298a897d3c5e55ef7a18704e1b350bef3",
     } },
     macosx = { ref = "linux" },
     windows = { ref = "linux" },

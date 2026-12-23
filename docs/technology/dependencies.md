@@ -16,20 +16,20 @@
 
 ## 协程与异步 I/O：cppalliance/corosio 与 capy
 
-- **来源**：[cppalliance/corosio](https://github.com/cppalliance/corosio)（`0.3.27`，零补丁）与 [cppalliance/capy](https://github.com/cppalliance/capy)（`0.2.26`，零补丁）。
+- **来源**：[cppalliance/corosio](https://github.com/cppalliance/corosio)（`0.3.28`，零补丁）与 [cppalliance/capy](https://github.com/cppalliance/capy)（`0.2.26`，零补丁）。
 - **职责**：提供跨平台 C++ 协程任务模型（`capy::task`、`capy::run_sync`/`sync_context`/`immediate`）、事件循环、定时器与异步网络原语（Linux 支持静态 `liburing 2.15.0` 的 `io_uring` 与 `epoll` 双后端，运行期默认自动探测 `io_uring -> epoll` 回退）。
 - 仅引入 I/O 与协程核心。Corosio 原生支持在同一套接字上并发等待读、写与错误事件，见[上游问题与补丁边界](../development/upstream-issues.md)。
 
 ## 密码学原语：BoringSSL libcrypto 与独立辅助原语
 
-- **BoringSSL `libcrypto`**（`0.1.13`，含 P-384 `nistz` 汇编加速，recipe：`3rdparty/mcpp-index/pkgs/b/boringssl-crypto.lua`）：按[决策 0007](../decisions/0007-boringssl-libcrypto-and-ktls.md)，仅构建并静态链接 `crypto` 原语目标，为自研 TLS 1.3 状态机、证书校验、QUIC 加密、REALITY 及各类代理协议提供加解密、摘要、密钥交换与随机数能力；严格不编译、不链接 `libssl` 或任何系统 OpenSSL。
+- **BoringSSL `libcrypto`**（`0.1.14`，含 P-384 `nistz` 汇编加速，recipe：`3rdparty/mcpp-index/pkgs/b/boringssl-crypto.lua`）：按[决策 0007](../decisions/0007-boringssl-libcrypto-and-ktls.md)，仅构建并静态链接 `crypto` 原语目标，为自研 TLS 1.3 状态机、证书校验、QUIC 加密、REALITY 及各类代理协议提供加解密、摘要、密钥交换与随机数能力；严格不编译、不链接 `libssl` 或任何系统 OpenSSL。
 - **独立轻量原语与静态压缩 / `liburing`**（全部位于自有 `3rdparty/mcpp-index/pkgs/`）：
   - `zlib`（`1.4.0`，`3rdparty/mcpp-index/pkgs/z/zlib.lua`）、`brotli`（`1.2.1`，`3rdparty/mcpp-index/pkgs/b/brotli.lua`）与 `zstd`（`1.6.0`，`3rdparty/mcpp-index/pkgs/z/zstd.lua`）：全平台静态源码编译，支撑 SRS 规则集与 RFC 8879 TLS 证书压缩。
   - `liburing`（`2.15.0`，`3rdparty/mcpp-index/pkgs/l/liburing.lua`）：Linux（glibc 与 musl）静态源码编译，支撑 `io_uring` 异步 I/O 与 Multishot Buffer Ring。
-  - `BLAKE3`（`1.8.9`，`3rdparty/mcpp-index/pkgs/b/blake3.lua`）：用于 Shadowsocks 2022 密钥派生与数据完整性校验。
+  - `BLAKE3`（`1.8.10`，`3rdparty/mcpp-index/pkgs/b/blake3.lua`）：用于 Shadowsocks 2022 密钥派生与数据完整性校验。
   - `argon2`（`20190702`，`3rdparty/mcpp-index/pkgs/a/argon2.lua`）：用于口令派生原语。
   - `beman-inplace-vector`（`0.1.1`，`3rdparty/mcpp-index/pkgs/b/beman-inplace-vector.lua`）：支撑 `containers::inplace_vector<T, N>`。
-  - `mimalloc`（`3.7.2`，`3rdparty/mcpp-index/pkgs/m/mimalloc.lua`）：用于静态 Linux musl 发行产物的高性能内存分配。
+  - `mimalloc`（`3.7.3`，`3rdparty/mcpp-index/pkgs/m/mimalloc.lua`）：用于静态 Linux musl 发行产物的高性能内存分配。
 
 ## HTTP/1.1、HTTP/2 与 QUIC / HTTP/3 核心
 
@@ -41,7 +41,7 @@
 
 - **SQLite 3**（`3.55.0`，vendored 源码位于 `3rdparty/vendor/sqlite3/`，独立打包为 `desktop/sqlite3/`）：仅由桌面客户端 `nexus-desktop-bridge` 链接用于 Workspace v2 本地存储，独立内核 `nexus` 保持零数据库依赖。
 - **Slint C++ SDK**（`1.19.1`，recipe：`3rdparty/mcpp-index/pkgs/s/slint-cpp-sdk.lua`，锁定于 `desktop/mcpp.lock`）：仅导出纯 `extern "C"` Rust FFI，供 `nexus-desktop` GUI 构建。
-- **Web Dashboard**（`web/package.json`，经 `pnpm` 构建为预压缩静态资产并由 C++26 `#embed` 内置，零运行时 Node 依赖）：`@elelcode/lit-router`（`^2.1.7`，基于 Navigation API + URLPattern + View Transitions API）、`lit`（`^3.3.3`）、`typescript`（`^7.1.2`）、`vite`（`8.4.4`）。
+- **Web Dashboard**（`web/package.json`，经 `pnpm` 构建为预压缩静态资产并由 C++26 `#embed` 内置，零运行时 Node 依赖）：`@elelcode/lit-router`（`^2.1.7`，基于 Navigation API + URLPattern + View Transitions API）、`lit`（`^3.3.3`）、`typescript`（`^7.1.2`）、`vite`（`8.4.5`）。
 
 ## 依赖锁定与模块封装规范
 

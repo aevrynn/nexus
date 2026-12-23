@@ -151,7 +151,7 @@ nghttp2 = { version = "=1.72.0", embed = true }
 crypto = { path = "../../base/crypto" }
 
 [feature-deps.blake3]
-blake3 = { version = "=1.8.9", embed = true }
+blake3 = { version = "=1.8.10", embed = true }
 
 [feature-deps.finalmask]
 crypto = { path = "../../base/crypto" }
