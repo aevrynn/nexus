@@ -28,9 +28,11 @@ namespace {
             Active guard(read_active); ++receives;
             while (!closed && !queued) { auto [error]=co_await readable.wait(); if (error) co_return capy::results<std::size_t>{error,0}; }
             if (closed) co_return capy::results<std::size_t>{std::make_error_code(std::errc::operation_canceled),0};
+            if (receive_error) co_return capy::results<std::size_t>{std::exchange(receive_error,std::error_code{}),0};
+            if (incoming_size>bytes.size()) co_return capy::results<std::size_t>{std::error_code{},std::exchange(incoming_size,3u)};
             queued=false; readable.clear(); source=io::endpoint(io::ipv4_address::loopback(),4321);
             std::memset(bytes.data(),7,std::min(incoming_size,bytes.size()));
-            co_return capy::results<std::size_t>{receive_error,incoming_size};
+            co_return capy::results<std::size_t>{std::error_code{},incoming_size};
         }
         auto send_to(capy::const_buffer bytes,io::endpoint) -> capy::task<capy::results<std::size_t>> {
             Active guard(send_active); ++sends; pending={static_cast<std::uint8_t const*>(bytes.data()),bytes.size()};
@@ -62,7 +64,7 @@ namespace {
     };
     auto Protocol::receive(io::endpoint const&,std::span<std::uint8_t const> bytes,Clock::time_point) -> std::expected<void,Failure> {
         broken|=!alive || !business; ++received;
-        if (action==2) driver->finish();
+        if (action==2 || action>=26) driver->finish();
         if (action==8) return std::unexpected(Failure::receive);
         if (action==9) throw std::bad_alloc();
         if (action==10) throw std::runtime_error("receive policy exception");
@@ -102,7 +104,13 @@ namespace {
     };
     auto control(Trial& trial) -> capy::task<capy::results<>> {
         auto& socket=trial.socket; auto& protocol=trial.protocol;
-        if (trial.mode==0) {
+        if (trial.mode>=26) {
+            if (trial.mode==26) socket.receive_error=std::error_code(net::kWsaMsgSize,std::system_category());
+            if (trial.mode==27) socket.receive_error=std::make_error_code(std::errc::message_size);
+            if (trial.mode==30) socket.receive_error=std::error_code(net::kWinMoreData,std::system_category());
+            if (trial.mode==29) socket.receive_error=std::make_error_code(std::errc::permission_denied);
+            socket.input(trial.mode==28 ? 65 : 3);
+        } else if (trial.mode==0) {
             auto [error]=co_await io::delay(48ms); if (error) co_return capy::results<>{error};
             trial.controller_ok=socket.send_active && protocol.outputs==1 && !protocol.transmissions && protocol.expiries>=4 && protocol.alive;
             for (std::size_t i=0;i<socket.pending.size();++i) trial.controller_ok&=socket.pending[i]==static_cast<std::uint8_t>(i*73);
@@ -155,6 +163,9 @@ namespace {
         if (!trial.done || !trial.controller_ok || !trial.driver.drained() || trial.driver.gro_enabled() || protocol.broken || socket.corrupt || protocol.requested!=1 || protocol.stops!=1 || protocol.drains!=1 || protocol.alive || socket.read_active || socket.send_active) return 1;
         bool success=false;
         switch (mode) {
+        case 26: case 27: case 28: case 30:
+            success=!trial.driver.failure() && socket.receives==2 && protocol.received==1 && !trial.task_error; break;
+        case 29: success=fault(trial,net::DatagramError::receive) && socket.receives==1 && !protocol.received; break;
         case 0: success=!trial.driver.failure() && protocol.transmissions==1 && protocol.expiries>=4 && !trial.task_error; break;
         case 1: { auto elapsed=trial.ended-trial.began; success=fault(trial,net::DatagramError::deadline) && protocol.received==1 && !protocol.transmissions && elapsed>=65ms && elapsed<130ms; break; }
         case 2: case 3: case 4: case 5: success=!trial.driver.failure() && !trial.task_error; break;
@@ -260,7 +271,7 @@ auto main() -> int {
         net::is_message_size_error(std::make_error_code(std::errc::permission_denied))) return 1;
     for (bool uring:{false,true}) {
         if (uring && !io::has_uring) continue;
-        for (unsigned mode=0;mode<26;++mode) if (auto error=scenario(uring,mode)) { std::println("datagram driver backend={} scenario={} failed {}",uring,mode,error); return 1; }
+        for (unsigned mode=0;mode<31;++mode) if (auto error=scenario(uring,mode)) { std::println("datagram driver backend={} scenario={} failed {}",uring,mode,error); return 1; }
         for (bool cancel_mode:{false,true}) if (auto error=live_gro_scenario(uring,cancel_mode)) { std::println("datagram driver GRO backend={} cancel={} failed {}",uring,cancel_mode,error); return 1; }
     }
     std::println("datagram driver 56 deterministic+GRO cases passed: pending send, deadlines, stop, PMTU probe and ordinary packet rejection (incl. WSAEMSGSIZE 10040), UDP_GRO split/cancel, I/O faults and drain; direct owner={} bytes",sizeof(Protocol::Driver));

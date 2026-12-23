@@ -10,6 +10,7 @@ export namespace net {
     using DatagramClock=std::chrono::steady_clock;
     using DatagramDeadline=std::optional<DatagramClock::time_point>;
     inline constexpr int kWsaMsgSize = 10040;
+    inline constexpr int kWinMoreData = 234;
     // Matches POSIX EMSGSIZE and raw Windows WSAEMSGSIZE (10040) on toolchains
     // where std::system_category() does not map WSA codes to std::errc.
     [[nodiscard]] inline auto is_message_size_error(std::error_code const& error) noexcept -> bool {
@@ -76,8 +77,12 @@ export namespace net {
         static auto is_transient_peer_send_error(std::error_code const& e) noexcept -> bool {
             return datagram_detail::is_transient_peer_send_error(e);
         }
-        static auto is_transient_unconnected_recv_error(std::error_code const& e) noexcept -> bool {
-            return datagram_detail::is_transient_unconnected_recv_error(e);
+        auto discard_receive_error(std::error_code const& e) noexcept -> bool {
+            // A truncated UDP datagram is consumed even on a connected socket.
+            // Classify it before querying the peer, which requires a syscall.
+            return is_message_size_error(e) ||
+                (e.category()==std::system_category() && e.value()==kWinMoreData) ||
+                (datagram_detail::is_transient_unconnected_recv_error(e) && unconnected_socket());
         }
         auto unconnected_socket() noexcept -> bool {
             if constexpr (requires(Socket& s) { { s.native_handle() } -> std::integral; }) {
@@ -154,14 +159,11 @@ export namespace net {
                 ++syscalls;
                 auto rx=platform::recv_udp_gro(fd,{slab.data,platform::kUdpGroBufferSize});
                 if (!rx) {
-                    if (unconnected_socket() && is_transient_unconnected_recv_error(rx.error())) continue;
+                    if (discard_receive_error(rx.error())) continue;
                     fail({DatagramError::receive,rx.error()}); return false;
                 }
                 if (!rx->has_packet) break;
-                if (rx->truncated) {
-                    if (unconnected_socket()) continue;
-                    fail({DatagramError::receive,std::make_error_code(std::errc::message_size)}); return false;
-                }
+                if (rx->truncated) continue;
                 auto peer=datagram_detail::decode_udp_peer(&rx->peer,rx->peer_len>0 ? static_cast<std::size_t>(rx->peer_len) : 0u);
                 if (!peer) continue;
                 auto const now=DatagramClock::now(); if (stopped_ || expired(now)) return false;
@@ -171,10 +173,7 @@ export namespace net {
                     auto const n=platform::split_udp_gro(payload,rx->segment_size,offset,segs);
                     if (n==0) break;
                     for (std::size_t i=0;i<n && !stopped_;++i) {
-                        if (segs[i].size>ReceiveCapacity) {
-                            if (unconnected_socket()) continue;
-                            fail({DatagramError::receive,std::make_error_code(std::errc::message_size)}); return false;
-                        }
+                        if (segs[i].size>ReceiveCapacity) continue;
                         if (!invoke([&] { return protocol_.receive(*peer,std::span(segs[i].data,segs[i].size),now); })) return false;
                         ++delivered;
                     }
@@ -210,7 +209,7 @@ export namespace net {
                                 if (werr==capy::cond::canceled || werr==std::errc::operation_canceled) {
                                     fail({DatagramError::canceled,werr}); break;
                                 }
-                                if (unconnected_socket() && is_transient_unconnected_recv_error(werr)) continue;
+                                if (datagram_detail::is_transient_unconnected_recv_error(werr) && unconnected_socket()) continue;
                                 fail({DatagramError::receive,werr}); break;
                             }
                         }
@@ -227,10 +226,10 @@ export namespace net {
                 if (stopped_ || expired(now)) break;
                 if (seen_rebind!=rebind_epoch_) continue;
                 if (error) {
-                    if (unconnected_socket() && is_transient_unconnected_recv_error(error)) continue;
+                    if (discard_receive_error(error)) continue;
                     fail({DatagramError::receive, error}); break;
                 }
-                if (size>bytes.size()) { if (unconnected_socket()) continue; fail({DatagramError::receive,{}}); break; }
+                if (size>bytes.size()) continue;
                 if (!invoke([&] { return protocol_.receive(source,std::span(bytes).first(size),now); })) break;
                 if (datagram_detail::supports_sync_udp_batch()) {
                     if constexpr (requires(Socket& s) { { s.native_handle() } -> std::same_as<int>; }) {
@@ -241,15 +240,12 @@ export namespace net {
                                 for (int round=0;round<2 && !stopped_;++round) {
                                     auto got=platform::recv_udp_batch(fd,slots);
                                     if (!got) {
-                                        if (unconnected_socket() && is_transient_unconnected_recv_error(got.error())) break;
+                                        if (discard_receive_error(got.error())) break;
                                         fail({DatagramError::receive,got.error()}); break;
                                     }
                                     if (*got==0) break;
                                     for (std::size_t i=0;i<*got && !stopped_;++i) {
-                                        if (slots[i].truncated || slots[i].received>ReceiveCapacity) {
-                                            if (unconnected_socket()) continue;
-                                            fail({DatagramError::receive,std::make_error_code(std::errc::message_size)}); break;
-                                        }
+                                        if (slots[i].truncated || slots[i].received>ReceiveCapacity) continue;
                                         auto peer=datagram_detail::decode_udp_peer(&slots[i].peer,slots[i].peer_len>0 ? static_cast<std::size_t>(slots[i].peer_len) : 0u);
                                         if (!peer) continue;
                                         now=DatagramClock::now(); if (stopped_ || expired(now)) break;

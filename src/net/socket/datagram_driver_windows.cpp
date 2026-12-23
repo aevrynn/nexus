@@ -21,7 +21,7 @@ import platform.socket_options;
 import platform.udp_batch;
 
 namespace net::datagram_detail {
-    static_assert(kWsaMsgSize == WSAEMSGSIZE);
+    static_assert(kWsaMsgSize == WSAEMSGSIZE && kWinMoreData == ERROR_MORE_DATA);
 
     auto supports_sync_udp_batch() noexcept -> bool { return false; }
 
@@ -42,11 +42,11 @@ namespace net::datagram_detail {
     auto is_transient_unconnected_recv_error(std::error_code const& e) noexcept -> bool {
         if (!e) return false;
         if (e == std::errc::connection_reset || e == std::errc::network_reset ||
-            e == std::errc::connection_refused || is_message_size_error(e))
+            e == std::errc::connection_refused)
             return true;
         if (e.category() == std::system_category()) {
             int const v = e.value();
-            return v == WSAECONNRESET || v == WSAENETRESET || v == WSAECONNREFUSED || v == ERROR_MORE_DATA;
+            return v == WSAECONNRESET || v == WSAENETRESET || v == WSAECONNREFUSED;
         }
         return false;
     }

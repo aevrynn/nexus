@@ -48,7 +48,7 @@ namespace net::datagram_detail {
     auto is_transient_unconnected_recv_error(std::error_code const& e) noexcept -> bool {
         if (!e) return false;
         return e == std::errc::connection_reset || e == std::errc::network_reset ||
-            e == std::errc::connection_refused || is_message_size_error(e);
+            e == std::errc::connection_refused;
     }
 
     auto is_unconnected_socket(std::uintptr_t handle) noexcept -> bool {
