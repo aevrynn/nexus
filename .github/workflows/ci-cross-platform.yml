@@ -526,30 +526,22 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq dpkg-dev rpm patchelf libfontconfig1 libfreetype6 \
             libxkbcommon0 libgbm1 libinput10 libudev1
-      - name: Build & verify dual .deb packages (nexus WITH systemd vs nexus-desktop WITHOUT systemd)
+      - name: Build & verify dual .deb and .rpm packages in parallel
+        shell: bash
         run: |
-          SLINT_ARG=()
-          [ -f dist-desktop/libslint_cpp.so ] && SLINT_ARG=(--slint-lib dist-desktop/libslint_cpp.so)
-          bash scripts/package-linux-deb.sh \
-            --core-bin dist-musl/nexus \
-            --client-bin dist-musl/nexus-client \
-            --desktop-bin dist-desktop/nexus-desktop \
-            "${SLINT_ARG[@]}" \
-            --version 0.1.0 \
-            --arch amd64 \
-            --out-dir dist-deb
-      - name: Build & verify dual .rpm packages (nexus WITH systemd vs nexus-desktop WITHOUT systemd)
-        run: |
-          SLINT_ARG=()
-          [ -f dist-desktop/libslint_cpp.so ] && SLINT_ARG=(--slint-lib dist-desktop/libslint_cpp.so)
-          bash scripts/package-linux-rpm.sh \
-            --core-bin dist-musl/nexus \
-            --client-bin dist-musl/nexus-client \
-            --desktop-bin dist-desktop/nexus-desktop \
-            "${SLINT_ARG[@]}" \
-            --version 0.1.0 \
-            --arch x86_64 \
-            --out-dir dist-rpm
+          args=(--core-bin dist-musl/nexus --client-bin dist-musl/nexus-client
+                --desktop-bin dist-desktop/nexus-desktop --version 0.1.0)
+          if [[ -f dist-desktop/libslint_cpp.so ]]; then
+            args+=(--slint-lib dist-desktop/libslint_cpp.so)
+          fi
+          bash scripts/package-linux-deb.sh "${args[@]}" --arch amd64 --out-dir dist-deb &
+          deb=$!
+          bash scripts/package-linux-rpm.sh "${args[@]}" --arch x86_64 --out-dir dist-rpm &
+          rpm=$!
+          status=0
+          wait "$deb" || status=$?
+          wait "$rpm" || status=$?
+          exit "$status"
       - name: Upload verified dual .deb and .rpm artifacts
         uses: actions/upload-artifact@v7
         with:
@@ -696,16 +688,17 @@ jobs:
           key: quality-mcpp-v${{ env.MCPP_VER }}-${{ hashFiles('mcpp.lock', '3rdparty/mcpp-index/**/*.lua', '3rdparty/patches/**') }}
           restore-keys: |
             quality-mcpp-v${{ env.MCPP_VER }}-
-      - name: Cache fuzz & clang-tidy incremental build
+      # Restore only mcpp outputs. Never replace the self-tested plugin with a cached .so.
+      - name: Cache incremental quality build
         uses: actions/cache@v6
         with:
           path: |
-            ~/.mcpp/build-cache
-            target
-          key: quality-build-v2-${{ matrix.check }}-${{ env.NEXUS_FUZZ_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/pgo-plugin/**', 'src/**', 'tests/fuzz/**') }}
+            target/x86_64-linux-gnu
+            !target/x86_64-linux-gnu/*/bin
+            target/fuzz-corpus
+          key: quality-build-v3-${{ matrix.check }}-${{ matrix.check == 'tidy' && 'ci' || env.NEXUS_FUZZ_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/pgo-plugin/**', 'src/**', 'tests/fuzz/**') }}
           restore-keys: |
-            quality-build-v2-${{ matrix.check }}-${{ env.NEXUS_FUZZ_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
-            quality-build-v1-${{ env.NEXUS_FUZZ_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
+            quality-build-v3-${{ matrix.check }}-${{ matrix.check == 'tidy' && 'ci' || env.NEXUS_FUZZ_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
       - name: Run full-workspace libFuzzer + ASan/UBSan/LSan seeded smoke campaign
         if: matrix.check == 'fuzz'
         run: |
@@ -713,9 +706,11 @@ jobs:
           NEXUS_FUZZ_SECONDS=5 bash scripts/run-libfuzzer.sh
       - name: Build tidy compilation database
         if: matrix.check == 'tidy'
-        run: mcpp --locked build -p fuzz-tests --profile "$NEXUS_FUZZ_PROFILE" --print-fingerprint
+        run: |
+          rm -f target/*/*/compile_commands.json
+          mcpp --locked build -p fuzz-tests --profile ci --print-fingerprint
       - name: Run nexus-tidy AST architecture & compiler-guard scan
         if: matrix.check == 'tidy'
-        run: |
-          bash scripts/run-clang-tidy.sh --plugin-only --warnings-as-errors
-          mcpp clean --stale
+        run: bash scripts/run-clang-tidy.sh --plugin-only --warnings-as-errors
+      - name: Clean stale build outputs
+        run: mcpp clean --stale
