@@ -79,6 +79,7 @@ namespace desktop_ui_helpers {
             : p.accent_preset == "rose" ? nexus_ui::AccentPreset::Rose
             : nexus_ui::AccentPreset::Sage);
         theme.set_blur_enabled(p.blur_enabled);
+        ui.global<nexus_ui::Motion>().set_reduced(p.reduced_motion);
         theme.set_window_opacity(std::clamp(p.window_opacity, 0.40f, 1.0f));
 
         ui.set_outbound_mode(slint::SharedString(p.outbound_mode));
@@ -110,6 +111,7 @@ namespace desktop_ui_helpers {
             : accent == nexus_ui::AccentPreset::Amber ? "amber"
             : accent == nexus_ui::AccentPreset::Rose ? "rose" : "sage";
         p.blur_enabled = theme.get_blur_enabled();
+        p.reduced_motion = ui.global<nexus_ui::Motion>().get_reduced();
         p.window_opacity = std::clamp(theme.get_window_opacity(), 0.40f, 1.0f);
         p.outbound_mode = std::string(ui.get_outbound_mode());
         p.sidebar_width = ui.get_sidebar_width();

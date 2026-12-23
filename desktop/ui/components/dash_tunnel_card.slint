@@ -1,3 +1,4 @@
+import { ConnectionGlass } from "connection_glass.slint";
 import { LatencySignalBars } from "proxies_cards.slint";
 import { ControlInspectState } from "../control_inspect_state.slint";
 import { TooltipState } from "../feedback.slint";
@@ -135,6 +136,7 @@ export component DashboardTunnelCard inherits Rectangle {
     in property <string> outbound-mode: "rule";
     in property <string> active-profile: "";
     in property <string> active-node: "";
+    in property <string> active-node-tag: "";
     in property <int> active-node-latency-ms: -1;
     in property <bool> probing: false;
     in property <bool> has-probe-target: false;
@@ -178,33 +180,32 @@ export component DashboardTunnelCard inherits Rectangle {
     property <color> signal: root.is-error ? #ffac9e
         : root.core-toggling || root.is-degraded || root.needs-restart ? #ffda8c
         : root.core-running ? #65ffce : #d6e0ec;
-    property <color> ink: root.core-running ? #0b252c : #1c2936;
+    property <bool> show-detail: root.is-error || root.is-degraded || root.needs-restart
+        || (root.core-running && ControlInspectState.tailscale-auth-url != "");
 
     VerticalLayout {
         spacing: 16px;
         Rectangle {
             height: root.banner-height;
             border-radius: Theme.radius-card;
-            background: @linear-gradient(115deg, root.ink, root.core-running ? #105054 : #394651);
+            background: #090c16;
             clip: true;
 
-            Image {
-                x: parent.width - self.width * 0.75;
-                y: (parent.height - self.height) / 2;
-                width: min(332px, parent.width * 0.84);
-                height: self.width;
-                source: @image-url("../icons/route-globe.svg");
-                opacity: root.core-running ? 1 : 0.34;
-                animate opacity { duration: Motion.fast; }
-            }
-
-            Rectangle {
-                background: @linear-gradient(90deg, root.ink 0%, root.ink.with-alpha(0.9) 36%, root.ink.with-alpha(0.58) 61%, root.ink.with-alpha(0.0) 90%);
+            ConnectionGlass {
+                width: parent.width;
+                height: min(parent.height * 0.62, max(64px, parent.height - (root.show-detail ? 165px : 135px)));
+                y: parent.height - self.height;
+                running: root.core-running;
+                switching: root.core-toggling;
+                warning: root.is-error || root.is-degraded;
+                outbound: root.outbound-mode + ":" + root.active-node-tag;
             }
 
             VerticalLayout {
-                padding: root.compact ? 16px : 20px;
-                spacing: 6px;
+                padding: root.compact ? 16px : 22px;
+                padding-bottom: 0px;
+                spacing: root.compact ? 5px : 8px;
+                alignment: start;
 
                 HorizontalLayout {
                     spacing: 8px;
@@ -234,10 +235,10 @@ export component DashboardTunnelCard inherits Rectangle {
                                     : ControlInspectState.dns-detail != "" ? ControlInspectState.dns-detail
                                     : I18n.t("运行降级", "Degraded"))
                             : root.core-running ? I18n.t("已连接", "Connected")
-                            : I18n.t("已停止", "Stopped");
-                        font-size: 12.5px;
+                            : I18n.t("未连接", "Disconnected");
+                        font-size: root.show-detail ? 14px : root.compact ? 24px : 30px;
                         font-weight: 600;
-                        color: root.signal;
+                        color: root.show-detail ? root.signal : #f5f7ff;
                         min-width: 0px;
                         overflow: elide;
                         vertical-alignment: center;
@@ -261,18 +262,9 @@ export component DashboardTunnelCard inherits Rectangle {
                     Rectangle { horizontal-stretch: 1; }
                 }
 
-                Rectangle { vertical-stretch: 1; }
-                Text {
-                    text: root.empty-workspace && root.outbound-mode != "direct" ? I18n.t("尚未配置", "Not configured")
-                        : I18n.t("当前出站", "Current outbound") + (root.protocol != "" ? "  ·  " + root.protocol : "");
-                    color: #c1d8dc;
-                    font-size: 12px;
-                    font-weight: 500;
-                    overflow: elide;
-                }
                 Rectangle {
                     forward-focus: node-fs;
-                    height: root.compact ? 34px : 40px;
+                    height: 30px;
                     border-radius: Theme.radius-sm;
                     border-width: node-fs.has-focus ? 2px : 0px;
                     border-color: #ffffff;
@@ -308,9 +300,16 @@ export component DashboardTunnelCard inherits Rectangle {
                             min-width: 0px;
                             max-width: parent.width * 0.78;
                             text: root.exit-title;
-                            font-size: root.compact ? 22px : 26px;
-                            font-weight: 700;
-                            color: white;
+                            font-size: 16px;
+                            font-weight: 500;
+                            color: #d9e1f5;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        if root.protocol != "" && title.preferred-width < parent.width * 0.58 : Text {
+                            text: "·  " + root.protocol;
+                            font-size: 13px;
+                            color: #b0bcd8;
                             vertical-alignment: center;
                             overflow: elide;
                         }
@@ -330,15 +329,15 @@ export component DashboardTunnelCard inherits Rectangle {
                     color: root.signal;
                     overflow: elide;
                 }
-                Rectangle { vertical-stretch: 1; }
+                Rectangle { height: root.compact ? 0px : clamp((root.banner-height - 270px) * 0.12, 0px, 18px); }
 
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: start;
                     NexusButton {
                         btn-height: 40px;
-                        min-width: 124px;
-                        primary: !root.core-running;
+                        min-width: root.empty-workspace && root.width < 370px ? 96px : 124px;
+                        on-dark: true;
                         enabled: !root.core-toggling;
                         has-icon: true;
                         icon: @image-url("../icons/power.svg");
@@ -353,12 +352,14 @@ export component DashboardTunnelCard inherits Rectangle {
                         clicked => { root.import-clipboard(); }
                     }
                     IconActionButton {
+                        on-dark: true;
                         size: 40px;
                         icon: @image-url("../icons/copy.svg");
                         label: I18n.t("复制代理环境变量", "Copy proxy environment");
                         clicked => { root.copy-proxy-env(); }
                     }
                     if root.core-running : IconActionButton {
+                        on-dark: true;
                         size: 40px;
                         icon: @image-url("../icons/reload.svg");
                         label: I18n.t("重载配置", "Reload configuration");

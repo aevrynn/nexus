@@ -1,0 +1,36 @@
+import { Motion } from "../motion.slint";
+
+// A shared 1200 × 400 texture, sampled in twelve columns. Slint drives only
+// finite transitions. No frame callback or redraw is needed at rest.
+export component ConnectionGlass inherits Rectangle {
+    in property <bool> running;
+    in property <bool> switching;
+    in property <bool> warning;
+    in property <string> outbound;
+
+    private property <float> reveal: switching ? 0.56 : running ? 1 : 0;
+    private property <bool> alternate;
+    private property <float> phase: alternate ? 1 : 0;
+    changed outbound => {
+        if (running && !switching && !Motion.reduced) { alternate = !alternate; }
+    }
+    animate reveal { duration: Motion.reduced ? 0ms : 620ms; easing: ease-in-out; }
+    animate phase { duration: Motion.reduced ? 0ms : 700ms; easing: ease-in-out; }
+
+    clip: true;
+    for i in 12 : Image {
+        property <float> amount: clamp(root.reveal * 1.44 - i * 0.04, 0, 1);
+        property <float> progress: clamp(root.phase * 1.55 - i * 0.05, 0, 1);
+        property <float> pulse: 4 * self.progress * (1 - self.progress);
+        source: @image-url("../icons/connection-glass.png");
+        source-clip-x: i * 100;
+        source-clip-width: 100;
+        source-clip-height: 400;
+        image-fit: fill;
+        x: round(root.width / 1px * i / 12) * 1px;
+        width: round(root.width / 1px * (i + 1) / 12) * 1px - self.x;
+        height: root.height;
+        y: self.height * ((1 - self.amount) * 0.12 + self.pulse * self.amount * 0.16);
+        opacity: root.warning ? 0.26 : 0.31 + self.amount * 0.69;
+    }
+}

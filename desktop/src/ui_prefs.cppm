@@ -15,6 +15,7 @@ export namespace desktop {
         std::string accent_preset = "sage";
         float window_opacity = 1.0f;
         bool blur_enabled = false;
+        bool reduced_motion = false;
         std::string language = "system";
         std::string outbound_mode = "rule";
         float sidebar_width = 196.0f;

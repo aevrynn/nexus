@@ -61,6 +61,33 @@ component AccentChip inherits Rectangle {
     }
 }
 
+component AppearanceSwitch inherits HorizontalLayout {
+    in property <string> label;
+    in-out property <bool> checked;
+    callback toggled();
+    vertical-stretch: 0;
+    min-height: 32px;
+    spacing: Theme.space-md;
+    Text {
+        width: 96px;
+        text: root.label;
+        font-size: 13px;
+        font-weight: 500;
+        color: Theme.text-secondary;
+        vertical-alignment: center;
+    }
+    VerticalLayout {
+        alignment: center;
+        NexusSwitch {
+            a11y-label: root.label;
+            checked <=> root.checked;
+            toggled => { root.toggled(); }
+        }
+    }
+    Rectangle { horizontal-stretch: 1; }
+    @children
+}
+
 export component ThemeStudioCard inherits Rectangle {
     callback prefs-changed();
 
@@ -207,27 +234,15 @@ export component ThemeStudioCard inherits Rectangle {
             }
         }
 
-        HorizontalLayout {
-            vertical-stretch: 0;
-            min-height: 32px;
-            spacing: Theme.space-md;
-            Text {
-                width: 96px;
-                text: I18n.t("背景模糊", "Backdrop Blur");
-                font-size: 13px;
-                font-weight: 500;
-                color: Theme.text-secondary;
-                vertical-alignment: center;
-            }
-            VerticalLayout {
-                alignment: center;
-                NexusSwitch {
-                    a11y-label: I18n.t("背景模糊", "Backdrop Blur");
-                    checked <=> Theme.blur-enabled;
-                    toggled => { root.prefs-changed(); }
-                }
-            }
-            Rectangle { horizontal-stretch: 1; }
+        AppearanceSwitch {
+            label: I18n.t("背景模糊", "Backdrop Blur");
+            checked <=> Theme.blur-enabled;
+            toggled => { root.prefs-changed(); }
+        }
+        AppearanceSwitch {
+            label: I18n.t("减少动态效果", "Reduce motion");
+            checked <=> Motion.reduced;
+            toggled => { root.prefs-changed(); }
             NexusButton {
                 btn-height: 28px;
                 label: I18n.t("重置外观", "Reset appearance");
@@ -235,6 +250,7 @@ export component ThemeStudioCard inherits Rectangle {
                     Theme.apply-preference(ThemePreference.system);
                     Theme.accent-preset = AccentPreset.sage;
                     Theme.blur-enabled = false;
+                    Motion.reduced = false;
                     Theme.window-opacity = 1.0;
                     I18n.preference = LanguagePreference.system;
                     root.prefs-changed();

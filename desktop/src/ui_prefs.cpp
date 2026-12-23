@@ -130,6 +130,7 @@ namespace desktop {
             {"accent", prefs.accent_preset},
             {"window_opacity", static_cast<double>(std::clamp(prefs.window_opacity, 0.40f, 1.0f))},
             {"blur_enabled", prefs.blur_enabled},
+            {"reduced_motion", prefs.reduced_motion},
             {"language", prefs.language},
             {"outbound_mode", prefs.outbound_mode},
             {"sidebar_width", static_cast<double>(std::clamp(prefs.sidebar_width, 148.0f, 240.0f))},
@@ -175,6 +176,7 @@ namespace desktop {
         if (ac == "sage" || ac == "ocean" || ac == "emerald" || ac == "violet" || ac == "amber" || ac == "rose") p.accent_preset = std::move(ac);
         p.window_opacity = get_f("window_opacity", p.window_opacity, 0.40f, 1.0f);
         p.blur_enabled = json_get_bool(o, "blur_enabled", p.blur_enabled);
+        p.reduced_motion = json_get_bool(o, "reduced_motion", p.reduced_motion);
         auto lg = json_get_string(o, "language", "system");
         if (lg == "system" || lg == "zh-cn" || lg == "en-us") p.language = std::move(lg);
         auto om = json_get_string(o, "outbound_mode", "rule");

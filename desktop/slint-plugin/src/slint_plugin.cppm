@@ -24,7 +24,7 @@ struct Options {
     std::string xpkg_namespace = "mcpplibs";
     std::string xpkg_name = "slint-cpp-sdk";
     std::string sdk_version = "1.19.1";
-    std::vector<std::string> watch_globs{"ui/**/*.slint", "ui/icons/*.svg"};
+    std::vector<std::string> watch_globs{"ui/**/*.slint", "ui/icons/*.svg", "ui/icons/*.png"};
     std::vector<std::string> extra_linux_rpaths{"$ORIGIN/../lib/nexus-desktop"};
 };
 

@@ -103,6 +103,7 @@ export component StatusCard inherits Rectangle {
                 empty-workspace: root.empty-workspace;
                 active-profile: root.active-profile;
                 active-node: root.active-node;
+                active-node-tag: root.active-node-tag;
                 active-node-latency-ms: root.active-node-latency-ms;
                 has-probe-target: root.active-node-tag != "" || root.selected-group != "";
                 probing: root.active-node-tag != "" && root.active-node-tag == ControlInspectState.probing-member-name;

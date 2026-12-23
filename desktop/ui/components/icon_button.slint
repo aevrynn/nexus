@@ -5,6 +5,7 @@ import { Theme } from "../theme.slint";
 export component IconActionButton inherits Rectangle {
     in property <image> icon;
     in property <string> label: "";
+    in property <bool> on-dark: false;
     in property <bool> active: false;
     in property <bool> primary: false;
     in property <bool> danger: false;
@@ -20,9 +21,10 @@ export component IconActionButton inherits Rectangle {
     height: root.size;
     border-radius: root.size / 2;
     border-width: fs.has-focus ? 2px : 0px;
-    border-color: fs.has-focus ? (root.primary ? Theme.text-primary : Theme.accent) : transparent;
+    border-color: fs.has-focus ? (root.on-dark ? #77adff : root.primary ? Theme.text-primary : Theme.accent) : transparent;
     background:
-        root.success ? Theme.success-bg
+        root.on-dark ? (ta.pressed ? #35415b : ta.has-hover ? #2a3349 : #1c2232)
+        : root.success ? Theme.success-bg
         : root.primary ? (ta.pressed ? Theme.pill-active-bot.darker(0.12) : ta.has-hover ? Theme.pill-active-bot.brighter(0.06) : Theme.pill-active-bot)
         : root.danger && root.enabled && (ta.has-hover || ta.pressed) ? Theme.error-bg
         : root.active ? Theme.accent-soft
@@ -105,7 +107,8 @@ export component IconActionButton inherits Rectangle {
         height: self.width;
         source: root.icon;
         colorize:
-            !root.enabled ? Theme.text-muted
+            root.on-dark ? #d9e1f5
+            : !root.enabled ? Theme.text-muted
             : root.success ? Theme.success-fg
             : root.primary ? Theme.pill-active-fg
             : root.danger ? Theme.error-fg

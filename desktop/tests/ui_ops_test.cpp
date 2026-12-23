@@ -59,6 +59,7 @@ namespace {
             .accent_preset = "violet",
             .window_opacity = 0.75f,
             .blur_enabled = true,
+            .reduced_motion = true,
             .language = "en-us",
             .outbound_mode = "global",
             .sidebar_width = 212.0f,
@@ -71,6 +72,9 @@ namespace {
             "obsidian theme and accent roundtrip cleanly");
         expect(std::abs(out.window_opacity - 0.75f) < 0.02f && out.blur_enabled,
             "roundtrip opacity and blur");
+        expect(out.reduced_motion, "reduced motion survives preference reload");
+        auto legacy = desktop::ui_prefs_from_json("{}");
+        expect(legacy && !legacy->reduced_motion, "motion stays enabled for existing profiles");
         expect(out.language == "en-us" && out.outbound_mode == "global" &&
                std::abs(out.sidebar_width - 212.0f) < 0.2f && out.sidebar_collapsed,
             "roundtrip layout and language");
