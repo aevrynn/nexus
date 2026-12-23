@@ -18,7 +18,13 @@ export namespace xudp {
     // retrying backpressure, and closes the owner when the stream ends.
     class ServerDirect {
         using Clock=std::chrono::steady_clock;
-        struct Slot { ServerToken token; net::UdpDialSockets socket; Clock::time_point touched; explicit Slot(::platform::SocketBinding const* binding) : socket(binding) {} };
+        struct Slot {
+            ServerToken token;
+            net::UdpDialSockets socket;
+            Clock::time_point touched;
+            std::array<int,2> watched{-1,-1};
+            explicit Slot(::platform::SocketBinding const* binding) : socket(binding) {}
+        };
         ::rules::RouteProgram const& policy_;
         ::platform::SocketBinding const* binding_;
         std::optional<net::UdpEndpoint> source_;
@@ -27,7 +33,9 @@ export namespace xudp {
         std::vector<std::unique_ptr<Slot>> slots_;
         containers::FlatIdMap<std::uint16_t, std::size_t> slot_index_;
         std::size_t cursor_=0;
-        bool closed_=false, watches_dirty_=false;
+        static constexpr auto clean=std::numeric_limits<std::size_t>::max();
+        std::size_t first_dirty_=clean;
+        bool closed_=false;
         auto find_slot(ServerToken token) noexcept -> Slot* {
             auto it=slot_index_.find(token.id);
             if (it==slot_index_.end()) return nullptr;
@@ -78,9 +86,9 @@ export namespace xudp {
                 if (auto it=slot_index_.find(event.token.id); it!=slot_index_.end()) {
                     auto idx=it->second;
                     if (slots_[idx]->token==event.token) {
-                        // Reopening can recycle the same descriptor number.
-                        // Mark retirement even if the next snapshot looks identical.
-                        watches_dirty_=true;
+                        // Closing the last socket handle removes its epoll entry.
+                        // A swapped-in slot may still need registration.
+                        if (watches_dirty()) first_dirty_=std::min(first_dirty_,idx);
                         slot_index_.erase(it);
                         auto last=slots_.size()-1;
                         if (idx!=last) {
@@ -125,7 +133,8 @@ export namespace xudp {
             if (!selected) return std::unexpected(ServerDirectFailure{selected.error()});
             auto before=slot->socket.native_handles();
             auto written=slot->socket.send(*selected,payload);
-            if (before!=slot->socket.native_handles()) watches_dirty_=true;
+            if (before!=slot->socket.native_handles())
+                first_dirty_=std::min(first_dirty_,slot_index_.find(token.id)->second);
             if (!written) return std::unexpected(ServerDirectFailure{written.error()});
             if (!sessions_.sent(token,to_address(*selected))) { close(); return std::unexpected(ServerDirectFailure{ServerDirectError::authorization}); }
             slot->touched=Clock::now();
@@ -133,15 +142,23 @@ export namespace xudp {
         }
         // At most one datagram is consumed per call, including unauthorized or
         // oversized data. Bytes in buffer are valid only until the next poll.
-        [[nodiscard]] auto poll(std::span<std::uint8_t> buffer,bool* dropped=nullptr)
+        [[nodiscard]] auto poll(std::span<std::uint8_t> buffer,bool* dropped=nullptr,
+                                std::optional<std::uint16_t> ready={})
             -> std::expected<std::optional<ServerDirectReply>,ServerDirectFailure> {
             if (dropped) *dropped=false;
             if (closed_) return std::unexpected(ServerDirectFailure{ServerDirectError::closed});
             if (slots_.empty()) return std::optional<ServerDirectReply>{};
             // Max UDP payload is 65527 B (IPv6) / 65507 B (IPv4); a >=65535 B buffer cannot truncate valid UDP.
             bool const full_datagram_buffer = buffer.size() >= 65535;
-            for (std::size_t i=0;i<slots_.size();++i) {
-                auto index=(cursor_+i)%slots_.size(); auto& slot=*slots_[index];
+            auto start=cursor_, count=slots_.size();
+            if (ready) {
+                auto it=slot_index_.find(*ready);
+                if (it==slot_index_.end()) return std::optional<ServerDirectReply>{};
+                start=it->second;
+                count=1;
+            }
+            for (std::size_t i=0;i<count;++i) {
+                auto index=(start+i)%slots_.size(); auto& slot=*slots_[index];
                 if (full_datagram_buffer) {
                     auto packet=slot.socket.receive(buffer);
                     if (!packet) return std::unexpected(ServerDirectFailure{packet.error()});
@@ -171,11 +188,21 @@ export namespace xudp {
             return std::optional<ServerDirectReply>{};
         }
         [[nodiscard]] auto empty() const noexcept -> bool { return slots_.empty(); }
-        [[nodiscard]] auto watches_dirty() const noexcept -> bool { return watches_dirty_; }
-        auto watches_synced() noexcept -> void { watches_dirty_=false; }
+        [[nodiscard]] auto multiple() const noexcept -> bool { return slots_.size()>1; }
+        [[nodiscard]] auto watches_dirty() const noexcept -> bool { return first_dirty_!=clean; }
         template<class Fn>
-        auto for_each_fd(Fn&& fn) const noexcept(std::is_nothrow_invocable_v<Fn&,int&>) -> void {
-            for (auto const& slot : slots_) for (int fd : slot->socket.native_handles()) if (fd >= 0) fn(fd);
+        auto sync_watches(Fn&& add) -> void {
+            auto start=std::exchange(first_dirty_,clean);
+            for (auto i=start;i<slots_.size();++i) {
+                auto& slot=*slots_[i];
+                auto handles=slot.socket.native_handles();
+                for (std::size_t j=0;j<handles.size();++j) {
+                    int fd=handles[j];
+                    if (slot.watched[j]==fd) continue;
+                    if (fd<0 || add(fd,slot.token.id)) slot.watched[j]=fd;
+                    else first_dirty_=std::min(first_dirty_,i);
+                }
+            }
         }
         auto close() noexcept -> void { if (closed_) return; closed_=true; slot_index_.clear(); slots_.clear(); sessions_.close(); }
     };

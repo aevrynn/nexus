@@ -8,7 +8,6 @@ export namespace xudp::detail {
         capy::async_event wake_;
         int ep_ = -1, wake_rd_ = -1, wake_wr_ = -1;
         bool closed_ = false, epoll_failed_ = false;
-        std::vector<int> watched_fds_, pending_fds_;
         std::optional<corosio::posix_stream_descriptor> ep_desc_;
     public:
         static constexpr bool kSupportsFdWatch = true;
@@ -19,9 +18,9 @@ export namespace xudp::detail {
         auto notify() noexcept -> void;
         auto close() noexcept -> void;
         auto prepare(corosio::io_context& ctx) noexcept -> bool;
-        [[nodiscard]] auto sync_epoll() -> bool;
+        [[nodiscard]] auto watch(int fd, std::uint16_t id) noexcept -> bool;
+        [[nodiscard]] auto ready() const noexcept -> std::expected<std::optional<std::uint16_t>, int>;
         [[nodiscard]] auto watching() const noexcept -> bool { return ep_desc_.has_value(); }
-        auto watch(int fd) -> void { pending_fds_.push_back(fd); }
         auto wait_fds(std::chrono::steady_clock::time_point until,
                       bool const& closed) -> capy::task<bool>;
         auto wait_event(std::chrono::steady_clock::time_point until, bool const& closed) -> capy::task<bool>;

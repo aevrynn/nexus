@@ -46,7 +46,11 @@ auto run(int family) -> bool {
     if (a.action!=x::ServerAction::opened || b.action!=x::ServerAction::opened || no || no.error()!=x::ServerDirectFailure{n::UdpRouteError::blocked}) return false;
     if (!direct.send(a.token,target,peer,data) || !direct.send(b.token,target,peer,data)) return false;
     if (!direct.watches_dirty()) return false;
-    direct.watches_synced();
+    int adds=0;
+    direct.sync_watches([&](int,std::uint16_t id) { ++adds; return id==1; });
+    if (adds!=2 || !direct.watches_dirty()) return false;
+    direct.sync_watches([&](int,std::uint16_t id) { ++adds; return id==2; });
+    if (adds!=3 || direct.watches_dirty()) return false;
     timeval timeout{2,0}; ::setsockopt(origin.fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout));
     std::array<sockaddr_storage,2> src{}; std::array<socklen_t,2> sizes{sizeof(sockaddr_storage),sizeof(sockaddr_storage)}; std::array<std::uint8_t,64> buffer{};
     for (int i=0;i<2;++i) if (::recvfrom(origin.fd,buffer.data(),buffer.size(),0,reinterpret_cast<sockaddr*>(&src[i]),&sizes[i])!=2) return false;
@@ -66,17 +70,20 @@ auto run(int family) -> bool {
     }
     if (!dropped || !got_a || !got_b) return false;
     if (direct.receive({1,x::Kind::end}).action!=x::ServerAction::ended) return false;
-    if (!direct.watches_dirty()) return false;
-    direct.watches_synced();
+    if (direct.watches_dirty()) return false;
     auto renewed=direct.receive({1,x::Kind::open,true,false,target});
     if (renewed.action!=x::ServerAction::opened || renewed.token==a.token || direct.send(a.token,target,peer,data)) return false;
     // Send queued to the old socket after close must not appear on the new one.
     (void)::sendto(origin.fd,"z",1,0,reinterpret_cast<sockaddr*>(&src[0]),sizes[0]);
     if (!direct.send(renewed.token,target,peer,{}) || !direct.watches_dirty()) return false;
+    direct.sync_watches([&](int,std::uint16_t id) { ++adds; return id==1; });
+    if (adds!=4 || direct.watches_dirty()) return false;
     sockaddr_storage third{}; socklen_t third_len=sizeof(third);
     if (::recvfrom(origin.fd,buffer.data(),buffer.size(),0,reinterpret_cast<sockaddr*>(&third),&third_len)!=0) return false;
     if (::sendto(origin.fd,"",0,0,reinterpret_cast<sockaddr*>(&third),third_len)!=0) return false;
-    auto empty=direct.poll(buffer);
+    auto idle=direct.poll(buffer,nullptr,b.token.id);
+    if (!idle || *idle) return false;
+    auto empty=direct.poll(buffer,nullptr,renewed.token.id);
     bool got_empty=empty && *empty && (**empty).token==renewed.token && !(**empty).size;
     direct.close(); return got_empty && !direct.send(renewed.token,target,peer,data);
 }

@@ -133,7 +133,7 @@ namespace relay::mux_pool_detail {
         TunnelFactory const* detour = nullptr;
         bool direct = false;
         capy::async_mutex starting_;
-        capy::async_event stop_ev_;
+        capy::async_event reaper_wake_;
         std::vector<std::shared_ptr<CarrierT>> carriers;
         bool stopped = false, reaper_active_ = false;
 
@@ -155,10 +155,14 @@ namespace relay::mux_pool_detail {
         auto reap_loop() -> capy::task<> {
             struct Done { bool& flag; ~Done() { flag = false; } } done{reaper_active_};
             while (!stopped) {
-                stop_ev_.clear();
-                if (stopped) break;
-                auto [ec] = co_await corosio::timeout(stop_ev_.wait(), Clock::now() + std::chrono::seconds(10));
-                if (stopped || ec != capy::cond::timeout) break;
+                reaper_wake_.clear();
+                if (carriers.empty()) {
+                    if (auto [ec] = co_await reaper_wake_.wait(); ec) break;
+                    continue;
+                }
+                auto [ec] = co_await corosio::timeout(reaper_wake_.wait(), Clock::now() + std::chrono::seconds(10));
+                if (stopped || (ec && ec != capy::cond::timeout)) break;
+                if (!ec) continue;
                 reap(Clock::now());
             }
         }
@@ -171,52 +175,48 @@ namespace relay::mux_pool_detail {
         }
         auto stop() noexcept -> void {
             stopped = true;
-            stop_ev_.set();
+            reaper_wake_.set();
             for (auto& c : carriers) c->cancel();
         }
-        auto quiesced() const noexcept -> bool {
-            return std::ranges::all_of(carriers, [](auto const& c) { return c->drained(); });
-        }
+        auto quiesced() const noexcept -> bool { return std::ranges::all_of(carriers, [](auto const& c) { return c->drained(); }); }
         auto drained() const noexcept -> bool { return !reaper_active_ && quiesced(); }
 
-        auto pick_existing(bool below_min, CarrierT const* exclude = nullptr) const noexcept -> std::shared_ptr<CarrierT> {
+        auto pick_existing(CarrierT const* exclude) const noexcept -> std::pair<std::shared_ptr<CarrierT>, bool> {
+            std::size_t active = 0;
             std::shared_ptr<CarrierT> best;
             std::size_t best_streams = std::numeric_limits<std::size_t>::max();
             for (auto const& c : carriers) {
-                if (!c || c.get() == exclude || c->starting || !c->running || !Traits::can_open_more(*c)) continue;
+                if (!c || c->canceled) continue;
+                if (c->starting || c->running) ++active;
+                if (c.get() == exclude || c->starting || !c->running || !Traits::can_open_more(*c)) continue;
                 auto n = c->proto.active_streams();
-                if ((cfg.max_streams > 0 && n >= cfg.max_streams) || (below_min && n >= cfg.min_streams)) continue;
+                if (cfg.max_streams > 0 && n >= cfg.max_streams) continue;
                 if (n < best_streams) { best_streams = n; best = c; }
             }
-            return best;
-        }
-        auto active_carrier_count() const noexcept -> std::size_t {
-            std::size_t count = 0;
-            for (auto const& c : carriers) if (c && !c->canceled && (c->starting || c->running)) ++count;
-            return count;
+            bool const full = active >= cfg.max_connections;
+            if (!full && best_streams >= cfg.min_streams) best.reset();
+            if (best) best->idle_since = {};
+            return {std::move(best), full};
         }
         auto acquire(std::stop_source& stop, Clock::time_point deadline, bool* was_reused = nullptr, CarrierT const* exclude = nullptr)
             -> capy::task<std::expected<std::shared_ptr<CarrierT>, TunnelConnectResult>> {
             if (was_reused) *was_reused = false;
             if (stopped || stop.stop_requested()) co_return std::unexpected(TunnelConnectResult::failed);
             std::erase_if(carriers, [](auto const& c) { return !c || (!c->usable() && c->drained()); });
-            if (auto c = pick_existing(true, exclude)) { if (was_reused) *was_reused = true; co_return c; }
-            if (active_carrier_count() >= cfg.max_connections) {
-                if (auto c = pick_existing(false, exclude)) { if (was_reused) *was_reused = true; co_return c; }
-                co_return std::unexpected(TunnelConnectResult::failed);
-            }
+            auto [existing, full] = pick_existing(exclude);
+            if (existing) { if (was_reused) *was_reused = true; co_return existing; }
+            if (full) co_return std::unexpected(TunnelConnectResult::failed);
             auto [lock_err, lock] = co_await net::OperationToken(corosio::timeout(starting_.scoped_lock(), deadline), stop);
             if (lock_err || stopped || stop.stop_requested() || Clock::now() >= deadline)
                 co_return std::unexpected(Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed);
-            if (auto c = pick_existing(true, exclude)) { if (was_reused) *was_reused = true; co_return c; }
-            if (active_carrier_count() >= cfg.max_connections) {
-                if (auto c = pick_existing(false, exclude)) { if (was_reused) *was_reused = true; co_return c; }
-                co_return std::unexpected(TunnelConnectResult::failed);
-            }
+            std::tie(existing, full) = pick_existing(exclude);
+            if (existing) { if (was_reused) *was_reused = true; co_return existing; }
+            if (full) co_return std::unexpected(TunnelConnectResult::failed);
             auto carrier = std::make_shared<CarrierT>(env, cfg, direct);
             carrier->starting = true;
             struct StartGuard { CarrierT& c; bool committed = false; ~StartGuard() noexcept { c.starting = false; if (!committed) c.cancel(); } } start_guard{*carrier};
             carriers.push_back(carrier);
+            if (carriers.size() == 1) reaper_wake_.set();
             carrier->lower.raw.lower = detour ? inner.through(carrier->state, env.context, *detour, false)
                 : inner.create(carrier->state, env.context, false, direct ? env.direct_options : nullptr);
             if (!carrier->lower.raw.lower) co_return std::unexpected(TunnelConnectResult::failed);

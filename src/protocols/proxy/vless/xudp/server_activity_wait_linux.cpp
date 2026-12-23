@@ -30,7 +30,6 @@ namespace xudp::detail {
         notify();
         if (ep_desc_) { ep_desc_->close(); ep_desc_.reset(); }
         ep_ = -1;
-        watched_fds_.clear();
         if (wake_rd_ >= 0) { ::close(wake_rd_); wake_rd_ = -1; }
         if (wake_wr_ >= 0) { ::close(wake_wr_); wake_wr_ = -1; }
     }
@@ -51,7 +50,7 @@ namespace xudp::detail {
             }
             wake_rd_ = pfds[0];
             wake_wr_ = pfds[1];
-            epoll_event ev{.events = EPOLLIN, .data = {.fd = wake_rd_}};
+            epoll_event ev{.events = EPOLLIN, .data = {.u32 = 0}};
             if (::epoll_ctl(ep_, EPOLL_CTL_ADD, wake_rd_, &ev) != 0) {
                 ::close(wake_rd_);
                 ::close(wake_wr_);
@@ -74,22 +73,19 @@ namespace xudp::detail {
         return ep_desc_.has_value();
     }
 
-    auto ServerActivityWait::sync_epoll() -> bool {
-        bool complete=true;
-        auto& cur = pending_fds_;
-        std::ranges::sort(cur);
-        auto next = cur.begin();
-        for (int old_fd : watched_fds_) {
-            while (next != cur.end() && *next < old_fd) ++next;
-            if (next == cur.end() || *next != old_fd) (void)::epoll_ctl(ep_, EPOLL_CTL_DEL, old_fd, nullptr);
-        }
-        for (int fd : cur) {
-            epoll_event ev{.events = EPOLLIN, .data = {.fd = fd}};
-            if (::epoll_ctl(ep_, EPOLL_CTL_ADD, fd, &ev) < 0 && errno != EEXIST) complete=false;
-        }
-        watched_fds_.swap(cur);
-        cur.clear();
-        return complete;
+    auto ServerActivityWait::watch(int fd, std::uint16_t id) noexcept -> bool {
+        // Zero belongs to the wake pipe. All 16-bit session IDs remain usable.
+        epoll_event ev{.events = EPOLLIN, .data = {.u32 = 1u + id}};
+        return ::epoll_ctl(ep_, EPOLL_CTL_ADD, fd, &ev) == 0;
+    }
+
+    auto ServerActivityWait::ready() const noexcept -> std::expected<std::optional<std::uint16_t>, int> {
+        // Level-triggered epoll rotates ready sockets across successive polls.
+        epoll_event ev{};
+        int count = ::epoll_wait(ep_, &ev, 1, 0);
+        if (count < 0) return std::unexpected(errno);
+        if (!count || !ev.data.u32) return std::nullopt;
+        return static_cast<std::uint16_t>(ev.data.u32 - 1);
     }
 
     auto ServerActivityWait::wait_fds(std::chrono::steady_clock::time_point until,

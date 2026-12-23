@@ -81,10 +81,11 @@ namespace relay {
         }
 
         auto reap(Clock::time_point now) noexcept -> void {
-            if (free_.empty()) return;
-            std::erase_if(free_, [now](Entry const& entry) {
-                return now - entry.idle_since >= kIdleTtl;
+            // Releases append in steady-clock order and acquisitions pop the back.
+            auto first_live = std::ranges::find_if(free_, [now](Entry const& entry) {
+                return now - entry.idle_since < kIdleTtl;
             });
+            if (first_live != free_.begin()) free_.erase(free_.begin(), first_live);
         }
 
         auto clear() noexcept -> void {

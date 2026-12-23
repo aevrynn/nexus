@@ -38,6 +38,10 @@ export namespace xudp {
         }
         capy::async_mutex mutex_;
         detail::ServerActivityWait activity_wait_;
+        auto sync_watches() -> void {
+            if (direct_.watches_dirty())
+                direct_.sync_watches([this](int fd,std::uint16_t id) { return activity_wait_.watch(fd,id); });
+        }
         auto notify_activity() noexcept -> void {
             activity_wait_.notify();
         }
@@ -201,7 +205,20 @@ export namespace xudp {
                 if (live && !co_await write_end(token->id,false)) co_return fail(ServerIoError::transport);
                 og.ok=true; co_return true;
             }
-            bool dropped=false; auto reply=direct_.poll(output_,&dropped);
+            std::optional<std::uint16_t> ready;
+            if constexpr (detail::ServerActivityWait::kSupportsFdWatch) {
+                if (activity_wait_.watching() && direct_.multiple()) {
+                    sync_watches();
+                    // An incomplete watch set or epoll error needs a full poll.
+                    if (!direct_.watches_dirty()) {
+                        if (auto event=activity_wait_.ready()) {
+                            if (!*event) { og.ok=true; co_return false; }
+                            ready=*event;
+                        }
+                    }
+                }
+            }
+            bool dropped=false; auto reply=direct_.poll(output_,&dropped,ready);
             if (!reply) co_return fail(ServerIoError::transport);
             if (!*reply) { og.ok=true; co_return dropped; }
             auto const& packet=**reply;
@@ -220,10 +237,7 @@ export namespace xudp {
             if (closed_) co_return false;
             if constexpr (requires { resolver_.context; } && detail::ServerActivityWait::kSupportsFdWatch) {
                 if (activity_wait_.prepare(resolver_.context)) {
-                    if (direct_.watches_dirty()) {
-                        direct_.for_each_fd([&](int fd) { activity_wait_.watch(fd); });
-                        if (activity_wait_.sync_epoll()) direct_.watches_synced();
-                    }
+                    sync_watches();
                     co_return co_await activity_wait_.wait_fds(until, closed_);
                 }
             }

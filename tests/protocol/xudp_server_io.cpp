@@ -39,16 +39,20 @@ auto execute(x::ServerIo<Stream,ActiveResolver>& server,Stream& stream,int fd,bo
     std::array<std::uint8_t,32> data{}; sockaddr_storage source{}; socklen_t length=sizeof(source);
     auto n=::recvfrom(fd,data.data(),data.size(),0,reinterpret_cast<sockaddr*>(&source),&length);
     if (n!=2 || data[0]!=7 || data[1]!=8) co_return;
+    if (!co_await server.read_one()) co_return;
+    sockaddr_storage second{}; socklen_t second_length=sizeof(second);
+    if (::recvfrom(fd,data.data(),data.size(),0,reinterpret_cast<sockaddr*>(&second),&second_length)!=2) co_return;
     for (unsigned round=0; round<3; ++round) {
         stream.output.clear();
-        if (::sendto(fd,"reply",5,0,reinterpret_cast<sockaddr*>(&source),length)!=5) co_return;
+        auto& peer=round==1 ? second : source;
+        if (::sendto(fd,"reply",5,0,reinterpret_cast<sockaddr*>(&peer),round==1 ? second_length : length)!=5) co_return;
 #if defined(__linux__)
         if (!co_await server.wait_activity(std::chrono::steady_clock::now()+5s)) co_return;
 #endif
         auto result=co_await server.poll_one();
         if (!result || !*result) co_return;
         auto parsed=x::parse(stream.output);
-        if (parsed.status!=x::Status::ready || parsed.frame.session!=1 || parsed.frame.kind!=x::Kind::data ||
+        if (parsed.status!=x::Status::ready || parsed.frame.session!=(round==1 ? 65535 : 1) || parsed.frame.kind!=x::Kind::data ||
             !std::ranges::equal(parsed.frame.payload,std::string_view("reply"))) co_return;
     }
     auto consumed=stream.output.size();
@@ -70,14 +74,15 @@ auto run(int family,std::size_t chunk,bool domain) -> bool {
     net::UdpEndpoint candidate; candidate.family=family==AF_INET?4:6; std::copy_n(target.bytes.begin(),target.length,candidate.address.begin()); candidate.port=target.port;
     if (domain) { target.family=x::Family::domain; target.length=11; std::ranges::copy(std::string_view("example.org"),target.bytes.begin()); }
     Stream stream; stream.chunk=chunk; Bytes data{7,8};
-    for (auto frame:{x::Frame{1,x::Kind::open,true,false,target,{},data},x::Frame{1,x::Kind::end},x::Frame{99,x::Kind::data,true,false,{}, {},data}}) {
+    for (auto frame:{x::Frame{1,x::Kind::open,true,false,target,{},data},x::Frame{65535,x::Kind::open,true,false,target,{},data},
+                     x::Frame{1,x::Kind::end},x::Frame{99,x::Kind::data,true,false,{}, {},data}}) {
         auto wire=x::encode(frame); if (!wire) return false; stream.input.insert(stream.input.end(),wire->begin(),wire->end());
     }
     auto policy=::rules::RouteProgram::compile_policy(std::span<::rules::ProgramRule const>{},0,3); if (!policy) return false;
     io::io_context context(io::epoll);
     ActiveResolver resolver{{},context}; resolver.candidate=candidate;
     x::ServerIo<Stream,ActiveResolver> server(stream,resolver,*policy,2); bool ok=false;
-    capy::run_async(context.get_executor())(execute(server,stream,fd,ok)); (void)context.run_for(2s); return context.stopped() && ok && resolver.calls==int(domain);
+    capy::run_async(context.get_executor())(execute(server,stream,fd,ok)); (void)context.run_for(2s); return context.stopped() && ok && resolver.calls==2*int(domain);
 }
 auto read_step(Server& server,bool& done,bool& ok) -> capy::task<> { auto result=co_await server.read_one(); ok=bool(result); done=true; }
 auto poll_step(Server& server,bool& done,bool& ok) -> capy::task<> { auto result=co_await server.poll_one(); ok=result && *result; done=true; }
