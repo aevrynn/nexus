@@ -107,10 +107,11 @@ namespace provider {
             if (!dec) return std::unexpected("invalid ss:// legacy URI");
             auto dec_at = dec->rfind('@');
             if (dec_at == std::string::npos) return std::unexpected("missing @ in ss:// URI");
-            userinfo = dec->substr(0, dec_at);
             rest = {};
             auto hp = split_host_port(std::string_view(*dec).substr(dec_at + 1));
             if (!hp) return std::unexpected(hp.error());
+            dec->resize(dec_at);
+            userinfo = std::move(*dec);
             out.host = std::move(hp->first);
             out.port = hp->second;
         }
@@ -167,12 +168,15 @@ namespace provider {
         };
 
         if (out.protocol == ProxyProtocol::shadowsocks) {
-            auto cred = userinfo.contains(':') ? std::optional(userinfo) : base64_decode(userinfo);
-            if (!cred) return std::unexpected("invalid ss:// userinfo");
-            auto colon = cred->find(':');
+            if (!userinfo.contains(':')) {
+                auto decoded = base64_decode(userinfo);
+                if (!decoded) return std::unexpected("invalid ss:// userinfo");
+                userinfo = std::move(*decoded);
+            }
+            auto colon = userinfo.find(':');
             if (colon == std::string::npos || colon == 0) return std::unexpected("invalid ss:// method:password");
-            out.method = cred->substr(0, colon);
-            out.secret = cred->substr(colon + 1);
+            out.method = userinfo.substr(0, colon);
+            out.secret = std::move(userinfo).substr(colon + 1);
             if (is_truthy(qget({"uot", "udp-over-tcp", "udp_over_tcp"}))) out.uot = true;
             return out;
         }

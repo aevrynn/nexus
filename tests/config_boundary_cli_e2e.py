@@ -225,7 +225,12 @@ def test_check_and_host_override(nexus: str, root: Path, repo: Path) -> None:
 def test_convert_nodes_json(nexus: str, root: Path) -> None:
     sec_dir = root / "secrets"
     pbk_hex = "0123456789abcdef" * 4
+    legacy_ss = base64.b64encode(
+        b"2022-blake3-aes-128-gcm:AQIDBAUGBwgJCgsMDQ4PEA==@198.51.100.8:443"
+    ).decode()
+    assert legacy_ss.endswith("=")
     uris = "\n".join([
+        f"ss://{legacy_ss}#Legacy-SS",
         'vless://11111111-2222-3333-4444-555555555555@198.51.100.10:443?security=tls&sni=edge.test&type=ws&path=%2Fws#HK%20%22Quote%22%5CSlash',
         'trojan://s3cr3t-pass@198.51.100.20:8443?sni=tr.test#JP-Node',
         'hysteria2://hy2pass@198.51.100.30:443?sni=hy2.test&obfs=salamander&obfs-password=salpass#US-Hy2',
@@ -246,10 +251,11 @@ def test_convert_nodes_json(nexus: str, root: Path) -> None:
     # Failed node must leave ZERO orphaned secret files in --secrets-dir
     assert not sec_dir.exists() or not list(sec_dir.iterdir()), list(sec_dir.iterdir())
     payload = json.loads(r.stdout)
-    assert isinstance(payload, dict) and "nodes" in payload and len(payload["nodes"]) == 6, payload
+    assert isinstance(payload, dict) and "nodes" in payload and len(payload["nodes"]) == 7, payload
     protos = [n["protocol"] for n in payload["nodes"]]
-    assert protos == ["vless", "trojan", "hysteria2", "tuic", "tuic", "vless"], protos
+    assert protos == ["shadowsocks", "vless", "trojan", "hysteria2", "tuic", "tuic", "vless"], protos
     by_tag = {n["tag"]: n for n in payload["nodes"]}
+    assert by_tag["sub1-Legacy-SS"]["host"] == "198.51.100.8"
     # Structured kind=protocol nodes carry credentials in `node` and leave ZERO unused duplicate files in --secrets-dir
     assert by_tag["sub1-US-Hy2"]["kind"] == "protocol" and by_tag["sub1-US-Hy2"]["secret_files"] == [], by_tag["sub1-US-Hy2"]
     assert by_tag["sub1-TUIC-Quic"]["kind"] == "protocol" and by_tag["sub1-TUIC-Quic"]["secret_files"] == [], by_tag["sub1-TUIC-Quic"]
