@@ -45,37 +45,39 @@ auto run(int family) -> bool {
     auto no=denied.send(rejected.token,target,peer,data);
     if (a.action!=x::ServerAction::opened || b.action!=x::ServerAction::opened || no || no.error()!=x::ServerDirectFailure{n::UdpRouteError::blocked}) return false;
     if (!direct.send(a.token,target,peer,data) || !direct.send(b.token,target,peer,data)) return false;
+    if (!direct.watches_dirty()) return false;
+    direct.watches_synced();
     timeval timeout{2,0}; ::setsockopt(origin.fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout));
     std::array<sockaddr_storage,2> src{}; std::array<socklen_t,2> sizes{sizeof(sockaddr_storage),sizeof(sockaddr_storage)}; std::array<std::uint8_t,64> buffer{};
     for (int i=0;i<2;++i) if (::recvfrom(origin.fd,buffer.data(),buffer.size(),0,reinterpret_cast<sockaddr*>(&src[i]),&sizes[i])!=2) return false;
+    if (!direct.send(a.token,target,peer,data) || direct.watches_dirty()) return false;
+    if (::recv(origin.fd,buffer.data(),buffer.size(),0)!=2) return false;
     // A distinct source is not authorized, even when it knows the socket address.
     if (::sendto(attacker.fd,"x",1,0,reinterpret_cast<sockaddr*>(&src[0]),sizes[0])!=1) return false;
     if (::sendto(origin.fd,"a",1,0,reinterpret_cast<sockaddr*>(&src[0]),sizes[0])!=1 || ::sendto(origin.fd,"b",1,0,reinterpret_cast<sockaddr*>(&src[1]),sizes[1])!=1) return false;
     bool dropped=false, got_a=false,got_b=false;
-    for (int i=0;i<400 && !(dropped && got_a && got_b);++i) {
+    for (int i=0;i<3;++i) {
         bool one=false; auto result=direct.poll(buffer,&one); if (!result) return false; dropped|=one;
         if (*result) { if ((**result).source!=target || (**result).size!=1) return false;
             if ((**result).token==a.token && buffer[0]=='a') got_a=true;
             else if ((**result).token==b.token && buffer[0]=='b') got_b=true;
             else return false;
-        } else std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        } else if (!one) return false;
     }
     if (!dropped || !got_a || !got_b) return false;
     if (direct.receive({1,x::Kind::end}).action!=x::ServerAction::ended) return false;
+    if (!direct.watches_dirty()) return false;
+    direct.watches_synced();
     auto renewed=direct.receive({1,x::Kind::open,true,false,target});
     if (renewed.action!=x::ServerAction::opened || renewed.token==a.token || direct.send(a.token,target,peer,data)) return false;
     // Send queued to the old socket after close must not appear on the new one.
     (void)::sendto(origin.fd,"z",1,0,reinterpret_cast<sockaddr*>(&src[0]),sizes[0]);
-    if (!direct.send(renewed.token,target,peer,{})) return false;
+    if (!direct.send(renewed.token,target,peer,{}) || !direct.watches_dirty()) return false;
     sockaddr_storage third{}; socklen_t third_len=sizeof(third);
     if (::recvfrom(origin.fd,buffer.data(),buffer.size(),0,reinterpret_cast<sockaddr*>(&third),&third_len)!=0) return false;
     if (::sendto(origin.fd,"",0,0,reinterpret_cast<sockaddr*>(&third),third_len)!=0) return false;
-    bool got_empty=false;
-    for (int i=0;i<200 && !got_empty;++i) {
-        auto result=direct.poll(buffer); if (!result) return false;
-        if (*result) { if ((**result).token!=renewed.token || (**result).size) return false; got_empty=true; }
-        else std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
+    auto empty=direct.poll(buffer);
+    bool got_empty=empty && *empty && (**empty).token==renewed.token && !(**empty).size;
     direct.close(); return got_empty && !direct.send(renewed.token,target,peer,data);
 }
 auto idle_expiration() -> bool {

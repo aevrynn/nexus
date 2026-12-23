@@ -15,6 +15,8 @@ export namespace xudp::detail {
         auto notify() noexcept -> void { wake_.set(); }
         auto close() noexcept -> void { wake_.set(); }
         auto prepare(corosio::io_context&) noexcept -> bool { return false; }
+        [[nodiscard]] auto sync_epoll() noexcept -> bool { return false; }
+        [[nodiscard]] auto watching() const noexcept -> bool { return false; }
         auto watch(int) noexcept -> void {}
         auto wait_fds(std::chrono::steady_clock::time_point until,
                       bool const& closed) -> capy::task<bool> {

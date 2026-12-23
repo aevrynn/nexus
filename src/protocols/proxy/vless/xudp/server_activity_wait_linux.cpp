@@ -1,4 +1,5 @@
 module;
+#include <cerrno>
 #include <fcntl.h>
 #include <sys/epoll.h>
 #include <unistd.h>
@@ -73,8 +74,8 @@ namespace xudp::detail {
         return ep_desc_.has_value();
     }
 
-    auto ServerActivityWait::sync_epoll() -> void {
-        if (ep_ < 0) return;
+    auto ServerActivityWait::sync_epoll() -> bool {
+        bool complete=true;
         auto& cur = pending_fds_;
         std::ranges::sort(cur);
         auto next = cur.begin();
@@ -84,15 +85,15 @@ namespace xudp::detail {
         }
         for (int fd : cur) {
             epoll_event ev{.events = EPOLLIN, .data = {.fd = fd}};
-            (void)::epoll_ctl(ep_, EPOLL_CTL_ADD, fd, &ev); // EEXIST for unchanged fds; registers reused fd numbers
+            if (::epoll_ctl(ep_, EPOLL_CTL_ADD, fd, &ev) < 0 && errno != EEXIST) complete=false;
         }
         watched_fds_.swap(cur);
         cur.clear();
+        return complete;
     }
 
     auto ServerActivityWait::wait_fds(std::chrono::steady_clock::time_point until,
                                       bool const& closed) -> capy::task<bool> {
-        sync_epoll();
         (void)co_await corosio::timeout(ep_desc_->wait(corosio::wait_type::read), until);
         if (wake_rd_ >= 0) {
             std::array<char, 64> b{};

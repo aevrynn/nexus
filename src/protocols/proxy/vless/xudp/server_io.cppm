@@ -94,7 +94,7 @@ export namespace xudp {
                     auto [error,guard]=co_await mutex_.scoped_lock();
                     if (error || closed_) co_return fail(ServerIoError::closed);
                     event=direct_.receive(*frame);
-                    notify_activity();
+                    if (event.action==ServerAction::opened || event.action==ServerAction::ended) notify_activity();
                     if (event.action==ServerAction::opened && !accounting_.opened(event.token,*event.destination)) {
                         (void)direct_.receive(Frame{event.token.id,Kind::end});
                         event.action=ServerAction::limit;
@@ -109,19 +109,27 @@ export namespace xudp {
                 if ((event.action==ServerAction::opened || event.action==ServerAction::datagram) && event.has_data) {
                     if (!event.destination) co_return fail(ServerIoError::protocol);
                     auto allowed=direct_.preflight(*event.destination);
-                    std::vector<net::UdpEndpoint> candidates;
+                    std::vector<net::UdpEndpoint> resolved_peers;
+                    net::UdpEndpoint peer;
+                    std::span<net::UdpEndpoint const> candidates;
                     if (allowed) {
                         if (event.destination->family==Family::domain) {
                             auto resolved=co_await resolver_.resolve(*event.destination);
-                            if (resolved) candidates=std::move(*resolved);
-                        } else candidates.push_back(literal(*event.destination));
+                            if (resolved) {
+                                resolved_peers=std::move(*resolved);
+                                candidates=resolved_peers;
+                            }
+                        } else {
+                            peer=literal(*event.destination);
+                            candidates={&peer,1};
+                        }
                     }
                     bool sent=false,expired=false,denied=false;
                     // Bound candidate work and retain the decoder's payload during
                     // transient UDP backpressure. Never hold the write mutex
                     // across the delay: replies and cancellation must progress.
                     unsigned retries=0;
-                    for (auto candidate:std::span(candidates).first(std::min(candidates.size(),std::size_t{64}))) {
+                    for (auto candidate:candidates.first(std::min(candidates.size(),std::size_t{64}))) {
                         while (!closed_) {
                             bool retry=false;
                             {
@@ -131,7 +139,7 @@ export namespace xudp {
                             auto credit=reserve(true,event.payload.size());
                             if (!credit) {denied=true;break;}
                             auto result=direct_.send(event.token,*event.destination,candidate,event.payload);
-                            notify_activity();
+                            if (!activity_wait_.watching() || direct_.watches_dirty()) notify_activity();
                             if (result) {
                                 credit->complete(event.payload.size());
                                 accounting_.delivered(event.token,true,event.payload.size());
@@ -212,7 +220,10 @@ export namespace xudp {
             if (closed_) co_return false;
             if constexpr (requires { resolver_.context; } && detail::ServerActivityWait::kSupportsFdWatch) {
                 if (activity_wait_.prepare(resolver_.context)) {
-                    direct_.for_each_fd([&](int fd) { activity_wait_.watch(fd); });
+                    if (direct_.watches_dirty()) {
+                        direct_.for_each_fd([&](int fd) { activity_wait_.watch(fd); });
+                        if (activity_wait_.sync_epoll()) direct_.watches_synced();
+                    }
                     co_return co_await activity_wait_.wait_fds(until, closed_);
                 }
             }

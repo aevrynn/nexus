@@ -27,7 +27,7 @@ export namespace xudp {
         std::vector<std::unique_ptr<Slot>> slots_;
         containers::FlatIdMap<std::uint16_t, std::size_t> slot_index_;
         std::size_t cursor_=0;
-        bool closed_=false;
+        bool closed_=false, watches_dirty_=false;
         auto find_slot(ServerToken token) noexcept -> Slot* {
             auto it=slot_index_.find(token.id);
             if (it==slot_index_.end()) return nullptr;
@@ -78,6 +78,9 @@ export namespace xudp {
                 if (auto it=slot_index_.find(event.token.id); it!=slot_index_.end()) {
                     auto idx=it->second;
                     if (slots_[idx]->token==event.token) {
+                        // Reopening can recycle the same descriptor number.
+                        // Mark retirement even if the next snapshot looks identical.
+                        watches_dirty_=true;
                         slot_index_.erase(it);
                         auto last=slots_.size()-1;
                         if (idx!=last) {
@@ -120,7 +123,9 @@ export namespace xudp {
             if (!packet) return std::unexpected(ServerDirectFailure{ServerDirectError::invalid});
             auto selected=net::udp_route(policy_,*packet,candidate,source_ ? &*source_ : nullptr,auth_user_);
             if (!selected) return std::unexpected(ServerDirectFailure{selected.error()});
+            auto before=slot->socket.native_handles();
             auto written=slot->socket.send(*selected,payload);
+            if (before!=slot->socket.native_handles()) watches_dirty_=true;
             if (!written) return std::unexpected(ServerDirectFailure{written.error()});
             if (!sessions_.sent(token,to_address(*selected))) { close(); return std::unexpected(ServerDirectFailure{ServerDirectError::authorization}); }
             slot->touched=Clock::now();
@@ -166,6 +171,8 @@ export namespace xudp {
             return std::optional<ServerDirectReply>{};
         }
         [[nodiscard]] auto empty() const noexcept -> bool { return slots_.empty(); }
+        [[nodiscard]] auto watches_dirty() const noexcept -> bool { return watches_dirty_; }
+        auto watches_synced() noexcept -> void { watches_dirty_=false; }
         template<class Fn>
         auto for_each_fd(Fn&& fn) const noexcept(std::is_nothrow_invocable_v<Fn&,int&>) -> void {
             for (auto const& slot : slots_) for (int fd : slot->socket.native_handles()) if (fd >= 0) fn(fd);
