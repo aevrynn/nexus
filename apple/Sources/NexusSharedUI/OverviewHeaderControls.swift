@@ -116,7 +116,7 @@ public struct CurrentOutboundCard: View {
         if hasError { return nxL("连接异常", "Error", isEnglish: isEn) }
         if isDegraded { return nxL("部分异常", "Degraded", isEnglish: isEn) }
         if isRunning { return nxL("已连接", "Connected", isEnglish: isEn) }
-        return nxL("已停止", "Stopped", isEnglish: isEn)
+        return nxL("未连接", "Disconnected", isEnglish: isEn)
     }
 
     public var body: some View {
@@ -126,6 +126,9 @@ public struct CurrentOutboundCard: View {
         VStack(alignment: .leading, spacing: compact ? 14 : 18) {
             focalMiddleBlock(maxLines: dynamicTypeSize.isAccessibilitySize ? 3 : 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            if !hasError && !isDegraded && !increased && !dynamicTypeSize.isAccessibilitySize {
+                ConnectionRibbon(running: isRunning, switching: changingConnection, outbound: focalTitle)
+            }
             connectionAction
             if let onSelectMode {
                 VStack(alignment: .leading, spacing: 7) {
@@ -166,7 +169,13 @@ public struct CurrentOutboundCard: View {
                 .disabled(changingConnection)
             }
             Divider()
+            #if os(iOS)
+            DisclosureGroup(nxL("连接详情", "Connection details", isEnglish: isEn)) {
+                telemetry
+            }
+            #else
             telemetry
+            #endif
 
         }
         .padding(compact ? 16 : 22)
@@ -201,6 +210,7 @@ public struct CurrentOutboundCard: View {
             .disabled(changingConnection)
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
+            .buttonBorderShape(.capsule)
             #if os(iOS)
             .sensoryFeedback(.impact(weight: .medium), trigger: isRunning)
             #endif
@@ -238,7 +248,7 @@ public struct CurrentOutboundCard: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(NexusSurfaceButtonStyle(cornerRadius: 6))
-                .accessibilityHint(nxL("轻点查看或切换节点", "Tap to switch proxy node", isEnglish: isEn))
+                .accessibilityHint(nxL("轻点查看或切换出站", "Tap to switch outbound", isEnglish: isEn))
             } else {
                 titleLabel
             }
@@ -264,8 +274,8 @@ public struct CurrentOutboundCard: View {
                 valueColor: measured && !testing
                     ? theme.rttColor(latencyMs: activeRttMs, state: "up")
                     : theme.secondaryInk,
-                accessibilityHint: canProbe ? nxL("轻点测速当前节点", "Tap to probe active exit", isEnglish: isEn) : nil,
-                tooltip: canProbe ? nxL("点击测速当前节点", "Probe active exit", isEnglish: isEn) : nil,
+                accessibilityHint: canProbe ? nxL("轻点测速当前出站", "Tap to probe active exit", isEnglish: isEn) : nil,
+                tooltip: canProbe ? nxL("点击测速当前出站", "Probe active exit", isEnglish: isEn) : nil,
                 action: canProbe && !testing ? onProbeActive : nil
             )
             if let listen = listenSummary, !listen.isEmpty {

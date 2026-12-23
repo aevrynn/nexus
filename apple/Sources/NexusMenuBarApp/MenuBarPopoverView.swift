@@ -13,6 +13,7 @@ import NexusSharedUI
 /// - Clean footer actions (`打开主窗口` / `退出`)
 struct MenuBarPopoverView: View {
     @Bindable var model: NexusAppModel
+    @State private var selecting = false
     @Environment(\.openWindow) private var openWindow
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.nexusTheme) private var theme
@@ -93,7 +94,7 @@ struct MenuBarPopoverView: View {
                 onSelectMode: { mode in Task { await model.setOutboundMode(mode) } }
             )
 
-            activeGroupCard
+            if !isDirectActive { activeGroupCard }
 
             footerSection
         }
@@ -177,6 +178,15 @@ struct MenuBarPopoverView: View {
         )
     }
 
+    private func select(group: String, member: String) {
+        guard !selecting else { return }
+        selecting = true
+        Task {
+            defer { selecting = false }
+            await model.selectMember(group: group, member: member)
+        }
+    }
+
     private var activeGroupCard: some View {
         let shape = RoundedRectangle(cornerRadius: NexusCornerRadius.tile, style: .continuous)
         let increased = contrast == .increased
@@ -194,19 +204,45 @@ struct MenuBarPopoverView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
 
-                    Picker("当前出站", selection: Binding(
-                        get: { group.active },
-                        set: { member in Task { await model.selectMember(group: group.tag, member: member) } }
-                    )) {
-                        ForEach(group.members) { member in
-                            let title = NexusDisplayCopy.outboundTargetDisplayTitle(member.displayTitle, fallbackTag: member.name)
-                            let rtt = GroupLatencySummary.effectiveLatency(member)
-                            Text(rtt.map { "\(title) (\($0) ms)" } ?? title)
-                                .tag(member.name)
+                    ForEach(group.members.prefix(3)) { member in
+                        let current = group.active == member.name
+                        let title = NexusDisplayCopy.outboundTargetDisplayTitle(member.displayTitle, fallbackTag: member.name)
+                        Button {
+                            select(group: group.tag, member: member.name)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "checkmark")
+                                    .opacity(current ? 1 : 0)
+                                    .accessibilityHidden(true)
+                                Text(title).lineLimit(1).truncationMode(.middle)
+                                Spacer(minLength: 4)
+                                if let rtt = GroupLatencySummary.effectiveLatency(member) {
+                                    Text("\(rtt) ms").monospacedDigit().foregroundStyle(theme.secondaryInk)
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .frame(minHeight: 30)
+                            .background(current ? theme.accentFill.opacity(0.12) : Color.clear,
+                                        in: RoundedRectangle(cornerRadius: 8))
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(current ? .isSelected : [])
+                        .disabled(current || !group.supportsManualSelection || selecting || model.isChangingConnection)
                     }
-                    .labelsHidden()
-                    .disabled(!group.supportsManualSelection)
+                    if group.members.count > 3 {
+                        Picker("全部出站", selection: Binding(
+                            get: { group.active },
+                            set: { select(group: group.tag, member: $0) }
+                        )) {
+                            ForEach(group.members) { member in
+                                let title = NexusDisplayCopy.outboundTargetDisplayTitle(member.displayTitle, fallbackTag: member.name)
+                                let rtt = GroupLatencySummary.effectiveLatency(member)
+                                Text(rtt.map { "\(title) (\($0) ms)" } ?? title).tag(member.name)
+                            }
+                        }
+                        .disabled(!group.supportsManualSelection || selecting || model.isChangingConnection)
+                    }
                 }
             } else {
                 Text(model.isRunning ? "暂无出站" : "未连接")
