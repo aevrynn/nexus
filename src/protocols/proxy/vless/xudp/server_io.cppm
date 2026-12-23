@@ -212,9 +212,8 @@ export namespace xudp {
             if (closed_) co_return false;
             if constexpr (requires { resolver_.context; } && detail::ServerActivityWait::kSupportsFdWatch) {
                 if (activity_wait_.prepare(resolver_.context)) {
-                    std::vector<int> cur;
-                    direct_.for_each_fd([&](int fd) { cur.push_back(fd); });
-                    co_return co_await activity_wait_.wait_fds(cur, until, closed_);
+                    direct_.for_each_fd([&](int fd) { activity_wait_.watch(fd); });
+                    co_return co_await activity_wait_.wait_fds(until, closed_);
                 }
             }
             co_return co_await activity_wait_.wait_event(until, closed_);

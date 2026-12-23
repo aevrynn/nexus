@@ -33,22 +33,28 @@ struct Resolver {
     auto cancel() noexcept -> void { canceled=true; }
 };
 using Server=x::ServerIo<Stream,Resolver>;
-auto execute(Server& server,Stream& stream,int fd,bool& ok) -> capy::task<> {
+struct ActiveResolver : Resolver { io::io_context& context; };
+auto execute(x::ServerIo<Stream,ActiveResolver>& server,Stream& stream,int fd,bool& ok) -> capy::task<> {
     if (!co_await server.read_one()) co_return;
     std::array<std::uint8_t,32> data{}; sockaddr_storage source{}; socklen_t length=sizeof(source);
     auto n=::recvfrom(fd,data.data(),data.size(),0,reinterpret_cast<sockaddr*>(&source),&length);
     if (n!=2 || data[0]!=7 || data[1]!=8) co_return;
-    if (::sendto(fd,"reply",5,0,reinterpret_cast<sockaddr*>(&source),length)!=5) co_return;
-    bool received=false;
-    for (int i=0;i<100 && !received;++i) {
-        auto result=co_await server.poll_one(); if (!result) co_return; received=*result;
-        if (!received) { auto [error]=co_await io::delay(1ms); if (error) co_return; }
+    for (unsigned round=0; round<3; ++round) {
+        stream.output.clear();
+        if (::sendto(fd,"reply",5,0,reinterpret_cast<sockaddr*>(&source),length)!=5) co_return;
+#if defined(__linux__)
+        if (!co_await server.wait_activity(std::chrono::steady_clock::now()+5s)) co_return;
+#endif
+        auto result=co_await server.poll_one();
+        if (!result || !*result) co_return;
+        auto parsed=x::parse(stream.output);
+        if (parsed.status!=x::Status::ready || parsed.frame.session!=1 || parsed.frame.kind!=x::Kind::data ||
+            !std::ranges::equal(parsed.frame.payload,std::string_view("reply"))) co_return;
     }
-    auto parsed=x::parse(stream.output);
-    if (!received || parsed.status!=x::Status::ready || parsed.frame.session!=1 || parsed.frame.kind!=x::Kind::data || !std::ranges::equal(parsed.frame.payload,std::string_view("reply"))) co_return;
+    auto consumed=stream.output.size();
     if (!co_await server.read_one()) co_return;
     if (!co_await server.read_one()) co_return;
-    auto tail=x::parse(std::span(stream.output).subspan(parsed.consumed));
+    auto tail=x::parse(std::span(stream.output).subspan(consumed));
     ok=tail.status==x::Status::ready && tail.frame.session==99 && tail.frame.kind==x::Kind::end;
 }
 auto run(int family,std::size_t chunk,bool domain) -> bool {
@@ -68,7 +74,9 @@ auto run(int family,std::size_t chunk,bool domain) -> bool {
         auto wire=x::encode(frame); if (!wire) return false; stream.input.insert(stream.input.end(),wire->begin(),wire->end());
     }
     auto policy=::rules::RouteProgram::compile_policy(std::span<::rules::ProgramRule const>{},0,3); if (!policy) return false;
-    Resolver resolver; resolver.candidate=candidate; Server server(stream,resolver,*policy,2); io::io_context context(io::epoll); bool ok=false;
+    io::io_context context(io::epoll);
+    ActiveResolver resolver{{},context}; resolver.candidate=candidate;
+    x::ServerIo<Stream,ActiveResolver> server(stream,resolver,*policy,2); bool ok=false;
     capy::run_async(context.get_executor())(execute(server,stream,fd,ok)); (void)context.run_for(2s); return context.stopped() && ok && resolver.calls==int(domain);
 }
 auto read_step(Server& server,bool& done,bool& ok) -> capy::task<> { auto result=co_await server.read_one(); ok=bool(result); done=true; }

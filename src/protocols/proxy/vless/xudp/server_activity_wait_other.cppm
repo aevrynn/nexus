@@ -15,7 +15,8 @@ export namespace xudp::detail {
         auto notify() noexcept -> void { wake_.set(); }
         auto close() noexcept -> void { wake_.set(); }
         auto prepare(corosio::io_context&) noexcept -> bool { return false; }
-        auto wait_fds(std::span<int const>, std::chrono::steady_clock::time_point until,
+        auto watch(int) noexcept -> void {}
+        auto wait_fds(std::chrono::steady_clock::time_point until,
                       bool const& closed) -> capy::task<bool> {
             co_return co_await wait_event(until, closed);
         }

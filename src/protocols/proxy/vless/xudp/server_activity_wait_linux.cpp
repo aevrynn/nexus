@@ -73,23 +73,26 @@ namespace xudp::detail {
         return ep_desc_.has_value();
     }
 
-    auto ServerActivityWait::sync_epoll(std::span<int const> current_fds) -> void {
+    auto ServerActivityWait::sync_epoll() -> void {
         if (ep_ < 0) return;
-        std::vector<int> cur(current_fds.begin(), current_fds.end());
+        auto& cur = pending_fds_;
         std::ranges::sort(cur);
-        for (int old_fd : watched_fds_)
-            if (!std::ranges::binary_search(cur, old_fd)) (void)::epoll_ctl(ep_, EPOLL_CTL_DEL, old_fd, nullptr);
+        auto next = cur.begin();
+        for (int old_fd : watched_fds_) {
+            while (next != cur.end() && *next < old_fd) ++next;
+            if (next == cur.end() || *next != old_fd) (void)::epoll_ctl(ep_, EPOLL_CTL_DEL, old_fd, nullptr);
+        }
         for (int fd : cur) {
             epoll_event ev{.events = EPOLLIN, .data = {.fd = fd}};
             (void)::epoll_ctl(ep_, EPOLL_CTL_ADD, fd, &ev); // EEXIST for unchanged fds; registers reused fd numbers
         }
-        watched_fds_ = std::move(cur);
+        watched_fds_.swap(cur);
+        cur.clear();
     }
 
-    auto ServerActivityWait::wait_fds(std::span<int const> current_fds,
-                                      std::chrono::steady_clock::time_point until,
+    auto ServerActivityWait::wait_fds(std::chrono::steady_clock::time_point until,
                                       bool const& closed) -> capy::task<bool> {
-        sync_epoll(current_fds);
+        sync_epoll();
         (void)co_await corosio::timeout(ep_desc_->wait(corosio::wait_type::read), until);
         if (wake_rd_ >= 0) {
             std::array<char, 64> b{};
