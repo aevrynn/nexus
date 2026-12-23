@@ -31,6 +31,7 @@ component NavRailItem inherits Rectangle {
 
     accessible-role: tab;
     accessible-label: root.label;
+    accessible-value: root.active ? I18n.t("已选中", "Selected") : "";
     accessible-action-default => { root.triggered(); }
 
     fs := FocusScope {
@@ -88,13 +89,15 @@ component NavRailItem inherits Rectangle {
         }
     }
 
-    if root.active : Rectangle {
+    Rectangle {
         x: 0px;
         y: (parent.height - self.height) / 2;
         width: 3px;
-        height: 18px;
+        height: root.active ? 20px : (ta.has-hover || fs.has-focus) ? 10px : 0px;
+        opacity: root.active ? 1 : 0.4;
         border-radius: 1.5px;
         background: Theme.accent;
+        animate height, opacity { duration: Motion.fast; easing: ease-out; }
     }
 
     Image {

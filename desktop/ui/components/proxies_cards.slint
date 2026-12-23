@@ -150,13 +150,15 @@ export component ProxyGridCard inherits Rectangle {
     }
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 
-    if root.selected : Rectangle {
+    Rectangle {
         x: 0px;
-        y: 12px;
+        y: (parent.height - self.height) / 2;
         width: 3px;
-        height: max(0px, parent.height - 24px);
+        height: root.selected ? max(0px, parent.height - 24px) : (ta.has-hover || fs.has-focus) ? 10px : 0px;
+        opacity: root.selected ? 1 : 0.4;
         border-radius: 1.5px;
         background: Theme.accent;
+        animate height, opacity { duration: Motion.fast; easing: ease-out; }
     }
 
     VerticalLayout {
@@ -180,9 +182,10 @@ export component ProxyGridCard inherits Rectangle {
             }
             if root.show-pin : Rectangle {
                 forward-focus: pin-fs;
-                width: (root.pinned || ta.has-hover || pin-fs.has-focus) ? 22px : 0px;
+                width: 22px;
                 height: 22px;
-                opacity: (root.pinned || ta.has-hover || pin-fs.has-focus) ? 1.0 : 0.0;
+                opacity: (root.pinned || ta.has-hover || pin-ta.has-hover || pin-fs.has-focus) ? 1.0 : 0.0;
+                animate opacity { duration: Motion.fast; }
                 border-radius: 11px;
                 border-width: pin-fs.has-focus ? 1.5px : 0px;
                 border-color: Theme.accent;
