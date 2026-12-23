@@ -54,7 +54,7 @@ export namespace xudp {
             if (entries_.size()>=limit_) return std::unexpected(SessionError::limit);
             if (next_id_>65535) return std::unexpected(SessionError::exhausted);
             Frame frame{static_cast<std::uint16_t>(next_id_),Kind::open,true,false,target,{},payload};
-            if (!encode(frame)) return std::unexpected(SessionError::invalid_frame);
+            if (!valid_frame(frame)) return std::unexpected(SessionError::invalid_frame);
             auto token=reserve_token(); if (!token) return std::unexpected(token.error());
             pending_={*token,frame}; return pending_;
         }
@@ -63,7 +63,7 @@ export namespace xudp {
             if (pending_.token) return std::unexpected(SessionError::busy);
             if (find(id)==entries_.end()) return std::unexpected(SessionError::unknown);
             Frame frame{id,Kind::data,true,false,target,{},payload};
-            if (!encode(frame)) return std::unexpected(SessionError::invalid_frame);
+            if (!valid_frame(frame)) return std::unexpected(SessionError::invalid_frame);
             auto token=reserve_token(); if (!token) return std::unexpected(token.error());
             pending_={*token,frame}; return pending_;
         }

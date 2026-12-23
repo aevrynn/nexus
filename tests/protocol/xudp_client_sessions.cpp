@@ -2,7 +2,34 @@ import std;
 import xudp;
 import xudp.client_sessions;
 namespace x=xudp;
+auto check_headers() -> bool {
+    x::Address address;
+    address.family=x::Family::domain; address.length=255; address.port=65535;
+    address.bytes.fill('a');
+    std::vector<std::uint8_t> payload(65535,0x5a);
+    x::Frame frame{65535,x::Kind::open,true,false,address,std::array<std::uint8_t,8>{},payload};
+    std::array<std::uint8_t,x::max_header_size+1> prefix{};
+    prefix[0]=0xaa;
+    auto size=x::prepend_header(frame,prefix);
+    auto wire=x::encode(frame);
+    if (!size || *size!=x::max_header_size || prefix[0]!=0xaa || !wire ||
+        wire->size()!=*size+payload.size() || !std::ranges::equal(std::span(prefix).subspan(1),std::span(*wire).first(*size))) return false;
+    x::Decoder decoder;
+    auto borrowed=decoder.feed_or_borrow(*wire);
+    if (!decoder.at_boundary() || borrowed.status!=x::Status::ready || borrowed.frame.payload.data()!=wire->data()+*size) return false;
+    auto partial=decoder.feed_or_borrow(std::span(*wire).first(3));
+    if (partial.status!=x::Status::incomplete || decoder.at_boundary()) return false;
+    auto parsed=decoder.feed_or_borrow(std::span(*wire).subspan(3));
+    if (parsed.status!=x::Status::ready || parsed.frame.address!=address ||
+        parsed.frame.global_id!=frame.global_id || !std::ranges::equal(parsed.frame.payload,payload)) return false;
+    if (!decoder.consume() || !decoder.at_boundary()) return false;
+    auto short_header=x::prepend_header(frame,std::span(prefix).first(*size-1));
+    if (short_header || short_header.error()!=x::Status::too_large || prefix[0]!=0xaa) return false;
+    payload.push_back(0); frame.payload=payload;
+    return !x::valid_frame(frame) && !x::prepend_header(frame,prefix);
+}
 int main() {
+    if (!check_headers()) return 24;
     x::Address a; a.length=4; a.port=53; a.bytes[0]=127; a.bytes[3]=1;
     auto b=a; b.port=54; std::array<std::uint8_t,2> bytes{1,2};
     x::ClientSessions sessions(2);

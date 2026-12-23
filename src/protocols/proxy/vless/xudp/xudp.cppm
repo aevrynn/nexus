@@ -26,6 +26,13 @@ export namespace xudp {
     // Parsing borrows the input. Unknown metadata trailers are ignored as in
     // wire framing; limits keep malformed peers from forcing unbounded memory.
     [[nodiscard]] auto parse(std::span<std::uint8_t const>,std::size_t max_payload=65535) noexcept -> Result;
+    // Metadata length, session/kind/flags, network, port/type/domain length,
+    // address, optional global ID and payload length.
+    inline constexpr std::size_t max_header_size=2+4+1+4+255+8+2;
+    [[nodiscard]] auto valid_frame(Frame const&) noexcept -> bool;
+    // Right-align the header in the space directly before the borrowed payload.
+    [[nodiscard]] auto prepend_header(Frame const&,std::span<std::uint8_t> space) noexcept
+        -> std::expected<std::size_t,Status>;
     [[nodiscard]] auto encode(Frame const&) -> std::expected<std::vector<std::uint8_t>,Status>;
     class Decoder {
         std::vector<std::uint8_t> bytes_;
@@ -36,6 +43,15 @@ export namespace xudp {
         Decoder(Decoder const&)=delete;
         auto operator=(Decoder const&) -> Decoder& = delete;
         [[nodiscard]] auto feed(std::span<std::uint8_t const>) -> Result;
+        // One reader owns input until the frame is handled. Complete frames
+        // borrow it directly. Split frames borrow bytes_ until consume().
+        [[nodiscard]] auto feed_or_borrow(std::span<std::uint8_t const> input) -> Result {
+            if (at_boundary()) {
+                auto result=parse(input,max_payload_);
+                if (result.status==Status::ready) return result;
+            }
+            return feed(input);
+        }
         [[nodiscard]] auto frame() const noexcept -> std::optional<Frame>;
         [[nodiscard]] auto consume() noexcept -> bool;
         [[nodiscard]] auto at_boundary() const noexcept -> bool { return status_==Status::incomplete && bytes_.empty(); }

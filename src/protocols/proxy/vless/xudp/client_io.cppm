@@ -100,20 +100,20 @@ export namespace xudp {
                     if (!result || !*result || *result>input_.size() || closed_) co_return fail(ClientIoError::transport);
                     begin_=0; end_=*result;
                 }
-                auto parsed=decoder_.feed(std::span(input_).subspan(begin_,end_-begin_)); begin_+=parsed.consumed;
+                auto parsed=decoder_.feed_or_borrow(std::span(input_).subspan(begin_,end_-begin_)); begin_+=parsed.consumed;
                 if (parsed.status==Status::incomplete && parsed.consumed) continue;
                 if (parsed.status!=Status::ready) co_return fail(ClientIoError::protocol);
                 auto [error,guard]=co_await mutex_.scoped_lock();
                 if (error || closed_) co_return fail(ClientIoError::closed);
-                auto frame=decoder_.frame(); if (!frame) co_return fail(ClientIoError::protocol);
-                auto event=sessions_.receive(*frame);
-                if (event.action==Incoming::unknown && frame->kind==Kind::data && frame->has_data) {
-                    auto close_frame=encode(Frame{frame->session,Kind::end});
+                auto const& frame=parsed.frame;
+                auto event=sessions_.receive(frame);
+                if (event.action==Incoming::unknown && frame.kind==Kind::data && frame.has_data) {
+                    auto close_frame=encode(Frame{frame.session,Kind::end});
                     if (!close_frame || !co_await stream_.write(*close_frame)) co_return fail(ClientIoError::transport);
                 }
                 ClientEvent out{event.action,event.session,event.address,{},event.error};
                 if (event.action==Incoming::datagram) out.payload.assign(event.payload.begin(),event.payload.end());
-                if (!decoder_.consume()) co_return fail(ClientIoError::protocol);
+                if (!decoder_.at_boundary() && !decoder_.consume()) co_return fail(ClientIoError::protocol);
                 if (event.action==Incoming::invalid) co_return fail(ClientIoError::protocol);
                 if (event.action==Incoming::datagram || event.action==Incoming::ended) { rg.done=true; co_return out; }
             }

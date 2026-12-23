@@ -63,7 +63,13 @@ export namespace xudp {
             activity_wait_.notify();
         }
         std::array<std::uint8_t,16384> input_{};
-        std::array<std::uint8_t,65535> output_{};
+        // The write mutex keeps both header and datagram alive across suspension.
+        std::array<std::uint8_t,max_header_size+65535> output_;
+        auto wire_frame(Frame const& frame) noexcept -> std::span<std::uint8_t const> {
+            auto header=prepend_header(frame,std::span(output_).first(max_header_size));
+            if (!header) return {};
+            return std::span(output_).subspan(max_header_size-*header,*header+frame.payload.size());
+        }
         std::size_t begin_=0,end_=0;
         bool closed_=false,reading_=false,polling_=false,expiring_=false;
         struct OpGuard {
@@ -72,9 +78,8 @@ export namespace xudp {
         };
         auto fail(ServerIoError error) noexcept -> std::unexpected<ServerIoError> { cancel(); return std::unexpected(error); }
         auto write_end(std::uint16_t id,bool error) -> capy::task<bool> {
-            auto wire=encode(Frame{id,Kind::end,false,error});
-            if (!wire) co_return false;
-            co_return co_await stream_.write(*wire);
+            auto wire=wire_frame(Frame{id,Kind::end,false,error});
+            co_return !wire.empty() && co_await stream_.write(wire);
         }
         static auto literal(Address const& address) noexcept -> net::UdpEndpoint {
             net::UdpEndpoint peer{address.family==Family::ipv4 ? std::uint8_t{4} : std::uint8_t{6},{},address.port};
@@ -101,7 +106,7 @@ export namespace xudp {
         }
         ~ServerIo() = default;
         // Consumes exactly one frame; stream tail remains buffered. Resolving
-        // can suspend, so the decoder retains the frame until delivery finishes.
+        // can suspend, so input and decoder storage stay valid until delivery finishes.
         [[nodiscard]] auto read_one() -> capy::task<std::expected<void,ServerIoError>> {
             if (closed_) co_return std::unexpected(ServerIoError::closed);
             if (reading_) co_return std::unexpected(ServerIoError::state);
@@ -112,15 +117,15 @@ export namespace xudp {
                     if (!n || !*n || *n>input_.size() || closed_) co_return fail(ServerIoError::transport);
                     begin_=0; end_=*n;
                 }
-                auto parsed=decoder_.feed(std::span(input_).subspan(begin_,end_-begin_)); begin_+=parsed.consumed;
+                auto parsed=decoder_.feed_or_borrow(std::span(input_).subspan(begin_,end_-begin_)); begin_+=parsed.consumed;
                 if (parsed.status==Status::incomplete && parsed.consumed) continue;
                 if (parsed.status!=Status::ready) co_return fail(ServerIoError::protocol);
-                auto frame=decoder_.frame(); if (!frame) co_return fail(ServerIoError::protocol);
+                auto const& frame=parsed.frame;
                 ServerEvent event;
                 {
                     auto [error,guard]=co_await mutex_.scoped_lock();
                     if (error || closed_) co_return fail(ServerIoError::closed);
-                    event=direct_.receive(*frame);
+                    event=direct_.receive(frame);
                     if (event.action==ServerAction::opened || event.action==ServerAction::ended) notify_activity();
                     if (event.action==ServerAction::opened && !accounting_.opened(event.token,*event.destination)) {
                         (void)direct_.receive(Frame{event.token.id,Kind::end});
@@ -130,8 +135,8 @@ export namespace xudp {
                     if (event.action==ServerAction::duplicate || event.action==ServerAction::invalid || event.action==ServerAction::closed)
                         co_return fail(ServerIoError::protocol);
                     bool reject=event.action==ServerAction::limit || event.action==ServerAction::unsupported;
-                    bool unknown=event.action==ServerAction::unknown && frame->kind==Kind::data;
-                    if ((reject || unknown) && !co_await write_end(frame->session,reject)) co_return fail(ServerIoError::transport);
+                    bool unknown=event.action==ServerAction::unknown && frame.kind==Kind::data;
+                    if ((reject || unknown) && !co_await write_end(frame.session,reject)) co_return fail(ServerIoError::transport);
                 }
                 if ((event.action==ServerAction::opened || event.action==ServerAction::datagram) && event.has_data) {
                     if (!event.destination) co_return fail(ServerIoError::protocol);
@@ -192,7 +197,7 @@ export namespace xudp {
                         }
                     }
                 }
-                if (!decoder_.consume()) co_return fail(ServerIoError::protocol);
+                if (!decoder_.at_boundary() && !decoder_.consume()) co_return fail(ServerIoError::protocol);
                 og.ok=true; co_return std::expected<void,ServerIoError>{};
             }
         }
@@ -241,16 +246,17 @@ export namespace xudp {
                     }
                 }
             }
-            bool dropped=false; auto reply=direct_.poll(output_,&dropped,ready);
+            auto payload=std::span(output_).subspan(max_header_size);
+            bool dropped=false; auto reply=direct_.poll(payload,&dropped,ready);
             if (!reply) co_return fail(ServerIoError::transport);
             if (!*reply) { og.ok=true; co_return dropped; }
             auto const& packet=**reply;
             auto credit=reserve(false,packet.size);
             if (!credit) { og.ok=true; co_return true; }
-            auto wire=encode(Frame{packet.token.id,Kind::data,true,false,packet.source,{},std::span(output_).first(packet.size)});
-            if (!wire) co_return fail(ServerIoError::transport);
+            auto wire=wire_frame(Frame{packet.token.id,Kind::data,true,false,packet.source,{},payload.first(packet.size)});
+            if (wire.empty()) co_return fail(ServerIoError::transport);
             credit->submit();
-            if (!co_await stream_.write(*wire)) co_return fail(ServerIoError::transport);
+            if (!co_await stream_.write(wire)) co_return fail(ServerIoError::transport);
             credit->complete(packet.size);
             accounting_.delivered(packet.token,false,packet.size);
             og.ok=true; co_return true;
