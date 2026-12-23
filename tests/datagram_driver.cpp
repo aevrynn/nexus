@@ -274,5 +274,5 @@ auto main() -> int {
         for (unsigned mode=0;mode<31;++mode) if (auto error=scenario(uring,mode)) { std::println("datagram driver backend={} scenario={} failed {}",uring,mode,error); return 1; }
         for (bool cancel_mode:{false,true}) if (auto error=live_gro_scenario(uring,cancel_mode)) { std::println("datagram driver GRO backend={} cancel={} failed {}",uring,cancel_mode,error); return 1; }
     }
-    std::println("datagram driver 56 deterministic+GRO cases passed: pending send, deadlines, stop, PMTU probe and ordinary packet rejection (incl. WSAEMSGSIZE 10040), UDP_GRO split/cancel, I/O faults and drain; direct owner={} bytes",sizeof(Protocol::Driver));
+    std::println("datagram driver deterministic+GRO cases passed: truncated input recovery, pending send, deadlines, stop, PMTU probe and ordinary packet rejection (incl. WSAEMSGSIZE 10040), UDP_GRO split/cancel, I/O faults and drain; direct owner={} bytes",sizeof(Protocol::Driver));
 }
