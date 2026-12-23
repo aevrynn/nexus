@@ -664,9 +664,13 @@ jobs:
   linux-quality-gates:
     needs: audit
     if: ${{ needs.audit.outputs.quality == 'true' }}
-    name: Linux Quality Gates (nexus-tidy AST + libFuzzer ASan/UBSan)
+    name: Linux Quality Gates (${{ matrix.check }})
     runs-on: ubuntu-latest
     timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [fuzz, tidy]
     container:
       image: archlinux:base-devel
     steps:
@@ -678,6 +682,7 @@ jobs:
           clang-tidy --version
       - uses: actions/checkout@v7
       - name: Build & self-test nexus-tidy AST plugin
+        if: matrix.check == 'tidy'
         run: python3 tests/nexus_tidy_plugin_test.py
       - name: Install pinned mcpp
         uses: ./.github/actions/setup-mcpp
@@ -697,14 +702,20 @@ jobs:
           path: |
             ~/.mcpp/build-cache
             target
-          key: quality-build-v1-${{ env.NEXUS_FUZZ_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/pgo-plugin/**', 'src/**', 'tests/fuzz/**') }}
+          key: quality-build-v2-${{ matrix.check }}-${{ env.NEXUS_FUZZ_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/pgo-plugin/**', 'src/**', 'tests/fuzz/**') }}
           restore-keys: |
+            quality-build-v2-${{ matrix.check }}-${{ env.NEXUS_FUZZ_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
             quality-build-v1-${{ env.NEXUS_FUZZ_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
       - name: Run full-workspace libFuzzer + ASan/UBSan/LSan seeded smoke campaign
+        if: matrix.check == 'fuzz'
         run: |
           rm -f target/*/*/compile_commands.json
           NEXUS_FUZZ_SECONDS=5 bash scripts/run-libfuzzer.sh
+      - name: Build tidy compilation database
+        if: matrix.check == 'tidy'
+        run: mcpp --locked build -p fuzz-tests --profile "$NEXUS_FUZZ_PROFILE" --print-fingerprint
       - name: Run nexus-tidy AST architecture & compiler-guard scan
+        if: matrix.check == 'tidy'
         run: |
           bash scripts/run-clang-tidy.sh --plugin-only --warnings-as-errors
           mcpp clean --stale
