@@ -2,6 +2,7 @@ export module udp;
 export import packet;
 import containers.inplace_vector;
 import std;
+import containers.indexed_heap;
 import functional;
 
 export namespace udp {
@@ -103,8 +104,13 @@ export namespace udp {
 
         static auto hash_endpoint(Endpoint const& ep) noexcept -> std::size_t;
         [[nodiscard]] static auto custom_expiry(Flow const& flow) noexcept -> std::uint64_t {
-            return flow.touched > std::numeric_limits<std::uint64_t>::max() - flow.idle_override_ms
-                ? std::numeric_limits<std::uint64_t>::max() : flow.touched + flow.idle_override_ms;
+            auto const end = flow.touched + flow.idle_override_ms;
+            return end < flow.touched ? std::numeric_limits<std::uint64_t>::max() : end;
+        }
+        auto deadlines() noexcept {
+            return containers::IndexedHeap(std::span{custom_heap_}, slots_.data(), [](Flow const& flow) noexcept {
+                return custom_expiry(flow);
+            });
         }
         [[nodiscard]] auto lookup_slot(FlowId id) noexcept -> Flow*;
         [[nodiscard]] auto local_find_head(Endpoint const& local, std::size_t hash) const noexcept -> std::uint32_t;
@@ -113,11 +119,7 @@ export namespace udp {
         auto lru_unlink(std::uint32_t idx) noexcept -> void;
         auto lru_link_tail(std::uint32_t idx) noexcept -> void;
         auto lru_touch(std::uint32_t idx) noexcept -> void;
-        auto heap_swap(std::size_t i, std::size_t j) noexcept -> void;
-        auto heap_sift_up(std::size_t i) noexcept -> void;
-        auto heap_sift_down(std::size_t i) noexcept -> void;
         auto heap_remove(std::uint32_t idx) noexcept -> void;
-        auto heap_upsert(std::uint32_t idx) noexcept -> bool;
         auto erase_slot(std::uint32_t idx) noexcept -> void;
         [[nodiscard]] auto advance(std::uint64_t now) -> std::expected<std::size_t, Error>;
         [[nodiscard]] auto open_unchecked(Endpoint local, Endpoint remote, std::uint64_t now) -> std::expected<FlowId, Error>;

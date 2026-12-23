@@ -119,77 +119,20 @@ namespace udp {
     }
 
     template <typename Endpoint>
-    auto BasicFlowTable<Endpoint>::heap_swap(std::size_t i, std::size_t j) noexcept -> void {
-        auto const a = custom_heap_[i], b = custom_heap_[j];
-        custom_heap_[i] = b;
-        custom_heap_[j] = a;
-        slots_[b].heap_pos = static_cast<std::uint32_t>(i);
-        slots_[a].heap_pos = static_cast<std::uint32_t>(j);
-    }
-
-    template <typename Endpoint>
-    auto BasicFlowTable<Endpoint>::heap_sift_up(std::size_t i) noexcept -> void {
-        while (i > 0) {
-            auto const p = (i - 1) / 2;
-            if (custom_expiry(slots_[custom_heap_[i]]) >= custom_expiry(slots_[custom_heap_[p]])) break;
-            heap_swap(i, p);
-            i = p;
-        }
-    }
-
-    template <typename Endpoint>
-    auto BasicFlowTable<Endpoint>::heap_sift_down(std::size_t i) noexcept -> void {
-        auto const n = custom_heap_.size();
-        for (;;) {
-            auto const l = 2 * i + 1, r = l + 1;
-            auto best = i;
-            if (l < n && custom_expiry(slots_[custom_heap_[l]]) < custom_expiry(slots_[custom_heap_[best]])) best = l;
-            if (r < n && custom_expiry(slots_[custom_heap_[r]]) < custom_expiry(slots_[custom_heap_[best]])) best = r;
-            if (best == i) break;
-            heap_swap(i, best);
-            i = best;
-        }
-    }
-
-    template <typename Endpoint>
     auto BasicFlowTable<Endpoint>::heap_remove(std::uint32_t idx) noexcept -> void {
         auto const pos = slots_[idx].heap_pos;
         if (pos == kNull || pos >= custom_heap_.size()) return;
         auto const last = custom_heap_.back();
         custom_heap_.pop_back();
         slots_[idx].heap_pos = kNull;
-        if (pos < custom_heap_.size()) {
-            custom_heap_[pos] = last;
-            slots_[last].heap_pos = pos;
-            heap_sift_up(pos);
-            heap_sift_down(slots_[last].heap_pos);
-        }
-    }
-
-    template <typename Endpoint>
-    auto BasicFlowTable<Endpoint>::heap_upsert(std::uint32_t idx) noexcept -> bool {
-        auto const pos = slots_[idx].heap_pos;
-        if (pos != kNull && pos < custom_heap_.size()) {
-            heap_sift_up(pos);
-            heap_sift_down(slots_[idx].heap_pos);
-            return true;
-        }
-        try {
-            slots_[idx].heap_pos = static_cast<std::uint32_t>(custom_heap_.size());
-            custom_heap_.push_back(idx);
-        } catch (...) {
-            slots_[idx].heap_pos = kNull;
-            return false;
-        }
-        heap_sift_up(slots_[idx].heap_pos);
-        return true;
+        if (pos < custom_heap_.size()) deadlines().replace(pos, last);
     }
 
     template <typename Endpoint>
     auto BasicFlowTable<Endpoint>::lru_touch(std::uint32_t idx) noexcept -> void {
         if (slots_[idx].idle_override_ms) {
             // A touch can only move this deadline later.
-            heap_sift_down(slots_[idx].heap_pos);
+            deadlines().sift_down(slots_[idx].heap_pos, idx);
             return;
         }
         if (idx == lru_tail_) return;
@@ -231,7 +174,7 @@ namespace udp {
         }
         while (!custom_heap_.empty()) {
             auto const cur = custom_heap_.front();
-            if (now - slots_[cur].touched < slots_[cur].idle_override_ms) break;
+            if (now < BasicFlowTable<Endpoint>::custom_expiry(slots_[cur])) break;
             if (retirement_.notify) retirement_.notify(retirement_.context, slots_[cur].id);
             erase_slot(cur);
             ++removed;
@@ -246,12 +189,16 @@ namespace udp {
         if (!flow) return false;
         auto const idx = slot_index(id);
         auto const prev_override = flow->idle_override_ms;
-        flow->idle_override_ms = idle_ms;
-        if (!heap_upsert(idx)) {
-            flow->idle_override_ms = prev_override;
-            return false;
+        if (prev_override == idle_ms) return true;
+        if (!prev_override) {
+            try { custom_heap_.push_back(idx); }
+            catch (...) { return false; }
+            lru_unlink(idx);
         }
-        if (prev_override == 0) lru_unlink(idx);
+        flow->idle_override_ms = idle_ms;
+        if (!prev_override) deadlines().sift_up(custom_heap_.size() - 1, idx);
+        else if (idle_ms < prev_override) deadlines().sift_up(flow->heap_pos, idx);
+        else deadlines().sift_down(flow->heap_pos, idx);
         return true;
     }
 

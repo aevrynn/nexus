@@ -1,5 +1,6 @@
 export module quic.datagram_port;
 import std;
+import containers.indexed_heap;
 import crypto;
 import net.datagram_driver;
 import quic.cid_registry;
@@ -77,27 +78,9 @@ export namespace quic {
                 return idx < Capacity;
             }
         }
-        auto heap_swap(std::size_t i,std::size_t j) noexcept -> void {
-            auto const a=expiry_heap_[i],b=expiry_heap_[j];
-            expiry_heap_[i]=b;expiry_heap_[j]=a;
-            slots_[b].heap_pos=static_cast<std::uint32_t>(i);
-            slots_[a].heap_pos=static_cast<std::uint32_t>(j);
-        }
-        auto heap_sift_up(std::size_t i) noexcept -> void {
-            while(i>0){
-                auto const p=(i-1)/2;
-                if(!(*slots_[expiry_heap_[i]].expiry<*slots_[expiry_heap_[p]].expiry))break;
-                heap_swap(i,p);i=p;
-            }
-        }
-        auto heap_sift_down(std::size_t i) noexcept -> void {
-            for(;;){
-                auto const l=2*i+1,r=l+1;auto best=i;
-                if(l<expiry_count_ && *slots_[expiry_heap_[l]].expiry<*slots_[expiry_heap_[best]].expiry)best=l;
-                if(r<expiry_count_ && *slots_[expiry_heap_[r]].expiry<*slots_[expiry_heap_[best]].expiry)best=r;
-                if(best==i)break;
-                heap_swap(i,best);i=best;
-            }
+        auto deadlines() noexcept {
+            return containers::IndexedHeap(std::span{expiry_heap_.data(),expiry_count_},slots_.data(),
+                                           [](Slot const& slot) noexcept {return *slot.expiry;});
         }
         auto heap_remove(std::uint32_t idx) noexcept -> void {
             auto const pos=slots_[idx].heap_pos;
@@ -105,12 +88,7 @@ export namespace quic {
             auto const last=expiry_heap_[--expiry_count_];
             slots_[idx].heap_pos=kNoPos;
             slots_[idx].expiry={};
-            if(pos<expiry_count_){
-                expiry_heap_[pos]=last;
-                slots_[last].heap_pos=pos;
-                heap_sift_up(pos);
-                heap_sift_down(slots_[last].heap_pos);
-            }
+            if(pos<expiry_count_)deadlines().replace(pos,last);
         }
         auto sync_expiry(std::uint32_t idx) noexcept -> void {
             auto& entry=slots_[idx];
@@ -121,13 +99,12 @@ export namespace quic {
                 auto const prev=*entry.expiry;
                 if (*next==prev) return;
                 entry.expiry=next;
-                if(*next<prev)heap_sift_up(entry.heap_pos);
-                else heap_sift_down(entry.heap_pos);
+                if(*next<prev)deadlines().sift_up(entry.heap_pos,idx);
+                else deadlines().sift_down(entry.heap_pos,idx);
             } else {
                 entry.expiry=next;
-                entry.heap_pos=static_cast<std::uint32_t>(expiry_count_);
-                expiry_heap_[expiry_count_++]=idx;
-                heap_sift_up(entry.heap_pos);
+                ++expiry_count_;
+                deadlines().sift_up(expiry_count_-1,idx);
             }
         }
         auto wr_push(std::uint32_t idx) noexcept -> void {

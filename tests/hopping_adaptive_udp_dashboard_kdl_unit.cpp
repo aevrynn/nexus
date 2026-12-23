@@ -198,6 +198,28 @@ namespace {
         auto exp2 = table.expire(62000);
         expect(exp2 && *exp2 == 1 && table.size() == 0, "149D: generic flow expired at 60s");
 
+        // Removing 6 moves the last slot (4) above its new parent (5).
+        std::array<udp::FlowId, 8> ids{};
+        udp::Endpoint4 remote{{1, 1, 1, 1}, 53};
+        for (unsigned n : {1u, 5u, 2u, 6u, 7u, 3u, 4u}) {
+            auto id = table.open({{10, 0, 0, 2}, static_cast<std::uint16_t>(41000 + n)}, remote, 63000);
+            expect(id && table.set_flow_idle_ms(*id, n * 100), "insert custom deadline");
+            ids[n] = *id;
+        }
+        expect(table.close(ids[6], 63000).has_value(), "remove interior heap slot");
+        expect(table.set_flow_idle_ms(ids[4], 50) && table.set_flow_idle_ms(ids[4], 50) &&
+               table.set_flow_idle_ms(ids[1], 800), "shorten, repeat and extend deadlines");
+        expect(table.expire(63050) == 1 && !table.set_flow_idle_ms(ids[4], 1) &&
+               table.expire(63500) == 3 && table.expire(63800) == 2 && !table.size(),
+               "heap positions survive replacement and root removal");
+
+        auto const end = std::numeric_limits<std::uint64_t>::max();
+        auto later = table.open({{10, 0, 0, 2}, 42001}, remote, end - 20);
+        auto exact = table.open({{10, 0, 0, 2}, 42002}, remote, end - 20);
+        expect(later && exact && table.set_flow_idle_ms(*later, 21) && table.set_flow_idle_ms(*exact, 20) &&
+               table.expire(end) == 1 && table.close(*later, end).has_value(),
+               "overflow deadline cannot hide a reachable deadline");
+
         // route-options udp-timeout-ms / udp-adaptive-timeout + control dashboard-root KDL
         auto ok = config::parse_kdl(R"(
             schema-version 1
