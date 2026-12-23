@@ -1,6 +1,6 @@
 module;
 #include <cerrno>
-#include <fcntl.h>
+#include <sys/eventfd.h>
 #include <sys/epoll.h>
 #include <unistd.h>
 
@@ -10,75 +10,51 @@ import capy;
 import corosio;
 
 namespace xudp::detail {
-    ServerActivityWait::~ServerActivityWait() {
+    ServerActivityWait::~ServerActivityWait() { release(); }
+
+    auto ServerActivityWait::release() noexcept -> void {
         if (ep_desc_) { ep_desc_->close(); ep_desc_.reset(); }
+        else if (ep_ >= 0) ::close(ep_);
         ep_ = -1;
-        if (wake_rd_ >= 0) ::close(wake_rd_);
-        if (wake_wr_ >= 0) ::close(wake_wr_);
+        if (wake_fd_ >= 0) ::close(std::exchange(wake_fd_, -1));
     }
 
     auto ServerActivityWait::notify() noexcept -> void {
-        if (wake_wr_<0) wake_.set();
+        if (wake_fd_ < 0) wake_.set();
         else signal();
     }
 
     auto ServerActivityWait::signal() noexcept -> void {
-        if (wake_wr_ >= 0) {
-            char b = 1;
-            while (::write(wake_wr_, &b, 1)<0 && errno==EINTR) {}
-        }
+        // Control threads only publish close requests. The worker rechecks
+        // all pending work after acknowledging this wake.
+        if (wake_fd_ < 0 || signaled_.exchange(true, std::memory_order_release)) return;
+        std::uint64_t const one=1;
+        while (::write(wake_fd_, &one, sizeof(one)) < 0 && errno == EINTR) {}
     }
 
     auto ServerActivityWait::close() noexcept -> void {
         closed_ = true;
         notify();
-        if (ep_desc_) { ep_desc_->close(); ep_desc_.reset(); }
-        ep_ = -1;
-        if (wake_rd_ >= 0) { ::close(wake_rd_); wake_rd_ = -1; }
-        if (wake_wr_ >= 0) { ::close(wake_wr_); wake_wr_ = -1; }
+        release();
     }
 
     auto ServerActivityWait::prepare(corosio::io_context& ctx) noexcept -> bool {
-        if (ep_ < 0 && !closed_ && !epoll_failed_) {
-            ep_ = ::epoll_create1(EPOLL_CLOEXEC);
-            if (ep_ < 0) {
-                epoll_failed_ = true;
-                return false;
-            }
-            int pfds[2]{-1, -1};
-            if (::pipe2(pfds, O_NONBLOCK | O_CLOEXEC) != 0) {
-                ::close(ep_);
-                ep_ = -1;
-                epoll_failed_ = true;
-                return false;
-            }
-            wake_rd_ = pfds[0];
-            wake_wr_ = pfds[1];
-            epoll_event ev{.events = EPOLLIN, .data = {.u32 = 0}};
-            if (::epoll_ctl(ep_, EPOLL_CTL_ADD, wake_rd_, &ev) != 0) {
-                ::close(wake_rd_);
-                ::close(wake_wr_);
-                wake_rd_ = wake_wr_ = -1;
-                ::close(ep_);
-                ep_ = -1;
-                epoll_failed_ = true;
-                return false;
-            }
+        if (ep_desc_ || closed_ || epoll_failed_) return ep_desc_.has_value();
+        ep_ = ::epoll_create1(EPOLL_CLOEXEC);
+        if (ep_ >= 0) wake_fd_ = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+        epoll_event ev{.events = EPOLLIN, .data = {.u32 = 0}};
+        if (wake_fd_ >= 0 && ::epoll_ctl(ep_, EPOLL_CTL_ADD, wake_fd_, &ev) == 0) {
             ep_desc_.emplace(ctx);
-            if (ep_desc_->assign(ep_)) {
-                ep_desc_.reset();
-                ::close(ep_);
-                ep_ = -1;
-                if (wake_rd_ >= 0) { ::close(wake_rd_); wake_rd_ = -1; }
-                if (wake_wr_ >= 0) { ::close(wake_wr_); wake_wr_ = -1; }
-                epoll_failed_ = true;
-            }
+            if (!ep_desc_->assign(ep_)) return true;
+            ep_desc_.reset();
         }
-        return ep_desc_.has_value();
+        release();
+        epoll_failed_ = true;
+        return false;
     }
 
     auto ServerActivityWait::watch(int fd, std::uint16_t id) noexcept -> bool {
-        // Zero belongs to the wake pipe. All 16-bit session IDs remain usable.
+        // Zero belongs to the wake descriptor. All 16-bit session IDs remain usable.
         epoll_event ev{.events = EPOLLIN, .data = {.u32 = 1u + id}};
         return ::epoll_ctl(ep_, EPOLL_CTL_ADD, fd, &ev) == 0;
     }
@@ -100,9 +76,13 @@ namespace xudp::detail {
     auto ServerActivityWait::wait_fds(std::chrono::steady_clock::time_point until,
                                       bool const& closed) -> capy::task<bool> {
         (void)co_await corosio::timeout(ep_desc_->wait(corosio::wait_type::read), until);
-        if (wake_rd_ >= 0) {
-            std::array<char, 64> b{};
-            while (::read(wake_rd_, b.data(), b.size()) > 0) {}
+        if (wake_fd_ >= 0 && signaled_.load(std::memory_order_acquire)) {
+            // A producer can be between setting the flag and writing the fd.
+            // Keep the flag on EAGAIN so the next wait consumes that write.
+            std::uint64_t value;
+            ssize_t rc;
+            do { rc = ::read(wake_fd_, &value, sizeof(value)); } while (rc < 0 && errno == EINTR);
+            if (rc > 0) (void)signaled_.exchange(false, std::memory_order_acquire);
         }
         co_return !closed;
     }

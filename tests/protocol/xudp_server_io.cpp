@@ -6,6 +6,7 @@
 import std;
 import xudp;
 import xudp.server_io;
+import xudp.server_activity_wait;
 import xudp.server_direct;
 import xudp.server_sessions;
 import net.udp_socket;
@@ -341,7 +342,29 @@ auto close_wake() -> bool {
     (void)context.run_for(2s);
     return context.stopped() && ok;
 }
+#if defined(__linux__)
+auto signal_rounds(x::detail::ServerActivityWait& wake,bool& done) -> capy::task<> {
+    bool closed=false;
+    for (int round=0;round<4;++round) {
+        for (int i=0;i<256;++i) wake.signal();
+        if (!co_await wake.wait_fds(std::chrono::steady_clock::now()+5s,closed)) co_return;
+    }
+    done=true;
+}
+auto repeated_wake() -> bool {
+    io::io_context context(io::epoll);
+    x::detail::ServerActivityWait wake;
+    if (!wake.prepare(context)) return false;
+    bool done=false;
+    capy::run_async(context.get_executor())(signal_rounds(wake,done));
+    (void)context.run_for(2s);
+    return context.stopped() && done;
+}
+#endif
 int main() {
+#if defined(__linux__)
+    if (!repeated_wake()) return 6;
+#endif
     if (!close_wake()) return 5;
     for (bool cancel:{false,true}) if (!socket_backpressure(io::epoll,cancel)) return 3;
 #if BOOST_COROSIO_HAVE_LIBURING

@@ -6,7 +6,9 @@ import corosio;
 export namespace xudp::detail {
     class ServerActivityWait {
         capy::async_event wake_;
-        int ep_ = -1, wake_rd_ = -1, wake_wr_ = -1;
+        int ep_ = -1, wake_fd_ = -1;
+        std::atomic_bool signaled_{false};
+        auto release() noexcept -> void;
         std::array<std::uint16_t,16> ready_ids_;
         std::size_t begin_=0,end_=0;
         bool closed_ = false, epoll_failed_ = false;
