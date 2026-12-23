@@ -57,16 +57,7 @@ data class NetworkSnapshot(
     val searchDomains: List<String>,
     val metered: Boolean,
     val privateDns: PrivateDnsWarning,
-) {
-    fun equivalentRoutingKey(other: NetworkSnapshot?): Boolean {
-        if (other == null) return false
-        return interfaceName == other.interfaceName &&
-            dnsServers == other.dnsServers &&
-            searchDomains == other.searchDomains &&
-            metered == other.metered &&
-            privateDns == other.privateDns
-    }
-}
+)
 
 /**
  * Pure host:port / IPv4 / IPv6 target endpoint parser used by connection inspection and quick rules.

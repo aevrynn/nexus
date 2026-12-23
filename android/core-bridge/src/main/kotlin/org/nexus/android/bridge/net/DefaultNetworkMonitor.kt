@@ -39,8 +39,7 @@ class DefaultNetworkMonitor(
     @Volatile
     private var activeNetwork: Network? = null
 
-    @Volatile
-    private var lastSnapshot: NetworkSnapshot? = null
+    private val changes = PendingNetworkChanges<Network>()
 
     private var debounceJob: Job? = null
 
@@ -66,8 +65,7 @@ class DefaultNetworkMonitor(
         override fun onLost(network: Network) {
             synchronized(lock) {
                 if (activeNetwork == network) {
-                    activeNetwork = null
-                    scheduleLossLocked()
+                    scheduleLocked(null, null)
                 }
             }
         }
@@ -101,7 +99,7 @@ class DefaultNetworkMonitor(
             debounceJob = null
             ignoreFailure { connectivityManager.unregisterNetworkCallback(callback) }
             activeNetwork = null
-            lastSnapshot = null
+            changes.reset()
             _snapshot.value = null
         }
     }
@@ -137,56 +135,53 @@ class DefaultNetworkMonitor(
 
         synchronized(lock) {
             if (!registered.get()) return
-            val sameNetwork = activeNetwork == network
-            activeNetwork = network
-            if (sameNetwork && next.equivalentRoutingKey(lastSnapshot)) {
-                return
-            }
-
-            debounceJob?.cancel()
-            var job: Job? = null
-            job = scope.launch {
-                delay(DEBOUNCE_MS)
-                val shouldEmit = synchronized(lock) {
-                    if (!registered.get() || debounceJob !== job) {
-                        false
-                    } else {
-                        lastSnapshot = next
-                        _snapshot.value = next
-                        true
-                    }
-                }
-                if (shouldEmit) {
-                    onUnderlyingNetworkChanged(network, next)
-                }
-            }
-            debounceJob = job
+            scheduleLocked(network, next)
         }
     }
 
-    private fun scheduleLossLocked() {
-        if (!registered.get()) return
+    private fun scheduleLocked(network: Network?, next: NetworkSnapshot?) {
+        if (!registered.get() || !changes.update(network, next)) return
+        activeNetwork = network
         debounceJob?.cancel()
-        var job: Job? = null
-        job = scope.launch {
+        debounceJob = null
+        if (!changes.pending) return
+
+        val job = scope.launch {
             delay(DEBOUNCE_MS)
-            val shouldEmit = synchronized(lock) {
-                if (!registered.get() || debounceJob !== job || activeNetwork != null) {
-                    false
-                } else {
-                    lastSnapshot = null
-                    _snapshot.value = null
-                    true
-                }
+            val current = coroutineContext[Job]
+            synchronized(lock) {
+                if (!registered.get() || debounceJob !== current) return@launch
+                debounceJob = null
+                changes.publish()
+                _snapshot.value = next
             }
-            if (shouldEmit) {
-                onUnderlyingNetworkChanged(null, null)
-            }
+            onUnderlyingNetworkChanged(network, next)
         }
         debounceJob = job
     }
 
     companion object {
         private const val DEBOUNCE_MS = 180L
+    }
+}
+
+// Compare with the latest observation before deciding whether to cancel a
+// pending notification. A -> B -> A must invalidate B even if A was published.
+internal class PendingNetworkChanges<T> {
+    private var observed: Pair<T?, NetworkSnapshot?>? = null
+    private var published: Pair<T?, NetworkSnapshot?>? = null
+    val pending: Boolean get() = observed != published
+
+    fun update(network: T?, snapshot: NetworkSnapshot?): Boolean {
+        if (observed?.first == network && observed?.second == snapshot) return false
+        observed = if (network == null) null else network to snapshot
+        return true
+    }
+
+    fun publish() { published = observed }
+
+    fun reset() {
+        observed = null
+        published = null
     }
 }
