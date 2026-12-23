@@ -19,11 +19,13 @@
 
 - [Xray-core 的 Windows UDP 修复](https://github.com/XTLS/Xray-core/commit/a9f182b3ddfb9c3c6fb933838bd0ba38705b72b5) 对应 Nexus 的 [数据报驱动](../../src/net/socket/datagram_driver.cppm)。接收时丢弃已截断的数据报，后续正常包仍交给协议。批量接收和 GRO 同样跳过超长项。发送时仍由路径 MTU 逻辑处理长度错误。[驱动测试](../../tests/datagram_driver.cpp) 覆盖系统错误码、长度越界和永久拒绝。
 - [mihomo 的旧式 SS 链接修复](https://github.com/MetaCubeX/mihomo/pull/3649) 涉及带填充的 Base64。Nexus 解码器已接受该格式。[导入器](../../src/app/provider/uri_parser.cpp) 复用解码后的字符串，减少凭据复制。[转换测试](../../tests/config_boundary_cli_e2e.py) 覆盖外层订阅与内层链接分别编码的情况。
-- sing-box 的入站 TLS 修复涉及内联证书与文件路径冲突。[Nexus 的 VLESS 入站](../../src/app/config/inbound.cpp#L441) 已区分证书文件、证书提供方和 Reality。SSH 半关闭、复用流关闭后的写入、DERP 拨号失败回收，以及 sing-tun 的 IPv6 DNS 重定向和 Darwin 大包仍需按各端实现验证。
+- sing-box 的入站 TLS 修复涉及内联证书与文件路径冲突。[Nexus 的 VLESS 入站](../../src/app/config/inbound.cpp#L441) 已区分证书文件、证书提供方和 Reality。SSH 专用关闭路径、DERP 拨号失败回收及 IPv6 DNS 重定向仍需分别验证。
+- [通用流转发](../../src/net/socket/stream_relay.cppm) 在 EOF 与末尾数据同时到达时，先按当前方向的配额与计数规则写完数据，再执行半关闭。[XUDP](../../src/protocols/proxy/vless/xudp/server_io.cppm) 在同一把异步锁下处理会话结束和回包写入。Linux 复用两组描述符列表，每轮重新登记当前描述符，避免套接字关闭后复用相同编号时丢失唤醒。
+- [TUN 分片重组](../../src/app/tools/tun_udp_fragments.cppm) 允许 IPv6 固定头之外最多 65,535 字节，保留的扩展头也计入此限额。无扩展头时可重组 65,527 字节 UDP 数据。IPv4 仍按整包 65,535 字节限制。该边界由[重组测试](../../tests/tun_udp_fragments.cpp) 覆盖，Darwin 真实接口和路径 MTU 仍需验证。
 
 ### WireGuard 与 Tailscale
 
-[sing-box 的 Android 修复](https://github.com/SagerNet/sing-box/commit/1f3c4582af8e07f58a0f1a2fe6074598d8f6bcec) 延后非系统端点启动，避免外层流量回到 TUN。Nexus 的 [VPN 服务](../../android/core-bridge/src/main/kotlin/org/nexus/android/bridge/vpn/NexusVpnService.kt#L281) 在建立 TUN 前启动套接字保护服务。[WireGuard](../../src/relay/endpoints/wireguard_outbound.cpp#L239) 按需开启直连套接字，[UDP 初始化](../../src/net/socket/udp_connect.cppm#L42) 在绑定前应用配置的套接字选项。仍需 Android 真机覆盖网络切换后重建的双栈套接字和经其他出站转发的路径。
+[sing-box 的 Android 修复](https://github.com/SagerNet/sing-box/commit/1f3c4582af8e07f58a0f1a2fe6074598d8f6bcec) 延后非系统端点启动，避免外层流量回到 TUN。Nexus 的 [VPN 服务](../../android/core-bridge/src/main/kotlin/org/nexus/android/bridge/vpn/NexusVpnService.kt#L281) 在建立 TUN 前启动套接字保护服务。[WireGuard](../../src/relay/endpoints/wireguard_outbound.cpp#L239) 按需开启直连套接字，[UDP 初始化](../../src/net/socket/udp_connect.cppm#L42) 在绑定前应用配置的套接字选项。[物理网络监控](../../android/core-bridge/src/main/kotlin/org/nexus/android/bridge/net/DefaultNetworkMonitor.kt) 将 MTU 和网络标识纳入去重，防抖期间配置回退会取消未发布的变更。仍需 Android 真机覆盖网络切换后重建的双栈套接字和经其他出站转发的路径。
 
 | sing-box 当前行为 | Nexus 当前行为 | 处理建议 |
 | --- | --- | --- |
