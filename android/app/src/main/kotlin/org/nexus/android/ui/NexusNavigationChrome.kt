@@ -200,8 +200,8 @@ internal fun CompactBottomChrome(
                 icon = {
                     Icon(
                         painter = painterResource(tab.iconRes),
-                        contentDescription = tabLabel,
-                        modifier = Modifier.size(22.dp),
+                        contentDescription = null,
+                        modifier = Modifier.size(if (selectedTab == idx) 24.dp else 22.dp),
                     )
                 },
                 label = { Text(tabLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },

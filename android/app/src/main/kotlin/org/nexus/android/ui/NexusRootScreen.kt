@@ -303,6 +303,11 @@ internal fun NexusRootScreen(
                                     onImportShareLink = onImportShareLink,
                                     onProbeOutbound = onProbeOutbound,
                                     onRestartCore = onRestartVpn,
+                                    onSelectExit = { group, member ->
+                                        onSelectMember(group, member).also { ok ->
+                                            if (ok) telemetry.applyPrimaryGroups(onFetchGroups(), group)
+                                        }
+                                    },
                                     onOpenProxies = { selectedTab = NexusTab.PROXIES.ordinal },
                                     onOpenRouting = { selectedTab = NexusTab.ROUTING.ordinal },
                                     onOpenTraffic = { selectedTab = NexusTab.TRAFFIC.ordinal },

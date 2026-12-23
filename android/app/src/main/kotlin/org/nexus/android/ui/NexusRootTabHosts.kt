@@ -47,6 +47,7 @@ internal fun OverviewTabHost(
     onImportShareLink: suspend (String) -> String,
     onProbeOutbound: (suspend (String) -> OutboundProbeResult)? = null,
     onRestartCore: () -> Unit,
+    onSelectExit: suspend (String, String) -> Boolean,
     onOpenProxies: () -> Unit,
     onOpenRouting: () -> Unit,
     onOpenTraffic: () -> Unit,
@@ -55,6 +56,18 @@ internal fun OverviewTabHost(
     onOpenInboundSettings: () -> Unit = onOpenSettings,
 ) {
     val target = telemetry.activeExit
+    val group = if (running) telemetry.cachedGroups.firstOrNull {
+        it.tag == target.groupTag && it.members.isNotEmpty() &&
+            (it.mode.equals("select", true) || it.mode.equals("selector", true) || it.mode.equals("url-test", true))
+    } else null
+    var picking by remember(group?.tag, outboundMode) { mutableStateOf(false) }
+    if (picking && group != null) {
+        QuickOutboundSheet(
+            group, onSelectExit,
+            onManage = { picking = false; onOpenProxies() },
+            onDismiss = { picking = false },
+        )
+    }
     val probeScope = key(running, outboundMode, target.groupTag, target.memberName) { rememberCoroutineScope() }
     var probingExit by remember(probeScope) { mutableStateOf(false) }
     val isEn = LocalNexusLang.current
@@ -104,7 +117,7 @@ internal fun OverviewTabHost(
                 onOpenProxies()
             }
         },
-        onOpenProxies = onOpenProxies,
+        onOpenProxies = { if (group != null) picking = true else onOpenProxies() },
         onOpenRouting = onOpenRouting,
         onOpenTraffic = onOpenTraffic,
         onOpenSettings = onOpenSettings,
