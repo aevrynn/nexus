@@ -267,6 +267,9 @@ export namespace net {
             auto now=DatagramClock::now();
             bool dirty=false;
             std::size_t sync_burst=0;
+            // Only a blocked batch needs private storage across an async send.
+            std::unique_ptr<std::uint8_t[]> spill;
+            std::size_t spill_capacity=0;
             auto flush_signals=[&]() noexcept { wake_expiry(); if (dirty) { changed_.set(); dirty=false; } };
             while (!stopped_) {
                 auto const seen_rebind=rebind_epoch_;
@@ -284,6 +287,7 @@ export namespace net {
                                     batch=std::move(*r); return {};
                                 })) break;
                                 if (!batch) {
+                                    spill.reset(); spill_capacity=0;
                                     slab.release(); write_work_.clear(); flush_signals(); sync_burst=0;
                                     auto [werr]=co_await write_work_.wait();
                                     if (werr && !stopped_) fail({DatagramError::canceled,werr});
@@ -304,15 +308,17 @@ export namespace net {
                                 }
                                 if (!sent_sync && !error) {
                                     auto const rem=batch->total_size-sent_bytes;
-                                    std::unique_ptr<std::uint8_t[]> spill;
                                     if (rem<=bytes.size()) std::memcpy(bytes.data(),slab.data+sent_bytes,rem);
                                     else {
-                                        spill.reset(new (std::nothrow) std::uint8_t[rem]);
-                                        if (!spill) { fail({DatagramError::allocation}); break; }
+                                        if (rem>spill_capacity) {
+                                            spill.reset(new (std::nothrow) std::uint8_t[rem]);
+                                            if (!spill) { fail({DatagramError::allocation}); break; }
+                                            spill_capacity=rem;
+                                        }
                                         std::memcpy(spill.get(),slab.data+sent_bytes,rem);
                                     }
                                     slab.release(); flush_signals(); sync_burst=0;
-                                    auto const* src=spill ? spill.get() : bytes.data();
+                                    auto const* src=rem>bytes.size() ? spill.get() : bytes.data();
                                     for (std::size_t off=0;off<rem && !stopped_;) {
                                         auto const seg=std::min<std::size_t>(batch->segment_size,rem-off);
                                         std::size_t n=0;
