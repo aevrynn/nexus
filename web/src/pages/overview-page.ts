@@ -106,7 +106,7 @@ export class NexusOverviewPage extends LitElement {
   }
 
   private async setMode(mode: RouteMode): Promise<void> {
-    if (this.busy) return;
+    if (this.busy || !appStore.connected || appStore.authRequired || appStore.pendingMode) return;
     try {
       if (!await appStore.changeMode(mode)) return;
       appStore.recordOnset(t(`overview.mode.${mode}`), 'mode');
@@ -121,6 +121,7 @@ export class NexusOverviewPage extends LitElement {
       appStore.requestOpenAuth();
       return;
     }
+    if (!appStore.connected || this.busy) return;
     this.busy = true;
     this.reloading = true;
     try {
@@ -189,8 +190,8 @@ export class NexusOverviewPage extends LitElement {
     const statusLabel = degraded
       ? t('overview.heroDegraded')
       : connected
-        ? t('stream.live')
-        : t(`stream.${stream}`);
+        ? t('overview.online')
+        : stream === 'offline' ? t('overview.offline') : t(`stream.${stream}`);
 
     const exit = resolveTransitExit(appStore.mode, this.groups, {
       direct: t('overview.mode.direct'),
@@ -198,7 +199,7 @@ export class NexusOverviewPage extends LitElement {
       noGroup: t('transit.noGroup'),
       fallbackSub: t('outbounds.title'),
     });
-    const heroLabel = connected ? exit.label : t('nav.outbounds');
+    const heroLabel = connected ? exit.label : t('overview.unknownExit');
     const heroSubtitle =
       mode === 'direct'
         ? t('overview.heroDirect')
@@ -212,16 +213,21 @@ export class NexusOverviewPage extends LitElement {
     return html`
       <div class="overview">
         <div class="overview-head">
-          <h1 class="overview-title">${t('overview.title')}</h1>
+          <h1 class="overview-title">
+            <span class="hero-status ${statusCls}" role="status" aria-live="polite">
+              <span class="status-dot" aria-hidden="true"></span>${statusLabel}
+            </span>
+          </h1>
           <div class="overview-head-actions">
-            <button type="button" class="sm ${this.reloading ? 'spinning' : ''}" ?disabled=${this.busy}
+            ${connected || appStore.authRequired ? html`<button type="button" class="sm ${this.reloading ? 'spinning' : ''}" ?disabled=${this.busy}
               @click=${() => void this.doReload()}>
               ${appStore.authRequired ? icons.lock() : icons.refresh()}
               ${appStore.authRequired ? t('overview.authorize') : t('overview.reload')}
-            </button>
-            <button type="button" class="sm" ?disabled=${this.busy} @click=${() => void this.handleRefresh()}>
-              ${t('common.refresh')}
-            </button>
+            </button>` : ''}
+            ${!appStore.authRequired ? html`<button type="button" class="sm" ?disabled=${this.busy}
+              @click=${() => void this.handleRefresh()}>
+              ${connected ? t('common.refresh') : t('overview.reconnect')}
+            </button>` : ''}
           </div>
         </div>
 
@@ -243,8 +249,7 @@ export class NexusOverviewPage extends LitElement {
 
         <div class="overview-panels">
           ${renderHeroCard({
-            statusCls,
-            statusLabel,
+            connected,
             heroLabel,
             subtitle: connected ? heroSubtitle : '',
             probing: this.probing,

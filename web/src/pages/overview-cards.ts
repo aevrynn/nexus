@@ -30,7 +30,7 @@ export const overviewPageStyles = css`
   }
   .hero-status {
     display: inline-flex; align-items: center; gap: 7px;
-    font-size: 12.5px; font-weight: 600; color: var(--text-secondary);
+    font-size: inherit; font-weight: 650; color: var(--text);
   }
   .hero-status.err { color: var(--error); }
   .hero-status.warn { color: var(--warn); }
@@ -72,7 +72,7 @@ export const overviewPageStyles = css`
     font-size: 12px; font-weight: 600; color: var(--text-secondary);
   }
   .mode-track {
-    width: 100%;
+    position: relative; isolation: isolate; width: 100%;
     display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 3px; padding: 3px; border-radius: 12px;
     border: 1px solid var(--hairline); background: var(--tone);
@@ -81,8 +81,20 @@ export const overviewPageStyles = css`
     min-height: 44px; padding: 6px 4px; border-radius: 9px; border: none;
     background: transparent; color: var(--text-secondary); font-size: 13px; font-weight: 500;
   }
-  button.mode-pill.active {
-    background: var(--primary-solid); color: var(--primary-fg); font-weight: 700;
+  .mode-track::before {
+    content: ''; position: absolute; inset: 3px auto 3px 3px; z-index: -1;
+    width: calc((100% - 12px) / 3); border-radius: 9px; background: var(--primary-solid);
+    opacity: 0;
+  }
+  .mode-track[data-mode="rule"]::before { opacity: 1; }
+  .mode-track[data-mode="global"]::before { opacity: 1; transform: translateX(calc(100% + 3px)); }
+  .mode-track[data-mode="direct"]::before { opacity: 1; transform: translateX(calc(200% + 6px)); }
+  @media (prefers-reduced-motion: no-preference) {
+    .mode-track::before { transition: transform 180ms ease-out; }
+  }
+  button.mode-pill.active { color: var(--primary-fg); font-weight: 700; }
+  @media (forced-colors: active) {
+    button.mode-pill.active { outline: 2px solid Highlight; outline-offset: -3px; }
   }
   .session-card {
     grid-column: 1 / -1; display: grid; align-items: center;
@@ -142,7 +154,7 @@ export const overviewPageStyles = css`
     button.hero-exit-btn:hover, button.meta-val-btn:hover, button.kv-row-btn:hover { background: var(--tone); }
     button.kv-row-btn:hover .kv-chevron { color: var(--text-secondary); }
     button.mode-pill:hover:not(:disabled):not(.active) { background: var(--inset); color: var(--text); }
-    button.mode-pill.active:hover:not(:disabled) { background: var(--primary-hover); }
+    button.mode-pill.active:hover:not(:disabled) { background: transparent; }
     button.action-nav-row:hover { background: var(--inset); border-color: var(--hairline-strong); }
   }
   @media (pointer: coarse) {
@@ -151,8 +163,7 @@ export const overviewPageStyles = css`
 `;
 
 export function renderHeroCard(p: {
-  statusCls: 'ok' | 'warn' | 'err';
-  statusLabel: string;
+  connected: boolean;
   heroLabel: string;
   subtitle: string;
   mode?: string;
@@ -170,25 +181,23 @@ export function renderHeroCard(p: {
   return html`
     <section class="hero-card" aria-label=${t('overview.title')}>
       <div class="hero-info">
-        <span class="hero-status ${p.statusCls}" role="status" aria-live="polite">
-          <span class="status-dot" aria-hidden="true"></span>
-          ${p.statusLabel}
-        </span>
+        <span class="meta-label">${t('nav.outbounds')}</span>
         <button
           type="button"
           class="hero-exit-btn"
+          ?disabled=${!p.connected}
           title=${p.heroLabel}
           @click=${p.onOpenOutbounds}
         >
           <span class="truncate">${p.heroLabel}</span>
-          <span aria-hidden="true">›</span>
+          ${p.connected ? html`<span aria-hidden="true">›</span>` : ''}
         </button>
         ${p.subtitle ? html`<span class="hero-sub truncate">${p.subtitle}</span>` : ''}
       </div>
 
       <div class="mode-section">
         <span class="mode-label">${t('overview.mode')}</span>
-        <div class="mode-track" role="group" aria-label=${t('overview.mode')}>
+        <div class="mode-track" data-mode=${p.mode ?? ''} role="group" aria-label=${t('overview.mode')}>
           ${(['rule', 'global', 'direct'] as const).map(
             (m) => html`
               <button
