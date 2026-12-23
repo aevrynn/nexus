@@ -6,10 +6,10 @@
 
 | 上游 | 分支 | 当前提交 | 对照重点 |
 | --- | --- | --- | --- |
-| SagerNet/sing-box | `testing` | [`bb9f43bb`](https://github.com/SagerNet/sing-box/commit/bb9f43bb2623e88f46edb1e6acc4c697a6d12093) | Android WireGuard 启动顺序、TLS 配置、半关闭、复用和 DERP |
+| SagerNet/sing-box | `testing` | [`bb9f43bb`](https://github.com/SagerNet/sing-box/commit/ec013e24c229f04e61fe99d8e93d50af51798e98) | FakeIP、DNS TCP Keepalive、TLS 证书文件与 WireGuard |
 | SagerNet/sing-tun | `dev` | [`302c4921`](https://github.com/SagerNet/sing-tun/commit/302c4921e72caa06bf8088723a469b83a20b0723) | 自动重定向、IPv6 DNS、Darwin 大包与流尾数据 |
 | XTLS/Xray-core | `main` | [`cb0b20ee`](https://github.com/XTLS/Xray-core/commit/cb0b20ee851d7fd68a903756b0c6ae3cd6486349) | UDP 截断、HTTP/2、Vision 记录边界、mKCP 与 TURN |
-| MetaCubeX/mihomo | `Alpha` | [`90a5d27b`](https://github.com/MetaCubeX/mihomo/commit/90a5d27ba8bba97c3d06f97dd5b9c46402abd5f6) | Naive 生命周期、旧式 SS 链接的 Base64 填充 |
+| MetaCubeX/mihomo | `Alpha` | [`90a5d27b`](https://github.com/MetaCubeX/mihomo/commit/6a1b869edf27880daa367b3070c79b38dd636fff) | Linux 双栈套接字的进程与 UID 匹配 |
 | tailscale/tailscale | `main` | [`71dd0c84`](https://github.com/tailscale/tailscale/commit/71dd0c84df5ff1b85cbe07bf5bdcef1a51b48238) | DERP 握手失败时的连接回收、测试用 zstd 池 |
 | HyNetworks/hysteria | `master` | [`9e099131`](https://github.com/HyNetworks/hysteria/commit/9e099131c474a699d2c310bab676d0d717c497f0) | Hy2 会话、分片、端口跳跃和路径 MTU |
 
@@ -17,10 +17,13 @@
 
 ### 本轮适配
 
+- sing-box 的 testing 分支改写过提交历史。本轮按文件树比较，WireGuard 目录未变。[FakeIP](../../src/net/dns/message_fakeip.cppm) 已对 IN 类 HTTPS 和 SVCB 查询抑制真实地址提示，[DNS 消息处理](../../src/net/dns/message_ecs.cpp) 已解析和移除逐跳 TCP Keepalive。上游还调整了证书文件监视和 Tailscale SSH 用户切换，这两项没有移植到本轮数据路径。
+- mihomo 修复了双栈套接字上的 IPv4 进程匹配。Nexus 的 [Linux 进程查询](../../src/base/platform/process_owner_linux.cpp) 已在 IPv4 未命中时重试 IPv6，并对 UDP 通配绑定进行补查。
+
 - [Xray-core 的 Windows UDP 修复](https://github.com/XTLS/Xray-core/commit/a9f182b3ddfb9c3c6fb933838bd0ba38705b72b5) 对应 Nexus 的 [数据报驱动](../../src/net/socket/datagram_driver.cppm)。接收时丢弃已截断的数据报，后续正常包仍交给协议。批量接收和 GRO 同样跳过超长项。发送时仍由路径 MTU 逻辑处理长度错误。[驱动测试](../../tests/datagram_driver.cpp) 覆盖系统错误码、长度越界和永久拒绝。
 - [mihomo 的旧式 SS 链接修复](https://github.com/MetaCubeX/mihomo/pull/3649) 涉及带填充的 Base64。Nexus 解码器已接受该格式。[导入器](../../src/app/provider/uri_parser.cpp) 复用解码后的字符串，减少凭据复制。[转换测试](../../tests/config_boundary_cli_e2e.py) 覆盖外层订阅与内层链接分别编码的情况。
 - sing-box 的入站 TLS 修复涉及内联证书与文件路径冲突。[Nexus 的 VLESS 入站](../../src/app/config/inbound.cpp#L441) 已区分证书文件、证书提供方和 Reality。[SSH 回环测试](../../tests/ssh_outbound_e2e.py) 覆盖并发、半关闭与重连。
-- [通用流转发](../../src/net/socket/stream_relay.cppm) 在 EOF 与末尾数据同时到达时，先按当前方向的配额与计数规则写完数据，再执行半关闭。[XUDP](../../src/protocols/proxy/vless/xudp/server_io.cppm) 在同一把异步锁下处理会话结束和回包写入。Linux 仅为新增或变更的套接字登记 epoll 监听，多会话收包按就绪的会话编号查找套接字。会话关闭后复用描述符会重新登记。登记不完整时保留轮询。IP 字面量直接使用单个候选地址，域名保留多地址回退。
+- [通用流转发](../../src/net/socket/stream_relay.cppm) 在 EOF 与末尾数据同时到达时，先按当前方向的配额与计数规则写完数据，再执行半关闭。[XUDP](../../src/protocols/proxy/vless/xudp/server_io.cppm) 在同一把异步锁下处理会话结束和回包写入。Linux 仅为新增或变更的套接字登记 epoll 监听，多会话收包每轮最多取 16 个就绪编号，再按编号查找当前套接字。关闭请求通知所属连接，空闲会话按活动顺序到期。会话关闭后复用描述符会重新登记。登记不完整时保留轮询。IP 字面量直接使用单个候选地址，域名保留多地址回退。
 - [TUN 分片重组](../../src/app/tools/tun_udp_fragments.cppm) 允许 IPv6 固定头之外最多 65,535 字节，保留的扩展头也计入此限额。无扩展头时可重组 65,527 字节 UDP 数据。IPv4 仍按整包 65,535 字节限制。该边界由[重组测试](../../tests/tun_udp_fragments.cpp) 覆盖，Darwin 真实接口和路径 MTU 仍需验证。
 - [DERP 客户端](../../src/protocols/vpn/tailscale/derp_connection.cppm) 在启动失败时取消连接，重复取消不会再次关闭底层连接。[连接测试](../../tests/tailscale_derp_connection.cpp) 用真实 TCP 套接字和模拟连接结果覆盖失败、超时、可重试及缺少 TLS 应用层对象的场景。
 - [Linux 自动重定向测试](../../tests/tun_auto_redirect_unit.cpp) 对 IPv4 和 IPv6 检查 TCP、UDP 的 prerouting 规则顺序。先放行本机监听端口，再处理受保护的目的地址，其余本机地址在 DNS 拦截之前放行。该测试检查 nftables 编码，Android 的 VPN 路径需要单独验证。
@@ -32,8 +35,8 @@
 | sing-box 当前行为 | Nexus 当前行为 | 处理建议 |
 | --- | --- | --- |
 | [UDP 出口与批量读](https://github.com/SagerNet/sing-box/commit/cc9605359138bf9ee3e35419292d3f47f40f065e) 把 UDP 监听器传给 WireGuard 和 Tailscale。自动绑定且未指定网络命名空间时，拨号器可监听出口成员变化。系统 TUN 按设备能力选择批量读取。 | [多对端路径](../../src/relay/endpoints/wireguard_udp.cppm) 按地址族收发，首包异步到达后批量读取已就绪数据报，每批唤醒一次。[Tailscale TUN](../../src/protocols/vpn/tailscale/wireguard_tun.cpp#L225) 通过单包接口读取。 | 保留显式绑定、单对端和经其他出站转发的路径。出口成员监听和 TUN 批读需按平台验证。 |
-| [按引用选择对端](https://github.com/SagerNet/sing-box/blob/bb9f43bb2623e88f46edb1e6acc4c697a6d12093/protocol/wireguard/peer.go#L22) 支持按标签选 WireGuard 对端，Tailscale 也可按引用选出口。 | Nexus 根据目的前缀选择 WireGuard 对端，回包校验来源。Tailscale 可在端点配置中指定出口。 | 如果增加按引用选择，选择结果只作用于本次路由。验证同目的地址的独立选路、反向来源校验和重载后的存量流。 |
-| [对端配置](https://github.com/SagerNet/sing-box/blob/bb9f43bb2623e88f46edb1e6acc4c697a6d12093/protocol/wireguard/endpoint.go#L133) 仍支持已弃用的 `allowed_ips`。任一对端使用该字段时，全部对端必须提供非空前缀且不能设置标签。新模式默认使用首个对端。 | [配置解析](../../src/app/config/endpoints.cpp#L221) 接受 `allowed-ips` 和 `allowed-ip`，[出站构造](../../src/relay/endpoints/wireguard_outbound.cpp) 对省略前缀的对端补充双栈默认前缀。 | 保留现有 KDL 和最长前缀匹配。新增显式选择时单独定义冲突检查，避免把已有配置静默切换到首个对端。 |
+| [按引用选择对端](https://github.com/SagerNet/sing-box/blob/ec013e24c229f04e61fe99d8e93d50af51798e98/protocol/wireguard/peer.go#L22) 支持按标签选 WireGuard 对端，Tailscale 也可按引用选出口。 | Nexus 根据目的前缀选择 WireGuard 对端，回包校验来源。Tailscale 可在端点配置中指定出口。 | 如果增加按引用选择，选择结果只作用于本次路由。验证同目的地址的独立选路、反向来源校验和重载后的存量流。 |
+| [对端配置](https://github.com/SagerNet/sing-box/blob/ec013e24c229f04e61fe99d8e93d50af51798e98/protocol/wireguard/endpoint.go#L133) 仍支持已弃用的 `allowed_ips`。任一对端使用该字段时，全部对端必须提供非空前缀且不能设置标签。新模式默认使用首个对端。 | [配置解析](../../src/app/config/endpoints.cpp#L221) 接受 `allowed-ips` 和 `allowed-ip`，[出站构造](../../src/relay/endpoints/wireguard_outbound.cpp) 对省略前缀的对端补充双栈默认前缀。 | 保留现有 KDL 和最长前缀匹配。新增显式选择时单独定义冲突检查，避免把已有配置静默切换到首个对端。 |
 
 **发送完成和唤醒**。[多对端队列](../../src/protocols/vpn/wireguard/multi_peer_tx.cpp) 每轮默认输出最多 64 个数据报，每个对端最多一个待确认报文。套接字接受后才累计 `tx_datagrams`。批量发送部分成功时只推进已发送的部分，无法继续时对首个未发送的报文使用异步单包接口。最终失败计入 `tx_failed`，不会重放内层报文。地址变更、对端重建或关闭会使旧回执失效。空闲时按握手、保活、退避、休眠及 L3 定时器中最早的期限唤醒，无期限时只等事件。见[实际 UDP 套接字用例](../../tests/wireguard_udp.cpp)和[按需唤醒用例](../../tests/tailscale_wg_unit.cpp)。
 

@@ -6,6 +6,7 @@ import std;
 import cli.proxy_group_health;
 import config;
 import corosio;
+import capy;
 import logging;
 import logging.cli;
 import platform.network_state;
@@ -245,7 +246,6 @@ namespace {
             child.route_override_port_val() == 8443 && parent.route_override_port_val() == 0,
             "SessionExtras copy-on-write isolates child mutations from parent");
 
-        // 2. Multi-producer logging::Runtime: 24 threads x 50 messages -> 0 dropped
         logging::Config lcfg{};
         lcfg.level = logging::Level::info;
         lcfg.sinks.push_back({.kind = logging::SinkKind::off});
@@ -263,34 +263,33 @@ namespace {
                 });
             }
         }
+        auto wait_logs = [&]() -> capy::task<> {
+            for (int i=0; i<50; ++i) {
+                if (runtime.query_logs({.limit=2048}).entries.size()==1200) co_return;
+                if (auto [ec]=co_await corosio::delay(std::chrono::milliseconds(10)); ec) co_return;
+            }
+        };
+        capy::run_async(io.get_executor())(wait_logs());
+        (void)io.run();
         auto diag = runtime.control(true, {});
-        for (int i = 0; i < 50 && diag && !diag->contains("queued=0 "); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            diag = runtime.control(true, {});
-        }
         auto snap = runtime.query_logs({.limit = 2048});
         require(diag && diag->contains("dropped=0 ") && snap.entries.size() == 1200,
             "24-thread logging::Runtime zero drops (1200 messages captured)");
         runtime.shutdown();
 
-        // 3. state::InstanceLock brief backoff succeeds when transient lock releases within 50ms
         auto ldir = std::filesystem::temp_directory_path() / ("nexus-b169-lock-" + std::to_string(::getpid()));
         std::error_code ec;
         std::filesystem::remove_all(ldir, ec);
         std::filesystem::create_directories(ldir, ec);
         std::filesystem::permissions(ldir, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace, ec);
-        auto held = state::InstanceLock::open(ldir);
-        require(held.has_value(), "initial InstanceLock::open");
-        std::optional<state::InstanceLock> holder = std::move(*held);
-        std::jthread releaser([&] {
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            holder.reset();
-        });
         {
+            auto held = state::InstanceLock::open(ldir);
+            require(held.has_value(), "initial InstanceLock::open");
             auto second = state::InstanceLock::open(ldir);
-            require(second.has_value(), "second InstanceLock::open succeeds via backoff");
+            require(!second && second.error().stage==state::Stage::lock &&
+                second.error().os==std::errc::resource_unavailable_try_again, "lock conflict");
         }
-        releaser.join();
+        require(state::InstanceLock::open(ldir).has_value(), "lock reacquired after release");
         std::filesystem::remove_all(ldir, ec);
     }
 
