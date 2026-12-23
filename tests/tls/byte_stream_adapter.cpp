@@ -79,7 +79,46 @@ auto handshake(Fixture& f,tls::ClientHandshakeIo&& handshake) -> capy::task<> {
     f.done=true;
 }
 
+struct FinalRead {
+    static constexpr bool socket_input=true, socket_output=false, locked_output=false;
+    Fixture& f;
+    std::size_t count;
+    unsigned reads=0;
+    auto start() -> bool { return true; }
+    enum class Status { eof };
+    auto read(std::span<std::uint8_t> buffer) -> capy::task<std::pair<Status,std::size_t>> {
+        ++reads;
+        buffer[0]=42;
+        co_return std::pair{Status::eof,count};
+    }
+    auto eof(Status status,std::size_t) -> bool { return status==Status::eof; }
+    auto invalid_read(Status,std::size_t,std::size_t) -> bool { return true; }
+    auto invalid_read(std::error_code error,std::size_t n,std::size_t size) -> bool {
+        return error || n>size || !n;
+    }
+    auto read_failed() -> void { f.transport.fail_read=true; }
+    auto after_read() -> void { ++f.transport.reads; }
+    auto write(std::span<std::uint8_t> bytes) -> capy::task<bool> {
+        ++f.transport.writes;
+        co_return reads==1 && bytes.size()==1 && bytes[0]==42;
+    }
+    auto close_now() -> bool { ++f.transport.closes; return reads==1 && f.transport.writes==count; }
+};
+
+auto final_read(Fixture& f,std::size_t count) -> capy::task<> {
+    auto ok=co_await net::stream_relay::transfer(FinalRead{f,count});
+    f.ok=count>1 ? !ok && f.transport.fail_read && !f.transport.writes && !f.transport.closes :
+        ok && f.transport.reads==count && f.transport.writes==count && f.transport.closes==1;
+    f.done=true;
+}
+
 auto run(bool uring) -> int {
+    for (auto count : {0u,1u,1000000u}) {
+        Fixture f(uring);
+        capy::run_async(f.context.get_executor())(final_read(f,count));
+        (void)f.context.run_for(2s);
+        if (!f.done || !f.ok) return 9;
+    }
     {
         Fixture f(uring); if (io::connect_pair(f.client,f.peer)) return 1;
         capy::run_async(f.context.get_executor())(exchange(f)); (void)f.context.run_for(2s);

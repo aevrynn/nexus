@@ -24,7 +24,10 @@ export namespace net::stream_relay {
     auto read_state(Adapter& adapter,Result const& result,std::size_t size) -> ReadState {
         if constexpr (Adapter::socket_input) {
             auto const& [error,n]=result;
-            if (adapter.eof(error,n)) return ReadState::eof;
+            if (adapter.eof(error,n)) {
+                if (n && (n>size || adapter.invalid_read(std::error_code{},n,size))) return ReadState::failure;
+                return ReadState::eof;
+            }
             if (adapter.invalid_read(error,n,size)) return ReadState::failure;
             return ReadState::data;
         } else {
@@ -54,7 +57,8 @@ export namespace net::stream_relay {
         std::size_t total_bytes=0;
         bool large_failed=false;
         bool try_nonblock_read=false;
-        for (;;) {
+        bool eof=false;
+        while (!eof) {
             if (!large_buf && !large_failed && total_bytes>=65536) {
                 if (large_buf.acquire()) small_buf.reset();
                 else large_failed=true;
@@ -86,14 +90,7 @@ export namespace net::stream_relay {
                             try_nonblock_read = (got == buf.size());
                             need_async_read = false;
                         } else if (res.status == platform::FastIoStatus::eof) {
-                            if constexpr (Adapter::locked_output) {
-                                auto [lock_error,guard]=co_await adapter.lock();
-                                if (lock_error || adapter.canceled()) co_return false;
-                                auto closed_ok=co_await adapter.close_locked();
-                                if (!closed_ok) { adapter.cancel(); co_return false; }
-                                co_return true;
-                            } else if constexpr (requires { adapter.close_now(); }) co_return adapter.close_now();
-                            else co_return co_await adapter.close_output();
+                            break;
                         } else if (res.status == platform::FastIoStatus::error) {
                             adapter.read_failed(); co_return false;
                         }
@@ -102,22 +99,13 @@ export namespace net::stream_relay {
             }
             if (need_async_read) {
                 auto result=co_await adapter.read(buf);
-                switch (read_state(adapter,result,buf.size())) {
-                case ReadState::failure:
-                    adapter.read_failed(); co_return false;
-                case ReadState::eof:
-                    if constexpr (Adapter::locked_output) {
-                        auto [lock_error,guard]=co_await adapter.lock();
-                        if (lock_error || adapter.canceled()) co_return false;
-                        auto closed=co_await adapter.close_locked();
-                        if (!closed) { adapter.cancel(); co_return false; }
-                        co_return true;
-                    } else if constexpr (requires { adapter.close_now(); }) co_return adapter.close_now();
-                    else co_return co_await adapter.close_output();
-                case ReadState::data:
-                    break;
-                }
+                auto state=read_state(adapter,result,buf.size());
+                if (state==ReadState::failure) { adapter.read_failed(); co_return false; }
                 got=read_size<Adapter>(result);
+                // An EOF may accompany the final bytes. Drain them through the
+                // normal credit and write paths before half-closing exactly once.
+                eof=state==ReadState::eof;
+                if (eof && !got) break;
                 if constexpr (Adapter::socket_input) try_nonblock_read=(got==buf.size());
             }
             adapter.after_read();
@@ -199,6 +187,13 @@ export namespace net::stream_relay {
                 if constexpr (requires { adapter.delivered(pending.size()); }) adapter.delivered(pending.size());
             }
         }
+        if constexpr (Adapter::locked_output) {
+            auto [lock_error,guard]=co_await adapter.lock();
+            if (lock_error || adapter.canceled()) co_return false;
+            if (!co_await adapter.close_locked()) { adapter.cancel(); co_return false; }
+            co_return true;
+        } else if constexpr (requires { adapter.close_now(); }) co_return adapter.close_now();
+        else co_return co_await adapter.close_output();
     }
 
     // Existing outbound adapters map their socket-to-stream direction here.
