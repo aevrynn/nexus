@@ -174,7 +174,7 @@ namespace udp {
         }
         while (!custom_heap_.empty()) {
             auto const cur = custom_heap_.front();
-            if (now < BasicFlowTable<Endpoint>::custom_expiry(slots_[cur])) break;
+            if (now - slots_[cur].touched < slots_[cur].idle_override_ms) break;
             if (retirement_.notify) retirement_.notify(retirement_.context, slots_[cur].id);
             erase_slot(cur);
             ++removed;

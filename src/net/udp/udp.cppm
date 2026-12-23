@@ -103,13 +103,11 @@ export namespace udp {
         RetirementHandler retirement_{};
 
         static auto hash_endpoint(Endpoint const& ep) noexcept -> std::size_t;
-        [[nodiscard]] static auto custom_expiry(Flow const& flow) noexcept -> std::uint64_t {
-            auto const end = flow.touched + flow.idle_override_ms;
-            return end < flow.touched ? std::numeric_limits<std::uint64_t>::max() : end;
-        }
         auto deadlines() noexcept {
             return containers::IndexedHeap(std::span{custom_heap_}, slots_.data(), [](Flow const& flow) noexcept {
-                return custom_expiry(flow);
+                // Carry sorts deadlines beyond UINT64_MAX after a reachable UINT64_MAX.
+                auto const end = flow.touched + flow.idle_override_ms;
+                return std::pair{end < flow.touched, end};
             });
         }
         [[nodiscard]] auto lookup_slot(FlowId id) noexcept -> Flow*;
