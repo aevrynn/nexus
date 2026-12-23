@@ -127,7 +127,7 @@ namespace relay::naive_out_detail {
                  TunnelFactory const* lower, TcpSocketOptions opts, std::size_t max_sessions, std::uint32_t rotation_ms)
             : Base(env, max_sessions, rotation_ms), mode(m), profile(p), detour(lower), options(std::move(opts)) {}
 
-        auto drained() const noexcept -> bool { return !reaper_active_ && !starting_conn && pool.drained(); }
+        auto drained() const noexcept -> bool { return !reaper_.active() && !starting_conn && pool.drained(); }
         ~H2Worker() { stop(); if (!drained()) std::terminate(); }
 
         struct AcquireResult {

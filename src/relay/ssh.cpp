@@ -119,41 +119,23 @@ namespace relay {
             TcpSocketOptions options;
             Pool pool;
             capy::async_mutex starting;
-            capy::async_event stop_ev_;
+            PoolReaper reaper_;
             Conn* starting_connection = nullptr;
-            bool stopped = false, reaper_active_ = false;
+            bool stopped = false;
 
             SshWorker(OutboundContext const& env, SshProfile const& value, TunnelFactory const* lower, TcpSocketOptions opts)
                 : environment(env), profile(value), detour(lower), options(opts),
                   pool(net::PoolOptions{.max_sessions = value.max_sessions, .min_idle = 0,
                       .idle_timeout = std::chrono::seconds(120), .max_leases = std::size_t{0}}) {}
 
-            auto reap_loop() -> capy::task<> {
-                struct Done { bool& flag; ~Done() { flag = false; } } done{reaper_active_};
-                while (!stopped) {
-                    stop_ev_.clear();
-                    if (stopped) break;
-                    auto [ec] = co_await corosio::timeout(stop_ev_.wait(), Clock::now() + std::chrono::seconds(10));
-                    if (stopped || ec != capy::cond::timeout) break;
-                    pool.reap(Clock::now());
-                }
-            }
-
-            auto start_reaper() -> void {
-                if (stopped || reaper_active_) return;
-                reaper_active_ = true;
-                capy::run_async(environment.context.get_executor(), [] {}, [this](std::exception_ptr) noexcept {
-                    reaper_active_ = false;
-                })(reap_loop());
-            }
-
+            auto start_reaper() -> void { reaper_.start(environment.context,pool); }
             auto stop() noexcept -> void {
                 stopped = true;
-                stop_ev_.set();
+                reaper_.stop();
                 if (auto* active = starting_connection) active->stop();
                 pool.stop();
             }
-            auto drained() const noexcept -> bool { return !reaper_active_ && !starting_connection && pool.drained(); }
+            auto drained() const noexcept -> bool { return !reaper_.active() && !starting_connection && pool.drained(); }
             ~SshWorker() { stop(); if (!drained()) std::terminate(); }
 
             auto acquire(std::stop_source& caller_stop, Clock::time_point deadline,
@@ -187,6 +169,7 @@ namespace relay {
                         ? TunnelConnectResult::timeout : TunnelConnectResult::failed);
                 auto accepted = creation->commit(std::move(connection));
                 if (!accepted) co_return std::unexpected(TunnelConnectResult::failed);
+                reaper_.added(pool.size());
                 accepted->connection().run(environment.context);
                 co_return std::move(*accepted);
             }

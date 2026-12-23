@@ -17,6 +17,17 @@ namespace relay {
             pipe.fd[0] = -1;
             pipe.fd[1] = -1;
         }
+        // Both pools append on release and pop from the back on acquisition.
+        template<class Entries>
+        auto reap_pipes(Entries& pipes, Clock::time_point now) noexcept -> void {
+            auto live=pipes.begin();
+            while (live!=pipes.end() && now-live->idle_since>=SplicePipePool::kIdleTtl) {
+                close_pipe(live->pipe);
+                ++live;
+            }
+            if (live!=pipes.begin()) pipes.erase(pipes.begin(),live);
+        }
+
 
         auto create_splice_pipe() noexcept -> SplicePipePool::Pipe {
             SplicePipePool::Pipe pipe;
@@ -73,14 +84,7 @@ namespace relay {
             }
 
             auto reap(Clock::time_point now) noexcept -> void {
-                if (free_.empty()) return;
-                std::erase_if(free_, [now](Entry& entry) {
-                    if (now - entry.idle_since >= SplicePipePool::kIdleTtl) {
-                        close_pipe(entry.pipe);
-                        return true;
-                    }
-                    return false;
-                });
+                reap_pipes(free_, now);
             }
 
             auto clear() noexcept -> void {
@@ -184,14 +188,7 @@ namespace relay {
 
     auto SplicePipePool::reap(Clock::time_point now) noexcept -> void {
         thread_pipe_pool().reap(now);
-        if (free_.empty()) return;
-        std::erase_if(free_, [now](Entry& entry) {
-            if (now - entry.idle_since >= kIdleTtl) {
-                close_pipe(entry.pipe);
-                return true;
-            }
-            return false;
-        });
+        reap_pipes(free_, now);
     }
 
     auto SplicePipePool::clear() noexcept -> void {

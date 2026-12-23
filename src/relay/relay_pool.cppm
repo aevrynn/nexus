@@ -2,9 +2,42 @@
 export module relay:relay_pool;
 import std;
 import capy;
+import corosio;
 import :types;
 
 namespace relay {
+    // All methods run on the pool executor. Only populated pools need a timer.
+    class PoolReaper {
+        capy::async_event wake_;
+        bool active_=false, stopped_=false;
+        template<class Pool>
+        auto run(Pool& pool) -> capy::task<> {
+            struct Done { bool& flag; ~Done() { flag=false; } } done{active_};
+            while (!stopped_) {
+                wake_.clear();
+                if (!pool.size()) {
+                    if (auto [ec]=co_await wake_.wait(); ec) break;
+                    continue;
+                }
+                auto [ec]=co_await corosio::timeout(wake_.wait(),Clock::now()+std::chrono::seconds(10));
+                if (stopped_ || (ec && ec!=capy::cond::timeout)) break;
+                if (ec==capy::cond::timeout) pool.reap(Clock::now());
+            }
+        }
+    public:
+        template<class Pool>
+        auto start(corosio::io_context& context,Pool& pool) -> void {
+            if (active_ || stopped_) return;
+            active_=true;
+            capy::run_async(context.get_executor(), [] {}, [this](std::exception_ptr) noexcept {
+                active_=false;
+            })(run(pool));
+        }
+        auto added(std::size_t count) noexcept -> void { if (count==1) wake_.set(); }
+        auto stop() noexcept -> void { stopped_=true; wake_.set(); }
+        [[nodiscard]] auto active() const noexcept -> bool { return active_; }
+    };
+
     class DirectBufferPool {
     public:
         static constexpr std::size_t kBufferSize = NEXUS_RELAY_DIRECT_BUF_BYTES;

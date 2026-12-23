@@ -139,7 +139,7 @@ namespace relay::naive_out_detail {
             ++retiring_;
             Conn::retire(std::move(conn), [](void* p) noexcept { --static_cast<H3Worker*>(p)->retiring_; }, this);
         }
-        auto drained() const noexcept -> bool { return !reaper_active_ && !starting_conn && !retiring_ && pool.drained(); }
+        auto drained() const noexcept -> bool { return !reaper_.active() && !starting_conn && !retiring_ && pool.drained(); }
         ~H3Worker() { stop(); if (!drained()) std::terminate(); }
 
         struct AcquireResult {

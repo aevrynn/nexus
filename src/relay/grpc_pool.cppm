@@ -233,42 +233,24 @@ namespace relay::grpc_pool {
         Mode mode;
         Pool pool;
         capy::async_mutex starting;
-        capy::async_event stop_ev_;
+        PoolReaper reaper_;
         Conn* starting_connection = nullptr;
-        bool stopped = false, reaper_active_ = false;
+        bool stopped = false;
 
         inline PoolWorker(OutboundContext const& env, EndpointSpec value, TunnelFactory const* lower,
                    TcpSocketOptions selected, Mode m)
             : environment_(env), spec(value), detour(lower), options(selected), mode(m),
               pool(net::PoolOptions{.max_sessions = value.max_sessions, .max_leases = std::size_t{0}}) {}
 
-        inline auto reap_loop() -> capy::task<> {
-            struct Done { bool& flag; ~Done() { flag = false; } } done{reaper_active_};
-            while (!stopped) {
-                stop_ev_.clear();
-                if (stopped) break;
-                auto [ec] = co_await corosio::timeout(stop_ev_.wait(), Clock::now() + std::chrono::seconds(10));
-                if (stopped || ec != capy::cond::timeout) break;
-                pool.reap(Clock::now());
-            }
-        }
-
-        inline auto start_reaper() -> void {
-            if (stopped || reaper_active_) return;
-            reaper_active_ = true;
-            capy::run_async(environment_.context.get_executor(), [] {}, [this](std::exception_ptr) noexcept {
-                reaper_active_ = false;
-            })(reap_loop());
-        }
-
+        auto start_reaper() -> void { reaper_.start(environment_.context,pool); }
         inline auto environment() const noexcept -> OutboundContext const& { return environment_; }
         inline auto stop() noexcept -> void {
             stopped = true;
-            stop_ev_.set();
+            reaper_.stop();
             if (auto* active = starting_connection) active->stop();
             pool.stop();
         }
-        inline auto drained() const noexcept -> bool { return !reaper_active_ && !starting_connection && pool.drained(); }
+        inline auto drained() const noexcept -> bool { return !reaper_.active() && !starting_connection && pool.drained(); }
         inline ~PoolWorker() { stop(); if (!drained()) std::terminate(); }
 
         inline auto acquire(std::stop_source& caller_stop, Clock::time_point deadline,
@@ -302,6 +284,7 @@ namespace relay::grpc_pool {
                     ? TunnelConnectResult::timeout : TunnelConnectResult::failed);
             auto accepted = creation->commit(std::move(connection));
             if (!accepted) co_return std::unexpected(TunnelConnectResult::failed);
+            reaper_.added(pool.size());
             accepted->connection().run(environment_.context);
             co_return std::move(*accepted);
         }

@@ -133,9 +133,9 @@ namespace relay::mux_pool_detail {
         TunnelFactory const* detour = nullptr;
         bool direct = false;
         capy::async_mutex starting_;
-        capy::async_event reaper_wake_;
+        PoolReaper reaper_;
         std::vector<std::shared_ptr<CarrierT>> carriers;
-        bool stopped = false, reaper_active_ = false;
+        bool stopped = false;
 
         Worker(OutboundContext e, TunnelFactory const& in, config::MultiplexConfig c, TunnelFactory const* d, bool dir)
             : env(std::move(e)), inner(in), cfg(c), detour(d), direct(dir) {}
@@ -152,34 +152,15 @@ namespace relay::mux_pool_detail {
             }
             std::erase_if(carriers, [](auto const& c) { return !c || (!c->usable() && c->drained()); });
         }
-        auto reap_loop() -> capy::task<> {
-            struct Done { bool& flag; ~Done() { flag = false; } } done{reaper_active_};
-            while (!stopped) {
-                reaper_wake_.clear();
-                if (carriers.empty()) {
-                    if (auto [ec] = co_await reaper_wake_.wait(); ec) break;
-                    continue;
-                }
-                auto [ec] = co_await corosio::timeout(reaper_wake_.wait(), Clock::now() + std::chrono::seconds(10));
-                if (stopped || (ec && ec != capy::cond::timeout)) break;
-                if (!ec) continue;
-                reap(Clock::now());
-            }
-        }
-        auto start_reaper() -> void {
-            if (stopped || reaper_active_) return;
-            reaper_active_ = true;
-            capy::run_async(env.context.get_executor(), [] {}, [this](std::exception_ptr) noexcept {
-                reaper_active_ = false;
-            })(reap_loop());
-        }
+        auto size() const noexcept -> std::size_t { return carriers.size(); }
+        auto start_reaper() -> void { reaper_.start(env.context,*this); }
         auto stop() noexcept -> void {
             stopped = true;
-            reaper_wake_.set();
+            reaper_.stop();
             for (auto& c : carriers) c->cancel();
         }
         auto quiesced() const noexcept -> bool { return std::ranges::all_of(carriers, [](auto const& c) { return c->drained(); }); }
-        auto drained() const noexcept -> bool { return !reaper_active_ && quiesced(); }
+        auto drained() const noexcept -> bool { return !reaper_.active() && quiesced(); }
 
         auto pick_existing(CarrierT const* exclude) const noexcept -> std::pair<std::shared_ptr<CarrierT>, bool> {
             std::size_t active = 0;
@@ -216,7 +197,7 @@ namespace relay::mux_pool_detail {
             carrier->starting = true;
             struct StartGuard { CarrierT& c; bool committed = false; ~StartGuard() noexcept { c.starting = false; if (!committed) c.cancel(); } } start_guard{*carrier};
             carriers.push_back(carrier);
-            if (carriers.size() == 1) reaper_wake_.set();
+            reaper_.added(carriers.size());
             carrier->lower.raw.lower = detour ? inner.through(carrier->state, env.context, *detour, false)
                 : inner.create(carrier->state, env.context, false, direct ? env.direct_options : nullptr);
             if (!carrier->lower.raw.lower) co_return std::unexpected(TunnelConnectResult::failed);

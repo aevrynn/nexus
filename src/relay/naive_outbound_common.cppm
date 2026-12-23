@@ -7,6 +7,7 @@ import platform.ip_address;
 import capy;
 import corosio;
 import :types;
+import :relay_pool;
 import :session_interface;
 
 namespace relay::naive_out_detail {
@@ -35,10 +36,9 @@ namespace relay::naive_out_detail {
         OutboundContext environment;
         Pool pool;
         capy::async_mutex starting;
-        capy::async_event stop_ev_;
+        PoolReaper reaper_;
         Conn* starting_conn = nullptr;
         bool stopped = false;
-        bool reaper_active_ = false;
 
         NaivePoolBase(OutboundContext const& env, std::size_t max_sessions, std::uint32_t rotation_ms)
             : environment(env),
@@ -46,28 +46,10 @@ namespace relay::naive_out_detail {
                                     .idle_timeout = std::chrono::seconds(120), .max_leases = std::size_t{0},
                                     .rotation_interval = std::chrono::milliseconds(rotation_ms)}) {}
 
-        auto reap_loop() -> capy::task<> {
-            struct Done { bool& flag; ~Done() { flag = false; } } done{reaper_active_};
-            while (!stopped) {
-                stop_ev_.clear();
-                if (stopped) break;
-                auto [ec] = co_await corosio::timeout(stop_ev_.wait(), Clock::now() + std::chrono::seconds(10));
-                if (stopped || ec != capy::cond::timeout) break;
-                pool.reap(Clock::now());
-            }
-        }
-
-        auto start_reaper() -> void {
-            if (stopped || reaper_active_) return;
-            reaper_active_ = true;
-            capy::run_async(environment.context.get_executor(), [] {}, [this](std::exception_ptr) noexcept {
-                reaper_active_ = false;
-            })(reap_loop());
-        }
-
+        auto start_reaper() -> void { reaper_.start(environment.context,pool); }
         auto stop() noexcept -> void {
             stopped = true;
-            stop_ev_.set();
+            reaper_.stop();
             if (auto* active = starting_conn) active->stop();
             pool.stop();
         }
@@ -93,7 +75,9 @@ namespace relay::naive_out_detail {
         w.pool.reap(Clock::now());
         auto slot = w.pool.reserve();
         if (!slot) co_return Result{.error = TunnelConnectResult::failed};
-        co_return co_await dial_fn(*slot);
+        auto result=co_await dial_fn(*slot);
+        if (result.lease) w.reaper_.added(w.pool.size());
+        co_return result;
     }
 
     template<class Worker, class Profile, class LeaseOpt, class StreamPtr, class FallbackFn>
