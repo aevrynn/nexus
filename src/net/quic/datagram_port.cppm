@@ -119,9 +119,10 @@ export namespace quic {
             if(!next){heap_remove(idx);return;}
             if(entry.heap_pos<expiry_count_){
                 auto const prev=*entry.expiry;
+                if (*next==prev) return;
                 entry.expiry=next;
                 if(*next<prev)heap_sift_up(entry.heap_pos);
-                else if(*next>prev)heap_sift_down(entry.heap_pos);
+                else heap_sift_down(entry.heap_pos);
             } else {
                 entry.expiry=next;
                 entry.heap_pos=static_cast<std::uint32_t>(expiry_count_);

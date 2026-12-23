@@ -13,28 +13,6 @@ namespace platform::detail {
 }
 
 namespace platform {
-    auto split_udp_gro(std::span<std::uint8_t> payload, std::uint16_t segment_size,
-        std::size_t& offset, std::span<UdpGroSegment> out) noexcept -> std::size_t {
-        if (out.empty()) return 0;
-        if (payload.empty()) {
-            if (offset != 0) return 0;
-            out[0] = {payload.data(), 0};
-            offset = 1;
-            return 1;
-        }
-        if (offset >= payload.size()) return 0;
-        std::size_t const step = (segment_size == 0 || segment_size >= payload.size())
-            ? payload.size()
-            : static_cast<std::size_t>(segment_size);
-        std::size_t count = 0;
-        while (count < out.size() && offset < payload.size()) {
-            std::size_t const chunk = std::min(step, payload.size() - offset);
-            out[count++] = {payload.data() + offset, chunk};
-            offset += chunk;
-        }
-        return count;
-    }
-
     auto UdpGsoSender::send_segments(this UdpGsoSender& self, int fd, detail::PeerAddr peer, detail::PeerLen peer_len,
         std::span<std::uint8_t const> payload, std::uint16_t segment_size,
         SendGsoFn custom_gso) noexcept -> std::expected<std::size_t, std::error_code> {

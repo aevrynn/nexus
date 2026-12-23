@@ -142,53 +142,26 @@ int main() {
     ::close(rx_fd);
     ::close(tx_fd);
 
-    // 4. Verify platform::split_udp_gro deterministic invariants (0-byte, uncoalesced, short tail, >64 chunked).
+    // 4. Visit each borrowed segment in wire order, including short tails.
     {
-        std::array<platform::UdpGroSegment, 64> segs{};
-        std::array<std::uint8_t, 1> dummy{};
-        std::size_t off = 0;
-        auto n0 = platform::split_udp_gro(std::span<std::uint8_t>(dummy.data(), 0), 0, off, segs);
-        if (n0 != 1 || segs[0].size != 0) return fail("split_udp_gro 0-byte datagram first call");
-        if (platform::split_udp_gro(std::span<std::uint8_t>(dummy.data(), 0), 0, off, segs) != 0) {
-            return fail("split_udp_gro 0-byte datagram second call");
-        }
-
-        std::vector<std::uint8_t> single(300, 0x5a);
-        off = 0;
-        if (platform::split_udp_gro(single, 0, off, segs) != 1 || segs[0].size != 300 || off != 300 ||
-            platform::split_udp_gro(single, 0, off, segs) != 0) {
-            return fail("split_udp_gro uncoalesced segment_size=0");
-        }
-        off = 0;
-        if (platform::split_udp_gro(single, 1200, off, segs) != 1 || segs[0].size != 300 || off != 300) {
-            return fail("split_udp_gro segment_size>=payload");
-        }
-
-        std::vector<std::uint8_t> tail_buf(1200 * 5 + 333);
-        for (std::size_t i = 0; i < tail_buf.size(); ++i) tail_buf[i] = static_cast<std::uint8_t>(i * 17u + 3u);
-        off = 0;
-        auto nt = platform::split_udp_gro(tail_buf, 1200, off, segs);
-        if (nt != 6 || off != tail_buf.size() || segs[5].size != 333) {
-            return fail("split_udp_gro 5x1200+333 count/tail");
-        }
-        std::vector<std::uint8_t> joined;
-        for (std::size_t i = 0; i < nt; ++i) joined.insert(joined.end(), segs[i].data, segs[i].data + segs[i].size);
-        if (joined != tail_buf) return fail("split_udp_gro 5x1200+333 order/content");
-
-        // >64 segments (e.g. Linux UDP_MAX_SEGMENTS=128) must drain completely across calls with zero drops.
-        std::vector<std::uint8_t> many(128 * 100);
-        for (std::size_t i = 0; i < many.size(); ++i) many[i] = static_cast<std::uint8_t>((i / 100) ^ (i & 0xffu));
-        off = 0;
-        auto c1 = platform::split_udp_gro(many, 100, off, segs);
-        if (c1 != 64 || off != 6400) return fail("split_udp_gro >64 first chunk");
-        joined.clear();
-        for (std::size_t i = 0; i < c1; ++i) joined.insert(joined.end(), segs[i].data, segs[i].data + segs[i].size);
-        auto c2 = platform::split_udp_gro(many, 100, off, segs);
-        if (c2 != 64 || off != many.size()) return fail("split_udp_gro >64 second chunk");
-        for (std::size_t i = 0; i < c2; ++i) joined.insert(joined.end(), segs[i].data, segs[i].data + segs[i].size);
-        if (platform::split_udp_gro(many, 100, off, segs) != 0 || joined != many) {
-            return fail("split_udp_gro >64 third call or reassembly");
-        }
+        auto check=[](std::size_t length, std::uint16_t step, std::size_t expected) {
+            std::vector<std::uint8_t> data(length+1);
+            std::size_t count=0, offset=0;
+            auto ok=platform::split_udp_gro(std::span(data).first(length),step,[&](auto part) {
+                if (part.data()!=data.data()+offset ||
+                    part.size()!=std::min<std::size_t>(step ? step : length,length-offset)) return false;
+                ++count;
+                offset+=part.size();
+                return true;
+            });
+            return ok && offset==length && count==expected;
+        };
+        if (!check(0,0,1) || !check(0,1200,1) || !check(300,0,1) || !check(300,1200,1) ||
+            !check(6333,1200,6) || !check(12800,100,128)) return fail("GRO segment boundaries");
+        std::array<std::uint8_t,512> payload{};
+        int calls=0;
+        if (platform::split_udp_gro(payload,100,[&](auto) { return ++calls!=3; }) || calls!=3)
+            return fail("GRO cancellation must stop delivery immediately");
     }
 
     // 5. Verify live Linux UDP_GRO loopback (IPv4 + IPv6): empty poll, 0-byte, GSO->GRO split, MSG_TRUNC.
@@ -239,19 +212,15 @@ int main() {
             if (!tx_res || *tx_res != burst_payload.size()) return fail("GRO GSO send_segments failed");
 
             std::vector<std::uint8_t> rx_all;
-            std::array<platform::UdpGroSegment, 64> segs{};
             for (int tries = 0; tries < 40 && rx_all.size() < burst_payload.size(); ++tries) {
                 auto r = platform::recv_udp_gro(rfd, slab);
                 if (!r) return fail("recv_udp_gro burst error");
                 if (!r->has_packet) continue;
                 if (r->truncated || r->peer.ss_family != family) return fail("recv_udp_gro unexpected truncation/family");
-                std::size_t off = 0;
-                auto payload = std::span(r->data, r->received);
-                while (auto n = platform::split_udp_gro(payload, r->segment_size, off, segs)) {
-                    for (std::size_t i = 0; i < n; ++i) {
-                        rx_all.insert(rx_all.end(), segs[i].data, segs[i].data + segs[i].size);
-                    }
-                }
+                if (!platform::split_udp_gro({r->data,r->received},r->segment_size,[&](auto part) {
+                    rx_all.insert(rx_all.end(),part.begin(),part.end());
+                    return true;
+                })) return fail("GRO delivery failed");
             }
             if (rx_all != burst_payload) return fail("GRO loopback reassembled payload mismatch");
 

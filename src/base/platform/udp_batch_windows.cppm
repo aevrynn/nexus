@@ -5,6 +5,7 @@ module;
 #include <winsock2.h>
 #include <ws2tcpip.h>
 export module platform.udp_batch;
+export import :gro;
 import std;
 
 export namespace platform {
@@ -30,11 +31,6 @@ export namespace platform {
         bool truncated = false;
     };
 
-    struct UdpGroSegment {
-        std::uint8_t* data = nullptr;
-        std::size_t size = 0;
-    };
-
     struct UdpSendSlot {
         sockaddr const* peer = nullptr;
         socklen_t peer_len = 0;
@@ -49,9 +45,6 @@ export namespace platform {
 
     [[nodiscard]] auto recv_udp_gro(int fd, std::span<std::uint8_t> buffer) noexcept
         -> std::expected<UdpGroDatagram, std::error_code>;
-
-    [[nodiscard]] auto split_udp_gro(std::span<std::uint8_t> payload, std::uint16_t segment_size,
-        std::size_t& offset, std::span<UdpGroSegment> out) noexcept -> std::size_t;
 
     [[nodiscard]] auto recv_udp_batch(int fd, std::span<UdpRecvSlot> slots) noexcept
         -> std::expected<std::size_t, std::error_code>;

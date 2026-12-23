@@ -223,6 +223,8 @@ export namespace quic {
         auto transmitted(std::uint64_t token,net::DatagramClock::time_point now) -> std::expected<void,int> {
             if(!pending_ || token!=pending_ || !transport_.native())return std::unexpected(ngtcp2::err_invalid_argument);
             pending_=0;
+            // A completed GSO burst can already be paced at generation time.
+            if (!pending_size_) return {};
             burst_bytes_+=std::exchange(pending_size_,0);
             auto const quantum=brutal_active_ ? std::size_t{0} : ngtcp2::ngtcp2_conn_get_send_quantum2(transport_.native());
             if(burst_bytes_>=quantum)flush_pacing(now);

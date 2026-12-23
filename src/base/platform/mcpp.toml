@@ -29,7 +29,7 @@ sources = [
     "system_proxy.cppm", "service_manager.cppm", "ip_address.cppm", "ip_address.cpp",
     "stream_peer.cppm", "os_fs.cppm", "unique_fd.cppm",
     "network_state.cppm", "network_state_common.cpp", "network_selection.cppm",
-    "uring_buf_ring_disabled.cppm", "worker_affinity.cppm", "udp_batch_common.cpp",
+    "uring_buf_ring_disabled.cppm", "worker_affinity.cppm", "udp_batch_common.cpp", "udp_gro.cppm",
 ]
 
 [target.'cfg(not(os = "windows"))'.build]

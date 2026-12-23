@@ -1,6 +1,7 @@
 module;
 #include <sys/socket.h>
 export module platform.udp_batch;
+export import :gro;
 import std;
 
 export namespace platform {
@@ -24,11 +25,6 @@ export namespace platform {
         std::uint16_t segment_size = 0;
         bool has_packet = false;
         bool truncated = false;
-    };
-
-    struct UdpGroSegment {
-        std::uint8_t* data = nullptr;
-        std::size_t size = 0;
     };
 
     struct UdpSendSlot {
@@ -55,11 +51,6 @@ export namespace platform {
     // returns has_packet == true with received == 0.
     [[nodiscard]] auto recv_udp_gro(int fd, std::span<std::uint8_t> buffer) noexcept
         -> std::expected<UdpGroDatagram, std::error_code>;
-
-    // Splits a received GRO payload in exact wire order, advancing `offset` and
-    // emitting up to `out.size()` contiguous segments (handles 0-byte datagrams).
-    [[nodiscard]] auto split_udp_gro(std::span<std::uint8_t> payload, std::uint16_t segment_size,
-        std::size_t& offset, std::span<UdpGroSegment> out) noexcept -> std::size_t;
 
     // Ready-only batch receive (never waits for full batch): drains up to
     // min(slots.size(), kUdpBatchMax) already-queued datagrams in one syscall.
