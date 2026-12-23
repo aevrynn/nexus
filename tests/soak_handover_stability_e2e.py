@@ -226,14 +226,17 @@ routing {{
 }}
 ''', encoding="utf-8")
 
-            proc = subprocess.Popen(
-                [str(binary), "run", "--config", str(cfg)],
-                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
-            )
+            # Reload logs can fill an unread pipe and stall shutdown during longer runs.
+            log = root / "nexus.log"
+            with log.open("wb") as stderr:
+                proc = subprocess.Popen(
+                    [str(binary), "run", "--config", str(cfg)],
+                    stdout=subprocess.DEVNULL, stderr=stderr,
+                )
             try:
                 for _ in range(120):
                     if proc.poll() is not None:
-                        raise RuntimeError(f"nexus exited early ({proc.returncode}): {proc.stderr.read()}")
+                        raise RuntimeError(f"nexus exited early ({proc.returncode}): {log.read_text(errors='replace')}")
                     try:
                         if http_req(ctrl, "GET", "/v1/health", token)[0] == 200:
                             break
@@ -405,7 +408,7 @@ routing {{
                 peak_fds, peak_rss = base_fds, base_rss
                 deadline = time.monotonic() + duration_s
                 while time.monotonic() < deadline:
-                    assert proc.poll() is None, f"nexus crashed mid-soak ({proc.returncode}): {proc.stderr.read()}"
+                    assert proc.poll() is None, f"nexus crashed mid-soak ({proc.returncode}): {log.read_text(errors='replace')}"
                     with lock:
                         if errors: break
                     cur_fds, cur_rss = proc_stats(proc.pid)
@@ -435,7 +438,7 @@ routing {{
 
                 proc.terminate()
                 rc = proc.wait(timeout=5)
-                assert rc == 0, f"expected clean exit 0, got {rc}: {proc.stderr.read()}"
+                assert rc == 0, f"expected clean exit 0, got {rc}: {log.read_text(errors='replace')}"
                 print(
                     f"WAVE 25 SOAK STABILITY PASSED [{binary.name}] ({duration_s:.1f}s): "
                     f"FDs {base_fds}->{peak_fds}->{end_fds} (delta={fd_delta}), "
