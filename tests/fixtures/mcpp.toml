@@ -168,6 +168,11 @@ defines = ["BOOST_CAPY_NO_LIB", "BOOST_CAPY_STATIC_LINK",
            "BOOST_COROSIO_NO_LIB", "BOOST_COROSIO_STATIC_LINK"]
 sources = []
 
+[targets.tun-udp-fragments]
+kind = "bin"
+main = "../tun_udp_fragments.cpp"
+required_features = ["tun-inbound", "test-bins"]
+
 [targets.tun-auto-redirect-unit]
 kind = "bin"
 main = "../tun_auto_redirect_unit.cpp"

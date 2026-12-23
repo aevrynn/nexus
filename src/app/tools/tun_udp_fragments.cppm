@@ -27,7 +27,8 @@ export namespace cli::tun_enabled {
             Key key;
             Clock::time_point expires;
             containers::inplace_vector<Range, 64> ranges;
-            packet::Bytes header, bytes;
+            packet::Bytes bytes;
+            std::size_t header_size = 0;
             std::size_t next_header_field = 0;
             std::uint8_t next_header = 0;
             std::optional<std::size_t> end;
@@ -35,7 +36,6 @@ export namespace cli::tun_enabled {
             bool rejected = false;
             auto reject() noexcept -> void {
                 packet::Bytes{}.swap(bytes);
-                packet::Bytes{}.swap(header);
                 ranges.clear();
                 rejected = true;
             }
@@ -51,7 +51,7 @@ export namespace cli::tun_enabled {
             bytes[offset + 1] = static_cast<std::uint8_t>(value);
         }
         static auto parse(std::span<std::uint8_t const> bytes) noexcept -> std::optional<Fragment> {
-            if (bytes.size() < 20 || bytes.size() > 65535) return {};
+            if (bytes.size() < 20) return {};
             Key key;
             key.version = bytes[0] >> 4;
             if (key.version == 4) {
@@ -71,10 +71,9 @@ export namespace cli::tun_enabled {
             return Fragment{key, bytes.first(prefix), bytes.subspan(prefix + 8), fragment->offset,
                 fragment->next_header_field, bytes[prefix], fragment->more};
         }
-        static auto finish(packet::Bytes bytes, std::span<std::uint8_t const> header,
+        static auto finish(packet::Bytes bytes,
             std::size_t next_header_field, std::uint8_t next_header) -> packet::Bytes {
-            bytes.insert(bytes.begin(), header.begin(), header.end());
-            if (header.front() >> 4 == 6) {
+            if (bytes.front() >> 4 == 6) {
                 bytes[next_header_field] = next_header;
                 write16(bytes, 4, static_cast<std::uint16_t>(bytes.size() - 40));
             } else {
@@ -100,11 +99,17 @@ export namespace cli::tun_enabled {
             if (!fragment || fragment->payload.empty() || (fragment->more && fragment->payload.size() % 8)) return {};
             auto first = fragment->offset;
             auto end = first + fragment->payload.size();
-            auto minimum_header = fragment->key.version == 4 ? 20u : 40u;
-            if (end > 65535 - minimum_header || (!first && end > 65535 - fragment->header.size())) return {};
+            // IPv6 Payload Length excludes the fixed header, but includes any
+            // extension headers retained after removing the fragment header.
+            auto limit = fragment->key.version == 4 ? 65535u : 65535u + 40u;
+            auto prefix = fragment->key.version == 4 ? 20u : 40u;
+            if (end > limit - (first ? prefix : fragment->header.size())) return {};
             if (!first && !fragment->more) {
-                packet::Bytes atomic(fragment->payload.begin(), fragment->payload.end());
-                return finish(std::move(atomic), fragment->header, fragment->next_header_field, fragment->next_header);
+                packet::Bytes atomic;
+                atomic.reserve(fragment->header.size() + end);
+                atomic.insert(atomic.end(), fragment->header.begin(), fragment->header.end());
+                atomic.insert(atomic.end(), fragment->payload.begin(), fragment->payload.end());
+                return finish(std::move(atomic), fragment->next_header_field, fragment->next_header);
             }
 
             expire(now);
@@ -124,22 +129,28 @@ export namespace cli::tun_enabled {
                 set.reject();
                 return {};
             }
-            if (!first) {
-                set.header.assign(fragment->header.begin(), fragment->header.end());
-                set.next_header_field = fragment->next_header_field;
-                set.next_header = fragment->next_header;
-            }
-            if (!set.header.empty() && std::max(end, set.bytes.size()) > 65535 - set.header.size()) {
+            auto payload_size = std::max(end, set.bytes.size() - set.header_size);
+            auto header_size = first ? set.header_size : fragment->header.size();
+            if (payload_size > limit - header_size) {
                 set.reject();
                 return {};
             }
-            if (set.bytes.size() < end) set.bytes.resize(end);
-            std::ranges::copy(fragment->payload, set.bytes.begin() + first);
+            // Keep the packet in its final layout. Only a late first fragment
+            // needs to shift previously buffered payload to make header space.
+            if (!first) {
+                set.bytes.reserve(header_size + payload_size);
+                set.bytes.insert(set.bytes.begin(), fragment->header.begin(), fragment->header.end());
+                set.header_size = header_size;
+                set.next_header_field = fragment->next_header_field;
+                set.next_header = fragment->next_header;
+            }
+            if (set.bytes.size() < header_size + end) set.bytes.resize(header_size + end);
+            std::ranges::copy(fragment->payload, set.bytes.begin() + header_size + first);
             set.ranges.push_back({first, end});
             set.received += fragment->payload.size();
             if (!fragment->more) set.end = end;
             if (!set.end || set.received != *set.end) return {};
-            auto result = finish(std::move(set.bytes), set.header, set.next_header_field, set.next_header);
+            auto result = finish(std::move(set.bytes), set.next_header_field, set.next_header);
             sets_.erase(current);
             return result;
         }
