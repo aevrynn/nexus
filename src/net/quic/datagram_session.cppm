@@ -108,7 +108,8 @@ export namespace quic {
             return {};
         }
     private:
-        auto first_packet(std::span<std::uint8_t> bytes,net::DatagramClock::time_point now) -> std::expected<std::optional<net::DatagramOutput>,int> {
+        auto first_packet(std::span<std::uint8_t> bytes,net::DatagramClock::time_point now,
+                          ngtcp2::ngtcp2_path_storage& path) -> std::expected<std::optional<net::DatagramOutput>,int> {
             namespace n = ::ngtcp2;
             if(stopping())return std::optional<net::DatagramOutput>{};
             if(pending_ || token_==std::numeric_limits<std::uint64_t>::max())return std::unexpected(n::err_invalid_argument);
@@ -130,7 +131,7 @@ export namespace quic {
             }
             // Native selects the authenticated path; incoming source addresses
             // neither select a session nor silently replace its output peer.
-            n::ngtcp2_path_storage path{};n::ngtcp2_path_storage_zero(&path);
+            n::ngtcp2_path_storage_zero(&path);
             auto path_limit=n::ngtcp2_conn_get_path_max_tx_udp_payload_size2(transport_.native());
             if(mtu_fallback_)bytes=bytes.first(std::min<std::size_t>(bytes.size(),1200));
             auto result=application_.output(bytes,time(now),&path.path);if(!result)return std::unexpected(result.error());
@@ -141,7 +142,8 @@ export namespace quic {
         }
     public:
         auto output(std::span<std::uint8_t> bytes,net::DatagramClock::time_point now) -> std::expected<std::optional<net::DatagramOutput>,int> {
-            auto result=first_packet(bytes,now);
+            ngtcp2::ngtcp2_path_storage path{};
+            auto result=first_packet(bytes,now,path);
             if (result && *result) {
                 pending_size_=(**result).size;
                 (**result).token=pending_=++token_;
@@ -151,7 +153,8 @@ export namespace quic {
         auto output_batch(std::span<std::uint8_t> slab,net::DatagramClock::time_point now) -> std::expected<std::optional<net::DatagramBatchOutput>,int> {
             namespace n = ::ngtcp2;
             bool const deferred=deferred_.has_value();
-            auto first=first_packet(slab.first(std::min<std::size_t>(slab.size(),1500)),now);
+            n::ngtcp2_path_storage path{};
+            auto first=first_packet(slab.first(std::min<std::size_t>(slab.size(),1500)),now,path);
             if(!first)return std::unexpected(first.error());
             if(!*first)return std::optional<net::DatagramBatchOutput>{};
             auto const& packet=**first;
@@ -167,18 +170,29 @@ export namespace quic {
             bool const can_gso=!mtu_fallback_ && seg_size==pending_path_limit_ && quantum>seg_size;
             std::size_t total=seg_size;
             if(can_gso && budget>=2*seg_size) {
-                auto const max_segments=std::min<std::size_t>(64,budget/seg_size);
-                for(std::size_t i=1;i<max_segments;++i) {
-                    n::ngtcp2_path_storage next_path{};n::ngtcp2_path_storage_zero(&next_path);
+                auto const& remote=path.path.remote;
+                auto const last=std::min(budget,64*seg_size)-seg_size;
+                n::ngtcp2_path_storage next_path{};
+                n::ngtcp2_path_storage_zero(&next_path);
+                while(total<=last) {
+                    auto& next_remote=next_path.path.remote;
+                    next_path.path.local.addrlen=next_remote.addrlen=0;
+                    next_path.path.user_data=nullptr;
                     auto next=application_.output(slab.subspan(total,seg_size),time(now),&next_path.path);
                     if(!next)return std::unexpected(next.error());
                     if(!*next)break;
-                    auto next_peer=EndpointPath::endpoint(next_path.path.remote);
-                    if(!next_peer)return std::unexpected(n::err_invalid_argument);
-                    if(*next_peer!=packet.peer) {
-                        deferred_bytes_.assign(slab.data()+total,slab.data()+total+*next);
-                        deferred_.emplace(*next_peer,pending_path_limit_);
-                        break;
+                    // Equal native addresses need no endpoint conversion. Different
+                    // padding or IPv6 flow labels still use endpoint semantics.
+                    if(!next_remote.addr || remote.addrlen!=next_remote.addrlen ||
+                       remote.addrlen>sizeof(path.remote_addrbuf) ||
+                       std::memcmp(remote.addr,next_remote.addr,remote.addrlen)!=0) {
+                        auto next_peer=EndpointPath::endpoint(next_remote);
+                        if(!next_peer)return std::unexpected(n::err_invalid_argument);
+                        if(*next_peer!=packet.peer) {
+                            deferred_bytes_.assign(slab.data()+total,slab.data()+total+*next);
+                            deferred_.emplace(*next_peer,pending_path_limit_);
+                            break;
+                        }
                     }
                     total+=*next;
                     if(*next!=seg_size)break;
