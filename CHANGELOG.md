@@ -4,6 +4,10 @@ All notable changes to Nexus are documented in this file.
 
 ## [0.1.0] - Unreleased (Release Candidate)
 
+### December 23 candidate update
+- Keep UDP sessions alive after oversized datagrams and reuse decoded credentials when importing Shadowsocks links.
+- Updated mcpp to 2026.12.22.3, mimalloc to 3.7.3 and Vite to 8.4.5. Refreshed the pinned Corosio, BoringSSL and BLAKE3 snapshots.
+
 ### December 22 candidate update
 - Hysteria 2 and TUIC keep partially sent stream data in place across buffer growth. TUIC can replay rejected 0-RTT streams without copying the outstanding payload. DoQ also uses ngtcp2 retransmission merging.
 - HTTP/2 peers advertise their header budget. Diagnostics and OpenMetrics expose QUIC connections terminated for excessive load.
