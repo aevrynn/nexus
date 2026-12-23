@@ -9,6 +9,26 @@ namespace {
     constexpr std::size_t block = 16384;
     constexpr std::size_t payload = quic::NativeMemory<>::receive_block_bytes;
 
+    auto native_resize() -> bool {
+        quic::NativeMemory<> memory(4096);
+        auto api=memory.transport();
+        auto* ptr=api.malloc(32,api.user_data);
+        if (!ptr) return false;
+        auto header=memory.used()-32;
+        std::memset(ptr,0x35,32);
+        for (auto bytes : {512u,16u}) {
+            auto* next=api.realloc(ptr,bytes,api.user_data);
+            if (!next) { api.free(ptr,api.user_data); return false; }
+            ptr=next;
+            if (memory.used()!=header+bytes || static_cast<unsigned char*>(ptr)[15]!=0x35) {
+                api.free(ptr,api.user_data);
+                return false;
+            }
+        }
+        api.free(ptr,api.user_data);
+        return memory.reserved()==0;
+    }
+
     auto shared_cache() -> bool {
         quic::NativeMemory<> memory(2 * block);
         auto h3 = memory.http3();
@@ -65,7 +85,7 @@ namespace {
 }
 
 auto main()->int {
-    if (!shared_cache() || !bounded_cache()) return 12;
+    if (!native_resize() || !shared_cache() || !bounded_cache()) return 12;
     using Memory=quic::NativeMemory<Heap>;Memory memory(4096);auto transport=memory.transport();auto h3=memory.http3();
     auto* first=transport.malloc(64,transport.user_data);if(!first || reinterpret_cast<std::uintptr_t>(first)%alignof(std::max_align_t))return 1;
     auto old=memory.used();std::memset(first,0x5a,64);

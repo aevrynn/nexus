@@ -3,7 +3,7 @@ import std;
 import rules.any_index;
 
 namespace rules {
-    auto valid_domain(std::string_view) -> bool;
+    auto validate_domain_case(std::string_view, bool&) -> bool;
     auto normalize_set(RuleSet) -> std::expected<RuleSet, Error>;
     namespace {
         auto valid_candidates(ProgramInput const& input) noexcept -> bool {
@@ -74,8 +74,9 @@ namespace rules {
                 if (!raw[idx]) continue;
                 auto d = *raw[idx];
                 if (d.ends_with('.')) d.remove_suffix(1);
-                if (!valid_domain(d)) return false;
-                if (std::ranges::any_of(d, [](char c) { return c >= 'A' && c <= 'Z'; })) {
+                bool uppercase;
+                if (!validate_domain_case(d, uppercase)) return false;
+                if (uppercase) {
                     for (std::size_t j = 0; j < d.size(); ++j) {
                         char c = d[j];
                         out.storage[idx][j] = (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : c;

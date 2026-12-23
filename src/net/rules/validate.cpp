@@ -16,7 +16,8 @@ namespace rules {
         return true;
     }
 
-    auto valid_domain(std::string_view name) -> bool {
+    auto validate_domain_case(std::string_view name, bool& uppercase) -> bool {
+        uppercase = false;
         if (name.empty() || name.size() > 253) return false;
         std::size_t label_start = 0;
         for (std::size_t i = 0; i <= name.size(); ++i) {
@@ -27,10 +28,16 @@ namespace rules {
                 continue;
             }
             unsigned char c = static_cast<unsigned char>(name[i]);
-            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_'))
+            if (c >= 'A' && c <= 'Z') { uppercase = true; continue; }
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_'))
                 return false;
         }
         return true;
+    }
+
+    auto valid_domain(std::string_view name) -> bool {
+        bool uppercase;
+        return validate_domain_case(name, uppercase);
     }
 
     auto parse_mac(std::string_view text) noexcept -> std::optional<MacAddress> {

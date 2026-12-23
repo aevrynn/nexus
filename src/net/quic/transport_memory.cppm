@@ -84,6 +84,21 @@ export namespace quic {
             if (!bytes) { release(pointer, owner); return nullptr; }
             auto const old = (static_cast<Header*>(pointer) - 1)->bytes - sizeof(Header);
             if (old == bytes) return pointer;
+            if constexpr (std::same_as<Heap, NativeHeap>) {
+                // Keep the existing overlap budget even if realloc grows in place.
+                auto& self = *static_cast<NativeTransportMemory*>(owner);
+                if (bytes > std::numeric_limits<std::size_t>::max() - sizeof(Header)) return nullptr;
+                auto const charge = bytes + sizeof(Header);
+                if (charge > self.limit_ - self.used_) return nullptr;
+                if (!self.spare_) {
+                    auto* base = static_cast<Header*>(pointer) - 1;
+                    auto* resized = static_cast<Header*>(std::realloc(base, charge));
+                    if (!resized) return nullptr;
+                    resized->bytes = charge;
+                    self.used_ = self.used_ - old + bytes;
+                    return resized + 1;
+                }
+            }
             auto* memory = allocate(bytes, owner);
             if (!memory) return nullptr;
             std::memcpy(memory, pointer, std::min(old, bytes));

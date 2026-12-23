@@ -21,8 +21,9 @@ export namespace quic {
         Transport transport_;
         std::uint64_t token_=0,pending_=0;
         std::size_t pending_size_=0,burst_bytes_=0;
-        struct DeferredPacket { corosio::endpoint peer; std::vector<std::uint8_t> bytes; std::size_t path_limit=0; };
+        struct DeferredPacket { corosio::endpoint peer; std::size_t path_limit=0; };
         std::optional<DeferredPacket> deferred_;
+        std::vector<std::uint8_t> deferred_bytes_;
         bool stopped_=false,shaping_=true,pmtud_=true,mtu_fallback_=false,brutal_active_=false;
         std::size_t pending_path_limit_=0,recovery_goal_=0;
         net::DatagramDeadline reprobe_;
@@ -63,7 +64,7 @@ export namespace quic {
         auto stopping() const noexcept -> bool {return stopped_ || application_.stopping();}
         // Call only after native callbacks, borrowed packets and business roots
         // have drained. The port enforces this for all of its concrete owners.
-        auto stop() noexcept -> void {application_.joined();transport_.stop();deferred_.reset();pending_=0;pending_size_=0;burst_bytes_=0;brutal_active_=false;}
+        auto stop() noexcept -> void {application_.joined();transport_.stop();deferred_.reset();std::vector<std::uint8_t>{}.swap(deferred_bytes_);pending_=0;pending_size_=0;burst_bytes_=0;brutal_active_=false;}
         auto drain() noexcept -> void {application_.drain();}
         auto next_expiry() const noexcept -> net::DatagramDeadline {
             if(stopping())return {};
@@ -112,10 +113,10 @@ export namespace quic {
             if(pending_ || token_==std::numeric_limits<std::uint64_t>::max())return std::unexpected(n::err_invalid_argument);
             if(deferred_) {
                 auto pkt=std::move(*deferred_);deferred_.reset();
-                if(pkt.bytes.size()>bytes.size())return std::unexpected(n::err_invalid_argument);
-                std::memcpy(bytes.data(),pkt.bytes.data(),pkt.bytes.size());
-                pending_path_limit_=pkt.path_limit;pending_size_=pkt.bytes.size();pending_=++token_;
-                return net::DatagramOutput{pkt.peer,pkt.bytes.size(),pending_,shaping_ && pkt.bytes.size()>pkt.path_limit,shaping_ && pkt.bytes.size()>1200};
+                if(deferred_bytes_.size()>bytes.size())return std::unexpected(n::err_invalid_argument);
+                std::memcpy(bytes.data(),deferred_bytes_.data(),deferred_bytes_.size());
+                pending_path_limit_=pkt.path_limit;pending_size_=deferred_bytes_.size();pending_=++token_;
+                return net::DatagramOutput{pkt.peer,deferred_bytes_.size(),pending_,shaping_ && deferred_bytes_.size()>pkt.path_limit,shaping_ && deferred_bytes_.size()>1200};
             }
             if constexpr(requires {application_.take_congestion();}) {
                 if(auto selected=application_.take_congestion();selected && selected->first) {
@@ -141,11 +142,11 @@ export namespace quic {
             if(pending_ || token_==std::numeric_limits<std::uint64_t>::max())return std::unexpected(n::err_invalid_argument);
             if(deferred_) {
                 auto pkt=std::move(*deferred_);deferred_.reset();
-                if(pkt.bytes.size()>slab.size())return std::unexpected(n::err_invalid_argument);
-                std::memcpy(slab.data(),pkt.bytes.data(),pkt.bytes.size());
-                pending_path_limit_=pkt.path_limit;pending_size_=pkt.bytes.size();pending_=++token_;
-                return net::DatagramBatchOutput{pkt.peer,pkt.bytes.size(),static_cast<std::uint16_t>(pkt.bytes.size()),pending_,
-                    shaping_ && pkt.bytes.size()>pkt.path_limit,shaping_ && pkt.bytes.size()>1200};
+                if(deferred_bytes_.size()>slab.size())return std::unexpected(n::err_invalid_argument);
+                std::memcpy(slab.data(),deferred_bytes_.data(),deferred_bytes_.size());
+                pending_path_limit_=pkt.path_limit;pending_size_=deferred_bytes_.size();pending_=++token_;
+                return net::DatagramBatchOutput{pkt.peer,deferred_bytes_.size(),static_cast<std::uint16_t>(deferred_bytes_.size()),pending_,
+                    shaping_ && deferred_bytes_.size()>pkt.path_limit,shaping_ && deferred_bytes_.size()>1200};
             }
             if constexpr(requires {application_.take_congestion();}) {
                 if(auto selected=application_.take_congestion();selected && selected->first) {
@@ -177,7 +178,8 @@ export namespace quic {
                     auto next_peer=EndpointPath::endpoint(next_path.path.remote);
                     if(!next_peer)return std::unexpected(n::err_invalid_argument);
                     if(*next_peer!=*peer) {
-                        deferred_.emplace(*next_peer,std::vector<std::uint8_t>(slab.data()+total,slab.data()+total+*next),path_limit);
+                        deferred_bytes_.assign(slab.data()+total,slab.data()+total+*next);
+                        deferred_.emplace(*next_peer,path_limit);
                         break;
                     }
                     total+=*next;

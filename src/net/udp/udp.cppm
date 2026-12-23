@@ -53,7 +53,8 @@ export namespace udp {
             std::uint64_t idle_override_ms = 0;
             containers::inplace_vector<Endpoint, kInlinePeers> inline_peers;
             std::vector<Endpoint> extra_peers;
-            std::optional<std::pair<std::uint64_t, Endpoint>> pending;
+            struct PendingSend { std::uint64_t token; Endpoint peer; bool authorize; };
+            std::optional<PendingSend> pending;
             std::uint32_t lru_prev = kNull;
             std::uint32_t lru_next = kNull;
             std::uint32_t heap_pos = kNull;

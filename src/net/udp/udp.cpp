@@ -329,13 +329,15 @@ namespace udp {
         if (flow->pending) return std::unexpected(Error::send_in_progress);
         auto key = remote;
         if (filtering_ == Filtering::address_dependent) key.port = 0;
-        if (filtering_ != Filtering::endpoint_independent && !flow->has_peer(key)) {
+        // Only one send can be pending per flow. No other send can add this peer.
+        bool const authorize = filtering_ != Filtering::endpoint_independent && !flow->has_peer(key);
+        if (authorize) {
             if (flow->peer_count() >= limits_.peers_per_flow) return std::unexpected(Error::peer_limit);
             flow->reserve_one_peer();
         }
         if (next_send_ == 0) return std::unexpected(Error::id_exhausted);
         auto token = next_send_++;
-        flow->pending = std::pair{token, key};
+        flow->pending.emplace(token, key, authorize);
         return token;
     }
 
@@ -349,12 +351,10 @@ namespace udp {
     auto BasicFlowTable<Endpoint>::finish_send(FlowId id, std::uint64_t token, bool success, std::uint64_t now) -> std::expected<void, Error> {
         if (auto result = advance(now); !result) return std::unexpected(result.error());
         auto* flow = lookup_slot(id);
-        if (!flow || !flow->pending || flow->pending->first != token) return std::unexpected(Error::stale_send);
-        auto key = flow->pending->second;
+        if (!flow || !flow->pending || flow->pending->token != token) return std::unexpected(Error::stale_send);
+        if (success && flow->pending->authorize) flow->add_peer(flow->pending->peer);
         flow->pending.reset();
         if (!success) return std::unexpected(Error::send_failed);
-        if (filtering_ != Filtering::endpoint_independent && !flow->has_peer(key))
-            flow->add_peer(key);
         flow->sent = true;
         if (!flow->idle_override_ms || flow->touched != now) {
             flow->touched = now;

@@ -77,6 +77,7 @@ export namespace dns {
         containers::IntrusiveLruTable<Entry> entries_;
         detail::PendingIndex<Pending> pending_;
         std::vector<std::weak_ptr<QueryFlight>> flights_;
+        std::size_t sweep_after_=0;
         std::uint64_t sequence_=0;
         std::size_t bytes_ = 0;
         std::size_t capacity_ = default_capacity;
@@ -280,10 +281,10 @@ export namespace dns {
             self.publish(*ticket,*query,std::move(*parsed),now);
             return true;
         }
-        auto clear() noexcept -> void {entries_.clear();pending_.clear();flights_.clear();bytes_=0;}
+        auto clear() noexcept -> void {entries_.clear();pending_.clear();flights_.clear();sweep_after_=0;bytes_=0;}
         auto cancel_and_clear() noexcept -> void {
             auto live=std::move(flights_);
-            flights_.clear();
+            flights_.clear();sweep_after_=0;
             entries_.clear();
             pending_.clear();
             bytes_=0;
@@ -368,6 +369,13 @@ export namespace dns {
             if (sequence_==std::numeric_limits<std::uint64_t>::max() || (!pending && pending_.size()>=max_pending_))
                 return std::unexpected(detail::ResolveError::limit);
             auto flight=std::make_shared<QueryFlight>(deadline);
+            // Replaced flights can remain live until their callers drain. Avoid
+            // scanning all live waiters on every new query during that interval.
+            if (flights_.size()>=std::max(max_pending_,sweep_after_)) {
+                std::erase_if(flights_,[](auto const& w){return w.expired();});
+                sweep_after_=flights_.size()+flights_.size()/2+1;
+            }
+            flights_.push_back(flight);
             auto next_seq=sequence_+1;
             if (!pending) pending_.emplace(next_seq,h,Pending{std::move(*k),next_seq,flight});
             else {
@@ -377,9 +385,6 @@ export namespace dns {
             }
             sequence_=next_seq;
             flight->ticket=Ticket{sequence_};
-            if (flights_.size()>=max_pending_)
-                std::erase_if(flights_,[](auto const& w){return w.expired();});
-            flights_.push_back(flight);
             return JoinedQuery{std::move(flight),true};
         }
 
