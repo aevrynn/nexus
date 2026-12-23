@@ -78,6 +78,18 @@ def main():
              "--nexus", args.nexus, "--commit", args.commit],
             env={**os.environ, "NEXUS_IO_BACKEND": backend}, text=True, timeout=240)
         verify(json.loads(result), backend, args.commit, digest)
+        xudp = json.loads(subprocess.check_output(
+            [sys.executable, Path(__file__).with_name("bench_xudp.py"), args.nexus],
+            env={**os.environ, "NEXUS_IO_BACKEND": backend}, text=True, timeout=200))
+        if xudp["binary"]["sha256"] != digest or xudp["binary"]["backend"] != backend:
+            raise ValueError("XUDP benchmark binary or backend mismatch")
+        if [row["sessions"] for row in xudp["rows"]] != [1, 32, 128, 512]:
+            raise ValueError("missing XUDP session scale")
+        for row in xudp["rows"]:
+            if not (0 < row["p50_us"] <= row["p95_us"] <= row["p99_us"] < math.inf
+                    and row["packets"] == 2048 and 0 < row["packets_s"] < math.inf):
+                raise ValueError("inconsistent XUDP metrics")
+        result = json.dumps({**json.loads(result), "xudp": xudp["rows"]}, indent=2) + "\n"
         (args.out / f"benchmark-{backend}.json").write_text(result, encoding="utf-8")
         print(result)
 

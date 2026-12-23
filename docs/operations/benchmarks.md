@@ -18,6 +18,17 @@ done
 
 只比较两份完整内核 `nexus`。记录各自的提交、SHA-256 和实际后端。发布包的验证使用[发布工作流](../../.github/workflows/release.yml)生成的 PGO 内核与配套报告。
 
+## XUDP 多会话回环
+
+[测试程序](../../tests/bench_xudp.py) 在一条 VLESS TLS 连接上并发发送 512 字节数据报，逐包校验双向内容和会话编号。CI 与发布报告的 `xudp` 字段覆盖 1、32、128、512 个活跃会话，每组预热两轮后测 2,048 包，每批最多 32 个在途请求。每个规模单独启动内核。
+
+```bash
+NEXUS_IO_BACKEND=epoll python3 tests/bench_xudp.py target/benchmarks/ci-${CANDIDATE_RUN}/nexus
+NEXUS_IO_BACKEND=io_uring python3 tests/bench_xudp.py target/benchmarks/ci-${CANDIDATE_RUN}/nexus
+```
+
+P50、P95、P99 从写入请求到读完整个响应计时，包含 Python、TLS、批内排队和回环开销。用 `--window 1` 测串行往返。CPU 时间取内核进程的用户态与内核态时钟刻度，短样本可能为零。RSS 和描述符数在负载结束时采样。空闲期默认 1 秒，`idle_voluntary_switches` 统计所有线程主动上下文切换的增量，只能近似反映唤醒频率。用 `--idle 5` 延长观察。系统调用次数另用 `strace -f -c` 追踪，包含测试驱动，追踪期间的延迟不参与对照。
+
 ## 2026-12-22 WireGuard 修复与 Hy2 复测
 
 最新复测使用 [0ce1e3b5](https://github.com/aevrynn/nexus/commit/0ce1e3b5) 的 CI 静态内核，SHA-256 为 `291448fead88e20e533595a342c5a87f2b344201bba6d749b375c9ec211dba4d`，基线为 `12660026`，SHA-256 为 `bb6ab3e3be684e86d759be3d28f30c0f041f16b14c317c24732546a9f5de07ab`。原始数据保存在本地 `target/benchmarks/2026-12-22/ci-0ce1e3b5`。
