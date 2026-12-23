@@ -1,6 +1,7 @@
 export module tailscale.derp_connection;
 import std;
 import crypto;
+import containers.ring_queue;
 import http.header;
 import tailscale.derp_handshake;
 import tailscale.derp_info;
@@ -29,8 +30,8 @@ export namespace tailscale::derp {
         crypto::X25519Private const& identity_;
         std::optional<Key> pin_;
         capy::async_mutex write_lock_;
-        std::deque<std::array<std::uint8_t, 8>> pending_pongs_;
-        bool ready_ = false, stopped_ = false, write_active_ = false;
+        containers::BoundedRing<std::array<std::uint8_t, 8>, 16> pending_pongs_;
+        bool started_ = false, ready_ = false, stopped_ = false, write_active_ = false;
 
         struct WriteGuard {
             Connection& self;
@@ -44,18 +45,17 @@ export namespace tailscale::derp {
         auto drain_pongs_locked(Clock::time_point deadline) -> capy::task<bool> {
             while (!pending_pongs_.empty()) {
                 if (!ready_ || !stream_) co_return false;
-                auto token = pending_pongs_.front();
+                auto pong = encode_pong(pending_pongs_.front());
                 pending_pongs_.pop_front();
-                auto pong = encode_frame(Type::pong, token);
-                if (!pong || !co_await stream_->send(*pong, deadline)) co_return false;
+                if (!co_await stream_->send(pong, deadline)) co_return false;
             }
             co_return true;
         }
 
-        static auto lower(std::string_view value) -> std::string {
-            std::string text(value);
-            for (char& c : text) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 'a' - 'A');
-            return text;
+        static auto matches(std::string_view text, std::string_view lowercase) noexcept -> bool {
+            return std::ranges::equal(text, lowercase, [](char c, char expected) {
+                return (c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c) == expected;
+            });
         }
 
         auto upgrade(Clock::time_point deadline) -> capy::task<bool> {
@@ -79,25 +79,23 @@ export namespace tailscale::derp {
                     auto item = cursor.next();
                     if (item.status == http::HeaderFieldStatus::end) break;
                     if (item.status != http::HeaderFieldStatus::field) co_return false;
-                    auto name = lower(item.field.name), value = lower(item.field.value);
-                    if (name == "connection") {
+                    auto [name, value] = item.field;
+                    if (matches(name, "connection")) {
                         bool has_upgrade = false;
                         std::string_view rem = value;
                         while (!rem.empty()) {
                             auto comma = rem.find(',');
-                            auto tok = comma == rem.npos ? rem : rem.substr(0, comma);
-                            while (!tok.empty() && (tok.front() == ' ' || tok.front() == '\t')) tok.remove_prefix(1);
-                            while (!tok.empty() && (tok.back() == ' ' || tok.back() == '\t')) tok.remove_suffix(1);
-                            if (tok == "upgrade") { has_upgrade = true; break; }
+                            auto tok = http::trim_header_ows(rem.substr(0, comma));
+                            if (matches(tok, "upgrade")) { has_upgrade = true; break; }
                             if (comma == rem.npos) break;
                             rem.remove_prefix(comma + 1);
                         }
                         if (connection_seen || !has_upgrade) co_return false;
                         connection_seen = true;
-                    } else if (name == "upgrade") {
-                        if (upgrade_seen || value != "derp") co_return false;
+                    } else if (matches(name, "upgrade")) {
+                        if (upgrade_seen || !matches(value, "derp")) co_return false;
                         upgrade_seen = true;
-                    } else if (name == "transfer-encoding" || (name == "content-length" && value != "0")) co_return false;
+                    } else if (matches(name, "transfer-encoding") || (matches(name, "content-length") && value != "0")) co_return false;
                 }
                 if (!upgrade_seen || !connection_seen) co_return false;
                 buffer.resize(used);
@@ -136,7 +134,7 @@ export namespace tailscale::derp {
         ~Connection() { cancel(); }
 
         auto cancel() noexcept -> void {
-            stopped_ = true;
+            if (std::exchange(stopped_, true)) return;
             ready_ = false;
             pending_pongs_.clear();
             if (handshake_) handshake_->cancel();
@@ -145,7 +143,7 @@ export namespace tailscale::derp {
         }
 
         auto start(Clock::time_point deadline) -> capy::task<bool> {
-            if (stopped_ || stream_) co_return false;
+            if (stopped_ || std::exchange(started_, true)) co_return false;
             struct StartGuard {
                 Connection& self;
                 bool ok = false;
@@ -195,8 +193,8 @@ export namespace tailscale::derp {
                 if (message->type == Type::ping) {
                     auto ping = parse_ping(*message);
                     if (!ping) break;
-                    if (pending_pongs_.size() >= 16) pending_pongs_.pop_front();
-                    pending_pongs_.push_back(*ping);
+                    if (pending_pongs_.full()) pending_pongs_.pop_front();
+                    (void)pending_pongs_.emplace_back(*ping);
                     if (!write_active_) {
                         auto operation = write_lock_.scoped_lock();
                         auto [error, lock] = co_await corosio::timeout(std::move(operation), deadline);

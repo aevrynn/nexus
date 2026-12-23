@@ -145,6 +145,12 @@ export namespace tailscale::derp {
     inline auto encode_peer_gone(Key const& peer,std::uint8_t reason) -> std::expected<std::vector<std::uint8_t>,Error> {
         return detail::joined(Type::peer_gone,{peer,std::span(&reason,1)});
     }
+    inline auto encode_pong(std::array<std::uint8_t,8> const& token) noexcept {
+        std::array<std::uint8_t,header_size+8> wire;
+        std::ranges::copy(*encode_header(Type::pong,token.size()),wire.begin());
+        std::ranges::copy(token,wire.begin()+header_size);
+        return wire;
+    }
     inline auto encode_ping(Type type,std::array<std::uint8_t,8> const& token) -> std::expected<std::vector<std::uint8_t>,Error> {
         if (type!=Type::ping && type!=Type::pong) return std::unexpected(Error::wrong_type);
         return detail::joined(type,{token});

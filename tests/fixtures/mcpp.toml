@@ -468,6 +468,11 @@ kind = "bin"
 main = "../tailscale_box_allocation.cpp"
 required_features = ["tailscale"]
 
+[targets.tailscale-derp-connection-test]
+kind = "bin"
+main = "../tailscale_derp_connection.cpp"
+required_features = ["tailscale-endpoint", "wireguard", "test-bins"]
+
 [targets.tailscale-derp-handshake-test]
 kind = "bin"
 main = "../tailscale_derp_handshake.cpp"
