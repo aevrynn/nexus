@@ -27,7 +27,25 @@ export namespace xudp {
     class ServerIo {
         Stream& stream_; Resolver& resolver_;
         Direct direct_; Decoder decoder_;
+        // Registrations must be removed before destroying the wake descriptor.
+        detail::ServerActivityWait activity_wait_;
+        std::atomic_bool close_pending_{false};
         [[no_unique_address]] Accounting accounting_;
+        static auto signal_close(void* ctx) noexcept -> void {
+            auto& self=*static_cast<ServerIo*>(ctx);
+            if (!self.close_pending_.exchange(true,std::memory_order_release))
+                self.activity_wait_.signal();
+        }
+        static constexpr bool close_events=requires(Accounting& a) { a.set_close_wake(nullptr,&signal_close); };
+        auto requested_close() noexcept -> std::optional<ServerToken> {
+            if constexpr (close_events) {
+                if (!close_pending_.load(std::memory_order_acquire)) return {};
+                (void)close_pending_.exchange(false,std::memory_order_acquire);
+                auto token=accounting_.close_requested();
+                if (token) close_pending_.store(true,std::memory_order_release);
+                return token;
+            } else return accounting_.close_requested();
+        }
         struct Unmetered {
             auto submit() noexcept -> void {}
             auto complete(std::size_t) noexcept -> void {}
@@ -37,7 +55,6 @@ export namespace xudp {
             else return std::optional<Unmetered>(std::in_place);
         }
         capy::async_mutex mutex_;
-        detail::ServerActivityWait activity_wait_;
         auto sync_watches() -> void {
             if (direct_.watches_dirty())
                 direct_.sync_watches([this](int fd,std::uint16_t id) { return activity_wait_.watch(fd,id); });
@@ -68,13 +85,19 @@ export namespace xudp {
                  net::UdpEndpoint const* source=nullptr,std::optional<std::string_view> auth_user={},
                  ::platform::SocketBinding const* binding=nullptr,Accounting accounting={})
             : stream_(stream),resolver_(resolver),direct_(policy,sessions,source,auth_user,binding),decoder_(max_payload),
-              accounting_(std::move(accounting)) {}
+              accounting_(std::move(accounting)) {
+            if constexpr (close_events) {
+                if constexpr (requires { resolver_.context; } && detail::ServerActivityWait::kSupportsFdWatch)
+                    (void)activity_wait_.prepare(resolver_.context);
+                accounting_.set_close_wake(this,&signal_close);
+            }
+        }
         ServerIo(ServerIo const&)=delete;
         auto operator=(ServerIo const&) -> ServerIo& = delete;
         auto cancel() noexcept -> void {
             if (closed_) return; closed_=true;
-            activity_wait_.close();
-            direct_.close(); accounting_.close(); decoder_.close(); resolver_.cancel(); stream_.cancel();
+            accounting_.close(); activity_wait_.close();
+            direct_.close(); decoder_.close(); resolver_.cancel(); stream_.cancel();
         }
         ~ServerIo() = default;
         // Consumes exactly one frame; stream tail remains buffered. Resolving
@@ -198,7 +221,7 @@ export namespace xudp {
             polling_=true; OpGuard og{*this, polling_};
             auto [error,guard]=co_await mutex_.scoped_lock();
             if (error || closed_) co_return fail(ServerIoError::closed);
-            if (auto token=accounting_.close_requested()) {
+            if (auto token=requested_close()) {
                 bool const live=direct_.contains(*token);
                 if (live) (void)direct_.receive(Frame{token->id,Kind::end});
                 accounting_.retired(*token);
@@ -232,15 +255,22 @@ export namespace xudp {
             accounting_.delivered(packet.token,false,packet.size);
             og.ok=true; co_return true;
         }
-        [[nodiscard]] auto has_sessions() const noexcept -> bool { return !direct_.empty(); }
+        [[nodiscard]] auto next_expiry(std::chrono::steady_clock::duration idle) const noexcept {
+            if (auto oldest=direct_.oldest_activity()) return *oldest+idle;
+            return std::chrono::steady_clock::now()+idle;
+        }
         [[nodiscard]] auto wait_activity(std::chrono::steady_clock::time_point until) -> capy::task<bool> {
             if (closed_) co_return false;
             if constexpr (requires { resolver_.context; } && detail::ServerActivityWait::kSupportsFdWatch) {
                 if (activity_wait_.prepare(resolver_.context)) {
                     sync_watches();
+                    if (direct_.watches_dirty())
+                        until=std::min(until,std::chrono::steady_clock::now()+std::chrono::milliseconds(250));
                     co_return co_await activity_wait_.wait_fds(until, closed_);
                 }
             }
+            if (!direct_.empty())
+                until=std::min(until,std::chrono::steady_clock::now()+std::chrono::milliseconds(250));
             co_return co_await activity_wait_.wait_event(until, closed_);
         }
     };

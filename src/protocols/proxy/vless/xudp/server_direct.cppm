@@ -22,9 +22,25 @@ export namespace xudp {
             ServerToken token;
             net::UdpDialSockets socket;
             Clock::time_point touched;
+            Slot *older=nullptr,*newer=nullptr;
             std::array<int,2> watched{-1,-1};
             explicit Slot(::platform::SocketBinding const* binding) : socket(binding) {}
         };
+        // Slot storage stays stable across vector growth and swap removal.
+        Slot *oldest_=nullptr,*newest_=nullptr;
+        auto unlink(Slot& slot) noexcept -> void {
+            if (slot.older) slot.older->newer=slot.newer; else oldest_=slot.newer;
+            if (slot.newer) slot.newer->older=slot.older; else newest_=slot.older;
+        }
+        auto touch(Slot& slot,Clock::time_point now) noexcept -> void {
+            slot.touched=now;
+            if (&slot==newest_) return;
+            if (slot.newer) unlink(slot);
+            slot.older=newest_;
+            slot.newer=nullptr;
+            if (newest_) newest_->newer=&slot; else oldest_=&slot;
+            newest_=&slot;
+        }
         ::rules::RouteProgram const& policy_;
         ::platform::SocketBinding const* binding_;
         std::optional<net::UdpEndpoint> source_;
@@ -79,7 +95,7 @@ export namespace xudp {
             auto event=sessions_.receive(frame);
             if (event.action==ServerAction::opened) {
                 auto idx=slots_.size();
-                created->token=event.token; created->touched=now;
+                created->token=event.token; touch(*created,now);
                 slots_.push_back(std::move(created));
                 slot_index_.emplace(event.token.id,idx);
             } else if (event.action==ServerAction::ended) {
@@ -89,6 +105,7 @@ export namespace xudp {
                         // Closing the last socket handle removes its epoll entry.
                         // A swapped-in slot may still need registration.
                         if (watches_dirty()) first_dirty_=std::min(first_dirty_,idx);
+                        unlink(*slots_[idx]);
                         slot_index_.erase(it);
                         auto last=slots_.size()-1;
                         if (idx!=last) {
@@ -101,18 +118,21 @@ export namespace xudp {
                 }
                 if (slots_.empty()) cursor_=0; else cursor_%=slots_.size();
             } else if (event.action==ServerAction::datagram) {
-                if (auto* slot=find_slot(event.token)) slot->touched=now;
+                if (auto* slot=find_slot(event.token)) touch(*slot,now);
             }
             return event;
         }
         [[nodiscard]] auto contains(ServerToken token) noexcept -> bool { return !closed_ && find_slot(token)!=nullptr; }
+        [[nodiscard]] auto oldest_activity() const noexcept -> std::optional<Clock::time_point> {
+            if (oldest_) return oldest_->touched;
+            return {};
+        }
         // Remove at most one idle session; the caller serializes this with I/O
         // and sends an end to the peer. Time moving backwards never expires it.
         [[nodiscard]] auto expire_one(Clock::time_point now,Clock::duration idle) -> std::optional<ServerToken> {
             if (closed_ || idle<=Clock::duration::zero()) return {};
-            auto slot=std::ranges::find_if(slots_,[&](auto const& item){ return now>=item->touched && now-item->touched>=idle; });
-            if (slot==slots_.end()) return {};
-            auto token=(*slot)->token;
+            if (!oldest_ || now<oldest_->touched || now-oldest_->touched<idle) return {};
+            auto token=oldest_->token;
             auto event=receive(Frame{token.id,Kind::end},now);
             return event.action==ServerAction::ended && event.token==token ? std::optional{token} : std::nullopt;
         }
@@ -137,7 +157,7 @@ export namespace xudp {
                 first_dirty_=std::min(first_dirty_,slot_index_.find(token.id)->second);
             if (!written) return std::unexpected(ServerDirectFailure{written.error()});
             if (!sessions_.sent(token,to_address(*selected))) { close(); return std::unexpected(ServerDirectFailure{ServerDirectError::authorization}); }
-            slot->touched=Clock::now();
+            touch(*slot,Clock::now());
             return {};
         }
         // At most one datagram is consumed per call, including unauthorized or
@@ -169,7 +189,7 @@ export namespace xudp {
                     if (!metadata.valid || !sessions_.accepts(slot.token,source)) {
                         if (dropped) *dropped=true; return std::optional<ServerDirectReply>{};
                     }
-                    slot.touched=Clock::now();
+                    touch(slot,Clock::now());
                     return std::optional{ServerDirectReply{slot.token,source,metadata.size}};
                 }
                 auto packet=slot.socket.peek(buffer); if (!packet) return std::unexpected(ServerDirectFailure{packet.error()});
@@ -182,7 +202,7 @@ export namespace xudp {
                 if (!metadata.valid || **consumed!=metadata.size || !sessions_.accepts(slot.token,source)) {
                     if (dropped) *dropped=true; return std::optional<ServerDirectReply>{};
                 }
-                slot.touched=Clock::now();
+                touch(slot,Clock::now());
                 return std::optional{ServerDirectReply{slot.token,source,metadata.size}};
             }
             return std::optional<ServerDirectReply>{};
@@ -204,6 +224,6 @@ export namespace xudp {
                 }
             }
         }
-        auto close() noexcept -> void { if (closed_) return; closed_=true; slot_index_.clear(); slots_.clear(); sessions_.close(); }
+        auto close() noexcept -> void { if (closed_) return; closed_=true; oldest_=newest_=nullptr; slot_index_.clear(); slots_.clear(); sessions_.close(); }
     };
 }

@@ -27,6 +27,17 @@ export namespace xudp {
             ServerToken token;
             Address initial;
             std::vector<Authorized> authorized;
+            std::size_t recent=0;
+            auto lookup(Address const& address) noexcept -> Authorized* {
+                if (authorized.empty()) return nullptr;
+                if (authorized[recent].destination==address) return &authorized[recent];
+                for (std::size_t i=0;i<authorized.size();++i) {
+                    if (i==recent || authorized[i].destination!=address) continue;
+                    recent=i;
+                    return &authorized[i];
+                }
+                return nullptr;
+            }
         };
         containers::FlatIdMap<std::uint16_t, Entry> entries_;
         std::size_t limit_;
@@ -75,21 +86,21 @@ export namespace xudp {
             auto* entry=find_token(token);
             if (!entry) return false;
             auto& auth=entry->authorized;
-            auto it=std::ranges::find_if(auth,[&](auto const& item){return item.destination==destination;});
-            if (it!=auth.end()) { it->serial=++serial_; return true; }
+            if (auto* it=entry->lookup(destination)) { it->serial=++serial_; return true; }
             if (auth.size()>=64) {
                 auto oldest=std::ranges::min_element(auth,[](auto const& a,auto const& b){return a.serial<b.serial;});
+                entry->recent=static_cast<std::size_t>(oldest-auth.begin());
                 *oldest={destination,++serial_};
                 return true;
             }
-            try { auth.push_back({destination,++serial_}); } catch (...) { return false; }
+            try { auth.push_back({destination,++serial_}); entry->recent=auth.size()-1; } catch (...) { return false; }
             return true;
         }
         [[nodiscard]] auto accepts(ServerToken token,Address const& source) noexcept -> bool {
             if (closed_) return false;
             auto* entry=find_token(token);
             if (!entry) return false;
-            return std::ranges::any_of(entry->authorized,[&](auto const& item){return item.destination==source;});
+            return entry->lookup(source)!=nullptr;
         }
         auto close() noexcept -> void { closed_=true; entries_.clear(); }
     };

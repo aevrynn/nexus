@@ -12,6 +12,7 @@ export namespace xudp::detail {
         ~ServerActivityWait() = default;
         ServerActivityWait(ServerActivityWait const&) = delete;
         auto operator=(ServerActivityWait const&) -> ServerActivityWait& = delete;
+        auto signal() noexcept -> void {}
         auto notify() noexcept -> void { wake_.set(); }
         auto close() noexcept -> void { wake_.set(); }
         auto prepare(corosio::io_context&) noexcept -> bool { return false; }

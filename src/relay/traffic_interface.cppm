@@ -126,6 +126,12 @@ namespace relay {
         }
     };
 
+    // Invoked under the registry lock. The receiver must only signal its worker.
+    export struct TrafficCloseWake {
+        void* context=nullptr;
+        void (*notify)(void*) noexcept=nullptr;
+    };
+
     export class TrafficRegistry {
     public:
         OutboundTraffic::Binding outbounds;
@@ -134,6 +140,11 @@ namespace relay {
             std::size_t active_index = 0;
             std::atomic<ConnectPath> path{ConnectPath::dialing};
             std::atomic_bool close_requested{false};
+            TrafficCloseWake wake;
+            auto request_close() noexcept -> void {
+                close_requested.store(true,std::memory_order_relaxed);
+                if (wake.notify) wake.notify(wake.context);
+            }
             std::atomic<std::uint64_t> direct_upload{0}, direct_download{0}, proxy_upload{0}, proxy_download{0};
             auto bytes() const noexcept -> TrafficBytes;
             // The registry lock protects metadata, workers update path and bytes independently.
@@ -145,7 +156,7 @@ namespace relay {
             }
         };
         explicit TrafficRegistry(std::size_t = 0);
-        auto add(ActiveConnection) -> Slot*;
+        auto add(ActiveConnection, TrafficCloseWake = {}) -> Slot*;
         auto remove(Slot&) noexcept -> void;
         auto record_route(Slot&, TrafficRoute, ConnectPath, std::string_view group_tag = {}) noexcept -> void;
         auto record_group(Slot&, std::string_view group_tag) noexcept -> void;
@@ -191,7 +202,7 @@ namespace relay {
         auto begin(std::optional<net::UdpEndpoint>, std::uint16_t, TrafficProtocol, Clock::time_point,
             bool can_close = false, std::optional<std::uint32_t> source_uid = {}, std::string_view process_path = {},
             std::optional<TransparentDatagram> transparent_datagram = {}, std::uint64_t route_generation = 0,
-            std::string_view inbound_name = {}) -> void;
+            std::string_view inbound_name = {}, TrafficCloseWake = {}) -> void;
         auto reset() noexcept -> void;
     public:
         TrafficRegistration() = default;

@@ -18,10 +18,14 @@ namespace xudp::detail {
     }
 
     auto ServerActivityWait::notify() noexcept -> void {
-        wake_.set();
+        if (wake_wr_<0) wake_.set();
+        else signal();
+    }
+
+    auto ServerActivityWait::signal() noexcept -> void {
         if (wake_wr_ >= 0) {
             char b = 1;
-            (void)::write(wake_wr_, &b, 1);
+            while (::write(wake_wr_, &b, 1)<0 && errno==EINTR) {}
         }
     }
 
@@ -79,13 +83,18 @@ namespace xudp::detail {
         return ::epoll_ctl(ep_, EPOLL_CTL_ADD, fd, &ev) == 0;
     }
 
-    auto ServerActivityWait::ready() const noexcept -> std::expected<std::optional<std::uint16_t>, int> {
-        // Level-triggered epoll rotates ready sockets across successive polls.
-        epoll_event ev{};
-        int count = ::epoll_wait(ep_, &ev, 1, 0);
-        if (count < 0) return std::unexpected(errno);
-        if (!count || !ev.data.u32) return std::nullopt;
-        return static_cast<std::uint16_t>(ev.data.u32 - 1);
+    auto ServerActivityWait::ready() noexcept -> std::expected<std::optional<std::uint16_t>, int> {
+        // Keep IDs only. A slot can retire during an asynchronous reply write.
+        if (begin_==end_) {
+            epoll_event events[16];
+            int count=::epoll_wait(ep_,events,static_cast<int>(ready_ids_.size()),0);
+            if (count<0) return std::unexpected(errno);
+            begin_=end_=0;
+            for (int i=0;i<count;++i)
+                if (events[i].data.u32) ready_ids_[end_++]=static_cast<std::uint16_t>(events[i].data.u32-1);
+        }
+        if (begin_==end_) return std::nullopt;
+        return ready_ids_[begin_++];
     }
 
     auto ServerActivityWait::wait_fds(std::chrono::steady_clock::time_point until,

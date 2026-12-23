@@ -296,7 +296,53 @@ template<class Backend> auto socket_backpressure(Backend backend,bool cancel) ->
     auto response=x::parse(std::span(output).first(static_cast<std::size_t>(n)));
     return response.status==x::Status::ready && response.frame.session==99 && response.frame.kind==x::Kind::end;
 }
+struct CloseState {
+    void* context=nullptr;
+    void (*notify)(void*) noexcept=nullptr;
+    std::optional<x::ServerToken> token;
+    int scans=0;
+};
+struct Accounting : x::NoServerAccounting {
+    CloseState* state;
+    auto set_close_wake(void* context,void (*notify)(void*) noexcept) noexcept -> void {
+        state->context=context; state->notify=notify;
+    }
+    auto opened(x::ServerToken token,x::Address const&) -> bool { state->token=token; return true; }
+    auto close_requested() noexcept -> std::optional<x::ServerToken> { ++state->scans; return state->token; }
+    auto retired(x::ServerToken) noexcept -> void { state->token.reset(); }
+};
+using Tracked=x::ServerIo<Stream,ActiveResolver,x::ServerDirect,Accounting>;
+auto close_steps(Tracked& server,Stream& stream,CloseState& state,bool& ok) -> capy::task<> {
+    if (!co_await server.read_one() || !state.token || !state.notify) co_return;
+    auto initial=co_await server.poll_one();
+    if (!initial || *initial || state.scans) co_return;
+#if defined(__linux__)
+    if (!co_await server.wait_activity(std::chrono::steady_clock::now()+5s)) co_return;
+#endif
+    state.notify(state.context);
+#if defined(__linux__)
+    if (!co_await server.wait_activity(std::chrono::steady_clock::now()+5s)) co_return;
+#endif
+    auto closed=co_await server.poll_one();
+    auto parsed=x::parse(stream.output);
+    ok=closed && *closed && state.scans==1 && !state.token && parsed.status==x::Status::ready &&
+       parsed.frame.kind==x::Kind::end && parsed.frame.session==42;
+}
+auto close_wake() -> bool {
+    auto policy=::rules::RouteProgram::compile_policy(std::span<::rules::ProgramRule const>{},0,3);
+    x::Address target; target.length=4; target.bytes[0]=127; target.bytes[3]=1; target.port=53;
+    auto wire=x::encode(x::Frame{42,x::Kind::open,false,false,target});
+    if (!policy || !wire) return false;
+    Stream stream; stream.input.assign(wire->begin(),wire->end());
+    io::io_context context(io::epoll); ActiveResolver resolver{{},context};
+    CloseState state; bool ok=false;
+    Tracked server(stream,resolver,*policy,2,65535,nullptr,{},nullptr,Accounting{{},&state});
+    capy::run_async(context.get_executor())(close_steps(server,stream,state,ok));
+    (void)context.run_for(2s);
+    return context.stopped() && ok;
+}
 int main() {
+    if (!close_wake()) return 5;
     for (bool cancel:{false,true}) if (!socket_backpressure(io::epoll,cancel)) return 3;
 #if BOOST_COROSIO_HAVE_LIBURING
     for (bool cancel:{false,true}) if (!socket_backpressure(io::uring,cancel)) return 4;

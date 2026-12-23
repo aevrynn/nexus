@@ -21,9 +21,11 @@ export namespace relay::vless_mux {
             TrafficRegistration traffic;
         };
         Session& owner_;
+        TrafficCloseWake wake_;
         containers::FlatIdMap<std::uint16_t, Flow> flows_;
     public:
         explicit FlowAccounting(Session& owner) : owner_(owner) {}
+        auto set_close_wake(void* ctx,void (*fn)(void*) noexcept) noexcept -> void { wake_={ctx,fn}; }
         auto opened(xudp::ServerToken token,xudp::Address const& target) -> bool {
             auto* parent=owner_.quota ? &owner_ : owner_.transport_owner;
             auto lease=parent && parent->quota ? parent->quota->try_acquire() : std::nullopt;
@@ -31,7 +33,7 @@ export namespace relay::vless_mux {
             auto principal=owner_.principal ? owner_.principal->acquire(PrincipalResource::stream) : std::nullopt;
             if (owner_.principal && !principal) return false;
             if (!lease && !principal) return true;
-            auto traffic=owner_.track_child_traffic(TrafficProtocol::xudp,ConnectPath::datagrams,target.port,true);
+            auto traffic=owner_.track_child_traffic(TrafficProtocol::xudp,ConnectPath::datagrams,target.port,true,wake_);
             flows_.erase(token.id);
             flows_.try_emplace(token.id,Flow{token,std::move(principal),std::move(lease),std::move(traffic)});
             return true;
@@ -90,17 +92,18 @@ export namespace relay::vless_mux {
     template<class Session,class Server>
     auto poll(Session& session,Server& mux) -> capy::task<capy::results<>> {
         using namespace std::chrono_literals;using Clock=std::chrono::steady_clock;
-        auto next_expiry=Clock::now()+1s;
         try {
             while (!session.closed) {
-                auto now=Clock::now();
-                if (now>=next_expiry) {
-                    auto expired=co_await mux.expire_one(now,300s);if (!expired) break;
-                    next_expiry=now+(*expired ? 5ms : 1s);
+                // Bound each pass so a wave of expired sessions cannot starve replies.
+                for (unsigned i=0;i<16 && mux.next_expiry(300s)<=Clock::now();++i) {
+                    auto expired=co_await mux.expire_one(Clock::now(),300s);
+                    if (!expired) {mux.cancel();co_return capy::results<>{};}
+                    if (!*expired) break;
                 }
                 auto result=co_await mux.poll_one();if (!result) break;
                 if (*result) continue;
-                auto until = std::min(next_expiry, Clock::now() + (mux.has_sessions() ? 250ms : 5s));
+                auto until=mux.next_expiry(300s);
+                if (until<=Clock::now()) continue;
                 if (!co_await mux.wait_activity(until)) break;
             }
         } catch (...) {mux.cancel();throw;}

@@ -217,7 +217,7 @@ namespace relay {
         auto begin_traffic(TrafficProtocol, std::uint16_t destination_port, std::optional<TransparentDatagram> = {}) -> void;
         auto end_traffic() noexcept -> void;
         auto register_child_traffic() -> void;
-        [[nodiscard]] auto track_child_traffic(TrafficProtocol, ConnectPath, std::uint16_t destination_port, bool can_close = false) -> TrafficRegistration;
+        [[nodiscard]] auto track_child_traffic(TrafficProtocol, ConnectPath, std::uint16_t destination_port, bool can_close = false, TrafficCloseWake = {}) -> TrafficRegistration;
         auto traffic_delivery() noexcept -> net::stream_relay::Delivery {
             if (!traffic.slot_ && !user_accounting) return {};
             return {this, [](void* owner, bool upstream, std::size_t size) noexcept {

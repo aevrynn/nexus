@@ -97,12 +97,14 @@ auto idle_expiration() -> bool {
     if (direct.expire_one(now-1s,10s) || direct.expire_one(now+9s,10s)) return false;
     std::array<std::uint8_t,1> data{1};
     if (direct.receive({1,x::Kind::data,true,false,{}, {},data},now+9s).action!=x::ServerAction::datagram) return false;
+    if (direct.oldest_activity()!=now+1s) return false;
     auto expired=direct.expire_one(now+11s,10s);
     if (!expired || *expired!=second.token || direct.contains(second.token) || !direct.contains(first.token)) return false;
     auto replacement=direct.receive({2,x::Kind::open,false,false,target},now+11s);
     if (replacement.action!=x::ServerAction::opened || replacement.token==second.token) return false;
     expired=direct.expire_one(now+19s,10s);
-    return expired && *expired==first.token && direct.contains(replacement.token) && !direct.contains(first.token);
+    if (!expired || *expired!=first.token || !direct.contains(replacement.token) || direct.contains(first.token)) return false;
+    return direct.expire_one(now+21s,10s)==replacement.token && !direct.oldest_activity();
 }
 int main() {
     if (!idle_expiration()) return 2;

@@ -95,7 +95,7 @@ namespace relay {
 
     TrafficRegistry::TrafficRegistry(std::size_t) {}
 
-    auto TrafficRegistry::add(ActiveConnection connection) -> Slot* {
+    auto TrafficRegistry::add(ActiveConnection connection, TrafficCloseWake wake) -> Slot* {
         std::lock_guard lock(mutex_);
         if (free_.empty()) {
             if (chunks_.size() >= std::numeric_limits<std::size_t>::max() / kSlotChunkSize) return nullptr;
@@ -120,6 +120,7 @@ namespace relay {
             free_.push_back(slot);
             return nullptr;
         }
+        slot->wake = wake;
         slot->active_index = active_.size() - 1;
         connection.id = next_traffic_id();
         slot->connection = std::move(connection);
@@ -184,6 +185,7 @@ namespace relay {
 
     auto TrafficRegistry::remove(Slot& slot) noexcept -> void {
         std::lock_guard lock(mutex_);
+        slot.wake = {};
         finished_ += slot.bytes();
         slot.connection.process_path = std::string{};
         slot.connection.inbound_name = std::string{};
@@ -302,7 +304,7 @@ namespace relay {
             std::lock_guard lock(mutex_);
             if (auto slot = std::ranges::find(active_, id, [](auto const* row) { return row->connection.id; }); slot != active_.end()) {
                 if (!(*slot)->connection.can_close) return TrafficCloseRequest::unavailable;
-                (*slot)->close_requested.store(true, std::memory_order_relaxed);
+                (*slot)->request_close();
                 if (close_wake_fn_) close_wake_fn_(close_wake_ctx_);
                 return TrafficCloseRequest::queued;
             }
@@ -324,7 +326,7 @@ namespace relay {
                 bool match = !group_tag.empty()
                     ? (slot->connection.group_tag == group_tag && (!outbound || (slot->connection.route && slot->connection.route->outbound == *outbound)))
                     : (outbound && slot->connection.route && slot->connection.route->outbound == *outbound);
-                if (match) { slot->close_requested.store(true, std::memory_order_relaxed); ++closed; }
+                if (match) { slot->request_close(); ++closed; }
             }
             if (closed > 0 && close_wake_fn_) close_wake_fn_(close_wake_ctx_);
             children = children_;
@@ -352,12 +354,12 @@ namespace relay {
     auto TrafficRegistration::begin(std::optional<net::UdpEndpoint> source, std::uint16_t port,
         TrafficProtocol protocol, Clock::time_point started, bool can_close, std::optional<std::uint32_t> source_uid,
         std::string_view process_path, std::optional<TransparentDatagram> transparent_datagram, std::uint64_t route_generation,
-        std::string_view inbound_name) -> void {
+        std::string_view inbound_name, TrafficCloseWake wake) -> void {
         if (registry_ && !slot_)
             slot_ = registry_->add({.source = source, .destination_port = port, .started = started, .protocol = protocol,
                 .can_close = can_close, .source_uid = source_uid, .process_path = std::string(process_path),
                 .inbound_name = std::string(inbound_name), .transparent_datagram = transparent_datagram,
-                .route_generation = route_generation});
+                .route_generation = route_generation}, wake);
     }
 
     auto TrafficRegistration::reset() noexcept -> void {
@@ -434,11 +436,11 @@ namespace relay {
         traffic.reset();
     }
 
-    auto Session::track_child_traffic(TrafficProtocol protocol, ConnectPath path, std::uint16_t port, bool can_close) -> TrafficRegistration {
+    auto Session::track_child_traffic(TrafficProtocol protocol, ConnectPath path, std::uint16_t port, bool can_close, TrafficCloseWake wake) -> TrafficRegistration {
         auto* registry = traffic.registry_;
         if (!registry && transport_owner) registry = transport_owner->traffic.registry_;
         TrafficRegistration child(registry);
-        if (registry) child.begin(source_endpoint(*this, true), port, protocol, Clock::now(), can_close);
+        if (registry) child.begin(source_endpoint(*this, true), port, protocol, Clock::now(), can_close, {}, {}, {}, 0, {}, wake);
         child.select_path(path);
         return child;
     }

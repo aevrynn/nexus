@@ -482,6 +482,14 @@ namespace {
 }
 
 int main() {
+    relay::TrafficRegistry registry;
+    int wakes=0;
+    auto* slot=registry.add({.can_close=true}, {&wakes, [](void* p) noexcept { ++*static_cast<int*>(p); }});
+    require(slot && registry.request_close(slot->connection.id)==relay::TrafficCloseRequest::queued && wakes==1, "child close wake");
+    registry.remove(*slot);
+    auto* reused=registry.add({.can_close=true});
+    require(reused==slot && registry.request_close(reused->connection.id)==relay::TrafficCloseRequest::queued && wakes==1, "retired wake detached");
+    registry.remove(*reused);
     test_172a();
     test_172b();
     test_172c();
