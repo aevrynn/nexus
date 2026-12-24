@@ -34,6 +34,8 @@ flowchart LR
 - **单 worker 与多 worker 配置（含进程级 `SharedWorkerPool`）**：主配置顶层 `workers` 默认 `1`，支持显式正整数（按宿主可用并行度校验上限）及 `"auto"`、`"max"`、`"max-N"`、`"auto-N"` 与 `max=M` 属性（Linux 下综合 `sched_getaffinity`、cgroup CPU 配额与 `hardware_concurrency()` 计算总并行度 `H`；在 Intel 混合架构或 ARM big.LITTLE 等异构 CPU 上，`"auto"` / `"auto-N"` 自动对齐可用性能核 P-Core 并行度以消除能效核尾延迟并默认激活全员 P-Core 亲和性，`"max"` / `"max-N"` 则按完整 `H` 调度全部逻辑核；均质 CPU 下两者等价）。TCP 主服务路径在 `workers 1` 下由调用线程直接驱动事件循环而不额外创建网络 worker 线程；当 `workers > 1` 且存在多个普通 TCP 入站监听时，通过进程级 `relay::SharedWorkerPool`（`src/relay/shared_worker_pool.cppm`、`src/relay/shared_worker_pool.cpp`）令 `K` 个监听器共享严格 `N` 个（而非 `K × N` 个）独立绑核的无锁单线程 `io_context(unsafe_io_options())` 工作线程，每轮维护周期以单定时 `io::delay(wait)` 配合紧循环 `io_context::run()` 驱动完整 `io_uring` 批量完成，每个监听器在槽位 `i` 上的子 `Server` 仅由线程 `i` 独占驱动（含热重载挂载/摘除与 `SO_REUSEPORT` / Windows 单 Acceptor 移交），完整保持 Share-Nothing Thread-Per-Core 模型。QUIC 宿主（`TuicHost`、`Hysteria2Host`）即使在 `workers 1` 下也会启动 1 个独立工作线程并调用 `platform::apply_worker_affinity()`。多 worker 时每个工作线程拥有独立的 `corosio::io_context`、会话表、缓冲池与动态出站上下文。
 - **跨线程消息与阻塞隔离**：跨线程仅传递拥有所有权的消息或不可变配置/规则快照，严禁传递借用视图、裸句柄引用或未受保护的可变状态；后台完成回调携带代次标记防止迟到结果访问已销毁对象。磁盘 I/O（状态快照、WAL、日志批量 `writev`）与系统文件快照轮询均由专用后台线程承接；本地 `local` DNS 由后台线程维护 `/etc/hosts` 与 `/etc/resolv.conf` 不可变快照，查询走可取消异步 UDP/TCP，热路径不调用阻塞式 `getaddrinfo`。
 
+`AsyncLoop` 的一次待处理通知可合并并发生产者的后续唤醒。消费者在执行回调前重置标记，在等待前再次检查。WireGuard、OpenVPN 和 OpenConnect 的原始 IP 发送队列只在空队列收到第一个包时通知执行器。消费者先清除事件，再持锁交换整批数据，解锁后按 FIFO 发送。两组向量复用索引空间，每个数据包仍独立持有载荷。每个待取队列最多 512 个包。
+
 ## 2. 跨平台多 Worker 接入分发模型
 
 - **Linux / macOS（`SO_REUSEPORT` 多监听模型）**：
