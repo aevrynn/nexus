@@ -480,7 +480,10 @@ namespace {
     }
 }
 
+#include "support/tailscale_reply_table.hpp"
+
 int main() {
+    test_tailscale_reply_table();
     test_tailscale_advertise_exit_and_magic_dns();
     test_tailscale_multi_worker_hub();
     test_wireguard_multi_peer_and_on_demand();

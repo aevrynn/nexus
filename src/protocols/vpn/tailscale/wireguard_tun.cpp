@@ -141,14 +141,8 @@ namespace tailscale::wireguard_tun {
             return true;
         }
         if (!local(flow.destination) && !in_advertised_route(flow.destination)) return false;
-        for (auto& entry : replies_) if (entry.expires > now && entry.flow == flow) { entry.expires = now + std::chrono::seconds(flow.protocol == 6 ? 300 : 30); return true; }
-        return state_->matches(flow.source, flow.destination, flow.protocol, flow.destination_port);
-    }
-
-    auto Device::remember(Flow const& flow, Clock::time_point now) noexcept -> void {
-        auto reply = flow.reverse(); auto existing = std::ranges::find(replies_, reply, &Reply::flow);
-        if (existing == replies_.end()) { existing = replies_.begin() + reply_cursor_; reply_cursor_ = (reply_cursor_ + 1) % replies_.size(); }
-        *existing = {reply, now + std::chrono::seconds(flow.protocol == 6 ? 300 : 30)};
+        return replies_.accepts(flow, now) ||
+            state_->matches(flow.source, flow.destination, flow.protocol, flow.destination_port);
     }
 
     auto Device::tun_send(Bytes wire) -> std::expected<void, wireguard::PortFailure> {
@@ -156,7 +150,7 @@ namespace tailscale::wireguard_tun {
         if (!flow || !permits(*flow, false, now)) return {};
         auto result = port_->enqueue_ip(wire, now);
         if (!result && result.error().code == wireguard::PortError::queue_full) return std::unexpected(result.error());
-        if (result) remember(*flow, now);
+        if (result) replies_.remember(*flow, now);
         return {};
     }
 
@@ -274,7 +268,7 @@ namespace tailscale::wireguard_tun {
         state_ = nullptr;
         ++relay_revision_;
         pending_tun_tx_.clear(); pending_tun_rx_.clear();
-        if (!paths_only) { replies_ = {}; reply_cursor_ = 0; }
+        if (!paths_only) replies_.clear();
         if (!paths_only && userspace_network_) ++userspace_revision_;
         relay_packets_.clear();
         for (auto current = peers_.begin(); current != peers_.end();) {
@@ -308,7 +302,7 @@ namespace tailscale::wireguard_tun {
     }
 
     auto Device::revoke_locked() noexcept -> void {
-        state_ = nullptr; paths_.clear(); ++relay_revision_; relay_dirty_ = false;
+        state_ = nullptr; replies_.clear(); paths_.clear(); ++relay_revision_; relay_dirty_ = false;
         uses_exit_node_ = false; applied_uses_exit_node_ = false; lan_bypass_routes_.clear(); expires_.reset();
         tun_ready_ = false; pending_tun_tx_.clear(); pending_tun_rx_.clear();
         desired_tun_cfg_.reset(); applied_tun_cfg_.reset(); desired_network_.reset(); applied_network_.reset();
@@ -435,7 +429,7 @@ namespace tailscale::wireguard_tun {
         return r;
     }
 
-    auto Device::send_ip(Bytes b) -> bool { std::lock_guard lock(mutex_); if (!userspace_network_) return false; auto f = tuple(b); auto n = Clock::now(); if (!f || !permits(*f, false, n) || !port_->enqueue_ip(b, n)) return false; remember(*f, n); return true; }
+    auto Device::send_ip(Bytes b) -> bool { std::lock_guard lock(mutex_); if (!userspace_network_) return false; auto f = tuple(b); auto n = Clock::now(); if (!f || !permits(*f, false, n) || !port_->enqueue_ip(b, n)) return false; replies_.remember(*f, n); return true; }
     auto Device::receive_ip() -> std::optional<std::vector<std::uint8_t>> { std::lock_guard lock(mutex_); if (!userspace_network_) return {}; auto p = tun_receive_packet(); if (!p || !*p) return {}; auto v = Bytes((*p)->bytes).first((*p)->size); return std::vector<std::uint8_t>(v.begin(), v.end()); }
     auto Device::deliver_relay(wireguard::Key const& peer, Bytes bytes) -> bool {
         std::lock_guard lock(mutex_);

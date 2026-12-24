@@ -1,6 +1,7 @@
 export module tailscale.wireguard_tun;
 import std;
 import containers.inplace_vector;
+import containers.swiss_group;
 import net.udp_socket;
 import tailscale.control;
 import tailscale.control_messages;
@@ -34,6 +35,71 @@ export namespace tailscale::wireguard_tun {
         std::shared_ptr<magic_dns::Resolver> magic_dns;
     };
 
+    namespace detail {
+        struct Flow {
+            packet_filter::Address source, destination;
+            std::uint8_t protocol = 0;
+            std::uint16_t source_port = 0, destination_port = 0;
+            auto operator==(Flow const&) const -> bool = default;
+            auto reverse() const noexcept -> Flow { return {destination, source, protocol, destination_port, source_port}; }
+        };
+
+        // Preserve FIFO replacement across all flows, including hash collisions.
+        class ReplyTable {
+            using Time = std::chrono::steady_clock::time_point;
+            static constexpr std::uint16_t capacity = 512;
+            struct Reply { Flow flow; Time expires; };
+            std::array<Reply, capacity> entries_{};
+            // Links are one-based so clearing the heads invalidates the whole table.
+            std::array<std::uint16_t, capacity> heads_{}, next_{};
+            std::uint16_t cursor_ = 0;
+            bool full_ = false;
+
+            static auto bucket(Flow const& flow) noexcept -> std::size_t {
+                auto addresses = containers::mul_mix64(
+                    containers::fast_hash_bytes(std::span<const std::uint8_t>(flow.source.bytes)),
+                    containers::fast_hash_bytes(std::span<const std::uint8_t>(flow.destination.bytes)));
+                auto ports = (std::uint64_t{flow.protocol} << 32) |
+                    (std::uint64_t{flow.source_port} << 16) | flow.destination_port;
+                return containers::mul_mix64(addresses, containers::fast_hash_u64(ports)) % capacity;
+            }
+            auto lookup(Flow const& flow, std::size_t hash) noexcept -> Reply* {
+                for (auto link = heads_[hash]; link; link = next_[link - 1])
+                    if (entries_[link - 1].flow == flow) return &entries_[link - 1];
+                return nullptr;
+            }
+            static auto expiry(Flow const& flow, Time now) noexcept -> Time {
+                return now + std::chrono::seconds(flow.protocol == 6 ? 300 : 30);
+            }
+        public:
+            auto clear() noexcept -> void { heads_.fill(0); cursor_ = 0; full_ = false; }
+            auto accepts(Flow const& flow, Time now) noexcept -> bool {
+                auto* entry = lookup(flow, bucket(flow));
+                if (!entry || entry->expires <= now) return false;
+                entry->expires = expiry(flow, now);
+                return true;
+            }
+            auto remember(Flow const& outgoing, Time now) noexcept -> void {
+                auto flow = outgoing.reverse();
+                auto hash = bucket(flow);
+                if (auto* entry = lookup(flow, hash)) {
+                    entry->expires = expiry(flow, now);
+                    return;
+                }
+                auto slot = cursor_;
+                if (full_) {
+                    auto* link = &heads_[bucket(entries_[slot].flow)];
+                    while (*link != slot + 1) link = &next_[*link - 1];
+                    *link = next_[slot];
+                }
+                entries_[slot] = {flow, expiry(flow, now)};
+                next_[slot] = heads_[hash];
+                heads_[hash] = slot + 1;
+                if (++cursor_ == capacity) { full_ = true; cursor_ = 0; }
+            }
+        };
+    }
+
     // Thread-safe WireGuard+TUN device wrapper for Tailscale control snapshots.
     // A failed update withdraws the device, peer permissions, and MagicDNS records.
     class Device {
@@ -61,15 +127,7 @@ export namespace tailscale::wireguard_tun {
         };
         using Port = wireguard::UdpPort<64, 32, 2048, 64, wireguard::PortNoHooks, Outer>;
         struct ActivePeer { wireguard::routing::PeerHandle handle; wireguard_routes::Peer config; };
-        struct Flow {
-            packet_filter::Address source, destination;
-            std::uint8_t protocol = 0;
-            std::uint16_t source_port = 0, destination_port = 0;
-            auto operator==(Flow const&) const -> bool = default;
-            auto reverse() const noexcept -> Flow { return {destination, source, protocol, destination_port, source_port}; }
-        };
-        struct Reply { Flow flow; Clock::time_point expires; };
-
+        using Flow = detail::Flow;
         mutable std::mutex mutex_;
         Options options_;
         std::string interface_owned_;
@@ -90,8 +148,7 @@ export namespace tailscale::wireguard_tun {
         containers::inplace_vector<ActivePeer, 64> peers_;
         map_session::State const* state_ = nullptr;
         std::optional<std::chrono::sys_seconds> expires_;
-        mutable std::array<Reply, 512> replies_{};
-        std::size_t reply_cursor_ = 0;
+        mutable detail::ReplyTable replies_;
         bool failed_ = false, closed_ = false, relay_ready_ = false, relay_dirty_ = false, uses_exit_node_ = false, applied_uses_exit_node_ = false;
         std::deque<RelayPacket> relay_packets_;
         void (*relay_wake_fn_)(void*) noexcept = nullptr;
@@ -109,7 +166,6 @@ export namespace tailscale::wireguard_tun {
         auto in_advertised_route(packet_filter::Address const& address) const noexcept -> bool;
         auto has_more_specific_peer_route(packet_filter::Address const& address, std::uint8_t min_bits) const noexcept -> bool;
         auto permits(Flow const& flow, bool inbound, Clock::time_point now) const noexcept -> bool;
-        auto remember(Flow const& flow, Clock::time_point now) noexcept -> void;
         auto tun_send(Bytes wire) -> std::expected<void, wireguard::PortFailure>;
         auto tun_receive_packet() noexcept -> std::expected<std::optional<Port::Packet>, wireguard::PortFailure>;
         auto tun_valid_output(Port::Packet const& packet) const noexcept -> bool;
