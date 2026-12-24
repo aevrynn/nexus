@@ -223,7 +223,7 @@ public enum AppleStoragePaths {
            let groupURL = fileManager.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier) {
             return groupURL.appendingPathComponent("data", isDirectory: true)
         }
-        let home = homeDirectory ?? fileManager.homeDirectoryForCurrentUser
+        let home = homeDirectory ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
         return home.appendingPathComponent("Library/Application Support/\(macOSDesktopFolderName)", isDirectory: true)
     }
 
@@ -311,7 +311,7 @@ public enum AppleStoragePaths {
                 ? groupSock
                 : macOSControlSocketPath
         } else {
-            let home = homeDirectory ?? fileManager.homeDirectoryForCurrentUser
+            let home = homeDirectory ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
             defaultConfig = home.appendingPathComponent("Library/Application Support/\(macOSDesktopFolderName)", isDirectory: true)
             defaultData = defaultConfig
             defaultCache = home.appendingPathComponent("Library/Caches/\(macOSDesktopFolderName)", isDirectory: true)
