@@ -49,11 +49,12 @@ internal fun visibleMembers(
     val query = search.trim()
     val visible = if (query.isEmpty() && !hideTimeout) members else members.filter { member ->
         (!hideTimeout || !isLatencyFailed(member.latencyMs, member.state)) &&
-            (query.isEmpty() || member.label.contains(query, true) || member.name.contains(query, true))
+            (query.isEmpty() || member.label.contains(query, true) || member.name.contains(query, true) ||
+                member.protocol.contains(query, true) || member.state.contains(query, true))
     }
     if (sortMode != GROUPS_SORT_LATENCY) return visible
     return visible.sortedWith(compareBy<OutboundMemberSnapshot> {
-        if (it.latencyMs > 0L) it.latencyMs else Long.MAX_VALUE
+        if (!it.breakerOpen && it.latencyMs > 0L) it.latencyMs else Long.MAX_VALUE
     }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.label })
 }
 

@@ -78,6 +78,7 @@ export component AppWindow inherits Window {
     in-out property <int> active-group-total: 0;
     in-out property <string> member-filter: "";
     in-out property <string> member-sort: "default";
+    in-out property <bool> pinned-only: false;
     in-out property <bool> hide-timeout: false;
     in-out property <bool> groups-probing: false;
     in-out property <string> diagnostic-message: "";
@@ -129,6 +130,7 @@ export component AppWindow inherits Window {
     callback tray-prefs-changed(); callback ui-prefs-changed();
     callback filter-members(string); callback sort-members(string);
     callback hide-timeout-changed(bool);
+    callback pinned-only-changed(bool);
     callback toggle-pin-member(string, string); callback select-member(string, string);
     callback reset-group-auto(string); callback probe-group(string); callback refresh-groups();
     callback refresh-connections(); callback filter-connections(string); callback route-filter-changed(int);
@@ -378,6 +380,8 @@ export component AppWindow inherits Window {
                                 probing: root.groups-probing;
                                 member-filter <=> root.member-filter; member-sort <=> root.member-sort;
                                 hide-timeout <=> root.hide-timeout;
+                                pinned-only <=> root.pinned-only;
+                                pinned-only-changed(v) => { root.pinned-only-changed(v); }
                                 filter-members(q) => { root.filter-members(q); }
                                 sort-members(m) => { root.sort-members(m); }
                                 hide-timeout-changed(h) => { root.hide-timeout-changed(h); }

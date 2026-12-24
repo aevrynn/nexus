@@ -121,6 +121,7 @@ public struct ProxiesGroupsView: View {
             let title = $0.displayTitle
             return title.lowercased().contains(q) || $0.name.lowercased().contains(q)
                 || $0.state.lowercased().contains(q)
+                || ($0.protocolName?.lowercased().contains(q) ?? false)
                 || NexusDisplayCopy.outboundTargetDisplayTitle(title, fallbackTag: $0.name).lowercased().contains(q)
         }
         if sortByLatency {
@@ -243,14 +244,14 @@ public struct ProxiesGroupsView: View {
                 if members.isEmpty {
                     if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         ContentUnavailableView {
-                            Label("未找到“\(searchText)”", systemImage: "magnifyingglass")
+                            Label("没有匹配的出站", systemImage: "magnifyingglass")
                         } actions: {
                             Button("清除筛选") { searchText = "" }
                                 .buttonStyle(.bordered)
                         }
                     } else {
                         ContentUnavailableView {
-                            Label("暂无成员", systemImage: "tray")
+                            Label("暂无出站", systemImage: "tray")
                         } actions: {
                             Button("刷新", action: onRefresh)
                                 .buttonStyle(.bordered)
@@ -316,7 +317,7 @@ public struct ProxiesGroupsView: View {
 
     private var searchField: some View {
         NexusBentoSearchField(
-            "搜索出站…",
+            "名称或协议",
             text: $searchText,
             accessibilityLabel: "搜索出站",
             focus: $isSearchFocused

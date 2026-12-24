@@ -28,11 +28,13 @@ export component ProxiesPanel inherits HorizontalLayout {
     private property <bool> testing: root.probing || ControlInspectState.probing-member-name != "";
     in-out property <string> member-filter: "";
     in-out property <string> member-sort: "default";
+    in-out property <bool> pinned-only: false;
     in-out property <bool> hide-timeout: false;
 
     callback filter-members(string);
     callback sort-members(string);
     callback hide-timeout-changed(bool);
+    callback pinned-only-changed(bool);
     callback toggle-pin-member(string, string);
     callback select-member(string, string);
     callback reset-group-auto(string);
@@ -55,16 +57,18 @@ export component ProxiesPanel inherits HorizontalLayout {
         : root.selected-group-mode == "fallback" ? I18n.t("故障转移", "Fallback")
         : root.selected-group-mode == "load-balance" ? I18n.t("负载均衡", "Balance")
         : root.selected-group-mode;
-    property <length> grid-w: max(240px, right-pane.width - 36px);
+    property <bool> filtered: root.is-group-view ? (root.member-filter != "" || root.hide-timeout || root.pinned-only)
+        : WorkspaceState.outbound-search != "";
+    property <length> grid-w: max(220px, right-pane.width - 32px);
     property <int> card-cols: root.grid-w >= 760px ? 3 : root.grid-w >= 460px ? 2 : 1;
     property <length> card-w: 1px * Math.floor(((root.grid-w - (root.card-cols - 1) * 12px) / root.card-cols) / 1px);
 
-    spacing: 14px;
+    spacing: 12px;
 
     // Left Bento Rail: Nexus native Groups + Outbound Scopes (All / Manual / Per-Subscription)
     Rectangle {
         horizontal-stretch: 0;
-        width: root.compact ? 176px : 206px;
+        width: root.compact ? 168px : 204px;
         border-radius: Theme.radius-bento;
         border-width: 1px;
         border-color: Theme.card-border;
@@ -72,7 +76,7 @@ export component ProxiesPanel inherits HorizontalLayout {
         clip: true;
 
         VerticalLayout {
-            padding: 14px;
+            padding: 12px;
             spacing: 8px;
 
             if WorkspaceState.ws-groups.length > 1 : HorizontalLayout {
@@ -211,7 +215,7 @@ export component ProxiesPanel inherits HorizontalLayout {
         // Group Header + Controls
         if root.is-group-view : VerticalLayout {
             vertical-stretch: 0;
-            spacing: 10px;
+            spacing: 12px;
 
             HorizontalLayout {
                 spacing: 8px;
@@ -260,13 +264,16 @@ export component ProxiesPanel inherits HorizontalLayout {
                     label: I18n.t("策略组", "Group");
                     clicked => { WorkspaceState.request-new-group(); root.open-add-group(); }
                 }
-                NexusButton {
+                if root.testing || (root.manual ? root.members.length > 0 : root.active-group-total > 0) : NexusButton {
                     btn-height: 34px; has-icon: true; primary: true;
-                    enabled: root.core-running && (root.testing || root.active-group-total > 0);
+                    enabled: root.core-running;
                     icon: root.testing ? @image-url("../icons/loader.svg") : @image-url("../icons/bolt.svg");
-                    label: root.testing ? I18n.t("取消测速", "Cancel test")
-                        : root.manual ? I18n.t("测当前出站", "Test active") : I18n.t("整组测速", "Test group");
-                    clicked => { root.probe-group(root.selected-group); }
+                    label: root.testing ? I18n.t("取消", "Cancel") + ControlInspectState.probe-progress
+                        : root.manual ? I18n.t("测速 ", "Test ") + min(24, root.members.length) : I18n.t("整组测速", "Test group");
+                    clicked => {
+                        if root.manual && !root.testing { ControlInspectState.probe-visible(); }
+                        else { root.probe-group(root.selected-group); }
+                    }
                 }
                 IconActionButton {
                     size: 34px; icon: @image-url("../icons/edit.svg"); label: I18n.t("编辑组", "Edit Group");
@@ -287,8 +294,13 @@ export component ProxiesPanel inherits HorizontalLayout {
                     input-height: 34px;
                     search-icon: true;
                     text <=> root.member-filter;
-                    placeholder-text: I18n.t("搜索出站…", "Search outbounds…");
+                    placeholder-text: I18n.t("名称或协议", "Name or protocol");
                     edited(q) => { root.filter-members(q); }
+                }
+                IconActionButton {
+                    size: 34px; icon: @image-url("../icons/pin.svg"); active: root.pinned-only;
+                    label: root.pinned-only ? I18n.t("显示全部", "Show all") : I18n.t("只看置顶", "Pinned only");
+                    clicked => { root.pinned-only = !root.pinned-only; root.pinned-only-changed(root.pinned-only); }
                 }
                 NexusButton {
                     btn-height: 34px; subtle: true;
@@ -347,19 +359,27 @@ export component ProxiesPanel inherits HorizontalLayout {
             background: Theme.card-surface;
             clip: true;
 
-            if root.is-group-view && root.members.length == 0 : VerticalLayout {
-                alignment: center; spacing: 10px;
-                Text { text: I18n.t("暂无出站", "No outbounds"); font-size: 14px; font-weight: 700; color: Theme.text-secondary; horizontal-alignment: center; }
+            if (root.is-group-view ? root.members.length : WorkspaceState.filtered-outbounds.length) == 0 : VerticalLayout {
+                alignment: center; spacing: 12px;
+                Text {
+                    text: root.filtered ? I18n.t("没有匹配的出站", "No matching outbounds") : I18n.t("暂无出站", "No outbounds");
+                    font-size: 14px; font-weight: 600; color: Theme.text-secondary; horizontal-alignment: center;
+                }
                 HorizontalLayout {
                     alignment: center; spacing: 8px;
-                    NexusButton { btn-height: 34px; label: I18n.t("导入", "Import"); clicked => { WorkspaceState.import-clipboard-uris(); } }
-                    NexusButton { btn-height: 34px; primary: true; label: I18n.t("新建", "New"); clicked => { WorkspaceState.request-new-outbound(); root.open-add-outbound(); } }
+                    if root.filtered : NexusButton {
+                        btn-height: 34px; primary: true; label: I18n.t("清除筛选", "Clear filters");
+                        clicked => {
+                            if root.is-group-view {
+                                root.member-filter = ""; root.filter-members("");
+                                root.hide-timeout = false; root.hide-timeout-changed(false);
+                                root.pinned-only = false; root.pinned-only-changed(false);
+                            } else { WorkspaceState.outbound-search = ""; WorkspaceState.set-outbound-search(""); }
+                        }
+                    }
+                    if !root.filtered : NexusButton { btn-height: 34px; label: I18n.t("导入", "Import"); clicked => { WorkspaceState.import-clipboard-uris(); } }
+                    if !root.filtered : NexusButton { btn-height: 34px; primary: true; label: I18n.t("新建", "New"); clicked => { WorkspaceState.request-new-outbound(); root.open-add-outbound(); } }
                 }
-            }
-
-            if !root.is-group-view && WorkspaceState.filtered-outbounds.length == 0 : VerticalLayout {
-                alignment: center; spacing: 10px;
-                Text { text: I18n.t("暂无出站", "No outbounds"); font-size: 14px; font-weight: 700; color: Theme.text-secondary; horizontal-alignment: center; }
             }
 
             if (root.is-group-view && root.members.length > 0) || (!root.is-group-view && WorkspaceState.filtered-outbounds.length > 0) : Rectangle {
@@ -369,14 +389,14 @@ export component ProxiesPanel inherits HorizontalLayout {
                     vertical-scrollbar-policy: ScrollBarPolicy.always-off;
                     horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
                     content-width: self.visible-width;
-                    content-height: max(self.visible-height, grid-col.preferred-height + 36px);
+                    content-height: max(self.visible-height, grid-col.preferred-height + 32px);
 
                     grid-col := VerticalLayout {
-                        x: 18px;
-                        y: 18px;
-                        width: max(220px, sv.visible-width - 36px);
+                        x: 16px;
+                        y: 16px;
+                        width: max(220px, sv.visible-width - 32px);
                         alignment: start;
-                        spacing: 14px;
+                        spacing: 12px;
 
                         if root.is-group-view && TelemetryWaveState.spectrum.has-data : GroupSpectrumHeader {
                             healthy-count: root.active-group-healthy;

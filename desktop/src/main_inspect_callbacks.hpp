@@ -41,6 +41,66 @@ namespace desktop_ui_helpers {
         std::atomic<bool> connections_live{false};
         std::atomic<std::uint64_t> dns_seq{0};
 
+        auto probe_members(std::vector<std::string> names) -> void {
+            auto const& cs = ui.global<nexus_ui::ControlInspectState>();
+            if (names.empty() || !supervisor.running() || ui.get_groups_probing() || !cs.get_probing_member_name().empty()) return;
+            probe_stop = std::stop_source{};
+            cs.set_probe_progress({});
+            cs.set_probing_member_name(slint::SharedString(names.front()));
+            auto const en = is_en_ui(ui);
+            bool posted = probe_worker.post([this, en, names = std::move(names), stop = probe_stop.get_token()] {
+                std::unordered_map<std::string, desktop::OutboundProbeResult> results;
+                results.reserve(names.size());
+                std::size_t passed = 0;
+                for (auto const& name : names) {
+                    if (stop.stop_requested()) return;
+                    if (names.size() > 1) {
+                        auto text = std::format(" {}/{}", results.size() + 1, names.size());
+                        on_ui_thread(weak_ui, [name, text, stop](auto& s) {
+                            if (stop.stop_requested()) return;
+                            auto const& state = s->template global<nexus_ui::ControlInspectState>();
+                            state.set_probe_progress(slint::SharedString(text));
+                            state.set_probing_member_name(slint::SharedString(name));
+                        });
+                    }
+                    auto rep = http_ctrl.probe_outbound(name);
+                    if (rep.status_code == 409) break;
+                    auto res = desktop::parse_outbound_probe_json(rep.body);
+                    res.ok = rep.ok && res.ok;
+                    passed += res.ok;
+                    results.emplace(name, std::move(res));
+                }
+                on_ui_thread(weak_ui, [this, en, stop, passed, total = names.size(), results = std::move(results)](auto& s) {
+                    if (stop.stop_requested()) return;
+                    auto const& state = s->template global<nexus_ui::ControlInspectState>();
+                    state.set_probing_member_name({});
+                    state.set_probe_progress({});
+                    if (!s->get_core_running() || results.empty()) return;
+                    auto updated = cached_groups;
+                    std::string label = results.begin()->first;
+                    for (auto& group : updated) for (auto& member : group.members) {
+                        auto it = results.find(member.name);
+                        if (it == results.end()) continue;
+                        auto const& res = it->second;
+                        if (total == 1) label = std::string(member.label());
+                        member.latency_ms = res.ok ? std::max<std::int64_t>(1, res.latency_ms) : 0;
+                        member.state = res.ok ? "healthy" : (res.state.empty() ? "timeout" : res.state);
+                        member.last_status = res.status_code;
+                    }
+                    push_group_snapshot_to_ui(*s, cached_groups, std::move(updated),
+                        std::string(s->get_selected_group()), member_models,
+                        std::string_view(s->get_member_filter()), std::string_view(s->get_member_sort()), &pinned_members);
+                    if (sync_tray) sync_tray();
+                    auto const& res = results.begin()->second;
+                    auto msg = total > 1 ? std::format("{}/{} {}", passed, total, tr(en, "可用", "reachable"))
+                        : res.ok ? std::format("{}: {} ms", label, std::max<std::int64_t>(1, res.latency_ms))
+                                 : std::format("{}: {}", label, res.error.empty() ? tr(en, "超时", "Timeout") : res.error);
+                    push_toast(*s, msg, passed == total ? "success" : "warn");
+                });
+            });
+            if (!posted) cs.set_probing_member_name({});
+        }
+
         ~LiveInspectController() { stop_log_stream(); }
 
         [[nodiscard]] auto ws_live() const noexcept -> bool {
@@ -159,6 +219,7 @@ namespace desktop_ui_helpers {
                 probe_stop.request_stop();
                 ui.set_groups_probing(false);
                 ui.global<nexus_ui::ControlInspectState>().set_probing_member_name({});
+                ui.global<nexus_ui::ControlInspectState>().set_probe_progress({});
             }
             if (!core_up) {
                 stop_log_stream();
@@ -363,44 +424,18 @@ namespace desktop_ui_helpers {
                 if (!posted) cs.set_cache_action_busy(false);
             });
 
-            g.on_probe_member([this](slint::SharedString, slint::SharedString mem_s) {
-                bool const en = is_en_ui(ui);
-                std::string mem(mem_s);
-                if (mem.empty() || !supervisor.running()) return;
-                auto const& cs = ui.global<nexus_ui::ControlInspectState>();
-                if (ui.get_groups_probing() || !cs.get_probing_member_name().empty()) return;
-                probe_stop = std::stop_source{};
-                cs.set_probing_member_name(slint::SharedString(mem));
-                bool posted = probe_worker.post([this, en, mem = std::move(mem), stop = probe_stop.get_token()] {
-                    if (stop.stop_requested()) return;
-                    auto rep = http_ctrl.probe_outbound(mem);
-                    auto res = desktop::parse_outbound_probe_json(rep.body);
-                    on_ui_thread(weak_ui, [this, en, mem, ok = rep.ok && res.ok, res, stop, status = rep.status_code](auto& s) {
-                        if (stop.stop_requested()) return;
-                        auto const& st = s->template global<nexus_ui::ControlInspectState>();
-                        if (std::string_view(st.get_probing_member_name()) == mem) st.set_probing_member_name(slint::SharedString(""));
-                        if (!s->get_core_running() || status == 409) return;
-                        auto updated = cached_groups;
-                        std::string label = mem;
-                        for (auto& g_item : updated) {
-                            for (auto& m_item : g_item.members) {
-                                if (m_item.name != mem) continue;
-                                label = std::string(m_item.label());
-                                m_item.latency_ms = ok ? std::max<std::int64_t>(1, res.latency_ms) : 0;
-                                m_item.state = ok ? "healthy" : (res.state.empty() ? "timeout" : res.state);
-                                m_item.last_status = res.status_code;
-                            }
-                        }
-                        push_group_snapshot_to_ui(*s, cached_groups, std::move(updated),
-                            std::string(s->get_selected_group()), member_models,
-                            std::string_view(s->get_member_filter()), std::string_view(s->get_member_sort()), &pinned_members);
-                        if (sync_tray) sync_tray();
-                        auto msg = ok ? std::format("{}: {} ms", label, std::max<std::int64_t>(1, res.latency_ms))
-                                      : std::format("{}: {}", label, res.error.empty() ? tr(en, "超时", "Timeout") : res.error);
-                        push_toast(*s, msg, ok ? "success" : "warn");
-                    });
-                });
-                if (!posted) cs.set_probing_member_name(slint::SharedString(""));
+            g.on_probe_visible([this] {
+                // Freeze the visible order before the first RTT can reorder the list.
+                std::vector<std::string> names;
+                auto const& rows = *member_models.sorted;
+                auto const n = std::min<std::size_t>(24, rows.row_count());
+                names.reserve(n);
+                for (std::size_t i = 0; i < n; ++i)
+                    if (auto row = rows.row_data(i); row && !row->name.empty()) names.emplace_back(row->name);
+                probe_members(std::move(names));
+            });
+            g.on_probe_member([this](slint::SharedString, slint::SharedString name) {
+                if (!name.empty()) probe_members({std::string(name)});
             });
 
             g.on_toggle_logs_stream([this](bool enabled) {

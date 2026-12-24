@@ -75,8 +75,10 @@ class InstrumentUiTest {
     @Test
     fun memberSearchKeepsProbeTargetsWithinVisibleResults() {
         val a = OutboundMemberSnapshot(name = "edge", displayName = "HK", state = "up", latencyMs = 40L, selected = true, overridden = false)
-        val b = a.copy(name = "west", displayName = "Seattle", latencyMs = 30L)
+        val b = a.copy(name = "west", displayName = "Seattle", latencyMs = 30L, protocol = "TUIC")
         val rows = listOf(a, b, b.copy(name = "slow", state = "timeout", latencyMs = 0L))
+        assertEquals(listOf(b), visibleMembers(rows, " tuic ", GROUPS_SORT_DEFAULT, true))
+        assertEquals(listOf(rows.last()), visibleMembers(rows, "timeout", GROUPS_SORT_DEFAULT, false))
         assertTrue(rows === visibleMembers(rows, " ", GROUPS_SORT_DEFAULT, false))
         assertEquals(listOf(b), visibleMembers(rows, " SEA ", GROUPS_SORT_DEFAULT, true))
         assertEquals(listOf(a), visibleMembers(rows, "EDGE", GROUPS_SORT_DEFAULT, true))

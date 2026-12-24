@@ -58,7 +58,7 @@ export class NexusOutboundsPage extends LitElement {
       }
       .pill-count { font-size: 11.5px; opacity: 0.78; }
       .exit-label { max-width: 100%; overflow-wrap: anywhere; }
-      .node-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
+      .node-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 16px; }
       @media (max-width: 1024px) { .node-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
       @media (max-width: 640px) { .node-grid { grid-template-columns: 1fr; } }
       @media (hover: hover) and (pointer: fine) {
@@ -414,7 +414,7 @@ export class NexusOutboundsPage extends LitElement {
                                     ?disabled=${this.busy || !!this.probe}
                                     @click=${() => void this.runProbe(groupLabel(group), canProbeGroup ? [] : members.slice(0, 24).map(m => m.name), group)}
                                   >
-                                    ${icons.bolt()} ${t('outbounds.probeGroup')} ${canProbeGroup ? '' : Math.min(24, members.length)}
+                                    ${icons.bolt()} ${canProbeGroup ? t('outbounds.probeGroup') : t('outbounds.probeVisible', { count: Math.min(24, members.length) })}
                                   </button>
                                 `
                               : ''}

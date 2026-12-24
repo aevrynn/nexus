@@ -20,9 +20,9 @@ export const nodeCardStyles = css`
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    gap: 10px;
-    min-height: 82px;
-    padding: 13px 14px;
+    gap: 12px;
+    min-height: 84px;
+    padding: 12px 16px;
     border-radius: 12px;
     background: var(--tone);
     border: 1px solid var(--hairline);
@@ -30,6 +30,10 @@ export const nodeCardStyles = css`
       border-color 140ms ease-out,
       background 140ms ease-out,
       transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+  .node-card:focus-within {
+    outline: 2px solid var(--primary-text);
+    outline-offset: 2px;
   }
   .node-card.switchable {
     cursor: pointer;
@@ -47,7 +51,7 @@ export const nodeCardStyles = css`
     border-radius: 8px;
     padding: 0;
     color: var(--text);
-    font-size: 13.5px;
+    font-size: 14px;
     font-weight: 600;
     text-align: left;
     justify-content: space-between;

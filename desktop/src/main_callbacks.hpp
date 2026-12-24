@@ -138,6 +138,7 @@ namespace desktop_ui_helpers {
 
         ctx.ui.on_filter_members([&ctx](slint::SharedString q) { ctx.member_models.set_filter(std::string_view(q)); });
         ctx.ui.on_sort_members([&ctx](slint::SharedString mode) { ctx.member_models.set_sort(std::string_view(mode)); });
+        ctx.ui.on_pinned_only_changed([&ctx](bool value) { ctx.member_models.set_pinned_only(value); });
         ctx.ui.on_hide_timeout_changed([&ctx](bool hide) { ctx.member_models.set_hide_timeout(hide); });
         ctx.ui.on_toggle_pin_member([&ctx, push_group_models](slint::SharedString group, slint::SharedString member) {
             std::string key = std::string(group) + "::" + std::string(member);
@@ -248,6 +249,7 @@ namespace desktop_ui_helpers {
             if (ctx.ui.get_groups_probing() || !inspect.get_probing_member_name().empty()) {
                 ctx.probe_stop.request_stop();
                 inspect.set_probing_member_name({});
+                inspect.set_probe_progress({});
                 ctx.ui.set_groups_probing(false);
                 return;
             }

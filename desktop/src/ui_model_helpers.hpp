@@ -38,6 +38,7 @@ namespace desktop_ui_helpers {
             std::make_shared<slint::VectorModel<nexus_ui::OutboundMemberItem>>();
         std::shared_ptr<std::string> filter_lc = std::make_shared<std::string>();
         std::shared_ptr<std::string> sort_mode = std::make_shared<std::string>("default");
+        std::shared_ptr<bool> pinned_only = std::make_shared<bool>(false);
         std::shared_ptr<bool> hide_timeout = std::make_shared<bool>(false);
         std::shared_ptr<slint::FilterModel<nexus_ui::OutboundMemberItem>> filtered;
         std::shared_ptr<slint::SortModel<nexus_ui::OutboundMemberItem>> sorted;
@@ -46,11 +47,13 @@ namespace desktop_ui_helpers {
             auto f_lc = filter_lc;
             auto h_to = hide_timeout;
             filtered = std::make_shared<slint::FilterModel<nexus_ui::OutboundMemberItem>>(
-                raw, [f_lc, h_to](nexus_ui::OutboundMemberItem const& m) {
-                    if (*h_to && is_timeout_member_item(m)) return false;
+                raw, [f_lc, h_to, pins = pinned_only](nexus_ui::OutboundMemberItem const& m) {
+                    if ((*pins && !m.pinned) || (*h_to && is_timeout_member_item(m))) return false;
                     if (f_lc->empty()) return true;
                     return contains_folded(std::string_view(m.name), *f_lc)
-                        || contains_folded(std::string_view(m.display_name), *f_lc);
+                        || contains_folded(std::string_view(m.display_name), *f_lc)
+                        || contains_folded(std::string_view(m.proto_badge), *f_lc)
+                        || contains_folded(std::string_view(m.state), *f_lc);
                 });
             auto s_mode = sort_mode;
             sorted = std::make_shared<slint::SortModel<nexus_ui::OutboundMemberItem>>(
@@ -78,7 +81,11 @@ namespace desktop_ui_helpers {
             if (filter_changed) filtered->reset();
             if (sort_changed) sorted->reset();
         }
-        auto set_filter(std::string_view filter) -> void { *filter_lc = lower_ascii(filter); filtered->reset(); }
+        auto set_filter(std::string_view filter) -> void {
+            auto next = lower_ascii(filter);
+            if (next != *filter_lc) { *filter_lc = std::move(next); filtered->reset(); }
+        }
+        auto set_pinned_only(bool value) -> void { if (std::exchange(*pinned_only, value) != value) filtered->reset(); }
         auto set_sort(std::string_view sort) -> void { *sort_mode = sort.empty() ? "default" : std::string(sort); sorted->reset(); }
         auto set_hide_timeout(bool hide) -> void { *hide_timeout = hide; filtered->reset(); }
     };

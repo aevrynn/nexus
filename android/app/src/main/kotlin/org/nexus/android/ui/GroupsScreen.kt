@@ -240,7 +240,7 @@ fun GroupsScreen(
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        placeholder = { Text(nxT("搜索节点", "Find node"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        placeholder = { Text(nxT("名称或协议", "Name or protocol"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         shape = RoundedCornerShape(10.dp),
                         leadingIcon = { Icon(painterResource(R.drawable.ic_search), null, Modifier.size(18.dp)) },
                         trailingIcon = {
@@ -332,7 +332,7 @@ fun GroupsScreen(
 
                 if (filteredMembers.isEmpty()) {
                     EmptyStateCard(
-                        title = if (activeGroup?.members.isNullOrEmpty()) nxT("暂无节点", "No nodes") else nxT("无匹配节点", "No matches"),
+                        title = if (activeGroup?.members.isNullOrEmpty()) nxT("暂无出站", "No outbounds") else nxT("没有匹配的出站", "No matching outbounds"),
                         iconRes = R.drawable.ic_nav_groups,
                         actionLabel = if (searchQuery.isNotEmpty() || hideTimeout) nxT("清除筛选", "Clear filters") else null,
                         onAction = if (searchQuery.isNotEmpty() || hideTimeout) {

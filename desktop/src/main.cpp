@@ -92,7 +92,7 @@ auto main(int argc, char** argv) -> int {
     desktop::OutboundLedger ledger;
     std::atomic<bool> ledger_pending{false};
     std::optional<std::pair<std::uint64_t, std::uint64_t>> last_sample;
-    int conn_poll_tick = 0, hidden_metrics_tick = 0;
+    int conn_poll_tick = 0;
     desktop::AsyncWorker worker;
     desktop::AsyncWorker probe_worker;
 
@@ -173,7 +173,10 @@ auto main(int argc, char** argv) -> int {
         cached_logs, logs_mu, last_log_seq, sync_tray, record_traffic_totals, on_groups_synced,
     };
 
+    slint::Timer telemetry_timer;
+    std::function<void()> schedule_telemetry;
     on_window_shown = [&] {
+        if (schedule_telemetry) schedule_telemetry();
         if (supervisor.running()) {
             desktop_ui_helpers::refresh_speed_wave(*ui, rate_tracker);
             poll_telemetry(std::string_view(ui->get_active_node()).empty());
@@ -183,6 +186,7 @@ auto main(int argc, char** argv) -> int {
         }
     };
     on_window_hidden = [&] {
+        if (schedule_telemetry) schedule_telemetry();
         inspect_ctrl.stop_log_stream();
         ui->set_rule_modal_open(false);
         ui->set_outbound_modal_open(false);
@@ -269,6 +273,7 @@ auto main(int argc, char** argv) -> int {
             quit_once.store(true, std::memory_order_release);
             inspect_ctrl.stop_log_stream();
             tray.stop();
+            inspect_ctrl.probe_stop.request_stop();
             probe_worker.stop();
             worker.stop();
         }
@@ -315,7 +320,7 @@ auto main(int argc, char** argv) -> int {
         });
     });
 
-    slint::Timer telemetry_timer(std::chrono::seconds(1), [&] {
+    auto refresh_telemetry = [&] {
         if (lifecycle_busy.load(std::memory_order_acquire)) return;
         bool const core_up = supervisor.running();
         if (!core_up && (core_started_at || ui->get_core_running())) {
@@ -330,6 +335,7 @@ auto main(int argc, char** argv) -> int {
             inspect_ctrl.probe_stop.request_stop();
             ui->set_groups_probing(false);
             ui->global<nexus_ui::ControlInspectState>().set_probing_member_name({});
+            ui->global<nexus_ui::ControlInspectState>().set_probe_progress({});
             ui->set_core_running(false);
             ui->set_system_proxy_enabled(false);
             worker.post([&sys_proxy] { (void)sys_proxy.restore(); });
@@ -345,7 +351,7 @@ auto main(int argc, char** argv) -> int {
             return;
         }
         if (!window_visible) {
-            if (core_up && ui->get_tray_show_speed() && (++hidden_metrics_tick % 5 == 0)) poll_telemetry(false);
+            if (core_up && ui->get_tray_show_speed()) poll_telemetry(false);
             return;
         }
         inspect_ctrl.sync_log_stream(core_up);
@@ -373,7 +379,10 @@ auto main(int argc, char** argv) -> int {
                 if (!posted) conns_in_flight.store(false, std::memory_order_release);
             }
         }
-    });
+    };
+    schedule_telemetry = [&] {
+        telemetry_timer.start(slint::TimerMode::Repeated, std::chrono::seconds(window_visible ? 1 : 5), refresh_telemetry);
+    };
 
     if (!loaded_prefs.start_minimized || !tray.native_backend_active()) {
         ui->window().show(); window_visible = true;
@@ -381,10 +390,12 @@ auto main(int argc, char** argv) -> int {
         window_visible = false;
         desktop::reclaim_process_memory(client_db.get());
     }
+    schedule_telemetry();
     sync_tray();
     slint::run_event_loop(slint::EventLoopMode::RunUntilQuit);
     quit_once.store(true, std::memory_order_release);
     persist_prefs();
+    inspect_ctrl.probe_stop.request_stop();
     inspect_ctrl.stop_log_stream();
     tray.stop();
     probe_worker.stop();

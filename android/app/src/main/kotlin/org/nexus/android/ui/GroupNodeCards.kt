@@ -283,7 +283,7 @@ internal fun GroupMemberCard(
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.ic_check),
-                            contentDescription = "当前节点",
+                            contentDescription = "当前出站",
                             tint = MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier.size(11.dp),
                         )
@@ -342,7 +342,7 @@ internal fun GroupMemberCard(
                                 .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                                 .clip(CircleShape)
                                 .semantics {
-                                    contentDescription = if (isProbing) "测速中" else "单节点测速"
+                                    contentDescription = if (isProbing) "测速中" else "单个出站测速"
                                     role = Role.Button
                                 }
                                 .clickable(enabled = !isProbing, onClick = onProbe),

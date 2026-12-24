@@ -79,6 +79,8 @@ export global ControlInspectState {
     callback run-dns-query();
     callback flush-fakeip();
     callback clear-dns-cache();
+    in property <string> probe-progress: "";
+    callback probe-visible();
     callback probe-member(string, string); // group, member
     callback toggle-logs-stream(bool);
     callback restart-core();
