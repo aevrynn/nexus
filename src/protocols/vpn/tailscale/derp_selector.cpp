@@ -1,36 +1,10 @@
 module tailscale.derp_selector;
 import std;
-import platform.ip_address;
 import tailscale.control_messages;
 
 namespace tailscale::derp_selector {
     namespace {
         namespace cm = control_messages;
-
-        auto valid_ip_literal(std::string_view text, std::uint8_t expected_size) noexcept -> bool {
-            if (text.empty() || text == "none") return false;
-            auto parsed = platform::parse_ip_address(text);
-            return parsed && parsed->size == expected_size;
-        }
-
-        auto is_valid_derp_tls_host(std::string_view host) noexcept -> bool {
-            if (host.empty() || host.size() > 253) return false;
-            if (platform::parse_ip_address(host).has_value()) return true;
-            bool only_numeric = true;
-            std::size_t start = 0;
-            for (std::size_t i = 0; i <= host.size(); ++i) {
-                if (i == host.size() || host[i] == '.') {
-                    auto label = host.substr(start, i - start);
-                    if (label.empty() || label.size() > 63 || label.front() == '-' || label.back() == '-') return false;
-                    start = i + 1;
-                    continue;
-                }
-                unsigned char c = static_cast<unsigned char>(host[i]);
-                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-')) return false;
-                if (!(c >= '0' && c <= '9')) only_numeric = false;
-            }
-            return !only_numeric;
-        }
 
         auto same_node_endpoint(DerpNodeSpec const& a, DerpNodeSpec const& b) noexcept -> bool {
             return a.host_name == b.host_name && a.derp_port == b.derp_port &&
@@ -40,13 +14,6 @@ namespace tailscale::derp_selector {
 
     auto DerpMapSelector::node_key(DerpNodeSpec const& node) noexcept -> KeyView {
         return {node.region_id, node.name.empty() ? node.host_name : node.name};
-    }
-
-    auto DerpMapSelector::node_usable(DerpNodeSpec const& node) const noexcept -> bool {
-        if (node.stun_only || !is_valid_derp_tls_host(node.host_name)) return false;
-        if (node.insecure_for_tests && !options_.allow_insecure_for_tests) return false;
-        if (node.cert_name.starts_with("sha256-raw:") && !node.pinned_cert_sha256().has_value()) return false;
-        return is_valid_derp_tls_host(node.effective_tls_server_name());
     }
 
     auto DerpMapSelector::Candidate::target() const -> DerpTarget {
@@ -83,7 +50,7 @@ namespace tailscale::derp_selector {
         auto const score = map_.score_for(region.region_id);
         auto earliest_retry = Clock::time_point::max();
         for (auto const& node : region.nodes) {
-            if (!node_usable(node)) continue;
+            if (!node.can_serve_derp(options_.allow_insecure_for_tests)) continue;
             auto it = health_.find(node_key(node));
             auto const* health = it == health_.end() ? nullptr : &it->second;
             bool healthy = !health || health->failed_until <= now;
@@ -128,18 +95,26 @@ namespace tailscale::derp_selector {
     }
 
     auto DerpMapSelector::reconcile_health_locked(DerpMap const& previous) -> void {
-        std::erase_if(health_, [&](auto const& entry) {
-            auto const& [rid, name] = entry.first;
-            auto prior = previous.regions.find(rid);
-            auto next = map_.regions.find(rid);
-            if (prior == previous.regions.end() || next == map_.regions.end()) return true;
-            auto const key = KeyView{rid, name};
-            return std::ranges::none_of(next->second.nodes, [&](DerpNodeSpec const& node) {
-                return node_key(node) == key && std::ranges::any_of(prior->second.nodes, [&](DerpNodeSpec const& old) {
-                    return node_key(old) == key && same_node_endpoint(old, node);
-                });
-            });
-        });
+        for (auto it = health_.begin(); it != health_.end();) {
+            auto const& [rid, name] = it->first;
+            auto find_node = [&](DerpMap const& map) -> DerpNodeSpec const* {
+                auto region = map.regions.find(rid);
+                if (region == map.regions.end()) return nullptr;
+                for (auto const& node : region->second.nodes)
+                    if (node_key(node) == KeyView{rid, name}) return &node;
+                return nullptr;
+            };
+            auto prior = find_node(previous);
+            auto next = find_node(map_);
+            if (!prior || !next || !same_node_endpoint(*prior, *next)) {
+                it = health_.erase(it);
+                continue;
+            }
+            // A changed STUN service invalidates latency but not a DERP connection failure.
+            if (prior->stun_port != next->stun_port || prior->stun_test_ip != next->stun_test_ip)
+                it->second.rtt.reset();
+            ++it;
+        }
         if (current_home_ != 0) {
             auto it = map_.regions.find(current_home_);
             if (it == map_.regions.end() || !it->second.can_serve_home(options_.allow_insecure_for_tests)) {
@@ -256,7 +231,13 @@ namespace tailscale::derp_selector {
                 if (added >= 2) break;
                 if (!node.stun_enabled() || !is_valid_derp_tls_host(node.host_name)) continue;
                 if (node.insecure_for_tests && !options_.allow_insecure_for_tests) continue;
-                visit(rid, node);
+                bool v4_off = !node.ipv4.empty() && !valid_ip_literal(node.ipv4, 4);
+                bool v6_off = !node.ipv6.empty() && !valid_ip_literal(node.ipv6, 16);
+                if (v4_off && v6_off) continue;
+                if (!node.stun_test_ip.empty() &&
+                    (v4_off || !valid_ip_literal(node.stun_test_ip, 4)) &&
+                    (v6_off || !valid_ip_literal(node.stun_test_ip, 16))) continue;
+                visit(rid, node, v4_off, v6_off);
                 ++added;
             }
         }
@@ -265,7 +246,7 @@ namespace tailscale::derp_selector {
     auto DerpMapSelector::probe_target_count() const -> std::size_t {
         std::lock_guard lock(mutex_);
         std::size_t count = 0;
-        visit_probes_locked([&](auto, auto const&) { ++count; });
+        visit_probes_locked([&](auto&&...) { ++count; });
         return count;
     }
 
@@ -273,15 +254,15 @@ namespace tailscale::derp_selector {
         std::lock_guard lock(mutex_);
         std::vector<StunProbeTarget> out;
         out.reserve(map_.regions.size());
-        visit_probes_locked([&](std::uint16_t rid, DerpNodeSpec const& node) {
+        visit_probes_locked([&](std::uint16_t rid, DerpNodeSpec const& node, bool v4_off, bool v6_off) {
             StunProbeTarget target{rid, node.name.empty() ? node.host_name : node.name, node.host_name, std::nullopt, std::nullopt,
-                                   static_cast<std::uint16_t>(node.stun_port), generation_};
+                                   static_cast<std::uint16_t>(node.stun_port), generation_, v4_off, v6_off};
             if (!node.stun_test_ip.empty()) {
                 if (valid_ip_literal(node.stun_test_ip, 4)) target.ipv4 = node.stun_test_ip;
                 else if (valid_ip_literal(node.stun_test_ip, 16)) target.ipv6 = node.stun_test_ip;
             } else {
-                if (valid_ip_literal(node.ipv4, 4)) target.ipv4 = node.ipv4;
-                if (valid_ip_literal(node.ipv6, 16)) target.ipv6 = node.ipv6;
+                if (!v4_off && !node.ipv4.empty()) target.ipv4 = node.ipv4;
+                if (!v6_off && !node.ipv6.empty()) target.ipv6 = node.ipv6;
             }
             out.push_back(std::move(target));
         });

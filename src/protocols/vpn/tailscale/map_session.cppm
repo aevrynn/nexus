@@ -20,7 +20,6 @@ export namespace tailscale::map_session {
     class State {
         sn::Snapshot snapshot_;
         pf::Filter filter_;
-        cm::DerpNodes derp_;
         std::optional<ds::DerpMap> derp_map_;
         std::optional<md::DnsConfig> dns_;
         std::vector<std::string> cert_domains_;
@@ -37,9 +36,9 @@ export namespace tailscale::map_session {
         }
         auto begin(cm::DecodeOrigin const& origin) noexcept -> bool {
             if(!snapshot_.begin(origin))return false;
-            filter_.clear();derp_.clear();derp_map_.reset();dns_.reset();cert_domains_.clear();revision_=0;return true;
+            filter_.clear();derp_map_.reset();dns_.reset();cert_domains_.clear();revision_=0;return true;
         }
-        auto revoke() noexcept -> void {snapshot_.stop();filter_.clear();derp_.clear();derp_map_.reset();dns_.reset();cert_domains_.clear();revision_=0;}
+        auto revoke() noexcept -> void {snapshot_.stop();filter_.clear();derp_map_.reset();dns_.reset();cert_domains_.clear();revision_=0;}
     public:
         State()=default;
         State(State const&)=delete;
@@ -48,9 +47,6 @@ export namespace tailscale::map_session {
         auto peers() const noexcept -> std::span<sn::Peer const> {return ready() ? snapshot_.peers() : std::span<sn::Peer const>{};}
         auto self() const noexcept -> sn::Peer const* {return ready() ? snapshot_.self() : nullptr;}
         auto revision() const noexcept -> std::uint64_t {return ready() ? revision_ : 0;}
-        auto derp_nodes() const noexcept -> std::span<cm::DerpNode const> {
-            return ready() ? std::span<cm::DerpNode const>(derp_) : std::span<cm::DerpNode const>{};
-        }
         auto derp_map() const noexcept -> ds::DerpMap const* {
             return ready() && derp_map_ ? &*derp_map_ : nullptr;
         }
@@ -122,9 +118,6 @@ export namespace tailscale::map_session {
                     auto applied=state_.snapshot_.apply(*view,++ordinal_,scratch_);scratch_.peers.clear();
                     if(!applied)return fail(Error::snapshot,total);
                     if(!state_.filter_.update(value(fields.legacy),value(fields.named)))return fail(Error::policy,total);
-                    auto relays=cm::derp_nodes(view->derp_map);
-                    if(!relays)return fail(Error::parse,total);
-                    if(*relays)state_.derp_=std::move(**relays);
                     if(view->derp_map.presence==cm::Presence::value) {
                         if (!state_.derp_map_) state_.derp_map_.emplace();
                         auto applied_map = ds::apply_derp_map_delta(*state_.derp_map_, view->derp_map);

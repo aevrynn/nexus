@@ -85,14 +85,6 @@ export namespace tailscale::control_messages {
         std::span<PeerCandidate const> peers,changed;
         std::span<std::int64_t const> removed;
     };
-    struct DerpNode {
-        std::uint16_t region, port;
-        std::string host, ipv4, ipv6;
-    };
-    using DerpNodes = std::vector<DerpNode>;
-    // A missing Regions field preserves the previous snapshot. An empty
-    // Regions object supplies an empty replacement snapshot.
-    auto derp_nodes(JsonField field) noexcept -> std::expected<std::optional<DerpNodes>, Failure>;
     // Borrowed untrusted JSON; valid only until the Map frame is reused.
     // This is not an authorization or an installable policy.
     struct FilterFields {JsonField legacy,named;};

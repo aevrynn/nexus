@@ -29,6 +29,7 @@ import tailscale.control_key_fetch;
 import tailscale.derp;
 import tailscale.derp_messages;
 import tls.byte_stream;
+import tls.connector;
 import tls.corosio_application;
 import tls.corosio_server_handshake;
 import tls.server_credential;
@@ -38,6 +39,9 @@ import cli.dns_message_runtime;
 import cli.dns_transports;
 import cli.outbounds;
 import cli.proxy_services;
+import cli.tailscale_bootstrap;
+import cli.tailscale_endpoint;
+import tailscale.derp_selector;
 import cli.tailscale_outbound;
 import cli.tailscale_registry;
 import cli.tailscale_relay_runner;
@@ -54,6 +58,44 @@ namespace {
             std::cerr << "FAIL [tailscale-zero-pin-loopback]: " << msg << '\n';
             std::exit(1);
         }
+    }
+
+    auto test_resolver(io::io_context& ctx, bool& done) -> capy::task<> {
+        namespace ts = cli::tailscale_endpoint;
+        tailscale::derp_selector::DerpTarget target;
+        target.host_name = "relay.test";
+        target.port = 8443;
+        target.ipv4 = "127.0.0.1";
+        target.ipv6 = "::1";
+        auto deadline = Clock::now() + std::chrono::seconds(5);
+        auto first = tls::detail::dial_deadline(deadline, 2);
+        require(first > Clock::now() && first < deadline && tls::detail::dial_deadline(deadline, 1) == deadline,
+                "first dial leaves time for fallback, last receives remaining budget");
+        unsigned lookups = 0;
+        auto lookup = std::make_shared<ts::BootstrapLookupFn>(
+            [&](io::io_context&, std::string_view, std::uint16_t port, Clock::time_point)
+                -> capy::task<std::expected<std::vector<io::endpoint>, int>> {
+                ++lookups;
+                co_return std::vector<io::endpoint>{io::endpoint(io::ipv4_address::loopback(), port),
+                                                    io::endpoint(io::ipv6_address::loopback(), port)};
+            });
+        auto resolver = ts::bootstrap_detail::make_derp_resolver(ctx, target, {}, lookup);
+        resolver.on_resolved = [](std::vector<io::endpoint>& eps) {
+            require(eps.size() == 2 && !eps[0].is_v6() && eps[1].is_v6(), "protect both DERP addresses");
+            eps.erase(eps.begin());
+            return true;
+        };
+        auto eps = co_await resolver(deadline);
+        require(eps && eps->size() == 1 && eps->front().is_v6() && !lookups, "static IPv6 fallback without DNS");
+        resolver.cancel();
+        require(!(co_await resolver(deadline)), "canceled resolver");
+        target.ipv4.reset();
+        target.ipv6.reset();
+        target.ipv4_disabled = true;
+        auto dns = ts::bootstrap_detail::make_derp_resolver(ctx, target, {}, lookup);
+        eps = co_await dns(deadline);
+        require(lookups == 1 && eps && eps->size() == 1 && eps->front().is_v6(), "disabled family excluded after DNS");
+        done = true;
     }
 
 #include "tailscale_zero_pin_mock_servers.hpp"
@@ -93,6 +135,13 @@ namespace {
 }
 
 auto main() -> int {
+    {
+        io::io_context ctx;
+        bool done = false;
+        capy::run_async(ctx.get_executor())(test_resolver(ctx, done));
+        ctx.run();
+        require(done, "resolver checks completed");
+    }
     auto env = make_temp_env();
     auto cert_bytes = read_bytes(env.cert_file);
     auto key_bytes = read_bytes(env.key_file);

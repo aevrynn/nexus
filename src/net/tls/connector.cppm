@@ -17,6 +17,14 @@ import corosio;
 export namespace tls::detail {
     enum class ConnectResult { connected,retryable,failed,timeout };
     using ConnectClock=std::chrono::steady_clock;
+
+    // Reserve time for later addresses. An established stream keeps the original TLS deadline.
+    inline auto dial_deadline(ConnectClock::time_point deadline, std::size_t remaining) noexcept
+        -> ConnectClock::time_point {
+        if (remaining <= 1 || deadline == ConnectClock::time_point::max()) return deadline;
+        auto now = ConnectClock::now();
+        return now >= deadline ? deadline : now + (deadline - now) / static_cast<ConnectClock::rep>(remaining);
+    }
     template<class Profile>
     auto physical_handshake(Profile const& profile,std::uint64_t now,std::uint64_t deadline,
         std::int64_t verification_time,corosio::endpoint const& endpoint,quic::EchConfig const* ech=nullptr) {
@@ -369,29 +377,32 @@ export namespace tls::detail {
                 }
                 co_return ConnectResult::failed;
             }
+            auto remaining = candidates.size();
             for (auto const& endpoint : candidates) {
+                --remaining;
                 if (!endpoint.port() || endpoint.address().is_unspecified()) continue;
                 for (int attempt=0; attempt<2; ++attempt) {
                     if (canceled_) co_return ConnectResult::failed;
+                    auto const until = dial_deadline(deadline, remaining + 1);
                     auto hs=make_handshake(deadline,&endpoint,active_ech);
                     if (!hs) co_return hs.error();
                     tcp_.emplace(context_);
                     bool prep_failed=false;
                     std::error_code error;
                     if (options_.binding.network) {
-                        auto cand=net::connect_tcp_candidates(*tcp_,std::array{endpoint},[](auto const&,auto const&){return true;},options_,prep_failed,deadline);
-                        auto [res,sel]=co_await corosio::timeout(std::move(cand),deadline);
+                        auto cand=net::connect_tcp_candidates(*tcp_,std::array{endpoint},[](auto const&,auto const&){return true;},options_,prep_failed,until);
+                        auto [res,sel]=co_await corosio::timeout(std::move(cand),until);
                         (void)sel; error=res;
                     } else {
-                        if (options_.configured() && net::prepare_tcp_socket(*tcp_,endpoint,options_,deadline)) { tcp_.reset(); co_return ConnectResult::failed; }
-                        auto [res]=co_await corosio::timeout(tcp_->connect(endpoint),deadline);
+                        if (options_.configured() && net::prepare_tcp_socket(*tcp_,endpoint,options_,until)) { tcp_.reset(); co_return ConnectResult::failed; }
+                        auto [res]=co_await corosio::timeout(tcp_->connect(endpoint),until);
                         error=res;
                     }
                     if (error || canceled_ || ConnectClock::now()>=deadline) {
                         auto timeout=!canceled_ && (capy::is_timeout(error) || ConnectClock::now()>=deadline);
                         tcp_.reset();
                         if (canceled_ || prep_failed) co_return ConnectResult::failed;
-                        if (timeout) co_return ConnectResult::timeout;
+                        if (timeout && (!remaining || ConnectClock::now()>=deadline)) co_return ConnectResult::timeout;
                         break;
                     }
                     platform::tune_tcp_low_latency(tcp_->native_handle());

@@ -7,6 +7,32 @@ import platform.ip_address;
 import tailscale.control_messages;
 
 namespace tailscale::derp_selector {
+    auto valid_ip_literal(std::string_view text, std::uint8_t expected_size) noexcept -> bool {
+        auto ip = platform::parse_ip_address(text);
+        return ip && ip->size == expected_size && std::ranges::any_of(ip->view(), [](auto b) { return b != 0; });
+    }
+
+    // Mirrors tls::ClientProfile::validate() (IP literal or RFC 1123/SNI DNS hostname)
+    // so broken DERPMap entries fail closed at parse time instead of spinning TLS setup.
+    auto is_valid_derp_tls_host(std::string_view host) noexcept -> bool {
+        if (host.empty() || host.size() > 253) return false;
+        if (platform::parse_ip_address(host).has_value()) return true;
+        bool only_numeric = true;
+        std::size_t start = 0;
+        for (std::size_t i = 0; i <= host.size(); ++i) {
+            if (i == host.size() || host[i] == '.') {
+                auto label = host.substr(start, i - start);
+                if (label.empty() || label.size() > 63 || label.front() == '-' || label.back() == '-') return false;
+                start = i + 1;
+                continue;
+            }
+            unsigned char c = static_cast<unsigned char>(host[i]);
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-')) return false;
+            if (!(c >= '0' && c <= '9')) only_numeric = false;
+        }
+        return !only_numeric;
+    }
+
     namespace detail {
         using Raw = glaze::raw_json_view;
         struct DerpMapJson { Raw HomeParams, Regions, omitDefaultRegions; };
@@ -100,27 +126,6 @@ namespace tailscale::derp_selector {
             return true;
         }
 
-        // Mirrors tls::ClientProfile::validate() (IP literal or RFC 1123/SNI DNS hostname)
-        // so broken DERPMap entries fail closed at parse time instead of spinning TLS setup.
-        auto is_valid_derp_tls_host(std::string_view host) noexcept -> bool {
-            if (host.empty() || host.size() > 253) return false;
-            if (platform::parse_ip_address(host).has_value()) return true;
-            bool only_numeric = true;
-            std::size_t start = 0;
-            for (std::size_t i = 0; i <= host.size(); ++i) {
-                if (i == host.size() || host[i] == '.') {
-                    auto label = host.substr(start, i - start);
-                    if (label.empty() || label.size() > 63 || label.front() == '-' || label.back() == '-') return false;
-                    start = i + 1;
-                    continue;
-                }
-                unsigned char c = static_cast<unsigned char>(host[i]);
-                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-')) return false;
-                if (!(c >= '0' && c <= '9')) only_numeric = false;
-            }
-            return !only_numeric;
-        }
-
         auto is_valid_cert_name(std::string_view cert) noexcept -> bool {
             if (cert.empty()) return true;
             constexpr std::string_view prefix = "sha256-raw:";
@@ -156,9 +161,15 @@ namespace tailscale::derp_selector {
             auto ipv4 = read_str_opt(nwire.IPv4, 64);
             auto ipv6 = read_str_opt(nwire.IPv6, 64);
             auto stun_ip = read_str_opt(nwire.STUNTestIP, 64);
-            if (!name || !host || !is_valid_derp_tls_host(*host) ||
-                !cert || !is_valid_cert_name(*cert) || !ipv4 || !ipv6 || !stun_ip)
+            if (!name || !host || !cert || !is_valid_cert_name(*cert) || !ipv4 || !ipv6 || !stun_ip)
                 return fail(cm::Error::schema);
+            // An omitted HostName is valid only with a concrete, family-correct address.
+            // A malformed nonempty name must never silently change TLS identity.
+            if (host->empty()) {
+                if (valid_ip_literal(*ipv4, 4)) *host = *ipv4;
+                else if (valid_ip_literal(*ipv6, 16)) *host = *ipv6;
+            }
+            if (!is_valid_derp_tls_host(*host)) return fail(cm::Error::schema);
 
             DerpNodeSpec spec;
             spec.name = name->empty() ? std::string(*host) : std::string(*name);
@@ -188,13 +199,15 @@ namespace tailscale::derp_selector {
         return (cert_name.empty() || cert_name.starts_with("sha256-raw:")) ? host_name : cert_name;
     }
 
+    auto DerpNodeSpec::can_serve_derp(bool allow_insecure_for_tests) const noexcept -> bool {
+        if (stun_only || (insecure_for_tests && !allow_insecure_for_tests)) return false;
+        if (!ipv4.empty() && !ipv6.empty() && !valid_ip_literal(ipv4, 4) && !valid_ip_literal(ipv6, 16))
+            return false;
+        return is_valid_derp_tls_host(host_name) && is_valid_cert_name(cert_name);
+    }
+
     auto DerpRegionSpec::can_serve_derp(bool allow_insecure_for_tests) const noexcept -> bool {
-        return std::ranges::any_of(nodes, [&](DerpNodeSpec const& n) {
-            if (n.stun_only || !is_valid_derp_tls_host(n.host_name)) return false;
-            if (n.insecure_for_tests && !allow_insecure_for_tests) return false;
-            if (!is_valid_cert_name(n.cert_name)) return false;
-            return is_valid_derp_tls_host(n.effective_tls_server_name());
-        });
+        return std::ranges::any_of(nodes, [&](auto const& n) { return n.can_serve_derp(allow_insecure_for_tests); });
     }
 
     auto DerpRegionSpec::can_serve_home(bool allow_insecure_for_tests) const noexcept -> bool {
@@ -274,6 +287,7 @@ namespace tailscale::derp_selector {
                     if (auto nf = presence_of(rwire.Nodes); nf.presence == cm::Presence::value) {
                         containers::inplace_vector<Raw, max_nodes_per_region> raw_nodes;
                         if (!read_strict(raw_nodes, nf.json)) return fail(cm::Error::schema);
+                        region.nodes.reserve(raw_nodes.size());
                         for (auto const& rn : raw_nodes) {
                             if (presence_of(rn).presence == cm::Presence::null_value) continue;
                             auto parsed = parse_node(*id, rn);

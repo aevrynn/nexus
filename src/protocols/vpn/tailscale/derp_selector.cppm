@@ -4,6 +4,11 @@ import containers.flat_hash_map;
 import tailscale.control_messages;
 import tailscale.snapshot;
 
+namespace tailscale::derp_selector {
+    auto valid_ip_literal(std::string_view text, std::uint8_t expected_size) noexcept -> bool;
+    auto is_valid_derp_tls_host(std::string_view host) noexcept -> bool;
+}
+
 export namespace tailscale::derp_selector {
     using Clock = std::chrono::steady_clock;
 
@@ -27,6 +32,7 @@ export namespace tailscale::derp_selector {
         bool can_port_80 = false;
         std::string stun_test_ip;
 
+        [[nodiscard]] auto can_serve_derp(bool allow_insecure_for_tests) const noexcept -> bool;
         [[nodiscard]] auto stun_enabled() const noexcept -> bool { return stun_port > 0 && stun_port <= 65535; }
         [[nodiscard]] auto pinned_cert_sha256() const noexcept -> std::optional<std::string_view>;
         [[nodiscard]] auto effective_tls_server_name() const noexcept -> std::string_view;
@@ -84,6 +90,7 @@ export namespace tailscale::derp_selector {
         std::uint16_t stun_port = static_cast<std::uint16_t>(default_stun_port);
 
         std::uint64_t generation = 0;
+        bool ipv4_disabled = false, ipv6_disabled = false;
         auto operator==(StunProbeTarget const&) const -> bool = default;
     };
 
@@ -142,7 +149,6 @@ export namespace tailscale::derp_selector {
             auto target() const -> DerpTarget;
         };
         [[nodiscard]] static auto node_key(DerpNodeSpec const& node) noexcept -> KeyView;
-        [[nodiscard]] auto node_usable(DerpNodeSpec const& node) const noexcept -> bool;
         [[nodiscard]] auto best_node_in_region(DerpRegionSpec const& region, Clock::time_point now) const
             -> std::optional<Candidate>;
         [[nodiscard]] auto best_home_locked(Clock::time_point now) const -> std::optional<Candidate>;

@@ -206,21 +206,30 @@ export namespace cli::tailscale_endpoint::bootstrap_detail {
         std::optional<BootstrapDnsServer> bootstrap_server;
         std::shared_ptr<BootstrapLookupFn> custom_lookup;
         functional::copyable_function<bool(std::vector<io::endpoint>&)> on_resolved;
+        std::optional<io::endpoint> alternate_ep{};
+        bool disable_ipv4 = false, disable_ipv6 = false;
         bool stopped = false;
 
         auto cancel() noexcept -> void { stopped = true; }
-        auto static_endpoint() const noexcept -> std::optional<io::endpoint> { return static_ep; }
 
         auto operator()(Clock::time_point deadline) -> capy::task<std::expected<std::vector<io::endpoint>, int>> {
             if (stopped || Clock::now() >= deadline) co_return std::unexpected(1);
             if (static_ep) {
-                std::vector<io::endpoint> v{*static_ep};
+                std::vector<io::endpoint> v;
+                v.reserve(alternate_ep ? 2 : 1);
+                v.push_back(*static_ep);
+                if (alternate_ep) v.push_back(*alternate_ep);
                 if (on_resolved && (!on_resolved(v) || v.empty())) co_return std::unexpected(1);
                 co_return v;
             }
-            if (!context) co_return std::unexpected(1);
+            if (!context || (disable_ipv4 && disable_ipv6)) co_return std::unexpected(1);
             auto res = co_await resolve_host_endpoints(
                 *context, host, port, bootstrap_server, custom_lookup, deadline, stopped);
+            if (stopped) co_return std::unexpected(1);
+            if (res && (disable_ipv4 || disable_ipv6)) {
+                std::erase_if(*res, [&](auto const& ep) { return ep.is_v6() ? disable_ipv6 : disable_ipv4; });
+                if (res->empty()) co_return std::unexpected(1);
+            }
             if (res && on_resolved && (!on_resolved(*res) || res->empty())) co_return std::unexpected(1);
             co_return res;
         }
@@ -254,14 +263,18 @@ export namespace cli::tailscale_endpoint::bootstrap_detail {
                 if (!eps) co_return Clock::now() >= deadline ? Result::timeout : Result::failed;
                 c.endpoints = std::move(*eps);
             }
-            if (c.next == c.endpoints.size()) co_return Result::retryable;
-            switch (co_await server.open_stream(*session, outbound, c.endpoints[c.next++], deadline)) {
-            case relay::PacketConnectResult::connected: co_return Result::connected;
-            case relay::PacketConnectResult::retryable: co_return Result::retryable;
-            case relay::PacketConnectResult::timeout: co_return Result::timeout;
-            case relay::PacketConnectResult::failed: co_return Result::failed;
+            while (c.next < c.endpoints.size() && !resolver.stopped && !session->closed) {
+                auto until = tls::detail::dial_deadline(deadline, c.endpoints.size() - c.next);
+                switch (co_await server.open_stream(*session, outbound, c.endpoints[c.next++], until)) {
+                case relay::PacketConnectResult::connected: co_return Result::connected;
+                case relay::PacketConnectResult::retryable: break;
+                case relay::PacketConnectResult::timeout:
+                    if (until == deadline || Clock::now() >= deadline) co_return Result::timeout;
+                    break;
+                case relay::PacketConnectResult::failed: co_return Result::failed;
+                }
             }
-            co_return Result::failed;
+            co_return resolver.stopped || session->closed ? Result::failed : Result::retryable;
         }
         auto retry() noexcept -> bool {
             if (!session) return false;
@@ -301,13 +314,15 @@ export namespace cli::tailscale_endpoint::bootstrap_detail {
         r.port = target.port;
         r.bootstrap_server = bootstrap_server;
         r.custom_lookup = custom_lookup;
+        r.disable_ipv4 = target.ipv4_disabled;
+        r.disable_ipv6 = target.ipv6_disabled;
         if (target.ipv4 && !target.ipv4_disabled) {
             if (auto ip = platform::parse_ip_address(*target.ipv4))
                 r.static_ep = ip_to_corosio_endpoint(*ip, target.port);
         }
-        if (!r.static_ep && target.ipv6 && !target.ipv6_disabled) {
+        if (target.ipv6 && !target.ipv6_disabled) {
             if (auto ip = platform::parse_ip_address(*target.ipv6))
-                r.static_ep = ip_to_corosio_endpoint(*ip, target.port);
+                (r.static_ep ? r.alternate_ep : r.static_ep) = ip_to_corosio_endpoint(*ip, target.port);
         }
         return r;
     }
@@ -335,7 +350,13 @@ export namespace cli::tailscale_endpoint::bootstrap_detail {
                 auto resolved = co_await resolve_host_endpoints(
                     context, t.host_name, t.stun_port, bootstrap_server, custom_lookup,
                     std::min(deadline, Clock::now() + std::chrono::milliseconds(300)), stopped);
-                if (resolved && !resolved->empty()) ep = resolved->front();
+                if (resolved) {
+                    for (auto const& candidate : *resolved) {
+                        if (candidate.is_v6() ? t.ipv6_disabled : t.ipv4_disabled) continue;
+                        ep = candidate;
+                        break;
+                    }
+                }
             }
             if (stopped || selector.generation() != generation) co_return;
             if (!ep) continue;

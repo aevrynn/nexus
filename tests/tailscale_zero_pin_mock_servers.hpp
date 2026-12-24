@@ -325,7 +325,7 @@
                 "MapSessionHandle":"sess-{}","Seq":1,
                 "Node":{{"ID":1,"Name":"{}","Key":"{}","Addresses":["{}","{}"],"HomeDERP":901,"MachineAuthorized":true,"CertDomains":["{}"]}},
                 "Peers":[{{"ID":2,"Name":"{}","Key":"nodekey:{}","Addresses":["{}","{}"],"HomeDERP":901,"MachineAuthorized":true}}],
-                "DERPMap":{{"Regions":{{"901":{{"RegionID":901,"RegionCode":"loc","RegionName":"Local","Nodes":[{{"Name":"901a","RegionID":901,"HostName":"localhost","IPv4":"127.0.0.1","DERPPort":{},"STUNPort":0}}]}}}}}},
+                "DERPMap":{{"Regions":{{"901":{{"RegionID":901,"RegionCode":"loc","RegionName":"Local","Nodes":[{{"Name":"901a","RegionID":901,"CertName":"localhost","IPv4":"127.0.0.1","DERPPort":{},"STUNPort":0}}]}}}}}},
                 "Domain":"{}",
                 "DNSConfig":{{"Proxied":true,"Domains":["{}","corp.internal"],"CertDomains":["{}"],"Resolvers":[{{"Addr":"127.0.0.1:{}"}}],"Routes":{{"corp.internal":[{{"Addr":"127.0.0.1:{}"}}]}}}},
                 "PacketFilter":[]

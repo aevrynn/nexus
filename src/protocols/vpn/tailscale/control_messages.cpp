@@ -19,9 +19,6 @@ namespace tailscale::control_messages {
             Raw MapSessionHandle,Seq,KeepAlive,Node,DERPMap,Peers,PeersChanged,PeersRemoved,DNSConfig,Domain,ControlTime;
             Raw PacketFilter,PacketFilters,TKAInfo,PeersChangedPatch,PeerSeenChange,OnlineChange;
         };
-        struct DerpMapJson {Raw HomeParams,Regions,omitDefaultRegions;};
-        struct DerpRegionJson {Raw RegionID,RegionCode,RegionName,Latitude,Longitude,Avoid,NoMeasureNoHome,Nodes;};
-        struct DerpNodeJson {Raw Name,RegionID,HostName,CertName,IPv4,IPv6,STUNPort,STUNOnly,DERPPort,InsecureForTests,STUNTestIP,CanPort80;};
     }
     namespace {
         using detail::Raw;
@@ -29,9 +26,6 @@ namespace tailscale::control_messages {
         using detail::RegisterJson;
         using detail::NodeJson;
         using detail::MapJson;
-        using detail::DerpMapJson;
-        using detail::DerpRegionJson;
-        using detail::DerpNodeJson;
         struct Options : glaze::opts {bool validate_trailing_whitespace=true,validate_skipped=true;};
         inline constexpr auto options=[] {Options value;value.null_terminated=false;value.error_on_unknown_keys=true;return value;}();
         auto failure(Error error,unsigned status=0) noexcept -> std::unexpected<Failure> {return std::unexpected(Failure{error,status});}
@@ -412,52 +406,5 @@ namespace tailscale::control_messages {
     }
     auto parse_map_projection(std::span<std::uint8_t const> input,DecodeOrigin const& origin,MapCandidate& output,FilterFields& filters) noexcept -> std::expected<void,Failure> {
         return output.parse(input,origin,&filters);
-    }
-    auto derp_nodes(JsonField input) noexcept -> std::expected<std::optional<DerpNodes>,Failure> {
-        if(input.presence!=Presence::value)return std::nullopt;
-        try {
-            DerpMapJson map;
-            if(!unique_object(input.json) || !read(map,input.json))return failure(Error::schema);
-            auto regions_field=field(map.Regions);
-            if(regions_field.presence!=Presence::value)return std::nullopt;
-            containers::inplace_vector<std::pair<std::string_view,Raw>,64> regions;
-            if(!unique_object(regions_field.json) || !read(regions,regions_field.json))return failure(Error::schema);
-            DerpNodes output;
-            for(auto const& [key,value]:regions) {
-                std::uint16_t id=0, region_id=0;
-                auto [end,ec]=std::from_chars(key.data(),key.data()+key.size(),id);
-                if(ec!=std::errc{} || end!=key.data()+key.size() || !id || key.front()=='0')return failure(Error::schema);
-                auto region_field=field(value);
-                if(region_field.presence==Presence::null_value)continue;
-                DerpRegionJson region;
-                if(!unique_object(region_field.json) || !read(region,region_field.json) ||
-                   !read(region_id,field(region.RegionID).json) || region_id!=id) return failure(Error::schema);
-                auto nodes_field=field(region.Nodes);
-                if(nodes_field.presence!=Presence::value)continue;
-                containers::inplace_vector<Raw,16> nodes;
-                if(!read(nodes,nodes_field.json))return failure(Error::schema);
-                for(auto const& raw:nodes) {
-                    auto node_field=field(raw);
-                    if(node_field.presence!=Presence::value)continue;
-                    DerpNodeJson node;
-                    std::uint16_t node_id=0,port=0;
-                    bool insecure=false,stun=false;
-                    if(!unique_object(node_field.json) || !read(node,node_field.json) ||
-                       !read(node_id,field(node.RegionID).json) || node_id!=id ||
-                       !boolean(node.InsecureForTests,insecure) || !boolean(node.STUNOnly,stun))
-                        return failure(Error::schema);
-                    if(insecure || stun)continue;
-                    if(field(node.DERPPort).presence==Presence::value && !read(port,field(node.DERPPort).json))
-                        return failure(Error::schema);
-                    auto host=string(node.HostName,253), cert=string(node.CertName,253);
-                    auto ipv4=string(node.IPv4,64), ipv6=string(node.IPv6,64);
-                    if(!host || host->empty() || !cert || !ipv4 || !ipv6)return failure(Error::schema);
-                    if(!cert->empty() && *cert!=*host)continue;
-                    if(output.size()==256)return failure(Error::limit);
-                    output.push_back({id,port ? port : std::uint16_t{443},std::string(*host),std::string(*ipv4),std::string(*ipv6)});
-                }
-            }
-            return std::optional(std::move(output));
-        } catch(...) {return failure(Error::limit);}
     }
 }

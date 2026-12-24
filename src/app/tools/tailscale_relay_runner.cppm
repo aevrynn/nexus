@@ -46,6 +46,7 @@ export namespace cli::tailscale_endpoint::runner_detail {
         if (!a) return true;
         return a->region_id == b->region_id && a->node_name == b->node_name && a->host_name == b->host_name &&
                a->port == b->port && a->ipv4 == b->ipv4 && a->ipv6 == b->ipv6 &&
+               a->ipv4_disabled == b->ipv4_disabled && a->ipv6_disabled == b->ipv6_disabled &&
                a->tls_server_name == b->tls_server_name && a->tls_cert_sha256 == b->tls_cert_sha256;
     }
 
@@ -109,8 +110,14 @@ export namespace cli::tailscale_endpoint::runner_detail {
         auto is_authorized_static(tailscale::map_session::State const& state, PreparedRelay const& entry) const -> bool {
             if (relay.config.relay) return true;
             auto const& policy = *entry.config;
-            return std::ranges::any_of(state.derp_nodes(), [&](auto const& node) {
-                if (node.region != policy.region || node.port != policy.port || node.host != policy.server_name) return false;
+            auto const* map = state.derp_map();
+            if (!map) return false;
+            auto region = map->regions.find(policy.region);
+            if (region == map->regions.end()) return false;
+            return std::ranges::any_of(region->second.nodes, [&](auto const& node) {
+                if (node.stun_only || node.insecure_for_tests || node.derp_port != policy.port ||
+                    node.host_name != policy.server_name ||
+                    (!node.cert_name.empty() && node.cert_name != node.host_name)) return false;
                 if (!policy.server) return true;
                 auto const& text = policy.server->family == 4 ? node.ipv4 : node.ipv6;
                 if (text.empty()) return true;
@@ -346,9 +353,7 @@ export namespace cli::tailscale_endpoint::runner_detail {
                                    detoured ? functional::copyable_function<bool(std::vector<io::endpoint>&)>{}
                                             : functional::copyable_function<bool(std::vector<io::endpoint>&)>{
                                                   [&st](std::vector<io::endpoint>& eps) -> bool { return protect_and_filter_endpoints(st, eps); }}};
-                std::vector<io::endpoint> static_eps;
-                if (rr.static_ep) static_eps.push_back(*rr.static_ep);
-                if (detoured || !rr.static_ep || protect_and_filter_endpoints(st, static_eps)) {
+                {
                     std::optional<Relay> conn;
                     if (detoured)
                         conn.emplace(opt.authority, st.node_identity, opt.pin, st.context, selected->tls, std::in_place, *st.detour_server, *st.config.detour_index, std::move(rr));
@@ -394,11 +399,8 @@ export namespace cli::tailscale_endpoint::runner_detail {
             bool const detoured = st.detour_server && st.config.detour_index && *st.config.detour_index >= 2;
             auto rr = bootstrap_detail::make_derp_resolver(st.context, *target, st.config.bootstrap_server, st.config.bootstrap_dns);
             if (!detoured) rr.on_resolved = [&st](std::vector<io::endpoint>& eps) -> bool { return protect_and_filter_endpoints(st, eps); };
-            std::vector<io::endpoint> static_eps;
-            if (rr.static_ep) static_eps.push_back(*rr.static_ep);
-            bool const protected_ok = detoured || !rr.static_ep || protect_and_filter_endpoints(st, static_eps);
             bool relay_started = false;
-            if (protected_ok) {
+            {
                 std::optional<Relay> conn;
                 if (detoured)
                     conn.emplace(target->authority, st.node_identity, std::nullopt, st.context, *derp_tls, std::in_place, *st.detour_server, *st.config.detour_index, std::move(rr));
