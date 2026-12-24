@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -35,21 +34,14 @@ import org.nexus.android.bridge.workspace.AndroidRunMode
 import org.nexus.android.ui.theme.NexusNumericStyles
 import org.nexus.android.ui.theme.NexusTheme
 
-/**
- * Right-hand (~38% on Expanded / stacked on Compact) Session Overview & Actionable TUN/Inbound Card:
- * - 3 aligned left-label / right-mono-value Key-Value scan rows
- * - Thin hairline divider
- * - 2 interactive detail adjustment entry buttons (`TUN 模式` & `Mixed / HTTP / SOCKS5`), never passive pills
- */
 @Composable
 internal fun OverviewSessionCard(
     activeSessions: Long,
     uploadTotalBytes: Long,
     downloadTotalBytes: Long,
-    rulesCount: Int,
+    running: Boolean,
     androidHost: AndroidHostSection,
     onOpenTraffic: () -> Unit,
-    onOpenRouting: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenTunSettings: () -> Unit = onOpenSettings,
     onOpenInboundSettings: () -> Unit = onOpenSettings,
@@ -58,7 +50,7 @@ internal fun OverviewSessionCard(
     val ext = NexusTheme.colors
     val scheme = MaterialTheme.colorScheme
     val tunActive = androidHost.runMode == AndroidRunMode.VPN
-    val tunSummary = if (tunActive) "MTU ${androidHost.tunMtu}" else nxT("未开启", "Off")
+    val tunSummary = if (tunActive) nxT("已开启", "On") else nxT("未开启", "Off")
 
     val protoCount = (if (androidHost.enableLocalProxy) 1 else 0) +
         (if (androidHost.enableHttp) 1 else 0) +
@@ -81,36 +73,21 @@ internal fun OverviewSessionCard(
             modifier = Modifier.fillMaxWidth().padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = nxT("会话概况", "Session"),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                color = scheme.onSurface,
-            )
-
-            Column(modifier = Modifier.fillMaxWidth()) {
+            if (running) {
                 SessionKvRow(
-                    label = nxT("活跃连接", "Active"),
+                    label = nxT("活跃连接", "Connections"),
                     value = "$activeSessions",
                     onClick = onOpenTraffic,
                 )
 
                 SessionKvRow(
-                    label = nxT("本会话总计", "Session total"),
+                    label = nxT("本次流量", "Traffic"),
                     value = "↑ ${formatTrafficBytes(uploadTotalBytes)}  ↓ ${formatTrafficBytes(downloadTotalBytes)}",
                     onClick = null,
                 )
 
-                SessionKvRow(
-                    label = nxT("规则规模", "Rules"),
-                    value = if (rulesCount > 0) nxT("$rulesCount 条", "$rulesCount") else "--",
-                    onClick = onOpenRouting,
-                )
+                HorizontalDivider(thickness = 0.75.dp, color = ext.hairline)
             }
-
-            Spacer(modifier = Modifier.height(2.dp))
-            HorizontalDivider(thickness = 0.75.dp, color = ext.hairline)
-            Spacer(modifier = Modifier.height(2.dp))
 
             ActionIngressButton(
                 title = nxT("TUN 模式", "TUN Mode"),
@@ -121,7 +98,7 @@ internal fun OverviewSessionCard(
             )
 
             ActionIngressButton(
-                title = "Mixed / HTTP / SOCKS5",
+                title = nxT("本地入站", "Local inbound"),
                 summary = inboundSummary,
                 active = protoCount > 0,
                 dotColor = scheme.primary,

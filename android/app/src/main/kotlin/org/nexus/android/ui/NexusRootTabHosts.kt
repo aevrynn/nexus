@@ -49,7 +49,6 @@ internal fun OverviewTabHost(
     onRestartCore: () -> Unit,
     onSelectExit: suspend (String, String) -> Boolean,
     onOpenProxies: () -> Unit,
-    onOpenRouting: () -> Unit,
     onOpenTraffic: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenTunSettings: () -> Unit = onOpenSettings,
@@ -118,7 +117,6 @@ internal fun OverviewTabHost(
             }
         },
         onOpenProxies = { if (group != null) picking = true else onOpenProxies() },
-        onOpenRouting = onOpenRouting,
         onOpenTraffic = onOpenTraffic,
         onOpenSettings = onOpenSettings,
         onOpenTunSettings = onOpenTunSettings,

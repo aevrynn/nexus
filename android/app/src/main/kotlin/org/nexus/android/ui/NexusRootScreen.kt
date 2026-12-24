@@ -309,7 +309,6 @@ internal fun NexusRootScreen(
                                         }
                                     },
                                     onOpenProxies = { selectedTab = NexusTab.PROXIES.ordinal },
-                                    onOpenRouting = { selectedTab = NexusTab.ROUTING.ordinal },
                                     onOpenTraffic = { selectedTab = NexusTab.TRAFFIC.ordinal },
                                     onOpenSettings = {
                                         settingsFocusTarget = null

@@ -385,7 +385,7 @@ internal fun FiveStateHeroCard(
                     }
                 }
 
-                if (routingSchemes.size > 1) {
+                if (outboundMode.equals("rule", true) && routingSchemes.size > 1) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -403,7 +403,7 @@ internal fun FiveStateHeroCard(
                     }
                 }
             }
-            if (!isExpanded && (listenSummary.isNotBlank() || isLive)) {
+            if (!isExpanded && (listenSummary.isNotBlank() || (isLive && uptimeMs > 0L))) {
                 androidx.compose.material3.TextButton(
                     onClick = { details = !details },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),

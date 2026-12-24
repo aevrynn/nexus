@@ -61,7 +61,6 @@ fun OverviewScreen(
     onSelectRoutingScheme: (String) -> Unit = {},
     onQuickPasteImport: (String) -> Unit,
     onOpenProxies: () -> Unit,
-    onOpenRouting: () -> Unit = onOpenProxies,
     onOpenTraffic: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenTunSettings: () -> Unit = onOpenSettings,
@@ -135,10 +134,9 @@ fun OverviewScreen(
             activeSessions = metrics.activeSessions,
             uploadTotalBytes = metrics.uploadBytes,
             downloadTotalBytes = metrics.downloadBytes,
-            rulesCount = activeScheme.rules.size,
+            running = running,
             androidHost = androidHost,
             onOpenTraffic = onOpenTraffic,
-            onOpenRouting = onOpenRouting,
             onOpenSettings = onOpenSettings,
             onOpenTunSettings = onOpenTunSettings,
             onOpenInboundSettings = onOpenInboundSettings,
@@ -192,14 +190,14 @@ fun OverviewScreen(
                 ) {
                     heroSection(Modifier.weight(1f))
                     Column(Modifier.weight(1.25f), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        trafficSection(Modifier.fillMaxWidth())
+                        if (running) trafficSection(Modifier.fillMaxWidth())
                         sessionSection(Modifier.fillMaxWidth())
                     }
                 }
             }
         } else {
             item(key = "section_hero") { heroSection(Modifier.fillMaxWidth()) }
-            item(key = "section_traffic", contentType = "section_traffic") {
+            if (running) item(key = "section_traffic", contentType = "section_traffic") {
                 trafficSection(Modifier.fillMaxWidth())
             }
             item(key = "section_session", contentType = "section_session") {
