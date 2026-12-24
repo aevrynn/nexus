@@ -62,8 +62,12 @@ Linux 裸 TCP 直连路径在握手与已读前缀写完后进入零拷贝 `rela
   - **入站单包直发与同步上行快路径**：TUIC 入站 `TuicHooks::udp_packet`（`src/relay/tuic_inbound_hooks.cppm`）在稳态关联上避免每包 `shared_ptr` 拷贝，POSIX 平台单包上行直接使用非阻塞 `::sendto`（避免单槽 `sendmmsg` 封装开销与冗余 128 字节 `sockaddr_storage` 零初始化）；Hysteria2 入站 `Hysteria2Business::UdpOwner::input`（`src/relay/hysteria2_business.cpp`）对无积压、非有序路由的直连 IP 目标提供同步上行快路径，绕过载荷堆拷贝、`pending` 队列与额外协程唤醒。
 - **内核批量 UDP 与高容量接收队列**（`src/net/socket/datagram_driver.cppm`、`src/base/platform/udp_batch_posix.cppm`、`src/base/platform/udp_batch_linux.cpp`）：
   - `DatagramDriver` 在 Linux 上自动尝试启用 `UDP_GRO`（`64 KiB` 合并接收缓冲 + `split_udp_gro` 顺序借用每段数据，保留零长度数据报和短尾段），不可用时使用 `recvmmsg`（单次最多 `kUdpBatchMax = 32` 包）；发包侧结合 `UDP_GSO`（`UDP_SEGMENT`，内核/网卡返回 `EIO`/`EINVAL`/`EOPNOTSUPP` 时由 `UdpGsoSender` 无损回退 `sendmmsg`）与默认 `8 MiB` `SO_RCVBUF`/`SO_SNDBUF` 缓冲调优。
+  - 每次更换套接字后重新探测 GRO。启用时，读取协程只借用线程缓冲区，回退到普通接收时才创建独立接收数组。切换发生在批次中途时，跳过旧批次余下的报文，旧套接字迟到的长度错误也不会降低新路径的 MTU。
+- **Tailscale 回包与中继选区**
+  - 每台设备用 2 KiB 索引查找 512 条回包记录。桶内按完整地址、协议和端口匹配，所有桶共享原有的先进先出淘汰顺序。TCP 和其他协议分别在 300 秒和 30 秒后过期，匹配成功会续期。
+  - DERP 选区只保留当前最优候选和驻留区域的候选，最后为选中目标构造连接参数。避让标记、探测有效期、冷却时间、区域权重和最短驻留时间仍参与选择。
 - **QUIC 连接内存**
-  - ngtcp2 和 nghttp3 共用连接预算。`used()` 统计活动分配，`reserved()` 包含可复用空间，二者都计入分配头。默认堆每个连接最多保留一个总计 16 KiB 的空闲块，由各条流共享。其他尺寸的分配需要这部分预算时先归还空闲块，活动分配清零时释放缓存。自定义堆仍直接释放。
+  - ngtcp2 和 nghttp3 共用连接预算。`used()` 统计活动分配，`reserved()` 包含可复用空间，二者都计入分配头。默认堆每个连接最多保留一个总计 16 KiB 的空闲块，由各条流共享。其他尺寸的分配需要这部分预算时先归还空闲块，活动分配清零时释放缓存。调整大小时优先复用恰好匹配的空闲块，其他尺寸可直接调用 `realloc`，预算仍按新旧块同时存在的峰值检查。自定义堆仍直接释放。
 - **QUIC 流头与发送缓冲**
   - 通用 UDP 流表用 LRU 管理默认空闲时间，用最小堆管理单独设置的超时。收发刷新只能推迟过期时间，堆节点只需向下调整。修改超时配置时仍需处理两个方向。
   - HTTP/2 PING 探测使用 512 字节读取缓冲。读取下一帧时最多搬移 16 字节未完成的帧头或 PING 内容，其余帧的载荷按长度跳过。单帧载荷上限仍为 16 KiB。
