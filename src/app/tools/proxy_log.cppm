@@ -84,6 +84,7 @@ export namespace cli::run_detail {
             std::cout << (listener.masque ? "MASQUE" : listener.hy2 ? "Hysteria2" : listener.tuic ? "TUIC" : listener.inbound == relay::Inbound::fixed_tcp ? "Fixed TCP" : listener.inbound == relay::Inbound::naive ? "NaiveProxy" : listener.inbound == relay::Inbound::http ? "HTTP" : listener.inbound == relay::Inbound::mixed ? "Mixed" : listener.inbound == relay::Inbound::vless ? "VLESS/TLS" : listener.inbound == relay::Inbound::shadowsocks ? "SS-2022" : listener.inbound == relay::Inbound::trojan ? "Trojan/TLS" : listener.inbound == relay::Inbound::anytls ? "AnyTLS" : listener.inbound == relay::Inbound::snell ? "Snell" : listener.inbound == relay::Inbound::shadowtls ? "ShadowTLS" : listener.inbound == relay::Inbound::redirect ? "Redirect TCP" : listener.inbound == relay::Inbound::tproxy ? "TPROXY TCP" : "SOCKS5")
                       << " listening on " << ((listener.hy2 || listener.masque || listener.tuic || listener.address) ? (listener.ipv6 ? "[" + listener.host + "]:" : listener.host + ":") : (listener.ipv6 ? "[::1]:" : "127.0.0.1:")) << listener.port << '\n';
         }
+        std::cout.flush();
     }
 
     inline auto log_detail(logging::Runtime const& logs, std::string_view detail) noexcept -> std::string_view {

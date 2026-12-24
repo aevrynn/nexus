@@ -227,27 +227,26 @@ run_pgo_pipeline() {
         stage1_profile="pgo-gen"
     fi
 
-    echo "==> [PGO 1/3] Building instrumented Stage 1 binary ($stage1_profile) via build.mcpp..."
-    bash "$script_path" "${common_args[@]}" --profile "$stage1_profile" \
-        --pgo-generate "$profraw_dir" --no-verify --out "$stage1_bin"
-
-    echo "==> [PGO 2/3] Running loopback training workload (SOCKS5, HTTP, SS-2022, Hy2)..."
+    local server="${NEXUS_PGO_SERVER:-}"
+    if [ -n "${NEXUS_PGO_STAGE1_DIR:-}" ]; then
+        # Both instrumented binaries come from the same workflow run and architecture.
+        stage1_bin="$NEXUS_PGO_STAGE1_DIR/nexus"
+        if [ "$CLIENT_ONLY" -eq 1 ]; then
+            server="$stage1_bin"
+            stage1_bin="$NEXUS_PGO_STAGE1_DIR/nexus-client"
+        fi
+    else
+        echo "==> [PGO 1/3] Building instrumented Stage 1 binary ($stage1_profile) via build.mcpp..."
+        bash "$script_path" "${common_args[@]}" --profile "$stage1_profile" \
+            --pgo-generate "$profraw_dir" --no-verify --out "$stage1_bin"
+    fi
+    echo "==> [PGO 2/3] Training on local TCP, UDP, DNS, TLS and QUIC traffic..."
     local train_args=("$stage1_bin" --profraw-dir "$profraw_dir")
     [ "$CLIENT_ONLY" -eq 1 ] && train_args+=(--client-only)
+    [ -n "$server" ] && train_args+=(--server-binary "$server")
     python3 "$ROOT/scripts/pgo-train-loopback.py" "${train_args[@]}"
 
-    local profraw_files=()
-    local f
-    for f in "$profraw_dir"/*.profraw; do
-        [ -s "$f" ] && profraw_files+=("$f")
-    done
-    if [ "${#profraw_files[@]}" -eq 0 ]; then
-        echo "error: PGO training produced zero non-empty .profraw files in $profraw_dir" >&2
-        exit 1
-    fi
-    echo "==> Merging ${#profraw_files[@]} .profraw file(s) with $profdata_bin..."
-    "$profdata_bin" merge -output="$merged_profdata" "${profraw_files[@]}"
-    ls -lh "$merged_profdata"
+    python3 "$ROOT/scripts/pgo_profiles.py" "$profdata_bin" "$profraw_dir" "$merged_profdata"
 
     echo "==> [PGO 3/3] Building Stage 2 PGO-optimized ($PROFILE + LTO) binary..."
     local stage2_args=("${common_args[@]}" --profile "$PROFILE" --pgo-use "$merged_profdata" --out "$OUT_BIN")

@@ -215,6 +215,7 @@ else
     echo "==> [macOS PGO 2/3] Running loopback PGO training workload..."
     TRAIN_ARGS=("$STAGE1_BIN" --profraw-dir "$PROFRAW_DIR")
     [ "$CLIENT_ONLY" -eq 1 ] && TRAIN_ARGS+=(--client-only)
+    [ -n "${NEXUS_PGO_SERVER:-}" ] && TRAIN_ARGS+=(--server-binary "$NEXUS_PGO_SERVER")
     python3 "$ROOT/scripts/pgo-train-loopback.py" "${TRAIN_ARGS[@]}"
 
     PROFDATA_BIN="$(find_darwin_llvm_profdata)" || {
@@ -226,14 +227,7 @@ else
         exit 1
     }
 
-    PROFRAW_FILES=()
-    for f in "$PROFRAW_DIR"/*.profraw; do
-        if [ -s "$f" ]; then
-            PROFRAW_FILES+=("$f")
-        fi
-    done
-    [ "${#PROFRAW_FILES[@]}" -gt 0 ] || { echo "error: zero .profraw files produced" >&2; exit 1; }
-    "$PROFDATA_BIN" merge -output="$MERGED_PROF" "${PROFRAW_FILES[@]}"
+    python3 "$ROOT/scripts/pgo_profiles.py" "$PROFDATA_BIN" "$PROFRAW_DIR" "$MERGED_PROF"
 
     echo "==> [macOS PGO 3/3] Building Stage 2 PGO-optimized binary ($PROFILE + LTO + PGO)..."
     build_darwin_stage "$PKG_DIR" "$OUT_BIN" "use" "$MERGED_PROF"

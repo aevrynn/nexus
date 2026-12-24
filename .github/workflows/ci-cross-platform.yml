@@ -51,6 +51,7 @@ jobs:
         run: |
           python3 tests/ci_changes_test.py
           python3 tests/bench_protocols_test.py
+          python3 tests/pgo_profiles_test.py
           # A newer push can cancel the preceding run before it has tested its changes.
           base="$PR_BASE"
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
@@ -391,7 +392,7 @@ jobs:
           NEXUS_IO_BACKEND=epoll dist-musl/nexus-client --version --json | grep -q '"client-only"'
           TMP_SMOKE="$(mktemp -d)"
           NEXUS_IO_BACKEND=epoll python3 scripts/pgo-train-loopback.py dist-musl/nexus-client \
-            --profraw-dir "$TMP_SMOKE" --client-only --allow-empty-profraw
+            --profraw-dir "$TMP_SMOKE" --client-only --server-binary dist-musl/nexus --allow-empty-profraw
           rm -rf "$TMP_SMOKE"
           python3 tests/corpus_cli_replay.py dist-musl/nexus
           NEXUS_IO_BACKEND=epoll python3 tests/control_lifecycle_e2e.py dist-musl/nexus

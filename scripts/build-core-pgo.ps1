@@ -107,14 +107,13 @@ try {
         $py = if (Get-Command python -ErrorAction SilentlyContinue) { "python" } else { "python3" }
         $trainArgs = @((Join-Path $RepoRoot "scripts\pgo-train-loopback.py"), $stage1Exe, "--profraw-dir", $profrawDir)
         if ($ClientOnly) { $trainArgs += "--client-only" }
+        if ($env:NEXUS_PGO_SERVER) { $trainArgs += @("--server-binary", $env:NEXUS_PGO_SERVER) }
         & $py @trainArgs
         if ($LASTEXITCODE -ne 0) { throw "PGO loopback training failed with exit code $LASTEXITCODE" }
 
         $profdataBin = Find-LlvmProfdata $origReg
-        $profrawFiles = Get-ChildItem -Path $profrawDir -Filter "*.profraw" | Where-Object { $_.Length -gt 0 }
-        if ($profrawFiles.Count -eq 0) { throw "Zero non-empty .profraw files generated in $profrawDir" }
-        & $profdataBin merge "-output=$mergedProf" @($profrawFiles.FullName)
-        if ($LASTEXITCODE -ne 0) { throw "llvm-profdata merge failed with exit code $LASTEXITCODE" }
+        & $py (Join-Path $RepoRoot "scripts\pgo_profiles.py") $profdataBin $profrawDir $mergedProf
+        if ($LASTEXITCODE -ne 0) { throw "PGO profile verification failed with exit code $LASTEXITCODE" }
 
         Write-Host "==> [Windows PGO 3/3] Building Stage 2 PGO-optimized nexus.exe ($Profile + LTO + PGO)..."
         Invoke-McppWindowsBuild $pkgDir $Out "use" $mergedProf (Join-Path $workRoot "mcpp-use.log")

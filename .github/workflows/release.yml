@@ -60,9 +60,56 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "Resolved release version=${VER} tag=${TAG}"
 
+  linux-instrumented:
+    name: Sample binary ${{ matrix.arch }} ${{ matrix.binary }}
+    needs: resolve-version
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+        binary: [nexus, nexus-client]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install pinned mcpp
+        uses: ./.github/actions/setup-mcpp
+      - &musl-cache
+        name: Cache mcpp toolchain & upstream archives
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.mcpp/registry
+            ~/.mcpp/cache
+            ~/.mcpp/indices
+            mcpp/linux-musl-mimalloc/.mcpp
+          key: release-musl-${{ runner.arch == 'ARM64' && 'arm64-' || '' }}mcpp-${{ env.MCPP_VER }}-${{ hashFiles('mcpp.lock', 'mcpp/linux-musl-mimalloc/mcpp.lock', 'desktop/mcpp.lock', '3rdparty/mcpp-index/**/*.lua', '3rdparty/patches/**', 'mcpp/linux-musl-mimalloc/mcpp.toml', 'desktop/mcpp.toml') }}
+          restore-keys: release-musl-${{ runner.arch == 'ARM64' && 'arm64-' || '' }}mcpp-${{ env.MCPP_VER }}-
+      - name: Build instrumented core
+        env:
+          ARCH: ${{ matrix.arch }}
+          BINARY: ${{ matrix.binary }}
+        run: |
+          mkdir -p stage1
+          flags=()
+          if [[ "$BINARY" == nexus-client ]]; then flags+=(--client-only); fi
+          if [[ "$ARCH" == x86_64 ]]; then
+            flags+=(--features io-uring)
+          elif [[ "$BINARY" == nexus-client ]]; then
+            flags+=(--features android-sidecar)
+          fi
+          bash scripts/build-linux-musl-mimalloc.sh --arch "$ARCH" --engine docker --profile pgo-gen \
+            --pgo-generate "$RUNNER_TEMP/profraw" --no-verify "${flags[@]}" --out "stage1/$BINARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: stage1-${{ matrix.arch }}-${{ matrix.binary }}
+          path: stage1/${{ matrix.binary }}
+          retention-days: 1
+          overwrite: true
+
   linux-pgo:
     name: Linux x86_64 PGO ${{ matrix.binary }}
-    needs: resolve-version
+    needs: [resolve-version, linux-instrumented]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -73,21 +120,19 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install pinned mcpp
         uses: ./.github/actions/setup-mcpp
-      - name: Cache mcpp toolchain & upstream archives
-        uses: actions/cache@v6
+      - *musl-cache
+      - uses: actions/download-artifact@v8
         with:
-          path: |
-            ~/.mcpp/registry
-            ~/.mcpp/cache
-            ~/.mcpp/indices
-            mcpp/linux-musl-mimalloc/.mcpp
-          key: release-musl-mcpp-${{ env.MCPP_VER }}-${{ hashFiles('mcpp.lock', 'mcpp/linux-musl-mimalloc/mcpp.lock', 'desktop/mcpp.lock', '3rdparty/mcpp-index/**/*.lua', '3rdparty/patches/**', 'mcpp/linux-musl-mimalloc/mcpp.toml', 'desktop/mcpp.toml') }}
-          restore-keys: release-musl-mcpp-${{ env.MCPP_VER }}-
+          pattern: stage1-x86_64-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/stage1
       - name: Build and check the static PGO core
         env:
           BINARY: ${{ matrix.binary }}
+          NEXUS_PGO_STAGE1_DIR: ${{ runner.temp }}/stage1
           NEXUS_IO_BACKEND: epoll
         run: |
+          chmod +x "$NEXUS_PGO_STAGE1_DIR"/{nexus,nexus-client}
           mkdir -p dist-linux-bins
           flags=()
           if [[ "$BINARY" == nexus-client ]]; then flags+=(--client-only); fi
@@ -245,6 +290,7 @@ jobs:
           for /f "usebackq delims=" %%i in (`"%VSWHERE_DIR%\vswhere.exe" -latest -prerelease -products * -find VC\Auxiliary\Build\vcvarsall.bat`) do set "VCVARS=%%i"
           call "%VCVARS%" x64 || exit /b 1
           pwsh -NoProfile -File scripts\build-core-pgo.ps1 -Profile release -Out "dist-win\nexus.exe" || exit /b 1
+          set "NEXUS_PGO_SERVER=%CD%\dist-win\nexus.exe"
           pwsh -NoProfile -File scripts\build-core-pgo.ps1 -Profile release -ClientOnly -Out "dist-win\nexus-client.exe" || exit /b 1
       - name: Install Slint v1.19.1 MSVC SDK & build nexus-desktop.exe (mcpp)
         shell: pwsh
@@ -332,7 +378,7 @@ jobs:
           mkdir -p dist-macos
           bash scripts/build-core-pgo.sh \
             --target darwin-arm64 --profile release --out dist-macos/nexus
-          bash scripts/build-core-pgo.sh \
+          NEXUS_PGO_SERVER="$PWD/dist-macos/nexus" bash scripts/build-core-pgo.sh \
             --target darwin-arm64 --profile release --client-only --out dist-macos/nexus-client
       - name: Build & test SwiftUI macOS GUI (NexusMenuBarApp)
         working-directory: apple
@@ -361,25 +407,24 @@ jobs:
 
   android-arm64-core:
     name: Android arm64-v8a Static Client-Only Core (aarch64-linux-musl)
-    needs: [resolve-version]
+    needs: [resolve-version, linux-instrumented]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - name: Install mcpp on Linux arm64
         uses: ./.github/actions/setup-mcpp
-      - name: Cache mcpp toolchain & upstream archives (arm64)
-        uses: actions/cache@v6
+      - *musl-cache
+      - uses: actions/download-artifact@v8
         with:
-          path: |
-            ~/.mcpp/registry
-            ~/.mcpp/cache
-            ~/.mcpp/indices
-            mcpp/linux-musl-mimalloc/.mcpp
-          key: release-musl-arm64-mcpp-${{ env.MCPP_VER }}-${{ hashFiles('mcpp.lock', 'mcpp/linux-musl-mimalloc/mcpp.lock', '3rdparty/mcpp-index/**/*.lua', '3rdparty/patches/**', 'mcpp/linux-musl-mimalloc/mcpp.toml') }}
-          restore-keys: release-musl-arm64-mcpp-${{ env.MCPP_VER }}-
+          pattern: stage1-aarch64-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/stage1
       - name: Build static aarch64-linux-musl client-only PGO core (epoll locked for Android seccomp)
+        env:
+          NEXUS_PGO_STAGE1_DIR: ${{ runner.temp }}/stage1
         run: |
+          chmod +x "$NEXUS_PGO_STAGE1_DIR"/{nexus,nexus-client}
           mkdir -p dist-android-core
           bash scripts/build-core-pgo.sh \
             --target linux-musl --engine docker --arch aarch64 --profile release \

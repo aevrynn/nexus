@@ -288,8 +288,13 @@ CONTAINER_PGO_PATH=""
 if [ "$PGO_MODE" = "generate" ]; then
     CONTAINER_PGO_PATH="$PGO_PATH"
 elif [ "$PGO_MODE" = "use" ]; then
-    CONTAINER_ARGS+=(-v "$PGO_PATH:/pgo/profile.profdata:ro")
+    # Include profile contents in the compiler flags when the build cache is enabled.
     CONTAINER_PGO_PATH="/pgo/profile.profdata"
+    if [ "$USE_BUILD_CACHE" = 1 ]; then
+        digest="$(sha256sum < "$PGO_PATH")"
+        CONTAINER_PGO_PATH="/pgo/${digest%% *}.profdata"
+    fi
+    CONTAINER_ARGS+=(-v "$PGO_PATH:$CONTAINER_PGO_PATH:ro")
 fi
 
 echo "==> Building static Linux $ARCH musl + mimalloc ($PROFILE, client-only=$CLIENT_ONLY, pgo=$PGO_MODE) via $ENGINE ($IMAGE)..."

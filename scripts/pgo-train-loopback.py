@@ -5,15 +5,15 @@ Works on Linux, macOS, and Windows. Exercises SOCKS5 (TCP bulk, short-connection
 CPS, UDP ASSOCIATE), ruleset matching and local DNS proxy/cache, HTTP (plain
 HTTP/1.1 forwarding and HTTP CONNECT), Shadowsocks-2022 (AES-128-GCM native UDP
 + ChaCha20-Poly1305 UoT v2), VLESS+TLS, Trojan+TLS, Hysteria2, and TUIC v5 using
-only the target Nexus binary and stdlib servers.
+stdlib servers and local Nexus processes. Pair client-only builds with a full
+core via --server-binary. Only the target processes contribute to the profile.
 """
 
-import argparse, contextlib, ctypes, json, os, secrets, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
+import argparse, contextlib, ctypes, json, os, secrets, shutil, signal, socket, struct, subprocess, sys, tempfile, threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-if os.name != "nt":
-    import pty, select
+from pgo_profiles import check_process
 
 
 def exact(sock: socket.socket, size: int) -> bytes:
@@ -73,11 +73,6 @@ def chmod_0600(path: Path) -> None:
         if sd.value: k32.LocalFree(sd)
         k32.CloseHandle(tok)
 
-def tcp_port_ready(port: int) -> bool:
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=0.2): return True
-    except OSError: return False
-
 def stop_nexus_proc(proc: subprocess.Popen[bytes]) -> None:
     """Stop Nexus gracefully so atexit flushes LLVM .profraw on all platforms."""
     if proc.poll() is not None: return
@@ -108,12 +103,15 @@ class LoopbackEchoServer:
     def __init__(self) -> None:
         self._stop = threading.Event()
         self._tcp, self._http = self._bind_tcp(), self._bind_tcp()
+        self._download = self._bind_tcp()
+        self.download_port = self._download.getsockname()[1]
         self._udp, self._dns = self._bind_udp(), self._bind_udp()
         self.tcp_port, self.http_port = self._tcp.getsockname()[1], self._http.getsockname()[1]
         self.udp_port, self.dns_port = self._udp.getsockname()[1], self._dns.getsockname()[1]
         self._threads = [
             threading.Thread(target=self._accept_loop, args=(self._tcp, self._handle_echo), daemon=True),
             threading.Thread(target=self._accept_loop, args=(self._http, self._handle_http), daemon=True),
+            threading.Thread(target=self._accept_loop, args=(self._download, self._handle_download), daemon=True),
             threading.Thread(target=self._serve_udp, daemon=True),
             threading.Thread(target=self._serve_dns, daemon=True),
         ]
@@ -130,7 +128,7 @@ class LoopbackEchoServer:
         return self
     def __exit__(self, *_: object) -> None:
         self._stop.set()
-        for s in (self._tcp, self._http, self._udp, self._dns):
+        for s in (self._tcp, self._http, self._download, self._udp, self._dns):
             with contextlib.suppress(OSError): s.close()
         for t in self._threads: t.join(timeout=3)
 
@@ -150,6 +148,14 @@ class LoopbackEchoServer:
                 except OSError: break
                 if not data: break
                 conn.sendall(data)
+
+    @staticmethod
+    def _handle_download(conn: socket.socket) -> None:
+        with conn:
+            conn.settimeout(10)
+            if exact(conn, 1) != b"D": return
+            for i in range(128):
+                conn.sendall(bytes([i]) * 65536)
 
     @staticmethod
     def _handle_http(conn: socket.socket) -> None:
@@ -186,67 +192,37 @@ class LoopbackEchoServer:
 
 
 @contextlib.contextmanager
-def run_nexus(binary: Path, config: Path, profraw_dir: Path, expected_listeners: int = 1, ready_tcp_port: int | None = None):
+def run_nexus(binary: Path, config: Path, sample_dir: Path | None):
+    # Keep auxiliary servers out of the target's profile, even when both are instrumented.
+    prefix = config.stem
     env = os.environ.copy()
-    env["LLVM_PROFILE_FILE"] = str(profraw_dir / "nexus-%p-%m.profraw")
-    out_buf, err_buf, lock, stop_drain, raised = bytearray(), bytearray(), threading.Lock(), threading.Event(), False
-    master_fd: int | None = None
-    threads: list[threading.Thread] = []
+    env["LLVM_PROFILE_FILE"] = str((sample_dir or config.parent) / f"{prefix}-%p-%m.profraw")
+    ready = threading.Event()
+    output = bytearray()
+    proc = subprocess.Popen([str(binary), "run", "--config", str(config)],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
 
-    if os.name == "nt":
-        proc = subprocess.Popen([str(binary), "run", "--config", str(config)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
-        def pump(stream, dst: bytearray) -> None:
-            while stream is not None and (chunk := stream.read(4096)):
-                with lock: dst.extend(chunk)
-        threads = [threading.Thread(target=pump, args=(s, b), daemon=True) for s, b in ((proc.stdout, out_buf), (proc.stderr, err_buf))]
-        for t in threads: t.start()
-    else:
-        master_fd, slave_fd = pty.openpty()
-        proc = subprocess.Popen([str(binary), "run", "--config", str(config)], stdout=slave_fd, stderr=subprocess.PIPE, env=env, close_fds=True)
-        os.close(slave_fd)
-        def drain_pty() -> None:
-            while not stop_drain.is_set() and master_fd is not None:
-                if not select.select([master_fd], [], [], 0.1)[0]: continue
-                try: chunk = os.read(master_fd, 4096)
-                except OSError: break
-                if not chunk: break
-                with lock: out_buf.extend(chunk)
+    def drain() -> None:
+        with proc.stdout:
+            for line in proc.stdout:
+                output.extend(line)
+                if b" listening on " in line:
+                    ready.set()
+        ready.set()  # Early EOF must also wake the caller.
 
+    reader = threading.Thread(target=drain, daemon=True)
+    reader.start()
     try:
-        start, deadline = time.monotonic(), time.monotonic() + 15.0
-        while True:
-            if proc.poll() is not None:
-                for t in threads: t.join(timeout=1)
-                err_txt = err_buf.decode(errors="replace") if os.name == "nt" else (proc.stderr.read().decode(errors="replace") if proc.stderr else "")
-                raise RuntimeError(f"nexus exited early ({proc.returncode}): {out_buf.decode(errors='replace')} {err_txt}")
-            with lock:
-                heard = out_buf.count(b"listening") >= expected_listeners
-            if heard or (os.name == "nt" and ((ready_tcp_port and tcp_port_ready(ready_tcp_port)) or (ready_tcp_port is None and time.monotonic() - start >= 0.8))):
-                break
-            if time.monotonic() >= deadline:
-                raise RuntimeError(f"nexus readiness timeout: {out_buf.decode(errors='replace')}")
-            if master_fd is not None:
-                if select.select([master_fd], [], [], 0.1)[0]:
-                    with contextlib.suppress(OSError):
-                        with lock: out_buf.extend(os.read(master_fd, 4096))
-            else:
-                time.sleep(0.05)
-        if master_fd is not None:
-            t = threading.Thread(target=drain_pty, daemon=True); t.start(); threads.append(t)
+        if not ready.wait(15) or b" listening on " not in output or proc.poll() is not None:
+            raise RuntimeError(f"{prefix} did not start: {output.decode(errors='replace')}")
         yield proc
-    except BaseException:
-        raised = True; raise
     finally:
-        stop_nexus_proc(proc); stop_drain.set()
-        if master_fd is not None:
-            with contextlib.suppress(OSError): os.close(master_fd)
-        for t in threads: t.join(timeout=2)
-        stderr_out = err_buf.decode(errors="replace") if os.name == "nt" else (proc.stderr.read().decode(errors="replace") if proc.stderr else "")
-        for s in (proc.stdout, proc.stderr):
-            if s:
-                with contextlib.suppress(OSError): s.close()
-        if not raised and proc.returncode not in (0, None):
-            raise RuntimeError(f"nexus exited with code {proc.returncode}: {stderr_out}")
+        stop_nexus_proc(proc)
+        reader.join(timeout=2)
+    if proc.returncode != 0:
+        raise RuntimeError(f"{prefix} exited with code {proc.returncode}: {output.decode(errors='replace')}")
+    if sample_dir:
+        check_process(sample_dir, prefix, proc.pid)
 
 
 class Socks5RejectError(RuntimeError): pass
@@ -305,7 +281,9 @@ def exercise_socks5_udp(proxy_port: int, udp_echo_port: int, packets: int) -> No
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
             udp.settimeout(5)
             for i in range(packets):
-                pkt = hdr + f"udp-pgo-{i:04d}-".encode() + (b"x" * 200); udp.sendto(pkt, ("127.0.0.1", relay_port))
+                size = (48, 200, 512, 1000, 1160)[i % 5]
+                pkt = hdr + i.to_bytes(4, "big") + b"x" * (size - 4)
+                udp.sendto(pkt, ("127.0.0.1", relay_port))
                 if udp.recvfrom(65535)[0] != pkt: raise RuntimeError("SOCKS5 UDP echo mismatch")
 
 
@@ -319,7 +297,7 @@ def exercise_dns_and_rules(dns_port: int, proxy_port: int, echo_port: int) -> No
                 ans, _ = s.recvfrom(4096)
                 if len(ans) >= 16 and ans[:2] == probe[:2] and ans[-4:] == b"\x7f\x00\x00\x01": break
             except TimeoutError:
-                time.sleep(0.1)
+                continue
         else:
             raise RuntimeError("DNS listener readiness timeout")
         s.settimeout(2)
@@ -389,7 +367,7 @@ def generate_selfsigned_pem(openssl_bin: str, cert_path: Path, key_path: Path) -
     chmod_0600(key_path)
 
 
-def run_tunnel_pair(binary: Path, profraw_dir: Path, root: Path, tag: str, label: str, kind: int,
+def run_tunnel_pair(binary: Path, server: Path, profraw_dir: Path | None, root: Path, tag: str, label: str, kind: int,
                     echo: LoopbackEchoServer, streams: int, mb: int, cps: int, udp_pkts: int,
                     mk_in, mk_out, dual_port: bool = False, srv_workers: int = 2) -> None:
     sp = reserve_dual_port() if dual_port else reserve_port(kind)
@@ -398,8 +376,14 @@ def run_tunnel_pair(binary: Path, profraw_dir: Path, root: Path, tag: str, label
     sc.write_text(f'schema-version 1\nrole "server"\nworkers {srv_workers}\ninbounds {{\n  {mk_in(sp)}\n}}\noutbounds {{ outbound "direct" type="direct"; }}\nrouting {{ final "direct"; }}\n', encoding="utf-8")
     cc.write_text(f'schema-version 1\nrole "client"\nworkers 2\ninbounds {{\n  inbound "local" type="socks5" {{ listen host="127.0.0.1" port={cp}; authentication "none"; }}\n}}\noutbounds {{\n  outbound "direct" type="direct"\n  {mk_out(sp)}\n}}\nrouting {{ final "edge"; }}\n', encoding="utf-8")
     print(f"  [train] Phase {label} TCP bulk + CPS + UDP...", flush=True)
-    with run_nexus(binary, sc, profraw_dir, ready_tcp_port=sp if kind == socket.SOCK_STREAM else None), run_nexus(binary, cc, profraw_dir, ready_tcp_port=cp):
+    with run_nexus(server, sc, profraw_dir if server == binary else None), run_nexus(binary, cc, profraw_dir):
         exercise_socks5_tcp(cp, echo.tcp_port, streams=streams, bytes_per_stream=mb * 1024 * 1024, short_conns=cps)
+        # Train sustained receive and flow-control paths without a matching upload.
+        with socks5_connect(cp, echo.download_port) as stream:
+            stream.sendall(b"D")
+            for i in range(128):
+                if exact(stream, 65536) != bytes([i]) * 65536:
+                    raise RuntimeError(f"{tag}: download mismatch in block {i}")
         exercise_socks5_udp(cp, echo.udp_port, packets=udp_pkts)
 
 
@@ -407,17 +391,28 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path, help="Path to Nexus binary (usually PGO Stage 1)")
     parser.add_argument("--profraw-dir", type=Path, required=True, help="Directory for LLVM .profraw output")
-    parser.add_argument("--client-only", action="store_true", help="Skip server-inbound protocol pairs")
-    parser.add_argument("--allow-empty-profraw", action="store_true", help="Allow zero .profraw files")
+    parser.add_argument("--client-only", action="store_true", help="Train an outbound-only core")
+    parser.add_argument("--server-binary", type=Path, help="Full Nexus peer for client-only protocol training")
+    parser.add_argument("--allow-empty-profraw", action="store_true", help="Smoke test without collecting profiles")
     args = parser.parse_args()
     binary, profraw_dir = args.binary.resolve(strict=True), args.profraw_dir.resolve()
-    profraw_dir.mkdir(parents=True, exist_ok=True); cli_env = os.environ.copy()
-    cli_env["LLVM_PROFILE_FILE"] = str(profraw_dir / "nexus-%p-%m.profraw")
-    ver = json.loads(subprocess.check_output([str(binary), "--version", "--json"], text=True, encoding="utf-8", env=cli_env))
-    is_client_only = args.client_only or ("client-only" in ver.get("features", []))
-
+    profraw_dir.mkdir(parents=True, exist_ok=True)
+    if any(profraw_dir.glob("*.profraw")):
+        parser.error("use a fresh --profraw-dir to avoid merging stale samples")
+    server = args.server_binary.resolve(strict=True) if args.server_binary else None
+    samples = None if args.allow_empty_profraw else profraw_dir
     with tempfile.TemporaryDirectory(prefix="nexus-pgo-train-") as tmp_str, LoopbackEchoServer() as echo:
         root = Path(tmp_str)
+        cli_env = os.environ.copy()
+        cli_env["LLVM_PROFILE_FILE"] = str(root / "cli-%m.profraw")
+        ver = json.loads(subprocess.check_output([str(binary), "--version", "--json"], env=cli_env))
+        if not (args.client_only or "client-only" in ver.get("features", [])):
+            if server:
+                parser.error("--server-binary is only for client-only builds")
+            server = binary
+        openssl_bin = find_openssl()
+        if server and not openssl_bin:
+            parser.error("OpenSSL is required for local TLS and QUIC training")
         socks_port, http_proxy_port, dns_listen_port = reserve_port(socket.SOCK_STREAM), reserve_port(socket.SOCK_STREAM), reserve_dual_port()
         rs_path = root / "pgo-rules.kdl"
         rs_lines = ['schema-version 2', 'kind "predicate"'] + [f'rule type="domain-suffix" value="r{i}.pgo-block.invalid"' for i in range(64)] + [f'rule type="ip-cidr" value="198.18.{i}.0/24"' for i in range(64)]
@@ -434,59 +429,57 @@ def main() -> int:
         subprocess.run([str(binary), "check", "--config", str(socks_cfg)], check=True, env=cli_env, stdout=subprocess.DEVNULL)
         uid = subprocess.check_output([str(binary), "generate", "uuid"], text=True, encoding="utf-8", env=cli_env).strip()
         print("  [train] Phase 1/7: SOCKS5 TCP bulk + CPS + UDP + DNS + ruleset...", flush=True)
-        with run_nexus(binary, socks_cfg, profraw_dir, ready_tcp_port=socks_port):
+        with run_nexus(binary, socks_cfg, samples):
             exercise_dns_and_rules(dns_listen_port, socks_port, echo.tcp_port)
             exercise_socks5_tcp(socks_port, echo.tcp_port, streams=4, bytes_per_stream=4 * 1024 * 1024, short_conns=200)
             exercise_socks5_udp(socks_port, echo.udp_port, packets=128)
         print("  [train] Phase 2/7: HTTP forward + CONNECT...", flush=True)
-        with run_nexus(binary, http_cfg, profraw_dir, ready_tcp_port=http_proxy_port):
+        with run_nexus(binary, http_cfg, samples):
             exercise_http_proxy(http_proxy_port, echo.http_port, echo.tcp_port)
 
-        if not is_client_only:
+        if server:
             for tag, method, key_size, bulk_mb, udp_opt in (("ss-16", "2022-blake3-aes-128-gcm", 16, 4, 'udp-mode "native";'), ("ss-32-uot", "2022-blake3-chacha20-poly1305", 32, 2, 'udp-over-tcp "v2";'), ("ss-32-udp", "2022-blake3-chacha20-poly1305", 32, 1, 'udp-mode "native";')):
                 ss_key = subprocess.check_output([str(binary), "generate", "ss2022-key", str(key_size)], text=True, encoding="utf-8", env=cli_env).strip()
                 kf = root / f"{tag}.key"
                 kf.write_text(ss_key + "\n", encoding="utf-8")
                 chmod_0600(kf)
                 run_tunnel_pair(
-                    binary, profraw_dir, root, tag, f"3/7: SS-2022 ({method} {tag})", socket.SOCK_STREAM, echo, 4 if bulk_mb > 1 else 2, bulk_mb, 120 if bulk_mb > 1 else 40, 96,
+                    binary, server, samples, root, tag, f"3/7: SS-2022 ({method} {tag})", socket.SOCK_STREAM, echo, 4 if bulk_mb > 1 else 2, bulk_mb, 120 if bulk_mb > 1 else 40, 96,
                     lambda sp, m=method, p=kf: f'shadowsocks "ss" {{ listen host="127.0.0.1" port={sp}; method {kdl_str(m)}; key-file {kdl_str(p)}; }}',
                     lambda sp, m=method, p=kf, u=udp_opt: f'outbound "edge" type="shadowsocks" {{ server host="127.0.0.1" port={sp}; method {kdl_str(m)}; key-file {kdl_str(p)}; {u} }}',
                     dual_port=True,
                 )
-            if openssl_bin := find_openssl():
-                cert_path, key_path, pw_file, uid_file = root / "pgo.crt", root / "pgo.key", root / "pgo.pw", root / "pgo.uuid"
-                generate_selfsigned_pem(openssl_bin, cert_path, key_path)
-                pw_file.write_text(f"{secrets.token_urlsafe(18)}\n", encoding="utf-8")
-                uid_file.write_text(f"{uid}\n", encoding="utf-8")
-                chmod_0600(pw_file); chmod_0600(uid_file)
-                tls_srv = f'tls {{ certificate-file {kdl_str(cert_path)}; private-key-file {kdl_str(key_path)}; }}'
-                tls_cli = f'tls {{ server-name "localhost"; ca-file {kdl_str(cert_path)}; verify #true; }}'
-                for tag, label, kind, st, mb, cps, up, mi, mo in (
-                    ("vl", "4/7: VLESS+TLS", socket.SOCK_STREAM, 4, 4, 100, 96,
-                     lambda sp: f'vless "edge" {{ listen host="127.0.0.1" port={sp}; authentication {{ user "pgo" uuid-file={kdl_str(uid_file)}; }}; {tls_srv}; }}',
-                     lambda sp: f'vless "edge" {{ server host="127.0.0.1" port={sp}; authentication {{ uuid-file {kdl_str(uid_file)}; }}; {tls_cli}; }}'),
-                    ("tr", "5/7: Trojan+TLS", socket.SOCK_STREAM, 2, 2, 60, 64,
-                     lambda sp: f'trojan "edge" {{ listen host="127.0.0.1" port={sp}; authentication {{ user "pgo" password-file={kdl_str(pw_file)}; }}; {tls_srv}; }}',
-                     lambda sp: f'trojan "edge" {{ server host="127.0.0.1" port={sp}; authentication {{ password-file {kdl_str(pw_file)}; }}; {tls_cli}; }}'),
-                    ("hy2", "6/7: Hysteria2 QUIC", socket.SOCK_DGRAM, 4, 4, 120, 128,
-                     lambda sp: f'inbound "edge" type="hysteria2" {{ listen host="127.0.0.1" port={sp}; authentication {{ user "pgo" password-file={kdl_str(pw_file)}; }}; {tls_srv}; }}',
-                     lambda sp: f'outbound "edge" type="hysteria2" {{ server host="127.0.0.1" port={sp}; udp-fragment #false; authentication {{ password-file {kdl_str(pw_file)}; }}; {tls_cli}; }}'),
-                    ("tuic", "7/7: TUIC v5 QUIC", socket.SOCK_DGRAM, 2, 2, 60, 64,
-                     lambda sp: f'inbound "edge" type="tuic" {{ listen host="127.0.0.1" port={sp}; congestion-control "bbr"; authentication {{ user "pgo" uuid-file={kdl_str(uid_file)} password-file={kdl_str(pw_file)}; }}; {tls_srv}; }}',
-                     lambda sp: f'outbound "edge" type="tuic" {{ server host="127.0.0.1" port={sp}; congestion-control "bbr"; authentication {{ uuid-file {kdl_str(uid_file)}; password-file {kdl_str(pw_file)}; }}; {tls_cli}; }}'),
-                ):
-                    run_tunnel_pair(binary, profraw_dir, root, tag, label, kind, echo, st, mb, cps, up, mi, mo, srv_workers=1 if (tag == "tuic" or (tag == "hy2" and sys.platform != "linux")) else 2)
-            else:
-                print("  [train] Phases 4-7 skipped (openssl not found in PATH)", flush=True)
+            cert_path, key_path, pw_file, uid_file = root / "pgo.crt", root / "pgo.key", root / "pgo.pw", root / "pgo.uuid"
+            generate_selfsigned_pem(openssl_bin, cert_path, key_path)
+            pw_file.write_text(f"{secrets.token_urlsafe(18)}\n", encoding="utf-8")
+            uid_file.write_text(f"{uid}\n", encoding="utf-8")
+            chmod_0600(pw_file); chmod_0600(uid_file)
+            tls_srv = f'tls {{ certificate-file {kdl_str(cert_path)}; private-key-file {kdl_str(key_path)}; }}'
+            tls_cli = f'tls {{ server-name "localhost"; ca-file {kdl_str(cert_path)}; verify #true; }}'
+            for tag, label, kind, st, mb, cps, up, mi, mo in (
+                ("vl", "4/7: VLESS+TLS", socket.SOCK_STREAM, 4, 4, 100, 96,
+                 lambda sp: f'vless "edge" {{ listen host="127.0.0.1" port={sp}; authentication {{ user "pgo" uuid-file={kdl_str(uid_file)}; }}; {tls_srv}; }}',
+                 lambda sp: f'vless "edge" {{ server host="127.0.0.1" port={sp}; authentication {{ uuid-file {kdl_str(uid_file)}; }}; {tls_cli}; }}'),
+                ("tr", "5/7: Trojan+TLS", socket.SOCK_STREAM, 2, 2, 60, 64,
+                 lambda sp: f'trojan "edge" {{ listen host="127.0.0.1" port={sp}; authentication {{ user "pgo" password-file={kdl_str(pw_file)}; }}; {tls_srv}; }}',
+                 lambda sp: f'trojan "edge" {{ server host="127.0.0.1" port={sp}; authentication {{ password-file {kdl_str(pw_file)}; }}; {tls_cli}; }}'),
+                ("hy2", "6/7: Hysteria2 QUIC", socket.SOCK_DGRAM, 4, 4, 120, 128,
+                 lambda sp: f'inbound "edge" type="hysteria2" {{ listen host="127.0.0.1" port={sp}; authentication {{ user "pgo" password-file={kdl_str(pw_file)}; }}; {tls_srv}; }}',
+                 lambda sp: f'outbound "edge" type="hysteria2" {{ server host="127.0.0.1" port={sp}; udp-fragment #false; authentication {{ password-file {kdl_str(pw_file)}; }}; {tls_cli}; }}'),
+                ("tuic", "7/7: TUIC v5 QUIC", socket.SOCK_DGRAM, 4, 4, 120, 128,
+                 lambda sp: f'inbound "edge" type="tuic" {{ listen host="127.0.0.1" port={sp}; congestion-control "bbr"; authentication {{ user "pgo" uuid-file={kdl_str(uid_file)} password-file={kdl_str(pw_file)}; }}; {tls_srv}; }}',
+                 lambda sp: f'outbound "edge" type="tuic" {{ server host="127.0.0.1" port={sp}; congestion-control "bbr"; authentication {{ uuid-file {kdl_str(uid_file)}; password-file {kdl_str(pw_file)}; }}; {tls_cli}; }}'),
+            ):
+                run_tunnel_pair(binary, server, samples, root, tag, label, kind, echo, st, mb, cps, up, mi, mo, srv_workers=1 if (tag == "tuic" or (tag == "hy2" and sys.platform != "linux")) else 2)
         else:
             print("  [train] Phases 3-7 skipped (client-only binary has no server inbounds)", flush=True)
 
     profraws = [p for p in sorted(profraw_dir.glob("*.profraw")) if p.stat().st_size > 0]
-    if not profraws and not args.allow_empty_profraw:
-        print(f"error: no non-empty .profraw files produced in {profraw_dir}", file=sys.stderr)
+    expected = 2 + (0 if not server else 14 if server == binary else 7)
+    if samples and len(profraws) < expected:
+        print(f"error: expected at least {expected} profiles in {profraw_dir}", file=sys.stderr)
         return 1
-    print(f"  [train] Complete ({len(profraws)} .profraw file(s))", flush=True)
+    print(f"  [train] Complete ({expected} target processes, {len(profraws)} profiles)", flush=True)
     return 0
 
 
