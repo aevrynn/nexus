@@ -69,6 +69,10 @@ namespace {
             tx.push(streams, i);
             requests.push(streams, i);
         }
+        for (auto i : {3u, 1u, 4u, 2u}) {
+            if (tx.rotate(streams) != i || tx.tail != i || tx.count != 4) return false;
+            tx.push(streams, i);
+        }
         requests.remove(streams, 1);
         requests.remove(streams, 1);
         requests.remove(streams, 2);
@@ -122,9 +126,13 @@ namespace {
         std::vector<std::uint8_t> received;
         bool fin = false;
         bool over_report = false;
+        std::int64_t blocked = -1;
+        bool credit = true;
+        auto max_data_left() const noexcept -> unsigned { return credit; }
         auto write_stream(std::span<std::uint8_t>, ngtcp2::ngtcp2_path*, ngtcp2::ngtcp2_pkt_info*,
-                          std::int64_t, std::span<ngtcp2::ngtcp2_vec const> data, bool end,
+                          std::int64_t id, std::span<ngtcp2::ngtcp2_vec const> data, bool end,
                           std::uint64_t, quic::StreamStorage storage) -> std::expected<quic::StreamWrite, int> {
+            if (id == blocked) return std::unexpected(ngtcp2::err_stream_data_blocked);
             if (storage != quic::StreamStorage::stable_tail) return std::unexpected(ngtcp2::err_invalid_argument);
             std::size_t taken = 0;
             for (auto part : data) {
@@ -136,6 +144,34 @@ namespace {
             return quic::StreamWrite{1, static_cast<std::ptrdiff_t>(taken + over_report)};
         }
     };
+
+    auto ready_turns() -> bool {
+        using State = hysteria2::StreamState<8192>;
+        std::array<std::unique_ptr<State>, 3> streams;
+        quic::StreamQueue<&State::tx> ready;
+        for (std::uint32_t i = 0; i < streams.size(); ++i) {
+            auto& s = streams[i];
+            s = std::make_unique<State>(4 * i, 1, true, *nghttp3_abi::nghttp3_mem_default(), 8192);
+            s->tcp = true;
+            s->output_fin = true;
+            std::array<std::uint8_t, 2> bytes{std::uint8_t(i), std::uint8_t(i+10)};
+            if (i < 2 && !s->output.append(bytes)) return false;
+            ready.push(streams, i);
+        }
+        Writer writer{1, {}};
+        auto turn = [&] { return hysteria2::detail::write_tcp(ready, streams, writer, {}, 0, nullptr); };
+        writer.credit = false;
+        if (turn() != 1 || !streams[2]->fin_accepted || ready.count != 2 || ready.head != 0) return false;
+        if (turn() != 0 || ready.count != 2 || ready.head != 0) return false;
+        writer.credit = true;
+        writer.blocked = 0;
+        if (turn() != 1 || ready.count != 1 || ready.head != 1 || ready.tail != 1) return false;
+        writer.blocked = -1;
+        ready.push(streams, 0);
+        if (turn() != 1 || !streams[1]->fin_accepted || ready.count != 1) return false;
+        return turn() == 1 && turn() == 1 && !ready.count && streams[0]->fin_accepted &&
+               writer.received == std::vector<std::uint8_t>{1,11,0,10};
+    }
 
     auto wrapped_next_ring() -> bool {
         hysteria2::StreamBuffer<65536> output;
@@ -193,6 +229,7 @@ auto main() -> int {
     if (!reuse_slots<0>() || !reuse_slots<5>()) return 19;
     if (!stream_prefix()) return 20;
     if (!stream_queues()) return 21;
+    if (!ready_turns()) return 22;
     if (!stream_headers()) return 18;
     if (!response_body()) return 17;
     if (!growth_and_fin()) return 14;

@@ -364,7 +364,7 @@ export namespace hysteria2 {
         }
         auto stream_limit(Transport&,std::int64_t id,std::uint64_t,void* owner) -> int {
             signal(); auto* s=resolve(id,owner);
-            if (s && s->tcp && !s->transport_closed && !s->output_stopped && s->phase!=StreamPhase::reset && (s->output.pending() || (s->output_fin && !s->fin_accepted))) tx_ready_.push(streams_,s->slot);
+            if (s && s->needs_output()) tx_ready_.push(streams_,s->slot);
             return http3_.active() && (!s || uses_http3(*s)) ? http3_.unblock(id) : 0;
         }
         auto stream_limit(Transport&,bool,std::uint64_t) -> int { signal(); return 0; }
@@ -458,22 +458,8 @@ export namespace hysteria2 {
                         else { if (result->stream_bytes>=0) if (auto error=http3_.accepted(pending->stream,result->stream_bytes)) return std::unexpected(error); if (result->packet_bytes) return result->packet_bytes; }
                     }
                 } else if (kind==1) {
-                    if (auto const queued=tx_ready_.count; queued) {
-                        bool const stream_credit=transport_->max_data_left()>0;
-                        for (std::size_t count=0;count<queued && tx_ready_.count;++count) {
-                            auto const idx=tx_ready_.pop(streams_); auto& state=streams_[idx];
-                            if (!state || !state->tcp || state->transport_closed || state->output_stopped || state->phase==StreamPhase::reset || (!state->output.pending() && (!state->output_fin || state->fin_accepted))) continue;
-                            if (state->output.pending() && !stream_credit) { tx_ready_.push(streams_,idx); continue; }
-                            auto result=state->output.write_to(*transport_,output,path,state->id,state->output_fin,now);
-                            if (!result) { if (result.error()==ngtcp2::err_stream_data_blocked) continue; return std::unexpected(result.error()); }
-                            if (result->stream_bytes>=0 && state->output_fin && !state->output.pending()) {
-                                state->fin_accepted=true;
-                                state->output.release_if_drained();
-                            }
-                            if (state->output.pending() || (state->output_fin && !state->fin_accepted)) tx_ready_.push(streams_,idx);
-                            if (result->packet_bytes) return result->packet_bytes;
-                        }
-                    }
+                    auto sent=detail::write_tcp(tx_ready_,streams_,*transport_,output,now,path);
+                    if (!sent || *sent) return sent;
                 } else if (kind==2) {
                     if constexpr(requires{hooks_.datagram_output();hooks_.datagram_accepted();}) {
                         if (authenticated_) if (auto pending=hooks_.datagram_output()) {

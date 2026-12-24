@@ -106,6 +106,19 @@ export namespace quic {
             link = {};
             --count;
         }
+        // Take a round-robin turn without unlinking a still-writable stream.
+        // Single-stream turns leave both the queue and the link untouched.
+        auto rotate(auto& streams) noexcept -> std::uint32_t {
+            auto const idx = head;
+            if (head == tail) return idx;
+            auto& link = (*streams[idx]).*Link;
+            head = link.next;
+            ((*streams[head]).*Link).prev = none;
+            link = {tail, none};
+            ((*streams[tail]).*Link).next = idx;
+            tail = idx;
+            return idx;
+        }
         auto pop(auto& streams) noexcept -> std::uint32_t {
             auto idx = head;
             remove(streams, idx);
