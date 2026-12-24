@@ -124,6 +124,12 @@ NEXUS_IO_BACKEND=epoll unshare -Urn bash -c 'ip link set lo up && exec "$@"' run
 
 `--connections 0` 跳过短连接测试。显式绑核时，脚本在启动前设置亲和性，在压测前后核对每个存活线程。JSON 中 `binary` 与 `server_binary` 分别标识两端，`core_cpus` 为监督进程继承的 CPU 集合，`affinity` 记录各端显式设置的 CPU。`sibling_busy_fraction` 取压测子进程整个运行期间各同核逻辑 CPU 的忙碌时间比例，范围为 0 到 1，包含其他程序的活动。空对象表示没有同核线程，`null` 表示拓扑或计数不可用。硬件指令和周期计数仅在本次专项复测时单独采集。
 
+显式绑核时，`observation_ns` 记录压测子进程的运行时长，包含预热和连接收尾。`scheduling` 分别列出绑核客户端和服务端的采样结果，适用于判断整轮是否受干扰。
+
+- `scheduler` 汇总各线程在 Linux `schedstat` 中的增量。`runtime_ns` 为占用 CPU 的时间，`runqueue_wait_ns` 为线程已可运行但等待 CPU 的时间，`timeslices` 为获得调度的次数。多线程的累计等待可能超过观测时长。两次快照的线程集合不同、计数回退或无法读取时，整个角色的 `scheduler` 记为 `null`。
+- `core_throttle_ms` 为绑定核心的 `core_throttle_total_time_ms` 增量，包含该核心上其他任务的影响。平台不提供该计数或计数回退时记为 `null`。两个角色共用物理核时不要重复累加。
+- 单独记录各段传输的 `elapsed_ns` 和 `cpu_ns`，仍按传输阶段的计时计算吞吐和 CPU 开销。整轮调度数据只用于诊断，不从传输耗时中扣除。
+
 ## 2026-12-24 QUIC 半关闭与常规负载
 
 基线 [`41da5924`](https://github.com/aevrynn/nexus/actions/runs/51503169150) 和新版 [`200f4693`](https://github.com/aevrynn/nexus/actions/runs/51525184576) 都使用 GitHub Actions 发布的 Linux x86-64 musl + mimalloc 静态内核，LLVM 23.1.6。两份产物均通过随包校验。测试在同一台 i9-13900H、Linux 7.3.9-1-cachyos 上运行，每次新建独立网络命名空间，仅启用 MTU 65536 的回环接口。两个后端逐轮交换顺序，版本按旧新、新旧、新旧、旧新循环。每组各 6 对，表中均为各版本的中位数。

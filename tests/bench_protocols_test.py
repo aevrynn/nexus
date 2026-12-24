@@ -1,12 +1,14 @@
 """Regression tests for loopback measurement and release report validation."""
 import asyncio
 import io
+from pathlib import Path
 import socket
 import unittest
 from unittest.mock import patch
 
 from bench_protocols import DIRECT, METHOD, QUICK, QUIC, pump, receive, summarize
-from bench_native import cpu_ticks, parse, sibling_activity, thread_siblings, verify_affinity
+from bench_native import (core_throttle_ms, cpu_ticks, parse, scheduler_snapshot, scheduling_report,
+                          sibling_activity, thread_siblings, verify_affinity)
 from release_benchmarks import verify
 
 
@@ -46,6 +48,30 @@ class ReportTests(unittest.TestCase):
         end = {3: (52, 300), 7: (2, 100)}
         self.assertEqual(sibling_activity(topology, start, end),
                          {"client": {3: 0.16, 5: None, 7: None}, "server": {}, "missing": None})
+
+    def test_scheduling_counters(self):
+        with patch.object(Path, "iterdir", return_value=[Path("21"), Path("22")]), \
+                patch.object(Path, "read_text", side_effect=["10 20 2", "5 4 1", "13"]):
+            before = scheduler_snapshot(21), core_throttle_ms(2)
+        after = {"22": (8, 7, 3), "21": (21, 20, 3)}, 17
+        report = scheduling_report({"client": before}, {"client": after})
+        self.assertEqual(report["client"], dict(core_throttle_ms=4, scheduler=dict(
+            runtime_ns=14, runqueue_wait_ns=3, timeslices=3)))
+
+    def test_missing_and_reset_counters(self):
+        with patch.object(Path, "iterdir", return_value=[Path("42")]):
+            for error in (FileNotFoundError(), PermissionError(), ValueError()):
+                with patch.object(Path, "read_text", side_effect=error):
+                    self.assertIsNone(scheduler_snapshot(42))
+                    self.assertIsNone(core_throttle_ms(2))
+        start = {"server": ({"42": (8, 1, 2)}, 20)}
+        for threads in (None, {"43": (10, 2, 3)}, {"42": (7, 2, 3)}):
+            report = scheduling_report(start, {"server": (threads, 21)})
+            self.assertEqual(report["server"], dict(scheduler=None, core_throttle_ms=1))
+        for throttle in (None, 19):
+            report = scheduling_report(start, {"server": ({"42": (9, 1, 3)}, throttle)})
+            self.assertIsNone(report["server"]["core_throttle_ms"])
+            self.assertEqual(report["server"]["scheduler"]["runqueue_wait_ns"], 0)
 
     def test_affinity_checks_all_threads(self):
         with patch("os.listdir", return_value=["1", "2", "3"]), patch(

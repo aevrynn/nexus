@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import socket
 import tempfile
+import time
 
 from bench_protocols import baseline, drained, file_sha256, find_nexus_bin, metadata, transfer
 from quic_loopback import echo, free_port, generate_self_signed, quic_pair, run_core, socks5_connect, wait_tcp
@@ -111,6 +112,54 @@ def sibling_activity(topology, start, end):
             for role, cpus in topology.items()}
 
 
+def scheduler_snapshot(pid):
+    """Read cumulative on-CPU time, runnable wait and timeslices for each thread."""
+    tasks = Path(f"/proc/{pid}/task")
+    try:
+        counters = {}
+        for thread in tasks.iterdir():
+            runtime, wait, slices = map(int, (thread / "schedstat").read_text().split())
+            counters[thread.name] = (runtime, wait, slices)
+        return counters or None
+    except (OSError, ValueError):
+        # A disappearing worker can invalidate the whole process delta.
+        return None
+
+
+def scheduler_delta(start, end):
+    if not start or not end or start.keys() != end.keys():
+        return None
+    totals = [0, 0, 0]
+    for tid in start:
+        for i, (before, after) in enumerate(zip(start[tid], end[tid], strict=True)):
+            if after < before:
+                return None
+            totals[i] += after - before
+    return dict(runtime_ns=totals[0], runqueue_wait_ns=totals[1], timeslices=totals[2])
+
+
+def core_throttle_ms(cpu):
+    path = Path(f"/sys/devices/system/cpu/cpu{cpu}/thermal_throttle/core_throttle_total_time_ms")
+    try:
+        return int(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def scheduling_snapshot(pids, affinity):
+    return {role: (scheduler_snapshot(pids[role]), core_throttle_ms(cpu)) for role, cpu in affinity.items()}
+
+
+def scheduling_report(start, end):
+    report = {}
+    for role, (threads, throttle) in start.items():
+        final_threads, final_throttle = end[role]
+        measured = throttle is not None and final_throttle is not None and final_throttle >= throttle
+        report[role] = dict(scheduler=scheduler_delta(threads, final_threads),
+                            core_throttle_ms=final_throttle - throttle if measured else None)
+    return report
+
+
 def verify_affinity(pids, requested):
     """Check every live thread, including workers created after startup."""
     for role, cpu in requested.items():
@@ -141,7 +190,9 @@ async def measure(args, name, port, **pids):
         command = ["taskset", "-c", args.load_cpus, *command]
     topology = {role: thread_siblings(cpu) for role, cpu in affinity.items()}
     siblings = {cpu for group in topology.values() for cpu in group or ()}
+    initial_schedule = scheduling_snapshot(pids, affinity)
     initial_ticks = cpu_ticks(siblings)
+    started = time.monotonic_ns()
     proc = await asyncio.create_subprocess_exec(*command, stdout=asyncio.subprocess.PIPE)
     try:
         async with asyncio.timeout(args.timeout):
@@ -153,7 +204,9 @@ async def measure(args, name, port, **pids):
             except ProcessLookupError:
                 pass
             await proc.wait()
+    interval = time.monotonic_ns() - started
     final_ticks = cpu_ticks(siblings)
+    final_schedule = scheduling_snapshot(pids, affinity)
     if proc.returncode:
         raise RuntimeError(f"{name} load generator exited {proc.returncode}")
     verify_affinity(pids, affinity)
@@ -162,6 +215,8 @@ async def measure(args, name, port, **pids):
     report = dict(protocol=name, samples=rows, resources=dict(zip(pids, usage, strict=True)))
     if affinity:
         report["affinity"] = affinity
+        report["observation_ns"] = interval
+        report["scheduling"] = scheduling_report(initial_schedule, final_schedule)
         report["sibling_busy_fraction"] = sibling_activity(topology, initial_ticks, final_ticks)
     if args.memory_connections and pids:
         async with asyncio.timeout(args.timeout):
