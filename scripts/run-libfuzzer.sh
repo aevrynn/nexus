@@ -53,7 +53,7 @@ cd "$ROOT_DIR"
 printf 'Building full-workspace instrumented libFuzzer + ASan/UBSan targets: %s\n' "${TARGETS[*]}" >&2
 profile="${NEXUS_FUZZ_PROFILE:-fuzz}"
 # Plugin-injected sanitizer flags can share a package cache key with normal C builds.
-if ! build_out="$(NEXUS_FUZZ_INSTRUMENT=1 mcpp --locked build --cache=off -p fuzz-tests --profile "$profile" --print-fingerprint 2>&1)"; then
+if ! build_out="$(NEXUS_FUZZ_INSTRUMENT=1 mcpp --locked build --cache=local -p fuzz-tests --profile "$profile" --print-fingerprint 2>&1)"; then
     printf '%s\n' "$build_out" >&2
     exit 1
 fi
