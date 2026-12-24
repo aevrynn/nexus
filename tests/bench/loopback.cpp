@@ -147,8 +147,8 @@ struct Measure {
         for (int i = 0; i < workers; ++i)
             threads.emplace_back([&, i] { work(i, gate); });
     }
-    void print(char const* kind, int lanes, Ns count, Ns p50 = 0, Ns p95 = 0) const {
-        std::cout << kind << ' ' << lanes << ' ' << count << ' ' << elapsed << ' ' << p50 << ' ' << p95;
+    void print(char const* kind, int lanes, Ns count, Ns p50 = 0, Ns p95 = 0, Ns p99 = 0) const {
+        std::cout << kind << ' ' << lanes << ' ' << count << ' ' << elapsed << ' ' << p50 << ' ' << p95 << ' ' << p99;
         for (auto time : cpu) std::cout << ' ' << time;
         std::cout << '\n';
     }
@@ -196,7 +196,8 @@ void connections(int proxy, int lanes, int count, std::span<char*> pids) {
         gate.arrive_and_wait();
     });
     std::sort(latency.begin(), latency.end());
-    measure.print("connections", lanes, count, latency[(count - 1) / 2], latency[(95 * count - 1) / 100]);
+    measure.print("connections", lanes, count, latency[(count - 1) / 2], latency[(95 * count - 1) / 100],
+                  latency[(99 * count - 1) / 100]);
 }
 } // namespace
 

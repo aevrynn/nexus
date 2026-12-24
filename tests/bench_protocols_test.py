@@ -31,11 +31,11 @@ class TransferTests(unittest.IsolatedAsyncioTestCase):
 
 class ReportTests(unittest.TestCase):
     def test_native_accounts_for_both_processes_once(self):
-        text = """upload 1 1073741824 1000000000 0 0 900000000 600000000
-download 1 1073741824 1000000000 0 0 800000000 800000000
-upload 8 1073741824 500000000 0 0 400000000 400000000
-download 8 1073741824 500000000 0 0 400000000 400000000
-connections 32 2048 1000000000 200000 300000 900000000 100000000"""
+        text = """upload 1 1073741824 1000000000 0 0 0 900000000 600000000
+download 1 1073741824 1000000000 0 0 0 800000000 800000000
+upload 8 1073741824 500000000 0 0 0 400000000 400000000
+download 8 1073741824 500000000 0 0 0 400000000 400000000
+connections 32 2048 1000000000 200000 300000 550000 900000000 100000000"""
         roles = ("client", "server")
         rows = parse(text, 1024, 2048, roles)
         self.assertEqual(rows[0]["cpu_cores"], 1.5)
@@ -43,6 +43,9 @@ connections 32 2048 1000000000 200000 300000 900000000 100000000"""
         self.assertEqual(rows[2]["gbps"], 17.18)
         self.assertEqual(rows[4]["cps"], 2048)
         self.assertEqual(rows[4]["p95_ready_ms"], 0.3)
+        self.assertEqual(rows[4]["p99_ready_ms"], 0.55)
+        with self.assertRaises(ValueError):
+            parse(text.replace("550000 ", "220000 "), 1024, 2048, roles)
         for bad in (text.rsplit("\n", 1)[0], text.replace("upload 8", "upload 1"),
                     text.replace("1073741824", "134217728"), text.replace("300000 ", "-1 ")):
             with self.assertRaises(ValueError):

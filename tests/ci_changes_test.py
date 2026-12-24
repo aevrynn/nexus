@@ -30,6 +30,14 @@ class JobSelection(unittest.TestCase):
         self.assertEqual(select(["tests/config.cpp", "tests/fuzz/fuzz_wire.cpp"]), {"core", "quality"})
         self.assertEqual(select(["tests/config.cpp", "src/app/config/config.cpp"]), JOBS)
 
+    def test_network_regressions(self):
+        for name in ("tests/quic_native_memory.cpp", "tests/hy2_stream_buffer.cpp", "tests/datagram_driver.cpp",
+                     "tests/support/tailscale_derp_selection.hpp", "tests/tun/tcp_table.cpp", "tests/http2/nghttp2_memory.cpp"):
+            self.assertEqual(select([name]), {"core", "network"})
+        for name in ("src/net/quic/stream_output.cppm", "src/protocols/vpn/tailscale/discovery.cppm", "mcpp.lock"):
+            self.assertIn("network", select([name]))
+        self.assertNotIn("network", select(["docs/guide.md", "web/src/index.ts"]))
+
     def test_ci_instrumentation_matches_optimized_profile(self):
         root = Path(__file__).resolve().parents[1]
         profiles = tomllib.loads((root / "mcpp.toml").read_text())["workspace"]["profile"]

@@ -4,7 +4,12 @@ import os
 import re
 import subprocess
 
-JOBS = {"web", "android", "windows", "apple", "linux", "core", "quality"}
+JOBS = {"web", "android", "windows", "apple", "linux", "core", "quality", "network"}
+
+NETWORK_TEST = re.compile(
+    r"tests/(?:support/)?(?:quic_|hy2_|tuic_|tailscale_|datagram_driver|packet_stream_socket)"
+    r"[^/]*\.(?:cpp|cppm|hpp)$"
+)
 
 
 def select(paths):
@@ -28,6 +33,8 @@ def select(paths):
             "tests/bench_native.py", "tests/bench/loopback.cpp",
         }:
             jobs.add("linux")
+        elif NETWORK_TEST.fullmatch(path) or path.startswith(("tests/http2/", "tests/tun/")):
+            jobs.update(("core", "network"))
         elif (path == "tests/mcpp_module_incremental.py"
               or re.fullmatch(r"tests/(?:support/)?[^/]+\.(?:cpp|hpp)", path)):
             jobs.add("core")

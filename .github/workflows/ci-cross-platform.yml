@@ -37,6 +37,7 @@ jobs:
       linux: ${{ steps.changes.outputs.linux }}
       core: ${{ steps.changes.outputs.core }}
       quality: ${{ steps.changes.outputs.quality }}
+      network: ${{ steps.changes.outputs.network }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -386,7 +387,7 @@ jobs:
           NEXUS_IO_BACKEND=epoll python3 tests/quic_active_migration.py dist-musl/nexus
           g++ -std=c++20 -O3 -pthread -Wall -Wextra -Werror tests/bench/loopback.cpp -o "$RUNNER_TEMP/nexus-load"
           NEXUS_IO_BACKEND=epoll python3 tests/bench_native.py --nexus dist-musl/nexus \
-            --load "$RUNNER_TEMP/nexus-load" --mib 16 --connections 64
+            --load "$RUNNER_TEMP/nexus-load" --mib 16 --connections 64 --memory-connections 32
           if dist-musl/nexus --version --json | grep -q '"backend":"io_uring"'; then
             python3 tests/quic_active_migration.py dist-musl/nexus
             python3 tests/release_benchmarks.py dist-musl/nexus target/benchmark-smoke
@@ -652,6 +653,28 @@ jobs:
         run: mcpp --locked test --profile ci --target x86_64-linux-gnu --strict
       - name: Verify module consumers rebuild only after interface changes
         run: python3 tests/mcpp_module_incremental.py
+
+  linux-network-tests:
+    needs: audit
+    if: ${{ needs.audit.outputs.network == 'true' }}
+    name: Linux QUIC, UDP, HTTP/2, TUN and Tailscale regressions
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-mcpp
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.mcpp/registry
+            ~/.mcpp/cache
+            ~/.mcpp/indices
+          key: network-tests-mcpp-v${{ env.MCPP_VER }}-${{ hashFiles('mcpp.lock', 'tests/fixtures/mcpp.toml', '3rdparty/mcpp-index/**/*.lua', '3rdparty/patches/**') }}
+          restore-keys: |
+            network-tests-mcpp-v${{ env.MCPP_VER }}-
+            core-tests-mcpp-v${{ env.MCPP_VER }}-
+      - name: Run network regressions with the locked Linux graph
+        run: bash scripts/test-linux-network.sh
 
   linux-quality-gates:
     needs: audit

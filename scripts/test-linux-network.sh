@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Build a small fixture graph. Only execute binaries from this build's lineage.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+target=x86_64-linux-gnu
+options=(--profile ci --target "$target" --strict)
+for package in http2-tests tun-tests; do
+    mcpp --locked test "${options[@]}" -p "$package"
+done
+bins=(datagram-driver quic-native-memory hy2-stream-buffer quic-datagram-port quic-datagram-pending
+      quic-graceful-port quic-graceful-driver tailscale-derp-handshake-test
+      tailscale-bootstrap-unit tailscale-stun-test tailscale-map-policy-test)
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+mcpp --locked build -p nexus-fixtures "${options[@]}" --print-fingerprint \
+    --features test-hy2-production,tailscale-map-projection "${bins[@]}" 2>&1 | tee "$log"
+lineage=$(awk '/^[[:space:]]*Lineage:[[:space:]]*/ {print $2; exit}' "$log")
+if [[ ! "$lineage" =~ ^[[:xdigit:]]+$ ]]; then
+    echo "Missing mcpp build lineage" >&2
+    exit 1
+fi
+for bin in "${bins[@]}"; do
+    echo "Running $bin"
+    timeout 90 "target/$target/$lineage/bin/nexus-fixtures/$bin"
+done
