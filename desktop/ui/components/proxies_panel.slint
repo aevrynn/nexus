@@ -398,7 +398,7 @@ export component ProxiesPanel inherits HorizontalLayout {
                         alignment: start;
                         spacing: 12px;
 
-                        if root.is-group-view && TelemetryWaveState.spectrum.has-data : GroupSpectrumHeader {
+                        if root.is-group-view && !root.filtered && TelemetryWaveState.spectrum.has-data : GroupSpectrumHeader {
                             healthy-count: root.active-group-healthy;
                             total-count: root.active-group-total;
                         }
