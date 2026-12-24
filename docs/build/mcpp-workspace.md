@@ -15,6 +15,14 @@ Nexus 使用 `mcpp`（`>= 2026.12.20.1`）多包工作区统一组织全部 C++2
     1. **Stage 1（采样构建）**：当请求档位为 `release` 或 `size` 时，驱动脚本自动切换至 `pgo-gen` 档位（跳过高耗时 Full LTO）并注入 `NEXUS_PGO_GENERATE`；当请求 `--profile speed --pgo` 时 Stage 1 保持 `speed` 档位进行插桩采样；随后运行真实回环多协议训练载荷生成 `.profraw` 并经 `llvm-profdata` 合并为 `.profdata`。
     2. **Stage 2（最终优化构建）**：切回请求的发布档位（`release` / `size` / `speed`）并注入 `NEXUS_PGO_USE`，保留完整 LTO 与热路径剖面优化。
 
+### PGO 训练与核验
+
+[发布工作流](../../.github/workflows/release.yml)在同一提交上分别构建完整版和精简客户端。Linux x86-64 和 Android arm64 使用对应架构的插桩完整版作为回环服务端。Windows 与 macOS 复用刚生成的完整版。客户端只合并自身数据。单独在本地构建精简客户端时可用 `NEXUS_PGO_SERVER` 指定同版本完整版的绝对路径，省略时仅执行本地 SOCKS5 和 HTTP 阶段。
+
+[训练脚本](../../scripts/pgo-train-loopback.py)等待监听就绪，覆盖 DNS、规则、SOCKS5、HTTP、三种 Shadowsocks 2022 配置、VLESS、Trojan、Hysteria 2 与 TUIC。隧道训练包含短连接、双向传输、8 MiB 单向下载及 48 至 1160 字节的 UDP 负载。TLS 场景使用临时证书并启用验证。
+
+完整训练检查 16 个目标进程，配对的精简客户端检查 9 个。输出目录不得混入旧采样。每个目标进程退出后检查自己的 `.profraw`，辅助命令与外部服务端的采样单独隔离。[合并工具](../../scripts/pgo_profiles.py)拒绝损坏、空白或没有命中函数的剖面，记录合并摘要和按符号名称匹配的函数数。编译器内联和符号命名会影响计数，各组可能重叠。判断性能变化仍需对比同类发布内核。
+
 ## 2. 原生 `build.mcpp` 插件、工具链阶段与 `mcpp pack`
 
 Nexus 将 PGO 标志注入、GUI 源码生成、静态 musl 工具链装配与发行打包均收口至原生 `build.mcpp` 体系（`mcpp/pgo-plugin` 使用 `c++23`，其余主机插件与核心包使用 `c++26`）：

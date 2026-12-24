@@ -18,6 +18,17 @@ done
 
 只比较两份完整内核 `nexus`。记录各自的提交、SHA-256 和实际后端。发布包的验证使用[发布工作流](../../.github/workflows/release.yml)生成的 PGO 内核与配套报告。
 
+## 2026-12-24 PGO 训练覆盖
+
+在同一台 Linux x86-64 主机上，使用 Clang 23.1.6、glibc 和 `pgo-gen` 编译完整内核与精简客户端。每一行均在同一份插桩二进制上运行 [6bd33118 的训练脚本](https://github.com/aevrynn/nexus/blob/6bd33118/scripts/pgo-train-loopback.py)和[新脚本](../../scripts/pgo-train-loopback.py)。下表对比 epoll 下单轮合并后的 `llvm-profdata show --covered` 行数。
+
+| 构建 | 旧训练 | 新训练 | 新训练中有效的目标进程 |
+| --- | ---: | ---: | ---: |
+| 完整版 | 10,757 | 10,745 | 16 |
+| 精简客户端 | 4,081 | 8,081 | 9 |
+
+旧脚本把命令行辅助进程计入结果，精简客户端只运行前两阶段。新脚本隔离辅助进程与外部服务端，在精简客户端上增加真实代理出站流量。完整版另一次训练命中 10,747 个函数。io_uring 复核时完整版命中 10,769 个函数，精简客户端命中 8,108 个。函数数随编译与运行路径变化，不能换算为吞吐收益。
+
 ## 2026-12-24 QUIC 连续负载与独立下载
 
 比较 [52da3550](https://github.com/aevrynn/nexus/actions/runs/51551818627) 和 [4913e82d](https://github.com/aevrynn/nexus/actions/runs/51558657965) 的 Linux x86_64 静态 musl + mimalloc 内核。使用两个工作流中已通过静态校验的产物，旧工作流的 Apple 任务因运行器容量不足取消。两端同时换版，均为 Clang 23.1.6 构建。内核 SHA-256 按新旧顺序列出。
@@ -89,6 +100,20 @@ a9e23203  d674489a247e3dbe6dbed29d1dac5a7b8352878923432ea28d92f7c762a9c0e6
 | epoll Hysteria 2 在 8 流上传后下载 | +17.92% | −11.80% | +8.88% | −9.80% |
 
 TUIC 两组方向不同。CPU 2 / 4 的 io_uring 两项分别只有 2 对和 1 对满足同核线程最高忙碌率不超过 20% 的条件。CPU 12 / 16 的 Hysteria 2 独立下载差异尤其大，旧版和新版的绝对吞吐中位数分别为 4.93 和 6.82 Gbit/s，单换服务端的 24 对中有 23 对更快。不同构建与绑核方式的结果相差很大，不能将该幅度归因于某一处代码修改。
+
+### 6bd33118 发布 PGO 复测
+
+交错比较 a9e23203 和 [6bd33118](https://github.com/aevrynn/nexus/actions/runs/51590916544) 的 Linux x86_64 发布内核。后者的 SHA-256 为 `57c56917ef5f127c8e6c1a2d835b9c12c335da84a606468dcdfa9311e6c9743c`。沿用上面的四种版本组合，每组 12 轮，8 流共下载 1 GiB。表中为两端同时换版时各配对的变化中位数，CPU 时间合计客户端和服务端。这两份产物均早于本轮 PGO 训练调整。
+
+| 后端与负载 | CPU 2 / 4 吞吐 | CPU 时间/GiB | CPU 12 / 16 吞吐 | CPU 时间/GiB |
+| --- | ---: | ---: | ---: | ---: |
+| io_uring TUIC 单独下载 | −4.48% | +3.52% | −4.19% | +2.64% |
+| io_uring Hysteria 2 单独下载 | +5.63% | −3.75% | +5.75% | −3.71% |
+| epoll Hysteria 2 先上传再下载 | +7.61% | −5.15% | +34.06% | −23.08% |
+
+TUIC 在两组 CPU 上分别只有 5 和 4 对更快。CPU 2 / 4 的 io_uring 部分轮次存在明显同核竞争。CPU 12 / 16 上单独更换 TUIC 客户端或服务端分别变化 −0.31% 与 −2.17%。先前两轮相同内核源码的 PGO 产物没有稳定复现该幅度，训练和机器负载变化需要进一步区分。以上仅覆盖指定场景。
+
+参考 https://github.com/aevrynn/nexus/actions/runs/51590916544 和 https://github.com/aevrynn/nexus/actions/runs/50970701370
 
 ## XUDP 多会话回环
 

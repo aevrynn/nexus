@@ -6,10 +6,10 @@
 
 | 上游 | 分支 | 当前提交 | 对照重点 |
 | --- | --- | --- | --- |
-| SagerNet/sing-box | `testing` | [`e4bce070`](https://github.com/SagerNet/sing-box/commit/e4bce070463a079d02a44967ab5bdf53a01b222b) | Tailscale 控制连接、DERP 选区与重新注册 |
-| SagerNet/sing-tun | `dev` | [`302c4921`](https://github.com/SagerNet/sing-tun/commit/302c4921e72caa06bf8088723a469b83a20b0723) | 自动重定向、IPv6 DNS、Darwin 大包与流尾数据 |
+| SagerNet/sing-box | `testing` | [`744473e9`](https://github.com/SagerNet/sing-box/commit/744473e946427f6558e5c8a8422d51bc171f06a8) | WireGuard 收包、DERP 显式地址、NetBird 接入 |
+| SagerNet/sing-tun | `dev` | [`44768507`](https://github.com/SagerNet/sing-tun/commit/44768507daecf2aac117332bbf88bf095c3ea3a0) | Go 协议栈的回环目标转发选项 |
 | XTLS/Xray-core | `main` | [`cb0b20ee`](https://github.com/XTLS/Xray-core/commit/cb0b20ee851d7fd68a903756b0c6ae3cd6486349) | HTTP/2、Vision、MASQUE、TUN 与 UDP |
-| MetaCubeX/mihomo | `Alpha` | [`6256b432`](https://github.com/MetaCubeX/mihomo/commit/6256b432152f755f39b1dbecc2f7d79c14f7fa2d) | UoT 短缓冲区、H2Mux 填充与 Naive 发布路径 |
+| MetaCubeX/mihomo | `Alpha` | [`d3dadabf`](https://github.com/MetaCubeX/mihomo/commit/d3dadabf36a8bc9b957f3b023e2b41d47cc17cd0) | Trojan 分享链接中的 Host、Mekya 轮询 |
 | tailscale/tailscale | `main` | [`71dd0c84`](https://github.com/tailscale/tailscale/commit/71dd0c84df5ff1b85cbe07bf5bdcef1a51b48238) | DERP 握手失败时的连接回收、测试用 zstd 池 |
 | HyNetworks/hysteria | `master` | [`9e099131`](https://github.com/HyNetworks/hysteria/commit/9e099131c474a699d2c310bab676d0d717c497f0) | Hy2 会话、分片、端口跳跃和路径 MTU |
 
@@ -17,10 +17,19 @@
 
 ### 本轮适配
 
-- [sing-box 的更新](https://github.com/SagerNet/sing-box/compare/ec013e24...e4bce070)涉及 Tailscale 客户端和发布流程。WireGuard 目录与依赖未变。Nexus 没有复用 Go 的 TLS 配置对象。证书签发后控制连接续用、重新注册和出口局域网访问范围仍需实网验证。
+sing-box 的 `testing` 分支已改写历史。本轮按 `e4bce070` 和 `744473e9` 的源码树及 [go.mod](https://github.com/SagerNet/sing-box/blob/744473e946427f6558e5c8a8422d51bc171f06a8/go.mod) 比较，WireGuard 和 Tailscale 的变化来自依赖升级。
+
+- [sing-wireguard](https://github.com/SagerNet/sing-wireguard/commit/d60b035e83bc429bb657f9e7131bd70b1907390e) 扩展了 UDP GSO、GRO 和 Windows 注册式 I/O。[Nexus 多对端收包](../../src/relay/endpoints/wireguard_udp.cppm)在 Linux 上按套接字探测 GRO。启用后等待读就绪，用辅助数据中的段长拆包，处理完最后一个短段再归还缓冲区。不可用时保留原有批量读。发送队列允许不同对端和包长，继续按已发送的前缀确认。Windows 保留 IOCP，未接入 RIO。
+- [sing-tailscale](https://github.com/SagerNet/sing-tailscale/compare/8ef88e000d82...7521a19e3e83) 修复无主机名及 DNS 不可用时的 DERP 拨号。Nexus [只解析一次地图](../../src/protocols/vpn/tailscale/map_session.cppm)。主机名缺失时可使用有效的显式 IP，保留证书名与证书校验。双栈地址先经过路由保护，首个 TCP 拨号给后续地址保留时间。地址族禁用规则也用于 STUN。只改探测地址或端口时清掉旧 RTT，保留连接失败冷却。见[选区用例](../../tests/support/tailscale_derp_selection.hpp)和[回环测试](../../tests/tailscale_zero_pin_loopback_unit.cpp)。
+- [mihomo #3674](https://github.com/MetaCubeX/mihomo/pull/3674) 修复 Trojan 转换丢失 Host。Nexus 的 URI 解析已保留该字段，现补齐 [sing-box JSON](../../src/app/provider/singbox_json.cpp) 中大小写不同的 Host 与数组形式。[导入回归](../../tests/config_boundary_cli_e2e.py)分别检查 WebSocket、HTTPUpgrade 的连接地址、HTTP Host 和 TLS 服务器名。
+- [sing-box SSM API](https://github.com/SagerNet/sing-box/commit/c2ccfd7e) 保留用户顺序。Nexus [用户表](../../src/app/control_api/ssmapi.cpp)删除中间用户后保持其余条目的相对顺序，仅重建后续索引。WebSocket 来源限制已有[同源和显式许可检查](../../src/app/control_api/http_ws.cppm)。
+- [sing-tun](https://github.com/SagerNet/sing-tun/commit/44768507daecf2aac117332bbf88bf095c3ea3a0) 新增 Go 栈回环转发选项，sing-box 仍锁定 `302c4921`。Nexus 使用自己的包交换层，未引入该开关。NetBird 涉及新的管理、认证与 DNS 生命周期，尚未接入。Mekya 轮询、Go SSH 算法注册和 Go HTTP 传输管理也没有直接对应的实现。
+- Xray-core、tailscale 和 Hysteria 跟踪分支与上次复核相同。
+
+### 此前适配
+
 - [sing-tailscale 的 STUN 调整](https://github.com/SagerNet/sing-tailscale/compare/90dd15ba6454...8ef88e000d82)减少了丢包引起的区域切换。Nexus 的[中继探测](../../src/app/tools/tailscale_relay_runner.cppm)沿用每轮两秒的异步截止时间，先探测当前区域，再轮换其余目标的起点。一次探测只生成一份目标列表。其他区域的地图更新保留当前区域的最短驻留时间。[回归测试](../../tests/tailscale_bootstrap_unit.cpp)覆盖探测顺序、驻留与故障切换。
 - [mihomo 的短缓冲区处理](https://github.com/MetaCubeX/mihomo/commit/6256b432152f755f39b1dbecc2f7d79c14f7fa2d)会读完当前帧。Nexus 的[报文流套接字](../../src/net/socket/packet_stream_socket.cppm)丢弃超出接收缓冲区的整包，返回 `message_size` 和零字节，后续帧仍可读。[测试](../../tests/packet_stream_socket.cpp)覆盖短缓冲区后的普通包与空包。Naive 发布路径和 Go 的 H2Mux 依赖更新无需迁移。
-- sing-tun、Xray-core、tailscale 和 Hysteria 跟踪分支与上次复核相同。
 
 ### Xray-core [v26.12.22](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22)
 
@@ -50,7 +59,7 @@
 
 | sing-box 当前行为 | Nexus 当前行为 | 处理建议 |
 | --- | --- | --- |
-| [UDP 出口与批量读](https://github.com/SagerNet/sing-box/commit/cc9605359138bf9ee3e35419292d3f47f40f065e) 把 UDP 监听器传给 WireGuard 和 Tailscale。自动绑定且未指定网络命名空间时，拨号器可监听出口成员变化。系统 TUN 按设备能力选择批量读取。 | [多对端路径](../../src/relay/endpoints/wireguard_udp.cppm) 按地址族收发，首包异步到达后批量读取已就绪数据报，每批唤醒一次。[Tailscale TUN](../../src/protocols/vpn/tailscale/wireguard_tun.cpp#L225) 通过单包接口读取。 | 保留显式绑定、单对端和经其他出站转发的路径。出口成员监听和 TUN 批读需按平台验证。 |
+| [UDP 出口与批量读](https://github.com/SagerNet/sing-box/commit/cc9605359138bf9ee3e35419292d3f47f40f065e) 把 UDP 监听器传给 WireGuard 和 Tailscale。自动绑定且未指定网络命名空间时，拨号器可监听出口成员变化。系统 TUN 按设备能力选择批量读取。 | [多对端路径](../../src/relay/endpoints/wireguard_udp.cppm) 按地址族收发。启用 GRO 时按段长拆包，其余套接字在首包到达后批量读取已就绪数据报。[Tailscale TUN](../../src/protocols/vpn/tailscale/wireguard_tun.cpp#L225) 通过单包接口读取。 | 保留显式绑定、单对端和经其他出站转发的路径。出口成员监听和 TUN 批读需按平台验证。 |
 | [按引用选择对端](https://github.com/SagerNet/sing-box/blob/e4bce070463a079d02a44967ab5bdf53a01b222b/protocol/wireguard/peer.go#L22) 支持按标签选 WireGuard 对端，Tailscale 也可按引用选出口。 | Nexus 根据目的前缀选择 WireGuard 对端，回包校验来源。Tailscale 可在端点配置中指定出口。 | 如果增加按引用选择，选择结果只作用于本次路由。验证同目的地址的独立选路、反向来源校验和重载后的存量流。 |
 | [对端配置](https://github.com/SagerNet/sing-box/blob/e4bce070463a079d02a44967ab5bdf53a01b222b/protocol/wireguard/endpoint.go#L133) 仍支持已弃用的 `allowed_ips`。任一对端使用该字段时，全部对端必须提供非空前缀且不能设置标签。新模式默认使用首个对端。 | [配置解析](../../src/app/config/endpoints.cpp#L221) 接受 `allowed-ips` 和 `allowed-ip`，[出站构造](../../src/relay/endpoints/wireguard_outbound.cpp) 对省略前缀的对端补充双栈默认前缀。 | 保留现有 KDL 和最长前缀匹配。新增显式选择时单独定义冲突检查，避免把已有配置静默切换到首个对端。 |
 
