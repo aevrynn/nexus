@@ -1,6 +1,14 @@
 export module vision;
 import std;
 
+namespace vision::detail {
+    struct RecordCursor {
+        std::uint16_t remaining = 0;
+        std::uint8_t header_size = 0, length_high = 0;
+        auto scan(std::span<std::uint8_t const> bytes, std::size_t limit = 16640) noexcept -> bool;
+    };
+}
+
 export namespace vision {
     using UserId = std::array<std::uint8_t,16>;
     enum class Command : std::uint8_t { more=0, end=1, direct=2 };
@@ -95,7 +103,9 @@ export namespace vision {
         UserId user_;
         bool first_=true;
         SendStatus state_=SendStatus::padding, next_=SendStatus::padding;
-        std::size_t pending_app_record_remaining_=0, next_app_record_remaining_=0;
+        detail::RecordCursor records_, staged_;
+        auto plan_large_impl(TrafficFilter const&,std::span<std::uint8_t const>,detail::RecordCursor&,bool&) const noexcept
+            -> std::expected<LargePlan,SendError>;
     public:
         explicit Sender(UserId user) noexcept : user_(user) {}
         [[nodiscard]] auto random_bound(TrafficFilter const&,std::size_t size,bool initial=false) const noexcept -> std::size_t;

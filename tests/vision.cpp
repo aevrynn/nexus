@@ -83,12 +83,39 @@ int main() {
     }
     {
         v::Sender sender(id); v::TrafficFilter traffic; traffic.observe(server);
-        auto bad=record; bad.pop_back(); auto block=sender.prepare(traffic,bad,0);
+        auto block=sender.prepare(traffic,std::span(record).first(5),0);
         assert(block && block->command==v::Command::more && sender.commit(true));
         std::vector<std::uint8_t> large(8172); assert(!sender.prepare(traffic,large,0));
         server[77]=5; v::TrafficFilter ccm; ccm.observe(server);
-        auto final=sender.prepare(ccm,record,0); assert(final && final->command==v::Command::end && sender.commit(true) && sender.status()==v::SendStatus::plain);
+        auto final=sender.prepare(ccm,std::span(record).last(1),0); assert(final && final->command==v::Command::end && sender.commit(true) && sender.status()==v::SendStatus::plain);
         server[77]=1;
+    }
+    {
+        v::TrafficFilter traffic; traffic.observe(server);
+        for (std::size_t cut=1;cut<=5;++cut) {
+            v::Sender sender(id);
+            auto bytes=record; bytes.insert(bytes.end(),record.begin(),record.end());
+            auto first=sender.prepare(traffic,std::span(bytes).first(record.size()+cut),0);
+            assert(first && first->command==v::Command::more && sender.commit(true));
+            auto final=sender.prepare(traffic,std::span(bytes).subspan(record.size()+cut),0);
+            assert(final && final->command==v::Command::direct && sender.commit(true));
+        }
+        v::Sender sender(id);
+        for (std::size_t i=0;i<record.size();++i) {
+            auto block=sender.prepare(traffic,std::span(record).subspan(i,1),0);
+            assert(block && block->command==(i+1==record.size() ? v::Command::direct : v::Command::more));
+            assert(sender.commit(true));
+        }
+    }
+    {
+        v::TrafficFilter traffic; traffic.observe(server); v::Sender sender(id);
+        std::array<std::uint8_t,4> prefix{0x17,3,3,0x1f};
+        auto first=sender.prepare(traffic,prefix,0);
+        assert(first && first->command==v::Command::more && sender.commit(true));
+        std::vector<std::uint8_t> tail(8192,0x55); tail.front()=0xff;
+        assert(sender.plan_large(traffic,tail) && !sender.prepare_large(traffic,tail,{256,0}));
+        auto batch=sender.prepare_large(traffic,tail,{0,0});
+        assert(batch && batch->command==v::Command::direct && sender.commit(true));
     }
     for (std::size_t size:{8171u,8192u}) {
         std::vector<std::uint8_t> data(size,0x55);

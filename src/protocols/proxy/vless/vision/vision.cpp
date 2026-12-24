@@ -1,47 +1,37 @@
 module vision;
 import std;
 namespace vision {
-    auto complete_application_records(std::span<std::uint8_t const> bytes) noexcept -> bool {
-        std::size_t pos=0;
-        while (pos<bytes.size()) {
-            if (bytes.size()-pos<5 || bytes[pos]!=0x17 || bytes[pos+1]!=3 || bytes[pos+2]!=3) return false;
-            auto length=(std::size_t{bytes[pos+3]}<<8)|bytes[pos+4]; pos+=5;
-            if (!length || length>bytes.size()-pos) return false;
-            pos+=length;
+    auto detail::RecordCursor::scan(std::span<std::uint8_t const> bytes, std::size_t limit) noexcept -> bool {
+        constexpr std::array<std::uint8_t,3> prefix{0x17,3,3};
+        while (!bytes.empty()) {
+            if (remaining) {
+                auto count = std::min<std::size_t>(remaining, bytes.size());
+                remaining -= static_cast<std::uint16_t>(count);
+                bytes = bytes.subspan(count);
+                continue;
+            }
+            // Preserve a partial five-byte header without retaining payload bytes.
+            while (header_size < prefix.size() && !bytes.empty()) {
+                if (bytes.front() != prefix[header_size]) { *this = {}; return false; }
+                ++header_size;
+                bytes = bytes.subspan(1);
+            }
+            if (bytes.empty()) return false;
+            if (header_size == prefix.size()) {
+                length_high = bytes.front();
+                ++header_size;
+                bytes = bytes.subspan(1);
+                if (bytes.empty()) return false;
+            }
+            remaining = static_cast<std::uint16_t>((length_high << 8) | bytes.front());
+            header_size = 0;
+            bytes = bytes.subspan(1);
+            if (!remaining || remaining > limit) { *this = {}; return false; }
         }
-        return true;
+        return !remaining && !header_size;
     }
-    namespace {
-        auto scan_application_records(std::span<std::uint8_t const> bytes, std::size_t pending_rem,
-                                      std::size_t& out_next_rem) noexcept -> bool {
-            std::size_t pos = 0;
-            if (pending_rem > 0) {
-                if (bytes.size() < pending_rem) {
-                    out_next_rem = pending_rem - bytes.size();
-                    return false;
-                }
-                pos = pending_rem;
-            }
-            while (pos < bytes.size()) {
-                if (bytes.size() - pos < 5 || bytes[pos] != 0x17 || bytes[pos + 1] != 3 || bytes[pos + 2] != 3) {
-                    out_next_rem = 0;
-                    return false;
-                }
-                auto const length = (std::size_t{bytes[pos + 3]} << 8) | bytes[pos + 4];
-                if (!length || length > 16640) {
-                    out_next_rem = 0;
-                    return false;
-                }
-                auto const total = 5u + length;
-                if (total > bytes.size() - pos) {
-                    out_next_rem = total - (bytes.size() - pos);
-                    return false;
-                }
-                pos += total;
-            }
-            out_next_rem = 0;
-            return true;
-        }
+    auto complete_application_records(std::span<std::uint8_t const> bytes) noexcept -> bool {
+        return detail::RecordCursor{}.scan(bytes, 65535);
     }
     auto TrafficFilter::observe(std::span<std::uint8_t const> bytes) noexcept -> void {
         if (remaining_<=0) return;
@@ -71,6 +61,12 @@ namespace vision {
         return (initial || filter.is_tls()) && size<900 ? 500 : 256;
     }
     auto Sender::plan_large(TrafficFilter const& filter,std::span<std::uint8_t const> bytes) const noexcept -> std::expected<LargePlan,SendError> {
+        detail::RecordCursor cursor;
+        bool switching = false;
+        return plan_large_impl(filter, bytes, cursor, switching);
+    }
+    auto Sender::plan_large_impl(TrafficFilter const& filter,std::span<std::uint8_t const> bytes,
+        detail::RecordCursor& cursor,bool& switching) const noexcept -> std::expected<LargePlan,SendError> {
         if (state_==SendStatus::pending || state_==SendStatus::failed) return std::unexpected(SendError::invalid_state);
         if (bytes.size()<8171 || bytes.size()>8192) return std::unexpected(SendError::invalid_size);
         std::size_t split=0;
@@ -79,8 +75,8 @@ namespace vision {
         if (split<21 || split>8171) split=4096;
         LargePlan plan{split,{0,0}};
         if (state_!=SendStatus::padding) return plan;
-        std::size_t ignored_rem=0;
-        auto switching=filter.is_tls() && bytes.size()>=6 && scan_application_records(bytes, pending_app_record_remaining_, ignored_rem);
+        cursor=records_;
+        switching=filter.is_tls() && cursor.scan(bytes);
         auto ending=!switching && !filter.tls12_or_later() && filter.remaining()<=1;
         plan.random_bounds[0]=filter.is_tls() && split<900 ? 500 : 256;
         auto second=bytes.subspan(split);
@@ -90,15 +86,13 @@ namespace vision {
     }
     auto Sender::prepare_large(TrafficFilter const& filter,std::span<std::uint8_t const> bytes,std::array<std::size_t,2> random)
         -> std::expected<SendBlock,SendError> {
-        auto plan=plan_large(filter,bytes); if (!plan) return std::unexpected(plan.error());
+        bool switching=false;
+        auto plan=plan_large_impl(filter,bytes,staged_,switching); if (!plan) return std::unexpected(plan.error());
         for (std::size_t i=0;i<2;++i)
             if ((plan->random_bounds[i] && random[i]>=plan->random_bounds[i]) || (!plan->random_bounds[i] && random[i])) return std::unexpected(SendError::invalid_random);
         if (state_!=SendStatus::padding) {
             SendBlock result; result.wire.assign(bytes.begin(),bytes.end()); next_=state_; state_=SendStatus::pending; return result;
         }
-        std::size_t next_rem=0;
-        auto switching=filter.is_tls() && scan_application_records(bytes, pending_app_record_remaining_, next_rem);
-        next_app_record_remaining_=switching ? 0 : next_rem;
         auto ending=!switching && !filter.tls12_or_later() && filter.remaining()<=1;
         auto first_command=ending ? Command::end : Command::more;
         auto final_command=switching ? (filter.direct_eligible() ? Command::direct : Command::end) : first_command;
@@ -133,11 +127,8 @@ namespace vision {
         auto padding=long_padding ? random_value+900-bytes.size() : random_value;
         padding=std::min(padding,std::size_t{8171}-bytes.size());
         Command command=Command::more; next_=SendStatus::padding;
-        std::size_t next_rem=0;
-        auto const at_record_end=!initial && filter.is_tls() &&
-            (pending_app_record_remaining_>0 || bytes.size()>=6) &&
-            scan_application_records(bytes, pending_app_record_remaining_, next_rem);
-        next_app_record_remaining_=at_record_end ? 0 : next_rem;
+        staged_=records_;
+        auto const at_record_end=!initial && filter.is_tls() && staged_.scan(bytes);
         if (at_record_end) {
             command=filter.direct_eligible() ? Command::direct : Command::end;
             next_=filter.direct_eligible() ? SendStatus::direct : SendStatus::plain;
@@ -153,7 +144,7 @@ namespace vision {
     auto Sender::commit(bool written) noexcept -> bool {
         if (state_!=SendStatus::pending) return false;
         if (!written) { state_=SendStatus::failed; return true; }
-        first_=false; state_=next_; pending_app_record_remaining_=next_app_record_remaining_; return true;
+        first_=false; state_=next_; records_=staged_; return true;
     }
     auto PrefixDetector::feed(std::span<std::uint8_t const> input) noexcept -> PrefixStep {
         PrefixStep result{0,status_};
