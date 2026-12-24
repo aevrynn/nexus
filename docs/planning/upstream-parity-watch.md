@@ -8,7 +8,7 @@
 | --- | --- | --- | --- |
 | SagerNet/sing-box | `testing` | [`e4bce070`](https://github.com/SagerNet/sing-box/commit/e4bce070463a079d02a44967ab5bdf53a01b222b) | Tailscale 控制连接、DERP 选区与重新注册 |
 | SagerNet/sing-tun | `dev` | [`302c4921`](https://github.com/SagerNet/sing-tun/commit/302c4921e72caa06bf8088723a469b83a20b0723) | 自动重定向、IPv6 DNS、Darwin 大包与流尾数据 |
-| XTLS/Xray-core | `main` | [`cb0b20ee`](https://github.com/XTLS/Xray-core/commit/cb0b20ee851d7fd68a903756b0c6ae3cd6486349) | UDP 截断、HTTP/2、Vision 记录边界、mKCP 与 TURN |
+| XTLS/Xray-core | `main` | [`cb0b20ee`](https://github.com/XTLS/Xray-core/commit/cb0b20ee851d7fd68a903756b0c6ae3cd6486349) | HTTP/2、Vision、MASQUE、TUN 与 UDP |
 | MetaCubeX/mihomo | `Alpha` | [`6256b432`](https://github.com/MetaCubeX/mihomo/commit/6256b432152f755f39b1dbecc2f7d79c14f7fa2d) | UoT 短缓冲区、H2Mux 填充与 Naive 发布路径 |
 | tailscale/tailscale | `main` | [`71dd0c84`](https://github.com/tailscale/tailscale/commit/71dd0c84df5ff1b85cbe07bf5bdcef1a51b48238) | DERP 握手失败时的连接回收、测试用 zstd 池 |
 | HyNetworks/hysteria | `master` | [`9e099131`](https://github.com/HyNetworks/hysteria/commit/9e099131c474a699d2c310bab676d0d717c497f0) | Hy2 会话、分片、端口跳跃和路径 MTU |
@@ -21,6 +21,14 @@
 - [sing-tailscale 的 STUN 调整](https://github.com/SagerNet/sing-tailscale/compare/90dd15ba6454...8ef88e000d82)减少了丢包引起的区域切换。Nexus 的[中继探测](../../src/app/tools/tailscale_relay_runner.cppm)沿用每轮两秒的异步截止时间，先探测当前区域，再轮换其余目标的起点。一次探测只生成一份目标列表。其他区域的地图更新保留当前区域的最短驻留时间。[回归测试](../../tests/tailscale_bootstrap_unit.cpp)覆盖探测顺序、驻留与故障切换。
 - [mihomo 的短缓冲区处理](https://github.com/MetaCubeX/mihomo/commit/6256b432152f755f39b1dbecc2f7d79c14f7fa2d)会读完当前帧。Nexus 的[报文流套接字](../../src/net/socket/packet_stream_socket.cppm)丢弃超出接收缓冲区的整包，返回 `message_size` 和零字节，后续帧仍可读。[测试](../../tests/packet_stream_socket.cpp)覆盖短缓冲区后的普通包与空包。Naive 发布路径和 Go 的 H2Mux 依赖更新无需迁移。
 - sing-tun、Xray-core、tailscale 和 Hysteria 跟踪分支与上次复核相同。
+
+### Xray-core [v26.12.22](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22)
+
+- [XHTTP/2 内存使用](https://github.com/XTLS/Xray-core/pull/7613)。Nexus 在接纳流时按完整窗口计费，首个非空 DATA 帧到达时才分配[接收缓冲区](../../src/net/http2/client_types.cppm)。只收到响应头的流省去一次窗口分配。XHTTP 连接池在维护时回收已关闭的流，无需等到下一次请求。
+- [Vision 跨写入记录](https://github.com/XTLS/Xray-core/pull/7452)。[发送端](../../src/protocols/proxy/vless/vision/vision.cpp)跟踪拆开的 TLS 记录头和剩余载荷，写入成功后才提交进度。[测试](../../tests/vision.cpp)覆盖逐字节输入、连续记录和跨大小块写入。
+- [MASQUE 临时错误](https://github.com/XTLS/Xray-core/pull/7705)。CONNECT-IP、CONNECT-UDP 和测速共用[地址尝试逻辑](../../src/relay/endpoints/masque_common.cppm)。每次握手按剩余地址数分配可用时间，临时故障可切换地址。取消、证书拒绝和协议错误终止尝试。单个地址只尝试一轮可用接口。
+- [TUN 地址过滤](https://github.com/XTLS/Xray-core/pull/7618)。[包交换层](../../src/net/packet/switch.cpp)在分片重组前丢弃组播与 IPv4 受限广播，覆盖 IPv4 映射的 IPv6 地址。仅以 `.255` 结尾的地址仍按正常路由处理。
+- [Shadowsocks 超长数据报](https://github.com/XTLS/Xray-core/pull/7600)。现有[编码器](../../src/protocols/proxy/shadowsocks/udp_packet.cpp)在写入前校验整包长度，地址、填充和协议开销均计入上限。mKCP 与 TURN 的上游改动未纳入本轮。
 
 ### 已有适配
 
@@ -52,7 +60,7 @@
 - **关闭与排空**。sing-box 和 sing-tun 都调整了对端关闭后的转发处理。Xray-core 让 XDNS 读取服从截止时间，并在关闭 DoH 解析器时释放 HTTP/2 连接。Tailscale 让已关闭的执行队列直接返回错误。核对 Nexus 的 TCP 半关闭、长时间无回包、DNS 关闭和任务取消，覆盖仍有待写数据的情况。
 - **Naive 与 HTTP**。sing-box 修复了填充字节进入应用数据和读超时后丢数据的问题，统一了 Host 与 TLS 服务名回退。mihomo 增加 Naive 入站和 UDP over TCP，调整客户端回调与 QUIC 数据报调度。Nexus 已有 H2/H3 和 CONNECT-UDP，优先验证分段读取、超时恢复、IPv6 Host 及显式 Host 优先级。UDP over TCP 需单独确认线格式。
 - **配置与路由**。mihomo 修复整数区间溢出和越界。核对订阅转换中的端口、范围端点与单位换算，避免先窄化再判定。
-- **接入与重试**。核对 MASQUE 客户端通告路由的授权与临时拨号错误处理。Xray-core 还调整了 TUN 流准入、组播及受限广播处理、UDP 缓冲与超长数据报处理。验证目标地址分类、长度边界、配额和取消，避免把临时错误重试扩展到永久拒绝。
+- **接入与重试**。继续核对 MASQUE 客户端通告路由的授权，验证多接口与多地址同时回退时的取消和超时。TUN 仍需验证流准入、突发 UDP 负载和队列配额。
 
 ### 性能与平台
 
