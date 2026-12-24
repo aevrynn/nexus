@@ -216,13 +216,17 @@ export namespace tuic {
         auto auth_user() const noexcept -> std::optional<std::size_t> { return auth_user_; }
         auto max_udp_payload() const noexcept -> std::uint16_t { return max_udp_payload_; }
 
-        auto open_uni_write(std::span<std::uint8_t const> wire, std::int64_t* out_id = nullptr, bool for_auth = false) -> bool {
+        auto open_uni_write(auto const& wire, std::int64_t* out_id = nullptr, bool for_auth = false) -> bool {
             if (!server_ && !authenticated_ && !for_auth && ((!kDynamicStreams && active_slots_.size() + 1 >= Streams) || ngtcp2_abi::ngtcp2_conn_get_streams_uni_left2(transport_->native()) <= 1)) return false;
             auto slot = allocate_slot(-1, true, true, Phase::ready);
             if (!slot) return false;
             auto* s = get(*slot);
             if (ngtcp2::ngtcp2_conn_open_uni_stream(transport_->native(), &s->id, s)) { release_raw_slot(slot->slot); return false; }
-            if (!s->tx.append(wire)) { release_stream(*slot); return false; }
+            auto encode = [&](std::span<std::uint8_t> out) noexcept {
+                if constexpr (std::same_as<std::remove_cvref_t<decltype(wire)>, UdpFragment>) return wire.write(out);
+                else { std::ranges::copy(wire, out.begin()); return true; }
+            };
+            if (!s->tx.write_prefix(wire.size(), encode)) { release_stream(*slot); return false; }
             s->local_fin = true; tx_ready_.push(streams_, s->slot);
             if (out_id) *out_id = s->id; return true;
         }
@@ -300,16 +304,20 @@ export namespace tuic {
             bool const can_early = !server_ && early_.client_can_send();
             if ((!authenticated_ && !can_early) || stopping_ || !transport_ || !transport_->active() || (!over_stream && !max_udp_payload_)) return false;
             auto const pkt_id = next_pkt_id_++; std::size_t const max_sz = over_stream ? std::uint16_t{1200} : max_udp_payload_;
-            auto const count = udp_fragment_count(addr, payload.size(), max_sz);
-            if (!count) return false;
-            if (over_stream) {
-                std::size_t const reserve = (!server_ && !authenticated_) ? 1u : 0u;
-                if (ngtcp2_abi::ngtcp2_conn_get_streams_uni_left2(transport_->native()) < *count + reserve || (!kDynamicStreams && (active_slots_.size() >= Streams || Streams - active_slots_.size() < *count + reserve))) return false;
-                if (auto r = for_each_udp_fragment(assoc_id, pkt_id, addr, payload, max_sz, [&](std::span<std::uint8_t const> f) { return open_uni_write(f); }); !r || !*r) return false;
-            } else {
-                if (datagrams_.size() + *count > max_datagram_queue) return false;
-                if (auto r = for_each_udp_fragment(assoc_id, pkt_id, addr, payload, max_sz, [&](std::span<std::uint8_t const> f) { datagrams_.emplace_back(f.begin(), f.end()); return true; }); !r || !*r) return false;
-            }
+            auto sent = for_each_udp_fragment(assoc_id, pkt_id, addr, payload, max_sz, [&](UdpFragment const& f) {
+                if (!over_stream) {
+                    if (!f.index && datagrams_.size() + f.count > max_datagram_queue) return false;
+                    datagrams_.append_fragment(f);
+                    return true;
+                }
+                if (!f.index) {
+                    auto const needed = std::size_t{f.count} + (!server_ && !authenticated_ ? 1u : 0u);
+                    if (ngtcp2_abi::ngtcp2_conn_get_streams_uni_left2(transport_->native()) < needed ||
+                        (!kDynamicStreams && active_slots_.size() + needed > Streams)) return false;
+                }
+                return open_uni_write(f);
+            });
+            if (!sent || !*sent) return false;
             signal(); return true;
         }
         auto send_dissociate(std::uint16_t assoc_id) -> bool {
@@ -465,7 +473,7 @@ export namespace tuic {
                 return transport_->write_packet(out, path, nullptr, now);
             }
             if (authenticated_ || client_early) {
-                auto budget = datagram_budget(out.size());
+                auto const budget = datagrams_.empty() ? 0 : datagram_budget(out.size());
                 while (!datagrams_.empty()) {
                     auto& d = datagrams_.front();
                     if (!budget || d.size() > budget) { datagrams_.pop_front(); continue; }

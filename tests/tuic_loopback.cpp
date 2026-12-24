@@ -33,6 +33,15 @@ namespace {
             queue.pop_front();
             queue.pop_front();
         }
+        std::array<std::uint8_t,2> header{5,2};
+        tuic::UdpFragment fragment{header, data, 1, 0};
+        queue.append_fragment(fragment);
+        auto const* storage=queue.front().data();
+        queue.pop_front();
+        data[0]=42;
+        queue.append_fragment(fragment);
+        if (queue.front().data()!=storage || queue.front()!=std::vector<std::uint8_t>{5,2,42}) return false;
+        queue.pop_front();
         queue.push_front({3});
         queue.clear();
         queue.push_front({4});

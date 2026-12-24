@@ -265,29 +265,13 @@ namespace tuic {
         return PacketView{std::move(header), input.subspan(payload_off, header.payload_size)};
     }
 
-    auto udp_fragment_count(
-        TargetAddress const& destination,
-        std::size_t payload_size,
-        std::size_t max_packet_size) noexcept -> std::expected<std::size_t, WireError> {
-        if (payload_size > max_defrag_packet_bytes) return std::unexpected(WireError::too_large);
-        auto addr_len = encoded_address_size(destination);
-        if (!addr_len) return std::unexpected(WireError::invalid);
-        std::size_t const header_bytes = 10 + *addr_len;
-        if (max_packet_size <= header_bytes) return std::unexpected(WireError::too_large);
-        std::size_t const mtu = max_packet_size - header_bytes;
-        if (payload_size <= mtu) return std::size_t{1};
-        std::size_t const frag_count = (payload_size + mtu - 1) / mtu;
-        if (frag_count > max_defrag_fragments || frag_count > 255) return std::unexpected(WireError::too_large);
-        return frag_count;
-    }
-
     auto for_each_udp_fragment(
         std::uint16_t assoc_id,
         std::uint16_t packet_id,
         TargetAddress const& destination,
         std::span<std::uint8_t const> payload,
         std::size_t max_packet_size,
-        functional::function_ref<bool(std::span<std::uint8_t const>)> emit) -> std::expected<bool, WireError> {
+        functional::function_ref<bool(UdpFragment const&)> emit) -> std::expected<bool, WireError> {
         if (payload.size() > max_defrag_packet_bytes) return std::unexpected(WireError::too_large);
         auto addr_len = encoded_address_size(destination);
         if (!addr_len) return std::unexpected(WireError::invalid);
@@ -296,25 +280,17 @@ namespace tuic {
         std::size_t const mtu = max_packet_size - header_bytes;
         std::size_t const frag_count = payload.size() <= mtu ? std::size_t{1} : (payload.size() + mtu - 1) / mtu;
         if (frag_count > max_defrag_fragments || frag_count > 255) return std::unexpected(WireError::too_large);
-        std::array<std::uint8_t, 1500> stack_buf;
-        std::vector<std::uint8_t> heap_buf;
-        std::size_t offset = 0;
-        for (std::size_t i = 0; i < frag_count; ++i) {
-            auto const chunk = payload.subspan(offset, std::min(mtu, payload.size() - offset));
-            std::size_t const encoded_len = header_bytes + chunk.size();
-            std::uint8_t* dst = nullptr;
-            if (encoded_len <= stack_buf.size()) {
-                dst = stack_buf.data();
-            } else {
-                heap_buf.clear();
-                heap_buf.reserve(encoded_len);
-                heap_buf.resize(encoded_len);
-                dst = heap_buf.data();
-            }
-            encode_packet_into(dst, assoc_id, packet_id, static_cast<std::uint8_t>(frag_count),
-                               static_cast<std::uint8_t>(i), destination, chunk);
-            if (!emit(std::span<std::uint8_t const>{dst, encoded_len})) return false;
-            offset += chunk.size();
+        // Address and association are identical in every fragment. Only the
+        // fragment number and payload length change after the first header.
+        std::array<std::uint8_t, 10 + max_address_size> header;
+        auto const count = static_cast<std::uint8_t>(frag_count);
+        encode_packet_into(header.data(), assoc_id, packet_id, count, 0, destination, {});
+        for (std::uint8_t i = 0; i < count; ++i) {
+            auto const chunk = payload.first(std::min(mtu, payload.size()));
+            header[7] = i;
+            write_u16(header.data() + 8, static_cast<std::uint16_t>(chunk.size()));
+            if (!emit(UdpFragment{std::span(header).first(header_bytes), chunk, count, i})) return false;
+            payload = payload.subspan(chunk.size());
         }
         return true;
     }
@@ -325,34 +301,14 @@ namespace tuic {
         TargetAddress const& destination,
         std::span<std::uint8_t const> payload,
         std::size_t max_packet_size) -> std::expected<std::vector<std::vector<std::uint8_t>>, WireError> {
-        if (payload.size() > max_defrag_packet_bytes) return std::unexpected(WireError::too_large);
-        auto addr_len = encoded_address_size(destination);
-        if (!addr_len) return std::unexpected(WireError::invalid);
-        std::size_t header_bytes = 10 + *addr_len;
-        if (max_packet_size <= header_bytes) return std::unexpected(WireError::too_large);
-        std::size_t mtu = max_packet_size - header_bytes;
-        if (payload.size() <= mtu) {
-            auto pkt = encode_packet(assoc_id, packet_id, 1, 0, destination, payload);
-            if (!pkt) return std::unexpected(pkt.error());
-            std::vector<std::vector<std::uint8_t>> result;
-            result.push_back(std::move(*pkt));
-            return result;
-        }
-        std::size_t frag_count = (payload.size() + mtu - 1) / mtu;
-        if (frag_count > max_defrag_fragments || frag_count > 255) return std::unexpected(WireError::too_large);
         std::vector<std::vector<std::uint8_t>> result;
-        result.reserve(frag_count);
-        // Only fragment 0 needs full destination; subsequent fragments may carry AddressType::none,
-        // mirroring sing-quic/tuic (overhead stays predictable while keeping full-addr safe when small).
-        std::size_t offset = 0;
-        for (std::size_t i = 0; i < frag_count; ++i) {
-            auto chunk = payload.subspan(offset, std::min(mtu, payload.size() - offset));
-            auto pkt = encode_packet(assoc_id, packet_id, static_cast<std::uint8_t>(frag_count),
-                                     static_cast<std::uint8_t>(i), destination, chunk);
-            if (!pkt) return std::unexpected(pkt.error());
-            result.push_back(std::move(*pkt));
-            offset += chunk.size();
-        }
+        auto encoded = for_each_udp_fragment(assoc_id, packet_id, destination, payload, max_packet_size,
+            [&](UdpFragment const& f) {
+                if (!f.index) result.reserve(f.count);
+                f.assign(result.emplace_back());
+                return true;
+            });
+        if (!encoded) return std::unexpected(encoded.error());
         return result;
     }
 

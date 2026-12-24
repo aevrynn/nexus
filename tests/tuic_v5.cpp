@@ -6,6 +6,35 @@ import tuic.wire;
 namespace t = tuic;
 namespace c = ::crypto;
 
+static auto check_fragments(t::TargetAddress const& addr) -> bool {
+    auto const header = 10 + *t::encoded_address_size(addr);
+    for (auto size : {0u, 1u, 2048u, 2049u, 65535u}) {
+        std::vector<std::uint8_t> payload(size);
+        std::iota(payload.begin(), payload.end(), std::uint8_t{0});
+        auto const limit = header + 2048;
+        auto const expected = std::max(1u, (size + 2047) / 2048);
+        unsigned calls = 0;
+        auto result = t::for_each_udp_fragment(7, 9, addr, payload, limit, [&](t::UdpFragment const& f) {
+            if (f.count != expected || f.index != calls++) return false;
+            auto chunk = std::span(payload).subspan(f.index * 2048u);
+            auto ref = t::encode_packet(7, 9, f.count, f.index, addr, chunk.first(std::min<std::size_t>(chunk.size(), 2048)));
+            std::vector<std::uint8_t> out(f.size());
+            if (!ref || f.write(std::span(out).first(out.size()-1)) || !f.write(out) || out != *ref) return false;
+            out.clear();
+            f.assign(out);
+            return out == *ref;
+        });
+        if (!result || !*result || calls != expected) return false;
+    }
+    unsigned calls = 0;
+    auto stop = [&](t::UdpFragment const&) { ++calls; return false; };
+    std::array<std::uint8_t,65> data{};
+    if (t::for_each_udp_fragment(0,0,addr,data,header,stop) ||
+        t::for_each_udp_fragment(0,0,addr,data,header+1,stop) || calls) return false;
+    auto result = t::for_each_udp_fragment(0,0,addr,data,header+2,stop);
+    return result && !*result && calls == 1;
+}
+
 int main() {
     // 1. RFC 8446 Exporter + TUIC v5 32-byte auth token derivation & roundtrip.
     std::array<std::uint8_t, 32> master{};
@@ -35,6 +64,7 @@ int main() {
     t::TargetAddress v6{t::AddressType::ipv6, {}, {0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, 53};
     std::array<std::uint8_t, t::max_connect_size> buffer;
     t::TargetAddress longest{t::AddressType::domain, std::string(255, 'a'), {}, 65535};
+    if (!check_fragments(longest) || !check_fragments(v4) || !check_fragments(v6)) return 30;
     for (auto const& addr : {dom, v4, v6, longest}) {
         auto enc = t::encode_connect(addr, buffer);
         if (!enc || enc->data() != buffer.data() || (addr == longest && enc->size() != buffer.size())) return 5;

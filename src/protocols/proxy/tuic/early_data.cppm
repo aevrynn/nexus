@@ -32,6 +32,11 @@ export namespace tuic::detail {
             prepare();
             slots_[ring_.prepend()] = std::move(packet);
         }
+        auto append_fragment(auto const& fragment) -> void {
+            prepare();
+            fragment.assign(slots_[ring_.tail()]);
+            ring_.commit();
+        }
         template<class It>
         auto emplace_back(It first, It last) -> void {
             prepare();

@@ -6,7 +6,8 @@ import tls.schedule;
 
 export namespace tuic {
     inline constexpr std::uint8_t version = 5;
-    inline constexpr std::size_t max_connect_size = 2 + 1 + 1 + 255 + 2; // command, domain type, length, name, port
+    inline constexpr std::size_t max_address_size = 1 + 1 + 255 + 2; // domain type, length, name, port
+    inline constexpr std::size_t max_connect_size = 2 + max_address_size;
     inline constexpr std::size_t authenticate_size = 50;
     inline constexpr std::size_t dissociate_size = 4;
     inline constexpr std::size_t heartbeat_size = 2;
@@ -103,10 +104,24 @@ export namespace tuic {
     [[nodiscard]] auto decode_packet(std::span<std::uint8_t const> input)
         -> std::expected<PacketView, WireError>;
 
-    [[nodiscard]] auto udp_fragment_count(
-        TargetAddress const& destination,
-        std::size_t payload_size,
-        std::size_t max_packet_size) noexcept -> std::expected<std::size_t, WireError>;
+    // Both spans are borrowed for one synchronous callback. Encode directly
+    // into the final datagram slot or a stable unidirectional stream prefix.
+    struct UdpFragment {
+        std::span<std::uint8_t const> header, payload;
+        std::uint8_t count, index;
+        auto size() const noexcept -> std::size_t { return header.size() + payload.size(); }
+        auto write(std::span<std::uint8_t> out) const noexcept -> bool {
+            if (out.size() != size()) return false;
+            std::ranges::copy(header, out.begin());
+            std::ranges::copy(payload, out.begin() + header.size());
+            return true;
+        }
+        auto assign(std::vector<std::uint8_t>& out) const -> void {
+            out.reserve(size());
+            out.assign(header.begin(), header.end());
+            out.insert(out.end(), payload.begin(), payload.end());
+        }
+    };
 
     [[nodiscard]] auto for_each_udp_fragment(
         std::uint16_t assoc_id,
@@ -114,7 +129,7 @@ export namespace tuic {
         TargetAddress const& destination,
         std::span<std::uint8_t const> payload,
         std::size_t max_packet_size,
-        functional::function_ref<bool(std::span<std::uint8_t const>)> emit) -> std::expected<bool, WireError>;
+        functional::function_ref<bool(UdpFragment const&)> emit) -> std::expected<bool, WireError>;
 
     [[nodiscard]] auto fragment_udp_packet(
         std::uint16_t assoc_id,
