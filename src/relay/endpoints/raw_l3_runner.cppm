@@ -134,7 +134,8 @@ export namespace relay::raw_l3_detail {
 
         mutable std::mutex mu_;
         std::shared_ptr<Host> active_host_;
-        std::deque<std::vector<std::uint8_t>> tx_q_;
+        using TxBatch = std::vector<std::vector<std::uint8_t>>;
+        TxBatch tx_q_;
         std::shared_ptr<capy::BoundWake<io::io_context>> tx_wake_ =
             std::make_shared<capy::BoundWake<io::io_context>>();
         std::stop_source stop_src_;
@@ -146,8 +147,6 @@ export namespace relay::raw_l3_detail {
         static auto reconnect_delay_task(std::chrono::milliseconds backoff) -> capy::task<> {
             (void)co_await io::delay(backoff);
         }
-
-        auto post_executor_wake() noexcept -> void { (void)tx_wake_->notify(); }
 
         auto post_executor_stop() noexcept -> void {
             (void)tx_wake_->post_work([this]() noexcept {
@@ -161,11 +160,10 @@ export namespace relay::raw_l3_detail {
             });
         }
 
-        auto tx_loop(Host* host, capy::async_event& done_ev) -> capy::task<capy::results<>> {
-            (void)done_ev;
+        auto tx_loop(Host* host) -> capy::task<capy::results<>> {
+            TxBatch batch;
             while (!stopped_.load(std::memory_order_acquire) && !host->stopped) {
                 tx_wake_->event().clear();
-                std::deque<std::vector<std::uint8_t>> batch;
                 {
                     std::lock_guard lk(mu_);
                     batch.swap(tx_q_);
@@ -176,6 +174,7 @@ export namespace relay::raw_l3_detail {
                     continue;
                 }
                 for (auto const& pkt : batch) (void)Host::send_ip(host, pkt);
+                batch.clear();
             }
             co_return capy::results<>{};
         }
@@ -257,7 +256,6 @@ export namespace relay::raw_l3_detail {
                         net_seed_(*host);
                         if (callbacks_.on_health) callbacks_.on_health(true, "connected");
                         backoff = std::chrono::milliseconds(250);
-                        capy::async_event tx_done;
                         auto monitor = [&]() -> capy::task<capy::results<>> {
                             while (!stopped_.load(std::memory_order_acquire) && !host->stopped && host->loop_active) {
                                 auto [ec] = co_await io::delay(std::chrono::milliseconds(250));
@@ -267,7 +265,7 @@ export namespace relay::raw_l3_detail {
                             tx_wake_->event().set();
                             co_return capy::results<>{};
                         };
-                        (void)co_await capy::when_all(tx_loop(host.get(), tx_done), monitor());
+                        (void)co_await capy::when_all(tx_loop(host.get()), monitor());
                     }
                     host->stop();
                 };
@@ -340,12 +338,15 @@ export namespace relay::raw_l3_detail {
 
         auto send_ip(std::span<std::uint8_t const> pkt) -> bool {
             if (stopped_.load(std::memory_order_acquire) || pkt.empty()) return false;
+            bool first;
             {
                 std::lock_guard lk(mu_);
-                if (!active_host_ || tx_q_.size() >= 512) return false;
+                if (!active_host_ || stopped_.load(std::memory_order_acquire) || tx_q_.size() >= 512) return false;
+                first = tx_q_.empty();
                 tx_q_.emplace_back(pkt.begin(), pkt.end());
             }
-            post_executor_wake();
+            // The consumer clears the event before swapping the complete FIFO.
+            if (first) (void)tx_wake_->notify();
             return true;
         }
 

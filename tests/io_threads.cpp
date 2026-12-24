@@ -1,5 +1,6 @@
 import std;
 import capy;
+import coro.async_scheduler;
 import corosio;
 namespace io = corosio;
 using namespace std::chrono_literals;
@@ -217,7 +218,42 @@ auto check_work_helpers(bool use_uring) -> bool {
     return true;
 }
 
+// A notification racing the step-to-wait transition must not be lost.
+auto check_scheduler() -> bool {
+    coro::AsyncLoop loop;
+    for (unsigned attempt=0; attempt<3; ++attempt) {
+        constexpr unsigned producers=4, burst=256;
+        std::atomic<unsigned> queued{0};
+        std::promise<void> ready, drained;
+        auto entered=ready.get_future(), completed=drained.get_future();
+        unsigned consumed=0;
+        bool started=false;
+        loop.start([&](std::stop_token) -> std::optional<coro::SchedulerClock::time_point> {
+            if (!started) { started=true; ready.set_value(); }
+            auto count=queued.exchange(0,std::memory_order_acquire);
+            consumed+=count;
+            if (count && consumed==producers*burst) drained.set_value();
+            return coro::SchedulerClock::time_point::max();
+        });
+        if (entered.wait_for(2s)!=std::future_status::ready) { loop.stop(); return false; }
+        {
+            std::array<std::jthread,producers> workers;
+            for (auto& worker : workers) worker=std::jthread([&] {
+                for (unsigned i=0;i<burst;++i) {
+                    queued.fetch_add(1,std::memory_order_release);
+                    loop.notify();
+                }
+            });
+        }
+        bool ok=completed.wait_for(2s)==std::future_status::ready;
+        loop.stop();
+        if (!ok || consumed!=producers*burst || loop.running()) return false;
+    }
+    return true;
+}
+
 auto main() -> int {
+    if (!check_scheduler()) return 3;
     if (!check(false) || !check_work_helpers(false)) return 1;
     if (io::has_uring && (!check(true) || !check_work_helpers(true))) return 2;
     std::println("Corosio cross-thread post, drain, restart, work_item helpers and task exception handling passed");

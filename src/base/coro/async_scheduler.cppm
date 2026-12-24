@@ -57,14 +57,14 @@ export namespace coro {
         [[nodiscard]] auto running() const noexcept -> bool { return worker_.joinable(); }
 
         auto notify() noexcept -> void {
-            notified_.store(true, std::memory_order_release);
-            (void)wake_->notify();
+            // A running step rechecks this flag before waiting. Only the
+            // first notification needs to cross the executor boundary.
+            if (!notified_.exchange(true, std::memory_order_acq_rel)) (void)wake_->notify();
         }
 
         auto stop() noexcept -> void {
             if (!worker_.joinable()) return;
-            worker_.request_stop();
-            (void)wake_->notify();
+            worker_.request_stop(); // The stop callback wakes an idle worker.
             worker_.join();
         }
 
@@ -84,7 +84,7 @@ export namespace coro {
                 auto task = [&]() -> capy::task<> {
                     while (!token.stop_requested()) {
                         wake->event().clear();
-                        notified_.store(false, std::memory_order_release);
+                        (void)notified_.exchange(false, std::memory_order_acquire);
                         if (token.stop_requested()) break;
                         auto next = fn(token);
                         if (!next || token.stop_requested()) break;
