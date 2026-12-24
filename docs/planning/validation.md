@@ -6,7 +6,7 @@
 
 ## 1. 网络协议栈、TLS 与 HTTP 验证
 
-在 Linux 上运行 `bash scripts/test-linux-network.sh` 可复现 CI 网络专项。脚本使用锁定依赖，先运行平台、HTTP/2 和 TUN 单元测试，再从本次 mcpp 构建目录执行 UDP、QUIC 和 Tailscale 测试。每个独立程序有 90 秒超时。
+在 Linux 上运行 `bash scripts/test-linux-network.sh` 可复现 CI 网络专项。脚本使用锁定依赖，先运行平台、HTTP/2 和 TUN 单元测试，再从本次 mcpp 构建目录执行 UDP、QUIC 和 Tailscale 测试，覆盖 GRO 跨批收包、Hysteria 2 发送轮转与 TUIC 分片边界。每个独立程序有 90 秒超时。
 
 用 `python3 tests/quic_active_migration.py ./nexus` 验证静态内核。分别设置 `NEXUS_IO_BACKEND=epoll` 和 `NEXUS_IO_BACKEND=io_uring`。回环中继先验证活跃流在两次 UDP 端口变化后仍能双向收发，另起连接在首个回显后连续丢弃三个大数据报，校验恢复后的内容。该测试只改变本地中继转发行为，未模拟真实蜂窝网络的时延与带宽变化。
 
