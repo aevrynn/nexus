@@ -294,6 +294,7 @@ export namespace tuic {
             auto* s = get(h); if (!s) return std::unexpected(false);
             if (!s->rx.empty()) {
                 auto n = s->rx.pull(out);
+                if (s->peer_fin) s->rx.release_if_drained();
                 if (s->id >= 0 && n) { if (auto err = credit(s->id, n)) return std::unexpected(true); signal(); }
                 return n;
             }
@@ -365,10 +366,10 @@ export namespace tuic {
                 if (!parsed) return (parsed.error() == WireError::incomplete && !fin) ? 0 : ngtcp2::err_callback_failure;
                 if (auto err = credit(id, parsed->second, s)) return err;
                 s->target = std::move(parsed->first); s->rx.consume(parsed->second); s->phase = Phase::ready;
-                if (fin) s->peer_fin = true;
+                if (fin) { s->peer_fin = true; s->rx.release_if_drained(); }
                 if (!authenticated_) s->pending_connect = true;
                 else if (!s->accepted_connect) { s->accepted_connect = true; hooks_.connect_stream(StreamHandle{s->slot, s->generation}, s->target); }
-            } else if (fin) s->peer_fin = true;
+            } else if (fin) { s->peer_fin = true; s->rx.release_if_drained(); }
             signal(); return 0;
         }
 
@@ -385,7 +386,7 @@ export namespace tuic {
         auto stream_close(Transport&, std::uint32_t, std::int64_t id, std::uint64_t, std::uint64_t, void* owner) -> int {
             if (!server_ && !handshake_ && early_.client_can_send()) return 0;
             if (auto* s = resolve(id, owner)) {
-                s->peer_fin = true; s->phase = Phase::closed; clear_user_data(id);
+                s->peer_fin = true; s->rx.release_if_drained(); s->phase = Phase::closed; clear_user_data(id);
                 if (s->uni || s->released || (!s->local && !s->accepted_connect)) free_slot(streams_[s->slot]);
             } else if (owner != &credited_stream_sentinel_ && is_peer_initiated(id)) {
                 auto it = std::ranges::find(dataless_peer_resets_, id);

@@ -365,11 +365,24 @@ routing { final "edge"; }
                   "B-M7 live UDP listener matches dns-search-domain & dns-server-address");
             check(co_await query_tcp("search.test") == 5 && co_await query_tcp("addr.test") == 3,
                   "B-M7 live TCP listener matches dns-search-domain & dns-server-address");
-            udp_srv.stop(); tcp_srv.stop();
         };
-        capy::run_async(ctx.get_executor(), [&]() noexcept { done = true; },
-            [&](std::exception_ptr e) noexcept { err = std::move(e); done = true; })(run());
-        while (!done || !udp_srv.drained() || !tcp_srv.drained()) { ctx.restart(); (void)ctx.run_for(50ms); }
+        auto finish = [&]() noexcept {
+            done = true;
+            udp_srv.stop();
+            tcp_srv.stop();
+        };
+        capy::run_async(ctx.get_executor(), finish,
+            [&](std::exception_ptr e) noexcept { err = std::move(e); finish(); })(run());
+        auto deadline = std::chrono::steady_clock::now() + 30s;
+        while (!done || !udp_srv.drained() || !tcp_srv.drained()) {
+            if (std::chrono::steady_clock::now() >= deadline) {
+                std::cerr << "DNS listener drain timed out, done=" << done << " udp=" << udp_srv.drained()
+                          << " tcp=" << tcp_srv.drained() << '\n';
+                std::abort();
+            }
+            ctx.restart();
+            (void)ctx.run_for(50ms);
+        }
         if (err) std::rethrow_exception(err);
     }
 }

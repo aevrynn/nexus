@@ -197,11 +197,9 @@ export namespace dns {
             heap_buf.emplace(std::move(*wire));
             return std::span<std::uint8_t const>(*heap_buf);
         }
-        static auto key(View view,QueryMessage const& query) -> std::optional<Key> {
-            if(!cacheable_query(query)) return {};
-            auto wire=encode_query(query);if(!wire)return {};
-            (*wire)[0]=0;(*wire)[1]=0;
-            return Key{std::move(view),std::move(*wire)};
+        // Borrow the lookup bytes until a new pending record actually needs ownership.
+        static auto own_key(View const& view,std::span<std::uint8_t const> wire,std::optional<Bytes>& heap) -> Key {
+            return Key{view,heap ? std::move(*heap) : Bytes(wire.begin(),wire.end())};
         }
         auto erase_idx(std::uint32_t idx) noexcept -> void { bytes_-=entries_.at(idx).cost; entries_.erase(idx); }
     public:
@@ -354,10 +352,12 @@ export namespace dns {
 
         [[nodiscard]] auto join(View const& view,QueryMessage const& query,Clock::time_point deadline)
             -> std::expected<std::optional<JoinedQuery>,detail::ResolveError> {
-            auto k=key(view,query);
-            if (!k) return std::optional<JoinedQuery>{};
-            auto const h=hash_key(*k);
-            auto pending=pending_.find_key(h,[&](Pending const& slot) {return same(slot.key,*k);});
+            std::array<std::uint8_t,512> scratch;
+            std::optional<Bytes> heap;
+            auto wire=key_wire(query,scratch,heap);
+            if (!wire) return std::optional<JoinedQuery>{};
+            auto const h=hash_key(view,*wire);
+            auto pending=pending_.find_key(h,[&](Pending const& slot) {return same(slot.key,view,*wire);});
             if (pending) {
                 auto existing=pending_.at(*pending).flight.lock();
                 if (existing && !existing->result && existing->deadline>Clock::now() && !existing->stop.stop_requested()) {
@@ -376,7 +376,7 @@ export namespace dns {
             }
             flights_.push_back(flight);
             auto next_seq=sequence_+1;
-            if (!pending) pending_.emplace(next_seq,h,Pending{std::move(*k),next_seq,flight});
+            if (!pending) pending_.emplace(next_seq,h,Pending{own_key(view,*wire,heap),next_seq,flight});
             else {
                 pending_.rekey_query(*pending,next_seq);
                 pending_.at(*pending).sequence=next_seq;
@@ -388,12 +388,14 @@ export namespace dns {
         }
 
         [[nodiscard]] auto begin(View const& view,QueryMessage const& query) -> std::optional<Ticket> {
-            auto k=key(view,query);if(!k || sequence_==std::numeric_limits<std::uint64_t>::max())return {};
-            auto const h=hash_key(*k);
-            auto it=pending_.find_key(h,[&](Pending const& pending){return same(pending.key,*k);});
+            std::array<std::uint8_t,512> scratch;
+            std::optional<Bytes> heap;
+            auto wire=key_wire(query,scratch,heap);if(!wire || sequence_==std::numeric_limits<std::uint64_t>::max())return {};
+            auto const h=hash_key(view,*wire);
+            auto it=pending_.find_key(h,[&](Pending const& pending){return same(pending.key,view,*wire);});
             if(!it && pending_.size()>=max_pending_)return {};
             auto sequence=sequence_+1;
-            if(!it) pending_.emplace(sequence,h,Pending{std::move(*k),sequence,{}});
+            if(!it) pending_.emplace(sequence,h,Pending{own_key(view,*wire,heap),sequence,{}});
             else {
                 pending_.rekey_query(*it,sequence);
                 pending_.at(*it).sequence=sequence;

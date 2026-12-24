@@ -41,7 +41,9 @@ export namespace http2 {
                     bytes_.reset(new (std::nothrow) std::uint8_t[capacity_]);
                     if (!bytes_) return std::unexpected(ClientError::allocation);
                 }
-                auto end=(head_+size_)%capacity_,first=std::min(input.size(),capacity_-end);
+                auto end=head_+size_;
+                if (end>=capacity_) end-=capacity_;
+                auto first=std::min(input.size(),capacity_-end);
                 if (first) std::memcpy(bytes_.get()+end,input.data(),first);
                 if (first<input.size()) std::memcpy(bytes_.get(),input.data()+first,input.size()-first);
                 size_+=input.size(); return {};
@@ -53,7 +55,10 @@ export namespace http2 {
             auto consume(std::size_t count) noexcept -> bool {
                 if (!count) return true;
                 if (count>size_) return false;
-                head_=(head_+count)%capacity_; size_-=count; return true;
+                size_-=count;
+                head_=size_ ? head_+count : 0;
+                if (head_>=capacity_) head_-=capacity_;
+                return true;
             }
             auto discard() noexcept -> void { head_=size_=0; }
             auto release_if_empty() noexcept -> void {

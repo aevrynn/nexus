@@ -199,6 +199,11 @@ namespace {
         if (sp.size() != 5400 || sp[0] != first[500] || sp[400] != second[0] || sp[5399] != second[4999]) return 54;
         rx.consume(400);
         if (rx.size() != 5000 || rx[0] != second[0]) return 55;
+        rx.release_if_drained();
+        if (!rx.allocated() || rx.size() != 5000) return 60;
+        rx.consume(5000);
+        rx.release_if_drained();
+        if (rx.allocated() || !rx.append(first)) return 61;
         rx.clear();
         if (!rx.empty() || rx.size() != 0) return 56;
         tuic::detail::StreamRx<11> odd;

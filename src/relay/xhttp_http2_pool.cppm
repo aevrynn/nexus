@@ -32,6 +32,8 @@ namespace relay::vless_xhttp {
         std::vector<std::weak_ptr<Carrier>> retiring_;
         std::shared_ptr<std::atomic<std::size_t>> active_tasks_ = std::make_shared<std::atomic<std::size_t>>(0);
         capy::async_event changed_;
+        capy::async_event& maintenance_;
+        std::size_t live_ = 0;
         bool stopped_ = false;
 
         auto sweep(Clock::time_point now, bool maintenance = false) noexcept -> void {
@@ -54,6 +56,7 @@ namespace relay::vless_xhttp {
                     slot->carrier->retire();
                 }
                 slot.reset();
+                --live_;
                 changed_.set();
             }
         }
@@ -97,8 +100,9 @@ namespace relay::vless_xhttp {
             }
         };
 
-        HttpPool(corosio::io_context& context, xhttp::MuxLimits limits)
-            : context_(context), mux_(limits), slots_(limits.connections) {}
+        HttpPool(corosio::io_context& context, xhttp::MuxLimits limits, capy::async_event& maintenance)
+            : context_(context), mux_(limits), maintenance_(maintenance) {}
+        auto idle() const noexcept -> bool { return !live_ && retiring_.empty(); }
         auto tick() noexcept -> void { sweep(Clock::now(), true); }
         auto reap(bool force = false) noexcept -> void {
             for (auto& slot : slots_) {
@@ -150,7 +154,6 @@ namespace relay::vless_xhttp {
                     continue;
                 }
                 auto ticket = selection->ticket;
-                auto& slot = slots_[ticket.slot];
                 if (selection->create) {
                     try {
                         auto copy = [](std::optional<std::string_view> value) -> std::optional<std::string> {
@@ -163,7 +166,9 @@ namespace relay::vless_xhttp {
                         auto carrier = std::make_shared<Carrier>(session, context_, peer, bootstrap, options);
                         if constexpr (requires { carrier->set_task_counter(active_tasks_); })
                             carrier->set_task_counter(active_tasks_);
-                        slot.emplace(std::move(key), std::move(carrier), ticket);
+                        if (ticket.slot >= slots_.size()) slots_.resize(ticket.slot + 1);
+                        slots_[ticket.slot].emplace(std::move(key), std::move(carrier), ticket);
+                        if (++live_ == 1) maintenance_.set();
                     } catch (...) {
                         mux_.release(ticket);
                         mux_.remove(ticket);
@@ -171,9 +176,9 @@ namespace relay::vless_xhttp {
                         throw;
                     }
                 }
-                Lease lease(*this, *slot);
+                Lease lease(*this, *slots_[ticket.slot]);
                 if (selection->create) {
-                    auto carrier = slot->carrier;
+                    auto carrier = slots_[ticket.slot]->carrier;
                     if (!co_await carrier->connect(carrier, context_, until)) co_return Lease{};
                 } else if (!co_await lease->wait_ready(until)) co_return Lease{};
                 if (session.closed || stopped_) co_return Lease{};
@@ -186,7 +191,7 @@ namespace relay::vless_xhttp {
 
     template<class Carrier>
     class HttpWorker {
-        capy::async_event stopping_;
+        capy::async_event maintenance_;
         bool stopped_ = false, active_ = false;
         static auto for_version(xhttp::MuxLimits limits, xhttp::HttpVersion version) noexcept -> xhttp::MuxLimits {
             if (version == xhttp::HttpVersion::http1) limits.concurrency = 1;
@@ -195,7 +200,14 @@ namespace relay::vless_xhttp {
         auto run() -> capy::task<> {
             struct Done { HttpWorker& self; ~Done() { self.active_ = false; } } done{*this};
             while (!stopped_) {
-                auto [error] = co_await corosio::timeout(stopping_.wait(), Clock::now() + std::chrono::seconds(1));
+                maintenance_.clear();
+                if (up.idle() && down.idle()) {
+                    auto [error] = co_await maintenance_.wait();
+                    if (error) break;
+                    continue;
+                }
+                auto [error] = co_await corosio::timeout(maintenance_.wait(), Clock::now() + std::chrono::seconds(1));
+                if (!error) continue;
                 if (stopped_ || error != capy::cond::timeout) break;
                 up.tick();
                 down.tick();
@@ -205,7 +217,7 @@ namespace relay::vless_xhttp {
         corosio::io_context& context;
         HttpPool<Carrier> up, down;
         HttpWorker(corosio::io_context& io, xhttp::MuxLimits limits, xhttp::HttpVersion upload, xhttp::HttpVersion download)
-            : context(io), up(io, for_version(limits, upload)), down(io, for_version(limits, download)) {}
+            : context(io), up(io, for_version(limits, upload), maintenance_), down(io, for_version(limits, download), maintenance_) {}
         static auto start(std::shared_ptr<HttpWorker> worker) -> void {
             worker->active_ = true;
             capy::run_async(worker->context.get_executor(), [worker] {}, [worker](std::exception_ptr) { worker->active_ = false; worker->stop(); })(worker->run());
@@ -214,7 +226,7 @@ namespace relay::vless_xhttp {
         auto reap(bool force = false) noexcept -> void { up.reap(force); down.reap(force); }
         auto stop() noexcept -> void {
             stopped_ = true;
-            stopping_.set();
+            maintenance_.set();
             up.stop();
             down.stop();
         }

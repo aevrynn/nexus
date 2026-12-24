@@ -79,6 +79,10 @@ export namespace tuic::detail {
             head_ = 0;
             return {data_.get(), size_};
         }
+        auto release_if_drained() noexcept -> void {
+            if (empty()) clear();
+        }
+        [[nodiscard]] auto allocated() const noexcept -> std::size_t { return cap_; }
         auto clear() noexcept -> void {
             data_.reset();
             cap_ = head_ = size_ = 0;
