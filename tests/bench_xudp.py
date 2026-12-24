@@ -103,7 +103,7 @@ async def measure(pid, port, ctx, user, sessions, packets, window, idle):
             pass
 
 
-async def run(args, root):
+def server_config(root):
     cert, key = generate_self_signed(root)
     user = uuid.uuid4()
     path = root / "uuid"
@@ -126,6 +126,11 @@ outbounds {{ outbound "direct" type="direct"; }}
 routing {{ final "direct"; }}
 ''')
     ctx = ssl.create_default_context(cafile=str(cert))
+    return cfg, port, ctx, user
+
+
+async def run(args, root):
+    cfg, port, ctx, user = server_config(root)
     rows = []
     for count in args.sessions:
         async with run_core(args.nexus, cfg) as pid:

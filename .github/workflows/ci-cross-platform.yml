@@ -397,11 +397,13 @@ jobs:
           NEXUS_IO_BACKEND=epoll python3 tests/control_lifecycle_e2e.py dist-musl/nexus
           NEXUS_IO_BACKEND=epoll python3 tests/control_sse_probe_e2e.py dist-musl/nexus
           NEXUS_IO_BACKEND=epoll python3 tests/quic_active_migration.py dist-musl/nexus
+          NEXUS_IO_BACKEND=epoll python3 tests/xudp_handover.py dist-musl/nexus
           g++ -std=c++20 -O3 -pthread -Wall -Wextra -Werror tests/bench/loopback.cpp -o "$RUNNER_TEMP/nexus-load"
           NEXUS_IO_BACKEND=epoll python3 tests/bench_native.py --nexus dist-musl/nexus \
             --load "$RUNNER_TEMP/nexus-load" --mib 16 --connections 64 --memory-connections 32
           if dist-musl/nexus --version --json | grep -q '"backend":"io_uring"'; then
             python3 tests/quic_active_migration.py dist-musl/nexus
+            python3 tests/xudp_handover.py dist-musl/nexus
             python3 tests/release_benchmarks.py dist-musl/nexus target/benchmark-smoke
           else
             NEXUS_IO_BACKEND=epoll python3 tests/bench_xudp.py dist-musl/nexus
