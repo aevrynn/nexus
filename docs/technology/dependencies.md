@@ -22,7 +22,7 @@
 
 ## 密码学原语：BoringSSL libcrypto 与独立辅助原语
 
-- **BoringSSL `libcrypto`**（`0.1.14`，含 P-384 `nistz` 汇编加速，recipe：`3rdparty/mcpp-index/pkgs/b/boringssl-crypto.lua`）：按[决策 0007](../decisions/0007-boringssl-libcrypto-and-ktls.md)，仅构建并静态链接 `crypto` 原语目标，为自研 TLS 1.3 状态机、证书校验、QUIC 加密、REALITY 及各类代理协议提供加解密、摘要、密钥交换与随机数能力；严格不编译、不链接 `libssl` 或任何系统 OpenSSL。
+- **BoringSSL `libcrypto`**（`0.1.15`，含 P-384 `nistz` 汇编加速，recipe：`3rdparty/mcpp-index/pkgs/b/boringssl-crypto.lua`）：按[决策 0007](../decisions/0007-boringssl-libcrypto-and-ktls.md)，仅构建并静态链接 `crypto` 原语目标，为自研 TLS 1.3 状态机、证书校验、QUIC 加密、REALITY 及各类代理协议提供加解密、摘要、密钥交换与随机数能力；严格不编译、不链接 `libssl` 或任何系统 OpenSSL。
 - **独立轻量原语与静态压缩 / `liburing`**（全部位于自有 `3rdparty/mcpp-index/pkgs/`）：
   - `zlib`（`1.4.0`，`3rdparty/mcpp-index/pkgs/z/zlib.lua`）、`brotli`（`1.2.1`，`3rdparty/mcpp-index/pkgs/b/brotli.lua`）与 `zstd`（`1.6.0`，`3rdparty/mcpp-index/pkgs/z/zstd.lua`）：全平台静态源码编译，支撑 SRS 规则集与 RFC 8879 TLS 证书压缩。
   - `liburing`（`2.15.0`，`3rdparty/mcpp-index/pkgs/l/liburing.lua`）：Linux（glibc 与 musl）静态源码编译，支撑 `io_uring` 异步 I/O 与 Multishot Buffer Ring。
