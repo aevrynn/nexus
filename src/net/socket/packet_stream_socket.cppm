@@ -133,8 +133,10 @@ export namespace net {
                     auto event=co_await xudp_->read();
                     if(!event || closed_ || event->action==xudp::Incoming::ended)break;
                     if(event->action!=xudp::Incoming::datagram || event->session!=session_ || !event->source || *event->source!=xaddress())continue;
+                    // The complete datagram was consumed even if the caller's buffer is short.
+                    guard.completed=true;
                     if(event->payload.size()>output.size())co_return capy::results<std::size_t>{failure(std::errc::message_size),0};
-                    std::ranges::copy(event->payload,output.begin());source=peer_;guard.completed=true;
+                    std::ranges::copy(event->payload,output.begin());source=peer_;
                     co_return capy::results<std::size_t>{std::error_code{},event->payload.size()};
                 }
             } else while(!closed_) {
@@ -148,7 +150,10 @@ export namespace net {
                 if(fed.status!=DatagramStatus::accepted)break;
                 auto packet=decoder_->packet();if(!packet)break;
                 if(packet->destination!=target_) {(void)decoder_->consume();continue;}
-                if(packet->payload.size()>output.size())co_return capy::results<std::size_t>{failure(std::errc::message_size),0};
+                if(packet->payload.size()>output.size()) {
+                    guard.completed=decoder_->consume();
+                    co_return capy::results<std::size_t>{failure(std::errc::message_size),0};
+                }
                 auto size=packet->payload.size();std::ranges::copy(packet->payload,output.begin());
                 (void)decoder_->consume();source=peer_;guard.completed=true;
                 co_return capy::results<std::size_t>{std::error_code{},size};

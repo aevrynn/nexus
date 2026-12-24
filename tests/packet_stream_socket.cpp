@@ -49,19 +49,26 @@ auto exercise(io::io_context& context,bool ipv6,unsigned mode,bool& ok) -> capy:
     std::array<std::uint8_t,4> payload{0,1,2,255};
     auto [error,sent]=co_await socket.send_to(capy::const_buffer(payload.data(),payload.size()),peer);
     if(error || sent!=payload.size())co_return;
+    std::array<std::uint8_t,5> oversized{1,2,3,4,5};
     if(mode==3) {
+        auto skipped=x::encode(x::Frame{1,x::Kind::data,true,false,{}, {},oversized});
+        if(!skipped)co_return;
         auto opened=x::parse(stream.output);if(opened.status!=x::Status::ready || opened.frame.kind!=x::Kind::open || opened.frame.session!=1 || opened.frame.payload.size()!=payload.size())co_return;
         auto reply=x::encode(x::Frame{1,x::Kind::data,true,false,{}, {},payload});if(!reply)co_return;
         auto empty=x::encode(x::Frame{1,x::Kind::data,true,false,{}, {},{}});if(!empty)co_return;
-        stream.push(*reply);stream.push(*empty);
+        stream.push(*skipped);stream.push(*reply);stream.push(*empty);
     } else {
         auto wire=net::parse_datagram(framing,target,stream.output);if(wire.status!=net::DatagramStatus::accepted || wire.payload.size()!=payload.size())co_return;
         auto wrong=target;wrong.port++;
         if(!framing.connected){auto unauthorized=net::encode_datagram(framing,wrong,payload);if(!unauthorized)co_return;stream.push(*unauthorized);}
+        auto skipped=net::encode_datagram(framing,target,oversized);
+        if(!skipped)co_return;
         auto reply=net::encode_datagram(framing,target,payload),empty=net::encode_datagram(framing,target,{});
-        if(!reply || !empty)co_return;stream.push(*reply);stream.push(*empty);
+        if(!reply || !empty)co_return;stream.push(*skipped);stream.push(*reply);stream.push(*empty);
     }
     std::array<std::uint8_t,20> output{};io::endpoint source;
+    auto [short_error,partial]=co_await socket.recv_from(capy::mutable_buffer(output.data(),payload.size()),source);
+    if(short_error!=std::errc::message_size || partial || stream.canceled || output[0]!=0)co_return;
     auto [first,n]=co_await socket.recv_from(capy::mutable_buffer(output.data(),output.size()),source);
     if(first || n!=payload.size() || source!=peer || !std::ranges::equal(std::span(output).first(n),payload))co_return;
     auto [second,empty]=co_await socket.recv_from(capy::mutable_buffer(output.data(),output.size()),source);
