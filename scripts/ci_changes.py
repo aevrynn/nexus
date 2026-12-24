@@ -7,7 +7,7 @@ import subprocess
 JOBS = {"windows_core", "web", "android", "windows", "apple", "linux", "core", "quality", "network"}
 
 NETWORK_TEST = re.compile(
-    r"tests/(?:support/)?(?:quic_|hy2_|tuic_|tailscale_|datagram_driver|packet_stream_socket)"
+    r"tests/(?:support/)?(?:quic_|hy2_|tuic_|tailscale_|derp_ssmapi_|wireguard_udp|datagram_driver|packet_stream_socket)"
     r"[^/]*\.(?:cpp|cppm|hpp)$"
 )
 

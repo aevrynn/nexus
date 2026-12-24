@@ -9,11 +9,12 @@ for package in platform-tests http2-tests tun-tests protocol-tests; do
 done
 bins=(datagram-driver quic-cid-registry quic-native-memory hy2-stream-buffer tuic-v5-test tuic-loopback-test wireguard-udp-test xhttp-wire-client-unit quic-datagram-port quic-datagram-pending
       quic-graceful-port quic-graceful-driver tailscale-derp-handshake-test
-      tailscale-bootstrap-unit tailscale-stun-test tailscale-map-policy-test)
+      tailscale-bootstrap-unit tailscale-stun-test tailscale-map-policy-test
+      tailscale-zero-pin-loopback-unit derp-ssmapi-memory-watchdog-unit)
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 mcpp --locked build -p nexus-fixtures "${options[@]}" --print-fingerprint \
-    --features test-hy2-production,tailscale-map-projection,tuic,wireguard-outbound,vless,http2,test-bins "${bins[@]}" 2>&1 | tee "$log"
+    --features test-hy2-production,tailscale-map-projection,tailscale-outbound,dns-tls,tls,derp-server,ssmapi,memory-budget,tuic,wireguard-outbound,vless,http2,test-bins "${bins[@]}" 2>&1 | tee "$log"
 lineage=$(awk '/^[[:space:]]*Lineage:[[:space:]]*/ {print $2; exit}' "$log")
 if [[ ! "$lineage" =~ ^[[:xdigit:]]+$ ]]; then
     echo "Missing mcpp build lineage" >&2
