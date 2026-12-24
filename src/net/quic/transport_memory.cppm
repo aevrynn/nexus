@@ -90,9 +90,16 @@ export namespace quic {
                 if (bytes > std::numeric_limits<std::size_t>::max() - sizeof(Header)) return nullptr;
                 auto const charge = bytes + sizeof(Header);
                 if (charge > self.limit_ - self.used_) return nullptr;
-                if (!self.spare_) {
+                // Reuse an exact spare through allocate(). An unrelated cached
+                // block need not force an allocate-copy-free on every resize.
+                if (!self.spare_ || charge != block_charge) {
+                    if (charge > self.limit_ - self.reserved()) self.trim();
                     auto* base = static_cast<Header*>(pointer) - 1;
                     auto* resized = static_cast<Header*>(std::realloc(base, charge));
+                    if (!resized && self.spare_) {
+                        self.trim();
+                        resized = static_cast<Header*>(std::realloc(base, charge));
+                    }
                     if (!resized) return nullptr;
                     resized->bytes = charge;
                     self.used_ = self.used_ - old + bytes;

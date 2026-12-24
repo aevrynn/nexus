@@ -29,6 +29,34 @@ namespace {
         return memory.reserved()==0;
     }
 
+    auto resize_with_spare() -> bool {
+        quic::NativeMemory<> memory(2 * block);
+        auto api = memory.transport();
+        auto* ptr = api.malloc(128, api.user_data);
+        auto* spare = api.malloc(payload, api.user_data);
+        if (!ptr || !spare) return false;
+        api.free(spare, api.user_data);
+        std::memset(ptr, 0x56, 128);
+        for (auto size : {512u, 64u}) {
+            ptr = api.realloc(ptr, size, api.user_data);
+            if (!ptr || memory.used() != size + block - payload ||
+                memory.reserved() != memory.used() + block || static_cast<unsigned char*>(ptr)[63] != 0x56) return false;
+        }
+        ptr = api.realloc(ptr, payload, api.user_data);
+        if (ptr != spare || memory.used() != block || memory.reserved() != block) return false;
+        ptr = api.realloc(ptr, 64, api.user_data);
+        if (!ptr || static_cast<unsigned char*>(ptr)[63] != 0x56) return false;
+        auto* cached = api.malloc(payload, api.user_data);
+        if (!cached) return false;
+        api.free(cached, api.user_data);
+        auto remaining = memory.limit() - memory.used() - (block - payload);
+        if (api.realloc(ptr, remaining + 1, api.user_data) || memory.reserved() != memory.used() + block) return false;
+        ptr = api.realloc(ptr, remaining, api.user_data);
+        if (!ptr || memory.reserved() != memory.used() || static_cast<unsigned char*>(ptr)[63] != 0x56) return false;
+        api.free(ptr, api.user_data);
+        return memory.reserved() == 0;
+    }
+
     auto shared_cache() -> bool {
         quic::NativeMemory<> memory(2 * block);
         auto h3 = memory.http3();
@@ -85,7 +113,7 @@ namespace {
 }
 
 auto main()->int {
-    if (!native_resize() || !shared_cache() || !bounded_cache()) return 12;
+    if (!native_resize() || !resize_with_spare() || !shared_cache() || !bounded_cache()) return 12;
     using Memory=quic::NativeMemory<Heap>;Memory memory(4096);auto transport=memory.transport();auto h3=memory.http3();
     auto* first=transport.malloc(64,transport.user_data);if(!first || reinterpret_cast<std::uintptr_t>(first)%alignof(std::max_align_t))return 1;
     auto old=memory.used();std::memset(first,0x5a,64);
