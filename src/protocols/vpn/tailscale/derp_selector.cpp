@@ -38,7 +38,7 @@ namespace tailscale::derp_selector {
         }
     }
 
-    auto DerpMapSelector::node_key(DerpNodeSpec const& node) const -> std::pair<std::uint16_t, std::string> {
+    auto DerpMapSelector::node_key(DerpNodeSpec const& node) noexcept -> KeyView {
         return {node.region_id, node.name.empty() ? node.host_name : node.name};
     }
 
@@ -49,140 +49,86 @@ namespace tailscale::derp_selector {
         return is_valid_derp_tls_host(node.effective_tls_server_name());
     }
 
-    auto DerpMapSelector::build_target(DerpRegionSpec const& region, DerpNodeSpec const& node,
-                                       Clock::time_point now) const -> std::optional<DerpTarget> {
-        if (!node_usable(node)) return std::nullopt;
+    auto DerpMapSelector::Candidate::target() const -> DerpTarget {
         DerpTarget out;
-        out.region_id = region.region_id;
-        out.region_code = region.region_code;
-        out.node_name = node.name;
-        out.host_name = node.host_name;
-        out.port = node.derp_port;
-        bool const ipv6_host = node.host_name.contains(':');
-        out.authority = (node.derp_port == default_derp_port)
-            ? (ipv6_host ? std::format("[{}]", node.host_name) : node.host_name)
-            : (ipv6_host ? std::format("[{}]:{}", node.host_name, node.derp_port)
-                         : std::format("{}:{}", node.host_name, node.derp_port));
-        out.tls_server_name = std::string(node.effective_tls_server_name());
-        if (auto sha = node.pinned_cert_sha256()) out.tls_cert_sha256 = std::string(*sha);
-        if (!node.ipv4.empty()) {
-            if (valid_ip_literal(node.ipv4, 4)) out.ipv4 = node.ipv4;
+        out.region_id = region->region_id;
+        out.region_code = region->region_code;
+        out.node_name = node->name;
+        out.host_name = node->host_name;
+        out.port = node->derp_port;
+        bool const ipv6_host = node->host_name.contains(':');
+        out.authority = (node->derp_port == default_derp_port)
+            ? (ipv6_host ? std::format("[{}]", node->host_name) : node->host_name)
+            : (ipv6_host ? std::format("[{}]:{}", node->host_name, node->derp_port)
+                         : std::format("{}:{}", node->host_name, node->derp_port));
+        out.tls_server_name = std::string(node->effective_tls_server_name());
+        if (auto sha = node->pinned_cert_sha256()) out.tls_cert_sha256 = std::string(*sha);
+        if (!node->ipv4.empty()) {
+            if (valid_ip_literal(node->ipv4, 4)) out.ipv4 = node->ipv4;
             else out.ipv4_disabled = true;
         }
-        if (!node.ipv6.empty()) {
-            if (valid_ip_literal(node.ipv6, 16)) out.ipv6 = node.ipv6;
+        if (!node->ipv6.empty()) {
+            if (valid_ip_literal(node->ipv6, 16)) out.ipv6 = node->ipv6;
             else out.ipv6_disabled = true;
         }
-        out.insecure_for_tests = node.insecure_for_tests;
-        if (auto it = health_.find(node_key(node)); it != health_.end() && it->second.rtt) {
-            if (options_.probe_ttl.count() <= 0 || now <= it->second.rtt_updated + options_.probe_ttl) {
-                out.measured_rtt = it->second.rtt;
-                out.effective_score_us =
-                    static_cast<double>(it->second.rtt->count()) * map_.score_for(region.region_id);
-            }
-        }
+        out.insecure_for_tests = node->insecure_for_tests;
+        out.measured_rtt = rtt;
+        out.effective_score_us = weighted_rtt();
         return out;
     }
 
-    auto DerpMapSelector::best_node_in_region(DerpRegionSpec const& region, Clock::time_point now,
-                                              bool& healthy_out) const -> std::optional<DerpTarget> {
-        std::optional<DerpTarget> best_healthy;
-        bool best_healthy_has_rtt = false;
-        std::optional<DerpTarget> best_fallback;
-        Clock::time_point earliest_retry = Clock::time_point::max();
-
+    auto DerpMapSelector::best_node_in_region(DerpRegionSpec const& region, Clock::time_point now) const
+        -> std::optional<Candidate> {
+        std::optional<Candidate> best;
+        auto const score = map_.score_for(region.region_id);
+        auto earliest_retry = Clock::time_point::max();
         for (auto const& node : region.nodes) {
-            auto target = build_target(region, node, now);
-            if (!target) continue;
+            if (!node_usable(node)) continue;
             auto it = health_.find(node_key(node));
-            bool failed = (it != health_.end() && it->second.failed_until > now);
-            if (!failed) {
-                if (!best_healthy) {
-                    best_healthy_has_rtt = target->measured_rtt.has_value();
-                    best_healthy = std::move(*target);
-                } else if (target->measured_rtt &&
-                           (!best_healthy_has_rtt || target->measured_rtt < best_healthy->measured_rtt)) {
-                    best_healthy_has_rtt = true;
-                    best_healthy = std::move(*target);
-                }
-            } else if (!best_fallback || it->second.failed_until < earliest_retry) {
-                earliest_retry = it->second.failed_until;
-                best_fallback = std::move(*target);
-            }
+            auto const* health = it == health_.end() ? nullptr : &it->second;
+            bool healthy = !health || health->failed_until <= now;
+            if (!healthy && best && (best->healthy || health->failed_until >= earliest_retry)) continue;
+            std::optional<std::chrono::microseconds> rtt;
+            if (health && (options_.probe_ttl.count() <= 0 || now <= health->rtt_updated + options_.probe_ttl))
+                rtt = health->rtt;
+            if (healthy && best && best->healthy && (!rtt || (best->rtt && *rtt >= *best->rtt))) continue;
+            if (!healthy) earliest_retry = health->failed_until;
+            best = Candidate{&region, &node, rtt, healthy, score};
         }
-        if (best_healthy) { healthy_out = true; return best_healthy; }
-        healthy_out = false;
-        return best_fallback;
+        return best;
     }
 
-    auto DerpMapSelector::rank_locked(Clock::time_point now) const -> std::vector<DerpTarget> {
-        struct RankedRegion {
-            DerpTarget target;
-            bool avoid_only = false;
-            bool healthy = false;
-            bool has_rtt = false;
-            double score = 1.0;
-            bool is_preferred = false;
+    auto DerpMapSelector::best_home_locked(Clock::time_point now) const -> std::optional<Candidate> {
+        auto const anchor = current_home_ ? current_home_ : options_.preferred_home_region;
+        auto avoided = [](DerpRegionSpec const& region) { return region.avoid || region.no_measure_no_home; };
+        auto rank = [&](Candidate const& c) {
+            auto id = c.region->region_id;
+            int tier = !c.healthy ? 3 : c.rtt ? 0 : id == anchor ? 1 : 2;
+            double cost = tier == 0 ? c.weighted_rtt() : tier == 2 ? c.score : 0.0;
+            return std::tuple{avoided(*c.region), tier, cost, id};
         };
-
-        auto anchor = current_home_ ? current_home_ : options_.preferred_home_region;
-        std::vector<RankedRegion> items;
-        items.reserve(map_.regions.size());
-        bool any_non_avoid = false;
+        std::optional<Candidate> best, home;
         for (auto const& [rid, region] : map_.regions) {
-            bool healthy = false;
-            auto target = best_node_in_region(region, now, healthy);
-            if (!target) continue;
-            bool avoid_only = region.avoid || region.no_measure_no_home;
-            if (!avoid_only) any_non_avoid = true;
-            bool has_rtt = target->measured_rtt.has_value();
-            items.push_back(RankedRegion{std::move(*target), avoid_only, healthy, has_rtt,
-                                         map_.score_for(rid), rid == anchor});
+            if (best && !avoided(*best->region) && avoided(region)) continue;
+            auto candidate = best_node_in_region(region, now);
+            if (!candidate) continue;
+            if (rid == anchor) home = candidate;
+            if (!best || rank(*candidate) < rank(*best)) best = candidate;
         }
-        if (any_non_avoid) {
-            std::erase_if(items, [](RankedRegion const& r) { return r.avoid_only; });
-        }
-
-        auto tier = [](RankedRegion const& r) -> int {
-            if (r.healthy && r.has_rtt) return 0;
-            if (r.healthy && r.is_preferred) return 1;
-            if (r.healthy) return 2;
-            return 3;
-        };
-        std::ranges::sort(items, [&](RankedRegion const& a, RankedRegion const& b) {
-            int ta = tier(a), tb = tier(b);
-            if (ta != tb) return ta < tb;
-            if (ta == 0 && a.target.effective_score_us != b.target.effective_score_us)
-                return a.target.effective_score_us < b.target.effective_score_us;
-            if (ta == 2 && a.score != b.score) return a.score < b.score;
-            return a.target.region_id < b.target.region_id;
-        });
-
-        if (items.size() > 1 && anchor != 0 && tier(items[0]) == 0 && items[0].target.region_id != anchor) {
-            auto pos = std::ranges::find_if(items, [&](RankedRegion const& r) {
-                return r.target.region_id == anchor && r.healthy && r.has_rtt;
-            });
-            if (pos != items.end()) {
-                double ratio = std::clamp(options_.home_hysteresis_ratio, 0.1, 1.0);
-                double min_delta_us = static_cast<double>(std::max<std::int64_t>(0, options_.home_hysteresis_min_delta.count()));
-                bool in_dwell = options_.home_min_dwell.count() > 0 && current_home_ == anchor &&
-                    current_home_since_ != Clock::time_point{} && now < current_home_since_ + options_.home_min_dwell;
-                double delta_us = pos->target.effective_score_us - items[0].target.effective_score_us;
-                if (in_dwell || items[0].target.effective_score_us >= pos->target.effective_score_us * ratio ||
-                    delta_us < min_delta_us) {
-                    std::rotate(items.begin(), pos, pos + 1);
-                }
-            }
-        }
-
-        std::vector<DerpTarget> result;
-        result.reserve(items.size());
-        for (auto& item : items) result.push_back(std::move(item.target));
-        return result;
+        if (!best || !home || best->region == home->region || !anchor ||
+            avoided(*best->region) != avoided(*home->region) ||
+            !best->healthy || !best->rtt || !home->healthy || !home->rtt) return best;
+        auto ratio = std::clamp(options_.home_hysteresis_ratio, 0.1, 1.0);
+        auto min_delta = static_cast<double>(std::max<std::int64_t>(0, options_.home_hysteresis_min_delta.count()));
+        bool in_dwell = options_.home_min_dwell.count() > 0 && current_home_ == anchor &&
+            current_home_since_ != Clock::time_point{} && now < current_home_since_ + options_.home_min_dwell;
+        if (in_dwell || best->weighted_rtt() >= home->weighted_rtt() * ratio ||
+            home->weighted_rtt() - best->weighted_rtt() < min_delta) return home;
+        return best;
     }
 
     auto DerpMapSelector::reconcile_health_locked(DerpMap const& previous) -> void {
-        std::map<std::pair<std::uint16_t, std::string>, NodeHealth> kept;
+        decltype(health_) kept;
         for (auto const& [rid, region] : map_.regions) {
             auto prev_reg = previous.regions.find(rid);
             for (auto const& node : region.nodes) {
@@ -192,7 +138,7 @@ namespace tailscale::derp_selector {
                 bool unchanged = std::ranges::any_of(prev_reg->second.nodes, [&](DerpNodeSpec const& pn) {
                     return node_key(pn) == key && same_node_endpoint(pn, node);
                 });
-                if (unchanged) kept.emplace(std::move(key), h_it->second);
+                if (unchanged) kept.emplace(h_it->first, h_it->second);
             }
         }
         health_ = std::move(kept);
@@ -329,13 +275,14 @@ namespace tailscale::derp_selector {
 
     auto DerpMapSelector::select_home(Clock::time_point now) -> std::optional<DerpTarget> {
         std::lock_guard lock(mutex_);
-        auto ranked = rank_locked(now);
-        if (ranked.empty()) return std::nullopt;
-        if (current_home_ != ranked.front().region_id || current_home_since_ == Clock::time_point{}) {
-            current_home_ = ranked.front().region_id;
+        auto best = best_home_locked(now);
+        if (!best) return std::nullopt;
+        auto target = best->target();
+        if (current_home_ != target.region_id || current_home_since_ == Clock::time_point{}) {
+            current_home_ = target.region_id;
             current_home_since_ = now;
         }
-        return std::move(ranked.front());
+        return target;
     }
 
     auto DerpMapSelector::select_for_region(std::uint16_t region_id, Clock::time_point now) const
@@ -343,8 +290,9 @@ namespace tailscale::derp_selector {
         std::lock_guard lock(mutex_);
         auto it = map_.regions.find(region_id);
         if (it == map_.regions.end()) return std::nullopt;
-        bool healthy = false;
-        return best_node_in_region(it->second, now, healthy);
+        auto candidate = best_node_in_region(it->second, now);
+        if (!candidate) return std::nullopt;
+        return candidate->target();
     }
 
     auto DerpMapSelector::generation() const noexcept -> std::uint64_t {

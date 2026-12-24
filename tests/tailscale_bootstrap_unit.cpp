@@ -486,11 +486,13 @@ namespace {
     }
 }
 
+#include "support/tailscale_derp_selection.hpp"
 auto main() -> int {
     test_control_url_parsing();
     test_control_key_json_and_http();
     test_derp_selector_ranking_deltas_and_failover();
     test_derp_jitter_suppression();
+    test_derp_selection_edges();
     test_zero_pin_derp_handshake();
     std::cout << "tailscale_bootstrap_unit: ALL PASSED\n";
     return 0;

@@ -117,18 +117,33 @@ export namespace tailscale::derp_selector {
         mutable std::mutex mutex_;
         SelectorOptions options_;
         DerpMap map_;
-        std::map<std::pair<std::uint16_t, std::string>, NodeHealth> health_;
+        using KeyView = std::pair<std::uint16_t, std::string_view>;
+        struct KeyLess {
+            using is_transparent = void;
+            auto operator()(KeyView a, KeyView b) const noexcept -> bool { return a < b; }
+        };
+        std::map<std::pair<std::uint16_t, std::string>, NodeHealth, KeyLess> health_;
         std::uint16_t current_home_ = 0;
         Clock::time_point current_home_since_{};
         std::uint64_t generation_ = 0;
 
-        [[nodiscard]] auto node_key(DerpNodeSpec const& node) const -> std::pair<std::uint16_t, std::string>;
+        // Borrows the map only while mutex_ is held. Materialize strings for the winner.
+        struct Candidate {
+            DerpRegionSpec const* region;
+            DerpNodeSpec const* node;
+            std::optional<std::chrono::microseconds> rtt;
+            bool healthy;
+            double score;
+            auto weighted_rtt() const noexcept -> double {
+                return rtt ? static_cast<double>(rtt->count()) * score : 0.0;
+            }
+            auto target() const -> DerpTarget;
+        };
+        [[nodiscard]] static auto node_key(DerpNodeSpec const& node) noexcept -> KeyView;
         [[nodiscard]] auto node_usable(DerpNodeSpec const& node) const noexcept -> bool;
-        [[nodiscard]] auto build_target(DerpRegionSpec const& region, DerpNodeSpec const& node,
-                                        Clock::time_point now) const -> std::optional<DerpTarget>;
-        [[nodiscard]] auto best_node_in_region(DerpRegionSpec const& region, Clock::time_point now,
-                                               bool& healthy_out) const -> std::optional<DerpTarget>;
-        [[nodiscard]] auto rank_locked(Clock::time_point now) const -> std::vector<DerpTarget>;
+        [[nodiscard]] auto best_node_in_region(DerpRegionSpec const& region, Clock::time_point now) const
+            -> std::optional<Candidate>;
+        [[nodiscard]] auto best_home_locked(Clock::time_point now) const -> std::optional<Candidate>;
         auto reconcile_health_locked(DerpMap const& previous) -> void;
 
     public:
