@@ -2,13 +2,13 @@
 agp = "9.5.3"
 kotlin = "2.5.0"
 coroutines = "1.11.0"
-coreKtx = "1.19.1"
+coreKtx = "1.20.0"
 lifecycle = "2.11.1"
-activityCompose = "1.13.0"
+activityCompose = "1.13.1"
 composeBom = "2026.12.00"
 junit = "4.13.2"
 orgJson = "20261213"
-screenshotValidation = "0.0.1-alpha17"
+screenshotValidation = "0.0.1-alpha18"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
