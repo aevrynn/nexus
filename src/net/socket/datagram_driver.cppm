@@ -45,7 +45,21 @@ export namespace net {
             slab.in_use=true; return {slab.data.get(),&slab.in_use};
         }
         inline auto recv_batch_slab(std::size_t required) noexcept -> SlabLease { thread_local Slab slab; return acquire_slab(slab,required); }
-        inline auto send_batch_slab(std::size_t required) noexcept -> SlabLease { thread_local Slab slab; return acquire_slab(slab,required); }
+        inline auto send_pool() noexcept -> Slab& { thread_local Slab slab; return slab; }
+        inline auto send_batch_slab(std::size_t required) noexcept -> SlabLease { return acquire_slab(send_pool(),required); }
+        // Transfer ownership before suspending. Never keep a lease or a pointer
+        // to another worker's thread-local storage across an await.
+        inline auto detach_send_batch(SlabLease& lease) noexcept -> std::unique_ptr<std::uint8_t[]> {
+            auto& pool=send_pool();
+            auto owned=std::move(pool.data);
+            pool.cap=0;
+            lease.release();
+            return owned;
+        }
+        inline auto return_send_batch(std::unique_ptr<std::uint8_t[]> owned,std::size_t size) noexcept -> void {
+            auto& pool=send_pool();
+            if (!pool.in_use && !pool.data) { pool.data=std::move(owned); pool.cap=size; }
+        }
         [[nodiscard]] auto supports_sync_udp_batch() noexcept -> bool;
         [[nodiscard]] auto supports_udp_gro() noexcept -> bool;
         [[nodiscard]] auto is_transient_peer_send_error(std::error_code const& e) noexcept -> bool;
@@ -306,17 +320,22 @@ export namespace net {
                                 }
                                 if (!sent_sync && !error) {
                                     auto const rem=batch->total_size-sent_bytes;
+                                    std::unique_ptr<std::uint8_t[]> detached;
+                                    auto const* src=bytes.data();
                                     if (rem<=bytes.size()) std::memcpy(bytes.data(),slab.data+sent_bytes,rem);
-                                    else {
+                                    else if (rem>=kSendBatchSlabSize/2) {
+                                        detached=datagram_detail::detach_send_batch(slab);
+                                        src=detached.get()+sent_bytes;
+                                    } else {
                                         if (rem>spill_capacity) {
                                             spill.reset(new (std::nothrow) std::uint8_t[rem]);
                                             if (!spill) { fail({DatagramError::allocation}); break; }
                                             spill_capacity=rem;
                                         }
                                         std::memcpy(spill.get(),slab.data+sent_bytes,rem);
+                                        src=spill.get();
                                     }
                                     slab.release(); flush_signals(); sync_burst=0;
-                                    auto const* src=rem>bytes.size() ? spill.get() : bytes.data();
                                     for (std::size_t off=0;off<rem && !stopped_ && seen_rebind==rebind_epoch_;) {
                                         auto const seg=std::min<std::size_t>(batch->segment_size,rem-off);
                                         std::size_t n=0;
@@ -324,6 +343,7 @@ export namespace net {
                                         if (error || n!=seg) { if (!error) error=std::make_error_code(std::errc::io_error); break; }
                                         off+=n; sent_bytes+=n;
                                     }
+                                    if (detached) datagram_detail::return_send_batch(std::move(detached),kSendBatchSlabSize);
                                     now=DatagramClock::now();
                                 } else {
                                     slab.release();

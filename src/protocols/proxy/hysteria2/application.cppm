@@ -323,6 +323,7 @@ export namespace hysteria2 {
             auto* state=resolve(id,owner);
             if (state && !uses_http3(*state)) {
                 if (!state->output.acknowledge(offset,size)) return ngtcp2::err_callback_failure;
+                if (state->fin_accepted) state->output.release_if_drained();
                 stream_progress();
                 return 0;
             }
@@ -465,7 +466,10 @@ export namespace hysteria2 {
                             if (state->output.pending() && !stream_credit) { tx_ready_.push(streams_,idx); continue; }
                             auto result=state->output.write_to(*transport_,output,path,state->id,state->output_fin,now);
                             if (!result) { if (result.error()==ngtcp2::err_stream_data_blocked) continue; return std::unexpected(result.error()); }
-                            if (result->stream_bytes>=0 && state->output_fin && !state->output.pending()) state->fin_accepted=true;
+                            if (result->stream_bytes>=0 && state->output_fin && !state->output.pending()) {
+                                state->fin_accepted=true;
+                                state->output.release_if_drained();
+                            }
                             if (state->output.pending() || (state->output_fin && !state->fin_accepted)) tx_ready_.push(streams_,idx);
                             if (result->packet_bytes) return result->packet_bytes;
                         }

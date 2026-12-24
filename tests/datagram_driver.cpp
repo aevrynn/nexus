@@ -295,6 +295,20 @@ namespace {
     }
 }
 auto main() -> int {
+    {
+        using namespace net::datagram_detail;
+        auto batch=send_batch_slab(65536);
+        if (!batch || send_batch_slab(1)) return 1;
+        batch.data[65000]=42;
+        auto owned=detach_send_batch(batch);
+        auto nested=send_batch_slab(65536);
+        if (batch || !nested || owned.get()==nested.data || owned[65000]!=42) return 1;
+        return_send_batch(std::move(owned),65536);
+        if (send_batch_slab(1)) return 1;
+        auto* original=nested.data;
+        return_send_batch(detach_send_batch(nested),65536);
+        if (send_batch_slab(65536).data!=original) return 1;
+    }
     if (!net::is_message_size_error(std::error_code(net::kWsaMsgSize,std::system_category())) ||
         net::is_message_size_error(std::make_error_code(std::errc::permission_denied))) return 1;
     for (bool uring:{false,true}) {

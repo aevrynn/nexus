@@ -134,6 +134,7 @@ export namespace tuic::detail {
             }
             if (s.local_fin && !s.tx.pending() && nwritten->stream_bytes >= 0) {
                 s.fin_queued = true;
+                s.tx.release_if_drained();
                 if (!app.server_ && s.id == app.auth_stream_id_) app.auth_flushed_ = true;
             }
             return nwritten->packet_bytes;

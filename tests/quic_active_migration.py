@@ -60,6 +60,58 @@ async def verify_protocol(binary: pathlib.Path, root: pathlib.Path, cert: pathli
         print(f"PASS: {proto} preserved the live stream across 2 handoffs (UDP ports: {path})")
 
 
+class BurstLoss(asyncio.DatagramProtocol):
+    """Drop a single burst after the test stream is established."""
+    server = client = None
+    armed = False
+    dropped = 0
+
+    def connection_made(self, transport):
+        self.transport = transport
+        self.port = transport.get_extra_info("sockname")[1]
+
+    def datagram_received(self, data, addr):
+        if addr == self.server:
+            if self.client:
+                self.transport.sendto(data, self.client)
+            return
+        if self.client is None:
+            self.client = addr
+        if addr != self.client:
+            return
+        if self.armed and len(data) >= 900 and self.dropped < 3:
+            self.dropped += 1
+            return
+        self.transport.sendto(data, self.server)
+
+
+async def verify_burst_loss(binary, root, cert, key, echo_port, proto):
+    transport, link = await asyncio.get_running_loop().create_datagram_endpoint(
+        BurstLoss, local_addr=("127.0.0.1", 0))
+    try:
+        async with quic_pair(binary, root, cert, key, proto, link=link) as (_, _, port, _, _):
+            async with asyncio.timeout(20):
+                reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                try:
+                    await socks5_connect(reader, writer, echo_port)
+                    rng = random.Random(proto)
+                    for size in (1, 128 * 1024 + 17, 4 * 1024 + 3):
+                        payload = rng.randbytes(size)
+                        writer.write(payload)
+                        await writer.drain()
+                        if await reader.readexactly(size) != payload:
+                            raise AssertionError(f"{proto} payload mismatch after burst loss")
+                        link.armed = True
+                    if link.dropped != 3:
+                        raise AssertionError(f"{proto} dropped {link.dropped} packets, expected 3")
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+        print(f"PASS: {proto} recovered from three consecutive lost data packets")
+    finally:
+        transport.close()
+
+
 async def main() -> int:
     if len(sys.argv) != 2:
         print(f"usage: {sys.argv[0]} <path-to-nexus-binary>", file=sys.stderr)
@@ -72,6 +124,7 @@ async def main() -> int:
             echo_port = server.sockets[0].getsockname()[1]
             for proto in ("hysteria2", "tuic"):
                 await verify_protocol(binary, root, cert, key, echo_port, proto)
+                await verify_burst_loss(binary, root, cert, key, echo_port, proto)
     return 0
 
 

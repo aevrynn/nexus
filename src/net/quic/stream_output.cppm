@@ -113,6 +113,16 @@ export namespace quic {
             }
             return true;
         }
+        // FIN and the last data ACK can arrive in either order. Keep the
+        // absolute offset for later zero-length ACKs and replay bookkeeping.
+        auto release_if_drained() noexcept -> void {
+            if (empty()) { rings_[0].data.reset(); rings_[0].capacity = 0; }
+        }
+        auto reserved_bytes() const noexcept -> std::size_t {
+            std::size_t total = 0;
+            for (std::size_t i = 0; i <= last_; ++i) total += rings_[i].capacity;
+            return total;
+        }
         // Called only after rejection of the original 0-RTT streams.
         auto rewind_for_replay() noexcept -> void { sent_ = released_; }
 

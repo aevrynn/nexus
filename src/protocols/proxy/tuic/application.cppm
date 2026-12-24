@@ -368,6 +368,7 @@ export namespace tuic {
             auto* s = resolve(id, owner);
             if (!s) return 0;
             if (!s->tx.acknowledge(offset, size)) return ngtcp2::err_callback_failure;
+            if (s->fin_queued) s->tx.release_if_drained();
             if (s->uni && s->local && s->fin_queued && s->tx.empty()) free_slot(streams_[s->slot]);
             signal();
             return 0;

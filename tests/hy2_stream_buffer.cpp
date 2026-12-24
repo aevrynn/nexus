@@ -177,7 +177,13 @@ namespace {
         if (!output.write_to(writer, {}, nullptr, 0, true, 3, 1700) || writer.fin || output.offset() != 17600) return false;
         if (!output.acknowledge(2500, 15100) || output.acknowledge(17600, 1)) return false;
         if (!output.write_to(writer, {}, nullptr, 0, true, 4) || !writer.fin || writer.received != payload) return false;
+        auto held = output.reserved_bytes();
+        output.release_if_drained();
+        if (!held || output.reserved_bytes() != held) return false;
         if (!output.acknowledge(17600, 15300) || !output.empty()) return false;
+        if (!output.reserved_bytes()) return false;
+        output.release_if_drained();
+        if (output.reserved_bytes() || !output.acknowledge(32900, 0) || output.offset() != 32900) return false;
         writer.fin = false;
         return output.write_to(writer, {}, nullptr, 0, true, 5) && writer.fin && writer.received == payload;
     }
