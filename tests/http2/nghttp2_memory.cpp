@@ -1,10 +1,18 @@
+#include <new>
 import std;
 import nghttp2;
 import http2.headers;
 import http2.client;
+import http2.client_types;
 import http2.server_streams;
 
 namespace h2 = ::nghttp2;
+
+namespace { bool reject_array_allocation = false; }
+void* operator new[](std::size_t n, std::nothrow_t const&) noexcept {
+    if (reject_array_allocation) return nullptr;
+    try { return ::operator new[](n); } catch (...) { return nullptr; }
+}
 
 struct Observed {
     std::vector<std::pair<std::string, std::string>> headers;
@@ -211,7 +219,29 @@ auto advertised_limits() -> bool {
     return ok;
 }
 
+auto deferred_ring() -> bool {
+    reject_array_allocation=true;
+    http2::detail::ClientStream stream(5, {});
+    auto& ring=stream.input;
+    if (stream.charge()!=5 || !ring.peek().empty() || !ring.append({}) || !ring.consume(0)) return false;
+    std::array<std::uint8_t,4> first{1,2,3,4};
+    std::array<std::uint8_t,3> second{5,6,7};
+    auto failed=ring.append(first);
+    reject_array_allocation=false;
+    if (failed || failed.error()!=http2::ClientError::allocation || ring.size() || stream.charge()!=5) return false;
+    if (!ring.append(first) || !ring.consume(2)) return false;
+    auto held=ring.peek();
+    if (!ring.append(second) || held.data()!=ring.peek().data() || held.size()!=2 || held[0]!=3) return false;
+    auto overflow=ring.append(first);
+    if (overflow || overflow.error()!=http2::ClientError::limit || ring.size()!=5) return false;
+    if (!std::ranges::equal(ring.peek(),std::array{3,4,5}) || !ring.consume(3)) return false;
+    if (!std::ranges::equal(ring.peek(),std::array{6,7})) return false;
+    ring.discard();
+    return ring.peek().empty() && stream.charge()==5 && ring.append(first) && std::ranges::equal(ring.peek(),first);
+}
+
 int main() {
+    if (!deferred_ring()) return 10;
     if (!advertised_limits()) return 8;
     if (!header_budget()) return 9;
     h2::nghttp2_session_callbacks* callbacks = nullptr;

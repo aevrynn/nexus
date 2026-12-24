@@ -29,18 +29,29 @@ export namespace http2 {
             std::unique_ptr<std::uint8_t[]> bytes_;
             std::size_t capacity_=0,head_=0,size_=0;
         public:
-            explicit InputRing(std::size_t capacity) : bytes_(std::make_unique_for_overwrite<std::uint8_t[]>(capacity)),capacity_(capacity) {}
+            // Charge the entire window on admission. Allocate only on DATA and
+            // keep the backing address stable while a reader holds a peek().
+            explicit InputRing(std::size_t capacity) noexcept : capacity_(capacity) {}
             auto size() const noexcept -> std::size_t { return size_; }
             auto capacity() const noexcept -> std::size_t { return capacity_; }
-            auto append(std::span<std::uint8_t const> input) noexcept -> bool {
-                if (input.size()>capacity_-size_) return false;
+            auto append(std::span<std::uint8_t const> input) noexcept -> std::expected<void,ClientError> {
+                if (input.empty()) return {};
+                if (input.size()>capacity_-size_) return std::unexpected(ClientError::limit);
+                if (!bytes_) {
+                    bytes_.reset(new (std::nothrow) std::uint8_t[capacity_]);
+                    if (!bytes_) return std::unexpected(ClientError::allocation);
+                }
                 auto end=(head_+size_)%capacity_,first=std::min(input.size(),capacity_-end);
                 if (first) std::memcpy(bytes_.get()+end,input.data(),first);
                 if (first<input.size()) std::memcpy(bytes_.get(),input.data()+first,input.size()-first);
-                size_+=input.size(); return true;
+                size_+=input.size(); return {};
             }
-            auto peek() const noexcept -> std::span<std::uint8_t const> { return {bytes_.get()+head_,std::min(size_,capacity_-head_)}; }
+            auto peek() const noexcept -> std::span<std::uint8_t const> {
+                if (!size_) return {};
+                return {bytes_.get()+head_,std::min(size_,capacity_-head_)};
+            }
             auto consume(std::size_t count) noexcept -> bool {
+                if (!count) return true;
                 if (count>size_) return false;
                 head_=(head_+count)%capacity_; size_-=count; return true;
             }

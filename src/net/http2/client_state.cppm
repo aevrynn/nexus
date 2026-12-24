@@ -233,9 +233,13 @@ export namespace http2::detail {
             if (!stream) return credit_connection(core,bytes.size()) ? 0 : h2::NGHTTP2_ERR_CALLBACK_FAILURE;
             if (stream->closed || stream->cancel_requested) return credit_connection(core,bytes.size()) ? 0 : h2::NGHTTP2_ERR_CALLBACK_FAILURE;
             if (!stream->status || stream->remote_end || stream->no_body || bytes.size()>std::numeric_limits<std::size_t>::max()-stream->received ||
-                (stream->response_length && bytes.size()>*stream->response_length-stream->received) || !stream->input.append(bytes)) {
+                (stream->response_length && bytes.size()>*stream->response_length-stream->received)) {
                 if (!credit_connection(core,bytes.size())) return h2::NGHTTP2_ERR_CALLBACK_FAILURE;
                 return reject(core,*stream,ClientError::headers);
+            }
+            if (auto appended=stream->input.append(bytes); !appended) {
+                if (!credit_connection(core,bytes.size())) return h2::NGHTTP2_ERR_CALLBACK_FAILURE;
+                return reject(core,*stream,appended.error(),h2::NGHTTP2_INTERNAL_ERROR);
             }
             stream->received+=bytes.size(); return 0;
         }
