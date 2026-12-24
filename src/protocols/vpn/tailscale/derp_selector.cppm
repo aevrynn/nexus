@@ -112,7 +112,6 @@ export namespace tailscale::derp_selector {
             std::optional<std::chrono::microseconds> rtt;
             Clock::time_point rtt_updated{};
             Clock::time_point failed_until{};
-            std::uint32_t consecutive_failures = 0;
         };
 
         mutable std::mutex mutex_;
@@ -154,11 +153,9 @@ export namespace tailscale::derp_selector {
                               std::chrono::microseconds rtt, Clock::time_point now = Clock::now()) -> void;
         auto record_failure(std::uint16_t region_id, std::string_view node_name,
                             Clock::time_point now = Clock::now()) -> void;
-        auto record_success(std::uint16_t region_id, std::string_view node_name,
-                            Clock::time_point now = Clock::now()) -> void;
 
-        // Returns STUN probe targets across measurable regions (first 2 STUN nodes/region).
-        [[nodiscard]] auto probe_targets() const -> std::vector<StunProbeTarget>;
+        // Probe the home region first, then rotate other targets across deadline-limited rounds.
+        [[nodiscard]] auto probe_targets(std::size_t round = 0) const -> std::vector<StunProbeTarget>;
 
         // Selects the best live home DERP connection target (updating hysteresis anchor).
         [[nodiscard]] auto select_home(Clock::time_point now = Clock::now()) -> std::optional<DerpTarget>;

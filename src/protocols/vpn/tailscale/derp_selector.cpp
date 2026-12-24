@@ -127,6 +127,7 @@ namespace tailscale::derp_selector {
 
         auto anchor = current_home_ ? current_home_ : options_.preferred_home_region;
         std::vector<RankedRegion> items;
+        items.reserve(map_.regions.size());
         bool any_non_avoid = false;
         for (auto const& [rid, region] : map_.regions) {
             bool healthy = false;
@@ -200,6 +201,9 @@ namespace tailscale::derp_selector {
             if (it == map_.regions.end() || !it->second.can_serve_home(options_.allow_insecure_for_tests)) {
                 current_home_ = 0;
                 current_home_since_ = Clock::time_point{};
+            } else if (auto old = previous.regions.find(current_home_);
+                       old == previous.regions.end() || old->second.nodes != it->second.nodes) {
+                current_home_since_ = Clock::time_point{};
             }
         }
     }
@@ -228,7 +232,7 @@ namespace tailscale::derp_selector {
             if (current_home_ == 0) current_home_ = self_home_derp;
             hint_changed = true;
         }
-        if (*updated) { reconcile_health_locked(prev); current_home_since_ = Clock::time_point{}; ++generation_; }
+        if (*updated) { reconcile_health_locked(prev); ++generation_; }
         return *updated || hint_changed;
     }
 
@@ -244,7 +248,6 @@ namespace tailscale::derp_selector {
             DerpMap prev = std::move(map_);
             map_ = std::move(map);
             reconcile_health_locked(prev);
-            current_home_since_ = Clock::time_point{};
             ++generation_;
         }
         return changed;
@@ -276,7 +279,6 @@ namespace tailscale::derp_selector {
         }
         h.rtt_updated = now;
         h.failed_until = Clock::time_point{};
-        h.consecutive_failures = 0;
     }
 
     auto DerpMapSelector::record_failure(std::uint16_t region_id, std::string_view node_name,
@@ -284,23 +286,13 @@ namespace tailscale::derp_selector {
         if (region_id == 0) return;
         std::lock_guard lock(mutex_);
         auto& h = health_[{region_id, std::string(node_name)}];
-        ++h.consecutive_failures;
         h.failed_until = now + options_.failure_cooldown;
     }
 
-    auto DerpMapSelector::record_success(std::uint16_t region_id, std::string_view node_name,
-                                         Clock::time_point now) -> void {
-        (void)now;
-        if (region_id == 0) return;
-        std::lock_guard lock(mutex_);
-        auto& h = health_[{region_id, std::string(node_name)}];
-        h.failed_until = Clock::time_point{};
-        h.consecutive_failures = 0;
-    }
-
-    auto DerpMapSelector::probe_targets() const -> std::vector<StunProbeTarget> {
+    auto DerpMapSelector::probe_targets(std::size_t round) const -> std::vector<StunProbeTarget> {
         std::lock_guard lock(mutex_);
         std::vector<StunProbeTarget> out;
+        out.reserve(map_.regions.size());
         for (auto const& [rid, region] : map_.regions) {
             if (region.avoid || region.no_measure_no_home) continue;
             std::size_t added = 0;
@@ -321,6 +313,17 @@ namespace tailscale::derp_selector {
                 ++added;
             }
         }
+        auto first = out.begin();
+        auto home = std::ranges::find(out, current_home_, &StunProbeTarget::region_id);
+        if (home != out.end()) {
+            auto last = std::find_if(home, out.end(), [&](auto const& target) {
+                return target.region_id != current_home_;
+            });
+            first = std::rotate(first, home, last);
+        }
+        auto remaining = static_cast<std::size_t>(out.end() - first);
+        if (remaining > 1 && round != 0)
+            std::rotate(first, first + static_cast<std::ptrdiff_t>(round % remaining), out.end());
         return out;
     }
 

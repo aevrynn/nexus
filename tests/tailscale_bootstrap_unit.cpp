@@ -465,20 +465,22 @@ namespace {
         sel.record_probe_rtt(1, "1a", std::chrono::milliseconds(6), t0);
         sel.record_probe_rtt(2, "2a", std::chrono::milliseconds(20), t0);
         require(sel.select_home(t0)->region_id == 1, "initial home region 1");
-        // Min-delta suppression: 4ms beats 6ms*0.85 (5.1ms), but delta=2ms < 5ms -> stays on region 1!
         sel.record_probe_rtt(2, "2a", std::chrono::milliseconds(4), t0 + std::chrono::seconds(20));
         sel.record_probe_rtt(2, "2a", std::chrono::milliseconds(4), t0 + std::chrono::seconds(21));
         sel.record_probe_rtt(2, "2a", std::chrono::milliseconds(4), t0 + std::chrono::seconds(22));
         require(sel.select_home(t0 + std::chrono::seconds(22))->region_id == 1, "min-delta blocks 6ms->4ms flapping");
-        // Dwell suppression: make region 1 slow (50ms) & region 2 at 15ms -> switches to region 2!
         sel.record_probe_rtt(2, "2a", std::chrono::milliseconds(15), t0 + std::chrono::seconds(23));
         sel.record_probe_rtt(2, "2a", std::chrono::milliseconds(15), t0 + std::chrono::seconds(23));
         sel.record_probe_rtt(1, "1a", std::chrono::milliseconds(50), t0 + std::chrono::seconds(23));
         sel.record_probe_rtt(1, "1a", std::chrono::milliseconds(50), t0 + std::chrono::seconds(24));
         require(sel.select_home(t0 + std::chrono::seconds(24))->region_id == 2, "past dwell + >5ms switches to region 2");
-        // Within new 15s dwell window, region 1 recovers to 1ms (decays below 5ms) -> held on region 2 until dwell elapses!
         for (int i = 0; i < 6; ++i)
             sel.record_probe_rtt(1, "1a", std::chrono::milliseconds(1), t0 + std::chrono::seconds(25 + i));
+        map.regions[3] = ds::DerpRegionSpec{3, "r3", "R3", false, false, {{"3a", 3, "r3.example.com"}}};
+        require(sel.apply_map(map), "new region added during dwell");
+        auto first = sel.probe_targets(), next = sel.probe_targets(1);
+        require(first.size() == 3 && next.size() == 3 && first[0].region_id == 2 && next[0].region_id == 2 &&
+                first[1].region_id == 1 && next[1].region_id == 3, "home first, rotate remaining STUN probes");
         require(sel.select_home(t0 + std::chrono::seconds(30))->region_id == 2, "dwell window suppresses rapid flip back");
         require(sel.select_home(t0 + std::chrono::seconds(40))->region_id == 1, "switches cleanly after dwell expires");
     }

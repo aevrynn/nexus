@@ -315,13 +315,12 @@ export namespace cli::tailscale_endpoint::bootstrap_detail {
     inline auto probe_derp_stun(
         io::io_context& context,
         tailscale::derp_selector::DerpMapSelector& selector,
+        std::span<tailscale::derp_selector::StunProbeTarget const> targets,
         std::optional<BootstrapDnsServer> const& bootstrap_server,
         std::shared_ptr<BootstrapLookupFn> const& custom_lookup,
         bool const& stopped,
         Clock::time_point deadline,
         functional::copyable_function<bool(io::endpoint const&)> on_endpoint = {}) -> capy::task<void> {
-        auto targets = selector.probe_targets();
-        if (targets.size() < 2) co_return;
         for (auto const& t : targets) {
             if (stopped || Clock::now() >= deadline) co_return;
             std::optional<io::endpoint> ep;

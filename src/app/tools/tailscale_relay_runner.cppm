@@ -304,11 +304,12 @@ export namespace cli::tailscale_endpoint::runner_detail {
     template<class StoppingFn>
     auto run_relay_probe(RelayState& st, bool& finished, StoppingFn stopping) -> capy::task<capy::results<>> {
         if (!st.relays.empty() || (st.config.detour_index && *st.config.detour_index >= 2)) co_return capy::results<>{};
+        std::size_t round = 0;
         while (!finished && !st.fatal && !stopping()) {
             st.probe_wake.clear();
-            if (st.selector.probe_targets().size() >= 2) {
+            if (auto targets = st.selector.probe_targets(round++); targets.size() >= 2) {
                 co_await bootstrap_detail::probe_derp_stun(
-                    st.context, st.selector, st.config.bootstrap_server, st.config.bootstrap_dns,
+                    st.context, st.selector, targets, st.config.bootstrap_server, st.config.bootstrap_dns,
                     finished, Clock::now() + std::chrono::seconds(2),
                     [&st](io::endpoint const& ep) -> bool { std::vector<io::endpoint> one{ep}; return protect_and_filter_endpoints(st, one); });
                 if (auto best = st.pick_dynamic_relay(); best && !same_dynamic_target(st.selected_dynamic, best)) {
@@ -409,7 +410,6 @@ export namespace cli::tailscale_endpoint::runner_detail {
                     relay_started = true;
                     auto rtt = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - t0);
                     st.selector.record_probe_rtt(target->region_id, target->node_name, std::max(rtt, std::chrono::microseconds(1)));
-                    st.selector.record_success(target->region_id, target->node_name);
                     st.stop_wake.clear(); st.device.relay_ready(true);
                     (void)co_await capy::when_all(run_relay_read(st, *conn), run_relay_write(st, *conn, stopping));
                 }
