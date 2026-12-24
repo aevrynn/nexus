@@ -52,6 +52,7 @@ export namespace relay::wg_detail {
             slots[i].capacity = receive_capacity;
         }
         auto received = platform::recv_udp_batch(fd, slots).value_or(0);
+        if (!received) return;
         auto now = wireguard::Clock::now();
         for (auto const& slot : std::span(slots).first(received)) {
             if (slot.truncated || !slot.received || slot.received > slot.capacity) continue;
@@ -116,12 +117,55 @@ export namespace relay::wg_detail {
     }
 
     inline auto is_transient_udp_error(std::error_code ec) noexcept -> bool {
-        return ec == std::errc::resource_unavailable_try_again || ec == std::errc::interrupted ||
+        return net::is_message_size_error(ec) || ec == std::errc::resource_unavailable_try_again || ec == std::errc::interrupted ||
                ec == std::errc::connection_reset || ec == std::errc::connection_refused ||
-               ec == std::errc::message_size || ec == std::errc::network_unreachable ||
+               ec == std::errc::network_unreachable ||
                ec == std::errc::host_unreachable || ec == std::errc::no_buffer_space;
     }
-    inline auto multi_rx_loop(auto* h, io::udp_socket* sock) -> capy::task<capy::results<>> {
+
+    // After enabling GRO, every read must consume the segment-size control message.
+    // Finish a whole super-datagram even if it crosses the per-turn packet budget.
+    inline auto drain_gro(int fd, wireguard::MultiPeerOutbound& peers) -> std::expected<std::size_t, std::error_code> {
+        auto slab = net::datagram_detail::recv_batch_slab(platform::kUdpGroBufferSize);
+        if (!slab) return std::unexpected(std::make_error_code(std::errc::not_enough_memory));
+        std::size_t packets = 0;
+        for (std::size_t i = 0; i < platform::kUdpBatchMax && packets < 512; ++i) {
+            auto rx = platform::recv_udp_gro(fd, {slab.data, platform::kUdpGroBufferSize});
+            if (!rx) {
+                if (is_transient_udp_error(rx.error())) continue;
+                return std::unexpected(rx.error());
+            }
+            if (!rx->has_packet) break;
+            if (rx->truncated || !rx->received) continue;
+            auto src = net::datagram_detail::decode_udp_peer(&rx->peer, rx->peer_len);
+            if (!src) continue;
+            auto peer = to_udp_endpoint(*src);
+            auto now = wireguard::Clock::now();
+            (void)platform::split_udp_gro({rx->data, rx->received}, rx->segment_size, [&](auto packet) {
+                if (!packet.empty() && packet.size() <= receive_capacity) {
+                    (void)peers.receive_udp(packet, peer, now);
+                    ++packets;
+                }
+                return true;
+            });
+        }
+        return packets;
+    }
+
+    inline auto gro_rx_loop(auto* h, auto* sock, int fd) -> capy::task<capy::results<>> {
+        while (!h->stopped && !h->stop_src.stop_requested() && h->multi) {
+            auto [ec] = co_await sock->wait(io::wait_type::read);
+            if (h->stopped || h->stop_src.stop_requested() || !h->multi || sock->native_handle() != fd) break;
+            if (ec) { if (is_transient_udp_error(ec)) continue; break; }
+            auto received = drain_gro(fd, *h->multi);
+            if (!received) break;
+            if (*received) h->wake_event.set();
+        }
+        h->stop();
+        co_return capy::results<>{};
+    }
+
+    inline auto packet_rx_loop(auto* h, io::udp_socket* sock) -> capy::task<capy::results<>> {
         if (!sock) co_return capy::results<>{};
         std::array<std::uint8_t, wg_detail::receive_capacity> buf;
         while (!h->stopped && !h->stop_src.stop_requested() && h->multi) {
@@ -134,5 +178,16 @@ export namespace relay::wg_detail {
             h->wake_event.set();
         }
         h->stop(); co_return capy::results<>{};
+    }
+
+    inline auto multi_rx_loop(auto* h, auto* sock) -> capy::task<capy::results<>> {
+        if constexpr (requires { { sock->native_handle() } -> std::same_as<int>; sock->wait(io::wait_type::read); }) {
+            if (sock && net::datagram_detail::supports_udp_gro()) {
+                auto fd = sock->native_handle();
+                if (fd >= 0 && net::datagram_detail::recv_batch_slab(platform::kUdpGroBufferSize) &&
+                    platform::enable_udp_gro(fd)) return gro_rx_loop(h, sock, fd);
+            }
+        }
+        return packet_rx_loop(h, sock);
     }
 }

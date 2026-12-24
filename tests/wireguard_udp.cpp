@@ -3,6 +3,7 @@ import capy;
 import corosio;
 import crypto;
 import net.udp_socket;
+import net.datagram_driver;
 import platform.udp_batch;
 import packet;
 import relay.wireguard_udp;
@@ -156,13 +157,34 @@ namespace {
                 .allowed_ips = {{4, {10, 1, 0, 1}, 32}}, .on_demand = true};
             auto peer = receiver->add_peer(std::move(spec), now);
             require(peer && receiver->poll_tx(now, wall, duplicate) == Clock::time_point::max(), "idle receiver");
+            if (net::datagram_detail::supports_udp_gro() && platform::enable_udp_gro(fd)) {
+                // One unrelated datagram, one valid initiation, then a short final segment.
+                auto const& initiation = out[0].bytes;
+                std::vector<std::uint8_t> burst(2 * initiation.size() + 7);
+                std::ranges::copy(initiation, burst.begin() + initiation.size());
+                platform::UdpGsoSender sender;
+                auto sent = net::datagram_detail::send_udp_gso_sync(sender, udp::batch_fd(*host.multi_udp_v4),
+                    rx.local_endpoint(), burst, static_cast<std::uint16_t>(initiation.size()));
+                require(sent && *sent == burst.size(), "send GSO burst or individual segments");
+                auto received = udp::drain_gro(fd, *receiver);
+                require(received && *received == 3 && udp::drain_gro(fd, *receiver) == 0u, "GRO boundaries and empty queue");
+                require(receiver->poll_tx(Clock::now(), wall, duplicate) && duplicate.size() == 1 &&
+                        duplicate[0].kind == OutboundKind::response, "valid middle segment");
+            }
+            io::udp_socket plain(context);
+            bind_local(plain);
+            receiver = MultiPeerOutbound::create(remote.view()).value();
+            OutboundPeerSpec plain_spec{.peer_public = sender_pub,
+                .endpoint = udp::to_udp_endpoint(host.multi_udp_v4->local_endpoint()),
+                .allowed_ips = {{4, {10, 1, 0, 1}, 32}}, .on_demand = true};
+            require(receiver->add_peer(std::move(plain_spec), now).has_value(), "plain receiver");
             std::vector<std::uint8_t> oversized(udp::receive_capacity + 1);
             for (auto const* packet : {&oversized, &out[0].bytes}) {
                 auto [ec, n] = co_await host.multi_udp_v4->send_to(
-                    capy::const_buffer(packet->data(), packet->size()), rx.local_endpoint());
+                    capy::const_buffer(packet->data(), packet->size()), plain.local_endpoint());
                 require(!ec && n == packet->size(), "send burst to receiver");
             }
-            udp::drain_ready(rx, *receiver);
+            udp::drain_ready(plain, *receiver);
             require(receiver->poll_tx(Clock::now(), wall, duplicate) && duplicate.size() == 1 &&
                     duplicate[0].kind == OutboundKind::response, "valid packet after truncated packet");
         }
