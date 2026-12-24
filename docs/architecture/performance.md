@@ -78,7 +78,9 @@ Linux 裸 TCP 直连路径在握手与已读前缀写完后进入零拷贝 `rela
   - TUIC v5 CONNECT 支持按实际长度写入调用方缓冲，也可返回独立持有的字节数组。最长编码为 261 字节，包含版本和命令 2 字节、地址类型和域名长度 2 字节、最长 255 字节的域名、端口 2 字节。空间不足时编码器在写入前返回错误。
   - Hy2 和 TUIC 把连接头直接编码到新流的首个发送缓冲，成功后一次提交。此处省去临时编码缓冲的堆分配，流对象和发送队列仍按需分配。
   - 两个协议的流索引共用一张表。表头连续保存活跃流，剩余位置保存可复用的槽号。删除时把末尾活跃项移入空位，流对象地址保持稳定。动态模式按需扩容，TUIC 拒绝 0-RTT 后可就地重建索引。
-  - Hysteria 2 的 TCP 流和 TUIC 的 QUIC 流共用 `quic::StreamOutput`（`src/net/quic/stream_output.cppm`）。扩容时，旧缓冲区保留已提交和待发送的数据，直到收到覆盖这段数据的 ACK。部分写入后，下一次发送从原地址继续，ngtcp2 可在重传时合并相邻片段。每次最多提交两个连续片段，只有覆盖全部待发送字节时才允许携带 FIN。TUIC 的 0-RTT 被拒后，发送位置回退到首个未确认字节，重放无需复制或重新分配流数据。
+  - Hysteria 2 的 TCP 流和 TUIC 的 QUIC 流共用 `quic::StreamOutput`（`src/net/quic/stream_output.cppm`）。扩容时，旧缓冲区保留已提交和待发送的数据，直到收到覆盖这段数据的 ACK。部分写入后，下一次发送从原地址继续，ngtcp2 可在重传时合并相邻片段。每次最多提交两个连续片段，只有覆盖全部待发送字节时才允许携带 FIN。TUIC 的 0-RTT 被拒后，发送位置回退到首个未确认字节，重放无需复制或重新分配流数据。发送方向提交 FIN 且所有数据均已确认后，流释放最后一块发送缓冲，保留绝对偏移。仍可写的流继续复用缓冲。
+  - UDP 批发送遇到背压时，剩余数据能放入单包缓冲就直接复制。超过单包容量且至少占批缓冲一半时，协程接管整块内存，恢复后按需归还给当前线程。等待期间其他发送者可以继续使用当前线程的缓冲池。
+  - HTTP/2 收到 END_STREAM 后仍允许读取已到达的数据。输入环在读空时释放，反向发送可以继续。
   - **TUIC v5 流控与零定时器流转发**（`src/protocols/proxy/tuic/transport_options.cppm`、`application.cppm`、`stream_output.cppm`、`stream.cppm`）：当初始流窗口 `>= 256 KiB` 时开启 `ngtcp2` 自动窗口调优（`max_stream_window = min(4 MiB, max(window, native_bytes / 2))`，默认 8 MiB 下为 **`4 MiB`**；`max_window = 6 MiB`），接收缓冲 `StreamRx` 惰性扩展至 `2 MiB`、发送缓冲 `StreamOutput` 保持 `512 KiB`（`Window × 2`）以在吞吐与客户端 RSS 间取得平衡；`TcpStream::send()` 按 `writable_bytes()` 整块写入并通知驱动，稳态收发省略 `300 s` 每块 `corosio::timeout` 定时器包装（仅在显式提供 `Deadline` 或关闭写侧时启用）。
   - **O(1) 调度、过期最小堆与零分配加密/遮罩热路径**：QUIC `DatagramPort`（`src/net/quic/datagram_port.cppm`）使用索引二叉最小堆管理会话过期并提供可选侵入式双向链表可写队列（`enable_writable_tracking()` / `mark_writable()`），在 Hysteria 2 与 TUIC 服务端跳过空闲会话扫描；Hysteria 2 与 TUIC 协议状态机使用侵入式 FIFO 就绪流队列替代每包 O(N) 活跃流扫描；SS-2022 UDP 入站（`src/net/udp-runtime/listener_ingress.cppm`）按端点与随机密钥 SipHash-2-4 `FlatHashMap` 执行 O(1) 多用户 EIH 路由，有序发送器（`src/net/udp-runtime/ordered_sender.cpp`）以透明查找的 `exact_index_` / `mux_index_` 实现 O(1) 槽位命中；TUN UDP 流表（`src/net/udp/udp.cpp`）采用索引最小堆维护自定义空闲过期；HTTP/2（`streams_charge`）与 `h2mux` 维护 O(1) 活跃流计数，`smux` 仅按字节窗口背压（已移除人为帧计数限制）；WebSocket-over-TLS 提供零分配 `read_into` 与 64-bit XOR 掩码；WireGuard 缓存每会话 `EVP_AEAD_CTX`；SSH（`src/protocols/proxy/ssh/crypto.{cppm,cpp}`）缓存每会话 `crypto::AeadContext` 并使用流式 `CRYPTO_poly1305_{init,update,finish}` 消除每包 `mac_in` 堆分配；ShadowTLS v3（`src/protocols/proxy/shadowtls/{v3.cpp,stream.cppm}`）实现零拷贝 RX 视图直拷调用方缓冲（自动跳过空载荷记录）与 `tx_scratch_` 复用 `encode_into()`；FinalMask UDP（`src/net/transport/finalmask/udp_mask.cppm`）以双缓冲 `scratch_a_`/`scratch_b_` 实现零堆分配遮罩管线；Tailscale DERP 服务端提供 O(1) 客户端索引查找；VLESS Vision 在进入 `direct_`/`plain` 稳态后主动释放 24.8 KiB 暂存缓冲。
   - Hy2 服务端分别维护 TCP 请求和 HTTP/3 伪装请求的就绪队列。请求在各自队列内按就绪顺序认领。认领、重置和关闭会解除排队，槽号复用前移除旧流的链接。发送队列使用独立链接。
@@ -92,6 +94,8 @@ Linux 裸 TCP 直连路径在握手与已读前缀写完后进入零拷贝 `rela
 - 规则语义与常规路径完全一致：命中代理出站、域名目标（`address_type == 3`）或处于回放/前瞻状态的数据报自动落入既有异步路由与 UoT 转发通道。
 
 ## 4. 规则索引与缓存
+
+编译期间用 IPv4 和 IPv6 的合法前缀长度直接定位分组，所有指令复用同一张临时表。运行时仍按原有规则顺序匹配。清空 DNS 已缓存的回复时统一重置字节数，保留等待上游的查询。
 
 配置与规则源经解析、规范化、校验与编译形成不可变 `RouteProgram` 执行模型，按精确域名、标签后缀、IP 与端口区间选择专用索引结构。平铺型 `schema-version 2` / `kind "predicate"` KDL 规则集在 `src/net/rules/kdl.cpp` 走零 DOM 单遍扫描快路径（遇嵌套逻辑、转义或非法语法无缝回退 Glaze 全量解析）；`RouteProgram::compile()` 与 `Matcher::compile_raw(RuleSet&&)`（`src/net/rules/program.cpp`、`matcher.cpp`）以移动语义单次规范化、在构树后即刻释放中间规则向量，并对已建立 `local_any_indexes_` 的大规模规则集指令按需跳过全局重复索引与排序，同步压缩冷启动耗时、常驻 RSS 与峰值 HWM。TLS 服务端证书链验签路径（`src/net/tls/certificate_trust.cpp`）基于不可变 `SharedTrustAnchors` 维护无锁 `thread_local` `X509_STORE` 缓存，消除每连接重复 `d2i_X509` 解析与信任库重建；密码学热路径（`src/base/crypto/crypto.cpp`、`mlkem.cpp`）全面改用栈分配 BoringSSL 上下文与 RAII 包装（`EVP_AEAD_CTX_init`、`CBB_init_fixed`、`ScopedEVP_AEAD_CTX`、`ScopedEVP_MD_CTX`、`ScopedHMAC_CTX`），消除单次加解密、摘要与 ML-KEM 公钥序列化的堆分配。规则集支持 KDL 文本与 BEVE / NXMM 二进制表示，详见[格式设计](rule-set-format.md)与[转换设计](../configuration/rule-sets.md)。
 
@@ -113,6 +117,10 @@ Linux 裸 TCP 直连路径在握手与已读前缀写完后进入零拷贝 `rela
 - **静态 Linux `musl + mimalloc` 内存基线**（`mcpp/linux-musl-mimalloc/`）：
   - `mcpp/linux-musl-mimalloc/mimalloc-dep/src/mimalloc_anchor.cpp` 通过优先于 mimalloc 自身初始化的 `constructor(100)`（`nexus_mimalloc_configure_defaults`）预设 `mi_option_allow_thp = 0`（禁用透明大页造成的 RSS 膨胀）与 `mi_option_arena_eager_commit = 0`（按需提交 arena 页面），同时保留 `MIMALLOC_*` 环境变量覆写能力；
   - 链接阶段显式设置 `-Wl,-z,stack-size=2097152`（2 MiB musl 默认线程栈），兼顾深层异步调用链安全与多 worker 内存可控性。
+
+### 会话统计与对端查找
+
+连接统计表分块保存对象，活跃列表和空闲列表按几何级数扩容。删除连接时只交换指针，已有连接的地址和 ID 保持稳定。Tailscale 通过 WireGuard 槽号定位对端，使用完整句柄校验代次，拒绝复用前的旧句柄。
 
 ## 运行时边界
 

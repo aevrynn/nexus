@@ -6,6 +6,10 @@
 
 ## 1. 网络协议栈、TLS 与 HTTP 验证
 
+在 Linux 上运行 `bash scripts/test-linux-network.sh` 可复现 CI 网络专项。脚本使用锁定依赖，先运行 HTTP/2 和 TUN 单元测试，再从本次 mcpp 构建目录执行 UDP、QUIC 和 Tailscale 测试。每个独立程序有 90 秒超时。
+
+用 `python3 tests/quic_active_migration.py ./nexus` 验证静态内核。分别设置 `NEXUS_IO_BACKEND=epoll` 和 `NEXUS_IO_BACKEND=io_uring`。回环中继先验证活跃流在两次 UDP 端口变化后仍能双向收发，另起连接在首个回显后连续丢弃三个大数据报，校验恢复后的内容。该测试只改变本地中继转发行为，未模拟真实蜂窝网络的时延与带宽变化。
+
 - **自研 TUN 栈**：从内存包设备（单/多流 IPv4/IPv6 TCP 与 UDP、乱序、重传、MTU 分片、RST/半关闭、背压与流表淘汰）起步，再到隔离 Linux netns 的真实 TUN 设备与撤回验证。
 - **自研 TLS 与 uTLS**：覆盖 BoringSSL `libcrypto` 密钥交换（X25519 / NIST / `X25519MLKEM768`）、浏览器指纹默认后量子 `X25519MLKEM768`（`tests/config_tunnels.cpp`）、TLS 1.3/1.2 认证握手、带有效期校验的 pin-only 叶证书 / SPKI SHA-256 验证及过期/错钉/中间证书负例（`tests/tls_certificate_trust.cpp`）、证书压缩（zlib/Brotli/Zstandard）、ALPS、ECH、1-RTT PSK 恢复与负例（错名、错 CA、非法记录、OOM 恢复）。浏览器指纹基线通过 `utls-dump` + [audit-utls.py](../../scripts/audit-utls.py) 离线对照上游 `refraction-networking/utls` 或真实浏览器抓包，严格区分数据漂移与能力缺口。
 - **HTTP 与代理互通**：覆盖恶意 framing、请求走私边界、431 头超限、CONNECT 半关闭、HTTP/2 流控与 HTTP/3/QUIC 恢复；所有协议均需与独立第三方实现（OpenSSL、主流开源代理对端、OpenVPN/OpenConnect 对端等）实网互通验证，不以自连自测代替互操作。
