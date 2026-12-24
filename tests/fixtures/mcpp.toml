@@ -838,11 +838,6 @@ kind = "bin"
 main = "../naive_padding_alpn_unit.cpp"
 required_features = ["naive", "http-connect-tls", "test-bins"]
 
-[targets.tcp-udp-datapath-unit]
-kind = "bin"
-main = "../tcp_udp_datapath_unit.cpp"
-required_features = ["test-bins"]
-
 [targets.containers-utility-process-owner-unit]
 kind = "bin"
 main = "../containers_utility_process_owner_unit.cpp"

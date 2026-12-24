@@ -16,4 +16,4 @@ sources = ["random_fault.cppm"]
 kind = "lib"
 
 [test]
-discover = ["linux_random.cpp", "worker_affinity.cpp"]
+discover = ["linux_random.cpp", "worker_affinity.cpp", "tcp_udp_datapath.cpp"]

@@ -33,7 +33,7 @@ def select(paths):
             "tests/bench_native.py", "tests/bench/loopback.cpp",
         }:
             jobs.add("linux")
-        elif NETWORK_TEST.fullmatch(path) or path.startswith(("tests/http2/", "tests/tun/")):
+        elif NETWORK_TEST.fullmatch(path) or path.startswith(("tests/http2/", "tests/tun/", "tests/platform/")):
             jobs.update(("core", "network"))
         elif (path == "tests/mcpp_module_incremental.py"
               or re.fullmatch(r"tests/(?:support/)?[^/]+\.(?:cpp|hpp)", path)):

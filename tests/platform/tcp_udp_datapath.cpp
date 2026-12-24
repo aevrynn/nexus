@@ -1,9 +1,11 @@
+#if defined(__linux__)
 #include <arpa/inet.h>
 #include <cerrno>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#endif
 
 import std;
 import platform.socket_options;
@@ -15,6 +17,7 @@ namespace {
         return 1;
     }
 
+#if defined(__linux__)
     auto make_loopback_udp(std::uint16_t& port_out) -> int {
         int fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
         if (fd < 0) return -1;
@@ -34,9 +37,11 @@ namespace {
         port_out = ntohs(addr.sin_port);
         return fd;
     }
+#endif
 }
 
 int main() {
+#if defined(__linux__)
     // 1. Verify tune_tcp_low_latency sets TCP_NODELAY=1 and TCP_USER_TIMEOUT=20000 on real socket.
     int tcp_fd = ::socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (tcp_fd < 0) return fail("create tcp socket");
@@ -93,10 +98,41 @@ int main() {
     auto empty = platform::recv_udp_batch(rx_fd, recv_slots);
     if (!empty || *empty != 0) return fail("empty recv_udp_batch should return 0");
 
+    // A zero-length datagram, an oversized datagram and an empty socket are distinct.
+    auto single = std::span(recv_slots).first(1);
+    single[0].capacity = 8;
+    for (std::size_t size : {48u, 0u, 8u}) {
+        auto packet = send_slots[0];
+        packet.size = size;
+        if (platform::send_udp_batch(tx_fd, {&packet, 1}) != 1u ||
+            platform::recv_udp_batch(rx_fd, single) != 1u || single[0].received != size ||
+            single[0].truncated != (size > single[0].capacity) || single[0].peer_len != sizeof(sockaddr_in))
+            return fail("single-slot UDP receive length, address or truncation");
+    }
+    if (platform::recv_udp_batch(rx_fd, single) != 0u) return fail("single-slot poll did not drain");
+    single[0].capacity = rx_bufs[0].size();
+
     // 3. Verify UdpGsoSender live burst + deterministic EIO fallback with zero packet loss.
     std::vector<std::uint8_t> burst_payload(1200 * 5 + 333);
     for (std::size_t i = 0; i < burst_payload.size(); ++i) {
         burst_payload[i] = static_cast<std::uint8_t>((i * 31u + 7u) & 0xffu);
+    }
+    // Cross two full software batches and a short final segment.
+    platform::UdpGsoSender software(false);
+    auto software_payload = std::span(burst_payload).first(64 * 32 + 7);
+    if (software.send_segments(tx_fd, reinterpret_cast<sockaddr const*>(&dst), sizeof(dst), software_payload, 32) != software_payload.size())
+        return fail("multi-batch fallback byte count");
+    std::size_t consumed = 0;
+    while (consumed < software_payload.size()) {
+        auto count = platform::recv_udp_batch(rx_fd, recv_slots);
+        if (!count || !*count) return fail("incomplete software burst");
+        for (auto const& slot : std::span(recv_slots).first(*count)) {
+            auto n = std::min<std::size_t>(32, software_payload.size() - consumed);
+            if (!n || slot.received != n || slot.truncated ||
+                !std::ranges::equal(std::span(slot.data, n), software_payload.subspan(consumed, n)))
+                return fail("software burst tail or ordering");
+            consumed += n;
+        }
     }
     platform::UdpGsoSender gso(true);
     auto gso_res = gso.send_segments(tx_fd, reinterpret_cast<sockaddr const*>(&dst), sizeof(dst),
@@ -142,7 +178,8 @@ int main() {
     ::close(rx_fd);
     ::close(tx_fd);
 
-    // 4. Visit each borrowed segment in wire order, including short tails.
+#endif
+    // Visit each borrowed segment in wire order, including short tails.
     {
         auto check=[](std::size_t length, std::uint16_t step, std::size_t expected) {
             std::vector<std::uint8_t> data(length+1);
@@ -164,7 +201,8 @@ int main() {
             return fail("GRO cancellation must stop delivery immediately");
     }
 
-    // 5. Verify live Linux UDP_GRO loopback (IPv4 + IPv6): empty poll, 0-byte, GSO->GRO split, MSG_TRUNC.
+#if defined(__linux__)
+    // Verify live Linux UDP_GRO loopback (IPv4 + IPv6): empty poll, 0-byte, GSO->GRO split, MSG_TRUNC.
     {
         auto test_gro_family = [&](int family) -> int {
             int rfd = ::socket(family, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
@@ -188,7 +226,6 @@ int main() {
                 return family == AF_INET6 ? 0 : fail("bind gro rx");
             }
             if (::getsockname(rfd, reinterpret_cast<sockaddr*>(&bind_addr), &addr_len) != 0) return fail("getsockname gro rx");
-            if (::bind(tfd, reinterpret_cast<sockaddr const*>(&bind_addr), 0) == 0) {} // unused
             (void)platform::enable_udp_gro(rfd);
 
             std::vector<std::uint8_t> slab(platform::kUdpGroBufferSize);
@@ -243,6 +280,7 @@ int main() {
         if (int rc = test_gro_family(AF_INET6); rc != 0) return rc;
     }
 
-    std::cout << "BATCH 123 TCP_NODELAY/TCP_USER_TIMEOUT + RECVMMSG/SENDMMSG + UDP GSO/GRO UNIT TESTS PASSED\n";
+#endif
+    std::println("UDP segment boundaries and platform socket tests passed");
     return 0;
 }

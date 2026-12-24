@@ -32,7 +32,8 @@ class JobSelection(unittest.TestCase):
 
     def test_network_regressions(self):
         for name in ("tests/quic_native_memory.cpp", "tests/hy2_stream_buffer.cpp", "tests/datagram_driver.cpp",
-                     "tests/support/tailscale_derp_selection.hpp", "tests/tun/tcp_table.cpp", "tests/http2/nghttp2_memory.cpp"):
+                     "tests/support/tailscale_derp_selection.hpp", "tests/platform/tcp_udp_datapath.cpp",
+                     "tests/tun/tcp_table.cpp", "tests/http2/nghttp2_memory.cpp"):
             self.assertEqual(select([name]), {"core", "network"})
         for name in ("src/net/quic/stream_output.cppm", "src/protocols/vpn/tailscale/discovery.cppm", "mcpp.lock"):
             self.assertIn("network", select([name]))

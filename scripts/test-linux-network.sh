@@ -4,10 +4,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 target=x86_64-linux-gnu
 options=(--profile ci --target "$target" --strict)
-for package in http2-tests tun-tests; do
+for package in platform-tests http2-tests tun-tests; do
     mcpp --locked test "${options[@]}" -p "$package"
 done
-bins=(datagram-driver quic-native-memory hy2-stream-buffer quic-datagram-port quic-datagram-pending
+bins=(datagram-driver quic-cid-registry quic-native-memory hy2-stream-buffer quic-datagram-port quic-datagram-pending
       quic-graceful-port quic-graceful-driver tailscale-derp-handshake-test
       tailscale-bootstrap-unit tailscale-stun-test tailscale-map-policy-test)
 log=$(mktemp)
