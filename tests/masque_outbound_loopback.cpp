@@ -74,7 +74,9 @@ namespace {
         std::filesystem::permissions(out.bearer_file, priv, std::filesystem::perm_options::replace);
         std::filesystem::permissions(out.bad_bearer_file, priv, std::filesystem::perm_options::replace);
         std::ofstream(out.resolv_file) << "nameserver 127.0.0.1\n";
-        std::ofstream(out.hosts_file) << "127.0.0.1 localhost\n";
+        std::ofstream(out.hosts_file) << "127.0.0.1 localhost\n"
+            "127.0.0.2 fallback.test\n127.0.0.1 fallback.test\n"
+            "127.0.0.1 rejected.test\n127.0.0.2 rejected.test\n";
         return out;
     }
 

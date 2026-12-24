@@ -120,21 +120,21 @@ namespace {
             }
             return out;
         };
-        auto make_kdl = [&](std::uint16_t port, std::string_view sni, std::string_view pem) {
+        auto make_kdl = [&](std::uint16_t port, std::string_view sni, std::string_view pem, std::string_view host = "127.0.0.1") {
             return std::format(R"(schema-version 1
 role "client"
 inbounds {{ inbound "socks" type="socks5" {{ listen host="127.0.0.1" port=1080; authentication "none"; }}; }}
 outbounds {{
     outbound "d" type="direct"
     outbound "mq-pin" type="masque" {{
-        server host="127.0.0.1" port={}
+        server host="{}" port={}
         authority "localhost"
         authentication {{ bearer-file "{}"; }}
         tls {{ server-name "{}"; remote-public-key "{}"; verify #true; }}
     }}
 }}
 routing {{ final "mq-pin"; }}
-)", port, kdl_escape(tmp.bearer_file), sni, kdl_escape(pem));
+)", host, port, kdl_escape(tmp.bearer_file), sni, kdl_escape(pem));
         };
 
         // Verify cli::configure_outbounds forwards the pin and fails with pin-specific errors on invalid/conflicting inputs.
@@ -177,7 +177,8 @@ routing {{ final "mq-pin"; }}
             auto parsed = config::parse_kdl(make_kdl(
                 rbound->port(),
                 "spoofed-relay.example",
-                expect_connect ? good_pem : wrong_pem));
+                expect_connect ? good_pem : wrong_pem,
+                expect_connect ? "fallback.test" : "rejected.test"));
             if (!parsed) { rlistener.stop(); rctx.restart(); rctx.run(); return 67; }
             auto srv = relay::Server::create_shared(rctx);
             if (!srv || !cli::configure_outbounds(**srv, *parsed, {}) ||
@@ -193,8 +194,12 @@ routing {{ final "mq-pin"; }}
                 struct StopL { m::Listener<>& l; ~StopL() { l.stop(); } } stop_l{rlistener};
                 auto quota = (*srv)->acquire_session();
                 if (!quota) { done = true; co_return; }
+                // The first address is unreachable for the good pin. A bad pin on the
+                // live address must fail before trying the unreachable second address.
+                relay::LocalDnsState local{snapshots};
                 relay::Session session(rctx);
                 (*srv)->attach_session(session, std::move(*quota));
+                session.local_dns = &local;
                 auto tunnel = (*srv)->open_packet_tunnel(session, 2);
                 if (!tunnel) { session.close(); done = true; co_return; }
                 net::ProxyAddress target{net::ProxyAddressFamily::ipv4, {127, 0, 0, 1}, 4, rbound->port()};

@@ -22,7 +22,7 @@ import :masque_ip_tunnel;
 
 namespace relay {
     namespace masque_detail {
-        auto start_masque_connection(Session& session,io::io_context& context,MasqueOutProfile const& profile,
+        auto dial_masque_peer(Session& session,io::io_context& context,MasqueOutProfile const& profile,
             platform::SocketBinding binding,TunnelFactory const* lower,io::endpoint peer,quic::EchConfig const* ech,
             Clock::time_point deadline,bool const& stopped,std::shared_ptr<MasqueConnection>& current)
             -> capy::task<TunnelConnectResult> {
@@ -33,7 +33,7 @@ namespace relay {
             else paths.indices.push_back(binding.interface_index);
             binding.network.reset();
             for (std::size_t index=0;index<paths.indices.size();++index) {
-                if (stopped || session.closed) co_return TunnelConnectResult::failed;
+                if (stopped || session.closed || session.stop.stop_requested()) co_return TunnelConnectResult::failed;
                 auto now=Clock::now();
                 if (now>=deadline) co_return TunnelConnectResult::timeout;
                 auto attempt=index+1<paths.indices.size() ? std::min(deadline,now+paths.fallback_delay) : deadline;
@@ -50,11 +50,12 @@ namespace relay {
                     auto prepared=co_await candidate->lower->connect(*lower,context,client.socket(),peer,attempt);
                     if (prepared!=TunnelConnectResult::connected) {release();co_return prepared;}
                 }
-                if (stopped || session.closed) {release();co_return TunnelConnectResult::failed;}
+                if (stopped || session.closed || session.stop.stop_requested()) {release();co_return TunnelConnectResult::failed;}
                 std::error_code socket_error;
                 if (!client.start(peer,layered ? nullptr : &binding,ech,{},attempt,&socket_error)) {
                     release();
-                    if (platform::network::retry_interface_error(socket_error)) continue;
+                    if (platform::network::retry_interface_error(socket_error) &&
+                        (socket_error != std::errc::operation_not_permitted || index+1 < paths.indices.size())) continue;
                     co_return Clock::now()>=attempt ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
                 }
                 auto counter = profile.driver_counter(context);
@@ -66,13 +67,13 @@ namespace relay {
                         [candidate, counter](std::exception_ptr) noexcept { candidate->stop(); candidate->driver_active = false; counter->fetch_sub(1, std::memory_order_release); })(client.run());
                 } catch (...) { candidate->driver_active = false; counter->fetch_sub(1, std::memory_order_release); release(); co_return TunnelConnectResult::failed; }
                 if (co_await client.wait_http_ready(attempt)) {
-                    if (!stopped && !session.closed) co_return TunnelConnectResult::connected;
+                    if (!stopped && !session.closed && !session.stop.stop_requested()) co_return TunnelConnectResult::connected;
                     release();
                     co_return TunnelConnectResult::failed;
                 }
                 auto retry=client.retryable_http_handshake(attempt);
                 release();
-                if (!retry || stopped || session.closed) co_return TunnelConnectResult::failed;
+                if (!retry || stopped || session.closed || session.stop.stop_requested()) co_return TunnelConnectResult::failed;
             }
             co_return Clock::now()>=deadline ? TunnelConnectResult::timeout : TunnelConnectResult::retryable;
         }
@@ -133,7 +134,7 @@ namespace relay {
                 else pooled_entry_.reset();
                 connection_.reset();
             }
-            auto dial_pooled(Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
+            auto dial_pooled(std::span<io::endpoint const> peers, Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
                 if (!pool_ || pool_->stopped || canceled_ || session_.closed) co_return TunnelConnectResult::failed;
                 struct DialGuard {
                     std::shared_ptr<Connection>& conn; bool committed = false;
@@ -141,9 +142,9 @@ namespace relay {
                 } guard{dialing_};
                 auto const* ech_ptr = resolved_ech_ ? &*resolved_ech_ : nullptr;
                 auto res = co_await start_masque_connection(session_, context_, profile_, binding_, nullptr,
-                    resolved_peer_, ech_ptr, deadline, canceled_, dialing_);
-                if (res != TunnelConnectResult::connected || !dialing_ || canceled_ || session_.closed || pool_->stopped)
-                    co_return res == TunnelConnectResult::timeout ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
+                    peers, ech_ptr, deadline, canceled_, dialing_, &resolved_peer_);
+                if (res != TunnelConnectResult::connected) co_return res;
+                if (!dialing_ || canceled_ || session_.closed || pool_->stopped) co_return TunnelConnectResult::failed;
                 if (!co_await dialing_->client.wait_udp_ready(deadline) || canceled_ || session_.closed || pool_->stopped)
                     co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
                 auto entry = std::make_shared<MasqueUdpPool::Entry>();
@@ -200,6 +201,7 @@ namespace relay {
                 auto ech = co_await profile_.ech.resolve(session_, context_, dns_, profile_.bootstrap, profile_.port, deadline);
                 if (canceled_ || session_.closed || !ech || Clock::now() >= deadline)
                     co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
+                TunnelConnectResult last;
                 if (!lower_ && !binding_.network) {
                     resolved_ech_ = *ech;
                     pool_ = profile_.get_udp_pool(context_);
@@ -212,24 +214,12 @@ namespace relay {
                             co_return TunnelConnectResult::connected;
                         }
                     }
-                    TunnelConnectResult last = TunnelConnectResult::failed;
-                    for (auto const& ep : *eps) {
-                        if (canceled_ || session_.closed || Clock::now() >= deadline)
-                            co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
-                        resolved_peer_ = ep;
-                        last = co_await dial_pooled(deadline);
-                        if (last == TunnelConnectResult::connected) { launched_ = true; co_return last; }
-                    }
-                    co_return last;
-                }
-                TunnelConnectResult last = TunnelConnectResult::failed;
-                for (auto const& ep : *eps) {
-                    if (canceled_ || session_.closed || Clock::now() >= deadline)
-                        co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
-                    last = co_await start_masque_connection(session_, context_, profile_, binding_, lower_, ep,
+                    last = co_await dial_pooled(*eps, deadline);
+                } else {
+                    last = co_await start_masque_connection(session_, context_, profile_, binding_, lower_, *eps,
                         *ech ? &**ech : nullptr, deadline, canceled_, connection_);
-                    if (last == TunnelConnectResult::connected) { launched_ = true; co_return last; }
                 }
+                launched_ = last == TunnelConnectResult::connected;
                 co_return last;
             }
 
@@ -269,7 +259,7 @@ namespace relay {
                                 cancel_stop_.stop_requested() || Clock::now() >= open_deadline || pooled_fresh_) co_return false;
                             pooled_entry_->retired = true;
                             release_pooled();
-                            if (co_await dial_pooled(open_deadline) != TunnelConnectResult::connected) co_return false;
+                            if (co_await dial_pooled({&resolved_peer_, 1}, open_deadline) != TunnelConnectResult::connected) co_return false;
                             auto retry = co_await capy::run(cancel_stop_.get_token())(
                                 connection_->client.open_udp_stream(remote_host_, remote_addr_.port, open_deadline));
                             if (!retry) co_return false;
@@ -399,8 +389,8 @@ namespace relay {
                 if (stopped || s.closed || !ech || Clock::now() >= probe.deadline) co_return std::nullopt;
                 auto binding = lower ? platform::SocketBinding{} :
                     (s.direct_tcp_options && !profile->options.configured() ? s.direct_tcp_options->binding : profile->options.binding);
-                auto connected = co_await start_masque_connection(s, ctx, *profile, std::move(binding), lower,
-                    eps->front(), *ech ? &**ech : nullptr, probe.deadline, stopped, connection);
+                auto connected = co_await start_masque_connection(s, ctx, *profile, binding, lower,
+                    *eps, *ech ? &**ech : nullptr, probe.deadline, stopped, connection);
                 if (connected != TunnelConnectResult::connected || !connection || stopped || s.closed)
                     co_return std::nullopt;
                 std::string target_host;

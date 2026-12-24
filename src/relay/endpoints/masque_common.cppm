@@ -288,8 +288,34 @@ namespace relay::masque_detail {
         }, [](MasqueUdpPool const& p) noexcept { return !p.stopped; });
     }
 
-    auto start_masque_connection(Session& session, io::io_context& context, MasqueOutProfile const& profile,
+    auto dial_masque_peer(Session& session, io::io_context& context, MasqueOutProfile const& profile,
         platform::SocketBinding binding, TunnelFactory const* lower, io::endpoint peer, quic::EchConfig const* ech,
         Clock::time_point deadline, bool const& stopped, std::shared_ptr<MasqueConnection>& current)
         -> capy::task<TunnelConnectResult>;
+
+    inline auto start_masque_connection(Session& session, io::io_context& context, MasqueOutProfile const& profile,
+        platform::SocketBinding const& binding, TunnelFactory const* lower, std::span<io::endpoint const> peers,
+        quic::EchConfig const* ech, Clock::time_point deadline, bool const& stopped,
+        std::shared_ptr<MasqueConnection>& current, io::endpoint* selected = nullptr)
+        -> capy::task<TunnelConnectResult> {
+        using Result = TunnelConnectResult;
+        auto canceled = [&] { return stopped || session.closed || session.stop.stop_requested(); };
+        while (!peers.empty() && !canceled()) {
+            auto now = Clock::now();
+            if (now >= deadline) co_return Result::timeout;
+            // Share the remaining time. Fast failures leave their unused time for later addresses.
+            auto until = peers.size() == 1 ? deadline :
+                now + (deadline - now) / static_cast<Clock::duration::rep>(peers.size());
+            auto result = co_await dial_masque_peer(session, context, profile, binding, lower,
+                peers.front(), ech, until, stopped, current);
+            if (result == Result::connected) {
+                if (selected) *selected = peers.front();
+                co_return result;
+            }
+            if (canceled() || result == Result::failed) co_return Result::failed;
+            if (peers.size() == 1) co_return result;
+            peers = peers.subspan(1);
+        }
+        co_return Result::failed;
+    }
 }

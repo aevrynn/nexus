@@ -175,7 +175,7 @@ namespace relay::masque_detail {
             if (stopped || s.closed || !eps || eps->empty()) co_return false;
             auto ech = co_await profile.ech.resolve(s, context, dns, profile.bootstrap, profile.port, deadline);
             if (stopped || s.closed || !ech || Clock::now() >= deadline) co_return false;
-            auto start = co_await start_masque_connection(s, context, profile, binding, lower, eps->front(),
+            auto start = co_await start_masque_connection(s, context, profile, binding, lower, *eps,
                 *ech ? &**ech : nullptr, deadline, stopped, connection);
             if (start != TunnelConnectResult::connected) { disconnect(); co_return false; }
             auto active = connection;
