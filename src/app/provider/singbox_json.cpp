@@ -221,11 +221,18 @@ namespace provider::detail {
             else p.transport = tt;
             if (auto* pa = tr->get("path")) p.path = pa->as_str();
             if (auto* sn = tr->get("service_name")) p.service_name = sn->as_str();
-            if (auto* hd = tr->get("headers")) if (auto* h = hd->get("Host")) p.host_header = h->as_str();
-            if (p.host_header.empty() && tr->get("host")) {
-                auto const* hv = tr->get("host");
-                p.host_header = (hv->kind == JsonVal::Kind::arr_v && !hv->arr.empty()) ? hv->arr.front().as_str() : hv->as_str();
+            auto first_value = [](JsonVal const& v) {
+                return v.kind == JsonVal::Kind::arr_v && !v.arr.empty() ? v.arr.front().as_str() : v.as_str();
+            };
+            if (auto* headers = tr->get("headers")) {
+                for (auto const& [name, value] : headers->obj) {
+                    if (!equals_lower_ascii(name, "host")) continue;
+                    p.host_header = first_value(value);
+                    break;
+                }
             }
+            if (p.host_header.empty())
+                if (auto* host = tr->get("host")) p.host_header = first_value(*host);
             if (auto* m = tr->get("mode")) p.xhttp_mode = m->as_str();
             if (auto* med = tr->get("max_early_data"); med && med->as_int() && *med->as_int() > 0)
                 p.ws_max_early_data = static_cast<std::uint32_t>(*med->as_int());

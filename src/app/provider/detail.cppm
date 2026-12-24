@@ -147,17 +147,18 @@ namespace provider::detail {
         return out;
     }
 
+    inline auto equals_lower_ascii(std::string_view value, std::string_view lower) noexcept -> bool {
+        if (value.size() != lower.size()) return false;
+        for (std::size_t i = 0; i < value.size(); ++i)
+            if (std::tolower(static_cast<unsigned char>(value[i])) != lower[i]) return false;
+        return true;
+    }
+
     inline auto normalize_sha256_pin(std::string_view pin) -> std::optional<std::string> {
         auto s = trim(pin);
-        auto eq_ci = [](std::string_view a, std::string_view b) noexcept {
-            if (a.size() != b.size()) return false;
-            for (std::size_t i = 0; i < a.size(); ++i)
-                if (std::tolower(static_cast<unsigned char>(a[i])) != b[i]) return false;
-            return true;
-        };
-        if (s.size() >= 7 && (eq_ci(s.substr(0, 7), "sha256:") || eq_ci(s.substr(0, 7), "sha256/")))
+        if (s.size() >= 7 && (equals_lower_ascii(s.substr(0, 7), "sha256:") || equals_lower_ascii(s.substr(0, 7), "sha256/")))
             s.remove_prefix(7);
-        else if (s.size() >= 8 && eq_ci(s.substr(0, 8), "sha-256:"))
+        else if (s.size() >= 8 && equals_lower_ascii(s.substr(0, 8), "sha-256:"))
             s.remove_prefix(8);
         if (s.size() == 64 && std::ranges::all_of(s, [](char c) { return hex_val(c) >= 0; }))
             return lower_ascii(s);

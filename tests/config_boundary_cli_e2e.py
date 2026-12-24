@@ -434,6 +434,24 @@ def test_run_host_override_and_hot_reload(nexus: str, root: Path) -> None:
     assert prot_ov.read_text() == prot_text, "startup log sink corrupted host-override.kdl"
 
 
+def test_transport_host(nexus: str) -> None:
+    for kind, emitted in (("ws", "websocket"), ("httpupgrade", "httpupgrade")):
+        link = f"trojan://password@192.0.2.1:443?type={kind}&sni=tls.example&host=edge.example#relay"
+        outbound = {
+            "type": "trojan", "tag": "relay", "server": "192.0.2.1", "server_port": 443,
+            "password": "password", "tls": {"enabled": True, "server_name": "tls.example"},
+            "transport": {"type": kind, "headers": {"hOsT": ["edge.example"]}},
+        }
+        for fmt, source in (("uri", link), ("sing-box", json.dumps({"outbounds": [outbound]}))):
+            result = run_cli(nexus, "convert-config", "--emit-nodes-json", "--from", fmt,
+                             "--inline-placeholders", "-", stdin_text=source)
+            assert result.returncode == 0, result.stderr
+            node, = json.loads(result.stdout)["nodes"]
+            kdl = node["kdl"]
+            assert f'transport "{emitted}"' in kdl and 'host "edge.example"' in kdl, kdl
+            assert 'server-name "tls.example"' in kdl and node["host"] == "192.0.2.1", node
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(f"usage: {sys.argv[0]} <path-to-nexus-bin>", file=sys.stderr)
@@ -444,6 +462,7 @@ def main() -> int:
         root = Path(td)
         test_check_and_host_override(nexus, root, repo)
         test_convert_nodes_json(nexus, root)
+        test_transport_host(nexus)
         test_run_host_override_and_hot_reload(nexus, root)
     print("WAVE 22 CONFIG BOUNDARY CLI TESTS PASSED")
     return 0
