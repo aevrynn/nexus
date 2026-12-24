@@ -74,10 +74,13 @@ async def wait_udp(pid: int, previous: set[int], expected: int | None = None) ->
 
 
 @asynccontextmanager
-async def run_core(binary: pathlib.Path, config: pathlib.Path):
+async def run_core(binary: pathlib.Path, config: pathlib.Path, *, cpu: int | None = None):
+    command = [binary, "run", "--config", config]
+    if cpu is not None:
+        command = ["taskset", "-c", str(cpu), *command]
     with tempfile.TemporaryFile() as log:
         proc = await asyncio.create_subprocess_exec(
-            binary, "run", "--config", config, stdout=asyncio.subprocess.DEVNULL, stderr=log)
+            *command, stdout=asyncio.subprocess.DEVNULL, stderr=log)
         try:
             yield proc.pid
         finally:
@@ -120,7 +123,8 @@ def generate_self_signed(root: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path
 
 
 @asynccontextmanager
-async def quic_pair(binary: pathlib.Path, root: pathlib.Path, cert: pathlib.Path, key: pathlib.Path, proto: str, *, link=None):
+async def quic_pair(binary: pathlib.Path, root: pathlib.Path, cert: pathlib.Path, key: pathlib.Path, proto: str,
+                    *, link=None, client_cpu=None, server_cpu=None, server_binary=None):
     if proto not in ("hysteria2", "tuic"):
         raise ValueError(proto)
     server_port = free_port(socket.SOCK_DGRAM)
@@ -198,7 +202,10 @@ async def quic_pair(binary: pathlib.Path, root: pathlib.Path, cert: pathlib.Path
         encoding="utf-8",
     )
 
-    async with run_core(binary, srv_cfg) as server, run_core(binary, cli_cfg) as client:
+    async with (
+        run_core(server_binary or binary, srv_cfg, cpu=server_cpu) as server,
+        run_core(binary, cli_cfg, cpu=client_cpu) as client,
+    ):
         await asyncio.wait_for(asyncio.gather(
             wait_tcp(socks_port), wait_tcp(ctrl_port), wait_udp(server, set(), server_port)), 8)
         yield client, server, socks_port, ctrl_port, token

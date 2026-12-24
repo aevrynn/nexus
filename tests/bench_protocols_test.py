@@ -1,10 +1,12 @@
 """Regression tests for loopback measurement and release report validation."""
 import asyncio
+import io
 import socket
 import unittest
+from unittest.mock import patch
 
 from bench_protocols import DIRECT, METHOD, QUICK, QUIC, pump, receive, summarize
-from bench_native import parse
+from bench_native import cpu_ticks, parse, sibling_activity, thread_siblings, verify_affinity
 from release_benchmarks import verify
 
 
@@ -30,6 +32,28 @@ class TransferTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ReportTests(unittest.TestCase):
+    def test_sibling_accounting(self):
+        with patch("pathlib.Path.read_text", return_value="0,2-4,7\n"):
+            self.assertEqual(thread_siblings(3), [0, 2, 4, 7])
+        with patch("pathlib.Path.read_text", side_effect=FileNotFoundError):
+            self.assertIsNone(thread_siblings(3))
+        with patch("pathlib.Path.open", return_value=io.StringIO(
+            "cpu1 1 2 3 100 200 4 5 6 7 8\ncpu2 1 1 1 1 1 1 1 1 1 1\n"
+        )):
+            self.assertEqual(cpu_ticks({1}), {1: (15, 321)})
+        topology = {"client": [3, 5, 7], "server": [], "missing": None}
+        start = {3: (20, 100), 5: (10, 200), 7: (2, 100)}
+        end = {3: (52, 300), 7: (2, 100)}
+        self.assertEqual(sibling_activity(topology, start, end),
+                         {"client": {3: 0.16, 5: None, 7: None}, "server": {}, "missing": None})
+
+    def test_affinity_checks_all_threads(self):
+        with patch("os.listdir", return_value=["1", "2", "3"]), patch(
+            "os.sched_getaffinity", side_effect=[{2}, ProcessLookupError, {2, 3}], create=True
+        ):
+            with self.assertRaisesRegex(RuntimeError, "client thread 3"):
+                verify_affinity({"client": 1}, {"client": 2})
+
     def test_native_accounts_for_both_processes_once(self):
         text = """upload 1 1073741824 1000000000 0 0 0 900000000 600000000
 download 1 1073741824 1000000000 0 0 0 800000000 800000000
@@ -38,6 +62,9 @@ download 8 1073741824 500000000 0 0 0 400000000 400000000
 connections 32 2048 1000000000 200000 300000 550000 900000000 100000000"""
         roles = ("client", "server")
         rows = parse(text, 1024, 2048, roles)
+        self.assertEqual(parse(text.rsplit("\n", 1)[0], 1024, 0, roles), rows[:4])
+        with self.assertRaises(ValueError):
+            parse(text, 1024, 0, roles)
         self.assertEqual(rows[0]["cpu_cores"], 1.5)
         self.assertEqual(rows[0]["cpu_ms_per_gib"], 1500)
         self.assertEqual(rows[2]["gbps"], 17.18)

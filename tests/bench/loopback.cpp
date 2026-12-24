@@ -204,12 +204,12 @@ void connections(int proxy, int lanes, int count, std::span<char*> pids) {
 int main(int argc, char** argv) {
     if (argc < 4 || argc > 6) fail("usage: loopback SOCKS_PORT_OR_ZERO TOTAL_MIB CONNECTIONS [CLIENT_PID [SERVER_PID]]");
     int proxy = std::stoi(argv[1]), volume = std::stoi(argv[2]), count = std::stoi(argv[3]);
-    if (proxy < 0 || proxy > 65535 || volume < 8 || volume % 8 || count < 32 || count > 1000000)
+    if (proxy < 0 || proxy > 65535 || volume < 8 || volume % 8 || (count != 0 && count < 32) || count > 1000000)
         fail("invalid load parameters");
     std::span<char*> pids(argv + 4, argc - 4);
     for (int lanes : {1, 8}) {
         throughput(proxy, lanes, volume, false, pids);
         throughput(proxy, lanes, volume, true, pids);
     }
-    connections(proxy, 32, count, pids);
+    if (count) connections(proxy, 32, count, pids);
 }

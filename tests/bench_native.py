@@ -19,7 +19,8 @@ CASES = [(kind, lanes) for lanes in (1, 8) for kind in ("upload", "download")] +
 
 def parse(text, mib, connections, roles):
     rows = []
-    for line, expected in zip(text.splitlines(), CASES, strict=True):
+    cases = CASES if connections else CASES[:-1]
+    for line, expected in zip(text.splitlines(), cases, strict=True):
         kind, *fields = line.split()
         lanes, amount, elapsed, p50, p95, p99, *cpu = map(int, fields)
         cps = kind == "connections"
@@ -69,6 +70,60 @@ async def held_connections(port, pids, count):
                 delta_kib_per_connection=round((sum(held.values()) - sum(before.values())) / count, 2))
 
 
+def thread_siblings(cpu):
+    path = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list")
+    try:
+        text = path.read_text().strip()
+    except OSError:
+        return None
+    ids = set()
+    for item in text.split(","):
+        first, _, last = item.partition("-")
+        ids.update(range(int(first), int(last or first) + 1))
+    return sorted(ids - {cpu})
+
+
+def cpu_ticks(cpus):
+    # User and nice already include guest time. Keep iowait separate from work.
+    wanted = {f"cpu{cpu}": cpu for cpu in cpus}
+    ticks = {}
+    if not wanted:
+        return ticks
+    with Path("/proc/stat").open() as stats:
+        for line in stats:
+            name, *values = line.split()
+            if name in wanted:
+                user, nice, system, idle, wait, irq, softirq, steal = map(int, values[:8])
+                busy = user + nice + system + irq + softirq
+                ticks[wanted[name]] = (busy, busy + idle + wait + steal)
+    return ticks
+
+
+def sibling_activity(topology, start, end):
+    def fraction(cpu):
+        if cpu not in start or cpu not in end:
+            return None
+        busy = end[cpu][0] - start[cpu][0]
+        total = end[cpu][1] - start[cpu][1]
+        return round(busy / total, 4) if total > 0 and 0 <= busy <= total else None
+
+    return {role: None if cpus is None else {cpu: fraction(cpu) for cpu in cpus}
+            for role, cpus in topology.items()}
+
+
+def verify_affinity(pids, requested):
+    """Check every live thread, including workers created after startup."""
+    for role, cpu in requested.items():
+        pid = pids[role]
+        for tid in os.listdir(f"/proc/{pid}/task"):
+            try:
+                mask = os.sched_getaffinity(int(tid))
+            except ProcessLookupError:
+                continue
+            if mask != {cpu}:
+                raise RuntimeError(f"{role} thread {tid} uses CPUs {sorted(mask)}, expected CPU {cpu}")
+
+
 async def measure(args, name, port, **pids):
     if "server" in pids:
         # Count the reusable QUIC session in the baseline, as in sequential-v2.
@@ -79,9 +134,14 @@ async def measure(args, name, port, **pids):
             async with asyncio.timeout(15):
                 await transfer(port, dst, bytes(65536), bytearray(65536), False)
     before = await asyncio.gather(*(baseline(pid) for pid in pids.values()))
+    affinity = {role: cpu for role in pids if (cpu := getattr(args, f"{role}_cpu")) is not None}
+    verify_affinity(pids, affinity)
     command = [args.load, str(port), str(args.mib), str(args.connections), *map(str, pids.values())]
     if args.load_cpus:
         command = ["taskset", "-c", args.load_cpus, *command]
+    topology = {role: thread_siblings(cpu) for role, cpu in affinity.items()}
+    siblings = {cpu for group in topology.values() for cpu in group or ()}
+    initial_ticks = cpu_ticks(siblings)
     proc = await asyncio.create_subprocess_exec(*command, stdout=asyncio.subprocess.PIPE)
     try:
         async with asyncio.timeout(args.timeout):
@@ -93,11 +153,16 @@ async def measure(args, name, port, **pids):
             except ProcessLookupError:
                 pass
             await proc.wait()
+    final_ticks = cpu_ticks(siblings)
     if proc.returncode:
         raise RuntimeError(f"{name} load generator exited {proc.returncode}")
+    verify_affinity(pids, affinity)
     rows = parse(output.decode(), args.mib, args.connections, pids)
     usage = await asyncio.gather(*(drained(pid, start) for pid, start in zip(pids.values(), before, strict=True)))
     report = dict(protocol=name, samples=rows, resources=dict(zip(pids, usage, strict=True)))
+    if affinity:
+        report["affinity"] = affinity
+        report["sibling_busy_fraction"] = sibling_activity(topology, initial_ticks, final_ticks)
     if args.memory_connections and pids:
         async with asyncio.timeout(args.timeout):
             report["memory"] = await held_connections(port, pids, args.memory_connections)
@@ -109,6 +174,10 @@ async def run(args, root):
     nexus = find_nexus_bin(args.nexus)
     binary, load_digest = await asyncio.gather(asyncio.to_thread(metadata, nexus),
                                                asyncio.to_thread(file_sha256, args.load))
+    server_binary = find_nexus_bin(args.server_nexus) if args.server_nexus else nexus
+    server_info = binary if server_binary == nexus else await asyncio.to_thread(metadata, server_binary)
+    if binary["backend"] != server_info["backend"]:
+        raise ValueError("client and server selected different I/O backends")
     results = []
     if "loopback" in args.routes:
         results.append(await measure(args, "loopback", 0))
@@ -119,16 +188,17 @@ async def run(args, root):
                           f'inbounds {{ inbound "socks" type="socks5" {{ listen host="127.0.0.1" port={port}; '
                           'authentication "none"; }; }\noutbounds { outbound "direct" type="direct"; }\n'
                           'routing { final "direct"; }\n')
-        async with run_core(nexus, config) as pid:
+        async with run_core(nexus, config, cpu=args.client_cpu) as pid:
             await asyncio.wait_for(wait_tcp(port), 8)
             results.append(await measure(args, "socks5-direct", port, client=pid))
     quic = [proto for proto in ROUTES[2:] if proto in args.routes]
     if quic:
         cert, key = await asyncio.to_thread(generate_self_signed, root)
         for proto in quic:
-            async with quic_pair(nexus, root, cert, key, proto) as (client, server, port, _, _):
+            async with quic_pair(nexus, root, cert, key, proto, server_binary=server_binary,
+                                 client_cpu=args.client_cpu, server_cpu=args.server_cpu) as (client, server, port, _, _):
                 results.append(await measure(args, proto, port, client=client, server=server))
-    return dict(method="native-v2", binary=binary, load_sha256=load_digest,
+    return dict(method="native-v2", binary=binary, server_binary=server_info if quic else None, load_sha256=load_digest,
                 core_cpus=sorted(os.sched_getaffinity(0)),
                 load_cpus=args.load_cpus or "inherit", benchmarks=results)
 
@@ -136,19 +206,30 @@ async def run(args, root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--nexus")
+    parser.add_argument("--server-nexus", help="override the QUIC server binary for interoperability comparisons")
+    parser.add_argument("--client-cpu", type=int, help="pin the client before startup")
+    parser.add_argument("--server-cpu", type=int, help="pin the QUIC server before startup")
     parser.add_argument("--load", required=True, type=Path, help="compiled tests/bench/loopback.cpp")
     parser.add_argument("--load-cpus", help="taskset CPU list for the load generator only")
     parser.add_argument("--routes", choices=ROUTES, nargs="+", default=ROUTES)
     parser.add_argument("--mib", type=int, default=1024, help="total MiB per direction and stream count")
-    parser.add_argument("--connections", type=int, default=4096)
+    parser.add_argument("--connections", type=int, default=4096, help="short connections, or 0 to skip them")
     parser.add_argument("--memory-connections", type=int, default=0, help="hold this many additional connections for RSS sampling")
     parser.add_argument("--timeout", type=int, default=90, help="deadline per route in seconds")
     args = parser.parse_args()
     args.load = args.load.resolve(strict=True)
+    if any(cpu is not None and cpu < 0 for cpu in (args.client_cpu, args.server_cpu)):
+        parser.error("CPU indices must be nonnegative")
+    if not set(args.routes).intersection(ROUTES[2:]) and (args.server_nexus or args.server_cpu is not None):
+        parser.error("server options require a QUIC route")
+    if args.client_cpu is not None and set(args.routes) == {"loopback"}:
+        parser.error("client CPU requires a Nexus route")
     if args.memory_connections < 0:
         parser.error("memory connections must be nonnegative")
-    if args.mib < 8 or args.mib % 8 or not 32 <= args.connections <= 1000000 or args.timeout <= 0:
-        parser.error("use a positive multiple of 8 MiB, 32–1000000 connections and a positive timeout")
+    if not (args.connections == 0 or 32 <= args.connections <= 1_000_000):
+        parser.error("use 0 or 32–1000000 connections")
+    if args.mib < 8 or args.mib % 8 or args.timeout <= 0:
+        parser.error("use a positive multiple of 8 MiB and a positive timeout")
     with tempfile.TemporaryDirectory(prefix="nexus-native-") as td:
         print(json.dumps(asyncio.run(run(args, Path(td))), indent=2, allow_nan=False))
 
