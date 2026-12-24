@@ -140,7 +140,7 @@ export component StatusCard inherits Rectangle {
                 width: parent.width - self.x;
                 height: self.preferred-height;
                 spacing: 16px;
-                DashboardTrafficCard {
+                if !root.is-compact || root.core-running : DashboardTrafficCard {
                     compact: root.is-compact;
                     height: root.is-compact ? 212px : panels.upper-height;
                     core-running: root.core-running;
@@ -151,6 +151,7 @@ export component StatusCard inherits Rectangle {
                 }
 
                 session := DashboardSessionCard {
+                    core-running: root.core-running;
                     height: root.is-compact ? self.preferred-height : panels.lower-height;
                     compact: root.is-compact;
                     active-sessions: root.active-sessions;
@@ -158,11 +159,8 @@ export component StatusCard inherits Rectangle {
                     download-total: root.download-total;
                     tun-enabled: root.tun-enabled;
                     mixed-enabled: root.mixed-proxy-enabled;
-                    mixed-port: root.mixed-proxy-port;
                     socks-enabled: root.socks-proxy-enabled;
-                    socks-port: root.socks-proxy-port;
                     http-enabled: root.http-proxy-enabled;
-                    http-port: root.http-proxy-port;
                     open-connections => { root.open-connections(); }
                     open-tun => { root.open-tun(); }
                     open-inbounds => { root.open-inbounds(); }

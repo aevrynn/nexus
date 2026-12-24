@@ -108,8 +108,7 @@ export component DashboardTrafficCard inherits Rectangle {
         padding: root.compact ? 16px : 20px;
         spacing: 16px;
 
-        // Dual Upload / Download Live Speed Header
-        HorizontalLayout {
+        if root.core-running : HorizontalLayout {
             vertical-stretch: 0;
             spacing: root.compact ? 16px : 24px;
 
@@ -147,14 +146,14 @@ export component DashboardTrafficCard inherits Rectangle {
                 background: Theme.hairline-subtle;
             }
 
-            if TelemetryWaveState.rx-line != "" : RateWave {
+            if root.core-running && TelemetryWaveState.rx-line != "" : RateWave {
                 transform-scale-x: parent.width / self.width;
                 transform-scale-y: parent.height / self.height;
                 area: TelemetryWaveState.rx-area;
                 line: TelemetryWaveState.rx-line;
                 tint: Theme.telemetry-down-stroke;
             }
-            if TelemetryWaveState.tx-line != "" : RateWave {
+            if root.core-running && TelemetryWaveState.tx-line != "" : RateWave {
                 transform-scale-x: parent.width / self.width;
                 transform-scale-y: parent.height / self.height;
                 area: TelemetryWaveState.tx-area;
@@ -162,7 +161,7 @@ export component DashboardTrafficCard inherits Rectangle {
                 tint: Theme.telemetry-up-stroke;
             }
 
-            if TelemetryWaveState.rx-line == "" && TelemetryWaveState.tx-line == "" : Text {
+            if !root.core-running || (TelemetryWaveState.rx-line == "" && TelemetryWaveState.tx-line == "") : Text {
                 text: root.core-running ? I18n.t("暂无流量", "No traffic") : I18n.t("连接后显示实时速率", "Connect to see live traffic");
                 color: Theme.text-muted;
                 font-size: 12px;

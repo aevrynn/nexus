@@ -78,7 +78,7 @@ export component BentoRailItem inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
         }
-        if root.badge != "" : Rectangle {
+        if root.badge != "" && root.badge != "0" : Rectangle {
             horizontal-stretch: 0;
             width: bd-row.preferred-width;
             height: 20px;

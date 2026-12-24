@@ -161,7 +161,8 @@ export component DashboardTunnelCard inherits Rectangle {
         && (!ControlInspectState.listeners-healthy || !ControlInspectState.dns-healthy
             || !ControlInspectState.tun-healthy || !ControlInspectState.endpoints-healthy);
     property <bool> needs-restart: root.core-running && ControlInspectState.restart-required;
-    property <bool> show-custom-group-meta: WorkspaceState.ws-groups.length > 1
+    property <bool> show-custom-group-meta: root.outbound-mode != "direct" && WorkspaceState.ws-groups.length > 1
+        && root.selected-group-name != root.exit-title
         && !root.selected-group-canonical && root.selected-group-name != "" && root.selected-group-name != "Proxy";
     property <string> exit-title:
         root.outbound-mode == "direct" ? I18n.t("直连", "Direct")
@@ -387,36 +388,33 @@ export component DashboardTunnelCard inherits Rectangle {
                     alignment: start;
                     spacing: 8px;
 
-                    HeroMetaRow {
+                    if root.can-probe : HeroMetaRow {
                         label: I18n.t("延迟", "Latency");
                         latency-ms: root.can-probe && !root.probing ? root.active-node-latency-ms : -1;
-                        value: !root.can-probe ? "—"
-                            : root.probing ? I18n.t("测速中…", "Testing…")
+                        value: root.probing ? I18n.t("测速中…", "Testing…")
                             : root.active-node-latency-ms > 0 ? "\{root.active-node-latency-ms} ms"
                             : I18n.t("测试延迟", "Test latency");
-                        value-color: !root.can-probe || root.probing ? Theme.text-muted
+                        value-color: root.probing ? Theme.text-muted
                             : root.active-node-latency-ms > 0 ? Theme.latency-fg(root.active-node-latency-ms, "healthy")
                             : Theme.accent;
                         action-label: I18n.t("测试延迟", "Test latency");
-                        clickable: root.can-probe && !root.probing && !root.core-toggling;
+                        clickable: !root.probing && !root.core-toggling;
                         clicked => { root.probe-active(); }
                     }
 
-                    HeroMetaRow {
+                    if root.listen-summary != "" : HeroMetaRow {
                         label: I18n.t("监听", "Listen");
-                        value: root.listen-summary != "" ? root.listen-summary : "--";
-                        value-color: root.listen-summary != "" ? Theme.text-primary-color : Theme.text-muted;
+                        value: root.listen-summary;
+                        value-color: Theme.text-primary-color;
                         action-label: I18n.t("复制监听地址", "Copy listen address");
-                        clickable: root.listen-summary != "";
+                        clickable: true;
                         clicked => { root.copy-listen(); }
                     }
 
-                    HeroMetaRow {
+                    if root.show-custom-group-meta || (root.core-running && root.core-uptime != "") : HeroMetaRow {
                         label: root.show-custom-group-meta ? I18n.t("策略组", "Group") : I18n.t("时长", "Uptime");
-                        value: root.show-custom-group-meta ? root.selected-group-name
-                            : (root.core-running && root.core-uptime != "" ? root.core-uptime : "--");
-                        value-color: root.show-custom-group-meta ? Theme.text-primary-color
-                            : (root.core-running && root.core-uptime != "" ? Theme.text-secondary : Theme.text-muted);
+                        value: root.show-custom-group-meta ? root.selected-group-name : root.core-uptime;
+                        value-color: root.show-custom-group-meta ? Theme.text-primary-color : Theme.text-secondary;
                         clickable: root.show-custom-group-meta;
                         clicked => { root.open-proxies(); }
                     }
@@ -425,14 +423,9 @@ export component DashboardTunnelCard inherits Rectangle {
                 VerticalLayout {
                     spacing: 7px;
 
-                    Text {
-                        text: I18n.t("路由模式", "Routing Mode");
-                        font-size: 12px;
-                        font-weight: 600;
-                        color: Theme.text-secondary;
-                    }
-
                     Rectangle {
+                        accessible-role: groupbox;
+                        accessible-label: I18n.t("路由模式", "Routing mode");
                         horizontal-stretch: 1;
                         min-width: 240px;
                         height: 40px;
@@ -466,13 +459,13 @@ export component DashboardTunnelCard inherits Rectangle {
                         }
                     }
 
-                    if WorkspaceState.routing-schemes.length > 1 : VerticalLayout {
+                    if root.outbound-mode == "rule" && WorkspaceState.routing-schemes.length > 1 : VerticalLayout {
                         spacing: 4px;
                         for rs in WorkspaceState.routing-schemes : NexusQuietTab {
                             tab-height: 32px;
                             horizontal-stretch: 1;
                             label: rs.name;
-                            active: rs.active && root.outbound-mode == "rule";
+                            active: rs.active;
                             clicked => { WorkspaceState.select-routing-scheme(rs.id); }
                         }
                     }

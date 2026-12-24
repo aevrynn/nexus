@@ -51,7 +51,7 @@ export component ProxiesPanel inherits HorizontalLayout {
             : (root.selected-group-name != "" ? root.selected-group-name : root.selected-group);
     property <string> mode-label:
         root.manual ? I18n.t("手动", "Manual")
-        : root.selected-group-mode == "url-test" ? I18n.t("自动", "Auto")
+        : root.selected-group-mode == "url-test" ? ""
         : root.selected-group-mode == "fallback" ? I18n.t("故障转移", "Fallback")
         : root.selected-group-mode == "load-balance" ? I18n.t("负载均衡", "Balance")
         : root.selected-group-mode;
@@ -227,7 +227,7 @@ export component ProxiesPanel inherits HorizontalLayout {
                     overflow: elide;
                 }
 
-                Rectangle {
+                if root.mode-label != "" : Rectangle {
                     horizontal-stretch: 0;
                     width: mode-row.preferred-width;
                     height: 24px;

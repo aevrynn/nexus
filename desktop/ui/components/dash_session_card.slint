@@ -1,7 +1,6 @@
 import { I18n } from "../i18n.slint";
 import { Motion } from "../motion.slint";
 import { Theme } from "../theme.slint";
-import { WorkspaceState } from "../workspace_state.slint";
 
 component SessionKvRow inherits Rectangle {
     in property <string> label;
@@ -146,30 +145,27 @@ component ActionIngressRow inherits Rectangle {
 
 export component DashboardSessionCard inherits Rectangle {
     in property <bool> compact: false;
+    in property <bool> core-running;
     in property <int> active-sessions: 0;
     in property <string> upload-total: "0 B";
     in property <string> download-total: "0 B";
     in property <bool> tun-enabled: false;
     in property <bool> mixed-enabled: true;
-    in property <string> mixed-port: "7890";
     in property <bool> socks-enabled: false;
-    in property <string> socks-port: "10808";
     in property <bool> http-enabled: false;
-    in property <string> http-port: "10809";
 
     callback open-connections();
     callback open-tun();
     callback open-inbounds();
 
-    property <bool> eff-tun: root.tun-enabled;
     property <int> inbound-proto-count:
         (root.mixed-enabled ? 1 : 0) + (root.socks-enabled ? 1 : 0) + (root.http-enabled ? 1 : 0);
     property <string> inbound-summary:
         root.inbound-proto-count == 0 ? I18n.t("未开启", "Off")
         : root.inbound-proto-count > 1 ? "\{root.inbound-proto-count} " + I18n.t("个协议", "protocols")
-        : root.mixed-enabled ? ("Mixed  :" + root.mixed-port)
-        : root.socks-enabled ? ("SOCKS5  :" + root.socks-port)
-        : ("HTTP  :" + root.http-port);
+        : root.mixed-enabled ? "Mixed"
+        : root.socks-enabled ? "SOCKS5"
+        : "HTTP";
 
     border-radius: Theme.radius-card;
     border-width: 1px;
@@ -180,33 +176,30 @@ export component DashboardSessionCard inherits Rectangle {
         padding: root.compact ? 16px : 20px;
         spacing: 8px;
 
-        SessionKvRow {
-            label: I18n.t("活跃连接", "Connections");
-            value: "\{root.active-sessions}";
-            clickable: true;
-            clicked => { root.open-connections(); }
+        if root.core-running : VerticalLayout {
+            spacing: 8px;
+            SessionKvRow {
+                label: I18n.t("活跃连接", "Connections");
+                value: "\{root.active-sessions}";
+                clickable: true;
+                clicked => { root.open-connections(); }
+            }
+
+            SessionKvRow {
+                label: I18n.t("本次流量", "Traffic");
+                value: "↑ " + root.upload-total + "  ↓ " + root.download-total;
+            }
+
+            Rectangle { vertical-stretch: 1; min-height: 4px; }
+            Rectangle { height: 1px; background: Theme.hairline-subtle; }
         }
-
-        SessionKvRow {
-            label: I18n.t("本次流量", "Traffic");
-            value: "↑ " + root.upload-total + "  ↓ " + root.download-total;
-        }
-
-        Rectangle { vertical-stretch: 1; min-height: 4px; }
-
-        Rectangle {
-            height: 1px;
-            background: Theme.hairline-subtle;
-        }
-
-        Rectangle { height: 4px; }
 
         ActionIngressRow {
             label: I18n.t("TUN 模式", "TUN Mode");
-            active: root.eff-tun;
+            active: root.tun-enabled;
             dot-color: Theme.live-emerald;
-            summary: root.eff-tun
-                ? ("MTU " + (WorkspaceState.host-tun-mtu != "" ? WorkspaceState.host-tun-mtu : "1400"))
+            summary: root.tun-enabled
+                ? I18n.t("已开启", "On")
                 : I18n.t("未开启", "Off");
             clicked => { root.open-tun(); }
         }
