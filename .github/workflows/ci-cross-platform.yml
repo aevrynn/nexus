@@ -231,7 +231,7 @@ jobs:
     needs: audit
     if: ${{ needs.audit.outputs.apple == 'true' }}
     name: Apple Swift 6 & macOS C++26 Core (arm64)
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
