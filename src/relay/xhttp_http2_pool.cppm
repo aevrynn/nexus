@@ -34,7 +34,7 @@ namespace relay::vless_xhttp {
         capy::async_event changed_;
         bool stopped_ = false;
 
-        auto sweep(Clock::time_point now) noexcept -> void {
+        auto sweep(Clock::time_point now, bool maintenance = false) noexcept -> void {
             std::erase_if(retiring_, [](auto const& w) noexcept { return w.expired(); });
             for (auto& slot : slots_) {
                 if (!slot) continue;
@@ -42,7 +42,10 @@ namespace relay::vless_xhttp {
                 if (slot->carrier->failed() ||
                     (mux_.idle(ticket) && now - slot->idle_since >= std::chrono::seconds(2)))
                     mux_.retire(ticket);
-                if (!mux_.reclaimable(ticket, now)) continue;
+                if (!mux_.reclaimable(ticket, now)) {
+                    if (maintenance) slot->carrier->reap_streams();
+                    continue;
+                }
                 mux_.remove(ticket);
                 if (stopped_) {
                     slot->carrier->cancel();
@@ -96,7 +99,7 @@ namespace relay::vless_xhttp {
 
         HttpPool(corosio::io_context& context, xhttp::MuxLimits limits)
             : context_(context), mux_(limits), slots_(limits.connections) {}
-        auto tick() noexcept -> void { sweep(Clock::now()); }
+        auto tick() noexcept -> void { sweep(Clock::now(), true); }
         auto reap(bool force = false) noexcept -> void {
             for (auto& slot : slots_) {
                 if (!slot) continue;

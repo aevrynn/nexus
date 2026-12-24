@@ -26,7 +26,8 @@ namespace relay::vless_xhttp {
         bool connecting_ = true, stopped_ = false;
         std::uint16_t last_status_ = 0;
 
-        auto reap() noexcept -> void {
+    public:
+        auto reap_streams() noexcept -> void {
             if (retired_.empty()) return;
             std::erase_if(retired_, [this](http2::StreamTicket const& ticket) noexcept {
                 auto state = channel_->response(ticket);
@@ -35,7 +36,7 @@ namespace relay::vless_xhttp {
                 return !result || *result;
             });
         }
-    public:
+
         using Ticket = http2::StreamTicket;
         Http2Carrier(Session& session, corosio::io_context& context, Peer const& peer,
                 std::optional<std::size_t> bootstrap, TcpSocketOptions const& options)
@@ -108,7 +109,7 @@ namespace relay::vless_xhttp {
             auto length = std::to_string(body.bytes.size());
             if (body.end_stream && request.method == "POST") fields.push_back({"content-length", length});
             while (!failed()) {
-                reap();
+                reap_streams();
                 auto stream = channel_->submit(fields, body);
                 if (stream) co_return *stream;
                 if (stream.error().error != http2::ClientError::limit) break;
