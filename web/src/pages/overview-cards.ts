@@ -122,6 +122,7 @@ export const overviewPageStyles = css`
   .action-nav-left { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
   .action-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--warn); }
   .session-actions { display: flex; gap: 8px; grid-column: -2 / -1; }
+  .session-actions:only-child { grid-column: 1 / -1; }
   .action-nav-right {
     display: inline-flex; align-items: center; gap: 6px;
     font-size: 11.5px; font-weight: 600; color: var(--text-secondary);
