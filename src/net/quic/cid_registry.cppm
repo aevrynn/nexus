@@ -38,6 +38,9 @@ export namespace quic {
         std::uint64_t seed_=0,seed2_=0;
         Index free_head_=kEmpty;
         Index free_slot_head_=kEmpty;
+        // A GRO burst often routes several consecutive packets to one CID.
+        // An index survives rehash and vector growth. Always compare the live entry.
+        mutable Index last_hit_=kEmpty;
 
         auto bucket_count() const noexcept -> std::size_t {
             if constexpr (kDynamic) return buckets_.size();
@@ -161,32 +164,21 @@ export namespace quic {
         }
         auto reserve() noexcept -> std::expected<SessionHandle,CidError> {
             if (!next_) return std::unexpected(CidError::exhausted);
-            if constexpr (kDynamic) {
-                if (free_slot_head_ != kEmpty) {
-                    auto const idx = free_slot_head_;
-                    free_slot_head_ = slots_[idx].next_free_slot;
-                    slots_[idx] = {next_++, kEmpty, kEmpty, 0, true};
-                    ++size_;
-                    return SessionHandle{idx, slots_[idx].generation};
-                }
-                if (slots_.size() >= static_cast<std::size_t>(kEmpty)) return std::unexpected(CidError::capacity);
-                try {
-                    auto const idx = static_cast<std::uint32_t>(slots_.size());
-                    slots_.push_back({next_++, kEmpty, kEmpty, 0, true});
-                    ++size_;
-                    return SessionHandle{idx, slots_[idx].generation};
-                } catch (...) {
-                    --next_;
-                    return std::unexpected(CidError::capacity);
-                }
+            Index idx=free_slot_head_;
+            if (idx!=kEmpty) {
+                free_slot_head_=slots_[idx].next_free_slot;
             } else {
-                for (std::size_t i=0;i<Sessions;++i) if (!slots_[i].active) {
-                    slots_[i]={next_++,kEmpty,kEmpty,0,true};
-                    ++size_;
-                    return SessionHandle{static_cast<std::uint32_t>(i),slots_[i].generation};
-                }
-                return std::unexpected(CidError::capacity);
+                // Without holes, the live count is the first unallocated index.
+                if constexpr (kDynamic) {
+                    if (slots_.size()>=kEmpty) return std::unexpected(CidError::capacity);
+                    try { slots_.emplace_back(); }
+                    catch (...) { return std::unexpected(CidError::capacity); }
+                } else if (size_==Sessions) return std::unexpected(CidError::capacity);
+                idx=static_cast<Index>(size_);
             }
+            slots_[idx]={next_++,kEmpty,kEmpty,0,true};
+            ++size_;
+            return SessionHandle{idx,slots_[idx].generation};
         }
         auto insert(SessionHandle owner,std::span<std::uint8_t const> id) noexcept -> std::expected<void,CidError> {
             if (!live(owner)) return std::unexpected(CidError::invalid_owner);
@@ -238,15 +230,13 @@ export namespace quic {
         }
         auto find(std::span<std::uint8_t const> id) const noexcept -> std::optional<SessionHandle> {
             if (id.empty() || id.size()>20 || buckets_.empty()) return {};
-            auto const mask=bucket_mask();
-            auto pos=hash_cid(id)&mask;
-            for (;;) {
-                auto idx=buckets_[pos];
-                if (idx==kEmpty) return {};
-                auto const& entry=ids_[idx];
-                if (same(entry,id)) return live(entry.owner) ? std::optional(entry.owner) : std::nullopt;
-                pos=(pos+1)&mask;
+            if (last_hit_==kEmpty || !same(ids_[last_hit_],id)) {
+                auto const pos=find_bucket(id);
+                if (pos==bucket_count()) return {};
+                last_hit_=buckets_[pos];
             }
+            auto const owner=ids_[last_hit_].owner;
+            return live(owner) ? std::optional(owner) : std::nullopt;
         }
         auto remove(SessionHandle owner,std::span<std::uint8_t const> id) noexcept -> bool {
             if (!live(owner) || id.empty() || id.size()>20 || buckets_.empty()) return false;
@@ -281,10 +271,8 @@ export namespace quic {
             slot.head=kEmpty;
             slot.cid_count=0;
             slot.active=false;
-            if constexpr (kDynamic) {
-                slot.next_free_slot = free_slot_head_;
-                free_slot_head_ = owner.slot;
-            }
+            slot.next_free_slot=free_slot_head_;
+            free_slot_head_=static_cast<Index>(owner.slot);
             --size_;
             return true;
         }
@@ -293,12 +281,12 @@ export namespace quic {
                 buckets_.clear();
                 ids_.clear();
                 slots_.clear();
-                free_slot_head_=kEmpty;
             } else {
                 buckets_.fill(kEmpty);
                 for (std::size_t i=0;i<next_alloc_;++i) ids_[i]={};
                 for (auto& slot:slots_) { slot.active=false; slot.head=kEmpty; slot.cid_count=0; }
             }
+            last_hit_=free_slot_head_=kEmpty;
             next_alloc_=0;
             free_head_=kEmpty;
             live_ids_=0;

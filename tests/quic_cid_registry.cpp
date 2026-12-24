@@ -38,5 +38,22 @@ auto main() -> int {
     for(std::size_t i=0;i<250;++i)if(!dynamic_reg.release(dyn_owners[i]))return 25;
     for(std::size_t i=0;i<250;++i){auto h=dynamic_reg.reserve();if(!h||!dynamic_reg.insert(*h,make_cid(i+25000))||dynamic_reg.find(make_cid(i+25000))!=*h)return 26;}
     if(dynamic_reg.size()!=500)return 27;
+    // Reusing a cached ID entry must never revive the previous owner.
+    auto old_id=make_cid(25001);
+    auto old_owner=dynamic_reg.find(old_id);
+    if (!old_owner || !dynamic_reg.remove(*old_owner,old_id) || dynamic_reg.find(old_id)) return 28;
+    if (!dynamic_reg.insert(dyn_owners[300],old_id) || dynamic_reg.find(old_id)!=dyn_owners[300]) return 29;
+    dynamic_reg.clear();
+    auto fresh=dynamic_reg.reserve();
+    if (!fresh || dynamic_reg.find(old_id) || !dynamic_reg.insert(*fresh,old_id) || dynamic_reg.find(old_id)!=*fresh) return 30;
+    dense.clear();
+    for (unsigned i=0;i<8;++i) {
+        auto h=dense.reserve();
+        if (!h || h->slot!=i || dense.live(owners[i])) return 31;
+        owners[i]=*h;
+    }
+    if (!dense.release(owners[1]) || !dense.release(owners[5])) return 32;
+    auto x=dense.reserve(),y=dense.reserve();
+    if (!x || !y || x->slot==y->slot || dense.reserve() || dense.live(owners[1]) || dense.live(owners[5])) return 33;
     std::println("bounded & dynamic QUIC CID registry: collisions, per-owner/port limits, dynamic rehash/reuse, 100000 nonreviving slot generations; owner={} bytes",sizeof(registry));
 }

@@ -131,10 +131,10 @@ export namespace net {
             }
         };
         auto wake_expiry() noexcept -> void {
-            if (stopped_) { expiry_work_.set(); return; }
+            // A queued wake already makes the timer recompute both deadlines.
+            if (stopped_ || expiry_work_.is_set()) return;
             auto next=protocol_.next_expiry();
-            if (deadline_ && (!next || *deadline_<*next)) next=deadline_;
-            if (!armed_deadline_ || (next && *next<*armed_deadline_)) expiry_work_.set();
+            if (next && (!armed_deadline_ || *next<*armed_deadline_)) expiry_work_.set();
         }
         auto request_stop() noexcept -> void {
             if (std::exchange(stopped_,true)) return;
@@ -189,6 +189,7 @@ export namespace net {
                 if (!platform::split_udp_gro({rx->data,rx->received},rx->segment_size,deliver)) break;
             }
             if (stopped_) return false;
+            slab.release();
             if (delivered>0) notify();
             return true;
         }

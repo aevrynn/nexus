@@ -88,7 +88,7 @@ namespace {
     auto Protocol::expire(Clock::time_point time) -> std::expected<void,Failure> {
         ++expiries; broken|=!alive || !business;
         if (!stalled) expiry=time+8ms;
-        if (action==5) driver->finish();
+        if (action==5 || action==32) driver->finish();
         if (action==14) return std::unexpected(Failure::expiry);
         return {};
     }
@@ -104,7 +104,12 @@ namespace {
     };
     auto control(Trial& trial) -> capy::task<capy::results<>> {
         auto& socket=trial.socket; auto& protocol=trial.protocol;
-        if (trial.mode==31) {
+        if (trial.mode==32) {
+            auto [error]=co_await socket.started.wait();
+            if (error) co_return capy::results<>{error};
+            protocol.expiry=Clock::now();
+            for (int i=0;i<128;++i) trial.driver.notify();
+        } else if (trial.mode==31) {
             auto [error]=co_await socket.started.wait();
             if (error) co_return capy::results<>{error};
             trial.controller_ok=socket.send_active && !protocol.transmissions;
@@ -157,6 +162,7 @@ namespace {
     auto scenario(bool uring,unsigned mode) -> int {
         Trial trial(uring,mode); auto& socket=trial.socket; auto& protocol=trial.protocol;
         protocol.action=mode;
+        if (mode==32) protocol.expiry=Clock::time_point::max();
         if (mode==4 || mode==13) socket.hold=false;
         if (mode==6) socket.send_error=std::make_error_code(std::errc::permission_denied);
         if (mode==19 || mode==20 || mode==22 || mode==31) socket.send_error=std::make_error_code(std::errc::message_size);
@@ -174,6 +180,7 @@ namespace {
         case 26: case 27: case 28: case 30:
             success=!trial.driver.failure() && socket.receives==2 && protocol.received==1 && !trial.task_error; break;
         case 29: success=fault(trial,net::DatagramError::receive) && socket.receives==1 && !protocol.received; break;
+        case 32: success=!trial.driver.failure() && protocol.expiries==1 && !trial.task_error; break;
         case 0: success=!trial.driver.failure() && protocol.transmissions==1 && protocol.expiries>=4 && !trial.task_error; break;
         case 1: { auto elapsed=trial.ended-trial.began; success=fault(trial,net::DatagramError::deadline) && protocol.received==1 && !protocol.transmissions && elapsed>=65ms && elapsed<130ms; break; }
         case 2: case 3: case 4: case 5: success=!trial.driver.failure() && !trial.task_error; break;
@@ -313,7 +320,7 @@ auto main() -> int {
         net::is_message_size_error(std::make_error_code(std::errc::permission_denied))) return 1;
     for (bool uring:{false,true}) {
         if (uring && !io::has_uring) continue;
-        for (unsigned mode=0;mode<32;++mode) if (auto error=scenario(uring,mode)) { std::println("datagram driver backend={} scenario={} failed {}",uring,mode,error); return 1; }
+        for (unsigned mode=0;mode<33;++mode) if (auto error=scenario(uring,mode)) { std::println("datagram driver backend={} scenario={} failed {}",uring,mode,error); return 1; }
         if (auto error=live_gro_scenario(uring,false,true)) { std::println("driver rebind backend={} failed {}",uring,error); return 1; }
         for (bool cancel_mode:{false,true}) if (auto error=live_gro_scenario(uring,cancel_mode)) { std::println("datagram driver GRO backend={} cancel={} failed {}",uring,cancel_mode,error); return 1; }
     }
