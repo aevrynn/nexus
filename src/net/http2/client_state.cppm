@@ -186,7 +186,7 @@ export namespace http2::detail {
             if (status) { stream.status=status; stream.no_body=stream.head || status==204 || status==304; stream.response_length=length; }
             if (end) {
                 if (!stream.no_body && stream.response_length && stream.received!=*stream.response_length) return reject(core,stream,ClientError::headers);
-                stream.remote_end=true;
+                stream.finish_input();
             }
             return 0;
         }
@@ -208,7 +208,7 @@ export namespace http2::detail {
             if (frame.hd.type==h2::NGHTTP2_HEADERS) return receive_headers(core,*stream,end);
             if (frame.hd.type==h2::NGHTTP2_DATA && end) {
                 if (!stream->no_body && stream->response_length && stream->received!=*stream->response_length) return reject(core,*stream,ClientError::headers);
-                stream->remote_end=true;
+                stream->finish_input();
             }
             return 0;
         }

@@ -223,8 +223,7 @@ namespace rules {
             for (auto const& predicate : rule.predicates.rules)
                 if (!count(count, predicate, 1)) return std::unexpected(Error{ErrorCode::limit, "program rule count exceeds limit"});
             auto first = flattened.rules.size();
-            flattened.rules.reserve(first + rule.predicates.rules.size());
-            for (auto const& predicate : rule.predicates.rules) flattened.rules.push_back(predicate);
+            flattened.rules.append_range(rule.predicates.rules);
             auto src_idx = rule.source_index.value_or(program.instructions_.size());
             program.instructions_.push_back({first, flattened.rules.size(), act, rule.domain_source, {}, {}, false,
                 0, 0, no_index, no_index, 0, src_idx});
@@ -236,6 +235,7 @@ namespace rules {
         compiled->uses_dns_context_ |= tail_dns;
         program.matcher_ = std::move(*compiled);
         auto& m = program.matcher_;
+        Matcher::PrefixGroups groups{};
         for (std::size_t idx = 0; idx < program.instructions_.size(); ++idx) {
             auto& inst = program.instructions_[idx];
             if (inst.mmap || inst.first == inst.last) continue;
@@ -258,7 +258,7 @@ namespace rules {
                 }
             }
             auto const unidx_begin = m.unindexed_.size();
-            m.index_root_range(inst.first, inst.last);
+            m.index_root_range(inst.first, inst.last, groups);
             inst.unindexed_begin = static_cast<std::uint32_t>(unidx_begin);
             inst.unindexed_end = static_cast<std::uint32_t>(m.unindexed_.size());
             if (inst.unindexed_begin < inst.unindexed_end) inst.flags |= flag_unindexed;

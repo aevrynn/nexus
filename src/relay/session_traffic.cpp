@@ -104,8 +104,13 @@ namespace relay {
                 auto chunk = std::make_unique<SlotChunk>();
                 if (chunks_.size() == chunks_.capacity())
                     chunks_.reserve(std::max<std::size_t>(16, chunks_.capacity() * 2));
-                free_.reserve(total_slots);
-                active_.reserve(total_slots);
+                // Keep remove() allocation-free, without copying both pointer
+                // arrays on every new chunk during a connection burst.
+                if (total_slots > active_.capacity() || total_slots > free_.capacity()) {
+                    auto capacity = std::bit_ceil(total_slots);
+                    free_.reserve(capacity);
+                    active_.reserve(capacity);
+                }
                 for (std::size_t i = kSlotChunkSize; i > 0; --i) free_.push_back(&chunk->slots[i - 1]);
                 chunks_.push_back(std::move(chunk));
             } catch (std::bad_alloc const&) {
@@ -114,12 +119,7 @@ namespace relay {
         }
         auto* slot = free_.back();
         free_.pop_back();
-        try {
-            active_.push_back(slot);
-        } catch (std::bad_alloc const&) {
-            free_.push_back(slot);
-            return nullptr;
-        }
+        active_.push_back(slot);
         slot->wake = wake;
         slot->active_index = active_.size() - 1;
         connection.id = next_traffic_id();

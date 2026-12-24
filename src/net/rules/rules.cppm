@@ -118,7 +118,10 @@ export namespace rules {
         [[nodiscard]] auto first_match(Prepared const&, std::size_t, std::size_t) const noexcept -> std::optional<std::size_t>;
         auto rebind_text_views() noexcept -> void;
         [[nodiscard]] static auto compile_raw(RuleSet&& set) -> std::expected<Matcher, Error>;
-        auto index_root_range(std::size_t first, std::size_t last) -> void;
+        // One-based group offsets for the IPv4 and IPv6 prefix lengths.
+        // Only the compiler needs this scratch space.
+        using PrefixGroups = std::array<std::uint8_t, 33 + 129>;
+        auto index_root_range(std::size_t first, std::size_t last, PrefixGroups& groups) -> void;
         auto finalize_root_index() -> void;
         friend class RouteProgram;
 

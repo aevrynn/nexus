@@ -243,9 +243,11 @@ namespace tcp {
         active_tail_ = idx;
         bucket_insert(h, idx);
         ++active_count_;
-        if (auto it = watches_.find(key); it != watches_.end()) {
-            if (auto token = it->second.lock()) token->valid = false;
-            watches_.erase(it);
+        if (!watches_.empty()) {
+            if (auto it = watches_.find(key); it != watches_.end()) {
+                if (auto token = it->second.lock()) token->valid = false;
+                watches_.erase(it);
+            }
         }
         return id;
     }

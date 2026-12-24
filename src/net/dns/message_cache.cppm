@@ -228,7 +228,7 @@ export namespace dns {
         [[nodiscard]] auto max_pending() const noexcept -> std::size_t { return max_pending_; }
         auto optimistic() const noexcept -> bool {return stale_window_.count()>0 && !refresh_stop_.stop_requested();}
         [[nodiscard]] auto entry_count() const noexcept -> std::size_t { return entries_.size(); }
-        auto clear_entries() noexcept -> void { while (auto idx = entries_.lru()) erase_idx(*idx); }
+        auto clear_entries() noexcept -> void { entries_.clear(); bytes_=0; }
         auto refresh_token() const noexcept -> std::stop_token {return refresh_stop_.get_token();}
         auto stop_refreshes() noexcept -> void {refresh_stop_.request_stop();}
         struct SavedAnswer {
@@ -281,13 +281,12 @@ export namespace dns {
             self.publish(*ticket,*query,std::move(*parsed),now);
             return true;
         }
-        auto clear() noexcept -> void {entries_.clear();pending_.clear();flights_.clear();sweep_after_=0;bytes_=0;}
+        auto clear() noexcept -> void {clear_entries();pending_.clear();flights_.clear();sweep_after_=0;}
         auto cancel_and_clear() noexcept -> void {
             auto live=std::move(flights_);
             flights_.clear();sweep_after_=0;
-            entries_.clear();
+            clear_entries();
             pending_.clear();
-            bytes_=0;
             if (optimistic()) {
                 refresh_stop_.request_stop();
                 try { refresh_stop_=std::stop_source{}; } catch (...) {}

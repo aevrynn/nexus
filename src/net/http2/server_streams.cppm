@@ -113,7 +113,7 @@ export namespace http2 {
                 if (end && (frame.hd.type==h2::NGHTTP2_HEADERS || frame.hd.type==h2::NGHTTP2_DATA)) {
                     if (stream->response_length && stream->received!=*stream->response_length)
                         return this->reject(core,*stream,ClientError::headers);
-                    stream->remote_end=true;
+                    stream->finish_input();
                 }
                 return 0;
             }
@@ -355,7 +355,7 @@ export namespace http2 {
                 return std::unexpected(ClientFailure{ClientError::http2,rc,ticket.id});
             }
             std::ranges::copy(data.first(count),out.begin());
-            stream->input.consume(count);
+            stream->consume_input(count);
             return count;
         }
         // Release the application lease. If necessary, reset the stream while

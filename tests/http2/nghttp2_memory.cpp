@@ -236,8 +236,18 @@ auto deferred_ring() -> bool {
     if (overflow || overflow.error()!=http2::ClientError::limit || ring.size()!=5) return false;
     if (!std::ranges::equal(ring.peek(),std::array{3,4,5}) || !ring.consume(3)) return false;
     if (!std::ranges::equal(ring.peek(),std::array{6,7})) return false;
-    ring.discard();
-    return ring.peek().empty() && stream.charge()==5 && ring.append(first) && std::ranges::equal(ring.peek(),first);
+    stream.finish_input();
+    if (!ring.allocated() || !std::ranges::equal(ring.peek(),std::array{6,7})) return false;
+    stream.consume_input(1);
+    if (!ring.allocated() || ring.peek().front()!=7) return false;
+    stream.consume_input(1);
+    if (ring.allocated() || !ring.peek().empty() || stream.charge()!=5) return false;
+    http2::detail::ClientStream late_end(5, {});
+    if (!late_end.input.append(first)) return false;
+    late_end.consume_input(first.size());
+    if (!late_end.input.allocated()) return false;
+    late_end.finish_input();
+    return !late_end.input.allocated() && late_end.charge()==5;
 }
 
 int main() {

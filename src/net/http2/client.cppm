@@ -239,7 +239,7 @@ export namespace http2 {
             auto rc=stream->closed ? nghttp2::nghttp2_session_consume_connection(core_.native(),count) :
                 nghttp2::nghttp2_session_consume(core_.native(),stream->id,count);
             if (rc) { state.core_fail(detail::CoreError::http2,rc);stop_native(*core_.failure());return std::unexpected(*failure()); }
-            stream->input.consume(count); state.credited_connection+=count; if (!stream->closed) state.credited_stream+=count; return {};
+            stream->consume_input(count); state.credited_connection+=count; if (!stream->closed) state.credited_stream+=count; return {};
         }
         auto reset(StreamTicket ticket,std::uint32_t code=nghttp2::NGHTTP2_CANCEL) noexcept -> std::expected<void,ClientFailure> {
             if (!core_.usable()) return std::unexpected(failure_or_state());

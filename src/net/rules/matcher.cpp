@@ -127,7 +127,8 @@ namespace rules {
     auto Matcher::compile(RuleSet&& set) -> std::expected<Matcher, Error> {
         auto result = compile_raw(std::move(set));
         if (!result) return result;
-        result->index_root_range(0, result->roots_.size());
+        PrefixGroups groups{};
+        result->index_root_range(0, result->roots_.size(), groups);
         result->finalize_root_index();
         return result;
     }
@@ -264,20 +265,21 @@ namespace rules {
         return result;
     }
 
-    auto Matcher::index_root_range(std::size_t first, std::size_t last) -> void {
+    auto Matcher::index_root_range(std::size_t first, std::size_t last, PrefixGroups& groups) -> void {
         for (std::size_t i = first; i < last; ++i) {
             auto const& entry = entries_[roots_[i]];
             if (entry.kind == Kind::domain) { domains_.push_back({entry.text, i}); domain_roots_.push_back(i); }
             else if (entry.kind == Kind::suffix) { suffixes_.push_back({entry.text, i}); domain_roots_.push_back(i); }
             else if (entry.kind == Kind::ip) {
                 ip_roots_.push_back(i);
-                auto& index = entry.ip.family == matcher_detail::af_inet ? ipv4_ : ipv6_;
-                auto group = std::ranges::find_if(index, [&](IpGroup const& g) noexcept { return g.prefix == entry.ip.prefix; });
-                if (group == index.end()) {
+                bool const v4 = entry.ip.family == matcher_detail::af_inet;
+                auto& index = v4 ? ipv4_ : ipv6_;
+                auto& group = groups[(v4 ? 0u : 33u) + entry.ip.prefix];
+                if (!group) {
                     index.push_back({entry.ip.prefix, {}});
-                    group = std::prev(index.end());
+                    group = static_cast<std::uint8_t>(index.size());
                 }
-                group->entries.push_back({matcher_detail::network_address(entry.ip.address, entry.ip.prefix), i});
+                index[group - 1].entries.push_back({matcher_detail::network_address(entry.ip.address, entry.ip.prefix), i});
             } else unindexed_.push_back(i);
         }
     }

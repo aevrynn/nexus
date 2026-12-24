@@ -56,6 +56,10 @@ export namespace http2 {
                 head_=(head_+count)%capacity_; size_-=count; return true;
             }
             auto discard() noexcept -> void { head_=size_=0; }
+            auto release_if_empty() noexcept -> void {
+                if (!size_) { bytes_.reset(); head_=0; }
+            }
+            auto allocated() const noexcept -> bool { return bool(bytes_); }
         };
         inline auto header_charge(std::span<Header const> fields) noexcept -> std::size_t {
             std::size_t result=fields.size()*sizeof(Header);
@@ -76,6 +80,14 @@ export namespace http2 {
             bool local_end=false,remote_end=false,closed=false,cancel_requested=false;
             ClientStream(std::size_t capacity,BodyView initial)
                 : input(capacity),body(initial.bytes),body_reserved(initial.bytes.size()),provided(initial.bytes.size()),end_requested(initial.end_stream) {}
+            auto finish_input() noexcept -> void {
+                remote_end=true;
+                input.release_if_empty();
+            }
+            auto consume_input(std::size_t count) noexcept -> void {
+                input.consume(count);
+                if (remote_end) input.release_if_empty();
+            }
             auto release_body() noexcept -> void {
                 body={}; body_offset=body_reserved=0;
                 owned_body.clear();
