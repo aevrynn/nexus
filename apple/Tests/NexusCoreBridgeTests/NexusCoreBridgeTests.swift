@@ -191,23 +191,47 @@ final class NexusCoreBridgeTests: XCTestCase {
         XCTAssertFalse(loginStatus.summaryText.isEmpty)
     }
 
+    func testConfigurationImportPreservesLastValidFile() async throws {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: folder) }
+        let source = folder.appendingPathComponent("source.kdl")
+        let target = folder.appendingPathComponent("data/config.kdl")
+        let bridge = EmbeddedCoreBridge(hooks: EmbeddedCoreHooks(
+            version: { "test" }, runArgs: { _ in 0 },
+            checkConfig: { path in
+                let body = try? String(contentsOfFile: path, encoding: .utf8)
+                return body?.hasPrefix("valid") == true ? 0 : 1
+            },
+            requestStop: {}, requestReload: {}, isRunning: { false }
+        ))
+        for value in ["valid 1", "broken", "valid 2"] {
+            try Data(value.utf8).write(to: source)
+            do {
+                try await bridge.importConfiguration(from: source, to: target)
+                XCTAssertNotEqual(value, "broken")
+            } catch EmbeddedCoreError.validationFailed(let code) {
+                XCTAssertEqual(code, 1)
+                XCTAssertEqual(value, "broken")
+            }
+            XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), value == "broken" ? "valid 1" : value)
+            XCTAssertEqual(try files.contentsOfDirectory(atPath: target.deletingLastPathComponent().path), ["config.kdl"])
+        }
+    }
+
     func testEmbeddedCoreBridgeLifecycleAndCheckConfig() async throws {
         /// Concurrency invariant (`@unchecked Sendable`): all stored fields are guarded by `lock`.
         final class HookState: @unchecked Sendable {
             private let lock = NSLock()
             private var _running = false
-            private var _stopRequested = false
+            let stop = DispatchSemaphore(value: 0)
             private var _reloadCount = 0
             private var _launchedArgv: [String] = []
 
             var running: Bool {
                 get { lock.withLock { _running } }
                 set { lock.withLock { _running = newValue } }
-            }
-
-            var stopRequested: Bool {
-                get { lock.withLock { _stopRequested } }
-                set { lock.withLock { _stopRequested = newValue } }
             }
 
             var reloadCount: Int {
@@ -230,16 +254,14 @@ final class NexusCoreBridgeTests: XCTestCase {
             runArgs: { argv in
                 state.launchedArgv = argv
                 state.running = true
-                while !state.stopRequested {
-                    Thread.sleep(forTimeInterval: 0.002)
-                }
+                state.stop.wait()
                 state.running = false
                 return 0
             },
             checkConfig: { path in
                 path.hasSuffix(".kdl") ? 0 : 1
             },
-            requestStop: { state.stopRequested = true },
+            requestStop: { state.stop.signal() },
             requestReload: { state.incrementReloadCount() },
             isRunning: { state.running }
         )

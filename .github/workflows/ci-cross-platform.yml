@@ -254,6 +254,15 @@ jobs:
           swift --version
           swift test --parallel
           swift build -c release
+      - name: Compile unsigned iOS app and Packet Tunnel extension
+        working-directory: apple/iOS
+        run: |
+          command -v xcodegen || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          xcodegen generate
+          xcodebuild -quiet -configuration Debug -project Nexus.xcodeproj -scheme Nexus \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios" \
+            CODE_SIGNING_ALLOWED=NO build
+          test -x "$RUNNER_TEMP/ios/Build/Products/Debug-iphoneos/Nexus.app/PlugIns/PacketTunnel.appex/PacketTunnel"
       - name: Install pinned mcpp on macOS arm64
         uses: ./.github/actions/setup-mcpp
       - name: Cache macOS mcpp toolchain & upstream sources

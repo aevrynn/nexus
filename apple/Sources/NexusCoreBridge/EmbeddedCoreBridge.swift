@@ -269,6 +269,28 @@ public actor EmbeddedCoreBridge {
         guard rc == 0 else { throw EmbeddedCoreError.validationFailed(code: rc) }
     }
 
+    /// Validate beside the destination so relative paths resolve as they will at launch.
+    public func importConfiguration(from source: URL, to destination: URL) throws {
+        guard state == .idle else { throw EmbeddedCoreError.alreadyRunning }
+        let files = FileManager.default
+        let directory = destination.deletingLastPathComponent()
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        let staged = directory.appendingPathComponent(".import-\(UUID().uuidString).kdl")
+        defer { try? files.removeItem(at: staged) }
+        let data = try Data(contentsOf: source)
+        #if os(iOS)
+        try data.write(to: staged, options: [.withoutOverwriting, .completeFileProtectionUntilFirstUserAuthentication])
+        #else
+        try data.write(to: staged, options: .withoutOverwriting)
+        #endif
+        try validateConfiguration(at: staged.path)
+        if files.fileExists(atPath: destination.path) {
+            _ = try files.replaceItemAt(destination, withItemAt: staged, options: .usingNewMetadataOnly)
+        } else {
+            try files.moveItem(at: staged, to: destination)
+        }
+    }
+
     public func start(launchConfig: PacketTunnelLaunchConfig) async throws {
         guard state == .idle else { throw EmbeddedCoreError.alreadyRunning }
         guard let argv = launchConfig.coreLaunchArguments() else {

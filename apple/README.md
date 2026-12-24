@@ -48,6 +48,6 @@ xcodegen generate
 xcodebuild -project Nexus.xcodeproj -scheme Nexus -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
 ```
 
-用 Xcode 打开生成的工程，设置两个目标的开发团队和相同的 `NEXUS_BUNDLE_ID` 前缀。为宿主与扩展启用同一个 `group.$(NEXUS_BUNDLE_ID)` App Group 和 Packet Tunnel 权限。签名后在设备上导入独立的 UTF-8 KDL 文件，授权 VPN，检查双栈连接、切网、休眠恢复与断开后的系统路由。iOS 宿主目前提供配置导入和连接控制。无签名构建无法验证设备授权。
+用 Xcode 打开生成的工程，设置两个目标的开发团队和相同的 `NEXUS_BUNDLE_ID` 前缀。为宿主与扩展启用同一个 `group.$(NEXUS_BUNDLE_ID)` App Group 和 Packet Tunnel 权限。签名后在设备上导入独立的 UTF-8 KDL 文件，授权 VPN，检查双栈连接、切网、休眠恢复与断开后的系统路由。iOS 宿主在目标目录暂存配置，调用内核校验成功后再替换正在使用的文件。无签名 CI 编译宿主与扩展，并检查扩展是否嵌入应用。此检查使用 Swift 桥接层，不包含真机 XCFramework 链接、系统授权或 VPN 通信验证。
 
 macOS 打包可设置 `NEXUS_MACOS_SIGN_IDENTITY` 为钥匙串内的 Developer ID Application 身份，设置 `NEXUS_NOTARY_PROFILE` 为已有的 notarytool 凭据名称。脚本依次签名内嵌组件、应用与 DMG，提交公证并校验票据后再计算校验和。未配置身份时仅限本机临时签名。

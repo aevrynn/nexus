@@ -15,6 +15,7 @@ private struct ConnectionView: View {
     @State private var status: NEVPNStatus = .invalid
     @State private var importing = false
     @State private var working = false
+    @State private var saving = false
     @State private var failure: String?
     @State private var configured = false
 
@@ -50,11 +51,11 @@ private struct ConnectionView: View {
                         if stopped { Task { await connect() } }
                         else { manager?.connection.stopVPNTunnel() }
                     }
-                    .disabled(working || status == .disconnecting || (stopped && !configured))
+                    .disabled(working || saving || status == .disconnecting || (stopped && !configured))
                 }
                 Section {
                     Button(configured ? "更换配置" : "导入 KDL 配置") { importing = true }
-                        .disabled(working || !stopped)
+                        .disabled(working || saving || !stopped)
                 }
                 if let failure {
                     Section { Text(failure).foregroundStyle(.red).textSelection(.enabled) }
@@ -62,17 +63,7 @@ private struct ConnectionView: View {
             }
             .navigationTitle("Nexus")
             .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in
-                do {
-                    let url = try result.get()
-                    guard let config, url.startAccessingSecurityScopedResource() else { throw CocoaError(.fileReadNoPermission) }
-                    defer { url.stopAccessingSecurityScopedResource() }
-                    let data = try Data(contentsOf: url)
-                    guard !data.isEmpty, String(data: data, encoding: .utf8) != nil else { throw CocoaError(.fileReadCorruptFile) }
-                    try FileManager.default.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try data.write(to: config, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-                    configured = true
-                    failure = nil
-                } catch { failure = error.localizedDescription }
+                Task { await importConfig(result) }
             }
             .task(id: phase) {
                 guard phase == .active, !working else { return }
@@ -91,8 +82,25 @@ private struct ConnectionView: View {
         }
     }
 
+    private func importConfig(_ result: Result<URL, Error>) async {
+        guard stopped, !saving else { return }
+        saving = true
+        defer { saving = false }
+        do {
+            let url = try result.get()
+            guard let config, url.startAccessingSecurityScopedResource() else { throw CocoaError(.fileReadNoPermission) }
+            defer { url.stopAccessingSecurityScopedResource() }
+            let bridge = EmbeddedCoreBridge(hooks: .embeddedCAPI())
+            try await bridge.importConfiguration(from: url, to: config)
+            configured = true
+            failure = nil
+        } catch EmbeddedCoreError.validationFailed(let code) {
+            failure = code == -1 ? "内核不可用，请检查应用安装。" : "配置校验失败，原配置已保留。"
+        } catch { failure = error.localizedDescription }
+    }
+
     private func connect() async {
-        guard !working, stopped else { return }
+        guard !working, !saving, stopped else { return }
         working = true
         defer { working = false }
         failure = nil
