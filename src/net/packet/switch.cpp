@@ -2,6 +2,18 @@ module packet.mux;
 import std;
 
 namespace packet {
+    namespace {
+        // Only point-to-point flows can be delivered by the TUN transport.
+        auto group_v4(std::uint8_t const* ip) noexcept -> bool {
+            return (ip[0]&0xf0)==0xe0 ||
+                (ip[0]==255 && ip[1]==255 && ip[2]==255 && ip[3]==255);
+        }
+        auto group_v6(std::uint8_t const* ip) noexcept -> bool {
+            return ip[0]==0xff || (ip[10]==0xff && ip[11]==0xff &&
+                std::all_of(ip,ip+10,[](auto byte){return byte==0;}) && group_v4(ip+12));
+        }
+    }
+
     auto MemorySwitch::step() -> std::expected<SwitchStep, DeviceError> {
         SwitchStep result;
         if (!input_) {
@@ -10,11 +22,14 @@ namespace packet {
             if (*received) {
                 result.input = true;
                 auto& bytes = **received;
-                bool tcp = bytes.size() >= 20 && (bytes[0] >> 4) == 4 && bytes[9] == 6;
-                bool udp4 = bytes.size() >= 20 && (bytes[0] >> 4) == 4 && bytes[9] == 17;
-                bool icmp4 = pass_icmp_ && bytes.size() >= 28 && (bytes[0] >> 4) == 4 && bytes[9] == 1;
+                bool const v4 = bytes.size() >= 20 && (bytes[0] >> 4) == 4 &&
+                    !group_v4(bytes.data()+16) && !group_v4(bytes.data()+12);
+                bool tcp = v4 && bytes[9] == 6;
+                bool udp4 = v4 && bytes[9] == 17;
+                bool icmp4 = pass_icmp_ && v4 && bytes.size() >= 28 && bytes[9] == 1;
                 bool tcp6 = false, udp6 = false, icmp6 = false;
-                if (bytes.size() >= 40 && (bytes[0] >> 4) == 6) {
+                if (bytes.size() >= 40 && (bytes[0] >> 4) == 6 &&
+                    !group_v6(bytes.data()+24) && !group_v6(bytes.data()+8)) {
                     auto next = bytes[6]; std::size_t offset = 40;
                     // Only locate the upper-layer protocol; its parser validates the chain.
                     for (int count=0; count<2 && (next==0 || next==60); ++count) {
