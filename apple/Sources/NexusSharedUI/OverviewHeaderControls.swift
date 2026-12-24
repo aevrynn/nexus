@@ -99,9 +99,8 @@ public struct CurrentOutboundCard: View {
     }
 
     private var resolvedSubtitle: String {
-        if isDirectActive { return nxL("直连出口", "Direct egress", isEnglish: isEn) }
-        if let subtitleText, !subtitleText.isEmpty { return subtitleText }
-        return ""
+        guard !isDirectActive, let subtitleText, subtitleText != focalTitle else { return "" }
+        return subtitleText
     }
 
     private var statusTint: Color {
@@ -132,10 +131,6 @@ public struct CurrentOutboundCard: View {
             connectionAction
             if let onSelectMode {
                 VStack(alignment: .leading, spacing: 7) {
-                    Text(nxL("路由模式", "Routing Mode", isEnglish: isEn))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(theme.secondaryInk)
-
                     EmbeddedModeSelector(
                         activeMode: normalizedMode,
                         compact: compact,
@@ -143,7 +138,7 @@ public struct CurrentOutboundCard: View {
                     )
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                    if routingSchemes.count > 1, let onSelectRoutingScheme {
+                    if normalizedMode == "rule", routingSchemes.count > 1, let onSelectRoutingScheme {
                         ScrollView(.horizontal) {
                             HStack(spacing: 6) {
                                 ForEach(routingSchemes) { scheme in
@@ -168,14 +163,16 @@ public struct CurrentOutboundCard: View {
                 }
                 .disabled(changingConnection)
             }
-            Divider()
-            #if os(iOS)
-            DisclosureGroup(nxL("连接详情", "Connection details", isEnglish: isEn)) {
+            if hasTelemetry {
+                Divider()
+                #if os(iOS)
+                DisclosureGroup(nxL("连接详情", "Connection details", isEnglish: isEn)) {
+                    telemetry
+                }
+                #else
                 telemetry
+                #endif
             }
-            #else
-            telemetry
-            #endif
 
         }
         .padding(compact ? 16 : 22)
@@ -262,22 +259,35 @@ public struct CurrentOutboundCard: View {
         }
     }
 
+    private var canProbe: Bool {
+        isRunning && !isDirectActive && !changingConnection && onProbeActive != nil
+    }
+
+    private var measured: Bool {
+        isRunning && !isDirectActive && (activeRttMs ?? 0) > 0
+    }
+
+    private var hasTelemetry: Bool {
+        canProbe || measured || !(listenSummary ?? "").isEmpty ||
+            (isRunning && (uptimeSeconds > 0 || (!isDirectActive && !(groupSummary ?? "").isEmpty)))
+    }
+
     private var telemetry: some View {
         VStack(spacing: 2) {
-            let canProbe = isRunning && !isDirectActive && !changingConnection && onProbeActive != nil
-            let testing = canProbe && probing
-            let measured = isRunning && !isDirectActive && (activeRttMs ?? 0) > 0
-            let latency = measured ? "\(activeRttMs ?? 0) ms" : canProbe ? nxL("测试延迟", "Test latency", isEnglish: isEn) : "—"
-            metaRow(
-                label: nxL("延迟", "RTT", isEnglish: isEn),
-                value: testing ? nxL("测速中…", "Testing…", isEnglish: isEn) : latency,
-                valueColor: measured && !testing
-                    ? theme.rttColor(latencyMs: activeRttMs, state: "up")
-                    : theme.secondaryInk,
-                accessibilityHint: canProbe ? nxL("轻点测速当前出站", "Tap to probe active exit", isEnglish: isEn) : nil,
-                tooltip: canProbe ? nxL("点击测速当前出站", "Probe active exit", isEnglish: isEn) : nil,
-                action: canProbe && !testing ? onProbeActive : nil
-            )
+            if canProbe || measured {
+                let testing = canProbe && probing
+                let latency = measured ? "\(activeRttMs ?? 0) ms" : nxL("测试延迟", "Test latency", isEnglish: isEn)
+                metaRow(
+                    label: nxL("延迟", "RTT", isEnglish: isEn),
+                    value: testing ? nxL("测速中…", "Testing…", isEnglish: isEn) : latency,
+                    valueColor: measured && !testing
+                        ? theme.rttColor(latencyMs: activeRttMs, state: "up")
+                        : theme.secondaryInk,
+                    accessibilityHint: canProbe ? nxL("轻点测速当前出站", "Tap to probe active exit", isEnglish: isEn) : nil,
+                    tooltip: canProbe ? nxL("点击测速当前出站", "Probe active exit", isEnglish: isEn) : nil,
+                    action: canProbe && !testing ? onProbeActive : nil
+                )
+            }
             if let listen = listenSummary, !listen.isEmpty {
                 metaRow(
                     label: nxL("监听", "Listen", isEnglish: isEn),
@@ -294,10 +304,10 @@ public struct CurrentOutboundCard: View {
             }
             if let grp = groupSummary, !grp.isEmpty, isRunning && !isDirectActive {
                 metaRow(label: nxL("策略组", "Group", isEnglish: isEn), value: grp, valueColor: theme.secondaryInk, action: onOpenProxies)
-            } else {
+            } else if isRunning && uptimeSeconds > 0 {
                 metaRow(
                     label: nxL("时长", "Uptime", isEnglish: isEn),
-                    value: (isRunning && uptimeSeconds > 0) ? NexusDisplayCopy.uptimeText(seconds: uptimeSeconds) : "--",
+                    value: NexusDisplayCopy.uptimeText(seconds: uptimeSeconds),
                     valueColor: theme.secondaryInk,
                     action: nil
                 )

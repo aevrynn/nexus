@@ -3,18 +3,12 @@ import Foundation
 import SwiftUI
 import NexusCoreBridge
 
-/// Right-hand (~38%) Session Overview & Direct Actionable Ingress/TUN Adjustment Card.
-/// Uses crisp left-label / right-monospaced-digit scan rows and interactive detail triggers
-/// (never passive read-only status capsules).
 public struct OverviewSessionCard: View {
+    public let isRunning: Bool
     public let activeSessions: UInt64
-    public let proxySessionCount: Int?
-    public let directSessionCount: Int?
     public let uploadTotalBytes: UInt64
     public let downloadTotalBytes: UInt64
-    public let rulesCount: Int
     public let tunEnabled: Bool
-    public let tunSummary: String
     public let inboundsActive: Bool
     public let inboundsSummary: String
     public let showLocalInbounds: Bool
@@ -29,14 +23,11 @@ public struct OverviewSessionCard: View {
     @Environment(\.nexusIsEnglish) private var isEn
 
     public init(
+        isRunning: Bool,
         activeSessions: UInt64,
-        proxySessionCount: Int? = nil,
-        directSessionCount: Int? = nil,
         uploadTotalBytes: UInt64,
         downloadTotalBytes: UInt64,
-        rulesCount: Int,
         tunEnabled: Bool,
-        tunSummary: String,
         inboundsActive: Bool = false,
         inboundsSummary: String = "未开启",
         showLocalInbounds: Bool = true,
@@ -46,14 +37,11 @@ public struct OverviewSessionCard: View {
         onOpenTunSettings: (() -> Void)? = nil,
         onOpenInboundsSettings: (() -> Void)? = nil
     ) {
+        self.isRunning = isRunning
         self.activeSessions = activeSessions
-        self.proxySessionCount = proxySessionCount
-        self.directSessionCount = directSessionCount
         self.uploadTotalBytes = uploadTotalBytes
         self.downloadTotalBytes = downloadTotalBytes
-        self.rulesCount = rulesCount
         self.tunEnabled = tunEnabled
-        self.tunSummary = tunSummary
         self.inboundsActive = inboundsActive
         self.inboundsSummary = inboundsSummary
         self.showLocalInbounds = showLocalInbounds
@@ -64,47 +52,25 @@ public struct OverviewSessionCard: View {
         self.onOpenInboundsSettings = onOpenInboundsSettings
     }
 
-    private var activeSessionsText: String {
-        if let p = proxySessionCount, let d = directSessionCount, activeSessions > 0, (p + d) > 0 {
-            return "\(activeSessions) (\(p)/\(d))"
-        }
-        return "\(activeSessions)"
-    }
-
     public var body: some View {
         let shape = RoundedRectangle(cornerRadius: NexusCornerRadius.bento, style: .continuous)
         let increased = contrast == .increased
 
         VStack(alignment: .leading, spacing: 10) {
-            Text(nxL("会话概况", "Session", isEnglish: isEn))
-                .font(.subheadline.weight(.bold))
-                .foregroundStyle(Color.primary)
-
-            VStack(spacing: 4) {
-                kvRow(label: nxL("活跃连接", "Active", isEnglish: isEn), value: activeSessionsText, action: onOpenConnections)
+            if isRunning {
+                kvRow(label: nxL("活跃连接", "Connections", isEnglish: isEn), value: String(activeSessions), action: onOpenConnections)
                 kvRow(
-                    label: nxL("本会话总计", "Session total", isEnglish: isEn),
+                    label: nxL("本次流量", "Traffic", isEnglish: isEn),
                     value: "↑ \(NexusByteFormat.bytes(uploadTotalBytes))  ↓ \(NexusByteFormat.bytes(downloadTotalBytes))",
                     action: nil
                 )
-                kvRow(
-                    label: nxL("规则规模", "Rules", isEnglish: isEn),
-                    value: rulesCount > 0 ? (isEn ? "\(rulesCount)" : "\(rulesCount) 条") : "--",
-                    action: onOpenRouting
-                )
+                Divider()
             }
-
-            Spacer(minLength: 4)
-
-            Rectangle()
-                .fill(theme.hairlineBorder)
-                .frame(height: 1)
-
             VStack(spacing: 8) {
                 if let onOpenTunSettings {
                     ActionIngressButton(
                         title: nxL("TUN 模式", "TUN Mode", isEnglish: isEn),
-                        summary: tunSummary,
+                        summary: tunEnabled ? nxL("已开启", "On", isEnglish: isEn) : nxL("未开启", "Off", isEnglish: isEn),
                         active: tunEnabled,
                         dotColor: theme.signalEmerald,
                         action: onOpenTunSettings
@@ -113,7 +79,7 @@ public struct OverviewSessionCard: View {
 
                 if showLocalInbounds, let onOpenInboundsSettings {
                     ActionIngressButton(
-                        title: "Mixed / HTTP / SOCKS5",
+                        title: nxL("本地入站", "Local inbound", isEnglish: isEn),
                         summary: inboundsSummary,
                         active: inboundsActive,
                         dotColor: theme.accentFill,
@@ -122,8 +88,8 @@ public struct OverviewSessionCard: View {
                 } else if let onOpenRouting {
                     ActionIngressButton(
                         title: nxL("路由与 DNS", "Routing & DNS", isEnglish: isEn),
-                        summary: rulesCount > 0 ? (isEn ? "\(rulesCount)" : "\(rulesCount) 条") : nxL("配置", "Configure", isEnglish: isEn),
-                        active: rulesCount > 0,
+                        summary: nxL("配置", "Configure", isEnglish: isEn),
+                        active: false,
                         dotColor: theme.accentFill,
                         action: onOpenRouting
                     )
@@ -133,7 +99,7 @@ public struct OverviewSessionCard: View {
         .padding(compact ? 16 : 20)
         .frame(
             maxWidth: .infinity,
-            minHeight: compact ? nil : 256,
+            minHeight: compact || !isRunning ? nil : 200,
             maxHeight: compact ? nil : .infinity,
             alignment: .topLeading
         )

@@ -366,13 +366,6 @@ private struct OverviewHeroLeaf: View {
 private struct OverviewSessionLeaf: View {
     var model: NexusAppModel
 
-    private var rulesTotal: Int {
-        if !model.rules.isEmpty { return model.rules.count }
-        return model.workspace.routingSchemes.first(where: { $0.id == model.workspace.activeRoutingSchemeId })?.rules.count
-            ?? model.workspace.routingSchemes.first?.rules.count
-            ?? 0
-    }
-
     private var inboundsInfo: (active: Bool, summary: String) {
         let d = model.hostConfig.desktop
         let count = (d.enableMixed ? 1 : 0) + (d.enableHttp ? 1 : 0) + (d.enableSocks ? 1 : 0)
@@ -389,14 +382,11 @@ private struct OverviewSessionLeaf: View {
         let d = model.hostConfig.desktop
         let inb = inboundsInfo
         OverviewSessionCard(
+            isRunning: model.isRunning,
             activeSessions: model.metrics.activeSessions,
-            proxySessionCount: model.proxyActiveSessionCount,
-            directSessionCount: model.directActiveSessionCount,
             uploadTotalBytes: model.metrics.uploadBytes,
             downloadTotalBytes: model.metrics.downloadBytes,
-            rulesCount: rulesTotal,
             tunEnabled: d.enableTun,
-            tunSummary: d.enableTun ? "MTU \(d.tunMtu)" : "未开启",
             inboundsActive: inb.active,
             inboundsSummary: inb.summary,
             showLocalInbounds: true,
@@ -404,10 +394,6 @@ private struct OverviewSessionLeaf: View {
             onOpenConnections: {
                 model.trafficSubtab = .connections
                 model.selectedSection = .connections
-            },
-            onOpenRouting: {
-                model.routingSubtab = .schemes
-                model.selectedSection = .routing
             },
             onOpenTunSettings: {
                 model.openInbounds(anchor: "tun")

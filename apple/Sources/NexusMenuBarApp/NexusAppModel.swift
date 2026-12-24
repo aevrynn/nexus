@@ -310,18 +310,6 @@ final class NexusAppModel {
         return title.isEmpty ? nil : title
     }
 
-    var directActiveSessionCount: Int {
-        connections.reduce(into: 0) { count, conn in
-            let out = conn.outbound.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let mode = conn.routeMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if out == "direct" || mode == "direct" { count += 1 }
-        }
-    }
-
-    var proxyActiveSessionCount: Int {
-        max(0, connections.count - directActiveSessionCount)
-    }
-
     var showDaemonManagementControls: Bool {
         daemonController.shouldShowDaemonControls(for: tunElevationMode, state: daemonState)
     }

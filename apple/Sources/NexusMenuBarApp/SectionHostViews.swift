@@ -215,23 +215,13 @@ struct MobileOverviewSessionLeaf: View {
     var model: NexusAppModel
     let compact: Bool
 
-    private var rulesTotal: Int {
-        if !model.rules.isEmpty { return model.rules.count }
-        return model.workspace.routingSchemes.first(where: { $0.id == model.workspace.activeRoutingSchemeId })?.rules.count
-            ?? model.workspace.routingSchemes.first?.rules.count
-            ?? 0
-    }
-
     var body: some View {
         OverviewSessionCard(
+            isRunning: model.isRunning,
             activeSessions: model.metrics.activeSessions,
-            proxySessionCount: model.proxyActiveSessionCount,
-            directSessionCount: model.directActiveSessionCount,
             uploadTotalBytes: model.metrics.uploadBytes,
             downloadTotalBytes: model.metrics.downloadBytes,
-            rulesCount: rulesTotal,
             tunEnabled: model.isRunning,
-            tunSummary: model.isRunning ? "已接管" : "待机",
             showLocalInbounds: false,
             compact: compact,
             onOpenConnections: {

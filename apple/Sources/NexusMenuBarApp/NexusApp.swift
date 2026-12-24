@@ -355,7 +355,7 @@ private struct AdaptiveMobileRootView: View {
                     ) {
                         MobileOverviewHeroLeaf(model: model, compact: isCompact)
                         VStack(spacing: 16) {
-                            MobileOverviewMetricsLeaf(model: model, compact: isCompact)
+                            if model.isRunning { MobileOverviewMetricsLeaf(model: model, compact: isCompact) }
                             MobileOverviewSessionLeaf(model: model, compact: isCompact)
                         }
                     }
