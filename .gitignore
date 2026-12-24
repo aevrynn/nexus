@@ -22,3 +22,6 @@ __pycache__/
 /apple/.build/
 /apple/.swiftpm/
 **/.xlings-index-cache.json
+/apple/iOS/Nexus.xcodeproj/
+/apple/iOS/Tunnel/Info.plist
+/apple/Frameworks/

@@ -98,8 +98,8 @@ or {
 `nexus rule convert` 依次接受输入格式、输出格式、输入路径和输出路径。输出路径使用 `-` 时写入标准输出。以下示例假定目标文件尚不存在，覆盖已有文件需显式传入 `--overwrite`。
 
 ```bash
-# 解析并规范化 KDL，结果写入标准输出
-nexus rule convert kdl kdl rules.kdl -
+# 规范化 KDL 时经由 BEVE 往返，输入和输出格式必须不同
+nexus rule convert kdl beve rules.kdl - | nexus rule convert beve kdl - -
 
 # 在 KDL 和 BEVE 之间往返转换
 nexus rule convert kdl beve rules.kdl rules.beve

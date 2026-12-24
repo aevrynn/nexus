@@ -175,7 +175,26 @@ ${ICON_PLIST_ENTRY:+${ICON_PLIST_ENTRY}
 EOF
 
     if [ "$(uname -s)" = "Darwin" ] && command -v codesign >/dev/null 2>&1; then
-        codesign --force --deep --sign - "$APP_ROOT"
+        identity="${NEXUS_MACOS_SIGN_IDENTITY:--}"
+        profile="${NEXUS_NOTARY_PROFILE:-}"
+        if [[ -n "$profile" && "$identity" == "-" ]]; then
+            echo "Notarization requires a Developer ID Application identity" >&2
+            exit 1
+        fi
+        opts=(--force --sign "$identity")
+        if [[ "$identity" != "-" ]]; then opts+=(--options runtime --timestamp); fi
+        codesign "${opts[@]}" "$APP_ROOT/Contents/Helpers/nexus"
+        if [[ -d "$APP_ROOT/Contents/Frameworks/NexusCoreC.framework" ]]; then
+            codesign "${opts[@]}" "$APP_ROOT/Contents/Frameworks/NexusCoreC.framework"
+        fi
+        codesign "${opts[@]}" "$APP_ROOT"
+        codesign --verify --deep --strict "$APP_ROOT"
+        if [[ -n "$profile" ]]; then
+            ditto -c -k --keepParent "$APP_ROOT" "$STAGE/notary.zip"
+            xcrun notarytool submit "$STAGE/notary.zip" --keychain-profile "$profile" --wait
+            xcrun stapler staple "$APP_ROOT"
+            xcrun stapler validate "$APP_ROOT"
+        fi
     fi
 
     APP_ZIP_NAME="Nexus-${VERSION}-darwin-${ARCH}.app.zip"
@@ -203,6 +222,15 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
         rm -f "$DMG_PATH"
         ln -s /Applications "$STAGE/app-stage/Applications"
         hdiutil create -volname "Nexus ${VERSION}" -srcfolder "$STAGE/app-stage" -ov -format UDZO "$DMG_PATH"
+        if [[ "${NEXUS_MACOS_SIGN_IDENTITY:--}" != "-" ]]; then
+            codesign --force --timestamp --sign "$NEXUS_MACOS_SIGN_IDENTITY" "$DMG_PATH"
+            codesign --verify --strict "$DMG_PATH"
+            if [[ -n "${NEXUS_NOTARY_PROFILE:-}" ]]; then
+                xcrun notarytool submit "$DMG_PATH" --keychain-profile "$NEXUS_NOTARY_PROFILE" --wait
+                xcrun stapler staple "$DMG_PATH"
+                xcrun stapler validate "$DMG_PATH"
+            fi
+        fi
         write_sha256 "$OUT_DIR" "$DMG_NAME"
         echo "Packaged: $DMG_PATH"
     fi

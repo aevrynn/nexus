@@ -4,6 +4,12 @@ All notable changes to Nexus are documented in this file.
 
 ## [0.1.0] - Unreleased (Release Candidate)
 
+### December 24 candidate update
+- Reclaim drained TUIC receive buffers after FIN and suspend maintenance for empty XHTTP pools. DNS query coalescing now allocates an owned key only for a new entry.
+- Preserve the direct UDP socket across a short authenticated VLESS XUDP reconnect. The new stream checks routing and reply permissions again.
+- Filter outbounds by protocol and probe up to 24 visible desktop entries in display order. The desktop sleeps longer between tray updates while hidden.
+- Build Linux PGO cores in parallel and check BEVE output against the previous encoder.
+
 ### December 23 candidate update
 - Keep UDP sessions alive after oversized datagrams and reuse decoded credentials when importing Shadowsocks links.
 - Updated mcpp to 2026.12.22.3, mimalloc to 3.7.3 and Vite to 8.4.5. Refreshed the pinned Corosio, BoringSSL and BLAKE3 snapshots.

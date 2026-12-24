@@ -1,0 +1,58 @@
+name: Nexus
+packages:
+  NexusApple:
+    path: ..
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    NEXUS_BUNDLE_ID: org.nexus.apple
+    CODE_SIGN_ENTITLEMENTS: Shared.entitlements
+    TARGETED_DEVICE_FAMILY: "1,2"
+targets:
+  Nexus:
+    type: application
+    platform: iOS
+    sources: [App]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(NEXUS_BUNDLE_ID)
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+    dependencies:
+      - package: NexusApple
+        product: NexusCoreBridge
+      - target: PacketTunnel
+        embed: true
+  PacketTunnel:
+    type: app-extension
+    platform: iOS
+    sources: [Tunnel]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(NEXUS_BUNDLE_ID).PacketTunnel
+        APPLICATION_EXTENSION_API_ONLY: YES
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../../Frameworks"
+    info:
+      path: Tunnel/Info.plist
+      properties:
+        CFBundleDisplayName: Nexus Tunnel
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).PacketTunnelProvider
+    dependencies:
+      - package: NexusApple
+        product: NexusCoreBridge
+schemes:
+  Nexus:
+    build:
+      targets:
+        Nexus: all
+        PacketTunnel: all
+    archive:
+      config: Release

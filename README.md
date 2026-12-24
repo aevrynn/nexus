@@ -15,8 +15,7 @@ Nexus 是采用 **C++26 Modules**（Clang `llvm@23.1.6`、`libc++` 静态链接�
 - **DNS、有序路由与热重载**：13 类 `dns.servers` 上游后端（`local`、`hosts`、`udp`、`tcp`、`tls`/DoT、`https`/DoH、`quic`/DoQ、`https3`/DoH3、`dhcp`、`mdns`、`tailscale`、`openvpn`、`openconnect`），并内置 `FakeIP` 引擎、`predefined` 规则动作、并发双栈 A/AAAA、乐观缓存与零 I/O `reverse-mapping`；KDL/BEVE/NXMM 规则集与 SRS 导入；可配置上限的 SBO 流式嗅探（默认对齐 `sing-box`，支持 `0` 解除上限）；非 TUN 1ms 路由/DNS 原子切换、统一 `ListenerReload` 换代与结构化 `restart_required` / `restart_reasons[]` 重启边界诊断契约。
 - **Linux 服务打包边界**：独立内核包（`nexus`）附带官方 `nexus.service`、`nexus@.service`（原生双行 `ExecReload=` 与静态 `User=nexus`/`Group=nexus`）及 `/usr/lib/sysusers.d/nexus.conf`（`nexus-sysusers.conf`，见 [Linux Systemd 部署指南](docs/operations/linux-service.md)）。
 
-> **本机实机压测基线**（Linux x86-64，Release `-Oz + ThinLTO`，`workers 4` / `io_uring`，2026-12-15）：
-> Direct 单流 **129.53 Gbps** / 8 流 **128.45 Gbps**（P50 **0.32 ms**，排空匿名内存 **4.00 MiB RssAnon**）；Shadowsocks 2022 单流 **39.53 Gbps** / 8 流 **58.06 Gbps**；VLESS+TLS 1.3 单流 **42.12 Gbps** / 8 流 **48.73 Gbps**；VLESS REALITY + `ML-DSA-65` 单流 **43.19 Gbps** / 8 流 **58.22 Gbps**；VLESS+XHTTP `stream-one` **15.79 Gbps** / `packet-up` **9.29 Gbps**；WireGuard 激活空载仅 **5.0 次/秒** 唤醒（**0.0 ms CPU**）；`io_uring` 与 `epoll` 双后端 15s 热重载 Soak（各 32 次在线换代）`FD delta = 0`。完整 15 组实机数据见 [内核性能基准记录](docs/operations/benchmarks.md)。
+性能数据见[基准记录](docs/operations/benchmarks.md)，每组数据标明提交、后端、并发数和测试环境。安装与升级前请查看[候选版本验收](docs/planning/release-readiness.md)。
 
 ### 2. 原生多端客户端（Native Multi-Platform Clients）
 

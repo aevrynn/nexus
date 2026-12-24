@@ -60,11 +60,15 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "Resolved release version=${VER} tag=${TAG}"
 
-  linux-x86_64-pgo-and-gui:
-    name: Linux x86_64 (PGO Static Cores + Slint GUI + .deb / .rpm / .tar.gz)
-    needs: [resolve-version]
+  linux-pgo:
+    name: Linux x86_64 PGO ${{ matrix.binary }}
+    needs: resolve-version
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        binary: [nexus, nexus-client]
     steps:
       - uses: actions/checkout@v7
       - name: Install pinned mcpp
@@ -79,14 +83,51 @@ jobs:
             mcpp/linux-musl-mimalloc/.mcpp
           key: release-musl-mcpp-${{ env.MCPP_VER }}-${{ hashFiles('mcpp.lock', 'mcpp/linux-musl-mimalloc/mcpp.lock', 'desktop/mcpp.lock', '3rdparty/mcpp-index/**/*.lua', '3rdparty/patches/**', 'mcpp/linux-musl-mimalloc/mcpp.toml', 'desktop/mcpp.toml') }}
           restore-keys: release-musl-mcpp-${{ env.MCPP_VER }}-
-      - name: Build 2-stage LLVM PGO static full & client-only cores (musl + mimalloc + io_uring)
+      - name: Build and check the static PGO core
+        env:
+          BINARY: ${{ matrix.binary }}
+          NEXUS_IO_BACKEND: epoll
         run: |
           mkdir -p dist-linux-bins
-          bash scripts/build-core-pgo.sh --target linux-musl --engine docker --arch x86_64 --profile release --out dist-linux-bins/nexus
-          bash scripts/build-core-pgo.sh --target linux-musl --engine docker --arch x86_64 --profile release --client-only --out dist-linux-bins/nexus-client
-          NEXUS_IO_BACKEND=epoll dist-linux-bins/nexus --version --json | grep -q '"backend":"epoll"'
-          NEXUS_IO_BACKEND=epoll dist-linux-bins/nexus-client --version --json | grep -q '"backend":"epoll"'
-          NEXUS_IO_BACKEND=epoll dist-linux-bins/nexus-client --version --json | grep -q '"client-only"'
+          flags=()
+          if [[ "$BINARY" == nexus-client ]]; then flags+=(--client-only); fi
+          bash scripts/build-core-pgo.sh --target linux-musl --engine docker --arch x86_64 --profile release "${flags[@]}" --out "dist-linux-bins/$BINARY"
+          "dist-linux-bins/$BINARY" --version --json | grep -q '"backend":"epoll"'
+          if [[ "$BINARY" == nexus-client ]]; then
+            dist-linux-bins/nexus-client --version --json | grep -q '"client-only"'
+          else
+            python3 tests/rules_compat.py dist-linux-bins/nexus
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-pgo-${{ matrix.binary }}
+          path: dist-linux-bins/${{ matrix.binary }}
+          retention-days: 1
+
+  linux-x86_64-pgo-and-gui:
+    name: Linux desktop, live tests & packages
+    needs: [resolve-version, linux-pgo]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install pinned mcpp
+        uses: ./.github/actions/setup-mcpp
+      - name: Cache mcpp toolchain & upstream archives
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.mcpp/registry
+            ~/.mcpp/cache
+            ~/.mcpp/indices
+          key: release-musl-mcpp-${{ env.MCPP_VER }}-${{ hashFiles('mcpp.lock', 'mcpp/linux-musl-mimalloc/mcpp.lock', 'desktop/mcpp.lock', '3rdparty/mcpp-index/**/*.lua', '3rdparty/patches/**', 'mcpp/linux-musl-mimalloc/mcpp.toml', 'desktop/mcpp.toml') }}
+          restore-keys: release-musl-mcpp-${{ env.MCPP_VER }}-
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: linux-pgo-*
+          merge-multiple: true
+          path: dist-linux-bins
+      - run: chmod +x dist-linux-bins/nexus dist-linux-bins/nexus-client
       - name: Install Linux desktop & packaging dependencies
         run: |
           sudo apt-get update -qq
@@ -474,6 +515,7 @@ jobs:
         run: |
           mkdir -p release-final
           find release-assets -type f -exec mv -t release-final {} +
+          printf '%s\n' "$GITHUB_SHA" > release-final/SOURCE_COMMIT
           test -s release-final/benchmark-epoll.json
           test -s release-final/benchmark-io_uring.json
           (cd release-final && LC_ALL=C sha256sum * | sort -k2 > SHA256SUMS)
@@ -502,6 +544,9 @@ jobs:
               exit 1
             fi
             gh release upload "$TAG" release-final/* --clobber
+            if [[ "$EXISTING_DRAFT" == true ]]; then
+              gh release edit "$TAG" --target "$GITHUB_SHA"
+            fi
           else
             TARGET_ARGS=()
             if [[ "${GITHUB_REF}" != refs/tags/v* ]]; then
