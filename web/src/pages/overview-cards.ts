@@ -65,12 +65,6 @@ export const overviewPageStyles = css`
   }
   button.meta-val-btn svg { width: 15px; height: 15px; }
   .probe-result { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px 10px; }
-  .mode-section {
-    display: flex; flex-direction: column; gap: 7px;
-  }
-  .mode-label {
-    font-size: 12px; font-weight: 600; color: var(--text-secondary);
-  }
   .mode-track {
     position: relative; isolation: isolate; width: 100%;
     display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -98,14 +92,13 @@ export const overviewPageStyles = css`
   }
   .session-card {
     grid-column: 1 / -1; display: grid; align-items: center;
-    grid-template-columns: minmax(0, 1.35fr) 1px minmax(0, 1fr); gap: 8px 24px;
-    padding: 20px 24px; border-radius: 16px;
+    grid-template-columns: minmax(0, 1fr) auto; gap: 14px 24px;
+    padding: 14px 20px; border-radius: 16px;
     border: 1px solid var(--hairline); background: var(--card); min-width: 0;
   }
-  .session-title {
-    grid-column: 1 / -1; margin: 0 0 2px; font-size: 14.5px; font-weight: 700; color: var(--text);
+  .kv-list {
+    display: grid; grid-template-columns: 1fr 1.5fr; align-items: center; gap: 16px;
   }
-  .kv-list { display: flex; flex-direction: column; gap: 4px; }
   .kv-row,
   button.kv-row-btn {
     width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -120,8 +113,6 @@ export const overviewPageStyles = css`
     font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums;
   }
   .kv-chevron { color: var(--text-muted); font-weight: 600; }
-  .session-divider { align-self: stretch; background: var(--hairline); }
-  .session-actions { display: flex; flex-direction: column; gap: 8px; }
   button.action-nav-row {
     width: 100%; min-height: 40px; padding: 8px 12px; border-radius: 10px;
     border: 1px solid var(--hairline); background: var(--tone); color: var(--text);
@@ -129,9 +120,8 @@ export const overviewPageStyles = css`
     font-size: 12.5px; font-weight: 600;
   }
   .action-nav-left { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
-  .action-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--primary); }
-  .action-dot.ok { background: var(--success); }
-  .action-dot.warn { background: var(--warn); }
+  .action-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--warn); }
+  .session-actions { display: flex; gap: 8px; grid-column: -2 / -1; }
   .action-nav-right {
     display: inline-flex; align-items: center; gap: 6px;
     font-size: 11.5px; font-weight: 600; color: var(--text-secondary);
@@ -140,7 +130,7 @@ export const overviewPageStyles = css`
     .overview-panels { grid-template-columns: minmax(0, 1fr); gap: 16px; }
     .hero-card, .session-card { padding: 16px; gap: 14px; }
     .session-card { grid-template-columns: minmax(0, 1fr); }
-    .session-divider { height: 1px; }
+    .kv-list { grid-template-columns: minmax(0, 1fr); gap: 4px; }
     .overview-head-actions button { min-height: 40px; }
   }
   @container (max-width: 430px) {
@@ -195,107 +185,92 @@ export function renderHeroCard(p: {
         ${p.subtitle ? html`<span class="hero-sub truncate">${p.subtitle}</span>` : ''}
       </div>
 
-      <div class="mode-section">
-        <span class="mode-label">${t('overview.mode')}</span>
-        <div class="mode-track" data-mode=${p.mode ?? ''} role="group" aria-label=${t('overview.mode')}>
-          ${(['rule', 'global', 'direct'] as const).map(
-            (m) => html`
-              <button
-                type="button"
-                class="mode-pill ${p.mode === m ? 'active' : ''}"
-                aria-pressed=${p.mode === m ? 'true' : 'false'}
-                ?disabled=${p.busy}
-                @click=${() => p.onSelectMode(m)}
-              >
-                ${t(`overview.mode.${m}`)}
-              </button>
-            `,
-          )}
-        </div>
+      <div class="mode-track" data-mode=${p.mode ?? ''} role="group" aria-label=${t('overview.mode')}>
+        ${(['rule', 'global', 'direct'] as const).map(
+          (m) => html`
+            <button
+              type="button"
+              class="mode-pill ${p.mode === m ? 'active' : ''}"
+              aria-pressed=${p.mode === m ? 'true' : 'false'}
+              ?disabled=${p.busy}
+              @click=${() => p.onSelectMode(m)}
+            >
+              ${t(`overview.mode.${m}`)}
+            </button>
+          `,
+        )}
       </div>
 
-      <div class="hero-meta-col">
-        <div class="meta-row">
-          <span class="meta-label">${t('outbounds.sort.latency')}</span>
-          <span class="probe-result">
-            ${measured
-              ? html`<span class="meta-val tabular lat-${p.exitTier}">${p.rttMs} ms</span>`
-              : p.canProbeHero && p.exitTier === 'down'
-                ? html`<span class="lat-down">${t('overview.unreachable')}</span>`
-                : ''}
-            ${p.canProbeHero
-              ? html`<button type="button" class="meta-val-btn"
-                  aria-busy=${p.probing ? 'true' : 'false'}
-                  ?disabled=${p.busy || p.probing} @click=${p.onProbe}>
-                  ${icons.bolt()}${p.probing ? t('overview.testing') : t('overview.probeLatency')}
-                </button>`
-              : measured ? '' : html`<span class="muted">—</span>`}
-          </span>
+      ${measured || p.canProbeHero || p.uptimeText ? html`
+        <div class="hero-meta-col">
+          ${measured || p.canProbeHero ? html`
+            <div class="meta-row">
+              <span class="meta-label">${t('outbounds.sort.latency')}</span>
+              <span class="probe-result">
+                ${measured
+                  ? html`<span class="meta-val tabular lat-${p.exitTier}">${p.rttMs} ms</span>`
+                  : p.canProbeHero && p.exitTier === 'down'
+                    ? html`<span class="lat-down">${t('overview.unreachable')}</span>`
+                    : ''}
+                ${p.canProbeHero
+                  ? html`<button type="button" class="meta-val-btn"
+                      aria-busy=${p.probing ? 'true' : 'false'}
+                      ?disabled=${p.busy || p.probing} @click=${p.onProbe}>
+                      ${icons.bolt()}${p.probing ? t('overview.testing') : t('overview.probeLatency')}
+                    </button>`
+                  : ''}
+              </span>
+            </div>
+          ` : ''}
+          ${p.uptimeText ? html`
+            <div class="meta-row">
+              <span class="meta-label">${t('overview.uptime')}</span>
+              <span class="meta-val mono tabular">${p.uptimeText}</span>
+            </div>
+          ` : ''}
         </div>
-        <div class="meta-row">
-          <span class="meta-label">${t('overview.uptime')}</span>
-          <span class="meta-val mono tabular">${p.uptimeText || '—'}</span>
-        </div>
-      </div>
+      ` : ''}
     </section>
   `;
 }
 
 export function renderSessionOverviewCard(p: {
+  connected: boolean;
   activeSessions?: number;
   totalUp?: string | number;
   totalDown?: string | number;
-  rulesCount?: number;
-  groupsCount?: number;
   diagDegraded?: boolean;
   onOpenConnections: () => void;
   onOpenRules: () => void;
-  onOpenOutbounds: () => void;
   onOpenDiagnostics: () => void;
 }) {
   return html`
     <section class="session-card" aria-label=${t('overview.session')}>
-      <h2 class="session-title">${t('overview.session')}</h2>
-
-      <div class="kv-list">
-        <button type="button" class="kv-row-btn" @click=${p.onOpenConnections}>
-          <span class="kv-label">${t('nav.connections')}</span>
-          <span class="kv-value mono tabular">
-            ${p.activeSessions ?? '—'}<span class="kv-chevron" aria-hidden="true">›</span>
-          </span>
-        </button>
-
-        <div class="kv-row">
-          <span class="kv-label">${t('overview.sessionTotal')}</span>
-          <span class="kv-value mono tabular session-bytes">
-            <span>↑ ${p.totalUp == null ? '—' : formatBytes(p.totalUp)}</span>
-            <span>↓ ${p.totalDown == null ? '—' : formatBytes(p.totalDown)}</span>
-          </span>
+      ${p.connected ? html`
+        <div class="kv-list">
+          <button type="button" class="kv-row-btn" @click=${p.onOpenConnections}>
+            <span class="kv-label">${t('nav.connections')}</span>
+            <span class="kv-value mono tabular">
+              ${p.activeSessions ?? '—'}<span class="kv-chevron" aria-hidden="true">›</span>
+            </span>
+          </button>
+          <div class="kv-row">
+            <span class="kv-label">${t('overview.sessionTotal')}</span>
+            <span class="kv-value mono tabular session-bytes">
+              <span>↑ ${p.totalUp == null ? '—' : formatBytes(p.totalUp)}</span>
+              <span>↓ ${p.totalDown == null ? '—' : formatBytes(p.totalDown)}</span>
+            </span>
+          </div>
         </div>
-
-        <button type="button" class="kv-row-btn" @click=${p.onOpenRules}>
-          <span class="kv-label">${t('rules.tableTitle')}</span>
-          <span class="kv-value mono tabular">
-            ${p.rulesCount ?? '—'}<span class="kv-chevron" aria-hidden="true">›</span>
-          </span>
-        </button>
-      </div>
-
-      <div class="session-divider" aria-hidden="true"></div>
-
+      ` : ''}
       <div class="session-actions">
-        <button type="button" class="action-nav-row" @click=${p.onOpenOutbounds}>
-          <span class="action-nav-left">
-            <span class="action-dot ${p.groupsCount ? 'ok' : ''}" aria-hidden="true"></span>
-            <span>${t('nav.outbounds')}</span>
-          </span>
-          <span class="action-nav-right mono tabular">${p.groupsCount ?? '—'} ›</span>
+        <button type="button" class="action-nav-row" @click=${p.onOpenRules}>
+          ${t('nav.rules')}<span class="action-nav-right" aria-hidden="true">›</span>
         </button>
-
         <button type="button" class="action-nav-row" @click=${p.onOpenDiagnostics}>
           <span class="action-nav-left">
-            <span class="action-dot ${p.diagDegraded ? 'warn' : ''}" aria-hidden="true"></span>
-            <span>${t('nav.diagnostics')}</span>
+            ${p.diagDegraded ? html`<span class="action-dot" aria-hidden="true"></span>` : ''}
+            ${t('nav.diagnostics')}
           </span>
           <span class="action-nav-right">${p.diagDegraded ? t('overview.heroDegraded') : ''} ›</span>
         </button>

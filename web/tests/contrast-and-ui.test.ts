@@ -453,6 +453,9 @@ test('Responsive overview CSS, layout invariants, and hard prohibitions stay loc
   const overviewCardsSrc = readFileSync(new URL('../src/pages/overview-cards.ts', import.meta.url), 'utf8');
   const overviewSrc = overviewPageSrc + overviewCardsSrc;
   assert.equal(overviewPageSrc.includes("requestNavigate('/routing')"), true);
+  assert.equal(overviewPageSrc.includes("requestNavigate('/diagnostics')"), true);
+  assert.equal(overviewPageSrc.includes('nexusApi.rules('), false);
+  assert.equal(overviewCardsSrc.includes('rulesCount'), false);
   assert.equal(overviewPageSrc.includes("requestNavigate('/services')"), false);
   for (const key of ['nav.overview', 'nav.outbounds', 'nav.connections', 'nav.rules', 'nav.dns', 'nav.logs', 'nav.diagnostics'] as const) {
     assert.equal(EN[key].includes('&'), false, `EN.${key} must not be a compound nav label`);

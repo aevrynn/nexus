@@ -336,11 +336,10 @@ export class AppStore extends DashboardEvents {
     }
   }
 
-  cacheOverview(snapshot: GroupsResponse, rules?: RuleItem[]): void {
+  cacheOverview(snapshot: GroupsResponse): void {
     this.latestGroups = snapshot.groups ?? [];
     // The core omits endpoints when the list is empty.
     this.latestEndpoints = snapshot.endpoints ?? [];
-    if (rules) this.latestRules = rules;
     this.emit('change');
   }
   ingestHealth(h: HealthResponse): void { this.runtimeHealth.ingestHealth(h); this.emit('change'); }

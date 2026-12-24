@@ -85,12 +85,9 @@ export class NexusOverviewPage extends LitElement {
     if (!this.isConnected || appStore.authRequired) return;
     const request = this.metaRequest = new AbortController();
     try {
-      const [gRes, rRes] = await Promise.all([
-        nexusApi.groups(request.signal),
-        nexusApi.rules(request.signal).catch(() => null),
-      ]);
+      const gRes = await nexusApi.groups(request.signal);
       if (request.signal.aborted || appStore.authRequired) return;
-      appStore.cacheOverview(gRes, rRes?.rules);
+      appStore.cacheOverview(gRes);
     } catch {
       // handled by store banner if unauthorized
     }
@@ -200,14 +197,8 @@ export class NexusOverviewPage extends LitElement {
       fallbackSub: t('outbounds.title'),
     });
     const heroLabel = connected ? exit.label : t('overview.unknownExit');
-    const heroSubtitle =
-      mode === 'direct'
-        ? t('overview.heroDirect')
-        : exit.protocolLabel
-          ? exit.protocolLabel
-          : this.groups.length > 1 && !exit.isDefaultGroup
-            ? exit.subtitle
-            : '';
+    const heroSubtitle = exit.protocolLabel ||
+      (this.groups.length > 1 && !exit.isDefaultGroup ? exit.subtitle : '');
     const probeGroup = this.groups.find((group) => group.name === exit.groupTag) ?? null;
 
     return html`
@@ -251,7 +242,7 @@ export class NexusOverviewPage extends LitElement {
           ${renderHeroCard({
             connected,
             heroLabel,
-            subtitle: connected ? heroSubtitle : '',
+            subtitle: connected && heroSubtitle !== heroLabel ? heroSubtitle : '',
             probing: this.probing,
             mode,
             uptimeText,
@@ -274,15 +265,13 @@ export class NexusOverviewPage extends LitElement {
           })}
 
           ${renderSessionOverviewCard({
+            connected,
             activeSessions: connected ? st?.active_sessions : undefined,
             totalUp: connected ? st?.upload_bytes_total : undefined,
             totalDown: connected ? st?.download_bytes_total : undefined,
-            rulesCount: connected ? appStore.latestRules.length : undefined,
-            groupsCount: connected ? this.groups.length : undefined,
             diagDegraded: degraded || appStore.restartRequired,
             onOpenConnections: () => appStore.requestNavigate('/connections'),
             onOpenRules: () => appStore.requestNavigate('/routing'),
-            onOpenOutbounds: () => appStore.requestNavigate('/outbounds'),
             onOpenDiagnostics: () => appStore.requestNavigate('/diagnostics'),
           })}
         </div>
