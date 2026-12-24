@@ -163,11 +163,13 @@ export namespace net {
             catch (...) { fail({DatagramError::callback}); }
             return false;
         }
+        // True only when we stopped at the work budget before observing EAGAIN.
         auto drain_gro_batch(int fd,std::uint64_t epoch) noexcept -> bool {
             auto slab=datagram_detail::recv_batch_slab(platform::kUdpGroBufferSize);
             if (!slab) { fail({DatagramError::allocation}); return false; }
             constexpr std::size_t kMaxGroPackets=512,kMaxGroSyscalls=32;
             std::size_t delivered=0,syscalls=0;
+            bool drained=false;
             while (!stopped_ && epoch==rebind_epoch_ && delivered<kMaxGroPackets && syscalls<kMaxGroSyscalls) {
                 ++syscalls;
                 auto rx=platform::recv_udp_gro(fd,{slab.data,platform::kUdpGroBufferSize});
@@ -175,7 +177,7 @@ export namespace net {
                     if (discard_receive_error(rx.error())) continue;
                     fail({DatagramError::receive,rx.error()}); return false;
                 }
-                if (!rx->has_packet) break;
+                if (!rx->has_packet) { drained=true; break; }
                 if (rx->truncated) continue;
                 auto peer=datagram_detail::decode_udp_peer(&rx->peer,rx->peer_len>0 ? static_cast<std::size_t>(rx->peer_len) : 0u);
                 if (!peer) continue;
@@ -191,7 +193,7 @@ export namespace net {
             if (stopped_) return false;
             slab.release();
             if (delivered>0) notify();
-            return true;
+            return delivered && !drained && (delivered>=kMaxGroPackets || syscalls>=kMaxGroSyscalls);
         }
         auto reader() -> capy::task<capy::results<>> {
             if constexpr (requires(Socket& s) { { s.native_handle() } -> std::same_as<int>; s.wait(corosio::wait_type::read); }) {
@@ -212,9 +214,20 @@ export namespace net {
                     if (error) co_return capy::results<>{error};
                     continue;
                 }
-                // A GRO socket must only be read through recv_udp_gro.
+                // A full batch may leave data queued. Yield before one more
+                // nonblocking drain, then require readiness again for fairness.
+                bool retried=false;
                 while (!stopped_ && epoch==rebind_epoch_) {
-                    if (!drain_gro_batch(fd,epoch) || stopped_ || epoch!=rebind_epoch_) break;
+                    if (socket_.native_handle()!=fd) { fail({DatagramError::receive,std::make_error_code(std::errc::bad_file_descriptor)}); break; }
+                    auto const more=drain_gro_batch(fd,epoch);
+                    if (stopped_ || epoch!=rebind_epoch_) break;
+                    if (more && !retried) {
+                        retried=true;
+                        co_await capy::yield_to_executor();
+                        if (stopped_ || epoch!=rebind_epoch_ || expired(DatagramClock::now())) break;
+                        continue;
+                    }
+                    retried=false;
                     if (socket_.native_handle()!=fd) { fail({DatagramError::receive,std::make_error_code(std::errc::bad_file_descriptor)}); break; }
                     auto [error]=co_await socket_.wait(corosio::wait_type::read);
                     if (stopped_ || expired(DatagramClock::now()) || epoch!=rebind_epoch_) break;

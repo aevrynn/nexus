@@ -236,7 +236,7 @@ namespace {
                 if (fresh && packets.size()==1) {
                     *active=std::move(*fresh);
                     driver->notify_rebind();
-                } else if (packets.size()==(fresh ? 2u : 7u)) driver->finish();
+                } else if (packets.size()==(fresh ? 2u : 77u)) driver->finish();
                 return {};
             }
             auto output(std::span<std::uint8_t>,Clock::time_point) -> std::expected<std::optional<net::DatagramOutput>,Failure> { return std::optional<net::DatagramOutput>{}; }
@@ -271,6 +271,12 @@ namespace {
             auto s1=gso.send_segments(tx.native_handle(),reinterpret_cast<sockaddr const*>(&ss),slen,burst,1200);
             if (!s1 || *s1!=burst.size()) send_ok=false;
             if (rebind) co_return capy::results<>{};
+            // Cross two 32-syscall receive budgets without relying on a new
+            // readiness edge. Each send is an independent non-GSO datagram.
+            for (std::uint8_t i=0;i<70;++i) {
+                auto result=net::datagram_detail::send_udp_single_sync(tx.native_handle(),rx_ep,{&i,1});
+                if (!result || *result!=1) { send_ok=false; break; }
+            }
             auto [e2,n2]=co_await tx.send_to(capy::const_buffer(burst.data(),0),rx_ep);
             if (e2 || n2!=0) send_ok=false;
             co_return capy::results<>{};
@@ -294,10 +300,12 @@ namespace {
                 !std::ranges::equal(proto.packets[1],std::span(burst).first(17))) return 17;
             return 0;
         }
-        if (driver.failure() || proto.bad_peer || proto.packets.size()!=7 || !proto.packets.back().empty()) return 14;
+        if (driver.failure() || proto.bad_peer || proto.packets.size()!=77 || !proto.packets.back().empty()) return 14;
         std::vector<std::uint8_t> joined;
         for (std::size_t i=0;i<6;++i) joined.insert(joined.end(),proto.packets[i].begin(),proto.packets[i].end());
         if (joined!=burst) return 15;
+        for (std::size_t i=0;i<70;++i)
+            if (proto.packets[i+6].size()!=1 || proto.packets[i+6][0]!=i) return 18;
         return 0;
     }
 }
