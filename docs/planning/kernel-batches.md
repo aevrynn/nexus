@@ -15,4 +15,4 @@
 - 本地通过 87 项核心测试、28 项 TUN 测试、HTTP/2 内存测试和 19 个独立专项程序。
 - [跨平台 CI](https://github.com/aevrynn/nexus/actions/runs/51525184576) 通过 16 项任务。Linux 网络专项从完整集合中选出 11 个独立程序，另运行 HTTP/2 和 TUN 测试。
 - 已核对 [上游跟踪表](upstream-parity-watch.md) 的六个分支，提交未变。
-- [CI 静态内核对照](../operations/benchmarks.md#2026-12-24-quic-半关闭与常规负载) 记录半关闭内存收益和常规吞吐波动。固定核心下 Hysteria 2 的 epoll 长流表现仍需跨机器复核。
+- [CI 静态内核对照](../operations/benchmarks.md#2026-12-24-quic-半关闭与常规负载) 记录半关闭内存收益和常规吞吐波动。[Hysteria 2 长流复测](../operations/benchmarks.md#2026-12-24-hysteria-2-的-epoll-长流复测) 确认同核竞争会显著影响两版吞吐。小幅版本差异仍需跨机器复核。

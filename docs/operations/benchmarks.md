@@ -29,6 +29,46 @@ NEXUS_IO_BACKEND=io_uring python3 tests/bench_xudp.py target/benchmarks/ci-${CAN
 
 P50、P95、P99 从写入请求到读完整个响应计时，包含 Python、TLS、批内排队和回环开销。用 `--window 1` 测串行往返。CPU 时间取内核进程的用户态与内核态时钟刻度，短样本可能为零。RSS 和描述符数在负载结束时采样。空闲期默认 1 秒，`idle_voluntary_switches` 统计所有线程主动上下文切换的增量，只能近似反映唤醒频率。用 `--idle 5` 延长观察。系统调用次数另用 `strace -f -c` 追踪，包含测试驱动，追踪期间的延迟不参与对照。
 
+## 2026-12-24 Hysteria 2 的 epoll 长流复测
+
+沿用下节的 `41da5924` 和 `200f4693` 两份 CI 静态内核。两版都只测 Hysteria 2，固定 epoll，关闭短连接压测。每次单独建立网络命名空间和 QUIC 会话。单流上传、单流下载、8 流上传和 8 流下载各传相同的总字节数。吞吐按四段总字节数与总耗时计算。每对先计算新版相对旧版的变化，再取中位数。
+
+| 客户端 / 服务端逻辑 CPU | 每段流量 | 两端同版本的配对数 | 逐对吞吐变化 | 新版更快 | 逐对 CPU 时间/GiB 变化 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2 / 4 | 512 MiB | 16 对 | +0.34% | 8/16 | +0.32% |
+| 2 / 4 | 1 GiB | 8 对 | −0.41% | 3/8 | +0.03% |
+| 4 / 2 | 512 MiB | 8 对 | −1.46% | 1/8 | +1.12% |
+
+第一组按四次一组平衡两个版本的先后顺序。其中一组采用新旧旧新顺序，新版两次吞吐分别为 10.90 和 7.17 Gbit/s，相差 34%。后两组额外包含两种新旧混搭，每轮四种组合轮换位置。表中只比较两端同为旧版和两端同为新版。三组每 GiB 用户态指令数的逐对变化中位数均在 ±0.4% 内，用户态周期数均在 ±1% 内。计数器覆盖压测程序运行期间，包括预热和连接收尾。反向绑核时新版 7/8 对较慢，仍不能排除小幅回退。
+
+### 同核竞争对照
+
+CPU 2 与 3 共用物理核，4 与 5 共用另一物理核。客户端固定在 CPU 2，服务端在 CPU 4，压测端在 CPU 6–11。额外运行一个持续压缩 64 KiB 数据块的进程，轮换其位置。每个版本、每个位置各测 6 次，每段 512 MiB。表内为吞吐中位数，括号内为与同轮 CPU 0 对照的逐对变化中位数。
+
+| 版本 | CPU 0 独立物理核 | CPU 3 与客户端同核 | CPU 5 与服务端同核 |
+| --- | ---: | ---: | ---: |
+| `41da5924` | 10.17 Gbit/s | 6.72 Gbit/s（−32.1%） | 7.57 Gbit/s（−25.7%） |
+| `200f4693` | 9.96 Gbit/s | 6.68 Gbit/s（−33.3%） | 7.56 Gbit/s（−24.2%） |
+
+24 对同核对照的吞吐均下降，每 GiB 用户态周期数增加约 30%–38%。全部 132 次测试的 UDP `InErrors` 和 `SndbufErrors` 增量均为 0。同核竞争可以在两版上复现大幅降速。上轮没有采集同核线程负载，无法追溯每个慢样本的原因。评估版本差异时应保留原始样本，分别记录同核线程负载、运行顺序和每 GiB CPU 时间。
+
+### 复现长流测量
+
+按上文下载两个 CI 内核，使用本次更新后的压测程序。先用 `lscpu -e=CPU,CORE,SOCKET` 确认本机拓扑。示例需要 Linux 支持非特权用户命名空间。两个版本可独立指定，省略 `--server-nexus` 时两端使用同一版本。
+
+```bash
+mkdir -p target/benchmarks
+g++ -std=c++20 -O3 -pthread tests/bench/loopback.cpp -o target/benchmarks/nexus-load
+NEXUS_IO_BACKEND=epoll unshare -Urn bash -c 'ip link set lo up && exec "$@"' run \
+  taskset -c 0-1 python3 tests/bench_native.py --routes hysteria2 \
+  --nexus target/benchmarks/ci-51525184576/nexus \
+  --server-nexus target/benchmarks/ci-51503169150/nexus \
+  --client-cpu 2 --server-cpu 4 --load-cpus 6-11 \
+  --load target/benchmarks/nexus-load --mib 512 --connections 0
+```
+
+`--connections 0` 跳过短连接测试。显式绑核时，脚本在启动前设置亲和性，在压测前后核对每个存活线程。JSON 中 `binary` 与 `server_binary` 分别标识两端，`core_cpus` 为监督进程继承的 CPU 集合，`affinity` 记录各端显式设置的 CPU。`sibling_busy_fraction` 取压测子进程整个运行期间各同核逻辑 CPU 的忙碌时间比例，范围为 0 到 1，包含其他程序的活动。空对象表示没有同核线程，`null` 表示拓扑或计数不可用。硬件指令和周期计数仅在本次专项复测时单独采集。
+
 ## 2026-12-24 QUIC 半关闭与常规负载
 
 基线 [`41da5924`](https://github.com/aevrynn/nexus/actions/runs/51503169150) 和新版 [`200f4693`](https://github.com/aevrynn/nexus/actions/runs/51525184576) 都使用 GitHub Actions 发布的 Linux x86-64 musl + mimalloc 静态内核，LLVM 23.1.6。两份产物均通过随包校验。测试在同一台 i9-13900H、Linux 7.3.9-1-cachyos 上运行，每次新建独立网络命名空间，仅启用 MTU 65536 的回环接口。两个后端逐轮交换顺序，版本按旧新、新旧、新旧、旧新循环。每组各 6 对，表中均为各版本的中位数。
