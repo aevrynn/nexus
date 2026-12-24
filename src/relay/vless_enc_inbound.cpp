@@ -28,6 +28,7 @@ import net.stream_datagrams;
 import net.datagram_frame;
 import relay.stream_relay;
 import relay.vless_mux;
+import xudp.server_direct;
 import mux.sing_wire;
 import :mux_inbound;
 import :reality_tcp_server;
@@ -86,6 +87,7 @@ namespace relay {
             std::optional<httpupgrade::Profile> transport;
             std::optional<config::InboundMultiplexConfig> multiplex;
             bool has_tls = false;
+            mutable xudp::ServerDirect::Handover handover;
             OwnedEncInbound(vless::ServerProfile&& profile, std::shared_ptr<vless::encryption::ServerContext> dec)
                 : value(std::move(profile)), decryption(std::move(dec)) {}
         };
@@ -201,6 +203,7 @@ namespace relay {
                 auto source = source_endpoint(session, policy);
                 vless_mux::Server<EncMuxStream<Incoming>, EncMuxResolver> mux(stream, resolver, policy, 0, 65535, source ? &*source : nullptr, session.auth_user,
                     session.direct_tcp_options ? &session.direct_tcp_options->binding : nullptr, vless_mux::FlowAccounting(session));
+                if (auto user=owned.value.user_index(std::get<vless::UserId>(*header))) mux.enable_handover(owned.handover,*user);
                 try { (void)co_await capy::when_all(vless_mux::read(session, mux), vless_mux::poll(session, mux), vless_mux::timeout(session, mux, resolver)); }
                 catch (...) { mux.cancel(); }
                 co_return;

@@ -20,12 +20,68 @@ export namespace xudp {
         using Clock=std::chrono::steady_clock;
         struct Slot {
             ServerToken token;
+            // A detached socket must not borrow the previous session's binding.
+            std::unique_ptr<::platform::SocketBinding> owned_binding;
             net::UdpDialSockets socket;
+            GlobalId global{};
+            std::size_t user=0;
+            bool delivered=false;
             Clock::time_point touched;
             Slot *older=nullptr,*newer=nullptr;
             std::array<int,2> watched{-1,-1};
-            explicit Slot(::platform::SocketBinding const* binding) : socket(binding) {}
+            Slot(::platform::SocketBinding const* binding,GlobalId id,std::size_t principal)
+                : owned_binding(binding && id!=GlobalId{} ? std::make_unique<::platform::SocketBinding>(*binding) : nullptr),
+                  socket(owned_binding ? owned_binding.get() : binding),global(id),user(principal) {}
         };
+    public:
+        // One owner per authenticated inbound profile. Only detached sockets
+        // are eligible. Concurrent connections never share an active socket.
+        class Handover {
+            friend class ServerDirect;
+            std::mutex mutex_;
+            std::vector<std::unique_ptr<Slot>> idle_;
+            static constexpr auto grace=std::chrono::seconds(30);
+            static constexpr std::size_t max_idle=64;
+            auto sweep(Clock::time_point now) -> void {
+                std::erase_if(idle_,[&](auto const& item){return now-item->touched>=grace;});
+            }
+            auto take(GlobalId id,std::size_t user,::platform::SocketBinding const* binding,Clock::time_point now)
+                    -> std::unique_ptr<Slot> {
+                std::lock_guard lock(mutex_);
+                sweep(now);
+                for (auto it=idle_.begin();it!=idle_.end();++it) {
+                    auto& saved=**it;
+                    if (saved.user!=user || saved.global!=id || bool(saved.owned_binding)!=bool(binding) ||
+                        (binding && *saved.owned_binding!=*binding)) continue;
+                    auto result=std::move(*it);
+                    idle_.erase(it);
+                    result->older=result->newer=nullptr;
+                    result->watched={-1,-1};
+                    result->delivered=false;
+                    return result;
+                }
+                return {};
+            }
+            auto put(std::unique_ptr<Slot> slot,Clock::time_point now) noexcept -> void {
+                try {
+                    std::lock_guard lock(mutex_);
+                    sweep(now);
+                    if (now-slot->touched>=grace) return;
+                    for (auto& saved:idle_) if (saved->user==slot->user && saved->global==slot->global) {
+                        if (saved->touched<slot->touched) saved=std::move(slot);
+                        return;
+                    }
+                    if (idle_.size()==max_idle) idle_.erase(idle_.begin());
+                    idle_.push_back(std::move(slot));
+                } catch (...) {} // Handover is optional even under memory pressure.
+            }
+        };
+        auto enable_handover(Handover& owner,std::size_t user) noexcept -> void {
+            handover_=&owner; user_=user;
+        }
+    private:
+        Handover* handover_=nullptr;
+        std::size_t user_=0;
         // Slot storage stays stable across vector growth and swap removal.
         Slot *oldest_=nullptr,*newest_=nullptr;
         auto unlink(Slot& slot) noexcept -> void {
@@ -90,12 +146,15 @@ export namespace xudp {
                 if (slots_.size()==slots_.capacity())
                     slots_.reserve(std::max<std::size_t>(16,slots_.capacity()*2));
                 slot_index_.prepare_insert();
-                created=std::make_unique<Slot>(binding_);
+                auto id=handover_ && frame.has_data ? frame.global_id.value_or(GlobalId{}) : GlobalId{};
+                if (id!=GlobalId{}) created=handover_->take(id,user_,binding_,now);
+                if (!created) created=std::make_unique<Slot>(binding_,id,user_);
             }
             auto event=sessions_.receive(frame);
             if (event.action==ServerAction::opened) {
                 auto idx=slots_.size();
                 created->token=event.token; touch(*created,now);
+                if (created->socket.native_handles()!=std::array<int,2>{-1,-1}) first_dirty_=std::min(first_dirty_,idx);
                 slots_.push_back(std::move(created));
                 slot_index_.emplace(event.token.id,idx);
             } else if (event.action==ServerAction::ended) {
@@ -157,6 +216,7 @@ export namespace xudp {
                 first_dirty_=std::min(first_dirty_,slot_index_.find(token.id)->second);
             if (!written) return std::unexpected(ServerDirectFailure{written.error()});
             if (!sessions_.sent(token,to_address(*selected))) { close(); return std::unexpected(ServerDirectFailure{ServerDirectError::authorization}); }
+            slot->delivered=true;
             touch(*slot,Clock::now());
             return {};
         }
@@ -224,6 +284,14 @@ export namespace xudp {
                 }
             }
         }
-        auto close() noexcept -> void { if (closed_) return; closed_=true; oldest_=newest_=nullptr; slot_index_.clear(); slots_.clear(); sessions_.close(); }
+        auto close(Clock::time_point now=Clock::now()) noexcept -> void {
+            if (closed_) return;
+            closed_=true;
+            oldest_=newest_=nullptr;
+            if (handover_) for (auto& slot:slots_) {
+                if (slot->delivered && slot->global!=GlobalId{}) handover_->put(std::move(slot),now);
+            }
+            slot_index_.clear(); slots_.clear(); sessions_.close();
+        }
     };
 }

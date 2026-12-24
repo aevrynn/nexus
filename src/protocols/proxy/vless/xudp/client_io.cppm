@@ -55,11 +55,11 @@ export namespace xudp {
             if (closed_) return;
             closed_=true; sessions_.close(); decoder_.close(); stream_.cancel();
         }
-        [[nodiscard]] auto open(Address target,std::span<std::uint8_t const> payload)
+        [[nodiscard]] auto open(Address target,std::span<std::uint8_t const> payload,std::optional<GlobalId> global_id={})
             -> capy::task<std::expected<std::uint16_t,ClientIoError>> {
             auto [error,guard]=co_await mutex_.scoped_lock();
             if (error || closed_) co_return std::unexpected(ClientIoError::closed);
-            auto pending=sessions_.open(target,payload); if (!pending) co_return std::unexpected(pending.error()==SessionError::exhausted ? ClientIoError::exhausted : ClientIoError::session);
+            auto pending=sessions_.open(target,payload,global_id); if (!pending) co_return std::unexpected(pending.error()==SessionError::exhausted ? ClientIoError::exhausted : ClientIoError::session);
             PendingGuard pg{*this, pending->token};
             auto id=pending->frame.session;
             auto task=write_pending(*pending);

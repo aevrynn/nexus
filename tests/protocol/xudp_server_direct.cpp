@@ -85,7 +85,37 @@ auto run(int family) -> bool {
     if (!idle || *idle) return false;
     auto empty=direct.poll(buffer,nullptr,renewed.token.id);
     bool got_empty=empty && *empty && (**empty).token==renewed.token && !(**empty).size;
-    direct.close(); return got_empty && !direct.send(renewed.token,target,peer,data);
+    direct.close();
+    if (!got_empty || direct.send(renewed.token,target,peer,data)) return false;
+
+    // A carrier change preserves the socket, never the old reply permissions.
+    using namespace std::chrono_literals;
+    x::ServerDirect::Handover pool;
+    auto const id=x::GlobalId{7};
+    auto start=std::chrono::steady_clock::now();
+    x::ServerDirect old(*policy,1),other(*policy,1),next(*policy,1),expired(*policy,1);
+    old.enable_handover(pool,1);
+    auto first=old.receive({4,x::Kind::open,true,false,target,id,data},start);
+    if (!old.send(first.token,target,peer,data)) return false;
+    sockaddr_storage original{}; socklen_t len=sizeof(original);
+    if (::recvfrom(origin.fd,buffer.data(),buffer.size(),0,reinterpret_cast<sockaddr*>(&original),&len)!=2) return false;
+    old.close();
+    other.enable_handover(pool,2);
+    if (other.receive({4,x::Kind::open,true,false,target,id,data}).action!=x::ServerAction::opened || other.watches_dirty()) return false;
+    next.enable_handover(pool,1);
+    auto resumed=next.receive({9,x::Kind::open,true,false,target,id,data});
+    if (!next.watches_dirty()) return false;
+    if (::sendto(origin.fd,"x",1,0,reinterpret_cast<sockaddr*>(&original),len)!=1) return false;
+    bool skipped=false;
+    auto late=next.poll(buffer,&skipped);
+    if (!late || *late || !skipped || !next.send(resumed.token,target,peer,data)) return false;
+    sockaddr_storage current{}; socklen_t cl=sizeof(current);
+    if (::recvfrom(origin.fd,buffer.data(),buffer.size(),0,reinterpret_cast<sockaddr*>(&current),&cl)!=2 ||
+        cl!=len || std::memcmp(&original,&current,len)!=0) return false;
+    next.close();
+    expired.enable_handover(pool,1);
+    return expired.receive({10,x::Kind::open,true,false,target,id,data},start+1min).action==x::ServerAction::opened &&
+        !expired.watches_dirty();
 }
 auto idle_expiration() -> bool {
     using namespace std::chrono_literals; using Clock=std::chrono::steady_clock;

@@ -24,6 +24,7 @@ import capy;
 import corosio;
 import relay.stream_relay;
 import relay.vless_mux;
+import xudp.server_direct;
 import xudp;
 import xudp.server_io;
 import net.udp_socket;
@@ -65,6 +66,7 @@ namespace relay {
             std::optional<RealityTcpProfile> reality;
             std::optional<httpupgrade::Profile> transport;
             std::optional<config::InboundMultiplexConfig> multiplex;
+            mutable xudp::ServerDirect::Handover handover;
             explicit OwnedProfile(vless::ServerProfile&& profile) : value(std::move(profile)) {}
         };
         struct RelayHooks {};
@@ -224,6 +226,7 @@ namespace relay {
                 auto source=source_endpoint(session,policy);
                 MuxServer mux(stream,resolver,policy,0,65535,source ? &*source : nullptr,session.auth_user,
                     session.direct_tcp_options ? &session.direct_tcp_options->binding : nullptr,vless_mux::FlowAccounting(session));
+                if (auto user=user_idx) mux.enable_handover(owned.handover,*user);
                 try { (void)co_await capy::when_all(vless_mux::read(session,mux),vless_mux::poll(session,mux),vless_mux::timeout(session,mux,resolver)); }
                 catch (...) { mux.cancel(); }
                 fail(); co_return;

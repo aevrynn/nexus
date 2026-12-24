@@ -33,7 +33,7 @@ int main() {
     x::Address a; a.length=4; a.port=53; a.bytes[0]=127; a.bytes[3]=1;
     auto b=a; b.port=54; std::array<std::uint8_t,2> bytes{1,2};
     x::ClientSessions sessions(2);
-    auto first=sessions.open(a,bytes); if (!first || first->frame.session!=1 || sessions.size()!=0 || sessions.open(a,bytes).error()!=x::SessionError::busy) return 1;
+    auto first=sessions.open(a,bytes,x::GlobalId{1}); if (!first || first->frame.global_id!=x::GlobalId{1} || first->frame.session!=1 || sessions.size()!=0 || sessions.open(a,bytes).error()!=x::SessionError::busy) return 1;
     if (sessions.finish(first->token+1,true).error()!=x::SessionError::stale || !sessions.finish(first->token,true) || sessions.size()!=1) return 2;
     auto second=sessions.open(b,bytes); if (!second || !sessions.finish(second->token,true) || sessions.open(a,bytes).error()!=x::SessionError::limit) return 3;
     if (sessions.receive(x::Frame{1,x::Kind::data,true,false,b,{},bytes}).action!=x::Incoming::unauthorized) return 15;

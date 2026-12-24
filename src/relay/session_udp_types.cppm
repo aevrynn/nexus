@@ -45,6 +45,7 @@ namespace relay::session_udp_detail {
         XudpStream xudp_stream;
         std::unique_ptr<xudp::ClientIo<XudpStream>> xudp_client;
         std::uint16_t xudp_session = 0;
+        xudp::GlobalId xudp_id{};
 #endif
         bool ready = false, rotating = false, reader_active = false;
         capy::async_event readiness, reader_done;

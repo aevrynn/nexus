@@ -14,12 +14,13 @@ export namespace xudp {
     };
     enum class Kind : std::uint8_t { open=1, data=2, end=3, keepalive=4 };
     enum class Status { incomplete, ready, invalid, too_large, closed };
+    using GlobalId = std::array<std::uint8_t,8>;
     struct Frame {
         std::uint16_t session=0;
         Kind kind=Kind::data;
         bool has_data=false, error=false;
         std::optional<Address> address;
-        std::optional<std::array<std::uint8_t,8>> global_id;
+        std::optional<GlobalId> global_id;
         std::span<std::uint8_t const> payload{};
     };
     struct Result { Status status=Status::incomplete; std::size_t consumed=0; Frame frame{}; };

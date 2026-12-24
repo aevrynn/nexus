@@ -48,12 +48,12 @@ export namespace xudp {
         [[nodiscard]] auto is_closed() const noexcept -> bool { return closed_; }
         // Payload remains borrowed until finish. Global IDs require separate
         // cross-connection lifecycle management and are deliberately omitted.
-        [[nodiscard]] auto open(Address target,std::span<std::uint8_t const> payload) -> std::expected<PendingFrame,SessionError> {
+        [[nodiscard]] auto open(Address target,std::span<std::uint8_t const> payload,std::optional<GlobalId> global_id={}) -> std::expected<PendingFrame,SessionError> {
             if (closed_) return std::unexpected(SessionError::closed);
             if (pending_.token) return std::unexpected(SessionError::busy);
             if (entries_.size()>=limit_) return std::unexpected(SessionError::limit);
             if (next_id_>65535) return std::unexpected(SessionError::exhausted);
-            Frame frame{static_cast<std::uint16_t>(next_id_),Kind::open,true,false,target,{},payload};
+            Frame frame{static_cast<std::uint16_t>(next_id_),Kind::open,true,false,target,global_id,payload};
             if (!valid_frame(frame)) return std::unexpected(SessionError::invalid_frame);
             auto token=reserve_token(); if (!token) return std::unexpected(token.error());
             pending_={*token,frame}; return pending_;

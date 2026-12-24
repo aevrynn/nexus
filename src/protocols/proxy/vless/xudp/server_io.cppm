@@ -104,6 +104,9 @@ export namespace xudp {
             accounting_.close(); activity_wait_.close();
             direct_.close(); decoder_.close(); resolver_.cancel(); stream_.cancel();
         }
+        auto enable_handover(ServerDirect::Handover& owner,std::size_t user) noexcept -> void {
+            direct_.enable_handover(owner,user);
+        }
         ~ServerIo() = default;
         // Consumes exactly one frame; stream tail remains buffered. Resolving
         // can suspend, so input and decoder storage stay valid until delivery finishes.

@@ -19,8 +19,8 @@ export namespace xudp {
     };
     // A single executor owns the table. The caller resolves and applies routing
     // to every datagram, then calls sent only after successful delivery. Tokens
-    // prevent delayed I/O from authorizing a reused local session ID. Global ID
-    // migration needs a separate process-wide owner and is not implemented here.
+    // prevent delayed I/O from authorizing a reused local session ID. Only the
+    // transport socket may migrate. Authorization is always local to this generation.
     class ServerSessions {
         struct Authorized { Address destination; std::uint64_t serial=0; };
         struct Entry {
@@ -63,9 +63,6 @@ export namespace xudp {
             auto entry=entries_.find(frame.session);
             if (frame.kind==Kind::open) {
                 if (!frame.address) return result;
-                // Accept non-zero 8-byte GlobalID as a normal local stream session:
-                // mainstream XUDP clients always attach a GlobalID hash even without
-                // cross-connection session migration.
                 if (entry!=entries_.end()) { result.action=ServerAction::duplicate; return result; }
                 if (entries_.size()>=limit_ || generation_==std::numeric_limits<std::uint64_t>::max()) { result.action=ServerAction::limit; return result; }
                 ServerToken token{frame.session,++generation_};

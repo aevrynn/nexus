@@ -13,6 +13,7 @@ import socks5.udp_ingress;
 import socks5.udp_tunnel_authorization;
 import uot;
 import xudp;
+import crypto;
 import xudp.client_io;
 
 namespace relay::session_udp_detail {
@@ -85,7 +86,7 @@ namespace relay::session_udp_detail {
                     }
                     if (session.closed || Clock::now() >= *state.active_deadline) { session.close(); break; }
 #ifdef NEXUS_ENABLE_VLESS
-                    slot.xudp_client.reset(); slot.xudp_session = 0;
+                    slot.xudp_client.reset(); slot.xudp_session = 0; slot.xudp_id = {};
 #endif
                     slot.tunnel = {}; slot.authorization = {}; slot.rotating = false;
                 }
@@ -135,7 +136,9 @@ namespace relay::session_udp_detail {
                         else if (result.error() != xudp::ClientIoError::session || slot.xudp_session) { session.close(); break; }
                     }
                     if (!sent) {
-                        auto id = co_await slot.xudp_client->open(address, packet->packet.data);
+                        // Preserve the flow identity across carrier rotation, never across slot eviction.
+                        if (slot.xudp_id == xudp::GlobalId{} && !crypto::random_bytes(slot.xudp_id)) { session.close(); break; }
+                        auto id = co_await slot.xudp_client->open(address, packet->packet.data, slot.xudp_id);
                         if (!id && id.error() == xudp::ClientIoError::exhausted) {
                             // The reader may be suspended inside the old client. Cancel it,
                             // wait until it has left, then destroy the client before its tunnel.
