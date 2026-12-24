@@ -55,9 +55,9 @@ hash    = "fnv1a:2a64d6c53195b05e"
 
 [package."glaze-kdl"]
 namespace = "mcpplibs"
-version = "0.1.2"
-source  = "index+mcpplibs@0.1.2"
-hash    = "fnv1a:4c83f51df266f0ad"
+version = "0.1.3"
+source  = "index+mcpplibs@0.1.3"
+hash    = "fnv1a:4c83f41df266eefa"
 
 [package."liburing"]
 namespace = "mcpplibs"

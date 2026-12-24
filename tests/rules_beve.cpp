@@ -58,6 +58,7 @@ int main() {
                 auto binary = write_beve(*read_text);
                 check(bool(binary), "converted KDL writes BEVE");
                 if (binary) {
+                    check(*binary == document(entry("domain-suffix", "example.com")), "v2 writer matches canonical bytes");
                     auto decoded = parse_beve(*binary);
                     check(decoded && *decoded == *parsed, "BEVE to KDL to BEVE preserves semantics");
                 }
@@ -116,6 +117,17 @@ int main() {
     if (empty_binary) {
         auto decoded = parse_beve(*empty_binary);
         check(decoded && *decoded == empty, "empty set roundtrips");
+    }
+    // Cross BEVE count-width boundaries. The length excludes writer padding.
+    for (auto n : {63u, 64u, 16383u, 16384u}) {
+        RuleSet set{.version = 2};
+        set.rules.resize(n, Rule{"port", "443"});
+        auto wire = write_beve(set);
+        auto payload = std::string(1, '\3') + count(3) + version() + kind() + key("rules") +
+                       std::string(1, '\5') + count(n);
+        auto leaf = entry("port", "443");
+        for (unsigned i = 0; i < n; ++i) payload += leaf;
+        check(wire && *wire == container(payload), "v2 exact size at array count boundary");
     }
     RuleSet high_scale{.version = 2};
     high_scale.rules.resize(300000, Rule{"domain-suffix", "example.com"});

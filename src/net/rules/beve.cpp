@@ -59,7 +59,7 @@ namespace rules {
             return std::unexpected(Error{ErrorCode::limit, "rule nesting or count exceeds limit"});
         std::size_t min_bytes = header_size;
         auto estimate = [&](auto&& self, Rule const& r, unsigned depth) -> bool {
-            if (depth > max_rule_depth) return true;
+            if (depth > max_rule_depth) return false;
             std::size_t add = 24u + r.type.size() + r.value.size();
             if (add > max_input_bytes - min_bytes) return false;
             min_bytes += add;
@@ -68,20 +68,23 @@ namespace rules {
         };
         for (auto const& r : set.rules)
             if (!estimate(estimate, r, 1))
-                return std::unexpected(Error{ErrorCode::limit, "BEVE output exceeds 256 MiB"});
+                return std::unexpected(Error{ErrorCode::limit, "BEVE rule depth or output size exceeds limit"});
         auto normalized = normalize_set(set);
         if (!normalized) return std::unexpected(std::move(normalized.error()));
-        std::string payload;
         WireSetV2 wire{2,"predicate",std::move(normalized->rules)};
-        if (auto error=g::write_beve(wire,payload); error) return invalid("cannot encode BEVE payload");
-        if (payload.empty() || payload.size() > max_input_bytes - header_size)
+        // Normalization can change string lengths. Bound the exact payload before
+        // allocating it and give Glaze a checked view past the container header.
+        auto const size = g::beve_size(wire);
+        if (!size || size > max_input_bytes - header_size)
             return std::unexpected(Error{ErrorCode::limit, "BEVE output exceeds 256 MiB"});
-        auto length = static_cast<std::uint32_t>(payload.size());
-        std::string output(magic);
-        output.push_back('\0'); output.push_back('\1');
-        output.push_back('\0'); output.push_back('\0');
-        for (int shift = 24; shift >= 0; shift -= 8) output.push_back(static_cast<char>((length >> shift) & 0xffU));
-        output += payload;
+        std::string output(header_size + size + g::write_padding_bytes, '\0');
+        auto payload = std::span(output).subspan(header_size);
+        auto const encoded = g::write_beve(wire, payload);
+        if (encoded || encoded.count != size) return invalid("cannot encode BEVE payload");
+        output.resize(header_size + size);
+        std::ranges::copy(magic, output.begin());
+        output[9] = '\1';
+        for (unsigned i = 0; i < 4; ++i) output[12 + i] = static_cast<char>(size >> (24 - 8 * i));
         return output;
     }
 }

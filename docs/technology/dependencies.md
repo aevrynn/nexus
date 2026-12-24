@@ -4,7 +4,7 @@
 
 ## 配置与规则集编码：glaze-kdl
 
-- **来源**：[aevrynn/glaze-kdl](https://github.com/aevrynn/glaze-kdl)（`0.1.2`，recipe：`3rdparty/mcpp-index/pkgs/g/glaze-kdl.lua`）。
+- **来源**：[aevrynn/glaze-kdl](https://github.com/aevrynn/glaze-kdl)（本地包版本 `0.1.3`，固定提交 [`10fd59f5`](https://github.com/aevrynn/glaze-kdl/commit/10fd59f5c72a1669660bb1334d3fa4f68f4cddf9)，配方位于 `3rdparty/mcpp-index/pkgs/g/glaze-kdl.lua`）。
 - **职责**：提供 KDL 2.0 解析能力与 BEVE 二进制编解码底层接口，支撑主配置解析及 KDL/BEVE 规则集双向语义转换。
 - **约束**：固定已验证提交与归档校验和，关闭实验静态反射开关（`GLZ_REFLECTION26 = 0`），不自动替换为上游浮动分支。规则集封装与转换约束见[规则集格式](../architecture/rule-set-format.md)与[规则集转换](../configuration/rule-sets.md)。
 

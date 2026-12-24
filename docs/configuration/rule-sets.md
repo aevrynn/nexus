@@ -93,20 +93,23 @@ or {
 
 ---
 
-## 4. 离线校验、格式转换与编译命令
+## 4. 离线校验与格式转换
+
+`nexus rule convert` 依次接受输入格式、输出格式、输入路径和输出路径。输出路径使用 `-` 时写入标准输出。以下示例假定目标文件尚不存在，覆盖已有文件需显式传入 `--overwrite`。
 
 ```bash
-# 1. 离线校验任意规则集
-nexus rule validate -i rules.kdl
+# 解析并规范化 KDL，结果写入标准输出
+nexus rule convert kdl kdl rules.kdl -
 
-# 2. KDL <-> BEVE 可逆无损互转
-nexus rule convert -i rules.kdl -o rules.beve --to beve
-nexus rule convert -i rules.beve -o rules-roundtrip.kdl --to kdl
+# 在 KDL 和 BEVE 之间往返转换
+nexus rule convert kdl beve rules.kdl rules.beve
+nexus rule convert beve kdl rules.beve rules-roundtrip.kdl
 
-# 3. 编译为只读零拷贝 NXMM 索引（大规则集首选，支持 O(1) 内存映射查询）
-nexus rule compile -i geosite.srs --from srs -o geosite.nxmm
+# 将 SRS 转换为只读 NXMM 索引，需要启用 srs 特性
+nexus rule convert srs nxmm geosite.srs geosite.nxmm
 
-# 4. 导入 sing-box SRS / Clash / AdGuard 并查看摘要
-nexus rule import -i geoip.srs --from srs -o geoip.kdl --to kdl
-nexus rule inspect -i geosite.nxmm
+# 将外部规则集转换为 KDL
+nexus rule convert srs kdl geoip.srs geoip.kdl
+nexus rule convert classical kdl classical.txt classical.kdl
+nexus rule convert adguard kdl adguard.txt adguard.kdl
 ```

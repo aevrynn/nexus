@@ -22,6 +22,8 @@ export namespace glaze {
     using ::glz::opts;
     using ::glz::read_beve_at;
     using ::glz::read_kdl;
+    using ::glz::beve_size;
+    using ::glz::write_padding_bytes;
     using ::glz::write_beve;
     using ::glz::write_json;
     using ::glz::write_kdl;
