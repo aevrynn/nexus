@@ -89,6 +89,22 @@ int main() {
     require(control_api::ssmapi::handle_http_request(users, "DELETE", "/v1/ssmapi/users/alice", {}).status == 204);
     require(!users.get_user("alice").has_value());
 
+    for (auto name : {"one", "two", "three", "four"}) {
+        control_api::ssmapi::UserRecord user;
+        user.username = name;
+        user.u_psk = "test";
+        require(users.upsert_user(std::move(user)).has_value());
+    }
+    require(users.record_traffic("four", 17, 23) && users.remove_user("two"));
+    auto ordered = users.list_users();
+    require(ordered.size() == 3 && ordered[0].username == "one" &&
+            ordered[1].username == "three" && ordered[2].username == "four");
+    auto fourth = users.get_user("four");
+    require(fourth && fourth->uplink_bytes == 17 && users.get_user("three")->username == "three");
+    fourth->uplink_bytes = 0;
+    require(users.upsert_user(*fourth).has_value() && users.get_user("four")->uplink_bytes == 17);
+    require(users.restore_user(*fourth).has_value() && users.get_user("four")->uplink_bytes == 0);
+
     // 3. Low-memory watchdog
     std::vector<memory::PressureLevel> events;
     memory::MemoryWatchdog wd(memory::WatchdogPolicy::ios_ne_50mib());

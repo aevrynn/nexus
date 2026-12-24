@@ -74,41 +74,26 @@ namespace control_api::ssmapi {
     }
 
     auto UserStore::upsert_user(UserRecord user) -> std::expected<void, std::string> {
-        if (!valid_username(user.username) || user.u_psk.empty()) {
-            cleanse_string(user.u_psk);
-            return std::unexpected("invalid ssmapi username or uPSK");
-        }
-        std::lock_guard lock(mutex_);
-        if (auto* existing = find_mut(user.username)) {
-            cleanse_string(existing->u_psk);
-            existing->u_psk = std::move(user.u_psk);
-            existing->enabled = user.enabled;
-            existing->byte_quota = user.byte_quota;
-            revision_.fetch_add(1, std::memory_order_release);
-            return {};
-        }
-        auto idx = users_.size();
-        users_.push_back(std::move(user));
-        try {
-            index_.try_emplace(users_.back().username, idx);
-        } catch (...) {
-            cleanse_string(users_.back().u_psk);
-            users_.pop_back();
-            throw;
-        }
-        revision_.fetch_add(1, std::memory_order_release);
-        return {};
+        return store_user(std::move(user), false);
     }
 
     auto UserStore::restore_user(UserRecord user) -> std::expected<void, std::string> {
-        if (!valid_username(user.username) || user.u_psk.empty()) {
-            cleanse_string(user.u_psk);
+        return store_user(std::move(user), true);
+    }
+
+    auto UserStore::store_user(UserRecord&& user, bool restore_counters) -> std::expected<void, std::string> {
+        if (!valid_username(user.username) || user.u_psk.empty())
             return std::unexpected("invalid ssmapi username or uPSK");
-        }
         std::lock_guard lock(mutex_);
         if (auto* existing = find_mut(user.username)) {
-            cleanse_string(existing->u_psk);
-            *existing = std::move(user);
+            if (restore_counters) {
+                *existing = std::move(user);
+            } else {
+                UserRecord::cleanse_secret(existing->u_psk);
+                existing->u_psk = std::move(user.u_psk);
+                existing->enabled = user.enabled;
+                existing->byte_quota = user.byte_quota;
+            }
             revision_.fetch_add(1, std::memory_order_release);
             return {};
         }
@@ -130,14 +115,11 @@ namespace control_api::ssmapi {
         auto it = index_.find(username);
         if (it == index_.end()) return false;
         auto idx = it->second;
-        auto last = users_.size() - 1;
-        cleanse_string(users_[idx].u_psk);
         index_.erase(it);
-        if (idx != last) {
-            users_[idx] = std::move(users_[last]);
-            index_.find(users_[idx].username)->second = idx;
-        }
-        users_.pop_back();
+        // Preserve insertion order in the user list, stats and persisted snapshots.
+        users_.erase(users_.begin() + static_cast<std::ptrdiff_t>(idx));
+        for (auto i = idx; i < users_.size(); ++i)
+            index_.find(users_[i].username)->second = i;
         revision_.fetch_add(1, std::memory_order_release);
         return true;
     }

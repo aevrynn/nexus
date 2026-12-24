@@ -84,6 +84,7 @@ export namespace control_api::ssmapi {
         std::vector<UserRecord> users_;
         containers::FlatHashMap<std::string, std::size_t, containers::FlatStringHash, std::equal_to<>> index_;
         std::atomic<std::uint64_t> revision_{0};
+        auto store_user(UserRecord&& user, bool restore_counters) -> std::expected<void, std::string>;
         auto find_mut(std::string_view name) noexcept -> UserRecord*;
         auto find_const(std::string_view name) const noexcept -> UserRecord const*;
     public:
