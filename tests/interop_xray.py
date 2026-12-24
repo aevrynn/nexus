@@ -294,7 +294,7 @@ routing {{ final "direct" }}
                 "inbounds": [{"listen": "127.0.0.1", "port": xr_p, "protocol": "socks", "settings": {"udp": False}}],
                 "outbounds": [{
                     "protocol": "vless",
-                    "settings": {"vnext": [{"address": "127.0.0.1", "port": nx_p, "users": [{"id": uuid_str, "encryption": "none", "flow": "xtls-rprx-vision"}]}]},
+                    "settings": {"address": "127.0.0.1", "port": nx_p, "id": uuid_str, "encryption": "none", "flow": "xtls-rprx-vision"},
                     "streamSettings": {
                         "network": "raw", "security": "reality",
                         "realitySettings": {
@@ -362,7 +362,7 @@ routing {{ final "direct" }}
                 "inbounds": [{"listen": "127.0.0.1", "port": xr_p, "protocol": "socks", "settings": {"udp": False}}],
                 "outbounds": [{
                     "protocol": "vless",
-                    "settings": {"vnext": [{"address": "127.0.0.1", "port": nx_p, "users": [{"id": uuid_str, "encryption": "none"}]}]},
+                    "settings": {"address": "127.0.0.1", "port": nx_p, "id": uuid_str, "encryption": "none"},
                     "streamSettings": {
                         "network": "xhttp", "security": "tls",
                         "tlsSettings": {"serverName": "interop.example.test", "pinnedPeerCertSha256": cert_sha256},
@@ -422,7 +422,7 @@ routing {{ final "direct" }}
                 "inbounds": [{"listen": "127.0.0.1", "port": xr_p, "protocol": "socks", "settings": {"udp": False}}],
                 "outbounds": [{
                     "protocol": "vless",
-                    "settings": {"vnext": [{"address": "127.0.0.1", "port": nx_p, "users": [{"id": uuid_str, "encryption": pq_enc}]}]},
+                    "settings": {"address": "127.0.0.1", "port": nx_p, "id": uuid_str, "encryption": pq_enc},
                     "streamSettings": {
                         "network": "httpupgrade", "security": "none",
                         "httpupgradeSettings": {"path": "/pq-hu", "host": "interop.example.test"},

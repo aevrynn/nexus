@@ -207,9 +207,14 @@ int main(int argc, char** argv) {
     if (proxy < 0 || proxy > 65535 || volume < 8 || volume % 8 || (count != 0 && count < 32) || count > 1000000)
         fail("invalid load parameters");
     std::span<char*> pids(argv + 4, argc - 4);
-    for (int lanes : {1, 8}) {
-        throughput(proxy, lanes, volume, false, pids);
-        throughput(proxy, lanes, volume, true, pids);
+    auto const* mode = std::getenv("NEXUS_BENCH_SEQUENCE");
+    if (!mode || !std::strcmp(mode, "full")) {
+        throughput(proxy, 1, volume, false, pids);
+        throughput(proxy, 1, volume, true, pids);
+    } else if (std::strcmp(mode, "duplex8") && std::strcmp(mode, "download8")) {
+        fail("invalid sequence");
     }
+    if (!mode || std::strcmp(mode, "download8")) throughput(proxy, 8, volume, false, pids);
+    throughput(proxy, 8, volume, true, pids);
     if (count) connections(proxy, 32, count, pids);
 }

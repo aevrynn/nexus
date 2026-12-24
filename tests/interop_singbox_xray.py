@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Cross-implementation live interop verification: Nexus <-> sing-box (and optional Xray-core).
+"""Cross-implementation live interop verification: Nexus <-> sing-box.
 
 Tests real TCP loopback proxy traffic across independent implementations:
   1. Nexus client (SOCKS5 -> Trojan+TLS) -> sing-box server (Trojan+TLS -> direct)
   2. Nexus client (SOCKS5 -> VLESS+TLS)  -> sing-box server (VLESS+TLS -> direct)
   3. Nexus client (SOCKS5 -> SS2022)     -> sing-box server (SS2022 -> direct)
   4. sing-box client (SOCKS5 -> VLESS+TLS) -> Nexus server (VLESS+TLS -> direct)
-  5. (Optional when `xray` / NEXUS_XRAY_BIN is present) Nexus <-> Xray-core REALITY / VLESS Enc / FinalMask
+  Xray-core runs independently in interop_xray.py.
 """
 from __future__ import annotations
 
@@ -414,10 +414,6 @@ routing {{ final "direct" }}
                 try: dns_proc.wait(timeout=4)
                 except subprocess.TimeoutExpired: dns_proc.kill(); dns_proc.wait()
 
-            if xray_bin := (os.environ.get("NEXUS_XRAY_BIN") or shutil.which("xray")):
-                print(f"INFO: detected Xray-core at {xray_bin}; ready for extended PQ/FinalMask interop")
-            else:
-                print("INFO: xray not in PATH (all 7 sing-box & Wave 8-9 live interop scenarios passed)")
     finally:
         stop_echo.set()
 

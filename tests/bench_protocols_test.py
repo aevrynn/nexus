@@ -88,6 +88,10 @@ download 8 1073741824 500000000 0 0 0 400000000 400000000
 connections 32 2048 1000000000 200000 300000 550000 900000000 100000000"""
         roles = ("client", "server")
         rows = parse(text, 1024, 2048, roles)
+        self.assertEqual(parse(text.splitlines()[3], 1024, 0, roles, "download8"), rows[3:4])
+        self.assertEqual(parse("\n".join(text.splitlines()[2:4]), 1024, 0, roles, "duplex8"), rows[2:4])
+        with self.assertRaises(ValueError):
+            parse(text, 1024, 2048, roles, "download8")
         self.assertEqual(parse(text.rsplit("\n", 1)[0], 1024, 0, roles), rows[:4])
         with self.assertRaises(ValueError):
             parse(text, 1024, 0, roles)

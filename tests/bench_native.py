@@ -18,9 +18,12 @@ ROUTES = ("loopback", "socks5-direct", "hysteria2", "tuic")
 CASES = [(kind, lanes) for lanes in (1, 8) for kind in ("upload", "download")] + [("connections", 32)]
 
 
-def parse(text, mib, connections, roles):
+SEQUENCES = {"full": 0, "duplex8": 2, "download8": 3}
+
+
+def parse(text, mib, connections, roles, sequence="full"):
     rows = []
-    cases = CASES if connections else CASES[:-1]
+    cases = CASES[SEQUENCES[sequence]:None if connections else -1]
     for line, expected in zip(text.splitlines(), cases, strict=True):
         kind, *fields = line.split()
         lanes, amount, elapsed, p50, p95, p99, *cpu = map(int, fields)
@@ -193,7 +196,8 @@ async def measure(args, name, port, **pids):
     initial_schedule = scheduling_snapshot(pids, affinity)
     initial_ticks = cpu_ticks(siblings)
     started = time.monotonic_ns()
-    proc = await asyncio.create_subprocess_exec(*command, stdout=asyncio.subprocess.PIPE)
+    proc = await asyncio.create_subprocess_exec(*command, stdout=asyncio.subprocess.PIPE,
+                                                env=dict(os.environ, NEXUS_BENCH_SEQUENCE=args.sequence))
     try:
         async with asyncio.timeout(args.timeout):
             output, _ = await proc.communicate()
@@ -210,9 +214,9 @@ async def measure(args, name, port, **pids):
     if proc.returncode:
         raise RuntimeError(f"{name} load generator exited {proc.returncode}")
     verify_affinity(pids, affinity)
-    rows = parse(output.decode(), args.mib, args.connections, pids)
+    rows = parse(output.decode(), args.mib, args.connections, pids, args.sequence)
     usage = await asyncio.gather(*(drained(pid, start) for pid, start in zip(pids.values(), before, strict=True)))
-    report = dict(protocol=name, samples=rows, resources=dict(zip(pids, usage, strict=True)))
+    report = dict(protocol=name, sequence=args.sequence, samples=rows, resources=dict(zip(pids, usage, strict=True)))
     if affinity:
         report["affinity"] = affinity
         report["observation_ns"] = interval
@@ -267,6 +271,7 @@ def main():
     parser.add_argument("--load", required=True, type=Path, help="compiled tests/bench/loopback.cpp")
     parser.add_argument("--load-cpus", help="taskset CPU list for the load generator only")
     parser.add_argument("--routes", choices=ROUTES, nargs="+", default=ROUTES)
+    parser.add_argument("--sequence", choices=SEQUENCES, default="full", help="load sequence before the 8-stream download")
     parser.add_argument("--mib", type=int, default=1024, help="total MiB per direction and stream count")
     parser.add_argument("--connections", type=int, default=4096, help="short connections, or 0 to skip them")
     parser.add_argument("--memory-connections", type=int, default=0, help="hold this many additional connections for RSS sampling")

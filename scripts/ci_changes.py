@@ -4,7 +4,7 @@ import os
 import re
 import subprocess
 
-JOBS = {"web", "android", "windows", "apple", "linux", "core", "quality", "network"}
+JOBS = {"windows_core", "web", "android", "windows", "apple", "linux", "core", "quality", "network"}
 
 NETWORK_TEST = re.compile(
     r"tests/(?:support/)?(?:quic_|hy2_|tuic_|tailscale_|datagram_driver|packet_stream_socket)"
@@ -22,7 +22,7 @@ def select(paths):
         }:
             jobs.add("quality")
         elif path.startswith("mcpp/windows-x64/"):
-            jobs.add("windows")
+            jobs.update(("windows", "windows_core"))
         elif path.startswith("mcpp/darwin-arm64/"):
             jobs.add("apple")
         elif path.startswith("mcpp/linux-musl-mimalloc/") or path in {
@@ -30,7 +30,7 @@ def select(paths):
             "tests/control_lifecycle_e2e.py", "tests/control_sse_probe_e2e.py", "tests/control_h2_probe.py",
             "tests/corpus_cli_replay.py", "tests/quic_active_migration.py", "tests/quic_loopback.py",
             "tests/bench_xudp.py", "tests/bench_protocols.py", "tests/bench_protocols_test.py", "tests/release_benchmarks.py",
-            "tests/bench_native.py", "tests/bench/loopback.cpp",
+            "tests/bench_native.py", "tests/bench/loopback.cpp", "tests/rules_compat.py",
         }:
             jobs.add("linux")
         elif NETWORK_TEST.fullmatch(path) or path.startswith(("tests/http2/", "tests/tun/", "tests/platform/")):
@@ -49,7 +49,7 @@ def select(paths):
         elif path.startswith(("web/", ".github/actions/build-web/")):
             jobs.add("web")
         elif path.startswith("src/app/control_api/embedded_assets/") or path == "src/app/control_api/embedded_dashboard_assets.inc":
-            jobs.update(("web", "linux", "windows", "apple", "core"))
+            jobs.update(("web", "linux", "windows", "windows_core", "apple", "core"))
         else:
             return JOBS
     return jobs

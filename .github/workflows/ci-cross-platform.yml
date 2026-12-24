@@ -33,6 +33,7 @@ jobs:
       web: ${{ steps.changes.outputs.web }}
       android: ${{ steps.changes.outputs.android }}
       windows: ${{ steps.changes.outputs.windows }}
+      windows_core: ${{ steps.changes.outputs.windows_core }}
       apple: ${{ steps.changes.outputs.apple }}
       linux: ${{ steps.changes.outputs.linux }}
       core: ${{ steps.changes.outputs.core }}
@@ -214,10 +215,12 @@ jobs:
           echo Using MSVC environment: %VCVARS%
           call "%VCVARS%" x64 || exit /b 1
           mcpp --version || exit /b 1
-          pushd mcpp\windows-x64 || exit /b 1
-          mcpp build --profile %SIDECAR_PROFILE% --strict nexus || exit /b 1
-          mcpp clean --stale || exit /b 1
-          popd || exit /b 1
+          if "${{ needs.audit.outputs.windows_core }}" == "true" (
+            pushd mcpp\windows-x64 || exit /b 1
+            mcpp build --profile %SIDECAR_PROFILE% --strict nexus || exit /b 1
+            mcpp clean --stale || exit /b 1
+            popd || exit /b 1
+          )
           set "NEXUS_DISABLE_NATIVE_TRAY=1"
           cd desktop || exit /b 1
           mcpp --locked build --profile release --strict --features tun-helper nexus-desktop-bridge nexus-tun-helper || exit /b 1
@@ -397,6 +400,8 @@ jobs:
           (cd dist-musl && sha256sum nexus nexus-client > SHA256SUMS)
           ls -lh dist-musl/nexus dist-musl/nexus-client
           cat dist-musl/SHA256SUMS
+      - name: Check BEVE wire compatibility against the previous encoder
+        run: NEXUS_IO_BACKEND=epoll python3 tests/rules_compat.py dist-musl/nexus
       - name: Upload Linux x86_64 static musl + mimalloc artifacts
         uses: actions/upload-artifact@v7
         with:
@@ -405,6 +410,41 @@ jobs:
             dist-musl/nexus
             dist-musl/nexus-client
             dist-musl/SHA256SUMS
+
+  linux-live:
+    needs: linux-musl-static
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    name: Independent peers & network handover
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    env:
+      NEXUS_IO_BACKEND: epoll
+      NEXUS_BIN: ${{ github.workspace }}/dist-musl/nexus
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: nexus-linux-x86_64-musl-mimalloc
+          path: dist-musl
+      - name: Check static build and pinned reference implementations
+        run: |
+          (cd dist-musl && sha256sum -c SHA256SUMS)
+          chmod +x "$NEXUS_BIN"
+          bash scripts/install-interop-peers.sh "$RUNNER_TEMP/peers"
+          echo "$RUNNER_TEMP/peers" >> "$GITHUB_PATH"
+      - name: Test sing-box and Xray-core on loopback
+        run: |
+          sing-box version
+          xray version
+          python3 tests/interop_singbox_xray.py
+          python3 tests/interop_xray.py
+      - name: Check multi-peer WireGuard with the Linux kernel
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq wireguard-tools
+          sudo env NEXUS_IO_BACKEND=epoll python3 tests/wireguard_multi_peer_e2e.py "$NEXUS_BIN"
+      - name: Exercise concurrent traffic, reload and control streams
+        run: python3 tests/soak_handover_stability_e2e.py "$NEXUS_BIN" --duration ${{ github.event_name == 'schedule' && '3600' || '60' }}
 
   linux-desktop-build:
     name: Linux Desktop GUI and test binaries
