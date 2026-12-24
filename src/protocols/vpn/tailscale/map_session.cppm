@@ -126,10 +126,9 @@ export namespace tailscale::map_session {
                     if(!relays)return fail(Error::parse,total);
                     if(*relays)state_.derp_=std::move(**relays);
                     if(view->derp_map.presence==cm::Presence::value) {
-                        ds::DerpMap next_map = state_.derp_map_.value_or(ds::DerpMap{});
-                        auto applied_map = ds::apply_derp_map_delta(next_map, view->derp_map);
+                        if (!state_.derp_map_) state_.derp_map_.emplace();
+                        auto applied_map = ds::apply_derp_map_delta(*state_.derp_map_, view->derp_map);
                         if(!applied_map)return fail(Error::parse,total);
-                        state_.derp_map_ = std::move(next_map);
                     }
                     if(!md::apply_dns_delta(state_.dns_,view->dns_config,view->domain))return fail(Error::parse,total);
                     state_.rebuild_cert_domains();

@@ -83,6 +83,7 @@ export namespace tailscale::derp_selector {
         std::optional<std::string> ipv6;
         std::uint16_t stun_port = static_cast<std::uint16_t>(default_stun_port);
 
+        std::uint64_t generation = 0;
         auto operator==(StunProbeTarget const&) const -> bool = default;
     };
 
@@ -123,6 +124,7 @@ export namespace tailscale::derp_selector {
             auto operator()(KeyView a, KeyView b) const noexcept -> bool { return a < b; }
         };
         std::map<std::pair<std::uint16_t, std::string>, NodeHealth, KeyLess> health_;
+        auto health_locked(std::uint16_t region_id, std::string_view name) -> NodeHealth&;
         std::uint16_t current_home_ = 0;
         Clock::time_point current_home_since_{};
         std::uint64_t generation_ = 0;
@@ -144,6 +146,7 @@ export namespace tailscale::derp_selector {
         [[nodiscard]] auto best_node_in_region(DerpRegionSpec const& region, Clock::time_point now) const
             -> std::optional<Candidate>;
         [[nodiscard]] auto best_home_locked(Clock::time_point now) const -> std::optional<Candidate>;
+        template<class Visit> auto visit_probes_locked(Visit visit) const -> void;
         auto reconcile_health_locked(DerpMap const& previous) -> void;
 
     public:
@@ -160,15 +163,17 @@ export namespace tailscale::derp_selector {
             -> std::expected<bool, control_messages::Failure>;
 
         // Replace current DERPMap snapshot directly (e.g. synced from map_session::State).
-        auto apply_map(DerpMap map, std::uint16_t self_home_derp = 0) -> bool;
+        auto apply_map(DerpMap const& map, std::uint16_t self_home_derp = 0) -> bool;
 
         auto clear() noexcept -> void;
 
         auto record_probe_rtt(std::uint16_t region_id, std::string_view node_name,
-                              std::chrono::microseconds rtt, Clock::time_point now = Clock::now()) -> void;
+                              std::chrono::microseconds rtt, Clock::time_point now = Clock::now(),
+                              std::optional<std::uint64_t> generation = {}) -> void;
         auto record_failure(std::uint16_t region_id, std::string_view node_name,
                             Clock::time_point now = Clock::now()) -> void;
 
+        [[nodiscard]] auto probe_target_count() const -> std::size_t;
         // Probe the home region first, then rotate other targets across deadline-limited rounds.
         [[nodiscard]] auto probe_targets(std::size_t round = 0) const -> std::vector<StunProbeTarget>;
 

@@ -4,6 +4,8 @@ import cli.tailscale_endpoint;
 import crypto;
 import net.udp_socket;
 import tailscale.control;
+import tailscale.discovery;
+import tailscale.stun;
 import tailscale.control_messages;
 import tailscale.magic_dns;
 import tailscale.map_session;
@@ -484,6 +486,7 @@ namespace {
 
 int main() {
     test_tailscale_reply_table();
+    test_discovery_reset();
     test_tailscale_advertise_exit_and_magic_dns();
     test_tailscale_multi_worker_hub();
     test_wireguard_multi_peer_and_on_demand();

@@ -146,6 +146,12 @@ export namespace tailscale::wireguard_tun {
         std::optional<wireguard_routes::RouteNetwork> userspace_network_, desired_network_, applied_network_;
         std::uint64_t userspace_revision_ = 0, relay_revision_ = 0, applied_tun_version_ = 0;
         containers::inplace_vector<ActivePeer, 64> peers_;
+        std::array<std::uint8_t, 64> peer_positions_{};
+        auto active_peer(wireguard::routing::PeerHandle handle) const noexcept -> ActivePeer const* {
+            if (handle.slot >= peer_positions_.size()) return nullptr;
+            auto pos = peer_positions_[handle.slot];
+            return pos < peers_.size() && peers_[pos].handle == handle ? &peers_[pos] : nullptr;
+        }
         map_session::State const* state_ = nullptr;
         std::optional<std::chrono::sys_seconds> expires_;
         mutable detail::ReplyTable replies_;

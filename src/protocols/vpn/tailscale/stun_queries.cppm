@@ -79,11 +79,11 @@ export namespace tailscale::stun {
             }
             return std::unexpected(QueryFailure{QueryError::unknown_transaction});
         }
-        auto stop() noexcept -> void {
-            closed_=true;
+        auto clear() noexcept -> void {
             for (auto& entry:pending_) entry.reset();
             count_=0;
         }
+        auto stop() noexcept -> void { closed_=true; clear(); }
     };
 }
 

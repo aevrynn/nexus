@@ -57,8 +57,8 @@ namespace tailscale::wireguard_tun {
     }
 
     auto Device::outer_peer_allowed(wireguard::routing::PeerHandle peer, net::UdpEndpoint const& source) const noexcept -> bool {
-        auto found = std::ranges::find(peers_, peer, &ActivePeer::handle);
-        return found != peers_.end() && (!found->config.managed_path || paths_.verified(found->config.settings.peer_public) == source);
+        auto* found = active_peer(peer);
+        return found && (!found->config.managed_path || paths_.verified(found->config.settings.peer_public) == source);
     }
 
     auto Device::outer_allowed(net::UdpEndpoint const& endpoint) const noexcept -> bool {
@@ -87,8 +87,8 @@ namespace tailscale::wireguard_tun {
     auto Device::send_relay(wireguard::routing::PeerHandle peer, Bytes bytes) -> std::expected<void, std::error_code> {
         if (!relay_ready_) return std::unexpected(std::make_error_code(std::errc::host_unreachable));
         if (relay_packets_.size() >= 64) return std::unexpected(std::make_error_code(std::errc::no_buffer_space));
-        auto found = std::ranges::find(peers_, peer, &ActivePeer::handle);
-        if (closed_ || !state_ || found == peers_.end()) return std::unexpected(std::make_error_code(std::errc::permission_denied));
+        auto* found = active_peer(peer);
+        if (closed_ || !state_ || !found) return std::unexpected(std::make_error_code(std::errc::permission_denied));
         relay_packets_.push_back({found->config.settings.peer_public, {bytes.begin(), bytes.end()}, relay_revision_});
         if (relay_wake_fn_) relay_wake_fn_(relay_wake_ctx_);
         return {};
@@ -292,6 +292,8 @@ namespace tailscale::wireguard_tun {
             for (auto const& route : peers_.back().config.settings.allowed_ips)
                 if (!port_->assign_route(*added, route)) return fail_locked();
         }
+        for (std::size_t i = 0; i < peers_.size(); ++i)
+            peer_positions_[peers_[i].handle.slot] = static_cast<std::uint8_t>(i);
         uses_exit_node_ = next->exit_node_peer_id.has_value();
         lan_bypass_routes_ = next->lan_bypass_routes;
         if (!attach_locked(*next, paths_only)) return fail_locked();
@@ -459,8 +461,6 @@ namespace tailscale::wireguard_tun {
         if (!port_->poll(now, Wall::now())) return fail_locked();
         containers::inplace_vector<net::UdpEndpoint, 2> local_eps;
         if (auto bound = port_->local_endpoint(); bound && discovery::valid_endpoint(*bound)) local_eps.push_back(*bound);
-        if (auto mapped = paths_.mapped_endpoint(); mapped && discovery::valid_endpoint(*mapped) &&
-            std::ranges::find(local_eps, *mapped) == local_eps.end()) local_eps.push_back(*mapped);
         paths_.poll(now,
             [this](auto target, auto wire) { return port_->send_auxiliary(target, wire); },
             [this](auto const& peer_key, auto wire) { return send_relay_node_locked(peer_key, wire); },

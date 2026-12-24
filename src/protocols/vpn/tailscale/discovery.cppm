@@ -217,11 +217,15 @@ export namespace tailscale::discovery {
         auto public_key() const noexcept -> std::optional<Key> { return local_; }
         auto mapped_endpoint() const noexcept -> std::optional<Address> { return mapped_; }
         auto changed() noexcept -> bool { return std::exchange(changed_, false); }
-        auto clear() noexcept -> void { peers_.clear(); changed_ = false; }
+        auto clear() noexcept -> void {
+            peers_.clear(); changed_ = false;
+            queries_.clear(); mapped_.reset(); next_stun_ = mapping_expiry_ = {};
+        }
 
         auto install(map_session::State const& state) -> void {
             if (!identity_) return;
             std::vector<Peer> next;
+            next.reserve(std::min(peers_.size(), state.peers().size()));
             auto now = Wall::now();
             for (auto const& remote : state.peers()) {
                 if (!remote.discovery || !wireguard_routes::usable(remote, now) ||
@@ -312,6 +316,14 @@ export namespace tailscale::discovery {
                      Send transmit, Allowed allowed = {}) -> bool {
             if (stun_server_ && source == *stun_server_ && stun::parse_message(packet)) {
                 if (auto result = queries_.accept(packet, source, now)) {
+                    if (mapped_ && *mapped_ != result->mapped) {
+                        // A NAT remap invalidates probes sent from the previous
+                        // address. Retest live paths before their normal expiry.
+                        for (auto& peer : peers_) {
+                            for (auto& ping : peer.pending_pings) ping.active = false;
+                            peer.next = peer.next_call_me_maybe = now;
+                        }
+                    }
                     mapped_ = result->mapped;
                     mapping_expiry_ = now + std::chrono::seconds(9);
                 }
@@ -407,7 +419,7 @@ export namespace tailscale::discovery {
                     }
                 }
                 if (peer.candidates.empty() || now < peer.next) continue;
-                auto target = peer.verified.value_or(peer.candidates[peer.cursor++ % peer.candidates.size()]);
+                auto target = peer.verified ? *peer.verified : peer.candidates[peer.cursor++ % peer.candidates.size()];
                 peer.next = now + interval;
                 (void)send_ping(transmit, peer, target, now);
             }

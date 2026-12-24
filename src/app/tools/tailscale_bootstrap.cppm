@@ -322,7 +322,8 @@ export namespace cli::tailscale_endpoint::bootstrap_detail {
         Clock::time_point deadline,
         functional::copyable_function<bool(io::endpoint const&)> on_endpoint = {}) -> capy::task<void> {
         for (auto const& t : targets) {
-            if (stopped || Clock::now() >= deadline) co_return;
+            auto const generation = t.generation;
+            if (stopped || Clock::now() >= deadline || selector.generation() != generation) co_return;
             std::optional<io::endpoint> ep;
             if (t.ipv4) {
                 if (auto ip = platform::parse_ip_address(*t.ipv4)) ep = ip_to_corosio_endpoint(*ip, t.stun_port);
@@ -336,7 +337,8 @@ export namespace cli::tailscale_endpoint::bootstrap_detail {
                     std::min(deadline, Clock::now() + std::chrono::milliseconds(300)), stopped);
                 if (resolved && !resolved->empty()) ep = resolved->front();
             }
-            if (!ep || stopped) continue;
+            if (stopped || selector.generation() != generation) co_return;
+            if (!ep) continue;
             if (on_endpoint && !on_endpoint(*ep)) continue;
             tailscale::stun::Transaction tx{};
             if (!crypto::random_bytes(tx)) continue;
@@ -351,11 +353,12 @@ export namespace cli::tailscale_endpoint::bootstrap_detail {
             io::endpoint from;
             auto [rec, n] = co_await io::timeout(sock.recv_from(capy::mutable_buffer(buf.data(), buf.size()), from), probe_dl);
             sock.close();
-            if (rec || !n || stopped) continue;
+            if (stopped || selector.generation() != generation) co_return;
+            if (rec || !n || from != *ep) continue;
             auto parsed = tailscale::stun::parse_response(std::span(buf).first(n), tx);
             if (parsed) {
                 auto rtt = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - started);
-                selector.record_probe_rtt(t.region_id, t.node_name, std::max(rtt, std::chrono::microseconds(1)));
+                selector.record_probe_rtt(t.region_id, t.node_name, std::max(rtt, std::chrono::microseconds(1)), Clock::now(), generation);
             }
         }
     }

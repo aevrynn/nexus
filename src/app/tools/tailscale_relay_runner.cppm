@@ -380,7 +380,7 @@ export namespace cli::tailscale_endpoint::runner_detail {
                 auto next = st.pick_dynamic_relay();
                 bool const changed = next && !same_dynamic_target(next, target);
                 st.selected_dynamic = std::move(next); ++consecutive_tls_failures;
-                auto const max_immediate = std::max<std::size_t>(1, st.selector.probe_targets().size());
+                auto const max_immediate = std::max<std::size_t>(1, st.selector.probe_target_count());
                 if (!changed || !st.selected_dynamic || consecutive_tls_failures >= max_immediate) {
                     if (st.derp_map_generation != seen_map_gen) { seen_map_gen = st.derp_map_generation; consecutive_tls_failures = 0; tls_backoff = std::chrono::milliseconds(250); continue; }
                     auto [error] = co_await io::timeout(st.sel_wake.wait(), Clock::now() + tls_backoff);

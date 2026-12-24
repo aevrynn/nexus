@@ -214,7 +214,9 @@ namespace tailscale::derp_selector {
             detail::DerpMapJson wire;
             if (!read_strict(wire, input.json)) return fail(cm::Error::schema);
 
-            DerpMap next = target;
+            // Stage only supplied fields. The live map stays intact until
+            // validation of both scores and regions has succeeded.
+            std::optional<decltype(target.region_scores)> scores;
             bool changed = false;
 
             if (auto hf = presence_of(wire.HomeParams); hf.presence == cm::Presence::value) {
@@ -232,14 +234,14 @@ namespace tailscale::derp_selector {
                         if (!rid || !read_strict(sc, presence_of(v).json)) return fail(cm::Error::schema);
                         if (sc > 0.0 && std::isfinite(sc)) parsed_scores[*rid] = sc;
                     }
-                    if (next.region_scores != parsed_scores) {
-                        next.region_scores = std::move(parsed_scores);
+                    if (target.region_scores != parsed_scores) {
+                        scores.emplace(std::move(parsed_scores));
                         changed = true;
                     }
                 }
             }
 
-            bool omit_defaults = next.omit_default_regions;
+            bool omit_defaults = target.omit_default_regions;
             if (!read_bool_opt(wire.omitDefaultRegions, omit_defaults)) return fail(cm::Error::schema);
 
             if (auto rf_all = presence_of(wire.Regions); rf_all.presence == cm::Presence::value) {
@@ -282,13 +284,13 @@ namespace tailscale::derp_selector {
                     }
                     parsed_regions.emplace(*id, std::move(region));
                 }
-                if (next.regions != parsed_regions || next.omit_default_regions != omit_defaults) {
-                    next.regions = std::move(parsed_regions);
-                    next.omit_default_regions = omit_defaults;
+                if (target.regions != parsed_regions || target.omit_default_regions != omit_defaults) {
+                    target.regions = std::move(parsed_regions);
+                    target.omit_default_regions = omit_defaults;
                     changed = true;
                 }
             }
-            if (changed) target = std::move(next);
+            if (scores) target.region_scores = std::move(*scores);
             return changed;
         } catch (...) {
             return fail(cm::Error::limit);

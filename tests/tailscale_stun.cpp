@@ -100,6 +100,11 @@ auto lifecycle() -> void {
     require(queries.expire(now+200ms)==1 && !queries.size(),"expiration");
     require(queries.reserve(transaction(40),first,now,now).error()==s::QueryError::invalid,"invalid deadline");
     auto four=queries.reserve(transaction(48),first,now,now+1s); require(bool(four),"final reservation");
+    queries.clear();
+    auto fresh=queries.reserve(transaction(55),first,now,now+1s);
+    require(fresh && !queries.cancel(*four) && queries.size()==1,"clear preserves ticket generation");
+    auto stale=s::encode_response(transaction(48),mapped);
+    require(!queries.accept(stale->view(),first,now+1ms) && queries.size()==1,"old STUN response ignored");
     queries.stop();
     require(queries.closed() && !queries.size() && !queries.cancel(*four) &&
         queries.reserve(transaction(64),first,now,now+1s).error()==s::QueryError::closed,"stopped owner");
