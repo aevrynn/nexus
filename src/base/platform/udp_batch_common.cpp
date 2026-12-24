@@ -20,8 +20,7 @@ namespace platform {
         if (payload.empty()) return std::size_t{0};
         if (segment_size == 0) return std::unexpected(std::make_error_code(std::errc::invalid_argument));
 
-        auto const seg_count = (payload.size() + segment_size - 1) / segment_size;
-        if (self.gso_enabled_ && seg_count > 1 && seg_count <= 64) {
+        if (self.gso_enabled_ && payload.size() > segment_size && payload.size() <= 64u * segment_size) {
             auto fn = custom_gso ? custom_gso : detail::default_send_gso;
             int err = fn(fd, peer, peer_len, payload, segment_size);
             if (err == 0) return payload.size();
@@ -36,8 +35,8 @@ namespace platform {
         }
 
         std::size_t offset = 0;
+        std::array<UdpSendSlot, kUdpBatchMax> batch{};
         while (offset < payload.size()) {
-            std::array<UdpSendSlot, kUdpBatchMax> batch{};
             std::size_t n = 0;
             std::size_t probe = offset;
             while (n < kUdpBatchMax && probe < payload.size()) {
@@ -47,9 +46,12 @@ namespace platform {
             }
             auto sent = send_udp_batch(fd, std::span(batch).first(n));
             if (!sent) return offset > 0 ? std::expected<std::size_t, std::error_code>(offset) : std::unexpected(sent.error());
-            if (*sent == 0) break;
-            for (std::size_t i = 0; i < *sent; ++i) offset += batch[i].size;
-            if (*sent < n) break;
+            // Only the very last segment may be short.
+            if (*sent < n) {
+                offset += *sent * segment_size;
+                break;
+            }
+            offset = probe;
         }
         return offset;
     }

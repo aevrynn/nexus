@@ -124,14 +124,35 @@ namespace platform {
         auto const count = std::min(slots.size(), kUdpBatchMax);
         if (count == 0) return std::size_t{0};
 
-        std::array<mmsghdr, kUdpBatchMax> msgs{};
-        std::array<iovec, kUdpBatchMax> iovs{};
+        if (count == 1) {
+            auto& slot = slots.front();
+            slot.peer = {};
+            slot.peer_len = sizeof(slot.peer);
+            slot.received = 0;
+            slot.truncated = false;
+            ssize_t n;
+            do {
+                n = ::recvfrom(fd, slot.data, slot.capacity, MSG_DONTWAIT | MSG_TRUNC,
+                               reinterpret_cast<sockaddr*>(&slot.peer), &slot.peer_len);
+            } while (n < 0 && errno == EINTR);
+            if (n < 0) {
+                if (errno == EAGAIN || errno == EWOULDBLOCK) return std::size_t{0};
+                return std::unexpected(last_error());
+            }
+            slot.received = static_cast<std::size_t>(n);
+            slot.truncated = slot.received > slot.capacity;
+            return std::size_t{1};
+        }
+
+        std::array<mmsghdr, kUdpBatchMax> msgs;
+        std::array<iovec, kUdpBatchMax> iovs;
         for (std::size_t i = 0; i < count; ++i) {
             slots[i].peer = {};
             slots[i].peer_len = sizeof(sockaddr_storage);
             slots[i].received = 0;
             slots[i].truncated = false;
             iovs[i] = {slots[i].data, slots[i].capacity};
+            msgs[i] = {};
             msgs[i].msg_hdr.msg_name = &slots[i].peer;
             msgs[i].msg_hdr.msg_namelen = sizeof(sockaddr_storage);
             msgs[i].msg_hdr.msg_iov = &iovs[i];
