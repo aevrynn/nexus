@@ -149,12 +149,12 @@ export namespace net {
             catch (...) { fail({DatagramError::callback}); }
             return false;
         }
-        auto drain_gro_batch(int fd) noexcept -> bool {
+        auto drain_gro_batch(int fd,std::uint64_t epoch) noexcept -> bool {
             auto slab=datagram_detail::recv_batch_slab(platform::kUdpGroBufferSize);
             if (!slab) { fail({DatagramError::allocation}); return false; }
             constexpr std::size_t kMaxGroPackets=512,kMaxGroSyscalls=32;
             std::size_t delivered=0,syscalls=0;
-            while (!stopped_ && delivered<kMaxGroPackets && syscalls<kMaxGroSyscalls) {
+            while (!stopped_ && epoch==rebind_epoch_ && delivered<kMaxGroPackets && syscalls<kMaxGroSyscalls) {
                 ++syscalls;
                 auto rx=platform::recv_udp_gro(fd,{slab.data,platform::kUdpGroBufferSize});
                 if (!rx) {
@@ -170,51 +170,54 @@ export namespace net {
                     if (packet.size()>ReceiveCapacity) return true;
                     if (!invoke([&] { return protocol_.receive(*peer,packet,now); })) return false;
                     ++delivered;
-                    return true;
+                    return epoch==rebind_epoch_;
                 };
-                if (!platform::split_udp_gro({rx->data,rx->received},rx->segment_size,deliver)) return false;
+                if (!platform::split_udp_gro({rx->data,rx->received},rx->segment_size,deliver)) break;
             }
             if (stopped_) return false;
             if (delivered>0) notify();
             return true;
         }
         auto reader() -> capy::task<capy::results<>> {
-            std::uint64_t seen_rebind=rebind_epoch_;
             if constexpr (requires(Socket& s) { { s.native_handle() } -> std::same_as<int>; s.wait(corosio::wait_type::read); }) {
-                if (datagram_detail::supports_udp_gro()) {
-                    if (int const fd=socket_.native_handle();
-                        fd>=0 && bool(datagram_detail::recv_batch_slab(platform::kUdpGroBufferSize)) && platform::enable_udp_gro(fd)) {
-                        gro_enabled_=true;
-                        // Once UDP_GRO is enabled on fd, NEVER call recv_from() or recv_udp_batch() on it.
-                        while (!stopped_) {
-                            if (seen_rebind!=rebind_epoch_) {
-                                seen_rebind=rebind_epoch_;
-                                int const next_fd=socket_.native_handle();
-                                if (next_fd<0 || !platform::enable_udp_gro(next_fd)) { gro_enabled_=false; break; }
-                            }
-                            int const cur_fd=socket_.native_handle();
-                            if (cur_fd<0) { fail({DatagramError::receive,std::make_error_code(std::errc::bad_file_descriptor)}); break; }
-                            if (!drain_gro_batch(cur_fd) || stopped_) break;
-                            if (seen_rebind!=rebind_epoch_) continue;
-                            if (socket_.native_handle()<0) { fail({DatagramError::receive,std::make_error_code(std::errc::bad_file_descriptor)}); break; }
-                            auto [werr]=co_await socket_.wait(corosio::wait_type::read);
-                            if (stopped_ || expired(DatagramClock::now())) break;
-                            if (seen_rebind!=rebind_epoch_) continue;
-                            if (werr) {
-                                if (werr==capy::cond::canceled || werr==std::errc::operation_canceled) {
-                                    fail({DatagramError::canceled,werr}); break;
-                                }
-                                if (datagram_detail::is_transient_unconnected_recv_error(werr) && unconnected_socket()) continue;
-                                fail({DatagramError::receive,werr}); break;
-                            }
-                        }
-                        if (gro_enabled_ || stopped_) co_return capy::results<>{};
+                if (datagram_detail::supports_udp_gro()) return gro_reader();
+            }
+            return packet_reader(false);
+        }
+        // Keep the private recv_from array out of the GRO coroutine frame.
+        // Probe the new socket on every rebind, even after a non-GRO path.
+        auto gro_reader() -> capy::task<capy::results<>> {
+            while (!stopped_) {
+                auto const epoch=rebind_epoch_;
+                int const fd=socket_.native_handle();
+                gro_enabled_=fd>=0 && bool(datagram_detail::recv_batch_slab(platform::kUdpGroBufferSize)) &&
+                    platform::enable_udp_gro(fd);
+                if (!gro_enabled_) {
+                    auto [error]=co_await packet_reader(true);
+                    if (error) co_return capy::results<>{error};
+                    continue;
+                }
+                // A GRO socket must only be read through recv_udp_gro.
+                while (!stopped_ && epoch==rebind_epoch_) {
+                    if (!drain_gro_batch(fd,epoch) || stopped_ || epoch!=rebind_epoch_) break;
+                    if (socket_.native_handle()!=fd) { fail({DatagramError::receive,std::make_error_code(std::errc::bad_file_descriptor)}); break; }
+                    auto [error]=co_await socket_.wait(corosio::wait_type::read);
+                    if (stopped_ || expired(DatagramClock::now()) || epoch!=rebind_epoch_) break;
+                    if (!error) continue;
+                    if (error==capy::cond::canceled || error==std::errc::operation_canceled) {
+                        fail({DatagramError::canceled,error}); break;
                     }
+                    if (datagram_detail::is_transient_unconnected_recv_error(error) && unconnected_socket()) continue;
+                    fail({DatagramError::receive,error}); break;
                 }
             }
+            co_return capy::results<>{};
+        }
+        auto packet_reader(bool reprobe) -> capy::task<capy::results<>> {
             std::array<std::uint8_t,ReceiveCapacity> bytes;
-            while (!stopped_) {
-                seen_rebind=rebind_epoch_;
+            auto const initial=rebind_epoch_;
+            while (!stopped_ && (!reprobe || initial==rebind_epoch_)) {
+                auto const seen_rebind=rebind_epoch_;
                 corosio::endpoint source;
                 auto [error,size]=co_await socket_.recv_from(capy::mutable_buffer(bytes.data(),bytes.size()),source);
                 auto now=DatagramClock::now();
@@ -226,20 +229,20 @@ export namespace net {
                 }
                 if (size>bytes.size()) continue;
                 if (!invoke([&] { return protocol_.receive(source,std::span(bytes).first(size),now); })) break;
-                if (datagram_detail::supports_sync_udp_batch()) {
+                if (seen_rebind==rebind_epoch_ && datagram_detail::supports_sync_udp_batch()) {
                     if constexpr (requires(Socket& s) { { s.native_handle() } -> std::same_as<int>; }) {
                         if (int const fd=socket_.native_handle(); !stopped_ && fd>=0) {
                             if (auto slab=datagram_detail::recv_batch_slab(kRecvBatch*ReceiveCapacity)) {
                                 std::array<platform::UdpRecvSlot,kRecvBatch> slots{};
                                 for (std::size_t i=0;i<kRecvBatch;++i) { slots[i].data=slab.data+i*ReceiveCapacity; slots[i].capacity=ReceiveCapacity; }
-                                for (int round=0;round<2 && !stopped_;++round) {
+                                for (int round=0;round<2 && !stopped_ && seen_rebind==rebind_epoch_;++round) {
                                     auto got=platform::recv_udp_batch(fd,slots);
                                     if (!got) {
                                         if (discard_receive_error(got.error())) break;
                                         fail({DatagramError::receive,got.error()}); break;
                                     }
                                     if (*got==0) break;
-                                    for (std::size_t i=0;i<*got && !stopped_;++i) {
+                                    for (std::size_t i=0;i<*got && !stopped_ && seen_rebind==rebind_epoch_;++i) {
                                         if (slots[i].truncated || slots[i].received>ReceiveCapacity) continue;
                                         auto peer=datagram_detail::decode_udp_peer(&slots[i].peer,slots[i].peer_len>0 ? static_cast<std::size_t>(slots[i].peer_len) : 0u);
                                         if (!peer) continue;
@@ -314,7 +317,7 @@ export namespace net {
                                     }
                                     slab.release(); flush_signals(); sync_burst=0;
                                     auto const* src=rem>bytes.size() ? spill.get() : bytes.data();
-                                    for (std::size_t off=0;off<rem && !stopped_;) {
+                                    for (std::size_t off=0;off<rem && !stopped_ && seen_rebind==rebind_epoch_;) {
                                         auto const seg=std::min<std::size_t>(batch->segment_size,rem-off);
                                         std::size_t n=0;
                                         std::tie(error,n)=co_await socket_.send_to(capy::const_buffer(src+off,seg),batch->peer);
@@ -331,7 +334,7 @@ export namespace net {
                                 }
                                 if (stopped_ || expired(now)) break;
                                 if constexpr (requires { protocol_.mtu_rejected(batch->token, now); }) {
-                                    if (is_message_size_error(error) && !batch->mtu_probe && batch->mtu_recoverable && sent_bytes==0) {
+                                    if (seen_rebind==rebind_epoch_ && is_message_size_error(error) && !batch->mtu_probe && batch->mtu_recoverable && sent_bytes==0) {
                                         if (!invoke([&] { return protocol_.mtu_rejected(batch->token,now); })) break;
                                         dirty=true; flush_signals(); continue;
                                     }
@@ -377,7 +380,7 @@ export namespace net {
                 }
                 if (stopped_ || expired(now)) break;
                 if constexpr (requires { protocol_.mtu_rejected(packet->token,now); }) {
-                    if (is_message_size_error(error) && !packet->mtu_probe && packet->mtu_recoverable) {
+                    if (seen_rebind==rebind_epoch_ && is_message_size_error(error) && !packet->mtu_probe && packet->mtu_recoverable) {
                         if (!invoke([&] { return protocol_.mtu_rejected(packet->token,now); })) break;
                         dirty=true; if (!sent_sync) flush_signals(); continue;
                     }
