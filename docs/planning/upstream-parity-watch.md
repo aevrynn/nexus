@@ -2,14 +2,14 @@
 
 按当前跟踪分支的最新源码核对 Nexus。这里记录上游版本、适用范围和待验证事项。现有能力以[内核支持矩阵](proxy-kernel-support-matrix.md)为准，性能数据见[基准记录](../operations/benchmarks.md)。
 
-## 2026-12-23 复核
+## 2026-12-24 复核
 
 | 上游 | 分支 | 当前提交 | 对照重点 |
 | --- | --- | --- | --- |
-| SagerNet/sing-box | `testing` | [`bb9f43bb`](https://github.com/SagerNet/sing-box/commit/ec013e24c229f04e61fe99d8e93d50af51798e98) | FakeIP、DNS TCP Keepalive、TLS 证书文件与 WireGuard |
+| SagerNet/sing-box | `testing` | [`e4bce070`](https://github.com/SagerNet/sing-box/commit/e4bce070463a079d02a44967ab5bdf53a01b222b) | Tailscale 控制连接、DERP 选区与重新注册 |
 | SagerNet/sing-tun | `dev` | [`302c4921`](https://github.com/SagerNet/sing-tun/commit/302c4921e72caa06bf8088723a469b83a20b0723) | 自动重定向、IPv6 DNS、Darwin 大包与流尾数据 |
 | XTLS/Xray-core | `main` | [`cb0b20ee`](https://github.com/XTLS/Xray-core/commit/cb0b20ee851d7fd68a903756b0c6ae3cd6486349) | UDP 截断、HTTP/2、Vision 记录边界、mKCP 与 TURN |
-| MetaCubeX/mihomo | `Alpha` | [`90a5d27b`](https://github.com/MetaCubeX/mihomo/commit/6a1b869edf27880daa367b3070c79b38dd636fff) | Linux 双栈套接字的进程与 UID 匹配 |
+| MetaCubeX/mihomo | `Alpha` | [`6256b432`](https://github.com/MetaCubeX/mihomo/commit/6256b432152f755f39b1dbecc2f7d79c14f7fa2d) | UoT 短缓冲区、H2Mux 填充与 Naive 发布路径 |
 | tailscale/tailscale | `main` | [`71dd0c84`](https://github.com/tailscale/tailscale/commit/71dd0c84df5ff1b85cbe07bf5bdcef1a51b48238) | DERP 握手失败时的连接回收、测试用 zstd 池 |
 | HyNetworks/hysteria | `master` | [`9e099131`](https://github.com/HyNetworks/hysteria/commit/9e099131c474a699d2c310bab676d0d717c497f0) | Hy2 会话、分片、端口跳跃和路径 MTU |
 
@@ -17,7 +17,14 @@
 
 ### 本轮适配
 
-- sing-box 的 testing 分支改写过提交历史。本轮按文件树比较，WireGuard 目录未变。[FakeIP](../../src/net/dns/message_fakeip.cppm) 已对 IN 类 HTTPS 和 SVCB 查询抑制真实地址提示，[DNS 消息处理](../../src/net/dns/message_ecs.cpp) 已解析和移除逐跳 TCP Keepalive。上游还调整了证书文件监视和 Tailscale SSH 用户切换，这两项没有移植到本轮数据路径。
+- [sing-box 的更新](https://github.com/SagerNet/sing-box/compare/ec013e24...e4bce070)涉及 Tailscale 客户端和发布流程。WireGuard 目录与依赖未变。Nexus 没有复用 Go 的 TLS 配置对象。证书签发后控制连接续用、重新注册和出口局域网访问范围仍需实网验证。
+- [sing-tailscale 的 STUN 调整](https://github.com/SagerNet/sing-tailscale/compare/90dd15ba6454...8ef88e000d82)减少了丢包引起的区域切换。Nexus 的[中继探测](../../src/app/tools/tailscale_relay_runner.cppm)沿用每轮两秒的异步截止时间，先探测当前区域，再轮换其余目标的起点。一次探测只生成一份目标列表。其他区域的地图更新保留当前区域的最短驻留时间。[回归测试](../../tests/tailscale_bootstrap_unit.cpp)覆盖探测顺序、驻留与故障切换。
+- [mihomo 的短缓冲区处理](https://github.com/MetaCubeX/mihomo/commit/6256b432152f755f39b1dbecc2f7d79c14f7fa2d)会读完当前帧。Nexus 的[报文流套接字](../../src/net/socket/packet_stream_socket.cppm)丢弃超出接收缓冲区的整包，返回 `message_size` 和零字节，后续帧仍可读。[测试](../../tests/packet_stream_socket.cpp)覆盖短缓冲区后的普通包与空包。Naive 发布路径和 Go 的 H2Mux 依赖更新无需迁移。
+- sing-tun、Xray-core、tailscale 和 Hysteria 跟踪分支与上次复核相同。
+
+### 已有适配
+
+- [FakeIP](../../src/net/dns/message_fakeip.cppm) 已对 IN 类 HTTPS 和 SVCB 查询抑制真实地址提示，[DNS 消息处理](../../src/net/dns/message_ecs.cpp) 已解析和移除逐跳 TCP Keepalive。上游还调整了证书文件监视和 Tailscale SSH 用户切换，这两项没有移植到本轮数据路径。
 - mihomo 修复了双栈套接字上的 IPv4 进程匹配。Nexus 的 [Linux 进程查询](../../src/base/platform/process_owner_linux.cpp) 已在 IPv4 未命中时重试 IPv6，并对 UDP 通配绑定进行补查。
 
 - [Xray-core 的 Windows UDP 修复](https://github.com/XTLS/Xray-core/commit/a9f182b3ddfb9c3c6fb933838bd0ba38705b72b5) 对应 Nexus 的 [数据报驱动](../../src/net/socket/datagram_driver.cppm)。接收时丢弃已截断的数据报，后续正常包仍交给协议。批量接收和 GRO 同样跳过超长项。发送时仍由路径 MTU 逻辑处理长度错误。[驱动测试](../../tests/datagram_driver.cpp) 覆盖系统错误码、长度越界和永久拒绝。
@@ -35,8 +42,8 @@
 | sing-box 当前行为 | Nexus 当前行为 | 处理建议 |
 | --- | --- | --- |
 | [UDP 出口与批量读](https://github.com/SagerNet/sing-box/commit/cc9605359138bf9ee3e35419292d3f47f40f065e) 把 UDP 监听器传给 WireGuard 和 Tailscale。自动绑定且未指定网络命名空间时，拨号器可监听出口成员变化。系统 TUN 按设备能力选择批量读取。 | [多对端路径](../../src/relay/endpoints/wireguard_udp.cppm) 按地址族收发，首包异步到达后批量读取已就绪数据报，每批唤醒一次。[Tailscale TUN](../../src/protocols/vpn/tailscale/wireguard_tun.cpp#L225) 通过单包接口读取。 | 保留显式绑定、单对端和经其他出站转发的路径。出口成员监听和 TUN 批读需按平台验证。 |
-| [按引用选择对端](https://github.com/SagerNet/sing-box/blob/ec013e24c229f04e61fe99d8e93d50af51798e98/protocol/wireguard/peer.go#L22) 支持按标签选 WireGuard 对端，Tailscale 也可按引用选出口。 | Nexus 根据目的前缀选择 WireGuard 对端，回包校验来源。Tailscale 可在端点配置中指定出口。 | 如果增加按引用选择，选择结果只作用于本次路由。验证同目的地址的独立选路、反向来源校验和重载后的存量流。 |
-| [对端配置](https://github.com/SagerNet/sing-box/blob/ec013e24c229f04e61fe99d8e93d50af51798e98/protocol/wireguard/endpoint.go#L133) 仍支持已弃用的 `allowed_ips`。任一对端使用该字段时，全部对端必须提供非空前缀且不能设置标签。新模式默认使用首个对端。 | [配置解析](../../src/app/config/endpoints.cpp#L221) 接受 `allowed-ips` 和 `allowed-ip`，[出站构造](../../src/relay/endpoints/wireguard_outbound.cpp) 对省略前缀的对端补充双栈默认前缀。 | 保留现有 KDL 和最长前缀匹配。新增显式选择时单独定义冲突检查，避免把已有配置静默切换到首个对端。 |
+| [按引用选择对端](https://github.com/SagerNet/sing-box/blob/e4bce070463a079d02a44967ab5bdf53a01b222b/protocol/wireguard/peer.go#L22) 支持按标签选 WireGuard 对端，Tailscale 也可按引用选出口。 | Nexus 根据目的前缀选择 WireGuard 对端，回包校验来源。Tailscale 可在端点配置中指定出口。 | 如果增加按引用选择，选择结果只作用于本次路由。验证同目的地址的独立选路、反向来源校验和重载后的存量流。 |
+| [对端配置](https://github.com/SagerNet/sing-box/blob/e4bce070463a079d02a44967ab5bdf53a01b222b/protocol/wireguard/endpoint.go#L133) 仍支持已弃用的 `allowed_ips`。任一对端使用该字段时，全部对端必须提供非空前缀且不能设置标签。新模式默认使用首个对端。 | [配置解析](../../src/app/config/endpoints.cpp#L221) 接受 `allowed-ips` 和 `allowed-ip`，[出站构造](../../src/relay/endpoints/wireguard_outbound.cpp) 对省略前缀的对端补充双栈默认前缀。 | 保留现有 KDL 和最长前缀匹配。新增显式选择时单独定义冲突检查，避免把已有配置静默切换到首个对端。 |
 
 **发送完成和唤醒**。[多对端队列](../../src/protocols/vpn/wireguard/multi_peer_tx.cpp) 每轮默认输出最多 64 个数据报，每个对端最多一个待确认报文。套接字接受后才累计 `tx_datagrams`。批量发送部分成功时只推进已发送的部分，无法继续时对首个未发送的报文使用异步单包接口。最终失败计入 `tx_failed`，不会重放内层报文。地址变更、对端重建或关闭会使旧回执失效。空闲时按握手、保活、退避、休眠及 L3 定时器中最早的期限唤醒，无期限时只等事件。见[实际 UDP 套接字用例](../../tests/wireguard_udp.cpp)和[按需唤醒用例](../../tests/tailscale_wg_unit.cpp)。
 
