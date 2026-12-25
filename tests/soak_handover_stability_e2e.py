@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Wave 25 Track D: Sustained soak/handover/SSE/probe stability + FD/RSS zero-leak suite (~18s)."""
+"""Exercise mixed traffic, reloads, handovers and control streams while tracking FDs and RSS."""
 import argparse
-import hashlib
-import http.client
+import asyncio
 import json
 import os
 import secrets
@@ -12,46 +11,14 @@ import struct
 import subprocess
 import tempfile
 import threading
-import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-
-def reserve_port(udp: bool = False) -> int:
-    kind = socket.SOCK_DGRAM if udp else socket.SOCK_STREAM
-    with socket.socket(socket.AF_INET, kind) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-def find_default_binary() -> Path:
-    if env_bin := os.environ.get("NEXUS_BIN"):
-        return Path(env_bin).resolve(strict=True)
-    root = Path(__file__).resolve().parent.parent
-    cands = sorted((root / "target").glob("**/bin/nexus"), key=lambda p: p.stat().st_mtime, reverse=True)
-    if not cands:
-        raise FileNotFoundError("nexus binary not found under target/; pass binary path explicitly")
-    return cands[0]
-
-
-def recv_exact(sock: socket.socket, n: int) -> bytes:
-    buf = bytearray()
-    while len(buf) < n:
-        chunk = sock.recv(n - len(buf))
-        if not chunk:
-            raise EOFError(f"expected {n} bytes, got {len(buf)}")
-        buf.extend(chunk)
-    return bytes(buf)
-
-
-def socks5_tcp(proxy_port: int, dst_ip: str, dst_port: int) -> socket.socket:
-    s = socket.create_connection(("127.0.0.1", proxy_port), timeout=5.0)
-    s.settimeout(6.0)
-    s.sendall(b"\x05\x01\x00")
-    assert recv_exact(s, 2) == b"\x05\x00"
-    s.sendall(b"\x05\x01\x00\x01" + socket.inet_aton(dst_ip) + struct.pack("!H", dst_port))
-    rep = recv_exact(s, 10)
-    assert rep[0] == 5 and rep[1] == 0, f"SOCKS5 TCP failed: {rep!r}"
-    return s
+from control_sse_probe_e2e import (
+    find_default_binary, handle_probe_http, handle_tcp_echo, http_req, recv_exact, socks5_connect,
+    start_tcp_server, wait_operation,
+)
+from e2e_harness import enter_test_network, isolated_network, listener_ports, wire_name
 
 
 def socks5_udp_open(proxy_port: int) -> tuple[socket.socket, socket.socket, tuple[str, int]]:
@@ -69,19 +36,6 @@ def socks5_udp_open(proxy_port: int) -> tuple[socket.socket, socket.socket, tupl
     return ctrl, u, ("127.0.0.1" if ip in ("0.0.0.0", "::") else ip, port)
 
 
-def http_req(port: int, method: str, path: str, token: str, body: str | None = None) -> tuple[int, str]:
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=8.0)
-    hdrs = {"Authorization": f"Bearer {token}"}
-    if body is not None:
-        hdrs["Content-Type"] = "application/json"
-    try:
-        conn.request(method, path, body=body.encode("utf-8") if body is not None else None, headers=hdrs)
-        r = conn.getresponse()
-        return r.status, r.read().decode("utf-8", errors="replace")
-    finally:
-        conn.close()
-
-
 def proc_stats(pid: int) -> tuple[int, float]:
     fds = len(os.listdir(f"/proc/{pid}/fd"))
     rss_kb = 0
@@ -92,56 +46,7 @@ def proc_stats(pid: int) -> tuple[int, float]:
 
 
 def build_dns_query(txid: int, name: str) -> bytes:
-    q = bytearray()
-    for lbl in name.strip(".").split("."):
-        b = lbl.encode("ascii")
-        q.append(len(b)); q.extend(b)
-    q.append(0)
-    return struct.pack("!HHHHHH", txid, 0x0100, 1, 0, 0, 0) + bytes(q) + struct.pack("!HH", 1, 1)
-
-
-def start_tcp_server(handler):
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("127.0.0.1", 0))
-    srv.listen(256)
-    stop = threading.Event()
-
-    def serve():
-        srv.settimeout(0.2)
-        while not stop.is_set():
-            try:
-                c, _ = srv.accept()
-                threading.Thread(target=handler, args=(c,), daemon=True).start()
-            except TimeoutError:
-                continue
-            except OSError:
-                break
-
-    threading.Thread(target=serve, daemon=True).start()
-    return srv, srv.getsockname()[1], stop
-
-
-def handle_tcp_echo(c: socket.socket):
-    try:
-        c.settimeout(8.0)
-        while d := c.recv(32768):
-            c.sendall(d)
-    except OSError:
-        pass
-    finally:
-        c.close()
-
-
-def handle_probe_http(c: socket.socket):
-    try:
-        c.settimeout(2.0)
-        c.recv(1024)
-        c.sendall(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-    except OSError:
-        pass
-    finally:
-        c.close()
+    return struct.pack("!HHHHHH", txid, 0x0100, 1, 0, 0, 0) + wire_name(name) + struct.pack("!HH", 1, 1)
 
 
 def start_udp_service(reply_fn):
@@ -178,17 +83,15 @@ def dns_reply_a_loopback(req: bytes) -> bytes | None:
     return req[:2] + struct.pack("!HHHHH", 0x8180, 1, 1, 0, 0) + req[12:qend] + ans
 
 
-def run_soak(binary: Path, duration_s: float) -> None:
+async def run_soak(binary: Path, duration_s: float) -> None:
     tsrv, tport, tstop = start_tcp_server(handle_tcp_echo)
     psrv, pport, pstop = start_tcp_server(handle_probe_http)
     usrv, uport, ustop = start_udp_service(lambda d: d)
     dsrv, dport, dstop = start_udp_service(dns_reply_a_loopback)
     try:
-        with tempfile.TemporaryDirectory(prefix="nexus-w25-soak-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="nexus-soak-") as tmpdir:
             root = Path(tmpdir)
-            front, ctrl, dns_port = reserve_port(), reserve_port(), reserve_port(udp=True)
-            while ctrl == front:
-                ctrl = reserve_port()
+            front, ctrl, dns_port = listener_ports(2, dns=True)
             token = secrets.token_hex(24)
             token_file = root / "token"
             token_file.write_text(token + "\n", encoding="utf-8")
@@ -241,13 +144,13 @@ routing {{
                         if http_req(ctrl, "GET", "/v1/health", token)[0] == 200:
                             break
                     except OSError:
-                        time.sleep(0.03)
+                        await asyncio.sleep(0.03)
                 else:
                     raise RuntimeError("nexus did not become healthy")
 
                 # Warmup TCP, UDP, DNS, and ad-hoc probe before recording baseline FDs/RSS
                 for _ in range(4):
-                    with socks5_tcp(front, "127.0.0.1", tport) as s:
+                    with socks5_connect(front, "127.0.0.1", tport) as s:
                         s.sendall(b"warmup"); assert recv_exact(s, 6) == b"warmup"
                 c_u, u_s, relay_ep = socks5_udp_open(front)
                 try:
@@ -260,21 +163,22 @@ routing {{
                     ds.sendto(build_dns_query(0x1234, "warm.soak.test"), ("127.0.0.1", dns_port))
                     assert ds.recv(4096)[-4:] == socket.inet_aton("127.0.0.1")
                 probe_url = f"http://127.0.0.1:{pport}/generate_204"
-                st, raw = http_req(ctrl, "POST", "/v1/outbounds/direct/probe", token,
+                st, _, raw = http_req(ctrl, "POST", "/v1/outbounds/direct/probe", token,
                     json.dumps({"url": probe_url, "timeout_ms": 3000}))
                 assert st == 200 and json.loads(raw)["state"] == "up", (st, raw)
 
-                time.sleep(0.25)
+                await asyncio.sleep(0.25)
                 base_fds, base_rss = proc_stats(proc.pid)
 
                 stop_flag = threading.Event()
                 errors: list[str] = []
                 lock = threading.Lock()
-                counts = {"tcp": 0, "udp": 0, "dns": 0, "sse_status": 0, "sse_conn": 0, "reloads": 0, "probes": 0}
+                counts = {"tcp": 0, "udp": 0, "dns": 0, "sse_status": 0, "sse_conn": 0, "reloads": 0, "sighup": 0, "probes": 0}
 
                 def fail(msg: str):
                     with lock:
                         errors.append(msg)
+                    stop_flag.set()
 
                 def bump(key: str):
                     with lock:
@@ -284,10 +188,10 @@ routing {{
                     while not stop_flag.is_set():
                         try:
                             blob = os.urandom(16384)
-                            with socks5_tcp(front, "127.0.0.1", tport) as s:
+                            with socks5_connect(front, "127.0.0.1", tport) as s:
                                 s.sendall(blob); got = recv_exact(s, len(blob))
-                            if hashlib.sha256(got).digest() != hashlib.sha256(blob).digest():
-                                fail(f"tcp-{wid}: digest mismatch"); return
+                            if got != blob:
+                                fail(f"tcp-{wid}: payload mismatch"); return
                             bump("tcp")
                         except OSError as exc:
                             if not stop_flag.is_set():
@@ -295,7 +199,8 @@ routing {{
 
                 def udp_worker(wid: int):
                     while not stop_flag.is_set():
-                        c_s = u_sock = None
+                        c_s = u_sock = relay = None
+                        i = 0
                         try:
                             c_s, u_sock, relay = socks5_udp_open(front)
                             for i in range(4):
@@ -307,26 +212,30 @@ routing {{
                                 bump("udp")
                         except OSError as exc:
                             if not stop_flag.is_set():
-                                fail(f"udp-{wid}: {exc}"); return
+                                client = u_sock.getsockname() if u_sock else None
+                                fail(f"udp-{wid}: {exc}, packet={i}, client={client}, relay={relay}, echo={uport}")
+                                return
                         finally:
                             if u_sock: u_sock.close()
                             if c_s: c_s.close()
 
-                def dns_worker():
+                async def dns_worker():
                     seq = 1
                     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as ds:
-                        ds.settimeout(3.0)
+                        ds.setblocking(False)
+                        ds.connect(("127.0.0.1", dns_port))
                         while not stop_flag.is_set():
-                            try:
-                                txid = (seq % 65000) + 1
-                                ds.sendto(build_dns_query(txid, f"h{seq % 32}.soak.test"), ("127.0.0.1", dns_port))
-                                ans = ds.recv(4096)
-                                if ans[:2] != struct.pack("!H", txid) or ans[-4:] != socket.inet_aton("127.0.0.1"):
-                                    fail(f"dns: bad answer for txid {txid}"); return
-                                seq += 1; bump("dns"); time.sleep(0.02)
-                            except OSError as exc:
-                                if not stop_flag.is_set():
-                                    fail(f"dns: {exc}"); return
+                            txid = (seq % 65000) + 1
+                            query = build_dns_query(txid, f"h{seq % 32}.soak.test")
+                            async with asyncio.timeout(3):
+                                await loop.sock_sendall(ds, query)
+                                ans = await loop.sock_recv(ds, 4096)
+                            if ans[:2] != struct.pack("!H", txid) or ans[-4:] != socket.inet_aton("127.0.0.1"):
+                                fail(f"dns: bad answer for txid {txid}")
+                                return
+                            seq += 1
+                            bump("dns")
+                            await asyncio.sleep(0.02)
 
                 def sse_worker(path: str, expected_ev: str, key: str):
                     while not stop_flag.is_set():
@@ -369,70 +278,75 @@ routing {{
                         finally:
                             if sock: sock.close()
 
-                def control_worker():
+                async def control_worker():
                     step = 0
                     while not stop_flag.is_set():
                         try:
                             step += 1
                             rules.write_text(f'schema-version 2\nkind "predicate"\nrule type="domain" value="blocked{step}.soak.test"\n', encoding="utf-8")
                             if step % 2 == 1:
-                                st, raw = http_req(ctrl, "POST", "/v1/reload", token, "{}")
-                                if st not in (200, 202, 409):
+                                st, _, raw = await asyncio.to_thread(http_req, ctrl, "POST", "/v1/reload", token, "{}")
+                                if st == 202:
+                                    result = await wait_operation(ctrl, json.loads(raw)["operation_id"], "reload", token)
+                                    assert result["state"] == "succeeded", result
+                                    bump("reloads")
+                                elif st != 409 or "reload-busy" not in raw:
                                     fail(f"reload HTTP {st}: {raw}"); return
                             else:
                                 proc.send_signal(signal.SIGHUP)
-                            bump("reloads")
-                            st, raw = http_req(ctrl, "POST", "/v1/network-change", token, "{}")
+                                bump("sighup")
+                            st, _, raw = await asyncio.to_thread(http_req, ctrl, "POST", "/v1/network-change", token, "{}")
                             if st != 200:
                                 fail(f"network-change {st}: {raw}"); return
-                            st, raw = http_req(ctrl, "POST", "/v1/outbounds/direct/probe", token,
+                            st, _, raw = await asyncio.to_thread(http_req, ctrl, "POST", "/v1/outbounds/direct/probe", token,
                                 json.dumps({"url": probe_url, "timeout_ms": 3000}))
                             if st != 200 or json.loads(raw).get("state") != "up":
                                 fail(f"probe {st}: {raw}"); return
-                            bump("probes"); time.sleep(0.35)
+                            bump("probes")
+                            await asyncio.sleep(0.35)
                         except OSError as exc:
                             if not stop_flag.is_set():
                                 fail(f"control: {exc}"); return
 
-                threads = [
-                    *(threading.Thread(target=tcp_worker, args=(i,), daemon=True) for i in range(4)),
-                    *(threading.Thread(target=udp_worker, args=(i,), daemon=True) for i in range(2)),
-                    threading.Thread(target=dns_worker, daemon=True),
-                    threading.Thread(target=sse_worker, args=("/v1/status?stream=1&interval_ms=200", "status", "sse_status"), daemon=True),
-                    threading.Thread(target=sse_worker, args=("/v1/connections?stream=1&interval_ms=200", "connections", "sse_conn"), daemon=True),
-                    threading.Thread(target=control_worker, daemon=True),
+                jobs = [
+                    *((tcp_worker, i) for i in range(4)),
+                    *((udp_worker, i) for i in range(2)),
+                    (sse_worker, "/v1/status?stream=1&interval_ms=200", "status", "sse_status"),
+                    (sse_worker, "/v1/connections?stream=1&interval_ms=200", "connections", "sse_conn"),
                 ]
-                for t in threads:
-                    t.start()
-
+                loop = asyncio.get_running_loop()
+                # Reserve one slot for control requests even on a two-core runner.
+                loop.set_default_executor(ThreadPoolExecutor(max_workers=len(jobs) + 1))
                 peak_fds, peak_rss = base_fds, base_rss
-                deadline = time.monotonic() + duration_s
-                while time.monotonic() < deadline:
-                    assert proc.poll() is None, f"nexus crashed mid-soak ({proc.returncode}): {log.read_text(errors='replace')}"
-                    with lock:
-                        if errors: break
-                    cur_fds, cur_rss = proc_stats(proc.pid)
-                    peak_fds, peak_rss = max(peak_fds, cur_fds), max(peak_rss, cur_rss)
-                    time.sleep(0.5)
-
-                stop_flag.set()
-                for t in threads:
-                    t.join(timeout=6.0)
+                async with asyncio.TaskGroup() as tasks:
+                    for worker, *args in jobs:
+                        tasks.create_task(asyncio.to_thread(worker, *args))
+                    tasks.create_task(dns_worker())
+                    tasks.create_task(control_worker())
+                    try:
+                        deadline = loop.time() + duration_s
+                        while not stop_flag.is_set() and loop.time() < deadline:
+                            assert proc.poll() is None, f"nexus crashed mid-soak ({proc.returncode}): {log.read_text(errors='replace')}"
+                            cur_fds, cur_rss = proc_stats(proc.pid)
+                            peak_fds, peak_rss = max(peak_fds, cur_fds), max(peak_rss, cur_rss)
+                            await asyncio.sleep(min(0.5, max(0, deadline - loop.time())))
+                    finally:
+                        stop_flag.set()
                 assert not errors, f"soak worker errors: {errors[:5]}"
                 assert proc.poll() is None, f"nexus exited unexpectedly ({proc.returncode})"
                 assert counts["tcp"] >= 20 and counts["udp"] >= 20 and counts["dns"] >= 20, counts
                 assert counts["sse_status"] >= 10 and counts["sse_conn"] >= 10, counts
-                assert counts["reloads"] >= 4 and counts["probes"] >= 4, counts
+                assert counts["reloads"] >= 2 and counts["sighup"] >= 2 and counts["probes"] >= 4, counts
 
-                time.sleep(0.8)
+                await asyncio.sleep(0.8)
                 end_fds, end_rss = proc_stats(proc.pid)
                 fd_delta, rss_delta = end_fds - base_fds, end_rss - base_rss
                 assert fd_delta <= 2, f"FD leak: base={base_fds} peak={peak_fds} end={end_fds} delta={fd_delta}"
                 assert rss_delta <= 32.0 and end_rss <= 80.0, f"RSS growth: base={base_rss:.2f} peak={peak_rss:.2f} end={end_rss:.2f} MiB"
 
-                with socks5_tcp(front, "127.0.0.1", tport) as s:
+                with socks5_connect(front, "127.0.0.1", tport) as s:
                     s.sendall(b"post-soak-ok"); assert recv_exact(s, 12) == b"post-soak-ok"
-                st, raw = http_req(ctrl, "POST", "/v1/outbounds/direct/probe", token,
+                st, _, raw = http_req(ctrl, "POST", "/v1/outbounds/direct/probe", token,
                     json.dumps({"url": probe_url, "timeout_ms": 3000}))
                 assert st == 200 and json.loads(raw)["state"] == "up", (st, raw)
 
@@ -440,7 +354,7 @@ routing {{
                 rc = proc.wait(timeout=5)
                 assert rc == 0, f"expected clean exit 0, got {rc}: {log.read_text(errors='replace')}"
                 print(
-                    f"WAVE 25 SOAK STABILITY PASSED [{binary.name}] ({duration_s:.1f}s): "
+                    f"SOAK STABILITY PASSED [{binary.name}] ({duration_s:.1f}s): "
                     f"FDs {base_fds}->{peak_fds}->{end_fds} (delta={fd_delta}), "
                     f"VmRSS {base_rss:.2f}->{peak_rss:.2f}->{end_rss:.2f} MiB, counts={counts}",
                     flush=True,
@@ -457,5 +371,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("binary", nargs="?", type=Path, default=None)
     parser.add_argument("--duration", type=float, default=15.0)
+    parser.add_argument("--isolated", action="store_true", help="run on loopback in a private Linux network namespace")
     ns = parser.parse_args()
-    run_soak(ns.binary.resolve(strict=True) if ns.binary else find_default_binary(), ns.duration)
+    binary = ns.binary.resolve(strict=True) if ns.binary else find_default_binary()
+    if ns.isolated:
+        isolated_network(__file__, str(binary), "--duration", str(ns.duration), timeout=ns.duration + 45)
+    else:
+        if "NEXUS_TEST_PARENT_NETNS" in os.environ:
+            enter_test_network()
+        asyncio.run(run_soak(binary, ns.duration))

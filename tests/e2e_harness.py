@@ -19,6 +19,18 @@ def ip(*args, prefix=()):
     return subprocess.check_output([*prefix, "ip", *args], text=True, timeout=3)
 
 
+def isolated_network(*args, timeout=None):
+    env = dict(os.environ, NEXUS_TEST_PARENT_NETNS=os.readlink("/proc/self/ns/net"))
+    subprocess.run(["unshare", "-Urn", "--", sys.executable, *args], env=env, check=True, timeout=timeout)
+
+
+def enter_test_network():
+    parent = os.environ.pop("NEXUS_TEST_PARENT_NETNS", None)
+    if not parent or parent == os.readlink("/proc/self/ns/net"):
+        raise RuntimeError("test requires an isolated network namespace")
+    ip("link", "set", "lo", "up")
+
+
 def eventually(predicate, timeout=8):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -126,12 +138,27 @@ def bind_same_port(endpoints, port=0, ipv6_only=False):
                 return selected, sockets
 
 
+def listener_ports(tcp, *, dns=False):
+    """Reserve distinct TCP listeners and optionally a final port for both DNS transports."""
+    stream = (socket.AF_INET, socket.SOCK_STREAM, "127.0.0.1")
+    datagram = (socket.AF_INET, socket.SOCK_DGRAM, "127.0.0.1")
+    with contextlib.ExitStack() as pending:
+        ports = []
+        for index in range(tcp + int(dns)):
+            port, sockets = bind_same_port((stream, datagram) if index == tcp else (stream,))
+            for sock in sockets:
+                pending.enter_context(sock)
+            ports.append(port)
+        return ports
+
+
 class DnsPeer:
     def __init__(self, ipv6=False, host=None, port=0):
         self.ipv6, self.stop, self.seen, self.errors = ipv6, threading.Event(), [], []
         self.family = socket.AF_INET6 if ipv6 else socket.AF_INET
         self.host = host or ("::1" if ipv6 else "127.0.0.1")
         self.aliases, self.no_data, self.drop, self.gates, self.delays = {}, set(), set(), {}, {}
+        self.ipv4_answer = "127.0.0.1"
         self.port, (self.udp, self.tcp) = bind_same_port((
             (self.family, socket.SOCK_DGRAM, self.host), (self.family, socket.SOCK_STREAM, self.host),
         ), port)
@@ -169,7 +196,7 @@ class DnsPeer:
                 records += owner + b"\x00\x05\x00\x01\x00\x00\x00\x3c" + struct.pack("!H", len(cname)) + cname
                 owner = cname
             count = (40 if kind == 1 else 25) if mode == "many" else (33 if kind == 1 else 31) if mode == "limit" else 1
-            address = socket.inet_pton(socket.AF_INET if kind == 1 else socket.AF_INET6, "127.0.0.1" if kind == 1 else "::1")
+            address = socket.inet_pton(socket.AF_INET if kind == 1 else socket.AF_INET6, self.ipv4_answer if kind == 1 else "::1")
             record = owner + struct.pack("!HHIH", kind, 1, 60, len(address)) + address
             records += record * count
         count = 0 if nodata or code else (1 + (terminal != name) if mode not in ("many", "limit") else count)

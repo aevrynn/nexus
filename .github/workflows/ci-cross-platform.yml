@@ -417,6 +417,10 @@ jobs:
           cat dist-musl/SHA256SUMS
       - name: Check BEVE wire compatibility against the previous encoder
         run: NEXUS_IO_BACKEND=epoll python3 tests/rules_compat.py dist-musl/nexus
+      - name: Check IPv4 TUN reloads and mixed traffic in isolated Linux namespaces
+        run: |
+          sudo env NEXUS_IO_BACKEND=epoll python3 tests/tun_hot_reload_e2e.py dist-musl/nexus
+          sudo env NEXUS_IO_BACKEND=epoll python3 tests/soak_handover_stability_e2e.py dist-musl/nexus --isolated --duration 6
       - name: Upload Linux x86_64 static musl + mimalloc artifacts
         uses: actions/upload-artifact@v7
         with:
@@ -460,7 +464,7 @@ jobs:
           sudo apt-get install -y -qq wireguard-tools
           sudo env NEXUS_IO_BACKEND=epoll python3 tests/wireguard_multi_peer_e2e.py "$NEXUS_BIN"
       - name: Exercise concurrent traffic, reload and control streams
-        run: python3 tests/soak_handover_stability_e2e.py "$NEXUS_BIN" --duration ${{ github.event_name == 'schedule' && '3600' || '60' }}
+        run: sudo env NEXUS_IO_BACKEND=epoll python3 tests/soak_handover_stability_e2e.py "$NEXUS_BIN" --isolated --duration ${{ github.event_name == 'schedule' && '3600' || '60' }}
 
   linux-desktop-build:
     name: Linux Desktop GUI and test binaries

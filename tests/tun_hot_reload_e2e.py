@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Wave 25 Track C E2E: routed TUN live hot-reload (inline routing + DNS) & strict-route loopback coexistence."""
-import http.client
+"""Linux IPv4 TUN route and DNS reloads, plus strict routing with loopback listeners."""
+import asyncio
+import json
 import os
 import select
 import socket
@@ -12,57 +13,12 @@ import threading
 import time
 from pathlib import Path
 
-from e2e_harness import eventually, exact, free_port, ip, line, process, reload_signal, wire_name
+from control_sse_probe_e2e import http_req, socks5_connect, wait_operation
+from e2e_harness import (
+    DnsPeer, enter_test_network, exact, free_port, ip, isolated_network, line, listener_ports,
+    process, reload_signal, wire_name,
+)
 from tun_inbound_e2e import start_tcp_echo, start_udp_echo
-
-
-class FixedDnsServer:
-    """Minimal UDP DNS A-record server returning one fixed IPv4 address."""
-
-    def __init__(self, answer_ip: str, host: str = "127.0.0.1"):
-        self.answer_ip = answer_ip
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.bind((host, 0))
-        self.sock.settimeout(0.1)
-        self.port = self.sock.getsockname()[1]
-        self.stop_event = threading.Event()
-        self.queries = 0
-        self.thread = threading.Thread(target=self._serve, daemon=True)
-        self.thread.start()
-
-    def _serve(self):
-        rdata = socket.inet_aton(self.answer_ip)
-        while not self.stop_event.is_set():
-            try:
-                data, peer = self.sock.recvfrom(4096)
-            except TimeoutError:
-                continue
-            except OSError:
-                break
-            if len(data) < 12:
-                continue
-            self.queries += 1
-            pos = 12
-            while pos < len(data) and data[pos] != 0:
-                pos += 1 + data[pos]
-            qend = pos + 5
-            if qend > len(data):
-                continue
-            qtype = struct.unpack("!H", data[pos + 1:pos + 3])[0]
-            question = data[12:qend]
-            if qtype == 1:
-                hdr = struct.pack("!HHHHHH", struct.unpack("!H", data[:2])[0], 0x8180, 1, 1, 0, 0)
-                ans = struct.pack("!HHHIH", 0xC00C, 1, 1, 60, 4) + rdata
-                self.sock.sendto(hdr + question + ans, peer)
-            else:
-                soa = b"\xc0\x0c\x00\x06\x00\x01\x00\x00\x00\x3c\x00\x18\xc0\x0c\xc0\x0c" + bytes(16) + struct.pack("!I", 60)
-                hdr = struct.pack("!HHHHHH", struct.unpack("!H", data[:2])[0], 0x8180, 1, 0, 1, 0)
-                self.sock.sendto(hdr + question + soa, peer)
-
-    def close(self):
-        self.stop_event.set()
-        self.sock.close()
-        self.thread.join(timeout=2)
 
 
 def dns_query_a(host: str, port: int, domain: str) -> str:
@@ -77,30 +33,10 @@ def dns_query_a(host: str, port: int, domain: str) -> str:
     return socket.inet_ntoa(resp[-4:])
 
 
-def http_post_reload(port: int) -> bool:
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-    try:
-        conn.request("POST", "/v1/reload")
-        resp = conn.getresponse()
-        body = resp.read().decode("utf-8", errors="replace")
-        assert resp.status == 202, (resp.status, body)
-    finally:
-        conn.close()
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-        try:
-            c.request("GET", "/v1/events")
-            r = c.getresponse()
-            ev = r.read().decode("utf-8", errors="replace")
-        finally:
-            c.close()
-        if "reload-succeeded" in ev:
-            return True
-        if "reload-failed" in ev:
-            return False
-        time.sleep(0.05)
-    raise RuntimeError("timed out waiting for HTTP reload completion event")
+async def http_post_reload(port: int) -> dict:
+    code, _, body = await asyncio.to_thread(http_req, port, "POST", "/v1/reload")
+    assert code == 202, (code, body)
+    return await wait_operation(port, json.loads(body)["operation_id"], "reload")
 
 
 def socks5_connect_domain(proxy_port: int, domain: str, target_port: int) -> socket.socket:
@@ -122,17 +58,6 @@ def socks5_connect_domain(proxy_port: int, domain: str, target_port: int) -> soc
     return s
 
 
-def socks5_connect_ipv4(proxy_port: int, ip_str: str, target_port: int) -> socket.socket:
-    s = socket.create_connection(("127.0.0.1", proxy_port), timeout=5)
-    s.settimeout(5)
-    s.sendall(b"\x05\x01\x00")
-    assert exact(s, 2) == b"\x05\x00"
-    s.sendall(b"\x05\x01\x00\x01" + socket.inet_aton(ip_str) + struct.pack("!H", target_port))
-    hdr = exact(s, 10)
-    assert hdr[:2] == b"\x05\x00", hdr
-    return s
-
-
 def http_connect_echo(proxy_port: int, ip_str: str, target_port: int, payload: bytes) -> None:
     with socket.create_connection(("127.0.0.1", proxy_port), timeout=5) as s:
         s.settimeout(5)
@@ -148,7 +73,12 @@ def http_connect_echo(proxy_port: int, ip_str: str, target_port: int, payload: b
         assert exact(s, len(payload)) == payload
 
 
-def ifindex(dev: str) -> int:
+def ipv4_only_index(dev: str) -> int:
+    mode = Path("/proc/sys/net/ipv6/conf") / dev / "addr_gen_mode"
+    if mode.exists():
+        assert mode.read_text().strip() == "1", f"IPv6 address generation enabled on {dev}"
+    assert not ip("-6", "address", "show", "dev", dev).strip(), dev
+    assert not ip("-6", "route", "show", "dev", dev).strip(), dev
     return socket.if_nametoindex(dev)
 
 
@@ -193,7 +123,7 @@ routing {{
         servers = []
         try:
             assert select.select([proxy.stdout], [], [], 6)[0] and b"TUN listening" in proxy.stdout.readline()
-            idx0 = ifindex("nx-reload")
+            idx0 = ipv4_only_index("nx-reload")
             ip("route", "add", dest, "dev", "nx-reload", "src", "10.91.0.1")
             tcp, tcp_port, tcp_stop = start_tcp_echo(address)
             udp, udp_port, udp_stop = start_udp_echo(address)
@@ -209,15 +139,15 @@ routing {{
 
                 write_cfg(f'- ip-cidr "{dest}" to="block"')
                 assert reload_signal(proxy) is None
-                assert ifindex("nx-reload") == idx0, "TUN device was recreated on inline route reload"
+                assert ipv4_only_index("nx-reload") == idx0, "TUN device was recreated on inline route reload"
 
-                prev_udp.sendto(b"preserved", target)
-                assert prev_udp.recvfrom(4096) == (b"preserved", target)
+                # Established TCP keeps its route. Each UDP flow must invalidate the old route cache.
                 stream.sendall(b"preserved")
                 assert exact(stream, 9) == b"preserved"
 
-                fresh_udp.sendto(b"blocked", target)
-                assert not select.select([fresh_udp], [], [], 0.35)[0]
+                for client in (prev_udp, fresh_udp):
+                    client.sendto(b"blocked", target)
+                assert not select.select([prev_udp, fresh_udp], [], [], 0.35)[0], "UDP used a stale route"
                 try:
                     with socket.create_connection((address, tcp_port), timeout=2) as fresh_tcp:
                         fresh_tcp.sendall(b"blocked")
@@ -227,7 +157,11 @@ routing {{
 
                 write_cfg(f'- ip-cidr "{dest}" to="direct"')
                 assert reload_signal(proxy) is None
-                assert ifindex("nx-reload") == idx0, "TUN device was recreated on second inline route reload"
+                assert ipv4_only_index("nx-reload") == idx0, "TUN device was recreated on second inline route reload"
+                fresh_udp.settimeout(3)
+                for client in (prev_udp, fresh_udp):
+                    client.sendto(b"restored", target)
+                    assert client.recvfrom(4096) == (b"restored", target)
                 with socket.create_connection((address, tcp_port), timeout=4) as reopened:
                     reopened.sendall(b"unblocked")
                     assert exact(reopened, 9) == b"unblocked"
@@ -238,10 +172,10 @@ routing {{
                 stop.set()
                 srv.close()
             assert proxy.returncode == 0, errors
-    print("PASS test 1: routed TUN inline routing hot-reload preserved established flows & ifindex")
+    print("PASS TUN reload preserved TCP and ifindex, and refreshed both UDP routes")
 
 
-def test_live_dns_swap(binary: str, root: Path) -> None:
+def test_live_dns_swap(binary: str, root: Path, dns_a: DnsPeer, dns_b: DnsPeer) -> None:
     ip_a, ip_b, dns_vip = "198.51.100.11", "198.51.100.12", "198.51.100.85"
     for addr in (ip_a, ip_b):
         ip("addr", "add", addr + "/32", "dev", "lo")
@@ -251,8 +185,9 @@ def test_live_dns_swap(binary: str, root: Path) -> None:
     ip("rule", "add", "priority", "2", "to", dns_vip + "/32", "table", "main")
     ip("rule", "add", "priority", "3", "lookup", "local")
 
-    dns_a = FixedDnsServer(ip_a)
-    dns_b = FixedDnsServer(ip_b)
+    dns_a.ipv4_answer, dns_b.ipv4_answer = ip_a, ip_b
+    for peer in (dns_a, dns_b):
+        peer.no_data.add(("live.test", 28))
     common_port = free_port()
 
     def start_tagged_echo(host: str, tag: bytes):
@@ -279,9 +214,7 @@ def test_live_dns_swap(binary: str, root: Path) -> None:
 
     srv_a, sa = start_tagged_echo(ip_a, b"PEER_A")
     srv_b, sb = start_tagged_echo(ip_b, b"PEER_B")
-    ctl_port = free_port()
-    dns_listen = free_port()
-    mixed_port = free_port()
+    ctl_port, mixed_port, dns_listen = listener_ports(2, dns=True)
     config = root / "tun-dns-live.kdl"
 
     def write_cfg(upstream_port: int) -> None:
@@ -332,7 +265,7 @@ routing {{
                 if "TUN listening on nx-dns-live" in text:
                     seen.add("tun")
             assert len(seen) == 2, f"startup incomplete: {seen}"
-            idx0 = ifindex("nx-dns-live")
+            idx0 = ipv4_only_index("nx-dns-live")
             ip("route", "add", dns_vip + "/32", "dev", "nx-dns-live", "src", "10.92.0.1")
 
             assert dns_query_a(dns_vip, 53, "live.test") == ip_a
@@ -341,8 +274,9 @@ routing {{
                 assert exact(s, 6) == b"PEER_A"
 
             write_cfg(dns_b.port)
-            assert http_post_reload(ctl_port), "HTTP reload failed on live DNS server swap"
-            assert ifindex("nx-dns-live") == idx0, "TUN device was recreated on live DNS swap"
+            result = asyncio.run(http_post_reload(ctl_port))
+            assert result["state"] == "succeeded", result
+            assert ipv4_only_index("nx-dns-live") == idx0, "TUN device was recreated on live DNS swap"
 
             assert dns_query_a(dns_vip, 53, "live.test") == ip_b
             assert dns_query_a("127.0.0.1", dns_listen, "live.test") == ip_b
@@ -353,7 +287,6 @@ routing {{
             _, errors = proxy.communicate(timeout=5)
             sa.set(); srv_a.close()
             sb.set(); srv_b.close()
-            dns_a.close(); dns_b.close()
             assert proxy.returncode == 0, errors
     print("PASS test 2: routed TUN live DNS server swap succeeded without TUN teardown")
 
@@ -404,9 +337,11 @@ routing { final "direct"; }
 ''')
     assert bad_two_tun.returncode != 0 and "loopback mixed, socks5 or http" in bad_two_tun.stderr, bad_two_tun.stderr
 
-    with process(["unshare", "-n", "sleep", "60"]) as peer_ns:
+    wait_for_parent = "import sys; print('ready', flush=True); sys.stdin.read()"
+    with process(["unshare", "-n", sys.executable, "-c", wait_for_parent], stdin=subprocess.PIPE) as peer_ns:
+        assert line(peer_ns) == b"ready\n"
         prefix = ("nsenter", "-t", str(peer_ns.pid), "-n")
-        eventually(lambda: os.stat(f"/proc/{peer_ns.pid}/ns/net").st_ino != os.stat("/proc/self/ns/net").st_ino)
+        assert os.readlink(f"/proc/{peer_ns.pid}/ns/net") != os.readlink("/proc/self/ns/net")
         ip("link", "add", "nxphys", "type", "veth", "peer", "name", "nxpeer")
         ip("link", "set", "nxpeer", "netns", str(peer_ns.pid))
         ip("link", "set", "nxphys", "up")
@@ -415,8 +350,7 @@ routing { final "direct"; }
         ip("address", "add", "192.0.2.1/24", "dev", "nxphys")
         ip("address", "add", "192.0.2.2/24", "dev", "nxpeer", prefix=prefix)
 
-        mixed_port = free_port()
-        ctl_port = free_port()
+        mixed_port, ctl_port = listener_ports(2)
         cfg = root / "strict-coexist.kdl"
         base_cfg = f'''schema-version 1
 role "client"
@@ -458,30 +392,35 @@ dns {{
                     if len(seen) == 2:
                         break
                 assert len(seen) == 2, f"coexisting strict-route startup failed: {seen}"
+                idx0 = ipv4_only_index("nx-strict-mix")
                 # 1. TUN strict-route direct capture
                 with socket.create_connection(("192.0.2.2", 18080), timeout=5) as s:
                     s.settimeout(5)
                     s.sendall(b"via-tun")
                     assert exact(s, 7) == b"via-tun"
                 # 2. Loopback SOCKS5 & HTTP CONNECT coexistence (loop-free via fwmark)
-                with socks5_connect_ipv4(mixed_port, "192.0.2.2", 18080) as s:
+                with socks5_connect(mixed_port, "192.0.2.2", 18080) as s:
                     s.sendall(b"via-socks5")
                     assert exact(s, 10) == b"via-socks5"
                 http_connect_echo(mixed_port, "192.0.2.2", 18080, b"via-http-connect")
                 # 3. Changing strict-route DNS hijack via reload must fail cleanly without tearing down TUN
                 cfg.write_text(base_cfg + 'routing { rules udp=#true { - port 53 action="hijack-dns"; - final "direct"; }; }\n')
-                assert not http_post_reload(ctl_port), "strict-route DNS hijack change must be rejected on hot reload"
+                result = asyncio.run(http_post_reload(ctl_port))
+                assert result["state"] == "failed" and result["restart_required"], result
+                assert ipv4_only_index("nx-strict-mix") == idx0
+                http_connect_echo(mixed_port, "192.0.2.2", 18080, b"after-failed-reload")
     print("PASS test 3: Linux strict-route + loopback mixed coexistence & hijack guard verified")
 
 
 def run_subtest(binary: str, case: str) -> None:
-    ip("link", "set", "lo", "up")
-    with tempfile.TemporaryDirectory(prefix=f"nexus-w25-{case}-") as tmp:
+    enter_test_network()
+    with tempfile.TemporaryDirectory(prefix=f"nexus-tun-{case}-") as tmp:
         root = Path(tmp)
         if case == "inline":
             test_inline_routing_hot_reload(binary, root)
         elif case == "dns":
-            test_live_dns_swap(binary, root)
+            with DnsPeer() as first, DnsPeer() as second:
+                test_live_dns_swap(binary, root, first, second)
         elif case == "strict":
             test_strict_route_loopback_coexistence(binary, root)
         else:
@@ -489,10 +428,9 @@ def run_subtest(binary: str, case: str) -> None:
 
 
 if __name__ == "__main__":
-    binary = str(Path(sys.argv[1]).resolve())
-    if len(sys.argv) == 2:
-        for case in ("inline", "dns", "strict"):
-            subprocess.run(["unshare", "-Urn", "--", sys.executable, __file__, binary, case], check=True)
-        print("WAVE 25 TUN HOT-RELOAD & STRICT-ROUTE COEXISTENCE E2E PASSED")
-    else:
+    binary = str(Path(sys.argv[1]).resolve(strict=True))
+    if "NEXUS_TEST_PARENT_NETNS" in os.environ:
         run_subtest(binary, sys.argv[2])
+    else:
+        for case in sys.argv[2:] or ("inline", "dns", "strict"):
+            isolated_network(__file__, binary, case, timeout=45)

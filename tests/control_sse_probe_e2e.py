@@ -73,6 +73,19 @@ def http_req(port: int, method: str, path: str, token: str | None = None, body: 
         conn.close()
 
 
+async def wait_operation(port: int, operation: int, action: str, token: str | None = None) -> dict:
+    async with asyncio.timeout(6):
+        while True:
+            code, _, body = await asyncio.to_thread(http_req, port, "GET", f"/v1/operations/{operation}", token)
+            assert code == 200, (code, body)
+            result = json.loads(body)
+            assert result["id"] == operation and result["action"] == action, result
+            if result["state"] != "pending":
+                assert result["state"] in ("succeeded", "failed"), result
+                return result
+            await asyncio.sleep(0.025)
+
+
 def start_tcp_server(handler):
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

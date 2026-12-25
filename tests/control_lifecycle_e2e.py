@@ -6,7 +6,7 @@ import tempfile
 from contextlib import closing
 from pathlib import Path
 
-from control_sse_probe_e2e import handle_tcp_echo, recv_exact, socks5_connect, start_tcp_server
+from control_sse_probe_e2e import handle_tcp_echo, recv_exact, socks5_connect, start_tcp_server, wait_operation
 from core_control_e2e import (
     TOKEN, find_nexus_bin, free_port, http_req, start_nexus, stop_nexus, ws_connect, ws_frame, ws_recv,
 )
@@ -101,13 +101,8 @@ async def exercise(proc, port, socks, echo):
             assert int(latest["groups_version"]) > int(first["groups_version"])
             ticket = request("groups/auto/probe", {}, 202)
             assert ticket["state"] == "pending"
-            op_id = ticket["operation_id"]
-            def complete():
-                result = request(f"operations/{op_id}")
-                assert result["action"] == "probe" and result["id"] == op_id
-                return result if result["state"] != "pending" else None
-
-            assert (await until(complete))["state"] == "succeeded"
+            result = await wait_operation(port, ticket["operation_id"], "probe", TOKEN)
+            assert result["state"] == "succeeded", result
             current = ids.pop()
             request("connections/close", {"ids": [current, "bad"]}, 400)
             assert current in live_ids()

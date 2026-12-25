@@ -33,5 +33,6 @@
 ## 自动化范围
 
 - 每次 Linux 静态构建用上一版编码器生成的摘要核对七组 BEVE 样本。可用 `python3 tests/rules_compat.py 新内核 旧内核` 双向验证。
-- 手动与每周 CI 使用固定版本的 sing-box、Xray 和系统 WireGuard 做回环互操作。混合负载包含 DNS、UDP、TCP、控制流与重载，手动运行 60 秒，每周运行一小时。
+- 每次 Linux 静态构建在隔离网络中验证 IPv4 TUN 热重载、DNS 切换、严格路由与 6 秒混合负载。混合负载包含 DNS、UDP、TCP、控制流、切网和重载。可用 `python3 tests/soak_handover_stability_e2e.py /path/to/nexus --isolated --duration 60` 复现。
+- 手动与每周 CI 使用固定版本的 sing-box、Xray 和系统 WireGuard 做回环互操作，并将混合负载分别延长到 60 秒和一小时。
 - XUDP 仅复用同一入站配置、认证用户和绑定下已断开的直连套接字。候选在最后活动 30 秒后失效，按需清扫，最多保留 64 个。显式结束会话立即回收。经路由转发的多路复用会话仍由原转发链管理。
