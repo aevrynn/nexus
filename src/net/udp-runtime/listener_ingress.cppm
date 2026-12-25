@@ -66,13 +66,14 @@ export namespace shadowsocks::detail {
             std::array<std::uint8_t, 16> addr{};
             std::uint32_t scope = 0;
             std::uint16_t port = 0;
-            auto operator==(EndpointKey const&) const noexcept -> bool = default;
+            std::uint64_t hash = 0;
+            auto operator==(EndpointKey const& k) const noexcept -> bool {
+                return family == k.family && addr == k.addr && scope == k.scope && port == k.port;
+            }
         };
         struct EndpointKeyHash {
             auto operator()(EndpointKey const& k) const noexcept -> std::size_t {
-                std::uint64_t h = 14695981039346656037ull ^ k.family ^ (static_cast<std::uint64_t>(k.port) << 8) ^ (static_cast<std::uint64_t>(k.scope) << 24);
-                for (std::uint8_t b : k.addr) { h ^= b; h *= 1099511628211ull; }
-                return static_cast<std::size_t>(h ^ (h >> 33));
+                return static_cast<std::size_t>(k.hash);
             }
         };
         struct RouteStage {
@@ -109,6 +110,11 @@ export namespace shadowsocks::detail {
                 std::ranges::copy(b, k.addr.begin());
                 k.scope = v6.scope_id();
             }
+            std::uint64_t h = 14695981039346656037ull ^ k.family ^
+                (static_cast<std::uint64_t>(k.port) << 8) ^ (static_cast<std::uint64_t>(k.scope) << 24);
+            auto const address_bytes = k.family == 4 ? std::size_t{4} : k.family == 6 ? std::size_t{16} : std::size_t{0};
+            for (std::size_t i = 0; i < address_bytes; ++i) { h ^= k.addr[i]; h *= 1099511628211ull; }
+            k.hash = h ^ (h >> 33);
             return k;
         }
         [[nodiscard]] static auto siphash_identity(
