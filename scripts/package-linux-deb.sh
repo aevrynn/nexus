@@ -188,7 +188,7 @@ if [ "$ONLY" = "both" ] || [ "$ONLY" = "desktop" ]; then
         fi
     fi
     install -Dm0644 "$ROOT/packaging/desktop/nexus-desktop.desktop" "$DSTAGE/usr/share/applications/nexus-desktop.desktop"
-    install -Dm0644 "$ROOT/packaging/desktop/nexus-desktop.svg" "$DSTAGE/usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg"
+    install -Dm0644 "$ROOT/desktop/ui/icons/nexus-prism.svg" "$DSTAGE/usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg"
     install -Dm0644 "$ROOT/packaging/README.md" "$DSTAGE/usr/share/doc/nexus-desktop/README.md"
     write_copyright "$DSTAGE/usr/share/doc/nexus-desktop/copyright"
 

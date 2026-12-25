@@ -115,7 +115,7 @@ if [ -n "$DESKTOP_BIN" ]; then
     fi
 
     install -m 0644 "$ROOT/packaging/desktop/nexus-desktop.desktop" "$D/share/applications/nexus-desktop.desktop"
-    install -m 0644 "$ROOT/packaging/desktop/nexus-desktop.svg" "$D/share/icons/hicolor/scalable/apps/nexus-desktop.svg"
+    install -m 0644 "$ROOT/desktop/ui/icons/nexus-prism.svg" "$D/share/icons/hicolor/scalable/apps/nexus-desktop.svg"
     install -m 0644 "$ROOT/packaging/README.md" "$D/README.md"
 
     DTARBALL="$OUT_DIR/${DPKG_NAME}.tar.gz"

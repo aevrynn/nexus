@@ -1,10 +1,13 @@
-# Nexus 发行打包与系统集成清单
+# 发行打包与系统集成
 
-本目录维护 Linux（`.deb` / `.rpm` / `.pkg.tar.zst` / `systemd` / OpenWrt）、macOS（`Nexus.app` / `launchd`）与 Windows（SCM / 桌面端压缩包）的正式发行打包资源与合约。
+Linux、macOS 与 Windows 的独立内核和桌面客户端可以分别安装。两者使用各自的可执行文件、数据目录、IPC 端点和服务单元。具体位置见[各平台路径](../docs/platform/cross-platform-os-boundaries.md)。
 
-所有平台严格遵循 [跨平台 OS 边界矩阵](../docs/platform/cross-platform-os-boundaries.md)：**独立内核（`nexus`）** 与 **桌面 GUI（`nexus-desktop` / `Nexus.app`）** 的二进制路径、配置/数据/缓存/日志目录、IPC 端点与服务单元完全隔离，**可独立安装，亦可同机共存零冲突**。
+## 安装、升级和回退
 
----
+1. 从同一次发布下载适合系统和架构的安装包、`SOURCE_COMMIT` 和 `SHA256SUMS`。核对打包提交与文件的 SHA-256。Linux 桌面选择 `nexus-desktop`，常驻服务选择 `nexus`。Windows 请解压完整的桌面包，保留同目录的运行库。Android 覆盖安装需使用签名一致的 arm64 APK。Apple 的安装条件见[平台说明](../apple/README.md)。
+2. 升级前导出工作区，备份配置、规则和数据目录。断开连接，停止独立服务，确认系统代理已恢复，再替换对应的软件包。
+3. 独立内核用 `nexus check -c config.kdl` 检查配置。启动后核对实际出站、DNS 和网络切换。需要回退时，先停用新版本，再恢复配套的旧版本及备份，避免旧程序改写新版本保存的状态。
+4. 卸载前关闭开机启动、撤销持久授权并断开隧道。卸载后检查代理、路由和 DNS，按需保留用户数据。
 
 ## 1. Linux 单一纯静态内核（`musl + mimalloc + io_uring/epoll + PGO`）
 
@@ -37,7 +40,7 @@ pwsh -File scripts/build-core-pgo.ps1 -Profile release -Out target/windows-x64/n
 | **`nexus`**（独立内核） | `/usr/bin/nexus`（全量静态 PGO 内核）、`/usr/include/nexus/core_c_api.h`、`/usr/lib/sysusers.d/nexus.conf`（静态 `User=nexus`）、`/usr/share/polkit-1/rules.d/50-nexus.rules`（`systemd-resolved` 授权）、Bash/Zsh/Fish 补全、文档 | **包含** `/usr/lib/systemd/system/nexus.service` 与 `nexus@.service` | **是** |
 | **`nexus-desktop`**（桌面 GUI） | `/usr/bin/nexus-desktop`、`/usr/lib/nexus-desktop/nexus`（私有 `--client-only` 静态 PGO 内核）、可选 `/usr/lib/nexus-desktop/libslint_cpp.so`、`/usr/share/applications/nexus-desktop.desktop`、`/usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg`、文档 | **严格不包含** | **否** |
 
-桌面资源固定维护于 [desktop/nexus-desktop.desktop](desktop/nexus-desktop.desktop) 与 [desktop/nexus-desktop.svg](desktop/nexus-desktop.svg)。
+Linux 的[桌面入口](desktop/nexus-desktop.desktop)使用 `nexus-desktop` 图标。Linux 和 macOS 打包共用[桌面源图](../desktop/ui/icons/nexus-prism.svg)，安装时命名为 `nexus-desktop.svg`。
 
 ### 2.1 Debian / Ubuntu（`.deb`）
 

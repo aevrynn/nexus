@@ -111,7 +111,8 @@ if [ -n "$APP_BIN" ]; then
     install -m 0755 "$APP_BIN" "$APP_ROOT/Contents/MacOS/Nexus"
     install -m 0755 "$HELPER_CORE" "$APP_ROOT/Contents/Helpers/nexus"
     install -m 0644 "$GUI_DAEMON_PLIST" "$APP_ROOT/Contents/Library/LaunchDaemons/org.nexus.apple.daemon.plist"
-    install -m 0644 "$ROOT/packaging/desktop/nexus-desktop.svg" "$APP_ROOT/Contents/Resources/nexus-desktop.svg"
+    APP_SVG="$APP_ROOT/Contents/Resources/nexus-desktop.svg"
+    install -m 0644 "$ROOT/desktop/ui/icons/nexus-prism.svg" "$APP_SVG"
     ICON_PLIST_ENTRY=""
     if [ "$(uname -s)" = "Darwin" ] && command -v iconutil >/dev/null 2>&1 && command -v sips >/dev/null 2>&1; then
         ICON_WORK="$STAGE/icon-work"
@@ -119,9 +120,9 @@ if [ -n "$APP_BIN" ]; then
         mkdir -p "$ICONSET"
         MASTER_PNG="$ICON_WORK/master-1024.png"
         if command -v rsvg-convert >/dev/null 2>&1; then
-            rsvg-convert -w 1024 -h 1024 "$ROOT/packaging/desktop/nexus-desktop.svg" -o "$MASTER_PNG" || true
+            rsvg-convert -w 1024 -h 1024 "$APP_SVG" -o "$MASTER_PNG" || true
         elif command -v qlmanage >/dev/null 2>&1; then
-            qlmanage -t -s 1024 -o "$ICON_WORK" "$ROOT/packaging/desktop/nexus-desktop.svg" >/dev/null 2>&1 || true
+            qlmanage -t -s 1024 -o "$ICON_WORK" "$APP_SVG" >/dev/null 2>&1 || true
             [ -f "$ICON_WORK/nexus-desktop.svg.png" ] && mv "$ICON_WORK/nexus-desktop.svg.png" "$MASTER_PNG"
         fi
         if [ -f "$MASTER_PNG" ]; then

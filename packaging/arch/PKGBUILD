@@ -300,6 +300,6 @@ package_nexus-desktop() {
         fi
     fi
     install -Dm644 "$src_dir/packaging/desktop/nexus-desktop.desktop" "$pkgdir/usr/share/applications/nexus-desktop.desktop"
-    install -Dm644 "$src_dir/packaging/desktop/nexus-desktop.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg"
+    install -Dm644 "$src_dir/desktop/ui/icons/nexus-prism.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg"
     install -Dm644 "$src_dir/packaging/README.md" "$pkgdir/usr/share/doc/nexus-desktop/README.md"
 }

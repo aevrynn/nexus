@@ -79,7 +79,7 @@ if command -v patchelf >/dev/null 2>&1; then
 fi
 %endif
 install -Dm0644 "%{repo_root}/packaging/desktop/nexus-desktop.desktop" "%{buildroot}/usr/share/applications/nexus-desktop.desktop"
-install -Dm0644 "%{repo_root}/packaging/desktop/nexus-desktop.svg" "%{buildroot}/usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg"
+install -Dm0644 "%{repo_root}/desktop/ui/icons/nexus-prism.svg" "%{buildroot}/usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg"
 install -Dm0644 "%{repo_root}/packaging/README.md" "%{buildroot}/usr/share/doc/nexus-desktop/README.md"
 %endif
 
