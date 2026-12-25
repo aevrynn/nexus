@@ -88,9 +88,7 @@ extension NexusAppModel {
             await refreshGroupsAndMetrics()
             return
         }
-        if let hooks = embeddedCoreHooks, hooks.isRunning() {
-            hooks.requestStop()
-        }
+        embeddedCoreHooks?.requestStop()
         #if os(macOS)
         if daemonState == .enabled {
             try? await daemonController.unregister()
