@@ -10,46 +10,38 @@ module desktop.single_instance;
 import std;
 
 namespace desktop {
-    struct SingleInstanceGuard::State {
-        HANDLE event = nullptr;
-        HANDLE registration = nullptr;
-        std::function<void()> on_wakeup;
-
-        static void CALLBACK notify(void* context, BOOLEAN) noexcept {
-            auto& self = *static_cast<State*>(context);
-            if (self.on_wakeup) self.on_wakeup();
+    namespace {
+        void CALLBACK notify(void* context, BOOLEAN) noexcept {
+            auto& callback = *static_cast<std::function<void()>*>(context);
+            if (callback) callback();
         }
+    }
 
-        ~State() {
-            // Drain callbacks before releasing the UI delegate and the event it watches.
-            if (registration) ::UnregisterWaitEx(registration, INVALID_HANDLE_VALUE);
-            if (event) ::CloseHandle(event);
-        }
-    };
-
-    SingleInstanceGuard::SingleInstanceGuard() : state_(std::make_unique<State>()) {}
-    SingleInstanceGuard::~SingleInstanceGuard() = default;
-    SingleInstanceGuard::SingleInstanceGuard(SingleInstanceGuard&&) noexcept = default;
-    auto SingleInstanceGuard::operator=(SingleInstanceGuard&&) noexcept -> SingleInstanceGuard& = default;
+    SingleInstanceGuard::~SingleInstanceGuard() {
+        // Drain callbacks before releasing their context and the event being watched.
+        if (registration_) ::UnregisterWaitEx(reinterpret_cast<HANDLE>(registration_), INVALID_HANDLE_VALUE);
+        if (event_) ::CloseHandle(reinterpret_cast<HANDLE>(event_));
+    }
 
     auto SingleInstanceGuard::acquire(std::string const& app_id, std::function<void()> on_wakeup)
         -> std::unique_ptr<SingleInstanceGuard> {
         if (!valid_app_id(app_id)) return nullptr;
         std::wstring name = L"Local\\" + std::wstring(app_id.begin(), app_id.end());
         auto guard = std::unique_ptr<SingleInstanceGuard>(new SingleInstanceGuard());
-        auto& state = *guard->state_;
-        // An auto-reset event elects the owner and remembers a launch that races registration.
-        state.event = ::CreateEventW(nullptr, FALSE, FALSE, name.c_str());
-        if (!state.event) return nullptr;
-        if (::GetLastError() == ERROR_ALREADY_EXISTS) {
-            ::SetEvent(state.event);
+        // An auto-reset event remembers a launch that races registration of the first wait.
+        auto event = ::CreateEventW(nullptr, FALSE, FALSE, name.c_str());
+        if (!event) return nullptr;
+        bool const existing = ::GetLastError() == ERROR_ALREADY_EXISTS;
+        guard->event_ = reinterpret_cast<std::uintptr_t>(event);
+        if (existing) {
+            ::SetEvent(event);
             return nullptr;
         }
-        state.on_wakeup = std::move(on_wakeup);
-        if (!::RegisterWaitForSingleObject(&state.registration, state.event, &State::notify,
-                                           &state, INFINITE, WT_EXECUTEINWAITTHREAD)) {
-            return nullptr;
-        }
+        guard->callback_ = std::make_unique<std::function<void()>>(std::move(on_wakeup));
+        HANDLE registration = nullptr;
+        if (!::RegisterWaitForSingleObject(&registration, event, &notify, guard->callback_.get(),
+                                           INFINITE, WT_EXECUTEINWAITTHREAD)) return nullptr;
+        guard->registration_ = reinterpret_cast<std::uintptr_t>(registration);
         return guard;
     }
 }

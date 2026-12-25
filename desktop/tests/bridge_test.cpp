@@ -32,18 +32,27 @@ namespace {
     }
 
     auto test_single_instance_wakeup() -> void {
-        auto app_id = std::string("nexus-desktop-test-wakeup");
-        std::atomic<bool> woken{false};
-        auto first = desktop::SingleInstanceGuard::acquire(app_id, [&] { woken.store(true); });
+        auto const app_id = std::format("nexus-desktop-test-{}", desktop::current_process_id());
+        expect(!desktop::SingleInstanceGuard::acquire("", {}), "empty app id rejected");
+        expect(!desktop::SingleInstanceGuard::acquire("bad/id", {}), "invalid app id rejected");
+        std::counting_semaphore<> wakeups{0};
+        auto first = desktop::SingleInstanceGuard::acquire(app_id, [&] { wakeups.release(); });
         expect(first != nullptr, "first instance acquired");
-
-        auto second = desktop::SingleInstanceGuard::acquire(app_id, [] {});
-        expect(second == nullptr, "second instance rejected");
-
-        for (int i = 0; i < 40 && !woken.load(); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        auto owner = std::move(*first);
+        first.reset();
+        for (int i = 0; i < 3; ++i) {
+            expect(!desktop::SingleInstanceGuard::acquire(app_id, {}), "second instance rejected");
+            expect(wakeups.try_acquire_for(std::chrono::seconds(3)), "existing instance notified");
         }
-        expect(woken.load(), "first instance received wakeup callback");
+    }
+
+    auto test_single_instance_release() -> void {
+        auto const app_id = std::format("nexus-release-test-{}", desktop::current_process_id());
+        for (int i = 0; i < 3; ++i) {
+            auto first = desktop::SingleInstanceGuard::acquire(app_id, [] {});
+            expect(first != nullptr, "instance acquired after previous owner stopped");
+            expect(!desktop::SingleInstanceGuard::acquire(app_id, {}), "only one active owner");
+        }
     }
 
     auto test_supervisor_missing_binary() -> void {
@@ -404,9 +413,8 @@ namespace {
 auto main() -> int {
     try {
         test_private_memory_metric();
-#ifndef _WIN32
         test_single_instance_wakeup();
-#endif
+        test_single_instance_release();
         test_supervisor_missing_binary();
         test_async_worker_fifo_and_drain();
         test_share_links();

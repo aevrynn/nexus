@@ -14,7 +14,7 @@ Linux、macOS 与 Windows 的独立内核和桌面客户端可以分别安装。
 Linux 发行版仅构建单一纯静态 `musl + mimalloc` 内核（零 glibc/liburing 动态库依赖），不再维护动态 glibc 内核或独立 epoll 变体：
 
 - **全量独立内核（`nexus`）**：由 `scripts/build-core-pgo.sh --target linux-musl` 构建（默认开启 `io-uring` 与 2-stage LLVM PGO，可用 `--no-io-uring` / `--no-pgo` 关闭），启动期默认按 `NEXUS_IO_BACKEND=auto` 自动探测内核 `io_uring` 支持，在旧内核或受限容器 seccomp 下无缝回退至 `epoll`（亦可通过 `NEXUS_IO_BACKEND=epoll` 显式切换）。
-- **GUI 私有精简内核（`/usr/lib/nexus-desktop/nexus`）**：追加 `--client-only` 构建（同样默认含 `io-uring` + PGO），体积约 11–12 MiB，仅供 `nexus-desktop` 作为用户态子进程托管。
+- **GUI 私有精简内核（`/usr/lib/nexus-desktop/nexus`）**：追加 `--client-only` 构建（同样默认含 `io-uring` + PGO），体积记录见[独立内核体积](../docs/operations/benchmarks.md#独立内核体积)，仅供 `nexus-desktop` 作为用户态子进程托管。
 - 全局链接固定校验的 `mimalloc 3.7.3`（`MI_MALLOC_OVERRIDE=1` + `MI_LIBC_MUSL=1`）并将 `musl` 默认线程栈提升至 `2 MiB`（`GNU_STACK` `RW` 不可执行 + Full RELRO）。
 
 ```bash
@@ -91,7 +91,7 @@ bash scripts/package-linux-arch.sh \
 ## 4. macOS、Windows、Android 与 Web 发行打包
 
 - **macOS（`arm64`）**：[scripts/package-macos-release.sh](../scripts/package-macos-release.sh) 产出独立 CLI 压缩包 `nexus-<ver>-darwin-arm64.tar.gz`（含 [launchd/org.nexus.core.daemon.plist](launchd/org.nexus.core.daemon.plist)，CLI 服务独占 `org.nexus.core.daemon` / `org.nexus.core.daemon.<name>` 与 Shell 补全）及 `Nexus.app` 应用包（`Contents/MacOS/Nexus` + `Contents/Helpers/nexus` + `Contents/Library/LaunchDaemons/org.nexus.apple.daemon.plist`（含 `BundleProgram` 指向 `Contents/Helpers/nexus`），并在存在 `apple/Frameworks/NexusCore.xcframework` 时自动嵌入 `Contents/Frameworks/NexusCoreC.framework` + ad-hoc 签名，产出 `.app.zip` 与 `.dmg`）。
-- **Windows 运行库**。桌面包中的 `nexus-desktop.exe`、`nexus.exe` 和 `nexus-tun-helper.exe` 使用 MSVC v14 x64 运行库。Windows 主机请先安装微软的 [Visual C++ Redistributable for Visual Studio 2015–2022](https://aka.ms/vs/17/release/vc_redist.x64.exe)，再解压桌面包。缺少运行库时，CLI 版本检查可能仍能运行，但桌面窗口无法启动。
+- **Windows 运行库**。独立内核和桌面端需要 [Microsoft Visual C++ v14 x64 运行库](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)。提示缺少 `VCRUNTIME140` 或 `MSVCP140` 时，请安装或更新微软提供的 x64 版本。桌面端还需保留压缩包内的 `slint_cpp.dll`。
 - **Windows（`amd64`）**：[scripts/package-windows-release.ps1](../scripts/package-windows-release.ps1) 产出独立内核包 `nexus-<ver>-windows-amd64.zip`（含 [windows/install-service.ps1](windows/install-service.ps1)）与桌面端包 `nexus-desktop-<ver>-windows-amd64.zip`（含 `nexus-desktop.exe`、同目录私有 `nexus.exe`、可选 `nexus-tun-helper.exe` 与 `slint_cpp.dll`）。
 - **Shell 自动补全**：[completions/nexus.bash](completions/nexus.bash)、[completions/_nexus](completions/_nexus)、[completions/nexus.fish](completions/nexus.fish)。
 - **CI 与全平台正式发布**：见 [.github/workflows/ci-cross-platform.yml](../.github/workflows/ci-cross-platform.yml) 与 [.github/workflows/release.yml](../.github/workflows/release.yml)（`v*` 标签或手动触发，统一发布全平台 PGO 内核、全部 GUI 产物、Linux `.deb`/`.rpm`/`.pkg.tar.zst`、Android `arm64-v8a` APK、Web Dashboard 与合并 `SHA256SUMS`）。
