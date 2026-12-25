@@ -44,10 +44,17 @@ def parse(text, mib, connections, roles, sequence="full"):
     return rows
 
 
-def resident_kib(pid):
-    # smaps_rollup avoids the delayed per-CPU accounting of /proc/<pid>/statm.
+def memory_kib(pid):
+    # A single rollup separates anonymous allocations from resident executable
+    # pages, without the delayed per-CPU accounting of /proc/<pid>/statm.
     with Path(f"/proc/{pid}/smaps_rollup").open() as lines:
-        return next(int(line.split()[1]) for line in lines if line.startswith("Rss:"))
+        fields = {line.split(":", 1)[0]: int(line.split()[1])
+                  for line in lines if line.startswith(("Rss:", "Anonymous:"))}
+    return dict(rss_kib=fields["Rss"], anonymous_kib=fields["Anonymous"])
+
+
+def resident_kib(pid):
+    return memory_kib(pid)["rss_kib"]
 
 
 async def held_connections(port, pids, count):

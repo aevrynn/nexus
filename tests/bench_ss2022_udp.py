@@ -13,7 +13,7 @@ import struct
 import tempfile
 import time
 
-from bench_native import resident_kib, scheduler_delta, scheduler_snapshot, verify_affinity
+from bench_native import memory_kib, scheduler_delta, scheduler_snapshot, verify_affinity
 from bench_protocols import metadata, resources
 from quic_loopback import free_port, run_core, wait_tcp, wait_udp
 
@@ -177,7 +177,7 @@ async def measure_associations(args, proxy, pids):
 
     def record(label):
         verify_affinity(pids, affinity)
-        snapshots[str(label)] = {role: dict(rss_kib=resident_kib(pid), fds=resources(pid)[1])
+        snapshots[str(label)] = {role: dict(**memory_kib(pid), fds=resources(pid)[1])
                                  for role, pid in pids.items()}
 
     record(0)
