@@ -20,7 +20,10 @@ export namespace shadowsocks::detail {
             UdpServerSessions const* owner=nullptr;
             UdpPeer source{}; // Includes the listener index as well as address/port.
             std::vector<std::uint8_t> target;
-            auto operator==(Key const&) const -> bool = default;
+            auto matches(UdpAccepted const& packet) const noexcept -> bool {
+                return session==packet.packet.session_id && generation==packet.generation && owner==packet.owner &&
+                    source==packet.source && target==packet.packet.address;
+            }
         };
         enum class State {ready,active,waiting};
         struct Member {Ready item;std::size_t bytes;bool scanned=false,participated=false;};
@@ -103,10 +106,9 @@ export namespace shadowsocks::detail {
             tick(now);
             auto packet=dispatcher_.pending_packet(token);if(!packet)return false;
             if(!dispatcher_.current({packet->packet.session_id,packet->generation,packet->owner}))return false;
-            Key key{packet->packet.session_id,packet->generation,packet->owner,packet->source,packet->packet.address};
             auto bytes=packet->packet.address.size()+packet->packet.payload.size();
             for(auto& flow:flows_) {
-                if(!(flow.key==key))continue;
+                if(!flow.key.matches(*packet))continue;
                 if(std::ranges::any_of(flow.members,[token](auto const& member){return member.item.token==token;}))return false;
                 if((max_count_ && count_>=max_count_) || (max_members_ && flow.members.size()>=max_members_) ||
                    (max_bytes_ && bytes>max_bytes_-flow.bytes)) {
@@ -118,6 +120,7 @@ export namespace shadowsocks::detail {
                 return true;
             }
             if((max_count_ && count_>=max_count_) || (max_flows_ && flows_.size()>=max_flows_) || (max_bytes_ && bytes>max_bytes_))return false;
+            Key key{packet->packet.session_id,packet->generation,packet->owner,packet->source,packet->packet.address};
             Flow flow{std::move(key),{},bytes};flow.members.push_back({{token,std::move(decision),deadline},bytes});
             flows_.push_back(std::move(flow));++count_;return true;
         }

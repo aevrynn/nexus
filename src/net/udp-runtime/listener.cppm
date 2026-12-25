@@ -62,6 +62,9 @@ export namespace shadowsocks::detail {
         std::atomic_bool running_atomic_{false}; std::size_t receive_active_=0;
         std::stop_source timer_stop_,relay_stop_;
         UdpRelayWaiter relay_waiter_;
+        // The serialized listener can reuse completed synchronous sends.
+        // Queueing transfers the entire vector to the per-socket FIFO.
+        UdpResponse reply_;
         udp_capy::async_event send_space_;
         std::chrono::milliseconds tick_interval_;
         // A Corosio UDP socket permits one send and one receive in flight,
@@ -171,19 +174,7 @@ export namespace shadowsocks::detail {
             result.tcp=dns_routing_->servers[root].tcp_only;
             return result;
         }
-        auto advance_ordered(OrderedUdpDecision& decision, std::uint64_t token, Clock::time_point& deadline)
-            -> std::expected<UdpResolvedAction, UdpResolveError> {
-            return ListenerRouteOps::advance_ordered(*this, decision, token, deadline);
-        }
-        auto start_resolution(UdpPending pending, UdpPeer source, std::optional<std::string_view> inbound,
-            Clock::time_point deadline, std::shared_ptr<OrderedUdpDecision> decision = {}) -> bool {
-            return ListenerRouteOps::start_resolution(*this, std::move(pending), source, inbound, deadline, std::move(decision));
-        }
         auto drain_ordered() -> void { ListenerRouteOps::drain_ordered(*this); }
-        auto handle_datagram(std::size_t index, std::span<std::uint8_t const> wire, UdpPeer remote, bool allow_new,
-            std::optional<UdpRequestIdentity> identity = {}) -> bool {
-            return ListenerReceiveOps::handle_datagram(*this, index, wire, remote, allow_new, identity);
-        }
         auto receive(std::size_t index) -> udp_capy::task<> {
             return ListenerReceiveOps::receive(*this, index);
         }
@@ -210,7 +201,6 @@ export namespace shadowsocks::detail {
             while (!stopped_ && !sender.slots.empty()) {
                 auto response=sender.pop();
                 struct PendingGuard { std::size_t& count; udp_capy::async_event& space; ~PendingGuard() { if (--count<16) space.set(); } } guard{send_pending_,send_space_};
-                if (traffic_ && !state_.dispatcher().current(response.session)) continue;
                 auto credit=state_.dispatcher().reserve_bytes(response.session,false,response.payload_size,Clock::now());
                 if (!credit) continue;
                 auto target=endpoint(response.peer);
@@ -360,12 +350,11 @@ export namespace shadowsocks::detail {
             return sockets_.at(index)->local_endpoint();
         }
     private:
-        auto enqueue_response(UdpResponse&& response) -> bool {
+        auto enqueue_response(UdpResponse& response) -> bool {
             auto index=response.peer.ingress;
             if (index>=senders_.size()) return true;
             auto& sender=senders_[index];
             if (!sender.active && sender.slots.empty() && platform::has_nonblock_udp_sendto()) {
-                if (traffic_ && !state_.dispatcher().current(response.session)) return !stopped_;
                 auto credit = state_.dispatcher().reserve_bytes(response.session, false, response.payload_size, Clock::now());
                 if (!credit) return !stopped_;
                 platform::SocketPeer dst{response.peer.family, response.peer.address, response.peer.port, 0};
@@ -382,18 +371,26 @@ export namespace shadowsocks::detail {
             }
             return !stopped_;
         }
-        [[nodiscard]] auto drain_session(std::uint64_t key) -> bool {
-            auto now=Clock::now(); auto seconds=wall(); if (!seconds) { stop(); return false; }
-            for (unsigned i=0;i<16 && !stopped_ && send_pending_<16;++i) {
-                auto response=state_.dispatcher().poll_session(key,state_.key(),now,*seconds);
-                if (!response) {
-                    if (std::holds_alternative<UdpRelayFailure>(response.error())) return true;
+        [[nodiscard]] auto drain_replies(std::optional<std::uint64_t> key,Clock::time_point now,
+            std::uint64_t seconds,unsigned budget) -> bool {
+            for (unsigned i=0;i<budget && !stopped_ && send_pending_<16;++i) {
+                auto ready=state_.dispatcher().poll_into(reply_,key,state_.key(),now,seconds);
+                if (!ready) {
+                    // Relay errors close only the affected socket.
+                    if (std::holds_alternative<UdpRelayFailure>(ready.error())) break;
                     stop(); return false;
                 }
-                if (!*response) break;
-                if (!enqueue_response(std::move(**response))) return false;
+                if (!*ready) break;
+                if (!enqueue_response(reply_)) return false;
+                // Keep one MTU-sized allocation. Large datagrams still use the
+                // full wire limit without pinning peak storage on idle listeners.
+                if (reply_.wire.capacity()>2048) std::vector<std::uint8_t>().swap(reply_.wire);
             }
             return !stopped_;
+        }
+        [[nodiscard]] auto drain_session(std::uint64_t key) -> bool {
+            auto now=Clock::now(); auto seconds=wall(); if (!seconds) { stop(); return false; }
+            return drain_replies(key,now,*seconds,16);
         }
         auto relay_loop() -> udp_capy::task<> {
             std::array<std::uint64_t,32> ready{};
@@ -421,18 +418,7 @@ export namespace shadowsocks::detail {
             if (!state_.dispatcher().expire(now,*seconds)) { stop(); return false; }
             if (traffic_) traffic_->maintain(now);
             if (sniff_owner_) {sniff_owner_->tick(now);drain_ordered();now=Clock::now();}
-            for (unsigned i=0;i<64 && send_pending_<16;++i) {
-                auto response=state_.dispatcher().poll(state_.key(),now,*seconds);
-                if (!response) {
-                    // A relay socket error has already closed that socket. Other
-                    // sessions can continue on the next tick.
-                    if (std::holds_alternative<UdpRelayFailure>(response.error())) break;
-                    stop(); return false;
-                }
-                if (!*response) break;
-                if (!enqueue_response(std::move(**response))) return false;
-            }
-            return true;
+            return drain_replies({},now,*seconds,64);
         }
     public:
         auto stop() noexcept -> void {

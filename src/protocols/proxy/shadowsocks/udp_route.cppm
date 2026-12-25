@@ -3,9 +3,22 @@ import std;
 import net.principal_bytes;
 import platform.socket_options;
 import rules;
+export import net.udp_route;
 export import shadowsocks.udp_server;
 export namespace shadowsocks {
-    enum class UdpRouteError { invalid_target, blocked, unsupported, policy_error };
+    using UdpRouteError=net::UdpRouteError;
+    // The view borrows the address field of an authenticated datagram.
+    [[nodiscard]] constexpr auto udp_target(std::span<std::uint8_t const> address) noexcept -> net::UdpTarget {
+        if (address.size()<4) return {};
+        using enum net::UdpTargetKind;
+        auto kind=address[0]==1 ? ipv4 : address[0]==4 ? ipv6 : address[0]==3 ? domain : invalid;
+        auto length=kind==ipv4 ? 4u : kind==ipv6 ? 16u : kind==domain ? unsigned(address[1]) : 0u;
+        auto offset=kind==domain ? 2u : 1u;
+        if (!length || address.size()!=offset+length+2) return {};
+        auto port=static_cast<std::uint16_t>((unsigned(address[offset+length])<<8)|address.back());
+        if (!port) return {};
+        return {kind,address.subspan(offset,length),port};
+    }
     using UdpRoutedFailure=std::variant<UdpRouteError,UdpServerFailure>;
     // Policy snapshot. Ordered routes use outbound 0 for direct and 1 for
     // block; unsupported outbounds fail closed. The caller must preflight
@@ -53,6 +66,11 @@ export namespace shadowsocks {
             return server_.tunnel_response(psk,session,source,payload,now,wall);
         }
         auto observe_fds(UdpRelayFdObserver observer) noexcept -> void { server_.observe_fds(observer); }
+        [[nodiscard]] auto poll_into(UdpResponse& output,std::optional<std::uint64_t> key,
+            std::span<std::uint8_t const> psk,std::chrono::steady_clock::time_point now,std::uint64_t wall)
+            -> std::expected<bool,UdpServerFailure> {
+            return server_.poll_into(output,key,psk,now,wall);
+        }
         [[nodiscard]] auto poll(std::span<std::uint8_t const> psk,std::chrono::steady_clock::time_point now,std::uint64_t wall)
             -> std::expected<std::optional<UdpResponse>,UdpServerFailure> { return server_.poll(psk,now,wall); }
         [[nodiscard]] auto poll_session(std::uint64_t key,std::span<std::uint8_t const> psk,

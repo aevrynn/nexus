@@ -30,11 +30,12 @@ export namespace shadowsocks {
         std::span<std::uint8_t> output, crypto::AeadContext const* session_aead=nullptr,
         std::span<std::array<std::uint8_t,32> const> identities={})
         -> std::expected<std::size_t,UdpPacketError>;
+    // Optional recycled storage must not back any input spans.
     [[nodiscard]] auto encode_udp_packet_view(UdpPskState const& state, UdpDirection direction,
         UdpPacketView const& packet, std::span<std::uint8_t const> padding,
         crypto::AeadContext const* session_aead=nullptr,
-        std::span<std::array<std::uint8_t,32> const> identities={})
-        -> std::expected<std::vector<std::uint8_t>,UdpPacketError>;
+        std::span<std::array<std::uint8_t,32> const> identities={},
+        std::vector<std::uint8_t> storage={}) -> std::expected<std::vector<std::uint8_t>,UdpPacketError>;
     [[nodiscard]] auto encode_udp_packet_view(std::span<std::uint8_t const> psk, UdpDirection direction,
         UdpPacketView const& packet, std::span<std::uint8_t const> padding,CipherMethod method=CipherMethod::aes,
         std::span<std::array<std::uint8_t,32> const> identities={}) -> std::expected<std::vector<std::uint8_t>,UdpPacketError>;

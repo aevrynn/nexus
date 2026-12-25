@@ -13,7 +13,6 @@ import shadowsocks.identity;
 import shadowsocks.key;
 import shadowsocks.udp_dispatch;
 import platform.socket_fast_io;
-import platform.udp_batch;
 
 export namespace shadowsocks::detail {
     class UdpIdentitySecret {
@@ -96,27 +95,6 @@ export namespace shadowsocks::detail {
         std::uint64_t generation_ = 0;
         capy::async_event generation_event_;
 
-        [[nodiscard]] static auto make_endpoint_key(Endpoint const& ep) noexcept -> EndpointKey {
-            EndpointKey k{};
-            k.port = ep.port();
-            if (ep.address().is_v4()) {
-                k.family = 4;
-                auto b = ep.address().to_v4().to_bytes();
-                std::ranges::copy(b, k.addr.begin());
-            } else if (ep.address().is_v6()) {
-                k.family = 6;
-                auto const v6 = ep.address().to_v6();
-                auto b = v6.to_bytes();
-                std::ranges::copy(b, k.addr.begin());
-                k.scope = v6.scope_id();
-            }
-            std::uint64_t h = 14695981039346656037ull ^ k.family ^
-                (static_cast<std::uint64_t>(k.port) << 8) ^ (static_cast<std::uint64_t>(k.scope) << 24);
-            auto const address_bytes = k.family == 4 ? std::size_t{4} : k.family == 6 ? std::size_t{16} : std::size_t{0};
-            for (std::size_t i = 0; i < address_bytes; ++i) { h ^= k.addr[i]; h *= 1099511628211ull; }
-            k.hash = h ^ (h >> 33);
-            return k;
-        }
         [[nodiscard]] static auto siphash_identity(
             std::array<std::uint8_t, 16> const& hkey, IdentityBlock const& id) noexcept -> std::uint64_t {
             utility::SipHash24 h(hkey);
@@ -227,41 +205,28 @@ export namespace shadowsocks::detail {
         [[nodiscard]] auto generation() const noexcept -> std::uint64_t { return generation_; }
         [[nodiscard]] auto generation_event() noexcept -> capy::async_event& { return generation_event_; }
 
-        struct Datagram { UdpPeer source; std::size_t size; };
-
-        // Each executor wait only observes readiness. Taking the datagram on
-        // the control thread after checking cancellation avoids an old
-        // submitted receive consuming from the transferred queue.
-        [[nodiscard]] static auto read(std::uintptr_t handle, std::span<std::uint8_t> buffer)
-            -> std::expected<std::optional<Datagram>, std::error_code> {
-            auto res = platform::try_recvfrom_nonblock(handle, std::as_writable_bytes(buffer));
-            if (res.status == platform::FastIoStatus::would_block) return std::nullopt;
-            if (res.status != platform::FastIoStatus::ok) return std::unexpected(res.error);
-            if (res.truncated || (res.source.family != 4 && res.source.family != 6)) return std::nullopt;
-            UdpPeer source{};
-            source.family = res.source.family;
-            source.address = res.source.address;
-            source.port = res.source.port;
-            return Datagram{source, res.bytes};
-        }
-
-        [[nodiscard]] static auto read_batch(int fd, std::span<platform::UdpRecvSlot> slots,
-            std::span<std::optional<Datagram>> out) -> std::expected<std::size_t, std::error_code> {
-            auto n = platform::recv_udp_batch(fd, slots);
-            if (!n) return std::unexpected(n.error());
-            for (std::size_t i = 0; i < *n; ++i) {
-                out[i].reset();
-                auto const& s = slots[i];
-                if (s.truncated) continue;
-                auto peer = platform::decode_sockaddr_peer(&s.peer, static_cast<std::size_t>(s.peer_len));
-                if (!peer) continue;
-                UdpPeer source{};
-                source.family = peer->family;
-                source.address = peer->address;
-                source.port = peer->port;
-                out[i] = Datagram{source, s.received};
+        // A receive task caches only its immutable socket address. Bindings
+        // and policies are looked up again after every generation change.
+        [[nodiscard]] static auto make_endpoint_key(Endpoint const& ep) noexcept -> EndpointKey {
+            EndpointKey k{};
+            k.port = ep.port();
+            if (ep.address().is_v4()) {
+                k.family = 4;
+                auto b = ep.address().to_v4().to_bytes();
+                std::ranges::copy(b, k.addr.begin());
+            } else if (ep.address().is_v6()) {
+                k.family = 6;
+                auto const v6 = ep.address().to_v6();
+                auto b = v6.to_bytes();
+                std::ranges::copy(b, k.addr.begin());
+                k.scope = v6.scope_id();
             }
-            return *n;
+            std::uint64_t h = 14695981039346656037ull ^ k.family ^
+                (static_cast<std::uint64_t>(k.port) << 8) ^ (static_cast<std::uint64_t>(k.scope) << 24);
+            auto const address_bytes = k.family == 4 ? std::size_t{4} : k.family == 6 ? std::size_t{16} : std::size_t{0};
+            for (std::size_t i = 0; i < address_bytes; ++i) { h ^= k.addr[i]; h *= 1099511628211ull; }
+            k.hash = h ^ (h >> 33);
+            return k;
         }
 
         [[nodiscard]] auto replay(std::span<std::uint8_t const> key, std::size_t capacity, CipherMethod method = CipherMethod::aes)
@@ -341,11 +306,11 @@ export namespace shadowsocks::detail {
             }
         }
 
-        auto route(Endpoint endpoint, std::uint64_t receiving, std::span<std::uint8_t const> packet, UdpPeer source) -> void {
+        auto route(EndpointKey const& endpoint, std::uint64_t receiving, std::span<std::uint8_t const> packet, UdpPeer source) -> void {
             // The newest receive task owns the kernel queue. Its policy
             // tries first; retired owners may only process known sessions.
             if (route_index_dirty_) rebuild_route_index();
-            auto ep_it = route_index_.find(make_endpoint_key(endpoint));
+            auto ep_it = route_index_.find(endpoint);
             if (ep_it == route_index_.end()) return;
             UdpIdentitySecret const* last_secret = nullptr;
             std::optional<UdpIdentity> decoded;

@@ -81,6 +81,11 @@ export namespace shadowsocks::detail {
         static auto map(std::expected<std::vector<dns::Address>,dns::detail::ResolveError> result)
             -> std::expected<std::vector<dns::Address>,dns::detail::ResolveError> { return result; }
     };
+    struct UdpResolveTarget {
+        std::uint64_t token;
+        std::string name;
+        std::uint16_t port;
+    };
     template<class Lookup>
     class BasicUdpResolveOperation {
     public:
@@ -97,7 +102,7 @@ export namespace shadowsocks::detail {
         std::shared_ptr<dns::LocalSnapshot const> local_snapshot_;
         std::size_t* local_rotation_;
         std::size_t response_rotation_=0;
-        UdpPending pending_;
+        UdpResolveTarget pending_;
         UdpResolvedHandler resolved_handler_;
         std::vector<UdpResolveHop> hops_;
         std::optional<UdpResolvePlan> alternate_;
@@ -117,7 +122,7 @@ export namespace shadowsocks::detail {
         using ResponseOperation = ResponseResolveOps::ResponseOperation<BasicUdpResolveOperation, Lookup>;
 #endif
         BasicUdpResolveOperation(UdpDispatcher& dispatcher, udp_io::io_context& context,
-            typename Lookup::Cache& cache,UdpPending pending,bool tcp_only=false,
+            typename Lookup::Cache& cache,UdpResolveTarget pending,bool tcp_only=false,
             dns::detail::AddressStrategy strategy=dns::detail::AddressStrategy::prefer_ipv4,
             bool disable_cache=false,bool edns=false,std::vector<UdpResolveHop> hops={},
             std::shared_ptr<dns::LocalSnapshot const> local_snapshot={},std::size_t* local_rotation=nullptr,
@@ -215,13 +220,12 @@ export namespace shadowsocks::detail {
             if (started_) co_return std::unexpected(UdpResolveError::state);
             started_=true;
             if (canceled_) { finished_=true; co_return std::unexpected(UdpResolveError::canceled); }
-            auto const& a=pending_.address;
-            if (a.size()<5 || a[0]!=3 || !a[1] || a.size()!=static_cast<std::size_t>(a[1])+4) {
+            auto const& name=pending_.name;
+            auto const port=pending_.port;
+            if (name.empty() || name.size()>255 || !port) {
                 (void)dispatcher_.cancel(pending_.token); finished_=true;
                 co_return std::unexpected(UdpResolveError::invalid_target);
             }
-            std::string name(a.begin()+2,a.end()-2);
-            auto port=static_cast<std::uint16_t>((static_cast<unsigned>(a[a.size()-2])<<8)|a.back());
             for (;;) {
             std::expected<std::vector<dns::Address>,dns::detail::ResolveError> result;
             dns::detail::AddressAnswers<false> answers;
@@ -382,7 +386,7 @@ export namespace shadowsocks::detail {
         auto operator=(BasicUdpResolveOwner const&) -> BasicUdpResolveOwner& = delete;
         // Every method and completion must run on the same executor. On failure
         // to start, the supplied pending token is canceled before return.
-        [[nodiscard]] auto start(UdpPending pending,udp_io::endpoint upstream,std::uint64_t view,
+        [[nodiscard]] auto start(UdpResolveTarget pending,udp_io::endpoint upstream,std::uint64_t view,
             Clock::time_point now,Clock::time_point deadline,
             dns::detail::AddressStrategy strategy=dns::detail::AddressStrategy::prefer_ipv4,
             bool tcp_only=false,bool disable_cache=false,bool edns=false,std::vector<UdpResolveHop> hops={},

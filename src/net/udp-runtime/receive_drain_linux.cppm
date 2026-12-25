@@ -1,34 +1,49 @@
 // Linux recvmmsg batch drain helper for Shadowsocks UDP listener receive.
 export module ss_udp.receive_drain;
 import std;
+import platform.socket_fast_io;
 import platform.udp_batch;
 import shadowsocks.udp_dispatch;
-import ss_udp.listener_ingress;
 
 export namespace shadowsocks::detail {
     class ReadyDatagramDrainer {
-        std::vector<std::uint8_t> batch_slab_;
+        static constexpr std::size_t kBatch=8;
+        struct Batch {
+            std::array<platform::UdpRecvSlot,kBatch> slots{};
+            std::array<UdpRelay::ReceiveBuffer,kBatch-1> extra;
+
+            Batch() noexcept {
+                for (std::size_t i=1;i<slots.size();++i) {
+                    slots[i].data=extra[i-1].data();
+                    slots[i].capacity=extra[i-1].size();
+                }
+            }
+        };
+        std::unique_ptr<Batch> batch_;
     public:
         template<class OnDatagram>
-        [[nodiscard]] auto drain(std::uintptr_t handle, std::span<std::uint8_t>,
-            std::stop_source const& cancellation, OnDatagram&& on_datagram) -> bool {
-            if (batch_slab_.empty()) batch_slab_.resize(8 * 65536);
-            std::array<platform::UdpRecvSlot, 8> slots{};
-            std::array<std::optional<UdpListenerIngress::Datagram>, 8> dgs{};
-            for (std::size_t i = 0; i < 8; ++i) {
-                slots[i].data = batch_slab_.data() + i * 65536;
-                slots[i].capacity = 65536;
-            }
-            int const fd = static_cast<int>(handle);
-            for (unsigned round = 0; round < 4 && !cancellation.stop_requested(); ++round) {
-                auto got = UdpListenerIngress::read_batch(fd, slots, dgs);
+        [[nodiscard]] auto drain(std::uintptr_t handle,UdpRelay::ReceiveBuffer& buffer,
+            std::stop_source const& cancellation,OnDatagram&& on_datagram) -> bool {
+            // Keep the receive task's buffer as slot zero. Only kernel-written
+            // bytes are visible, so the extra slots need no zero fill.
+            if (!batch_) batch_.reset(new (std::nothrow) Batch);
+            platform::UdpRecvSlot single;
+            auto slots=batch_ ? std::span<platform::UdpRecvSlot>(batch_->slots) : std::span(&single,1);
+            slots.front().data=buffer.data();
+            slots.front().capacity=buffer.size();
+            int const fd=static_cast<int>(handle);
+            for (unsigned round=0;round<4 && !cancellation.stop_requested();++round) {
+                auto got=platform::recv_udp_batch(fd,slots);
                 if (!got) return false;
-                if (*got == 0) break;
-                for (std::size_t i = 0; i < *got && !cancellation.stop_requested(); ++i) {
-                    if (!dgs[i]) continue;
-                    on_datagram(std::span<std::uint8_t const>(slots[i].data, dgs[i]->size), dgs[i]->source);
+                for (std::size_t i=0;i<*got && !cancellation.stop_requested();++i) {
+                    auto const& slot=slots[i];
+                    if (slot.truncated || slot.received>slot.capacity) continue;
+                    auto peer=platform::decode_sockaddr_peer(&slot.peer,slot.peer_len);
+                    if (!peer) continue;
+                    on_datagram(std::span<std::uint8_t const>(slot.data,slot.received),
+                        UdpPeer{peer->family,peer->address,peer->port});
                 }
-                if (*got < slots.size()) break;
+                if (*got<slots.size()) break;
             }
             return true;
         }

@@ -87,9 +87,15 @@ export namespace shadowsocks {
         bool server_ids_exhausted_=false;
         std::uint64_t next_generation_=1;
         bool generations_exhausted_=false;
+        [[nodiscard]] auto current_index(UdpSessionHandle const& session,
+            std::optional<std::uint64_t> listener_generation) const noexcept -> std::optional<std::uint32_t>;
         auto touch_order(std::uint32_t idx) noexcept -> void;
         auto allocate_server_id(std::array<std::uint8_t,8> client) -> std::expected<std::array<std::uint8_t,8>,UdpSessionError>;
         auto advance(Clock::time_point now, std::uint64_t wall) -> bool;
+        [[nodiscard]] auto encode_response(std::uint32_t idx,std::span<std::uint8_t const> address,
+            std::span<std::uint8_t const> payload,std::span<std::uint8_t const> padding,
+            Clock::time_point now,std::uint64_t wall,std::vector<std::uint8_t> storage)
+            -> std::expected<UdpResponse,UdpSessionError>;
     public:
         explicit UdpServerSessions(std::size_t capacity, CipherMethod method=CipherMethod::aes)
             : capacity_(capacity),method_(method) {}
@@ -112,13 +118,19 @@ export namespace shadowsocks {
             std::span<std::uint8_t const> address, std::span<std::uint8_t const> payload,
             std::span<std::uint8_t const> padding, Clock::time_point now, std::uint64_t wall)
             -> std::expected<UdpResponse,UdpSessionError>;
+        // An oversized encapsulated datagram is a packet-level drop. Output
+        // owns the wire bytes and can be reused after the send completes.
+        [[nodiscard]] auto response_from(UdpResponse& output,std::span<std::uint8_t const> psk,
+            std::array<std::uint8_t,8> client,UdpPeer source,std::span<std::uint8_t const> payload,
+            Clock::time_point now,std::uint64_t wall,std::uint64_t listener_generation) -> std::expected<bool,UdpSessionError>;
         [[nodiscard]] auto expire(Clock::time_point now, std::uint64_t wall,
             std::optional<std::uint64_t> listener_generation={})
             -> std::expected<std::vector<std::array<std::uint8_t,8>>,UdpSessionError>;
         [[nodiscard]] auto peer(std::array<std::uint8_t,8> id) const -> std::optional<UdpPeer>;
         auto retire_listener(std::uint64_t listener_generation,Clock::time_point now) noexcept -> void;
         [[nodiscard]] auto current(UdpAccepted const& packet,std::optional<std::uint64_t> listener_generation={}) const noexcept -> bool;
-        [[nodiscard]] auto retire(UdpSessionHandle const& session,Clock::time_point now) noexcept -> bool;
+        [[nodiscard]] auto retire(UdpSessionHandle const& session,Clock::time_point now,
+            std::optional<std::uint64_t> listener_generation={}) noexcept -> bool;
         [[nodiscard]] auto current(UdpSessionHandle const& session,std::optional<std::uint64_t> listener_generation={}) const noexcept -> bool;
         [[nodiscard]] auto reserve_bytes(UdpSessionHandle const&,std::uint64_t listener_generation,
             bool upstream,std::size_t size,Clock::time_point now) const -> std::optional<net::PrincipalBytes::Reservation>;

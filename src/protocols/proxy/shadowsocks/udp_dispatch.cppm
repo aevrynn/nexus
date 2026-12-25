@@ -13,6 +13,7 @@ export namespace shadowsocks {
         std::optional<UdpRequestIdentity> identity{};
     };
     struct UdpPending { std::uint64_t token; std::vector<std::uint8_t> address; };
+    struct UdpPendingView { std::uint64_t token; UdpAccepted const& packet; };
     struct UdpTunnelTicket { UdpSessionHandle session; UdpPeer target; UdpPeer source; };
     struct UdpTunnelPacket { UdpSessionHandle session; UdpPeer target; std::vector<std::uint8_t> payload; };
     // Single owner. Pending packets own their memory and are removed exactly
@@ -29,8 +30,8 @@ export namespace shadowsocks {
         UdpRoutedServer server_;
         UdpTrafficObserver traffic_;
         auto begin_impl(std::span<std::uint8_t const>,std::span<std::uint8_t const>,UdpPeer,
-            Clock::time_point,std::uint64_t,Clock::time_point,rules::RouteProgram const*,bool,UdpListenerAdmission,bool)
-            -> std::expected<UdpPending,UdpDispatchError>;
+            Clock::time_point,std::uint64_t,Clock::time_point,rules::RouteProgram const*,bool,UdpListenerAdmission,bool,
+            std::vector<std::uint8_t>* address) -> std::expected<UdpPendingView,UdpDispatchError>;
         containers::FlatIdMap<std::uint64_t,Entry> pending_;
         std::size_t count_limit_,byte_limit_,bytes_=0;
         std::uint64_t next_=1;
@@ -60,6 +61,13 @@ export namespace shadowsocks {
         [[nodiscard]] auto begin_ordered(std::span<std::uint8_t const> psk,std::span<std::uint8_t const> wire,UdpPeer peer,
             Clock::time_point now,std::uint64_t wall,Clock::time_point deadline,UdpListenerAdmission admission={})
             -> std::expected<UdpPending,UdpDispatchError>;
+        // Borrow the newly inserted packet only until the next pending map
+        // mutation. DNS work must take its own copy of the address first.
+        [[nodiscard]] auto begin_listener(std::span<std::uint8_t const> psk,std::span<std::uint8_t const> wire,UdpPeer peer,
+            Clock::time_point now,std::uint64_t wall,Clock::time_point deadline,rules::RouteProgram const* policy,
+            UdpListenerAdmission admission,bool ordered) -> std::expected<UdpPendingView,UdpDispatchError> {
+            return begin_impl(psk,wire,peer,now,wall,deadline,ordered ? nullptr : policy,!ordered,admission,false,nullptr);
+        }
         // At most 64 resolved candidates. Blocked candidates are skipped; one
         // successful send ends the operation. A socket failure ends it too.
         [[nodiscard]] auto complete(std::uint64_t token,std::span<UdpPeer const> candidates,Clock::time_point now)
@@ -94,6 +102,12 @@ export namespace shadowsocks {
         [[nodiscard]] auto cancel(std::uint64_t token) noexcept -> bool;
         [[nodiscard]] auto expire(Clock::time_point now,std::uint64_t wall) -> std::expected<std::size_t,UdpDispatchError>;
         auto observe_fds(UdpRelayFdObserver observer) noexcept -> void { server_.observe_fds(observer); }
+        [[nodiscard]] auto poll_into(UdpResponse& output,std::optional<std::uint64_t> key,
+            std::span<std::uint8_t const> psk,std::chrono::steady_clock::time_point now,std::uint64_t wall)
+            -> std::expected<bool,UdpServerFailure> {
+            if (!advance(now)) return std::unexpected(UdpServerFailure{UdpSessionError::time_reversed});
+            return server_.poll_into(output,key,psk,now,wall);
+        }
         [[nodiscard]] auto poll(std::span<std::uint8_t const> psk,Clock::time_point now,std::uint64_t wall)
             -> std::expected<std::optional<UdpResponse>,UdpServerFailure> {
             if (!advance(now)) return std::unexpected(UdpServerFailure{UdpSessionError::time_reversed});

@@ -36,26 +36,22 @@ export namespace shadowsocks::detail {
         OrderedUdpRoute(UdpAccepted const& packet,rules::RouteProgram const& program,std::optional<std::string_view> inbound,
                         Clock::time_point received=Clock::now(),std::size_t sniff_max_bytes=sniff::kDefaultSniffMaxCryptoBytes)
             :program_(program),received_(received),sniff_max_bytes_(sniff_max_bytes) {
-            auto const& address=packet.packet.address;
-            if(address.empty() || (packet.source.family!=4 && packet.source.family!=6) || !packet.source.port)return;
-            auto size=address[0]==1 ? 4u : address[0]==4 ? 16u : address[0]==3 && address.size()>=2 ? unsigned(address[1]) : 0u;
-            auto offset=address[0]==3 ? 2u : 1u;
-            if(!size || address.size()!=offset+size+2)return;
-            auto port=static_cast<std::uint16_t>((unsigned(address[offset+size])<<8)|address[offset+size+1]);if(!port)return;
-            input_.port=port;input_.network=rules::Network::udp;
+            auto target=udp_target(packet.packet.address);
+            if (target.kind==net::UdpTargetKind::invalid || (packet.source.family!=4 && packet.source.family!=6) || !packet.source.port) return;
+            input_.port=target.port;input_.network=rules::Network::udp;
             if(inbound){inbound_.assign(*inbound);input_.inbound=inbound_;}
             input_.auth_user=packet.auth_user;
             input_.source_port=packet.source.port;
             source_=packet.source.address;
             input_.source_ip_bytes=std::span(source_).first(packet.source.family==4 ? 4 : 16);
-            if(address[0]==3) {
-                target_.assign(reinterpret_cast<char const*>(address.data()+offset),size);
+            if (target.kind==net::UdpTargetKind::domain) {
+                target_.assign(reinterpret_cast<char const*>(target.address.data()),target.address.size());
                 if(!rules::valid_domain(target_))return;
                 input_.explicit_domain=target_;
             } else {
-                rules::ProgramAddress candidate{};candidate.size=static_cast<std::uint8_t>(size);
-                std::copy_n(address.begin()+offset,size,candidate.bytes.begin());addresses_[0]=candidate;address_count_=1;resolved_=true;
-                peers_[0]={size==4 ? std::uint8_t{4} : std::uint8_t{6},candidate.bytes,port};
+                rules::ProgramAddress candidate{};candidate.size=static_cast<std::uint8_t>(target.address.size());
+                std::ranges::copy(target.address,candidate.bytes.begin());addresses_[0]=candidate;address_count_=1;resolved_=true;
+                peers_[0]={candidate.size==4 ? std::uint8_t{4} : std::uint8_t{6},candidate.bytes,target.port};
                 input_.candidates=std::span(addresses_).first(1);
                 input_.domain_absent[static_cast<std::size_t>(rules::DomainSource::explicit_target)]=true;
             }

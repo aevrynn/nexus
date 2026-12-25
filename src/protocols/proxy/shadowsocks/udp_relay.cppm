@@ -30,22 +30,20 @@ export namespace shadowsocks {
         auto sync_fds(Entry& entry, std::uint64_t key) noexcept -> void;
         auto unobserve_fds(Entry& entry) noexcept -> void;
     public:
-        // A view is valid until the next poll on the same thread. It is used
-        // internally to avoid copying a received datagram before encryption.
+        // The full UDP receive buffer belongs to the synchronous caller. A
+        // borrowed reply is valid until that buffer is reused or destroyed.
+        using ReceiveBuffer=std::array<std::uint8_t,65536>;
         struct RelayView {
             std::array<std::uint8_t,8> session;
             UdpPeer source;
             std::span<std::uint8_t const> payload;
         };
     private:
-        [[nodiscard]] auto poll_entry_view(std::uint32_t idx, std::span<std::uint8_t> buffer)
+        [[nodiscard]] auto poll_entry(std::uint32_t idx,ReceiveBuffer& buffer)
             -> std::expected<std::optional<RelayView>,UdpRelayFailure>;
+        [[nodiscard]] auto poll_owned(std::optional<std::uint64_t> key)
+            -> std::expected<std::optional<UdpRelayReply>,UdpRelayFailure>;
     public:
-        // The view helpers are intended for the owning server. The payload
-        // remains valid until the next poll on the same thread.
-        [[nodiscard]] auto poll_view() -> std::expected<std::optional<RelayView>,UdpRelayFailure>;
-        [[nodiscard]] auto poll_session_view(std::uint64_t key)
-            -> std::expected<std::optional<RelayView>,UdpRelayFailure>;
         UdpRelay(std::size_t sessions,std::size_t targets,platform::SocketBinding const* binding=nullptr) : max_sessions_(sessions),max_targets_(targets),binding_(binding) {}
         ~UdpRelay();
         UdpRelay(UdpRelay const&)=delete;
@@ -56,8 +54,14 @@ export namespace shadowsocks {
         // Visit at most 64 sockets, consuming at most one packet per socket;
         // drop unauthorized packets and return at most one authorized reply.
         // A socket receive error closes only that session socket and is reported.
-        [[nodiscard]] auto poll() -> std::expected<std::optional<UdpRelayReply>,UdpRelayFailure>;
-        [[nodiscard]] auto poll_session(std::uint64_t key) -> std::expected<std::optional<UdpRelayReply>,UdpRelayFailure>;
+        [[nodiscard]] auto poll_into(ReceiveBuffer& buffer,std::optional<std::uint64_t> key={})
+            -> std::expected<std::optional<RelayView>,UdpRelayFailure>;
+        [[nodiscard]] auto poll() -> std::expected<std::optional<UdpRelayReply>,UdpRelayFailure> {
+            return poll_owned({});
+        }
+        [[nodiscard]] auto poll_session(std::uint64_t key) -> std::expected<std::optional<UdpRelayReply>,UdpRelayFailure> {
+            return poll_owned(key);
+        }
         auto close(std::array<std::uint8_t,8> session) noexcept -> void;
         auto clear() noexcept -> void;
         [[nodiscard]] auto size() const noexcept -> std::size_t { return sockets_.size(); }

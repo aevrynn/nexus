@@ -48,6 +48,13 @@ export namespace shadowsocks {
         [[nodiscard]] auto chacha_aead() const noexcept -> crypto::AeadContext const& { return chacha_aead_; }
     };
 
+    // The prefix contains the 16-byte separate header followed by any body
+    // framing. The remaining plaintext stays in the caller's payload buffer.
+    [[nodiscard]] auto seal_udp_parts_into(UdpPskState const& state,
+        std::span<std::uint8_t const> prefix,std::span<std::uint8_t const> payload,
+        std::span<std::uint8_t> output,crypto::AeadContext const* session_aead,
+        std::span<std::array<std::uint8_t,32> const> identities) noexcept
+        -> std::expected<std::size_t,UdpCipherError>;
     // Zero-allocation span-based seal/open helpers.
     [[nodiscard]] auto seal_udp_into(UdpPskState const& state,
         std::span<std::uint8_t const,16> separate_header, std::span<std::uint8_t const> body,

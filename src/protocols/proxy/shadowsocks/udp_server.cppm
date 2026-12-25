@@ -41,6 +41,11 @@ export namespace shadowsocks {
             std::span<std::uint8_t const> payload,std::chrono::steady_clock::time_point now,std::uint64_t wall)
             -> std::expected<std::optional<UdpResponse>,UdpSessionError>;
         auto observe_fds(UdpRelayFdObserver observer) noexcept -> void { relay_.observe_fds(observer); }
+        // A true result transfers a complete encrypted datagram to output.
+        // A false result means no reply is ready and output must not be sent.
+        [[nodiscard]] auto poll_into(UdpResponse& output,std::optional<std::uint64_t> key,
+            std::span<std::uint8_t const> psk,std::chrono::steady_clock::time_point now,std::uint64_t wall)
+            -> std::expected<bool,UdpServerFailure>;
         [[nodiscard]] auto poll(std::span<std::uint8_t const> psk,std::chrono::steady_clock::time_point now,std::uint64_t wall)
             -> std::expected<std::optional<UdpResponse>,UdpServerFailure>;
         [[nodiscard]] auto poll_session(std::uint64_t key,std::span<std::uint8_t const> psk,
@@ -49,7 +54,7 @@ export namespace shadowsocks {
         [[nodiscard]] auto expire(std::chrono::steady_clock::time_point now,std::uint64_t wall)
             -> std::expected<std::size_t,UdpSessionError>;
         [[nodiscard]] auto retire(UdpSessionHandle const& session,std::chrono::steady_clock::time_point now) noexcept -> bool {
-            if (!current(session) || !sessions_->retire(session,now)) return false;
+            if (!sessions_->retire(session,now,listener_generation_)) return false;
             relay_.close(session.id);
             return true;
         }

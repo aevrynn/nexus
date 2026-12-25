@@ -50,40 +50,33 @@ namespace shadowsocks {
             return std::unexpected(UdpSessionError::key_mismatch);
         if (scope.identity && method_!=CipherMethod::aes) return std::unexpected(UdpSessionError::packet);
         std::expected<UdpPacket,UdpPacketError> packet=std::unexpected(UdpPacketError::crypto);
-        if (scope.identity) {
-            if (psk_state_.valid()) {
-                std::array<std::uint8_t,8> sid{};
-                std::memcpy(sid.data(),scope.identity->header.data(),8);
-                auto cached_found=entries_.find(udp_detail::id_to_u64(sid));
-                crypto::AeadContext const* cached=(cached_found && entries_.at(*cached_found).rx_aead.valid())
-                    ? &entries_.at(*cached_found).rx_aead : nullptr;
-                packet=decode_udp_aes_body_packet(psk_state_,scope.identity->header,wire,UdpDirection::client,wall,{},cached);
+        std::optional<std::uint32_t> found;
+        if (psk_state_.valid() && method_==CipherMethod::aes) {
+            std::array<std::uint8_t,16> header;
+            if (scope.identity) {
+                header=scope.identity->header;
             } else {
-                packet=decode_udp_identity_packet(psk,scope.identity->header,wire,wall);
-            }
-        } else if (psk_state_.valid()) {
-            if (method_==CipherMethod::chacha20) {
-                packet=decode_udp_packet(psk_state_,UdpDirection::client,wire,wall,{});
-            } else {
-                if (wire.size()<udp_cipher_overhead(CipherMethod::aes) || wire.size()>65535)
+                if (wire.size()<udp_cipher_overhead(CipherMethod::aes) || wire.size()>65535 ||
+                    !psk_state_.decrypt_header(wire.first<16>(),header))
                     return std::unexpected(UdpSessionError::packet);
-                std::array<std::uint8_t,16> header{};
-                if (!psk_state_.decrypt_header(wire.first<16>(),header))
-                    return std::unexpected(UdpSessionError::packet);
-                std::array<std::uint8_t,8> sid{};
-                std::memcpy(sid.data(),header.data(),8);
-                auto cached_found=entries_.find(udp_detail::id_to_u64(sid));
-                crypto::AeadContext const* cached=(cached_found && entries_.at(*cached_found).rx_aead.valid())
-                    ? &entries_.at(*cached_found).rx_aead : nullptr;
-                packet=decode_udp_aes_body_packet(psk_state_,header,wire.subspan(16),UdpDirection::client,wall,{},cached);
+                wire=wire.subspan(16);
             }
+            // The authenticated packet takes its ID from the same header.
+            // Lookup may select a cached context, but cannot mutate the entry.
+            std::array<std::uint8_t,8> sid;
+            std::memcpy(sid.data(),header.data(),sid.size());
+            found=entries_.find(udp_detail::id_to_u64(sid));
+            auto const* cached=found ? &entries_.at(*found).rx_aead : nullptr;
+            packet=decode_udp_aes_body_packet(psk_state_,header,wire,UdpDirection::client,wall,{},cached);
         } else {
-            packet=decode_udp_packet(psk,UdpDirection::client,wire,wall,{},method_);
+            if (scope.identity) packet=decode_udp_identity_packet(psk,scope.identity->header,wire,wall);
+            else if (psk_state_.valid()) packet=decode_udp_packet(psk_state_,UdpDirection::client,wire,wall,{});
+            else packet=decode_udp_packet(psk,UdpDirection::client,wire,wall,{},method_);
+            if (packet) found=entries_.find(udp_detail::id_to_u64(packet->session_id));
         }
         if (!packet) return std::unexpected(UdpSessionError::packet);
         auto const sid_key=udp_detail::id_to_u64(packet->session_id);
         if (issued_server_ids_.contains(sid_key)) return std::unexpected(UdpSessionError::session_id_conflict);
-        auto found=entries_.find(sid_key);
         bool fresh=!found.has_value();
         auto const* byte_budget=scope.identity ? scope.identity->byte_budget : nullptr;
         if ((fresh && !scope.allow_new) || (!fresh && (entries_.at(*found).listener_generation!=scope.listener_generation ||
@@ -152,8 +145,46 @@ namespace shadowsocks {
             return std::unexpected(UdpSessionError::key_mismatch);
         auto found=entries_.find(udp_detail::id_to_u64(client));
         if (!found || entries_.at(*found).retired) return std::unexpected(UdpSessionError::missing);
-        auto& entry=entries_.at(*found);
+        return encode_response(*found,address,payload,padding,now,wall,{});
+    }
+    auto UdpServerSessions::response_from(UdpResponse& output,std::span<std::uint8_t const> psk,
+        std::array<std::uint8_t,8> client,UdpPeer source,std::span<std::uint8_t const> payload,
+        Clock::time_point now,std::uint64_t wall,std::uint64_t listener_generation) -> std::expected<bool,UdpSessionError> {
+        auto found=entries_.find(udp_detail::id_to_u64(client));
+        if (!found || entries_.at(*found).retired || !entries_.at(*found).peer.port ||
+            entries_.at(*found).listener_generation!=listener_generation)
+            return std::unexpected(UdpSessionError::missing);
+        if ((source.family!=4 && source.family!=6) || !source.port ||
+            std::ranges::all_of(source.address,[](auto b){return b==0;}) ||
+            (source.family==4 && std::ranges::any_of(std::span(source.address).subspan(4),[](auto b){return b!=0;})))
+            return std::unexpected(UdpSessionError::invalid_peer);
+        auto const size=source.family==4 ? 4u : 16u;
+        auto const limit=entries_.at(*found).peer.family==4 ? std::size_t{65507} : std::size_t{65527};
+        auto const overhead=udp_cipher_overhead(method_)+19+size+3;
+        if (payload.size()>limit-overhead) return false;
+        if (!psk_state_.matches(psk)) return std::unexpected(UdpSessionError::key_mismatch);
+        std::array<std::uint8_t,19> address;
+        address[0]=source.family==4 ? 1 : 4;
+        std::copy_n(source.address.begin(),size,address.begin()+1);
+        address[size+1]=static_cast<std::uint8_t>(source.port>>8);
+        address[size+2]=static_cast<std::uint8_t>(source.port);
+        // Keep the old wire alive when a caller forwards a slice of it.
+        auto const less=std::less<std::uint8_t const*>{};
+        bool const overlaps=!payload.empty() && !output.wire.empty() &&
+            less(output.wire.data(),payload.data()+payload.size()) && less(payload.data(),output.wire.data()+output.wire.size());
+        auto response=encode_response(*found,std::span(address).first(size+3),payload,{},now,wall,
+            overlaps ? std::vector<std::uint8_t>{} : std::move(output.wire));
+        if (!response) return std::unexpected(response.error());
+        output=std::move(*response);
+        return true;
+    }
+    auto UdpServerSessions::encode_response(std::uint32_t idx,std::span<std::uint8_t const> address,
+        std::span<std::uint8_t const> payload,std::span<std::uint8_t const> padding,
+        Clock::time_point now,std::uint64_t wall,std::vector<std::uint8_t> storage)
+        -> std::expected<UdpResponse,UdpSessionError> {
+        auto& entry=entries_.at(idx);
         if (!entry.peer.port) return std::unexpected(UdpSessionError::missing);
+        auto const client=udp_detail::u64_to_id(entries_.key_of(idx));
         if (!advance(now,wall)) return std::unexpected(UdpSessionError::time_reversed);
         if (!entry.server_id) {
             auto id=allocate_server_id(client);
@@ -171,10 +202,10 @@ namespace shadowsocks {
         else ++entry.next_packet;
         UdpPacketView packet{*entry.server_id,packet_id,wall,client,address,payload};
         auto wire=encode_udp_packet_view(psk_state_,UdpDirection::server,packet,padding,
-            entry.tx_aead.valid() ? &entry.tx_aead : nullptr);
+            entry.tx_aead.valid() ? &entry.tx_aead : nullptr,{},std::move(storage));
         if (!wire) return std::unexpected(UdpSessionError::packet);
         entry.last=now;
-        touch_order(*found);
+        touch_order(idx);
         return UdpResponse{entry.peer,std::move(*wire),{client,entry.generation,this},payload.size()};
     }
     auto UdpServerSessions::expire(Clock::time_point now,std::uint64_t wall,
@@ -184,12 +215,18 @@ namespace shadowsocks {
         std::vector<std::array<std::uint8_t,8>> expired;
         constexpr auto kNull=udp_detail::IntrusiveU64Table<Entry>::kNull;
         if (entries_.tail()==kNull || now-entries_.at(entries_.tail()).last<std::chrono::seconds(62)) return expired;
-        // Reserve first so allocation failure cannot remove sessions silently.
-        expired.reserve(entries_.size());
-        for (auto cur=entries_.tail();cur!=kNull;) {
+        // Size the result for only the idle suffix owned by this listener.
+        // Allocate before erasing anything, so failure cannot lose session IDs.
+        auto end=entries_.tail();
+        std::size_t count=0;
+        while (end!=kNull && now-entries_.at(end).last>=std::chrono::seconds(62)) {
+            if (!listener_generation || entries_.at(end).listener_generation==*listener_generation) ++count;
+            end=entries_.prev_of(end);
+        }
+        expired.reserve(count);
+        for (auto cur=entries_.tail();cur!=end;) {
             auto prev=entries_.prev_of(cur);
             auto const& entry=entries_.at(cur);
-            if (now-entry.last<std::chrono::seconds(62)) break;
             bool owns=!listener_generation || entry.listener_generation==*listener_generation;
             if (owns || entry.retired) {
                 if (owns) expired.push_back(udp_detail::u64_to_id(entries_.key_of(cur)));
@@ -218,32 +255,39 @@ namespace shadowsocks {
             cur=prev;
         }
     }
-    auto UdpServerSessions::retire(UdpSessionHandle const& session,Clock::time_point now) noexcept -> bool {
-        if (!current(session)) return false;
+    auto UdpServerSessions::retire(UdpSessionHandle const& session,Clock::time_point now,
+        std::optional<std::uint64_t> listener_generation) noexcept -> bool {
+        auto idx=current_index(session,listener_generation);
+        if (!idx) return false;
         // Keep the generation closed until its replay state reaches normal expiry.
-        auto idx=*entries_.find(udp_detail::id_to_u64(session.id));
-        auto& entry=entries_.at(idx);
+        auto& entry=entries_.at(*idx);
         entry.retired=true;
         entry.principal_lease.reset();
         entry.rx_aead.clear();
         entry.tx_aead.clear();
-        if (now>entry.last) { entry.last=now; touch_order(idx); }
+        if (now>entry.last) { entry.last=now; touch_order(*idx); }
         return true;
     }
     auto UdpServerSessions::reserve_bytes(UdpSessionHandle const& session,std::uint64_t listener_generation,
         bool upstream,std::size_t size,Clock::time_point now) const -> std::optional<net::PrincipalBytes::Reservation> {
-        if (!current(session,listener_generation)) return {};
-        auto const* budget=entries_.at(*entries_.find(udp_detail::id_to_u64(session.id))).byte_budget;
+        auto idx=current_index(session,listener_generation);
+        if (!idx) return {};
+        auto const* budget=entries_.at(*idx).byte_budget;
         if (budget) return budget->reserve_datagram(upstream,size,now);
         return std::optional<net::PrincipalBytes::Reservation>(std::in_place);
     }
-    auto UdpServerSessions::current(UdpSessionHandle const& session,std::optional<std::uint64_t> listener_generation) const noexcept -> bool {
-        if (session.owner!=this) return false;
+    auto UdpServerSessions::current_index(UdpSessionHandle const& session,
+        std::optional<std::uint64_t> listener_generation) const noexcept -> std::optional<std::uint32_t> {
+        if (session.owner!=this) return {};
         auto found=entries_.find(udp_detail::id_to_u64(session.id));
-        if (!found) return false;
+        if (!found) return {};
         auto const& entry=entries_.at(*found);
-        return !entry.retired && entry.generation==session.generation &&
-            (!listener_generation || entry.listener_generation==*listener_generation);
+        if (entry.retired || entry.generation!=session.generation ||
+            (listener_generation && entry.listener_generation!=*listener_generation)) return {};
+        return found;
+    }
+    auto UdpServerSessions::current(UdpSessionHandle const& session,std::optional<std::uint64_t> listener_generation) const noexcept -> bool {
+        return current_index(session,listener_generation).has_value();
     }
     auto UdpServerSessions::peer(std::array<std::uint8_t,8> id) const -> std::optional<UdpPeer> {
         auto found=entries_.find(udp_detail::id_to_u64(id));

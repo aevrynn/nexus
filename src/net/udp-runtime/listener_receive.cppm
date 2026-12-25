@@ -29,9 +29,8 @@ export namespace shadowsocks::detail {
             auto policy = owner.policies_.empty() ? nullptr : &owner.policies_[index];
             auto rejected = UdpSessionError::invalid_state;
             UdpListenerAdmission admission{allow_new, &rejected, identity};
-            auto pending = owner.sniff_owner_ ?
-                owner.state_.dispatcher().begin_ordered(owner.state_.key(), wire, remote, now, seconds, deadline, admission) :
-                owner.state_.dispatcher().begin(owner.state_.key(), wire, remote, now, seconds, deadline, policy, admission, false);
+            auto pending = owner.state_.dispatcher().begin_listener(owner.state_.key(), wire, remote, now, seconds,
+                deadline, policy, admission, owner.sniff_owner_.has_value());
             if (!pending) return rejected != UdpSessionError::packet && rejected != UdpSessionError::other_listener_generation;
             struct PendingGuard {
                 UdpDispatcher& dispatcher;
@@ -40,9 +39,7 @@ export namespace shadowsocks::detail {
                 ~PendingGuard() { if (!transferred) (void)dispatcher.cancel(token); }
             } guard{owner.state_.dispatcher(), pending->token};
             if (owner.sniff_owner_) {
-                auto packet = owner.state_.dispatcher().pending_packet(pending->token);
-                if (!packet) return true;
-                auto decision = std::make_shared<OrderedUdpDecision>(*packet, *owner.ordered_->program,
+                auto decision = std::make_shared<OrderedUdpDecision>(pending->packet, *owner.ordered_->program,
                     policy ? policy->inbound() : std::nullopt, owner.ordered_->skip_unknown, owner.ordered_->fallback,
                     now, owner.ordered_->sniff_max_bytes);
                 if (!owner.sniff_owner_->submit(pending->token, std::move(decision), deadline, now)) return true;
@@ -50,28 +47,29 @@ export namespace shadowsocks::detail {
                 ListenerRouteOps::drain_ordered(owner);
                 return true;
             }
-            auto const& a = pending->address;
-            if (a.empty()) return true;
-            if (a[0] == 3) {
-                guard.transferred = ListenerRouteOps::start_resolution(owner, std::move(*pending), remote,
+            auto request = udp_target(pending->packet.packet.address);
+            if (request.kind == net::UdpTargetKind::invalid) return true;
+            if (request.kind == net::UdpTargetKind::domain) {
+                guard.transferred = ListenerRouteOps::start_resolution(owner, *pending, request,
                     policy ? policy->inbound() : std::nullopt, deadline);
             } else {
-                if (a[0] != 1 && a[0] != 4) return true;
                 UdpPeer target{};
-                target.family = a[0] == 1 ? 4 : 6;
-                auto size = target.family == 4 ? 4u : 16u;
-                if (a.size() != size + 3) return true;
-                std::copy_n(a.begin() + 1, size, target.address.begin());
-                target.port = static_cast<std::uint16_t>((static_cast<unsigned>(a[size + 1]) << 8) | a[size + 2]);
+                target.family = request.kind == net::UdpTargetKind::ipv4 ? 4 : 6;
+                std::ranges::copy(request.address, target.address.begin());
+                target.port = request.port;
                 std::array candidates{target};
-                (void)owner.state_.dispatcher().complete(pending->token, candidates, now);
+                auto result = owner.state_.dispatcher().complete(pending->token, candidates, now);
+                guard.transferred = result.has_value();
             }
             return true;
         }
 
         template<class Listener>
         static auto receive(Listener& owner, std::size_t index) -> udp_capy::task<> {
-            std::array<std::uint8_t, 65536> buffer;
+            UdpRelay::ReceiveBuffer buffer;
+            auto const ready_only = platform::has_nonblock_udp_recvfrom();
+            auto const route_key = owner.ingress_ ?
+                std::optional{UdpListenerIngress::make_endpoint_key(owner.endpoints_[index])} : std::nullopt;
             ReadyDatagramDrainer drainer;
             auto const& cancellation = owner.receive_stops_[index];
             while (!cancellation.stop_requested() && owner.ingress_ && owner.ingress_->generation() < owner.generation_) {
@@ -82,44 +80,38 @@ export namespace shadowsocks::detail {
                 if (error && !cancellation.stop_requested()) { owner.stop(); co_return; }
             }
             while (!cancellation.stop_requested()) {
-                if (owner.ingress_ || platform::has_nonblock_udp_recvfrom()) {
-                    if (!platform::has_nonblock_udp_recvfrom()) {
-                        // Windows IOCP UDP sockets are blocking; use cancellable Corosio recv_from.
-                        udp_io::endpoint source;
-                        auto [error, n] = co_await owner.sockets_[index]->recv_from(
-                            udp_capy::mutable_buffer(buffer.data(), buffer.size()), source);
-                        if (error) {
-                            if (cancellation.stop_requested()) break;
-                            owner.stop(); break;
-                        }
-                        auto remote = Listener::peer(source);
-                        if (remote && n <= 65535)
-                            owner.ingress_->route(owner.endpoints_[index],
-                                std::max(owner.generation_, owner.ingress_->generation()),
-                                std::span(buffer).first(n), *remote);
-                        if (cancellation.stop_requested()) break;
-                        continue;
-                    }
+                if (ready_only) {
+                    // Consume only after checking cancellation so the old
+                    // generation cannot drain the new receiver's queue.
                     auto [error] = co_await owner.sockets_[index]->wait(udp_io::wait_type::read);
                     if (cancellation.stop_requested()) break;
                     if (error) { owner.stop(); break; }
                     auto const handle = platform::to_socket_handle(owner.sockets_[index]->native_handle());
                     bool const ok = drainer.drain(handle, buffer, cancellation,
                         [&](std::span<std::uint8_t const> payload, UdpPeer const& source) {
-                            if (owner.ingress_) owner.ingress_->route(owner.endpoints_[index], owner.generation_, payload, source);
+                            if (route_key) owner.ingress_->route(*route_key, owner.generation_, payload, source);
                             else (void)handle_datagram(owner, index, payload, source, true);
                         });
                     if (!ok) { owner.stop(); co_return; }
                     continue;
                 }
+                // IOCP sockets require cancellable Corosio recv_from. If the
+                // queue changed owners during the wait, dispatch a received
+                // datagram through the newest published generation.
                 udp_io::endpoint source;
                 auto [error, n] = co_await owner.sockets_[index]->recv_from(
                     udp_capy::mutable_buffer(buffer.data(), buffer.size()), source);
-                if (cancellation.stop_requested()) break;
-                if (error) { owner.stop(); break; }
+                if (error) {
+                    if (!cancellation.stop_requested()) owner.stop();
+                    break;
+                }
+                if (!route_key && cancellation.stop_requested()) break;
                 auto remote = Listener::peer(source);
-                if (remote && n <= 65535)
-                    (void)handle_datagram(owner, index, std::span(buffer).first(n), *remote, true);
+                if (!remote || n > 65535) continue;
+                auto payload = std::span(buffer).first(n);
+                if (route_key) owner.ingress_->route(*route_key,
+                    std::max(owner.generation_, owner.ingress_->generation()), payload, *remote);
+                else (void)handle_datagram(owner, index, payload, *remote, true);
             }
         }
 

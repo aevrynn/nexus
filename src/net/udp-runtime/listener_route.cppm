@@ -67,12 +67,12 @@ export namespace shadowsocks::detail {
         }
 
         template<class Listener>
-        static auto start_resolution(Listener& owner, UdpPending pending, UdpPeer source,
+        static auto start_resolution(Listener& owner, UdpPendingView pending, net::UdpTarget target,
             std::optional<std::string_view> inbound, std::chrono::steady_clock::time_point deadline,
             std::shared_ptr<OrderedUdpDecision> decision = {}) -> bool {
             using Clock = std::chrono::steady_clock;
-            auto const& a = pending.address;
-            if (a.size() < 5 || a[0] != 3 || a.size() != static_cast<std::size_t>(a[1]) + 4) return false;
+            if (target.kind != net::UdpTargetKind::domain) return false;
+            auto name = std::string_view(reinterpret_cast<char const*>(target.address.data()), target.address.size());
             UdpResolvePlan plan{owner.upstream_, 1, owner.dns_options_.tcp_only, {}};
             std::optional<UdpResolvePlan> alternate;
             std::optional<dns::detail::FamilyCachePolicy> cache_policy;
@@ -82,11 +82,10 @@ export namespace shadowsocks::detail {
             UdpResponseContext response_context{};
 #endif
             if (owner.dns_routing_) {
-                auto name = std::string_view(reinterpret_cast<char const*>(a.data() + 2), a[1]);
+                auto const& source = pending.packet.source;
                 auto types = dns::detail::address_types(family);
                 auto count = dns::detail::address_type_count(family);
-                auto* packet = owner.state_.dispatcher().pending_packet(pending.token);
-                auto auth_user = packet ? packet->auth_user : std::nullopt;
+                auto auth_user = pending.packet.auth_user;
                 policy::DnsContext input{.network = rules::Network::udp, .source_port = source.port,
                     .source_ip_bytes = std::span(source.address).first(source.family == 4 ? 4 : 16),
                     .inbound = inbound, .auth_user = auth_user};
@@ -178,7 +177,9 @@ export namespace shadowsocks::detail {
                     }
                     return advance_ordered(owner, *decision, token, deadline_ref);
                 };
-            auto started = owner.resolver_.start(std::move(pending), plan.upstream, plan.view, Clock::now(), deadline,
+            // Only the name must survive cancellation of the pending datagram.
+            auto started = owner.resolver_.start({pending.token, std::string(name), target.port},
+                plan.upstream, plan.view, Clock::now(), deadline,
                 family, plan.tcp, owner.dns_options_.disable_cache, owner.dns_options_.edns,
                 std::move(plan.hops), std::move(alternate), cache_policy
 #ifdef NEXUS_DNS_RESPONSE
@@ -211,7 +212,7 @@ export namespace shadowsocks::detail {
                 if (*result == UdpResolvedAction::complete) { guard.transferred = true; continue; }
                 auto packet = owner.state_.dispatcher().pending_packet(ready->token);
                 if (!packet) continue;
-                guard.transferred = start_resolution(owner, {ready->token, packet->packet.address}, packet->source,
+                guard.transferred = start_resolution(owner, {ready->token, *packet}, udp_target(packet->packet.address),
                     ready->decision->inbound(), ready->deadline, ready->decision);
             }
         }

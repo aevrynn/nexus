@@ -8,15 +8,24 @@ namespace shadowsocks {
     auto UdpDispatcher::begin(std::span<std::uint8_t const> psk,std::span<std::uint8_t const> wire,UdpPeer peer,
         Clock::time_point now,std::uint64_t wall,Clock::time_point deadline,rules::RouteProgram const* policy,UdpListenerAdmission admission,bool allow_tunnel)
         -> std::expected<UdpPending,UdpDispatchError> {
-        return begin_impl(psk,wire,peer,now,wall,deadline,policy,true,admission,allow_tunnel);
+        UdpPending pending{};
+        auto view=begin_impl(psk,wire,peer,now,wall,deadline,policy,true,admission,allow_tunnel,&pending.address);
+        if (!view) return std::unexpected(view.error());
+        pending.token=view->token;
+        return pending;
     }
     auto UdpDispatcher::begin_ordered(std::span<std::uint8_t const> psk,std::span<std::uint8_t const> wire,UdpPeer peer,
         Clock::time_point now,std::uint64_t wall,Clock::time_point deadline,UdpListenerAdmission admission) -> std::expected<UdpPending,UdpDispatchError> {
-        return begin_impl(psk,wire,peer,now,wall,deadline,nullptr,false,admission,false);
+        UdpPending pending{};
+        auto view=begin_impl(psk,wire,peer,now,wall,deadline,nullptr,false,admission,false,&pending.address);
+        if (!view) return std::unexpected(view.error());
+        pending.token=view->token;
+        return pending;
     }
     auto UdpDispatcher::begin_impl(std::span<std::uint8_t const> psk,std::span<std::uint8_t const> wire,UdpPeer peer,
-        Clock::time_point now,std::uint64_t wall,Clock::time_point deadline,rules::RouteProgram const* policy,bool preflight,UdpListenerAdmission admission,bool allow_tunnel)
-        -> std::expected<UdpPending,UdpDispatchError> {
+        Clock::time_point now,std::uint64_t wall,Clock::time_point deadline,rules::RouteProgram const* policy,bool preflight,
+        UdpListenerAdmission admission,bool allow_tunnel,std::vector<std::uint8_t>* address)
+        -> std::expected<UdpPendingView,UdpDispatchError> {
         if (!advance(now)) return std::unexpected(UdpDispatchError::time_reversed);
         if (deadline<=now) return std::unexpected(UdpDispatchError::timeout);
         auto packet=server_.receive(psk,wire,peer,now,wall,admission.allow_new,admission.identity);
@@ -31,12 +40,13 @@ namespace shadowsocks {
         if ((count_limit_>0 && pending_.size()>=count_limit_) || (byte_limit_>0 && (bytes_>byte_limit_ || size>byte_limit_-bytes_))) return std::unexpected(UdpDispatchError::full);
         if (exhausted_) return std::unexpected(UdpDispatchError::exhausted);
         auto token=next_;
-        // Copy before inserting; failed allocation leaves counters unchanged.
-        UdpPending result{token,packet->packet.address};
-        pending_.emplace(token,Entry{std::move(*packet),deadline,size,policy,!preflight});
+        // Owned callers copy before insertion so allocation failure leaves
+        // counters unchanged. Synchronous listeners use the inserted value.
+        if (address) *address=packet->packet.address;
+        auto it=pending_.emplace(token,Entry{std::move(*packet),deadline,size,policy,!preflight}).first;
         bytes_+=size;
         if (next_==std::numeric_limits<std::uint64_t>::max()) exhausted_=true; else ++next_;
-        return result;
+        return UdpPendingView{token,it->second.packet};
     }
     auto UdpDispatcher::complete(std::uint64_t token,std::span<UdpPeer const> candidates,Clock::time_point now)
         -> std::expected<void,UdpDispatchError> {

@@ -20,12 +20,12 @@ namespace shadowsocks {
             std::size_t len=0;
             ~PlainGuard() { if (ptr && len) crypto::cleanse({ptr,len}); }
         };
-        auto seal_chacha_into(crypto::AeadContext const& ctx,std::span<std::uint8_t const,16> header,
+        auto seal_chacha_into(crypto::AeadContext const& ctx,std::span<std::uint8_t const> prefix,
             std::span<std::uint8_t const> body,std::span<std::uint8_t> output,std::size_t total) noexcept
             -> std::expected<std::size_t,UdpCipherError> {
             std::span<std::uint8_t,24> nonce{output.data(),24};
             if (!crypto::random_bytes(nonce)) return std::unexpected(UdpCipherError::crypto);
-            auto sealed=ctx.seal_scatter_to(output.subspan(24,total-24),nonce,header,body);
+            auto sealed=ctx.seal_scatter_to(output.subspan(24,total-24),nonce,prefix,body);
             if (!sealed || *sealed!=total-24) {
                 crypto::cleanse(output.first(total));
                 return std::unexpected(UdpCipherError::crypto);
@@ -146,16 +146,28 @@ namespace shadowsocks {
         crypto::AeadContext const* session_aead,
         std::span<std::array<std::uint8_t,32> const> identities) noexcept
         -> std::expected<std::size_t,UdpCipherError> {
+        return seal_udp_parts_into(state,header,body,output,session_aead,identities);
+    }
+
+    auto seal_udp_parts_into(UdpPskState const& state,std::span<std::uint8_t const> prefix,
+        std::span<std::uint8_t const> payload,std::span<std::uint8_t> output,
+        crypto::AeadContext const* session_aead,
+        std::span<std::array<std::uint8_t,32> const> identities) noexcept
+        -> std::expected<std::size_t,UdpCipherError> {
         if (!state.valid()) return std::unexpected(UdpCipherError::invalid_key);
         auto const method=state.method();
         if (identities.size()>8 || (!identities.empty() && method!=CipherMethod::aes))
             return std::unexpected(UdpCipherError::invalid_key);
         auto const overhead=udp_cipher_overhead(method)+16*identities.size();
-        if (body.size()>max_packet-overhead) return std::unexpected(UdpCipherError::invalid_length);
-        auto const total=overhead+body.size();
+        if (prefix.size()<16 || prefix.size()-16>max_packet-overhead ||
+            payload.size()>max_packet-overhead-(prefix.size()-16))
+            return std::unexpected(UdpCipherError::invalid_length);
+        auto const framing=prefix.subspan<16>();
+        auto const total=overhead+framing.size()+payload.size();
         if (output.size()<total) return std::unexpected(UdpCipherError::invalid_length);
         if (method==CipherMethod::chacha20)
-            return seal_chacha_into(state.chacha_aead(),header,body,output,total);
+            return seal_chacha_into(state.chacha_aead(),prefix,payload,output,total);
+        auto const header=prefix.first<16>();
         auto const psk=state.key();
         if (identities.empty()) {
             if (!state.encrypt_header(header,output.first<16>())) return std::unexpected(UdpCipherError::crypto);
@@ -166,16 +178,18 @@ namespace shadowsocks {
         }
         auto pos=seal_aes_identities(psk,header,identities,output.data());
         if (!pos) return std::unexpected(UdpCipherError::crypto);
-        if (session_aead && session_aead->valid()) {
-            auto sealed=session_aead->seal_to(output.subspan(*pos,body.size()+16),header.subspan<4,12>(),body);
-            if (!sealed || *sealed!=body.size()+16) return std::unexpected(UdpCipherError::crypto);
+        auto seal=[&](crypto::AeadContext const& ctx) -> std::expected<std::size_t,UdpCipherError> {
+            auto dest=output.subspan(*pos,total-*pos);
+            auto nonce=header.subspan<4,12>();
+            auto sealed=framing.empty() ? ctx.seal_to(dest,nonce,payload)
+                                        : ctx.seal_scatter_to(dest,nonce,framing,payload);
+            if (!sealed || *sealed!=dest.size()) return std::unexpected(UdpCipherError::crypto);
             return total;
-        }
+        };
+        if (session_aead && session_aead->valid()) return seal(*session_aead);
         crypto::AeadContext ctx;
         if (auto init=state.init_session_aead(header.first<8>(),ctx); !init) return std::unexpected(init.error());
-        auto sealed=ctx.seal_to(output.subspan(*pos,body.size()+16),header.subspan<4,12>(),body);
-        if (!sealed || *sealed!=body.size()+16) return std::unexpected(UdpCipherError::crypto);
-        return total;
+        return seal(ctx);
     }
 
     auto seal_udp_into(std::span<std::uint8_t const> psk,std::span<std::uint8_t const,16> header,
