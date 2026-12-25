@@ -72,79 +72,79 @@ public extension EmbeddedCoreHooks {
     private static func staticLinkedCAPISymbol(_ symbolName: String) -> UnsafeMutableRawPointer? {
         switch symbolName {
         case "nexus_core_version":
-            let fn: @convention(c) () -> UnsafePointer<CChar>? = NexusCoreC.nexus_core_version
+            let fn: @convention(c) () -> UnsafePointer<CChar>? = nexus_core_version
             return cFuncPtr(fn)
         case "nexus_core_run_args_with_ready":
-            let fn: NativeRunArgs = NexusCoreC.nexus_core_run_args_with_ready
+            let fn: NativeRunArgs = nexus_core_run_args_with_ready
             return cFuncPtr(fn)
         case "nexus_core_check_config":
-            let fn: @convention(c) (UnsafePointer<CChar>?) -> Int32 = NexusCoreC.nexus_core_check_config
+            let fn: @convention(c) (UnsafePointer<CChar>?) -> Int32 = nexus_core_check_config
             return cFuncPtr(fn)
         case "nexus_core_request_stop":
-            let fn: @convention(c) () -> Void = NexusCoreC.nexus_core_request_stop
+            let fn: @convention(c) () -> Void = nexus_core_request_stop
             return cFuncPtr(fn)
         case "nexus_core_request_reload":
-            let fn: @convention(c) () -> Void = NexusCoreC.nexus_core_request_reload
+            let fn: @convention(c) () -> Void = nexus_core_request_reload
             return cFuncPtr(fn)
         case "nexus_core_request_network_change":
-            let fn: @convention(c) () -> Void = NexusCoreC.nexus_core_request_network_change
+            let fn: @convention(c) () -> Void = nexus_core_request_network_change
             return cFuncPtr(fn)
         case "nexus_core_set_protect_fd_callback":
-            let fn: @convention(c) (nexus_protect_fd_fn?, UnsafeMutableRawPointer?) -> Void = NexusCoreC.nexus_core_set_protect_fd_callback
+            let fn: @convention(c) (nexus_protect_fd_fn?, UnsafeMutableRawPointer?) -> Void = nexus_core_set_protect_fd_callback
             return cFuncPtr(fn)
         case "nexus_core_set_tun_fd":
-            let fn: @convention(c) (Int32, Int32, Int32) -> Void = NexusCoreC.nexus_core_set_tun_fd
+            let fn: @convention(c) (Int32, Int32, Int32) -> Void = nexus_core_set_tun_fd
             return cFuncPtr(fn)
         case "nexus_core_tun_bridge_enable":
-            let fn: @convention(c) (Int32, UInt16, nexus_packet_output_fn?, UnsafeMutableRawPointer?) -> Int32 = NexusCoreC.nexus_core_tun_bridge_enable
+            let fn: @convention(c) (Int32, UInt16, nexus_packet_output_fn?, UnsafeMutableRawPointer?) -> Int32 = nexus_core_tun_bridge_enable
             return cFuncPtr(fn)
         case "nexus_core_tun_bridge_inject":
-            let fn: @convention(c) (UnsafePointer<UInt8>?, Int) -> Int32 = NexusCoreC.nexus_core_tun_bridge_inject
+            let fn: @convention(c) (UnsafePointer<UInt8>?, Int) -> Int32 = nexus_core_tun_bridge_inject
             return cFuncPtr(fn)
         case "nexus_core_tun_bridge_pop_outbound":
-            let fn: @convention(c) (UnsafeMutablePointer<UInt8>?, Int, UnsafeMutablePointer<Int>?) -> Int32 = NexusCoreC.nexus_core_tun_bridge_pop_outbound
+            let fn: @convention(c) (UnsafeMutablePointer<UInt8>?, Int, UnsafeMutablePointer<Int>?) -> Int32 = nexus_core_tun_bridge_pop_outbound
             return cFuncPtr(fn)
         case "nexus_core_build_features":
-            let fn: @convention(c) () -> UnsafePointer<CChar>? = NexusCoreC.nexus_core_build_features
+            let fn: @convention(c) () -> UnsafePointer<CChar>? = nexus_core_build_features
             return cFuncPtr(fn)
         case "nexus_core_check_config_text":
-            let fn: @convention(c) (UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int) -> Int32 = NexusCoreC.nexus_core_check_config_text
+            let fn: @convention(c) (UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int) -> Int32 = nexus_core_check_config_text
             return cFuncPtr(fn)
         case "nexus_core_convert_config":
-            let fn: @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?, UnsafeMutablePointer<CChar>?, Int) -> Int32 = NexusCoreC.nexus_core_convert_config
+            let fn: @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?, UnsafeMutablePointer<CChar>?, Int) -> Int32 = nexus_core_convert_config
             return cFuncPtr(fn)
         case "nexus_core_set_system_proxy":
-            let fn: @convention(c) (Int32, UnsafePointer<CChar>?, UInt16, UInt16, UnsafePointer<CChar>?) -> Int32 = NexusCoreC.nexus_core_set_system_proxy
+            let fn: @convention(c) (Int32, UnsafePointer<CChar>?, UInt16, UInt16, UnsafePointer<CChar>?) -> Int32 = nexus_core_set_system_proxy
             return cFuncPtr(fn)
         case "nexus_core_runtime_info_json":
-            let fn: @convention(c) (UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?) -> Int32 = NexusCoreC.nexus_core_runtime_info_json
+            let fn: @convention(c) (UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?) -> Int32 = nexus_core_runtime_info_json
             return cFuncPtr(fn)
         case "nexus_core_compose_workspace":
-            let fn: @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?, UnsafeMutablePointer<CChar>?, Int) -> Int32 = NexusCoreC.nexus_core_compose_workspace
+            let fn: @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?, UnsafeMutablePointer<CChar>?, Int) -> Int32 = nexus_core_compose_workspace
             return cFuncPtr(fn)
         case "nexus_core_workspace_refresh_subscription":
-            let fn: @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, Int64, UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?, UnsafeMutablePointer<CChar>?, Int) -> Int32 = NexusCoreC.nexus_core_workspace_refresh_subscription
+            let fn: @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, Int64, UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?, UnsafeMutablePointer<CChar>?, Int) -> Int32 = nexus_core_workspace_refresh_subscription
             return cFuncPtr(fn)
         case "nexus_core_compose_raw_kdl_override":
-            let fn: @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, Int32, Int32, UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?, UnsafeMutablePointer<CChar>?, Int) -> Int32 = NexusCoreC.nexus_core_compose_raw_kdl_override
+            let fn: @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, Int32, Int32, UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?, UnsafeMutablePointer<CChar>?, Int) -> Int32 = nexus_core_compose_raw_kdl_override
             return cFuncPtr(fn)
         case "nexus_core_workspace_export_share":
-            let fn: @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?, UnsafeMutablePointer<CChar>?, Int) -> Int32 = NexusCoreC.nexus_core_workspace_export_share
+            let fn: @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?, UnsafeMutablePointer<CChar>?, Int) -> Int32 = nexus_core_workspace_export_share
             return cFuncPtr(fn)
         case "nexus_core_workspace_import_share":
-            let fn: @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?, UnsafeMutablePointer<CChar>?, Int) -> Int32 = NexusCoreC.nexus_core_workspace_import_share
+            let fn: @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?, UnsafeMutablePointer<CChar>?, Int) -> Int32 = nexus_core_workspace_import_share
             return cFuncPtr(fn)
         case "nexus_core_workspace_seal_sync":
-            let fn: @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?, UnsafeMutablePointer<CChar>?, Int) -> Int32 = NexusCoreC.nexus_core_workspace_seal_sync
+            let fn: @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?, UnsafeMutablePointer<CChar>?, Int) -> Int32 = nexus_core_workspace_seal_sync
             return cFuncPtr(fn)
         case "nexus_core_workspace_open_sync":
-            let fn: @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?, UnsafeMutablePointer<CChar>?, Int) -> Int32 = NexusCoreC.nexus_core_workspace_open_sync
+            let fn: @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?, UnsafeMutablePointer<CChar>?, Int) -> Int32 = nexus_core_workspace_open_sync
             return cFuncPtr(fn)
         case "nexus_core_workspace_seal_sync_v2":
-            let fn: @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?, UnsafeMutablePointer<CChar>?, Int) -> Int32 = NexusCoreC.nexus_core_workspace_seal_sync_v2
+            let fn: @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?, UnsafeMutablePointer<CChar>?, Int) -> Int32 = nexus_core_workspace_seal_sync_v2
             return cFuncPtr(fn)
         case "nexus_core_workspace_open_sync_v2":
-            let fn: @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?, UnsafeMutablePointer<CChar>?, Int) -> Int32 = NexusCoreC.nexus_core_workspace_open_sync_v2
+            let fn: @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int, UnsafeMutablePointer<Int>?, UnsafeMutablePointer<CChar>?, Int) -> Int32 = nexus_core_workspace_open_sync_v2
             return cFuncPtr(fn)
         default:
             return nil
