@@ -180,7 +180,10 @@ namespace {
         udp::RoutedBridge4 rb4(udp::Mapping::endpoint_independent, udp::Filtering::endpoint_independent);
         auto parsed_u4 = packet::parse_udp4(*u4);
         auto prep = rb4.prepare_parsed(*parsed_u4, 10);
-        require(prep && prep->payload.size() == 513, "RoutedBridge4::prepare_parsed fast path");
+        require(prep && rb4.complete(prep->flow, prep->token, true, 10), "parsed UDP send ticket");
+        auto owned = rb4.prepare(*u4, 11);
+        require(owned && owned->flow == prep->flow && owned->payload.data() != parsed_u4->payload.data(), "owned UDP send");
+        require(rb4.complete(owned->flow, owned->token, true, 11).has_value(), "owned UDP send completion");
 
         auto ct = tcp::ConnectionTable::create(64, 4096);
         require(ct.has_value(), "ConnectionTable create");

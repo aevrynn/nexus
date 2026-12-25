@@ -33,6 +33,7 @@ export namespace cli::tun_enabled {
         mutable std::mutex wake_mu_;
         mutable std::atomic_bool wake_written_{false};
         int udp_ep_ = -1;
+        std::size_t udp_next_ = 0;
         bool udp_epoll_degraded_ = false;
         containers::FlatHashMap<int, UdpWatchKey> udp_map_;
 
@@ -52,18 +53,21 @@ export namespace cli::tun_enabled {
         auto notify_async() const noexcept -> void;
         auto wake_local() noexcept -> void;
         auto drain_wake() noexcept -> void;
-        auto arm() -> void;
+        auto arm(bool watch_udp = true) -> void;
         [[nodiscard]] auto has_udp_epoll() const noexcept -> bool;
         auto watch_udp(std::array<int, 2> fds, UdpWatchKey key) -> void;
         auto unwatch_udp(std::array<int, 2> fds) noexcept -> void;
 
         template<class Fn>
-        auto drain_ready_udp(Fn&& fn) -> bool {
+        auto drain_ready_udp(Fn&& fn) -> void {
             std::array<UdpWatchKey, 64> batch{};
             std::size_t const n = drain_ready_udp_batch(batch);
-            if (n == 0) return false;
-            for (std::size_t i = 0; i < n; ++i) fn(batch[i]);
-            return true;
+            if (udp_next_ >= n) udp_next_ = 0;
+            for (std::size_t i = 0; i < n; ++i) {
+                auto const current = udp_next_;
+                if (++udp_next_ == n) udp_next_ = 0;
+                if (!fn(batch[current])) break;
+            }
         }
 
         auto stop() noexcept -> void;

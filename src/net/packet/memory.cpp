@@ -39,21 +39,28 @@ namespace packet {
         queue.bytes += size;
         return {};
     }
-    auto MemoryLink::send_packets(Side from,std::vector<Bytes> packets) -> std::expected<void,DeviceError> {
-        auto sender=index(from),receiver=1-sender;
+    auto MemoryLink::check_batch(Side from, std::size_t packets, std::size_t bytes) const noexcept
+        -> std::expected<void, DeviceError> {
+        auto sender = index(from);
+        auto const& queue = queues_[1 - sender];
         if (queues_[sender].closed) return std::unexpected(DeviceError::closed);
-        auto& queue=queues_[receiver];
         if (queue.closed) return std::unexpected(DeviceError::peer_closed);
-        if (packets.size()>limits_.queue_packets-queue.packets.size())
+        if (packets > limits_.queue_packets || bytes > limits_.queue_bytes)
+            return std::unexpected(DeviceError::packet_too_large);
+        if (packets > limits_.queue_packets - queue.packets.size() || bytes > limits_.queue_bytes - queue.bytes)
             return std::unexpected(DeviceError::queue_full);
-        auto available=limits_.queue_bytes-queue.bytes;
-        for (auto const& packet:packets) {
+        return {};
+    }
+    auto MemoryLink::send_packets(Side from,std::vector<Bytes> packets) -> std::expected<void,DeviceError> {
+        std::size_t bytes = 0;
+        for (auto const& packet : packets) {
             if (packet.empty()) return std::unexpected(DeviceError::empty_packet);
-            if (packet.size()>limits_.packet_bytes || packet.size()>limits_.queue_bytes)
+            if (packet.size() > limits_.packet_bytes || packet.size() > limits_.queue_bytes - bytes)
                 return std::unexpected(DeviceError::packet_too_large);
-            if (packet.size()>available) return std::unexpected(DeviceError::queue_full);
-            available-=packet.size();
+            bytes += packet.size();
         }
+        if (auto ok = check_batch(from, packets.size(), bytes); !ok) return ok;
+        auto& queue = queues_[1 - index(from)];
         struct Rollback {
             Queue& queue;
             std::size_t previous;
@@ -61,7 +68,7 @@ namespace packet {
             ~Rollback(){if (!committed) while (queue.packets.size()>previous) queue.packets.pop_back();}
         } rollback{queue,queue.packets.size()};
         for (auto& packet:packets) queue.packets.push_back({std::move(packet)});
-        queue.bytes=limits_.queue_bytes-available;
+        queue.bytes += bytes;
         rollback.committed=true;
         return {};
     }

@@ -315,9 +315,11 @@ export namespace cli::tun_enabled {
                                 auto queued = std::move(flow->pending_packets.front());
                                 flow->pending_packets.pop_front();
                                 flow->pending_bytes -= std::min(flow->pending_bytes, queued.payload.size());
-                                auto wire = net::encode_datagram(flow->framing, flow->proxy_target, queued.payload);
-                                bool qok = wire && flow->tx_queue.size() < 64;
-                                if (qok) flow->tx_queue.push_back({std::move(*wire), queued.payload.size(), Clock::now() + std::chrono::seconds(10)});
+                                bool qok = false;
+                                if (!flow->tx_queue.full()) {
+                                    if (auto wire = net::encode_datagram(flow->framing, flow->proxy_target, queued.payload))
+                                        qok = flow->tx_queue.push_back({std::move(*wire), queued.payload.size(), Clock::now() + std::chrono::seconds(10)});
+                                }
                                 if (queued.token) (void)bridge.complete(id, queued.token, qok, now_ms());
                             }
                             flow->tx_work.set();
@@ -385,7 +387,7 @@ export namespace cli::tun_enabled {
                     }
                     if (flow.proxy_ready) {
                         bool sent = false;
-                        if (flow.alias == alias && flow.tx_queue.size() < 64) {
+                        if (flow.alias == alias && !flow.tx_queue.full()) {
                             if (auto wire = net::encode_datagram(flow.framing, flow.proxy_target, payload)) {
                                 flow.tx_queue.push_back({std::move(*wire), payload.size(), received + std::chrono::seconds(10)});
                                 flow.tx_work.set();
@@ -440,7 +442,7 @@ export namespace cli::tun_enabled {
             if (flow.session.closed || flow.proxy_failed) { (void)bridge.close(id, now); return false; }
             if (!flow.target.port || flow.proxy_ready) return false;
             bool progress = false;
-            for (int k = 0; k < 4; ++k) {
+            for (int k = 0; k < 4 && !host.udp_reply_fragments.blocked(); ++k) {
                 auto received = flow.socket.receive(bytes);
                 if (!received || !*received) break;
                 progress = true;
@@ -466,17 +468,6 @@ export namespace cli::tun_enabled {
             std::uint64_t now, std::span<std::uint8_t, 65536> bytes) -> bool {
             auto it = aliases.find(id);
             return it != aliases.end() && poll_udp_alias_one(host, bridge, id, *it->second, now, bytes);
-        }
-
-        template<class Impl, class Bridge>
-        static auto poll_udp_aliases(Impl& host, typename Impl::UdpAliases& aliases, Bridge& bridge, std::uint64_t now) -> bool {
-            bool progress = false;
-            std::array<std::uint8_t, 65536> bytes;
-            for (auto it = aliases.begin(); it != aliases.end();) {
-                auto const& [id, flow] = *it++;
-                progress |= poll_udp_alias_one(host, bridge, id, *flow, now, bytes);
-            }
-            return progress;
         }
 #endif
     };

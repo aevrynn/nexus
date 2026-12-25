@@ -5,6 +5,7 @@
 
 import std;
 import containers.inplace_vector;
+import containers.ring_queue;
 import functional;
 import utility;
 import platform.ip_address;
@@ -38,7 +39,36 @@ namespace {
     auto sum_via_ref(int a, int b) noexcept -> int { return a + b; }
 }
 
+template<std::size_t N>
+auto check_ring() -> void {
+    containers::BoundedRing<Tracked, N> queue;
+    for (std::size_t i = 0; i < N; ++i) require(queue.emplace_back(std::to_string(i)));
+    require(queue.full() && !queue.emplace_back("overflow"));
+    for (std::size_t i = 0; i < N / 2; ++i) {
+        require(queue.front().label == std::to_string(i));
+        queue.pop_front();
+        require(queue.emplace_back(std::to_string(i + N)));
+    }
+    auto next = std::move(queue);
+    require(queue.empty() && std::size_t(Tracked::live) == N);
+    require(queue.emplace_back("overwrite"));
+    queue = std::move(next);
+    require(next.empty() && std::size_t(Tracked::live) == N);
+    auto const& view = queue;
+    for (std::size_t i = 0; i < N; ++i) require(view[i].label == std::to_string(i + N / 2));
+    while (!queue.empty()) queue.pop_front();
+    require(Tracked::live == 0 && queue.emplace_back("single"));
+    queue.clear();
+    require(Tracked::live == 0 && queue.empty());
+    require(queue.emplace_back("again") && queue.emplace_back("again2"));
+}
+
 int main() {
+    check_ring<4>();
+    check_ring<64>();
+    check_ring<129>();
+    check_ring<2048>();
+    require(Tracked::live == 0);
     {
         containers::inplace_vector<Tracked, 4> vec;
         require(vec.empty() && vec.max_size() == 4 && vec.capacity() == 4);

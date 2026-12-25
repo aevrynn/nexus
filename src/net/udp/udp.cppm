@@ -153,6 +153,8 @@ export namespace udp {
     using FlowTable = BasicFlowTable<Endpoint4>;
     using FlowTable6 = BasicFlowTable<Endpoint6>;
     using BridgeError = std::variant<packet::PacketError, Error>;
+    // Parsed callers keep the packet and only need to finish the send.
+    struct SendTicket { FlowId flow; std::uint64_t token; };
     struct OutboundDatagram {
         FlowId flow;
         std::uint64_t token;
@@ -171,7 +173,7 @@ export namespace udp {
         [[nodiscard]] auto prepare(std::span<std::uint8_t const> input, std::uint64_t now)
             -> std::expected<OutboundDatagram, BridgeError>;
         [[nodiscard]] auto prepare_parsed(packet::Udp4View const& parsed, std::uint64_t now)
-            -> std::expected<OutboundDatagram, BridgeError>;
+            -> std::expected<SendTicket, BridgeError>;
         [[nodiscard]] auto complete(FlowId id, std::uint64_t token, bool success, std::uint64_t now)
             -> std::expected<void, Error> { return flows_.finish_send(id, token, success, now); }
         [[nodiscard]] auto reply(FlowId id, Endpoint4 remote, std::span<std::uint8_t const> payload, std::uint64_t now)
@@ -200,7 +202,7 @@ export namespace udp {
         [[nodiscard]] auto prepare(std::span<std::uint8_t const> input, std::uint64_t now)
             -> std::expected<OutboundDatagram6, BridgeError>;
         [[nodiscard]] auto prepare_parsed(packet::Udp6View const& parsed, std::uint64_t now)
-            -> std::expected<OutboundDatagram6, BridgeError>;
+            -> std::expected<SendTicket, BridgeError>;
         [[nodiscard]] auto complete(FlowId id, std::uint64_t token, bool success, std::uint64_t now)
             -> std::expected<void, Error> { return flows_.finish_send(id, token, success, now); }
         [[nodiscard]] auto reply(FlowId id, Endpoint6 remote, std::span<std::uint8_t const> payload, std::uint64_t now)

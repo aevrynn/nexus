@@ -3,18 +3,20 @@ import std;
 
 namespace udp {
     auto Bridge4::prepare_parsed(packet::Udp4View const& parsed, std::uint64_t now)
-        -> std::expected<OutboundDatagram, BridgeError> {
+        -> std::expected<SendTicket, BridgeError> {
         Endpoint4 local{parsed.source, parsed.source_port}, remote{parsed.destination, parsed.destination_port};
-        packet::Bytes payload(parsed.payload.begin(), parsed.payload.end());
         auto send = flows_.open_send(local, remote, now);
         if (!send) return std::unexpected(BridgeError{send.error()});
-        return OutboundDatagram{send->first, send->second, remote, std::move(payload)};
+        return SendTicket{send->first, send->second};
     }
     auto Bridge4::prepare(std::span<std::uint8_t const> input, std::uint64_t now)
         -> std::expected<OutboundDatagram, BridgeError> {
         auto parsed = packet::parse_udp4(input);
         if (!parsed) return std::unexpected(BridgeError{parsed.error()});
-        return prepare_parsed(*parsed, now);
+        packet::Bytes payload(parsed->payload.begin(), parsed->payload.end());
+        auto send = prepare_parsed(*parsed, now);
+        if (!send) return std::unexpected(send.error());
+        return OutboundDatagram{send->flow, send->token, {parsed->destination, parsed->destination_port}, std::move(payload)};
     }
     auto Bridge4::reply(FlowId id, Endpoint4 remote, std::span<std::uint8_t const> payload, std::uint64_t now)
         -> std::expected<packet::Bytes, BridgeError> {
@@ -27,18 +29,20 @@ namespace udp {
         return std::move(*result);
     }
     auto Bridge6::prepare_parsed(packet::Udp6View const& parsed, std::uint64_t now)
-        -> std::expected<OutboundDatagram6, BridgeError> {
+        -> std::expected<SendTicket, BridgeError> {
         Endpoint6 local{parsed.source, parsed.source_port}, remote{parsed.destination, parsed.destination_port};
-        packet::Bytes payload(parsed.payload.begin(), parsed.payload.end());
         auto send = flows_.open_send(local, remote, now);
         if (!send) return std::unexpected(BridgeError{send.error()});
-        return OutboundDatagram6{send->first, send->second, remote, std::move(payload)};
+        return SendTicket{send->first, send->second};
     }
     auto Bridge6::prepare(std::span<std::uint8_t const> input, std::uint64_t now)
         -> std::expected<OutboundDatagram6, BridgeError> {
         auto parsed = packet::parse_udp6(input);
         if (!parsed) return std::unexpected(BridgeError{parsed.error()});
-        return prepare_parsed(*parsed, now);
+        packet::Bytes payload(parsed->payload.begin(), parsed->payload.end());
+        auto send = prepare_parsed(*parsed, now);
+        if (!send) return std::unexpected(send.error());
+        return OutboundDatagram6{send->flow, send->token, {parsed->destination, parsed->destination_port}, std::move(payload)};
     }
     auto Bridge6::reply(FlowId id, Endpoint6 remote, std::span<std::uint8_t const> payload, std::uint64_t now)
         -> std::expected<packet::Bytes, BridgeError> {

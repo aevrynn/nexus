@@ -69,36 +69,45 @@ export namespace containers {
         auto reset(this RingQueue& self) noexcept -> void {self.head_=self.size_=0;}
     };
 
-    // Bounded FIFO backed by RingQueue<Capacity> with inline array storage for
-    // small capacities and lazy single-slab heap storage for larger capacities.
+    // After a drain RingQueue starts at index zero. A single packet therefore
+    // needs no allocation. Bursts add pages without moving any occupied slots.
     template<class T, std::size_t Capacity, bool HeapBacked = (Capacity > 32)>
     class BoundedRing {
         static_assert(Capacity > 0);
-        RingQueue<Capacity> ring_{};
-        std::conditional_t<HeapBacked, std::unique_ptr<std::optional<T>[]>, std::array<std::optional<T>, Capacity>> slots_{};
-
-        auto ensure_storage() -> void {
-            if constexpr (HeapBacked) {
-                if (!slots_) slots_ = std::make_unique<std::optional<T>[]>(Capacity);
+        using Slot = std::optional<T>;
+        struct PagedSlots {
+            static constexpr std::size_t page_size = Capacity <= 128 ? 16 : 64;
+            Slot first;
+            std::array<std::unique_ptr<Slot[]>, (Capacity - 1 + page_size - 1) / page_size> pages{};
+            auto ensure(std::size_t i) -> void {
+                if (i == 0) return;
+                auto& page = pages[(i - 1) / page_size];
+                if (!page) page = std::make_unique<Slot[]>(page_size);
             }
-        }
+            template<class Self>
+            auto operator[](this Self& self, std::size_t i) noexcept -> decltype(auto) {
+                if (i == 0) return (self.first);
+                return std::forward_like<Self&>(self.pages[(i - 1) / page_size][(i - 1) % page_size]);
+            }
+        };
+        RingQueue<Capacity> ring_{};
+        std::conditional_t<HeapBacked, PagedSlots, std::array<Slot, Capacity>> slots_{};
+
     public:
         BoundedRing() = default;
         BoundedRing(BoundedRing const&) = delete;
         auto operator=(BoundedRing const&) -> BoundedRing& = delete;
         BoundedRing(BoundedRing&& other) noexcept : ring_(other.ring_), slots_(std::move(other.slots_)) {
-            other.ring_.reset();
+            other.clear();
         }
         auto operator=(BoundedRing&& other) noexcept -> BoundedRing& {
             if (this != &other) {
-                clear();
                 ring_ = other.ring_;
                 slots_ = std::move(other.slots_);
-                other.ring_.reset();
+                other.clear();
             }
             return *this;
         }
-        ~BoundedRing() { clear(); }
 
         [[nodiscard]] auto size() const noexcept -> std::size_t { return ring_.size(); }
         [[nodiscard]] static constexpr auto capacity() noexcept -> std::size_t { return Capacity; }
@@ -115,8 +124,9 @@ export namespace containers {
         template<class... Args>
         auto emplace_back(Args&&... args) -> bool {
             if (ring_.full()) return false;
-            ensure_storage();
-            slots_[ring_.tail()].emplace(std::forward<Args>(args)...);
+            auto const tail = ring_.tail();
+            if constexpr (HeapBacked) slots_.ensure(tail);
+            slots_[tail].emplace(std::forward<Args>(args)...);
             ring_.commit();
             return true;
         }
@@ -129,11 +139,13 @@ export namespace containers {
         }
         auto clear() noexcept -> void {
             if constexpr (HeapBacked) {
-                if (!slots_) { ring_.reset(); return; }
-            }
-            while (!ring_.empty()) {
-                slots_[ring_.front()].reset();
-                ring_.consume();
+                slots_.first.reset();
+                if constexpr (Capacity > 1) {
+                    if (slots_.pages[0]) slots_.pages = {};
+                }
+                ring_.reset();
+            } else {
+                while (!ring_.empty()) pop_front();
             }
         }
     };

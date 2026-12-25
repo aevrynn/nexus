@@ -283,8 +283,8 @@ export namespace cli::tun_enabled {
                 if (ordered && !cached_out) pf->cached_route.record_override(dial_ep, client_ep);
                 bool any_sent = false;
                 for (auto const& pkt : batch) {
-                    auto wire = net::encode_datagram(pf->framing, pa, pkt.payload);
-                    if (wire && pf->tx_queue.size() < 64) {
+                    if (pf->tx_queue.full()) break;
+                    if (auto wire = net::encode_datagram(pf->framing, pa, pkt.payload)) {
                         pf->tx_queue.push_back({std::move(*wire), pkt.payload.size(), std::min(deadline, pkt.received + std::chrono::seconds(10))});
                         any_sent = true;
                     }
@@ -373,7 +373,7 @@ export namespace cli::tun_enabled {
                     net::UdpEndpoint source{static_cast<std::uint8_t>(is_v6 ? 6 : 4), key.src_ip, key.src_port};
                     auto received = Clock::now();
                     auto ingress = host.routing.transparent_metadata(source, parsed.dscp);
-                    UdpDatagramRef ref{prep->token, prep->payload, **pkt, fragmented, parsed.dscp, received, ingress};
+                    UdpDatagramRef ref{prep->token, parsed.payload, **pkt, fragmented, parsed.dscp, received, ingress};
                     dispatch_udp_batch(host, is_v6, bridge, direct_map, proxy_map, prep->flow, key, std::span(&ref, 1),
                         now, retry_quic ? &*retry_quic : nullptr, !retry_quic.has_value());
                 };
@@ -411,12 +411,17 @@ export namespace cli::tun_enabled {
                 || !host.udp4_aliases.empty() || !host.udp6_aliases.empty()
 #endif
                 ;
-            if (!has_direct_or_alias && host.udp_replies.empty()) return moved;
-            if (has_direct_or_alias) {
+            moved |= host.udp_reply_fragments.flush(host.udp_link, host.cfg.mtu);
+            if (host.udp_reply_fragments.blocked()) return moved;
+            if (!has_direct_or_alias) return host.drain_udp_replies(now) || moved;
+            bool const proxy_first = !host.udp_replies.empty() && host.proxy_replies_first;
+            if (!host.udp_replies.empty()) host.proxy_replies_first = !proxy_first;
+            if (proxy_first) moved |= host.drain_udp_replies(now);
+            if (!host.udp_reply_fragments.blocked()) {
                 auto buf = host.udp_rx_buffer();
                 auto drain_one = [&](auto& bridge, udp::FlowId flow, auto& sock) {
                     if (sock.traffic.close_requested()) { (void)bridge->close(flow, now); return; }
-                    for (int k = 0; k < 4; ++k) {
+                    for (int k = 0; k < 4 && !host.udp_reply_fragments.blocked(); ++k) {
                         auto pkt = sock.socket.receive(buf);
                         if (!pkt || !*pkt) break;
                         moved = true;
@@ -445,54 +450,36 @@ export namespace cli::tun_enabled {
                         for (auto it = host.udp6_aliases.begin(); it != host.udp6_aliases.end();) { auto const& [id, s] = *it++; if (s->session.closed || s->proxy_failed) (void)host.udp6->close(id, now); }
 #endif
                     }
-                    moved |= host.events.drain_ready_udp([&](auto key) {
+                    host.events.drain_ready_udp([&](auto key) {
 #ifdef NEXUS_ENABLE_FAKEIP
                         if (key.is_alias) {
-                            if (key.is_v6) (void)TunFakeIpOps::poll_udp_alias_id(host, host.udp6_aliases, *host.udp6, key.flow, now, buf);
-                            else (void)TunFakeIpOps::poll_udp_alias_id(host, host.udp4_aliases, *host.udp4, key.flow, now, buf);
-                            return;
+                            if (key.is_v6) moved |= TunFakeIpOps::poll_udp_alias_id(host, host.udp6_aliases, *host.udp6, key.flow, now, buf);
+                            else moved |= TunFakeIpOps::poll_udp_alias_id(host, host.udp4_aliases, *host.udp4, key.flow, now, buf);
+                            return !host.udp_reply_fragments.blocked();
                         }
 #endif
                         if (key.is_v6) { if (auto it = host.udp6_direct.find(key.flow); it != host.udp6_direct.end()) drain_one(host.udp6, key.flow, *it->second); }
                         else { if (auto it = host.udp4_direct.find(key.flow); it != host.udp4_direct.end()) drain_one(host.udp4, key.flow, *it->second); }
+                        return !host.udp_reply_fragments.blocked();
                     });
                 } else {
-                    auto poll_direct = [&](auto& direct_map, auto& bridge) {
-                        for (auto it = direct_map.begin(); it != direct_map.end();) {
-                            auto const& [flow, sock] = *it++;
-                            drain_one(bridge, flow, *sock);
-                        }
-                    };
-                    poll_direct(host.udp4_direct, host.udp4);
-                    poll_direct(host.udp6_direct, host.udp6);
+                    for (std::size_t n = 0; n < host.udp_groups && !host.udp_reply_fragments.blocked(); ++n) {
+                        auto g = host.udp_group;
+                        host.udp_group = (g + 1) % host.udp_groups;
+                        if (g == 0) host.scan_udp_group(g, host.udp4_direct, [&](auto id, auto& s) { drain_one(host.udp4, id, s); });
+                        if (g == 1) host.scan_udp_group(g, host.udp6_direct, [&](auto id, auto& s) { drain_one(host.udp6, id, s); });
 #ifdef NEXUS_ENABLE_FAKEIP
-                    moved |= TunFakeIpOps::poll_udp_aliases(host, host.udp4_aliases, *host.udp4, now);
-                    moved |= TunFakeIpOps::poll_udp_aliases(host, host.udp6_aliases, *host.udp6, now);
+                        if (g == 2) host.scan_udp_group(g, host.udp4_aliases, [&](auto id, auto& s) {
+                            moved |= TunFakeIpOps::poll_udp_alias_one(host, *host.udp4, id, s, now, buf);
+                        });
+                        if (g == 3) host.scan_udp_group(g, host.udp6_aliases, [&](auto id, auto& s) {
+                            moved |= TunFakeIpOps::poll_udp_alias_one(host, *host.udp6, id, s, now, buf);
+                        });
 #endif
+                    }
                 }
             }
-            while (!host.udp_replies.empty()) {
-                auto rep = std::move(host.udp_replies.front());
-                host.udp_replies.pop_front();
-                moved = true;
-                net::UdpEndpoint reply_src{static_cast<std::uint8_t>(rep.ipv6 ? 6 : 4), rep.source, rep.source_port};
-                if (rep.owner) reply_src = rep.owner->cached_route.translate_reply_source(reply_src);
-                std::expected<packet::Bytes, udp::BridgeError> built;
-                if (!rep.ipv6) {
-                    udp::Endpoint4 src{{}, reply_src.port};
-                    std::copy_n(reply_src.address.begin(), 4, src.address.begin());
-                    built = host.udp4->reply(rep.flow, src, rep.payload, now);
-                } else {
-                    udp::Endpoint6 src{reply_src.address, reply_src.port};
-                    built = host.udp6->reply(rep.flow, src, rep.payload, now);
-                }
-                if (built && host.queue_udp_reply(std::move(*built))) {
-                    if (rep.owner) { rep.owner->session.touched = std::chrono::steady_clock::now(); rep.owner->session.count_traffic(false, rep.payload.size(), true); }
-#ifdef NEXUS_ENABLE_FAKEIP
-                    else if (rep.alias_owner) { rep.alias_owner->session.touched = std::chrono::steady_clock::now(); rep.alias_owner->session.count_traffic(false, rep.payload.size(), true); }
-#endif
-                }
-            }
+            if (!proxy_first) moved |= host.drain_udp_replies(now);
             return moved;
         }
     };

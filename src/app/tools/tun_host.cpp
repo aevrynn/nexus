@@ -98,6 +98,33 @@ namespace cli::tun_enabled {
         return ok;
     }
 
+    auto TunHost::drain_udp_replies(std::uint64_t now) -> bool {
+        bool moved = false;
+        for (int i = 0; i < 16 && !udp_replies.empty() && !udp_reply_fragments.blocked(); ++i) {
+            auto rep = std::move(udp_replies.front());
+            udp_replies.pop_front();
+            moved = true;
+            net::UdpEndpoint reply_src{static_cast<std::uint8_t>(rep.ipv6 ? 6 : 4), rep.source, rep.source_port};
+            if (rep.owner) reply_src = rep.owner->cached_route.translate_reply_source(reply_src);
+            std::expected<packet::Bytes, udp::BridgeError> built;
+            if (!rep.ipv6) {
+                udp::Endpoint4 src{{}, reply_src.port};
+                std::copy_n(reply_src.address.begin(), 4, src.address.begin());
+                built = udp4->reply(rep.flow, src, rep.payload, now);
+            } else {
+                udp::Endpoint6 src{reply_src.address, reply_src.port};
+                built = udp6->reply(rep.flow, src, rep.payload, now);
+            }
+            if (built && queue_udp_reply(std::move(*built))) {
+                if (rep.owner) { rep.owner->session.touched = Clock::now(); rep.owner->session.count_traffic(false, rep.payload.size(), true); }
+#ifdef NEXUS_ENABLE_FAKEIP
+                else if (rep.alias_owner) { rep.alias_owner->session.touched = Clock::now(); rep.alias_owner->session.count_traffic(false, rep.payload.size(), true); }
+#endif
+            }
+        }
+        return moved;
+    }
+
     template<bool IsV6>
     auto TunHost::step_tcp(std::uint64_t now, std::uint32_t iss) -> bool {
         auto& eng = [&]() -> auto& { if constexpr (IsV6) return *engine6; else return *engine4; }();
@@ -290,7 +317,7 @@ namespace cli::tun_enabled {
                     routing.poll(std::chrono::milliseconds(0));
                 } else {
                     if (!device.has_uring_rx()) events.stop_uring();
-                    events.arm();
+                    events.arm(!udp_reply_fragments.blocked());
                     bool no_tcp = tcp4_flows.empty() && tcp6_flows.empty() &&
                                   (!table4 || table4->size() == 0) && (!table6 || table6->size() == 0);
                     bool has_udp_or_policy = !udp4_direct.empty() || !udp6_direct.empty() ||

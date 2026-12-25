@@ -68,6 +68,12 @@ export namespace cli::tun_enabled {
             std::shared_ptr<UdpAliasFlow> alias_owner{};
 #endif
         };
+        struct PendingWire {
+            std::vector<std::uint8_t> wire;
+            std::size_t payload_size = 0;
+            Clock::time_point deadline{};
+        };
+        using UdpTxQueue = containers::BoundedRing<PendingWire, 64>;
         struct UdpProxyFlow {
             relay::Session session;
             std::unique_ptr<relay::PacketTunnel> tunnel;
@@ -78,8 +84,7 @@ export namespace cli::tun_enabled {
             std::size_t outbound = 0;
             bool connected = false, failed = false;
             CachedUdpRoute cached_route{};
-            struct Pending { std::vector<std::uint8_t> wire; std::size_t payload_size; Clock::time_point deadline; };
-            containers::BoundedRing<Pending, 64> tx_queue;
+            UdpTxQueue tx_queue;
             capy::async_event work;
             explicit UdpProxyFlow(corosio::io_context& ctx) : session(ctx) {}
         };
@@ -104,11 +109,6 @@ export namespace cli::tun_enabled {
                 std::uint64_t token = 0;
                 std::vector<std::uint8_t> payload;
             };
-            struct PendingWire {
-                std::vector<std::uint8_t> wire;
-                std::size_t payload_size = 0;
-                Clock::time_point deadline{};
-            };
             // Close the socket before the session releases its mapping lease.
             relay::Session session;
             net::UdpDialSockets socket;
@@ -132,7 +132,7 @@ export namespace cli::tun_enabled {
                 return max_pending_bytes != 0 && pending_bytes + extra > max_pending_bytes;
             }
             capy::async_event pending_event;
-            containers::BoundedRing<PendingWire, 64> tx_queue;
+            UdpTxQueue tx_queue;
             capy::async_event tx_work;
             [[nodiscard]] auto ready() const noexcept -> bool { return target.port != 0 || proxy_ready; }
             UdpAliasFlow(corosio::io_context& context, platform::SocketBinding const* binding,
@@ -165,6 +165,25 @@ export namespace cli::tun_enabled {
         std::optional<udp::RoutedBridge6> udp6;
         TunUdpFragments udp_fragments;
         TunUdpReplyFragments udp_reply_fragments;
+        bool proxy_replies_first = true;
+#ifdef NEXUS_ENABLE_FAKEIP
+        static constexpr std::size_t udp_groups = 4;
+#else
+        static constexpr std::size_t udp_groups = 2;
+#endif
+        std::size_t udp_group = 0;
+        std::array<udp::FlowId, udp_groups> udp_next{};
+        // Resume a portable socket scan at the next flow when a burst fills the link.
+        auto scan_udp_group(std::size_t group, auto& flows, auto&& visit) -> void {
+            auto it = flows.find(udp_next[group]);
+            for (auto left = flows.size(); left && !udp_reply_fragments.blocked(); --left) {
+                if (it == flows.end()) it = flows.begin();
+                if (it == flows.end()) break;
+                auto const& [id, flow] = *it++;
+                visit(id, *flow);
+            }
+            udp_next[group] = it == flows.end() ? 0 : it->first;
+        }
         TunUdpQuicPending udp_quic_pending;
         TunUdpOwnerCache udp_owner_cache;
         std::uint64_t udp_icmp_window_ms = 0;
@@ -194,6 +213,7 @@ export namespace cli::tun_enabled {
         auto next_iss(std::uint64_t now) noexcept -> std::uint32_t;
         auto notify_tx() noexcept -> void;
         auto queue_udp_reply(packet::Bytes bytes) -> bool;
+        auto drain_udp_replies(std::uint64_t now) -> bool;
         template<bool IsV6> auto step_tcp(std::uint64_t now, std::uint32_t iss) -> bool;
         auto valid_output(packet::QueuedPacket const& output) const noexcept -> bool;
         auto device_name() const noexcept -> std::string_view;

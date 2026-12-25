@@ -110,9 +110,11 @@ namespace cli::tun_enabled {
         while (::read(wake_rd_, junk.data(), junk.size()) > 0) {}
     }
 
-    auto TunEventWait::arm() -> void {
+    auto TunEventWait::arm(bool watch_udp) -> void {
         if (!state_) return;
-        for (std::size_t i = 0; i < state_->watchers.size(); ++i) arm_one(i);
+        for (std::size_t i = 0; i < state_->watchers.size(); ++i) {
+            if (i != 2 || watch_udp) arm_one(i);
+        }
     }
 
     auto TunEventWait::stop() noexcept -> void {

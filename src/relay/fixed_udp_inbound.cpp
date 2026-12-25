@@ -120,7 +120,7 @@ namespace relay {
             if (server_active_flag_) *server_active_flag_ = (active_tasks_ > 0 || down_writer_active_ || !flows_.empty() || !tx_down_.empty());
         }
         auto enqueue_reply(io::endpoint const& client, std::span<std::uint8_t const> bytes) noexcept -> void {
-            if (stopping_ || tx_down_.size() >= kMaxDownQueue) return;
+            if (stopping_ || tx_down_.full()) return;
             try { tx_down_.push_back({client, buf_pool_.acquire(bytes)}); tx_down_ev_.set(); } catch (...) {}
         }
         auto down_writer_loop() -> capy::task<> {
@@ -347,7 +347,7 @@ namespace relay {
                         [finish](std::exception_ptr) noexcept { finish(); })(run_flow(flow, *outbound, key));
                 } catch (...) { flows_.erase(key); finish(); flow->session.close(); return; }
             }
-            if (flow->tx_queue.size() < 64) {
+            if (!flow->tx_queue.full()) {
                 flow->tx_queue.push_back(buf_pool_.acquire(payload));
                 flow->session.touched = flow->last_active = now;
                 flow->work.set();
@@ -390,7 +390,14 @@ namespace relay {
             return bound;
         }
         [[nodiscard]] auto target_addr() const noexcept -> net::ProxyAddress const& { return target_addr_; }
-        auto poll(Clock::time_point now) -> void { for (auto& [k, f] : flows_) if (f->active && now - f->last_active >= f->idle_timeout) f->cancel(); }
+        auto poll(Clock::time_point now) -> void {
+            for (auto& [k, f] : flows_) {
+                if (!f->active) continue;
+                auto idle = now - f->last_active;
+                if (idle >= f->idle_timeout) f->cancel();
+                else if (idle >= std::chrono::seconds(1) && f->tx_queue.empty()) f->tx_queue.clear();
+            }
+        }
         auto drain() noexcept -> void { draining_ = true; tx_down_ev_.set(); if (!down_writer_active_ || (flows_.empty() && tx_down_.empty())) socket_.close(); }
         auto stop() noexcept -> void { stopping_ = true; draining_ = true; tx_down_.clear(); tx_down_ev_.set(); socket_.close(); for (auto& [k, f] : flows_) f->cancel(); sync_active_flag(); }
     };

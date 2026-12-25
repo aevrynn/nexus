@@ -3,7 +3,7 @@ import std;
 
 namespace udp {
     auto RoutedBridge4::prepare_parsed(packet::Udp4View const& parsed, std::uint64_t now)
-        -> std::expected<OutboundDatagram, RoutedError> {
+        -> std::expected<SendTicket, RoutedError> {
         auto const& address = parsed.destination;
         if (!parsed.destination_port || std::ranges::all_of(address, [](auto b) { return b == 0; }))
             return std::unexpected(RoutedError{RouteError::invalid_target});
@@ -15,10 +15,13 @@ namespace udp {
         -> std::expected<OutboundDatagram, RoutedError> {
         auto parsed = packet::parse_udp4(input);
         if (!parsed) return std::unexpected(RoutedError{RouteError::invalid_packet});
-        return prepare_parsed(*parsed, now);
+        packet::Bytes payload(parsed->payload.begin(), parsed->payload.end());
+        auto send = prepare_parsed(*parsed, now);
+        if (!send) return std::unexpected(send.error());
+        return OutboundDatagram{send->flow, send->token, {parsed->destination, parsed->destination_port}, std::move(payload)};
     }
     auto RoutedBridge6::prepare_parsed(packet::Udp6View const& parsed, std::uint64_t now)
-        -> std::expected<OutboundDatagram6, RoutedError> {
+        -> std::expected<SendTicket, RoutedError> {
         auto const& a = parsed.destination;
         bool mapped = std::ranges::all_of(std::span(a).first<10>(), [](auto b) { return b == 0; }) &&
                       a[10] == 0xff && a[11] == 0xff;
@@ -33,6 +36,9 @@ namespace udp {
         -> std::expected<OutboundDatagram6, RoutedError> {
         auto parsed = packet::parse_udp6(input);
         if (!parsed) return std::unexpected(RoutedError{RouteError::invalid_packet});
-        return prepare_parsed(*parsed, now);
+        packet::Bytes payload(parsed->payload.begin(), parsed->payload.end());
+        auto send = prepare_parsed(*parsed, now);
+        if (!send) return std::unexpected(send.error());
+        return OutboundDatagram6{send->flow, send->token, {parsed->destination, parsed->destination_port}, std::move(payload)};
     }
 }

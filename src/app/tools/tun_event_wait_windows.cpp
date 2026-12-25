@@ -69,7 +69,7 @@ namespace cli::tun_enabled {
         if (state_) state_->wake->event().clear();
     }
 
-    auto TunEventWait::arm() -> void {
+    auto TunEventWait::arm(bool) -> void {
         if (!state_ || state_->stopped.load(std::memory_order_acquire) || !io_) return;
         if (!state_->in_flight) {
             state_->in_flight = true;

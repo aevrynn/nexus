@@ -1,6 +1,7 @@
 import std;
 import packet;
 import cli.tun_udp_fragments;
+import cli.tun_udp_reply_fragments;
 
 using cli::tun_enabled::TunUdpFragments;
 using packet::Bytes;
@@ -57,5 +58,41 @@ int main() {
     if (sets.feed(part4(32768,32747,false), now)) return 10;
     auto complete = sets.feed(part4(0,32768,true), now);
     if (!complete || !packet::parse_udp4(*complete) || complete->size()!=65535) return 11;
+    // A blocked fragment group is retried intact, with no partial delivery.
+    using cli::tun_enabled::TunUdpReplyFragments;
+    for (bool ipv6 : {false, true}) {
+        TunUdpReplyFragments replies;
+        auto udp = ipv6 ? packet::make_udp6({}, {}, 4321, 1234, Bytes(100, 0x6b), 1500)
+                        : packet::make_udp4({}, {}, 4321, 1234, Bytes(100, 0x6b), 1500);
+        if (!udp) return 12;
+        auto const mtu = ipv6 ? 112u : 84u;
+        auto const total = 108u + 2 * (ipv6 ? 48u : 20u);
+        for (bool byte_limit : {false, true}) {
+            packet::MemoryLink link({mtu, byte_limit ? 3u : 2u, byte_limit ? total : total + 1});
+            if (!link.send_owned(packet::Side::second, Bytes{0x7b})) return 13;
+            if (!replies.send(link, *udp, mtu) || !replies.blocked() || replies.flush(link, mtu)) return 14;
+            if (replies.send(link, *udp, mtu)) return 15;
+            auto old = link.receive(packet::Side::first);
+            auto empty = link.receive(packet::Side::first);
+            if (!old || !*old || **old != Bytes{0x7b} || !empty || *empty) return 16;
+            if (!replies.flush(link, mtu) || replies.blocked()) return 17;
+            auto a = link.receive(packet::Side::first), b = link.receive(packet::Side::first);
+            if (!a || !*a || !b || !*b || (**a).size() + (**b).size() != total) return 18;
+            if (sets.feed(**a, now)) return 19;
+            auto restored = sets.feed(**b, now);
+            if (!restored) return 20;
+            if (ipv6) {
+                if (*restored != *udp) return 21;
+            } else if (!packet::parse_udp4(*restored) ||
+                       !std::ranges::equal(std::span(*restored).subspan(20), std::span(*udp).subspan(20))) return 22;
+        }
+        packet::MemoryLink tiny({mtu, 1, total});
+        if (replies.send(tiny, *udp, mtu) || replies.blocked()) return 23;
+        if (!replies.send(tiny, *small, mtu) || !replies.send(tiny, *small, mtu) || !replies.blocked()) return 24;
+        auto one = tiny.receive(packet::Side::first);
+        if (!one || !*one || **one != *small || !replies.flush(tiny, mtu)) return 25;
+        auto two = tiny.receive(packet::Side::first);
+        if (!two || !*two || **two != *small || replies.blocked()) return 26;
+    }
     std::println("IPv4 and IPv6 UDP maximum payload, ordering, extension limits, overlap, expiry and atomic fragments passed");
 }

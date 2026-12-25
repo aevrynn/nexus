@@ -38,13 +38,13 @@ export namespace cli::tun_enabled {
         auto notify_async() const noexcept -> void;
         auto wake_local() noexcept -> void;
         auto drain_wake() noexcept -> void;
-        auto arm() -> void;
+        auto arm(bool watch_udp = true) -> void;
         [[nodiscard]] auto has_udp_epoll() const noexcept -> bool { return false; }
         auto watch_udp(std::array<int, 2>, UdpWatchKey) -> void {}
         auto unwatch_udp(std::array<int, 2>) noexcept -> void {}
 
         template<class Fn>
-        auto drain_ready_udp(Fn&&) -> bool { return false; }
+        auto drain_ready_udp(Fn&&) -> void {}
 
         auto stop() noexcept -> void;
     };
