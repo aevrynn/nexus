@@ -6,13 +6,23 @@ import shadowsocks.key;
 import shadowsocks.udp_cipher;
 
 namespace shadowsocks {
+    auto UdpPacketView::own() const -> UdpPacket {
+        return {session_id,packet_id,timestamp,client_session,
+            {address.begin(),address.end()},{payload.begin(),payload.end()}};
+    }
+    UdpPacketBuffer::~UdpPacketBuffer() {
+        if (used_) crypto::cleanse({data(),used_});
+    }
+    auto UdpPacketBuffer::prepare(std::size_t size) -> std::span<std::uint8_t> {
+        if (size>local_.size() && size>used_) {
+            auto next=std::make_unique_for_overwrite<std::uint8_t[]>(size);
+            if (used_) crypto::cleanse({data(),used_});
+            heap_=std::move(next);
+        }
+        used_=std::max(used_,size);
+        return {data(),size};
+    }
     namespace {
-        constexpr std::size_t kStackPlain=2048;
-        struct PlainGuard {
-            std::uint8_t* ptr=nullptr;
-            std::size_t len=0;
-            ~PlainGuard() { if (ptr && len) crypto::cleanse({ptr,len}); }
-        };
         auto length(std::span<std::uint8_t const> address) -> std::optional<std::size_t> {
             if (address.empty()) return {};
             std::size_t size=0;
@@ -92,12 +102,9 @@ namespace shadowsocks {
                 less(payload.data(),output.data()+prep.total_size);
             auto const header_size=16+prep.body_size-payload.size();
             auto const staged_size=overlap ? 16+prep.body_size : header_size;
-            std::array<std::uint8_t,16+kStackPlain> stack;
-            std::unique_ptr<std::uint8_t[]> heap;
-            auto* data=staged_size<=stack.size() ? stack.data()
-                : (heap=std::make_unique_for_overwrite<std::uint8_t[]>(staged_size)).get();
-            PlainGuard guard{data,staged_size};
-            auto prefix=std::span(data,staged_size);
+            UdpPacketBuffer scratch;
+            auto prefix=scratch.prepare(staged_size);
+            auto* data=prefix.data();
             fill_encode_prefix(direction,packet,padding,data+16,prefix.first<16>());
             if (overlap) {
                 std::memcpy(data+header_size,payload.data(),payload.size());
@@ -109,7 +116,7 @@ namespace shadowsocks {
         }
         auto decode_plaintext(std::array<std::uint8_t,16> const& separate_header,std::span<std::uint8_t const> body,
                               UdpDirection direction,std::uint64_t now,std::optional<std::array<std::uint8_t,8>> expected_client)
-            -> std::expected<UdpPacket,UdpPacketError> {
+            -> std::expected<UdpPacketView,UdpPacketError> {
             auto const server=direction==UdpDirection::server;
             if (server!=expected_client.has_value()) return std::unexpected(UdpPacketError::invalid_session);
             auto const fixed=std::size_t{11}+(server ? 8 : 0);
@@ -117,7 +124,7 @@ namespace shadowsocks {
             if (body[0]!=(server ? 1 : 0)) return std::unexpected(UdpPacketError::invalid_type);
             auto const timestamp=read_u64(std::span<std::uint8_t const,8>{body.data()+1,8});
             if ((timestamp>now ? timestamp-now : now-timestamp)>30) return std::unexpected(UdpPacketError::invalid_timestamp);
-            UdpPacket result;
+            UdpPacketView result;
             std::ranges::copy(std::span{separate_header}.first<8>(),result.session_id.begin());
             result.packet_id=read_u64(std::span<std::uint8_t const,8>{separate_header.data()+8,8});
             result.timestamp=timestamp;
@@ -133,8 +140,8 @@ namespace shadowsocks {
             auto const remaining=body.subspan(fixed+padding);
             auto const address=length(remaining);
             if (!address) return std::unexpected(UdpPacketError::invalid_address);
-            result.address.assign(remaining.data(),remaining.data()+*address);
-            result.payload.assign(remaining.data()+*address,remaining.data()+remaining.size());
+            result.address=remaining.first(*address);
+            result.payload=remaining.subspan(*address);
             return result;
         }
     }
@@ -170,12 +177,9 @@ namespace shadowsocks {
         if (!prep) return std::unexpected(prep.error());
         if (psk.size()!=32 && (psk.size()!=16 || method!=CipherMethod::aes))
             return std::unexpected(UdpPacketError::invalid_key);
-        std::array<std::uint8_t,kStackPlain> stack_body;
-        std::unique_ptr<std::uint8_t[]> heap_body;
-        std::uint8_t* body=prep->body_size<=stack_body.size() ? stack_body.data()
-            : (heap_body=std::make_unique_for_overwrite<std::uint8_t[]>(prep->body_size)).get();
+        UdpPacketBuffer scratch;
+        auto* body=scratch.prepare(prep->body_size).data();
         std::array<std::uint8_t,16> header{};
-        PlainGuard guard{body,prep->body_size};
         fill_encode_prefix(direction,packet,padding,body,header);
         if (!packet.payload.empty())
             std::memcpy(body+prep->body_size-packet.payload.size(),packet.payload.data(),packet.payload.size());
@@ -193,9 +197,9 @@ namespace shadowsocks {
             padding,method,identities);
     }
 
-    auto decode_udp_packet(UdpPskState const& state,UdpDirection direction,std::span<std::uint8_t const> packet,
+    auto decode_udp_packet_view(UdpPacketBuffer& buffer,UdpPskState const& state,UdpDirection direction,std::span<std::uint8_t const> packet,
         std::uint64_t now,std::optional<std::array<std::uint8_t,8>> expected_client,
-        crypto::AeadContext const* session_aead) -> std::expected<UdpPacket,UdpPacketError> {
+        crypto::AeadContext const* session_aead) -> std::expected<UdpPacketView,UdpPacketError> {
         if ((direction==UdpDirection::server)!=expected_client.has_value())
             return std::unexpected(UdpPacketError::invalid_session);
         if (!state.valid()) return std::unexpected(UdpPacketError::invalid_key);
@@ -203,20 +207,16 @@ namespace shadowsocks {
         if (packet.size()<udp_cipher_overhead(method) || packet.size()>65535)
             return std::unexpected(UdpPacketError::invalid_length);
         auto const scratch_len=method==CipherMethod::chacha20 ? (packet.size()-40) : (packet.size()-32);
-        std::array<std::uint8_t,kStackPlain> stack_buf;
-        std::unique_ptr<std::uint8_t[]> heap_buf;
-        std::uint8_t* buf=scratch_len<=stack_buf.size() ? stack_buf.data()
-            : (heap_buf=std::make_unique_for_overwrite<std::uint8_t[]>(scratch_len)).get();
-        PlainGuard guard{buf,scratch_len};
-        auto opened=open_udp_into(state,packet,std::span<std::uint8_t>(buf,scratch_len),session_aead);
+        auto body=buffer.prepare(scratch_len);
+        auto opened=open_udp_into(state,packet,body,session_aead);
         if (!opened) return std::unexpected(map(opened.error()));
-        return decode_plaintext(opened->separate_header,std::span<std::uint8_t const>(buf,opened->body_size),direction,now,expected_client);
+        return decode_plaintext(opened->separate_header,opened->body,direction,now,expected_client);
     }
 
-    auto decode_udp_aes_body_packet(UdpPskState const& state,std::array<std::uint8_t,16> header,
+    auto decode_udp_aes_body_view(UdpPacketBuffer& buffer,UdpPskState const& state,std::array<std::uint8_t,16> header,
         std::span<std::uint8_t const> ciphertext,UdpDirection direction,std::uint64_t now,
         std::optional<std::array<std::uint8_t,8>> expected_client,crypto::AeadContext const* session_aead)
-        -> std::expected<UdpPacket,UdpPacketError> {
+        -> std::expected<UdpPacketView,UdpPacketError> {
         if ((direction==UdpDirection::server)!=expected_client.has_value())
             return std::unexpected(UdpPacketError::invalid_session);
         if (!state.valid() || state.method()!=CipherMethod::aes)
@@ -224,19 +224,30 @@ namespace shadowsocks {
         if (ciphertext.size()<16 || ciphertext.size()>65535-header.size())
             return std::unexpected(UdpPacketError::invalid_length);
         auto const body_len=ciphertext.size()-16;
-        std::array<std::uint8_t,kStackPlain> stack_buf;
-        std::unique_ptr<std::uint8_t[]> heap_buf;
-        std::uint8_t* buf=body_len<=stack_buf.size() ? stack_buf.data()
-            : (heap_buf=std::make_unique_for_overwrite<std::uint8_t[]>(body_len)).get();
-        PlainGuard guard{buf,body_len};
-        auto opened=open_udp_aes_body_into(state,header,ciphertext,std::span<std::uint8_t>(buf,body_len),session_aead);
+        auto body=buffer.prepare(body_len);
+        auto opened=open_udp_aes_body_into(state,header,ciphertext,body,session_aead);
         if (!opened) return std::unexpected(map(opened.error()));
-        return decode_plaintext(opened->separate_header,std::span<std::uint8_t const>(buf,opened->body_size),direction,now,expected_client);
+        return decode_plaintext(opened->separate_header,opened->body,direction,now,expected_client);
+    }
+
+    auto decode_udp_packet(UdpPskState const& state,UdpDirection direction,std::span<std::uint8_t const> packet,
+        std::uint64_t now,std::optional<std::array<std::uint8_t,8>> expected_client,
+        crypto::AeadContext const* session_aead) -> std::expected<UdpPacket,UdpPacketError> {
+        UdpPacketBuffer scratch;
+        return decode_udp_packet_view(scratch,state,direction,packet,now,expected_client,session_aead)
+            .transform(&UdpPacketView::own);
     }
 
     auto decode_udp_packet(std::span<std::uint8_t const> psk,UdpDirection direction,std::span<std::uint8_t const> packet,
                            std::uint64_t now,std::optional<std::array<std::uint8_t,8>> expected_client,CipherMethod method)
         -> std::expected<UdpPacket,UdpPacketError> {
+        UdpPacketBuffer buffer;
+        return decode_udp_packet_view(buffer,psk,direction,packet,now,expected_client,method).transform(&UdpPacketView::own);
+    }
+
+    auto decode_udp_packet_view(UdpPacketBuffer& buffer,std::span<std::uint8_t const> psk,UdpDirection direction,std::span<std::uint8_t const> packet,
+                           std::uint64_t now,std::optional<std::array<std::uint8_t,8>> expected_client,CipherMethod method)
+        -> std::expected<UdpPacketView,UdpPacketError> {
         if ((direction==UdpDirection::server)!=expected_client.has_value())
             return std::unexpected(UdpPacketError::invalid_session);
         if (psk.size()!=32 && (psk.size()!=16 || method!=CipherMethod::aes))
@@ -244,29 +255,21 @@ namespace shadowsocks {
         if (packet.size()<udp_cipher_overhead(method) || packet.size()>65535)
             return std::unexpected(UdpPacketError::invalid_length);
         auto const scratch_len=method==CipherMethod::chacha20 ? (packet.size()-40) : (packet.size()-32);
-        std::array<std::uint8_t,kStackPlain> stack_buf;
-        std::unique_ptr<std::uint8_t[]> heap_buf;
-        std::uint8_t* buf=scratch_len<=stack_buf.size() ? stack_buf.data()
-            : (heap_buf=std::make_unique_for_overwrite<std::uint8_t[]>(scratch_len)).get();
-        PlainGuard guard{buf,scratch_len};
-        auto opened=open_udp_into(psk,packet,std::span<std::uint8_t>(buf,scratch_len),method);
+        auto body=buffer.prepare(scratch_len);
+        auto opened=open_udp_into(psk,packet,body,method);
         if (!opened) return std::unexpected(map(opened.error()));
-        return decode_plaintext(opened->separate_header,std::span<std::uint8_t const>(buf,opened->body_size),direction,now,expected_client);
+        return decode_plaintext(opened->separate_header,opened->body,direction,now,expected_client);
     }
 
-    auto decode_udp_identity_packet(std::span<std::uint8_t const> psk,std::array<std::uint8_t,16> header,
-        std::span<std::uint8_t const> ciphertext,std::uint64_t now) -> std::expected<UdpPacket,UdpPacketError> {
+    auto decode_udp_identity_view(UdpPacketBuffer& buffer,std::span<std::uint8_t const> psk,std::array<std::uint8_t,16> header,
+        std::span<std::uint8_t const> ciphertext,std::uint64_t now) -> std::expected<UdpPacketView,UdpPacketError> {
         if (psk.size()!=16 && psk.size()!=32) return std::unexpected(UdpPacketError::invalid_key);
         if (ciphertext.size()<16 || ciphertext.size()>65535-header.size())
             return std::unexpected(UdpPacketError::invalid_length);
         auto const body_len=ciphertext.size()-16;
-        std::array<std::uint8_t,kStackPlain> stack_buf;
-        std::unique_ptr<std::uint8_t[]> heap_buf;
-        std::uint8_t* buf=body_len<=stack_buf.size() ? stack_buf.data()
-            : (heap_buf=std::make_unique_for_overwrite<std::uint8_t[]>(body_len)).get();
-        PlainGuard guard{buf,body_len};
-        auto opened=open_udp_aes_body_into(psk,header,ciphertext,std::span<std::uint8_t>(buf,body_len));
+        auto body=buffer.prepare(body_len);
+        auto opened=open_udp_aes_body_into(psk,header,ciphertext,body);
         if (!opened) return std::unexpected(map(opened.error()));
-        return decode_plaintext(opened->separate_header,std::span<std::uint8_t const>(buf,opened->body_size),UdpDirection::client,now,{});
+        return decode_plaintext(opened->separate_header,opened->body,UdpDirection::client,now,{});
     }
 }

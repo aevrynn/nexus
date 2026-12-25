@@ -112,6 +112,12 @@ namespace {
                     auto reference=ss::encode_udp_packet_view(key,direction,packet,padding,method);
                     require(reference && *reference==*wire,"AES wire differs from contiguous encoder");
                 }
+                Bytes tight(wire_size-ss::udp_cipher_overhead(method)),roomy(tight.size()+16);
+                auto compact=ss::open_udp_into(state,*wire,tight);
+                auto direct=ss::open_udp_into(state,*wire,roomy);
+                require(compact && direct && compact->separate_header==direct->separate_header &&
+                    compact->body.data()==tight.data() && direct->body.data()==roomy.data()+(method==CipherMethod::aes ? 0 : 16) &&
+                    std::ranges::equal(compact->body,direct->body),"body-sized and header-sized scratch agree");
                 auto opened=ss::decode_udp_packet(state,direction,*wire,1000,client);
                 require(opened && opened->payload==payload && opened->address==address &&
                     opened->session_id==packet.session_id && opened->packet_id==packet.packet_id,"wire round trip");
@@ -221,6 +227,54 @@ namespace {
         require(removed && *removed==std::vector<Id>{handle.id} && sessions.size()==0,"expire retired session");
     }
 
+    auto client_cases(CipherMethod method,std::size_t size) -> void {
+        using enum ss::UdpClientError;
+        auto now=Clock::time_point{};
+        Id client_id{0x7f,0x7f};
+        Bytes key(size,0x47),address{3,1,'a',1,187},payload(1200,0x55);
+        ss::UdpClientSession client(key,client_id,17,method);
+        auto wire=client.request(address,payload,{},now,1000);
+        require(wire.has_value(),"initial client request");
+        auto storage=wire->data();
+        payload.resize(123);
+        wire=client.request(address,payload,{},now,1000,{},std::move(*wire));
+        require(wire && wire->data()==storage,"recycle completed request storage");
+        auto opened=ss::decode_udp_packet(key,UdpDirection::client,*wire,1000,{},method);
+        require(opened && opened->packet_id==1 && opened->address==address && opened->payload==payload,
+            "reused request has new packet ID and size");
+        auto response=[&](std::uint64_t server,std::uint64_t id) {
+            auto sid=ss::udp_detail::u64_to_id(server);
+            ss::UdpPacketView view{sid,id,1000,client_id,address,payload};
+            auto encoded=ss::encode_udp_packet_view(key,UdpDirection::server,view,{},method);
+            require(encoded.has_value(),"encode rotated server response");
+            return std::move(*encoded);
+        };
+        ss::UdpPacketBuffer scratch;
+        ss::UdpPacketView collision{client_id,2,1000,client_id,address,payload};
+        require(ss::encode_udp_packet_view(key,UdpDirection::server,collision,{},method)==
+            std::unexpected(ss::UdpPacketError::invalid_session),"reject matching server and client IDs");
+        ss::UdpClientSession disabled(key,client_id,0,method);
+        require(disabled.receive_view(scratch,response(0,2),now,1000)==std::unexpected(full),"zero server limit");
+        auto damaged=response(99,2);
+        damaged.back()^=1;
+        require(client.receive_view(scratch,damaged,now,1000)==std::unexpected(packet),"invalid response takes no slot");
+        ss::UdpPacket saved;
+        for (std::uint64_t server=0;server<17;++server) {
+            payload.assign(server==1 ? 32768 : server==2 ? 64000 : 128,static_cast<std::uint8_t>(server));
+            auto received=client.receive_view(scratch,response(server,2),now,1000);
+            require(received && received->packet_id==2 && std::ranges::equal(received->payload,payload) &&
+                std::ranges::equal(received->address,address),"server rotation and scratch growth");
+            if (server==1) saved=received->own();
+        }
+        require(saved.payload==Bytes(32768,1) && saved.address==address,"owned response survives scratch reuse");
+        require(client.receive_view(scratch,response(17,2),now,1000)==std::unexpected(full),"rotated server limit");
+        for (auto server : {0u,16u,1u,8u}) {
+            auto late=response(server,1);
+            require(client.receive_view(scratch,late,now,1000).has_value(),"late response after rotation");
+            require(client.receive(late,now,1000)==std::unexpected(duplicate),"independent replay windows");
+        }
+    }
+
     auto mixed_expiry() -> void {
         ss::UdpServerSessions sessions(0);
         auto const now=Clock::time_point{};
@@ -254,6 +308,7 @@ int main() {
         for (auto size : {16u,32u}) {
             if (method==CipherMethod::chacha20 && size!=32) continue;
             wire_cases(method,size);
+            client_cases(method,size);
             reply_cases(method,size,4);
             reply_cases(method,size,6);
         }

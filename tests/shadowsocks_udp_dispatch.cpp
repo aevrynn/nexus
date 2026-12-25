@@ -242,8 +242,13 @@ int main() {
     auto op=begin(t,1000,t+10s); if (!op || dispatcher.pending()!=1 || op->address!=packet.address) return 3;
     auto deny_all=::rules::Matcher::compile({{{"ip-cidr","0.0.0.0/0"}}});
     if (!deny_all || dispatcher.replace_policy(std::move(*deny_all))) return 24;
+    packet.payload[0]=9;
     auto second=begin(t,1000,t+10s);
     if (!second || begin(t,1000,t+10s).error()!=s::UdpDispatchError::full || !dispatcher.cancel(second->token)) return 4;
+    auto const* held=dispatcher.pending_packet(op->token);
+    require(held && held->packet.payload==Bytes{1,2,3},"canceling another packet preserves pending bytes");
+    auto const* payload_storage=held->packet.payload.data();
+    auto const* address_storage=held->packet.address.data();
     std::array<s::UdpPeer,2> candidates{blocked,target};
     if (!dispatcher.complete(op->token,candidates,t+1s) || dispatcher.pending()!=0) return 5;
     deny_all=::rules::Matcher::compile({{{"ip-cidr","0.0.0.0/0"}}});
@@ -252,6 +257,16 @@ int main() {
     check_replies(fd,dispatcher,key,packet,t+1s);
     std::array<std::uint8_t,16> buf{};
     op=begin(t+1s,1001,t+2s); if (!op) return 8;
+    held=dispatcher.pending_packet(op->token);
+    require(held && held->packet.address.data()==address_storage && held->packet.payload.data()==payload_storage &&
+            held->packet.payload==packet.payload,"completed direct request storage is reclaimed");
+    packet.payload[0]=8;
+    auto concurrent=begin(t+1s,1001,t+2s);
+    held=dispatcher.pending_packet(op->token);
+    require(concurrent && held && held->packet.payload==Bytes{9,2,3} &&
+            dispatcher.pending_packet(concurrent->token)->packet.payload==packet.payload,
+            "recycled buffers remain exclusive while two packets wait");
+    require(dispatcher.cancel(concurrent->token),"cancel concurrent packet");
     if (dispatcher.complete(op->token,candidates,t+2s).error()!=s::UdpDispatchError::timeout || dispatcher.pending()) return 9;
     op=begin(t+2s,1002,t+10s); if (!op || !dispatcher.cancel(op->token) || dispatcher.cancel(op->token)) return 10;
     op=begin(t+2s,1002,t+3s); if (!op) return 11;

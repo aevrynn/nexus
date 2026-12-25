@@ -29,7 +29,8 @@ namespace shadowsocks {
     }
     auto UdpClientSession::request(std::span<std::uint8_t const> address,
         std::span<std::uint8_t const> payload,std::span<std::uint8_t const> padding,Clock::time_point now,std::uint64_t wall,
-        std::span<std::array<std::uint8_t,32> const> identities) -> std::expected<std::vector<std::uint8_t>,UdpClientError> {
+        std::span<std::array<std::uint8_t,32> const> identities,std::vector<std::uint8_t> storage)
+        -> std::expected<std::vector<std::uint8_t>,UdpClientError> {
         if (!psk_state_.valid()) return std::unexpected(UdpClientError::invalid_key);
         if (!advance(now,wall)) return std::unexpected(UdpClientError::time_reversed);
         if (exhausted_) return std::unexpected(UdpClientError::exhausted);
@@ -38,18 +39,33 @@ namespace shadowsocks {
         else ++next_;
         UdpPacketView packet{client_,id,wall,{},address,payload};
         auto result=encode_udp_packet_view(psk_state_,UdpDirection::client,packet,padding,
-            tx_aead_.valid() ? &tx_aead_ : nullptr,identities);
+            tx_aead_.valid() ? &tx_aead_ : nullptr,identities,std::move(storage));
         if (!result) return std::unexpected(UdpClientError::packet);
         return std::move(*result);
     }
+    auto UdpClientSession::replay_for(std::uint64_t key) -> UdpReplayWindow* {
+        if (!primary_) {
+            if (!capacity_) return nullptr;
+            primary_=std::make_unique<PrimaryServer>(key);
+        }
+        if (primary_->key==key) return &primary_->replay;
+        if (auto found=additional_.find(key)) return &additional_.at(*found);
+        if (additional_.size()>=capacity_-1) return nullptr;
+        return &additional_.at(additional_.emplace_front(key));
+    }
     auto UdpClientSession::receive(std::span<std::uint8_t const> wire,Clock::time_point now,std::uint64_t wall)
         -> std::expected<UdpPacket,UdpClientError> {
+        UdpPacketBuffer scratch;
+        return receive_view(scratch,wire,now,wall).transform(&UdpPacketView::own);
+    }
+    auto UdpClientSession::receive_view(UdpPacketBuffer& buffer,std::span<std::uint8_t const> wire,
+        Clock::time_point now,std::uint64_t wall) -> std::expected<UdpPacketView,UdpClientError> {
         if (!psk_state_.valid()) return std::unexpected(UdpClientError::invalid_key);
         if (!advance(now,wall)) return std::unexpected(UdpClientError::time_reversed);
-        std::expected<UdpPacket,UdpPacketError> packet=std::unexpected(UdpPacketError::crypto);
+        std::expected<UdpPacketView,UdpPacketError> packet=std::unexpected(UdpPacketError::crypto);
         bool rx_cache_hit=false;
         if (method_==CipherMethod::chacha20) {
-            packet=decode_udp_packet(psk_state_,UdpDirection::server,wire,wall,client_);
+            packet=decode_udp_packet_view(buffer,psk_state_,UdpDirection::server,wire,wall,client_);
         } else {
             if (wire.size()<udp_cipher_overhead(CipherMethod::aes) || wire.size()>65535)
                 return std::unexpected(UdpClientError::packet);
@@ -59,21 +75,14 @@ namespace shadowsocks {
             std::array<std::uint8_t,8> sid{};
             std::memcpy(sid.data(),header.data(),8);
             rx_cache_hit=rx_aead_.valid() && rx_session_id_==sid;
-            packet=decode_udp_aes_body_packet(psk_state_,header,wire.subspan(16),UdpDirection::server,wall,client_,
+            packet=decode_udp_aes_body_view(buffer,psk_state_,header,wire.subspan(16),UdpDirection::server,wall,client_,
                 rx_cache_hit ? &rx_aead_ : nullptr);
         }
         if (!packet) return std::unexpected(packet.error()==UdpPacketError::session_collision ?
             UdpClientError::session_conflict : UdpClientError::packet);
-        auto const key=udp_detail::id_to_u64(packet->session_id);
-        auto found=servers_.find(key);
-        std::uint32_t idx=0;
-        if (!found) {
-            if (servers_.size()>=capacity_) return std::unexpected(UdpClientError::full);
-            idx=servers_.emplace_front(key);
-        } else {
-            idx=*found;
-        }
-        switch (servers_.at(idx).commit(packet->packet_id)) {
+        auto* replay=replay_for(udp_detail::id_to_u64(packet->session_id));
+        if (!replay) return std::unexpected(UdpClientError::full);
+        switch (replay->commit(packet->packet_id)) {
             case UdpReplayResult::duplicate: return std::unexpected(UdpClientError::duplicate);
             case UdpReplayResult::too_old: return std::unexpected(UdpClientError::too_old);
             case UdpReplayResult::fresh:
@@ -81,7 +90,7 @@ namespace shadowsocks {
                     if (psk_state_.init_session_aead(packet->session_id,rx_aead_))
                         rx_session_id_=packet->session_id;
                 }
-                return std::move(*packet);
+                return *packet;
         }
         std::unreachable();
     }

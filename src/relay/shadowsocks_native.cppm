@@ -92,13 +92,52 @@ namespace relay::ss_detail {
         // request of each SS session. Both sessions use this one physical
         // socket, including when the source port is fixed.
         std::array<std::optional<shadowsocks::UdpClientSession>, 2> codecs_;
-        std::vector<std::uint8_t> reply_;
+        std::vector<std::uint8_t> send_storage_, reply_;
         std::size_t reply_offset_ = 0;
         bool canceled_ = false;
 
         static auto wall_seconds() noexcept -> std::uint64_t {
             auto seconds = platform::calibrated_wall_seconds();
             return seconds >= 0 ? static_cast<std::uint64_t>(seconds) : 0;
+        }
+
+        // A complete reply can go straight to the reader. Only a partial
+        // stream read needs storage that lives past this call.
+        auto decode_reply(std::span<std::uint8_t const> wire, std::span<std::uint8_t> output)
+            -> std::expected<std::size_t, std::string> {
+            auto now = Clock::now();
+            auto wall = wall_seconds();
+            shadowsocks::UdpPacketBuffer scratch;
+            for (auto& codec : codecs_) {
+                if (!codec) continue;
+                auto packet = codec->receive_view(scratch, wire, now, wall);
+                if (!packet) {
+                    using Error = shadowsocks::UdpClientError;
+                    auto reason = packet.error();
+                    if (reason == Error::session_conflict || reason == Error::time_reversed ||
+                        reason == Error::full || reason == Error::invalid_key)
+                        return std::unexpected("native SS UDP session is no longer valid");
+                    continue;
+                }
+                // SS2022 already validated the SOCKS address field. The
+                // tunnel inserts a two-byte payload length after that field.
+                auto address = packet->address;
+                if (!address.back() && !address[address.size() - 2]) break;
+                auto length = packet->payload.size();
+                auto size = address.size() + 2 + length;
+                bool partial = size > output.size();
+                if (partial) {
+                    reply_.resize(size);
+                    output = reply_;
+                }
+                std::ranges::copy(address, output.begin());
+                output[address.size()] = static_cast<std::uint8_t>(length >> 8);
+                output[address.size() + 1] = static_cast<std::uint8_t>(length);
+                std::ranges::copy(packet->payload, output.begin() + address.size() + 2);
+                session_.touched = now;
+                return partial ? 0 : size;
+            }
+            return 0;
         }
 
     public:
@@ -159,18 +198,23 @@ namespace relay::ss_detail {
             auto frame = net::parse_datagram(framing, {}, bytes);
             if (frame.status != net::DatagramStatus::accepted || frame.consumed != bytes.size() || !frame.destination.port)
                 co_return false;
-            auto address = net::parse_proxy_address(bytes, framing.address);
+            // parse_datagram consumed exactly one SOCKS address, its two-byte
+            // payload length, and the payload.
+            auto address = bytes.first(bytes.size() - frame.payload.size() - 2);
             auto& codec = codecs_[frame.destination.family == net::ProxyAddressFamily::ipv6 ? 1 : 0];
             if (!codec) {
                 auto id = next_native_session_id();
                 if (!id) co_return false;
                 codec.emplace(profile_.key, *id, 8, profile_.method);
             }
-            auto wire = codec->request(bytes.first(address.consumed), frame.payload, {}, Clock::now(), wall_seconds(), profile_.identities);
+            // Move the allocation out while the socket owns the send buffer.
+            auto wire = codec->request(address, frame.payload, {}, Clock::now(), wall_seconds(),
+                profile_.identities, std::move(send_storage_));
             if (!wire || wire->size() > (peer_.is_v4() ? 65507 : 65527)) co_return false;
             auto input = capy::const_buffer(wire->data(), wire->size());
             auto [error, sent] = co_await socket_.send_to(input, peer_);
             if (error || sent != wire->size() || canceled_ || session_.closed) co_return false;
+            if (wire->capacity() <= 2048) send_storage_ = std::move(*wire);
             session_.touched = Clock::now();
             co_return true;
         }
@@ -215,23 +259,8 @@ namespace relay::ss_detail {
                     }
                     if (error || canceled_ || session_.closed) co_return std::unexpected("native SS UDP read failed");
                     if (source != peer_ || size > input.size()) continue;
-                    auto now = Clock::now();
-                    auto wall = wall_seconds();
-                    for (auto& codec : codecs_) {
-                        if (!codec) continue;
-                        auto packet = codec->receive(std::span(input).first(size), now, wall);
-                        if (!packet && (packet.error() == shadowsocks::UdpClientError::session_conflict ||
-                            packet.error() == shadowsocks::UdpClientError::time_reversed ||
-                            packet.error() == shadowsocks::UdpClientError::full ||
-                            packet.error() == shadowsocks::UdpClientError::invalid_key))
-                            co_return std::unexpected("native SS UDP session is no longer valid");
-                        if (!packet) continue;
-                        auto address = net::parse_proxy_address(packet->address, framing.address);
-                        if (address.status != net::DatagramStatus::accepted || !address.address.port) break;
-                        if (!net::encode_datagram_into(reply_, framing, address.address, packet->payload)) break;
-                        session_.touched = now;
-                        break;
-                    }
+                    auto result = decode_reply(std::span(input).first(size), output);
+                    if (!result || *result) co_return result;
                     if (!reply_.empty()) break;
                 }
             }
@@ -239,7 +268,11 @@ namespace relay::ss_detail {
             auto count = std::min(output.size(), reply_.size() - reply_offset_);
             std::ranges::copy(std::span(reply_).subspan(reply_offset_, count), output.begin());
             reply_offset_ += count;
-            if (reply_offset_ == reply_.size()) { reply_.clear(); reply_offset_ = 0; }
+            if (reply_offset_ == reply_.size()) {
+                if (reply_.capacity() > 2048) std::vector<std::uint8_t>().swap(reply_);
+                else reply_.clear();
+                reply_offset_ = 0;
+            }
             co_return count;
         }
     };

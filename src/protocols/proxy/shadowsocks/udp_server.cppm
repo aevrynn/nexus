@@ -26,7 +26,7 @@ export namespace shadowsocks {
         auto operator=(UdpServer const&) -> UdpServer& = delete;
         [[nodiscard]] auto receive(std::span<std::uint8_t const> psk,std::span<std::uint8_t const> wire,
             UdpPeer peer,std::chrono::steady_clock::time_point now,std::uint64_t wall,bool allow_new=true,
-            std::optional<UdpRequestIdentity> identity={})
+            std::optional<UdpRequestIdentity> identity={},UdpRequestStorage* storage=nullptr)
             -> std::expected<UdpAccepted,UdpSessionError>;
         [[nodiscard]] auto forward(UdpAccepted const& packet,UdpPeer authorized_target) -> std::expected<void,UdpServerFailure>;
         [[nodiscard]] auto reserve_bytes(UdpSessionHandle const& session,bool upstream,std::size_t size,

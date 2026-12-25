@@ -30,7 +30,16 @@ export namespace shadowsocks {
         std::uint64_t last_wall_=0;
         std::size_t capacity_;
         CipherMethod method_;
-        udp_detail::IntrusiveU64Table<UdpReplayWindow> servers_;
+        // A normal association sees a single server ID. Only rotated or
+        // multi-worker IDs need the secondary lookup table.
+        struct PrimaryServer {
+            std::uint64_t key;
+            UdpReplayWindow replay;
+            explicit PrimaryServer(std::uint64_t id) : key(id) {}
+        };
+        std::unique_ptr<PrimaryServer> primary_;
+        udp_detail::IntrusiveU64Table<UdpReplayWindow> additional_;
+        [[nodiscard]] auto replay_for(std::uint64_t key) -> UdpReplayWindow*;
         [[nodiscard]] auto advance(Clock::time_point now, std::uint64_t wall) noexcept -> bool;
     public:
         UdpClientSession(std::span<std::uint8_t const> key, std::array<std::uint8_t,8> client,
@@ -39,13 +48,18 @@ export namespace shadowsocks {
         UdpClientSession(UdpClientSession const&)=delete;
         auto operator=(UdpClientSession const&) -> UdpClientSession& = delete;
         // Consumes the packet ID even when encoding fails. A failed or dropped
-        // send must never be retried by reusing its packet ID.
+        // send must never be retried by reusing its packet ID. Recycled
+        // storage must be disjoint from the input spans.
         [[nodiscard]] auto request(std::span<std::uint8_t const> address,
             std::span<std::uint8_t const> payload, std::span<std::uint8_t const> padding,
-            Clock::time_point now,std::uint64_t wall,std::span<std::array<std::uint8_t,32> const> identities={})
+            Clock::time_point now,std::uint64_t wall,std::span<std::array<std::uint8_t,32> const> identities={},
+            std::vector<std::uint8_t> storage={})
             -> std::expected<std::vector<std::uint8_t>,UdpClientError>;
         // The transport must independently verify the remote endpoint. Auth
         // and semantic validation precede allocation and replay updates.
+        // The returned view is valid only until buffer is reused or destroyed.
+        [[nodiscard]] auto receive_view(UdpPacketBuffer& buffer,std::span<std::uint8_t const> wire,
+            Clock::time_point now,std::uint64_t wall) -> std::expected<UdpPacketView,UdpClientError>;
         [[nodiscard]] auto receive(std::span<std::uint8_t const> wire, Clock::time_point now, std::uint64_t wall)
             -> std::expected<UdpPacket,UdpClientError>;
     };

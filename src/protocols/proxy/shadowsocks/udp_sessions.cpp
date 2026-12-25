@@ -3,6 +3,21 @@ import net.principal_bytes;
 import std;
 import crypto;
 namespace shadowsocks {
+    auto UdpRequestStorage::take(UdpPacketView const& view) -> UdpPacket {
+        address_.assign(view.address.begin(),view.address.end());
+        payload_.assign(view.payload.begin(),view.payload.end());
+        return {view.session_id,view.packet_id,view.timestamp,view.client_session,std::move(address_),std::move(payload_)};
+    }
+    auto UdpRequestStorage::reclaim(UdpPacket& packet) noexcept -> void {
+        auto release=[](auto& spare,auto& bytes) {
+            if (bytes.capacity()>2048 || bytes.capacity()<=spare.capacity()) return;
+            crypto::cleanse(bytes);
+            bytes.clear();
+            spare=std::move(bytes);
+        };
+        release(address_,packet.address);
+        release(payload_,packet.payload);
+    }
     UdpServerSessions::~UdpServerSessions() { psk_state_.clear(); }
     auto UdpServerSessions::touch_order(std::uint32_t idx) noexcept -> void {
         constexpr auto kNull=udp_detail::IntrusiveU64Table<Entry>::kNull;
@@ -49,7 +64,8 @@ namespace shadowsocks {
         if (psk_state_.valid() && !psk_state_.matches(psk))
             return std::unexpected(UdpSessionError::key_mismatch);
         if (scope.identity && method_!=CipherMethod::aes) return std::unexpected(UdpSessionError::packet);
-        std::expected<UdpPacket,UdpPacketError> packet=std::unexpected(UdpPacketError::crypto);
+        UdpPacketBuffer buffer;
+        std::expected<UdpPacketView,UdpPacketError> packet=std::unexpected(UdpPacketError::crypto);
         std::optional<std::uint32_t> found;
         if (psk_state_.valid() && method_==CipherMethod::aes) {
             std::array<std::uint8_t,16> header;
@@ -67,11 +83,11 @@ namespace shadowsocks {
             std::memcpy(sid.data(),header.data(),sid.size());
             found=entries_.find(udp_detail::id_to_u64(sid));
             auto const* cached=found ? &entries_.at(*found).rx_aead : nullptr;
-            packet=decode_udp_aes_body_packet(psk_state_,header,wire,UdpDirection::client,wall,{},cached);
+            packet=decode_udp_aes_body_view(buffer,psk_state_,header,wire,UdpDirection::client,wall,{},cached);
         } else {
-            if (scope.identity) packet=decode_udp_identity_packet(psk,scope.identity->header,wire,wall);
-            else if (psk_state_.valid()) packet=decode_udp_packet(psk_state_,UdpDirection::client,wire,wall,{});
-            else packet=decode_udp_packet(psk,UdpDirection::client,wire,wall,{},method_);
+            if (scope.identity) packet=decode_udp_identity_view(buffer,psk,scope.identity->header,wire,wall);
+            else if (psk_state_.valid()) packet=decode_udp_packet_view(buffer,psk_state_,UdpDirection::client,wire,wall,{});
+            else packet=decode_udp_packet_view(buffer,psk,UdpDirection::client,wire,wall,{},method_);
             if (packet) found=entries_.find(udp_detail::id_to_u64(packet->session_id));
         }
         if (!packet) return std::unexpected(UdpSessionError::packet);
@@ -114,7 +130,7 @@ namespace shadowsocks {
         if (replay==UdpReplayResult::too_old) return std::unexpected(UdpSessionError::too_old);
         entry.peer=peer; entry.last=now;
         touch_order(idx);
-        return UdpAccepted{std::move(*packet),fresh,entry.generation,this,peer,
+        return UdpAccepted{scope.storage ? scope.storage->take(*packet) : packet->own(),fresh,entry.generation,this,peer,
             scope.identity ? std::optional(scope.identity->user) : std::nullopt};
     }
     auto UdpServerSessions::allocate_server_id(std::array<std::uint8_t,8> client)

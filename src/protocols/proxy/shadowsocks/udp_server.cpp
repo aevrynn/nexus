@@ -3,9 +3,9 @@ import std;
 namespace shadowsocks {
     auto UdpServer::receive(std::span<std::uint8_t const> psk,std::span<std::uint8_t const> wire,
         UdpPeer peer,std::chrono::steady_clock::time_point now,std::uint64_t wall,bool allow_new,
-        std::optional<UdpRequestIdentity> identity)
+        std::optional<UdpRequestIdentity> identity,UdpRequestStorage* storage)
         -> std::expected<UdpAccepted,UdpSessionError> {
-        return sessions_->receive(psk,wire,peer,now,wall,{listener_generation_,allow_new,identity});
+        return sessions_->receive(psk,wire,peer,now,wall,{listener_generation_,allow_new,identity,storage});
     }
     auto UdpServer::forward(UdpAccepted const& packet,UdpPeer target)
         -> std::expected<void,UdpServerFailure> {

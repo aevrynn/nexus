@@ -28,6 +28,7 @@ export namespace shadowsocks {
         struct Entry { UdpAccepted packet; Clock::time_point deadline; std::size_t bytes; rules::RouteProgram const* policy; bool selected; };
         static_assert(std::is_nothrow_move_constructible_v<Entry> && std::is_nothrow_move_assignable_v<Entry>);
         UdpRoutedServer server_;
+        UdpRequestStorage storage_;
         UdpTrafficObserver traffic_;
         auto begin_impl(std::span<std::uint8_t const>,std::span<std::uint8_t const>,UdpPeer,
             Clock::time_point,std::uint64_t,Clock::time_point,rules::RouteProgram const*,bool,UdpListenerAdmission,bool,

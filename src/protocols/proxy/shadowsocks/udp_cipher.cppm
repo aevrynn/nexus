@@ -7,7 +7,9 @@ export namespace shadowsocks {
     enum class UdpCipherError { invalid_key, invalid_length, authentication, crypto };
     struct UdpOpened {
         std::array<std::uint8_t,16> separate_header{};
-        std::size_t body_size=0;
+        // The authenticated body borrows the supplied scratch span. ChaCha
+        // can leave the decrypted 16-byte header in front of the body.
+        std::span<std::uint8_t const> body;
     };
     inline constexpr auto udp_cipher_overhead(CipherMethod method) noexcept -> std::size_t {
         return method==CipherMethod::chacha20 ? 56 : 32;
@@ -67,6 +69,8 @@ export namespace shadowsocks {
         std::span<std::array<std::uint8_t,32> const> identities={}) noexcept
         -> std::expected<std::size_t,UdpCipherError>;
 
+    // A body-sized span is sufficient. Providing 16 more bytes with
+    // ChaCha avoids both a temporary buffer and the body relocation.
     [[nodiscard]] auto open_udp_into(UdpPskState const& state, std::span<std::uint8_t const> packet,
         std::span<std::uint8_t> body_output, crypto::AeadContext const* session_aead=nullptr) noexcept
         -> std::expected<UdpOpened,UdpCipherError>;

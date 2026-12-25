@@ -28,7 +28,7 @@ namespace shadowsocks {
         -> std::expected<UdpPendingView,UdpDispatchError> {
         if (!advance(now)) return std::unexpected(UdpDispatchError::time_reversed);
         if (deadline<=now) return std::unexpected(UdpDispatchError::timeout);
-        auto packet=server_.receive(psk,wire,peer,now,wall,admission.allow_new,admission.identity);
+        auto packet=server_.receive(psk,wire,peer,now,wall,admission.allow_new,admission.identity,&storage_);
         if (!packet) {
             if (admission.rejected_session) *admission.rejected_session=packet.error();
             return std::unexpected(UdpDispatchError::session);
@@ -62,6 +62,7 @@ namespace shadowsocks {
             if (result) {
                 auto const& accepted=entry.packet;
                 delivered({accepted.packet.session_id,accepted.generation,accepted.owner},true,accepted.packet.payload.size());
+                storage_.reclaim(entry.packet.packet);
                 return {};
             }
             if (auto e=std::get_if<UdpRouteError>(&result.error())) {
@@ -88,6 +89,7 @@ namespace shadowsocks {
             if (result) {
                 auto const& accepted=entry.packet;
                 delivered({accepted.packet.session_id,accepted.generation,accepted.owner},true,accepted.packet.payload.size());
+                storage_.reclaim(entry.packet.packet);
                 return {};
             }
             if(auto error=std::get_if<UdpRouteError>(&result.error());error && *error==UdpRouteError::invalid_target)continue;

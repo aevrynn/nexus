@@ -39,8 +39,8 @@ export namespace shadowsocks {
         auto replace_policy(Policy policy) noexcept -> void { policy_=std::move(policy); }
         [[nodiscard]] auto receive(std::span<std::uint8_t const> psk,std::span<std::uint8_t const> wire,UdpPeer peer,
             std::chrono::steady_clock::time_point now,std::uint64_t wall,bool allow_new=true,
-            std::optional<UdpRequestIdentity> identity={}) -> std::expected<UdpAccepted,UdpSessionError> {
-            return server_.receive(psk,wire,peer,now,wall,allow_new,identity);
+            std::optional<UdpRequestIdentity> identity={},UdpRequestStorage* storage=nullptr) -> std::expected<UdpAccepted,UdpSessionError> {
+            return server_.receive(psk,wire,peer,now,wall,allow_new,identity,storage);
         }
         [[nodiscard]] auto reserve_bytes(UdpSessionHandle const& session,bool upstream,std::size_t size,
             std::chrono::steady_clock::time_point now) const -> std::optional<net::PrincipalBytes::Reservation> {

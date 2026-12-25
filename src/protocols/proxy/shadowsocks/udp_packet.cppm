@@ -22,6 +22,21 @@ export namespace shadowsocks {
         std::optional<std::array<std::uint8_t,8>> client_session;
         std::span<std::uint8_t const> address;
         std::span<std::uint8_t const> payload;
+        [[nodiscard]] auto own() const -> UdpPacket;
+    };
+    // Synchronous packet views borrow the plaintext until the next use of
+    // this buffer. Larger frames grow on demand. All written bytes are wiped.
+    class UdpPacketBuffer {
+        std::array<std::uint8_t,16+2048> local_; // separate header + common body
+        std::unique_ptr<std::uint8_t[]> heap_;
+        std::size_t used_=0;
+        auto data() noexcept -> std::uint8_t* { return heap_ ? heap_.get() : local_.data(); }
+    public:
+        UdpPacketBuffer()=default;
+        ~UdpPacketBuffer();
+        UdpPacketBuffer(UdpPacketBuffer const&)=delete;
+        auto operator=(UdpPacketBuffer const&) -> UdpPacketBuffer& = delete;
+        [[nodiscard]] auto prepare(std::size_t size) -> std::span<std::uint8_t>;
     };
     // Inputs are owned by the caller; the session owner enforces packet ID
     // uniqueness and supplies fresh session IDs and any desired random padding.
@@ -45,14 +60,19 @@ export namespace shadowsocks {
     // Authenticate before parsing. For server messages, expected_client is
     // mandatory and must identify the client session to which it belongs.
     // This function does not update replay windows or any network endpoint.
-    [[nodiscard]] auto decode_udp_packet(UdpPskState const& state, UdpDirection direction,
+    [[nodiscard]] auto decode_udp_packet_view(UdpPacketBuffer& buffer,UdpPskState const& state, UdpDirection direction,
         std::span<std::uint8_t const> packet, std::uint64_t now,
         std::optional<std::array<std::uint8_t,8>> expected_client = {},
         crypto::AeadContext const* session_aead=nullptr)
-        -> std::expected<UdpPacket,UdpPacketError>;
-    [[nodiscard]] auto decode_udp_aes_body_packet(UdpPskState const& state,
+        -> std::expected<UdpPacketView,UdpPacketError>;
+    [[nodiscard]] auto decode_udp_aes_body_view(UdpPacketBuffer& buffer,UdpPskState const& state,
         std::array<std::uint8_t,16> header, std::span<std::uint8_t const> ciphertext,
         UdpDirection direction, std::uint64_t now,
+        std::optional<std::array<std::uint8_t,8>> expected_client = {},
+        crypto::AeadContext const* session_aead=nullptr)
+        -> std::expected<UdpPacketView,UdpPacketError>;
+    [[nodiscard]] auto decode_udp_packet(UdpPskState const& state, UdpDirection direction,
+        std::span<std::uint8_t const> packet, std::uint64_t now,
         std::optional<std::array<std::uint8_t,8>> expected_client = {},
         crypto::AeadContext const* session_aead=nullptr)
         -> std::expected<UdpPacket,UdpPacketError>;
@@ -60,7 +80,11 @@ export namespace shadowsocks {
         std::span<std::uint8_t const> packet, std::uint64_t now,
         std::optional<std::array<std::uint8_t,8>> expected_client = {},CipherMethod method=CipherMethod::aes)
         -> std::expected<UdpPacket,UdpPacketError>;
-    [[nodiscard]] auto decode_udp_identity_packet(std::span<std::uint8_t const> psk,
+    [[nodiscard]] auto decode_udp_packet_view(UdpPacketBuffer& buffer,std::span<std::uint8_t const> psk, UdpDirection direction,
+        std::span<std::uint8_t const> packet, std::uint64_t now,
+        std::optional<std::array<std::uint8_t,8>> expected_client = {},CipherMethod method=CipherMethod::aes)
+        -> std::expected<UdpPacketView,UdpPacketError>;
+    [[nodiscard]] auto decode_udp_identity_view(UdpPacketBuffer& buffer,std::span<std::uint8_t const> psk,
         std::array<std::uint8_t,16> header,std::span<std::uint8_t const> ciphertext,std::uint64_t now)
-        -> std::expected<UdpPacket,UdpPacketError>;
+        -> std::expected<UdpPacketView,UdpPacketError>;
 }

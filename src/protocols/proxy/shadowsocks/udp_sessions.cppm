@@ -27,10 +27,19 @@ export namespace shadowsocks {
         net::PrincipalBytes const* byte_budget=nullptr;
         std::shared_ptr<void> (*acquire)(void const*)=nullptr;
     };
+    // One spare pair per dispatcher. Taking moves ownership into the new
+    // packet. A pending DNS lookup or tunnel send never shares this storage.
+    class UdpRequestStorage {
+        std::vector<std::uint8_t> address_,payload_;
+    public:
+        [[nodiscard]] auto take(UdpPacketView const& view) -> UdpPacket;
+        auto reclaim(UdpPacket& packet) noexcept -> void;
+    };
     struct UdpReceiveScope {
         std::uint64_t listener_generation=0;
         bool allow_new=true;
         std::optional<UdpRequestIdentity> identity{};
+        UdpRequestStorage* storage=nullptr;
     };
     class UdpServerSessions;
     struct UdpSessionHandle {

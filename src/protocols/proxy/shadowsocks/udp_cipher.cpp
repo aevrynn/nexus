@@ -57,9 +57,8 @@ namespace shadowsocks {
                     return std::unexpected(decrypt_error(opened ? crypto::Error::backend_failure : opened.error()));
                 UdpOpened result{};
                 std::memcpy(result.separate_header.data(),body_output.data(),16);
-                if (body_len) std::memmove(body_output.data(),body_output.data()+16,body_len);
-                crypto::cleanse(body_output.subspan(body_len,16));
-                result.body_size=body_len;
+                crypto::cleanse(body_output.first<16>());
+                result.body=body_output.subspan(16,body_len);
                 return result;
             }
             std::array<std::uint8_t,stack_buf_size> stack_plain;
@@ -79,7 +78,7 @@ namespace shadowsocks {
             UdpOpened result{};
             std::memcpy(result.separate_header.data(),plain,16);
             if (body_len) std::memcpy(body_output.data(),plain+16,body_len);
-            result.body_size=body_len;
+            result.body=body_output.first(body_len);
             return result;
         }
         auto open_aes_body_with_ctx(crypto::AeadContext const& ctx,std::array<std::uint8_t,16> header,
@@ -91,7 +90,7 @@ namespace shadowsocks {
             auto opened=ctx.open_to(body_output.first(body_len),view.subspan<4,12>(),ciphertext);
             if (!opened || *opened!=body_len)
                 return std::unexpected(decrypt_error(opened ? crypto::Error::backend_failure : opened.error()));
-            return UdpOpened{header,body_len};
+            return UdpOpened{header,body_output.first(body_len)};
         }
     }
 
