@@ -70,6 +70,8 @@ Nexus 将 PGO 标志注入、GUI 源码生成、静态 musl 工具链装配与�
 
 CI 和发布任务通过 `.github/actions/setup-mcpp` 安装并校验统一的 OpenKal 归档，由启动器选择本机架构。Linux CI 运行 `mcpp --locked test --profile ci --target x86_64-linux-gnu --strict` 和 `python3 tests/mcpp_module_incremental.py`。musl 容器使用宿主执行 `mcpp --locked fetch --features io-uring` 得到的依赖，容器内离线构建。
 
+Android CI 和发布任务通过 `.github/actions/setup-android` 使用 Azul Zulu OpenJDK 27。Zulu 是标准 OpenJDK 发行版，Gradle、Kotlin 与 Android SDK 保持相同兼容性。工具链固定在 JDK 27 主版本并优先使用 Actions 缓存，避免每个任务访问发行版查询接口造成额外延迟或受临时服务故障影响。更换 JDK 发行版时需同时验证 `core-bridge`、截图测试和 Release APK 签名步骤。
+
 ### 日常 CI 与完整验证
 
 | 任务 | 推送与拉取请求 | 每周计划与手动运行 |
