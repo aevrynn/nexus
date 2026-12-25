@@ -20,7 +20,6 @@ import type {
   EndpointStatusItem,
   GroupsResponse,
   HealthResponse,
-  LogEntry,
   ModeResponse,
   OnsetKind,
   OnsetMarker,
@@ -48,6 +47,7 @@ export class AppStore extends DashboardEvents {
   mode: ModeResponse | null = null;
   pendingMode: RouteMode | null = null;
   private modeRevision = 0;
+  private readSession = new AbortController();
   private refreshRevision = 0;
   streamState: StreamState = 'connecting';
   streamTransport: 'ws' | 'sse' = 'ws';
@@ -77,7 +77,7 @@ export class AppStore extends DashboardEvents {
   private lastControlGen = '';
   private hiddenPaused = false;
   private mediaQuery: MediaQueryList | null = null;
-  private unsubAuth: (() => void)[] = [];
+  private subscriptions: (() => void)[] = [];
   private started = false;
 
   constructor() {
@@ -114,12 +114,8 @@ export class AppStore extends DashboardEvents {
       this.mediaQuery = window.matchMedia('(prefers-color-scheme: light)');
       this.mediaQuery.addEventListener('change', this.handleMediaChange);
     }
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', this.handleVisibilityChange);
-      document.defaultView?.addEventListener('online', this.handleOnline);
-    }
-
-    this.unsubAuth.push(
+    this.subscriptions.push(
+      this.observePage(this.pausePage, this.resumePage, this.handleOnline),
       onAuthEvent('unauthorized', () => {
         this.authRequired = true;
         this.invalidateSession();
@@ -184,8 +180,7 @@ export class AppStore extends DashboardEvents {
       },
     });
     this.hiddenPaused = typeof document !== 'undefined' && document.visibilityState === 'hidden';
-    if (!this.hiddenPaused) this.wsClient.start();
-    void this.refreshMode();
+    if (!this.hiddenPaused) { this.wsClient.start(); void this.refreshMode(); }
   }
 
   stop(): void {
@@ -198,12 +193,8 @@ export class AppStore extends DashboardEvents {
     this.sseFallback?.stop();
     this.sseFallback = null;
     this.mediaQuery?.removeEventListener('change', this.handleMediaChange);
-    if (typeof document !== 'undefined') {
-      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
-      document.defaultView?.removeEventListener('online', this.handleOnline);
-    }
-    for (const fn of this.unsubAuth) fn();
-    this.unsubAuth = [];
+    for (const fn of this.subscriptions) fn();
+    this.subscriptions = [];
   }
 
   acquireChannel(channel: 'connections' | 'logs', since?: number): () => void {
@@ -259,8 +250,14 @@ export class AppStore extends DashboardEvents {
     this.onsetMarkers = [];
   }
 
-  private invalidateSession(): void {
+  private cancelReads(): void {
     this.refreshRevision++;
+    this.readSession.abort();
+    this.readSession = new AbortController();
+  }
+
+  private invalidateSession(): void {
+    this.cancelReads();
     this.modeRevision++;
     this.pendingMode = null;
     this.status = this.mode = null;
@@ -281,11 +278,13 @@ export class AppStore extends DashboardEvents {
   }
 
   async refreshNow(): Promise<void> {
+    if (this.authRequired || this.hiddenPaused) return;
+    const { signal } = this.readSession;
     const revision = ++this.refreshRevision;
     const modeRevision = this.modeRevision;
     const previousStatus = this.status;
     try {
-      const [s, m] = await Promise.all([nexusApi.status(), nexusApi.mode().catch(() => null)]);
+      const [s, m] = await Promise.all([nexusApi.status(signal), nexusApi.mode(signal).catch(() => null)]);
       if (revision !== this.refreshRevision) return;
       const freshMode = modeRevision === this.modeRevision && !this.pendingMode ? m : null;
       if (this.status === previousStatus) {
@@ -305,10 +304,10 @@ export class AppStore extends DashboardEvents {
   }
 
   async refreshMode(): Promise<void> {
-    if (this.pendingMode || this.authRequired) return;
+    if (this.pendingMode || this.authRequired || this.hiddenPaused) return;
     const revision = ++this.modeRevision;
     try {
-      const mode = await nexusApi.mode();
+      const mode = await nexusApi.mode(this.readSession.signal);
       if (revision !== this.modeRevision) return;
       this.mode = mode;
       this.emit('change');
@@ -457,7 +456,8 @@ export class AppStore extends DashboardEvents {
   }
 
   private handleOnline = (): void => {
-    if (!this.started || this.authRequired || this.hiddenPaused || this.wsLive) return;
+    if (!this.started || this.authRequired || this.hiddenPaused) return;
+    this.cancelReads();
     this.resetRates();
     this.sseFallback?.stop();
     this.streamTransport = 'ws';
@@ -466,34 +466,32 @@ export class AppStore extends DashboardEvents {
     this.emit('transport-change');
   };
 
-  private handleVisibilityChange = (): void => {
-    if (!this.started || typeof document === 'undefined') return;
-    if (document.visibilityState === 'hidden') {
-      if (this.hiddenPaused) return;
-      this.hiddenPaused = true;
-      this.resetRates();
-      this.wsClient?.stop();
-      this.sseFallback?.stop();
-      this.emit('transport-change');
-      return;
-    }
-    if (!this.hiddenPaused) return;
+  private pausePage = (): void => {
+    if (!this.started || this.hiddenPaused) return;
+    this.hiddenPaused = true;
+    this.cancelReads();
+    this.resetRates();
+    this.status = null;
+    this.wsClient?.stop();
+    this.sseFallback?.stop();
+    this.emit('transport-change');
+  };
+
+  private resumePage = (): void => {
+    if (!this.started || !this.hiddenPaused) return;
     this.hiddenPaused = false;
     if (this.authRequired) this.emit('transport-change');
     else this.handleOnline();
   };
 
   private handleMediaChange = (): void => {
-    if (this.themePref === 'system') {
-      this.resolvedTheme = resolveSystemTheme(this.themePref);
-      this.applyThemeDom();
-      this.emit('change');
-    }
+    if (this.themePref !== 'system') return;
+    this.resolvedTheme = resolveSystemTheme(this.themePref);
+    this.applyThemeDom();
+    this.emit('change');
   };
 
-  applyThemeDom(): void {
-    applyThemeToDocument(this.resolvedTheme);
-  }
+  applyThemeDom(): void { applyThemeToDocument(this.resolvedTheme); }
 }
 
 export const appStore = new AppStore();

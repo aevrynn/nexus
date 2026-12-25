@@ -261,7 +261,7 @@ export async function followOperation(
 export const nexusApi = {
   health: requestHealth,
   status: (signal?: AbortSignal) => requestJson<StatusResponse>('/v1/status', { signal }),
-  mode: () => requestJson<ModeResponse>('/v1/mode'),
+  mode: (signal?: AbortSignal) => requestJson<ModeResponse>('/v1/mode', { signal }),
   setMode: (mode: RouteMode, outbound?: string) =>
     requestJson<ModeResponse>('/v1/mode', {
       method: 'PUT',

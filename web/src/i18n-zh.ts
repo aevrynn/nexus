@@ -1,7 +1,7 @@
 import type { I18nKey } from './i18n-en.ts';
 
 export const ZH: Record<I18nKey, string> = {
-  'nav.overview': '概览',
+  'nav.overview': '首页',
   'nav.outbounds': '出站',
   'nav.connections': '连接',
   'nav.rules': '路由',
@@ -65,7 +65,7 @@ export const ZH: Record<I18nKey, string> = {
   'overview.offline': '控制台失联',
   'overview.reconnect': '重新连接',
   'overview.unknownExit': '无法读取出站',
-  'overview.title': '概览',
+  'overview.title': '连接状态',
   'overview.heroRunning': '运行中',
   'overview.heroDegraded': '异常',
   'overview.testing': '测速中…',
@@ -83,7 +83,7 @@ export const ZH: Record<I18nKey, string> = {
   'overview.upload': '上传速率',
   'overview.throughput': '速率',
   'overview.peak': '峰值',
-  'overview.session': '会话概况',
+  'overview.session': '当前会话',
   'overview.sessionTotal': '本次流量',
   'overview.uptime': '时长',
   'overview.reloaded': '已提交重载',

@@ -12,6 +12,22 @@ type StoreEvent =
   | 'toast';
 
 export class DashboardEvents extends EventTarget {
+  protected observePage(pause: () => void, resume: () => void, online: () => void): () => void {
+    if (typeof document === 'undefined') return () => {};
+    const changed = () => document.visibilityState === 'hidden' ? pause() : resume();
+    const view = document.defaultView;
+    document.addEventListener('visibilitychange', changed);
+    view?.addEventListener('online', online);
+    view?.addEventListener('pagehide', pause);
+    view?.addEventListener('pageshow', changed);
+    return () => {
+      document.removeEventListener('visibilitychange', changed);
+      view?.removeEventListener('online', online);
+      view?.removeEventListener('pagehide', pause);
+      view?.removeEventListener('pageshow', changed);
+    };
+  }
+
   pendingDnsDomain = '';
   pendingRuleFilter = '';
 

@@ -53,6 +53,7 @@ export interface ManagedStreamOptions<T> {
   onUnauthorized?: () => void;
   pollFallback: (signal: AbortSignal) => Promise<void>;
   pollIntervalMs?: number;
+  idleTimeoutMs?: number;
   baseBackoffMs?: number;
   maxBackoffMs?: number;
 }
@@ -161,7 +162,7 @@ export class ManagedStream<T> {
   }
 
   private scheduleReconnect(): void {
-    if (!this.running || this.state === 'unauthorized') return;
+    if (!this.running || this.state === 'unauthorized' || this.reconnectTimer !== null) return;
     const delay = this.backoffMs;
     this.backoffMs = Math.min(this.maxBackoffMs, this.backoffMs * 2);
     this.reconnectTimer = setTimeout(() => {
@@ -174,7 +175,22 @@ export class ManagedStream<T> {
     if (!this.running) return;
     const gen = ++this.connGen;
     this.controller = new AbortController();
-    const { signal } = this.controller;
+    const controller = this.controller;
+    const { signal } = controller;
+    let deadline: ReturnType<typeof setTimeout>;
+    const watch = (): void => {
+      clearTimeout(deadline);
+      // The core sends a keepalive at least every 15 seconds, even for quiet logs.
+      deadline = setTimeout(() => {
+        if (!this.running || gen !== this.connGen) return;
+        this.connGen++;
+        controller.abort();
+        this.startPollingFallback();
+        this.scheduleReconnect();
+      }, this.opts.idleTimeoutMs ?? 35_000);
+    };
+    signal.addEventListener('abort', () => clearTimeout(deadline), { once: true });
+    watch();
     const headers = new Headers({ Accept: 'text/event-stream' });
     const token = this.opts.getToken();
     if (token) headers.set('Authorization', `Bearer ${token}`);
@@ -202,7 +218,6 @@ export class ManagedStream<T> {
       }
 
       this.stopPollingFallback();
-      this.backoffMs = this.baseBackoffMs;
       this.setState('live');
 
       reader = resp.body.getReader();
@@ -212,6 +227,8 @@ export class ManagedStream<T> {
       while (this.running && gen === this.connGen) {
         const { done, value } = await reader.read();
         if (done || !this.running || gen !== this.connGen) break;
+        watch();
+        this.backoffMs = this.baseBackoffMs;
         const text = decoder.decode(value, { stream: true });
         for (const frame of parser.push(text)) {
           if (!this.running || gen !== this.connGen) break;
@@ -235,6 +252,7 @@ export class ManagedStream<T> {
       this.startPollingFallback();
       this.scheduleReconnect();
     } finally {
+      controller.abort();
       if (reader) void reader.cancel().catch(() => {});
     }
   }

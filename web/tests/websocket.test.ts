@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { ManagedStream } from '../src/sse.ts';
 import { AppStore } from '../src/store.ts';
 import { buildControlWsUrl, ControlWsClient, type WsChannel, type WsLike } from '../src/ws.ts';
 
@@ -290,4 +291,142 @@ test('manual refresh preserves newer stream data and resets counters on instance
   assert.equal(store.upRate, 0);
   assert.equal(store.history.length, 1);
   assert.deepEqual(store.onsetMarkers, []);
+});
+
+test('lost websocket handshake and missing pong recover once, ignoring the previous socket', (ctx) => {
+  ctx.mock.timers.enable({ apis: ['setTimeout'] });
+  const sockets: MockWebSocket[] = [];
+  const counts = { delivered: 0, lost: 0 };
+  const client = new ControlWsClient({
+    getToken: () => '', getSubscribe: () => ({ channels: ['metrics'] }),
+    createSocket: () => { const s = new MockWebSocket(); sockets.push(s); return s; },
+    onState: () => {}, onFallback: () => counts.lost++, onMetrics: () => counts.delivered++,
+    handshakeTimeoutMs: 100, pingIntervalMs: 50, baseBackoffMs: 1000,
+  });
+  ctx.after(() => client.stop());
+  client.start();
+  const stale = sockets[0].onmessage!;
+  ctx.mock.timers.tick(100);
+  assert.equal(counts.lost, 1);
+  assert.equal(sockets[0].readyState, 3);
+  stale({ data: JSON.stringify({ type: 'metrics', data: {} }) });
+  assert.equal(counts.delivered, 0);
+  ctx.mock.timers.tick(1000);
+  const next = sockets[1];
+  next.triggerOpen();
+  next.triggerMessage(null);
+  next.triggerMessage({ type: 'subscribed' });
+  next.triggerMessage({ type: 'metrics', data: {} });
+  ctx.mock.timers.tick(50);
+  assert.equal(next.sent.length, 1); // Active traffic needs no ping.
+  ctx.mock.timers.tick(50);
+  assert.equal(JSON.parse(next.sent.at(-1)!).type, 'ping');
+  next.triggerMessage({ type: 'pong' });
+  ctx.mock.timers.tick(50);
+  assert.equal(client.isLive, true);
+  ctx.mock.timers.tick(50);
+  ctx.mock.timers.tick(50);
+  assert.equal(counts.lost, 2);
+  assert.equal(client.isLive, false);
+  client.stop();
+  ctx.mock.timers.tick(20_000);
+  assert.equal(sockets.length, 2);
+});
+
+test('a write error triggers fallback without waiting for a close event', (ctx) => {
+  const socket = new MockWebSocket();
+  const seen: string[] = [];
+  const client = new ControlWsClient({
+    createSocket: () => socket,
+    getToken: () => '', getSubscribe: () => ({ channels: ['metrics'] }),
+    onState: () => {}, onFallback: () => seen.push('sse'),
+  });
+  ctx.after(() => client.stop());
+  client.start();
+  const lateClose = socket.onclose!;
+  socket.send = () => { throw new Error('network lost'); };
+  socket.triggerOpen();
+  lateClose({ code: 1006 });
+  assert.deepEqual(seen, ['sse']);
+});
+
+test('SSE watchdog aborts a stalled connection and stops its fallback on teardown', async (ctx) => {
+  ctx.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = Promise.withResolvers<Response>();
+  const requests: AbortSignal[] = [];
+  ctx.mock.method(globalThis, 'fetch', (_path: string, init: RequestInit) => {
+    requests.push(init.signal!);
+    return pending.promise;
+  });
+  const polls: AbortSignal[] = [];
+  const stream = new ManagedStream<string>({
+    buildUrl: () => '/events', getToken: () => '', parseFrame: frame => frame.data,
+    onData: () => assert.fail('stale event'), onState: () => {}, idleTimeoutMs: 10,
+    pollFallback: async (signal) => { polls.push(signal); },
+  });
+  stream.start();
+  ctx.mock.timers.tick(10);
+  assert.equal(requests[0].aborted, true);
+  assert.equal(polls.length, 1);
+  stream.stop();
+  assert.equal(polls[0].aborted, true);
+  pending.resolve(new Response(null, { status: 401 }));
+  await pending.promise;
+  ctx.mock.timers.tick(15_000);
+  assert.equal(requests.length, 1);
+  assert.equal(polls.length, 1);
+});
+
+test('visibility, page cache and network changes replace a stale socket exactly once', (ctx) => {
+  const original = globalThis.document;
+  const view = new EventTarget();
+  const doc = Object.assign(new EventTarget(), {
+    defaultView: view, visibilityState: 'visible',
+    documentElement: { dataset: {}, style: {} }, querySelector: () => null,
+  });
+  globalThis.document = doc as unknown as Document;
+  const sockets: MockWebSocket[] = [];
+  const signals: AbortSignal[] = [];
+  ctx.mock.method(globalThis, 'WebSocket', function () {
+    const socket = new MockWebSocket();
+    sockets.push(socket);
+    return socket;
+  });
+  ctx.mock.method(globalThis, 'fetch', async (_path: string, init: RequestInit) => {
+    signals.push(init.signal!);
+    return Response.json({});
+  });
+  const store = new AppStore();
+  ctx.after(() => {
+    store.stop();
+    if (original) globalThis.document = original;
+    else Reflect.deleteProperty(globalThis, 'document');
+  });
+  store.start();
+  const first = sockets[0];
+  first.triggerOpen();
+  first.triggerMessage({ type: 'metrics', data: { instance: 'a' } });
+  const late = first.onmessage!;
+  assert.equal(store.connected, true);
+  doc.visibilityState = 'hidden';
+  doc.dispatchEvent(new Event('visibilitychange'));
+  view.dispatchEvent(new Event('pagehide'));
+  view.dispatchEvent(new Event('online'));
+  assert.equal(first.readyState, 3);
+  assert.equal(store.connected, false);
+  assert.equal(sockets.length, 1);
+  assert.ok(signals.every(signal => signal.aborted));
+  doc.visibilityState = 'visible';
+  view.dispatchEvent(new Event('pageshow'));
+  doc.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(sockets.length, 2);
+  sockets[1].triggerOpen();
+  sockets[1].triggerMessage({ type: 'metrics', data: { instance: 'b' } });
+  late({ data: JSON.stringify({ type: 'metrics', data: { instance: 'a' } }) });
+  assert.equal(store.status?.instance, 'b');
+  view.dispatchEvent(new Event('online'));
+  assert.equal(sockets.length, 3);
+  store.stop();
+  view.dispatchEvent(new Event('online'));
+  assert.equal(sockets.length, 3);
 });

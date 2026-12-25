@@ -1,4 +1,6 @@
+import { computeGroupSpectrum } from '../components/telemetry-math.ts';
 import {
+  collectDetectedEndpoints, countMembersByCategory, type OutboundGroup, type OutboundProbeResult,
   classifyEndpoint, endpointLabel, filterMembersByCategory, matchesMemberFilter, memberLabel,
   type EndpointStatusItem, type OutboundCategoryFilter, type OutboundMember,
 } from '../api.ts';
@@ -38,4 +40,25 @@ export function filterEndpoints(items: readonly EndpointStatusItem[], search: st
       .toLowerCase()
       .includes(q);
   });
+}
+
+export function buildOutboundView(
+  groups: OutboundGroup[], endpoints: EndpointStatusItem[], activeGroup: string, endpointView: string,
+  category: OutboundCategoryFilter, search: string, sort: SortOrder, probes: ReadonlyMap<string, OutboundProbeResult>,
+) {
+  const allEndpoints = collectDetectedEndpoints(groups, endpoints);
+  const viewingEndpoints = activeGroup === endpointView && allEndpoints.length > 0;
+  const group = viewingEndpoints ? null : groups.find(g => g.name === activeGroup) ?? groups[0] ?? null;
+  const state = (m: OutboundMember) => probes.get(m.name)?.state ?? m.state;
+  const latency = (m: OutboundMember) => {
+    const live = probes.get(m.name);
+    return (live ? live.latency_ms : m.latency_ms) ?? null;
+  };
+  return {
+    allEndpoints, viewingEndpoints, group,
+    categoryCounts: group ? countMembersByCategory(group.members) : null,
+    activeSpectrum: group ? computeGroupSpectrum(group.members, latency, state) : null,
+    members: group ? sortedMembers(group.members, category, search, sort, state, latency) : [],
+    filteredEndpoints: viewingEndpoints ? filterEndpoints(allEndpoints, search) : [],
+  };
 }

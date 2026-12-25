@@ -1,10 +1,10 @@
+import { listPage, pageControls } from '../components/list-page.ts';
 import { probeMembers } from './probe-task.ts';
 import { LitElement, html, css } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import {
   collectDetectedEndpoints,
-  countMembersByCategory,
   displayNameOrTag,
   endpointLabel,
   formatErrorMessage,
@@ -17,14 +17,12 @@ import {
   type EndpointStatusItem,
   type OutboundCategoryFilter,
   type OutboundGroup,
-  type OutboundMember,
   type OutboundProbeResult,
 } from '../api.ts';
 import {
   latencySpectrumStyles,
   renderLatencySpectrum,
 } from '../components/latency-spectrum.ts';
-import { computeGroupSpectrum } from '../components/telemetry-math.ts';
 import { icons } from '../icons.ts';
 import { onLocaleChange, t } from '../i18n.ts';
 import { appStore } from '../store.ts';
@@ -36,7 +34,7 @@ import {
   renderOutboundNodeCard,
 } from './outbound-node-card.ts';
 
-import { filterEndpoints, sortedMembers, type SortOrder } from './outbound-filters.ts';
+import { buildOutboundView, type SortOrder } from './outbound-filters.ts';
 
 const ENDPOINTS_VIEW = '__endpoints__';
 
@@ -93,7 +91,7 @@ export class NexusOutboundsPage extends LitElement {
     this.unsubs.push(
       appStore.subscribe(() => void this.refresh(), 'refresh'),
       appStore.subscribe(() => this.resetSession(), 'session-reset'),
-      onLocaleChange(() => this.requestUpdate()),
+      onLocaleChange(() => { this.view = undefined; this.requestUpdate(); }),
     );
     void this.refresh();
   }
@@ -103,6 +101,7 @@ export class NexusOutboundsPage extends LitElement {
     this.cancelProbe();
     this.actions.abort();
     this.actions = new AbortController();
+    this.page = 0;
     this.groups = [];
     this.explicitEndpoints = [];
     this.liveProbes = new Map();
@@ -235,11 +234,6 @@ export class NexusOutboundsPage extends LitElement {
     }
   }
 
-  private effectiveLatency(m: OutboundMember): number | null {
-    const live = this.liveProbes.get(m.name);
-    return live ? live.latency_ms ?? null : m.latency_ms ?? null;
-  }
-  private effectiveState(m: OutboundMember): string { return this.liveProbes.get(m.name)?.state ?? m.state; }
   private handleTabKeydown(e: KeyboardEvent, active: string, hasEndpoints: boolean): void {
     const tabs = [...this.groups.map((g) => g.name), ...(hasEndpoints ? [ENDPOINTS_VIEW] : [])];
     if (tabs.length < 2) return;
@@ -253,21 +247,20 @@ export class NexusOutboundsPage extends LitElement {
     (e.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
   }
 
+  @state() private page = 0;
+  private view?: ReturnType<typeof buildOutboundView>;
+
+  protected willUpdate(changed: Map<PropertyKey, unknown>): void {
+    const filters = ['activeGroup', 'search', 'sortOrder', 'categoryFilter'].some(k => changed.has(k));
+    if (filters) this.page = 0;
+    if (filters || changed.has('groups') || changed.has('explicitEndpoints') || changed.has('liveProbes')) this.view = undefined;
+  }
+
   render() {
-    const allEndpoints = collectDetectedEndpoints(this.groups, this.explicitEndpoints);
-    const viewingEndpoints = this.activeGroup === ENDPOINTS_VIEW && allEndpoints.length > 0;
-    const group = viewingEndpoints
-      ? null
-      : (this.groups.find((g) => g.name === this.activeGroup) ?? this.groups[0] ?? null);
-    const categoryCounts = group ? countMembersByCategory(group.members) : null;
-    const activeSpectrum = group
-      ? computeGroupSpectrum(group.members, (m) => this.effectiveLatency(m), (m) => this.effectiveState(m))
-      : null;
-    const members = group ? sortedMembers(
-      group.members, this.categoryFilter, this.search, this.sortOrder,
-      (m) => this.effectiveState(m), (m) => this.effectiveLatency(m),
-    ) : [];
-    const filteredEndpoints = viewingEndpoints ? filterEndpoints(allEndpoints, this.search) : [];
+    const { allEndpoints, viewingEndpoints, group, categoryCounts, activeSpectrum, members, filteredEndpoints } = this.view ??=
+      buildOutboundView(this.groups, this.explicitEndpoints, this.activeGroup, ENDPOINTS_VIEW,
+        this.categoryFilter, this.search, this.sortOrder, this.liveProbes);
+    const page = listPage(members, this.page, 24);
     const canProbeGroup =
       group !== null && group.mode !== 'select' && group.mode !== 'selector';
     const canSwitch =
@@ -369,13 +362,11 @@ export class NexusOutboundsPage extends LitElement {
               ${viewingEndpoints
                 ? renderEndpointsPane({
                     total: allEndpoints.length,
-                    endpoints: filteredEndpoints,
+                    endpoints: filteredEndpoints, page: this.page, onPage: (index) => { this.page = index; },
                     search: this.search,
                     liveProbes: this.liveProbes,
                     probingNodes: this.probingNodes,
-                    onSearch: (val) => {
-                      this.search = val;
-                    },
+                    onSearch: (val) => { this.search = val; },
                     onProbe: (ep) => void this.runProbe(endpointLabel(ep), [ep.name]),
                   })
                 : group
@@ -412,9 +403,9 @@ export class NexusOutboundsPage extends LitElement {
                                     type="button"
                                     class="primary sm"
                                     ?disabled=${this.busy || !!this.probe}
-                                    @click=${() => void this.runProbe(groupLabel(group), canProbeGroup ? [] : members.slice(0, 24).map(m => m.name), group)}
+                                    @click=${() => void this.runProbe(groupLabel(group), canProbeGroup ? [] : page.items.map(m => m.name), group)}
                                   >
-                                    ${icons.bolt()} ${canProbeGroup ? t('outbounds.probeGroup') : t('outbounds.probeVisible', { count: Math.min(24, members.length) })}
+                                    ${icons.bolt()} ${canProbeGroup ? t('outbounds.probeGroup') : t('outbounds.probeVisible', { count: page.items.length })}
                                   </button>
                                 `
                               : ''}
@@ -456,9 +447,7 @@ export class NexusOutboundsPage extends LitElement {
                         ${renderCategoryChips({
                           counts: categoryCounts,
                           active: this.categoryFilter,
-                          onSelect: (cat) => {
-                            this.categoryFilter = cat;
-                          },
+                          onSelect: (cat) => { this.categoryFilter = cat; },
                         })}
 
                         ${members.length === 0
@@ -471,9 +460,10 @@ export class NexusOutboundsPage extends LitElement {
                               </div>
                             `
                           : html`
+                              ${pageControls(page, t('outbounds.title'), (index) => { this.page = index; })}
                               <div class="node-grid">
                                 ${repeat(
-                                  members,
+                                  page.items,
                                   (m) => m.name,
                                   (m) =>
                                     renderOutboundNodeCard({

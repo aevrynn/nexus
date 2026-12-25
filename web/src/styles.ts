@@ -8,6 +8,12 @@ export const sharedStyles = css`
     scrollbar-width: thin; scrollbar-color: var(--hairline-strong) transparent;
   }
   ::selection { background: var(--primary-soft); color: var(--text); }
+  .list-pages {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    flex-wrap: wrap; padding: 10px 14px; border-bottom: 1px solid var(--hairline);
+    font-size: 12px; color: var(--text-secondary);
+  }
+  @media (max-width: 640px) { .list-pages button { min-height: 44px; min-width: 44px; } }
   .page { display: flex; flex-direction: column; gap: 16px; }
   .page-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
   .bento-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }

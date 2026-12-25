@@ -36,7 +36,7 @@ export function buildPaletteCommands(
     { id: 'theme:daylight', label: tr('palette.cmd.theme', { name: tr('theme.daylight') }), keywords: 'theme light' },
     { id: 'theme:amber', label: tr('palette.cmd.theme', { name: tr('theme.amber') }), keywords: 'theme amber' },
     { id: 'theme:system', label: tr('palette.cmd.theme', { name: tr('theme.system') }), keywords: 'theme auto system' },
-    { id: 'nav:/', label: tr('palette.cmd.nav', { page: tr('nav.overview') }), keywords: 'nav overview 1' },
+    { id: 'nav:/', label: tr('palette.cmd.nav', { page: tr('nav.overview') }), keywords: 'nav home overview 首页 1' },
     { id: 'nav:/outbounds', label: tr('palette.cmd.nav', { page: tr('nav.outbounds') }), keywords: 'nav outbounds groups endpoints 2' },
     { id: 'nav:/connections', label: tr('palette.cmd.nav', { page: tr('nav.connections') }), keywords: 'nav connections 3' },
     { id: 'nav:/routing', label: tr('palette.cmd.nav', { page: tr('nav.rules') }), keywords: 'nav routing rules 4' },

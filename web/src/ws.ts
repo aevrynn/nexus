@@ -28,6 +28,7 @@ export interface ControlWsOptions {
   baseBackoffMs?: number;
   maxBackoffMs?: number;
   pingIntervalMs?: number;
+  handshakeTimeoutMs?: number;
 }
 
 const WS_OPEN = 1;
@@ -50,7 +51,8 @@ export class ControlWsClient {
   private connGen = 0;
   private backoffMs: number;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private watchdog: ReturnType<typeof setTimeout> | null = null;
+  private received = false;
   private subscribedChannels = new Set<WsChannel>();
   private state: StreamState = 'connecting';
 
@@ -93,14 +95,14 @@ export class ControlWsClient {
     const desired = this.opts.getSubscribe();
     const desiredSet = new Set<WsChannel>(desired.channels);
     const removed = [...this.subscribedChannels].filter((c) => !desiredSet.has(c));
-    if (removed.length > 0) this.sendJson({ type: 'unsubscribe', channels: removed });
+    if (removed.length > 0 && !this.sendJson({ type: 'unsubscribe', channels: removed })) return;
     if (desired.channels.length > 0) {
-      this.sendJson({
+      if (!this.sendJson({
         type: 'subscribe',
         channels: desired.channels,
         since: desired.since ?? 0,
         interval_ms: desired.interval_ms ?? 1000,
-      });
+      })) return;
     }
     this.subscribedChannels = desiredSet;
   }
@@ -113,7 +115,7 @@ export class ControlWsClient {
 
   private clearTimers(): void {
     if (this.reconnectTimer !== null) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
-    if (this.pingTimer !== null) { clearInterval(this.pingTimer); this.pingTimer = null; }
+    if (this.watchdog !== null) { clearTimeout(this.watchdog); this.watchdog = null; }
   }
 
   private closeSocket(reason: string): void {
@@ -124,17 +126,38 @@ export class ControlWsClient {
     try { sock.close(1000, reason); } catch { /* ignore */ }
   }
 
-  private startPingTimer(gen: number): void {
-    if (this.pingTimer !== null) clearInterval(this.pingTimer);
+  private watchTraffic(gen: number, awaitingReply = false): void {
     if (this.pingIntervalMs <= 0) return;
-    this.pingTimer = setInterval(() => {
-      if (this.running && gen === this.connGen && this.isLive) this.sendJson({ type: 'ping' });
+    this.watchdog = setTimeout(() => {
+      if (!this.running || gen !== this.connGen) return;
+      // Any data frame confirms liveness. Only send an application ping during silence.
+      if (!this.received && awaitingReply) { this.disconnected(gen); return; }
+      const ping = !this.received;
+      this.received = false;
+      if (ping && !this.sendJson({ type: 'ping' })) return;
+      this.watchTraffic(gen, ping);
     }, this.pingIntervalMs);
   }
 
-  private sendJson(payload: Record<string, unknown>): void {
-    if (!this.socket || this.socket.readyState !== WS_OPEN) return;
-    try { this.socket.send(JSON.stringify(payload)); } catch { /* onclose handles fallback */ }
+  private sendJson(payload: Record<string, unknown>): boolean {
+    if (!this.socket || this.socket.readyState !== WS_OPEN) {
+      this.disconnected(this.connGen);
+      return false;
+    }
+    try { this.socket.send(JSON.stringify(payload)); return true; }
+    catch { this.disconnected(this.connGen); return false; }
+  }
+
+  private disconnected(gen: number): void {
+    if (!this.running || gen !== this.connGen || !this.socket) return;
+    this.connGen++;
+    this.authenticated = false;
+    this.subscribedChannels.clear();
+    this.clearTimers();
+    this.closeSocket('transport lost');
+    this.setState('connecting');
+    this.opts.onFallback?.();
+    this.scheduleReconnect();
   }
 
   private handleUnauthorized(): void {
@@ -158,11 +181,13 @@ export class ControlWsClient {
 
   private markLive(gen: number): void {
     if (!this.running || gen !== this.connGen) return;
+    if (this.authenticated) return;
     this.authenticated = true;
-    this.backoffMs = this.baseBackoffMs;
+    this.clearTimers();
+    this.received = false;
+    this.watchTraffic(gen);
     this.setState('live');
     this.opts.onRecovered?.();
-    this.startPingTimer(gen);
   }
 
   private syncIfChannelsChanged(): void {
@@ -179,7 +204,12 @@ export class ControlWsClient {
     if (!this.running || gen !== this.connGen || typeof raw !== 'string') return;
     let msg: Record<string, unknown>;
     try { msg = JSON.parse(raw) as Record<string, unknown>; } catch { return; }
+    if (!msg || typeof msg !== 'object') return;
     const kind = typeof msg.type === 'string' ? msg.type : '';
+    if (kind === 'pong' || kind === 'metrics' || kind === 'connections' || kind === 'log') {
+      this.received = true;
+      this.backoffMs = this.baseBackoffMs;
+    }
     if (kind === 'auth_ok') {
       this.markLive(gen);
       this.subscribedChannels.clear();
@@ -195,10 +225,10 @@ export class ControlWsClient {
     } else if (kind === 'connections' && msg.data && typeof msg.data === 'object') {
       if (!this.authenticated) { this.markLive(gen); this.syncIfChannelsChanged(); }
       const payload = msg.data as { connections?: ConnectionItem[] };
-      this.opts.onConnections?.(Array.isArray(payload.connections) ? payload.connections : []);
+      if (this.subscribedChannels.has('connections')) this.opts.onConnections?.(Array.isArray(payload.connections) ? payload.connections : []);
     } else if (kind === 'log' && msg.data && typeof msg.data === 'object') {
       if (!this.authenticated) { this.markLive(gen); this.syncIfChannelsChanged(); }
-      this.opts.onLog?.(msg.data as LogEntry);
+      if (this.subscribedChannels.has('logs')) this.opts.onLog?.(msg.data as LogEntry);
     } else if (kind === 'error') {
       const code = typeof msg.code === 'string' ? msg.code : undefined;
       const text = typeof msg.message === 'string' ? msg.message : 'WebSocket error';
@@ -225,6 +255,7 @@ export class ControlWsClient {
       return;
     }
     this.socket = sock;
+    this.watchdog = setTimeout(() => this.disconnected(gen), this.opts.handshakeTimeoutMs ?? 10_000);
 
     sock.onopen = () => {
       if (!this.running || gen !== this.connGen) return;
@@ -243,17 +274,12 @@ export class ControlWsClient {
       }
     };
     sock.onmessage = (ev) => this.handleMessage(ev?.data, gen);
+    // The close code distinguishes rejected credentials from a lost link.
     sock.onerror = () => {};
     sock.onclose = (ev) => {
       if (gen !== this.connGen) return;
-      this.authenticated = false;
-      this.socket = null;
-      if (this.pingTimer !== null) { clearInterval(this.pingTimer); this.pingTimer = null; }
-      if (ev?.code === WS_CLOSE_UNAUTHORIZED) { this.handleUnauthorized(); return; }
-      if (this.running) {
-        this.opts.onFallback?.();
-        this.scheduleReconnect();
-      }
+      if (ev?.code === WS_CLOSE_UNAUTHORIZED) this.handleUnauthorized();
+      else this.disconnected(gen);
     };
   }
 }

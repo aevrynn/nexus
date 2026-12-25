@@ -65,11 +65,6 @@ export const connectionDrawerStyles = css`
   .kv:last-child { border-bottom: none; }
   .kv-label { font-size: 11.5px; color: var(--text-muted); font-weight: 600; flex-shrink: 0; }
   .kv-val { color: var(--text); font-weight: 600; text-align: right; min-width: 0; }
-  .conn-pages {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    flex-wrap: wrap; padding: 10px 14px; border-bottom: 1px solid var(--hairline);
-    font-size: 12px; color: var(--text-secondary);
-  }
   .conn-list { display: flex; flex-direction: column; }
   .conn-row {
     display: flex; align-items: center; justify-content: space-between; gap: 14px;
@@ -104,7 +99,7 @@ export const connectionDrawerStyles = css`
       border-left: none; border-top: 1px solid var(--hairline);
       border-radius: 12px 12px 0 0; padding-bottom: max(20px, env(safe-area-inset-bottom));
     }
-    .conn-pages button, button.disconnect.sm { min-height: 44px; min-width: 44px; }
+    button.disconnect.sm { min-height: 44px; min-width: 44px; }
     .conn-meta { overflow-wrap: anywhere; }
     .conn-row { flex-direction: column; align-items: stretch; gap: 10px; }
     .conn-top { flex-wrap: wrap; }

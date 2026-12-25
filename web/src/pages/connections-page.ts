@@ -1,3 +1,4 @@
+import { listPage, pageControls } from '../components/list-page.ts';
 import { LitElement, html } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
@@ -238,10 +239,7 @@ export class NexusConnectionsPage extends LitElement {
   render() {
     const { list, totalDown, totalUp, tcpCount, udpCount, directCount, routeCount,
       maxBytes, specificProtocols, ids } = this.view;
-    const size = 64;
-    const pages = Math.ceil(list.length / size);
-    const page = Math.max(0, Math.min(this.page, pages - 1));
-    const start = page * size;
+    const page = listPage(list, this.page, 64);
     const hasFilter = this.search.trim().length > 0 || this.protoFilter !== 'all';
     const confirmation = this.confirmation;
     const allCount = hasFilter ? 0 : ids.length;
@@ -389,19 +387,10 @@ export class NexusConnectionsPage extends LitElement {
                 </div>
               `
             : html`
-                ${pages > 1 ? html`
-                  <nav class="conn-pages" aria-label=${t('connections.title')}>
-                    <button type="button" ?disabled=${page === 0} @click=${() => (this.page = page - 1)}>
-                      ${t('connections.previous')}
-                    </button>
-                    <span class="mono" aria-live="polite">${start + 1}–${Math.min(start + size, list.length)} / ${list.length}</span>
-                    <button type="button" ?disabled=${page + 1 >= pages} @click=${() => (this.page = page + 1)}>
-                      ${t('connections.next')}
-                    </button>
-                  </nav>` : ''}
+                ${pageControls(page, t('connections.title'), (index) => { this.page = index; })}
                 <div class="conn-list" role="list" aria-label=${t('connections.title')}>
                   ${repeat(
-                    list.slice(start, start + size),
+                    page.items,
                     (c) => c.id,
                     (c) =>
                       renderConnectionRow({

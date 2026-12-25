@@ -195,7 +195,6 @@ test('GUI polish fixes keep h1 scale, warn button, mobile nav indicator, node fu
   assert.equal(nodeCardSrc.includes('e.stopPropagation()'), true);
   assert.equal(nodeCardSrc.includes("closest('button.probe-pill')"), true);
   assert.equal(connectionDrawerStyles.cssText.includes('.drawer-scrim'), true);
-  assert.equal(readWebSrc('store.ts').includes('visibilitychange'), true);
   assert.equal(readWebSrc('pages/logs-page.ts').includes("'fatal'"), true);
   assert.equal(readWebSrc('pages/logs-page.ts').includes("'off'"), true);
 });

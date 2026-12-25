@@ -1,3 +1,5 @@
+import { listPage, pageControls } from '../components/list-page.ts';
+import { repeat } from 'lit/directives/repeat.js';
 import { css, html } from 'lit';
 import {
   classifyEndpoint,
@@ -412,12 +414,15 @@ function renderEndpointCard(p: {
 export function renderEndpointsPane(p: {
   total: number;
   endpoints: readonly EndpointStatusItem[];
+  page: number;
+  onPage: (index: number) => void;
   search: string;
   liveProbes: ReadonlyMap<string, OutboundProbeResult>;
   probingNodes: ReadonlySet<string>;
   onSearch: (value: string) => void;
   onProbe: (ep: EndpointStatusItem) => void;
 }) {
+  const page = listPage(p.endpoints, p.page, 24);
   return html`
     <div class="card">
       <div class="row between" style="gap:10px">
@@ -444,8 +449,9 @@ export function renderEndpointsPane(p: {
       ${p.endpoints.length === 0
         ? html`<div class="empty-state"><span>${t('outbounds.endpoint.empty')}</span></div>`
         : html`
+            ${pageControls(page, t('outbounds.endpoints'), p.onPage)}
             <div class="endpoint-grid">
-              ${p.endpoints.map((ep) =>
+              ${repeat(page.items, (ep) => ep.name, (ep) =>
                 renderEndpointCard({
                   endpoint: ep,
                   liveProbe: p.liveProbes.get(ep.name),

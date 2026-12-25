@@ -1,3 +1,5 @@
+import { listPage } from '../src/components/list-page.ts';
+import { buildOutboundView } from '../src/pages/outbound-filters.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
@@ -184,4 +186,25 @@ test('connection route_mode engines and endpoint disconnected/stopped states for
   assert.equal(formatNodeState('stopped', false, (k) => ZH[k]), ZH['state.stopped']);
   assert.equal(getLatencyTier(null, 'disconnected'), 'down');
   assert.equal(getLatencyTier(null, 'stopped'), 'unprobed');
+});
+
+test('large groups page only the rendered cards and search the entire group', () => {
+  const members = Array.from({ length: 10_003 }, (_, i) => ({
+    name: `proxy-${i}`, kind: 'proxy', state: 'up', latency_ms: 10_003 - i,
+  })) as OutboundMember[];
+  const groups = [{ name: 'edge', members }] as OutboundGroup[];
+  const view = (search: string) => buildOutboundView(groups, [], 'edge', '__endpoints__', 'all', search, 'latency', new Map());
+  const sorted = view('');
+  const page = listPage(sorted.members, 1, 24);
+  assert.equal(page.items.length, 24);
+  assert.equal(page.count, members.length);
+  assert.equal(page.items[0].name, 'proxy-9978');
+  assert.equal(members[0].name, 'proxy-0');
+  const last = listPage(sorted.members, 999, 24);
+  assert.equal(last.items.at(-1)?.name, 'proxy-0');
+  const filtered = view('proxy-9999');
+  assert.equal(filtered.categoryCounts?.all, members.length);
+  assert.equal(filtered.members.length, 1);
+  assert.equal(listPage(filtered.members, 999, 24).index, 0);
+  assert.equal(listPage([], 999, 24).index, 0);
 });
