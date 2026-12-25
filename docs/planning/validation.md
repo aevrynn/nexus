@@ -4,7 +4,7 @@
 
 ## 1. 网络协议栈、TLS 与 HTTP 验证
 
-在 Linux 上运行 `bash scripts/test-linux-network.sh` 可复现 CI 网络专项。脚本使用锁定依赖，先运行平台、HTTP/2、TUN 和协议单元测试，再从本次 mcpp 构建目录执行 UDP、QUIC 和 Tailscale 测试，覆盖 GRO 跨批收包、Hysteria 2 发送轮转与 TUIC 分片边界。每个独立程序有 90 秒超时。
+在 Linux 上运行 `bash scripts/test-linux-network.sh` 可复现 CI 网络专项。脚本使用锁定依赖，先运行平台、HTTP/2、TUN 和协议单元测试，再从本次 mcpp 构建目录执行 UDP、QUIC 和 Tailscale 测试，覆盖嵌入式内核就绪通知和停止、GRO 跨批收包、TUN 分片组背压、Hysteria 2 与 TUIC 混合发送轮转及分片边界。每个独立程序有 90 秒超时。
 
 [证书信任测试样本](../../tests/fixtures/tls-trust/README.md)说明了证书来源和预期结果。用 `python3 tests/xudp_handover.py ./nexus` 检查同一 XUDP 会话在连续切换连接时保持源端口，显式结束后释放。
 
@@ -48,15 +48,15 @@
 | `python3 tests/wireguard_multi_peer_e2e.py ./nexus` | 与 Linux WireGuard 多个对端双向互通 |
 | `python3 tests/soak_handover_stability_e2e.py ./nexus --isolated --duration 60` | 同时运行 DNS、UDP、TCP 和控制流，检查切网、重载和资源回收 |
 
-[跨平台 CI](../../.github/workflows/ci-cross-platform.yml) 的 Linux 任务共用同一份静态内核。
+[跨平台 CI](../../.github/workflows/ci-cross-platform.yml) 的 Linux 常规检查和扩展测试并行下载同一份静态内核，分别核验构建任务记录的 SHA-256 后再执行。
 
 | 触发条件 | 测试范围 |
 | --- | --- |
 | 常规 Linux 构建 | 静态内核回归、规则集摘要、TUN 热重载和 6 秒混合负载 |
-| 修改扩展测试或其辅助脚本，或手动运行 CI | 额外运行 [7 项回环测试](#用静态内核复现专项测试)、双栈 TUN、Linux WireGuard、sing-box 和 Xray 互通及 60 秒混合负载 |
+| 修改 WireGuard、TUN、数据包、UDP 或 Shadowsocks 相关实现、扩展测试及其辅助脚本，或手动运行 CI | 额外运行 [7 项回环测试](#用静态内核复现专项测试)、双栈 TUN、Linux WireGuard、sing-box 和 Xray 互通及 60 秒混合负载 |
 | 每周运行 | 执行扩展测试，混合负载延长至一小时 |
 
-[任务选择脚本](../../scripts/ci_changes.py) 的 `LIVE_TESTS` 列出触发扩展测试的文件。本地执行互通测试前，运行 `bash scripts/install-interop-peers.sh "$PWD/target/peers"` 下载并校验固定版本的 Linux x86_64 对端，再执行 `export PATH="$PWD/target/peers:$PATH"`。
+[任务选择脚本](../../scripts/ci_changes.py) 中的 `LIVE_IMPLEMENTATION` 和 `LIVE_TESTS` 分别匹配实现和测试文件。本地执行互通测试前，运行 `bash scripts/install-interop-peers.sh "$PWD/target/peers"` 下载并校验固定版本的 Linux x86_64 对端，再执行 `export PATH="$PWD/target/peers:$PATH"`。
 
 - **隔离环境要求**：在独立网络命名空间或专用测试机验证，保留操作前后属于本实例的 nftables 表、策略路由、DNS 与服务状态，绝不清空宿主规则。
 - **核心场景**：
@@ -111,6 +111,9 @@
 | 选路与流量 | 修改规则后检查既有 TCP 连接和后续 UDP 选路。用重名出站验证切换按标签生效，流量按实际出站累计。 |
 | 网络变化与测速 | 检查超时、取消、切网、断线重连和迟到结果。旧结果不能覆盖新一轮测速。检查 DNS 和策略组刷新、WireGuard 重新握手、Tailscale 直连恢复与 DERP 回退。 |
 | 安装与恢复 | 在目标设备验证[安装、升级和回退](../../packaging/README.md#安装升级和回退)、连接授权、系统休眠与唤醒，检查代理、路由和 DNS 恢复。 |
-| 客户端交互 | 桌面覆盖托盘、分数缩放和多显示器，Android 覆盖重启后首次解锁和快捷磁贴，Apple 覆盖隧道扩展和回前台，Web 覆盖窄屏、大列表和重连。 |
+| 桌面 | 托盘隐藏后休眠、唤醒或退出托盘宿主，检查可恢复窗口、测速取消和速率基线。分数缩放下拔掉副屏，确认标题栏可操作。 |
+| Android | 重启后首次解锁前检查磁贴不读取工作区。授权时旋转设备并恢复原操作。Wi-Fi 和蜂窝双向切换时验证 DNS、双栈和旧测速取消。息屏、省电、Doze 期间核对通知停止采样，唤醒后核对恢复。 |
+| Apple | 隧道启动中停止，再立即重连。验证就绪前失败和就绪后异常退出能区分。切换前后台或合上主窗口，核对系统状态和菜单栏订阅。 |
+| Web | 用一万项出站和连接列表验证窄屏翻页、全量搜索和本页测速。模拟握手停滞、静默断线、退回 SSE 和恢复前台，确认旧连接的数据无法覆盖新会话。 |
 
 将自动化结果与真机验证分开记录，注明设备、系统版本、观察到的异常和未覆盖的场景。

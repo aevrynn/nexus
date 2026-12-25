@@ -55,7 +55,7 @@ sing-box 的 `testing` 分支已改写历史。本轮按 `e4bce070` 和 `744473e
 
 ### WireGuard 与 Tailscale
 
-[sing-box 的 Android 修复](https://github.com/SagerNet/sing-box/commit/1f3c4582af8e07f58a0f1a2fe6074598d8f6bcec) 延后非系统端点启动，避免外层流量回到 TUN。Nexus 的 [VPN 服务](../../android/core-bridge/src/main/kotlin/org/nexus/android/bridge/vpn/NexusVpnService.kt#L281) 在建立 TUN 前启动套接字保护服务。[WireGuard](../../src/relay/endpoints/wireguard_outbound.cpp#L239) 按需开启直连套接字，[UDP 初始化](../../src/net/socket/udp_connect.cppm#L42) 在绑定前应用配置的套接字选项。[物理网络监控](../../android/core-bridge/src/main/kotlin/org/nexus/android/bridge/net/DefaultNetworkMonitor.kt) 将 MTU 和网络标识纳入去重，防抖期间配置回退会取消未发布的变更。仍需 Android 真机覆盖网络切换后重建的双栈套接字和经其他出站转发的路径。
+[sing-box 的 Android 修复](https://github.com/SagerNet/sing-box/commit/1f3c4582af8e07f58a0f1a2fe6074598d8f6bcec) 延后非系统端点启动，避免外层流量回到 TUN。Nexus 的 [VPN 服务](../../android/core-bridge/src/main/kotlin/org/nexus/android/bridge/vpn/NexusVpnService.kt) 在建立 TUN 前启动套接字保护服务。[WireGuard](../../src/relay/endpoints/wireguard_outbound.cpp#L239) 按需开启直连套接字，[UDP 初始化](../../src/net/socket/udp_connect.cppm#L42) 在绑定前应用配置的套接字选项。[物理网络监控](../../android/core-bridge/src/main/kotlin/org/nexus/android/bridge/net/DefaultNetworkMonitor.kt) 合并系统回调提供的网络能力和链路属性，按网络标识、MTU、DNS 和计费状态去重。Android 10 和 11 保留候选网络，当前网络丢失时立即选择可用链路。防抖期间回到原链路会取消未发布的变更。仍需 Android 真机覆盖网络切换后重建的双栈套接字和经其他出站转发的路径。
 
 | sing-box 当前行为 | Nexus 当前行为 | 处理建议 |
 | --- | --- | --- |

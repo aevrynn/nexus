@@ -19,7 +19,7 @@ Nexus 使用 `mcpp`（`>= 2026.12.20.1`）多包工作区统一组织全部 C++2
 
 [发布工作流](../../.github/workflows/release.yml)在同一提交上分别构建完整版和精简客户端。Linux x86-64 和 Android arm64 使用对应架构的插桩完整版作为回环服务端。Windows 与 macOS 复用刚生成的完整版。客户端只合并自身数据。单独在本地构建精简客户端时可用 `NEXUS_PGO_SERVER` 指定同版本完整版的绝对路径，省略时仅执行本地 SOCKS5 和 HTTP 阶段。
 
-[训练脚本](../../scripts/pgo-train-loopback.py)等待监听就绪，覆盖 DNS、规则、SOCKS5、HTTP、三种 Shadowsocks 2022 配置、VLESS、Trojan、Hysteria 2 与 TUIC。隧道训练包含短连接、双向传输、8 MiB 单向下载及 48 至 1160 字节的 UDP 负载。TLS 场景使用临时证书并启用验证。
+[训练脚本](../../scripts/pgo-train-loopback.py)等待监听就绪，覆盖 DNS、规则、SOCKS5、HTTP、三种 Shadowsocks 2022 配置、VLESS、Trojan、Hysteria 2 与 TUIC。混合阶段保留一条 TCP 长连接，并发运行 DNS、规则查询、TCP 短连接、批量传输和 UDP。启用 `control-http` 时在两轮之间发送网络变化通知，检查原 TCP 连接可继续收发。隧道阶段并发运行 TCP 和 48 至 1160 字节的 UDP 负载，再执行 8 MiB 单向下载。TLS 场景使用临时证书并启用验证。
 
 每个后端的完整训练检查 16 个目标进程，配对的精简客户端检查 9 个。Linux x86-64 发布任务通过 `NEXUS_PGO_DUAL_BACKEND=1` 分别运行 epoll 和 io_uring，核验实际后端及两组阶段名后合并。Android 保持 epoll。输出目录不得混入旧采样。每个目标进程退出后检查自己的 `.profraw`，辅助命令与外部服务端的采样单独隔离。[合并工具](../../scripts/pgo_profiles.py)拒绝损坏、空白或没有命中函数的剖面，记录合并摘要和按符号名称匹配的函数数。编译器内联和符号命名会影响计数，各组可能重叠。判断性能变化仍需对比同类发布内核。
 
@@ -84,7 +84,7 @@ Android CI 和发布任务通过 `.github/actions/setup-android` 使用 Azul Zul
 
 推送和拉取请求由[任务选择脚本](../../scripts/ci_changes.py)按改动选择平台。纯文档改动只运行仓库审计。共享源码和未知路径触发全部常规任务。手动、每周任务和无法确定比较基线的构建覆盖全部平台及[Linux 扩展测试](../planning/validation.md#3-linux-系统集成验证)。
 
-Apple 任务使用本次编译的 Swift 应用和随附内核试打包，解包后与桌面共享 SVG 核对。
+推送和拉取请求按源码、工具链和构建选项分别匹配 Swift 应用及 macOS 内核缓存。完全匹配时可复用已通过任务的对应产物。手动和每周任务都执行 Swift 测试与内核构建。各档位均验证内核运行、应用打包和解包后的图标。
 
 Linux 核心单测已包含 `route_mode_control_unit`，直接覆盖网络恢复和策略组测速，无需单独构建夹具。
 
