@@ -99,8 +99,8 @@ namespace shadowsocks {
         sync_fds(entry, key);
         return {};
     }
-    auto UdpRelay::poll_entry(std::uint32_t idx, std::span<std::uint8_t> buffer)
-        -> std::expected<std::optional<UdpRelayReply>,UdpRelayFailure> {
+    auto UdpRelay::poll_entry_view(std::uint32_t idx, std::span<std::uint8_t> buffer)
+        -> std::expected<std::optional<RelayView>,UdpRelayFailure> {
         auto& entry=sockets_.at(idx);
         auto const session=udp_detail::u64_to_id(sockets_.key_of(idx));
         auto received=entry.socket.receive(buffer);
@@ -109,33 +109,48 @@ namespace shadowsocks {
             close(session);
             return std::unexpected(error);
         }
-        if (!*received || !(**received).valid) return std::optional<UdpRelayReply>{};
+        if (!*received || !(**received).valid) return std::optional<RelayView>{};
         auto const& packet=**received;
         auto source=peer(packet.source);
-        if (!std::ranges::binary_search(entry.targets,source)) return std::optional<UdpRelayReply>{};
-        return std::optional{UdpRelayReply{session,source,{buffer.begin(),buffer.begin()+packet.size}}};
+        if (!std::ranges::binary_search(entry.targets,source)) return std::optional<RelayView>{};
+        return std::optional{RelayView{session,source,{buffer.data(),packet.size}}};
     }
-    auto UdpRelay::poll_session(std::uint64_t key) -> std::expected<std::optional<UdpRelayReply>,UdpRelayFailure> {
-        auto found=sockets_.find(key);
-        if (!found) return std::optional<UdpRelayReply>{};
-        std::array<std::uint8_t,65536> buffer;
-        return poll_entry(*found, buffer);
-    }
-    auto UdpRelay::poll() -> std::expected<std::optional<UdpRelayReply>,UdpRelayFailure> {
+    auto UdpRelay::poll_view() -> std::expected<std::optional<RelayView>,UdpRelayFailure> {
         constexpr auto kNull=udp_detail::IntrusiveU64Table<Entry>::kNull;
-        if (sockets_.empty()) return std::optional<UdpRelayReply>{};
+        if (sockets_.empty()) return std::optional<RelayView>{};
+        thread_local std::array<std::uint8_t,65536> buffer;
         auto cur=cursor_!=kNull ? cursor_ : sockets_.head();
         auto count=std::min<std::size_t>(sockets_.size(),64);
-        std::array<std::uint8_t,65536> buffer;
         for (std::size_t i=0;i<count;++i) {
             auto next=sockets_.next_of(cur);
             if (next==kNull) next=sockets_.head();
             cursor_=next;
-            auto reply=poll_entry(cur, buffer);
+            auto reply=poll_entry_view(cur,buffer);
             if (!reply) return std::unexpected(reply.error());
             if (*reply) return reply;
             cur=next;
         }
-        return std::optional<UdpRelayReply>{};
+        return std::optional<RelayView>{};
+    }
+    auto UdpRelay::poll_session_view(std::uint64_t key)
+        -> std::expected<std::optional<RelayView>,UdpRelayFailure> {
+        auto found=sockets_.find(key);
+        if (!found) return std::optional<RelayView>{};
+        thread_local std::array<std::uint8_t,65536> buffer;
+        return poll_entry_view(*found,buffer);
+    }
+    auto UdpRelay::poll_session(std::uint64_t key) -> std::expected<std::optional<UdpRelayReply>,UdpRelayFailure> {
+        auto result=poll_session_view(key);
+        if (!result) return std::unexpected(result.error());
+        if (!*result) return std::optional<UdpRelayReply>{};
+        auto const& view=**result;
+        return std::optional{UdpRelayReply{view.session,view.source,{view.payload.begin(),view.payload.end()}}};
+    }
+    auto UdpRelay::poll() -> std::expected<std::optional<UdpRelayReply>,UdpRelayFailure> {
+        auto result=poll_view();
+        if (!result) return std::unexpected(result.error());
+        if (!*result) return std::optional<UdpRelayReply>{};
+        auto const& view=**result;
+        return std::optional{UdpRelayReply{view.session,view.source,{view.payload.begin(),view.payload.end()}}};
     }
 }

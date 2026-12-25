@@ -42,8 +42,9 @@ namespace shadowsocks {
         return std::optional{std::move(*response)};
     }
     namespace {
+        template<class Reply>
         auto encode_relay_reply(UdpServerSessions& sessions, std::span<std::uint8_t const> psk,
-            UdpRelayReply const& reply, std::chrono::steady_clock::time_point now, std::uint64_t wall)
+            Reply const& reply, std::chrono::steady_clock::time_point now, std::uint64_t wall)
             -> std::expected<std::optional<UdpResponse>,UdpServerFailure> {
             std::array<std::uint8_t,19> address{};
             address[0]=reply.source.family==4 ? 1 : 4;
@@ -68,7 +69,7 @@ namespace shadowsocks {
     }
     auto UdpServer::poll(std::span<std::uint8_t const> psk,std::chrono::steady_clock::time_point now,std::uint64_t wall)
         -> std::expected<std::optional<UdpResponse>,UdpServerFailure> {
-        auto result=relay_.poll();
+        auto result=relay_.poll_view();
         if (!result) return std::unexpected(UdpServerFailure{result.error()});
         if (!*result) return std::optional<UdpResponse>{};
         return encode_relay_reply(*sessions_,psk,**result,now,wall);
@@ -76,7 +77,7 @@ namespace shadowsocks {
     auto UdpServer::poll_session(std::uint64_t key,std::span<std::uint8_t const> psk,
         std::chrono::steady_clock::time_point now,std::uint64_t wall)
         -> std::expected<std::optional<UdpResponse>,UdpServerFailure> {
-        auto result=relay_.poll_session(key);
+        auto result=relay_.poll_session_view(key);
         if (!result) return std::unexpected(UdpServerFailure{result.error()});
         if (!*result) return std::optional<UdpResponse>{};
         return encode_relay_reply(*sessions_,psk,**result,now,wall);
