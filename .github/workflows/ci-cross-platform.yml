@@ -252,7 +252,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: target/ci-apple/NexusMenuBarApp
-          key: apple-ui-v1-${{ runner.arch }}-${{ steps.swift-env.outputs.id }}-${{ hashFiles('apple/**', '.github/workflows/ci-cross-platform.yml') }}
+          key: apple-ui-v1-${{ runner.arch }}-${{ steps.swift-env.outputs.id }}-${{ hashFiles('apple/**', 'include/nexus/core_c_api.h', '.github/workflows/ci-cross-platform.yml') }}
       - name: Cache Apple SwiftPM build
         if: steps.swift-app.outputs.cache-hit != 'true'
         uses: actions/cache@v6
@@ -266,6 +266,14 @@ jobs:
         working-directory: apple
         run: |
           swift --version
+          # SwiftPM normally tests the dynamic resolver without a prebuilt XCFramework.
+          # Also check every direct symbol binding against the current C header.
+          headers="$RUNNER_TEMP/nexus-core-headers"
+          mkdir -p "$headers"
+          cp ../include/nexus/core_c_api.h "$headers/"
+          echo 'module NexusCoreC { header "core_c_api.h" export * }' > "$headers/module.modulemap"
+          swiftc -swift-version 6 -typecheck -parse-as-library -module-name NexusCoreBridge \
+            -I "$headers" Sources/NexusCoreBridge/*.swift
           swift test --parallel
           swift build -c release
           mkdir -p ../target/ci-apple
