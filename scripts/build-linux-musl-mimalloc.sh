@@ -310,16 +310,17 @@ echo "==> Building static Linux $ARCH musl + mimalloc ($PROFILE, client-only=$CL
     -e NEXUS_PGO_PATH="$CONTAINER_PGO_PATH" \
     -e NEXUS_OUT_NAME="$OUT_NAME" \
     -e NEXUS_USE_BUILD_CACHE="$USE_BUILD_CACHE" \
-    -e NEXUS_HOST_UID="$(id -u)" \
-    -e NEXUS_HOST_GID="$(id -g)" \
     "$IMAGE" sh -euxc '
+# Use the bind mount owner as seen inside the container. Rootless Podman
+# maps the invoking user to UID 0, while Docker normally keeps the host UID.
+owner=$(stat -c "%u:%g" "$MCPP_HOME/registry/subos")
 cleanup_cache_perms() {
-    chown -R "${NEXUS_HOST_UID:-0}:${NEXUS_HOST_GID:-0}" "$MCPP_HOME/registry/subos"
-    if [ "${NEXUS_USE_BUILD_CACHE:-0}" = "1" ] && [ -d "$MCPP_HOME/build-cache" ]; then
-        chown -R "${NEXUS_HOST_UID:-0}:${NEXUS_HOST_GID:-0}" "$MCPP_HOME/build-cache" 2>/dev/null || true
+    chown -R "$owner" "$MCPP_HOME/registry/subos"
+    if [ "$NEXUS_USE_BUILD_CACHE" = "1" ] && [ -d "$MCPP_HOME/build-cache" ]; then
+        chown -R "$owner" "$MCPP_HOME/build-cache" 2>/dev/null || true
     fi
 }
-trap cleanup_cache_perms EXIT
+if [ "$owner" != "$(id -u):$(id -g)" ]; then trap cleanup_cache_perms EXIT; fi
 apk add --no-cache \
     bash musl-dev linux-headers compiler-rt libc++-dev libc++-static \
     llvm-libunwind-dev llvm-libunwind-static \
