@@ -22,23 +22,19 @@ def command(*args, data=None):
 
 
 def setup(root):
-    def identity(name):
-        key = command("wg", "genkey")
-        public = command("wg", "pubkey", data=key).strip().decode()
-        private = root / name
-        private.write_bytes(key)
-        private.chmod(0o600)
-        (root / (name + ".pub")).write_text(public)
-        return public
-
-    local = identity("client")
+    # Only Nexus needs a key file. Keep the kernel peers' one-use keys in pipes.
+    private = root / "client"
+    private.touch(mode=0o600, exist_ok=False)
+    key = command("wg", "genkey")
+    private.write_bytes(key)
+    local = command("wg", "pubkey", data=key).strip().decode()
     peers = []
     for i, host in [(2, "127.0.0.1"), (3, "::1")]:
         dev, port = f"wg{i}", 51820 + i
-        identity(dev)
         command("ip", "link", "add", dev, "type", "wireguard")
-        command("wg", "set", dev, "listen-port", str(port), "private-key", root / dev,
-                "peer", local, "allowed-ips", "10.40.0.1/32,fd40::1/128")
+        command("wg", "set", dev, "listen-port", str(port), "private-key", "/dev/stdin",
+                "peer", local, "allowed-ips", "10.40.0.1/32,fd40::1/128", data=command("wg", "genkey"))
+        (root / f"{dev}.pub").write_bytes(command("wg", "show", dev, "public-key").strip())
         command("ip", "addr", "add", f"10.40.0.{i}/32", "dev", dev)
         command("ip", "-6", "addr", "add", f"fd40::{i}/128", "dev", dev, "nodad")
         command("ip", "link", "set", dev, "up")
