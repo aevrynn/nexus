@@ -31,6 +31,11 @@ int main() {
     literal.address=mapped.address;
     auto mapped_selected=n::udp_validate_candidate(literal,mapped);
     if(!mapped_selected || *mapped_selected!=denied) return 14;
+    auto mapped_zero=mapped;
+    std::ranges::fill(std::span(mapped_zero.address).last<4>(),0);
+    auto dirty_v4=allowed; dirty_v4.address.back()=1;
+    if (n::udp_validate_candidate(domain,mapped_zero) || n::udp_validate_candidate(domain,dirty_v4) ||
+        n::udp_validate_candidate(literal,denied)!=denied) return 22;
     auto different_literal=allowed;different_literal.address[3]=2;
     n::UdpTarget fixed{n::UdpTargetKind::ipv4,std::span(allowed.address).first(4),allowed.port};
     if(n::udp_validate_candidate(fixed,different_literal) || !n::udp_validate_candidate(fixed,allowed))return 15;
@@ -80,6 +85,8 @@ int main() {
     auto v6_alt_sel=n::udp_select(*lb_policy,num_v6_alt,v6_alt);
     if (!v6_alt_sel || v6_alt_sel->outbound!=dist->choose(8,"2001:db8:0:1::1")) return 20;
     n::UdpTarget mapped_t{n::UdpTargetKind::ipv6,mapped.address,53};
+    auto mixed_sel=n::udp_select(*lb_policy,mapped_t,denied);
+    if (!mixed_sel || mixed_sel->target!=denied || mixed_sel->outbound!=dist->choose(8,"::ffff:192.0.2.1")) return 23;
     auto mapped_sel=n::udp_select(*lb_policy,mapped_t,mapped);
     if (!mapped_sel || mapped_sel->outbound!=dist->choose(8,"::ffff:192.0.2.1")) return 21;
 }

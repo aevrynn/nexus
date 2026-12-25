@@ -5,18 +5,9 @@ import rules;
 
 namespace net {
     namespace {
-        auto mapped(UdpEndpoint const& peer) -> bool {
-            return peer.family==6 &&
-                std::ranges::all_of(std::span(peer.address).first<10>(),[](auto value) { return value==0; }) &&
-                peer.address[10]==255 && peer.address[11]==255;
-        }
-        auto canonical(UdpEndpoint peer) -> UdpEndpoint {
-            if (mapped(peer)) {
-                std::ranges::copy(std::span(peer.address).last<4>(),peer.address.begin());
-                std::ranges::fill(std::span(peer.address).subspan(4),0);
-                peer.family=4;
-            }
-            return peer;
+        auto mapped(std::span<std::uint8_t const> address) noexcept -> bool {
+            return address.size()==16 && address[10]==255 && address[11]==255 &&
+                std::ranges::all_of(address.first<10>(),[](auto value) { return value==0; });
         }
         auto valid(UdpEndpoint const& peer) -> bool {
             if (!peer.port || (peer.family!=4 && peer.family!=6)) return false;
@@ -31,32 +22,31 @@ namespace net {
         auto domain(UdpTarget target) -> std::string_view {
             return {reinterpret_cast<char const*>(target.address.data()),target.address.size()};
         }
-        auto text(UdpEndpoint const& peer) -> std::string {
-            if (peer.family==4) return platform::format_ipv4(std::span(peer.address).first<4>());
-            return platform::format_ipv6(peer.address);
-        }
         auto action(std::size_t selected) -> std::expected<void,UdpRouteError> {
             if (selected==0) return {};
             return std::unexpected(selected==1 ? UdpRouteError::blocked : UdpRouteError::unsupported);
         }
-        auto add_source(rules::MatchInput& input,UdpEndpoint const* source) -> bool {
-            if (!source) return true;
-            if (!valid(*source)) return false;
+        auto add_source(rules::MatchInput& input,UdpEndpoint const* source) -> void {
+            if (!source) return;
             input.source_port=source->port;
             input.source_ip_bytes=std::span(source->address).first(source->family==4 ? 4 : 16);
-            return true;
         }
     }
     auto udp_validate_candidate(UdpTarget target,UdpEndpoint candidate) -> std::expected<UdpEndpoint,UdpRouteError> {
-        if (!valid_target(target) || !valid(candidate) || !valid(canonical(candidate)) || candidate.port!=target.port)
+        if (!valid_target(target) || candidate.port!=target.port)
             return std::unexpected(UdpRouteError::invalid_target);
-        if (target.kind!=UdpTargetKind::domain) {
-            UdpEndpoint literal{target.kind==UdpTargetKind::ipv4 ? std::uint8_t{4} : std::uint8_t{6},{},target.port};
-            std::ranges::copy(target.address,literal.address.begin());
-            if (!valid(literal) || !valid(canonical(literal)) || canonical(literal)!=canonical(candidate))
-                return std::unexpected(UdpRouteError::invalid_target);
+        if (candidate.family==6 && mapped(candidate.address)) {
+            std::ranges::copy(std::span(candidate.address).last<4>(),candidate.address.begin());
+            std::ranges::fill(std::span(candidate.address).subspan(4),0);
+            candidate.family=4;
         }
-        return canonical(candidate);
+        if (!valid(candidate)) return std::unexpected(UdpRouteError::invalid_target);
+        if (target.kind!=UdpTargetKind::domain) {
+            auto literal=mapped(target.address) ? target.address.last(4) : target.address;
+            auto resolved=std::span(candidate.address).first(candidate.family==4 ? 4 : 16);
+            if (!std::ranges::equal(literal,resolved)) return std::unexpected(UdpRouteError::invalid_target);
+        }
+        return candidate;
     }
     auto udp_select_preflight(rules::RouteProgram const& policy,UdpTarget target,UdpEndpoint const* source,std::optional<std::string_view> auth_user,std::optional<std::string_view> source_interface,rules::IngressMetadata ingress)
         -> std::expected<std::optional<std::size_t>,UdpRouteError> {
@@ -64,7 +54,7 @@ namespace net {
         if (source && !valid(*source)) return std::unexpected(UdpRouteError::invalid_target);
         if (target.kind!=UdpTargetKind::domain) return std::optional<std::size_t>{};
         rules::MatchInput input{.domain=domain(target),.port=target.port,.network=rules::Network::udp,.auth_user=auth_user,.source_interface=source_interface};
-        if (!add_source(input,source)) return std::unexpected(UdpRouteError::invalid_target);
+        add_source(input,source);
         auto selected=policy.preflight(ingress.apply(input));
         if (!selected) return std::unexpected(UdpRouteError::policy_error);
         if (*selected && **selected==1) return std::unexpected(UdpRouteError::blocked);
@@ -78,29 +68,32 @@ namespace net {
     auto udp_select(rules::RouteProgram const& policy,UdpTarget target,UdpEndpoint candidate,UdpEndpoint const* source,std::optional<std::string_view> auth_user,std::optional<std::string_view> source_interface,rules::IngressMetadata ingress)
         -> std::expected<UdpSelection,UdpRouteError> {
         auto checked=udp_validate_candidate(target,candidate);
-        if(!checked)return std::unexpected(checked.error());
-        if (target.kind!=UdpTargetKind::domain) {
-            if (auto fast=policy.default_outbound_fast(); fast && (!source || valid(*source))) {
+        if (!checked) return std::unexpected(checked.error());
+        std::optional<std::string_view> name;
+        if (target.kind==UdpTargetKind::domain) {
+            auto preflight=udp_select_preflight(policy,target,source,auth_user,source_interface,ingress);
+            if (!preflight) return std::unexpected(preflight.error());
+            name=domain(target);
+        } else {
+            if (source && !valid(*source)) return std::unexpected(UdpRouteError::invalid_target);
+            if (auto fast=policy.default_outbound_fast()) {
                 if (*fast==1) return std::unexpected(UdpRouteError::blocked);
                 return UdpSelection{*checked,*fast};
             }
         }
-        UdpEndpoint literal{target.kind==UdpTargetKind::ipv4 ? std::uint8_t{4} : std::uint8_t{6},{},target.port};
-        if (target.kind!=UdpTargetKind::domain) std::ranges::copy(target.address,literal.address.begin());
-        auto preflight=udp_select_preflight(policy,target,source,auth_user,source_interface,ingress);
-        if (!preflight) return std::unexpected(preflight.error());
-        auto const& match_ep = (target.kind!=UdpTargetKind::domain && mapped(literal)) ? literal : candidate;
-        std::optional<std::string_view> name;
-        if (target.kind==UdpTargetKind::domain) name=domain(target);
+        // After candidate validation an IPv6 literal always names the same
+        // host. Preserve its mapped representation for policy and distribution.
+        auto address=target.kind==UdpTargetKind::ipv6 ? target.address :
+            std::span(candidate.address).first(candidate.family==4 ? 4 : 16);
         std::string ip_text;
         rules::MatchInput input{.domain=name,.port=target.port,.network=rules::Network::udp,.auth_user=auth_user,.source_interface=source_interface,.domain_absent=(target.kind!=UdpTargetKind::domain)};
         if (!name && policy.has_distribution()) {
-            ip_text = text(match_ep);
+            ip_text=address.size()==4 ? platform::format_ipv4(address.first<4>()) : platform::format_ipv6(address.first<16>());
             input.ip = ip_text;
         } else {
-            input.ip_bytes = std::span(match_ep.address).first(match_ep.family==4 ? 4 : 16);
+            input.ip_bytes=address;
         }
-        if (!add_source(input,source)) return std::unexpected(UdpRouteError::invalid_target);
+        add_source(input,source);
         auto selected=policy.match_with_rule(ingress.apply(input));
         if (!selected) return std::unexpected(UdpRouteError::policy_error);
         if (selected->outbound==1) return std::unexpected(UdpRouteError::blocked);
