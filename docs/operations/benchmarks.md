@@ -18,6 +18,61 @@ done
 
 只比较两份完整内核 `nexus`。记录各自的提交、SHA-256 和实际后端。发布包的验证使用[发布工作流](../../.github/workflows/release.yml)生成的 PGO 内核与配套报告。
 
+## 2026-12-25 发布 PGO 回环对照
+
+基线来自 [6bd33118](https://github.com/aevrynn/nexus/actions/runs/51590916544) 发布任务。对照 [ccbc4f4c](https://github.com/aevrynn/nexus/actions/runs/51620757259) 时加入了客户端协议训练、单向下载和内核改动。[865196c4](https://github.com/aevrynn/nexus/actions/runs/51701548129) 与 ccbc4f4c 的内核源码相同，发布训练增加了 io_uring。重新编译、调度和不同机器负载也会影响结果。
+
+本机 Linux 7.4.0-3-cachyos，回环网络命名空间相互隔离。每轮交替执行两版，客户端与服务端轮换 CPU 12、16，负载驱动使用 CPU 6–11。每组 12 轮，每轮 8 流共下载 1 GiB。精简客户端固定搭配 6bd33118 服务端，完整版两端同时换版。每个单元格依次为逐对吞吐变化与双端 CPU 时间每 GiB 变化的中位数，均相对 6bd33118。
+
+| 后端 | 模式 | 协议 | ccbc4f4c | 865196c4 |
+| --- | --- | --- | ---: | ---: |
+| io_uring | 精简客户端 | Hysteria 2 | -17.32% / +11.15% | +5.64% / -7.43% |
+| io_uring | 精简客户端 | TUIC | +0.68% / -4.05% | +0.57% / -4.10% |
+| io_uring | 完整版 | Hysteria 2 | -0.44% / +0.61% | -3.68% / +2.31% |
+| io_uring | 完整版 | TUIC | +0.22% / -0.14% | -0.17% / +0.08% |
+| epoll | 精简客户端 | Hysteria 2 | +0.98% / -3.36% | -3.59% / +0.15% |
+| epoll | 精简客户端 | TUIC | -1.21% / -3.05% | -0.96% / -2.16% |
+| epoll | 完整版 | Hysteria 2 | -0.71% / +0.42% | +1.04% / -0.61% |
+| epoll | 完整版 | TUIC | -0.46% / +0.30% | +1.55% / -1.59% |
+
+ccbc4f4c 的精简客户端在 io_uring 下出现较大波动。将 Hysteria 2 单独复测 16 轮，改为每轮 2 GiB，反转每轮的新旧顺序，其他条件不变。下表仍以 6bd33118 为基线。
+
+| 后端 | 模式 | 协议 | ccbc4f4c | 865196c4 |
+| --- | --- | --- | ---: | ---: |
+| io_uring | 精简客户端 | Hysteria 2 | +0.83% / -4.01% | +0.95% / -3.21% |
+| epoll | 精简客户端 | Hysteria 2 | -0.54% / -2.06% | -0.02% / -2.96% |
+
+两个版本的复测各有 64 次独立运行，UDP 收发缓冲区错误均为零。ccbc4f4c 首轮的 −17.32% 未在第二组重现，波动原因尚未确定。865196c4 的精简客户端在这组复测中两种后端的 CPU 时间均降低约 3%，吞吐变化在 1% 以内。
+
+### 相同源码下的训练对照
+
+直接交错运行 ccbc4f4c 和 865196c4，记录 12 对、每段 2 GiB。精简客户端的服务端固定为 ccbc4f4c。逐对计算的吞吐和双端 CPU 时间变化如下。
+
+| 后端 | 模式 | 协议 | 吞吐变化 | CPU 时间/GiB | 新版更快 |
+| --- | --- | --- | ---: | ---: | ---: |
+| io_uring | 精简客户端 | Hysteria 2 | +0.22% | +0.47% | 7 / 12 |
+| io_uring | 精简客户端 | TUIC | -0.46% | +0.19% | 5 / 12 |
+| io_uring | 完整版 | Hysteria 2 | -0.43% | +0.72% | 6 / 12 |
+| io_uring | 完整版 | TUIC | +0.22% | +0.27% | 7 / 12 |
+| epoll | 精简客户端 | Hysteria 2 | -0.72% | +0.08% | 4 / 12 |
+| epoll | 精简客户端 | TUIC | +0.09% | -0.14% | 6 / 12 |
+| epoll | 完整版 | Hysteria 2 | +1.20% | -0.52% | 9 / 12 |
+| epoll | 完整版 | TUIC | +1.07% | +0.16% | 9 / 12 |
+
+相同源码下，双后端与单后端训练的吞吐变化在 −0.72% 至 +1.20% 之间，双端 CPU 时间变化在 −0.52% 至 +0.72% 之间。数据支持保留两种后端的训练覆盖，尚未观察到稳定的整体提速。
+
+程序 SHA-256 如下。
+
+```text
+6bd33118  57c56917ef5f127c8e6c1a2d835b9c12c335da84a606468dcdfa9311e6c9743c  nexus
+6bd33118  6297fadf9c78fc9671cd631c1400180fa5c1a32b76e7c41e6443e9705b1319ac  nexus-client
+ccbc4f4c  fe6ea5cba8a4f75d59e7e717cb8996118fb062ed968327535fba6bdbeb53a01c  nexus
+ccbc4f4c  4a486c23685f39456fd36ef07e95bbd1ea3fbb2e98ecab68c6679758709f7073  nexus-client
+865196c4  238e4520bd0bcc101ec8c378e83c5ec8305ba17e53a2a161aacd3ff9f40727a6  nexus
+865196c4  cd71413c6defa6030542acfbe9e65612e883075c09d4636da940214e9a69483e  nexus-client
+load      bd5720ecf2d5923fcbad4fb305b503d883ee5ea9f8bbdaecda9876a6d52637ca
+```
+
 ## 2026-12-24 PGO 训练覆盖
 
 在同一台 Linux x86-64 主机上，使用 Clang 23.1.6、glibc 和 `pgo-gen` 编译完整内核与精简客户端。每一行均在同一份插桩二进制上运行 [6bd33118 的训练脚本](https://github.com/aevrynn/nexus/blob/6bd33118/scripts/pgo-train-loopback.py)和[新脚本](../../scripts/pgo-train-loopback.py)。下表对比 epoll 下单轮合并后的 `llvm-profdata show --covered` 行数。
