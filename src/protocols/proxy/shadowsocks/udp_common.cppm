@@ -106,17 +106,18 @@ export namespace shadowsocks::udp_detail {
         };
         // A replay window alone is 1 KiB. Size slabs by entry weight so a
         // single session does not reserve 64 full windows and AEAD contexts.
-        // Block size affects growth only, never session capacity or addresses.
-        static constexpr auto kBlockSize=std::bit_floor(std::clamp<std::size_t>(16384/sizeof(Node),1,64));
-        static constexpr auto kBlockShift=std::countr_zero(kBlockSize);
-        static constexpr auto kBlockMask=kBlockSize-1;
+        // Defer sizeof(Node) until access. Instantiating optional<Entry> while
+        // Entry's enclosing class is incomplete can cache incorrect traits.
+        static consteval auto block_size() noexcept -> std::size_t {
+            return std::bit_floor(std::clamp<std::size_t>(16384/sizeof(Node),1,64));
+        }
         std::vector<std::unique_ptr<Node[]>> blocks_;
         std::vector<std::uint32_t> buckets_;
         std::size_t bucket_mask_=0,size_=0,next_alloc_=0;
         std::uint32_t head_=kNull,tail_=kNull,free_head_=kNull;
 
-        [[nodiscard]] auto node(std::uint32_t idx) noexcept -> Node& { return blocks_[idx>>kBlockShift][idx&kBlockMask]; }
-        [[nodiscard]] auto node(std::uint32_t idx) const noexcept -> Node const& { return blocks_[idx>>kBlockShift][idx&kBlockMask]; }
+        [[nodiscard]] auto node(std::uint32_t idx) noexcept -> Node& { return blocks_[idx/block_size()][idx%block_size()]; }
+        [[nodiscard]] auto node(std::uint32_t idx) const noexcept -> Node const& { return blocks_[idx/block_size()][idx%block_size()]; }
 
         auto ensure_buckets(std::size_t target) -> void {
             if (!buckets_.empty() && target*2<=buckets_.size()) return;
@@ -187,7 +188,7 @@ export namespace shadowsocks::udp_detail {
                 node(idx).next=kNull;
                 return idx;
             }
-            if ((next_alloc_&kBlockMask)==0) blocks_.push_back(std::make_unique_for_overwrite<Node[]>(kBlockSize));
+            if (next_alloc_%block_size()==0) blocks_.push_back(std::make_unique_for_overwrite<Node[]>(block_size()));
             return static_cast<std::uint32_t>(next_alloc_++);
         }
     public:
