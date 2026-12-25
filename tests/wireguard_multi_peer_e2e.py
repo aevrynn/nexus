@@ -7,13 +7,13 @@ import asyncio
 import ipaddress
 import os
 from pathlib import Path
-import socket
 import struct
 import subprocess
 import sys
 import tempfile
 import time
 
+from e2e_harness import enter_test_network, isolated_network
 from quic_loopback import run_core, wait_tcp
 
 
@@ -22,10 +22,6 @@ def command(*args, data=None):
 
 
 def setup(root):
-    if socket.if_nameindex() != [(1, "lo")]:
-        raise RuntimeError("expected an isolated loopback network")
-    command("ip", "link", "set", "lo", "up")
-
     def identity(name):
         key = command("wg", "genkey")
         public = command("wg", "pubkey", data=key).strip().decode()
@@ -127,10 +123,9 @@ if __name__ == "__main__":
     if len(sys.argv) != 2:
         raise SystemExit(__doc__)
     binary = Path(sys.argv[1]).resolve(strict=True)
-    if not os.environ.get("NEXUS_WG_TEST_PARENT_NS"):
-        env = dict(os.environ, NEXUS_WG_TEST_PARENT_NS=os.readlink("/proc/self/ns/net"))
-        os.execvpe("unshare", ["unshare", "-Urn", sys.executable, __file__, str(binary)], env)
-    if os.environ.pop("NEXUS_WG_TEST_PARENT_NS") == os.readlink("/proc/self/ns/net"):
-        raise RuntimeError("network namespace was not isolated")
+    if "NEXUS_TEST_PARENT_NETNS" not in os.environ:
+        isolated_network(__file__, str(binary), timeout=90)
+        raise SystemExit(0)
+    enter_test_network()
     with tempfile.TemporaryDirectory() as tmp:
         asyncio.run(exercise(binary, setup(Path(tmp))))

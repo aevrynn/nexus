@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from e2e_harness import check_group_probe, eventually, ip, line, process
+from e2e_harness import check_group_probe, enter_test_network, eventually, ip, isolated_network, line, peer_network, process
 from tun_dns_support import check_crash_recovery, check_kernel_bypass, check_strict_dns
 from tun_udp_policy_support import check_udp_policy
 
@@ -120,15 +120,10 @@ def udp_echo_check(family, host, port, payload):
             raise RuntimeError(f"TUN UDP echo mismatch: {rx!r}")
 
 def run_strict_route(nexus_bin):
-    ip("link", "set", "lo", "up")
-    with tempfile.TemporaryDirectory(prefix="nexus-tun-strict-") as tmp, \
-            process(["unshare", "-n", "sleep", "60"]) as namespace:
-        prefix = ("nsenter", "-t", str(namespace.pid), "-n")
-        eventually(lambda: os.stat(f"/proc/{namespace.pid}/ns/net").st_ino != os.stat("/proc/self/ns/net").st_ino)
+    with tempfile.TemporaryDirectory(prefix="nexus-tun-strict-") as tmp, peer_network() as (peer_pid, prefix):
         ip("link", "add", "nxphysical", "type", "veth", "peer", "name", "nxpeer")
-        ip("link", "set", "nxpeer", "netns", str(namespace.pid))
+        ip("link", "set", "nxpeer", "netns", str(peer_pid))
         ip("link", "set", "nxphysical", "up")
-        ip("link", "set", "lo", "up", prefix=prefix)
         ip("link", "set", "nxpeer", "up", prefix=prefix)
         ip("address", "add", "192.0.2.1/24", "dev", "nxphysical")
         ip("address", "add", "192.0.2.2/24", "dev", "nxpeer", prefix=prefix)
@@ -255,7 +250,6 @@ routing {{ final "ss"; }}'''))
 
 def run_netns_inner(nexus_bin, ordered=False, native_ss=False):
     for cmd in (
-        ["ip", "link", "set", "lo", "up"],
         ["ip", "addr", "add", "10.88.0.2/32", "dev", "lo"],
         ["ip", "addr", "add", "10.88.0.3/32", "dev", "lo"],
         ["ip", "-6", "addr", "add", "fd88::2/128", "dev", "lo", "nodad", "noprefixroute"],
@@ -476,23 +470,20 @@ routing {{ final "ss"; }}
 
 
 if __name__ == "__main__":
-    if len(sys.argv) >= 3 and sys.argv[1] == "--inner":
-        run_netns_inner(sys.argv[2], native_ss="--native-ss" in sys.argv[3:])
-    elif len(sys.argv) >= 3 and sys.argv[1] == "--ordered-inner":
-        run_netns_inner(sys.argv[2], ordered=True, native_ss="--native-ss" in sys.argv[3:])
-    elif len(sys.argv) >= 3 and sys.argv[1] == "--strict-inner":
-        run_strict_route(sys.argv[2])
+    parser = argparse.ArgumentParser()
+    parser.add_argument("nexus_bin")
+    parser.add_argument("--ordered", action="store_true")
+    parser.add_argument("--native-ss", action="store_true")
+    parser.add_argument("--strict-inner", action="store_true", help=argparse.SUPPRESS)
+    options = parser.parse_args()
+    binary = str(Path(options.nexus_bin).resolve(strict=True))
+    if "NEXUS_TEST_PARENT_NETNS" in os.environ:
+        enter_test_network()
+        if options.strict_inner:
+            run_strict_route(binary)
+        else:
+            run_netns_inner(binary, ordered=options.ordered, native_ss=options.native_ss)
     else:
-        parser = argparse.ArgumentParser()
-        parser.add_argument("nexus_bin")
-        parser.add_argument("--ordered", action="store_true")
-        parser.add_argument("--native-ss", action="store_true")
-        options = parser.parse_args()
-        binary = str(Path(options.nexus_bin).resolve())
-        extra = ["--native-ss"] if options.native_ss else []
-        if options.ordered or options.native_ss:
-            mode = "--ordered-inner" if options.ordered else "--inner"
-            subprocess.run(["unshare", "-Urn", sys.executable, __file__, mode, binary, *extra], check=True, timeout=45)
-            raise SystemExit(0)
-        subprocess.run(["unshare", "-Urn", sys.executable, __file__, "--inner", binary], check=True)
-        subprocess.run(["unshare", "-Urn", sys.executable, __file__, "--strict-inner", binary], check=True, timeout=45)
+        isolated_network(__file__, *sys.argv[1:], timeout=60)
+        if not (options.ordered or options.native_ss or options.strict_inner):
+            isolated_network(__file__, binary, "--strict-inner", timeout=45)

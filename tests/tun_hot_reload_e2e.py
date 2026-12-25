@@ -16,7 +16,7 @@ from pathlib import Path
 from control_sse_probe_e2e import http_req, socks5_connect, wait_operation
 from e2e_harness import (
     DnsPeer, enter_test_network, exact, free_port, ip, isolated_network, line, listener_ports,
-    process, reload_signal, wire_name,
+    peer_network, process, reload_signal, wire_name,
 )
 from tun_inbound_e2e import start_tcp_echo, start_udp_echo
 
@@ -337,15 +337,10 @@ routing { final "direct"; }
 ''')
     assert bad_two_tun.returncode != 0 and "loopback mixed, socks5 or http" in bad_two_tun.stderr, bad_two_tun.stderr
 
-    wait_for_parent = "import sys; print('ready', flush=True); sys.stdin.read()"
-    with process(["unshare", "-n", sys.executable, "-c", wait_for_parent], stdin=subprocess.PIPE) as peer_ns:
-        assert line(peer_ns) == b"ready\n"
-        prefix = ("nsenter", "-t", str(peer_ns.pid), "-n")
-        assert os.readlink(f"/proc/{peer_ns.pid}/ns/net") != os.readlink("/proc/self/ns/net")
+    with peer_network() as (peer_pid, prefix):
         ip("link", "add", "nxphys", "type", "veth", "peer", "name", "nxpeer")
-        ip("link", "set", "nxpeer", "netns", str(peer_ns.pid))
+        ip("link", "set", "nxpeer", "netns", str(peer_pid))
         ip("link", "set", "nxphys", "up")
-        ip("link", "set", "lo", "up", prefix=prefix)
         ip("link", "set", "nxpeer", "up", prefix=prefix)
         ip("address", "add", "192.0.2.1/24", "dev", "nxphys")
         ip("address", "add", "192.0.2.2/24", "dev", "nxpeer", prefix=prefix)

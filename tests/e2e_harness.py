@@ -21,14 +21,30 @@ def ip(*args, prefix=()):
 
 def isolated_network(*args, timeout=None):
     env = dict(os.environ, NEXUS_TEST_PARENT_NETNS=os.readlink("/proc/self/ns/net"))
-    subprocess.run(["unshare", "-Urn", "--", sys.executable, *args], env=env, check=True, timeout=timeout)
+    # A root runner already owns the network namespace. Remapping root into a
+    # child user namespace loses access to the runner's private checkout.
+    flags = "-n" if os.geteuid() == 0 else "-Urn"
+    subprocess.run(["unshare", flags, "--", sys.executable, *args], env=env, check=True, timeout=timeout)
 
 
 def enter_test_network():
     parent = os.environ.pop("NEXUS_TEST_PARENT_NETNS", None)
     if not parent or parent == os.readlink("/proc/self/ns/net"):
         raise RuntimeError("test requires an isolated network namespace")
+    if socket.if_nameindex() != [(1, "lo")]:
+        raise RuntimeError("expected a fresh loopback network")
     ip("link", "set", "lo", "up")
+
+
+@contextlib.contextmanager
+def peer_network():
+    waiter = "import sys; print('ready', flush=True); sys.stdin.read()"
+    with process(["unshare", "-n", sys.executable, "-c", waiter], stdin=subprocess.PIPE) as peer:
+        if line(peer) != b"ready\n" or os.readlink(f"/proc/{peer.pid}/ns/net") == os.readlink("/proc/self/ns/net"):
+            raise RuntimeError("peer network namespace was not isolated")
+        prefix = ("nsenter", "-t", str(peer.pid), "-n")
+        ip("link", "set", "lo", "up", prefix=prefix)
+        yield peer.pid, prefix
 
 
 def eventually(predicate, timeout=8):

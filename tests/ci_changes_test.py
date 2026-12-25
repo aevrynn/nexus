@@ -27,6 +27,7 @@ class JobSelection(unittest.TestCase):
         self.assertEqual(select(["tests/bench_protocols.py", "tests/release_benchmarks.py", "tests/quic_loopback.py"]), {"linux"})
         self.assertEqual(select(["tests/framed_udp.py", "tests/snell_hopping_dashboard_rule_explain_e2e.py"]), {"linux"})
         self.assertEqual(select(["tests/e2e_harness.py", "tests/tun_hot_reload_e2e.py", "tests/soak_handover_stability_e2e.py"]), {"linux"})
+        self.assertEqual(select(["tests/tun_inbound_e2e.py", "tests/wireguard_multi_peer_e2e.py"]), {"linux"})
         self.assertEqual(select(["tests/bench_ss2022_udp.py", "tests/interop_ss2022_udp.py"]), {"linux"})
         self.assertEqual(select(["tests/bench_native.py", "tests/bench/loopback.cpp"]), {"linux"})
         self.assertEqual(select(["mcpp/darwin-arm64/mcpp.toml", "mcpp/windows-x64/mcpp.toml"]), {"apple", "windows", "windows_core"})
