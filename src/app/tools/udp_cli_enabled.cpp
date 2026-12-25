@@ -18,7 +18,7 @@ auto nexus_run(int argc, char** argv) -> int {
     return nexus_run_proxy<cli::SelectedUdpRuntime, cli::hy2_enabled::Runtime, cli::masque_enabled::Runtime,
                            cli::tuic_enabled::Runtime, cli::tun_enabled::Runtime>(argc, argv, true);
 }
-auto nexus_run_embedded(int argc, char** argv) -> int {
+auto nexus_run_embedded(int argc, char** argv, void (*ready)(void*), void* ctx) -> int {
     return nexus_run_proxy<cli::SelectedUdpRuntime, cli::hy2_enabled::Runtime, cli::masque_enabled::Runtime,
-                           cli::tuic_enabled::Runtime, cli::tun_enabled::Runtime>(argc, argv, false);
+                           cli::tuic_enabled::Runtime, cli::tun_enabled::Runtime>(argc, argv, false, ready, ctx);
 }

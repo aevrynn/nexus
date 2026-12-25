@@ -22,8 +22,14 @@ extern "C" {
 /// Returns the static core version string.
 NEXUS_CORE_EXPORT const char* nexus_core_version(void);
 
-/// Runs the proxy core synchronously with standard `run` arguments (argv[0] is program name).
+/// Runs the proxy core synchronously. argv[0] is the command ("run").
 NEXUS_CORE_EXPORT int nexus_core_run_args(int argc, char* const* argv);
+
+/// Signals that the embedded runtime accepts control requests. Called once on the
+/// run thread before the event loop, outside the lifecycle lock. Startup errors
+/// return without calling ready. ctx must stay valid until the call returns.
+typedef void (*nexus_core_ready_fn)(void* ctx);
+NEXUS_CORE_EXPORT int nexus_core_run_args_with_ready(int argc, char* const* argv, nexus_core_ready_fn ready, void* ctx);
 
 /// Validates a KDL configuration file at `config_path`; returns 0 on success.
 NEXUS_CORE_EXPORT int nexus_core_check_config(const char* config_path);

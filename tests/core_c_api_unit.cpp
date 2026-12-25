@@ -67,29 +67,27 @@ namespace {
         require(nexus_core_run_args(4, missing_dir_argv) == 2);
 
         char* const argv[] = {a0.data(), a1.data(), a2.data(), a3.data(), a4.data()};
-        std::atomic<bool> saw_live_health{false};
-        std::jthread stopper([&] {
-            for (int tries = 0; tries < 200; ++tries) {
-                char live_json[512]{};
-                size_t live_len = 0;
-                if (nexus_core_runtime_info_json(live_json, sizeof(live_json), &live_len) == 0) {
-                    std::string_view sv(live_json, live_len);
-                    if (sv.contains("\"running\":true") &&
-                        sv.contains("\"listeners\":{\"state\":\"running\",\"healthy\":true,\"count\":1}") &&
-                        sv.contains("\"dns\":{\"state\":\"disabled\",\"healthy\":true}") &&
-                        sv.contains("\"tun\":{\"state\":\"disabled\",\"healthy\":true}") &&
-                        sv.contains("\"restart_required\":false")) {
-                        saw_live_health.store(true, std::memory_order_release);
-                        break;
-                    }
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            }
+        bool saw_live_health = false;
+        auto inspect = +[](void* ctx) {
+            require(nexus_core_is_running() == 1);
+            auto& observed = *static_cast<bool*>(ctx);
+            require(!observed);
+            char live_json[512]{};
+            size_t live_len = 0;
+            require(nexus_core_runtime_info_json(live_json, sizeof(live_json), &live_len) == 0);
+            std::string_view sv(live_json, live_len);
+            require(sv.contains("\"running\":true"));
+            require(sv.contains("\"listeners\":{\"state\":\"running\",\"healthy\":true,\"count\":1}"));
+            require(sv.contains("\"dns\":{\"state\":\"disabled\",\"healthy\":true}"));
+            require(sv.contains("\"tun\":{\"state\":\"disabled\",\"healthy\":true}"));
+            require(sv.contains("\"restart_required\":false"));
+            observed = true;
             nexus_core_request_stop();
-        });
-        require(nexus_core_run_args(5, argv) == 0);
-        stopper.join();
-        require(saw_live_health.load(std::memory_order_acquire));
+        };
+        require(nexus_core_run_args_with_ready(4, missing_dir_argv, inspect, &saw_live_health) == 2);
+        require(!saw_live_health);
+        require(nexus_core_run_args_with_ready(5, argv, inspect, &saw_live_health) == 0);
+        require(saw_live_health);
         {
             char after_json[512]{};
             size_t after_len = 0;
@@ -103,11 +101,12 @@ namespace {
 
         // Concurrent start + stop race stress (no lost stop signal).
         for (int i = 0; i < 12; ++i) {
+            std::latch ready(1);
             std::jthread t([&] {
-                require(nexus_core_run_args(5, argv) == 0);
+                auto signal = +[](void* ctx) { static_cast<std::latch*>(ctx)->count_down(); };
+                require(nexus_core_run_args_with_ready(5, argv, signal, &ready) == 0);
             });
-            nexus_core_request_stop();
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            ready.wait();
             nexus_core_request_stop();
             t.join();
         }
@@ -116,13 +115,13 @@ namespace {
 
     auto test_callback_drain_barriers_and_fd_adopt() -> void {
         struct BridgeCtx {
-            std::atomic<bool> entered{false};
+            std::latch entered{1};
             std::atomic<bool> finished{false};
         } bctx;
         auto slow_out = +[](unsigned char const*, size_t, void* p) {
             auto* c = static_cast<BridgeCtx*>(p);
-            c->entered.store(true, std::memory_order_release);
-            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            c->entered.count_down();
+            while (platform::global_tun_bridge()) std::this_thread::yield();
             c->finished.store(true, std::memory_order_release);
         };
         require(nexus_core_tun_bridge_enable(1, 1500, slow_out, &bctx) == 0);
@@ -130,26 +129,26 @@ namespace {
         require(br != nullptr);
         std::uint8_t pkt[20]{0x45};
         std::jthread writer([&] { (void)br->write_packet(pkt); });
-        while (!bctx.entered.load(std::memory_order_acquire)) std::this_thread::yield();
+        bctx.entered.wait();
         require(nexus_core_tun_bridge_enable(0, 0, nullptr, nullptr) == 0);
         require(bctx.finished.load(std::memory_order_acquire));
         writer.join();
         br.reset();
 
         struct ProtCtx {
-            std::atomic<bool> entered{false};
+            std::latch entered{1};
             std::atomic<bool> finished{false};
         } pctx;
         auto slow_prot = +[](int, void* p) -> int {
             auto* c = static_cast<ProtCtx*>(p);
-            c->entered.store(true, std::memory_order_release);
-            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            c->entered.count_down();
+            while (platform::has_protect_fd_callback()) std::this_thread::yield();
             c->finished.store(true, std::memory_order_release);
             return 0;
         };
         nexus_core_set_protect_fd_callback(slow_prot, &pctx);
         std::jthread invoker([] { (void)platform::invoke_protect_fd(1); });
-        while (!pctx.entered.load(std::memory_order_acquire)) std::this_thread::yield();
+        pctx.entered.wait();
         nexus_core_set_protect_fd_callback(nullptr, nullptr);
         require(pctx.finished.load(std::memory_order_acquire));
         invoker.join();

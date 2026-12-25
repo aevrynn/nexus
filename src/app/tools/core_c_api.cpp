@@ -14,7 +14,7 @@ import platform.tun_bridge;
 import platform.system_proxy;
 
 auto nexus_run(int argc, char** argv) -> int;
-auto nexus_run_embedded(int argc, char** argv) -> int;
+auto nexus_run_embedded(int argc, char** argv, void (*ready)(void*), void* ctx) -> int;
 auto nexus_check(int argc, char** argv) -> int;
 
 namespace {
@@ -119,6 +119,10 @@ extern "C" {
     }
 
     int nexus_core_run_args(int argc, char* const* argv) {
+        return nexus_core_run_args_with_ready(argc, argv, nullptr, nullptr);
+    }
+
+    int nexus_core_run_args_with_ready(int argc, char* const* argv, nexus_core_ready_fn ready, void* ctx) {
         try {
             if (argc <= 0 || !argv) return 2;
             std::vector<std::string> storage;
@@ -162,7 +166,7 @@ extern "C" {
             mutable_argv.reserve(storage.size() + 1);
             for (auto& item : storage) mutable_argv.push_back(item.data());
             mutable_argv.push_back(nullptr);
-            return nexus_run_embedded(static_cast<int>(storage.size()), mutable_argv.data());
+            return nexus_run_embedded(static_cast<int>(storage.size()), mutable_argv.data(), ready, ctx);
         } catch (...) {
             return 1;
         }

@@ -3,6 +3,7 @@
 extern "C" __attribute__((used, visibility("default"))) void const* const nexus_apple_c_api_anchor[] = {
     reinterpret_cast<void const*>(&nexus_core_version),
     reinterpret_cast<void const*>(&nexus_core_run_args),
+    reinterpret_cast<void const*>(&nexus_core_run_args_with_ready),
     reinterpret_cast<void const*>(&nexus_core_check_config),
     reinterpret_cast<void const*>(&nexus_core_request_stop),
     reinterpret_cast<void const*>(&nexus_core_request_reload),

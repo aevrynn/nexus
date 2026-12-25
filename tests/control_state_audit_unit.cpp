@@ -203,12 +203,8 @@ routing { final "direct"; }
 
         std::string a0 = "run", a1 = "--config", a2 = "only_in_dir.kdl", a3 = "-D", a4 = dir.path.string();
         char* const argv[] = {a0.data(), a1.data(), a2.data(), a3.data(), a4.data()};
-        std::jthread stopper([] {
-            std::this_thread::sleep_for(std::chrono::milliseconds(40));
-            nexus_core_request_stop();
-        });
-        require(nexus_core_run_args(5, argv) == 0, "nexus_core_run_args with -D exits cleanly");
-        stopper.join();
+        auto stop = +[](void*) { nexus_core_request_stop(); };
+        require(nexus_core_run_args_with_ready(5, argv, stop, nullptr) == 0, "nexus_core_run_args with -D exits cleanly");
         require(!cli::working_directory().has_value(), "working_directory restored after nexus_core_run_args");
         require(nexus_core_check_config("only_in_dir.kdl") != 0, "subsequent check_config does not leak previous -D");
         cli::restore_working_directory(prev_wd);

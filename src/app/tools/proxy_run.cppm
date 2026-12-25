@@ -62,9 +62,8 @@ export namespace cli {
     inline auto reset_proxy_signals() noexcept -> void { run_detail::stopped.store(false, std::memory_order_relaxed); run_detail::reload_requested.store(false, std::memory_order_relaxed); run_detail::traffic_requested.store(false, std::memory_order_relaxed); run_detail::network_change_requested.store(false, std::memory_order_relaxed); }
 }
 using namespace cli::run_detail;
-
 export template<class UdpRuntime,class Hy2Runtime,class MasqueRuntime,class TuicRuntime,class TunRuntime>
-auto nexus_run_proxy(int argc, char** argv, bool install_signals = true) -> int {
+auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*ready)(void*) = nullptr, void* ctx = nullptr) -> int {
     cli::ensure_http_fetchers_registered();
     cli::ensure_vpn_dns_bridge_registered();
     auto parsed_args = parse_run_args(argc, argv);
@@ -412,6 +411,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true) -> int 
             http_mode ? std::optional<functional::function_ref<ReloadOutcome()>>{preflight} : std::nullopt, http_mode, cur_health ? &*cur_health : nullptr, host.endpoint_server.get());
     };
     WinStopEventGuard win_stop; std::vector<relay::GroupDialFailure> dial_failures;
+    if (ready && host.healthy()) ready(ctx);
     while (!stopped.load(std::memory_order_relaxed) && !win_stop.signaled() && host.healthy()) {
         refresh_network();
         handle_network_generation_change(listeners, dns_messages, reverse_cache, group_health, outbound_prober, control_operations, network, network_reset, reload_config);
