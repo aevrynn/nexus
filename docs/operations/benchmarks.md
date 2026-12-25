@@ -182,6 +182,19 @@ NEXUS_IO_BACKEND=epoll python3 tests/bench_ss2022_udp.py \
 
 每轮交换两版先后次序，默认依次运行 AES-128-GCM、AES-256-GCM 和 ChaCha20-Poly1305。用 `--server-cpu` 和 `--client-cpu` 固定独立物理核时，也应给负载驱动留出独立核心。每行包含二进制 SHA-256、后端、完整往返包数每秒、延迟分位数、两端 RSS 和线程调度计数。用 `scheduling` 中两端 `runtime_ns` 之和除以包数计算每包 CPU。线程集合变化或无法读取计数器时该值为空。不同窗口、载荷、后端和算法分别做逐轮配对比较。CI 只运行短回环来检查数据正确性。
 
+要观察会话增长，使用 `--associations` 单独压测。每个关联都先发一个指定大小的数据报，此后每个采样点都复查全部活动关联。程序从 Linux `smaps_rollup` 读取 RSS（KiB），同时记录两端的文件描述符数量。可用 `--drain` 等待两端的文件描述符数降回初始值。默认超时为 90 秒，包含服务端的空闲保留时间。大批量关联要为多个进程预留足够的文件描述符，软限制可只在子 shell 内调整。
+
+```bash
+(
+  ulimit -Sn 4096
+  NEXUS_IO_BACKEND=epoll python3 tests/bench_ss2022_udp.py \
+    "target/benchmarks/ci-${CANDIDATE_RUN}/nexus" --baseline "target/benchmarks/ci-${BASE_RUN}/nexus" \
+    --method aes-128-gcm --associations 256 --rounds 6 > target/benchmarks/ss2022-memory.jsonl
+)
+```
+
+手动和定时 CI 还会运行[独立对端测试](../../tests/interop_ss2022_udp.py)。sing-box 与 Xray 分别作为客户端和服务端，三种算法均使用本机回环。安装版本见[对端安装脚本](../../scripts/install-interop-peers.sh)。
+
 ## XUDP 多会话回环
 
 [测试程序](../../tests/bench_xudp.py) 在一条 VLESS TLS 连接上并发发送 512 字节数据报，逐包校验双向内容和会话编号。CI 与发布报告的 `xudp` 字段覆盖 1、32、128、512 个活跃会话，每组预热两轮后测 2,048 包，每批最多 32 个在途请求。每个规模单独启动内核。

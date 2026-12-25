@@ -73,11 +73,15 @@ async def wait_udp(pid: int, previous: set[int], expected: int | None = None) ->
         await asyncio.sleep(0.01)
 
 
-@asynccontextmanager
-async def run_core(binary: pathlib.Path, config: pathlib.Path, *, cpu: int | None = None):
+def run_core(binary: pathlib.Path, config: pathlib.Path, *, cpu: int | None = None):
     command = [binary, "run", "--config", config]
     if cpu is not None:
         command = ["taskset", "-c", str(cpu), *command]
+    return run_process(command, config.name)
+
+
+@asynccontextmanager
+async def run_process(command, label):
     with tempfile.TemporaryFile() as log:
         proc = await asyncio.create_subprocess_exec(
             *command, stdout=asyncio.subprocess.DEVNULL, stderr=log)
@@ -95,7 +99,7 @@ async def run_core(binary: pathlib.Path, config: pathlib.Path, *, cpu: int | Non
                     await proc.wait()
             if proc.returncode:
                 log.seek(0)
-                print(config.name, proc.returncode, log.read().decode(errors="replace"), file=sys.stderr)
+                print(label, proc.returncode, log.read().decode(errors="replace"), file=sys.stderr)
 
 
 async def socks5_connect(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, dst_port: int) -> None:

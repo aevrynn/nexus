@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import base64
+from contextlib import AsyncExitStack, asynccontextmanager
 import json
 import math
 import os
@@ -12,7 +13,7 @@ import struct
 import tempfile
 import time
 
-from bench_native import scheduler_delta, scheduler_snapshot, verify_affinity
+from bench_native import resident_kib, scheduler_delta, scheduler_snapshot, verify_affinity
 from bench_protocols import metadata, resources
 from quic_loopback import free_port, run_core, wait_tcp, wait_udp
 
@@ -115,14 +116,32 @@ async def exchange(client, echo, relay, epoch, packets, window, size):
     return samples
 
 
-async def measure(args, proxy, pids):
+def udp_socket():
+    sock = socket.socket(type=socket.SOCK_DGRAM)
+    try:
+        sock.bind((LOCAL, 0))
+        sock.setblocking(False)
+        return sock
+    except BaseException:
+        sock.close()
+        raise
+
+
+@asynccontextmanager
+async def association(proxy):
     reader, writer = await asyncio.open_connection(LOCAL, proxy)
     try:
         relay = await associate(reader, writer)
-        with socket.socket(type=socket.SOCK_DGRAM) as client, socket.socket(type=socket.SOCK_DGRAM) as echo:
-            for sock in (client, echo):
-                sock.bind((LOCAL, 0))
-                sock.setblocking(False)
+        with udp_socket() as client:
+            yield client, relay
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
+
+async def measure(args, proxy, pids):
+    async with association(proxy) as (client, relay):
+        with udp_socket() as echo:
             await exchange(client, echo, relay, 0, 1, 1, args.size)
             await exchange(client, echo, relay, 1, 4 * args.window, args.window, args.size)
             affinity = {k: cpu for k in pids if (cpu := getattr(args, f"{k}_cpu")) is not None}
@@ -134,14 +153,50 @@ async def measure(args, proxy, pids):
             usage = {k: scheduler_delta(initial[k], scheduler_snapshot(pid)) for k, pid in pids.items()}
             verify_affinity(pids, affinity)
             samples.sort()
+            memory = {k: resources(pid) for k, pid in pids.items()}
             return dict(packets=len(samples), window=args.window, size=args.size, elapsed_ns=elapsed,
                         packets_s=round(len(samples) * 1e9 / elapsed, 1), affinity=affinity,
-                        scheduling=usage, rss_mib={k: resources(pid)[0] for k, pid in pids.items()},
+                        scheduling=usage, rss_mib={k: value[0] for k, value in memory.items()},
+                        fds={k: value[1] for k, value in memory.items()},
                         **{f"p{p}_us": samples[math.ceil(len(samples) * p / 100) - 1] / 1000
                            for p in (50, 95, 99)})
-    finally:
-        writer.close()
-        await writer.wait_closed()
+
+
+async def measure_associations(args, proxy, pids):
+    """Keep associations open, recheck each at every step, and sample outside timed exchanges."""
+    affinity = {k: cpu for k in pids if (cpu := getattr(args, f"{k}_cpu")) is not None}
+    snapshots = {}
+
+    def record(label):
+        verify_affinity(pids, affinity)
+        snapshots[str(label)] = {role: dict(rss_kib=resident_kib(pid), fds=resources(pid)[1])
+                                 for role, pid in pids.items()}
+
+    record(0)
+    epoch = 0
+    sessions = []
+    with udp_socket() as echo:
+        async with AsyncExitStack() as stack:
+            for count in sorted({1, 8, 64, 128, 256, args.associations}):
+                if count > args.associations:
+                    break
+                while len(sessions) < count:
+                    client, relay = await stack.enter_async_context(association(proxy))
+                    sessions.append((client, relay))
+                    await exchange(client, echo, relay, epoch, 1, 1, args.size)
+                    epoch += 1
+                for client, relay in sessions:
+                    await exchange(client, echo, relay, epoch, 1, 1, 128)
+                    epoch += 1
+                record(count)
+    record("closed")
+    if args.drain:
+        start = time.monotonic()
+        while any(resources(pid)[1] > snapshots["0"][role]["fds"] for role, pid in pids.items()):
+            await asyncio.sleep(0.25)
+        record("drained")
+        snapshots["drain_seconds"] = round(time.monotonic() - start, 2)
+    return dict(associations=args.associations, size=args.size, affinity=affinity, snapshots=snapshots)
 
 
 async def trial(args, binary, method):
@@ -154,7 +209,8 @@ async def trial(args, binary, method):
                 async with asyncio.timeout(10):
                     await wait_tcp(proxy)
                 async with asyncio.timeout(args.timeout):
-                    return await measure(args, proxy, {"server": sid, "client": cid})
+                    run_trial = measure_associations if args.associations else measure
+                    return await run_trial(args, proxy, {"server": sid, "client": cid})
 
 
 async def run(args):
@@ -184,8 +240,14 @@ def main():
     parser.add_argument("--size", type=int, default=1200)
     parser.add_argument("--server-cpu", type=int)
     parser.add_argument("--client-cpu", type=int)
-    parser.add_argument("--timeout", type=float, default=60)
+    parser.add_argument("--associations", type=int, default=0, help="measure memory and FDs for N live associations")
+    parser.add_argument("--drain", action="store_true", help="wait for the idle sockets to close after --associations")
+    parser.add_argument("--timeout", type=float, help="seconds per trial after startup, default 60 or 90 with --drain")
     args = parser.parse_args()
+    if args.timeout is None:
+        args.timeout = 90 if args.drain else 60
+    if args.associations < 0 or (args.drain and not args.associations):
+        parser.error("--associations requires a nonnegative count and --drain requires live associations")
     if not (1 <= args.window <= args.packets <= 2**32 and 8 <= args.size <= 65400 and args.rounds > 0
             and math.isfinite(args.timeout) and args.timeout > 0):
         parser.error("require positive rounds and timeout, 1 <= window <= packets <= 2^32, 8 <= size <= 65400")

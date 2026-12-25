@@ -451,6 +451,7 @@ jobs:
           xray version
           python3 tests/interop_singbox_xray.py
           python3 tests/interop_xray.py
+          python3 tests/interop_ss2022_udp.py "$NEXUS_BIN"
       - name: Check multi-peer WireGuard with the Linux kernel
         run: |
           sudo apt-get update -qq

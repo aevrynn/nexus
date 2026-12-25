@@ -31,7 +31,7 @@ def select(paths):
             "tests/control_lifecycle_e2e.py", "tests/control_sse_probe_e2e.py", "tests/control_h2_probe.py",
             "tests/corpus_cli_replay.py", "tests/quic_active_migration.py", "tests/quic_loopback.py",
             "tests/bench_xudp.py", "tests/xudp_handover.py", "tests/bench_protocols.py", "tests/bench_protocols_test.py", "tests/release_benchmarks.py",
-            "tests/bench_native.py", "tests/bench_ss2022_udp.py", "tests/bench/loopback.cpp", "tests/rules_compat.py",
+            "tests/bench_native.py", "tests/bench_ss2022_udp.py", "tests/interop_ss2022_udp.py", "tests/bench/loopback.cpp", "tests/rules_compat.py",
         }:
             jobs.add("linux")
         elif path == "scripts/test-linux-network.sh":
