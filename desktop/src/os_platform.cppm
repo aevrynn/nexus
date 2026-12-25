@@ -25,6 +25,18 @@ export namespace desktop::os {
     [[nodiscard]] auto current_platform_name() noexcept -> std::string_view;
     [[nodiscard]] auto current_executable_dir() -> std::filesystem::path;
 
+    // Difference between the platform's suspend-aware and awake clocks.
+    [[nodiscard]] auto suspended_time() noexcept -> std::optional<std::chrono::milliseconds>;
+    struct ResumeDetector {
+        std::optional<std::chrono::milliseconds> previous;
+        auto observe(std::optional<std::chrono::milliseconds> sample) noexcept -> bool {
+            if (!sample) return false;
+            auto before = std::exchange(previous, sample);
+            // Ignore clock read skew and coarse Windows clock resolution.
+            return before && *sample - *before >= std::chrono::milliseconds(500);
+        }
+    };
+
     auto ignore_sigpipe() noexcept -> void;
     [[nodiscard]] auto current_pid() noexcept -> std::uint64_t;
     [[nodiscard]] auto current_uid() noexcept -> std::uint32_t;
@@ -92,6 +104,8 @@ export namespace desktop::os {
 
         [[nodiscard]] auto valid() const noexcept -> bool { return handle_ != kInvalidHandle; }
         auto close() noexcept -> void;
+        // Wakes I/O from a stop callback. Only the owner closes the handle.
+        auto interrupt() const noexcept -> void;
 
         [[nodiscard]] static auto connect(
             std::string const& host,

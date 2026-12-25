@@ -28,6 +28,16 @@ namespace desktop_ui_helpers {
         return inb;
     }
 
+    inline auto show_main_window(nexus_ui::AppWindow& ui) -> void {
+        auto& win = ui.window();
+        win.show();
+        if (win.is_minimized()) win.set_minimized(false);
+#ifdef _WIN32
+        desktop::recover_window_position(win.win32_hwnd());
+#endif
+        win.request_redraw();
+    }
+
     inline auto setup_native_window_blur(
         nexus_ui::AppWindow& ui,
         slint::ComponentWeakHandle<nexus_ui::AppWindow> weak_ui,
@@ -319,10 +329,14 @@ namespace desktop_ui_helpers {
         std::function<void(std::uint64_t, std::uint64_t)> on_traffic_totals = {},
         std::function<void(std::vector<desktop::OutboundGroupSnapshot> const&, std::optional<desktop::ModeSnapshot> const&)> on_groups_synced = {}) -> void {
         if (in_flight.exchange(true, std::memory_order_acq_rel)) return;
-        bool posted = worker.post([&, weak_ui, refresh_groups_too,
+        bool posted = worker.post([&, weak_ui, refresh_groups_too, endpoint = http_ctrl.endpoint_generation(),
                                    on_tray_sync = std::move(on_tray_sync),
                                    on_traffic_totals = std::move(on_traffic_totals),
                                    on_groups_synced = std::move(on_groups_synced)]() mutable {
+            if (endpoint != http_ctrl.endpoint_generation()) {
+                in_flight.store(false, std::memory_order_release);
+                return;
+            }
             std::optional<desktop::MetricsSnapshot> m;
             if (auto st = http_ctrl.status(); st.ok) m = desktop::parse_status_metrics_json(st.body);
             if (!m) {
@@ -342,12 +356,13 @@ namespace desktop_ui_helpers {
             }
             in_flight.store(false, std::memory_order_release);
             if (!m && !grp_snap && !ep_snap) return;
-            on_ui_thread(weak_ui, [&cached_groups, &pinned_members, &member_models, &rate_tracker,
+            on_ui_thread(weak_ui, [&cached_groups, &pinned_members, &member_models, &rate_tracker, &http_ctrl, endpoint,
                                    m = std::move(m), grp_snap = std::move(grp_snap), mode_snap = std::move(mode_snap),
                                    ep_snap = std::move(ep_snap),
                                    on_tray_sync = std::move(on_tray_sync),
                                    on_traffic_totals = std::move(on_traffic_totals),
                                    on_groups_synced = std::move(on_groups_synced)](auto& s) mutable {
+                if (endpoint != http_ctrl.endpoint_generation() || !s->get_core_running()) return;
                 bool health_changed = false;
                 if (m) {
                     auto const& cs = s->template global<nexus_ui::ControlInspectState>();

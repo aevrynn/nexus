@@ -10,6 +10,7 @@ module desktop.os;
 import std;
 
 namespace desktop::os {
+    auto suspended_time() noexcept -> std::optional<std::chrono::milliseconds> { return std::nullopt; }
     auto current_host_os() noexcept -> HostOs { return HostOs::other; }
     auto current_platform_name() noexcept -> std::string_view { return "desktop-linux"; }
 

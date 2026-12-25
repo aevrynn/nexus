@@ -294,8 +294,8 @@ export component Sidebar inherits Rectangle {
 
         NavRailItem {
             icon: @image-url("../icons/overview.svg");
-            label: I18n.t("概览", "Overview");
-            tip-text: I18n.t("概览", "Overview") + " (" + Shortcuts.format-full(Shortcuts.tab-overview) + ")";
+            label: I18n.t("首页", "Home");
+            tip-text: I18n.t("首页", "Home") + " (" + Shortcuts.format-full(Shortcuts.tab-overview) + ")";
             collapsed: root.eff-collapsed;
             active: root.active-tab == 0;
             triggered => { root.active-tab = 0; }

@@ -3,6 +3,10 @@ export module desktop.window_blur;
 import std;
 
 export namespace desktop {
+#ifdef _WIN32
+    auto recover_window_position(void* hwnd) noexcept -> void;
+#endif
+
     struct BlurRegionSize {
         int width = 0;
         int height = 0;

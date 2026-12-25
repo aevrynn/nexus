@@ -22,6 +22,11 @@ import std;
 #include "win_utf_detail.hpp"
 
 namespace desktop::os {
+    auto suspended_time() noexcept -> std::optional<std::chrono::milliseconds> {
+        ULONGLONG awake = 0;
+        if (!::QueryUnbiasedInterruptTime(&awake)) return std::nullopt;
+        return std::chrono::milliseconds(::GetTickCount64()) - std::chrono::milliseconds(awake / 10000);
+    }
     namespace {
         auto ensure_wsa() noexcept -> bool {
             static bool const ready = [] {
@@ -394,6 +399,10 @@ namespace desktop::os {
             handle_ = std::exchange(other.handle_, kInvalidHandle);
         }
         return *this;
+    }
+
+    auto TcpStream::interrupt() const noexcept -> void {
+        if (valid()) (void)::shutdown(to_socket(handle_), SD_BOTH);
     }
 
     auto TcpStream::close() noexcept -> void {

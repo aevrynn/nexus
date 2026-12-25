@@ -5,6 +5,7 @@ import desktop.system_proxy;
 import desktop.ui_actions;
 import desktop.ui_prefs;
 import desktop.window_blur;
+import desktop.os;
 
 #include "../src/speed_wave.hpp"
 #include "../src/flagship_helpers.hpp"
@@ -131,6 +132,11 @@ namespace {
     }
 
     auto test_window_blur_helpers() -> void {
+        using namespace std::chrono_literals;
+        desktop::os::ResumeDetector resume;
+        expect(!resume.observe(42s) && !resume.observe(42008ms), "startup and clock jitter");
+        expect(!resume.observe(std::nullopt) && resume.observe(51s), "resume across a missed sample");
+        expect(!resume.observe(51s) && !resume.observe(50s), "one notification per suspend");
         auto s1 = desktop::compute_logical_blur_size(1920, 1280, 2.0f);
         expect(s1.width == 960 && s1.height == 640, "logical blur size divides by scale");
         auto fractional = desktop::compute_logical_blur_size(1289, 901, 1.5f);

@@ -56,7 +56,7 @@ auto main(int argc, char** argv) -> int {
     auto instance = desktop::SingleInstanceGuard::acquire("nexus-desktop", [weak_ui, &show_window_from_ui] {
         on_ui_thread(weak_ui, [&show_window_from_ui](auto& s) {
             if (show_window_from_ui) show_window_from_ui();
-            else s->window().show();
+            else desktop_ui_helpers::show_main_window(*s);
         });
     });
     if (!instance) return 0;
@@ -204,7 +204,7 @@ auto main(int argc, char** argv) -> int {
         worker.post([db = client_db.get()] { desktop::reclaim_process_memory(db); });
     };
     show_window_from_ui = [&] {
-        ui->window().show(); window_visible = true;
+        desktop_ui_helpers::show_main_window(*ui); window_visible = true;
         on_window_shown(); sync_tray();
     };
 
@@ -271,7 +271,7 @@ auto main(int argc, char** argv) -> int {
         desktop::AsyncWorker& probe_worker;
         ~ShutdownGuard() {
             quit_once.store(true, std::memory_order_release);
-            inspect_ctrl.stop_log_stream();
+            inspect_ctrl.shutdown();
             tray.stop();
             inspect_ctrl.probe_stop.request_stop();
             probe_worker.stop();
@@ -320,22 +320,43 @@ auto main(int argc, char** argv) -> int {
         });
     });
 
+    desktop::os::ResumeDetector resume{desktop::os::suspended_time()};
     auto refresh_telemetry = [&] {
+        bool const tray_active = tray.native_backend_active();
+        if (!window_visible && !tray_active) show_window_from_ui();
+        else if (ui->get_tray_native_active() != tray_active) sync_tray();
         if (lifecycle_busy.load(std::memory_order_acquire)) return;
         bool const core_up = supervisor.running();
+        if (resume.observe(desktop::os::suspended_time())) {
+#ifdef _WIN32
+            if (window_visible) desktop::recover_window_position(ui->window().win32_hwnd());
+#endif
+            if (core_up) {
+                inspect_ctrl.cancel_probes();
+                inspect_ctrl.reset_ws_fallback();
+                rate_tracker.reset();
+                if (window_visible) desktop_ui_helpers::refresh_speed_wave(*ui, rate_tracker);
+                worker.post([&, endpoint = http_ctrl.endpoint_generation()] {
+                    if (endpoint != http_ctrl.endpoint_generation() || !supervisor.running()) return;
+                    auto reply = http_ctrl.notify_network_change();
+                    if (!reply.ok) on_ui_thread(weak_ui, [&, endpoint](auto& s) {
+                        if (endpoint != http_ctrl.endpoint_generation() || !s->get_core_running()) return;
+                        s->set_diagnostic_ok(false);
+                        s->set_diagnostic_message(slint::SharedString(tr(is_en_ui(*s),
+                            "唤醒后无法通知内核更新网络", "Could not refresh the network after wake")));
+                    });
+                });
+            }
+        }
         if (!core_up && (core_started_at || ui->get_core_running())) {
             bool en = is_en_ui(*ui);
             inspect_ctrl.reset_ws_fallback();
-            inspect_ctrl.stop_log_stream();
             last_log_seq.store(0, std::memory_order_release);
             core_started_at.reset();
             ws_ctx.running_selector_members.clear();
             rate_tracker.reset();
             last_sample.reset();
-            inspect_ctrl.probe_stop.request_stop();
-            ui->set_groups_probing(false);
-            ui->global<nexus_ui::ControlInspectState>().set_probing_member_name({});
-            ui->global<nexus_ui::ControlInspectState>().set_probe_progress({});
+            inspect_ctrl.cancel_probes();
             ui->set_core_running(false);
             ui->set_system_proxy_enabled(false);
             worker.post([&sys_proxy] { (void)sys_proxy.restore(); });
@@ -364,13 +385,13 @@ auto main(int argc, char** argv) -> int {
             if (!ws_up) poll_telemetry(std::string_view(ui->get_active_node()).empty());
             if (!ws_up && ui->get_connections_live() && (++conn_poll_tick % 2 == 0) &&
                 !conns_in_flight.exchange(true, std::memory_order_acq_rel)) {
-                bool posted = worker.post([&, weak_ui] {
+                bool posted = worker.post([&, weak_ui, endpoint = http_ctrl.endpoint_generation()] {
                     auto reply = http_ctrl.connections();
                     conns_in_flight.store(false, std::memory_order_release);
                     if (!reply.ok) return;
                     auto parsed = desktop::parse_connections_json(reply.body);
-                    on_ui_thread(weak_ui, [&conn_models, parsed = std::move(parsed)](auto& s) mutable {
-                        if (s->get_connections_live()) {
+                    on_ui_thread(weak_ui, [&conn_models, &http_ctrl, &window_visible, endpoint, parsed = std::move(parsed)](auto& s) mutable {
+                        if (window_visible && endpoint == http_ctrl.endpoint_generation() && s->get_core_running() && s->get_connections_live()) {
                             conn_models.replace(std::move(parsed));
                             conn_models.sync_selected_to_ui(*s);
                         }
@@ -385,7 +406,7 @@ auto main(int argc, char** argv) -> int {
     };
 
     if (!loaded_prefs.start_minimized || !tray.native_backend_active()) {
-        ui->window().show(); window_visible = true;
+        desktop_ui_helpers::show_main_window(*ui); window_visible = true;
     } else {
         window_visible = false;
         desktop::reclaim_process_memory(client_db.get());
@@ -396,7 +417,7 @@ auto main(int argc, char** argv) -> int {
     quit_once.store(true, std::memory_order_release);
     persist_prefs();
     inspect_ctrl.probe_stop.request_stop();
-    inspect_ctrl.stop_log_stream();
+    inspect_ctrl.shutdown();
     tray.stop();
     probe_worker.stop();
     worker.stop();

@@ -21,6 +21,7 @@ namespace desktop {
                                       std::function<void()> on_connected,
                                       std::function<bool()> want_connections)
         -> std::expected<void, std::string> {
+        if (stop.stop_requested()) return {};
         std::string host, bearer_token;
         struct WipeToken { std::string& s; ~WipeToken() { for (volatile char& c : s) c = '\0'; s.clear(); } } wipe_tok{bearer_token};
         std::uint16_t port = 0;
@@ -39,7 +40,8 @@ namespace desktop {
             ? host.substr(1, host.size() - 2) : host;
         auto stream = os::TcpStream::connect(connect_host, port, connect_timeout, "failed to resolve WS loopback host", "WS connect failed");
         if (!stream) return std::unexpected(stream.error());
-        auto close_sock = [&] { stream->close(); };
+        std::stop_callback cancel(stop, [&] { stream->interrupt(); });
+        if (stop.stop_requested()) return {};
         auto send_all = [&](std::string_view data) -> bool { return stream->send_all(data); };
 
         auto ws_key = generate_ws_key();
@@ -57,7 +59,7 @@ namespace desktop {
         bool const sent_upgrade = send_all(req);
         for (volatile char& ch : req) ch = '\0';
         req.clear(); req.shrink_to_fit();
-        if (!sent_upgrade) { close_sock(); return std::unexpected("WS upgrade send failed"); }
+        if (!sent_upgrade) { return std::unexpected("WS upgrade send failed"); }
 
         int const wait_ms = static_cast<int>(std::clamp<long long>(poll_interval.count(), 25, 1000));
         auto poll_read = [&](int timeout_ms) -> int { return stream->poll_readable(timeout_ms); };
@@ -65,7 +67,10 @@ namespace desktop {
         std::string rx, frag_buf;
         bool upgraded = false, frag_active = false;
         char buf[4096];
-        auto const handshake_deadline = std::chrono::steady_clock::now() + std::max(connect_timeout, std::chrono::milliseconds{50});
+        using Clock = std::chrono::steady_clock;
+        // Even an idle core sends a ping every 20 seconds.
+        constexpr auto idle = std::chrono::seconds(45);
+        auto deadline = Clock::now() + std::max(connect_timeout, std::chrono::milliseconds{50});
 
         bool connections_active = std::ranges::contains(channels, "connections");
         while (!stop.stop_requested()) {
@@ -76,35 +81,30 @@ namespace desktop {
                     auto msg = wanted ? R"({"type":"subscribe","channels":["connections"]})"
                                       : R"({"type":"unsubscribe","channels":["connections"]})";
                     if (!send_all(encode_ws_client_frame(0x1u, msg))) {
-                        close_sock();
                         return std::unexpected("WS subscription update failed");
                     }
                     connections_active = wanted;
                 }
             }
-            int poll_ms = wait_ms;
-            if (!upgraded) {
-                auto now = std::chrono::steady_clock::now();
-                if (now >= handshake_deadline) { close_sock(); return std::unexpected("WS handshake timed out"); }
-                poll_ms = static_cast<int>(std::clamp<long long>(
-                    std::chrono::duration_cast<std::chrono::milliseconds>(handshake_deadline - now).count(), 1, wait_ms));
-            }
-            int prc = poll_read(poll_ms);
-            if (prc == 0) {
-                if (!upgraded && std::chrono::steady_clock::now() >= handshake_deadline) { close_sock(); return std::unexpected("WS handshake timed out"); }
-                continue;
-            }
-            if (prc < 0) { close_sock(); return std::unexpected("WS poll failed"); }
+            auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
+            if (left.count() <= 0)
+                return std::unexpected(upgraded ? "WS idle timeout" : "WS handshake timed out");
+            // shutdown() interrupts the read. Only dynamic subscriptions need an
+            // earlier wakeup if there is no other traffic on the connection.
+            auto const limit = upgraded && want_connections ? wait_ms : 45'000;
+            int prc = poll_read(static_cast<int>(std::min<long long>(left.count(), limit)));
+            if (stop.stop_requested()) return {};
+            if (prc == 0) continue;
+            if (prc < 0) { return std::unexpected("WS poll failed"); }
             auto n = stream->recv_some(buf);
             if (n == 0) {
-                close_sock();
                 return (!upgraded && !stop.stop_requested()) ? std::unexpected("WS closed before upgrade") : std::expected<void, std::string>{};
             }
-            if (n < 0) { close_sock(); return std::unexpected("WS recv failed"); }
+            if (n < 0) { return std::unexpected("WS recv failed"); }
             rx.append(buf, static_cast<std::size_t>(n));
 
             if (!upgraded) {
-                if (rx.size() > 32u * 1024u) { close_sock(); return std::unexpected("WS handshake too large"); }
+                if (rx.size() > 32u * 1024u) { return std::unexpected("WS handshake too large"); }
                 auto sep = rx.find("\r\n\r\n");
                 if (sep == std::string::npos) continue;
                 auto hdrs = std::string_view(rx).substr(0, sep);
@@ -120,11 +120,11 @@ namespace desktop {
                     !header_has_token_ci(header_value_ci(hdrs, "upgrade"), "websocket") ||
                     !header_has_token_ci(header_value_ci(hdrs, "connection"), "upgrade") ||
                     !ws_ct_equal(accept_hdr, expected_accept)) {
-                    close_sock();
                     return std::unexpected(std::format("WS upgrade rejected (HTTP {})", code));
                 }
                 rx.erase(0, sep + 4);
                 upgraded = true;
+                deadline = Clock::now() + idle;
 
                 std::string sub = "{\"type\":\"subscribe\",\"channels\":[";
                 for (std::size_t i = 0; i < channels.size(); ++i) {
@@ -134,7 +134,6 @@ namespace desktop {
                 auto clamped_ms = std::clamp<std::uint32_t>(interval_ms, 200u, 10000u);
                 sub += std::format("],\"since\":{},\"interval_ms\":{}}}", since, clamped_ms);
                 if (!send_all(encode_ws_client_frame(0x1u, sub))) {
-                    close_sock();
                     return std::unexpected("WS subscribe send failed");
                 }
                 if (on_connected && !stop.stop_requested()) on_connected();
@@ -144,24 +143,21 @@ namespace desktop {
                 ServerFrame frame{};
                 auto st = decode_ws_server_frame(rx, frame, kMaxWsFrameBytes);
                 if (st == FrameStatus::need_more) break;
+                deadline = Clock::now() + idle;
                 if (st == FrameStatus::too_large) {
                     (void)send_all(encode_ws_client_close(1009u));
-                    close_sock();
                     return std::unexpected("WS frame exceeds 8 MiB cap");
                 }
                 if (st == FrameStatus::protocol_error) {
                     (void)send_all(encode_ws_client_close(1002u));
-                    close_sock();
                     return std::unexpected("WS protocol error");
                 }
                 if (frame.opcode == 0x8u) {
                     (void)send_all(encode_ws_client_close(1000u));
-                    close_sock();
                     return {};
                 }
                 if (frame.opcode == 0x9u) {
                     if (!send_all(encode_ws_client_frame(0xAu, frame.payload))) {
-                        close_sock();
                         return std::unexpected("WS pong send failed");
                     }
                     continue;
@@ -169,9 +165,9 @@ namespace desktop {
                 if (frame.opcode == 0xAu) continue;
                 std::string full_msg;
                 if (frame.opcode == 0x0u) {
-                    if (!frag_active) { (void)send_all(encode_ws_client_close(1002u)); close_sock(); return std::unexpected("WS unexpected continuation"); }
+                    if (!frag_active) { (void)send_all(encode_ws_client_close(1002u)); return std::unexpected("WS unexpected continuation"); }
                     if (frag_buf.size() + frame.payload.size() > kMaxWsFrameBytes) {
-                        (void)send_all(encode_ws_client_close(1009u)); close_sock(); return std::unexpected("WS fragmented message exceeds 8 MiB");
+                        (void)send_all(encode_ws_client_close(1009u)); return std::unexpected("WS fragmented message exceeds 8 MiB");
                     }
                     frag_buf.append(frame.payload);
                     if (!frame.fin) continue;
@@ -179,7 +175,7 @@ namespace desktop {
                     full_msg = std::move(frag_buf);
                     frag_buf.clear();
                 } else if (frame.opcode == 0x1u) {
-                    if (frag_active) { (void)send_all(encode_ws_client_close(1002u)); close_sock(); return std::unexpected("WS interleaved fragment"); }
+                    if (frag_active) { (void)send_all(encode_ws_client_close(1002u)); return std::unexpected("WS interleaved fragment"); }
                     if (!frame.fin) { frag_active = true; frag_buf = std::move(frame.payload); continue; }
                     full_msg = std::move(frame.payload);
                 } else {
@@ -188,14 +184,11 @@ namespace desktop {
                 if (auto ev = parse_ws_envelope_json(full_msg)) {
                     if (on_event && !on_event(std::move(*ev))) {
                         (void)send_all(encode_ws_client_close(1000u));
-                        close_sock();
                         return {};
                     }
                 }
             }
         }
-        if (upgraded && stop.stop_requested()) (void)send_all(encode_ws_client_close(1000u));
-        close_sock();
         return {};
     }
 }

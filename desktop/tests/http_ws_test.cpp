@@ -408,6 +408,19 @@ auto main() -> int {
               messages[3] == messages[1], "WS only subscribes to connection rows on demand and resumes without replaying logs");
     }
 
+    {
+        std::stop_source cancel;
+        LoopbackWsMock mock([&](SockHandle c) {
+            std::string rx;
+            while (!rx.contains("\r\n\r\n")) if (!recv_exact(c, rx, rx.size() + 1)) return;
+            cancel.request_stop();
+            (void)recv_exact(c, rx, rx.size() + 1);
+        });
+        desktop::HttpControlClient cli("127.0.0.1", mock.port);
+        auto res = cli.stream_ws({"logs"}, [](desktop::WsEvent&&) { return true; }, cancel.get_token(),
+                                 0, 1000, std::chrono::seconds(3), std::chrono::seconds(1));
+        check(cancel.stop_requested() && res.has_value(), "WS cancellation wakes a stalled handshake");
+    }
     if (g_failures > 0) {
         std::cerr << g_failures << " WS test failure(s).\n";
         return 1;

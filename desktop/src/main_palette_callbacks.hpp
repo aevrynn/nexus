@@ -88,7 +88,7 @@ namespace desktop_ui_helpers {
             consider_action("theme:amber", "theme", thm_tag, tr(en, "琥珀", "Amber"), "", "", "mid", cur_theme == nexus_ui::ThemePreference::Amber, "theme amber 琥珀", 8);
             consider_action("theme:system", "theme", thm_tag, tr(en, "跟随系统", "System"), "", "", "muted", cur_theme == nexus_ui::ThemePreference::System, "theme system 跟随系统", 7);
 
-            consider_action("tab:0", "nav", nav_tag, tr(en, "概览", "Overview"), "", "Ctrl+1", "muted", ui.get_active_tab() == 0, "overview dashboard 概览 仪表盘", 5);
+            consider_action("tab:0", "nav", nav_tag, tr(en, "首页", "Home"), "", "Ctrl+1", "muted", ui.get_active_tab() == 0, "overview dashboard 概览 仪表盘", 5);
             consider_action("tab:1", "nav", nav_tag, tr(en, "出站", "Outbounds"), "", "Ctrl+2", "muted", ui.get_active_tab() == 1, "outbounds proxies groups endpoints subscriptions 出站 策略组 端点 订阅", 5);
             consider_action("tab:2", "nav", nav_tag, tr(en, "入站", "Inbounds"), "", "Ctrl+3", "muted", ui.get_active_tab() == 2, "inbounds tun mixed http socks 入站", 4);
             consider_action("tab:3", "nav", nav_tag, tr(en, "路由", "Routing"), "", "Ctrl+4", "muted", ui.get_active_tab() == 3, "routing rules schemes 路由 方案 规则", 4);

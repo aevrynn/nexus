@@ -36,6 +36,10 @@ namespace desktop::os {
         return *this;
     }
 
+    auto TcpStream::interrupt() const noexcept -> void {
+        if (valid()) (void)::shutdown(to_fd(handle_), SHUT_RDWR);
+    }
+
     auto TcpStream::close() noexcept -> void {
         int fd = to_fd(handle_);
         if (fd >= 0) {

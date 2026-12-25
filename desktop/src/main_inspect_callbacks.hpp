@@ -30,11 +30,13 @@ namespace desktop_ui_helpers {
         std::shared_ptr<slint::VectorModel<nexus_ui::DnsAnswerRow>> dns_answers_model =
             std::make_shared<slint::VectorModel<nexus_ui::DnsAnswerRow>>();
 
-        std::mutex stream_mu;
+        // The UI owns stream state. One serial worker owns the socket and
+        // finishes a cancelled request before opening its replacement.
         std::stop_source stream_stop, probe_stop;
-        std::thread stream_thread;
-        bool stream_active = false;
-        std::atomic<bool> ws_connected{false};
+        std::unique_ptr<desktop::AsyncWorker> stream_worker;
+        bool stream_active = false, ws_connected = false;
+        std::chrono::steady_clock::time_point retry_at{};
+        std::chrono::seconds backoff{1};
         std::atomic<std::uint64_t> last_endpoint_gen{0};
         std::atomic<std::uint64_t> last_ctrl_gen{0};
         std::atomic<bool> logs_stream_enabled{true};
@@ -101,19 +103,26 @@ namespace desktop_ui_helpers {
             if (!posted) cs.set_probing_member_name({});
         }
 
-        ~LiveInspectController() { stop_log_stream(); }
+        ~LiveInspectController() { shutdown(); }
+
+        auto shutdown() -> void {
+            stop_log_stream();
+            if (stream_worker) stream_worker->stop();
+        }
 
         [[nodiscard]] auto ws_live() const noexcept -> bool {
-            return ws_connected.load(std::memory_order_acquire);
+            return ws_connected;
         }
 
         auto reset_ws_fallback() -> void {
+            stop_log_stream();
             last_ctrl_gen.store(0, std::memory_order_release);
             last_endpoint_gen.store(http_ctrl.endpoint_generation(), std::memory_order_release);
         }
 
-        auto refresh_groups_and_mode_async(bool want_rules = false) -> void {
-            worker.post([this, want_rules] {
+        auto refresh_groups_and_mode_async(bool want_rules, std::stop_token stop) -> void {
+            worker.post([this, want_rules, stop] {
+                if (stop.stop_requested()) return;
                 auto gr = http_ctrl.groups();
                 auto groups = gr.ok ? desktop::parse_outbounds_json(gr.body) : std::vector<desktop::OutboundGroupSnapshot>{};
                 std::optional<desktop::ModeSnapshot> mode_snap;
@@ -122,8 +131,9 @@ namespace desktop_ui_helpers {
                 if (want_rules) {
                     if (auto rr = http_ctrl.rules(); rr.ok) rules = desktop::parse_rules_json(rr.body);
                 }
-                on_ui_thread(weak_ui, [this, gr_ok = gr.ok, groups = std::move(groups),
+                on_ui_thread(weak_ui, [this, stop, gr_ok = gr.ok, groups = std::move(groups),
                                        mode_snap = std::move(mode_snap), rules = std::move(rules)](auto& s2) mutable {
+                    if (stop.stop_requested()) return;
                     if (mode_snap && !mode_snap->mode.empty()) {
                         s2->set_outbound_mode(slint::SharedString(mode_snap->mode));
                     }
@@ -144,28 +154,23 @@ namespace desktop_ui_helpers {
             });
         }
 
-        auto ingest_live_log(desktop::LogEntrySnapshot entry) -> void {
-            if (entry.seq > 0) {
-                auto prev = last_log_seq.load(std::memory_order_acquire);
-                while (entry.seq > prev && !last_log_seq.compare_exchange_weak(prev, entry.seq, std::memory_order_acq_rel)) {}
-            }
-            bool inserted = false;
+        auto ingest_live_log(desktop::LogEntrySnapshot entry, std::stop_token stop) -> void {
             {
-                std::lock_guard lk_logs(logs_mu);
-                bool const dup = entry.seq > 0 && std::ranges::any_of(cached_logs, [&](auto const& existing) {
-                    return existing.seq == entry.seq;
-                });
-                if (!dup) {
-                    cached_logs.push_back(entry);
-                    if (cached_logs.size() > LogsModelPipeline::kMaxLogs) cached_logs.pop_front();
-                    inserted = true;
+                std::lock_guard lock(logs_mu);
+                if (stop.stop_requested()) return;
+                if (entry.seq > 0) {
+                    auto prev = last_log_seq.load(std::memory_order_acquire);
+                    if (entry.seq <= prev && std::ranges::any_of(cached_logs, [&](auto const& row) {
+                        return row.seq == entry.seq;
+                    })) return;
+                    while (entry.seq > prev && !last_log_seq.compare_exchange_weak(prev, entry.seq, std::memory_order_acq_rel)) {}
                 }
+                cached_logs.push_back(entry);
+                if (cached_logs.size() > LogsModelPipeline::kMaxLogs) cached_logs.pop_front();
             }
-            if (inserted) {
-                on_ui_thread(weak_ui, [this, entry = std::move(entry)](auto&) mutable {
-                    log_models.append_live(std::move(entry));
-                });
-            }
+            on_ui_thread(weak_ui, [this, stop, entry = std::move(entry)](auto&) mutable {
+                if (!stop.stop_requested()) log_models.append_live(std::move(entry));
+            });
         }
 
         auto apply_rules_filter(std::string_view query) -> void {
@@ -196,19 +201,20 @@ namespace desktop_ui_helpers {
         }
 
         auto stop_log_stream() -> void {
-            std::thread to_join;
-            {
-                std::lock_guard lk(stream_mu);
-                if (!stream_active && !stream_thread.joinable()) return;
-                stream_active = false;
-                stream_stop.request_stop();
-                to_join = std::move(stream_thread);
-            }
-            if (to_join.joinable()) to_join.join();
-            ws_connected.store(false, std::memory_order_release);
-            on_ui_thread(weak_ui, [](auto& s) {
-                s->template global<nexus_ui::ControlInspectState>().set_logs_stream_connected(false);
-            });
+            retry_at = {};
+            backoff = std::chrono::seconds(1);
+            stream_stop.request_stop();
+            if (!stream_active) return;
+            stream_active = false;
+            ws_connected = false;
+            ui.global<nexus_ui::ControlInspectState>().set_logs_stream_connected(false);
+        }
+
+        auto cancel_probes() -> void {
+            probe_stop.request_stop();
+            ui.set_groups_probing(false);
+            ui.global<nexus_ui::ControlInspectState>().set_probing_member_name({});
+            ui.global<nexus_ui::ControlInspectState>().set_probe_progress({});
         }
 
         auto sync_log_stream(bool core_up) -> void {
@@ -216,83 +222,73 @@ namespace desktop_ui_helpers {
             auto const prev_gen = last_endpoint_gen.exchange(cur_gen, std::memory_order_acq_rel);
             bool const endpoint_changed = (cur_gen != prev_gen);
             if (!core_up || endpoint_changed) {
-                probe_stop.request_stop();
-                ui.set_groups_probing(false);
-                ui.global<nexus_ui::ControlInspectState>().set_probing_member_name({});
-                ui.global<nexus_ui::ControlInspectState>().set_probe_progress({});
-            }
-            if (!core_up) {
-                stop_log_stream();
-                return;
-            }
-            if (endpoint_changed) {
+                cancel_probes();
                 stop_log_stream();
             }
-            std::lock_guard lk(stream_mu);
-            if (stream_active) return;
-            if (stream_thread.joinable()) stream_thread.join();
+            // The existing UI refresh tick drives reconnects. No waiting on a
+            // worker thread or joining a previous stream while hiding the UI.
+            if (!core_up || stream_active || std::chrono::steady_clock::now() < retry_at) return;
+            if (!stream_worker) stream_worker = std::make_unique<desktop::AsyncWorker>();
+            stream_stop.request_stop();
             stream_stop = std::stop_source{};
-            auto stoken = stream_stop.get_token();
-            stream_active = true;
-            stream_thread = std::thread([this, stoken] {
-                std::condition_variable_any retry;
-                std::mutex retry_mu;
-                int backoff_ms = 1000;
-                while (!stoken.stop_requested()) {
-                    auto since = last_log_seq.load(std::memory_order_acquire);
-                    auto on_ws_up = [&] {
-                        backoff_ms = 1000;
-                        ws_connected.store(true, std::memory_order_release);
-                        on_ui_thread(weak_ui, [this](auto& s) {
-                            s->template global<nexus_ui::ControlInspectState>().set_logs_stream_connected(true);
-                            refresh_groups_and_mode_async(!cached_rules.empty() || s->get_rule_modal_open());
-                        });
-                    };
-                    (void)http_ctrl.stream_ws({"logs", "metrics"}, [&](desktop::WsEvent&& ev) -> bool {
-                            if (stoken.stop_requested()) return false;
-                            if (auto* entry = std::get_if<desktop::LogEntrySnapshot>(&ev.data)) {
-                                if (logs_stream_enabled.load(std::memory_order_acquire)) ingest_live_log(std::move(*entry));
-                            } else if (auto* rows = std::get_if<std::vector<desktop::ActiveConnectionSnapshot>>(&ev.data)) {
-                                if (!connections_live.load(std::memory_order_relaxed)) return true;
-                                on_ui_thread(weak_ui, [this, stoken, parsed = std::move(*rows)](auto& s) mutable {
-                                    if (!stoken.stop_requested() && s->get_connections_live()) {
-                                        conn_models.replace(std::move(parsed));
-                                        conn_models.sync_selected_to_ui(*s);
-                                    }
-                                });
-                            } else if (auto* m = std::get_if<desktop::MetricsSnapshot>(&ev.data)) {
-                                // Mirror Core selector-changed / mode-changed / reload-succeeded via control_generation!
-                                if (m->control_generation > 0) {
-                                    auto prev_cg = last_ctrl_gen.exchange(m->control_generation, std::memory_order_acq_rel);
-                                    if (prev_cg != 0 && prev_cg != m->control_generation) {
-                                        refresh_groups_and_mode_async(false);
-                                    }
-                                }
-                                on_ui_thread(weak_ui, [this, m = std::move(*m)](auto& s) {
-                                    auto const& cs = s->template global<nexus_ui::ControlInspectState>();
-                                    bool prev_deg = cs.get_runtime_health_available() &&
-                                        (!cs.get_listeners_healthy() || !cs.get_dns_healthy() || !cs.get_tun_healthy() || !cs.get_endpoints_healthy());
-                                    apply_metrics_to_ui(*s, m, rate_tracker);
-                                    bool next_deg = cs.get_runtime_health_available() &&
-                                        (!cs.get_listeners_healthy() || !cs.get_dns_healthy() || !cs.get_tun_healthy() || !cs.get_endpoints_healthy());
-                                    if (on_traffic_totals) on_traffic_totals(m.upload_bytes, m.download_bytes);
-                                    if (sync_tray && (prev_deg != next_deg || s->get_tray_show_speed())) sync_tray();
-                                });
-                            }
-                            return !stoken.stop_requested();
-                        }, stoken, since, 1000, std::chrono::milliseconds{3000}, std::chrono::milliseconds{100}, on_ws_up,
-                        [this] { return connections_live.load(std::memory_order_relaxed); });
-                    ws_connected.store(false, std::memory_order_release);
-                    on_ui_thread(weak_ui, [](auto& s) {
-                        s->template global<nexus_ui::ControlInspectState>().set_logs_stream_connected(false);
+            stream_active = stream_worker->post([this, stoken = stream_stop.get_token()] {
+                if (stoken.stop_requested()) return;
+                auto since = last_log_seq.load(std::memory_order_acquire);
+                auto on_ws_up = [&] {
+                    on_ui_thread(weak_ui, [this, stoken](auto& s) {
+                        if (stoken.stop_requested()) return;
+                        ws_connected = true;
+                        s->template global<nexus_ui::ControlInspectState>().set_logs_stream_connected(true);
+                        refresh_groups_and_mode_async(!cached_rules.empty() || s->get_rule_modal_open(), stoken);
                     });
-                    if (stoken.stop_requested()) break;
-                    std::unique_lock lock(retry_mu);
-                    retry.wait_for(lock, stoken, std::chrono::milliseconds(backoff_ms), [] { return false; });
-                    backoff_ms = std::min(8000, backoff_ms * 2);
+                };
+                try {
+                    (void)http_ctrl.stream_ws({"logs", "metrics"}, [&](desktop::WsEvent&& ev) -> bool {
+                        if (stoken.stop_requested()) return false;
+                        if (auto* entry = std::get_if<desktop::LogEntrySnapshot>(&ev.data)) {
+                            if (logs_stream_enabled.load(std::memory_order_acquire)) ingest_live_log(std::move(*entry), stoken);
+                        } else if (auto* rows = std::get_if<std::vector<desktop::ActiveConnectionSnapshot>>(&ev.data)) {
+                            if (!connections_live.load(std::memory_order_relaxed)) return true;
+                            on_ui_thread(weak_ui, [this, stoken, parsed = std::move(*rows)](auto& s) mutable {
+                                if (!stoken.stop_requested() && s->get_connections_live()) {
+                                    conn_models.replace(std::move(parsed));
+                                    conn_models.sync_selected_to_ui(*s);
+                                }
+                            });
+                        } else if (auto* m = std::get_if<desktop::MetricsSnapshot>(&ev.data)) {
+                            // Mirror Core selector-changed / mode-changed / reload-succeeded via control_generation!
+                            if (m->control_generation > 0) {
+                                auto prev_cg = last_ctrl_gen.exchange(m->control_generation, std::memory_order_acq_rel);
+                                if (prev_cg != 0 && prev_cg != m->control_generation) {
+                                    refresh_groups_and_mode_async(false, stoken);
+                                }
+                            }
+                            on_ui_thread(weak_ui, [this, stoken, m = std::move(*m)](auto& s) {
+                                if (stoken.stop_requested()) return;
+                                auto const& cs = s->template global<nexus_ui::ControlInspectState>();
+                                bool prev_deg = cs.get_runtime_health_available() &&
+                                    (!cs.get_listeners_healthy() || !cs.get_dns_healthy() || !cs.get_tun_healthy() || !cs.get_endpoints_healthy());
+                                backoff = std::chrono::seconds(1);
+                                apply_metrics_to_ui(*s, m, rate_tracker);
+                                bool next_deg = cs.get_runtime_health_available() &&
+                                    (!cs.get_listeners_healthy() || !cs.get_dns_healthy() || !cs.get_tun_healthy() || !cs.get_endpoints_healthy());
+                                if (on_traffic_totals) on_traffic_totals(m.upload_bytes, m.download_bytes);
+                                if (sync_tray && (prev_deg != next_deg || s->get_tray_show_speed())) sync_tray();
+                            });
+                        }
+                        return !stoken.stop_requested();
+                    }, stoken, since, 1000, std::chrono::milliseconds{3000}, std::chrono::milliseconds{500}, on_ws_up,
+                    [this] { return connections_live.load(std::memory_order_relaxed); });
+                } catch (std::exception const&) {
+                    // Follow the same fallback as an interrupted stream.
                 }
-                std::lock_guard lk(stream_mu);
-                if (stream_stop.get_token() == stoken) stream_active = false;
+                on_ui_thread(weak_ui, [this, stoken](auto& s) {
+                    if (stoken.stop_requested()) return;
+                    stream_active = ws_connected = false;
+                    s->template global<nexus_ui::ControlInspectState>().set_logs_stream_connected(false);
+                    retry_at = std::chrono::steady_clock::now() + backoff;
+                    backoff = std::min(std::chrono::seconds(8), backoff * 2);
+                });
             });
         }
 

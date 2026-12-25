@@ -34,18 +34,18 @@ namespace desktop_ui_helpers {
         return {
             .on_show = [weak_ui, &window_visible, &sync_tray, &on_window_shown] {
                 on_ui_thread(weak_ui, [&window_visible, &sync_tray, &on_window_shown](auto& s) {
-                    s->window().show(); window_visible = true;
+                    show_main_window(*s); window_visible = true;
                     if (on_window_shown) on_window_shown();
                     if (sync_tray) sync_tray();
                 });
             },
             .on_toggle_window = [weak_ui, &window_visible, &sync_tray, &on_window_shown, &on_window_hidden] {
                 on_ui_thread(weak_ui, [&window_visible, &sync_tray, &on_window_shown, &on_window_hidden](auto& s) {
-                    if (window_visible && s->window().is_visible()) {
+                    if (window_visible && s->window().is_visible() && !s->window().is_minimized()) {
                         s->window().hide(); window_visible = false;
                         if (on_window_hidden) on_window_hidden();
                     } else {
-                        s->window().show(); window_visible = true;
+                        show_main_window(*s); window_visible = true;
                         if (on_window_shown) on_window_shown();
                     }
                     if (sync_tray) sync_tray();

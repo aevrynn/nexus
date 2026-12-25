@@ -5,6 +5,7 @@ module;
 #include <mach-o/dyld.h>
 #include <malloc/malloc.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 module desktop.os;
@@ -12,6 +13,14 @@ module desktop.os;
 import std;
 
 namespace desktop::os {
+    auto suspended_time() noexcept -> std::optional<std::chrono::milliseconds> {
+        timespec continuous{}, awake{};
+        if (::clock_gettime(CLOCK_MONOTONIC_RAW, &continuous) || ::clock_gettime(CLOCK_UPTIME_RAW, &awake))
+            return std::nullopt;
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::seconds(continuous.tv_sec - awake.tv_sec) +
+            std::chrono::nanoseconds(continuous.tv_nsec - awake.tv_nsec));
+    }
     auto current_host_os() noexcept -> HostOs { return HostOs::macos; }
     auto current_platform_name() noexcept -> std::string_view { return "desktop-macos"; }
 

@@ -13,6 +13,32 @@ module desktop.window_blur;
 import std;
 
 namespace desktop {
+    // A restored window can still point at a removed display. Leave intentional
+    // placements across multiple monitors alone while the title bar is reachable.
+    auto recover_window_position(void* native) noexcept -> void {
+        auto hwnd = static_cast<HWND>(native);
+        RECT bounds{};
+        if (!hwnd || ::IsIconic(hwnd) || ::IsZoomed(hwnd) || !::GetWindowRect(hwnd, &bounds)) return;
+        RECT title = bounds;
+        auto height = bounds.bottom - bounds.top;
+        auto width = bounds.right - bounds.left;
+        if (width <= 0 || height <= 0) return;
+        title.bottom = title.top + std::min(32L, height);
+        auto inset = std::min(64L, (width - 1) / 2);
+        title.left += inset;
+        title.right -= inset;
+        if (::MonitorFromRect(&title, MONITOR_DEFAULTTONULL)) return;
+        MONITORINFO info{};
+        info.cbSize = sizeof(info);
+        if (!::GetMonitorInfoW(::MonitorFromRect(&bounds, MONITOR_DEFAULTTONEAREST), &info)) return;
+        auto const& area = info.rcWork;
+        width = std::min(width, area.right - area.left);
+        height = std::min(height, area.bottom - area.top);
+        ::SetWindowPos(hwnd, nullptr, std::clamp(bounds.left, area.left, area.right - width),
+                       std::clamp(bounds.top, area.top, area.bottom - height), width, height,
+                       SWP_NOACTIVATE | SWP_NOZORDER);
+    }
+
     namespace win_abi {
         struct Margins { int left, right, top, bottom; };
         using FnSetAttr = HRESULT (WINAPI*)(HWND, DWORD, void const*, DWORD);
