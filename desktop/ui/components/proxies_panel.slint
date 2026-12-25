@@ -1,10 +1,10 @@
 import { TelemetryWaveState } from "../command_palette_state.slint";
-import { ListView, ScrollView } from "std-widgets.slint";
+import { ListView } from "std-widgets.slint";
 import { ControlInspectState } from "../control_inspect_state.slint";
 import { I18n } from "../i18n.slint";
 import { Theme } from "../theme.slint";
 import { OutboundMemberItem } from "../types.slint";
-import { WorkspaceState } from "../workspace_state.slint";
+import { WorkspaceProfileRow, WorkspaceState } from "../workspace_state.slint";
 import { IconActionButton } from "icon_button.slint";
 import { NexusButton } from "nexus_buttons.slint";
 import { NexusInput, NexusVScrollBar } from "nexus_primitives.slint";
@@ -59,6 +59,8 @@ export component ProxiesPanel inherits HorizontalLayout {
         : root.selected-group-mode;
     property <bool> filtered: root.is-group-view ? (root.member-filter != "" || root.hide-timeout || root.pinned-only)
         : WorkspaceState.outbound-search != "";
+    property <int> card-count: root.is-group-view ? root.members.length : WorkspaceState.filtered-outbounds.length;
+    property <bool> show-spectrum: root.is-group-view && !root.filtered && TelemetryWaveState.spectrum.has-data;
     property <length> grid-w: max(220px, right-pane.width - 32px);
     property <int> card-cols: root.grid-w >= 760px ? 3 : root.grid-w >= 460px ? 2 : 1;
     property <length> card-w: 1px * Math.floor(((root.grid-w - (root.card-cols - 1) * 12px) / root.card-cols) / 1px);
@@ -142,7 +144,7 @@ export component ProxiesPanel inherits HorizontalLayout {
 
             BentoRailItem {
                 label: I18n.t("全部", "All");
-                badge: "\{WorkspaceState.outbounds.length}";
+                badge: "\{WorkspaceState.outbound-count}";
                 active: !root.is-group-view && !root.is-sub-view && WorkspaceState.proxy-rail-id == "all";
                 clicked => { WorkspaceState.select-proxy-rail("scope", "all"); }
             }
@@ -359,7 +361,7 @@ export component ProxiesPanel inherits HorizontalLayout {
             background: Theme.card-surface;
             clip: true;
 
-            if (root.is-group-view ? root.members.length : WorkspaceState.filtered-outbounds.length) == 0 : VerticalLayout {
+            if root.card-count == 0 : VerticalLayout {
                 alignment: center; spacing: 12px;
                 Text {
                     text: root.filtered ? I18n.t("没有匹配的出站", "No matching outbounds") : I18n.t("暂无出站", "No outbounds");
@@ -382,31 +384,38 @@ export component ProxiesPanel inherits HorizontalLayout {
                 }
             }
 
-            if (root.is-group-view && root.members.length > 0) || (!root.is-group-view && WorkspaceState.filtered-outbounds.length > 0) : Rectangle {
-                sv := ScrollView {
+            if root.card-count > 0 : Rectangle {
+                if root.show-spectrum : GroupSpectrumHeader {
+                    x: 16px; y: 16px;
+                    width: root.grid-w;
+                    healthy-count: root.active-group-healthy;
+                    total-count: root.active-group-total;
+                }
+
+                // ListView recycles rows. Each row binds only the cards it actually contains.
+                sv := ListView {
+                    private property <string> rail: WorkspaceState.proxy-rail-id;
+                    private property <string> query: root.is-group-view ? root.member-filter : WorkspaceState.outbound-search;
+                    changed rail => { self.content-y = 0px; }
+                    changed query => { self.content-y = 0px; }
+                    y: root.show-spectrum ? 64px : 16px;
                     width: 100%;
-                    height: 100%;
+                    height: max(0px, parent.height - self.y - 4px);
                     vertical-scrollbar-policy: ScrollBarPolicy.always-off;
                     horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-                    content-width: self.visible-width;
-                    content-height: max(self.visible-height, grid-col.preferred-height + 32px);
+                    for row[ri] in Math.ceil(root.card-count / root.card-cols) : Rectangle {
+                        width: sv.visible-width;
+                        height: root.is-group-view ? 92px : 104px;
+                        for column[ci] in min(root.card-cols, root.card-count - ri * root.card-cols) : cell := Rectangle {
+                            private property <int> item-index: ri * root.card-cols + ci;
+                            x: 16px + ci * (root.card-w + 12px);
+                            width: root.card-w;
+                            y: 0px;
+                            height: parent.height - 12px;
 
-                    grid-col := VerticalLayout {
-                        x: 16px;
-                        y: 16px;
-                        width: max(220px, sv.visible-width - 32px);
-                        alignment: start;
-                        spacing: 12px;
-
-                        if root.is-group-view && !root.filtered && TelemetryWaveState.spectrum.has-data : GroupSpectrumHeader {
-                            healthy-count: root.active-group-healthy;
-                            total-count: root.active-group-total;
-                        }
-
-                        if root.is-group-view : FlexboxLayout {
-                            spacing: 12px;
-                            for m in root.members : ProxyGridCard {
-                                width: root.card-w;
+                            if root.is-group-view : ProxyGridCard {
+                                private property <OutboundMemberItem> m: root.members[cell.item-index];
+                                width: parent.width;
                                 name: m.display-name != "" ? m.display-name : m.name;
                                 proto-badge: m.proto-badge;
                                 subtitle: m.overridden ? I18n.t("手动指定", "Manual") : "";
@@ -421,12 +430,10 @@ export component ProxiesPanel inherits HorizontalLayout {
                                 pin-clicked => { root.toggle-pin-member(root.selected-group, m.name); }
                                 probe-clicked => { ControlInspectState.probe-member(root.selected-group, m.name); }
                             }
-                        }
 
-                        if !root.is-group-view : FlexboxLayout {
-                            spacing: 12px;
-                            for ob in WorkspaceState.filtered-outbounds : OutboundGridCard {
-                                width: root.card-w;
+                            if !root.is-group-view : OutboundGridCard {
+                                private property <WorkspaceProfileRow> ob: WorkspaceState.filtered-outbounds[cell.item-index];
+                                width: parent.width;
                                 name: ob.name;
                                 proto-badge: ob.proto-badge;
                                 endpoint: ob.endpoint;

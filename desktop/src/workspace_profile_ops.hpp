@@ -64,7 +64,7 @@ namespace desktop_ui_helpers {
         std::string tr_type = n.transport.type.empty() ? "tcp" : n.transport.type;
         std::string tr_path = tr_type == "grpc" ? n.transport.service_name : n.transport.path;
         std::string tr_host = tr_type == "grpc" ? n.transport.authority : n.transport.host;
-        std::string det_name = found->detour_target.empty() ? std::string{} : desktop::resolve_display_name(ctx.doc, found->detour_target, en);
+        std::string det_name = found->detour_target.empty() ? std::string{} : ctx.display_name(found->detour_target, en);
         std::string const eff_server = !n.server.empty()
             ? n.server : (!n.extra.wg_peers.empty() ? n.extra.wg_peers.front().server : std::string{});
         std::int64_t const eff_port = n.port > 0
@@ -174,7 +174,7 @@ namespace desktop_ui_helpers {
         ws.set_editor_kind(slint::SharedString("group"));
         std::vector<std::string> names;
         for (std::size_t i = 0; i < std::min<std::size_t>(g->static_members.size(), 3); ++i) {
-            names.push_back(desktop::resolve_display_name(ctx.doc, g->static_members[i], en));
+            names.push_back(ctx.display_name(g->static_members[i], en));
         }
         std::string sum = names.empty() ? std::string{} : join_csv(names);
         if (g->static_members.size() > 3) sum += std::format(" +{}", g->static_members.size() - 3);

@@ -3,12 +3,10 @@ import desktop.core_supervisor;
 import desktop.http_control;
 import desktop.system_proxy;
 import desktop.ui_actions;
+import desktop.ui_presentation;
 import desktop.ui_prefs;
 import desktop.window_blur;
 import desktop.os;
-
-#include "../src/speed_wave.hpp"
-#include "../src/flagship_helpers.hpp"
 
 namespace {
     auto expect(bool cond, std::string_view msg) -> void {

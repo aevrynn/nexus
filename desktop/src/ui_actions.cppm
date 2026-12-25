@@ -2,6 +2,7 @@ export module desktop.ui_actions;
 
 import std;
 import desktop.http_control;
+import desktop.workspace_models;
 
 export namespace desktop {
     struct InboundEndpointSpec {
@@ -53,7 +54,11 @@ export namespace desktop {
         std::uint16_t socks_port,
         std::string_view socks_host = {}) -> std::string;
 
-    // Classifies L3 endpoint protocols ("wireguard", "tailscale", "openvpn-client", "openconnect", "masque-client").
+    [[nodiscard]] auto outbound_protocol_badge(OutboundItem const& ob) -> std::string;
+    [[nodiscard]] auto outbound_endpoint(OutboundItem const& ob) -> std::string;
+    [[nodiscard]] auto outbound_scope(WorkspaceDocument const& doc, std::string_view scope) -> std::vector<std::size_t>;
+    [[nodiscard]] auto matches_outbound(std::string_view lower_query, std::string_view name,
+        std::string_view badge, std::string_view endpoint, std::string_view detour) -> bool;
     [[nodiscard]] auto is_l3_endpoint_protocol(std::string_view protocol) noexcept -> bool;
 
     // Heuristically detects raw OpenVPN (.ovpn) configuration text for clipboard/file import routing.

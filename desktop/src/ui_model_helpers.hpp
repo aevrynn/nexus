@@ -34,6 +34,7 @@ namespace desktop_ui_helpers {
 
     // Slint 1.19 live FilterModel + SortModel pipeline for proxy group members
     struct MemberModelPipeline {
+        desktop::OutboundLabels labels;
         std::shared_ptr<slint::VectorModel<nexus_ui::OutboundMemberItem>> raw =
             std::make_shared<slint::VectorModel<nexus_ui::OutboundMemberItem>>();
         std::shared_ptr<std::string> filter_lc = std::make_shared<std::string>();
@@ -319,6 +320,7 @@ namespace desktop_ui_helpers {
         std::vector<desktop::OutboundGroupSnapshot> const& cached_groups,
         std::unordered_set<std::string> const& pinned_members,
         desktop::WorkspaceDocument const& workspace_doc,
+        desktop::OutboundLabels const& labels,
         std::string_view active_outbound_id,
         desktop::CoexistingInbounds const& inbounds,
         bool window_visible,
@@ -367,7 +369,7 @@ namespace desktop_ui_helpers {
                     std::string lat_lbl = m.latency_ms > 0 ? std::format("{}ms", m.latency_ms)
                         : (m.state == "down" || m.state == "timeout" || m.state == "unreachable" || m.state == "error" || m.state == "failed")
                             ? (is_en ? "timeout" : "超时") : "--";
-                    snap.quick_nodes.push_back({g.tag, m.name, std::move(lat_lbl), m.selected, m.display_name});
+                    snap.quick_nodes.push_back({g.tag, m.name, std::move(lat_lbl), m.selected, std::string(labels.label(m.name, m.display_name))});
                 }
                 break;
             }
@@ -375,7 +377,7 @@ namespace desktop_ui_helpers {
 
         snap.profiles.reserve(workspace_doc.outbounds.size());
         for (auto const& ob : workspace_doc.outbounds) {
-            snap.profiles.push_back({ob.id, ob.name.empty() ? ob.id : ob.name, ob.id == active_outbound_id});
+            snap.profiles.push_back({ob.id, std::string(labels.label(ob)), ob.id == active_outbound_id});
         }
         return snap;
     }

@@ -2,15 +2,11 @@ import { EndpointDraft, OutboundNodeDraft, PickerChoiceItem, PolicyGroupDraft } 
 
 export struct WorkspaceProfileRow {
     id: string,
-    tag: string,
     name: string,
     proto-badge: string,
     endpoint: string,
-    detour-id: string,
     detour-name: string,
     detour-broken: bool,
-    sub-id: string,
-    sub-name: string,
     delay-ms: int,
     pinned: bool,
     active: bool,
@@ -155,7 +151,7 @@ export global WorkspaceState {
     in property <[PickerChoiceItem]> picker-items: [];
 
     // Workspace v2 Collections
-    in property <[WorkspaceProfileRow]> outbounds: [];
+    in property <int> outbound-count: 0;
     in property <[WorkspaceProfileRow]> filtered-outbounds: [];
     in property <[WorkspaceGroupRow]> ws-groups: [];
     in property <[WorkspaceSubRow]> subscriptions: [];

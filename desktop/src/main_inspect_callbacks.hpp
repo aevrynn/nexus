@@ -84,7 +84,7 @@ namespace desktop_ui_helpers {
                         auto it = results.find(member.name);
                         if (it == results.end()) continue;
                         auto const& res = it->second;
-                        if (total == 1) label = std::string(member.label());
+                        if (total == 1) label = member_models.labels.label(member.name, member.label());
                         member.latency_ms = res.ok ? std::max<std::int64_t>(1, res.latency_ms) : 0;
                         member.state = res.ok ? "healthy" : (res.state.empty() ? "timeout" : res.state);
                         member.last_status = res.status_code;

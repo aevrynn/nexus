@@ -58,95 +58,56 @@ namespace desktop_ui_helpers {
                format_bytes_human(static_cast<std::uint64_t>(total));
     }
 
-    inline auto upper_proto_badge(desktop::OutboundItem const& ob) -> std::string {
-        auto pr = ob.node.protocol;
-        if (ob.kind == "custom_kdl" && pr.empty()) return "OUT";
-        if (pr == "hysteria2") return "HY2";
-        if (pr == "shadowsocks") return "SS";
-        if (pr == "shadowtls") return "STLS";
-        if (pr == "wireguard") return "WG";
-        if (pr == "tailscale") return "TS";
-        if (pr == "openvpn-client" || pr == "openvpn") return "OVPN";
-        if (pr == "openconnect") return "OC";
-        if (pr == "masque-client") return "MASQUE";
-        if (pr == "snell" && ob.node.extra.snell_version == 6) return "SNELL6";
-        if (pr == "snell" && ob.node.extra.snell_version == 4) return "SNELL4";
-        for (char& c : pr) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-        return pr.empty() ? "NODE" : pr;
-    }
-
-    inline auto resolve_group_members_offline(
-        desktop::WorkspaceDocument const& doc,
-        desktop::GroupItem const& g) -> std::vector<std::string> {
-        std::vector<std::string> ids;
-        std::unordered_set<std::string> seen;
-        auto add_id = [&](std::string const& id) {
-            if (id.empty() || id == g.id || !seen.insert(id).second) return;
-            ids.push_back(id);
-        };
-        for (auto const& m : g.static_members) add_id(m);
-        for (auto const& f : g.filters) {
-            desktop::FilterMatcher inc_re(f.include_regex);
-            desktop::FilterMatcher exc_re(f.exclude_regex);
-            for (auto const& ob : doc.outbounds) {
-                bool const is_manual = ob.subscription_id.empty() || ob.subscription_id == "manual";
-                if (!f.subscription_id.empty() && f.subscription_id != "*") {
-                    if (f.subscription_id == "manual") { if (!is_manual) continue; }
-                    else if (ob.subscription_id != f.subscription_id) continue;
-                }
-                if (inc_re.valid() && !inc_re.matches(ob.name)) continue;
-                if (exc_re.valid() && exc_re.matches(ob.name)) continue;
-                add_id(ob.id);
-            }
-        }
-        return ids;
-    }
-
-    inline auto sync_offline_group_members_to_ui(WorkspaceUiContext& ctx, std::string_view rail_group_id) -> void {
-        if (ctx.supervisor.running() || !ctx.member_models) return;
-        desktop::GroupItem const* grp = desktop::find_group(ctx.doc, rail_group_id);
-        if (!grp) grp = desktop::canonical_proxy_group(ctx.doc);
-        if (!grp) return;
+    inline auto sync_offline_group_members_to_ui(
+        WorkspaceUiContext& ctx, desktop::GroupItem const& group, desktop::WorkspaceTargetIndex const& targets,
+        std::span<std::string_view const> ids, desktop::TelemetryStoreData::DelayIndex const& delays) -> void {
+        if (ctx.supervisor.running()) return;
         bool const en = is_en_ui(ctx.ui);
-        std::unordered_map<std::string, int> delays;
-        for (auto const& e : ctx.telemetry.entries) delays[e.profile_id] = static_cast<int>(e.delay_ms);
-        auto ids = resolve_group_members_offline(ctx.doc, *grp);
-        auto pins = extract_group_pins(grp->tag, ctx.pinned_members);
+        auto pins = extract_group_pins(group.tag, ctx.pinned_members);
         std::vector<nexus_ui::OutboundMemberItem> rows;
         std::vector<LatencySample> samples;
         rows.reserve(ids.size());
         samples.reserve(ids.size());
         int healthy_cnt = 0;
         for (auto const& mid : ids) {
-            std::string tag = desktop::resolve_target_tag(ctx.doc, mid);
-            if (tag.empty()) tag = mid;
-            std::string disp = desktop::resolve_display_name(ctx.doc, mid, en);
+            auto target = targets.resolve(mid);
+            auto tag = target.tag();
             std::string badge;
-            if (auto const* ob = desktop::find_outbound(ctx.doc, mid)) {
-                badge = !ob->node.tls.reality_public_key.empty() ? "REALITY" : upper_proto_badge(*ob);
+            if (auto const* ob = target.outbound) {
+                badge = !ob->node.tls.reality_public_key.empty() ? "REALITY" : desktop::outbound_protocol_badge(*ob);
             }
-            int lat = delays.contains(mid) ? delays[mid] : -1;
+            auto delay = delays.find(mid);
+            int lat = delay == delays.end() ? -1 : delay->second;
             if (lat > 0) ++healthy_cnt;
             samples.push_back({lat, lat == 0});
-            bool const sel = (grp->selected_target == mid || grp->selected_target == tag);
+            bool const sel = (group.selected_target == mid || group.selected_target == tag);
             rows.push_back({
-                slint::SharedString(tag), slint::SharedString(disp), slint::SharedString(badge),
+                slint::SharedString(tag), slint::SharedString(target.label(en, ctx.member_models.labels)), slint::SharedString(badge),
                 slint::SharedString(lat > 0 ? "healthy" : (lat == 0 ? "timeout" : "unknown")),
                 lat, -1, false, sel, false, pins.contains(tag),
             });
         }
         auto spec = compute_latency_spectrum(samples);
-        ctx.ui.set_selected_group(slint::SharedString(grp->tag));
-        ctx.ui.set_selected_group_name(slint::SharedString(grp->name.empty() ? grp->tag : grp->name));
-        ctx.ui.set_selected_group_mode(slint::SharedString(grp->mode.empty() ? "selector" : grp->mode));
-        ctx.ui.set_selected_group_canonical(grp->id == "grp_proxy" || grp->tag == "proxy");
+        ctx.ui.set_selected_group(slint::SharedString(group.tag));
+        ctx.ui.set_selected_group_name(slint::SharedString(group.name.empty() ? group.tag : group.name));
+        ctx.ui.set_selected_group_mode(slint::SharedString(group.mode.empty() ? "selector" : group.mode));
+        ctx.ui.set_selected_group_canonical(group.id == "grp_proxy" || group.tag == "proxy");
         ctx.ui.set_active_group_healthy(healthy_cnt);
         ctx.ui.set_active_group_total(static_cast<int>(ids.size()));
-        ctx.member_models->replace(rows, std::string_view(ctx.ui.get_member_filter()), std::string_view(ctx.ui.get_member_sort()));
+        ctx.member_models.replace(rows, std::string_view(ctx.ui.get_member_filter()), std::string_view(ctx.ui.get_member_sort()));
         ctx.ui.global<nexus_ui::TelemetryWaveState>().set_spectrum({
             spec.fast_ratio, spec.good_ratio, spec.mid_ratio, spec.slow_ratio, spec.timeout_ratio,
             spec.p50_ms, spec.max_ms, spec.has_data,
         });
+    }
+
+    inline auto sync_offline_group_members_to_ui(WorkspaceUiContext& ctx, std::string_view rail_group_id) -> void {
+        if (ctx.supervisor.running()) return;
+        auto const* group = desktop::find_group(ctx.doc, rail_group_id);
+        if (!group) group = desktop::canonical_proxy_group(ctx.doc);
+        if (!group) return;
+        sync_offline_group_members_to_ui(ctx, *group, desktop::WorkspaceTargetIndex(ctx.doc),
+            desktop::resolve_group_members_offline(ctx.doc, *group), ctx.telemetry.delay_index());
     }
 
     inline auto mirror_live_groups_to_db(
@@ -191,94 +152,105 @@ namespace desktop_ui_helpers {
         ws.set_override_log_dir(slint::SharedString(ctx.paths.overrides.log_dir));
     }
 
+    inline auto sync_outbound_library(
+        WorkspaceUiContext& ctx, desktop::WorkspaceTargetIndex const& targets,
+        desktop::TelemetryStoreData::DelayIndex const& delays, std::string_view selected, std::string_view scope) -> void {
+        auto const& ws = ctx.ui.global<nexus_ui::WorkspaceState>();
+        auto const query = lower_ascii(std::string_view(ws.get_outbound_search()));
+        auto const mode = ws.get_outbound_sort();
+        auto const& labels = ctx.member_models.labels;
+        bool const en = is_en_ui(ctx.ui);
+        auto const indices = desktop::outbound_scope(ctx.doc, scope);
+        std::vector<nexus_ui::WorkspaceProfileRow> rows;
+        if (query.empty()) rows.reserve(indices.size());
+        for (auto index : indices) {
+            auto const& ob = ctx.doc.outbounds[index];
+            auto badge = desktop::outbound_protocol_badge(ob);
+            auto endpoint = desktop::outbound_endpoint(ob);
+            auto detour = targets.resolve(ob.detour_target);
+            auto det_name = detour.label(en, labels);
+            auto label = labels.label(ob);
+            if (!query.empty() && !desktop::matches_outbound(query, label, badge, endpoint, det_name)) continue;
+            auto it = delays.find(ob.id);
+            rows.push_back({
+                slint::SharedString(ob.id), slint::SharedString(label),
+                slint::SharedString(badge), slint::SharedString(endpoint), slint::SharedString(det_name),
+                ob.detour_broken || (!ob.detour_target.empty() && !detour.found()),
+                it == delays.end() ? -1 : it->second, ob.pinned, ob.id == selected,
+            });
+        }
+        if (mode == "latency") {
+            std::ranges::stable_sort(rows, {}, [](auto const& row) {
+                return row.delay_ms > 0 ? row.delay_ms : std::numeric_limits<int>::max();
+            });
+        } else if (mode == "name") {
+            std::ranges::stable_sort(rows, {}, [](auto const& row) { return std::string_view(row.name); });
+        }
+        ctx.filtered_outbounds_model->set_vector(std::move(rows));
+    }
+
+    inline auto refresh_outbound_library(WorkspaceUiContext& ctx) -> void {
+        auto const& ws = ctx.ui.global<nexus_ui::WorkspaceState>();
+        if (ws.get_proxy_rail_kind() != "scope") return;
+        sync_outbound_library(ctx, desktop::WorkspaceTargetIndex(ctx.doc), ctx.telemetry.delay_index(),
+            active_proxy_selected_id(ctx.doc), std::string_view(ws.get_proxy_rail_id()));
+    }
+
     inline auto sync_workspace_to_ui(WorkspaceUiContext& ctx) -> void {
         ensure_workspace_models_bound(ctx);
+        auto& labels = ctx.member_models.labels;
+        labels.refresh(ctx.doc.outbounds);
+        desktop::WorkspaceTargetIndex targets(ctx.doc);
         bool const en = is_en_ui(ctx.ui);
         auto const& ws = ctx.ui.global<nexus_ui::WorkspaceState>();
-        std::unordered_map<std::string, std::string> sub_names;
-        std::unordered_map<std::string, int> sub_counts;
+        std::unordered_map<std::string_view, int> sub_counts;
         for (auto const& s : ctx.doc.subscriptions) {
-            if (s.id != "manual") sub_names[s.id] = s.name.empty() ? s.id : s.name;
+            if (s.id != "manual") sub_counts.try_emplace(s.id, 0);
         }
-        std::unordered_map<std::string, int> delays;
-        for (auto const& e : ctx.telemetry.entries) delays[e.profile_id] = static_cast<int>(e.delay_ms);
+        int manual = 0, endpoints = 0;
+        for (auto const& ob : ctx.doc.outbounds) {
+            auto it = sub_counts.find(ob.subscription_id);
+            if (it != sub_counts.end()) ++it->second;
+            else ++manual;
+            if (desktop::is_l3_endpoint_protocol(ob.node.protocol)) ++endpoints;
+        }
+        ws.set_outbound_count(static_cast<int>(ctx.doc.outbounds.size()));
+        ws.set_manual_outbound_count(manual);
+        ws.set_endpoint_outbound_count(endpoints);
+        auto delays = ctx.telemetry.delay_index();
         std::string const proxy_sel = active_proxy_selected_id(ctx.doc);
-
         std::string rail_kind(ws.get_proxy_rail_kind());
         std::string rail_id(ws.get_proxy_rail_id());
         if (rail_kind != "group" && rail_kind != "scope" && rail_kind != "subscriptions") {
             rail_kind = "group"; rail_id = "grp_proxy";
         }
-        if (rail_kind == "scope" && rail_id != "all" && rail_id != "manual" && rail_id != "endpoints" && !sub_names.contains(rail_id)) {
-            rail_id = "all";
-            ws.set_proxy_rail_id(slint::SharedString("all"));
+        if (rail_kind == "scope") {
+            if (rail_id != "all" && rail_id != "manual" && rail_id != "endpoints" && !sub_counts.contains(rail_id)) {
+                rail_id = "all";
+                ws.set_proxy_rail_id(slint::SharedString("all"));
+            }
+            sync_outbound_library(ctx, targets, delays, proxy_sel, rail_id);
+        } else {
+            ctx.filtered_outbounds_model->clear();
         }
-        std::string const search_q = lower_ascii(std::string_view(ws.get_outbound_search()));
-        std::string const sort_mode(ws.get_outbound_sort());
 
-        auto is_endpoint_protocol = [](std::string_view p) -> bool {
-            return p == "wireguard" || p == "tailscale" || p == "openvpn-client" || p == "openvpn-server"
-                || p == "openvpn" || p == "openconnect" || p == "masque-client" || p == "masque-server";
-        };
-
-        std::vector<nexus_ui::WorkspaceProfileRow> all_rows, filt_rows;
-        int manual_count = 0;
-        int endpoint_count = 0;
-        all_rows.reserve(ctx.doc.outbounds.size());
-        for (auto const& ob : ctx.doc.outbounds) {
-            std::string eff_sub = ob.subscription_id.empty() ? "manual" : ob.subscription_id;
-            ++sub_counts[eff_sub];
-            bool const is_manual = (eff_sub == "manual" || !sub_names.contains(eff_sub));
-            if (is_manual) ++manual_count;
-            bool const is_ep = is_endpoint_protocol(ob.node.protocol);
-            if (is_ep) ++endpoint_count;
-            std::string badge = upper_proto_badge(ob);
-            std::string endpoint = !ob.node.server.empty() ? std::format("{}:{}", ob.node.server, ob.node.port)
-                : (ob.node.protocol == "tailscale" ? (!ob.node.extra.ts_hostname.empty() ? ob.node.extra.ts_hostname : "tailscale")
-                : (ob.kind == "custom_kdl" ? "custom" : ""));
-            std::string det_name = ob.detour_target.empty() ? std::string{} : desktop::resolve_display_name(ctx.doc, ob.detour_target, en);
-            bool const det_broken = ob.detour_broken || (!ob.detour_target.empty() && !desktop::find_outbound(ctx.doc, ob.detour_target) && !desktop::find_group(ctx.doc, ob.detour_target));
-            auto sub_it = sub_names.find(eff_sub);
-            auto d_it = delays.find(ob.id);
-            bool const is_sel = (ob.id == proxy_sel);
-            nexus_ui::WorkspaceProfileRow row{
-                slint::SharedString(ob.id), slint::SharedString(ob.tag), slint::SharedString(ob.name.empty() ? ob.id : ob.name),
-                slint::SharedString(badge), slint::SharedString(endpoint),
-                slint::SharedString(ob.detour_target), slint::SharedString(det_name), det_broken,
-                slint::SharedString(eff_sub), slint::SharedString(sub_it != sub_names.end() ? sub_it->second : ""),
-                d_it != delays.end() ? d_it->second : -1, ob.pinned, is_sel,
-            };
-            bool scope_ok = (rail_kind != "scope") || rail_id == "all" || (rail_id == "manual" && is_manual)
-                || (rail_id == "endpoints" && is_ep) || (eff_sub == rail_id);
-            bool q_ok = search_q.empty() || lower_ascii(ob.name + " " + badge + " " + endpoint + " " + det_name).contains(search_q);
-            if (scope_ok && q_ok) filt_rows.push_back(row);
-            all_rows.push_back(std::move(row));
-        }
-        if (sort_mode == "latency") {
-            std::ranges::stable_sort(filt_rows, [](auto const& a, auto const& b) {
-                return (a.delay_ms > 0 ? a.delay_ms : 999999) < (b.delay_ms > 0 ? b.delay_ms : 999999);
-            });
-        } else if (sort_mode == "name") {
-            std::ranges::stable_sort(filt_rows, [](auto const& a, auto const& b) { return std::string_view(a.name) < std::string_view(b.name); });
-        }
-        ws.set_manual_outbound_count(manual_count);
-        ws.set_endpoint_outbound_count(endpoint_count);
-        sync_vector_model(*ctx.outbounds_model, all_rows);
-        sync_vector_model(*ctx.filtered_outbounds_model, filt_rows);
-
+        auto const* active_group = rail_kind == "group" ? desktop::find_group(ctx.doc, rail_id) : nullptr;
+        if (!active_group && rail_kind == "group") active_group = desktop::canonical_proxy_group(ctx.doc);
+        std::vector<std::string_view> active_members;
         std::vector<nexus_ui::WorkspaceGroupRow> g_rows;
         g_rows.reserve(ctx.doc.groups.size());
         for (auto const& g : ctx.doc.groups) {
-            auto mems = resolve_group_members_offline(ctx.doc, g);
-            std::string sel_name = g.selected_target.empty() ? std::string{} : desktop::resolve_display_name(ctx.doc, g.selected_target, en);
+            auto mems = desktop::resolve_group_members_offline(ctx.doc, g);
+            auto sel_name = targets.resolve(g.selected_target).label(en, labels);
             g_rows.push_back({
                 slint::SharedString(g.id), slint::SharedString(g.tag), slint::SharedString(g.name.empty() ? g.tag : g.name),
                 slint::SharedString(g.mode.empty() ? "selector" : g.mode), static_cast<int>(mems.size()),
                 slint::SharedString(g.selected_target), slint::SharedString(sel_name), g.id == "grp_proxy" || g.tag == "proxy",
             });
+            if (active_group == &g) active_members = std::move(mems);
         }
         sync_vector_model(*ctx.ws_groups_model, g_rows);
-        if (rail_kind == "group") sync_offline_group_members_to_ui(ctx, rail_id);
+        if (active_group) sync_offline_group_members_to_ui(ctx, *active_group, targets, active_members, delays);
 
         std::vector<nexus_ui::WorkspaceSubRow> s_rows;
         for (auto const& s : ctx.doc.subscriptions) {
@@ -302,8 +274,9 @@ namespace desktop_ui_helpers {
                         tod.hours().count(), tod.minutes().count());
                 }
             }
-            bool const d_brk = !s.default_detour_target.empty() && !desktop::find_outbound(ctx.doc, s.default_detour_target) && !desktop::find_group(ctx.doc, s.default_detour_target);
-            std::string d_name = s.default_detour_target.empty() ? std::string{} : desktop::resolve_display_name(ctx.doc, s.default_detour_target, en);
+            auto detour = targets.resolve(s.default_detour_target);
+            bool const d_brk = !s.default_detour_target.empty() && !detour.found();
+            auto d_name = detour.label(en, labels);
             s_rows.push_back({
                 slint::SharedString(s.id), slint::SharedString(s.name.empty() ? s.id : s.name),
                 slint::SharedString(s.kind.empty() ? "node_list" : s.kind),
@@ -323,7 +296,7 @@ namespace desktop_ui_helpers {
         auto* act_rs = desktop::active_routing_scheme(ctx.doc);
         for (auto const& rs : ctx.doc.routing_schemes) {
             bool const is_act = (act_rs && act_rs->id == rs.id);
-            std::string dt_name = desktop::resolve_display_name(ctx.doc, rs.default_target, en);
+            auto dt_name = targets.resolve(rs.default_target).label(en, labels);
             rs_rows.push_back({
                 slint::SharedString(rs.id), slint::SharedString(rs.name),
                 slint::SharedString(rs.default_target), slint::SharedString(dt_name),
@@ -338,12 +311,12 @@ namespace desktop_ui_helpers {
                     : !r.rule_sets.empty() ? ("@" + join_csv(r.rule_sets))
                     : !r.ports.empty() ? ("port:" + join_csv(r.ports))
                     : !r.protocols.empty() ? join_csv(r.protocols) : join_csv(r.networks);
-                bool const miss = r.target != "direct" && r.target != "block" && r.target != "proxy" &&
-                    !desktop::find_group(ctx.doc, r.target) && !desktop::find_outbound(ctx.doc, r.target);
+                auto target = targets.resolve(r.target);
+                bool const miss = r.target != "direct" && r.target != "block" && r.target != "proxy" && !target.found();
                 std::string probe_dom = !r.domains.empty() ? extract_rule_probe_domain(match) : std::string{};
                 rule_rows.push_back({
                     slint::SharedString(r.id), slint::SharedString(r.scope),
-                    slint::SharedString(desktop::resolve_display_name(ctx.doc, r.target, en)), miss,
+                    slint::SharedString(target.label(en, labels)), miss,
                     slint::SharedString(match), slint::SharedString(probe_dom),
                     slint::SharedString(join_csv(r.desktop_process)),
                     r.tls_fragment, r.locked, r.enabled,
@@ -352,7 +325,7 @@ namespace desktop_ui_helpers {
             ws.set_active_scheme_id(slint::SharedString(act_rs->id));
             ws.set_routing_domain_strategy(slint::SharedString(act_rs->domain_strategy.empty() ? "as-is" : act_rs->domain_strategy));
             ws.set_routing_default_target(slint::SharedString(act_rs->default_target));
-            ws.set_routing_default_target_name(slint::SharedString(desktop::resolve_display_name(ctx.doc, act_rs->default_target, en)));
+            ws.set_routing_default_target_name(slint::SharedString(targets.resolve(act_rs->default_target).label(en, labels)));
         }
         sync_vector_model(*ctx.routing_schemes_model, rs_rows);
         sync_vector_model(*ctx.routing_rules_model, rule_rows);
@@ -387,7 +360,7 @@ namespace desktop_ui_helpers {
         ws.set_dns_direct(slint::SharedString(join_csv(ctx.doc.dns.simple.direct_dns)));
         ws.set_dns_remote(slint::SharedString(join_csv(ctx.doc.dns.simple.remote_dns)));
         ws.set_dns_remote_detour(slint::SharedString(ctx.doc.dns.simple.remote_detour_target));
-        ws.set_dns_remote_detour_name(slint::SharedString(desktop::resolve_display_name(ctx.doc, ctx.doc.dns.simple.remote_detour_target, en)));
+        ws.set_dns_remote_detour_name(slint::SharedString(targets.resolve(ctx.doc.dns.simple.remote_detour_target).label(en, labels)));
         ws.set_dns_strategy(slint::SharedString(ctx.doc.dns.simple.strategy));
         ws.set_dns_fakeip(ctx.doc.dns.simple.fake_ip_enabled);
         ws.set_dns_fakeip_v4(slint::SharedString(ctx.doc.dns.simple.fake_ip_v4_pool));
@@ -417,10 +390,8 @@ namespace desktop_ui_helpers {
         ws.set_host_workers_spec(slint::SharedString(ctx.host.workers_spec));
         ws.set_host_workers_max(slint::SharedString(std::to_string(ctx.host.workers_max)));
 
-        std::string active_label = proxy_sel.empty()
-            ? (act_rs ? desktop::resolve_display_name(ctx.doc, act_rs->default_target, en) : std::string{})
-            : desktop::resolve_display_name(ctx.doc, proxy_sel, en);
-        ctx.ui.set_active_profile(slint::SharedString(active_label));
+        auto const& target = proxy_sel.empty() && act_rs ? act_rs->default_target : proxy_sel;
+        ctx.ui.set_active_profile(slint::SharedString(targets.resolve(target).label(en, labels)));
         ctx.ui.set_tun_enabled(ctx.host.enable_tun);
         auto sync_ep = [&](bool enabled, std::string const& listen, auto set_en, auto set_host, auto set_port) {
             set_en(enabled);

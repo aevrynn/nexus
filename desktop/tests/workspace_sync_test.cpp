@@ -440,9 +440,21 @@ namespace {
         doc.outbounds = {n1, n2};
 
         desktop::TelemetryStoreData tel{};
-        std::unordered_map<std::string, std::int64_t> live_ms{{n1.tag, 32}, {"DE-01", 118}};
-        expect(desktop_ui_helpers::merge_live_latencies_to_telemetry(doc, live_ms, tel), "merge live latencies by Core tag & name");
+        desktop::TelemetryStoreData::Measurements live_ms{{n1.tag, 32}, {"DE-01", 118}};
+        expect(tel.merge_latencies(doc.outbounds, live_ms), "merge live latencies by Core tag & name");
         expect(tel.entries.size() == 2, "merged telemetry contains both probed outbounds");
+        auto prior = tel.entries[0].last_tested_ms;
+        expect(!tel.merge_latencies(doc.outbounds, live_ms) && tel.entries[0].last_tested_ms == prior,
+            "identical observations do not refresh telemetry timestamps");
+        auto duplicate = doc.outbounds;
+        duplicate[1].name = duplicate[0].name;
+        expect(!tel.merge_latencies(duplicate, {{"HK-01", 60}}), "ignore ambiguous display names");
+        expect(tel.merge_latencies(duplicate, {{n1.tag, 42}, {n2.id, 65}, {"HK-01", 60}}) &&
+            tel.entries[0].delay_ms == 42 && tel.entries[1].delay_ms == 65, "tags and IDs distinguish equal names");
+        duplicate[1].name = n1.tag;
+        expect(tel.merge_latencies(duplicate, {{n1.tag, 44}, {n1.id, 112}}) &&
+            tel.entries[0].delay_ms == 44 && tel.entries[1].delay_ms == 65,
+            "a tag beats an ID and cannot be reused as another entry's display name");
 
         auto moved = desktop_ui_helpers::delete_subscription_safe(doc, rem->id);
         expect(moved == 1 && doc.subscriptions.size() == base_subs && doc.outbounds[0].subscription_id == "manual",

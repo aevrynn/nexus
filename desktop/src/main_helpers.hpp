@@ -1,7 +1,5 @@
 // Private desktop UI rate tracker, control config, TUN privilege & log snapshot helpers for desktop/src/main.cpp.
 #pragma once
-#include "speed_wave.hpp"
-#include "flagship_helpers.hpp"
 #include "clipboard_helpers.hpp"
 #include "control_config_parse.hpp"
 
@@ -37,7 +35,7 @@ namespace desktop_ui_helpers {
 
     struct RateTracker {
         static constexpr std::size_t kSlots = 60;
-        static constexpr std::size_t kHistory = kSlots + wave_detail::kRadius + 1;
+        static constexpr std::size_t kHistory = kSlots + kWaveRadius + 1;
         using Clock = std::chrono::steady_clock;
         bool has_prev = false;
         std::uint64_t prev_up = 0, prev_down = 0;

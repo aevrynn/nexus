@@ -63,7 +63,7 @@ export component StatusCard inherits Rectangle {
 
     property <length> content-w: min(dash-sv.visible-width, 1440px);
     property <bool> is-compact: root.content-w < 800px;
-    property <bool> empty-workspace: WorkspaceState.outbounds.length == 0 && root.members.length == 0 && root.active-node == "";
+    property <bool> empty-workspace: WorkspaceState.outbound-count == 0 && root.members.length == 0 && root.active-node == "";
     property <string> primary-listen:
         root.mixed-proxy-enabled ? (root.format-listen-host(root.mixed-proxy-host) + ":" + root.mixed-proxy-port)
         : root.socks-proxy-enabled ? (root.format-listen-host(root.socks-proxy-host) + ":" + root.socks-proxy-port)

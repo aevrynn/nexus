@@ -117,7 +117,7 @@ namespace desktop_ui_helpers {
     inline auto sync_active_node_to_ui(
         nexus_ui::AppWindow& ui,
         std::vector<desktop::OutboundGroupSnapshot> const& groups,
-        std::string_view active_tag) -> void {
+        std::string_view active_tag, desktop::OutboundLabels const& labels) -> void {
         if (groups.empty()) {
             ui.set_active_node(slint::SharedString(""));
             ui.set_active_node_tag(slint::SharedString(""));
@@ -135,7 +135,7 @@ namespace desktop_ui_helpers {
         int lat = -1;
         for (auto const& m : grp->members) {
             if (m.name == grp->active || (grp->active.empty() && m.selected)) {
-                node = std::string(m.label());
+                node = labels.label(m.name, m.label());
                 node_tag = m.name;
                 lat = effective_node_latency(m);
                 protocol = compact_live_proto_badge(m.protocol, m.version);
@@ -276,7 +276,7 @@ namespace desktop_ui_helpers {
                 if (m.latency_ms > 0) ++healthy_cnt;
                 ui_members.push_back({
                     slint::SharedString(m.name),
-                    slint::SharedString(m.label()),
+                    slint::SharedString(member_models.labels.label(m.name, m.label())),
                     slint::SharedString(compact_live_proto_badge(m.protocol, m.version)),
                     slint::SharedString(m.state),
                     static_cast<int>(m.latency_ms),
@@ -301,7 +301,7 @@ namespace desktop_ui_helpers {
             spec.fast_ratio, spec.good_ratio, spec.mid_ratio, spec.slow_ratio, spec.timeout_ratio,
             spec.p50_ms, spec.max_ms, spec.has_data,
         });
-        sync_active_node_to_ui(ui, cached_groups, active_tag);
+        sync_active_node_to_ui(ui, cached_groups, active_tag, member_models.labels);
     }
 
     inline auto sync_tray_state(
@@ -311,10 +311,11 @@ namespace desktop_ui_helpers {
         std::vector<desktop::OutboundGroupSnapshot> const& cached_groups,
         std::unordered_set<std::string> const& pinned_members,
         desktop::WorkspaceDocument const& workspace_doc,
+        desktop::OutboundLabels const& labels,
         std::string_view active_outbound_id,
         bool window_visible) -> void {
         tray.update_snapshot(build_tray_snapshot(
-            ui, supervisor, cached_groups, pinned_members, workspace_doc, active_outbound_id,
+            ui, supervisor, cached_groups, pinned_members, workspace_doc, labels, active_outbound_id,
             read_inbounds_from_ui(ui), window_visible, is_en_ui(ui)));
         ui.set_tray_native_active(tray.native_backend_active());
     }

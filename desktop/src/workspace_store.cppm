@@ -23,6 +23,44 @@ export namespace desktop {
     [[nodiscard]] auto make_outbound_tag(std::string_view id) -> std::string;
     [[nodiscard]] auto make_group_tag(std::string_view id) -> std::string;
 
+    // The member IDs borrow the group and the workspace until the next mutation.
+    [[nodiscard]] auto resolve_group_members_offline(WorkspaceDocument const& doc, GroupItem const& group)
+        -> std::vector<std::string_view>;
+
+    // Number equal names in workspace order, without changing the editable names or route tags.
+    class OutboundLabels {
+        std::unordered_map<std::string, std::string> duplicates_;
+
+    public:
+        auto refresh(std::span<OutboundItem const> outbounds) -> void;
+        [[nodiscard]] auto label(OutboundItem const& ob) const noexcept -> std::string_view;
+        [[nodiscard]] auto label(std::string const& tag, std::string_view fallback) const noexcept -> std::string_view;
+    };
+
+    // Borrow the document for a single refresh. Keys and results refer to the
+    // unchanged document and, for unknown references, to the lookup argument.
+    class WorkspaceTargetIndex {
+        struct Entry {
+            GroupItem const* group = nullptr;
+            OutboundItem const* outbound = nullptr;
+        };
+        std::pmr::monotonic_buffer_resource arena_;
+        std::pmr::unordered_map<std::string_view, Entry> entries_{&arena_};
+
+    public:
+        explicit WorkspaceTargetIndex(WorkspaceDocument const& doc);
+        WorkspaceTargetIndex(WorkspaceDocument&&) = delete;
+        struct Target {
+            std::string_view ref;
+            GroupItem const* group;
+            OutboundItem const* outbound;
+            [[nodiscard]] auto found() const noexcept -> bool { return group || outbound; }
+            [[nodiscard]] auto tag() const -> std::string;
+            [[nodiscard]] auto label(bool is_en, OutboundLabels const& labels) const -> std::string_view;
+        };
+        [[nodiscard]] auto resolve(std::string_view ref) const -> Target;
+    };
+
     // Lookup & display helpers (NEVER leak raw ob_xxx/grp_xxx tags to normal UI!)
     [[nodiscard]] auto is_raw_config_mode(WorkspaceDocument const& doc) noexcept -> bool;
     [[nodiscard]] auto active_raw_config_id(WorkspaceDocument const& doc) noexcept -> std::string_view;
@@ -34,7 +72,8 @@ export namespace desktop {
     [[nodiscard]] auto canonical_proxy_group(WorkspaceDocument const& doc) -> GroupItem const*;
 
     [[nodiscard]] auto resolve_display_name(
-        WorkspaceDocument const& doc, std::string_view ref_or_tag, bool is_en = true) -> std::string;
+        WorkspaceDocument const& doc, std::string_view ref_or_tag, bool is_en = true,
+        OutboundLabels const* labels = nullptr) -> std::string;
     [[nodiscard]] auto resolve_target_tag(WorkspaceDocument const& doc, std::string_view ref) -> std::string;
     [[nodiscard]] auto resolve_target_id_by_tag(WorkspaceDocument const& doc, std::string_view tag) -> std::string;
 }

@@ -109,7 +109,7 @@ namespace desktop_ui_helpers {
                             if (!is_cur_grp || shown_in_empty >= 6) continue;
                             ++shown_in_empty;
                         }
-                        std::string m_lbl(m.label());
+                        std::string m_lbl(ws_ctx.member_models.labels.label(m.name, m.label()));
                         int ms = effective_node_latency(m);
                         int s = filter_q.empty() ? (m.selected ? 160 : 120)
                             : std::max(palette_fuzzy_score(filter_q, m_lbl),

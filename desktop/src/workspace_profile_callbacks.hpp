@@ -18,28 +18,32 @@ namespace desktop_ui_helpers {
             if (std::string_view(kind_s) == "group") {
                 if (auto const* wg = desktop::find_group(ctx.doc, std::string_view(id_s))) {
                     ctx.ui.set_selected_group(slint::SharedString(wg->tag));
-                    if (ctx.supervisor.running() && ctx.cached_groups && ctx.member_models) {
+                    if (ctx.supervisor.running() && ctx.cached_groups) {
                         push_group_snapshot_to_ui(
-                            ctx.ui, *ctx.cached_groups, *ctx.cached_groups, wg->tag, *ctx.member_models,
+                            ctx.ui, *ctx.cached_groups, *ctx.cached_groups, wg->tag, ctx.member_models,
                             std::string_view(ctx.ui.get_member_filter()),
                             std::string_view(ctx.ui.get_member_sort()), ctx.pinned_members);
                     } else {
                         sync_offline_group_members_to_ui(ctx, wg->id);
                     }
                 }
+                ctx.filtered_outbounds_model->clear();
+            } else if (std::string_view(kind_s) == "scope") {
+                refresh_outbound_library(ctx);
+            } else {
+                ctx.filtered_outbounds_model->clear();
             }
-            sync_workspace_to_ui(ctx);
         });
 
         ws.on_set_outbound_search([&ctx](slint::SharedString q) {
             ctx.ui.global<nexus_ui::WorkspaceState>().set_outbound_search(q);
-            sync_workspace_to_ui(ctx);
+            refresh_outbound_library(ctx);
         });
         ws.on_cycle_outbound_sort([&ctx] {
             auto const& g = ctx.ui.global<nexus_ui::WorkspaceState>();
             std::string cur(g.get_outbound_sort());
             g.set_outbound_sort(slint::SharedString(cur == "default" ? "latency" : cur == "latency" ? "name" : "default"));
-            sync_workspace_to_ui(ctx);
+            refresh_outbound_library(ctx);
         });
 
         // 1ms live PUT /v1/groups/{tag} hot-switch on BOTH TUN and Non-TUN (optimistic UI + rollback on HTTP failure)!
@@ -53,7 +57,7 @@ namespace desktop_ui_helpers {
             std::string const prev_active_profile_id = ctx.telemetry.active_profile_id;
             std::string const prev_profile_label(ctx.ui.get_active_profile());
             std::string const ob_id = ob->id;
-            std::string const label = ob->name.empty() ? ob->id : ob->name;
+            std::string const label(ctx.member_models.labels.label(*ob));
             auto prev_groups = ctx.cached_groups ? *ctx.cached_groups : std::vector<desktop::OutboundGroupSnapshot>{};
             if (!ctx.db->update_group_selected_target("grp_proxy", ob_id).has_value()) {
                 auto msg = storage_error_text(ctx);
@@ -71,7 +75,7 @@ namespace desktop_ui_helpers {
             auto decision = desktop::decide_live_group_switch(
                 ctx.supervisor.running(), ctx.running_selector_tag, ctx.running_selector_members, live_tag);
             if (decision.can_live_switch) {
-                if (ctx.cached_groups && ctx.member_models) {
+                if (ctx.cached_groups) {
                     auto optimistic = *ctx.cached_groups;
                     for (auto& cg : optimistic) {
                         if (cg.tag != decision.selector_tag) continue;
@@ -84,7 +88,7 @@ namespace desktop_ui_helpers {
                         break;
                     }
                     push_group_snapshot_to_ui(ctx.ui, *ctx.cached_groups, std::move(optimistic),
-                        std::string(ctx.ui.get_selected_group()), *ctx.member_models,
+                        std::string(ctx.ui.get_selected_group()), ctx.member_models,
                         std::string_view(ctx.ui.get_member_filter()), std::string_view(ctx.ui.get_member_sort()), ctx.pinned_members);
                 }
                 ctx.worker.post([&ctx, decision, label, en, prev_target, prev_active_profile_id, prev_profile_label,
@@ -105,10 +109,10 @@ namespace desktop_ui_helpers {
                             if (ctx.db) (void)ctx.db->update_group_selected_target("grp_proxy", prev_target);
                             ctx.telemetry.active_profile_id = prev_active_profile_id;
                             s->set_active_profile(slint::SharedString(prev_profile_label));
-                            if (ctx.cached_groups && ctx.member_models) {
+                            if (ctx.cached_groups) {
                                 push_group_snapshot_to_ui(*s, *ctx.cached_groups,
                                     fresh ? std::move(*fresh) : std::move(prev_groups),
-                                    std::string(s->get_selected_group()), *ctx.member_models,
+                                    std::string(s->get_selected_group()), ctx.member_models,
                                     std::string_view(s->get_member_filter()), std::string_view(s->get_member_sort()), ctx.pinned_members);
                             }
                             sync_workspace_to_ui(ctx);
@@ -116,9 +120,9 @@ namespace desktop_ui_helpers {
                             if (ctx.sync_tray) ctx.sync_tray();
                             return;
                         }
-                        if (fresh && ctx.cached_groups && ctx.member_models) {
+                        if (fresh && ctx.cached_groups) {
                             push_group_snapshot_to_ui(*s, *ctx.cached_groups, std::move(*fresh),
-                                std::string(s->get_selected_group()), *ctx.member_models,
+                                std::string(s->get_selected_group()), ctx.member_models,
                                 std::string_view(s->get_member_filter()), std::string_view(s->get_member_sort()), ctx.pinned_members);
                             if (mirror_live_groups_to_db(ctx, *ctx.cached_groups)) sync_workspace_to_ui(ctx);
                         }
@@ -325,7 +329,7 @@ namespace desktop_ui_helpers {
                 g.set_sub_url(slint::SharedString(s.url));
                 g.set_sub_detour_id(slint::SharedString(s.default_detour_target));
                 g.set_sub_detour_name(slint::SharedString(
-                    s.default_detour_target.empty() ? "" : desktop::resolve_display_name(ctx.doc, s.default_detour_target, en)));
+                    s.default_detour_target.empty() ? "" : ctx.display_name(s.default_detour_target, en)));
                 g.set_sub_auto_min(slint::SharedString(std::to_string(s.auto_update_minutes)));
                 g.set_sub_include_regex(slint::SharedString(s.include_regex));
                 g.set_sub_exclude_regex(slint::SharedString(s.exclude_regex));

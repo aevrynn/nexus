@@ -2,6 +2,8 @@ module desktop.ui_actions;
 
 import std;
 import desktop.http_control;
+import desktop.ui_presentation;
+import desktop.workspace_models;
 
 namespace desktop {
     namespace {
@@ -228,11 +230,61 @@ namespace desktop {
         return cmd;
     }
 
+    auto outbound_protocol_badge(OutboundItem const& ob) -> std::string {
+        auto pr = ob.node.protocol;
+        if (ob.kind == "custom_kdl" && pr.empty()) return "OUT";
+        if (pr == "hysteria2") return "HY2";
+        if (pr == "shadowsocks") return "SS";
+        if (pr == "shadowtls") return "STLS";
+        if (pr == "wireguard") return "WG";
+        if (pr == "tailscale") return "TS";
+        if (pr == "openvpn-client" || pr == "openvpn") return "OVPN";
+        if (pr == "openconnect") return "OC";
+        if (pr == "masque-client") return "MASQUE";
+        if (pr == "snell" && ob.node.extra.snell_version == 6) return "SNELL6";
+        if (pr == "snell" && ob.node.extra.snell_version == 4) return "SNELL4";
+        for (char& c : pr) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        return pr.empty() ? "OUT" : pr;
+    }
+
+    auto outbound_endpoint(OutboundItem const& ob) -> std::string {
+        if (!ob.node.server.empty()) return std::format("{}:{}", ob.node.server, ob.node.port);
+        if (ob.node.protocol == "tailscale") return ob.node.extra.ts_hostname.empty() ? "tailscale" : ob.node.extra.ts_hostname;
+        return ob.kind == "custom_kdl" ? "custom" : "";
+    }
+
     auto is_l3_endpoint_protocol(std::string_view protocol) noexcept -> bool {
-        auto p = to_lower_ascii(trim_ascii_ws(protocol));
-        return p == "wireguard" || p == "wg" || p == "tailscale" ||
-               p == "openvpn-client" || p == "openvpn" || p == "openconnect" ||
-               p == "masque-client";
+        auto p = trim_ascii_ws(protocol);
+        for (std::string_view known : {"wireguard", "wg", "tailscale", "openvpn-client", "openvpn-server",
+                                       "openvpn", "openconnect", "masque-client", "masque-server"}) {
+            if (std::ranges::equal(p, known, std::ranges::equal_to{}, desktop_ui_helpers::fold_ascii,
+                                   [](unsigned char c) { return c; })) return true;
+        }
+        return false;
+    }
+
+    auto outbound_scope(WorkspaceDocument const& doc, std::string_view scope) -> std::vector<std::size_t> {
+        std::unordered_set<std::string_view> feeds;
+        if (scope == "manual") {
+            for (auto const& s : doc.subscriptions) if (s.id != "manual") feeds.insert(s.id);
+        }
+        std::vector<std::size_t> rows;
+        if (scope == "all") rows.reserve(doc.outbounds.size());
+        for (std::size_t i = 0; i < doc.outbounds.size(); ++i) {
+            auto const& ob = doc.outbounds[i];
+            if (scope == "all" || (scope == "manual" && !feeds.contains(ob.subscription_id))
+                || (scope == "endpoints" && is_l3_endpoint_protocol(ob.node.protocol)) || ob.subscription_id == scope)
+                rows.push_back(i);
+        }
+        return rows;
+    }
+
+    auto matches_outbound(std::string_view lower_query, std::string_view name,
+        std::string_view badge, std::string_view endpoint, std::string_view detour) -> bool {
+        if (lower_query.empty()) return true;
+        auto matches = [&](std::string_view text) { return desktop_ui_helpers::contains_folded(text, lower_query); };
+        if (matches(name) || matches(badge) || matches(endpoint) || matches(detour)) return true;
+        return lower_query.contains(' ') && matches(std::format("{} {} {} {}", name, badge, endpoint, detour));
     }
 
     auto looks_like_ovpn_config(std::string_view text) noexcept -> bool {

@@ -1,5 +1,4 @@
 #include "app_window.h"
-#include "regex_filter.hpp"
 
 import std;
 import desktop.async_worker;
@@ -16,6 +15,7 @@ import desktop.telemetry_store;
 import desktop.tray_controller;
 import desktop.tun_privilege;
 import desktop.ui_actions;
+import desktop.ui_presentation;
 import desktop.ui_prefs;
 import desktop.window_blur;
 import desktop.workspace_composer;
@@ -125,14 +125,14 @@ auto main(int argc, char** argv) -> int {
         *ui, weak_ui, worker, supervisor, http_ctrl, rate_tracker, core_started_at, lifecycle_busy,
         paths, config_path, sync_tray, client_db.get(),
         paths.secrets_dir(), {}, {}, {}, "proxy", {}, {}, &sys_proxy,
-        &cached_groups, &member_models, &pinned_members, {}, 0, db_open_error,
+        &cached_groups, member_models, &pinned_members, {}, 0, db_open_error,
     };
 
     desktop::TrayController tray(desktop_ui_helpers::make_tray_callbacks(
         weak_ui, window_visible, sync_tray, on_window_shown, on_window_hidden, quit_once));
     sync_tray = [&] {
         desktop_ui_helpers::sync_tray_state(
-            tray, supervisor, *ui, cached_groups, pinned_members, ws_ctx.doc,
+            tray, supervisor, *ui, cached_groups, pinned_members, ws_ctx.doc, member_models.labels,
             desktop_ui_helpers::active_proxy_selected_id(ws_ctx.doc), window_visible);
     };
     ui->set_tray_native_active(tray.native_backend_active());

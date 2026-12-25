@@ -25,7 +25,7 @@ namespace desktop_ui_helpers {
         std::vector<std::string> last_secret_files;
         desktop::SystemProxyController* sys_proxy = nullptr;
         std::vector<desktop::OutboundGroupSnapshot>* cached_groups = nullptr;
-        MemberModelPipeline* member_models = nullptr;
+        MemberModelPipeline& member_models;
         std::unordered_set<std::string>* pinned_members = nullptr;
         std::unordered_set<std::string> picker_selected_ids;
         std::uint64_t last_control_generation = 0;
@@ -40,8 +40,6 @@ namespace desktop_ui_helpers {
         bool workspace_models_bound = false;
         std::shared_ptr<slint::VectorModel<nexus_ui::PickerChoiceItem>> picker_model =
             std::make_shared<slint::VectorModel<nexus_ui::PickerChoiceItem>>();
-        std::shared_ptr<slint::VectorModel<nexus_ui::WorkspaceProfileRow>> outbounds_model =
-            std::make_shared<slint::VectorModel<nexus_ui::WorkspaceProfileRow>>();
         std::shared_ptr<slint::VectorModel<nexus_ui::WorkspaceProfileRow>> filtered_outbounds_model =
             std::make_shared<slint::VectorModel<nexus_ui::WorkspaceProfileRow>>();
         std::shared_ptr<slint::VectorModel<nexus_ui::WorkspaceGroupRow>> ws_groups_model =
@@ -56,6 +54,10 @@ namespace desktop_ui_helpers {
             std::make_shared<slint::VectorModel<nexus_ui::WorkspaceRuleSetRow>>();
         std::shared_ptr<slint::VectorModel<nexus_ui::WorkspaceRawConfigRow>> raw_configs_model =
             std::make_shared<slint::VectorModel<nexus_ui::WorkspaceRawConfigRow>>();
+
+        [[nodiscard]] auto display_name(std::string_view ref, bool is_en) const -> std::string {
+            return desktop::resolve_display_name(doc, ref, is_en, &member_models.labels);
+        }
     };
 
     inline auto ensure_workspace_models_bound(WorkspaceUiContext& ctx) -> void {
@@ -63,7 +65,6 @@ namespace desktop_ui_helpers {
         ctx.workspace_models_bound = true;
         auto const& ws = ctx.ui.global<nexus_ui::WorkspaceState>();
         ws.set_picker_items(ctx.picker_model);
-        ws.set_outbounds(ctx.outbounds_model);
         ws.set_filtered_outbounds(ctx.filtered_outbounds_model);
         ws.set_ws_groups(ctx.ws_groups_model);
         ws.set_subscriptions(ctx.subscriptions_model);

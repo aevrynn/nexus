@@ -383,42 +383,6 @@ namespace desktop_ui_helpers {
         return moved;
     }
 
-    inline auto merge_live_latencies_to_telemetry(
-        desktop::WorkspaceDocument const& doc,
-        std::unordered_map<std::string, std::int64_t> const& live_ms,
-        desktop::TelemetryStoreData& telemetry) -> bool {
-        if (live_ms.empty()) return false;
-        bool changed = false;
-        auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count();
-        for (auto const& ob : doc.outbounds) {
-            std::int64_t found_ms = -1;
-            if (!ob.tag.empty()) {
-                if (auto it = live_ms.find(ob.tag); it != live_ms.end()) found_ms = it->second;
-            }
-            if (found_ms <= 0 && !ob.name.empty()) {
-                if (auto it = live_ms.find(ob.name); it != live_ms.end()) found_ms = it->second;
-            }
-            if (found_ms <= 0) {
-                if (auto it = live_ms.find(ob.id); it != live_ms.end()) found_ms = it->second;
-            }
-            if (found_ms <= 0) continue;
-            bool exists = false;
-            for (auto& e : telemetry.entries) {
-                if (e.profile_id == ob.id) {
-                    exists = true;
-                    if (e.delay_ms != found_ms) { e.delay_ms = found_ms; e.last_tested_ms = now_ms; changed = true; }
-                    break;
-                }
-            }
-            if (!exists) {
-                telemetry.entries.push_back({.profile_id = ob.id, .delay_ms = found_ms, .last_tested_ms = now_ms});
-                changed = true;
-            }
-        }
-        return changed;
-    }
-
     // Preserves advanced TLS/transport/endpoint fields not exposed as inputs in the structured node editor form.
     inline auto preserve_non_form_node_fields(desktop::NodeConfig& dst, desktop::NodeConfig const& src) -> void {
         dst.tls.ca_pem = src.tls.ca_pem;

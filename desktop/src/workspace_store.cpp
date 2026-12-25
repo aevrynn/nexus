@@ -3,6 +3,7 @@ module desktop.workspace_store;
 import std;
 import desktop.mini_json;
 import desktop.os;
+import desktop.regex_filter;
 import desktop.workspace_models;
 
 #include "sha256_util.hpp"
@@ -193,6 +194,85 @@ namespace desktop {
         return is_raw_config_mode(doc) ? std::string_view(doc.active_config_mode).substr(11) : std::string_view{};
     }
 
+    auto resolve_group_members_offline(
+        WorkspaceDocument const& doc,
+        GroupItem const& g) -> std::vector<std::string_view> {
+        std::vector<std::string_view> ids;
+        std::pmr::monotonic_buffer_resource arena;
+        std::pmr::unordered_set<std::string_view> seen{&arena};
+        bool const all = std::ranges::any_of(g.filters, [](GroupFilter const& f) {
+            return (f.subscription_id.empty() || f.subscription_id == "*") && f.include_regex.empty() && f.exclude_regex.empty();
+        });
+        auto const count = g.static_members.size() + (all ? doc.outbounds.size() : 0);
+        ids.reserve(count);
+        seen.reserve(count);
+        auto add_id = [&](std::string_view id) {
+            if (id.empty() || id == g.id || !seen.insert(id).second) return;
+            ids.push_back(id);
+        };
+        for (auto const& m : g.static_members) add_id(m);
+        for (auto const& f : g.filters) {
+            FilterMatcher inc_re(f.include_regex);
+            FilterMatcher exc_re(f.exclude_regex);
+            for (auto const& ob : doc.outbounds) {
+                bool const is_manual = ob.subscription_id.empty() || ob.subscription_id == "manual";
+                if (!f.subscription_id.empty() && f.subscription_id != "*") {
+                    if (f.subscription_id == "manual") { if (!is_manual) continue; }
+                    else if (ob.subscription_id != f.subscription_id) continue;
+                }
+                if (inc_re.valid() && !inc_re.matches(ob.name)) continue;
+                if (exc_re.valid() && exc_re.matches(ob.name)) continue;
+                add_id(ob.id);
+            }
+        }
+        return ids;
+    }
+
+    auto OutboundLabels::refresh(std::span<OutboundItem const> outbounds) -> void {
+        duplicates_.clear();
+        if (outbounds.size() < 2) return;
+        std::pmr::monotonic_buffer_resource arena;
+        std::pmr::unordered_map<std::string_view, std::size_t> next{&arena};
+        next.reserve(outbounds.size());
+        for (auto const& ob : outbounds) {
+            auto [it, unique] = next.try_emplace(ob.name.empty() ? ob.id : ob.name, 0);
+            if (!unique) it->second = 1;
+        }
+        if (next.size() == outbounds.size()) return;
+        for (auto const& ob : outbounds) {
+            auto const& name = ob.name.empty() ? ob.id : ob.name;
+            auto& ordinal = next.find(name)->second;
+            if (!ordinal) continue;
+            // An imported name can itself start with an ordinal.
+            std::string numbered;
+            do {
+                numbered = std::format("{} · {}", ordinal++, name);
+            } while (next.contains(numbered));
+            duplicates_.emplace(ob.tag, std::move(numbered));
+        }
+    }
+
+    auto OutboundLabels::label(OutboundItem const& ob) const noexcept -> std::string_view {
+        return label(ob.tag, ob.name.empty() ? ob.id : ob.name);
+    }
+
+    auto OutboundLabels::label(std::string const& tag, std::string_view fallback) const noexcept -> std::string_view {
+        if (!duplicates_.empty()) {
+            if (auto it = duplicates_.find(tag); it != duplicates_.end()) return it->second;
+        }
+        return fallback;
+    }
+
+    WorkspaceTargetIndex::WorkspaceTargetIndex(WorkspaceDocument const& doc) {
+        entries_.reserve(2 * (doc.outbounds.size() + doc.groups.size()));
+        auto add = [&](auto const& item, Entry entry) {
+            if (!item.id.empty()) entries_.try_emplace(item.id, entry);
+            if (!item.tag.empty()) entries_.try_emplace(item.tag, entry);
+        };
+        for (auto const& group : doc.groups) add(group, Entry{.group = &group});
+        for (auto const& ob : doc.outbounds) add(ob, Entry{.outbound = &ob});
+    }
+
     auto find_outbound(WorkspaceDocument const& doc, std::string_view id_or_tag) -> OutboundItem const* {
         for (auto const& ob : doc.outbounds) {
             if (ob.id == id_or_tag || (!ob.tag.empty() && ob.tag == id_or_tag)) return &ob;
@@ -233,20 +313,62 @@ namespace desktop {
         return doc.groups.empty() ? nullptr : &doc.groups.front();
     }
 
-    auto resolve_display_name(WorkspaceDocument const& doc, std::string_view ref_or_tag, bool is_en) -> std::string {
-        if (ref_or_tag.empty()) return {};
-        auto l = ws_hash::lower_ascii(ref_or_tag);
-        if (l == "direct") return is_en ? "Direct" : "直连";
-        if (l == "block" || l == "reject") return is_en ? "Block" : "拦截";
-        if (auto const* g = find_group(doc, ref_or_tag)) return g->name.empty() ? g->id : g->name;
-        if (auto const* ob = find_outbound(doc, ref_or_tag)) return ob->name.empty() ? ob->id : ob->name;
-        return std::string(ref_or_tag);
+    namespace {
+        auto builtin(std::string_view ref, std::string_view lower) noexcept -> bool {
+            return std::ranges::equal(ref, lower, [](unsigned char ch, unsigned char expected) {
+                return (ch >= 'A' && ch <= 'Z' ? ch + ('a' - 'A') : ch) == expected;
+            });
+        }
+
+        auto builtin_label(std::string_view ref, bool is_en) noexcept -> std::string_view {
+            if (builtin(ref, "direct")) return is_en ? "Direct" : "直连";
+            if (builtin(ref, "block") || builtin(ref, "reject")) return is_en ? "Block" : "拦截";
+            return {};
+        }
+
+        auto builtin_tag(std::string_view ref) noexcept -> std::string_view {
+            for (std::string_view tag : {"direct", "block", "proxy"}) {
+                if (builtin(ref, tag)) return tag;
+            }
+            return {};
+        }
+    }
+
+    auto WorkspaceTargetIndex::resolve(std::string_view ref) const -> Target {
+        if (ref.empty()) return {ref, nullptr, nullptr};
+        auto it = entries_.find(ref);
+        auto [group, ob] = it != entries_.end() ? it->second : Entry{};
+        return {ref, group, ob};
+    }
+
+    auto WorkspaceTargetIndex::Target::tag() const -> std::string {
+        if (auto tag = builtin_tag(ref); !tag.empty()) return std::string(tag);
+        if (group) return group->tag.empty() ? make_group_tag(group->id) : group->tag;
+        if (outbound) return outbound->tag.empty() ? make_outbound_tag(outbound->id) : outbound->tag;
+        return std::string(ref);
+    }
+
+    auto WorkspaceTargetIndex::Target::label(bool is_en, OutboundLabels const& labels) const -> std::string_view {
+        if (auto name = builtin_label(ref, is_en); !name.empty()) return name;
+        if (group) return group->name.empty() ? group->id : group->name;
+        return outbound ? labels.label(*outbound) : ref;
+    }
+
+    auto resolve_display_name(
+        WorkspaceDocument const& doc, std::string_view ref, bool is_en, OutboundLabels const* labels) -> std::string {
+        if (ref.empty()) return {};
+        if (auto name = builtin_label(ref, is_en); !name.empty()) return std::string(name);
+        if (auto const* g = find_group(doc, ref)) return g->name.empty() ? g->id : g->name;
+        if (auto const* ob = find_outbound(doc, ref)) {
+            if (labels) return std::string(labels->label(*ob));
+            return ob->name.empty() ? ob->id : ob->name;
+        }
+        return std::string(ref);
     }
 
     auto resolve_target_tag(WorkspaceDocument const& doc, std::string_view ref) -> std::string {
         if (ref.empty()) return {};
-        auto l = ws_hash::lower_ascii(ref);
-        if (l == "direct" || l == "block" || l == "proxy") return l;
+        if (auto tag = builtin_tag(ref); !tag.empty()) return std::string(tag);
         if (auto const* g = find_group(doc, ref)) return g->tag.empty() ? make_group_tag(g->id) : g->tag;
         if (auto const* ob = find_outbound(doc, ref)) return ob->tag.empty() ? make_outbound_tag(ob->id) : ob->tag;
         return std::string(ref);
@@ -254,9 +376,8 @@ namespace desktop {
 
     auto resolve_target_id_by_tag(WorkspaceDocument const& doc, std::string_view tag) -> std::string {
         if (tag.empty()) return {};
-        auto l = ws_hash::lower_ascii(tag);
-        if (l == "direct" || l == "block") return l;
-        if (l == "proxy") return std::string(kCanonicalProxyGroupId);
+        if (auto key = builtin_tag(tag); !key.empty())
+            return std::string(key == "proxy" ? kCanonicalProxyGroupId : key);
         if (auto const* g = find_group(doc, tag)) return g->id;
         if (auto const* ob = find_outbound(doc, tag)) return ob->id;
         return std::string(tag);

@@ -4,26 +4,127 @@
 #include <unistd.h>
 #endif
 
-#include "../src/regex_filter.hpp"
-
 import std;
 import desktop.http_control;
 import desktop.paths;
+import desktop.regex_filter;
 import desktop.share_link;
 import desktop.telemetry_store;
 import desktop.tun_privilege;
+import desktop.ui_actions;
+import desktop.ui_presentation;
 import desktop.ui_prefs;
 import desktop.workspace_models;
 import desktop.workspace_store;
 
-#include "../src/flagship_helpers.hpp"
-#include "../src/speed_wave.hpp"
 #include "../src/workspace_ui_helpers.hpp"
 #include "../src/workspace_form_builders.hpp"
 
 namespace {
     auto expect(bool cond, std::string_view msg) -> void {
         if (!cond) throw std::runtime_error(std::string(msg));
+    }
+
+    auto test_workspace_labels_and_targets() -> void {
+        auto doc = desktop::make_default_workspace();
+        doc.outbounds = {
+            {.id = "ob-a", .tag = "a", .name = "上海"},
+            {.id = "ob-b", .tag = "b", .name = "Tokyo"},
+            {.id = "ob-c", .tag = "c", .name = "上海"},
+            {.id = "ob-d", .tag = "d", .name = "上海"},
+        };
+        desktop::OutboundLabels labels;
+        labels.refresh(doc.outbounds);
+        expect(labels.label("c", "上海") == "2 · 上海" && labels.label(doc.outbounds[0]) == "1 · 上海" &&
+            labels.label("d", "上海") == "3 · 上海", "ordinals follow workspace order, not lookup order");
+        expect(labels.label("b", "Tokyo") == "Tokyo" && labels.label("unknown", "上海") == "上海",
+            "use original names for unique and unmanaged outbounds");
+        expect(doc.outbounds[2].name == "上海" && desktop::resolve_target_id_by_tag(doc, "c") == "ob-c",
+            "presentation leaves stored names and selector IDs intact");
+        {
+            desktop::WorkspaceTargetIndex targets(doc);
+            for (auto ref : {"ob-a", "a", "ob-b", "c", "d", "grp_proxy", "proxy", "DIRECT", "Block", "reject", "missing", ""}) {
+                auto target = targets.resolve(ref);
+                expect(target.tag() == desktop::resolve_target_tag(doc, ref), "indexed tag agrees with workspace");
+                expect(target.outbound == desktop::find_outbound(doc, ref), "indexed outbound agrees with workspace");
+                for (bool en : {false, true}) {
+                    expect(target.label(en, labels) == desktop::resolve_display_name(doc, ref, en, &labels),
+                        "picker and indexed labels agree");
+                }
+            }
+            expect(targets.resolve("ob-c").outbound == targets.resolve("c").outbound &&
+                targets.resolve("c").label(true, labels) == "2 · 上海", "tag and ID resolve to the same entry");
+            expect(targets.resolve("proxy").group == &doc.groups.front() && !targets.resolve("missing").found(),
+                "group references stay distinct from missing targets");
+        }
+        doc.outbounds[1].name = "1 · 上海";
+        labels.refresh(doc.outbounds);
+        expect(labels.label(doc.outbounds[0]) == "2 · 上海" && labels.label(doc.outbounds[1]) == "1 · 上海",
+            "numbered labels cannot shadow an existing name");
+        doc.outbounds.pop_back();
+        doc.outbounds[2].name = "Osaka";
+        labels.refresh(doc.outbounds);
+        expect(labels.label(doc.outbounds[0]) == "上海" && labels.label(doc.outbounds[2]) == "Osaka" &&
+            labels.label("d", "removed") == "removed", "rename and removal clear obsolete ordinals");
+    }
+
+    auto test_outbound_library() -> void {
+        auto doc = desktop::make_default_workspace();
+        doc.subscriptions.push_back({.id = "feed"});
+        doc.outbounds = {
+            {.id = "a", .node = {.protocol = "shadowsocks", .server = "a.example", .port = 443}},
+            {.id = "b", .subscription_id = "manual", .node = {.protocol = "tailscale"}},
+            {.id = "c", .subscription_id = "feed", .node = {.protocol = "openvpn-server"}},
+            {.id = "d", .subscription_id = "missing", .node = {.protocol = "masque-server"}},
+        };
+        using Rows = std::vector<std::size_t>;
+        expect(desktop::outbound_scope(doc, "all") == Rows{0, 1, 2, 3}, "all follows workspace order");
+        expect(desktop::outbound_scope(doc, "manual") == Rows{0, 1, 3}, "manual scope includes retired subscriptions");
+        expect(desktop::outbound_scope(doc, "endpoints") == Rows{1, 2, 3} && desktop::outbound_scope(doc, "feed") == Rows{2},
+            "endpoint and subscription scopes");
+        auto badge = desktop::outbound_protocol_badge(doc.outbounds[0]);
+        auto host = desktop::outbound_endpoint(doc.outbounds[0]);
+        expect(badge == "SS" && host == "a.example:443", "library badge and host");
+        for (auto q : {"", "上海", "ss", "a.example:44", "上海 ss", "relay"})
+            expect(desktop::matches_outbound(q, "上海", badge, host, "Relay"), "search names, badges, endpoints and detours");
+        expect(!desktop::matches_outbound("tokyo", "上海", badge, host, "Relay"), "skip unrelated outbounds");
+    }
+
+    auto test_offline_group_members() -> void {
+        desktop::TelemetryStoreData samples{.entries = {
+            {.profile_id = "a", .delay_ms = -1}, {.profile_id = "b", .delay_ms = 0}, {.profile_id = "a", .delay_ms = 23},
+        }};
+        auto delays = samples.delay_index();
+        expect(delays.size() == 2 && delays.at("a") == 23 && delays.at("b") == 0,
+            "the latest sample wins without discarding a timeout");
+        auto doc = desktop::make_default_workspace();
+        doc.outbounds = {
+            {.id = "a", .name = "East"},
+            {.id = "b", .name = "west", .subscription_id = "manual"},
+            {.id = "c", .name = "EAst 2", .subscription_id = "feed"},
+            {.id = "d", .name = "east backup", .subscription_id = "feed"},
+            {.id = "e", .name = "East 3", .subscription_id = "other"},
+        };
+        auto& group = doc.groups.front();
+        group.static_members = {"", group.id, "b", "b"};
+        group.filters = {
+            {.subscription_id = "manual"},
+            {.subscription_id = "feed", .include_regex = "^east", .exclude_regex = "backup$"},
+            {.subscription_id = "*", .include_regex = "west"},
+        };
+        auto ids = desktop::resolve_group_members_offline(doc, group);
+        expect(ids == std::vector<std::string_view>{"b", "a", "c"},
+            "preserve static order and remove duplicate, empty, self and excluded entries");
+        expect(ids[0].data() == group.static_members[2].data() && ids[1].data() == doc.outbounds[0].id.data(),
+            "member IDs borrow the workspace, not temporary match results");
+        group.filters.clear();
+        group.static_members.clear();
+        expect(desktop::resolve_group_members_offline(doc, group).empty(), "empty group stays empty");
+        desktop::FilterMatcher counted("^(hk|jp)-[0-9]{2,3}$");
+        expect(counted.valid() && counted.matches("HK-001") && counted.matches("JP-20") && !counted.matches("JP-2"),
+            "the same compiled filter matches multiple outbounds");
+        expect(!desktop::FilterMatcher("(?i)").valid() && !desktop::FilterMatcher("[unclosed").valid(),
+            "incomplete filters do not publish partial automata");
     }
 
     auto test_traffic_scale_and_offline_spectrum() -> void {
@@ -324,6 +425,9 @@ namespace {
 
 auto main() -> int {
     try {
+        test_workspace_labels_and_targets();
+        test_offline_group_members();
+        test_outbound_library();
         test_traffic_scale_and_offline_spectrum();
         test_explain_rule_index_and_probe_domain();
         test_shortcuts_prefs_persistence();

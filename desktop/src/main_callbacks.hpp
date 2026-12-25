@@ -121,14 +121,14 @@ namespace desktop_ui_helpers {
                     *s, ctx.cached_groups, std::move(snapshot), std::move(active_tag), ctx.member_models,
                     std::string_view(s->get_member_filter()), std::string_view(s->get_member_sort()), &ctx.pinned_members);
                 bool const doc_changed = mirror_live_groups_to_db(ctx.ws_ctx, ctx.cached_groups);
-                std::unordered_map<std::string, std::int64_t> live_ms;
+                desktop::TelemetryStoreData::Measurements live_ms;
                 for (auto const& g : ctx.cached_groups) {
                     for (auto const& m : g.members) {
                         std::int64_t ms = m.latency_ms > 0 ? m.latency_ms : (m.ewma_ms > 0 ? m.ewma_ms : -1);
                         if (ms > 0) live_ms[m.name] = ms;
                     }
                 }
-                bool const lat_changed = merge_live_latencies_to_telemetry(ctx.ws_ctx.doc, live_ms, ctx.ws_ctx.telemetry);
+                bool const lat_changed = ctx.ws_ctx.telemetry.merge_latencies(ctx.ws_ctx.doc.outbounds, live_ms);
                 if (doc_changed || lat_changed) {
                     sync_workspace_to_ui(ctx.ws_ctx);
                 }

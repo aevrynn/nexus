@@ -38,7 +38,7 @@ namespace desktop_ui_helpers {
         for (auto const& ob : ctx.doc.outbounds) {
             if (!self_id.empty() && ob.id == self_id) continue;
             std::string ep = ob.kind != "custom_kdl" ? std::format("{}:{}", ob.node.server, ob.node.port) : "custom";
-            push_opt(ob.id, ob.name.empty() ? ob.id : ob.name, ep, upper_proto_badge(ob));
+            push_opt(ob.id, std::string(ctx.member_models.labels.label(ob)), ep, desktop::outbound_protocol_badge(ob));
         }
         ensure_workspace_models_bound(ctx);
         sync_vector_model(*ctx.picker_model, rows);
@@ -49,7 +49,7 @@ namespace desktop_ui_helpers {
         auto const& ws = ctx.ui.global<nexus_ui::WorkspaceState>();
         std::string const purpose(ws.get_picker_purpose());
         std::string first_id = ctx.picker_selected_ids.empty() ? std::string{} : *ctx.picker_selected_ids.begin();
-        std::string first_name = first_id.empty() ? std::string{} : desktop::resolve_display_name(ctx.doc, first_id, en);
+        std::string first_name = first_id.empty() ? std::string{} : ctx.display_name(first_id, en);
 
         if (purpose == "outbound-detour") {
             auto d = ws.get_editor_node_draft();
@@ -63,7 +63,7 @@ namespace desktop_ui_helpers {
             for (auto const& ob : ctx.doc.outbounds) if (ctx.picker_selected_ids.contains(ob.id)) ordered.push_back(ob.id);
             std::vector<std::string> names;
             for (std::size_t i = 0; i < std::min<std::size_t>(ordered.size(), 3); ++i) {
-                names.push_back(desktop::resolve_display_name(ctx.doc, ordered[i], en));
+                names.push_back(ctx.display_name(ordered[i], en));
             }
             std::string sum = names.empty() ? std::string{} : join_csv(names);
             if (ordered.size() > 3) sum += std::format(" +{}", ordered.size() - 3);
@@ -78,18 +78,18 @@ namespace desktop_ui_helpers {
         } else if (purpose == "scheme-default") {
             if (first_id.empty()) first_id = "grp_proxy";
             ws.set_routing_default_target(slint::SharedString(first_id));
-            ws.set_routing_default_target_name(slint::SharedString(desktop::resolve_display_name(ctx.doc, first_id, en)));
+            ws.set_routing_default_target_name(slint::SharedString(ctx.display_name(first_id, en)));
             ws.set_picker_open(false);
             ws.invoke_save_routing_scheme_meta();
             return;
         } else if (purpose == "rule-target") {
             if (first_id.empty()) first_id = "grp_proxy";
             ws.set_rule_target(slint::SharedString(first_id));
-            ws.set_rule_target_name(slint::SharedString(desktop::resolve_display_name(ctx.doc, first_id, en)));
+            ws.set_rule_target_name(slint::SharedString(ctx.display_name(first_id, en)));
         } else if (purpose == "dns-detour") {
             if (first_id.empty()) first_id = "grp_proxy";
             ws.set_dns_remote_detour(slint::SharedString(first_id));
-            ws.set_dns_remote_detour_name(slint::SharedString(desktop::resolve_display_name(ctx.doc, first_id, en)));
+            ws.set_dns_remote_detour_name(slint::SharedString(ctx.display_name(first_id, en)));
         }
         ws.set_picker_open(false);
     }
