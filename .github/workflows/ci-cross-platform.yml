@@ -39,6 +39,7 @@ jobs:
       core: ${{ steps.changes.outputs.core }}
       quality: ${{ steps.changes.outputs.quality }}
       network: ${{ steps.changes.outputs.network }}
+      peers: ${{ steps.changes.outputs.peers }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -285,10 +286,9 @@ jobs:
           key: apple-macos-build-v2-${{ env.SIDECAR_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/darwin-arm64/mcpp.toml', 'src/**', '3rdparty/**') }}
           restore-keys: |
             apple-macos-build-v2-${{ env.SIDECAR_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
-      - name: Build & verify macOS arm64 C++26 Core (profile-sidecar) & Apple packaging plans
+      - name: Verify macOS arm64 core and package the Swift app with its icon
         run: |
           bash scripts/build-apple-xcframework.sh --dry-run
-          bash scripts/package-macos-release.sh --dry-run
           mkdir -p target
           (
             set -o pipefail
@@ -301,6 +301,12 @@ jobs:
           test -x "$DARWIN_BIN"
           "$DARWIN_BIN" --version --json | tee /dev/stderr | grep -q '"backend":"kqueue"'
           "$DARWIN_BIN" --help | grep -q 'usage: nexus'
+          # Exercise the bundle layout with the CI sidecar. Release builds use a separate PGO core.
+          APP_BIN="$(cd apple && swift build -c release --show-bin-path)/NexusMenuBarApp"
+          out="$RUNNER_TEMP/macos"
+          bash scripts/package-macos-release.sh --app-bin "$APP_BIN" "$DARWIN_BIN" 0.1.0 arm64 "$out"
+          ditto -x -k "$out"/*.app.zip "$out"
+          cmp desktop/ui/icons/nexus-prism.svg "$out/Nexus.app/Contents/Resources/nexus-desktop.svg"
 
   linux-musl-build:
     needs: audit
@@ -431,8 +437,8 @@ jobs:
             dist-musl/SHA256SUMS
 
   linux-live:
-    needs: linux-musl-static
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: [audit, linux-musl-static]
+    if: needs.audit.outputs.peers == 'true'
     name: Independent peers & network handover
     runs-on: ubuntu-latest
     timeout-minutes: 80
@@ -678,7 +684,7 @@ jobs:
           test -f /usr/lib/systemd/system/nexus@.service
           test -f /usr/include/nexus/core_c_api.h
           test -f /usr/share/applications/nexus-desktop.desktop
-          test -f /usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg
+          cmp desktop/ui/icons/nexus-prism.svg /usr/share/icons/hicolor/scalable/apps/nexus-desktop.svg
           if pacman -Ql nexus-desktop | grep -Eq 'systemd|\.service$|/usr/bin/nexus$'; then
             echo "FAIL: nexus-desktop Arch package owns forbidden systemd or /usr/bin/nexus path!" >&2
             exit 1

@@ -6,6 +6,15 @@ import subprocess
 
 JOBS = {"windows_core", "web", "android", "windows", "apple", "linux", "core", "quality", "network"}
 
+ALL_JOBS = JOBS | {"peers"}
+
+# These inputs also need the independent implementations, which the static
+# core job does not install. Ordinary source changes keep the weekly coverage.
+PEER_TESTS = {
+    "scripts/install-interop-peers.sh", "tests/interop_singbox_xray.py", "tests/interop_xray.py",
+    "tests/interop_ss2022_udp.py", "tests/wireguard_multi_peer_e2e.py",
+}
+
 NETWORK_TEST = re.compile(
     r"tests/(?:support/)?(?:quic_|hy2_|tuic_|tailscale_|derp_ssmapi_|wireguard_udp|datagram_driver|packet_stream_socket"
     r"|ss2022_udp_|shadowsocks_udp_dispatch|udp_fastpath_unit)"
@@ -16,9 +25,12 @@ NETWORK_TEST = re.compile(
 def select(paths):
     jobs = set()
     for path in paths:
-        if path.startswith(("docs/", ".agents/")) or path in {"README.md", "LICENSE", "CONTRIBUTING.md"}:
+        if (path.startswith(("docs/", ".agents/")) or path.endswith("/README.md")
+                or path in {"README.md", "CHANGELOG.md", "LICENSE", "CONTRIBUTING.md"}):
             continue
-        if path.startswith(("tools/nexus-tidy/", "tests/fuzz/")) or path in {
+        if path in PEER_TESTS:
+            jobs.update(("linux", "peers"))
+        elif path.startswith(("tools/nexus-tidy/", "tests/fuzz/")) or path in {
             "scripts/run-clang-tidy.sh", "scripts/run-libfuzzer.sh", "tests/nexus_tidy_plugin_test.py",
         }:
             jobs.add("quality")
@@ -33,8 +45,7 @@ def select(paths):
             "tests/bench_xudp.py", "tests/xudp_handover.py", "tests/bench_protocols.py", "tests/bench_protocols_test.py", "tests/release_benchmarks.py",
             "tests/framed_udp.py", "tests/snell_hopping_dashboard_rule_explain_e2e.py",
             "tests/e2e_harness.py", "tests/tun_inbound_e2e.py", "tests/tun_hot_reload_e2e.py", "tests/soak_handover_stability_e2e.py",
-            "tests/wireguard_multi_peer_e2e.py",
-            "tests/bench_native.py", "tests/bench_ss2022_udp.py", "tests/interop_ss2022_udp.py", "tests/bench/loopback.cpp", "tests/rules_compat.py",
+            "tests/bench_native.py", "tests/bench_ss2022_udp.py", "tests/bench/loopback.cpp", "tests/rules_compat.py",
         }:
             jobs.add("linux")
         elif path == "scripts/test-linux-network.sh":
@@ -46,33 +57,36 @@ def select(paths):
             jobs.add("core")
         elif path.startswith(("android/", ".github/actions/setup-android/")):
             jobs.add("android")
-        elif path.startswith("apple/"):
+        elif path.startswith(("apple/", "packaging/launchd/")) or path == "scripts/package-macos-release.sh":
             jobs.add("apple")
         elif path.startswith("desktop/"):
             jobs.update(("windows", "linux"))
-        elif path.startswith("packaging/"):
+            if path == "desktop/ui/icons/nexus-prism.svg":
+                jobs.add("apple")
+        elif path.startswith(("packaging/", "scripts/package-linux-")):
             jobs.add("linux")
         elif path.startswith(("web/", ".github/actions/build-web/")):
             jobs.add("web")
         elif path.startswith("src/app/control_api/embedded_assets/") or path == "src/app/control_api/embedded_dashboard_assets.inc":
             jobs.update(("web", "linux", "windows", "windows_core", "apple", "core"))
         else:
-            return JOBS
+            # Keep checking for peer tests even if another path needs every regular job.
+            jobs.update(JOBS)
     return jobs
 
 
 def changed(base):
     if not re.fullmatch("[0-9a-f]{40}", base) or base == "0" * 40:
-        return JOBS
+        return ALL_JOBS
     # Include both sides of a move. HEAD is the merge result on pull requests.
     result = subprocess.run(["git", "diff", "--no-renames", "--name-only", "-z", base, "HEAD", "--"],
                             stdout=subprocess.PIPE, check=False)
     if result.returncode or not result.stdout:
-        return JOBS
+        return ALL_JOBS
     return select(os.fsdecode(result.stdout).rstrip("\0").split("\0"))
 
 
 if __name__ == "__main__":
     selected = changed(os.environ.get("BASE_SHA", ""))
-    for job in sorted(JOBS):
+    for job in sorted(ALL_JOBS):
         print(f"{job}={str(job in selected).lower()}")

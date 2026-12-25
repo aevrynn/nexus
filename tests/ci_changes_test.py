@@ -6,14 +6,20 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from ci_changes import JOBS, changed, select
+from ci_changes import ALL_JOBS, JOBS, changed, select
 
 
 class JobSelection(unittest.TestCase):
     def test_client_changes(self):
-        self.assertEqual(select(["docs/guide.md", "README.md"]), set())
+        self.assertEqual(select(["docs/guide.md", "README.md", "CHANGELOG.md", "packaging/README.md"]), set())
         self.assertEqual(select(["android/App.kt", "apple/Menu.swift"]), {"android", "apple"})
         self.assertEqual(select(["desktop/main.cpp", "web/src/store.ts"]), {"windows", "linux", "web"})
+
+    def test_packaging_inputs(self):
+        self.assertEqual(select(["desktop/ui/icons/nexus-prism.svg"]), {"windows", "linux", "apple"})
+        self.assertEqual(select(["scripts/package-linux-deb.sh", "packaging/rpm/nexus.spec"]), {"linux"})
+        self.assertEqual(select(["scripts/package-macos-release.sh"]), {"apple"})
+        self.assertEqual(select(["packaging/launchd/org.nexus.apple.daemon.plist"]), {"apple"})
 
     def test_shared_client_toolchains(self):
         self.assertEqual(select([".github/actions/build-web/action.yml"]), {"web"})
@@ -27,12 +33,19 @@ class JobSelection(unittest.TestCase):
         self.assertEqual(select(["tests/bench_protocols.py", "tests/release_benchmarks.py", "tests/quic_loopback.py"]), {"linux"})
         self.assertEqual(select(["tests/framed_udp.py", "tests/snell_hopping_dashboard_rule_explain_e2e.py"]), {"linux"})
         self.assertEqual(select(["tests/e2e_harness.py", "tests/tun_hot_reload_e2e.py", "tests/soak_handover_stability_e2e.py"]), {"linux"})
-        self.assertEqual(select(["tests/tun_inbound_e2e.py", "tests/wireguard_multi_peer_e2e.py"]), {"linux"})
-        self.assertEqual(select(["tests/bench_ss2022_udp.py", "tests/interop_ss2022_udp.py"]), {"linux"})
+        self.assertEqual(select(["tests/tun_inbound_e2e.py", "tests/bench_ss2022_udp.py"]), {"linux"})
         self.assertEqual(select(["tests/bench_native.py", "tests/bench/loopback.cpp"]), {"linux"})
         self.assertEqual(select(["mcpp/darwin-arm64/mcpp.toml", "mcpp/windows-x64/mcpp.toml"]), {"apple", "windows", "windows_core"})
         self.assertEqual(select(["tests/config.cpp", "tests/fuzz/fuzz_wire.cpp"]), {"core", "quality"})
         self.assertEqual(select(["tests/config.cpp", "src/app/config/config.cpp"]), JOBS)
+
+    def test_independent_peer_inputs(self):
+        for path in ("scripts/install-interop-peers.sh", "tests/interop_singbox_xray.py", "tests/interop_xray.py",
+                     "tests/interop_ss2022_udp.py", "tests/wireguard_multi_peer_e2e.py"):
+            self.assertEqual(select([path]), {"linux", "peers"}, path)
+        shared, fixture = "mcpp.lock", "tests/wireguard_multi_peer_e2e.py"
+        self.assertEqual(select([shared, fixture]), JOBS | {"peers"})
+        self.assertEqual(select([fixture, shared]), JOBS | {"peers"})
 
     def test_network_regressions(self):
         self.assertEqual(select(["scripts/test-linux-network.sh"]), {"network"})
@@ -75,7 +88,7 @@ class JobSelection(unittest.TestCase):
         for name in ("src/app/main.cpp", "mcpp.lock", "scripts/build.sh", ".github/workflows/ci.yml", "new/file"):
             self.assertEqual(select(["docs/guide.md", name]), JOBS)
         for base in ("", "0" * 40, "main", "--help"):
-            self.assertEqual(changed(base), JOBS)
+            self.assertEqual(changed(base), ALL_JOBS)
 
 
 if __name__ == "__main__":
