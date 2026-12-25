@@ -40,6 +40,7 @@ import org.nexus.android.bridge.model.AndroidStoragePaths
 import org.nexus.android.bridge.model.RuntimeSocketPaths
 import org.nexus.android.bridge.owner.ConnectionOwnerResolver
 import org.nexus.android.bridge.profile.SecretFileIO
+import org.nexus.android.bridge.vpn.LaunchProblem
 import org.nexus.android.bridge.vpn.NexusVpnService
 import org.nexus.android.bridge.vpn.VpnTunnelState
 import org.nexus.android.bridge.workspace.NexusClientDatabase
@@ -235,7 +236,7 @@ class MainActivity : ComponentActivity() {
                 val rawLocalLogs by NexusVpnService.recentLogs.collectAsStateWithLifecycle()
                 val localLogs = remember(rawLocalLogs) { rawLocalLogs.map { UiLogLine(seq = -it.seq, text = it.text) } }
                 val effectiveTunnelState = if (!running && composeLaunchError.isNotEmpty()) VpnTunnelState.ERROR else tunnelState
-                val effectiveError = composeLaunchError.ifBlank { lastError }
+                val effectiveError = composeLaunchError.ifBlank { lastError?.text(isEn).orEmpty() }
                 val perAppPackages = remember(workspaceState.host.android.perAppPackages) {
                     workspaceState.host.android.perAppPackages.toSet()
                 }
@@ -259,9 +260,10 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                val workspaceActions = remember(running) {
+                val workspaceActions = remember(running, isEn) {
                     buildMainWorkspaceActions(
                         running = running,
+                        english = isEn,
                         workspaceCoordinator = workspaceCoordinator,
                         syncCoordinator = syncCoordinator,
                         applyWorkspace = { next, conflict ->
@@ -368,7 +370,7 @@ class MainActivity : ComponentActivity() {
                         msg
                     },
                     onImportShareLink = { uri ->
-                        val (next, msg) = syncCoordinator.importShareUri(uri, running)
+                        val (next, msg) = syncCoordinator.importShareUri(uri, running, isEn)
                         applyWorkspace(next)
                         msg
                     },

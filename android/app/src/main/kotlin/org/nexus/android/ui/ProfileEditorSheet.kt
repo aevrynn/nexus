@@ -30,7 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -44,7 +44,6 @@ import kotlinx.coroutines.launch
 import org.nexus.android.R
 import org.nexus.android.bridge.workspace.NodeConfig
 import org.nexus.android.bridge.workspace.OutboundKind
-import org.nexus.android.bridge.workspace.WorkspaceJsonCodec
 import org.nexus.android.bridge.workspace.WorkspaceOutbound
 import org.nexus.android.bridge.workspace.WorkspaceStore
 import org.nexus.android.bridge.workspace.WorkspaceTags
@@ -65,6 +64,7 @@ internal fun ProfileEditorSheet(
     onFeedback: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val english = LocalNexusLang.current
     val isEdit = editingOutbound != null
     val isCustomKdl = editingOutbound != null &&
         editingOutbound.kind == OutboundKind.CUSTOM_KDL &&
@@ -75,32 +75,25 @@ internal fun ProfileEditorSheet(
     val sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded))
 
     val editKey = editingOutbound?.id ?: "__new__"
-    var name by rememberSaveable(editKey) { mutableStateOf(editingOutbound?.name ?: "") }
-    var subId by rememberSaveable(editKey, defaultSubId) {
+    var name by retain(editKey) { mutableStateOf(editingOutbound?.name ?: "") }
+    var subId by retain(editKey, defaultSubId) {
         mutableStateOf(
             editingOutbound?.subscriptionId
                 ?: defaultSubId.takeIf { it != "all" && it != "manual" }.orEmpty(),
         )
     }
-    val nodeSaver = remember {
-        Saver<NodeConfig, String>(
-            save = { WorkspaceJsonCodec.encodeNodeConfig(it) },
-            restore = { WorkspaceJsonCodec.decodeNodeConfig(it) },
-        )
-    }
-    var nodeDraft by rememberSaveable(editKey, stateSaver = nodeSaver) {
+    // Keep credentials across rotations without serializing them into the saved-state Bundle.
+    var nodeDraft by retain(editKey) {
         mutableStateOf(editingOutbound?.node ?: NodeConfig())
     }
-    var detourTarget by rememberSaveable(editKey) { mutableStateOf(editingOutbound?.detourTarget ?: "") }
+    var detourTarget by retain(editKey) { mutableStateOf(editingOutbound?.detourTarget ?: "") }
     var showDetourPicker by rememberSaveable(editKey) { mutableStateOf(false) }
     var showOvpnImport by rememberSaveable(editKey) { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
 
-    val detourDisplay = remember(detourTarget, workspaceState.document) {
-        if (detourTarget.isBlank()) "无前置"
-        else workspaceState.document.resolveTargetName(detourTarget)
-    }
+    val detourDisplay = if (detourTarget.isBlank()) nxT("无前置", "None")
+    else remember(detourTarget, workspaceState.document) { workspaceState.document.resolveTargetName(detourTarget) }
 
     ModalBottomSheet(
         onDismissRequest = { if (!saving) onDismiss() },
@@ -119,7 +112,7 @@ internal fun ProfileEditorSheet(
         ) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = if (isEdit) "编辑出站" else "新建出站",
+                    text = if (isEdit) nxT("编辑出站", "Edit outbound") else nxT("新建出站", "Add outbound"),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
@@ -128,27 +121,27 @@ internal fun ProfileEditorSheet(
                     EditorChoiceChip(".ovpn", selected = false) { showOvpnImport = true }
                 }
                 IconButton(onClick = { if (!saving) onDismiss() }) {
-                    Icon(painterResource(R.drawable.ic_close), "关闭", Modifier.size(20.dp))
+                    Icon(painterResource(R.drawable.ic_close), nxT("关闭", "Close"), Modifier.size(20.dp))
                 }
             }
 
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it; errorMsg = "" },
-                label = { Text("节点名称") },
-                placeholder = { Text("例如 HK-01") },
+                label = { Text(nxT("出站名称", "Outbound name")) },
+                placeholder = { Text(nxT("例如 HK-01", "e.g. HK-01")) },
                 shape = RoundedCornerShape(8.dp),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
 
             if (workspaceState.document.subscriptions.isNotEmpty()) {
-                Text("所属订阅", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(nxT("所属订阅", "Subscription"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    EditorChoiceChip("手动", selected = subId.isEmpty()) { subId = "" }
+                    EditorChoiceChip(nxT("手动", "Manual"), selected = subId.isEmpty()) { subId = "" }
                     workspaceState.document.subscriptions.forEach { s ->
                         EditorChoiceChip(s.displayName, selected = subId == s.id) { subId = s.id }
                     }
@@ -157,7 +150,7 @@ internal fun ProfileEditorSheet(
 
             if (!nodeDraft.protocol.equals("tailscale", ignoreCase = true)) {
                 PickerTriggerRow(
-                    label = "前置出站",
+                    label = nxT("前置出站", "Upstream outbound"),
                     valueText = detourDisplay,
                     onClick = { showDetourPicker = true },
                 )
@@ -174,7 +167,7 @@ internal fun ProfileEditorSheet(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Text(
-                            text = "导入的自定义出站",
+                            text = nxT("导入的自定义出站", "Imported custom outbound"),
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -190,7 +183,7 @@ internal fun ProfileEditorSheet(
                             )
                         }
                         Text(
-                            text = "仅可改名称与前置",
+                            text = nxT("只能修改名称和前置出站", "Only the name and upstream outbound can be changed."),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -223,9 +216,10 @@ internal fun ProfileEditorSheet(
                         detourTarget = detourTarget,
                         nodeDraft = nodeDraft,
                         document = workspaceState.document,
+                        english = english,
                     )
                     val built = result.getOrElse { err ->
-                        errorMsg = err.message ?: "配置无效"
+                        errorMsg = err.message ?: if (english) "Invalid configuration" else "配置无效"
                         return@Button
                     }
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -243,16 +237,16 @@ internal fun ProfileEditorSheet(
                     }
                 },
             ) {
-                Text(if (saving) "保存中…" else "保存", fontWeight = FontWeight.Bold)
+                Text(if (saving) nxT("保存中…", "Saving…") else nxT("保存", "Save"), fontWeight = FontWeight.Bold)
             }
         }
     }
 
     if (showDetourPicker) {
         SingleTargetPickerModal(
-            title = "选择前置出站",
-            options = remember(workspaceState.document, editingOutbound?.id) {
-                buildLeafDetourOptions(workspaceState.document, excludeOutboundId = editingOutbound?.id.orEmpty())
+            title = nxT("选择前置出站", "Select upstream outbound"),
+            options = remember(workspaceState.document, editingOutbound?.id, english) {
+                buildLeafDetourOptions(workspaceState.document, editingOutbound?.id.orEmpty(), english)
             },
             selectedId = detourTarget,
             onSelect = { detourTarget = it },
@@ -279,14 +273,15 @@ internal fun buildEditedOutbound(
     detourTarget: String,
     nodeDraft: NodeConfig,
     document: org.nexus.android.bridge.workspace.WorkspaceDocument,
+    english: Boolean = false,
 ): Result<WorkspaceOutbound> {
     val targetId = editingOutbound?.id ?: WorkspaceStore.newOutboundId()
     if (detourTarget.isNotBlank() && document.hasDetourCycle(targetId, detourTarget)) {
-        return Result.failure(IllegalArgumentException("前置出站成环"))
+        return Result.failure(IllegalArgumentException(if (english) "This upstream outbound would create a loop." else "前置出站成环"))
     }
     if (editingOutbound != null && editingOutbound.kind == OutboundKind.CUSTOM_KDL && editingOutbound.customKdl.isNotBlank()) {
         if (nodeDraft != editingOutbound.node) {
-            return Result.failure(IllegalArgumentException("仅可改名称与前置"))
+            return Result.failure(IllegalArgumentException(if (english) "Only the name and upstream outbound can be changed." else "只能修改名称和前置出站"))
         }
         val finalName = name.trim().ifEmpty { editingOutbound.name.ifBlank { editingOutbound.id } }
         return Result.success(
@@ -318,10 +313,10 @@ internal fun buildEditedOutbound(
             normalizedNode.extra.tsHostname.isNotBlank() ||
             normalizedNode.server.isNotBlank()
         if (!hasTsConfig) {
-            return Result.failure(IllegalArgumentException("缺少 Auth Key 或地址"))
+            return Result.failure(IllegalArgumentException(if (english) "Enter an auth key or an address." else "缺少 Auth Key 或地址"))
         }
     } else if (!isWireGuardWithPeers && (normalizedNode.server.isBlank() || normalizedNode.port !in 1..65535)) {
-        return Result.failure(IllegalArgumentException("地址或端口无效"))
+        return Result.failure(IllegalArgumentException(if (english) "Enter a valid server address and port." else "地址或端口无效"))
     }
     val fallbackHost = normalizedNode.server.ifBlank {
         normalizedNode.extra.wgPeers.firstOrNull { it.server.isNotBlank() }?.server

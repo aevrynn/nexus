@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.nexus.android.bridge.vpn.LaunchProblem
 import org.nexus.android.bridge.vpn.NexusVpnService
 import org.nexus.android.bridge.workspace.AndroidRunMode
 
@@ -25,6 +26,9 @@ class TunnelSessionTest {
     fun connectionFeedbackUsesTheActiveLanguageAndPreservesCoreDiagnostics() {
         assertEquals("Direct", modeLabel("direct", true))
         assertEquals("直连", modeLabel("direct", false))
+        assertTrue(LaunchProblem.configNotReady.text(true).contains("Configuration"))
+        assertTrue(LaunchProblem.configNotReady.text(false).contains("配置"))
+        assertTrue(LaunchProblem.coreExit(9).text(true).contains("code=9"))
         assertTrue(LaunchProblem.consentDenied.text(true).contains("VPN access"))
         assertTrue(LaunchProblem.consentDenied.text(false).contains("授权"))
         assertTrue(LaunchProblem.config("").text(true).contains("configuration"))

@@ -24,7 +24,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,16 +57,16 @@ internal fun SubscriptionsPane(
     onFeedback: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var editingSubId by rememberSaveable { mutableStateOf("") }
-    var subName by rememberSaveable { mutableStateOf("") }
-    var subUrl by rememberSaveable { mutableStateOf("") }
-    var kindWire by rememberSaveable { mutableStateOf(SubscriptionKind.NODE_LIST.wire) }
-    var autoMin by rememberSaveable { mutableStateOf("0") }
-    var incRegex by rememberSaveable { mutableStateOf("") }
-    var excRegex by rememberSaveable { mutableStateOf("") }
-    var userAgent by rememberSaveable { mutableStateOf("") }
-    var defaultDetourId by rememberSaveable { mutableStateOf("") }
-    var showDetourPicker by rememberSaveable { mutableStateOf(false) }
+    var editingSubId by retain { mutableStateOf("") }
+    var subName by retain { mutableStateOf("") }
+    var subUrl by retain { mutableStateOf("") }
+    var kindWire by retain { mutableStateOf(SubscriptionKind.NODE_LIST.wire) }
+    var autoMin by retain { mutableStateOf("0") }
+    var incRegex by retain { mutableStateOf("") }
+    var excRegex by retain { mutableStateOf("") }
+    var userAgent by retain { mutableStateOf("") }
+    var defaultDetourId by retain { mutableStateOf("") }
+    var showDetourPicker by retain { mutableStateOf(false) }
 
     fun resetForm() {
         editingSubId = ""; subName = ""; subUrl = ""
@@ -194,9 +194,10 @@ internal fun SubscriptionsPane(
     }
 
     if (showDetourPicker) {
+        val english = LocalNexusLang.current
         SingleTargetPickerModal(
-            title = "默认前置",
-            options = remember(state.document) { buildLeafDetourOptions(state.document) },
+            title = nxT("默认前置出站", "Default upstream outbound"),
+            options = remember(state.document, english) { buildLeafDetourOptions(state.document, english = english) },
             selectedId = defaultDetourId,
             onSelect = { defaultDetourId = it },
             onDismiss = { showDetourPicker = false },

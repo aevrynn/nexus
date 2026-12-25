@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.PermanentNavigationDrawer
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -65,26 +64,21 @@ internal fun NexusAdaptiveShell(
                 } else false
             },
     ) {
-        when (windowSizeClass) {
-            NexusWindowSizeClass.EXPANDED -> PermanentNavigationDrawer(
-                drawerContent = {
-                    ExpandedDrawerContent(
-                        tabs = tabs,
-                        selectedTab = selectedTab,
-                        showSplitTunnel = showSplitTunnel,
-                        heroState = heroState,
-                        downloadRateProvider = downloadRateProvider,
-                        uploadRateProvider = uploadRateProvider,
-                        showQuickPower = showQuickPower,
-                        onSelectTab = { idx -> haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onSelectTab(idx) },
-                        onStartStop = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onStartStop() },
-                    )
-                },
-                content = scaffoldContent,
-            )
-
-            NexusWindowSizeClass.MEDIUM -> Row(modifier = Modifier.fillMaxSize()) {
-                MediumNavigationRail(
+        // Keep the same content slot when rotating between bottom, rail and drawer navigation.
+        Row(modifier = Modifier.fillMaxSize()) {
+            when (windowSizeClass) {
+                NexusWindowSizeClass.EXPANDED -> ExpandedDrawerContent(
+                    tabs = tabs,
+                    selectedTab = selectedTab,
+                    showSplitTunnel = showSplitTunnel,
+                    heroState = heroState,
+                    downloadRateProvider = downloadRateProvider,
+                    uploadRateProvider = uploadRateProvider,
+                    showQuickPower = showQuickPower,
+                    onSelectTab = { idx -> haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onSelectTab(idx) },
+                    onStartStop = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onStartStop() },
+                )
+                NexusWindowSizeClass.MEDIUM -> MediumNavigationRail(
                     tabs = tabs,
                     selectedTab = selectedTab,
                     showSplitTunnel = showSplitTunnel,
@@ -94,10 +88,9 @@ internal fun NexusAdaptiveShell(
                     onSelectTab = onSelectTab,
                     onStartStop = onStartStop,
                 )
-                Box(modifier = Modifier.weight(1f).fillMaxHeight()) { scaffoldContent() }
+                NexusWindowSizeClass.COMPACT -> Unit
             }
-
-            NexusWindowSizeClass.COMPACT -> scaffoldContent()
+            Box(modifier = Modifier.weight(1f).fillMaxHeight()) { scaffoldContent() }
         }
 
         StatusBarProtection(modifier = Modifier.align(Alignment.TopCenter))

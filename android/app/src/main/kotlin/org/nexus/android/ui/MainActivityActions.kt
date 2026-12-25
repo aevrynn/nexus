@@ -6,6 +6,7 @@ package org.nexus.android.ui
  */
 internal fun buildMainWorkspaceActions(
     running: Boolean,
+    english: Boolean,
     workspaceCoordinator: WorkspaceCoordinator,
     syncCoordinator: WorkspaceSyncCoordinator,
     applyWorkspace: (WorkspaceUiState, SyncConflictUi?) -> Unit,
@@ -21,7 +22,7 @@ internal fun buildMainWorkspaceActions(
             .let { (n, m) -> applyWorkspace(n, null); m }
     },
     onSaveOutbound = { ob, isEdit ->
-        workspaceCoordinator.saveOutbound(ob, isEdit, running).also { applyWorkspace(it.state, null) }
+        workspaceCoordinator.saveOutbound(ob, isEdit, running, english).also { applyWorkspace(it.state, null) }
     },
     onDeleteOutbound = { id ->
         workspaceCoordinator.deleteOutbound(id, running).let { (n, m) -> applyWorkspace(n, null); m }
@@ -125,11 +126,11 @@ internal fun buildMainWorkspaceActions(
         workspaceCoordinator.importPortableWorkspaceJson(json, running).let { (n, m) -> applyWorkspace(n, null); m }
     },
     onImportOvpnConfig = { content, nameHint ->
-        workspaceCoordinator.importOvpnConfig(content, nameHint, running).let { (n, m) -> applyWorkspace(n, null); m }
+        workspaceCoordinator.importOvpnConfig(content, nameHint, running, english).also { applyWorkspace(it.state, null) }
     },
     onExportShareUri = { targetId -> syncCoordinator.exportShareUri(targetId) },
     onImportShareUri = { uri ->
-        syncCoordinator.importShareUri(uri, running).let { (n, m) -> applyWorkspace(n, null); m }
+        syncCoordinator.importShareUri(uri, running, english).let { (n, m) -> applyWorkspace(n, null); m }
     },
     onPushWebDav = { force ->
         updateState { it.copy(isSyncing = true) }

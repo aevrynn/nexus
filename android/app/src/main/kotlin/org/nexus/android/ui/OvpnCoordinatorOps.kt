@@ -14,6 +14,15 @@ import java.io.IOException
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicReference
 
+internal const val MAX_OVPN_IMPORT_BYTES = 1024 * 1024
+
+// Each UTF-16 code unit expands to at most three UTF-8 bytes.
+internal suspend fun fitsOvpnLimit(content: String): Boolean = when {
+    content.length > MAX_OVPN_IMPORT_BYTES -> false
+    content.length <= MAX_OVPN_IMPORT_BYTES / 3 -> true
+    else -> withContext(Dispatchers.Default) { content.toByteArray(Charsets.UTF_8).size <= MAX_OVPN_IMPORT_BYTES }
+}
+
 /**
  * Core-powered OpenVPN `.ovpn` profile import extension for [WorkspaceCoordinator].
  * Delegates conversion to `nexus convert-config --from ovpn --emit-nodes-json --secrets-dir <unique-subdir>`
@@ -24,26 +33,36 @@ suspend fun WorkspaceCoordinator.importOvpnConfig(
     content: String,
     nameHint: String = "ovpn",
     running: Boolean,
-): Pair<WorkspaceUiState, String> = importOvpnConfigInternal(
+    english: Boolean = false,
+): WorkspaceSaveResult = importOvpnConfigInternal(
     content = content,
     nameHint = nameHint,
     running = running,
+    english = english,
 )
 
 internal suspend fun WorkspaceCoordinator.importOvpnConfigInternal(
     content: String,
     nameHint: String = "ovpn",
     running: Boolean,
+    english: Boolean = false,
     createStagingDir: (File, String, (File) -> Unit) -> File = { root, prefix, onCreated ->
         SecretFileIO.createUniquePrivateSubdir(root, prefix, onCreated)
     },
     convertOvpn: suspend (String, File) -> OvpnConvertResult = { text, dir ->
         composer.convertOvpn(text, dir)
     },
-): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
+): WorkspaceSaveResult = guardWorkspaceSave(english) {
+    suspend fun failure(reason: String): WorkspaceSaveResult {
+        val message = if (english) "OpenVPN import failed: $reason" else ".ovpn 导入失败: $reason"
+        return WorkspaceSaveResult(loadInitialState(), message, saved = false)
+    }
+    if (!fitsOvpnLimit(content)) {
+        return@guardWorkspaceSave failure(if (english) "Content exceeds 1 MiB" else "内容超过 1 MiB")
+    }
     val trimmed = content.trim()
     if (trimmed.isEmpty()) {
-        return@guardWorkspaceMutation loadInitialState() to ".ovpn 内容为空"
+        return@guardWorkspaceSave failure(if (english) "Empty configuration" else ".ovpn 内容为空")
     }
     val secretsRoot = storagePaths?.secretsDir ?: File(socketPaths.dataDir, "secrets")
     val stagingDirRef = AtomicReference<File?>(null)
@@ -56,8 +75,9 @@ internal suspend fun WorkspaceCoordinator.importOvpnConfigInternal(
         }
         val converted = convertOvpn(trimmed, importSecretsDir)
         if (!converted.ok || converted.nodes.isEmpty()) {
-            val reason = converted.errors.firstOrNull() ?: "格式无效"
-            return@guardWorkspaceMutation loadInitialState() to ".ovpn 导入失败: $reason"
+            val reason = converted.errors.firstOrNull()?.takeIf { it.isNotBlank() }
+                ?: if (english) "Invalid format" else "格式无效"
+            return@guardWorkspaceSave failure(reason)
         }
         val (lastItem, addedCount) = withWorkspaceLock {
             val doc = workspaceStore.loadOrInit()
@@ -78,14 +98,19 @@ internal suspend fun WorkspaceCoordinator.importOvpnConfigInternal(
             committedOutboundsRef.set(added)
             last to added.size
         }
-        val msg = if (addedCount > 1) "已导入 $addedCount 个 OpenVPN 端点" else "已导入 OpenVPN · ${lastItem.displayName}"
-        finishChange(running, msg)
+        val msg = when {
+            addedCount == 1 && english -> "Imported OpenVPN · ${lastItem.displayName}"
+            addedCount == 1 -> "已导入 OpenVPN · ${lastItem.displayName}"
+            english -> "Imported $addedCount OpenVPN endpoints"
+            else -> "已导入 $addedCount 个 OpenVPN 端点"
+        }
+        finishSave(running, msg)
     } catch (err: IOException) {
-        val reason = err.message?.take(120)?.ifBlank { "存储访问失败" } ?: "存储访问失败"
-        loadInitialState() to ".ovpn 导入失败: $reason"
+        failure(err.message?.take(120)?.takeIf { it.isNotBlank() }
+            ?: if (english) "Storage unavailable" else "存储访问失败")
     } catch (err: SecurityException) {
-        val reason = err.message?.take(120)?.ifBlank { "存储权限不足" } ?: "存储权限不足"
-        loadInitialState() to ".ovpn 导入失败: $reason"
+        failure(err.message?.take(120)?.takeIf { it.isNotBlank() }
+            ?: if (english) "Storage access denied" else "存储权限不足")
     } finally {
         val stagingDir = stagingDirRef.get()
         if (stagingDir != null) {

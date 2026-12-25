@@ -30,7 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,18 +70,18 @@ internal fun GroupEditorSheet(
     val initialFilter = editingGroup?.filters?.firstOrNull()
 
     val editKey = editingGroup?.id ?: "__new__"
-    var name by rememberSaveable(editKey) { mutableStateOf(editingGroup?.name ?: "") }
-    var mode by rememberSaveable(editKey) { mutableStateOf(editingGroup?.mode ?: "selector") }
-    var staticMembers by rememberSaveable(editKey, stateSaver = StringListSaver) { mutableStateOf(editingGroup?.staticMembers.orEmpty()) }
-    var filterScope by rememberSaveable(editKey) { mutableStateOf(initialFilter?.subscriptionId ?: "") }
-    var includeRegex by rememberSaveable(editKey) { mutableStateOf(initialFilter?.includeRegex ?: "") }
-    var excludeRegex by rememberSaveable(editKey) { mutableStateOf(initialFilter?.excludeRegex ?: "") }
-    var probeUrl by rememberSaveable(editKey) { mutableStateOf(editingGroup?.probe?.url ?: "https://www.gstatic.com/generate_204") }
-    var probeSec by rememberSaveable(editKey) { mutableStateOf("${(editingGroup?.probe?.intervalMs ?: 300_000L) / 1000L}") }
-    var toleranceMs by rememberSaveable(editKey) { mutableStateOf("${editingGroup?.probe?.toleranceMs ?: 50}") }
-    var expectedStatus by rememberSaveable(editKey) { mutableStateOf(editingGroup?.probe?.expectedStatus ?: "") }
-    var interruptOld by rememberSaveable(editKey) { mutableStateOf(editingGroup?.interruptExistConnections ?: false) }
-    var showMemberPicker by rememberSaveable(editKey) { mutableStateOf(false) }
+    var name by retain(editKey) { mutableStateOf(editingGroup?.name ?: "") }
+    var mode by retain(editKey) { mutableStateOf(editingGroup?.mode ?: "selector") }
+    var staticMembers by retain(editKey) { mutableStateOf(editingGroup?.staticMembers.orEmpty()) }
+    var filterScope by retain(editKey) { mutableStateOf(initialFilter?.subscriptionId ?: "") }
+    var includeRegex by retain(editKey) { mutableStateOf(initialFilter?.includeRegex ?: "") }
+    var excludeRegex by retain(editKey) { mutableStateOf(initialFilter?.excludeRegex ?: "") }
+    var probeUrl by retain(editKey) { mutableStateOf(editingGroup?.probe?.url ?: "https://www.gstatic.com/generate_204") }
+    var probeSec by retain(editKey) { mutableStateOf("${(editingGroup?.probe?.intervalMs ?: 300_000L) / 1000L}") }
+    var toleranceMs by retain(editKey) { mutableStateOf("${editingGroup?.probe?.toleranceMs ?: 50}") }
+    var expectedStatus by retain(editKey) { mutableStateOf(editingGroup?.probe?.expectedStatus ?: "") }
+    var interruptOld by retain(editKey) { mutableStateOf(editingGroup?.interruptExistConnections ?: false) }
+    var showMemberPicker by retain(editKey) { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
 

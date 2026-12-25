@@ -11,22 +11,24 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.nexus.android.bridge.workspace.AndroidHostConfig
@@ -63,9 +65,9 @@ internal fun LanAuthSection(
     val currentProxy = hostConfig.inbounds.firstOrNull { !it.type.equals("tun", true) && (it.username.isNotEmpty() || it.password.isNotEmpty()) }
     val savedUser = currentProxy?.username.orEmpty()
     val savedPass = currentProxy?.password.orEmpty()
-    var userDraft by rememberSaveable(savedUser) { mutableStateOf(savedUser) }
-    var passDraft by rememberSaveable(savedPass) { mutableStateOf(savedPass) }
-    val dirty = userDraft.trim() != savedUser || passDraft != savedPass
+    var userDraft by retain(savedUser) { mutableStateOf(savedUser) }
+    val passDraft = retain(savedPass) { TextFieldState(savedPass) }
+    val dirty = userDraft.trim() != savedUser || !passDraft.text.contentEquals(savedPass)
 
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -96,19 +98,16 @@ internal fun LanAuthSection(
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
-                OutlinedTextField(
-                    value = passDraft,
-                    onValueChange = { passDraft = it },
+                OutlinedSecureTextField(
+                    state = passDraft,
                     label = { Text(nxT("密码", "Password"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    visualTransformation = PasswordVisualTransformation(),
                     shape = RoundedCornerShape(10.dp),
-                    singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
             }
             if (dirty) {
                 FilledTonalButton(
-                    onClick = { onApplyAuth(applyExplicitInboundCredentials(hostConfig, userDraft.trim(), passDraft)) },
+                    onClick = { onApplyAuth(applyExplicitInboundCredentials(hostConfig, userDraft.trim(), passDraft.text.toString())) },
                     shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),

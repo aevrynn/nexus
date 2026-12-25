@@ -52,10 +52,10 @@ class WorkspaceSyncCoordinator(
         }
     }
 
-    suspend fun importShareUri(uri: String, running: Boolean): Pair<WorkspaceUiState, String> {
+    suspend fun importShareUri(uri: String, running: Boolean, english: Boolean = false): Pair<WorkspaceUiState, String> {
         val trimmed = uri.trim()
         if (OvpnImportBridge.looksLikeOvpnConfig(trimmed)) {
-            return coordinator.importOvpnConfig(trimmed, "clipboard", running)
+            return coordinator.importOvpnConfig(trimmed, "clipboard", running, english).let { it.state to it.message }
         }
         if (!trimmed.startsWith(WorkspaceSyncBridge.SHARE_URI_PREFIX)) {
             return coordinator.importShareUri(trimmed, running)

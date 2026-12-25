@@ -58,9 +58,12 @@ internal suspend fun WorkspaceCoordinator.guardWorkspaceMutation(
 )
 
 internal suspend fun WorkspaceCoordinator.guardWorkspaceSave(
+    english: Boolean = false,
     block: suspend () -> WorkspaceSaveResult,
 ): WorkspaceSaveResult {
-    fun blocked(reason: String) = WorkspaceSaveResult(blockedState(), "存储已锁定 · $reason", saved = false)
+    fun blocked(reason: String) = WorkspaceSaveResult(
+        blockedState(), if (english) "Storage locked · $reason" else "存储已锁定 · $reason", saved = false,
+    )
     if (isStorageBlocked) return blocked(storageBlockReason)
     return runStorageGuarded(onBlocked = { blocked(it) }, block = { block() })
 }

@@ -34,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -187,10 +188,10 @@ private fun RawConfigEditorSheet(
     val sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded))
 
     val editKey = editingRaw?.id ?: "__new__"
-    var name by rememberSaveable(editKey) { mutableStateOf(editingRaw?.name ?: "") }
-    var kdl by rememberSaveable(editKey) { mutableStateOf(editingRaw?.kdl ?: "") }
-    var untrusted by rememberSaveable(editKey) { mutableStateOf(editingRaw?.untrusted ?: true) }
-    var overrideDns by rememberSaveable(editKey) { mutableStateOf(editingRaw?.overrideDns ?: false) }
+    var name by retain(editKey) { mutableStateOf(editingRaw?.name ?: "") }
+    var kdl by retain(editKey) { mutableStateOf(editingRaw?.kdl ?: "") }
+    var untrusted by retain(editKey) { mutableStateOf(editingRaw?.untrusted ?: true) }
+    var overrideDns by retain(editKey) { mutableStateOf(editingRaw?.overrideDns ?: false) }
 
     ModalBottomSheet(
         onDismissRequest = { if (!saving) onDismiss() },

@@ -30,27 +30,3 @@ internal data class TunnelLaunch(val needsVpn: Boolean, val restart: Boolean, va
         )
     }
 }
-
-/** Keep system errors localizable even when the app language changes during consent. */
-internal data class LaunchProblem(val zh: String, val en: String = zh) {
-    fun text(english: Boolean) = if (english) en else zh
-
-    companion object {
-        val consentDenied = LaunchProblem(
-            "未获得 VPN 授权，可重新连接并在系统弹窗中允许",
-            "VPN access denied. Reconnect and allow access in the system dialog.",
-        )
-        val background = LaunchProblem(
-            "系统暂时禁止启动服务，请回到前台重新连接",
-            "Android blocked background startup. Open Nexus and reconnect.",
-        )
-        val permission = LaunchProblem(
-            "启动服务所需权限不可用，请检查系统 VPN 设置",
-            "Check VPN permissions in Android settings, then reconnect.",
-        )
-        fun config(detail: String?): LaunchProblem {
-            if (detail.isNullOrBlank()) return LaunchProblem("配置生成失败", "Could not prepare the configuration")
-            return LaunchProblem(detail)
-        }
-    }
-}

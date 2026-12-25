@@ -31,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -224,10 +225,10 @@ internal fun RoutingRulesPane(
     val doc = state.document
     val active = doc.activeRoutingScheme()
 
-    var rsTag by rememberSaveable { mutableStateOf("") }
-    var rsFormat by rememberSaveable { mutableStateOf("srs") }
-    var rsUrl by rememberSaveable { mutableStateOf("") }
-    var rsIntervalMin by rememberSaveable { mutableStateOf("1440") }
+    var rsTag by retain { mutableStateOf("") }
+    var rsFormat by retain { mutableStateOf("srs") }
+    var rsUrl by retain { mutableStateOf("") }
+    var rsIntervalMin by retain { mutableStateOf("1440") }
     var quickProbeInput by rememberSaveable { mutableStateOf("") }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

@@ -37,7 +37,7 @@ internal fun EndpointProtocolFields(
             OutlinedTextField(
                 node.password,
                 { onChange(node.copy(password = it)) },
-                label = { Text("本机私钥 (Base64)") },
+                label = { Text(nxT("本机私钥 (Base64)", "Local private key (Base64)")) },
                 shape = RoundedCornerShape(8.dp),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -45,7 +45,7 @@ internal fun EndpointProtocolFields(
             OutlinedTextField(
                 node.extra.wgPeerPublicKey,
                 { onChange(node.copy(extra = node.extra.copy(wgPeerPublicKey = it))) },
-                label = { Text("对端公钥 (Base64)") },
+                label = { Text(nxT("对端公钥 (Base64)", "Peer public key (Base64)")) },
                 shape = RoundedCornerShape(8.dp),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -56,7 +56,7 @@ internal fun EndpointProtocolFields(
                     { raw ->
                         onChange(node.copy(extra = node.extra.copy(wgLocalAddresses = splitCsvList(raw))))
                     },
-                    label = { Text("本地地址 CIDR") },
+                    label = { Text(nxT("本地地址 CIDR", "Local address (CIDR)")) },
                     shape = RoundedCornerShape(8.dp),
                     singleLine = true,
                     modifier = Modifier.weight(0.65f),
@@ -74,7 +74,7 @@ internal fun EndpointProtocolFields(
                 OutlinedTextField(
                     node.extra.wgPresharedKey,
                     { onChange(node.copy(extra = node.extra.copy(wgPresharedKey = it))) },
-                    label = { Text("预共享密钥") },
+                    label = { Text(nxT("预共享密钥", "Pre-shared key")) },
                     shape = RoundedCornerShape(8.dp),
                     singleLine = true,
                     modifier = Modifier.weight(0.6f),
@@ -82,7 +82,7 @@ internal fun EndpointProtocolFields(
                 OutlinedTextField(
                     node.extra.wgReserved,
                     { onChange(node.copy(extra = node.extra.copy(wgReserved = it))) },
-                    label = { Text("Reserved (如 1,2,3)") },
+                    label = { Text(nxT("Reserved (如 1,2,3)", "Reserved (e.g. 1,2,3)")) },
                     shape = RoundedCornerShape(8.dp),
                     singleLine = true,
                     modifier = Modifier.weight(0.4f),
@@ -112,7 +112,7 @@ internal fun EndpointProtocolFields(
                 OutlinedTextField(
                     node.extra.tsHostname,
                     { onChange(node.copy(extra = node.extra.copy(tsHostname = it))) },
-                    label = { Text("主机名") },
+                    label = { Text(nxT("主机名", "Hostname")) },
                     shape = RoundedCornerShape(8.dp),
                     singleLine = true,
                     modifier = Modifier.weight(0.5f),
@@ -120,7 +120,7 @@ internal fun EndpointProtocolFields(
                 OutlinedTextField(
                     node.extra.tsExitNode,
                     { onChange(node.copy(extra = node.extra.copy(tsExitNode = it))) },
-                    label = { Text("出口节点") },
+                    label = { Text(nxT("出口设备", "Exit node")) },
                     shape = RoundedCornerShape(8.dp),
                     singleLine = true,
                     modifier = Modifier.weight(0.5f),
@@ -129,19 +129,19 @@ internal fun EndpointProtocolFields(
             OutlinedTextField(
                 node.extra.tsAdvertiseRoutes.joinToString(", "),
                 { raw -> onChange(node.copy(extra = node.extra.copy(tsAdvertiseRoutes = splitCsvList(raw)))) },
-                label = { Text("宣告子网 CIDR") },
+                label = { Text(nxT("宣告子网 CIDR", "Advertised subnets (CIDR)")) },
                 shape = RoundedCornerShape(8.dp),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                EditorChoiceChip("接受路由", node.extra.tsAcceptRoutes) {
+                EditorChoiceChip(nxT("接受路由", "Accept routes"), node.extra.tsAcceptRoutes) {
                     onChange(node.copy(extra = node.extra.copy(tsAcceptRoutes = !node.extra.tsAcceptRoutes)))
                 }
-                EditorChoiceChip("允许局域网", node.extra.tsExitNodeAllowLan) {
+                EditorChoiceChip(nxT("允许局域网", "Allow LAN access"), node.extra.tsExitNodeAllowLan) {
                     onChange(node.copy(extra = node.extra.copy(tsExitNodeAllowLan = !node.extra.tsExitNodeAllowLan)))
                 }
-                EditorChoiceChip("临时节点", node.extra.tsEphemeral) {
+                EditorChoiceChip(nxT("临时设备", "Ephemeral device"), node.extra.tsEphemeral) {
                     onChange(node.copy(extra = node.extra.copy(tsEphemeral = !node.extra.tsEphemeral)))
                 }
             }
@@ -153,7 +153,7 @@ internal fun EndpointProtocolFields(
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("导入 .ovpn 配置", fontWeight = FontWeight.SemiBold)
+                Text(nxT("导入 .ovpn 配置", "Import .ovpn"), fontWeight = FontWeight.SemiBold)
             }
             Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 EditorChoiceChip("UDP", node.extra.ovpnTransport != "tcp") {
@@ -172,7 +172,7 @@ internal fun EndpointProtocolFields(
                 OutlinedTextField(
                     node.username,
                     { onChange(node.copy(username = it)) },
-                    label = { Text("用户名") },
+                    label = { Text(nxT("用户名", "Username")) },
                     shape = RoundedCornerShape(8.dp),
                     singleLine = true,
                     modifier = Modifier.weight(1f),
@@ -180,14 +180,14 @@ internal fun EndpointProtocolFields(
                 OutlinedTextField(
                     node.password,
                     { onChange(node.copy(password = it)) },
-                    label = { Text("密码") },
+                    label = { Text(nxT("密码", "Password")) },
                     shape = RoundedCornerShape(8.dp),
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
             }
             Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("" to "无静态密钥", "tls-auth" to "tls-auth", "tls-crypt" to "tls-crypt", "tls-crypt-v2" to "tls-crypt-v2").forEach { (k, l) ->
+                listOf("" to nxT("无静态密钥", "No static key"), "tls-auth" to "tls-auth", "tls-crypt" to "tls-crypt", "tls-crypt-v2" to "tls-crypt-v2").forEach { (k, l) ->
                     EditorChoiceChip(l, node.extra.ovpnTlsAuthMode == k) {
                         onChange(node.copy(extra = node.extra.copy(ovpnTlsAuthMode = k)))
                     }
@@ -197,7 +197,7 @@ internal fun EndpointProtocolFields(
                 OutlinedTextField(
                     node.extra.ovpnStaticKeyPem,
                     { onChange(node.copy(extra = node.extra.copy(ovpnStaticKeyPem = it))) },
-                    label = { Text("静态密钥 PEM (${node.extra.ovpnTlsAuthMode})") },
+                    label = { Text(nxT("静态密钥 PEM (${node.extra.ovpnTlsAuthMode})", "Static key PEM (${node.extra.ovpnTlsAuthMode})")) },
                     shape = RoundedCornerShape(8.dp),
                     maxLines = 4,
                     modifier = Modifier.fillMaxWidth(),
@@ -228,7 +228,7 @@ internal fun EndpointProtocolFields(
                 OutlinedTextField(
                     node.username,
                     { onChange(node.copy(username = it)) },
-                    label = { Text("用户名") },
+                    label = { Text(nxT("用户名", "Username")) },
                     shape = RoundedCornerShape(8.dp),
                     singleLine = true,
                     modifier = Modifier.weight(1f),
@@ -236,7 +236,7 @@ internal fun EndpointProtocolFields(
                 OutlinedTextField(
                     node.password,
                     { onChange(node.copy(password = it)) },
-                    label = { Text("密码") },
+                    label = { Text(nxT("密码", "Password")) },
                     shape = RoundedCornerShape(8.dp),
                     singleLine = true,
                     modifier = Modifier.weight(1f),
@@ -246,7 +246,7 @@ internal fun EndpointProtocolFields(
                 OutlinedTextField(
                     node.extra.ocGroup,
                     { onChange(node.copy(extra = node.extra.copy(ocGroup = it))) },
-                    label = { Text("认证组") },
+                    label = { Text(nxT("认证组", "Authentication group")) },
                     shape = RoundedCornerShape(8.dp),
                     singleLine = true,
                     modifier = Modifier.weight(0.65f),
@@ -264,7 +264,7 @@ internal fun EndpointProtocolFields(
                 EditorChoiceChip("DTLS", node.extra.ocDtls) {
                     onChange(node.copy(extra = node.extra.copy(ocDtls = !node.extra.ocDtls)))
                 }
-                listOf("" to "无 OTP", "totp" to "TOTP", "hotp" to "HOTP").forEach { (k, l) ->
+                listOf("" to nxT("无 OTP", "No OTP"), "totp" to "TOTP", "hotp" to "HOTP").forEach { (k, l) ->
                     EditorChoiceChip(l, node.extra.ocTokenMode == k) {
                         onChange(node.copy(extra = node.extra.copy(ocTokenMode = k)))
                     }
@@ -306,7 +306,7 @@ internal fun EndpointProtocolFields(
                 OutlinedTextField(
                     node.password,
                     { onChange(node.copy(password = it)) },
-                    label = { Text("私钥 / Bearer") },
+                    label = { Text(nxT("私钥 / Bearer", "Private key or bearer token")) },
                     shape = RoundedCornerShape(8.dp),
                     singleLine = true,
                     modifier = Modifier.weight(0.45f),
@@ -317,7 +317,7 @@ internal fun EndpointProtocolFields(
                     OutlinedTextField(
                         node.extra.masquePath,
                         { onChange(node.copy(extra = node.extra.copy(masquePath = it))) },
-                        label = { Text("URI 模板路径") },
+                        label = { Text(nxT("URI 模板路径", "URI template path")) },
                         shape = RoundedCornerShape(8.dp),
                         singleLine = true,
                         modifier = Modifier.weight(0.65f),
@@ -334,7 +334,7 @@ internal fun EndpointProtocolFields(
                 OutlinedTextField(
                     node.extra.masqueLocalAddresses.joinToString(", "),
                     { raw -> onChange(node.copy(extra = node.extra.copy(masqueLocalAddresses = splitCsvList(raw)))) },
-                    label = { Text("CONNECT-IP 本地地址 CIDR") },
+                    label = { Text(nxT("CONNECT-IP 本地地址 CIDR", "CONNECT-IP local address (CIDR)")) },
                     shape = RoundedCornerShape(8.dp),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -343,7 +343,7 @@ internal fun EndpointProtocolFields(
             OutlinedTextField(
                 node.extra.masqueRemotePublicKey,
                 { onChange(node.copy(extra = node.extra.copy(masqueRemotePublicKey = it))) },
-                label = { Text("服务端公钥 (可选)") },
+                label = { Text(nxT("服务端公钥 (可选)", "Server public key (optional)")) },
                 shape = RoundedCornerShape(8.dp),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -356,14 +356,14 @@ internal fun EndpointProtocolFields(
     if (isL3) {
         Surface(shape = RoundedCornerShape(8.dp), color = ext.wellSurface, modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("端点选项", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                EditorSwitchRow("系统接口", node.extra.endpointSystem) { enabled ->
+                Text(nxT("端点选项", "Endpoint options"), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                EditorSwitchRow(nxT("系统接口", "System interface"), node.extra.endpointSystem) { enabled ->
                     onChange(node.copy(extra = node.extra.copy(
                         endpointSystem = enabled,
                         endpointOnDemand = if (enabled && sysOdExclusive) false else node.extra.endpointOnDemand,
                     )))
                 }
-                EditorSwitchRow("按需启动", node.extra.endpointOnDemand) { enabled ->
+                EditorSwitchRow(nxT("按需启动", "Start on demand"), node.extra.endpointOnDemand) { enabled ->
                     onChange(node.copy(extra = node.extra.copy(
                         endpointOnDemand = enabled,
                         endpointSystem = if (enabled && sysOdExclusive) false else node.extra.endpointSystem,
@@ -373,7 +373,7 @@ internal fun EndpointProtocolFields(
                     OutlinedTextField(
                         node.extra.endpointInterfaceName,
                         { onChange(node.copy(extra = node.extra.copy(endpointInterfaceName = it))) },
-                        label = { Text("接口名称") },
+                        label = { Text(nxT("接口名称", "Interface name")) },
                         shape = RoundedCornerShape(8.dp),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),

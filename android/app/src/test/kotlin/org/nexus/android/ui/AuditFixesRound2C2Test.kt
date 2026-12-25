@@ -208,16 +208,29 @@ class AuditFixesRound2C2Test {
             storage.secretsDir.deleteRecursively()
             storage.secretsDir.writeText("blocker")
 
-            val (state, msg) = coordinator.importOvpnConfig(
+            val empty = coordinator.importOvpnConfig("", running = false, english = true)
+            assertFalse(empty.saved)
+            assertTrue(empty.message.contains("Empty configuration"))
+            val (state, msg, saved) = coordinator.importOvpnConfig(
                 content = "client\ndev tun\nremote vpn.example.net 1194\n",
                 nameHint = "corp",
                 running = false,
             )
+            assertFalse(saved)
             assertFalse("Filesystem error on staging must not lock SQLite", state.isStorageBlocked)
             assertTrue("Error message must report import failure: $msg", msg.contains(".ovpn 导入失败"))
         } finally {
             root.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `ovpn import uses encoded UTF-8 byte count for both pasted and shared content`() = runBlocking {
+        assertTrue(fitsOvpnLimit("a".repeat(MAX_OVPN_IMPORT_BYTES)))
+        assertFalse(fitsOvpnLimit("a".repeat(MAX_OVPN_IMPORT_BYTES + 1)))
+        val full = "中".repeat(MAX_OVPN_IMPORT_BYTES / 3)
+        assertTrue(fitsOvpnLimit(full + "a"))
+        assertFalse(fitsOvpnLimit(full + "aa"))
     }
 
     @Test
@@ -271,7 +284,7 @@ class AuditFixesRound2C2Test {
 
             // 1. Structured-only (`kind == "protocol"`): Core wrote staged secrets, but node uses inline fields
             val structuredDirRef = AtomicReference<File?>(null)
-            val (_, structuredMsg) = coordinator.importOvpnConfigInternal(
+            val (_, structuredMsg, saved) = coordinator.importOvpnConfigInternal(
                 content = "client\ndev tun\nremote vpn.example.net 1194\n",
                 nameHint = "structured-vpn",
                 running = false,
@@ -283,7 +296,7 @@ class AuditFixesRound2C2Test {
                         ok = true,
                         nodes = listOf(
                             OvpnConvertedNode(
-                                tag = "structured-vpn",
+                                tag = "失败-over",
                                 protocol = "openvpn-client",
                                 host = "vpn.example.net",
                                 port = 1194,
@@ -295,6 +308,8 @@ class AuditFixesRound2C2Test {
                     )
                 },
             )
+            assertTrue(saved)
+            assertTrue(structuredMsg.contains("失败"))
             assertTrue(structuredMsg.contains("已导入"))
             assertEquals(1, db.loadWorkspace()!!.outbounds.size)
             assertEquals(OutboundKind.PROTOCOL, db.loadWorkspace()!!.outbounds.single().kind)

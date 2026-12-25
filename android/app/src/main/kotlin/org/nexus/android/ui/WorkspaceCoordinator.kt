@@ -247,7 +247,8 @@ class WorkspaceCoordinator(
         outbound: WorkspaceOutbound,
         isEdit: Boolean,
         running: Boolean,
-    ): WorkspaceSaveResult = guardWorkspaceSave {
+        english: Boolean = false,
+    ): WorkspaceSaveResult = guardWorkspaceSave(english) {
         val savedItem = withContext(Dispatchers.IO) {
             workspaceMutex.withLock {
                 val doc = workspaceStore.loadOrInit()
@@ -282,8 +283,10 @@ class WorkspaceCoordinator(
                 workspaceStore.save(doc.copy(outbounds = nextList, groups = nextGroups))
                 resolved
             }
-        } ?: return@guardWorkspaceSave WorkspaceSaveResult(loadInitialState(), "前置出站存在环路", saved = false)
-        finishSave(running, "已保存 · ${savedItem.displayName}")
+        } ?: return@guardWorkspaceSave WorkspaceSaveResult(
+            loadInitialState(), if (english) "The detour creates a loop" else "前置出站存在环路", saved = false,
+        )
+        finishSave(running, if (english) "Saved · ${savedItem.displayName}" else "已保存 · ${savedItem.displayName}")
     }
 
     suspend fun deleteOutbound(outboundId: String, running: Boolean): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {

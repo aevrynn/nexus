@@ -21,7 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -67,21 +67,21 @@ internal fun DnsConfigurationCard(
     val ext = NexusTheme.colors
     val cur = state.document.dns
 
-    var bootstrap by rememberSaveable(cur.simple.bootstrapDns) { mutableStateOf(cur.simple.bootstrapDns) }
-    var directDns by rememberSaveable(cur.simple.directDns) { mutableStateOf(cur.simple.directDns.joinToString(", ")) }
-    var remoteDns by rememberSaveable(cur.simple.remoteDns) { mutableStateOf(cur.simple.remoteDns.joinToString(", ")) }
-    var remoteDetour by rememberSaveable(cur.simple.remoteDetourTarget) {
+    var bootstrap by retain(cur.simple.bootstrapDns) { mutableStateOf(cur.simple.bootstrapDns) }
+    var directDns by retain(cur.simple.directDns) { mutableStateOf(cur.simple.directDns.joinToString(", ")) }
+    var remoteDns by retain(cur.simple.remoteDns) { mutableStateOf(cur.simple.remoteDns.joinToString(", ")) }
+    var remoteDetour by retain(cur.simple.remoteDetourTarget) {
         mutableStateOf(cur.simple.remoteDetourTarget.ifBlank { WorkspaceDefaults.CANONICAL_PROXY_GROUP_ID })
     }
-    var strategy by rememberSaveable(cur.simple.strategy) { mutableStateOf(cur.simple.strategy) }
-    var fakeIp by rememberSaveable(cur.simple.fakeIpEnabled) { mutableStateOf(cur.simple.fakeIpEnabled) }
-    var fakeV4 by rememberSaveable(cur.simple.fakeIpV4Pool) { mutableStateOf(cur.simple.fakeIpV4Pool) }
-    var fakeV6 by rememberSaveable(cur.simple.fakeIpV6Pool) { mutableStateOf(cur.simple.fakeIpV6Pool) }
-    var blockAaaa by rememberSaveable(cur.simple.blockAaaa) { mutableStateOf(cur.simple.blockAaaa) }
-    var blockSvcb by rememberSaveable(cur.simple.blockSvcbHttps) { mutableStateOf(cur.simple.blockSvcbHttps) }
-    var useSysHosts by rememberSaveable(cur.simple.useSystemHosts) { mutableStateOf(cur.simple.useSystemHosts) }
-    var hostsText by rememberSaveable(cur.simple.hosts) { mutableStateOf(formatHostsPairs(cur.simple.hosts)) }
-    var showDetourPicker by rememberSaveable { mutableStateOf(false) }
+    var strategy by retain(cur.simple.strategy) { mutableStateOf(cur.simple.strategy) }
+    var fakeIp by retain(cur.simple.fakeIpEnabled) { mutableStateOf(cur.simple.fakeIpEnabled) }
+    var fakeV4 by retain(cur.simple.fakeIpV4Pool) { mutableStateOf(cur.simple.fakeIpV4Pool) }
+    var fakeV6 by retain(cur.simple.fakeIpV6Pool) { mutableStateOf(cur.simple.fakeIpV6Pool) }
+    var blockAaaa by retain(cur.simple.blockAaaa) { mutableStateOf(cur.simple.blockAaaa) }
+    var blockSvcb by retain(cur.simple.blockSvcbHttps) { mutableStateOf(cur.simple.blockSvcbHttps) }
+    var useSysHosts by retain(cur.simple.useSystemHosts) { mutableStateOf(cur.simple.useSystemHosts) }
+    var hostsText by retain(cur.simple.hosts) { mutableStateOf(formatHostsPairs(cur.simple.hosts)) }
+    var showDetourPicker by retain { mutableStateOf(false) }
 
     val detourOptions = remember(state.document) {
         buildRoutingTargetOptions(state.document).filterNot { it.id == "block" }

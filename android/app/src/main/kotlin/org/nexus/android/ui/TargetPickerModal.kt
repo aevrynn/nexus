@@ -31,7 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -46,17 +46,21 @@ import org.nexus.android.bridge.workspace.WorkspaceDocument
 import org.nexus.android.ui.theme.NexusNumericStyles
 import org.nexus.android.ui.theme.NexusTheme
 
-internal val StringListSaver = Saver<List<String>, ArrayList<String>>(
-    save = { ArrayList(it) },
-    restore = { it.toList() },
-)
-
 data class TargetPickerOption(
     val id: String,
     val label: String,
     val badge: String = "",
     val subtitle: String = "",
 )
+
+private fun List<TargetPickerOption>.matching(query: String): List<TargetPickerOption> {
+    val text = query.trim()
+    if (text.isEmpty()) return this
+    return filter {
+        it.label.contains(text, ignoreCase = true) || it.badge.contains(text, ignoreCase = true) ||
+            it.subtitle.contains(text, ignoreCase = true)
+    }
+}
 
 internal fun buildRoutingTargetOptions(doc: WorkspaceDocument): List<TargetPickerOption> = buildList {
     add(TargetPickerOption("direct", "直连", "直连"))
@@ -79,8 +83,9 @@ internal fun buildRoutingTargetOptions(doc: WorkspaceDocument): List<TargetPicke
 internal fun buildLeafDetourOptions(
     doc: WorkspaceDocument,
     excludeOutboundId: String = "",
+    english: Boolean = false,
 ): List<TargetPickerOption> = buildList {
-    add(TargetPickerOption("", "无前置", "无"))
+    add(TargetPickerOption("", if (english) "None" else "无前置"))
     doc.outbounds.forEach { ob ->
         if (ob.id != excludeOutboundId && !doc.hasDetourCycle(excludeOutboundId, ob.id)) {
             add(
@@ -167,15 +172,7 @@ internal fun SingleTargetPickerModal(
     val primary = MaterialTheme.colorScheme.primary
     val sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded))
     var query by rememberSaveable { mutableStateOf("") }
-    val filtered = remember(options, query) {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) options
-        else options.filter {
-            it.label.lowercase().contains(q) ||
-                it.badge.lowercase().contains(q) ||
-                it.subtitle.lowercase().contains(q)
-        }
-    }
+    val filtered = remember(options, query) { options.matching(query) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -190,13 +187,13 @@ internal fun SingleTargetPickerModal(
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 IconButton(onClick = onDismiss) {
-                    Icon(painterResource(R.drawable.ic_close), "关闭", Modifier.size(20.dp))
+                    Icon(painterResource(R.drawable.ic_close), nxT("关闭", "Close"), Modifier.size(20.dp))
                 }
             }
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("搜索...") },
+                placeholder = { Text(nxT("搜索", "Search")) },
                 leadingIcon = { Icon(painterResource(R.drawable.ic_search), null, Modifier.size(18.dp)) },
                 singleLine = true,
                 shape = RoundedCornerShape(10.dp),
@@ -260,17 +257,9 @@ internal fun MultiTargetPickerModal(
     val ext = NexusTheme.colors
     val sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded))
     var query by rememberSaveable { mutableStateOf("") }
-    var picked by rememberSaveable(selectedIds, stateSaver = StringListSaver) { mutableStateOf(selectedIds) }
+    var picked by retain(selectedIds) { mutableStateOf(selectedIds) }
     val pickedSet = remember(picked) { picked.toSet() }
-    val filtered = remember(options, query) {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) options
-        else options.filter {
-            it.label.lowercase().contains(q) ||
-                it.badge.lowercase().contains(q) ||
-                it.subtitle.lowercase().contains(q)
-        }
-    }
+    val filtered = remember(options, query) { options.matching(query) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -285,13 +274,13 @@ internal fun MultiTargetPickerModal(
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("$title (${picked.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 IconButton(onClick = onDismiss) {
-                    Icon(painterResource(R.drawable.ic_close), "关闭", Modifier.size(20.dp))
+                    Icon(painterResource(R.drawable.ic_close), nxT("关闭", "Close"), Modifier.size(20.dp))
                 }
             }
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("搜索...") },
+                placeholder = { Text(nxT("搜索", "Search")) },
                 leadingIcon = { Icon(painterResource(R.drawable.ic_search), null, Modifier.size(18.dp)) },
                 singleLine = true,
                 shape = RoundedCornerShape(10.dp),
@@ -350,7 +339,7 @@ internal fun MultiTargetPickerModal(
                 onClick = { onConfirm(picked); onDismiss() },
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            ) { Text("确认 (${picked.size})", fontWeight = FontWeight.Bold) }
+            ) { Text(nxT("确认 (${picked.size})", "Confirm (${picked.size})"), fontWeight = FontWeight.Bold) }
         }
     }
 }

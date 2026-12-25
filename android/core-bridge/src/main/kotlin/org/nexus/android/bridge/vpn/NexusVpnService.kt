@@ -172,7 +172,7 @@ class NexusVpnService : VpnService() {
         val ok = if (req.isConfigDir) req.configTarget.isDirectory else req.configTarget.isFile
         if (ok) return true
         appendLog("[error] tun: runtime config is not ready")
-        _lastError.value = "配置未就绪"
+        _lastError.value = LaunchProblem.configNotReady
         _tunnelState.value = VpnTunnelState.ERROR
         requestTileSync()
         ignoreFailure { stopForeground(STOP_FOREGROUND_REMOVE) }
@@ -247,7 +247,7 @@ class NexusVpnService : VpnService() {
     private fun startTunnelLocked(req: LaunchRequest, hostConfig: AndroidHostConfig) {
         if (supervisor.isRunning()) return
         val host = hostConfig.android
-        _lastError.value = ""
+        _lastError.value = null
         _tunnelState.value = VpnTunnelState.STARTING
         requestTileSync()
         try {
@@ -296,7 +296,7 @@ class NexusVpnService : VpnService() {
                 for (pkg in plan.allowedPackages) ignoreFailure { builder.addAllowedApplication(pkg) }
                 for (pkg in plan.disallowedPackages) ignoreFailure { builder.addDisallowedApplication(pkg) }
 
-                val tun = builder.establish() ?: error("系统未授予 TUN 权限")
+                val tun = builder.establish() ?: throw TunnelStartupException(LaunchProblem.tunUnavailable)
                 tunInterface = tun
 
                 val fdSrv = TunFdSocketServer(paths.tunFdSocket, tun)
@@ -329,12 +329,12 @@ class NexusVpnService : VpnService() {
                     if (serviceScope !== scope) return@submitLifecycle
                     appendLog("[error] core: sidecar exited unexpectedly (code=$code)")
                     ignoreFailure { telemetryStore.recordUnexpectedCrash("exit=$code") }
-                    _lastError.value = "核心异常退出 (code=$code)"
+                    _lastError.value = LaunchProblem.coreExit(code)
                     _tunnelState.value = VpnTunnelState.ERROR
                     stopTunnelLocked(stopSelfAfter = true, preserveError = true)
                 } },
             )
-            if (!started) error("内核引擎启动失败")
+            if (!started) throw TunnelStartupException(LaunchProblem.engineStartup)
 
             screenMonitor = ScreenStateMonitor(applicationContext) { interactive, idle, saver ->
                 submitLifecycle {
@@ -363,7 +363,7 @@ class NexusVpnService : VpnService() {
         } catch (t: Throwable) {
             val msg = t.message ?: t.javaClass.simpleName
             appendLog("[error] tun: startup failed: $msg")
-            _lastError.value = msg
+            _lastError.value = (t as? TunnelStartupException)?.problem ?: LaunchProblem(msg)
             _tunnelState.value = VpnTunnelState.ERROR
             stopTunnelLocked(stopSelfAfter = true, preserveError = true)
         }
@@ -415,7 +415,7 @@ class NexusVpnService : VpnService() {
         ignoreFailure { db.shrinkMemory() }
         _startedAtMs.value = 0L; _runningState.value = false
         if (!preserveError) {
-            _lastError.value = ""
+            _lastError.value = null
             _tunnelState.value = VpnTunnelState.STOPPED
         }
         requestTileSync()
@@ -460,8 +460,8 @@ class NexusVpnService : VpnService() {
         private val _startedAtMs = MutableStateFlow(0L)
         val startedAtMs: StateFlow<Long> = _startedAtMs
 
-        private val _lastError = MutableStateFlow("")
-        val lastError: StateFlow<String> = _lastError
+        private val _lastError = MutableStateFlow<LaunchProblem?>(null)
+        val lastError: StateFlow<LaunchProblem?> = _lastError
 
         private val _powerSaveMode = MutableStateFlow(false)
         val powerSaveMode: StateFlow<Boolean> = _powerSaveMode

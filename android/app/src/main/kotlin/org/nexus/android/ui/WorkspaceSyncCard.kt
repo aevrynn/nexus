@@ -13,8 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -24,11 +23,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,21 +53,11 @@ internal fun WebDavSyncCard(
     val ext = NexusTheme.colors
     val a = state.host.android
 
-    var url by rememberSaveable(a.webdavUrl) { mutableStateOf(a.webdavUrl) }
-    var username by rememberSaveable(a.webdavUsername) { mutableStateOf(a.webdavUsername) }
-    val passwordState = rememberTextFieldState(a.webdavPassword)
-    val passphraseState = rememberTextFieldState(a.syncPassphrase)
-    var deviceLabel by rememberSaveable(a.syncDeviceLabel) { mutableStateOf(a.syncDeviceLabel) }
-    LaunchedEffect(a.webdavPassword) {
-        if (passwordState.text.toString() != a.webdavPassword) {
-            passwordState.setTextAndPlaceCursorAtEnd(a.webdavPassword)
-        }
-    }
-    LaunchedEffect(a.syncPassphrase) {
-        if (passphraseState.text.toString() != a.syncPassphrase) {
-            passphraseState.setTextAndPlaceCursorAtEnd(a.syncPassphrase)
-        }
-    }
+    var url by retain(a.webdavUrl) { mutableStateOf(a.webdavUrl) }
+    var username by retain(a.webdavUsername) { mutableStateOf(a.webdavUsername) }
+    val passwordState = retain(a.webdavPassword) { TextFieldState(a.webdavPassword) }
+    val passphraseState = retain(a.syncPassphrase) { TextFieldState(a.syncPassphrase) }
+    var deviceLabel by retain(a.syncDeviceLabel) { mutableStateOf(a.syncDeviceLabel) }
 
     fun persistDraftIfChanged(after: suspend () -> Unit) {
         scope.launch {
