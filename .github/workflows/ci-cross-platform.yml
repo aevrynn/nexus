@@ -203,10 +203,12 @@ jobs:
             ${{ env.MCPP_HOME }}/build-cache
             desktop/target
             mcpp/windows-x64/target
-          key: desktop-win-build-v2-${{ env.SIDECAR_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/windows-x64/mcpp.toml', '3rdparty/**', 'src/**', 'desktop/mcpp.toml', 'desktop/mcpp.lock', 'desktop/build.mcpp', 'desktop/sqlite3/**', 'desktop/slint-plugin/**', 'desktop/src/**', 'desktop/tests/**') }}
+          key: desktop-win-build-v2-${{ env.SIDECAR_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/windows-x64/mcpp.toml', '3rdparty/**', 'src/**', 'desktop/mcpp.toml', 'desktop/mcpp.lock', 'desktop/build.mcpp', 'desktop/sqlite3/**', 'desktop/slint-plugin/**', 'desktop/src/**', 'desktop/ui/**', 'desktop/tests/**') }}
           restore-keys: |
             desktop-win-build-v2-${{ env.SIDECAR_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
-      - name: Build & link Windows Core (profile-sidecar) + Desktop Bridge & TUN helper (mcpp + llvm@23.1.6)
+      - uses: ./.github/actions/setup-slint-windows
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+      - name: Build Windows core, desktop and TUN helper
         shell: cmd
         run: |
           set "VSWHERE_DIR=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer"
@@ -231,7 +233,11 @@ jobs:
           )
           set "NEXUS_DISABLE_NATIVE_TRAY=1"
           cd desktop || exit /b 1
-          mcpp --locked build --profile release --strict --features tun-helper nexus-desktop-bridge nexus-tun-helper || exit /b 1
+          if defined NEXUS_SLINT_DIR (
+            mcpp --locked build --profile release --strict --features gui,tun-helper nexus-desktop nexus-tun-helper || exit /b 1
+          ) else (
+            mcpp --locked build --profile release --strict --features tun-helper nexus-desktop-bridge nexus-tun-helper || exit /b 1
+          )
           mcpp --locked test --strict || exit /b 1
           mcpp clean --stale || exit /b 1
 
@@ -340,6 +346,10 @@ jobs:
           DARWIN_BIN="$(find mcpp/darwin-arm64/target -path "*/$LINEAGE/bin/nexus" -type f -perm +111 | head -n 1)"
           test -x "$DARWIN_BIN"
           install -m 755 "$DARWIN_BIN" target/ci-apple/nexus
+      - name: Build the macOS desktop modules and TUN helper
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+        working-directory: desktop
+        run: mcpp --locked build --strict --features gui,tun-helper nexus-desktop nexus-tun-helper
       - name: Verify macOS arm64 core and package the Swift app with its icon
         run: |
           bash scripts/build-apple-xcframework.sh --dry-run

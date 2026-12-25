@@ -1,0 +1,26 @@
+name: Setup Slint for Windows
+description: Install the pinned Slint C++ SDK for MSVC and export its installation directory.
+
+runs:
+  using: composite
+  steps:
+    - name: Install the verified Slint MSVC SDK
+      shell: pwsh
+      run: |
+        $version = "1.19.1"
+        $root = "C:\slint-cpp-$version"
+        $header = "$root\include\slint\slint.h"
+        if (-not (Test-Path $header)) {
+          $installer = "$env:RUNNER_TEMP\Slint-cpp-$version.exe"
+          $uri = "https://github.com/slint-ui/slint/releases/download/v$version/Slint-cpp-$version-win64-MSVC-AMD64.exe"
+          Invoke-WebRequest -Uri $uri -OutFile $installer
+          $sha = (Get-FileHash -Path $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($sha -ne "0f859dad80517120094cce5acace65c4cace24bd25329f29806ad1d8c561a4be") {
+            throw "Slint installer SHA-256 mismatch: $sha"
+          }
+          $setup = Start-Process -FilePath $installer -ArgumentList "/S", "/D=$root" -PassThru -Wait
+          Remove-Item -Force $installer
+          if ($setup.ExitCode -ne 0) { throw "Slint installer failed with exit code $($setup.ExitCode)" }
+        }
+        if (-not (Test-Path $header)) { throw "Slint SDK installation missing $header" }
+        "NEXUS_SLINT_DIR=$root" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append

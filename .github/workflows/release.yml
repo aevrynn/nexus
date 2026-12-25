@@ -35,7 +35,6 @@ concurrency:
 
 env:
   MCPP_LOCK_WAIT: "5m"
-  SLINT_VER: "1.19.1"
 
 jobs:
   resolve-version:
@@ -300,30 +299,17 @@ jobs:
           pwsh -NoProfile -File scripts\build-core-pgo.ps1 -Profile release -Out "dist-win\nexus.exe" || exit /b 1
           set "NEXUS_PGO_SERVER=%CD%\dist-win\nexus.exe"
           pwsh -NoProfile -File scripts\build-core-pgo.ps1 -Profile release -ClientOnly -Out "dist-win\nexus-client.exe" || exit /b 1
-      - name: Install Slint v1.19.1 MSVC SDK & build nexus-desktop.exe (mcpp)
+      - uses: ./.github/actions/setup-slint-windows
+      - name: Test and build nexus-desktop.exe (mcpp)
         shell: pwsh
+        env:
+          NEXUS_DISABLE_NATIVE_TRAY: "1"
         run: |
-          $slintRoot = "C:\slint-cpp-$env:SLINT_VER"
-          if (-not (Test-Path "$slintRoot\include\slint\slint.h")) {
-            $installer = "$env:TEMP\Slint-cpp-$env:SLINT_VER.exe"
-            Invoke-WebRequest -Uri "https://github.com/slint-ui/slint/releases/download/v$env:SLINT_VER/Slint-cpp-$env:SLINT_VER-win64-MSVC-AMD64.exe" -OutFile $installer -UseBasicParsing
-            if ($env:SLINT_VER -eq "1.19.1") {
-              $sha = (Get-FileHash -Path $installer -Algorithm SHA256).Hash.ToLowerInvariant()
-              if ($sha -ne "0f859dad80517120094cce5acace65c4cace24bd25329f29806ad1d8c561a4be") {
-                throw "Slint installer SHA-256 mismatch: $sha"
-              }
-            }
-            Start-Process -FilePath $installer -ArgumentList "/S", "/D=$slintRoot" -Wait
-            Remove-Item -Force $installer
-          }
-          if (-not (Test-Path "$slintRoot\include\slint\slint.h")) {
-            throw "Slint SDK installation missing $slintRoot\include\slint\slint.h"
-          }
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vcvars = & $vswhere -latest -prerelease -products * -find VC\Auxiliary\Build\vcvarsall.bat | Select-Object -First 1
           if (-not $vcvars) { throw "vcvarsall.bat not found" }
           New-Item -ItemType Directory -Force -Path "target" | Out-Null
-          $cmd = "call `"$vcvars`" x64 && set NEXUS_SLINT_DIR=$slintRoot && set NEXUS_DISABLE_NATIVE_TRAY=1 && cd /d desktop && mcpp --locked test --strict && mcpp --locked build --profile release --strict --print-fingerprint --features gui,tun-helper nexus-desktop nexus-tun-helper"
+          $cmd = "call `"$vcvars`" x64 && cd /d desktop && mcpp --locked test --strict && mcpp --locked build --profile release --strict --print-fingerprint --features gui,tun-helper nexus-desktop nexus-tun-helper"
           cmd /c $cmd 2>&1 | Tee-Object -FilePath "target\desktop-win-mcpp.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package Windows Core & Desktop zip bundles
@@ -341,10 +327,10 @@ jobs:
           }
           $slintDll = "$binDir\slint_cpp.dll"
           if (-not (Test-Path $slintDll)) {
-            $slintDll = "C:\slint-cpp-$env:SLINT_VER\bin\slint_cpp.dll"
+            $slintDll = "$env:NEXUS_SLINT_DIR\bin\slint_cpp.dll"
           }
           if (-not (Test-Path $slintDll)) {
-            $found = Get-ChildItem -Path "$binDir", "C:\slint-cpp-$env:SLINT_VER" -Recurse -Filter "slint_cpp.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+            $found = Get-ChildItem -Path "$binDir", "$env:NEXUS_SLINT_DIR" -Recurse -Filter "slint_cpp.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
             $slintDll = if ($found) { $found.FullName } else { "" }
           }
           $tunHelper = if (Test-Path "$binDir\nexus-tun-helper.exe") { "$binDir\nexus-tun-helper.exe" } else { "" }
