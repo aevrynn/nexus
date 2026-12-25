@@ -8,7 +8,7 @@ JOBS = {"windows_core", "web", "android", "windows", "apple", "linux", "core", "
 
 ALL_JOBS = JOBS | {"peers"}
 
-# Run the extended Linux suite on changes to its fixtures and on scheduled/manual runs.
+# The live job uses the same static binary as the ordinary Linux checks.
 LIVE_TESTS = {
     "tests/tun_inbound_e2e.py", "tests/tun_dns_support.py", "tests/tun_udp_policy_support.py",
     "tests/e2e_harness.py", "tests/quic_loopback.py",
@@ -19,9 +19,16 @@ LIVE_TESTS = {
     "tests/interop_ss2022_udp.py", "tests/wireguard_multi_peer_e2e.py",
 }
 
+# These implementations are also exercised against an independent peer or
+# the host kernel. Match complete names so that STUN does not select TUN.
+LIVE_IMPLEMENTATION = re.compile(
+    r"src/(?:protocols/(?:vpn/wireguard|proxy/shadowsocks)/|net/(?:tun|packet|udp|udp-runtime)/"
+    r"|(?:[^/]+/)*(?:[^/]+_)?(?:wireguard|tun|ss2022|shadowsocks)(?:[_.]|$))"
+)
+
 NETWORK_TEST = re.compile(
     r"tests/(?:support/)?(?:quic_|hy2_|tuic_|tailscale_|derp_ssmapi_|wireguard_udp|datagram_driver|packet_stream_socket"
-    r"|ss2022_udp_|shadowsocks_udp_dispatch|udp_fastpath_unit)"
+    r"|core_c_api_unit|control_state_audit_unit|ss2022_udp_|shadowsocks_udp_dispatch|udp_fastpath_unit|tun_udp_fragments|containers_utility_process_owner_unit)"
     r"[^/]*\.(?:cpp|cppm|hpp)$"
 )
 
@@ -32,15 +39,22 @@ def select(paths):
         if (path.startswith(("docs/", ".agents/")) or path.endswith("/README.md")
                 or path in {"README.md", "CHANGELOG.md", "LICENSE", "CONTRIBUTING.md"}):
             continue
+        if LIVE_IMPLEMENTATION.match(path):
+            jobs.update(("linux", "peers"))
         if path in LIVE_TESTS:
             jobs.update(("linux", "peers"))
         elif path.startswith(("tools/nexus-tidy/", "tests/fuzz/")) or path in {
             "scripts/run-clang-tidy.sh", "scripts/run-libfuzzer.sh", "tests/nexus_tidy_plugin_test.py",
         }:
             jobs.add("quality")
-        elif path.startswith("mcpp/windows-x64/"):
+        elif (path.startswith("mcpp/windows-x64/") or path in {
+            "include/nexus/detail/windows_service_wait.hpp", "src/base/platform/service_manager_windows.cpp",
+        }):
             jobs.update(("windows", "windows_core"))
-        elif path.startswith("mcpp/darwin-arm64/"):
+        elif re.fullmatch(r"src/(?:app/tools|base/platform)/\w+_linux\.cppm?", path):
+            # Keep Android's Linux-based core and the full native Linux checks.
+            jobs.update(("android", "linux", "core", "quality", "network"))
+        elif path.startswith(("mcpp/darwin-arm64/", "mcpp/ios-arm64/")):
             jobs.add("apple")
         elif path.startswith("mcpp/linux-musl-mimalloc/") or path in {
             "scripts/build-linux-musl-mimalloc.sh", "scripts/linux-musl-mimalloc-helpers.sh",

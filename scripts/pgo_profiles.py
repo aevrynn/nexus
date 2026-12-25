@@ -12,7 +12,7 @@ GROUPS = {
     "DNS": rb"dns", "SOCKS": rb"socks", "HTTP": rb"http",
     "Shadowsocks": rb"ss2022|shadowsocks", "VLESS": rb"vless",
     "Trojan": rb"trojan", "Hysteria 2": rb"hy2|hysteria", "TUIC": rb"tuic",
-    "TLS": rb"tls", "QUIC": rb"quic",
+    "TLS": rb"tls", "QUIC": rb"quic", "UDP": rb"udp", "Network change": rb"network_change|networkchange",
 }
 
 

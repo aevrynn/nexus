@@ -58,6 +58,21 @@ class JobSelection(unittest.TestCase):
         self.assertEqual(select([shared, fixture]), JOBS | {"peers"})
         self.assertEqual(select([fixture, shared]), JOBS | {"peers"})
 
+    def test_live_implementation_changes(self):
+        for path in ("src/protocols/vpn/wireguard/peer.cppm", "src/relay/endpoints/wireguard_detour.cppm",
+                     "src/protocols/proxy/shadowsocks/chunk.cpp", "src/relay/shadowsocks_native.cppm",
+                     "src/app/config/tun.cpp", "src/app/tools/tun_udp.cppm", "src/net/packet/memory.cpp",
+                     "src/net/udp/bridge.cpp", "src/net/udp-runtime/resolve.cppm"):
+            self.assertEqual(select([path]), ALL_JOBS, path)
+        for path in ("src/net/sniff/stun.cppm", "src/app/tools/stun_rfc5780.cppm", "src/net/quic/connection.cppm"):
+            self.assertEqual(select([path]), JOBS, path)
+        linux = {"linux", "android", "core", "quality", "network"}
+        self.assertEqual(select(["src/base/platform/socket_fast_io_linux.cpp"]), linux)
+        self.assertEqual(select(["src/app/tools/tun_event_wait_linux.cpp"]), linux | {"peers"})
+        self.assertEqual(select(["src/app/tools/tun_event_wait_linux.cpp", "src/app/tools/main.cpp"]), ALL_JOBS)
+        self.assertEqual(select(["src/base/platform/service_manager_windows.cpp"]), {"windows", "windows_core"})
+        self.assertEqual(select(["mcpp/ios-arm64/mcpp.toml"]), {"apple"})
+
     def test_network_regressions(self):
         self.assertEqual(select(["scripts/test-linux-network.sh"]), {"network"})
         for name in ("tests/quic_native_memory.cpp", "tests/hy2_stream_buffer.cpp", "tests/datagram_driver.cpp",
@@ -65,6 +80,8 @@ class JobSelection(unittest.TestCase):
                      "tests/wireguard_udp.cpp", "tests/derp_ssmapi_memory_watchdog_unit.cpp",
                      "tests/ss2022_udp_datapath.cpp", "tests/ss2022_udp_audit_unit.cpp",
                      "tests/shadowsocks_udp_dispatch.cpp", "tests/udp_fastpath_unit.cpp",
+                     "tests/core_c_api_unit.cpp", "tests/control_state_audit_unit.cpp",
+                     "tests/containers_utility_process_owner_unit.cpp", "tests/tun_udp_fragments.cpp",
                      "tests/tun/tcp_table.cpp", "tests/http2/nghttp2_memory.cpp"):
             self.assertEqual(select([name]), {"core", "network"})
         for name in ("src/net/quic/stream_output.cppm", "src/protocols/vpn/tailscale/discovery.cppm", "mcpp.lock"):

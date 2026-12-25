@@ -243,7 +243,18 @@ jobs:
           SWIFT_VER="$(swift --version | head -n 1 | tr -cs 'A-Za-z0-9._-' '-')"
           XCODE_VER="$(xcodebuild -version 2>/dev/null | tr '\n' ' ' | tr -cs 'A-Za-z0-9._-' '-' || echo 'no-xcode')"
           echo "id=${SWIFT_VER}-${XCODE_VER}" >> "$GITHUB_OUTPUT"
+          echo "core=$(bash scripts/ci-core-fingerprint.sh)" >> "$GITHUB_OUTPUT"
+      # A cache entry is saved only after all checks and packaging succeeded.
+      # Manual and scheduled runs still compile and test both clients.
+      - name: Reuse verified Swift app and iOS checks for identical sources
+        id: swift-app
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
+        uses: actions/cache@v6
+        with:
+          path: target/ci-apple/NexusMenuBarApp
+          key: apple-ui-v1-${{ runner.arch }}-${{ steps.swift-env.outputs.id }}-${{ hashFiles('apple/**', '.github/workflows/ci-cross-platform.yml') }}
       - name: Cache Apple SwiftPM build
+        if: steps.swift-app.outputs.cache-hit != 'true'
         uses: actions/cache@v6
         with:
           path: apple/.build
@@ -251,12 +262,16 @@ jobs:
           restore-keys: |
             apple-swiftpm-v2-${{ github.repository }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.swift-env.outputs.id }}-
       - name: Build & test NexusCoreBridge (Swift 6 strict concurrency)
+        if: steps.swift-app.outputs.cache-hit != 'true'
         working-directory: apple
         run: |
           swift --version
           swift test --parallel
           swift build -c release
+          mkdir -p ../target/ci-apple
+          install -m 755 "$(swift build -c release --show-bin-path)/NexusMenuBarApp" ../target/ci-apple/
       - name: Compile unsigned iOS app and Packet Tunnel extension
+        if: steps.swift-app.outputs.cache-hit != 'true'
         working-directory: apple/iOS
         run: |
           command -v xcodegen || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
@@ -265,9 +280,18 @@ jobs:
             -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/ios" \
             CODE_SIGNING_ALLOWED=NO build
           test -x "$RUNNER_TEMP/ios/Build/Products/Debug-iphoneos/Nexus.app/PlugIns/PacketTunnel.appex/PacketTunnel"
+      - name: Reuse identical arm64 core for Apple UI changes
+        id: mac-core
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
+        uses: actions/cache@v6
+        with:
+          path: target/ci-apple/nexus
+          key: apple-core-v1-${{ runner.arch }}-${{ env.SIDECAR_PROFILE }}-${{ steps.swift-env.outputs.id }}-${{ steps.swift-env.outputs.core }}
       - name: Install pinned mcpp on macOS arm64
+        if: steps.mac-core.outputs.cache-hit != 'true'
         uses: ./.github/actions/setup-mcpp
       - name: Cache macOS mcpp toolchain & upstream sources
+        if: steps.mac-core.outputs.cache-hit != 'true'
         uses: actions/cache@v6
         with:
           path: |
@@ -278,18 +302,19 @@ jobs:
           restore-keys: |
             apple-macos-mcpp-v${{ env.MCPP_VER }}-
       - name: Cache macOS incremental mcpp build
+        if: steps.mac-core.outputs.cache-hit != 'true'
         uses: actions/cache@v6
         with:
           path: |
             ~/.mcpp/build-cache
             mcpp/darwin-arm64/target
-          key: apple-macos-build-v2-${{ env.SIDECAR_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ hashFiles('mcpp.toml', 'mcpp.lock', 'mcpp/darwin-arm64/mcpp.toml', 'src/**', '3rdparty/**') }}
+          key: apple-macos-build-v2-${{ env.SIDECAR_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ steps.swift-env.outputs.core }}
           restore-keys: |
             apple-macos-build-v2-${{ env.SIDECAR_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
-      - name: Verify macOS arm64 core and package the Swift app with its icon
+      - name: Build macOS arm64 core
+        if: steps.mac-core.outputs.cache-hit != 'true'
         run: |
-          bash scripts/build-apple-xcframework.sh --dry-run
-          mkdir -p target
+          mkdir -p target/ci-apple
           (
             set -o pipefail
             cd mcpp/darwin-arm64
@@ -299,10 +324,15 @@ jobs:
           LINEAGE="$(awk '/^Lineage:[[:space:]]+/ { print $2; exit }' target/darwin-ci-mcpp.log)"
           DARWIN_BIN="$(find mcpp/darwin-arm64/target -path "*/$LINEAGE/bin/nexus" -type f -perm +111 | head -n 1)"
           test -x "$DARWIN_BIN"
+          install -m 755 "$DARWIN_BIN" target/ci-apple/nexus
+      - name: Verify macOS arm64 core and package the Swift app with its icon
+        run: |
+          bash scripts/build-apple-xcframework.sh --dry-run
+          DARWIN_BIN="$PWD/target/ci-apple/nexus"
           "$DARWIN_BIN" --version --json | tee /dev/stderr | grep -q '"backend":"kqueue"'
           "$DARWIN_BIN" --help | grep -q 'usage: nexus'
           # Exercise the bundle layout with the CI sidecar. Release builds use a separate PGO core.
-          APP_BIN="$(cd apple && swift build -c release --show-bin-path)/NexusMenuBarApp"
+          APP_BIN="$PWD/target/ci-apple/NexusMenuBarApp"
           out="$RUNNER_TEMP/macos"
           bash scripts/package-macos-release.sh --app-bin "$APP_BIN" "$DARWIN_BIN" 0.1.0 arm64 "$out"
           ditto -x -k "$out"/*.app.zip "$out"
@@ -323,11 +353,7 @@ jobs:
       - name: Fingerprint static core inputs
         id: inputs
         run: |
-          # Include file names, executable bits, pinned tools and build flags.
-          # Desktop-only changes can reuse the core. Unknown inputs invalidate it.
-          digest="$(git ls-files --stage -z -- . ':!desktop' ':!android' ':!apple' ':!docs' \
-            ':!tests' ':!packaging' ':!web' | sha256sum | cut -d' ' -f1)"
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "digest=$(bash scripts/ci-core-fingerprint.sh)" >> "$GITHUB_OUTPUT"
       - name: Reuse identical static core on pushes and pull requests
         id: binary
         if: github.event_name == 'push' || github.event_name == 'pull_request'
@@ -371,10 +397,15 @@ jobs:
           if [[ "$BINARY" == nexus-client ]]; then flags+=(--client-only); fi
           bash scripts/build-linux-musl-mimalloc.sh --engine docker --arch x86_64 \
             --profile release --features io-uring "${flags[@]}" --out "dist-musl/$BINARY"
+      - name: Record the checksum before parallel verification
+        working-directory: dist-musl
+        run: sha256sum ${{ matrix.binary }} > ${{ matrix.binary }}.sha256
       - uses: actions/upload-artifact@v7
         with:
           name: musl-build-${{ matrix.binary }}
-          path: dist-musl/${{ matrix.binary }}
+          path: |
+            dist-musl/${{ matrix.binary }}
+            dist-musl/${{ matrix.binary }}.sha256
           retention-days: 1
 
   linux-musl-static:
@@ -389,7 +420,11 @@ jobs:
           pattern: musl-build-*
           merge-multiple: true
           path: dist-musl
-      - run: chmod +x dist-musl/nexus dist-musl/nexus-client
+      - name: Verify both core digests
+        working-directory: dist-musl
+        run: |
+          sha256sum -c nexus.sha256 nexus-client.sha256
+          chmod +x nexus nexus-client
       - name: Verify runtime io_uring -> epoll fallback (NEXUS_IO_BACKEND=epoll)
         run: |
           dist-musl/nexus --version --json | grep -q '"io-uring"'
@@ -446,7 +481,7 @@ jobs:
             dist-musl/SHA256SUMS
 
   linux-live:
-    needs: [audit, linux-musl-static]
+    needs: [audit, linux-musl-build]
     if: needs.audit.outputs.peers == 'true'
     name: Workspace, independent peers & network handover
     runs-on: ubuntu-latest
@@ -458,11 +493,11 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: nexus-linux-x86_64-musl-mimalloc
+          name: musl-build-nexus
           path: dist-musl
       - name: Check static build and pinned reference implementations
         run: |
-          (cd dist-musl && sha256sum -c SHA256SUMS)
+          (cd dist-musl && sha256sum -c nexus.sha256)
           chmod +x "$NEXUS_BIN"
           bash scripts/install-interop-peers.sh "$RUNNER_TEMP/peers"
           echo "$RUNNER_TEMP/peers" >> "$GITHUB_PATH"

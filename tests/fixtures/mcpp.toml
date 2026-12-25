@@ -174,7 +174,7 @@ sources = []
 [targets.tun-udp-fragments]
 kind = "bin"
 main = "../tun_udp_fragments.cpp"
-required_features = ["tun-inbound", "test-bins"]
+required_features = ["tun-inbound", "network-bins"]
 
 [targets.tun-auto-redirect-unit]
 kind = "bin"
@@ -849,12 +849,12 @@ required_features = ["naive", "http-connect-tls", "test-bins"]
 [targets.containers-utility-process-owner-unit]
 kind = "bin"
 main = "../containers_utility_process_owner_unit.cpp"
-required_features = ["test-bins"]
+required_features = ["network-bins"]
 
 [targets.core-c-api-unit]
 kind = "bin"
 main = "../core_c_api_unit.cpp"
-required_features = ["test-bins"]
+required_features = ["network-bins"]
 
 [targets.acme-unit]
 kind = "bin"
@@ -1059,7 +1059,7 @@ required_features = ["dns-tls", "dns-mdns", "test-bins"]
 [targets.control-state-audit-unit]
 kind = "bin"
 main = "../control_state_audit_unit.cpp"
-required_features = ["control-http", "test-bins"]
+required_features = ["control-http", "network-bins"]
 
 [targets.ruleset-cache-audit-unit]
 kind = "bin"

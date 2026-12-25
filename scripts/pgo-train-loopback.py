@@ -2,193 +2,23 @@
 """Self-contained cross-platform loopback PGO training workload for Nexus.
 
 Works on Linux, macOS, and Windows. Exercises SOCKS5 (TCP bulk, short-connection
-CPS, UDP ASSOCIATE), ruleset matching and local DNS proxy/cache, HTTP (plain
+CPS, UDP ASSOCIATE), mixed traffic through network changes, ruleset matching,
+local DNS proxy/cache, HTTP (plain
 HTTP/1.1 forwarding and HTTP CONNECT), Shadowsocks-2022 (AES-128-GCM native UDP
 + ChaCha20-Poly1305 UoT v2), VLESS+TLS, Trojan+TLS, Hysteria2, and TUIC v5 using
 stdlib servers and local Nexus processes. Pair client-only builds with a full
 core via --server-binary. Only the target processes contribute to the profile.
 """
 
-import argparse, contextlib, ctypes, json, os, secrets, shutil, signal, socket, struct, subprocess, sys, tempfile, threading
+import argparse, contextlib, json, os, secrets, shutil, socket, struct, subprocess, sys, tempfile, threading
+from http.client import HTTPConnection
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from pgo_loopback import (
+    LoopbackEchoServer, build_dns_query, chmod_0600, exact, reserve_port, stop_nexus_proc,
+)
 from pgo_profiles import check_process
-
-
-def exact(sock: socket.socket, size: int) -> bytes:
-    buf = bytearray()
-    while len(buf) < size:
-        if not (chunk := sock.recv(size - len(buf))):
-            raise RuntimeError(f"unexpected EOF after {len(buf)}/{size} bytes")
-        buf.extend(chunk)
-    return bytes(buf)
-
-def reserve_port(kind: int) -> int:
-    with socket.socket(socket.AF_INET, kind) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-def reserve_dual_port() -> int:
-    for _ in range(64):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as ts:
-            ts.bind(("127.0.0.1", 0)); port = ts.getsockname()[1]
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as us:
-                try: us.bind(("127.0.0.1", port)); return port
-                except OSError: continue
-    raise RuntimeError("failed to reserve a dual TCP/UDP port")
-
-def chmod_0600(path: Path) -> None:
-    if os.name != "nt": path.chmod(0o600); return
-    adv, k32 = ctypes.WinDLL("advapi32", use_last_error=True), ctypes.WinDLL("kernel32", use_last_error=True)
-    vp, u32, ci = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int
-    for fn, argt, rest in (
-        (k32.GetCurrentProcess, [], vp), (k32.CloseHandle, [vp], ci), (k32.LocalFree, [vp], vp),
-        (adv.OpenProcessToken, [vp, u32, ctypes.POINTER(vp)], ci),
-        (adv.GetTokenInformation, [vp, u32, vp, u32, ctypes.POINTER(u32)], ci),
-        (adv.ConvertSidToStringSidW, [vp, ctypes.POINTER(vp)], ci),
-        (adv.ConvertStringSecurityDescriptorToSecurityDescriptorW, [ctypes.c_wchar_p, u32, ctypes.POINTER(vp), vp], ci),
-        (adv.GetSecurityDescriptorDacl, [vp, ctypes.POINTER(ci), ctypes.POINTER(vp), ctypes.POINTER(ci)], ci),
-        (adv.SetNamedSecurityInfoW, [ctypes.c_wchar_p, u32, u32, vp, vp, vp, vp], u32),
-    ): fn.argtypes, fn.restype = argt, rest
-    tok, sd, sid_ptr = vp(), vp(), vp()
-    if not adv.OpenProcessToken(k32.GetCurrentProcess(), 0x0008, ctypes.byref(tok)): raise ctypes.WinError(ctypes.get_last_error())
-    try:
-        need = u32(0); adv.GetTokenInformation(tok, 1, None, 0, ctypes.byref(need))
-        if not need.value: raise ctypes.WinError(ctypes.get_last_error())
-        buf = ctypes.create_string_buffer(need.value)
-        if not adv.GetTokenInformation(tok, 1, buf, need.value, ctypes.byref(need)): raise ctypes.WinError(ctypes.get_last_error())
-        cur_sid = vp.from_buffer(buf).value
-        if not adv.ConvertSidToStringSidW(cur_sid, ctypes.byref(sid_ptr)): raise ctypes.WinError(ctypes.get_last_error())
-        sddl = f"D:P(A;;FA;;;{ctypes.wstring_at(sid_ptr.value)})"
-        if not adv.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, ctypes.byref(sd), None): raise ctypes.WinError(ctypes.get_last_error())
-        present, defaulted, dacl = ci(0), ci(0), vp()
-        if not adv.GetSecurityDescriptorDacl(sd, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(defaulted)) or not present.value or not dacl.value:
-            raise OSError("failed to extract private DACL")
-        # SE_FILE_OBJECT=1, OWNER_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION|PROTECTED_DACL_SECURITY_INFORMATION=0x80000005
-        if err := adv.SetNamedSecurityInfoW(ctypes.create_unicode_buffer(str(path)), 1, 0x80000005, cur_sid, None, dacl, None):
-            raise ctypes.WinError(err)
-    finally:
-        if sid_ptr.value: k32.LocalFree(sid_ptr)
-        if sd.value: k32.LocalFree(sd)
-        k32.CloseHandle(tok)
-
-def stop_nexus_proc(proc: subprocess.Popen[bytes]) -> None:
-    """Stop Nexus gracefully so atexit flushes LLVM .profraw on all platforms."""
-    if proc.poll() is not None: return
-    if os.name == "nt":
-        k32 = ctypes.windll.kernel32
-        k32.OpenEventW.argtypes, k32.OpenEventW.restype = [ctypes.c_uint32, ctypes.c_int, ctypes.c_wchar_p], ctypes.c_void_p
-        k32.SetEvent.argtypes, k32.CloseHandle.argtypes = [ctypes.c_void_p], [ctypes.c_void_p]
-        if h := k32.OpenEventW(0x0002, 0, f"Local\\nexus-stop-{proc.pid}"):
-            try: k32.SetEvent(h)
-            finally: k32.CloseHandle(h)
-        else: proc.terminate()
-    else:
-        proc.send_signal(signal.SIGTERM)
-    try: proc.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        proc.kill(); proc.wait(timeout=5)
-
-def build_dns_query(txid: int, domain: str, qtype: int = 1) -> bytes:
-    out = bytearray(struct.pack("!HHHHHH", txid, 0x0100, 1, 0, 0, 0))
-    for label in domain.split("."):
-        b = label.encode("ascii"); out.append(len(b)); out.extend(b)
-    return bytes(out) + b"\x00" + struct.pack("!HH", qtype, 1)
-
-
-class LoopbackEchoServer:
-    """Multithreaded local TCP echo, HTTP/1.1 origin, UDP echo, and mock DNS server."""
-
-    def __init__(self) -> None:
-        self._stop = threading.Event()
-        self._tcp, self._http = self._bind_tcp(), self._bind_tcp()
-        self._download = self._bind_tcp()
-        self.download_port = self._download.getsockname()[1]
-        self._udp, self._dns = self._bind_udp(), self._bind_udp()
-        self.tcp_port, self.http_port = self._tcp.getsockname()[1], self._http.getsockname()[1]
-        self.udp_port, self.dns_port = self._udp.getsockname()[1], self._dns.getsockname()[1]
-        self._threads = [
-            threading.Thread(target=self._accept_loop, args=(self._tcp, self._handle_echo), daemon=True),
-            threading.Thread(target=self._accept_loop, args=(self._http, self._handle_http), daemon=True),
-            threading.Thread(target=self._accept_loop, args=(self._download, self._handle_download), daemon=True),
-            threading.Thread(target=self._serve_udp, daemon=True),
-            threading.Thread(target=self._serve_dns, daemon=True),
-        ]
-
-    @staticmethod
-    def _bind_tcp() -> socket.socket:
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        s.bind(("127.0.0.1", 0)); s.listen(128); s.settimeout(0.2); return s
-    @staticmethod
-    def _bind_udp() -> socket.socket:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1", 0)); s.settimeout(0.2); return s
-    def __enter__(self) -> "LoopbackEchoServer":
-        for t in self._threads: t.start()
-        return self
-    def __exit__(self, *_: object) -> None:
-        self._stop.set()
-        for s in (self._tcp, self._http, self._download, self._udp, self._dns):
-            with contextlib.suppress(OSError): s.close()
-        for t in self._threads: t.join(timeout=3)
-
-    def _accept_loop(self, listener: socket.socket, handler) -> None:
-        while not self._stop.is_set():
-            try: conn, _ = listener.accept()
-            except TimeoutError: continue
-            except OSError: break
-            threading.Thread(target=handler, args=(conn,), daemon=True).start()
-
-    @staticmethod
-    def _handle_echo(conn: socket.socket) -> None:
-        with conn:
-            conn.settimeout(10)
-            while True:
-                try: data = conn.recv(65536)
-                except OSError: break
-                if not data: break
-                conn.sendall(data)
-
-    @staticmethod
-    def _handle_download(conn: socket.socket) -> None:
-        with conn:
-            conn.settimeout(10)
-            if exact(conn, 1) != b"D": return
-            for i in range(128):
-                conn.sendall(bytes([i]) * 65536)
-
-    @staticmethod
-    def _handle_http(conn: socket.socket) -> None:
-        body = b"nexus-pgo-http-ok\n" * 64
-        resp = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body
-        with conn:
-            conn.settimeout(5)
-            head = bytearray()
-            while b"\r\n\r\n" not in head and len(head) < 16384:
-                if not (chunk := conn.recv(4096)): return
-                head.extend(chunk)
-            conn.sendall(resp)
-
-    def _serve_udp(self) -> None:
-        while not self._stop.is_set():
-            try: data, peer = self._udp.recvfrom(65535)
-            except TimeoutError: continue
-            except OSError: break
-            with contextlib.suppress(OSError): self._udp.sendto(data, peer)
-
-    def _serve_dns(self) -> None:
-        while not self._stop.is_set():
-            try: data, peer = self._dns.recvfrom(4096)
-            except TimeoutError: continue
-            except OSError: break
-            if len(data) < 17: continue
-            pos = 12
-            while pos < len(data) and data[pos] != 0:
-                pos += 1 + data[pos]
-            if pos + 5 > len(data): continue
-            qend, qtype = pos + 5, struct.unpack("!H", data[pos + 1:pos + 3])[0]
-            ans = b"\x00\x01\x00\x00\x00\x00" + data[12:qend] + b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04\x7f\x00\x00\x01" if qtype == 1 else b"\x00\x00\x00\x00\x00\x00" + data[12:qend]
-            with contextlib.suppress(OSError): self._dns.sendto(data[:2] + b"\x81\x80\x00\x01" + ans, peer)
 
 
 @contextlib.contextmanager
@@ -317,6 +147,35 @@ def exercise_dns_and_rules(dns_port: int, proxy_port: int, echo_port: int) -> No
     if not blocked: raise RuntimeError("expected reject rule to block domain")
 
 
+def exercise_mixed(proxy_port: int, dns_port: int, echo: LoopbackEchoServer,
+                   control_port: int | None, token: str) -> None:
+    # Retain a live stream through both load phases. Change the network between
+    # bursts so cancellation of an in-flight DNS/UDP request cannot skew the run.
+    with socks5_connect(proxy_port, echo.tcp_port) as stream, ThreadPoolExecutor(max_workers=3) as pool:
+        for phase in range(2):
+            tasks = [
+                pool.submit(exercise_dns_and_rules, dns_port, proxy_port, echo.tcp_port),
+                pool.submit(exercise_socks5_tcp, proxy_port, echo.tcp_port, 4, 2 * 1024 * 1024, 100),
+                pool.submit(exercise_socks5_udp, proxy_port, echo.udp_port, 96),
+            ]
+            for i in range(96):
+                payload = bytes([phase, i]) * (16, 128, 512, 2048, 8192)[i % 5]
+                stream.sendall(payload)
+                if exact(stream, len(payload)) != payload:
+                    raise RuntimeError("persistent mixed TCP stream mismatch")
+            for task in tasks:
+                task.result()
+            if phase == 0 and control_port:
+                with contextlib.closing(HTTPConnection("127.0.0.1", control_port, timeout=8)) as control:
+                    control.request("POST", "/v1/network-change", b"{}", {
+                        "Authorization": f"Bearer {token}", "Content-Type": "application/json",
+                    })
+                    response = control.getresponse()
+                    if response.status != 200 or json.loads(response.read()).get("accepted") is not True:
+                        raise RuntimeError("network change was not accepted")
+                print("  [train] Network change accepted, resuming on the same TCP stream", flush=True)
+
+
 def exercise_http_proxy(proxy_port: int, http_port: int, echo_port: int) -> None:
     def forward_worker(count: int) -> None:
         req = f"GET http://127.0.0.1:{http_port}/pgo HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nConnection: close\r\n\r\n".encode()
@@ -370,21 +229,23 @@ def generate_selfsigned_pem(openssl_bin: str, cert_path: Path, key_path: Path) -
 def run_tunnel_pair(binary: Path, server: Path, profraw_dir: Path | None, root: Path, tag: str, label: str, kind: int,
                     echo: LoopbackEchoServer, streams: int, mb: int, cps: int, udp_pkts: int,
                     mk_in, mk_out, dual_port: bool = False, srv_workers: int = 2) -> None:
-    sp = reserve_dual_port() if dual_port else reserve_port(kind)
-    cp = reserve_port(socket.SOCK_STREAM)
+    sp = reserve_port(kind, dual=dual_port)
+    cp = reserve_port(socket.SOCK_STREAM, exclude=(sp,))
     sc, cc = root / f"{tag}-srv.kdl", root / f"{tag}-cli.kdl"
     sc.write_text(f'schema-version 1\nrole "server"\nworkers {srv_workers}\ninbounds {{\n  {mk_in(sp)}\n}}\noutbounds {{ outbound "direct" type="direct"; }}\nrouting {{ final "direct"; }}\n', encoding="utf-8")
     cc.write_text(f'schema-version 1\nrole "client"\nworkers 2\ninbounds {{\n  inbound "local" type="socks5" {{ listen host="127.0.0.1" port={cp}; authentication "none"; }}\n}}\noutbounds {{\n  outbound "direct" type="direct"\n  {mk_out(sp)}\n}}\nrouting {{ final "edge"; }}\n', encoding="utf-8")
     print(f"  [train] Phase {label} TCP bulk + CPS + UDP...", flush=True)
     with run_nexus(server, sc, profraw_dir if server == binary else None), run_nexus(binary, cc, profraw_dir):
-        exercise_socks5_tcp(cp, echo.tcp_port, streams=streams, bytes_per_stream=mb * 1024 * 1024, short_conns=cps)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            udp = pool.submit(exercise_socks5_udp, cp, echo.udp_port, udp_pkts)
+            exercise_socks5_tcp(cp, echo.tcp_port, streams=streams, bytes_per_stream=mb * 1024 * 1024, short_conns=cps)
+            udp.result()
         # Train sustained receive and flow-control paths without a matching upload.
         with socks5_connect(cp, echo.download_port) as stream:
             stream.sendall(b"D")
             for i in range(128):
                 if exact(stream, 65536) != bytes([i]) * 65536:
                     raise RuntimeError(f"{tag}: download mismatch in block {i}")
-        exercise_socks5_udp(cp, echo.udp_port, packets=udp_pkts)
 
 
 def main() -> int:
@@ -417,13 +278,23 @@ def main() -> int:
         openssl_bin = find_openssl()
         if server and not openssl_bin:
             parser.error("OpenSSL is required for local TLS and QUIC training")
-        socks_port, http_proxy_port, dns_listen_port = reserve_port(socket.SOCK_STREAM), reserve_port(socket.SOCK_STREAM), reserve_dual_port()
+        socks_port = reserve_port(socket.SOCK_STREAM)
+        dns_listen_port = reserve_port(socket.SOCK_STREAM, exclude=(socks_port,), dual=True)
+        http_proxy_port = reserve_port(socket.SOCK_STREAM, exclude=(socks_port, dns_listen_port))
         rs_path = root / "pgo-rules.kdl"
         rs_lines = ['schema-version 2', 'kind "predicate"'] + [f'rule type="domain-suffix" value="r{i}.pgo-block.invalid"' for i in range(64)] + [f'rule type="ip-cidr" value="198.18.{i}.0/24"' for i in range(64)]
         rs_path.write_text("\n".join(rs_lines) + "\n", encoding="utf-8")
         socks_cfg, http_cfg = root / "socks5.kdl", root / "http.kdl"
+        control_port, token, control_cfg = None, "", ""
+        if "control-http" in ver.get("features", []):
+            control_port = reserve_port(socket.SOCK_STREAM, exclude=(socks_port, dns_listen_port, http_proxy_port))
+            token = secrets.token_urlsafe(32)
+            token_file = root / "control.token"
+            token_file.write_text(token, encoding="ascii")
+            chmod_0600(token_file)
+            control_cfg = f'control http-listen="127.0.0.1:{control_port}" bearer-token-file={kdl_str(token_file)}\n'
         socks_cfg.write_text(
-            f'schema-version 1\nrole "client"\nworkers 2\ninbounds {{\n  socks5 "local" {{ listen host="127.0.0.1" port={socks_port}; authentication "none"; }}\n}}\noutbounds {{ direct "direct"; block "reject"; }}\ndns {{\n  listen host="127.0.0.1" port={dns_listen_port}\n  servers {{ udp "up" host="127.0.0.1" port={echo.dns_port}; }}\n  strategy "ipv4_only"\n  final "up"\n}}\nrouting {{\n  rulesets {{ blk path={kdl_str(rs_path)} format="kdl"; }}\n  rules {{ - rule-set "blk" to="reject"; }}\n  final "direct"\n}}\n',
+            f'schema-version 1\nrole "client"\nworkers 2\n{control_cfg}inbounds {{\n  socks5 "local" {{ listen host="127.0.0.1" port={socks_port}; authentication "none"; }}\n}}\noutbounds {{ direct "direct"; block "reject"; }}\ndns {{\n  listen host="127.0.0.1" port={dns_listen_port}\n  servers {{ udp "up" host="127.0.0.1" port={echo.dns_port}; }}\n  strategy "ipv4_only"\n  final "up"\n}}\nrouting {{\n  rulesets {{ blk path={kdl_str(rs_path)} format="kdl"; }}\n  rules {{ - rule-set "blk" to="reject"; }}\n  final "direct"\n}}\n',
             encoding="utf-8",
         )
         http_cfg.write_text(
@@ -432,11 +303,9 @@ def main() -> int:
         )
         subprocess.run([str(binary), "check", "--config", str(socks_cfg)], check=True, env=cli_env, stdout=subprocess.DEVNULL)
         uid = subprocess.check_output([str(binary), "generate", "uuid"], text=True, encoding="utf-8", env=cli_env).strip()
-        print("  [train] Phase 1/7: SOCKS5 TCP bulk + CPS + UDP + DNS + ruleset...", flush=True)
+        print("  [train] Phase 1/7: Mixed SOCKS5 TCP + CPS + UDP + DNS + ruleset...", flush=True)
         with run_nexus(binary, socks_cfg, samples):
-            exercise_dns_and_rules(dns_listen_port, socks_port, echo.tcp_port)
-            exercise_socks5_tcp(socks_port, echo.tcp_port, streams=4, bytes_per_stream=4 * 1024 * 1024, short_conns=200)
-            exercise_socks5_udp(socks_port, echo.udp_port, packets=128)
+            exercise_mixed(socks_port, dns_listen_port, echo, control_port, token)
         print("  [train] Phase 2/7: HTTP forward + CONNECT...", flush=True)
         with run_nexus(binary, http_cfg, samples):
             exercise_http_proxy(http_proxy_port, echo.http_port, echo.tcp_port)
