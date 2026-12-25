@@ -361,28 +361,21 @@ namespace cli {
                     if (!rd_res || !*rd_res || **rd_res == 0) co_return std::unexpected(Error::transport);
                     auto span = std::span(buf).first(**rd_res);
                     while (!span.empty()) {
-                        auto feed = decoder.feed(span);
-                        span = span.subspan(feed.consumed);
-                        if (feed.status == net::DatagramStatus::accepted) {
+                        auto dg = decoder.next(span);
+                        span = span.subspan(dg.consumed);
+                        if (dg.status == net::DatagramStatus::accepted) {
                             if (++attempts > 64) co_return std::unexpected(Error::response_limit);
-                            auto dg = decoder.packet();
-                            if (dg) {
-                                if (!pt.framing.connected && !endpoint_dns_wire::same_responder(dg->destination, target)) {
-                                    (void)decoder.consume();
-                                    continue;
-                                }
-                                std::optional<dns::InputBudget::Lease> budget_lease;
-                                if (&budget != &dns::default_upstream_receive_budget()) {
-                                    budget_lease = budget.acquire(dg->payload.size());
-                                    if (!budget_lease) co_return std::unexpected(Error::budget_exhausted);
-                                }
-                                dns::Bytes wire(dg->payload.begin(), dg->payload.end());
-                                auto parsed = dns::parse_owned_response(std::move(wire), id, query.question);
-                                (void)decoder.consume();
-                                if (parsed) co_return std::move(*parsed);
-                                if (parsed.error() == dns::MessageError::truncated) co_return std::unexpected(Error::truncated);
-                            } else (void)decoder.consume();
-                        } else if (feed.status != net::DatagramStatus::incomplete) {
+                            if (!pt.framing.connected && !endpoint_dns_wire::same_responder(dg.destination, target)) continue;
+                            std::optional<dns::InputBudget::Lease> budget_lease;
+                            if (&budget != &dns::default_upstream_receive_budget()) {
+                                budget_lease = budget.acquire(dg.payload.size());
+                                if (!budget_lease) co_return std::unexpected(Error::budget_exhausted);
+                            }
+                            dns::Bytes wire(dg.payload.begin(), dg.payload.end());
+                            auto parsed = dns::parse_owned_response(std::move(wire), id, query.question);
+                            if (parsed) co_return std::move(*parsed);
+                            if (parsed.error() == dns::MessageError::truncated) co_return std::unexpected(Error::truncated);
+                        } else if (dg.status != net::DatagramStatus::incomplete) {
                             co_return std::unexpected(Error::protocol);
                         }
                     }

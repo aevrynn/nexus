@@ -213,22 +213,20 @@ namespace cli {
                     if (!rd_res || !*rd_res || **rd_res == 0) co_return std::unexpected(Error::transport);
                     auto span = std::span(buf).first(**rd_res);
                     while (!span.empty()) {
-                        auto feed = decoder.feed(span);
-                        span = span.subspan(feed.consumed);
-                        if (feed.status == net::DatagramStatus::accepted) {
+                        auto dg = decoder.next(span);
+                        span = span.subspan(dg.consumed);
+                        if (dg.status == net::DatagramStatus::accepted) {
                             if (++attempts > 64) co_return std::unexpected(Error::response_limit);
-                            auto dg = decoder.packet();
-                            if (!dg || !same_responder(dg->destination, target)) { (void)decoder.consume(); continue; }
+                            if (!same_responder(dg.destination, target)) continue;
                             std::optional<dns::InputBudget::Lease> budget_lease;
                             if (&budget != &dns::default_upstream_receive_budget()) {
-                                budget_lease = budget.acquire(dg->payload.size());
+                                budget_lease = budget.acquire(dg.payload.size());
                                 if (!budget_lease) co_return std::unexpected(Error::budget_exhausted);
                             }
-                            auto parsed = dns::parse_owned_response(dns::Bytes(dg->payload.begin(), dg->payload.end()), id, query.question);
-                            (void)decoder.consume();
+                            auto parsed = dns::parse_owned_response(dns::Bytes(dg.payload.begin(), dg.payload.end()), id, query.question);
                             if (parsed) { udp_res = std::move(*parsed); got = true; break; }
                             if (parsed.error() == dns::MessageError::truncated) { truncated = true; break; }
-                        } else if (feed.status != net::DatagramStatus::incomplete) {
+                        } else if (dg.status != net::DatagramStatus::incomplete) {
                             co_return std::unexpected(Error::protocol);
                         }
                     }

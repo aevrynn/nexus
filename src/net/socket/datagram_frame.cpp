@@ -126,10 +126,23 @@ namespace net {
         std::memcpy(input_.get()+input_size_,src,count);
         input_size_+=count;
     }
+    auto DatagramDecoder::next(std::span<std::uint8_t const> bytes) -> DatagramResult {
+        if (at_boundary()) {
+            auto parsed=parse_datagram(framing_,destination_,bytes);
+            if (parsed.status==DatagramStatus::accepted && parsed.payload.size()<=max_payload_) return parsed;
+        }
+        return decode(bytes,false);
+    }
     auto DatagramDecoder::feed(std::span<std::uint8_t const> bytes) -> DatagramFeed {
+        auto result=decode(bytes,true);
+        return {result.status,result.consumed};
+    }
+    // Shared reassembly maintains identical sticky errors, payload limits and
+    // consumed lengths for both API modes. Only feed() keeps a ready packet.
+    auto DatagramDecoder::decode(std::span<std::uint8_t const> bytes,bool retain) -> DatagramResult {
         if (closed_) return {DatagramStatus::closed,0};
         if (failure_!=DatagramStatus::incomplete) return {failure_,0};
-        if (ready_) return {DatagramStatus::accepted,0};
+        if (ready_ && retain) return {DatagramStatus::accepted,0};
         std::size_t consumed=0;
         auto packetaddr=framing_.address==AddressWire::packetaddr;
         auto trailer=framing_.crlf && !packetaddr ? 4u : 2u;
@@ -173,7 +186,10 @@ namespace net {
         if (packetaddr && parsed.payload.size()>max_payload_) {
             failure_=DatagramStatus::too_large; return {failure_,consumed};
         }
-        ready_=true; return {DatagramStatus::accepted,consumed};
+        parsed.consumed=consumed;
+        ready_=retain;
+        if (!retain) input_size_=header_size_=frame_size_=0;
+        return parsed;
     }
     auto DatagramDecoder::packet() const noexcept -> std::optional<DatagramResult> {
         if (!ready_ || closed_) return {};

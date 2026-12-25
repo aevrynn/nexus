@@ -145,17 +145,16 @@ export namespace net {
                     if(!result || !*result || *result>input_.size() || closed_)break;
                     begin_=0;end_=*result;
                 }
-                auto fed=decoder_->feed(std::span(input_).subspan(begin_,end_-begin_));begin_+=fed.consumed;
-                if(fed.status==DatagramStatus::incomplete && fed.consumed)continue;
-                if(fed.status!=DatagramStatus::accepted)break;
-                auto packet=decoder_->packet();if(!packet)break;
-                if(packet->destination!=target_) {(void)decoder_->consume();continue;}
-                if(packet->payload.size()>output.size()) {
-                    guard.completed=decoder_->consume();
+                auto packet=decoder_->next(std::span(input_).subspan(begin_,end_-begin_));begin_+=packet.consumed;
+                if(packet.status==DatagramStatus::incomplete && packet.consumed)continue;
+                if(packet.status!=DatagramStatus::accepted)break;
+                if(packet.destination!=target_) continue;
+                if(packet.payload.size()>output.size()) {
+                    guard.completed=true;
                     co_return capy::results<std::size_t>{failure(std::errc::message_size),0};
                 }
-                auto size=packet->payload.size();std::ranges::copy(packet->payload,output.begin());
-                (void)decoder_->consume();source=peer_;guard.completed=true;
+                auto size=packet.payload.size();std::ranges::copy(packet.payload,output.begin());
+                source=peer_;guard.completed=true;
                 co_return capy::results<std::size_t>{std::error_code{},size};
             }
             co_return capy::results<std::size_t>{failure(closed_ ? std::errc::operation_canceled : std::errc::io_error),0};

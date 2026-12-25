@@ -68,6 +68,43 @@ auto main() -> int {
         if (consumed!=frame->size() || !packet || packet->destination!=destination ||
             !std::ranges::equal(packet->payload,data) || decoder.feed(pair).consumed) return 13;
         if (!decoder.consume() || !decoder.at_boundary() || decoder.feed(*frame).status!=net::DatagramStatus::accepted) return 14;
+        // A retained frame can be drained before the next input is read.
+        auto held=decoder.next(pair);
+        if (held.status!=net::DatagramStatus::accepted || held.consumed || !decoder.at_boundary() ||
+            !std::ranges::equal(held.payload,data)) return 18;
+        for (std::size_t offset:{std::size_t{0},frame->size()}) {
+            auto direct=decoder.next(std::span(pair).subspan(offset));
+            if (direct.status!=net::DatagramStatus::accepted || direct.consumed!=frame->size() ||
+                direct.destination!=destination || direct.payload.data()!=pair.data()+offset+frame->size()-size ||
+                !std::ranges::equal(direct.payload,data) || !decoder.at_boundary()) return 19;
+        }
+    }
+    for (auto mode:{datagram_framing,net::DatagramFraming{net::AddressWire::socks},
+            net::DatagramFraming{},net::DatagramFraming{net::AddressWire::uot,true},
+            net::DatagramFraming{net::AddressWire::packetaddr}}) {
+        for (auto const& destination:{ipv4,ipv6,domain}) {
+            if (mode.address==net::AddressWire::packetaddr && destination.family==Family::domain) continue;
+            auto encoded=*net::encode_datagram(mode,destination,payload);
+            net::DatagramDecoder decoder(mode,destination,payload.size());
+            for (std::size_t cut=1;cut<encoded.size();++cut) {
+                auto pair=encoded;
+                pair.insert(pair.end(),encoded.begin(),encoded.end());
+                auto first=decoder.next(std::span(pair).first(cut));
+                if (first.status!=net::DatagramStatus::incomplete || first.consumed!=cut || decoder.at_boundary()) return 20;
+                auto last=decoder.next(std::span(pair).subspan(cut));
+                std::fill_n(pair.begin(),encoded.size(),0);
+                if (last.status!=net::DatagramStatus::accepted || last.consumed!=encoded.size()-cut ||
+                    last.destination!=destination || !std::ranges::equal(last.payload,payload) || !decoder.at_boundary()) return 21;
+                auto direct=decoder.next(std::span(pair).subspan(encoded.size()));
+                if (direct.status!=net::DatagramStatus::accepted || direct.consumed!=encoded.size() ||
+                    direct.payload.data()!=pair.data()+pair.size()-payload.size() || direct.destination!=destination) return 22;
+            }
+            decoder.close();
+            if (decoder.next(encoded).status!=net::DatagramStatus::closed) return 23;
+            net::DatagramDecoder limit(mode,destination,payload.size()-1);
+            if (limit.next(encoded).status!=net::DatagramStatus::too_large || limit.at_boundary() ||
+                limit.next(encoded).consumed || limit.feed(encoded).status!=net::DatagramStatus::too_large) return 24;
+        }
     }
     auto frame=*net::encode_datagram(datagram_framing,ipv4,payload);
     std::vector<std::uint8_t> expected_frame{1,127,0,0,1,1,187,0,4,13,10,0,1,2,255};
@@ -75,6 +112,9 @@ auto main() -> int {
     frame[9]=0;
     net::DatagramDecoder malformed(datagram_framing);
     if (malformed.feed(frame).status!=net::DatagramStatus::invalid_frame || malformed.at_boundary()) return 16;
+    net::DatagramDecoder invalid(datagram_framing);
+    if (invalid.next(frame).status!=net::DatagramStatus::invalid_frame ||
+        invalid.next(expected_frame).status!=net::DatagramStatus::invalid_frame) return 25;
     net::DatagramDecoder limited(datagram_framing,{},3);
     if (limited.feed(expected_frame).status!=net::DatagramStatus::too_large) return 17;
     std::println("Trojan request vectors, fragmented headers, UDP framing, boundaries and limits passed");

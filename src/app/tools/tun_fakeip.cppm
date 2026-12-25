@@ -252,19 +252,16 @@ export namespace cli::tun_enabled {
                 if (!n || *n == 0) break;
                 auto span = rx.first(*n);
                 while (!span.empty()) {
-                    auto feed = decoder.feed(span);
-                    span = span.subspan(feed.consumed);
-                    if (feed.status == net::DatagramStatus::accepted) {
-                        if (auto dg = decoder.packet(); dg && !dg->payload.empty()) {
+                    auto dg = decoder.next(span);
+                    span = span.subspan(dg.consumed);
+                    if (dg.status == net::DatagramStatus::accepted) {
+                        if (!dg.payload.empty() && !host.udp_replies.full()) {
                             typename Impl::UdpReply rep{is_v6, id, flow->alias.address, flow->alias.port,
-                                {dg->payload.begin(), dg->payload.end()}, {}, flow};
-                            if (host.udp_replies.size() < 2048) {
-                                host.udp_replies.push_back(std::move(rep));
-                                host.notify_tx();
-                            }
+                                {dg.payload.begin(), dg.payload.end()}, {}, flow};
+                            host.udp_replies.push_back(std::move(rep));
+                            host.notify_tx();
                         }
-                        (void)decoder.consume();
-                    } else if (feed.status != net::DatagramStatus::incomplete) {
+                    } else if (dg.status != net::DatagramStatus::incomplete) {
                         flow->proxy_failed = true;
                         co_return capy::results<>{};
                     }

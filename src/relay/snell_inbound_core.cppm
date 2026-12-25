@@ -27,7 +27,6 @@ namespace relay::snell_detail {
     class SnellInboundPacketBridge {
         typename Traits::PacketState packets_;
         capy::async_mutex send_lock_;
-        net::DatagramDecoder input_{net::DatagramFraming{}};
         std::optional<snell::Packet> early_;
         snell::Bytes output_;
         std::size_t offset_ = 0;
@@ -62,7 +61,7 @@ namespace relay::snell_detail {
         auto send(std::span<std::uint8_t const> wire, Clock::time_point deadline) -> capy::task<bool> {
             auto [ec, lock] = co_await send_lock_.scoped_lock();
             if (ec) co_return false;
-            auto packet = snell_frame_to_packet(input_, wire, false);
+            auto packet = snell_frame_to_packet(wire, false);
             if (!packet) { cancel(); co_return false; }
             co_return co_await packets_.send(*packet, deadline);
         }

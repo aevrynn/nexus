@@ -51,7 +51,6 @@ namespace relay::snell_detail {
         bool local_;
         std::optional<Stream> stream_;
         PacketState packets_;
-        net::DatagramDecoder packet_input_{net::DatagramFraming{}};
         std::vector<std::uint8_t> packet_output_;
         std::size_t packet_offset_ = 0;
         bool upload_started_ = false, download_started_ = false;
@@ -79,7 +78,7 @@ namespace relay::snell_detail {
         }
         auto send(std::span<std::uint8_t const> data) -> capy::task<bool> {
             if (packets_.active()) {
-                auto packet = snell_frame_to_packet(packet_input_, data, true);
+                auto packet = snell_frame_to_packet(data, true);
                 if (!packet) { cancel(); co_return false; }
                 auto sent = co_await packets_.send(*packet, Clock::now() + 300s);
                 if (sent) session_.touched = Clock::now();

@@ -333,10 +333,10 @@ export namespace net::stream_datagrams {
                 }
                 std::size_t offset=0;
                 while (offset<input.size() && !state.session.closed) {
-                    auto fed=decoder.feed(input.subspan(offset)); offset+=fed.consumed;
-                    if (fed.status==DatagramStatus::incomplete) break;
-                    if (fed.status!=DatagramStatus::accepted || !decoder.packet()) { state.session.close(); break; }
-                    auto packet=*decoder.packet(); bool reported=false;
+                    auto packet=decoder.next(input.subspan(offset)); offset+=packet.consumed;
+                    if (packet.status==DatagramStatus::incomplete) break;
+                    if (packet.status!=DatagramStatus::accepted) { state.session.close(); break; }
+                    bool reported=false;
                     auto received=Clock::now();
                     auto deadline=received+State::Packet::budget;
                     while (!state.session.closed && Clock::now()<deadline && (state.pending.size()>=64 || state.pending_bytes+packet.payload.size()>1024*1024)) {
@@ -352,9 +352,9 @@ export namespace net::stream_datagrams {
                         (void)co_await io::timeout(state.space_wake.wait(),std::min(deadline,Clock::now()+250ms));
                     }
                     if (state.session.closed) break;
-                    if(Clock::now()>=deadline) {(void)decoder.consume();continue;}
+                    if(Clock::now()>=deadline) continue;
                     state.pending.push_back({packet.destination,{packet.payload.begin(),packet.payload.end()},received});
-                    state.pending_bytes+=packet.payload.size(); state.notify_pending(); (void)decoder.consume();
+                    state.pending_bytes+=packet.payload.size(); state.notify_pending();
                 }
             }
         } catch (...) { state.session.close(); state.cancel(); throw; }
@@ -429,12 +429,11 @@ export namespace net::stream_datagrams {
                         if (!n || !*n) { if (!slot.rotating) state.session.close(); break; }
                         std::size_t offset=0;
                         while (offset<*n && !state.session.closed && !slot.rotating) {
-                            auto fed=decoder.feed(std::span(bytes).subspan(offset,*n-offset)); offset+=fed.consumed;
-                            if (fed.status==DatagramStatus::incomplete) break;
-                            auto packet=decoder.packet();
-                            if (fed.status!=DatagramStatus::accepted || !packet || packet->destination.family==ProxyAddressFamily::domain) { state.session.close(); break; }
-                            UdpEndpoint source{packet->destination.family==ProxyAddressFamily::ipv4 ? std::uint8_t{4} : std::uint8_t{6},{},packet->destination.port};
-                            std::copy_n(packet->destination.bytes.begin(),packet->destination.length,source.address.begin()); bool reported=false;
+                            auto packet=decoder.next(std::span(bytes).subspan(offset,*n-offset)); offset+=packet.consumed;
+                            if (packet.status==DatagramStatus::incomplete) break;
+                            if (packet.status!=DatagramStatus::accepted || packet.destination.family==ProxyAddressFamily::domain) { state.session.close(); break; }
+                            UdpEndpoint source{packet.destination.family==ProxyAddressFamily::ipv4 ? std::uint8_t{4} : std::uint8_t{6},{},packet.destination.port};
+                            std::copy_n(packet.destination.bytes.begin(),packet.destination.length,source.address.begin()); bool reported=false;
                             while (!state.session.closed && !slot.rotating && slot.authorization.classify(source)==UdpReplyAuthorization::pending) {
                                 if constexpr (requires { State::hooks::reply_pending(state); }) { if (!reported) { State::hooks::reply_pending(state); reported=true; } }
                                 slot.auth_wake.clear();
@@ -443,9 +442,8 @@ export namespace net::stream_datagrams {
                                 if (error && state.session.closed) break;
                             }
                             if (!state.session.closed && !slot.rotating && slot.authorization.accepts(source)) {
-                                if (auto sr=try_send_reply_sync(state,packet->destination,packet->payload,true,slot.outbound); sr==SyncReplyResult::failed || (sr==SyncReplyResult::need_async && !co_await send_reply(state,packet->destination,packet->payload,Clock::now()+300s,true,slot.outbound))) { state.session.close(); break; }
+                                if (auto sr=try_send_reply_sync(state,packet.destination,packet.payload,true,slot.outbound); sr==SyncReplyResult::failed || (sr==SyncReplyResult::need_async && !co_await send_reply(state,packet.destination,packet.payload,Clock::now()+300s,true,slot.outbound))) { state.session.close(); break; }
                             }
-                            (void)decoder.consume();
                         }
                     }
                 }

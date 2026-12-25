@@ -361,24 +361,17 @@ namespace relay::snell_detail {
     }
 
     inline auto snell_frame_to_packet(
-        net::DatagramDecoder& input, std::span<std::uint8_t const> wire, bool allow_domain)
+        std::span<std::uint8_t const> wire, bool allow_domain)
         -> std::optional<snell::Packet> {
-        auto fed = input.feed(wire);
-        if (fed.status != net::DatagramStatus::accepted || fed.consumed != wire.size()) return {};
-        auto p = input.packet();
-        if (!p) return {};
-        auto const& a = p->destination;
-        if (!allow_domain && a.family == net::ProxyAddressFamily::domain) {
-            (void)input.consume();
-            return {};
-        }
+        auto p = net::parse_datagram({}, {}, wire);
+        if (p.status != net::DatagramStatus::accepted || p.consumed != wire.size()) return {};
+        auto const& a = p.destination;
+        if (!allow_domain && a.family == net::ProxyAddressFamily::domain) return {};
         auto kind = a.family == net::ProxyAddressFamily::ipv4 ? snell::AddressKind::ipv4
             : a.family == net::ProxyAddressFamily::ipv6 ? snell::AddressKind::ipv6
             : snell::AddressKind::domain;
-        snell::Packet packet{{kind, snell::Bytes(a.bytes.begin(), a.bytes.begin() + a.length), a.port},
-                             snell::Bytes(p->payload.begin(), p->payload.end())};
-        (void)input.consume();
-        return packet;
+        return snell::Packet{{kind, snell::Bytes(a.bytes.begin(), a.bytes.begin() + a.length), a.port},
+                             snell::Bytes(p.payload.begin(), p.payload.end())};
     }
 
     auto make_snell_v6_factory(config::SnellOutbound const& cfg) -> std::expected<TunnelFactory, std::string>;

@@ -51,6 +51,7 @@ export namespace net {
         std::size_t input_size_=0,input_cap_=0;
         DatagramStatus failure_=DatagramStatus::incomplete;
         bool ready_=false,closed_=false;
+        auto decode(std::span<std::uint8_t const> bytes,bool retain) -> DatagramResult;
         auto append_input(std::uint8_t const* src,std::size_t count) -> void;
         auto input_view() const noexcept -> std::span<std::uint8_t const> {
             return {input_.get(),input_size_};
@@ -60,6 +61,12 @@ export namespace net {
             : framing_(framing),destination_(destination),max_payload_(std::min(max_payload,std::size_t{65535})) {}
         DatagramDecoder(DatagramDecoder const&)=delete;
         auto operator=(DatagramDecoder const&) -> DatagramDecoder& = delete;
+        // Consume at most one frame. For a complete frame, payload borrows
+        // bytes directly. A split payload borrows the decoder's storage.
+        // Finish using either before changing the input or decoder again.
+        auto next(std::span<std::uint8_t const> bytes) -> DatagramResult;
+        // Retaining API for a caller that needs to overwrite its input
+        // before accepting the packet or explicitly releasing backpressure.
         auto feed(std::span<std::uint8_t const> bytes) -> DatagramFeed;
         auto packet() const noexcept -> std::optional<DatagramResult>;
         auto consume() noexcept -> bool;

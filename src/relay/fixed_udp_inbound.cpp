@@ -304,15 +304,12 @@ namespace relay {
                     if (!n || !*n || stopping_ || !flow->active) break;
                     auto span = std::span(buf).first(*n);
                     while (!span.empty()) {
-                        auto step = dec.feed(span);
+                        auto step = dec.next(span);
                         span = span.subspan(step.consumed);
                         if (step.status == net::DatagramStatus::accepted) {
-                            if (auto dg = dec.packet()) {
-                                flow->session.touched = flow->last_active = Clock::now();
-                                flow->session.count_traffic(false, dg->payload.size(), true, outbound);
-                                enqueue_reply(flow->client, dg->payload);
-                            }
-                            (void)dec.consume();
+                            flow->session.touched = flow->last_active = Clock::now();
+                            flow->session.count_traffic(false, step.payload.size(), true, outbound);
+                            enqueue_reply(flow->client, step.payload);
                         } else if (step.status != net::DatagramStatus::incomplete) {
                             flow->cancel();
                             co_return capy::results<>{};

@@ -147,17 +147,14 @@ namespace relay::naive_in_detail {
                 if (!n || !*n) break;
                 auto span = std::span(buf).first(*n);
                 while (!span.empty()) {
-                    auto step = dec.feed(span);
+                    auto step = dec.next(span);
                     span = span.subspan(step.consumed);
                     if (step.status == net::DatagramStatus::accepted) {
-                        if (auto dg = dec.packet()) {
-                            if (!h.send_datagram(dg->payload)) {
-                                child.close();
-                                co_return capy::results<>{};
-                            }
-                            child.count_traffic(false, dg->payload.size(), true, outbound);
+                        if (!h.send_datagram(step.payload)) {
+                            child.close();
+                            co_return capy::results<>{};
                         }
-                        (void)dec.consume();
+                        child.count_traffic(false, step.payload.size(), true, outbound);
                     } else if (step.status != net::DatagramStatus::incomplete) {
                         child.close();
                         co_return capy::results<>{};

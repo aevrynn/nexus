@@ -295,11 +295,10 @@ namespace relay::udp_runtime {
                     auto result=co_await slot.tunnel->read(bytes);if(!result || !*result || *result>bytes.size())break;
                     std::size_t offset=0;
                     while(offset<*result && !stopped_ && !slot.closed) {
-                        auto fed=decoder.feed(std::span(bytes).subspan(offset,*result-offset));offset+=fed.consumed;
-                        if(fed.status==net::DatagramStatus::incomplete)break;
-                        if(fed.status!=net::DatagramStatus::accepted) {close(slot);break;}
-                        auto frame=decoder.packet();if(!frame){close(slot);break;}
-                        auto source=peer(frame->destination);if(!source){close(slot);break;}
+                        auto frame=decoder.next(std::span(bytes).subspan(offset,*result-offset));offset+=frame.consumed;
+                        if(frame.status==net::DatagramStatus::incomplete)break;
+                        if(frame.status!=net::DatagramStatus::accepted) {close(slot);break;}
+                        auto source=peer(frame.destination);if(!source){close(slot);break;}
                         while(!stopped_ && !slot.closed && slot.authorization.classify(endpoint(*source))==net::UdpReplyAuthorization::pending) {
                             slot.auth_wake.clear();
                             if(slot.authorization.classify(endpoint(*source))!=net::UdpReplyAuthorization::pending)break;
@@ -308,8 +307,7 @@ namespace relay::udp_runtime {
                                 : co_await slot.auth_wake.wait();
                             if(error){close(slot);break;}
                         }
-                        if(!slot.closed && slot.authorization.accepts(endpoint(*source)) && !co_await deliver(slot,*source,frame->payload)) {close(slot);break;}
-                        (void)decoder.consume();
+                        if(!slot.closed && slot.authorization.accepts(endpoint(*source)) && !co_await deliver(slot,*source,frame.payload)) {close(slot);break;}
                     }
                 }
             }

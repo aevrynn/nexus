@@ -323,21 +323,18 @@ namespace relay::wg_detail {
                     begin_ = 0;
                     end_ = *result;
                 }
-                auto fed = decoder_->feed(std::span(input_).subspan(begin_, end_ - begin_));
-                begin_ += fed.consumed;
-                if (fed.status == net::DatagramStatus::incomplete && fed.consumed) continue;
-                if (fed.status != net::DatagramStatus::accepted) break;
-                auto packet = decoder_->packet();
-                if (!packet) break;
+                auto packet = decoder_->next(std::span(input_).subspan(begin_, end_ - begin_));
+                begin_ += packet.consumed;
+                if (packet.status == net::DatagramStatus::incomplete && packet.consumed) continue;
+                if (packet.status != net::DatagramStatus::accepted) break;
                 auto parsed = fixed_peer_
-                    ? (packet->destination == target_ ? std::optional<io::endpoint>(peer_) : std::nullopt)
-                    : proxy_to_io_endpoint(packet->destination);
-                if (!parsed) { (void)decoder_->consume(); continue; }
-                if (packet->payload.size() > output.size())
+                    ? (packet.destination == target_ ? std::optional<io::endpoint>(peer_) : std::nullopt)
+                    : proxy_to_io_endpoint(packet.destination);
+                if (!parsed) continue;
+                if (packet.payload.size() > output.size())
                     co_return capy::results<std::size_t>{failure(std::errc::message_size), 0};
-                auto size = packet->payload.size();
-                std::ranges::copy(packet->payload, output.begin());
-                (void)decoder_->consume();
+                auto size = packet.payload.size();
+                std::ranges::copy(packet.payload, output.begin());
                 source = *parsed;
                 guard.completed = true;
                 co_return capy::results<std::size_t>{std::error_code{}, size};
