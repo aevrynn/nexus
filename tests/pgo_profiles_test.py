@@ -29,6 +29,24 @@ class TrainingTests(unittest.TestCase):
         sample.write_bytes(b"target")
         pgo_profiles.check_process(self.directory, "tuic-cli", 123)
 
+    @patch("pgo_profiles.subprocess.check_output", return_value=b"quic\n")
+    @patch("pgo_profiles.subprocess.run")
+    def test_paired_backend_coverage(self, run, show):
+        for backend in ("epoll", "io_uring"):
+            (self.directory / backend).mkdir()
+        epoll = self.directory / "epoll" / "ss-32-uot-cli-12-123_0.profraw"
+        other = self.directory / "io_uring" / "ss-32-udp-cli-23-123_0.profraw"
+        epoll.write_bytes(b"first")
+        other.write_bytes(b"second")
+        with self.assertRaisesRegex(ValueError, "phases differ"):
+            pgo_profiles.merge("llvm-profdata", self.directory, self.output, True)
+        run.assert_not_called()
+        other = other.rename(other.with_name("ss-32-uot-cli-23-123_0.profraw"))
+        self.output.write_bytes(b"merged")
+        report = pgo_profiles.merge("llvm-profdata", self.directory, self.output, True)
+        self.assertIn("epoll + io_uring", report)
+        self.assertEqual(run.call_args.args[0][-2:], [epoll, other])
+
     @patch("pgo_profiles.subprocess.run")
     def test_no_samples_and_broken_samples_fail(self, run):
         with self.assertRaises(ValueError):

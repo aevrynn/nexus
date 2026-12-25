@@ -241,12 +241,20 @@ run_pgo_pipeline() {
             --pgo-generate "$profraw_dir" --no-verify --out "$stage1_bin"
     fi
     echo "==> [PGO 2/3] Training on local TCP, UDP, DNS, TLS and QUIC traffic..."
-    local train_args=("$stage1_bin" --profraw-dir "$profraw_dir")
+    local train_args=("$stage1_bin")
     [ "$CLIENT_ONLY" -eq 1 ] && train_args+=(--client-only)
     [ -n "$server" ] && train_args+=(--server-binary "$server")
-    python3 "$ROOT/scripts/pgo-train-loopback.py" "${train_args[@]}"
-
-    python3 "$ROOT/scripts/pgo_profiles.py" "$profdata_bin" "$profraw_dir" "$merged_profdata"
+    if [ "${NEXUS_PGO_DUAL_BACKEND:-0}" = 1 ]; then
+        local backend
+        for backend in epoll io_uring; do
+            NEXUS_IO_BACKEND="$backend" python3 "$ROOT/scripts/pgo-train-loopback.py" "${train_args[@]}" \
+                --profraw-dir "$profraw_dir/$backend" --require-backend "$backend"
+        done
+        python3 "$ROOT/scripts/pgo_profiles.py" "$profdata_bin" "$profraw_dir" "$merged_profdata" --dual-backend
+    else
+        python3 "$ROOT/scripts/pgo-train-loopback.py" "${train_args[@]}" --profraw-dir "$profraw_dir"
+        python3 "$ROOT/scripts/pgo_profiles.py" "$profdata_bin" "$profraw_dir" "$merged_profdata"
+    fi
 
     echo "==> [PGO 3/3] Building Stage 2 PGO-optimized ($PROFILE + LTO) binary..."
     local stage2_args=("${common_args[@]}" --profile "$PROFILE" --pgo-use "$merged_profdata" --out "$OUT_BIN")

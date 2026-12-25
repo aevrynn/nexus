@@ -393,6 +393,7 @@ def main() -> int:
     parser.add_argument("--profraw-dir", type=Path, required=True, help="Directory for LLVM .profraw output")
     parser.add_argument("--client-only", action="store_true", help="Train an outbound-only core")
     parser.add_argument("--server-binary", type=Path, help="Full Nexus peer for client-only protocol training")
+    parser.add_argument("--require-backend", choices=("epoll", "io_uring"), help="Reject a fallback during paired Linux training")
     parser.add_argument("--allow-empty-profraw", action="store_true", help="Smoke test without collecting profiles")
     args = parser.parse_args()
     binary, profraw_dir = args.binary.resolve(strict=True), args.profraw_dir.resolve()
@@ -406,6 +407,9 @@ def main() -> int:
         cli_env = os.environ.copy()
         cli_env["LLVM_PROFILE_FILE"] = str(root / "cli-%m.profraw")
         ver = json.loads(subprocess.check_output([str(binary), "--version", "--json"], env=cli_env))
+        if args.require_backend and ver.get("backend") != args.require_backend:
+            parser.error(f"expected {args.require_backend} for training, got {ver.get('backend')}")
+        print(f"  [train] Backend: {ver.get('backend')}", flush=True)
         if not (args.client_only or "client-only" in ver.get("features", [])):
             if server:
                 parser.error("--server-binary is only for client-only builds")

@@ -10,6 +10,11 @@ on:
         description: "Release version (e.g. 0.1.0; defaults to tag name without leading v)"
         required: false
         default: "0.1.0"
+      linux_pgo_only:
+        description: "Only build and benchmark Linux x86_64 PGO cores (no release)"
+        type: boolean
+        required: false
+        default: false
       publish_release:
         description: "Create/update GitHub Release (automatic on tag push)"
         type: boolean
@@ -25,7 +30,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.linux_pgo_only && 'linux-pgo' || 'all' }}
   cancel-in-progress: false
 
 env:
@@ -68,7 +73,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [x86_64, aarch64]
+        arch: ${{ fromJSON(inputs.linux_pgo_only && '["x86_64"]' || '["x86_64","aarch64"]') }}
         binary: [nexus, nexus-client]
     steps:
       - uses: actions/checkout@v7
@@ -131,6 +136,7 @@ jobs:
           BINARY: ${{ matrix.binary }}
           NEXUS_PGO_STAGE1_DIR: ${{ runner.temp }}/stage1
           NEXUS_IO_BACKEND: epoll
+          NEXUS_PGO_DUAL_BACKEND: "1"
         run: |
           chmod +x "$NEXUS_PGO_STAGE1_DIR"/{nexus,nexus-client}
           mkdir -p dist-linux-bins
@@ -150,6 +156,7 @@ jobs:
           retention-days: 1
 
   linux-x86_64-pgo-and-gui:
+    if: ${{ !inputs.linux_pgo_only }}
     name: Linux desktop, live tests & packages
     needs: [resolve-version, linux-pgo]
     runs-on: ubuntu-latest
@@ -265,6 +272,7 @@ jobs:
           path: release-arch/*.pkg.tar.zst
 
   windows-x64-pgo-and-gui:
+    if: ${{ !inputs.linux_pgo_only }}
     name: Windows x64 (PGO Cores + Slint GUI Bundles)
     needs: [resolve-version]
     runs-on: windows-latest
@@ -355,6 +363,7 @@ jobs:
           path: release-win/*.zip
 
   macos-arm64-pgo-and-gui:
+    if: ${{ !inputs.linux_pgo_only }}
     name: macOS arm64 (PGO Cores + Nexus.app Bundle)
     needs: [resolve-version]
     runs-on: macos-latest
@@ -406,6 +415,7 @@ jobs:
             release-macos/*.dmg
 
   android-arm64-core:
+    if: ${{ !inputs.linux_pgo_only }}
     name: Android arm64-v8a Static Client-Only Core (aarch64-linux-musl)
     needs: [resolve-version, linux-instrumented]
     runs-on: ubuntu-24.04-arm
@@ -492,6 +502,7 @@ jobs:
           path: release-android/nexus-android-arm64-v8a.apk
 
   web-dashboard:
+    if: ${{ !inputs.linux_pgo_only }}
     name: Web Dashboard Release Archive
     needs: [resolve-version]
     runs-on: ubuntu-latest
@@ -512,14 +523,14 @@ jobs:
 
   linux-benchmark:
     name: Linux benchmark reports (epoll + io_uring)
-    needs: [resolve-version, linux-x86_64-pgo-and-gui]
+    needs: linux-pgo
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: release-linux-bins
+          name: linux-pgo-nexus
           path: dist-linux-bins
       - name: Run the release binary benchmark on both I/O backends
         run: |
@@ -535,6 +546,7 @@ jobs:
             reports/benchmark-io_uring.json
 
   publish-release:
+    if: ${{ !inputs.linux_pgo_only }}
     name: Generate SHA256SUMS & Publish Release
     permissions:
       contents: write
