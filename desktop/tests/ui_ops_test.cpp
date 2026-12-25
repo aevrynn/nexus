@@ -206,17 +206,16 @@ namespace {
                 port);
         }
         expect(sup.start(ok_cfg) && sup.running(), "valid config starts supervisor: " + sup.last_error());
-        std::atomic<bool> polling{true};
+        std::barrier gate(2);
         std::jthread reader([&] {
-            while (polling.load(std::memory_order_acquire)) {
+            gate.arrive_and_wait();
+            for (int i = 0; i < 64; ++i) {
                 (void)sup.running();
                 (void)sup.last_error();
-                std::this_thread::yield();
             }
         });
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        gate.arrive_and_wait();
         sup.stop();
-        polling.store(false, std::memory_order_release);
         reader.join();
         expect(!sup.running(), "supervisor stopped cleanly under concurrent running() polling");
         sup.stop();

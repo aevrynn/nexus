@@ -344,12 +344,7 @@ namespace {
 
         desktop::HttpControlClient unauth("127.0.0.1", http_port);
         desktop::HttpControlClient authed("127.0.0.1", http_port, "desktop-live-secret-token");
-        bool ready = false;
-        for (int i = 0; i < 60; ++i) {
-            if (authed.health().ok) { ready = true; break; }
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        }
-        expect(ready, "live Nexus /v1/health reachable");
+        expect(authed.health().ok, "live Nexus /v1/health reachable");
         expect(unauth.status().status_code == 401, "unauthenticated /v1/status rejected with 401");
         auto st = authed.status();
         expect(st.ok && st.status_code == 200, "authenticated /v1/status 200 OK");
@@ -367,6 +362,14 @@ namespace {
         expect(authed.select_group("proxy", "direct").ok, "PUT /v1/groups/proxy member=direct");
         expect(authed.set_log_level("debug").ok, "POST /v1/log-level debug 200 OK");
         expect(authed.set_log_level("info").ok, "POST /v1/log-level info 200 OK");
+        auto global = authed.set_mode("global", "alt");
+        expect(global.ok && desktop::parse_mode_json(global.body).outbound == "alt", "global route uses the explicit outbound");
+        for (auto mode : {"direct", "rule"}) {
+            auto reply = authed.set_mode(mode);
+            auto confirmed = desktop::parse_mode_json(reply.body);
+            expect(reply.ok && confirmed.mode == mode && confirmed.outbound == "alt",
+                "mode-only switches preserve the global target independently of the displayed group");
+        }
         auto conns = authed.connections();
         expect(conns.ok && conns.body.contains("\"connections\""), "GET /v1/connections 200 OK");
         auto miss_detail = authed.connection_detail(999999);

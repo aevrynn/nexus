@@ -5,10 +5,12 @@ All notable changes to Nexus are documented in this file.
 ## [0.1.0] - Unreleased (Release Candidate)
 
 ### December 25 candidate update
+- Include OpenMetrics in the bundled client so generated desktop and mobile configurations can start the HTTP control service. The slim client still excludes the embedded dashboard.
 - Allocate UDP queue storage on demand, retry complete TUN datagram groups under backpressure and alternate QUIC output classes.
 - Apply the direct outbound’s socket settings to both regular and FakeIP UDP flows on TUN. Android now requests socket protection for these flows. The TUN routing mark remains in effect.
 - Keep FakeIP UDP replies that arrive in the same processing batch as a send, even when the clock advances between the two.
 - Use process and service notifications for TUN teardown. Report embedded core readiness directly to the Apple tunnel provider.
+- Apply the desktop routing mode selected before connecting and confirm live changes without overriding the global outbound with the group on screen.
 - Restore desktop windows after tray loss, preserve Android VPN consent across rotation and recover dashboard streams after silent disconnects.
 - Open the Android outbound editor from a new workspace. Keep direct mode, raw configurations and custom routes available.
 - Make the Windows desktop single-instance event restore a minimized window when a second launch arrives. Document the required MSVC v14 x64 runtime for the Windows desktop bundle.

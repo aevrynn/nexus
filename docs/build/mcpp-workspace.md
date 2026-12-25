@@ -51,7 +51,8 @@ Nexus 将 PGO 标志注入、GUI 源码生成、静态 musl 工具链装配与�
 | --- | --- |
 | `profile-embedded` | 精简现代客户端（面向移动端扩展 / 低内存路由器） |
 | `profile-sidecar` | 跨端非 root 客户端侧车（Android / Darwin / Windows 默认消费） |
-| `profile-client-only` | 精简桌面侧车档（不含服务端入站、后台守护服务与嵌入式 Web 面板） |
+| `profile-desktop-client` | Windows 与 macOS 桌面端及 Linux 客户端共享。包含 JSON 控制 API 与 OpenMetrics，不含服务端入站、后台守护服务与嵌入式 Web 面板 |
+| `profile-client-only` | Linux 与 Android 的精简客户端，在共享配置上启用 kTLS |
 | `profile-linux` | Linux 旗舰全功能配置（唯一 Linux 聚合 Profile，编译启用 `io_uring`，运行期自动探测 `io_uring -> epoll` 回退，支持 `NEXUS_IO_BACKEND=auto\|io_uring\|epoll` 覆写） |
 
 各单项协议与子系统特性（`crypto`、`tls`、`ktls`、`vless`、`ss2022`、`trojan`、`anytls`、`http2`、`http2-client`、`hy2-cli`、`tuic`、`masque-*`、`wireguard-*`、`tailscale-*`、`tun-inbound`、`dns-fakeip`、`srs`、`control-http`、`metrics-openmetrics` 等；测试夹具开关 `test-bins` 独立定义于 `tests/fixtures/mcpp.toml`）均可独立按需组合，完整支持范围见[代理内核支持矩阵](../planning/proxy-kernel-support-matrix.md)与[QUIC 依赖边界](third-party-modules.md#quic-依赖边界)。
@@ -85,6 +86,10 @@ Android CI 和发布任务通过 `.github/actions/setup-android` 使用 Azul Zul
 推送和拉取请求由[任务选择脚本](../../scripts/ci_changes.py)按改动选择平台。纯文档改动只运行仓库审计。共享源码和未知路径触发全部常规任务。手动、每周任务和无法确定比较基线的构建覆盖全部平台及[Linux 扩展测试](../planning/validation.md#3-linux-系统集成验证)。
 
 推送和拉取请求按源码、工具链和构建选项分别匹配 Swift 应用及 macOS 内核缓存。完全匹配时可复用已通过任务的对应产物。手动和每周任务都执行 Swift 测试与内核构建。各档位均验证内核运行、应用打包和解包后的图标。
+
+Apple 任务默认使用 `xcode-27`。如果 GitHub 未能分配该镜像的执行机，手动运行时可将 `apple_runner` 设为 `macos-latest`，使用与发布任务相同的环境。可在任务日志中核对 Xcode 与 Swift 版本。
+
+Linux 桌面联调和发布打包都用随包的 `nexus-client` 运行工作区、控制 API 和 `/metrics` 测试。`metrics-openmetrics` 只依赖 `control-http-json`，需要静态 Web 资源时再启用 `control-http`。
 
 Linux 核心单测已包含 `route_mode_control_unit`，直接覆盖网络恢复和策略组测速，无需单独构建夹具。
 

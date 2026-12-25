@@ -327,12 +327,7 @@ namespace {
         expect(sup.start(cfg_path, {.data_dir = data_dir, .log_dir = log_dir}), "CoreSupervisor started live Core: " + sup.last_error());
 
         desktop::HttpControlClient cli("127.0.0.1", ctrl_port, bearer);
-        bool ready = false;
-        for (int i = 0; i < 40; ++i) {
-            if (cli.health().ok) { ready = true; break; }
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        }
-        expect(ready, "Live Core HTTP Control API became healthy");
+        expect(cli.health().ok, "Live Core HTTP Control API became healthy");
 
         // Verify GET /v1/groups emits display_name + selected_display_name
         auto gr = cli.groups();

@@ -70,7 +70,7 @@ profile-linux-base = [
     "openvpn", "openconnect",
 ]
 # - profile-client-only: slim Linux client build (SOCKS5/HTTP/TUN local inbounds, all client outbounds,
-#   DNS/FakeIP/Rules/Control API JSON; excludes server-only protocol inbounds, svc_* daemons, and embedded web assets).
+#   DNS/FakeIP/Rules, JSON control API and OpenMetrics. No server-only protocol inbounds, daemons or web assets).
 profile-client-only = ["profile-desktop-client", "ktls"]
 # Shared client features for Windows, macOS and the Linux client.
 profile-desktop-client = [
@@ -83,14 +83,14 @@ profile-desktop-client = [
     "tls-resumption-client", "quic-resumption-client", "tls-certificate-compression",
     "dns-https", "dns-quic-resumption", "dns-https3", "dns-fakeip", "dns-response",
     "http-client-h2", "http-client-h3", "srs",
-    "control-http-json",
+    "metrics-openmetrics",
 ]
 client-only = { defines = ["NEXUS_CLIENT_ONLY"] }
 log-journald = ["net-core/log-journald"]
 ntp = { implies = ["protocols/ntp"], defines = ["NEXUS_ENABLE_NTP"], sources = ["src/app/tools/proxy_ntp.cppm", "src/app/tools/proxy_ntp_enabled.cpp", "!src/app/tools/proxy_ntp_disabled.cppm"] }
 control-http-json = { implies = ["crypto"], defines = ["NEXUS_ENABLE_CONTROL_HTTP"], sources = ["src/app/control_api/http_socket.cppm", "src/app/control_api/http_socket_posix.cpp", "src/app/control_api/http_socket_windows.cpp", "src/app/control_api/http_connection_json.cppm", "src/app/control_api/http_format.cppm", "src/app/control_api/http_security.cppm", "src/app/control_api/http_stream.cppm", "src/app/control_api/http_extra_routes.cppm", "src/app/control_api/dashboard_static_disabled.cppm", "src/app/control_api/http_ws.cppm", "src/app/control_api/http_connections.cppm", "src/app/control_api/http_server.cppm", "src/app/control_api/http_server.cpp", "!src/app/control_api/control_api_disabled.cppm"] }
 control-http = { implies = ["control-http-json"], sources = ["src/app/control_api/dashboard_static.cppm", "!src/app/control_api/dashboard_static_disabled.cppm"] }
-metrics-openmetrics = { implies = ["control-http"], sources = ["src/app/control_api/openmetrics.cppm", "!src/app/control_api/openmetrics_disabled.cppm"] }
+metrics-openmetrics = { implies = ["control-http-json"], sources = ["src/app/control_api/openmetrics.cppm", "!src/app/control_api/openmetrics_disabled.cppm"] }
 srs = ["policy/srs"]
 tproxy-udp = ["relay-runtime/tproxy-udp"]
 http-connect-tls = ["tls", "relay-runtime/http-connect-tls"]

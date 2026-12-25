@@ -215,8 +215,10 @@ auto main(int argc, char** argv) -> int {
     ui->on_toggle_core([&] {
         ui->set_core_error_message(slint::SharedString(""));
         inspect_ctrl.reset_ws_fallback();
-        if (!supervisor.running()) last_log_seq.store(0, std::memory_order_release);
-        auto sys_proxy_rebind = (!supervisor.running() && ui->get_system_proxy_enabled())
+        bool const starting = !supervisor.running();
+        if (starting) last_log_seq.store(0, std::memory_order_release);
+        ui->set_restore_outbound_mode(starting);
+        auto sys_proxy_rebind = (starting && ui->get_system_proxy_enabled())
             ? desktop::select_system_proxy_endpoint(desktop_ui_helpers::read_inbounds_from_ui(*ui))
             : std::nullopt;
         desktop_ui_helpers::toggle_core_with_workspace(ws_ctx, [&, sys_proxy_rebind = std::move(sys_proxy_rebind)](

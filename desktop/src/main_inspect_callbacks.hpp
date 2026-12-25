@@ -134,9 +134,7 @@ namespace desktop_ui_helpers {
                 on_ui_thread(weak_ui, [this, stop, gr_ok = gr.ok, groups = std::move(groups),
                                        mode_snap = std::move(mode_snap), rules = std::move(rules)](auto& s2) mutable {
                     if (stop.stop_requested()) return;
-                    if (mode_snap && !mode_snap->mode.empty()) {
-                        s2->set_outbound_mode(slint::SharedString(mode_snap->mode));
-                    }
+                    apply_mode_snapshot(*s2, mode_snap);
                     if (gr_ok) {
                         push_group_snapshot_to_ui(*s2, cached_groups, std::move(groups),
                             std::string(s2->get_selected_group()), member_models,

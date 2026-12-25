@@ -33,33 +33,40 @@ namespace desktop_ui_helpers {
         });
 
         ui.on_switch_outbound_mode([&ws_ctx, persist_prefs](slint::SharedString mode) {
-            bool const en = is_en_ui(ws_ctx.ui);
-            auto prev_mode = ws_ctx.ui.get_outbound_mode();
-            auto grp = std::string(ws_ctx.ui.get_selected_group());
-            std::string m(mode);
-            if (m != "rule" && m != "global" && m != "direct") return;
-            ws_ctx.ui.set_outbound_mode(mode);
-            if (persist_prefs) persist_prefs();
-            if (ws_ctx.supervisor.running()) {
-                bool posted = ws_ctx.worker.post([&ws_ctx, persist_prefs, en, m, grp, prev_mode] {
-                    auto reply = ws_ctx.http_ctrl.set_mode(m, grp);
-                    std::string err_detail = reply.ok ? std::string{} : sanitize_http_error(reply.status_code, reply.body, en);
-                    on_ui_thread(ws_ctx.weak_ui, [&ws_ctx, persist_prefs, ok = reply.ok, en, prev_mode, msg = std::move(err_detail)](auto& s) {
-                        s->set_diagnostic_ok(ok);
-                        if (!ok) {
-                            s->set_outbound_mode(prev_mode);
-                            if (persist_prefs) persist_prefs();
-                            auto err = tr(en, "切换模式失败: ", "Mode failed: ") + msg;
-                            s->set_diagnostic_message(slint::SharedString(err));
-                            push_toast(*s, err, "error");
-                        }
-                        if (ws_ctx.sync_tray) ws_ctx.sync_tray();
-                    });
-                });
-                if (!posted) ws_ctx.ui.set_outbound_mode(prev_mode);
+            std::string requested(mode);
+            if (requested != "rule" && requested != "global" && requested != "direct") return;
+            if (ws_ctx.ui.get_core_toggling()) return;
+            if (!ws_ctx.ui.get_core_running()) {
+                ws_ctx.ui.set_outbound_mode(mode);
+                if (persist_prefs) persist_prefs();
+                if (ws_ctx.sync_tray) ws_ctx.sync_tray();
                 return;
             }
-            if (ws_ctx.sync_tray) ws_ctx.sync_tray();
+            // The group being browsed is not an override for the global outbound.
+            ws_ctx.ui.set_restore_outbound_mode(false);
+            auto endpoint = ws_ctx.http_ctrl.endpoint_generation();
+            bool posted = ws_ctx.worker.post([&ws_ctx, persist_prefs, endpoint, requested = std::move(requested)] {
+                if (endpoint != ws_ctx.http_ctrl.endpoint_generation()) return;
+                auto reply = ws_ctx.http_ctrl.set_mode(requested);
+                auto confirmed = reply.ok && desktop::parse_mode_json(reply.body).mode == requested;
+                on_ui_thread(ws_ctx.weak_ui, [&ws_ctx, persist_prefs, endpoint, confirmed, requested,
+                                               reply = std::move(reply)](auto& s) {
+                    if (endpoint != ws_ctx.http_ctrl.endpoint_generation() || !s->get_core_running()) return;
+                    s->set_diagnostic_ok(confirmed);
+                    if (confirmed) {
+                        s->set_outbound_mode(slint::SharedString(requested));
+                        if (persist_prefs) persist_prefs();
+                    } else {
+                        bool const en = is_en_ui(*s);
+                        auto err = reply.ok ? tr(en, "未确认路由模式", "Route mode not confirmed")
+                            : tr(en, "切换模式失败: ", "Mode failed: ") + sanitize_http_error(reply.status_code, reply.body, en);
+                        s->set_diagnostic_message(slint::SharedString(err));
+                        push_toast(*s, err, "error");
+                    }
+                    if (ws_ctx.sync_tray) ws_ctx.sync_tray();
+                });
+            });
+            if (!posted) push_toast(ws_ctx.ui, tr(is_en_ui(ws_ctx.ui), "切换模式失败", "Mode change failed"), "error");
         });
     }
 

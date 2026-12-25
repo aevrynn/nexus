@@ -319,6 +319,18 @@ namespace desktop_ui_helpers {
         ui.set_tray_native_active(tray.native_backend_active());
     }
 
+    inline auto apply_mode_snapshot(nexus_ui::AppWindow& ui, std::optional<desktop::ModeSnapshot> const& snapshot) -> void {
+        if (!snapshot || snapshot->mode.empty() || !ui.get_core_running() || ui.get_core_toggling()) return;
+        auto selected = ui.get_outbound_mode();
+        ui.set_outbound_mode(slint::SharedString(snapshot->mode));
+        // Wait for a real control response before applying the disconnected selection.
+        // Later snapshots, including changes made by other clients, remain authoritative.
+        if (ui.get_restore_outbound_mode()) {
+            ui.set_restore_outbound_mode(false);
+            if (std::string_view(selected) != snapshot->mode) ui.invoke_switch_outbound_mode(selected);
+        }
+    }
+
     inline auto poll_telemetry_async(
         slint::ComponentWeakHandle<nexus_ui::AppWindow> weak_ui,
         desktop::AsyncWorker& worker,
@@ -389,9 +401,7 @@ namespace desktop_ui_helpers {
                     }
                     cs.set_tailscale_auth_url(slint::SharedString(auth_url));
                 }
-                if (mode_snap && !mode_snap->mode.empty()) {
-                    s->set_outbound_mode(slint::SharedString(mode_snap->mode));
-                }
+                apply_mode_snapshot(*s, mode_snap);
                 if (grp_snap) {
                     push_group_snapshot_to_ui(*s, cached_groups, std::move(*grp_snap), std::string(s->get_selected_group()),
                                               member_models, std::string_view(s->get_member_filter()),

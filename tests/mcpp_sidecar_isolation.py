@@ -48,7 +48,7 @@ def check_sidecar_features() -> None:
     for profile, required, expected_forbidden in (
         ("profile-sidecar", REQUIRED_SIDECAR, FORBIDDEN_SIDECAR),
         ("profile-embedded", REQUIRED_EMBEDDED, FORBIDDEN_EMBEDDED),
-        ("profile-desktop-client", {"client-only", "control-http-json", "trojan-client", "naive-client"},
+        ("profile-desktop-client", {"client-only", "control-http-json", "metrics-openmetrics", "trojan-client", "naive-client"},
          {"ktls", "io-uring", "control-http", "trojan", "naive", "masque-ip-server"}),
     ):
         proc = subprocess.run(

@@ -190,7 +190,7 @@ jobs:
           (
             set -o pipefail
             cd desktop
-            NEXUS_DISABLE_NATIVE_TRAY=1 NEXUS_CORE_BIN="$PWD/../dist-linux-bins/nexus" \
+            NEXUS_DISABLE_NATIVE_TRAY=1 NEXUS_CORE_BIN="$PWD/../dist-linux-bins/nexus-client" \
               mcpp --locked test --strict
             mcpp --locked build --profile release --strict --print-fingerprint --features gui nexus-desktop \
               2>&1 | tee ../target/desktop-release-mcpp.log

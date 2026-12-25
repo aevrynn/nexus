@@ -5,6 +5,12 @@ on:
     branches: [main, master]
   pull_request:
   workflow_dispatch:
+    inputs:
+      apple_runner:
+        description: Apple image for this run
+        type: choice
+        default: xcode-27
+        options: [xcode-27, macos-latest]
   schedule:
     - cron: "24 19 * * 0"
 
@@ -233,7 +239,7 @@ jobs:
     needs: audit
     if: ${{ needs.audit.outputs.apple == 'true' }}
     name: Apple Swift 6 & macOS C++26 Core (arm64)
-    runs-on: xcode-27
+    runs-on: ${{ inputs.apple_runner == 'macos-latest' && 'macos-latest' || 'xcode-27' }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
@@ -242,6 +248,7 @@ jobs:
         run: |
           SWIFT_VER="$(swift --version | head -n 1 | tr -cs 'A-Za-z0-9._-' '-')"
           XCODE_VER="$(xcodebuild -version 2>/dev/null | tr '\n' ' ' | tr -cs 'A-Za-z0-9._-' '-' || echo 'no-xcode')"
+          echo "${SWIFT_VER} ${XCODE_VER}"
           echo "id=${SWIFT_VER}-${XCODE_VER}" >> "$GITHUB_OUTPUT"
           echo "core=$(bash scripts/ci-core-fingerprint.sh)" >> "$GITHUB_OUTPUT"
       # A cache entry is saved only after all checks and packaging succeeded.
@@ -606,7 +613,7 @@ jobs:
           path: dist-desktop/*
 
   linux-desktop-tests:
-    name: Desktop tests against the verified Linux core
+    name: Desktop tests against the bundled Linux client
     needs: [linux-musl-static, linux-desktop-build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -632,11 +639,11 @@ jobs:
         with:
           name: nexus-desktop-tests
           path: target
-      - name: Run archived Workspace v2 tests with the live core
+      - name: Run archived Workspace v2 tests with the bundled client
         run: |
-          chmod +x dist-musl/nexus
+          chmod +x dist-musl/nexus-client
           cd desktop
-          NEXUS_DISABLE_NATIVE_TRAY=1 NEXUS_CORE_BIN="$PWD/../dist-musl/nexus" \
+          NEXUS_DISABLE_NATIVE_TRAY=1 NEXUS_CORE_BIN="$PWD/../dist-musl/nexus-client" \
             mcpp --locked test --strict --archive ../target/desktop-tests.tar
 
   linux-desktop-pkg:
