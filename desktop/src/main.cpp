@@ -328,9 +328,7 @@ auto main(int argc, char** argv) -> int {
         if (lifecycle_busy.load(std::memory_order_acquire)) return;
         bool const core_up = supervisor.running();
         if (resume.observe(desktop::os::suspended_time())) {
-#ifdef _WIN32
-            if (window_visible) desktop::recover_window_position(ui->window().win32_hwnd());
-#endif
+            if (window_visible) desktop_ui_helpers::recover_window_position(ui->window());
             if (core_up) {
                 inspect_ctrl.cancel_probes();
                 inspect_ctrl.reset_ws_fallback();

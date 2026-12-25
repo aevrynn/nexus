@@ -15,7 +15,7 @@ import std;
 namespace desktop {
     // A restored window can still point at a removed display. Leave intentional
     // placements across multiple monitors alone while the title bar is reachable.
-    auto recover_window_position(void* native) noexcept -> void {
+    auto recover_win32_window_position(void* native) noexcept -> void {
         auto hwnd = static_cast<HWND>(native);
         RECT bounds{};
         if (!hwnd || ::IsIconic(hwnd) || ::IsZoomed(hwnd) || !::GetWindowRect(hwnd, &bounds)) return;

@@ -28,13 +28,17 @@ namespace desktop_ui_helpers {
         return inb;
     }
 
+    inline auto recover_window_position(auto& win) -> void {
+        if constexpr (requires { win.win32_hwnd(); }) {
+            desktop::recover_win32_window_position(win.win32_hwnd());
+        }
+    }
+
     inline auto show_main_window(nexus_ui::AppWindow& ui) -> void {
         auto& win = ui.window();
         win.show();
         if (win.is_minimized()) win.set_minimized(false);
-#ifdef _WIN32
-        desktop::recover_window_position(win.win32_hwnd());
-#endif
+        recover_window_position(win);
         win.request_redraw();
     }
 
