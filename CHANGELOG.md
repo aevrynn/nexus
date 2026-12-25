@@ -9,6 +9,7 @@ All notable changes to Nexus are documented in this file.
 - Use process and service notifications for TUN teardown. Report embedded core readiness directly to the Apple tunnel provider.
 - Restore desktop windows after tray loss, preserve Android VPN consent across rotation and recover dashboard streams after silent disconnects.
 - Open the Android outbound editor from a new workspace. Keep direct mode, raw configurations and custom routes available.
+- Make the Windows desktop single-instance event restore a minimized window when a second launch arrives. Document the required MSVC v14 x64 runtime for the Windows desktop bundle.
 - Keep sensitive Android editor drafts in memory across rotation. Report OpenVPN saves explicitly and localize outbound setup and service errors. The Android bridge now exposes nullable `LaunchProblem` values in `NexusVpnService.lastError`.
 - Custom Apple `EmbeddedCoreHooks` now receive a readiness callback in `runArgs`. Remove the `isRunning` hook and rebuild the XCFramework against the updated C header.
 - Train mixed DNS, TCP and UDP workloads across network changes. Run independent Linux peer checks in parallel with static core validation.
