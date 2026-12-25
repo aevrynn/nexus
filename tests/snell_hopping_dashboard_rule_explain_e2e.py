@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 """Batch 149 live end-to-end integration tests against the real nexus binary."""
-import concurrent.futures, http.client, os, pathlib, shutil, socket, struct, subprocess, sys, tempfile, threading, time
+import argparse, asyncio, concurrent.futures, http.client, os, pathlib, shutil, socket, struct, subprocess, sys, tempfile, threading
+
+from framed_udp import check_udp
+from quic_loopback import socks5_connect, wait_tcp, wait_udp
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-_C = sorted((ROOT / "target").glob("**/bin/nexus"), key=lambda p: p.stat().st_mtime, reverse=True)
-NEXUS_BIN = pathlib.Path(os.environ.get("NEXUS_BIN", str(_C[0]) if _C else str(ROOT / "target/bin/nexus")))
+if binary := os.environ.get("NEXUS_BIN"):
+    NEXUS_BIN = pathlib.Path(binary)
+else:
+    NEXUS_BIN = max((ROOT / "target").glob("**/bin/nexus"), key=lambda p: p.stat().st_mtime,
+                    default=ROOT / "target/bin/nexus")
 
 
 def free_port(kind: int = socket.SOCK_STREAM) -> int:
@@ -31,16 +37,21 @@ def write_secret(path: pathlib.Path, content: str) -> pathlib.Path:
     path.write_text(content + "\n"); os.chmod(path, 0o600); return path
 
 
-def wait_tcp(port: int, proc: subprocess.Popen, timeout: float = 5.0) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+def wait_listener(port: int, proc: subprocess.Popen, *, udp: bool = False) -> None:
+    async def ready():
+        async with asyncio.timeout(5):
+            if udp:
+                await wait_udp(proc.pid, set(), port)
+            else:
+                await wait_tcp(port)
+
+    try:
+        asyncio.run(ready())
+    except (TimeoutError, FileNotFoundError):
         if proc.poll() is not None:
             out, err = proc.communicate()
-            raise RuntimeError(f"nexus exited early rc={proc.returncode}\nout={out}\nerr={err}")
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.3): return
-        except OSError: time.sleep(0.04)
-    raise RuntimeError(f"timed out waiting for TCP port {port}")
+            raise RuntimeError(f"nexus exited early rc={proc.returncode}\nout={out}\nerr={err}") from None
+        raise
 
 
 def start_nexus(cfg_path: pathlib.Path) -> subprocess.Popen:
@@ -147,8 +158,7 @@ routing {{
 ''')
     proc = start_nexus(cfg)
     try:
-        time.sleep(0.35)
-        assert proc.poll() is None, f"fixed-udp exited: {proc.communicate()}"
+        wait_listener(p_fudp, proc, udp=True)
         for tag in (b"client-A", b"client-B"):
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as c:
                 c.settimeout(3.0)
@@ -182,16 +192,17 @@ role "client"
 inbounds {{ inbound "local" type="socks5" {{ listen host="127.0.0.1" port={p_cli}; authentication "none"; }}; }}
 outbounds {{
   outbound "direct" type="direct"
-  outbound "up" type="{proto}" {{ server host="127.0.0.1" port={p_srv}; authentication {{ password-file="{pw}"; }}; tls {{ server-name "localhost"; ca-file "{cert}"; verify #true; }}; {tblock}; }}
+  outbound "up" type="{proto}" {{ server host="127.0.0.1" port={p_srv}; authentication {{ password-file "{pw}"; }}; tls {{ server-name "localhost"; ca-file "{cert}"; verify #true; }}; {tblock}; }}
 }}
 routing {{ final "up"; }}
 ''')
             ps, pc = start_nexus(srv_kdl), start_nexus(cli_kdl)
             try:
-                wait_tcp(p_srv, ps)
-                wait_tcp(p_cli, pc)
+                wait_listener(p_srv, ps)
+                wait_listener(p_cli, pc)
                 msg = f"hello-{proto}-{tname}".encode()
                 assert socks5_echo(p_cli, echo_port, msg) == msg, f"{proto}/{tname} echo mismatch"
+                asyncio.run(check_udp(p_cli))
                 if tname == "grpc":
                     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
                         futs = [ex.submit(socks5_echo, p_cli, echo_port, f"mux-{proto}-{i}".encode()) for i in range(4)]
@@ -202,18 +213,18 @@ routing {{ final "up"; }}
             finally:
                 stop_nexus(pc)
                 stop_nexus(ps)
-                assert pc.returncode in (0, -15), f"{proto}/{tname} client unclean exit: {pc.returncode}"
-                assert ps.returncode in (0, -15), f"{proto}/{tname} server unclean exit: {ps.returncode}"
+            assert pc.returncode in (0, -15), f"{proto}/{tname} client unclean exit: {pc.returncode}"
+            assert ps.returncode in (0, -15), f"{proto}/{tname} server unclean exit: {ps.returncode}"
     print("  [PASS] 149.3 Trojan & AnyTLS over WebSocket / HTTPUpgrade / gRPC (6/6 live pairs)")
 
 
-def test_149_4_snell_v5(tmp: pathlib.Path, echo_port: int) -> None:
+def check_snell(tmp: pathlib.Path, echo_port: int, client_version: int, server_version: int) -> None:
     p_srv, p_cli = free_port(), free_port()
     psk = write_secret(tmp / "snell.psk", "0123456789abcdef0123456789abcdef")
     srv_kdl, cli_kdl = tmp / "snell_srv.kdl", tmp / "snell_cli.kdl"
     srv_kdl.write_text(f'''schema-version 1
 role "server"
-inbounds {{ inbound "sn" type="snell" {{ listen host="127.0.0.1" port={p_srv}; version 5; psk-file "{psk}"; replay-window-seconds 60; }}; }}
+inbounds {{ inbound "sn" type="snell" {{ listen host="127.0.0.1" port={p_srv}; version {server_version}; psk-file "{psk}"; replay-window-seconds 60; }}; }}
 outbounds {{ outbound "direct" type="direct"; }}
 routing {{ final "direct"; }}
 ''')
@@ -222,19 +233,21 @@ role "client"
 inbounds {{ inbound "local" type="socks5" {{ listen host="127.0.0.1" port={p_cli}; authentication "none"; }}; }}
 outbounds {{
   outbound "direct" type="direct"
-  outbound "up" type="snell" {{ server host="127.0.0.1" port={p_srv}; version 5; psk-file "{psk}"; }}
+  outbound "up" type="snell" {{ server host="127.0.0.1" port={p_srv}; version {client_version}; psk-file "{psk}"; }}
 }}
 routing {{ final "up"; }}
 ''')
     ps, pc = start_nexus(srv_kdl), start_nexus(cli_kdl)
     try:
-        wait_tcp(p_srv, ps)
-        wait_tcp(p_cli, pc)
-        assert socks5_echo(p_cli, echo_port, b"snell-v5-roundtrip") == b"snell-v5-roundtrip"
+        wait_listener(p_srv, ps)
+        wait_listener(p_cli, pc)
+        payload = f"snell-{client_version}-{server_version}".encode()
+        assert socks5_echo(p_cli, echo_port, payload) == payload
+        asyncio.run(check_udp(p_cli))
     finally:
         stop_nexus(pc)
         stop_nexus(ps)
-    print("  [PASS] 149.4 Snell v5 outbound <-> Nexus Snell v5 inbound")
+    print(f"  [PASS] 149.4 Snell v{client_version} outbound to v{server_version} inbound TCP and UDP")
 
 
 def test_149_5_hy2_port_hopping(tmp: pathlib.Path, cert: pathlib.Path, key: pathlib.Path, echo_port: int) -> None:
@@ -295,16 +308,30 @@ routing {{ final "up"; }}
 ''')
     ps, pc = start_nexus(srv_kdl), start_nexus(cli_kdl)
     try:
-        time.sleep(0.35)
-        wait_tcp(p_cli, pc)
-        with socket.create_connection(("127.0.0.1", p_cli), timeout=5.0) as s:
-            s.settimeout(5.0)
-            s.sendall(b"\x05\x01\x00"); assert s.recv(2) == b"\x05\x00"
-            s.sendall(b"\x05\x01\x00\x01" + socket.inet_aton("127.0.0.1") + struct.pack("!H", echo_port))
-            rep = s.recv(10); assert len(rep) == 10 and rep[1] == 0
-            for i in range(4):
-                msg = f"hop-ping-{i}".encode()
-                s.sendall(msg); assert s.recv(64) == msg; time.sleep(0.55)
+        wait_listener(p_hy2_srv, ps, udp=True)
+        wait_listener(p_cli, pc)
+
+        async def check_hops():
+            async with asyncio.timeout(8):
+                reader, writer = await asyncio.open_connection("127.0.0.1", p_cli)
+                try:
+                    await socks5_connect(reader, writer, echo_port)
+                    i = 0
+                    while True:
+                        msg = f"hop-ping-{i}".encode()
+                        writer.write(msg)
+                        await writer.drain()
+                        assert await reader.readexactly(len(msg)) == msg
+                        with lock:
+                            if len(touched_ports) >= 2:
+                                break
+                        i += 1
+                        await asyncio.sleep(0.55)
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+
+        asyncio.run(check_hops())
         assert len(touched_ports) >= 2, f"expected >=2 hopped ports, saw {touched_ports}"
     finally:
         stop_nexus(pc); stop_nexus(ps); stop_ev.set()
@@ -336,7 +363,7 @@ routing {{ final "direct"; }}
 ''')
     proc = start_nexus(cfg)
     try:
-        wait_tcp(p_http, proc)
+        wait_listener(p_http, proc)
         code, hdrs, body = raw_http(p_http, "GET", "/")
         assert code == 200 and b"<nexus-app>" in body and hdrs.get("x-content-type-options") == "nosniff" and "content-security-policy" in hdrs
         code, _, body_spa = raw_http(p_http, "GET", "/connections"); assert code == 200 and body_spa == body
@@ -388,6 +415,9 @@ routing {
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--transports-only", action="store_true")
+    args = parser.parse_args()
     if not NEXUS_BIN.is_file():
         sys.exit(f"missing nexus binary: {NEXUS_BIN}")
     tcp_echo, udp_echo = EchoServer(False), EchoServer(True)
@@ -396,13 +426,15 @@ def main() -> None:
         try:
             test_149_2_fixed_udp(tmp, udp_echo.port)
             test_149_3_trojan_anytls_transports(tmp, cert, key, tcp_echo.port)
-            test_149_4_snell_v5(tmp, tcp_echo.port)
+            for outgoing, incoming in ((4, 5), (6, 6)):
+                check_snell(tmp, tcp_echo.port, outgoing, incoming)
             test_149_5_hy2_port_hopping(tmp, cert, key, tcp_echo.port)
-            test_149_6_dashboard_root(tmp)
-            test_149_7_rule_explain(tmp)
+            if not args.transports_only:
+                test_149_6_dashboard_root(tmp)
+                test_149_7_rule_explain(tmp)
         finally:
             tcp_echo.close(); udp_echo.close()
-    print("BATCH149_LIVE_INTEGRATION_OK")
+    print("Transport integration passed" if args.transports_only else "BATCH149_LIVE_INTEGRATION_OK")
 
 
 if __name__ == "__main__":

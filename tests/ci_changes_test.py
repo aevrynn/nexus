@@ -25,6 +25,7 @@ class JobSelection(unittest.TestCase):
         self.assertEqual(select(["tests/fuzz/fuzz_wire.cpp", "scripts/run-clang-tidy.sh"]), {"quality"})
         self.assertEqual(select(["tests/control_lifecycle_e2e.py", "tests/control_sse_probe_e2e.py", "mcpp/linux-musl-mimalloc/mcpp.toml"]), {"linux"})
         self.assertEqual(select(["tests/bench_protocols.py", "tests/release_benchmarks.py", "tests/quic_loopback.py"]), {"linux"})
+        self.assertEqual(select(["tests/framed_udp.py", "tests/snell_hopping_dashboard_rule_explain_e2e.py"]), {"linux"})
         self.assertEqual(select(["tests/bench_ss2022_udp.py", "tests/interop_ss2022_udp.py"]), {"linux"})
         self.assertEqual(select(["tests/bench_native.py", "tests/bench/loopback.cpp"]), {"linux"})
         self.assertEqual(select(["mcpp/darwin-arm64/mcpp.toml", "mcpp/windows-x64/mcpp.toml"]), {"apple", "windows", "windows_core"})
