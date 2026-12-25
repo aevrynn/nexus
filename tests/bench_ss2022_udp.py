@@ -33,7 +33,7 @@ def dual_port():
     raise RuntimeError("no free TCP/UDP loopback port")
 
 
-def configs(root, method):
+def configs(root, method, *, uot=False):
     key = root / "key"
     key.write_bytes(base64.b64encode(os.urandom(METHODS[method])) + b"\n")
     key.chmod(0o600)
@@ -42,6 +42,7 @@ def configs(root, method):
     proxy = free_port(socket.SOCK_STREAM)
     while proxy == port:
         proxy = free_port(socket.SOCK_STREAM)
+    transport = 'udp-over-tcp "v2"' if uot else 'udp-mode "native"'
     settings = f'method "2022-blake3-{method}"; key-file "{key}";'
     server.write_text(f'''schema-version 1
 role "server"
@@ -60,7 +61,7 @@ inbounds {{
 }}
 outbounds {{
   outbound "direct" type="direct"
-  outbound "edge" type="shadowsocks" {{ server host="{LOCAL}" port={port}; {settings} udp-mode "native"; }}
+  outbound "edge" type="shadowsocks" {{ server host="{LOCAL}" port={port}; {settings} {transport}; }}
 }}
 routing {{ final "edge"; }}
 ''')
@@ -93,26 +94,33 @@ async def exchange(client, echo, relay, epoch, packets, window, size):
             echoed.add(seq)
             await loop.sock_sendto(echo, data, peer)
 
-    async with asyncio.TaskGroup() as tasks:
-        tasks.create_task(echo_requests())
-        for first in range(0, packets, window):
-            for number in range(first, min(first + window, packets)):
-                seq = struct.pack("!II", epoch, number)
-                payload = seq + padding
-                pending[seq] = (payload, time.perf_counter_ns())
-                await loop.sock_sendto(client, header + payload, relay)
-            # Native UDP can reorder replies within the window.
-            while pending:
-                data, peer = await loop.sock_recvfrom(client, 65535)
-                arrived = time.perf_counter_ns()
-                seq = data[len(header):len(header) + 8]
-                if peer != relay or seq not in echoed or seq not in pending:
-                    raise ValueError("unexpected or duplicate downstream datagram")
-                payload, sent = pending.pop(seq)
-                echoed.remove(seq)
-                if data != header + payload:
-                    raise ValueError("incorrect SOCKS endpoint or downstream payload")
-                samples.append(arrived - sent)
+    try:
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(echo_requests())
+            for first in range(0, packets, window):
+                for number in range(first, min(first + window, packets)):
+                    seq = struct.pack("!II", epoch, number)
+                    payload = seq + padding
+                    pending[seq] = (payload, time.perf_counter_ns())
+                    await loop.sock_sendto(client, header + payload, relay)
+                # Native UDP can reorder replies within the window.
+                while pending:
+                    data, peer = await loop.sock_recvfrom(client, 65535)
+                    arrived = time.perf_counter_ns()
+                    seq = data[len(header):len(header) + 8]
+                    if peer != relay or seq not in echoed or seq not in pending:
+                        raise ValueError("unexpected or duplicate downstream datagram")
+                    payload, sent = pending.pop(seq)
+                    echoed.remove(seq)
+                    if data != header + payload:
+                        raise ValueError("incorrect SOCKS endpoint or downstream payload")
+                    samples.append(arrived - sent)
+    except asyncio.CancelledError as error:
+        received = len(samples)
+        error.add_note(f"UDP epoch={epoch}, size={size}, relay={relay[1]}, client={client.getsockname()[1]}, "
+                       f"echo={echo.getsockname()[1]}, submitted={received + len(pending)}, "
+                       f"echoed={received + len(echoed)}, received={received}/{packets}")
+        raise
     return samples
 
 

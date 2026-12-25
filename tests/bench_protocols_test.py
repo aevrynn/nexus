@@ -9,10 +9,32 @@ from unittest.mock import patch
 from bench_protocols import DIRECT, METHOD, QUICK, QUIC, pump, receive, summarize
 from bench_native import (core_throttle_ms, cpu_ticks, parse, scheduler_snapshot, scheduling_report,
                           sibling_activity, thread_siblings, verify_affinity)
+from bench_ss2022_udp import exchange, udp_socket
 from release_benchmarks import verify
+from quic_loopback import wait_udp
 
 
 class TransferTests(unittest.IsolatedAsyncioTestCase):
+    async def test_udp_readiness_during_exec(self):
+        with patch("quic_loopback.list_process_udp_ports", side_effect=[PermissionError(), {8100}]):
+            self.assertEqual(await wait_udp(123, set(), 8100), {8100})
+        with patch("quic_loopback.list_process_udp_ports", side_effect=PermissionError()) as read:
+            with self.assertRaises(PermissionError):
+                await wait_udp(123, set(), 8100)
+            self.assertEqual(read.call_count, 2)
+
+    async def test_udp_stalled_exchange_reports_progress(self):
+        with udp_socket() as client, udp_socket() as relay, udp_socket() as echo:
+            async with asyncio.timeout(2):
+                task = asyncio.create_task(exchange(client, echo, relay.getsockname(), 17, 1, 1, 128))
+                await asyncio.get_running_loop().sock_recvfrom(relay, 256)
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError) as caught:
+                    await task
+            note = caught.exception.__notes__[0]
+            self.assertIn(f"epoch=17, size=128, relay={relay.getsockname()[1]}", note)
+            self.assertIn("submitted=1, echoed=0, received=0/1", note)
+
     async def test_short_reads_and_eof(self):
         left, right = socket.socketpair()
         with left, right:

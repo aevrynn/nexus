@@ -67,7 +67,14 @@ async def wait_tcp(port: int) -> None:
 
 async def wait_udp(pid: int, previous: set[int], expected: int | None = None) -> set[int]:
     while True:
-        ports = list_process_udp_ports(pid)
+        try:
+            ports = list_process_udp_ports(pid)
+        except PermissionError:
+            # During taskset's execve the procfs fd directory can briefly
+            # deny access. Report a persistent permission problem immediately
+            # after the next readiness tick.
+            await asyncio.sleep(0.01)
+            ports = list_process_udp_ports(pid)
         if ports - previous and (expected is None or expected in ports):
             return ports
         await asyncio.sleep(0.01)
