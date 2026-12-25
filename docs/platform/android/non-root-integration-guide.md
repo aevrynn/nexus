@@ -1,6 +1,6 @@
 # Nexus Android 免 Root 系统交互与工程落地指南
 
-更新：2026-12-14。本文面向 **Android 10–16（API 29–36，无 Root）**，结合 Android 系统网络栈机制，系统性梳理 Nexus 以 **Kotlin 2.x + Gradle（Wrapper / Kotlin DSL / Version Catalog）外壳 + `aarch64-linux-musl` 静态原生 Sidecar** 形态落地时，在 **DNS、VpnService、网络切换、分应用路由、UDS 桥接、省电保活与工程构建** 各层面的详细方案与避坑清单。
+更新：2026-12-25。本文面向 **Android 10–16（API 29–36，无 Root）**，结合 Android 系统网络栈机制，系统性梳理 Nexus 以 **Kotlin 2.x + Gradle（Wrapper / Kotlin DSL / Version Catalog）外壳 + `aarch64-linux-musl` 静态原生 Sidecar** 形态落地时，在 **DNS、VpnService、网络切换、分应用路由、UDS 桥接、省电保活与工程构建** 各层面的详细方案与避坑清单。
 
 ---
 
@@ -37,7 +37,7 @@ flowchart LR
 
 ### 为什么这套拓扑在 Android 免 Root 下既稳又快
 1. **数据面零跨进程/零 JNI 损耗**：TUN FD 只在启动时交接一次；`protect(fd)` 只在新建物理出站 socket 时经文件系统 UDS 走一次 `SCM_RIGHTS`（~20–50 µs；H2/XHTTP/QUIC/WG 多路复用下整条隧道仅调用 1 次）。所有收发包 100% 在原生进程与 Linux 内核间直通，不触发 ART 堆分配与 GC 抖动。
-2. **双进程崩溃与内存隔离**：应用进程托管轻量 Compose UI 与进程内 `NexusVpnService`（前景服务守护生命周期）；`libnexus.so` 作为完全隔离的独立原生子进程受 `memory::Budget` 约束（移动端建议 32–64 MiB 上限），异常退出时 `CoreProcessSupervisor` 立即采集日志、指数退避重启或撤销 VPN，杜绝“假死断网”。
+2. **进程隔离**。Compose UI 和 `NexusVpnService` 在应用进程运行。`CoreProcessSupervisor` 监控独立的原生子进程，意外退出时由服务记录错误并释放 VPN。
 3. **100% 统一 Clang（`llvm@23.1.6`）+ C++26 Modules + 静态 `libc++`**：原生侧由 Clang 交叉编译 `aarch64-linux-musl` 静态可执行文件（零 `-freflection`、零 `libstdc++` 动态依赖），同时产出 Linux ARM64 静态单文件发行版。
 
 ---
@@ -54,7 +54,7 @@ flowchart LR
   - 在 Nexus 侧继续通过有序路由 `hijack-dns` 精准拦截目的端口 53 的 UDP/TCP 流量（并具备防源端口复用误劫持 STUN 保护）。
 
 ### 2.2 本地物理网解析（`local` DNS）：`DnsResolver` 平台桥接
-Android 免 Root 沙箱既没有 `/etc/resolv.conf`，又在 VPN 启动后面临运营商 DNS64/NAT64、Wi-Fi Captive Portal（酒店/校园网登录页）、企业内网域名和代理节点自身域名解析（bootstrap）四大刚需。
+Android 免 Root 沙箱既没有 `/etc/resolv.conf`，又在 VPN 启动后面临运营商 DNS64/NAT64、Wi-Fi Captive Portal（酒店/校园网登录页）、企业内网域名和出站服务器域名解析（bootstrap）四大刚需。
 
 采用平台本地解析器桥接方案可天然适配 UDS Sidecar：
 
@@ -167,21 +167,13 @@ Android 上按应用分流分两层，**能用第一层就不用第二层**：
 
 ---
 
-## 7. Android 系统体验、省电与保活打磨清单
+## 7. 授权、运行状态与配置草稿
 
-1. **Android 14 / 15 前台服务合规（API 34/35）**：
-   - `AndroidManifest.xml` 为 `NexusVpnService` 声明 `android:foregroundServiceType="specialUse"` 及 `<property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Non-root local TUN and DNS proxy service" />`；
-   - Android 13+ 启动前引导申请 `POST_NOTIFICATIONS`（即便用户拒绝也要能正常拉起 VPN，不能崩）。
-2. **Always-on VPN 与 `onRevoke()` 优雅退场**：
-   - 处理系统直接发起的 `VpnService.SERVICE_INTERFACE`（开机/系统设置页“始终开启的 VPN”）；
-   - 实现 `onRevoke()`：向原生子进程发 `SIGTERM` 优雅落盘 `state`（FakeIP WAL / selector / DNS 缓存）并等待至多 1.5s，超时 `SIGKILL`，最后关闭 `ParcelFileDescriptor` 与 UDS 监听。
-3. **省电与国产 ROM 兼容**：
-   - **不长期持有 `PARTIAL_WAKE_LOCK`**；依赖 Nexus 原生 `epoll` 纯事件驱动零空闲唤醒特性；
-   - 监听 `ACTION_SCREEN_OFF` / `ACTION_SCREEN_ON`：息屏时自动停止 UI 流量图表轮询与非必要节点测速，亮屏再恢复；
-   - 在设置页提供可选“忽略电池优化”引导（`Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`）；
-   - 接入 `TileService`（系统下拉快捷开关）与 `BOOT_COMPLETED` 可选开机自启。
-4. **崩溃自愈与防假死断网**：
-   - `CoreProcessSupervisor` 异步监控原生子进程 `Process.waitFor()`；若非主动停止退出，立即采集最后 8 KiB stderr/日志，指数退避重启（例如最多 3 次 / 30 秒）；超过上限立即调用 `stopSelf()` 关闭 `ParcelFileDescriptor` 释放系统 VPN，并发送错误通知——绝不留着死掉的 VPN 界面让手机断网。
+- **系统授权**。Android 13 及以上版本首次连接时可申请通知权限。拒绝通知后仍可进入 VPN 授权。旋转屏幕时仅保存待执行的启动或重启动作及必要的路由参数。系统弹窗返回后重新解析运行路径，VPN 授权被拒绝时不启动服务。
+- **服务生命周期**。`NexusVpnService` 以前台服务运行，启动、重启和停止请求串行处理。系统发起启动但找不到配置时，服务自行退出。用户发起启动时，缺少配置会显示可重试的错误。撤销授权会触发 `onRevoke()`，由后台生命周期队列停止子进程并释放 TUN 和本地套接字。
+- **异常退出**。`CoreProcessSupervisor` 在独立线程等待子进程退出。服务忽略上一次连接迟到的退出通知。当前连接意外退出时，服务记录退出码，关闭隧道并保留错误状态。用户可在检查配置后重新连接。
+- **电量管理**。`ScreenStateMonitor` 监听屏幕、电池节省模式和 Doze 变化。进入暂停状态时减少通知速率查询并收缩数据库缓存。系统快捷开关同步显示状态。
+- **编辑草稿**。出站、OpenVPN、原始 KDL 和同步凭据等编辑内容通过 Compose `retain` 跨旋转保存在应用内存中。进程被回收后，未保存的草稿丢失。文件、粘贴和共享导入的 OpenVPN 内容按 UTF-8 字节数限制在 1 MiB。界面根据保存结果决定是否关闭导入窗口，错误提示可随界面语言切换。
 
 ---
 

@@ -9,6 +9,7 @@ All notable changes to Nexus are documented in this file.
 - Use process and service notifications for TUN teardown. Report embedded core readiness directly to the Apple tunnel provider.
 - Restore desktop windows after tray loss, preserve Android VPN consent across rotation and recover dashboard streams after silent disconnects.
 - Open the Android outbound editor from a new workspace. Keep direct mode, raw configurations and custom routes available.
+- Keep sensitive Android editor drafts in memory across rotation. Report OpenVPN saves explicitly and localize outbound setup and service errors. The Android bridge now exposes nullable `LaunchProblem` values in `NexusVpnService.lastError`.
 - Custom Apple `EmbeddedCoreHooks` now receive a readiness callback in `runArgs`. Remove the `isRunning` hook and rebuild the XCFramework against the updated C header.
 - Train mixed DNS, TCP and UDP workloads across network changes. Run independent Linux peer checks in parallel with static core validation.
 - Reuse Shadowsocks 2022 UDP buffers and grow replay state on demand. Forward complete datagram frames without copying and assemble partial frames as needed.
