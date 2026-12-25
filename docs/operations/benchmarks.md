@@ -4,6 +4,7 @@
 
 | 测量项目 | 复现方法和结果 |
 | --- | --- |
+| 独立内核体积 | [Linux 静态可执行文件与内嵌资源](#独立内核体积) |
 | SS2022 原生 UDP | [基准命令](#ss2022-原生-udp-回环) · [吞吐、CPU 与内存](#2026-12-25-原生-udp-对照) · [大包和分帧](#大包与分帧) |
 | TUN 和 XUDP | [双后端 TUN 验证](#tun-与持续负载) · [XUDP 多会话回环](#xudp-多会话回环) |
 | QUIC 与 PGO | [训练覆盖、分端复测、长流与半关闭](quic-benchmarks.md) |
@@ -24,6 +25,17 @@ done
 ```
 
 只比较两份完整内核 `nexus`。记录各自的提交、SHA-256 和实际后端。发布包的验证使用[发布工作流](../../.github/workflows/release.yml)生成的 PGO 内核与配套报告。
+
+## 独立内核体积
+
+[`2aca0766` 的跨平台 CI](https://github.com/aevrynn/nexus/actions/runs/51753081953) 使用 Linux x86_64、musl、mimalloc 和 `release` 档位。下表统计去除调试符号后的可执行文件，不含桌面 GUI。下载后在解压目录执行 `stat -Lc '%n %s' nexus nexus-client` 可核对字节数。后续构建也在 CI 摘要中列出这两个数值。
+
+| 文件 | 字节 | MiB | 功能 |
+| --- | ---: | ---: | --- |
+| `nexus` | 19,670,424 | 18.76 | 完整客户端与服务端，含内嵌 Web 控制台 |
+| `nexus-client` | 13,464,152 | 12.84 | 客户端精简档，保留控制 API，不含内嵌 Web 控制台 |
+
+完整内核内的 [Web 资源](../../src/app/control_api/embedded_assets)合计 83,098 字节，约占 0.42%。显式设置 `dashboard-root="embedded"` 后才提供页面。压缩包大小、运行时 RSS 和 PGO 发布构建应分别记录。
 
 ## SS2022 原生 UDP 回环
 

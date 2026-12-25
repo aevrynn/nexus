@@ -16,6 +16,20 @@
 - **自研 TLS 与 uTLS**：覆盖 BoringSSL `libcrypto` 密钥交换（X25519 / NIST / `X25519MLKEM768`）、浏览器指纹默认后量子 `X25519MLKEM768`（`tests/config_tunnels.cpp`）、TLS 1.3/1.2 认证握手、带有效期校验的 pin-only 叶证书 / SPKI SHA-256 验证及过期/错钉/中间证书负例（`tests/tls_certificate_trust.cpp`）、证书压缩（zlib/Brotli/Zstandard）、ALPS、ECH、1-RTT PSK 恢复与负例（错名、错 CA、非法记录、OOM 恢复）。浏览器指纹基线通过 `utls-dump` + [audit-utls.py](../../scripts/audit-utls.py) 离线对照上游 `refraction-networking/utls` 或真实浏览器抓包，严格区分数据漂移与能力缺口。
 - **HTTP 与代理互通**：覆盖恶意 framing、请求走私边界、431 头超限、CONNECT 半关闭、HTTP/2 流控与 HTTP/3/QUIC 恢复；所有协议均需与独立第三方实现（OpenSSL、主流开源代理对端、OpenVPN/OpenConnect 对端等）实网互通验证，不以自连自测代替互操作。
 
+### 用静态内核复现专项测试
+
+下表的 7 个脚本使用同一份 Linux 完整内核和本机回环。用 OpenSSL 生成临时测试证书。ECH 用例需要支持服务端 ECH 的 Go 工具链，HTTP 测试需要 `/usr/bin/curl` 支持 `--proxy-http2`。
+
+| 场景 | 命令 |
+| --- | --- |
+| 工作区合成、FakeIP 前缀与各平台配置 | `python3 tests/workspace_compose_cli_e2e.py ./nexus` |
+| 工作区分享、托管文件恢复和 UDP 探测 | `python3 tests/workspace_share_sync_cli_e2e.py ./nexus` |
+| TLS ECH 握手、DNS 发现、有无重试配置 | `python3 tests/tcp_tls_ech_e2e.py ./nexus` |
+| DNS 反向映射、规则集 ETag 更新和离线启动 | `python3 tests/reverse_dns_ruleset_cache_e2e.py ./nexus` |
+| ShadowTLS、TUIC 和 MASQUE | `python3 tests/protocols_e2e.py ./nexus` |
+| HTTP/2、HTTP/3、CONNECT-UDP 与 NaiveProxy | `python3 tests/naive_h2_h3_connect_udp_e2e.py --nexus ./nexus` |
+| 日志、连接排空和 TLS 分片 | `NEXUS_BIN=./nexus python3 tests/log_ring_drain_tls_fragment_e2e.py` |
+
 ## 2. DNS 与持久状态验证
 
 执行 `python3 tests/rules_compat.py ./nexus`，核对七组 BEVE 规则集与历史编码器的摘要。另有旧版内核时，执行 `python3 tests/rules_compat.py ./nexus ./nexus-old` 验证两个方向的读写兼容性。
@@ -30,11 +44,19 @@
 | 命令 | 检查内容 |
 | --- | --- |
 | `python3 tests/tun_hot_reload_e2e.py ./nexus` | IPv4 TUN 热重载、DNS 切换和严格路由 |
-| `python3 tests/tun_inbound_e2e.py ./nexus` | 真实 TUN 入站、转发与清理 |
+| `python3 tests/tun_inbound_e2e.py ./nexus` | 双栈 TUN 入站、严格路由、崩溃恢复和转发，需将 `sing-box` 放入 `PATH` |
 | `python3 tests/wireguard_multi_peer_e2e.py ./nexus` | 与 Linux WireGuard 多个对端双向互通 |
 | `python3 tests/soak_handover_stability_e2e.py ./nexus --isolated --duration 60` | 同时运行 DNS、UDP、TCP 和控制流，检查切网、重载和资源回收 |
 
-Linux 静态内核验证包含规则集摘要、TUN 热重载和 6 秒混合负载。修改独立对端测试或[对端安装脚本](../../scripts/install-interop-peers.sh)时，[CI](../../.github/workflows/ci-cross-platform.yml) 还验证 Linux WireGuard、固定版本的 sing-box 和 Xray，并运行 60 秒混合负载。手动任务也运行这组测试，每周任务将混合负载延长到一小时。
+[跨平台 CI](../../.github/workflows/ci-cross-platform.yml) 的 Linux 任务共用同一份静态内核。
+
+| 触发条件 | 测试范围 |
+| --- | --- |
+| 常规 Linux 构建 | 静态内核回归、规则集摘要、TUN 热重载和 6 秒混合负载 |
+| 修改扩展测试或其辅助脚本，或手动运行 CI | 额外运行 [7 项回环测试](#用静态内核复现专项测试)、双栈 TUN、Linux WireGuard、sing-box 和 Xray 互通及 60 秒混合负载 |
+| 每周运行 | 执行扩展测试，混合负载延长至一小时 |
+
+[任务选择脚本](../../scripts/ci_changes.py) 的 `LIVE_TESTS` 列出触发扩展测试的文件。本地执行互通测试前，运行 `bash scripts/install-interop-peers.sh "$PWD/target/peers"` 下载并校验固定版本的 Linux x86_64 对端，再执行 `export PATH="$PWD/target/peers:$PATH"`。
 
 - **隔离环境要求**：在独立网络命名空间或专用测试机验证，保留操作前后属于本实例的 nftables 表、策略路由、DNS 与服务状态，绝不清空宿主规则。
 - **核心场景**：

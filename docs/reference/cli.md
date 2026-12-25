@@ -225,12 +225,18 @@ nexus workspace <compose | refresh-subscription | export-share | import-share | 
 | --- | --- |
 | `compose` | 将规范 Workspace v2 工作区（`outbounds` / `groups` / `routing_schemes` / `dns` / `rule_sets` 等）与 `HostConfig` 组合编译为内核可直接运行的完整 KDL 2.0 配置文件；支持 `--raw-kdl` 沙盒模式对原生 KDL 叠加宿主覆写。 |
 | `refresh-subscription` | 从本地文件或标准输入读取已拉取的订阅负载（必填 `--workspace <ws.json> --subscription-id <id> --payload <file\|->`，可选 `--format auto\|uri\|base64\|clash\|sing-box\|sip008\|ovpn`、`--now-ms <ms>`、`--out-workspace <out.json>`、`--json-result`；该命令本身**不**发起网络抓取），规范化为工作区节点/端点集合并保留本地自定义元数据与 `display-name`（`--format ovpn` 可将 `.ovpn` 直接导入为结构化 `openvpn-client` 端点节点）。 |
-| `export-share` | 将工作区中选定的节点或策略组导出为 `nexus://share/v1/...` 结构化分享包（JSON 结果内含分享 URI）。 |
-| `import-share` | 解析并校验 `nexus://share/v1/...` 结构化分享包（支持 `--uri <nexus://...>` 或互斥的 `--uri-file <file>`），将其中的节点与策略组导入工作区（支持绑定 `--subscription-id` 并自动重映射冲突 ID；导入沙箱严格拒绝 `ts_state_dir`、`endpoint_system`、`endpoint_interface_name`）。 |
+| `export-share` | 将工作区中选定的出站或策略组导出为 `nexus://share/v1/...` 结构化分享包（JSON 结果内含分享 URI）。 |
+| `import-share` | 解析并校验 `nexus://share/v1/...` 结构化分享包（支持 `--uri <nexus://...>` 或互斥的 `--uri-file <file>`），将其中的出站与策略组导入工作区（支持绑定 `--subscription-id` 并自动重映射冲突 ID；导入沙箱严格拒绝 `ts_state_dir`、`endpoint_system`、`endpoint_interface_name`）。 |
 | `seal-sync` | 使用强口令派生密钥对 Workspace v2 快照执行认证加密（AEAD）封装，生成 `nexus-workspace-v2.enc` 密文同步包。 |
 | `open-sync` | 校验并解密 `seal-sync` 生成的 Workspace v2 同步密文包，还原为本地工作区快照。 |
 
-> **安全护栏（口令传递规则）**：`seal-sync` 与 `open-sync` **严格禁止**在命令行参数中直接传递明文 `--passphrase`（传入将立即报错并以退出码 `2` 终止，防止口令泄漏至 `ps`/`/proc/<pid>/cmdline`）。请始终使用 `--passphrase-file <path>`（权限受限文件）或 `--passphrase-env <ENV_VAR>` 提供口令。
+`seal-sync` 与 `open-sync` 使用 `--passphrase-file` 或 `--passphrase-env` 取得口令。直接传入 `--passphrase` 会返回退出码 2，避免口令出现在进程参数中。
+
+### 跨设备恢复托管文件
+
+- 封装时用 `--secrets-dir` 指定源目录。同步工具查找 `outbounds` 中 `kind="custom_kdl"` 的出站，处理 KDL 里以 `-file` 结尾的节点和属性。目录内以绝对路径引用的 `.secret`、`.pem` 和 `.ech` 文件随快照打包，相同内容和扩展名复用同一条目。
+- 打开包含托管文件的同步包时，用 `--secrets-dir` 指定目标目录。恢复过程按内容生成文件名并改写出站引用。在 POSIX 系统上文件权限为 `0600`。`--json-result` 返回的 `restored_secret_files` 列出实际路径。
+- `raw_configs` 中的原始配置文本和源目录外的路径不会自动迁移。换设备时需另外准备这些文件，检查配置后再连接。完整示例见[工作区同步测试](../../tests/workspace_share_sync_cli_e2e.py)。
 
 ---
 
