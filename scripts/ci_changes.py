@@ -7,7 +7,8 @@ import subprocess
 JOBS = {"windows_core", "web", "android", "windows", "apple", "linux", "core", "quality", "network"}
 
 NETWORK_TEST = re.compile(
-    r"tests/(?:support/)?(?:quic_|hy2_|tuic_|tailscale_|derp_ssmapi_|wireguard_udp|datagram_driver|packet_stream_socket)"
+    r"tests/(?:support/)?(?:quic_|hy2_|tuic_|tailscale_|derp_ssmapi_|wireguard_udp|datagram_driver|packet_stream_socket"
+    r"|ss2022_udp_|shadowsocks_udp_dispatch|udp_fastpath_unit)"
     r"[^/]*\.(?:cpp|cppm|hpp)$"
 )
 
@@ -30,9 +31,11 @@ def select(paths):
             "tests/control_lifecycle_e2e.py", "tests/control_sse_probe_e2e.py", "tests/control_h2_probe.py",
             "tests/corpus_cli_replay.py", "tests/quic_active_migration.py", "tests/quic_loopback.py",
             "tests/bench_xudp.py", "tests/xudp_handover.py", "tests/bench_protocols.py", "tests/bench_protocols_test.py", "tests/release_benchmarks.py",
-            "tests/bench_native.py", "tests/bench/loopback.cpp", "tests/rules_compat.py",
+            "tests/bench_native.py", "tests/bench_ss2022_udp.py", "tests/bench/loopback.cpp", "tests/rules_compat.py",
         }:
             jobs.add("linux")
+        elif path == "scripts/test-linux-network.sh":
+            jobs.add("network")
         elif NETWORK_TEST.fullmatch(path) or path.startswith(("tests/http2/", "tests/tun/", "tests/platform/")):
             jobs.update(("core", "network"))
         elif (path == "tests/mcpp_module_incremental.py"

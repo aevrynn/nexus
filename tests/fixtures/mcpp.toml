@@ -1,5 +1,5 @@
 # Standalone test fixture binaries extracted from root mcpp.toml.
-# Build or run via: mcpp --offline --locked build -p nexus-fixtures --features <features> <target>
+# Build via mcpp --offline --locked build -p nexus-fixtures --features <features>
 [package]
 name = "nexus-fixtures"
 version = "0.1.0"
@@ -26,7 +26,10 @@ profile-embedded = ["nexus/profile-embedded", "http-connect-tls", "quic-sniff", 
 profile-sidecar = ["nexus/profile-sidecar", "profile-embedded", "tls-certificate-compression", "dns-https3", "http-client-h3", "xhttp-vless", "grpc-vless", "masque-ip-endpoint", "snell", "shadowtls-proxy", "ssh", "naive", "control-http", "metrics-openmetrics", "ntp"]
 profile-linux = ["nexus/profile-linux", "profile-sidecar", "io-uring", "masque-ip-server", "log-journald", "tun-host-dns", "tproxy-udp", "ktls", "memory-budget", "acme", "derp-server", "sni-demux", "ssmapi", "reverse-tunnel", "bridge", "tor", "dns-dhcp", "dns-mdns", "openvpn", "openconnect"]
 profile-client-only = ["nexus/profile-client-only", "client-only", "http-connect-tls", "quic-sniff", "vless-client", "xhttp-vless-client", "grpc-vless-client", "trojan-client", "ss2022-client", "anytls-client", "hy2-client", "tuic-client", "masque-ip-endpoint", "wireguard-outbound", "snell", "shadowtls-proxy", "ssh", "naive-client", "openvpn", "openconnect", "tls-resumption-client", "quic-resumption-client", "tls-certificate-compression", "dns-https", "dns-quic-resumption", "dns-https3", "dns-fakeip", "dns-response", "http-client-h2", "http-client-h3", "srs", "control-http-json", "ktls"]
-test-bins = []
+# mcpp build compiles all enabled binaries in the member. Keep network CI
+# independent of unrelated application fixtures. The full set includes both.
+network-bins = []
+test-bins = ["network-bins"]
 ntp = ["nexus/ntp"]
 control-http = ["nexus/control-http", "control-http-json"]
 srs = ["nexus/srs"]
@@ -248,10 +251,15 @@ kind = "bin"
 main = "../tls_ecdh_allocation.cpp"
 required_features = ["tls", "test-bins"]
 
+[targets.ss2022-udp-datapath]
+kind = "bin"
+main = "../ss2022_udp_datapath.cpp"
+required_features = ["ss2022", "network-bins"]
+
 [targets.ss-ordered-dispatch-test]
 kind = "bin"
 main = "../shadowsocks_udp_dispatch.cpp"
-required_features = ["ss2022", "test-bins"]
+required_features = ["ss2022", "network-bins"]
 
 [targets.shadowsocks-response-test]
 kind = "bin"
@@ -381,7 +389,7 @@ required_features = ["wireguard", "test-bins"]
 [targets.wireguard-udp-test]
 kind = "bin"
 main = "../wireguard_udp.cpp"
-required_features = ["wireguard-outbound", "test-bins"]
+required_features = ["wireguard-outbound", "network-bins"]
 
 [targets.wireguard-port-test]
 kind = "bin"
@@ -721,7 +729,7 @@ required_features = ["tailscale-map-projection"]
 [targets.tailscale-zero-pin-loopback-unit]
 kind = "bin"
 main = "../tailscale_zero_pin_loopback_unit.cpp"
-required_features = ["tailscale-outbound", "dns-tls", "tls", "test-bins"]
+required_features = ["tailscale-outbound", "dns-tls", "tls", "network-bins"]
 
 [targets.masque-endpoints-loopback-unit]
 kind = "bin"
@@ -761,7 +769,7 @@ required_features = ["shadowtls"]
 [targets.tuic-v5-test]
 kind = "bin"
 main = "../tuic_v5.cpp"
-required_features = ["tuic-core", "test-bins"]
+required_features = ["tuic-core", "network-bins"]
 
 [targets.config-protocols-ext-test]
 kind = "bin"
@@ -776,7 +784,7 @@ required_features = ["shadowtls-proxy", "test-bins"]
 [targets.tuic-loopback-test]
 kind = "bin"
 main = "../tuic_loopback.cpp"
-required_features = ["tuic", "test-bins"]
+required_features = ["tuic", "network-bins"]
 
 [targets.masque-outbound-loopback-test]
 kind = "bin"
@@ -791,7 +799,7 @@ required_features = ["vless", "hy2-cli", "test-bins"]
 [targets.xhttp-wire-client-unit]
 kind = "bin"
 main = "../xhttp_wire_client_unit.cpp"
-required_features = ["vless", "http2", "test-bins"]
+required_features = ["vless", "http2", "network-bins"]
 
 [targets.utls-profiles-unit]
 kind = "bin"
@@ -866,7 +874,7 @@ required_features = ["dns-dhcp", "dns-mdns", "test-bins"]
 [targets.derp-ssmapi-memory-watchdog-unit]
 kind = "bin"
 main = "../derp_ssmapi_memory_watchdog_unit.cpp"
-required_features = ["derp-server", "ssmapi", "memory-budget", "test-bins"]
+required_features = ["derp-server", "ssmapi", "memory-budget", "network-bins"]
 
 [targets.vpn-reverse-tunnel-bridge-unit]
 kind = "bin"
@@ -921,7 +929,7 @@ required_features = ["control-http", "tun-inbound", "dns-fakeip", "ss2022", "vle
 [targets.udp-fastpath-unit]
 kind = "bin"
 main = "../udp_fastpath_unit.cpp"
-required_features = ["tun-inbound", "dns-fakeip", "vless", "test-bins"]
+required_features = ["tun-inbound", "dns-fakeip", "vless", "network-bins"]
 
 [targets.kdl-ergonomics-unit]
 kind = "bin"
@@ -1061,7 +1069,7 @@ required_features = ["http-client", "srs", "test-bins"]
 [targets.ss2022-udp-audit-unit]
 kind = "bin"
 main = "../ss2022_udp_audit_unit.cpp"
-required_features = ["ss2022", "test-bins"]
+required_features = ["ss2022", "network-bins"]
 
 [targets.bridge-mdns-watchdog-audit-unit]
 kind = "bin"
@@ -1136,7 +1144,7 @@ required_features = ["dns-response", "http-client", "ss2022", "srs", "test-bins"
 [targets.reload-udp-audit-unit]
 kind = "bin"
 main = "../reload_udp_audit_unit.cpp"
-required_features = ["ss2022", "tun-inbound", "dns-fakeip", "test-bins"]
+required_features = ["ss2022", "tun-inbound", "dns-fakeip", "openvpn", "test-bins"]
 
 [targets.cli-dns-glue-unit]
 kind = "bin"

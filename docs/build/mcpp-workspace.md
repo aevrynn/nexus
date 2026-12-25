@@ -94,6 +94,9 @@ MCPP_VERIFY_MODGRAPH=1 mcpp --offline --locked build --target x86_64-linux-gnu -
 mcpp --offline --locked build --target x86_64-linux-gnu --features profile-linux nexus
 mcpp --offline --locked build --target x86_64-linux-gnu -p nexus-fixtures --features profile-linux,test-bins
 
+# 按 CI 的特性和运行列表验证 Linux 网络回归
+bash scripts/test-linux-network.sh
+
 # 原生 Linux 发行包打包（deb / rpm / arch）
 mcpp --offline --locked pack --profile release --features profile-linux --pkg-format deb
 
@@ -122,6 +125,8 @@ mcpp --offline --locked test -p tun-tests --target x86_64-linux-gnu --strict
 ## 6. 精简根清单与工作区成员隔离
 
 根 `mcpp.toml` 仅声明生产目标（`nexus-core`、`nexus-cli`、`nexus`）与核心基础单测列表；所有独立集成测试夹具二进制均组织在独立包 `tests/fixtures/mcpp.toml`（`nexus-fixtures`）中，避免膨胀主构建图。
+
+`mcpp build -p nexus-fixtures` 会构建满足特性条件的所有程序。网络 CI 通过 `network-bins` 选择需要的集成测试，`test-bins` 包含这组测试并启用其他夹具。新增网络回归时在[夹具清单](../../tests/fixtures/mcpp.toml)声明实际依赖，再将执行项加入[网络脚本](../../scripts/test-linux-network.sh)。
 
 | 工作区成员 | 职责与测试范围 |
 | --- | --- |

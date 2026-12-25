@@ -170,6 +170,18 @@ TUIC 在两组 CPU 上分别只有 5 和 4 对更快。CPU 2 / 4 的 io_uring �
 
 参考 https://github.com/aevrynn/nexus/actions/runs/51590916544 和 https://github.com/aevrynn/nexus/actions/runs/50970701370
 
+## SS2022 原生 UDP 回环
+
+[测试程序](../../tests/bench_ss2022_udp.py) 通过 SOCKS5 UDP 关联连接同版本的 Nexus 客户端与服务端。每组重启两个单 worker 进程，建好会话后预热四个窗口。回环端核对请求，客户端核对回包来源、SOCKS5 目标、序号及完整载荷。允许乱序，出现缺包、重复或内容不符时该组失败。
+
+```bash
+NEXUS_IO_BACKEND=epoll python3 tests/bench_ss2022_udp.py \
+  "target/benchmarks/ci-${CANDIDATE_RUN}/nexus" --baseline "target/benchmarks/ci-${BASE_RUN}/nexus" \
+  --rounds 8 --packets 16384 --window 8 --size 1200 > target/benchmarks/ss2022-udp.jsonl
+```
+
+每轮交换两版先后次序，默认依次运行 AES-128-GCM、AES-256-GCM 和 ChaCha20-Poly1305。用 `--server-cpu` 和 `--client-cpu` 固定独立物理核时，也应给负载驱动留出独立核心。每行包含二进制 SHA-256、后端、完整往返包数每秒、延迟分位数、两端 RSS 和线程调度计数。用 `scheduling` 中两端 `runtime_ns` 之和除以包数计算每包 CPU。线程集合变化或无法读取计数器时该值为空。不同窗口、载荷、后端和算法分别做逐轮配对比较。CI 只运行短回环来检查数据正确性。
+
 ## XUDP 多会话回环
 
 [测试程序](../../tests/bench_xudp.py) 在一条 VLESS TLS 连接上并发发送 512 字节数据报，逐包校验双向内容和会话编号。CI 与发布报告的 `xudp` 字段覆盖 1、32、128、512 个活跃会话，每组预热两轮后测 2,048 包，每批最多 32 个在途请求。每个规模单独启动内核。

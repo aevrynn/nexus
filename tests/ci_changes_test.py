@@ -25,20 +25,39 @@ class JobSelection(unittest.TestCase):
         self.assertEqual(select(["tests/fuzz/fuzz_wire.cpp", "scripts/run-clang-tidy.sh"]), {"quality"})
         self.assertEqual(select(["tests/control_lifecycle_e2e.py", "tests/control_sse_probe_e2e.py", "mcpp/linux-musl-mimalloc/mcpp.toml"]), {"linux"})
         self.assertEqual(select(["tests/bench_protocols.py", "tests/release_benchmarks.py", "tests/quic_loopback.py"]), {"linux"})
+        self.assertEqual(select(["tests/bench_ss2022_udp.py"]), {"linux"})
         self.assertEqual(select(["tests/bench_native.py", "tests/bench/loopback.cpp"]), {"linux"})
         self.assertEqual(select(["mcpp/darwin-arm64/mcpp.toml", "mcpp/windows-x64/mcpp.toml"]), {"apple", "windows", "windows_core"})
         self.assertEqual(select(["tests/config.cpp", "tests/fuzz/fuzz_wire.cpp"]), {"core", "quality"})
         self.assertEqual(select(["tests/config.cpp", "src/app/config/config.cpp"]), JOBS)
 
     def test_network_regressions(self):
+        self.assertEqual(select(["scripts/test-linux-network.sh"]), {"network"})
         for name in ("tests/quic_native_memory.cpp", "tests/hy2_stream_buffer.cpp", "tests/datagram_driver.cpp",
                      "tests/support/tailscale_derp_selection.hpp", "tests/platform/tcp_udp_datapath.cpp",
                      "tests/wireguard_udp.cpp", "tests/derp_ssmapi_memory_watchdog_unit.cpp",
+                     "tests/ss2022_udp_datapath.cpp", "tests/ss2022_udp_audit_unit.cpp",
+                     "tests/shadowsocks_udp_dispatch.cpp", "tests/udp_fastpath_unit.cpp",
                      "tests/tun/tcp_table.cpp", "tests/http2/nghttp2_memory.cpp"):
             self.assertEqual(select([name]), {"core", "network"})
         for name in ("src/net/quic/stream_output.cppm", "src/protocols/vpn/tailscale/discovery.cppm", "mcpp.lock"):
             self.assertIn("network", select([name]))
         self.assertNotIn("network", select(["docs/guide.md", "web/src/index.ts"]))
+
+    def test_network_fixture_selection(self):
+        root = Path(__file__).resolve().parents[1]
+        manifest = tomllib.loads((root / "tests/fixtures/mcpp.toml").read_text())
+        script = (root / "scripts/test-linux-network.sh").read_text()
+        features = script.split("--features ", 1)[1].split()[0].split(",")
+        bins = script.split("bins=(", 1)[1].split(")", 1)[0].split()
+        self.assertIn("network-bins", features)
+        self.assertNotIn("test-bins", features)
+        self.assertIn("network-bins", manifest["features"]["test-bins"])
+        for name in bins:
+            self.assertNotIn("test-bins", manifest["targets"][name]["required_features"], name)
+        for name, target in manifest["targets"].items():
+            if "network-bins" in target.get("required_features", []):
+                self.assertIn(name, bins)
 
     def test_ci_instrumentation_matches_optimized_profile(self):
         root = Path(__file__).resolve().parents[1]
