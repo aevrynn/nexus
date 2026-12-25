@@ -76,6 +76,27 @@ export namespace quic {
         }
     };
 
+    // Give the next class the first chance after a successful write. Skipping
+    // an empty class must not give its neighbour two turns in each cycle.
+    template<unsigned Classes>
+    class OutputTurns {
+        static_assert(Classes > 0 && Classes <= 256);
+        std::uint8_t next_ = 0;
+    public:
+        auto write(auto&& attempt) -> std::expected<std::size_t, int> {
+            for (unsigned step = 0; step < Classes; ++step) {
+                auto const kind = (next_ + step) % Classes;
+                auto sent = attempt(kind);
+                if (!sent) return sent;
+                if (*sent) {
+                    next_ = static_cast<std::uint8_t>((kind + 1) % Classes);
+                    return sent;
+                }
+            }
+            return 0;
+        }
+    };
+
     struct StreamLink {
         static constexpr std::uint32_t none = std::numeric_limits<std::uint32_t>::max();
         std::uint32_t prev = none, next = none;

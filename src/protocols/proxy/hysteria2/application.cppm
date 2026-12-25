@@ -34,7 +34,8 @@ export namespace hysteria2 {
         std::int64_t auth_stream_=-1; std::optional<ClientAuthHeaders> client_auth_;
         ServerAuth local_auth_{false,true,0}; std::optional<ServerAuth> peer_auth_;
         std::optional<CongestionPolicy> congestion_; std::optional<std::pair<std::uint64_t,bool>> pending_congestion_;
-        bool server_,handshake_=false,authenticated_=false,stopping_=false,io_joined_=false; std::uint8_t output_turn_=0;
+        bool server_,handshake_=false,authenticated_=false,stopping_=false,io_joined_=false;
+        quic::OutputTurns<3> output_turns_;
         auto signal() noexcept -> void { static_assert(noexcept(hooks_.changed())); hooks_.changed(); }
         auto stream_progress() noexcept -> void {
             if constexpr (requires { hooks_.stream_progress(); }) hooks_.stream_progress();
@@ -45,6 +46,7 @@ export namespace hysteria2 {
             if (s.phase == phase) return;
             if (s.phase == StreamPhase::request) requests_.remove(streams_, s.slot);
             if (s.phase == StreamPhase::masquerade && s.masquerade_pending) masquerades_.remove(streams_, s.slot);
+            if (phase == StreamPhase::reset || phase == StreamPhase::closed) tx_ready_.remove(streams_, s.slot);
             s.phase = phase;
             if (s.phase == StreamPhase::request) requests_.push(streams_, s.slot);
             if (s.phase == StreamPhase::masquerade && s.masquerade_pending) masquerades_.push(streams_, s.slot);
@@ -276,7 +278,14 @@ export namespace hysteria2 {
         auto connection_closed(Http3&,int) noexcept -> void { for (std::size_t i=0;i<active_slots_.size();++i) streams_[active_slots_[i]]->clear_headers(); }
         auto connection_closed(Transport&,int) noexcept -> void {
             request_stop();
-            for (std::size_t i=0;i<active_slots_.size();++i) { auto& state=streams_[active_slots_[i]]; state->transport_closed=true; if (state->phase!=StreamPhase::reset && state->phase!=StreamPhase::rejected) set_phase(*state,state->input_fin && state->header_done ? StreamPhase::closed : StreamPhase::reset); }
+            for (std::size_t i=0;i<active_slots_.size();++i) {
+                auto& state=streams_[active_slots_[i]];
+                state->transport_closed=true;
+                state->output={};
+                state->http3_body.reset();
+                if (state->phase!=StreamPhase::reset && state->phase!=StreamPhase::rejected)
+                    set_phase(*state,state->input_fin && state->header_done ? StreamPhase::closed : StreamPhase::reset);
+            }
             http3_.stop(); tls_.cancel(); signal();
             for(std::size_t i=active_slots_.size();i>0;--i){auto sl=active_slots_[i-1]; if(streams_[sl]->abandoned || !streams_[sl]->business_owned) free_slot(sl);}
         }
@@ -358,7 +367,7 @@ export namespace hysteria2 {
                 // STOP_SENDING affects only our write side. Preserve buffered
                 // input and FIN until the business reader consumes them.
                 // ngtcp2 closes the write side after this callback returns.
-                state->output_stopped=true; signal(); return 0;
+                state->output_stopped=true; tx_ready_.remove(streams_,state->slot); signal(); return 0;
             }
             http3_.shutdown_write(id); return 0;
         }
@@ -443,9 +452,7 @@ export namespace hysteria2 {
         }
         auto output(std::span<std::uint8_t> output,std::uint64_t now,ngtcp2::ngtcp2_path* path=nullptr) -> std::expected<std::size_t,int> {
             time_=now; if (stopping_) return std::unexpected(ngtcp2::err_callback_failure);
-            auto first=output_turn_++%3;
-            for (unsigned attempt=0;attempt<3;++attempt) {
-                auto kind=(first+attempt)%3;
+            auto written = output_turns_.write([&](unsigned kind) -> std::expected<std::size_t,int> {
                 if (kind==0 && http3_.active()) {
                     // nghttp3 initializes exactly the prefix returned in pending->vectors.
                     std::array<nghttp3::nghttp3_vec,16> vectors;
@@ -458,8 +465,7 @@ export namespace hysteria2 {
                         else { if (result->stream_bytes>=0) if (auto error=http3_.accepted(pending->stream,result->stream_bytes)) return std::unexpected(error); if (result->packet_bytes) return result->packet_bytes; }
                     }
                 } else if (kind==1) {
-                    auto sent=detail::write_tcp(tx_ready_,streams_,*transport_,output,now,path);
-                    if (!sent || *sent) return sent;
+                    return detail::write_tcp(tx_ready_,streams_,*transport_,output,now,path);
                 } else if (kind==2) {
                     if constexpr(requires{hooks_.datagram_output();hooks_.datagram_accepted();}) {
                         if (authenticated_) if (auto pending=hooks_.datagram_output()) {
@@ -467,7 +473,7 @@ export namespace hysteria2 {
                             if (!budget || pending->header.size()>budget || pending->payload.size()>budget-pending->header.size()) {
                                 if constexpr(requires{hooks_.datagram_rejected();})hooks_.datagram_rejected();
                                 else return std::unexpected(ngtcp2::err_invalid_argument);
-                                signal();continue;
+                                signal();return 0;
                             }
                             std::array<ngtcp2::ngtcp2_vec,2> data{{{const_cast<std::uint8_t*>(pending->header.data()),pending->header.size()},{const_cast<std::uint8_t*>(pending->payload.data()),pending->payload.size()}}};
                             auto result=transport_->write_datagram(output,path,nullptr,0,data,now);
@@ -477,7 +483,9 @@ export namespace hysteria2 {
                         }
                     }
                 }
-            }
+                return 0;
+            });
+            if (!written || *written) return written;
             return transport_->write_packet(output,path,nullptr,now);
         }
     };

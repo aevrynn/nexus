@@ -112,7 +112,7 @@ export namespace tuic::detail {
                 auto const idx = app.active_slots_[i];
                 auto& s = *app.streams_[idx];
                 s.tx_link = {};
-                if (!s.released && !s.needs_reopen && s.id >= 0 && (s.tx.pending() || (s.local_fin && !s.fin_queued)))
+                if (s.needs_output())
                     app.tx_ready_.push(app.streams_, idx);
             }
         }
@@ -141,13 +141,34 @@ export namespace tuic::detail {
         }
 
         template<class App>
+        static auto flush_datagram(App& app, std::span<std::uint8_t> out, std::uint64_t now, ngtcp2::ngtcp2_path* path,
+            bool client_early) -> std::expected<std::size_t, int> {
+            if (app.datagrams_.empty()) return 0;
+            auto const budget = app.datagram_budget(out.size());
+            while (!app.datagrams_.empty()) {
+                auto& d = app.datagrams_.front();
+                if (!budget || d.size() > budget) { app.datagrams_.pop_front(); continue; }
+                ngtcp2::ngtcp2_vec vec{d.data(), d.size()};
+                auto res = app.transport_->write_datagram(out, path, nullptr, 0, std::span(&vec, 1), now);
+                if (!res) return std::unexpected(res.error());
+                if (res->accepted) {
+                    if (client_early) app.early_.record_client_datagram(std::move(d));
+                    app.datagrams_.pop_front();
+                } else if (!res->packet_bytes) break;
+                if (res->packet_bytes) return res->packet_bytes;
+            }
+            return 0;
+        }
+
+        template<class App>
         static auto flush_stream(App& app, std::span<std::uint8_t> out, std::uint64_t now, ngtcp2::ngtcp2_path* path)
             -> std::expected<std::size_t, int> {
             auto const queued = app.tx_ready_.count;
             if (!queued) return 0;
             std::optional<std::size_t> early_budget;
-            if (!app.server_ && !app.auth_flushed_) {
-                auto const left = ngtcp2_abi::ngtcp2_conn_get_max_data_left2(app.transport_->native());
+            auto const left = ngtcp2_abi::ngtcp2_conn_get_max_data_left2(app.transport_->native());
+            if (!left) early_budget = 0; // A FIN alone still fits when MAX_DATA is exhausted.
+            else if (!app.server_ && !app.auth_flushed_) {
                 early_budget = left > authenticate_size
                     ? static_cast<std::size_t>(std::min<std::uint64_t>(left - authenticate_size, std::numeric_limits<std::size_t>::max()))
                     : std::size_t{0};
@@ -155,7 +176,7 @@ export namespace tuic::detail {
             for (std::size_t step = 0; step < queued && app.tx_ready_.count; ++step) {
                 auto const idx = app.tx_ready_.rotate(app.streams_);
                 auto& opt = app.streams_[idx];
-                if (opt->released || opt->needs_reopen || opt->id < 0) {
+                if (!opt->needs_output()) {
                     app.tx_ready_.remove(app.streams_, idx);
                     continue;
                 }
@@ -163,7 +184,7 @@ export namespace tuic::detail {
                 auto res = flush_one_stream(app, *opt, out, now, path,
                     (!app.server_ && opt->id == app.auth_stream_id_) ? std::nullopt : early_budget, &blocked);
                 if (!res) return res;
-                if (blocked || (!opt->tx.pending() && (!opt->local_fin || opt->fin_queued))) app.tx_ready_.remove(app.streams_, idx);
+                if (blocked || !opt->needs_output()) app.tx_ready_.remove(app.streams_, idx);
                 if (*res) return res;
             }
             return 0;

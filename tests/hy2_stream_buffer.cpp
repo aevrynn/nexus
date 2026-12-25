@@ -145,6 +145,31 @@ namespace {
         }
     };
 
+    template<unsigned Classes>
+    auto output_turns() -> bool {
+        quic::OutputTurns<Classes> turns;
+        std::array<unsigned, Classes> served{};
+        auto busy = [&](unsigned kind) -> std::expected<std::size_t, int> {
+            // Exercise two congested classes with or without an idle HTTP/3 queue.
+            if (kind + 2 < Classes) return 0;
+            ++served[kind];
+            return 1;
+        };
+        for (unsigned n = 0; n < 1024; ++n) {
+            if (turns.write(busy) != 1) return false;
+            if (served[Classes - 2] != (n + 2) / 2 || served[Classes - 1] != (n + 1) / 2) return false;
+        }
+        unsigned calls = 0;
+        if (turns.write([&](unsigned) -> std::expected<std::size_t, int> { ++calls; return 0; }) != 0 ||
+            calls != Classes) return false;
+        auto failure = turns.write([&](unsigned) -> std::expected<std::size_t, int> {
+            ++calls;
+            return std::unexpected(-1);
+        });
+        return !failure && failure.error() == -1 && calls == Classes + 1 &&
+               turns.write(busy) == 1 && served[Classes - 2] == 513;
+    }
+
     auto ready_turns() -> bool {
         using State = hysteria2::StreamState<8192>;
         std::array<std::unique_ptr<State>, 3> streams;
@@ -230,6 +255,7 @@ auto main() -> int {
     if (!stream_prefix()) return 20;
     if (!stream_queues()) return 21;
     if (!ready_turns()) return 22;
+    if (!output_turns<2>() || !output_turns<3>()) return 23;
     if (!stream_headers()) return 18;
     if (!response_body()) return 17;
     if (!growth_and_fin()) return 14;
