@@ -21,6 +21,7 @@ extension NexusAppModel {
             database: db,
             defaultPlatform: resolvedPaths.platform
         )
+        guard !Task.isCancelled else { return }
         guard case .ready(let snapshot) = outcome else {
             if case .blocked(let message) = outcome {
                 storageErrorMessage = message
@@ -164,29 +165,41 @@ extension NexusAppModel {
     }
 
     func refreshStatus() async {
+        statusRevision &+= 1
+        let revision = statusRevision
         daemonState = daemonController.status()
         loginItemStatus = LoginItemManager.currentStatus()
         await loadWorkspaceState()
-        if let snap = try? await httpControl.statusSnapshot() {
+        let client = httpControl
+        func current() -> Bool {
+            !Task.isCancelled && statusRevision == revision && httpControl === client
+        }
+        guard current() else { return }
+        if let snap = try? await client.statusSnapshot() {
+            guard current() else { return }
             applyStatusSnapshot(snap)
             if !isStorageBlocked { actionErrorMessage = nil }
             let modeGen = outboundModeTransition.generation
-            if let modeSnap = try? await httpControl.fetchMode(), modeGen == outboundModeTransition.generation {
+            if let modeSnap = try? await client.fetchMode(), current(), modeGen == outboundModeTransition.generation {
                 outboundModeTransition.syncConfirmed(modeSnap.mode)
                 outboundMode = outboundModeTransition.current
             }
+            guard current() else { return }
             await restoreActiveRawConfigSelectionsIfNeeded()
-            startLiveStreams()
+            if current() { startLiveStreams() }
             return
         }
+        guard current() else { return }
         do {
             let text = try await session.status()
+            guard current() else { return }
             isRunning = true
             if connectedSince == nil { connectedSince = Date() }
             if !isStorageBlocked { actionErrorMessage = nil }
             statusSummary = NexusDisplayCopy.coreStateTitle(text.trimmingCharacters(in: .whitespacesAndNewlines))
             await restoreActiveRawConfigSelectionsIfNeeded()
         } catch {
+            guard current() else { return }
             isRunning = false
             connectedSince = nil
             uptimeSeconds = 0
@@ -375,7 +388,8 @@ extension NexusAppModel {
     }
 
     func refreshRules() async {
-        if let fetched = try? await httpControl.fetchRules() { rules = fetched }
+        let client = httpControl
+        if let fetched = try? await client.fetchRules(), !Task.isCancelled, client === httpControl { rules = fetched }
     }
 
     func runDnsQuery(name: String, type: String, server: String?) async {

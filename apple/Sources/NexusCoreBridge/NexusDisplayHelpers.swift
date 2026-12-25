@@ -325,6 +325,7 @@ public enum NexusDisplayCopy {
             case .notRunning: return "核心未运行"
             case .invalidConfigurationPath: return "配置路径无效"
             case .startFailed: return "核心启动失败"
+            case .unexpectedExit: return "核心异常退出"
             case .validationFailed: return "配置校验失败"
             case .tunBridgeFailed: return "TUN 隧道桥接失败"
             }

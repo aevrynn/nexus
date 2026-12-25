@@ -105,7 +105,7 @@ private enum CompactMobileTab: String, CaseIterable, Identifiable {
 
     func localizedTitle(isEnglish: Bool) -> String {
         switch self {
-        case .overview: isEnglish ? "Overview" : "概览"
+        case .overview: isEnglish ? "Home" : "首页"
         case .outbounds: isEnglish ? "Outbounds" : "出站"
         case .routing: isEnglish ? "Routing" : "路由"
         case .monitor: isEnglish ? "Monitor" : "监控"
@@ -211,16 +211,11 @@ private struct AdaptiveMobileRootView: View {
             .nexusTheme(preset: model.themePreset)
             .nexusLanguage(isEnglish: model.appLanguage.isEnglish)
         }
-        .onChange(of: scenePhase) { _, phase in
-            model.handleScenePhaseChange(isActive: phase == .active)
+        .task(id: scenePhase == .active) {
+            if scenePhase == .active { await model.showClient(.mobile) }
+            else { model.hideClient(.mobile) }
         }
-        .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
-            await model.refreshStatus()
-            guard !Task.isCancelled else { return }
-            await model.refreshGroupsAndMetrics()
-            if !Task.isCancelled && model.rules.isEmpty { await model.refreshRules() }
-        }
+        .onDisappear { model.hideClient(.mobile) }
     }
 
     @ToolbarContentBuilder

@@ -74,8 +74,8 @@ public extension EmbeddedCoreHooks {
         case "nexus_core_version":
             let fn: @convention(c) () -> UnsafePointer<CChar>? = NexusCoreC.nexus_core_version
             return cFuncPtr(fn)
-        case "nexus_core_run_args":
-            let fn: @convention(c) (Int32, UnsafePointer<UnsafeMutablePointer<CChar>?>?) -> Int32 = NexusCoreC.nexus_core_run_args
+        case "nexus_core_run_args_with_ready":
+            let fn: NativeRunArgs = NexusCoreC.nexus_core_run_args_with_ready
             return cFuncPtr(fn)
         case "nexus_core_check_config":
             let fn: @convention(c) (UnsafePointer<CChar>?) -> Int32 = NexusCoreC.nexus_core_check_config
@@ -88,9 +88,6 @@ public extension EmbeddedCoreHooks {
             return cFuncPtr(fn)
         case "nexus_core_request_network_change":
             let fn: @convention(c) () -> Void = NexusCoreC.nexus_core_request_network_change
-            return cFuncPtr(fn)
-        case "nexus_core_is_running":
-            let fn: @convention(c) () -> Int32 = NexusCoreC.nexus_core_is_running
             return cFuncPtr(fn)
         case "nexus_core_set_protect_fd_callback":
             let fn: @convention(c) (nexus_protect_fd_fn?, UnsafeMutableRawPointer?) -> Void = NexusCoreC.nexus_core_set_protect_fd_callback
@@ -198,10 +195,8 @@ public extension EmbeddedCoreHooks {
         }
 
         typealias VersionFn = @convention(c) () -> UnsafePointer<CChar>?
-        typealias RunArgsFn = @convention(c) (Int32, UnsafePointer<UnsafeMutablePointer<CChar>?>?) -> Int32
         typealias CheckConfigFn = @convention(c) (UnsafePointer<CChar>?) -> Int32
         typealias VoidFn = @convention(c) () -> Void
-        typealias IsRunningFn = @convention(c) () -> Int32
         typealias PacketOutputFn = @convention(c) (UnsafePointer<UInt8>?, Int, UnsafeMutableRawPointer?) -> Void
         typealias TunBridgeEnableFn = @convention(c) (Int32, UInt16, PacketOutputFn?, UnsafeMutableRawPointer?) -> Int32
         typealias TunBridgeInjectFn = @convention(c) (UnsafePointer<UInt8>?, Int) -> Int32
@@ -244,22 +239,9 @@ public extension EmbeddedCoreHooks {
                 guard let ptr = fn() else { return "" }
                 return String(cString: ptr)
             },
-            runArgs: { args in
-                guard let sym = symbolResolver("nexus_core_run_args") else { return -1 }
-                let fn = unsafeBitCast(sym, to: RunArgsFn.self)
-                var duped: [UnsafeMutablePointer<CChar>?] = args.map { str in
-                    let utf8 = Array(str.utf8CString)
-                    let buf = UnsafeMutablePointer<CChar>.allocate(capacity: utf8.count)
-                    buf.initialize(from: utf8, count: utf8.count)
-                    return buf
-                }
-                duped.append(nil)
-                defer {
-                    for p in duped { p?.deallocate() }
-                }
-                return duped.withUnsafeBufferPointer { buf in
-                    fn(Int32(args.count), buf.baseAddress)
-                }
+            runArgs: { args, ready in
+                guard let symbol = symbolResolver("nexus_core_run_args_with_ready") else { return -1 }
+                return runNativeCore(symbol, args: args, ready: ready)
             },
             checkConfig: { configPath in
                 guard let sym = symbolResolver("nexus_core_check_config") else { return -1 }
@@ -273,10 +255,6 @@ public extension EmbeddedCoreHooks {
             requestReload: {
                 guard let sym = symbolResolver("nexus_core_request_reload") else { return }
                 unsafeBitCast(sym, to: VoidFn.self)()
-            },
-            isRunning: {
-                guard let sym = symbolResolver("nexus_core_is_running") else { return false }
-                return unsafeBitCast(sym, to: IsRunningFn.self)() != 0
             },
             requestNetworkChange: {
                 guard let sym = symbolResolver("nexus_core_request_network_change") else { return }

@@ -213,14 +213,13 @@ private final class PacketPumpState: @unchecked Sendable {
 /// Thread-safe state box isolating mutable tunnel session properties across concurrent NE callbacks.
 private final class TunnelSessionState: @unchecked Sendable {
     private let lock = NSLock()
-    private var _watchTask: Task<Void, Never>?
+    private var _watchers: [Task<Void, Never>] = []
     private var _activeControlClient: HttpControlClient?
     private var _embeddedCore: EmbeddedCoreBridge?
     private var _activeLaunchConfig = PacketTunnelLaunchConfig()
 
-    var watchTask: Task<Void, Never>? {
-        get { lock.withLock { _watchTask } }
-        set { lock.withLock { _watchTask = newValue } }
+    func track(_ task: Task<Void, Never>) {
+        lock.withLock { _watchers.append(task) }
     }
     var activeControlClient: HttpControlClient? {
         get { lock.withLock { _activeControlClient } }
@@ -242,11 +241,12 @@ private final class TunnelSessionState: @unchecked Sendable {
             return created
         }
     }
-    func takeWatchTask() -> Task<Void, Never>? {
+    func deactivate() -> [Task<Void, Never>] {
         lock.withLock {
-            let t = _watchTask
-            _watchTask = nil
-            return t
+            _activeControlClient = nil
+            let tasks = _watchers
+            _watchers.removeAll()
+            return tasks
         }
     }
     func snapshotEndpoints() -> (embedded: EmbeddedCoreBridge?, client: HttpControlClient?) {
@@ -256,6 +256,7 @@ private final class TunnelSessionState: @unchecked Sendable {
 
 /// Production-ready `NEPacketTunnelProvider` base class for macOS System Extension & iOS Network Extension.
 open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
+    private let transitions = TunnelTransitions()
     private let pathWatcher = NetworkPathWatcher()
     private let sessionState = TunnelSessionState()
     private let generationCounter = GenerationCounter()
@@ -269,14 +270,11 @@ open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendabl
         options: [String: NSObject]? = nil,
         completionHandler: @escaping @Sendable ((any Error)?) -> Void
     ) {
-        Task { [self, completionHandler] in
-            do {
-                try await startTunnelSession()
-                completionHandler(nil)
-            } catch {
-                completionHandler(error)
-            }
-        }
+        transitions.start(
+            operation: { [self] in try await startTunnelSession() },
+            cleanup: { [self] in await stopTunnelSession() },
+            completion: completionHandler
+        )
     }
 
     private func startTunnelSession() async throws {
@@ -285,10 +283,10 @@ open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendabl
         let profile = launch.effectiveTunnelProfile()
         let settings = TunnelSettingsBuilder.build(from: profile)
         try await setTunnelNetworkSettings(settings)
+        try Task.checkCancellation()
 
         let bearerToken = KeychainTokenStore(accessGroup: launch.appGroupIdentifier).loadToken()
         let client = HttpControlClient(port: launch.httpControlPort, bearerToken: bearerToken)
-        sessionState.activeControlClient = client
 
         if let utun = packetFlow.value(forKeyPath: "socket.fileDescriptor") as? Int32, utun >= 0 {
             if let utunName = resolveInterfaceName(for: utun) {
@@ -302,50 +300,52 @@ open class NexusPacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendabl
 
         let pumpState = packetPumpState
         let pumpGeneration = pumpState.start(flow: packetFlow)
-        do {
-            try await embedded.enableTunBridge(mtu: UInt16(profile.mtu)) { packet in
-                pumpState.writeOutbound(packet, token: pumpGeneration)
-            }
-            try await embedded.start(launchConfig: launch)
-        } catch {
-            pumpState.stop()
-            await embedded.disableTunBridge()
-            sessionState.activeControlClient = nil
-            throw error
+        try await embedded.enableTunBridge(mtu: UInt16(profile.mtu)) { packet in
+            pumpState.writeOutbound(packet, token: pumpGeneration)
         }
-
+        try Task.checkCancellation()
+        try await embedded.start(launchConfig: launch)
+        try Task.checkCancellation()
+        sessionState.activeControlClient = client
         pumpState.scheduleReadLoop(embedded: embedded, token: pumpGeneration)
 
         let counter = generationCounter
-        sessionState.watchTask = Task { [weak self, pathWatcher, client, embedded, counter] in
+        sessionState.track(Task { [weak self, embedded, client] in
+            guard let code = await embedded.unexpectedExit(), !Task.isCancelled,
+                  let self, self.sessionState.activeControlClient === client else { return }
+            self.cancelTunnelWithError(EmbeddedCoreError.unexpectedExit(code: code))
+        })
+        sessionState.track(Task { [weak self, pathWatcher, client, embedded, counter] in
             for await snapshot in pathWatcher.updates() {
-                if Task.isCancelled { break }
+                guard !Task.isCancelled, self?.sessionState.activeControlClient === client else { break }
                 if snapshot.hasConnectivity {
                     if (try? await embedded.requestNetworkChange()) != nil {
                         _ = await counter.next()
                     } else {
                         let nextGen = await counter.next()
+                        guard !Task.isCancelled else { break }
                         try? await client.notifyNetworkChange(generation: nextGen)
                     }
                 }
                 _ = await self?.enforceMemoryWatermark()
             }
-        }
+        })
     }
 
     open override func stopTunnel(with reason: NEProviderStopReason) async {
-        await stopTunnelSession()
+        await transitions.stop { [self] in await stopTunnelSession() }
     }
 
     private func stopTunnelSession() async {
-        sessionState.activeControlClient = nil
-        sessionState.takeWatchTask()?.cancel()
+        let watchers = sessionState.deactivate()
+        for task in watchers { task.cancel() }
         pathWatcher.stop()
         packetPumpState.stop()
         if let embedded = sessionState.embeddedCore {
-            await embedded.disableTunBridge()
             await embedded.stop()
+            await embedded.disableTunBridge()
         }
+        for task in watchers { await task.value }
     }
 
     open override func sleep() async {

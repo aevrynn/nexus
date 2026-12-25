@@ -97,6 +97,8 @@ extension NexusAppModel {
             daemonState = daemonController.status()
         }
         #endif
+        statusRevision &+= 1
+        metricsRevision &+= 1
         stopLiveStreams()
         cancelPendingSelectionAndReplayTasks()
         isRunning = false
@@ -128,7 +130,8 @@ extension NexusAppModel {
         let configModeBefore = currentActiveConfigMode
         let generationsBefore = groupSelectionGenerations
         let activeTasksBefore = Set(groupSelectionTasks.keys)
-        if let fetched = try? await httpControl.groups() {
+        let client = httpControl
+        if let fetched = try? await client.groups(), !Task.isCancelled, client === httpControl {
             applyRefreshedGroups(
                 fetched,
                 configModeBefore: configModeBefore,
@@ -140,15 +143,27 @@ extension NexusAppModel {
     }
 
     func refreshGroupsAndMetrics(allowingSelectionKey: String? = nil) async {
+        metricsRevision &+= 1
+        let revision = metricsRevision
+        let client = httpControl
+        let before = lastSampleAt
         await refreshGroupSnapshot(allowingSelectionKey: allowingSelectionKey)
-        guard !Task.isCancelled else { return }
-        if let conns = try? await httpControl.connections() { connections = conns }
-        if let eps = try? await httpControl.fetchEndpoints() { endpoints = eps }
-        if let snap = try? await httpControl.metrics() {
-            metrics = snap
-            recordThroughputSample(up: snap.uploadBytes, down: snap.downloadBytes)
+        guard !Task.isCancelled, client === httpControl, revision == metricsRevision else { return }
+        async let eps = try? client.fetchEndpoints()
+        async let diag = try? client.diagnostics()
+        async let conns = try? client.connections()
+        async let status = try? client.metrics()
+        let result = await (eps, diag, conns, status)
+        guard !Task.isCancelled, client === httpControl, revision == metricsRevision else { return }
+        if let endpoints = result.0 { self.endpoints = endpoints }
+        if let diagnostics = result.1 { self.diagnostics = diagnostics }
+        if before == lastSampleAt {
+            if let conns = result.2 { connections = conns }
+            if let snap = result.3 {
+                metrics = snap
+                recordThroughputSample(up: snap.uploadBytes, down: snap.downloadBytes)
+            }
         }
-        if let diag = try? await httpControl.diagnostics() { diagnostics = diag }
         residentMemoryMiB = TunnelMemoryMonitor.currentResidentMemoryMiB()
     }
 

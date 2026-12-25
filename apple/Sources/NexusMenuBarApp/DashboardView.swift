@@ -140,14 +140,11 @@ struct DashboardView: View {
             .nexusTheme(preset: model.themePreset)
             .nexusLanguage(isEnglish: model.appLanguage.isEnglish)
         }
-        .onChange(of: scenePhase) { _, phase in
-            model.handleScenePhaseChange(isActive: phase != .background)
+        .task(id: scenePhase != .background) {
+            if scenePhase != .background { await model.showClient(.dashboard) }
+            else { model.hideClient(.dashboard) }
         }
-        .task {
-            await model.refreshStatus()
-            await model.refreshGroupsAndMetrics()
-            if model.rules.isEmpty { await model.refreshRules() }
-        }
+        .onDisappear { model.hideClient(.dashboard) }
     }
 
     @ViewBuilder

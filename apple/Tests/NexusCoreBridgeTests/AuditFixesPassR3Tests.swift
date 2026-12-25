@@ -122,11 +122,10 @@ final class AuditFixesPassR3Tests: XCTestCase {
         let captured = CapturedRawKdlBox()
         let hooks = EmbeddedCoreHooks(
             version: { "0.2.0" },
-            runArgs: { _ in 0 },
+            runArgs: { _, _ in 0 },
             checkConfig: { _ in 0 },
             requestStop: {},
             requestReload: {},
-            isRunning: { false },
             composeRawKdlOverride: { rawKdl, _, _, _, _, _ in
                 captured.record(rawKdl)
                 return (0, #"{"ok":true,"kdl":"schema-version 1\n"}"#, "")

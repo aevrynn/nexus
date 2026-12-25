@@ -5,6 +5,7 @@ public enum EmbeddedCoreError: Error, Equatable, Sendable {
     case notRunning
     case invalidConfigurationPath
     case startFailed(code: Int32)
+    case unexpectedExit(code: Int32)
     case validationFailed(code: Int32)
     case tunBridgeFailed(code: Int32)
 }
@@ -141,16 +142,18 @@ public struct EmbeddedRuntimeInfo: Sendable, Equatable, Codable {
     }
 }
 
+/// Signal readiness once, after startup succeeds and stop requests can be handled.
+public typealias RunEmbeddedHook = @Sendable ([String], @escaping @Sendable () -> Void) -> Int32
+
 /// Hooks connecting `EmbeddedCoreBridge` and `WorkspaceComposerBridge` to C-ABI `NexusCoreC`
 /// (or deterministic SwiftPM test doubles when native C++ core isn't linked).
 public struct EmbeddedCoreHooks: Sendable {
     public let version: @Sendable () -> String
-    public let runArgs: @Sendable ([String]) -> Int32
+    public let runArgs: RunEmbeddedHook
     public let checkConfig: @Sendable (String) -> Int32
     public let requestStop: @Sendable () -> Void
     public let requestReload: @Sendable () -> Void
     public let requestNetworkChange: (@Sendable () -> Void)?
-    public let isRunning: @Sendable () -> Bool
     public let composeWorkspace: ComposeWorkspaceHook?
     public let refreshSubscription: RefreshSubscriptionHook?
     public let composeRawKdlOverride: ComposeRawKdlOverrideHook?
@@ -164,11 +167,10 @@ public struct EmbeddedCoreHooks: Sendable {
 
     public init(
         version: @escaping @Sendable () -> String,
-        runArgs: @escaping @Sendable ([String]) -> Int32,
+        runArgs: @escaping RunEmbeddedHook,
         checkConfig: @escaping @Sendable (String) -> Int32,
         requestStop: @escaping @Sendable () -> Void,
         requestReload: @escaping @Sendable () -> Void,
-        isRunning: @escaping @Sendable () -> Bool,
         requestNetworkChange: (@Sendable () -> Void)? = nil,
         composeWorkspace: ComposeWorkspaceHook? = nil,
         refreshSubscription: RefreshSubscriptionHook? = nil,
@@ -187,7 +189,6 @@ public struct EmbeddedCoreHooks: Sendable {
         self.requestStop = requestStop
         self.requestReload = requestReload
         self.requestNetworkChange = requestNetworkChange
-        self.isRunning = isRunning
         self.composeWorkspace = composeWorkspace
         self.refreshSubscription = refreshSubscription
         self.composeRawKdlOverride = composeRawKdlOverride
@@ -201,47 +202,39 @@ public struct EmbeddedCoreHooks: Sendable {
     }
 }
 
-/// Lock-protected one-shot completion box bridging the blocking worker `Foundation.Thread`
-/// to Swift Concurrency without occupying a cooperative pool thread.
-private final class RunCompletionBox: @unchecked Sendable {
+/// The native worker can report either event before its Swift waiter subscribes.
+/// The lock protects the one-time value and waiter list. Resume outside the lock.
+private final class CoreSignal<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
-    private var exitCode: Int32?
-    private var waiters: [CheckedContinuation<Int32, Never>] = []
+    private var value: Value?
+    private var waiters: [CheckedContinuation<Value, Never>] = []
 
-    func finish(code: Int32) {
-        let pending: [CheckedContinuation<Int32, Never>] = lock.withLock {
-            if exitCode != nil { return [] }
-            exitCode = code
+    func resolve(_ value: Value) {
+        let pending: [CheckedContinuation<Value, Never>] = lock.withLock {
+            guard self.value == nil else { return [] }
+            self.value = value
             let current = waiters
-            waiters.removeAll(keepingCapacity: false)
+            waiters.removeAll()
             return current
         }
-        for continuation in pending {
-            continuation.resume(returning: code)
-        }
+        for continuation in pending { continuation.resume(returning: value) }
     }
 
-    func currentExitCode() -> Int32? {
-        lock.withLock { exitCode }
+    func wait() async -> Value {
+        await withCheckedContinuation { continuation in
+            let immediate: Value? = lock.withLock {
+                if let value { return value }
+                waiters.append(continuation)
+                return nil
+            }
+            if let immediate { continuation.resume(returning: immediate) }
+        }
     }
+}
 
-    func wait() async -> Int32 {
-        if let code = currentExitCode() { return code }
-        return await withCheckedContinuation { continuation in
-            enqueueOrResume(continuation)
-        }
-    }
-
-    private func enqueueOrResume(_ continuation: CheckedContinuation<Int32, Never>) {
-        let immediate: Int32? = lock.withLock {
-            if let code = exitCode { return code }
-            waiters.append(continuation)
-            return nil
-        }
-        if let immediate {
-            continuation.resume(returning: immediate)
-        }
-    }
+private final class RunCompletionBox: Sendable {
+    let startup = CoreSignal<Result<Void, EmbeddedCoreError>>()
+    let exit = CoreSignal<Int32>()
 }
 
 /// Swift 6 actor managing the in-process embedded Nexus core inside a macOS/iOS
@@ -304,29 +297,32 @@ public actor EmbeddedCoreBridge {
         }
         try validateConfiguration(at: configPath)
 
+        try Task.checkCancellation()
         state = .starting
         let box = RunCompletionBox()
         completionBox = box
-        let runArgs = hooks.runArgs
-        Self.launchWorkerThread(argv: argv, runArgs: runArgs, box: box)
-        state = .running
-
-        for step in 0..<10 {
-            if completionBox !== box || state != .running { break }
-            if box.currentExitCode() != nil { break }
-            if step > 0 && hooks.isRunning() { break }
-            do {
-                try await Task.sleep(for: .milliseconds(5))
-            } catch {
-                break
-            }
-        }
-
-        if completionBox === box, state == .running, let code = box.currentExitCode() {
+        Self.launchWorkerThread(argv: argv, runArgs: hooks.runArgs, box: box)
+        let result = await box.startup.wait()
+        guard completionBox === box, state == .starting else { throw CancellationError() }
+        if case .failure(let failure) = result {
             completionBox = nil
             state = .idle
-            if code != 0 { throw EmbeddedCoreError.startFailed(code: code) }
+            throw failure
         }
+        state = .running
+        if Task.isCancelled {
+            await stop()
+            throw CancellationError()
+        }
+    }
+
+    func unexpectedExit() async -> Int32? {
+        guard let box = completionBox, state == .running else { return nil }
+        let code = await box.exit.wait()
+        guard completionBox === box, state == .running else { return nil }
+        completionBox = nil
+        state = .idle
+        return code
     }
 
     public func requestReload() throws {
@@ -363,9 +359,12 @@ public actor EmbeddedCoreBridge {
         }
         if state != .stopping {
             state = .stopping
-            hooks.requestStop()
+            // A stop issued before native startup resets its signals would be lost.
+            if case .success = await box.startup.wait(), completionBox === box {
+                hooks.requestStop()
+            }
         }
-        let code = await box.wait()
+        let code = await box.exit.wait()
         if completionBox === box {
             completionBox = nil
             state = .idle
@@ -375,12 +374,13 @@ public actor EmbeddedCoreBridge {
 
     private static func launchWorkerThread(
         argv: [String],
-        runArgs: @escaping @Sendable ([String]) -> Int32,
+        runArgs: @escaping RunEmbeddedHook,
         box: RunCompletionBox
     ) {
         let thread = Foundation.Thread {
-            let code = runArgs(argv)
-            box.finish(code: code)
+            let code = runArgs(argv) { box.startup.resolve(.success(())) }
+            box.exit.resolve(code)
+            box.startup.resolve(.failure(.startFailed(code: code)))
         }
         thread.name = "org.nexus.embedded-core"
         thread.qualityOfService = .userInitiated

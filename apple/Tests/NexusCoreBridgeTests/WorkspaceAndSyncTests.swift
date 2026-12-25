@@ -199,11 +199,10 @@ final class WorkspaceAndSyncTests: XCTestCase {
 
         let hooks = EmbeddedCoreHooks(
             version: { "0.2.0" },
-            runArgs: { _ in 0 },
+            runArgs: { _, _ in 0 },
             checkConfig: { _ in 0 },
             requestStop: {},
             requestReload: {},
-            isRunning: { false },
             composeWorkspace: { _, _, _, _ in
                 (0, #"{"ok":true,"active_tag":"ob_p1","selector_tag":"proxy","selector_members":["ob_p1"],"emitted_outbound_tags":["ob_p1"],"diagnostics":[{"code":"info","entity_id":"ob_p1","message":"ok"}],"warnings":[],"errors":[],"secret_files":["/tmp/a.secret"],"kdl":"schema-version 1\n"}"#, "")
             },

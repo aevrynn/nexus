@@ -208,11 +208,10 @@ final class DisplayAndStateTests: XCTestCase {
         // Verify EmbeddedCoreBridge decodes nexus_core_runtime_info_json (dns/tun omit count & detail)
         let hooks = EmbeddedCoreHooks(
             version: { "0.1.0" },
-            runArgs: { _ in 0 },
+            runArgs: { _, _ in 0 },
             checkConfig: { _ in 0 },
             requestStop: {},
             requestReload: {},
-            isRunning: { true },
             runtimeInfoJSON: {
                 #"{"version":"0.1.0","os":"darwin","arch":"aarch64","running":true,"protect_fd":false,"tun_bridge":true,"features":"tun-inbound,dns-fakeip","restart_required":true,"restart_reasons":["listeners"],"components":{"listeners":{"state":"running","healthy":true,"count":2},"dns":{"state":"degraded","healthy":false},"tun":{"state":"running","healthy":true}}}"#
             }

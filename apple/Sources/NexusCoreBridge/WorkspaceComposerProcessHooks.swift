@@ -37,9 +37,9 @@ public extension EmbeddedCoreHooks {
                 let out = runCoreProcess(executablePath: binaryPath, arguments: ["--version"])
                 return out.code == 0 ? out.stdout.trimmingCharacters(in: .whitespacesAndNewlines) : ""
             },
-            runArgs: { args in
+            runArgs: { args, ready in
                 guard !binaryPath.isEmpty, FileManager.default.isExecutableFile(atPath: binaryPath) else { return -1 }
-                return runCoreProcess(executablePath: binaryPath, arguments: args).code
+                return runCoreProcess(executablePath: binaryPath, arguments: args, onLaunch: ready).code
             },
             checkConfig: { configPath in
                 guard !binaryPath.isEmpty, FileManager.default.isExecutableFile(atPath: binaryPath) else { return -1 }
@@ -47,7 +47,6 @@ public extension EmbeddedCoreHooks {
             },
             requestStop: {},
             requestReload: {},
-            isRunning: { false },
             composeWorkspace: { wsJSON, hostJSON, secretsDir, activeProfileID in
                 guard !binaryPath.isEmpty, FileManager.default.isExecutableFile(atPath: binaryPath) else {
                     return (-1, "", "Core binary unavailable: \(binaryPath)")
@@ -204,11 +203,10 @@ public extension EmbeddedCoreHooks {
         _ = coreBinaryPath
         return EmbeddedCoreHooks(
             version: { "" },
-            runArgs: { _ in -1 },
+            runArgs: { _, _ in -1 },
             checkConfig: { _ in -1 },
             requestStop: {},
-            requestReload: {},
-            isRunning: { false }
+            requestReload: {}
         )
         #endif
     }
@@ -278,7 +276,8 @@ public extension EmbeddedCoreHooks {
     private static func runCoreProcess(
         executablePath: String,
         arguments: [String],
-        timeoutSeconds: Double = 30.0
+        timeoutSeconds: Double = 30.0,
+        onLaunch: () -> Void = {}
     ) -> (code: Int32, stdout: String, stderr: String) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executablePath)
@@ -289,6 +288,7 @@ public extension EmbeddedCoreHooks {
         process.standardError = errPipe
         do {
             try process.run()
+            onLaunch()
         } catch {
             return (-1, "", error.localizedDescription)
         }

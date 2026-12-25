@@ -14,6 +14,9 @@ private struct ConnectionView: View {
     @State private var manager: NETunnelProviderManager?
     @State private var status: NEVPNStatus = .invalid
     @State private var importing = false
+    @State private var refreshAttempt = 0
+    @State private var refreshing = true
+    @State private var loadFailure: String?
     @State private var working = false
     @State private var saving = false
     @State private var failure: String?
@@ -51,34 +54,58 @@ private struct ConnectionView: View {
                         if stopped { Task { await connect() } }
                         else { manager?.connection.stopVPNTunnel() }
                     }
-                    .disabled(working || saving || status == .disconnecting || (stopped && !configured))
+                    .disabled(refreshing || working || saving || status == .disconnecting || (stopped && (!configured || loadFailure != nil)))
                 }
                 Section {
                     Button(configured ? "更换配置" : "导入 KDL 配置") { importing = true }
-                        .disabled(working || saving || !stopped)
+                        .disabled(refreshing || working || saving || !stopped)
                 }
-                if let failure {
-                    Section { Text(failure).foregroundStyle(.red).textSelection(.enabled) }
+                if let message = loadFailure ?? failure {
+                    Section {
+                        Text(message).foregroundStyle(.red).textSelection(.enabled)
+                        if loadFailure != nil {
+                            Button("重试") { refreshAttempt &+= 1 }.disabled(refreshing)
+                        }
+                    }
                 }
             }
             .navigationTitle("Nexus")
             .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in
                 Task { await importConfig(result) }
             }
-            .task(id: phase) {
+            .task(id: phase == .active && !working ? refreshAttempt : nil) {
                 guard phase == .active, !working else { return }
-                configured = config.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
-                working = true
-                defer { working = false }
-                do {
-                    let profiles = try await NETunnelProviderManager.loadAllFromPreferences()
-                    manager = profiles.first { ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == providerID }
-                    status = manager?.connection.status ?? .invalid
-                } catch { failure = error.localizedDescription }
+                await refreshProfile()
             }
-            .onReceive(NotificationCenter.default.publisher(for: .NEVPNStatusDidChange)) { _ in
-                status = manager?.connection.status ?? .invalid
+            .onReceive(NotificationCenter.default.publisher(for: .NEVPNStatusDidChange)) { notification in
+                guard phase == .active, let connection = manager?.connection,
+                      (notification.object as? NEVPNConnection) === connection else { return }
+                applyStatus(connection.status)
             }
+        }
+    }
+
+    private func applyStatus(_ next: NEVPNStatus) {
+        if next == .connected { failure = nil }
+        if next == .disconnected && (status == .connecting || status == .reasserting) {
+            failure = "VPN 未能建立连接，请检查系统授权和当前配置后重试。"
+        }
+        status = next
+    }
+
+    private func refreshProfile() async {
+        refreshing = true
+        defer { if !Task.isCancelled { refreshing = false } }
+        configured = config.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        do {
+            let profiles = try await NETunnelProviderManager.loadAllFromPreferences()
+            guard !Task.isCancelled, phase == .active, !working else { return }
+            manager = profiles.first { ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == providerID }
+            applyStatus(manager?.connection.status ?? .invalid)
+            loadFailure = nil
+        } catch {
+            guard !Task.isCancelled, phase == .active else { return }
+            loadFailure = error.localizedDescription
         }
     }
 
@@ -100,7 +127,7 @@ private struct ConnectionView: View {
     }
 
     private func connect() async {
-        guard !working, !saving, stopped else { return }
+        guard !working, !saving, !refreshing, stopped, configured, loadFailure == nil else { return }
         working = true
         defer { working = false }
         failure = nil
@@ -117,7 +144,7 @@ private struct ConnectionView: View {
             try await profile.loadFromPreferences()
             manager = profile
             try profile.connection.startVPNTunnel()
-            status = profile.connection.status
+            applyStatus(profile.connection.status)
         } catch { failure = error.localizedDescription }
     }
 }

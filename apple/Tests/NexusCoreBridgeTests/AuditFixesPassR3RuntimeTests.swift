@@ -236,11 +236,10 @@ final class AuditFixesPassR3RuntimeTests: XCTestCase {
 
         let hooks = EmbeddedCoreHooks(
             version: { "0.2.0" },
-            runArgs: { _ in 0 },
+            runArgs: { _, _ in 0 },
             checkConfig: { _ in 0 },
             requestStop: {},
             requestReload: {},
-            isRunning: { false },
             composeWorkspace: { _, _, secDir, active in
                 let targetName = active == "g2" ? "gen2.secret" : "gen1.secret"
                 let fileURL = URL(fileURLWithPath: secDir, isDirectory: true).appendingPathComponent(targetName)

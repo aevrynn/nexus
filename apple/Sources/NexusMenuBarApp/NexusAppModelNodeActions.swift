@@ -16,7 +16,7 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
 
     func localizedTitle(isEnglish: Bool) -> String {
         switch self {
-        case .overview: isEnglish ? "Overview" : "概览"
+        case .overview: isEnglish ? "Home" : "首页"
         case .outbounds: isEnglish ? "Outbounds" : "出站"
         case .inbounds: isEnglish ? "Inbounds" : "入站"
         case .routing: isEnglish ? "Routing" : "路由"

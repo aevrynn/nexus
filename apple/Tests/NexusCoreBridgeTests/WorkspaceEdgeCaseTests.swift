@@ -64,11 +64,10 @@ final class WorkspaceEdgeCaseTests: XCTestCase {
         let env7 = makeEnvelope(revision: 7, device: "iPad")
         let hooks = EmbeddedCoreHooks(
             version: { "0.2.0" },
-            runArgs: { _ in 0 },
+            runArgs: { _, _ in 0 },
             checkConfig: { _ in 0 },
             requestStop: {},
             requestReload: {},
-            isRunning: { false },
             sealSync: { _, _, _, _ in
                 let esc = env7.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
                 return (0, #"{"ok":true,"revision":7,"updated_at_ms":1700000000000,"envelope_sha256":"aa","warnings":[],"errors":[],"envelope_json":"\#(esc)"}"#, "")
@@ -127,11 +126,10 @@ final class WorkspaceEdgeCaseTests: XCTestCase {
         let env = makeEnvelope(revision: 2)
         let hooks = EmbeddedCoreHooks(
             version: { "0.2.0" },
-            runArgs: { _ in 0 },
+            runArgs: { _, _ in 0 },
             checkConfig: { _ in 0 },
             requestStop: {},
             requestReload: {},
-            isRunning: { false },
             refreshSubscription: { _, _, _, _, _ in (-2, #"{"ok":true,"workspace_json":"{}"}"#, "refresh rc=-2") },
             composeRawKdlOverride: { _, _, _, _, _, _ in (-2, #"{"ok":true,"kdl":""}"#, "raw rc=-2") },
             exportShare: { _, _ in (-2, #"{"ok":true,"uri":"nexus://share/v1/abc","exported_count":1,"warnings":[],"errors":[]}"#, "forced failure") },

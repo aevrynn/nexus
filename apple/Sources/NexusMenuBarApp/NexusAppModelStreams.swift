@@ -5,10 +5,12 @@ import Darwin
 #endif
 import NexusCoreBridge
 
+enum TelemetryClient { case dashboard, menu, mobile }
+
 /// Live WebSocket stream lifecycle and 1Hz counter/structural snapshot updates for `NexusAppModel`.
 extension NexusAppModel {
     func startLiveStreams() {
-        if wsStreamTask != nil { return }
+        guard wsStreamTask == nil, isRunning, !visibleClients.isEmpty else { return }
         let client = httpControl
         let generation = liveStreamGeneration
         wsStreamTask = Task { [weak self] in
@@ -16,7 +18,6 @@ extension NexusAppModel {
             while !Task.isCancelled {
                 guard let self, self.liveStreamGeneration == generation, self.isRunning else { break }
                 let sinceSeq = self.logs.last?.seq ?? 0
-                var sawEvent = false
                 do {
                     for try await event in client.streamControlWebSocket(
                         channels: ControlWsChannel.allCases,
@@ -24,15 +25,14 @@ extension NexusAppModel {
                         intervalMs: 1000
                     ) {
                         guard !Task.isCancelled, self.liveStreamGeneration == generation else { break }
-                        sawEvent = true
-                        backoffNs = 1_000_000_000
+                        if case .metrics = event { backoffNs = 1_000_000_000 }
                         self.handleControlWsEvent(event)
                     }
                 } catch {}
                 guard !Task.isCancelled, self.liveStreamGeneration == generation, self.isRunning else { break }
                 self.isWebSocketActive = false
                 self.isLogStreaming = false
-                let delay = sawEvent ? 1_000_000_000 : backoffNs
+                let delay = backoffNs
                 backoffNs = min(backoffNs * 2, 15_000_000_000)
                 try? await Task.sleep(nanoseconds: delay)
             }
@@ -69,6 +69,9 @@ extension NexusAppModel {
         wsStreamTask = nil
         isWebSocketActive = false
         isLogStreaming = false
+        lastSampleAt = nil
+        rxRateBytesPerSec = 0
+        txRateBytesPerSec = 0
     }
 
     func toggleLogPause() {
@@ -124,9 +127,9 @@ extension NexusAppModel {
     }
 
     func recordThroughputSample(up: UInt64, down: UInt64) {
-        let now = Date()
+        let now = ProcessInfo.processInfo.systemUptime
         if let prev = lastSampleAt {
-            let dt = max(0.2, now.timeIntervalSince(prev))
+            let dt = max(0.2, now - prev)
             let dUp = up >= lastSampleUp ? Double(up - lastSampleUp) / dt : 0
             let dDown = down >= lastSampleDown ? Double(down - lastSampleDown) / dt : 0
             txRateBytesPerSec = dUp
@@ -147,13 +150,21 @@ extension NexusAppModel {
         if logs.count > 500 { logs.removeFirst(logs.count - 500) }
     }
 
-    func handleScenePhaseChange(isActive: Bool) {
-        if isActive {
-            if isRunning { startLiveStreams() }
-            return
-        }
+    func showClient(_ client: TelemetryClient) async {
+        guard !Task.isCancelled else { return }
+        visibleClients.insert(client)
+        await refreshStatus()
+        guard !Task.isCancelled, visibleClients.contains(client) else { return }
+        startLiveStreams()
+        guard isRunning else { return }
+        await refreshGroupsAndMetrics()
+        if client != .menu && !Task.isCancelled && rules.isEmpty { await refreshRules() }
+    }
+
+    func hideClient(_ client: TelemetryClient) {
+        guard visibleClients.remove(client) != nil, visibleClients.isEmpty else { return }
         stopLiveStreams()
-        lastSampleAt = nil
+        cancelProbe()
         let db = clientDatabase
         Task {
             try? await db.shrinkMemory()

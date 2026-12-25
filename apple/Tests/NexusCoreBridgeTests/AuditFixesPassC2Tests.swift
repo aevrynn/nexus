@@ -79,11 +79,10 @@ final class AuditFixesPassC2Tests: XCTestCase {
     ) -> EmbeddedCoreHooks {
         EmbeddedCoreHooks(
             version: { "0.2.0" },
-            runArgs: { _ in 0 },
+            runArgs: { _, _ in 0 },
             checkConfig: { _ in 0 },
             requestStop: {},
             requestReload: {},
-            isRunning: { false },
             composeWorkspace: composeWorkspace
         )
     }

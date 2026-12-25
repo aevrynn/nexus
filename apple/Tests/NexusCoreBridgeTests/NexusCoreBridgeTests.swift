@@ -199,12 +199,12 @@ final class NexusCoreBridgeTests: XCTestCase {
         let source = folder.appendingPathComponent("source.kdl")
         let target = folder.appendingPathComponent("data/config.kdl")
         let bridge = EmbeddedCoreBridge(hooks: EmbeddedCoreHooks(
-            version: { "test" }, runArgs: { _ in 0 },
+            version: { "test" }, runArgs: { _, _ in 0 },
             checkConfig: { path in
                 let body = try? String(contentsOfFile: path, encoding: .utf8)
                 return body?.hasPrefix("valid") == true ? 0 : 1
             },
-            requestStop: {}, requestReload: {}, isRunning: { false }
+            requestStop: {}, requestReload: {}
         ))
         for value in ["valid 1", "broken", "valid 2"] {
             try Data(value.utf8).write(to: source)
@@ -251,9 +251,10 @@ final class NexusCoreBridgeTests: XCTestCase {
         let state = HookState()
         let hooks = EmbeddedCoreHooks(
             version: { "0.1.0" },
-            runArgs: { argv in
+            runArgs: { argv, ready in
                 state.launchedArgv = argv
                 state.running = true
+                ready()
                 state.stop.wait()
                 state.running = false
                 return 0
@@ -262,8 +263,7 @@ final class NexusCoreBridgeTests: XCTestCase {
                 path.hasSuffix(".kdl") ? 0 : 1
             },
             requestStop: { state.stop.signal() },
-            requestReload: { state.incrementReloadCount() },
-            isRunning: { state.running }
+            requestReload: { state.incrementReloadCount() }
         )
 
         let bridge = EmbeddedCoreBridge(hooks: hooks)
@@ -310,11 +310,10 @@ final class NexusCoreBridgeTests: XCTestCase {
     func testEmbeddedCoreBridgeReportsImmediateStartFailure() async throws {
         let hooks = EmbeddedCoreHooks(
             version: { "0.1.0" },
-            runArgs: { _ in 7 },
+            runArgs: { _, _ in 7 },
             checkConfig: { path in path.hasSuffix(".kdl") ? 0 : 1 },
             requestStop: {},
-            requestReload: {},
-            isRunning: { false }
+            requestReload: {}
         )
 
         let bridge = EmbeddedCoreBridge(hooks: hooks)

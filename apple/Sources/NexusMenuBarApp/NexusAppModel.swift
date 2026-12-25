@@ -140,7 +140,10 @@ final class NexusAppModel {
     @ObservationIgnored var networkGeneration: UInt64 = 0
     @ObservationIgnored var lastSampleUp: UInt64 = 0
     @ObservationIgnored var lastSampleDown: UInt64 = 0
-    @ObservationIgnored var lastSampleAt: Date?
+    @ObservationIgnored var lastSampleAt: TimeInterval?
+    @ObservationIgnored var visibleClients: Set<TelemetryClient> = []
+    @ObservationIgnored var statusRevision: UInt64 = 0
+    @ObservationIgnored var metricsRevision: UInt64 = 0
     @ObservationIgnored var monitorTask: Task<Void, Never>?
     @ObservationIgnored var wsStreamTask: Task<Void, Never>?
     @ObservationIgnored var elevationSaveTask: Task<Void, Never>?
@@ -315,6 +318,8 @@ final class NexusAppModel {
     }
 
     deinit {
+        monitorTask?.cancel()
+        wsStreamTask?.cancel()
         watcher.stop()
     }
 
@@ -327,11 +332,17 @@ final class NexusAppModel {
                 self.network = snap
                 if self.isRunning {
                     self.cancelProbe()
-                    self.networkGeneration += 1
+                    self.networkGeneration &+= 1
+                    let generation = self.networkGeneration
+                    self.stopLiveStreams()
+                    guard snap.hasConnectivity else { continue }
+                    self.startLiveStreams()
+                    let client = self.httpControl
                     do {
-                        try await self.httpControl.notifyNetworkChange(generation: self.networkGeneration)
+                        try await client.notifyNetworkChange(generation: generation)
                     } catch {
-                        _ = try? await self.session.notifyNetworkChange(generation: self.networkGeneration)
+                        guard !Task.isCancelled, self.httpControl === client, self.isRunning else { continue }
+                        _ = try? await self.session.notifyNetworkChange(generation: generation)
                     }
                 }
             }

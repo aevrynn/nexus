@@ -101,10 +101,8 @@ struct MenuBarPopoverView: View {
         .padding(12)
         .frame(minWidth: 300, idealWidth: 316, maxWidth: 348)
         .background(theme.canvasBackground)
-        .task {
-            await model.refreshStatus()
-            await model.refreshGroupsAndMetrics()
-        }
+        .task { await model.showClient(.menu) }
+        .onDisappear { model.hideClient(.menu) }
     }
 
     private var heroStatusCard: some View {
