@@ -8,9 +8,13 @@ JOBS = {"windows_core", "web", "android", "windows", "apple", "linux", "core", "
 
 ALL_JOBS = JOBS | {"peers"}
 
-# These inputs also need the independent implementations, which the static
-# core job does not install. Ordinary source changes keep the weekly coverage.
-PEER_TESTS = {
+# Run the extended Linux suite on changes to its fixtures and on scheduled/manual runs.
+LIVE_TESTS = {
+    "tests/tun_inbound_e2e.py", "tests/tun_dns_support.py", "tests/tun_udp_policy_support.py",
+    "tests/e2e_harness.py", "tests/quic_loopback.py",
+    "tests/workspace_compose_cli_e2e.py", "tests/workspace_share_sync_cli_e2e.py",
+    "tests/reverse_dns_ruleset_cache_e2e.py", "tests/protocols_e2e.py", "tests/tcp_tls_ech_e2e.py",
+    "tests/naive_h2_h3_connect_udp_e2e.py", "tests/log_ring_drain_tls_fragment_e2e.py",
     "scripts/install-interop-peers.sh", "tests/interop_singbox_xray.py", "tests/interop_xray.py",
     "tests/interop_ss2022_udp.py", "tests/wireguard_multi_peer_e2e.py",
 }
@@ -28,7 +32,7 @@ def select(paths):
         if (path.startswith(("docs/", ".agents/")) or path.endswith("/README.md")
                 or path in {"README.md", "CHANGELOG.md", "LICENSE", "CONTRIBUTING.md"}):
             continue
-        if path in PEER_TESTS:
+        if path in LIVE_TESTS:
             jobs.update(("linux", "peers"))
         elif path.startswith(("tools/nexus-tidy/", "tests/fuzz/")) or path in {
             "scripts/run-clang-tidy.sh", "scripts/run-libfuzzer.sh", "tests/nexus_tidy_plugin_test.py",
@@ -41,10 +45,10 @@ def select(paths):
         elif path.startswith("mcpp/linux-musl-mimalloc/") or path in {
             "scripts/build-linux-musl-mimalloc.sh", "scripts/linux-musl-mimalloc-helpers.sh",
             "tests/control_lifecycle_e2e.py", "tests/control_sse_probe_e2e.py", "tests/control_h2_probe.py",
-            "tests/corpus_cli_replay.py", "tests/quic_active_migration.py", "tests/quic_loopback.py",
+            "tests/corpus_cli_replay.py", "tests/quic_active_migration.py",
             "tests/bench_xudp.py", "tests/xudp_handover.py", "tests/bench_protocols.py", "tests/bench_protocols_test.py", "tests/release_benchmarks.py",
             "tests/framed_udp.py", "tests/snell_hopping_dashboard_rule_explain_e2e.py",
-            "tests/e2e_harness.py", "tests/tun_inbound_e2e.py", "tests/tun_hot_reload_e2e.py", "tests/soak_handover_stability_e2e.py",
+            "tests/tun_hot_reload_e2e.py", "tests/soak_handover_stability_e2e.py",
             "tests/bench_native.py", "tests/bench_ss2022_udp.py", "tests/bench/loopback.cpp", "tests/rules_compat.py",
         }:
             jobs.add("linux")

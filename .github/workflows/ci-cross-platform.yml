@@ -418,9 +418,18 @@ jobs:
           else
             NEXUS_IO_BACKEND=epoll python3 tests/bench_xudp.py dist-musl/nexus
           fi
-          (cd dist-musl && sha256sum nexus nexus-client > SHA256SUMS)
-          ls -lh dist-musl/nexus dist-musl/nexus-client
-          cat dist-musl/SHA256SUMS
+      - name: Record static core sizes and checksums
+        shell: bash
+        working-directory: dist-musl
+        run: |
+          sha256sum nexus nexus-client | tee SHA256SUMS
+          {
+            echo '### Linux x86_64 static cores (musl + mimalloc, no desktop GUI)'
+            echo
+            echo '| Binary | Bytes | MiB |'
+            echo '| --- | ---: | ---: |'
+            stat -Lc '%n %s' nexus nexus-client | awk '{printf "| `%s` | %s | %.2f |\n", $1, $2, $2 / 1048576}'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Check BEVE wire compatibility against the previous encoder
         run: NEXUS_IO_BACKEND=epoll python3 tests/rules_compat.py dist-musl/nexus
       - name: Check IPv4 TUN reloads and mixed traffic in isolated Linux namespaces
@@ -439,7 +448,7 @@ jobs:
   linux-live:
     needs: [audit, linux-musl-static]
     if: needs.audit.outputs.peers == 'true'
-    name: Independent peers & network handover
+    name: Workspace, independent peers & network handover
     runs-on: ubuntu-latest
     timeout-minutes: 80
     env:
@@ -464,6 +473,19 @@ jobs:
           python3 tests/interop_singbox_xray.py
           python3 tests/interop_xray.py
           python3 tests/interop_ss2022_udp.py "$NEXUS_BIN"
+      - name: Check workspace composition, recovery and DNS updates
+        run: |
+          python3 tests/workspace_compose_cli_e2e.py "$NEXUS_BIN"
+          python3 tests/workspace_share_sync_cli_e2e.py "$NEXUS_BIN"
+          python3 tests/reverse_dns_ruleset_cache_e2e.py "$NEXUS_BIN"
+      - name: Check TLS, HTTP and session lifecycle on loopback
+        run: |
+          python3 tests/protocols_e2e.py "$NEXUS_BIN"
+          python3 tests/tcp_tls_ech_e2e.py "$NEXUS_BIN"
+          python3 tests/naive_h2_h3_connect_udp_e2e.py --nexus "$NEXUS_BIN"
+          python3 tests/log_ring_drain_tls_fragment_e2e.py
+      - name: Check dual-stack TUN and strict routing in isolated namespaces
+        run: sudo env NEXUS_IO_BACKEND=epoll PATH="$RUNNER_TEMP/peers:/usr/sbin:/usr/bin:/sbin:/bin" python3 tests/tun_inbound_e2e.py "$NEXUS_BIN"
       - name: Check multi-peer WireGuard with the Linux kernel
         run: |
           sudo apt-get update -qq

@@ -1,12 +1,13 @@
 """Local and CI regression tests for workflow dependency selection."""
 
+import re
 import sys
 import tomllib
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from ci_changes import ALL_JOBS, JOBS, changed, select
+from ci_changes import ALL_JOBS, JOBS, LIVE_TESTS, changed, select
 
 
 class JobSelection(unittest.TestCase):
@@ -30,18 +31,28 @@ class JobSelection(unittest.TestCase):
         self.assertEqual(select(["tests/route_mode_control_unit.cpp", "tests/support/route_mode_health.hpp"]), {"core"})
         self.assertEqual(select(["tests/fuzz/fuzz_wire.cpp", "scripts/run-clang-tidy.sh"]), {"quality"})
         self.assertEqual(select(["tests/control_lifecycle_e2e.py", "tests/control_sse_probe_e2e.py", "mcpp/linux-musl-mimalloc/mcpp.toml"]), {"linux"})
-        self.assertEqual(select(["tests/bench_protocols.py", "tests/release_benchmarks.py", "tests/quic_loopback.py"]), {"linux"})
+        self.assertEqual(select(["tests/bench_protocols.py", "tests/release_benchmarks.py", "tests/quic_active_migration.py"]), {"linux"})
         self.assertEqual(select(["tests/framed_udp.py", "tests/snell_hopping_dashboard_rule_explain_e2e.py"]), {"linux"})
-        self.assertEqual(select(["tests/e2e_harness.py", "tests/tun_hot_reload_e2e.py", "tests/soak_handover_stability_e2e.py"]), {"linux"})
-        self.assertEqual(select(["tests/tun_inbound_e2e.py", "tests/bench_ss2022_udp.py"]), {"linux"})
+        self.assertEqual(select(["tests/tun_hot_reload_e2e.py", "tests/soak_handover_stability_e2e.py"]), {"linux"})
+        self.assertEqual(select(["tests/bench_ss2022_udp.py"]), {"linux"})
         self.assertEqual(select(["tests/bench_native.py", "tests/bench/loopback.cpp"]), {"linux"})
         self.assertEqual(select(["mcpp/darwin-arm64/mcpp.toml", "mcpp/windows-x64/mcpp.toml"]), {"apple", "windows", "windows_core"})
         self.assertEqual(select(["tests/config.cpp", "tests/fuzz/fuzz_wire.cpp"]), {"core", "quality"})
         self.assertEqual(select(["tests/config.cpp", "src/app/config/config.cpp"]), JOBS)
 
-    def test_independent_peer_inputs(self):
-        for path in ("scripts/install-interop-peers.sh", "tests/interop_singbox_xray.py", "tests/interop_xray.py",
-                     "tests/interop_ss2022_udp.py", "tests/wireguard_multi_peer_e2e.py"):
+    def test_live_linux_inputs(self):
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/ci-cross-platform.yml").read_text()
+        live = workflow.split("\n  linux-live:\n", 1)[1]
+        live = re.split(r"^  [\w-]+:", live, maxsplit=1, flags=re.MULTILINE)[0]
+        inputs = set(re.findall(r"(?:tests|scripts)/[\w-]+\.(?:py|sh)\b", live))
+        # The short soak already runs on ordinary Linux changes.
+        inputs.remove("tests/soak_handover_stability_e2e.py")
+        inputs.update({"tests/e2e_harness.py", "tests/quic_loopback.py",
+                       "tests/tun_dns_support.py", "tests/tun_udp_policy_support.py"})
+        self.assertEqual(LIVE_TESTS, inputs)
+        for path in sorted(inputs):
+            self.assertTrue((root / path).is_file(), path)
             self.assertEqual(select([path]), {"linux", "peers"}, path)
         shared, fixture = "mcpp.lock", "tests/wireguard_multi_peer_e2e.py"
         self.assertEqual(select([shared, fixture]), JOBS | {"peers"})
