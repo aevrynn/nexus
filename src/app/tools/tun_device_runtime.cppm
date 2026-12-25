@@ -253,12 +253,10 @@ export namespace cli::tun_enabled {
                 auto tok = platform_tun->claim_network();
                 if (!tok) return std::unexpected("failed claiming TUN network");
                 if (auto st = packet::TunNetworkLease<>::emplace_into(lease, std::move(*tok), request.network); !st)
-                    return std::unexpected(std::format("failed configuring TUN netlink (code={} stage={} sys={})",
-                        static_cast<int>(st.error().code), static_cast<int>(st.error().stage), st.error().system.message()));
+                    return std::unexpected(st.error().describe("failed configuring TUN netlink"));
                 if (auto st = lease->start(Clock::now() + std::chrono::seconds(5)); !st) {
-                    auto err = std::format("failed starting TUN interface (code={} stage={} sys={})",
-                        static_cast<int>(st.error().code), static_cast<int>(st.error().stage), st.error().system.message());
-                    lease.reset(); return std::unexpected(std::move(err));
+                    lease.reset();
+                    return std::unexpected(st.error().describe("failed starting TUN interface"));
                 }
             }
             bool use_vnet = platform_tun->vnet_hdr();
@@ -331,7 +329,7 @@ export namespace cli::tun_enabled {
                 auto opts = lease->network_options();
                 if (auto ok = detail::populate_non_strict_routes(next_cfg, opts); !ok) return ok;
                 auto rep = lease->replace(opts, Clock::now() + std::chrono::seconds(3), Clock::now() + std::chrono::seconds(5));
-                if (!rep) return std::unexpected(std::format("TUN route replace failed (code={})", static_cast<int>(rep.error().code)));
+                if (!rep) return std::unexpected(rep.error().describe("TUN route replace failed"));
             }
             return {};
         }

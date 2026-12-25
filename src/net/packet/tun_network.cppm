@@ -78,7 +78,7 @@ export namespace packet {
                    value.protocol == RTPROT_STATIC && value.scope == (route.family == 6 ? RT_SCOPE_UNIVERSE : RT_SCOPE_LINK) && value.type == RTN_UNICAST && !value.flags && !value.preference &&
                    value.source == source(route.family);
         }
-        auto preflight(Clock::time_point deadline) -> std::expected<void, TunNetworkFailure> {
+        auto preflight(Clock::time_point deadline) -> std::expected<Link, TunNetworkFailure> {
             using namespace platform::netlink_abi;
             auto token = token_.inspect();
             if (!token) return std::unexpected(TunNetworkFailure{.code = TunNetworkError::device, .stage = TunNetworkStage::identify, .device = token.error()});
@@ -111,7 +111,7 @@ export namespace packet {
                 if (!routes) return netlink_failure(routes.error(), TunNetworkStage::validate);
             }
             if (conflict) return tun_network_detail::fail(TunNetworkError::conflict, TunNetworkStage::validate);
-            return {};
+            return **link;
         }
         template <class Verify>
         auto apply(platform::netlink::Request request, TunNetworkStage stage, Clock::time_point deadline,
@@ -271,8 +271,8 @@ export namespace packet {
             using namespace platform::netlink_abi;
             auto opened = socket_.open();
             if (!opened) return netlink_failure(opened.error(), TunNetworkStage::identify);
-            auto checked = preflight(deadline);
-            if (!checked) return checked;
+            auto initial = preflight(deadline);
+            if (!initial) return std::unexpected(initial.error());
             std::array<std::uint8_t, 16> random{};
             auto entropy = platform::secure_random(std::as_writable_bytes(std::span(random)));
             if (!entropy) return tun_network_detail::fail(TunNetworkError::entropy, TunNetworkStage::claim, entropy.error());
@@ -282,12 +282,14 @@ export namespace packet {
                 marker_[prefix.size() + 2 * i] = hex[random[i] >> 4];
                 marker_[prefix.size() + 2 * i + 1] = hex[random[i] & 15];
             }
-            bool const need_v6 = has_ipv6();
-            checked =
-                apply(tun_network_detail::link_request(status_.ifindex, {}, marker(), {}, need_v6), TunNetworkStage::claim, deadline, [&]() -> std::expected<bool, TunNetworkFailure> {
+            // Even IPv4-only TUNs can acquire an unrequested fe80:: address and route at IFF_UP.
+            // Kernels without IPv6 need no AF_INET6 attribute for an IPv4-only lease.
+            bool const disable_generation = initial->ipv6_generation.has_value() || has_ipv6();
+            auto checked = apply(tun_network_detail::link_request(status_.ifindex, {}, marker(), {}, disable_generation),
+                TunNetworkStage::claim, deadline, [&]() -> std::expected<bool, TunNetworkFailure> {
                     auto link = identity(deadline);
                     if (!link) return std::unexpected(link.error());
-                    return (!need_v6 || link->ipv6_generation == IN6_ADDR_GEN_MODE_NONE) && !(link->flags & IFF_UP);
+                    return (!disable_generation || link->ipv6_generation == IN6_ADDR_GEN_MODE_NONE) && !(link->flags & IFF_UP);
                 });
             if (!checked) return checked;
             claimed_ = true;
@@ -304,7 +306,8 @@ export namespace packet {
             checked = apply(tun_network_detail::link_request(status_.ifindex, {}, {}, true), TunNetworkStage::enable, deadline, [&]() -> std::expected<bool, TunNetworkFailure> {
                 auto link = identity(deadline);
                 if (!link) return std::unexpected(link.error());
-                return link->mtu == options_.mtu && (link->flags & IFF_UP) && (!need_v6 || options_.mtu < 1280 || link->ipv6_generation == IN6_ADDR_GEN_MODE_NONE);
+                return link->mtu == options_.mtu && (link->flags & IFF_UP) &&
+                    (!disable_generation || options_.mtu < 1280 || link->ipv6_generation == IN6_ADDR_GEN_MODE_NONE);
             });
             if (!checked) return checked;
             checked = install_routes(deadline);

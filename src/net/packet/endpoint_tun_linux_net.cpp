@@ -41,11 +41,6 @@ namespace packet::endpoint_tun_detail {
             return out;
         }
 
-        auto describe_failure(TunNetworkFailure const& f) -> std::string {
-            std::string msg = "Linux endpoint TUN failure (stage=" + std::to_string(static_cast<int>(f.stage)) + ", code=" + std::to_string(static_cast<int>(f.code)) + ")";
-            if (f.system) msg += ": " + f.system.message();
-            return msg;
-        }
         auto open_nl_socket(nl::Socket<>& sock) -> std::expected<void, std::string> { if (auto r = sock.open(); !r) return std::unexpected("cannot open netlink socket for endpoint bypass"); return {}; }
         auto make_bypass_record(TunCidr const& exc, RouteRec const& egress) -> RouteRec {
             RouteRec rec{};
@@ -307,12 +302,12 @@ namespace packet::endpoint_tun_detail {
                 auto token = tun_->claim_network();
                 if (!token) { (void)remove_bypass_routes(bypass_routes_, Clock::now() + std::chrono::seconds(2)); return std::unexpected("cannot claim Linux TUN network ownership"); }
                 if (auto placed = TunNetworkLease<>::emplace_into(lease_, std::move(*token), opts); !placed) {
-                    (void)remove_bypass_routes(bypass_routes_, Clock::now() + std::chrono::seconds(2)); return std::unexpected(describe_failure(placed.error()));
+                    (void)remove_bypass_routes(bypass_routes_, Clock::now() + std::chrono::seconds(2)); return std::unexpected(placed.error().describe("Linux endpoint TUN failure"));
                 }
                 if (auto started = lease_->start(Clock::now() + std::chrono::milliseconds(750), Clock::now() + std::chrono::milliseconds(1750)); !started) {
                     (void)remove_bypass_routes(bypass_routes_, Clock::now() + std::chrono::seconds(2));
                     if (!lease_->drained()) lease_drain_failed_ = true;
-                    lease_.reset(); return std::unexpected(describe_failure(started.error()));
+                    lease_.reset(); return std::unexpected(started.error().describe("Linux endpoint TUN failure"));
                 }
                 raw_fd_.store(lease_->native_handle(), std::memory_order_release);
                 return {};
@@ -385,7 +380,7 @@ namespace packet::endpoint_tun_detail {
                     if (!res) {
                         if (!added.empty()) { release_bypass_shared(sock, added, Clock::now() + std::chrono::seconds(1)); if (!added.empty()) { bypass_routes_.insert(bypass_routes_.end(), added.begin(), added.end()); failed_ = true; } }
                         if (post_fd < 0) failed_ = true;
-                        return std::unexpected(describe_failure(res.error()));
+                        return std::unexpected(res.error().describe("Linux endpoint TUN failure"));
                     }
                 }
                 std::vector<RouteRec> obsolete;

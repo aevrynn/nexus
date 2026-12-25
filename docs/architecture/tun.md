@@ -117,6 +117,10 @@ flowchart LR
 
 `packet`（`src/net/packet/tun_linux.cppm`）提供的 `LinuxTun` 独占所有者在调用方当前网络命名空间通过 `IFF_TUN | IFF_NO_PI | IFF_TUN_EXCL` 创建非持久 TUN（或通过 `attach` 借用/接管外部 FD），描述符设为非阻塞和 close-on-exec。接口地址、MTU、路由、DNS 与防环回由 `TunHost` 及独立网络所有者统一编排。
 
+Linux 内核支持 IPv6 地址生成时，Nexus 在启用所管理的 TUN 接口前，单独将这个接口的 `addr_gen_mode` 设为 `none`。纯 IPv4 配置也执行这一步，避免系统自动添加 `fe80::/64` 地址和路由。启动和热更新仍逐项核对接口上的地址与主路由表，不修改系统或其他接口的默认设置。
+
+路由规则热重载后，已建立的 TCP 连接沿用原路径。UDP 以当前规则版本匹配缓存，旧映射上的下一份数据报也会重新选路。可用 `python3 tests/tun_hot_reload_e2e.py /path/to/nexus` 在独立的 Linux 网络命名空间中验证拦截、恢复、DNS 切换和严格路由下的失败回滚。
+
 ## TCP 与 UDP 的范围
 
 自研 TCP 需要明确序号空间、握手、重传、乱序重组、ACK、窗口、流量控制、拥塞控制、FIN/RST、半关闭和定时器。对本地应用终止 TCP 的代理路径与原样转发 IP 包的 L3 路径分别实现和验证，不能将两者混为一种“转发”。

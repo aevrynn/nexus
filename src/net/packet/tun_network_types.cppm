@@ -58,6 +58,15 @@ export namespace packet {
         std::error_code system;
         std::optional<platform::netlink::Failure> netlink;
         std::optional<TunFailure> device;
+
+        [[nodiscard]] auto describe(std::string_view operation) const -> std::string {
+            auto message = std::format("{} (code={} stage={})", operation, std::to_underlying(code), std::to_underlying(stage));
+            if (system) message += ": " + system.message();
+            else if (code == TunNetworkError::readback) message += ": kernel network state differs from the requested configuration";
+            else if (code == TunNetworkError::ownership) message += ": device identity or ownership changed";
+            else if (code == TunNetworkError::conflict) message += ": address or route already in use";
+            return message;
+        }
     };
     struct TunNetworkStatus {
         bool started = false, stopped = false;
