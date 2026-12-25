@@ -65,12 +65,12 @@ import org.nexus.android.bridge.workspace.AndroidPerAppMode
 import org.nexus.android.ui.theme.NexusNumericStyles
 import org.nexus.android.ui.theme.NexusTheme
 
-internal enum class NexusTab(val label: String, @param:DrawableRes val iconRes: Int) {
-    OVERVIEW("概览", R.drawable.ic_nav_overview),
-    PROXIES("出站", R.drawable.ic_nav_groups),
-    ROUTING("路由", R.drawable.ic_rule),
-    TRAFFIC("监控", R.drawable.ic_nav_connections),
-    SETTINGS("设置", R.drawable.ic_nav_config),
+internal enum class NexusTab(val zh: String, val en: String, @param:DrawableRes val iconRes: Int) {
+    OVERVIEW("首页", "Home", R.drawable.ic_nav_overview),
+    PROXIES("出站", "Outbounds", R.drawable.ic_nav_groups),
+    ROUTING("路由", "Routing", R.drawable.ic_rule),
+    TRAFFIC("监控", "Monitor", R.drawable.ic_nav_connections),
+    SETTINGS("设置", "Settings", R.drawable.ic_nav_config),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -81,14 +81,11 @@ internal fun NexusTopAppBar(
     currentTab: NexusTab,
     windowSizeClass: NexusWindowSizeClass,
     heroState: HeroConnectionState,
-    activeProfileName: String,
     scrollBehavior: TopAppBarScrollBehavior,
-    onOpenConfig: () -> Unit,
     onCloseSplitTunnel: () -> Unit,
     onOpenQuickCommand: (() -> Unit)? = null,
 ) {
     val ext = NexusTheme.colors
-    val haptic = LocalHapticFeedback.current
     TopAppBar(
         scrollBehavior = scrollBehavior,
         colors = TopAppBarDefaults.topAppBarColors(
@@ -100,7 +97,7 @@ internal fun NexusTopAppBar(
                 IconButton(onClick = onCloseSplitTunnel) {
                     Icon(
                         painter = painterResource(R.drawable.ic_back),
-                        contentDescription = "返回",
+                        contentDescription = nxT("返回", "Back"),
                     )
                 }
             }
@@ -118,7 +115,7 @@ internal fun NexusTopAppBar(
                         showSplitTunnel -> when (perAppMode) {
                             AndroidPerAppMode.INCLUDE -> nxT("分应用代理", "Per-App Include")
                             AndroidPerAppMode.EXCLUDE -> nxT("分应用绕过", "Per-App Bypass")
-                            AndroidPerAppMode.OFF -> nxT("分应用控制", "Per-App Apps")
+                            AndroidPerAppMode.OFF -> nxT("分应用控制", "App routing")
                         }
                         windowSizeClass == NexusWindowSizeClass.EXPANDED -> currentTab.localizedLabel()
                         else -> "Nexus"
@@ -135,6 +132,7 @@ internal fun NexusTopAppBar(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (onOpenQuickCommand != null) {
+                        val searchLabel = nxT("快捷搜索", "Quick search")
                         if (windowSizeClass == NexusWindowSizeClass.EXPANDED) {
                             Surface(
                                 onClick = onOpenQuickCommand,
@@ -148,13 +146,13 @@ internal fun NexusTopAppBar(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
-                                    Icon(painterResource(R.drawable.ic_search), "快捷搜索", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Icon(painterResource(R.drawable.ic_search), searchLabel, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                     Text("Ctrl+K", style = NexusNumericStyles.monoBadge, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, softWrap = false)
                                 }
                             }
                         } else {
                             IconButton(onClick = onOpenQuickCommand) {
-                                Icon(painterResource(R.drawable.ic_search), "快捷搜索", Modifier.size(20.dp))
+                                Icon(painterResource(R.drawable.ic_search), searchLabel, Modifier.size(20.dp))
                             }
                         }
                     }
@@ -264,7 +262,7 @@ internal fun MediumNavigationRail(
                                     R.drawable.ic_power
                                 },
                             ),
-                            contentDescription = if (isLive) "断开" else "连接",
+                            contentDescription = if (isLive) nxT("断开", "Disconnect") else nxT("连接", "Connect"),
                             modifier = Modifier.size(20.dp),
                         )
                     }

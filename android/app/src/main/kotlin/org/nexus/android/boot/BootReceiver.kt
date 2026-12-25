@@ -105,7 +105,7 @@ private val startMutex = Mutex()
 
 internal suspend fun startFromWorkspace(context: Context, boot: Boolean): Boolean = startMutex.withLock {
     if (NexusVpnService.runningState.value) return true
-    if (context.getSystemService(UserManager::class.java)?.isUserUnlocked == false) return false
+    if (context.getSystemService(UserManager::class.java)?.isUserUnlocked != true) return false
     val storage = AndroidStoragePaths.fromContext(context)
     val db = NexusClientDatabase.open(context)
     val paths = storage.runtimeSockets()

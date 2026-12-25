@@ -42,8 +42,6 @@ import org.nexus.android.bridge.owner.ConnectionOwnerResolver
 import org.nexus.android.bridge.profile.SecretFileIO
 import org.nexus.android.bridge.vpn.NexusVpnService
 import org.nexus.android.bridge.vpn.VpnTunnelState
-import org.nexus.android.bridge.workspace.AndroidHostConfig
-import org.nexus.android.bridge.workspace.AndroidRunMode
 import org.nexus.android.bridge.workspace.NexusClientDatabase
 import org.nexus.android.bridge.workspace.RawConfigItem
 import org.nexus.android.ui.theme.NexusTheme
@@ -67,9 +65,8 @@ class MainActivity : ComponentActivity() {
     @Volatile private var controlHttpBaseUrl: String = "http://127.0.0.1:9090"
     private var ownerResolver: ConnectionOwnerResolver? = null
     private var askedNotificationPermission = false
-    private var pendingRunMode = AndroidRunMode.VPN
-    private var pendingStartConfigPath: String? = null
-    private var pendingFakeIpv6Pool: String = ""
+    private var pendingLaunch: TunnelLaunch? = null
+    private var composeLaunchError by mutableStateOf("")
     private var commandShortcutNonce by mutableIntStateOf(0)
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -85,12 +82,16 @@ class MainActivity : ComponentActivity() {
 
     private val vpnPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            if (result.resultCode == RESULT_OK) startVpnService()
+            if (result.resultCode == RESULT_OK) dispatchPendingLaunch()
+            else if (pendingLaunch != null) {
+                pendingLaunch = null
+                composeLaunchError = "未获得 VPN 授权，可重新连接并在系统弹窗中允许"
+            }
         }
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
-            if (pendingRunMode == AndroidRunMode.PROXY_ONLY) startVpnService() else launchVpnConsentOrStart()
+            launchVpnConsentOrStart()
         }
 
     private val exportBackupLauncher =
@@ -134,6 +135,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         window.isNavigationBarContrastEnforced = false
         super.onCreate(savedInstanceState)
+        askedNotificationPermission = savedInstanceState?.getBoolean("notificationAsked") == true
+        pendingLaunch = savedInstanceState?.getBundle("tunnelLaunch")?.let { TunnelLaunch.restore(it) }
 
         storagePaths = AndroidStoragePaths.fromContext(this)
         db = NexusClientDatabase.open(this)
@@ -147,9 +150,7 @@ class MainActivity : ComponentActivity() {
             onTokenInvalidated = { tokenReader.invalidate() },
         )
         wsClient = controlClient.createWsClient()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ownerResolver = ConnectionOwnerResolver(applicationContext).apply { start() }
-        }
+        ownerResolver = ConnectionOwnerResolver(applicationContext).apply { start() }
         workspaceCoordinator = WorkspaceCoordinator(
             dataDir = storagePaths.dataDir,
             socketPaths = socketPaths,
@@ -163,7 +164,6 @@ class MainActivity : ComponentActivity() {
         setContent {
             val scope = rememberCoroutineScope()
             var workspaceState by remember { mutableStateOf(WorkspaceUiState()) }
-            var composeLaunchError by remember { mutableStateOf("") }
             var externalToast by remember { mutableStateOf("") }
 
             fun applyWorkspace(
@@ -198,6 +198,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            LaunchedEffect(composeLaunchError) {
+                if (composeLaunchError.isNotBlank() && NexusVpnService.runningState.value) {
+                    externalToast = composeLaunchError
+                }
+            }
+
             val themePreset = workspaceState.host.android.themePreset
             val effectiveDark = resolveEffectiveDarkTheme(themePreset, isSystemInDarkTheme())
             val isEn = isEnglishLanguage(workspaceState.host.android.appLanguage)
@@ -228,7 +234,7 @@ class MainActivity : ComponentActivity() {
                 val rawLocalLogs by NexusVpnService.recentLogs.collectAsStateWithLifecycle()
                 val localLogs = remember(rawLocalLogs) { rawLocalLogs.map { UiLogLine(seq = -it.seq, text = it.text) } }
                 val effectiveTunnelState = if (!running && composeLaunchError.isNotEmpty()) VpnTunnelState.ERROR else tunnelState
-                val effectiveError = lastError.ifBlank { composeLaunchError }
+                val effectiveError = composeLaunchError.ifBlank { lastError }
                 val perAppPackages = remember(workspaceState.host.android.perAppPackages) {
                     workspaceState.host.android.perAppPackages.toSet()
                 }
@@ -248,11 +254,7 @@ class MainActivity : ComponentActivity() {
                             composeLaunchError = composed.errors.firstOrNull() ?: "配置生成失败"
                             return@launch
                         }
-                        pendingStartConfigPath = socketPaths.composedConfigFile.absolutePath
-                        pendingFakeIpv6Pool = if (AndroidHostConfig.needsFakeIpv6Route(state.document, state.host.android)) {
-                            state.document.dns.simple.fakeIpV6Pool
-                        } else ""
-                        restartVpnService(state.host.android.runMode)
+                        requestLaunch(state, restart = true)
                     }
                 }
 
@@ -337,12 +339,8 @@ class MainActivity : ComponentActivity() {
                                     composeLaunchError = composed.errors.firstOrNull() ?: "配置生成失败"
                                     return@launch
                                 }
-                                pendingStartConfigPath = socketPaths.composedConfigFile.absolutePath
-                                pendingFakeIpv6Pool = if (AndroidHostConfig.needsFakeIpv6Route(latest.document, latest.host.android)) {
-                                    latest.document.dns.simple.fakeIpV6Pool
-                                } else ""
                                 applyWorkspace(workspaceCoordinator.loadInitialState())
-                                requestAndStartTunnel(latest.host.android.runMode)
+                                requestLaunch(latest, restart = false)
                             }
                         }
                     },
@@ -431,45 +429,51 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun requestAndStartTunnel(runMode: AndroidRunMode) {
-        pendingRunMode = runMode
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !askedNotificationPermission) {
-            val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                askedNotificationPermission = true
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                return
-            }
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("notificationAsked", askedNotificationPermission)
+        pendingLaunch?.let { outState.putBundle("tunnelLaunch", it.save()) }
+    }
+
+    private fun requestLaunch(state: WorkspaceUiState, restart: Boolean) {
+        if (pendingLaunch != null) return
+        pendingLaunch = TunnelLaunch.from(state, restart)
+        if (!restart && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !askedNotificationPermission &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            askedNotificationPermission = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return
         }
-        if (runMode == AndroidRunMode.PROXY_ONLY) startVpnService() else launchVpnConsentOrStart()
+        launchVpnConsentOrStart()
     }
 
     private fun launchVpnConsentOrStart() {
-        val prep = VpnService.prepare(this)
-        if (prep != null) vpnPermissionLauncher.launch(prep) else startVpnService()
+        val launch = pendingLaunch ?: return
+        val prep = if (launch.needsVpn) VpnService.prepare(this) else null
+        if (prep != null) vpnPermissionLauncher.launch(prep) else dispatchPendingLaunch()
     }
 
-    private fun startVpnService() = dispatchVpnAction(NexusVpnService.ACTION_START)
-
     private fun stopVpnService() {
+        pendingLaunch = null
         startService(Intent(this, NexusVpnService::class.java).setAction(NexusVpnService.ACTION_STOP))
     }
 
-    private fun restartVpnService(runMode: AndroidRunMode) {
-        if (runMode == AndroidRunMode.VPN) {
-            VpnService.prepare(this)?.let { vpnPermissionLauncher.launch(it); return }
+    private fun dispatchPendingLaunch() {
+        val launch = pendingLaunch ?: return
+        pendingLaunch = null
+        try {
+            startForegroundService(
+                Intent(this, NexusVpnService::class.java)
+                    .setAction(launch.action)
+                    .putExtra(NexusVpnService.EXTRA_CONFIG_PATH, socketPaths.composedConfigFile.absolutePath)
+                    .putExtra(NexusVpnService.EXTRA_FAKE_IPV6_POOL, launch.fakeIpv6Pool),
+            )
+        } catch (_: IllegalStateException) {
+            composeLaunchError = "系统暂时禁止启动服务，请回到前台重新连接"
+        } catch (_: SecurityException) {
+            composeLaunchError = "启动服务所需权限不可用，请检查系统 VPN 设置"
         }
-        dispatchVpnAction(NexusVpnService.ACTION_RESTART)
-    }
-
-    private fun dispatchVpnAction(action: String) {
-        val targetPath = pendingStartConfigPath ?: socketPaths.composedConfigFile.absolutePath
-        startForegroundService(
-            Intent(this, NexusVpnService::class.java)
-                .setAction(action)
-                .putExtra(NexusVpnService.EXTRA_CONFIG_PATH, targetPath)
-                .putExtra(NexusVpnService.EXTRA_FAKE_IPV6_POOL, pendingFakeIpv6Pool),
-        )
     }
 
     override fun onTrimMemory(level: Int) {

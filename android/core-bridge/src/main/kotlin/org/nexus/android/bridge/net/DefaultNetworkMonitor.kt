@@ -40,6 +40,7 @@ class DefaultNetworkMonitor(
     private var activeNetwork: Network? = null
 
     private val changes = PendingNetworkChanges<Network>()
+    private val candidates = PhysicalNetworks<Network>(bestOnly = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
 
     private var debounceJob: Job? = null
 
@@ -50,24 +51,46 @@ class DefaultNetworkMonitor(
 
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            scheduleRefresh(network)
+            synchronized(lock) { if (registered.get()) candidates.available(network) }
         }
 
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return
-            scheduleRefresh(network, caps)
+            update {
+                capabilities(
+                    network,
+                    usable = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+                    validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                    metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
+                )
+            }
         }
 
         override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-            scheduleRefresh(network, linkProperties = linkProperties)
+            val next = NetworkSnapshot(
+                interfaceName = linkProperties.interfaceName,
+                mtu = linkProperties.mtu,
+                dnsServers = linkProperties.dnsServers.mapNotNull { it.hostAddress },
+                searchDomains = linkProperties.domains?.split(',', ' ')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty(),
+                metered = true, // Combined with the capabilities of this network below.
+                privateDns = PrivateDnsWarning(linkProperties.isPrivateDnsActive, linkProperties.privateDnsServerName),
+            )
+            update { links(network, next) }
         }
 
         override fun onLost(network: Network) {
-            synchronized(lock) {
-                if (activeNetwork == network) {
-                    scheduleLocked(null, null)
-                }
-            }
+            update { lost(network) }
+        }
+    }
+
+    // Android 10+ supplies both callbacks after onAvailable. Reading the
+    // properties synchronously inside a callback can return a different link.
+    private inline fun update(change: PhysicalNetworks<Network>.() -> Unit) {
+        synchronized(lock) {
+            if (!registered.get()) return
+            candidates.change()
+            val best = candidates.best(activeNetwork)
+            scheduleLocked(best?.first, best?.second)
         }
     }
 
@@ -78,12 +101,11 @@ class DefaultNetworkMonitor(
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                 .build()
-            val handler = Handler(Looper.getMainLooper())
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    connectivityManager.registerBestMatchingNetworkCallback(request, callback, handler)
+                    connectivityManager.registerBestMatchingNetworkCallback(request, callback, Handler(Looper.getMainLooper()))
                 } else {
-                    connectivityManager.registerNetworkCallback(request, callback, handler)
+                    connectivityManager.registerNetworkCallback(request, callback)
                 }
             } catch (t: Throwable) {
                 registered.set(false)
@@ -99,43 +121,9 @@ class DefaultNetworkMonitor(
             debounceJob = null
             ignoreFailure { connectivityManager.unregisterNetworkCallback(callback) }
             activeNetwork = null
+            candidates.clear()
             changes.reset()
             _snapshot.value = null
-        }
-    }
-
-    private fun scheduleRefresh(
-        network: Network,
-        knownCaps: NetworkCapabilities? = null,
-        linkProperties: LinkProperties? = null,
-    ) {
-        if (!registered.get()) return
-        val caps = knownCaps ?: connectivityManager.getNetworkCapabilities(network) ?: return
-        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
-            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-        ) {
-            return
-        }
-        val lp = linkProperties ?: connectivityManager.getLinkProperties(network) ?: return
-        val next = NetworkSnapshot(
-            interfaceName = lp.interfaceName,
-            mtu = lp.mtu,
-            dnsServers = lp.dnsServers.mapNotNull { it.hostAddress },
-            searchDomains = lp.domains
-                ?.split(',', ' ')
-                ?.map { it.trim() }
-                ?.filter { it.isNotEmpty() }
-                ?: emptyList(),
-            metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
-            privateDns = PrivateDnsWarning(
-                active = lp.isPrivateDnsActive,
-                strictHostname = lp.privateDnsServerName,
-            ),
-        )
-
-        synchronized(lock) {
-            if (!registered.get()) return
-            scheduleLocked(network, next)
         }
     }
 
@@ -155,7 +143,7 @@ class DefaultNetworkMonitor(
                 changes.publish()
                 _snapshot.value = next
             }
-            onUnderlyingNetworkChanged(network, next)
+            if (current?.isActive == true && registered.get()) onUnderlyingNetworkChanged(network, next)
         }
         debounceJob = job
     }
@@ -184,4 +172,49 @@ internal class PendingNetworkChanges<T> {
         observed = null
         published = null
     }
+}
+
+// Android 10/11 report all physical networks. Keep the previous link on ties
+// and fall back immediately if the selected network goes away. Android 12+
+// already selects the best match and may replace it without sending onLost.
+internal class PhysicalNetworks<T : Any>(private val bestOnly: Boolean) {
+    private class Candidate {
+        var links: NetworkSnapshot? = null
+        var rank = -1
+        var metered = true
+    }
+    private val entries = mutableMapOf<T, Candidate>()
+
+    fun available(network: T) {
+        if (bestOnly) entries.clear()
+        entries[network] = Candidate()
+    }
+
+    fun capabilities(network: T, usable: Boolean, validated: Boolean, metered: Boolean) {
+        val entry = entries[network] ?: return
+        entry.rank = if (!usable) -1 else (if (validated) 2 else 0) + (if (metered) 0 else 1)
+        entry.metered = metered
+    }
+
+    fun links(network: T, snapshot: NetworkSnapshot) {
+        entries[network]?.links = snapshot
+    }
+
+    fun best(active: T?): Pair<T, NetworkSnapshot>? {
+        var bestRank = -1
+        var best: T? = null
+        for ((network, entry) in entries) {
+            if (entry.rank < 0 || entry.links == null) continue
+            if (entry.rank > bestRank || (entry.rank == bestRank && network == active)) {
+                best = network
+                bestRank = entry.rank
+            }
+        }
+        val network = best ?: return null
+        val entry = entries.getValue(network)
+        return network to requireNotNull(entry.links).copy(metered = entry.metered)
+    }
+
+    fun lost(network: T) { entries.remove(network) }
+    fun clear() = entries.clear()
 }

@@ -88,6 +88,10 @@ class NexusTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
+        if (getSystemService(UserManager::class.java)?.isUserUnlocked != true) {
+            unlockAndRun { openDashboard() }
+            return
+        }
         if (startJob?.isActive == true) return
         val state = NexusVpnService.tunnelState.value
         val activeOrStarting = state == VpnTunnelState.RUNNING ||

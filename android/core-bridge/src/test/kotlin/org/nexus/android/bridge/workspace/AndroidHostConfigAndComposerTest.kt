@@ -208,6 +208,8 @@ class AndroidHostConfigAndComposerTest {
             assertFalse("Expected invalid FakeIP IPv6 pool: $cidr", EndpointParser.isValidFakeIpv6Pool(cidr))
         }
 
+        assertTrue(ScreenStateMonitor.shouldPausePolling(true, false, true, true, batterySaver = true))
+        assertFalse(ScreenStateMonitor.shouldPausePolling(true, false, true, false, batterySaver = true))
         assertFalse(ScreenStateMonitor.shouldPausePolling(interactive = true, deviceIdle = false, screenOffPauseStats = true, dozePauseEnabled = true))
         assertTrue(ScreenStateMonitor.shouldPausePolling(interactive = false, deviceIdle = false, screenOffPauseStats = true, dozePauseEnabled = true))
         assertTrue(ScreenStateMonitor.shouldPausePolling(interactive = true, deviceIdle = true, screenOffPauseStats = true, dozePauseEnabled = true))

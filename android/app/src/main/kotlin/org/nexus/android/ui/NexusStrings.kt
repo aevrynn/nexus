@@ -21,13 +21,7 @@ fun isEnglishLanguage(lang: AndroidAppLanguage): Boolean = when (lang) {
 internal fun nxT(zh: String, en: String): String = if (LocalNexusLang.current) en else zh
 
 @Composable
-internal fun NexusTab.localizedLabel(): String = when (this) {
-    NexusTab.OVERVIEW -> nxT("概览", "Overview")
-    NexusTab.PROXIES -> nxT("出站", "Outbounds")
-    NexusTab.ROUTING -> nxT("路由", "Routing")
-    NexusTab.TRAFFIC -> nxT("监控", "Monitor")
-    NexusTab.SETTINGS -> nxT("设置", "Settings")
-}
+internal fun NexusTab.localizedLabel(): String = nxT(zh, en)
 
 @Composable
 internal fun formatRestartReasonLocalized(reason: String): String {

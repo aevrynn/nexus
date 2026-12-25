@@ -60,7 +60,7 @@ internal fun NexusRootScreen(
     lastError: String = "",
     powerSave: Boolean,
     localLogs: List<UiLogLine>,
-    activeTargetTitle: String = "未选择",
+    activeTargetTitle: String = "",
     excludedPackages: Set<String>,
     workspaceState: WorkspaceUiState = WorkspaceUiState(),
     workspaceActions: WorkspaceUiActions = WorkspaceUiActions(),
@@ -200,9 +200,7 @@ internal fun NexusRootScreen(
                         currentTab = currentTab,
                         windowSizeClass = windowSizeClass,
                         heroState = heroState,
-                        activeProfileName = activeTargetTitle,
                         scrollBehavior = scrollBehavior,
-                        onOpenConfig = { selectedTab = NexusTab.PROXIES.ordinal },
                         onCloseSplitTunnel = { showSplitTunnel = false },
                         onOpenQuickCommand = {
                             quickCommandInitialQuery = ""

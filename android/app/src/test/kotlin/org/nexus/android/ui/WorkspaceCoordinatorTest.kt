@@ -74,11 +74,11 @@ class WorkspaceCoordinatorTest {
     @Test
     fun workspaceUiStateResolvesSelectedTargetRawConfigAndFiveTabIa() {
         assertEquals(5, NexusTab.entries.size)
-        assertEquals(listOf("概览", "出站", "路由", "监控", "设置"), NexusTab.entries.map { it.label })
-        assertTrue(NexusTab.entries.none { it.label.contains("与") })
+        assertEquals(listOf("首页", "出站", "路由", "监控", "设置"), NexusTab.entries.map { it.zh })
+        assertEquals(listOf("Home", "Outbounds", "Routing", "Monitor", "Settings"), NexusTab.entries.map { it.en })
 
         val emptyState = WorkspaceUiState(document = WorkspaceDocument())
-        assertEquals("未选择", emptyState.activeTargetTitle)
+        assertEquals("", emptyState.activeTargetTitle)
         assertFalse(emptyState.hasAnyOutbound)
 
         val remote = WorkspaceOutbound(

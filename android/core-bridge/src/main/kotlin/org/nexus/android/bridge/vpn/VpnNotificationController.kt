@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.SystemClock
 import org.nexus.android.bridge.R
 import org.nexus.android.bridge.model.TrafficRateFormatter
 import org.nexus.android.bridge.workspace.AndroidRunMode
@@ -53,7 +54,7 @@ internal class VpnNotificationController(private val service: Service) {
             uploadRateBps = uploadRateBps,
             powerSave = powerSave,
         )
-        lastUpdateMs = System.currentTimeMillis()
+        lastUpdateMs = SystemClock.elapsedRealtime()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             service.startForeground(
                 NOTIFICATION_ID,
@@ -73,7 +74,7 @@ internal class VpnNotificationController(private val service: Service) {
         powerSave: Boolean,
         force: Boolean = false,
     ) {
-        val now = System.currentTimeMillis()
+        val now = SystemClock.elapsedRealtime()
         if (!force && (powerSave || now - lastUpdateMs < MIN_UPDATE_INTERVAL_MS)) return
         ensureChannel()
         lastUpdateMs = now

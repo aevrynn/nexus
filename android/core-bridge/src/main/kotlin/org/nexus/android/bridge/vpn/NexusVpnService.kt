@@ -7,14 +7,17 @@ import android.net.ProxyInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.service.quicksettings.TileService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.nexus.android.bridge.core.CoreProcessSupervisor
@@ -36,12 +39,6 @@ import org.nexus.android.bridge.workspace.WorkspaceStore
 import java.io.File
 import java.net.InetAddress
 import java.security.SecureRandom
-import java.util.concurrent.ExecutionException
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
-import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicLong
 import org.nexus.android.bridge.ignoreFailure
 
@@ -78,7 +75,7 @@ class NexusVpnService : VpnService() {
     private lateinit var hostStore: AndroidHostConfigStore
     private lateinit var telemetryStore: TelemetryStore
     private lateinit var notifications: VpnNotificationController
-    private lateinit var lifecycleExecutor: ExecutorService
+    @Volatile private var destroyed = false
     private var tunInterface: ParcelFileDescriptor? = null
     private var protectServer: ProtectSocketServer? = null
     private var tunFdServer: TunFdSocketServer? = null
@@ -99,9 +96,6 @@ class NexusVpnService : VpnService() {
         hostStore = AndroidHostConfigStore(storagePaths.hostConfigFile, db, storagePaths.syncSecretsFile)
         telemetryStore = TelemetryStore(db)
         notifications = VpnNotificationController(this)
-        lifecycleExecutor = Executors.newSingleThreadExecutor { r ->
-            Thread(r, "nexus-vpn-lifecycle").apply { isDaemon = true }
-        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = when (intent?.action) {
@@ -137,7 +131,7 @@ class NexusVpnService : VpnService() {
             lastRunMode = host.android.runMode
             activeProfileLabel = readActiveProfileName()
             notifications.promoteForeground(runMode = host.android.runMode, profileName = activeProfileLabel)
-            if (stopBeforeStart) stopTunnelLocked(stopSelfAfter = false, preserveError = false)
+            if (stopBeforeStart || (serviceScope != null && !supervisor.isRunning())) stopTunnelLocked(stopSelfAfter = false, preserveError = false)
             startTunnelLocked(req, host)
         }
     }
@@ -153,16 +147,9 @@ class NexusVpnService : VpnService() {
     }
 
     override fun onDestroy() {
-        try {
-            lifecycleExecutor.submit { stopTunnelLocked(stopSelfAfter = false) }
-                .get(DESTROY_WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-        } catch (_: TimeoutException) {
-        } catch (_: ExecutionException) {
-        } catch (_: RejectedExecutionException) {
-        } finally {
-            lifecycleExecutor.shutdown()
+        destroyed = true
+        lifecycleExecutor.execute {
+            stopTunnelLocked(stopSelfAfter = false, preserveError = _tunnelState.value == VpnTunnelState.ERROR)
         }
         super.onDestroy()
     }
@@ -194,8 +181,7 @@ class NexusVpnService : VpnService() {
     }
 
     private fun submitLifecycle(task: () -> Unit) {
-        runCatching { lifecycleExecutor.execute(task) }
-            .onFailure { err -> if (err !is RejectedExecutionException) throw err }
+        if (!destroyed) lifecycleExecutor.execute { if (!destroyed) task() }
     }
 
     private fun readActiveProfileName(): String = runCatching {
@@ -293,7 +279,7 @@ class NexusVpnService : VpnService() {
                     builder.addDnsServer(TUN_DNS_V6)
                 }
                 if (host.allowBypass) builder.allowBypass()
-                if (host.appendHttpProxy && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                if (host.appendHttpProxy) {
                     AndroidHostConfig.selectHttpProxyEndpoint(host)?.let { (h, p) ->
                         ignoreFailure { builder.setHttpProxy(ProxyInfo.buildDirectProxy(h, p)) }
                     }
@@ -318,10 +304,12 @@ class NexusVpnService : VpnService() {
                 tunFdServer = fdSrv
                 tunSockForCore = paths.tunFdSocket
 
-                val monitor = DefaultNetworkMonitor(this, scope) { network, _ ->
-                    ignoreFailure { setUnderlyingNetworks(if (network != null) arrayOf(network) else emptyArray()) }
-                    val gen = VpnNetworkGeneration.advance()
-                    scope.launch { ignoreFailure { controlClient.notifyNetworkChange(gen) } }
+                val monitor = DefaultNetworkMonitor(applicationContext, scope) { network, _ ->
+                    if (scope.isActive) {
+                        ignoreFailure { setUnderlyingNetworks(if (network != null) arrayOf(network) else emptyArray()) }
+                        val gen = VpnNetworkGeneration.advance()
+                        scope.launch { ignoreFailure { controlClient.notifyNetworkChange(gen) } }
+                    }
                 }.also { it.start() }
                 networkMonitor = monitor
 
@@ -337,46 +325,39 @@ class NexusVpnService : VpnService() {
                 hostOverrideFile = req.hostOverrideFile,
                 workingDir = storagePaths.dataDir,
                 onLogLine = { line -> appendLog(line) },
-                onExit = { code ->
+                onExit = { code -> submitLifecycle {
+                    if (serviceScope !== scope) return@submitLifecycle
                     appendLog("[error] core: sidecar exited unexpectedly (code=$code)")
                     ignoreFailure { telemetryStore.recordUnexpectedCrash("exit=$code") }
                     _lastError.value = "核心异常退出 (code=$code)"
                     _tunnelState.value = VpnTunnelState.ERROR
-                    submitLifecycle { stopTunnelLocked(stopSelfAfter = true, preserveError = true) }
-                },
+                    stopTunnelLocked(stopSelfAfter = true, preserveError = true)
+                } },
             )
             if (!started) error("内核引擎启动失败")
 
-            val screen = ScreenStateMonitor(this) { interactive, idle ->
-                val wokeFromDoze = _dozeMode.value && !idle
-                _dozeMode.value = idle
-                if (wokeFromDoze) scope.launch { ignoreFailure { controlClient.notifyNetworkChange(VpnNetworkGeneration.advance()) } }
-                val paused = ScreenStateMonitor.shouldPausePolling(
-                    interactive = interactive,
-                    deviceIdle = idle,
-                    screenOffPauseStats = host.screenOffPauseStats,
-                    dozePauseEnabled = host.dozePauseEnabled,
-                )
-                _powerSaveMode.value = paused
-                if (paused) {
-                    submitLifecycle { ignoreFailure { db.shrinkMemory() } }
-                    notifications.updateIfDue(host.runMode, activeProfileLabel, -1L, -1L, powerSave = true, force = true)
+            screenMonitor = ScreenStateMonitor(applicationContext) { interactive, idle, saver ->
+                submitLifecycle {
+                    if (serviceScope !== scope) return@submitLifecycle
+                    if (_dozeMode.value && !idle) {
+                        val generation = VpnNetworkGeneration.advance()
+                        scope.launch { ignoreFailure { controlClient.notifyNetworkChange(generation) } }
+                    }
+                    _dozeMode.value = idle
+                    val paused = ScreenStateMonitor.shouldPausePolling(
+                        interactive, idle, host.screenOffPauseStats, host.dozePauseEnabled, batterySaver = saver,
+                    )
+                    if (_powerSaveMode.value != paused) {
+                        _powerSaveMode.value = paused
+                        if (paused) ignoreFailure { db.shrinkMemory() }
+                        notifications.updateIfDue(host.runMode, activeProfileLabel, -1L, -1L, powerSave = paused, force = true)
+                        requestTileSync()
+                    }
                 }
-                requestTileSync()
             }.also { it.start() }
-            screenMonitor = screen
-            _dozeMode.value = screen.isDeviceIdle
-            val initialPaused = ScreenStateMonitor.shouldPausePolling(
-                interactive = screen.isInteractive,
-                deviceIdle = screen.isDeviceIdle,
-                screenOffPauseStats = host.screenOffPauseStats,
-                dozePauseEnabled = host.dozePauseEnabled,
-            )
-            _powerSaveMode.value = initialPaused
             _startedAtMs.value = System.currentTimeMillis()
             _runningState.value = true
             _tunnelState.value = VpnTunnelState.RUNNING
-            notifications.updateIfDue(host.runMode, activeProfileLabel, -1L, -1L, powerSave = initialPaused, force = true)
             launchNotificationSpeedLoop(scope, controlClient, host.runMode)
             requestTileSync()
         } catch (t: Throwable) {
@@ -390,39 +371,43 @@ class NexusVpnService : VpnService() {
 
     private fun launchNotificationSpeedLoop(scope: CoroutineScope, controlClient: NexusControlClient, runMode: AndroidRunMode) {
         scope.launch {
-            var prevDown = -1L; var prevUp = -1L; var prevTs = 0L; var prevGen = -1L
-            var lastProfileSyncMs = System.currentTimeMillis()
-            while (isActive && _runningState.value) {
-                delay(2_500L)
-                if (_powerSaveMode.value) { prevDown = -1L; prevUp = -1L; continue }
-                val metrics = runCatching { controlClient.fetchMetrics() }.getOrNull() ?: continue
-                val now = System.currentTimeMillis()
-                var profileChanged = false
-                if (metrics.controlGeneration != prevGen || now - lastProfileSyncMs >= 10_000L) {
-                    prevGen = metrics.controlGeneration
-                    lastProfileSyncMs = now
-                    val latest = readActiveProfileName()
-                    if (latest != activeProfileLabel) { activeProfileLabel = latest; profileChanged = true }
+            _powerSaveMode.collectLatest { paused ->
+                if (paused) return@collectLatest
+                var prevDown = -1L; var prevUp = -1L; var prevTs = 0L; var prevGen = -1L
+                var lastProfileSyncMs = SystemClock.elapsedRealtime()
+                while (scope.isActive && _runningState.value) {
+                    delay(2_500L)
+                    val metrics = runCatching { controlClient.fetchMetrics() }.getOrNull() ?: continue
+                    if (!scope.isActive || _powerSaveMode.value) return@collectLatest
+                    val now = SystemClock.elapsedRealtime()
+                    var profileChanged = false
+                    if (metrics.controlGeneration != prevGen || now - lastProfileSyncMs >= 10_000L) {
+                        prevGen = metrics.controlGeneration
+                        lastProfileSyncMs = now
+                        val latest = readActiveProfileName()
+                        if (latest != activeProfileLabel) { activeProfileLabel = latest; profileChanged = true }
+                    }
+                    if (!scope.isActive || _powerSaveMode.value) return@collectLatest
+                    if (prevDown >= 0L && prevTs > 0L) {
+                        val elapsedMs = (now - prevTs).coerceAtLeast(500L)
+                        val downRate = ((metrics.downloadBytes - prevDown).coerceAtLeast(0L) * 1000L) / elapsedMs
+                        val upRate = ((metrics.uploadBytes - prevUp).coerceAtLeast(0L) * 1000L) / elapsedMs
+                        notifications.updateIfDue(runMode, activeProfileLabel, downRate, upRate, powerSave = false, force = profileChanged)
+                    } else if (profileChanged) {
+                        notifications.updateIfDue(runMode, activeProfileLabel, -1L, -1L, powerSave = false, force = true)
+                    }
+                    prevDown = metrics.downloadBytes; prevUp = metrics.uploadBytes; prevTs = now
                 }
-                if (prevDown >= 0L && prevTs > 0L) {
-                    val elapsedMs = (now - prevTs).coerceAtLeast(500L)
-                    val downRate = ((metrics.downloadBytes - prevDown).coerceAtLeast(0L) * 1000L) / elapsedMs
-                    val upRate = ((metrics.uploadBytes - prevUp).coerceAtLeast(0L) * 1000L) / elapsedMs
-                    notifications.updateIfDue(runMode, activeProfileLabel, downRate, upRate, powerSave = false, force = profileChanged)
-                } else if (profileChanged) {
-                    notifications.updateIfDue(runMode, activeProfileLabel, -1L, -1L, powerSave = false, force = true)
-                }
-                prevDown = metrics.downloadBytes; prevUp = metrics.uploadBytes; prevTs = now
             }
         }
     }
 
     private fun stopTunnelLocked(stopSelfAfter: Boolean, preserveError: Boolean = false) {
+        serviceScope?.cancel(); serviceScope = null
         ignoreFailure { screenMonitor?.close() }; screenMonitor = null
         _dozeMode.value = false; _powerSaveMode.value = false
         ignoreFailure { dnsBridge?.close() }; dnsBridge = null
         ignoreFailure { networkMonitor?.stop() }; networkMonitor = null
-        serviceScope?.cancel(); serviceScope = null
         supervisor.stop()
         ignoreFailure { tunFdServer?.close() }; tunFdServer = null
         ignoreFailure { tunInterface?.close() }; tunInterface = null
@@ -458,7 +443,8 @@ class NexusVpnService : VpnService() {
         const val EXTRA_HOST_OVERRIDE_PATH = "org.nexus.android.extra.HOST_OVERRIDE_PATH"
         const val EXTRA_FAKE_IPV6_POOL = "org.nexus.android.extra.FAKE_IPV6_POOL"
 
-        private const val DESTROY_WAIT_TIMEOUT_MS = 2_800L
+        // The next service instance must wait for the previous TUN and sockets to close.
+        private val lifecycleExecutor = Dispatchers.IO.limitedParallelism(1).asExecutor()
         private const val TUN_DNS_V4 = "172.19.0.2"
         private const val TUN_DNS_V6 = "fdfe:dcba:9876::2"
 

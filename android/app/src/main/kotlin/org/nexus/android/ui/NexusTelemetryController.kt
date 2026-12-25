@@ -1,5 +1,6 @@
 package org.nexus.android.ui
 
+import android.os.SystemClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -11,6 +12,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import androidx.compose.runtime.snapshotFlow
@@ -28,6 +30,7 @@ import org.nexus.android.bridge.ipc.MetricsSummary
 import org.nexus.android.bridge.ipc.OutboundGroupSnapshot
 import org.nexus.android.bridge.ipc.WsEvent
 import org.nexus.android.bridge.ipc.WsUpgradeRejectedException
+import org.nexus.android.bridge.vpn.VpnNetworkGeneration
 
 internal const val MAX_SPARKLINE_SAMPLES = 60
 internal const val MAX_RING_LOGS = 500
@@ -225,9 +228,11 @@ internal fun rememberNexusTelemetryState(
 
     val onLogsTab = currentTab == NexusTab.TRAFFIC && trafficSubTab == "logs"
     val onConnectionsTab = currentTab == NexusTab.TRAFFIC && trafficSubTab != "logs"
-    var wsFallbackToPolling by remember(running, powerSave) { mutableStateOf(false) }
+    val network by VpnNetworkGeneration.current.collectAsStateWithLifecycle(
+        lifecycle = lifecycleOwner.lifecycle, minActiveState = Lifecycle.State.RESUMED,
+    )
 
-    LaunchedEffect(state, lifecycleOwner, powerSave, onLogsTab, state.logRefreshVersion) {
+    LaunchedEffect(state, lifecycleOwner, network, powerSave, onLogsTab, state.logRefreshVersion) {
         if (!running || !onLogsTab || previewMetrics != null) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (isActive) {
@@ -241,7 +246,7 @@ internal fun rememberNexusTelemetryState(
         }
     }
 
-    LaunchedEffect(state, lifecycleOwner, powerSave) {
+    LaunchedEffect(state, lifecycleOwner, network, powerSave) {
         if (!running || previewMetrics != null) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             fun version() = state.liveStatus?.let { Triple(it.instance, it.controlGeneration, it.groupsVersion) }
@@ -262,7 +267,7 @@ internal fun rememberNexusTelemetryState(
     // 1. Prefers single multiplexed RFC 6455 WebSocket (/v1/ws) for metrics + active tab channels
     // 2. Falls back to HTTP polling and retries WS with exponential backoff
     // 3. Preserves throttled 4s polling when powerSave is enabled
-    LaunchedEffect(running, powerSave, startedAtMs, onLogsTab, onConnectionsTab, lifecycleOwner, previewMetrics) {
+    LaunchedEffect(state, lifecycleOwner, network, powerSave, onLogsTab, onConnectionsTab, wsStream != null) {
         if (previewMetrics != null) return@LaunchedEffect
         if (!running) {
             state.resetOffline()
@@ -274,9 +279,9 @@ internal fun rememberNexusTelemetryState(
             var flush: Job? = null
 
             fun ingestSample(latest: MetricsSummary) {
-                val now = System.currentTimeMillis()
+                val now = SystemClock.elapsedRealtime()
                 if (startedAtMs > 0L) {
-                    state.uptimeMs = (now - startedAtMs).coerceAtLeast(0L)
+                    state.uptimeMs = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)
                 }
                 state.metrics = latest
                 val prior = prevMetrics
@@ -308,12 +313,12 @@ internal fun rememberNexusTelemetryState(
                 return@repeatOnLifecycle
             }
 
-            var wsRetryBackoffMs = 2_000L
-            var wsNextRetryAtMs = 0L
+            // A new network, foreground session or tunnel gets an immediate attempt.
+            val retry = TelemetryReconnect()
 
             while (isActive) {
                 val wsFactory = latestWsStream
-                if (wsFactory != null && !wsFallbackToPolling && System.currentTimeMillis() >= wsNextRetryAtMs) {
+                if (wsFactory != null && retry.ready(SystemClock.elapsedRealtime())) {
                     val channels = buildList {
                         add("metrics")
                         if (onLogsTab) add("logs")
@@ -321,15 +326,16 @@ internal fun rememberNexusTelemetryState(
                     }
                     val sinceSeq = state.latestSeq
                     if (!onConnectionsTab) state.wsLiveConnections = null
+                    var rejected: Int? = null
                     try {
                         wsFactory(channels, sinceSeq, 1_000).collect { ev ->
                             when (ev) {
                                 is WsEvent.Connected -> {
-                                    wsRetryBackoffMs = 2_000L
                                     state.wsActive = true
                                     if (onLogsTab) state.logsWsActive = true
                                 }
                                 is WsEvent.Metrics -> {
+                                    retry.receivedMetrics()
                                     state.liveStatus = ev.status
                                     ingestSample(ev.status.toMetricsSummary())
                                 }
@@ -340,33 +346,23 @@ internal fun rememberNexusTelemetryState(
                             }
                         }
                         if (!isActive) return@repeatOnLifecycle
-                        // Clean EOF from WS stream: briefly back off before retrying
-                        wsNextRetryAtMs = System.currentTimeMillis() + wsRetryBackoffMs
-                        wsRetryBackoffMs = (wsRetryBackoffMs * 2L).coerceAtMost(30_000L)
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (rej: WsUpgradeRejectedException) {
-                        if (rej.statusCode == 404 || rej.statusCode == 405 || rej.statusCode == 501) {
-                            wsFallbackToPolling = true
-                        }
-                        wsNextRetryAtMs = System.currentTimeMillis() + wsRetryBackoffMs
-                        wsRetryBackoffMs = (wsRetryBackoffMs * 2L).coerceAtMost(30_000L)
-                    } catch (_: Throwable) {
-                        wsNextRetryAtMs = System.currentTimeMillis() + wsRetryBackoffMs
-                        wsRetryBackoffMs = (wsRetryBackoffMs * 2L).coerceAtMost(30_000L)
+                        rejected = rej.statusCode
+                    } catch (_: Exception) {
+                        // EOF and transient failures share the HTTP fallback.
                     } finally {
                         state.wsActive = false
                         state.logsWsActive = false
                         state.wsLiveConnections = null
                     }
+                    retry.disconnected(SystemClock.elapsedRealtime(), rejected)
                 }
 
                 // Poll metrics until the next WS retry.
-                state.wsActive = false
-                state.wsLiveConnections = null
-                state.logsWsActive = false
                 while (isActive) {
-                    if (wsFactory != null && !wsFallbackToPolling && System.currentTimeMillis() >= wsNextRetryAtMs) break
+                    if (wsFactory != null && retry.ready(SystemClock.elapsedRealtime())) break
                     val snap = latestFetchStatus?.invoke()
                     if (snap != null) {
                         state.liveStatus = snap
@@ -381,4 +377,24 @@ internal fun rememberNexusTelemetryState(
     }
 
     return state
+}
+
+/** Reset backoff on live data so a peer repeatedly closing after upgrade cannot spin. */
+internal class TelemetryReconnect {
+    private var nextRetryMs = 0L
+    private var backoffMs = 2_000L
+
+    fun ready(now: Long) = now >= nextRetryMs
+
+    fun receivedMetrics() {
+        backoffMs = 2_000L
+    }
+
+    fun disconnected(now: Long, status: Int?) {
+        nextRetryMs = when (status) {
+            404, 405, 501 -> Long.MAX_VALUE
+            else -> now + backoffMs
+        }
+        backoffMs = (backoffMs * 2L).coerceAtMost(30_000L)
+    }
 }

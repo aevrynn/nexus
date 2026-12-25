@@ -98,7 +98,7 @@ data class WorkspaceUiState(
     val activeTargetTitle: String
         get() = document.activeRawConfig()?.displayName
             ?: activeSelectedTargetId.takeIf { it.isNotBlank() }?.let { document.resolveTargetName(it) }
-            ?: "未选择"
+            ?: ""
 
     val activeRoutingScheme: RoutingSchemeItem
         get() = document.activeRoutingScheme()
