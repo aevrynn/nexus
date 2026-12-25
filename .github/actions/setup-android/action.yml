@@ -7,7 +7,9 @@ runs:
       with:
         distribution: zulu
         java-version: "27"
-        check-latest: true
+        # Keep CI on the cached JDK 27 build. Checking the vendor API on every
+        # job adds latency and makes Android builds depend on its availability.
+        check-latest: false
     - uses: gradle/actions/setup-gradle@v6
     - name: Accept Android SDK licenses
       shell: bash
