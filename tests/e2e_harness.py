@@ -1,5 +1,7 @@
 """Shared loopback / netns / DNS / reload test harness for Nexus E2E suites."""
 import argparse
+import asyncio
+import concurrent.futures
 import contextlib
 import errno
 import http.server
@@ -10,7 +12,6 @@ import socket
 import struct
 import subprocess
 import sys
-import threading
 import time
 from pathlib import Path
 
@@ -47,18 +48,10 @@ def peer_network():
         yield peer.pid, prefix
 
 
-def eventually(predicate, timeout=8):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if predicate():
-            return
-        time.sleep(0.05)
-    raise RuntimeError("state did not converge")
-
-
 @contextlib.contextmanager
 def process(args, **kwargs):
-    child = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs)
+    kwargs.setdefault("stderr", subprocess.PIPE)
+    child = subprocess.Popen(args, stdout=subprocess.PIPE, **kwargs)
     try:
         yield child
     finally:
@@ -83,13 +76,109 @@ def line(child):
     return value
 
 
-def free_port():
-    with socket.socket() as sock:
+def core_binary(path=None):
+    """Prefer the requested binary over any local build or stale artifact."""
+    if chosen := path or os.environ.get("NEXUS_BIN"):
+        return Path(chosen).resolve(strict=True)
+    target = Path(__file__).resolve().parents[1] / "target"
+    binary = max(target.glob("**/bin/nexus"), key=lambda p: p.stat().st_mtime_ns, default=None)
+    if binary is None:
+        raise FileNotFoundError("No built core found. Set NEXUS_BIN to the binary to test.")
+    return binary
+
+
+def free_port(udp=False):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM if udp else socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
 
 
-reserve = free_port
+@contextlib.contextmanager
+def loopback_worker(run):
+    """Signal shutdown over a socket and propagate worker failures to the test."""
+    reader, writer = socket.socketpair()
+    with reader, writer, concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        worker = pool.submit(run, reader)
+        try:
+            yield
+        finally:
+            writer.close()
+            worker.result()
+
+
+@contextlib.contextmanager
+def serve_local(sockets, handle):
+    def serve(stop):
+        while True:
+            ready, _, _ = select.select([stop, *sockets], [], [])
+            if stop in ready:
+                return
+            for sock in ready:
+                handle(sock)
+
+    with contextlib.ExitStack() as stack:
+        for sock in sockets:
+            stack.enter_context(sock)
+        for sock in sockets:
+            if sock.type == socket.SOCK_STREAM:
+                sock.listen(32)
+        with loopback_worker(serve):
+            yield
+
+
+@contextlib.contextmanager
+def tcp_responder(handle):
+    """Run one bounded request at a time and report handler failures on exit."""
+    def accept(listener):
+        with listener.accept()[0] as client:
+            client.settimeout(5)
+            handle(client)
+
+    listener = socket.create_server(("127.0.0.1", 0))
+    with serve_local([listener], accept):
+        yield listener.getsockname()[1]
+
+
+@contextlib.contextmanager
+def http_peer(handler, tls=None):
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        if tls is not None:
+            server.socket = tls.wrap_socket(server.socket, server_side=True)
+        with serve_local([server.socket], lambda _: server.handle_request()):
+            yield server.server_port
+
+
+@contextlib.contextmanager
+def udp_responders(*, host="127.0.0.1", family=socket.AF_INET, **handlers):
+    def handle(sock):
+        data, addr = sock.recvfrom(65535)
+        reply = handlers[sockets[sock]](data, addr)
+        if reply is not None:
+            sock.sendto(reply, addr)
+
+    with contextlib.ExitStack() as pending:
+        sockets = {}
+        for name in handlers:
+            sock = pending.enter_context(socket.socket(family, socket.SOCK_DGRAM))
+            sock.bind((host, 0))
+            sockets[sock] = name
+        with serve_local(sockets, handle):
+            pending.pop_all()
+            yield {name: sock.getsockname()[1] for sock, name in sockets.items()}
+
+
+def ntp_reply(packet, _peer, *, offset_ms=0):
+    if len(packet) < 48 or packet[0] & 7 != 3:
+        return None
+    response = bytearray(48)
+    response[0:2] = bytes((0x24, 2))  # NTPv4 server, stratum 2
+    response[24:32] = packet[40:48]
+    now = time.time_ns() + offset_ms * 1_000_000
+    # Both receive and transmit timestamps are required in a server reply.
+    for pos, ns in ((32, now), (40, now + 1_000_000)):
+        seconds, fraction = divmod(ns, 1_000_000_000)
+        struct.pack_into("!II", response, pos, (seconds + 2208988800) & 0xffffffff, (fraction << 32) // 1_000_000_000)
+    return bytes(response)
 
 
 def exact(sock, size):
@@ -100,6 +189,70 @@ def exact(sock, size):
             raise RuntimeError(f"unexpected EOF after {len(result)}/{size} bytes")
         result.extend(chunk)
     return bytes(result)
+
+
+def make_cert(root: Path):
+    cert, key = root / "cert.pem", root / "key.pem"
+    subprocess.run([
+        "openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+        "-nodes", "-keyout", str(key), "-out", str(cert), "-subj", "/CN=localhost",
+        "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1", "-days", "1",
+    ], check=True, capture_output=True)
+    key.chmod(0o600)
+    return cert, key
+
+
+class SocksRejected(RuntimeError):
+    pass
+
+
+def socks5_connect(socks_port: int, host: str, dst_port: int) -> socket.socket:
+    s = socket.create_connection(("127.0.0.1", socks_port), timeout=5.0)
+    try:
+        s.sendall(b"\x05\x01\x00")
+        assert exact(s, 2) == b"\x05\x00"
+        try:
+            addr = b"\x01" + socket.inet_aton(host)
+        except OSError:
+            raw = host.encode("ascii")
+            addr = bytes([3, len(raw)]) + raw
+        s.sendall(b"\x05\x01\x00" + addr + dst_port.to_bytes(2, "big"))
+        hdr = exact(s, 4)
+        assert hdr[0] == 5 and hdr[2] == 0, hdr
+        if hdr[1] != 0:
+            raise SocksRejected(f"SOCKS5 rejected: rep={hdr[1]}")
+        if hdr[3] == 1:
+            exact(s, 6)
+        elif hdr[3] == 4:
+            exact(s, 18)
+        elif hdr[3] == 3:
+            n = exact(s, 1)[0]
+            exact(s, n + 2)
+        else:
+            raise AssertionError(f"Invalid SOCKS5 address type: {hdr[3]}")
+        return s
+    except Exception:
+        s.close()
+        raise
+
+
+def socks5_udp_echo(proxy_port, dst_port, payload, *, bind_client=False):
+    with (socket.create_connection(("127.0.0.1", proxy_port), timeout=6) as ctrl,
+          socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client):
+        client.settimeout(6)
+        if bind_client:
+            client.bind(("127.0.0.1", 0))
+        ctrl.sendall(b"\x05\x01\x00")
+        assert exact(ctrl, 2) == b"\x05\x00"
+        host, port = client.getsockname()
+        ctrl.sendall(b"\x05\x03\x00\x01" + socket.inet_aton(host) + struct.pack("!H", port))
+        reply = exact(ctrl, 10)
+        assert reply[:4] == b"\x05\x00\x00\x01", reply
+        target = b"\x00\x00\x00\x01\x7f\x00\x00\x01" + struct.pack("!H", dst_port)
+        client.sendto(target + payload, ("127.0.0.1", int.from_bytes(reply[8:], "big")))
+        response = client.recv(65535)
+        assert response[:10] == target, response[:10]
+        return response[10:]
 
 
 def question(packet):
@@ -154,13 +307,13 @@ def bind_same_port(endpoints, port=0, ipv6_only=False):
                 return selected, sockets
 
 
-def listener_ports(tcp, *, dns=False):
-    """Reserve distinct TCP listeners and optionally a final port for both DNS transports."""
+def listener_ports(tcp, *, tcp_udp=False):
+    """Reserve distinct TCP listeners and optionally a final port for both TCP and UDP."""
     stream = (socket.AF_INET, socket.SOCK_STREAM, "127.0.0.1")
     datagram = (socket.AF_INET, socket.SOCK_DGRAM, "127.0.0.1")
     with contextlib.ExitStack() as pending:
         ports = []
-        for index in range(tcp + int(dns)):
+        for index in range(tcp + int(tcp_udp)):
             port, sockets = bind_same_port((stream, datagram) if index == tcp else (stream,))
             for sock in sockets:
                 pending.enter_context(sock)
@@ -169,170 +322,82 @@ def listener_ports(tcp, *, dns=False):
 
 
 class DnsPeer:
-    def __init__(self, ipv6=False, host=None, port=0):
-        self.ipv6, self.stop, self.seen, self.errors = ipv6, threading.Event(), [], []
-        self.family = socket.AF_INET6 if ipv6 else socket.AF_INET
-        self.host = host or ("::1" if ipv6 else "127.0.0.1")
-        self.aliases, self.no_data, self.drop, self.gates, self.delays = {}, set(), set(), {}, {}
+    """Loopback or isolated-network DNS peer for TUN and reverse mapping tests."""
+    def __init__(self, ipv6=False, host=None, port=0, a_names=None):
+        family = socket.AF_INET6 if ipv6 else socket.AF_INET
+        host = host or ("::1" if ipv6 else "127.0.0.1")
+        self.a_names = a_names
+        self.queries = []
+        self.no_data = set()
         self.ipv4_answer = "127.0.0.1"
-        self.port, (self.udp, self.tcp) = bind_same_port((
-            (self.family, socket.SOCK_DGRAM, self.host), (self.family, socket.SOCK_STREAM, self.host),
-        ), port)
-        self.tcp.listen(32)
-        self.udp.settimeout(0.1)
-        self.tcp.settimeout(0.1)
-        self.threads = [threading.Thread(target=self.serve_udp), threading.Thread(target=self.serve_tcp)]
+        self.port, sockets = bind_same_port([
+            (family, kind, host) for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM)
+        ], port)
+        self.server = serve_local(sockets, self.handle)
 
-    def reply(self, packet, transport):
+    def reply(self, packet):
         name, kind, end = question(packet)
-        self.seen.append((name, kind, transport))
-        if delay := self.delays.get((name, kind)):
-            time.sleep(delay)
-        if gate := self.gates.get((name, kind)):
-            if not gate.wait(4):
-                raise RuntimeError("DNS test gate timed out")
-        mode = name.split(".")[0]
-        if (name, kind) in self.drop or (mode == "pending" and kind == 28):
-            return None
-        if mode == "coalesce":
-            time.sleep(0.1)
-        nx = mode == "nx" or (mode == "conflict" and kind == 28)
-        nodata = (name, kind) in self.no_data or (name == "upstream.test" and kind == 28) or (mode == "no-a" and kind == 1) or \
-            (mode == "no-b" and kind == 28) or (mode == "conflict" and kind == 1)
-        code = 3 if nx else 5 if mode == "refused" else 2 if mode == "servfail" and kind == 28 else 0
-        records, authority = b"", b""
-        if nodata or nx:
-            authority = b"\xc0\x0c\x00\x06\x00\x01\x00\x00\x00\x3c\x00\x18\xc0\x0c\xc0\x0c" + bytes(16) + struct.pack("!I", 60)
-        elif code == 0:
-            terminal = ("a.test" if kind == 1 else "b.test") if mode == "mismatch" else \
-                "canonical.test" if mode == "alias" else self.aliases.get(name, name)
-            owner = b"\xc0\x0c"
-            if terminal != name:
-                cname = wire_name(terminal)
-                records += owner + b"\x00\x05\x00\x01\x00\x00\x00\x3c" + struct.pack("!H", len(cname)) + cname
-                owner = cname
-            count = (40 if kind == 1 else 25) if mode == "many" else (33 if kind == 1 else 31) if mode == "limit" else 1
-            address = socket.inet_pton(socket.AF_INET if kind == 1 else socket.AF_INET6, self.ipv4_answer if kind == 1 else "::1")
-            record = owner + struct.pack("!HHIH", kind, 1, 60, len(address)) + address
-            records += record * count
-        count = 0 if nodata or code else (1 + (terminal != name) if mode not in ("many", "limit") else count)
-        return packet[:2] + struct.pack("!HHHHH", 0x8180 | code, 1, count, int(bool(authority)), 0) + packet[12:end] + records + authority
+        self.queries.append((name, kind))
+        nx = self.a_names is not None and name not in self.a_names
+        if nx or (self.a_names is not None and kind != 1) or kind not in (1, 28) or (name, kind) in self.no_data:
+            header = struct.pack("!HHHHH", 0x8183 if nx else 0x8180, 1, 0, 1, 0)
+            record = b"\xc0\x0c\x00\x06\x00\x01\x00\x00\x00\x3c\x00\x18\xc0\x0c\xc0\x0c" + bytes(16) + struct.pack("!I", 60)
+        else:
+            header = struct.pack("!HHHHH", 0x8180, 1, 1, 0, 0)
+            address = socket.inet_aton(self.ipv4_answer) if kind == 1 else socket.inet_pton(socket.AF_INET6, "::1")
+            record = b"\xc0\x0c" + struct.pack("!HHIH", kind, 1, 60, len(address)) + address
+        return packet[:2] + header + packet[12:end] + record
 
-    def serve_udp(self):
-        try:
-            while not self.stop.is_set():
-                try:
-                    packet, peer = self.udp.recvfrom(4096)
-                except TimeoutError:
-                    continue
-                response = self.reply(packet, "udp")
-                if response is not None:
-                    self.udp.sendto(response, peer)
-        except Exception as error:
-            self.errors.append(error)
-
-    def serve_tcp(self):
-        try:
-            while not self.stop.is_set():
-                try:
-                    peer, _ = self.tcp.accept()
-                except TimeoutError:
-                    continue
-                with peer:
-                    peer.settimeout(3)
-                    packet = exact(peer, int.from_bytes(exact(peer, 2), "big"))
-                    response = self.reply(packet, "tcp")
-                    if response is None:
-                        self.stop.wait(5)
-                    else:
-                        peer.sendall(struct.pack("!H", len(response)) + response)
-        except Exception as error:
-            self.errors.append(error)
-
-    def count(self, name, kind):
-        return sum(item[:2] == (name, kind) for item in self.seen)
+    def handle(self, sock):
+        if sock.type == socket.SOCK_DGRAM:
+            packet, peer = sock.recvfrom(4096)
+            sock.sendto(self.reply(packet), peer)
+        else:
+            with sock.accept()[0] as peer:
+                peer.settimeout(3)
+                packet = exact(peer, int.from_bytes(exact(peer, 2), "big"))
+                response = self.reply(packet)
+                peer.sendall(struct.pack("!H", len(response)) + response)
 
     def __enter__(self):
-        for thread in self.threads:
-            thread.start()
+        self.server.__enter__()
         return self
 
-    def __exit__(self, kind, *_):
-        self.stop.set()
-        for thread in self.threads:
-            thread.join(6)
-        self.udp.close()
-        self.tcp.close()
-        if kind is None and self.errors:
-            raise self.errors[0]
-
-
-class Echo:
-    def __init__(self):
-        self.stop, self.errors, self.threads = threading.Event(), [], []
-        self.accepted, self.received = [], []
-        self.port, self.sockets = bind_same_port([
-            (family, kind, host)
-            for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1"))
-            for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM)
-        ], ipv6_only=True)
-        for sock in self.sockets:
-            sock.settimeout(0.1)
-            if sock.type == socket.SOCK_STREAM:
-                sock.listen(64)
-            self.threads.append(threading.Thread(target=self.serve, args=(sock, sock.type)))
-
-    def serve(self, sock, kind):
-        try:
-            while not self.stop.is_set():
-                try:
-                    if kind == socket.SOCK_DGRAM:
-                        data, peer = sock.recvfrom(65535)
-                        self.received.append(data)
-                        sock.sendto(data, peer)
-                    else:
-                        peer, _ = sock.accept()
-                        self.accepted.append(sock.family)
-                        with peer:
-                            peer.settimeout(3)
-                            data = peer.recv(4096)
-                            if data:
-                                peer.sendall(data)
-                except TimeoutError:
-                    continue
-        except Exception as error:
-            self.errors.append(error)
-
-    def __enter__(self):
-        for thread in self.threads:
-            thread.start()
-        return self
-
-    def __exit__(self, kind, *_):
-        self.stop.set()
-        for thread in self.threads:
-            thread.join(4)
-        for sock in self.sockets:
-            sock.close()
-        if kind is None and self.errors:
-            raise self.errors[0]
+    def __exit__(self, *exc):
+        return self.server.__exit__(*exc)
 
 
 @contextlib.contextmanager
-def nexus_process(binary, config, listeners=1):
-    proc = subprocess.Popen(["stdbuf", "-oL", binary, "run", "--config", config],
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
-    try:
-        for _ in range(listeners):
-            if not select.select([proc.stdout], [], [], 5)[0] or b"listening" not in proc.stdout.readline():
-                raise RuntimeError("Nexus listener did not start")
+def tcp_echo(host="127.0.0.1", family=socket.AF_INET):
+    from quic_loopback import echo
+
+    async def serve(listener, stop):
+        stop.setblocking(False)
+        async with await asyncio.start_server(echo, sock=listener):
+            await asyncio.get_running_loop().sock_recv(stop, 1)
+
+    with socket.create_server((host, 0), family=family) as listener:
+        with loopback_worker(lambda stop: asyncio.run(serve(listener, stop))):
+            yield listener.getsockname()[1]
+
+
+@contextlib.contextmanager
+def echo_pair(host="127.0.0.1", family=socket.AF_INET):
+    with (tcp_echo(host, family) as tcp,
+          udp_responders(host=host, family=family, echo=lambda data, addr: data) as udp):
+        yield tcp, udp["echo"]
+
+
+@contextlib.contextmanager
+def nexus_process(binary, config, *, ready=b"listening"):
+    with process([binary, "run", "--config", config], bufsize=0) as proc:
+        expected = (ready,) if isinstance(ready, bytes) else ready
+        listeners = [line(proc) for _ in expected]
+        if any(not any(marker in item for item in listeners) for marker in expected):
+            raise RuntimeError(f"Unexpected listeners for {config}: {listeners!r}")
         yield proc
-    finally:
-        if proc.poll() is None:
-            proc.terminate()
-        _, diagnostics = proc.communicate(timeout=5)
-        if proc.returncode:
-            raise RuntimeError(f"Nexus exit {proc.returncode}: {diagnostics!r}")
+    if proc.returncode:
+        raise RuntimeError(f"Nexus exit {proc.returncode} for {config}")
 
 
 def reload_signal(proc, failure=None):
@@ -360,135 +425,39 @@ def reload_signal(proc, failure=None):
     raise AssertionError(f"unexpected reload result: {diagnostics!r}")
 
 
-class Probe(http.server.BaseHTTPRequestHandler):
-    def do_HEAD(self):
-        assert self.path == "/health"
-        status = self.server.reply
-        if status is None:
-            self.server.asked.set()
-            self.server.release.wait(2)
-            status = 204
-        self.send_response(status)
-        self.end_headers()
+async def run_echo_server():
+    from quic_loopback import echo
 
-    def log_message(self, *_):
-        pass
+    class UdpEcho(asyncio.DatagramProtocol):
+        def connection_made(self, transport):
+            self.transport = transport
 
+        def datagram_received(self, data, addr):
+            self.transport.sendto(data, addr)
 
-def check_group_probe(binary, root, prefix):
-    address = "192.0.2.2"
-    command = [*prefix, "ip", "addr", "show", "dev", "nxpeer"]
-    assert address in subprocess.check_output(command, text=True)
-    relay = f"""import http.server, sys
-sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})
-from e2e_harness import Probe
-with http.server.ThreadingHTTPServer(({address!r}, 0), Probe) as server:
-    server.reply = 204
-    print(server.server_port, flush=True)
-    server.serve_forever()
-"""
-    config, control = root / "tun-group.kdl", root / "tun-group.sock"
-    with process([*prefix, "python3", "-c", relay]) as sample:
-        port = int(line(sample))
-        config.write_text(f'''schema-version 1
-role "client"
-control socket="{control}"
-inbounds {{
-  inbound "input" type="tun" {{
-    interface-name "nx-strict"
-    inet4-address "198.51.100.1/32"
-    inet6-address "2001:db8:2::1/128"
-    auto-route #true
-    strict-route #true
-  }}
-}}
-outbounds {{
-  outbound "direct" type="direct"
-  outbound "blocked" type="block"
-  outbound "backup" type="fallback" {{
-      member "direct"
-      member "blocked"
-      probe-url "http://{address}:{port}/health"
-      probe-interval-ms 500
-      probe-timeout-ms 1700
-  }}
-  outbound "manual" type="selector" {{ member "backup"; }}
-}}
-routing {{ final "manual"; }}
-''')
-        with process(["stdbuf", "-oL", binary, "run", "--config", config]) as nexus:
-            assert b"TUN listening on nx-strict" in line(nexus)
-            def checked():
-                result = subprocess.run([binary, "control", control, "group-health", "backup"],
-                                        capture_output=True, text=True, timeout=4)
-                return result.returncode == 0 and "member=direct state=up" in result.stdout
-            eventually(checked)
-    print("Outbound group probe uses routed TUN's marked socket and executor")
-
-
-def run_echo_server():
-    sockets = []
-    workers = []
-    connections = []
-    stopping = threading.Event()
-
-    def reply_tcp(client):
-        with client:
-            client.settimeout(0.25)
-            while not stopping.is_set():
-                try:
-                    data = client.recv(4096)
-                    if not data:
-                        return
-                    client.sendall(data)
-                except TimeoutError:
-                    continue
-                except (BrokenPipeError, ConnectionResetError):
-                    return
-
-    for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
+    loop = asyncio.get_running_loop()
+    stopped = asyncio.Event()
+    async with contextlib.AsyncExitStack() as stack:
         for port in (18080, 18081):
-            sock = socket.socket(socket.AF_INET6, kind)
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
-            sock.bind(("::", port))
-            sock.settimeout(0.1)
-            if kind == socket.SOCK_STREAM:
-                sock.listen(4)
-            sockets.append(sock)
-
-            def reply(sock=sock, kind=kind):
-                while not stopping.is_set():
-                    try:
-                        if kind == socket.SOCK_DGRAM:
-                            data, remote = sock.recvfrom(4096)
-                            sock.sendto(data, remote)
-                        else:
-                            client, _ = sock.accept()
-                            conn = threading.Thread(target=reply_tcp, args=(client,))
-                            connections.append(conn)
-                            conn.start()
-                    except TimeoutError:
-                        continue
-
-            worker = threading.Thread(target=reply)
-            worker.start()
-            workers.append(worker)
-    try:
+            tcp = socket.create_server(("::", port), family=socket.AF_INET6, dualstack_ipv6=True)
+            await stack.enter_async_context(await asyncio.start_server(echo, sock=tcp))
+            udp = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+            try:
+                udp.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+                udp.bind(("::", port))
+                transport, _ = await loop.create_datagram_endpoint(UdpEcho, sock=udp)
+            except BaseException:
+                udp.close()
+                raise
+            stack.callback(transport.close)
+        loop.add_reader(sys.stdin, stopped.set)
+        stack.callback(loop.remove_reader, sys.stdin)
         os.write(sys.stdout.fileno(), b"ready\n")
-        sys.stdin.buffer.read(1)
-    finally:
-        stopping.set()
-        for worker in workers:
-            worker.join()
-        for conn in connections:
-            conn.join()
-        for sock in sockets:
-            sock.close()
+        await stopped.wait()
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Shared E2E helper")
     parser.add_argument("--echo", action="store_true")
     if parser.parse_args().echo:
-        run_echo_server()
+        asyncio.run(run_echo_server())

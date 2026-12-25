@@ -9,16 +9,13 @@ import struct
 import subprocess
 import sys
 import tempfile
-import threading
-import time
 from pathlib import Path
 
-from control_sse_probe_e2e import http_req, socks5_connect, wait_operation
+from control_sse_probe_e2e import http_req, wait_operation
 from e2e_harness import (
-    DnsPeer, enter_test_network, exact, free_port, ip, isolated_network, line, listener_ports,
-    peer_network, process, reload_signal, wire_name,
+    DnsPeer, bind_same_port, echo_pair, enter_test_network, exact, ip, isolated_network, line, listener_ports,
+    nexus_process, peer_network, process, reload_signal, serve_local, socks5_connect, wire_name,
 )
-from tun_inbound_e2e import start_tcp_echo, start_udp_echo
 
 
 def dns_query_a(host: str, port: int, domain: str) -> str:
@@ -37,25 +34,6 @@ async def http_post_reload(port: int) -> dict:
     code, _, body = await asyncio.to_thread(http_req, port, "POST", "/v1/reload")
     assert code == 202, (code, body)
     return await wait_operation(port, json.loads(body)["operation_id"], "reload")
-
-
-def socks5_connect_domain(proxy_port: int, domain: str, target_port: int) -> socket.socket:
-    s = socket.create_connection(("127.0.0.1", proxy_port), timeout=5)
-    s.settimeout(5)
-    s.sendall(b"\x05\x01\x00")
-    assert exact(s, 2) == b"\x05\x00"
-    enc = domain.encode("ascii")
-    s.sendall(bytes([5, 1, 0, 3, len(enc)]) + enc + struct.pack("!H", target_port))
-    hdr = exact(s, 4)
-    assert hdr[:2] == b"\x05\x00", hdr
-    if hdr[3] == 1:
-        exact(s, 6)
-    elif hdr[3] == 4:
-        exact(s, 18)
-    else:
-        n = exact(s, 1)[0]
-        exact(s, n + 2)
-    return s
 
 
 def http_connect_echo(proxy_port: int, ip_str: str, target_port: int, payload: bytes) -> None:
@@ -118,16 +96,10 @@ routing {{
 ''')
 
     write_cfg('- ip-cidr "203.0.113.0/24" to="block"')
-    with subprocess.Popen(["stdbuf", "-oL", binary, "run", "--config", str(config)],
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0) as proxy:
-        servers = []
-        try:
-            assert select.select([proxy.stdout], [], [], 6)[0] and b"TUN listening" in proxy.stdout.readline()
-            idx0 = ipv4_only_index("nx-reload")
-            ip("route", "add", dest, "dev", "nx-reload", "src", "10.91.0.1")
-            tcp, tcp_port, tcp_stop = start_tcp_echo(address)
-            udp, udp_port, udp_stop = start_udp_echo(address)
-            servers.extend(((tcp, tcp_stop), (udp, udp_stop)))
+    with nexus_process(binary, config, ready=b"TUN listening") as proxy:
+        idx0 = ipv4_only_index("nx-reload")
+        ip("route", "add", dest, "dev", "nx-reload", "src", "10.91.0.1")
+        with echo_pair(address) as (tcp_port, udp_port):
             target = (address, udp_port)
             with socket.create_connection((address, tcp_port), timeout=4) as stream, \
                  socket.socket(type=socket.SOCK_DGRAM) as prev_udp, socket.socket(type=socket.SOCK_DGRAM) as fresh_udp:
@@ -165,13 +137,6 @@ routing {{
                 with socket.create_connection((address, tcp_port), timeout=4) as reopened:
                     reopened.sendall(b"unblocked")
                     assert exact(reopened, 9) == b"unblocked"
-        finally:
-            proxy.terminate()
-            _, errors = proxy.communicate(timeout=5)
-            for srv, stop in servers:
-                stop.set()
-                srv.close()
-            assert proxy.returncode == 0, errors
     print("PASS TUN reload preserved TCP and ifindex, and refreshed both UDP routes")
 
 
@@ -188,33 +153,11 @@ def test_live_dns_swap(binary: str, root: Path, dns_a: DnsPeer, dns_b: DnsPeer) 
     dns_a.ipv4_answer, dns_b.ipv4_answer = ip_a, ip_b
     for peer in (dns_a, dns_b):
         peer.no_data.add(("live.test", 28))
-    common_port = free_port()
+    def send_tag(listener):
+        with listener.accept()[0] as conn:
+            conn.sendall(b"PEER_A" if listener.getsockname()[0] == ip_a else b"PEER_B")
 
-    def start_tagged_echo(host: str, tag: bytes):
-        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        srv.bind((host, common_port))
-        srv.listen(8)
-        srv.settimeout(0.1)
-        stop = threading.Event()
-
-        def run():
-            while not stop.is_set():
-                try:
-                    c, _ = srv.accept()
-                except TimeoutError:
-                    continue
-                except OSError:
-                    break
-                with c:
-                    c.sendall(tag)
-
-        threading.Thread(target=run, daemon=True).start()
-        return srv, stop
-
-    srv_a, sa = start_tagged_echo(ip_a, b"PEER_A")
-    srv_b, sb = start_tagged_echo(ip_b, b"PEER_B")
-    ctl_port, mixed_port, dns_listen = listener_ports(2, dns=True)
+    ctl_port, mixed_port, dns_listen = listener_ports(2, tcp_udp=True)
     config = root / "tun-dns-live.kdl"
 
     def write_cfg(upstream_port: int) -> None:
@@ -252,42 +195,26 @@ routing {{
 ''')
 
     write_cfg(dns_a.port)
-    with subprocess.Popen(["stdbuf", "-oL", binary, "run", "--config", str(config)],
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0) as proxy:
-        try:
-            seen = set()
-            deadline = time.monotonic() + 8
-            while len(seen) < 2 and time.monotonic() < deadline:
-                assert select.select([proxy.stdout], [], [], 2)[0]
-                text = proxy.stdout.readline().decode("utf-8", errors="replace")
-                if "Mixed listening" in text:
-                    seen.add("mixed")
-                if "TUN listening on nx-dns-live" in text:
-                    seen.add("tun")
-            assert len(seen) == 2, f"startup incomplete: {seen}"
-            idx0 = ipv4_only_index("nx-dns-live")
-            ip("route", "add", dns_vip + "/32", "dev", "nx-dns-live", "src", "10.92.0.1")
+    common_port, peers = bind_same_port([(socket.AF_INET, socket.SOCK_STREAM, addr) for addr in (ip_a, ip_b)])
+    with (serve_local(peers, send_tag),
+          nexus_process(binary, config, ready=(b"Mixed listening", b"TUN listening on nx-dns-live"))):
+        idx0 = ipv4_only_index("nx-dns-live")
+        ip("route", "add", dns_vip + "/32", "dev", "nx-dns-live", "src", "10.92.0.1")
 
-            assert dns_query_a(dns_vip, 53, "live.test") == ip_a
-            assert dns_query_a("127.0.0.1", dns_listen, "live.test") == ip_a
-            with socks5_connect_domain(mixed_port, "live.test", common_port) as s:
-                assert exact(s, 6) == b"PEER_A"
+        assert dns_query_a(dns_vip, 53, "live.test") == ip_a
+        assert dns_query_a("127.0.0.1", dns_listen, "live.test") == ip_a
+        with socks5_connect(mixed_port, "live.test", common_port) as s:
+            assert exact(s, 6) == b"PEER_A"
 
-            write_cfg(dns_b.port)
-            result = asyncio.run(http_post_reload(ctl_port))
-            assert result["state"] == "succeeded", result
-            assert ipv4_only_index("nx-dns-live") == idx0, "TUN device was recreated on live DNS swap"
+        write_cfg(dns_b.port)
+        result = asyncio.run(http_post_reload(ctl_port))
+        assert result["state"] == "succeeded", result
+        assert ipv4_only_index("nx-dns-live") == idx0, "TUN device was recreated on live DNS swap"
 
-            assert dns_query_a(dns_vip, 53, "live.test") == ip_b
-            assert dns_query_a("127.0.0.1", dns_listen, "live.test") == ip_b
-            with socks5_connect_domain(mixed_port, "live.test", common_port) as s:
-                assert exact(s, 6) == b"PEER_B"
-        finally:
-            proxy.terminate()
-            _, errors = proxy.communicate(timeout=5)
-            sa.set(); srv_a.close()
-            sb.set(); srv_b.close()
-            assert proxy.returncode == 0, errors
+        assert dns_query_a(dns_vip, 53, "live.test") == ip_b
+        assert dns_query_a("127.0.0.1", dns_listen, "live.test") == ip_b
+        with socks5_connect(mixed_port, "live.test", common_port) as s:
+            assert exact(s, 6) == b"PEER_B"
     print("PASS test 2: routed TUN live DNS server swap succeeded without TUN teardown")
 
 
@@ -376,17 +303,8 @@ dns {{
         echo_script = Path(__file__).with_name("e2e_harness.py")
         with process([*prefix, sys.executable, str(echo_script), "--echo"], stdin=subprocess.PIPE) as target:
             assert line(target) == b"ready\n"
-            with process(["stdbuf", "-oL", binary, "run", "--config", str(cfg)], bufsize=0) as nexus:
-                seen = set()
-                for _ in range(4):
-                    out = line(nexus).decode("utf-8", errors="replace")
-                    if "Mixed listening on 127.0.0.1:" in out:
-                        seen.add("mixed")
-                    if "TUN listening on nx-strict-mix" in out:
-                        seen.add("tun")
-                    if len(seen) == 2:
-                        break
-                assert len(seen) == 2, f"coexisting strict-route startup failed: {seen}"
+            ready = (b"Mixed listening on 127.0.0.1:", b"TUN listening on nx-strict-mix")
+            with nexus_process(binary, cfg, ready=ready):
                 idx0 = ipv4_only_index("nx-strict-mix")
                 # 1. TUN strict-route direct capture
                 with socket.create_connection(("192.0.2.2", 18080), timeout=5) as s:

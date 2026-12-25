@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from e2e_harness import dns_request, eventually, exact, free_port, ip, line, process, wire_name
+from e2e_harness import dns_request, exact, free_port, ip, line, nexus_process, process, wire_name
 
 
 def check_strict_dns(nexus_bin, root, prefix, config):
@@ -45,9 +45,7 @@ routing {{
     final "direct"
 }}
 ''')
-        with process(["stdbuf", "-oL", nexus_bin, "run", "--config", dns]) as nexus:
-            if b"TUN listening on nx-strict" not in line(nexus):
-                raise RuntimeError("strict-route DNS did not start")
+        with nexus_process(nexus_bin, dns, ready=b"TUN listening on nx-strict"):
             assert dns_request(listen, "bypass.test") == (0, "127.0.0.1")
             assert dns_request(listen, "bypass.test", socket.SOCK_STREAM, kind=28) == (0, "::1")
             for family, target, qtype, answer in (
@@ -80,8 +78,7 @@ def check_kernel_bypass(nexus_bin, root, baseline):
 }
 ''')
     config.write_text(text)
-    with process(["stdbuf", "-oL", nexus_bin, "run", "--config", config]) as nexus:
-        assert b"TUN listening on nx-strict" in line(nexus)
+    with nexus_process(nexus_bin, config, ready=b"TUN listening on nx-strict"):
         for family, switch, target, captured in (
             (socket.AF_INET, "-4", "192.0.2.2", "198.51.100.86"),
             (socket.AF_INET6, "-6", "2001:db8:1::2", "2001:db8:3::85"),
@@ -105,7 +102,7 @@ def check_crash_recovery(nexus_bin, config):
     original = rules()
     reverse_path = Path("/proc/sys/net/ipv4/conf/nxphysical/rp_filter")
     original_reverse_path = reverse_path.read_text()
-    command = ["stdbuf", "-oL", nexus_bin, "run", "--config", config]
+    command = [nexus_bin, "run", "--config", config]
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as nexus:
         try:
             assert b"TUN listening on nx-strict" in line(nexus)
@@ -113,12 +110,10 @@ def check_crash_recovery(nexus_bin, config):
         finally:
             if nexus.poll() is None:
                 nexus.kill()
-                nexus.wait(timeout=3)
-        def cleaned():
-            link = subprocess.run(["ip", "link", "show", "nx-strict"], capture_output=True, timeout=2)
-            return link.returncode != 0 and rules() == original
-
-        eventually(cleaned)
+            # The network owner inherits the pipes. EOF follows its rollback after SIGKILL.
+            nexus.communicate(timeout=8)
+        link = subprocess.run(["ip", "link", "show", "nx-strict"], capture_output=True, timeout=2)
+        assert link.returncode != 0 and rules() == original
         assert reverse_path.read_text() == original_reverse_path
     with process(command) as nexus:
         assert b"TUN listening on nx-strict" in line(nexus)

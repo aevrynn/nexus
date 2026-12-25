@@ -91,7 +91,7 @@ async def run_soak(binary: Path, duration_s: float) -> None:
     try:
         with tempfile.TemporaryDirectory(prefix="nexus-soak-") as tmpdir:
             root = Path(tmpdir)
-            front, ctrl, dns_port = listener_ports(2, dns=True)
+            front, ctrl, dns_port = listener_ports(2, tcp_udp=True)
             token = secrets.token_hex(24)
             token_file = root / "token"
             token_file.write_text(token + "\n", encoding="utf-8")

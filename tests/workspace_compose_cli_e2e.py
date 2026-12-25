@@ -5,7 +5,7 @@
 - desktop_process vs android_packages platform isolation
 - Android protect-path + detour="direct" encrypted DNS + canonical v2 TUN/mixed inbounds
 - Desktop Linux strict-route mixed suppression with warning
-- SimpleDNS FakeIP /15 -> /16 coercion, block_aaaa/block_svcb_https, ProtectDomainList, underscore strategy
+- SimpleDNS FakeIP prefix preservation and bounds, block_aaaa/block_svcb_https, ProtectDomainList, underscore strategy
 - Hy2 mport/upmbps/downmbps & WireGuard reserved (base64 & CSV) URI parsing
 """
 import json
@@ -135,16 +135,17 @@ def test_workspace_v2_compose_and_platforms(nexus: str, root: Path) -> None:
         "desktop": {"bind_interface": "eth0", "theme": "dark", "language": "en"},
     }
 
-    # 1. Node active + proxy selector + FakeIP /15->/16 coercion + desktop_process (no android_packages)
+    # 1. Active outbound + proxy selector + valid FakeIP /15 + desktop_process (no android_packages)
     rc, res, _, _ = compose(nexus, root, "desk-node", ws, host_desk, active="ob_n1", emit_kdl=True)
     assert rc == 0 and res["ok"], res
     assert res["selector_tag"] == "proxy" and res["active_tag"] == "ob_n1", res
     assert {"ob_n1", "ob_n2", "ob_n3"}.issubset(set(res["selector_members"])), res
-    assert any("/15" in w and "/16" in w for w in res["warnings"]) and any("deleted-profile" in w for w in res["warnings"]), res["warnings"]
+    assert not any("fake_ip_v4_pool" in w for w in res["warnings"]), res["warnings"]
+    assert any("deleted-profile" in w for w in res["warnings"]), res["warnings"]
     assert "r-bad-tgt" in res["quarantined_rule_ids"] and "r-proc-mixed" in res["quarantined_rule_ids"], res
     kdl = res["kdl"]
     assert all(s in kdl for s in ('display-name "HK-1"', 'display-name "JP-2"', 'display-name "US-3"', 'selected "ob_n1"')), kdl
-    assert 'ipv4-pool="198.18.0.0/16"' in kdl and 'strategy "prefer_ipv4"' in kdl, kdl
+    assert 'ipv4-pool="198.18.0.0/15"' in kdl and 'strategy "prefer_ipv4"' in kdl, kdl
     assert 'query-type="AAAA" action="reject" reject-rcode="NOERROR"' in kdl and 'query-type="SVCB" action="reject" reject-rcode="NOERROR"' in kdl, kdl
     assert 'domain="hk1.example.test" to="direct-dns-0"' in kdl, kdl
     assert 'process-name "curl"' in kdl and 'process-path "/usr/bin/git"' in kdl, kdl
@@ -154,6 +155,15 @@ def test_workspace_v2_compose_and_platforms(nexus: str, root: Path) -> None:
     assert 'detour "ob_n1"' in kdl and 'detour "ob_n2"' in kdl and 'custom.example.test' in kdl, kdl
     for sf in res["secret_files"]:
         assert stat.S_IMODE(Path(sf).stat().st_mode) == 0o600
+
+    # Workspace composition clamps out-of-range prefixes and normalizes host bits.
+    for prefix, expected in [(7, "198.0.0.0/8"), (31, "198.18.0.0/30")]:
+        dns = {"mode": "simple", "simple": dict(ws["dns"]["simple"], fake_ip_v4_pool=f"198.18.0.1/{prefix}")}
+        rc, bounded, _, _ = compose(nexus, root, f"fakeip-{prefix}", dict(ws, dns=dns), host_desk,
+                                    active="ob_n1", emit_kdl=True)
+        assert rc == 0 and bounded["ok"], bounded
+        assert f'ipv4-pool="{expected}"' in bounded["kdl"], bounded["kdl"]
+        assert any("fake_ip_v4_pool" in w and f"/{prefix}" in w for w in bounded["warnings"]), bounded["warnings"]
 
     # 2. Group (url-test with subscription filter)
     rc, res_pg, _, _ = compose(nexus, root, "desk-pg", ws, host_desk, active="grp_auto", emit_kdl=True)

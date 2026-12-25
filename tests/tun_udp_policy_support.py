@@ -2,10 +2,9 @@
 import select
 import socket
 import struct
-import subprocess
 import sys
 
-from e2e_harness import ip, line, process
+from e2e_harness import ip, line, nexus_process, process
 
 
 def check_udp_policy(nexus_bin, root, prefix, baseline):
@@ -62,8 +61,7 @@ serve(v6)
         ):
             settings = f'strict-route #true\n    udp-filtering "{mode}"\n    udp-reject "icmp"'
             config.write_text(baseline[:baseline.index("routing {")].replace("strict-route #true", settings) + routing)
-            with process(["stdbuf", "-oL", nexus_bin, "run", "--config", config]) as nexus:
-                assert b"TUN listening on nx-strict" in line(nexus)
+            with nexus_process(nexus_bin, config, ready=b"TUN listening on nx-strict"):
                 for family, address, port in (
                     (socket.AF_INET, "192.0.2.2", port4),
                     (socket.AF_INET6, "2001:db8:1::2", port6),

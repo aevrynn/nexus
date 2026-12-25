@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Batch 147 live blackbox integration tests:
+"""DNS, routing and CLI integration tests:
 1. Zero implicit DNS assertion during traffic rule matching
 2. Passive dns.reverse-mapping routing + HTTPS(65)/SVCB(64) empty NOERROR
 3. Managed remote rule-set + ETag 304 + atomic background hot-swap + offline cache
@@ -13,107 +13,14 @@ import struct
 import subprocess
 import tempfile
 import threading
-import time
 from pathlib import Path
 
-from e2e_harness import Echo, exact, nexus_process, reserve
-
-
-def socks5_connect(socks_port: int, host: str, dst_port: int) -> socket.socket:
-    s = socket.create_connection(("127.0.0.1", socks_port), timeout=5.0)
-    s.settimeout(5.0)
-    try:
-        s.sendall(b"\x05\x01\x00")
-        assert exact(s, 2) == b"\x05\x00"
-        try:
-            addr = b"\x01" + socket.inet_aton(host)
-        except OSError:
-            raw = host.encode("ascii")
-            addr = bytes([3, len(raw)]) + raw
-        s.sendall(b"\x05\x01\x00" + addr + dst_port.to_bytes(2, "big"))
-        hdr = exact(s, 4)
-        if hdr[1] != 0:
-            raise RuntimeError(f"SOCKS5 rejected: rep={hdr[1]}")
-        if hdr[3] == 1:
-            exact(s, 6)
-        elif hdr[3] == 4:
-            exact(s, 18)
-        elif hdr[3] == 3:
-            n = exact(s, 1)[0]
-            exact(s, n + 2)
-        return s
-    except Exception:
-        s.close()
-        raise
+from e2e_harness import (DnsPeer, SocksRejected, exact, free_port, http_peer, listener_ports, make_cert, nexus_process,
+                         socks5_connect, tcp_echo, wire_name)
 
 
 def build_dns_query(txid: int, domain: str, qtype: int) -> bytes:
-    labels = b"".join(bytes([len(p)]) + p.encode() for p in domain.rstrip(".").split(".")) + b"\x00"
-    return struct.pack("!HHHHHH", txid, 0x0100, 1, 0, 0, 0) + labels + struct.pack("!HH", qtype, 1)
-
-
-def parse_qname_and_qtype(pkt: bytes):
-    off = 12
-    parts = []
-    while off < len(pkt) and pkt[off] != 0:
-        ln = pkt[off]
-        parts.append(pkt[off + 1 : off + 1 + ln].decode("ascii", "replace"))
-        off += 1 + ln
-    off += 1
-    qtype, qclass = struct.unpack("!HH", pkt[off : off + 4])
-    return ".".join(parts).lower(), qtype, qclass, off + 4
-
-
-def build_dns_a_reply(query: bytes, ip_bytes: bytes, ttl: int = 60) -> bytes:
-    txid = struct.unpack("!H", query[:2])[0]
-    _, qtype, qclass, qend = parse_qname_and_qtype(query)
-    question = query[12:qend]
-    header = struct.pack("!HHHHHH", txid, 0x8180, 1, 1, 0, 0)
-    ans = b"\xc0\x0c" + struct.pack("!HHIH", qtype, qclass, ttl, len(ip_bytes)) + ip_bytes
-    return header + question + ans
-
-
-class SpyDnsServer:
-    def __init__(self, answers: dict[str, bytes]):
-        self.answers = answers
-        self.queries: list[tuple[str, int]] = []
-        self.lock = threading.Lock()
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.bind(("127.0.0.1", 0))
-        self.sock.settimeout(0.2)
-        self.port = self.sock.getsockname()[1]
-        self.stop = threading.Event()
-        self.thread = threading.Thread(target=self._run, daemon=True)
-        self.thread.start()
-
-    def _run(self):
-        while not self.stop.is_set():
-            try:
-                data, peer = self.sock.recvfrom(4096)
-            except socket.timeout:
-                continue
-            except OSError:
-                break
-            name, qtype, _, _ = parse_qname_and_qtype(data)
-            with self.lock:
-                self.queries.append((name, qtype))
-            if qtype == 1 and name in self.answers:
-                self.sock.sendto(build_dns_a_reply(data, self.answers[name]), peer)
-            else:
-                txid = struct.unpack("!H", data[:2])[0]
-                _, _, _, qend = parse_qname_and_qtype(data)
-                flags = 0x8180 if name in self.answers else 0x8183
-                soa = b"\xc0\x0c\x00\x06\x00\x01\x00\x00\x00\x3c\x00\x18\xc0\x0c\xc0\x0c" + bytes(16) + struct.pack("!I", 60)
-                self.sock.sendto(struct.pack("!HHHHHH", txid, flags, 1, 0, 1, 0) + data[12:qend] + soa, peer)
-
-    def count(self) -> int:
-        with self.lock:
-            return len(self.queries)
-
-    def close(self):
-        self.stop.set()
-        self.sock.close()
-        self.thread.join(timeout=2)
+    return struct.pack("!HHHHHH", txid, 0x0100, 1, 0, 0, 0) + wire_name(domain) + struct.pack("!HH", qtype, 1)
 
 
 def dns_udp_exchange(port: int, pkt: bytes) -> bytes:
@@ -123,21 +30,17 @@ def dns_udp_exchange(port: int, pkt: bytes) -> bytes:
         return s.recvfrom(4096)[0]
 
 
-def make_self_signed_cert(root: Path):
-    cert, key = root / "cert.pem", root / "key.pem"
-    subprocess.run([
-        "openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-        "-nodes", "-keyout", str(key), "-out", str(cert), "-subj", "/CN=localhost",
-        "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1", "-days", "1",
-    ], check=True, capture_output=True)
-    key.chmod(0o600)
-    return cert, key
+def expect_blocked(port, host, dst_port):
+    try:
+        with socks5_connect(port, host, dst_port):
+            raise AssertionError(f"{host} should have been blocked")
+    except SocksRejected:
+        pass
 
 
 def test_zero_implicit_dns_and_reverse_mapping(nexus_bin: Path, root: Path):
-    spy = SpyDnsServer({"vip.reverse.test": socket.inet_aton("127.0.0.1")})
-    socks_port = reserve()
-    dns_port = reserve()
+    spy = DnsPeer(a_names={"vip.reverse.test"})
+    socks_port, dns_port = listener_ports(1, tcp_udp=True)
     cfg_path = root / "reverse.kdl"
     cfg_path.write_text(f'''schema-version 1
 role "client"
@@ -183,64 +86,51 @@ routing {{
     final "direct"
 }}
 ''')
-    try:
-        with Echo() as echo, nexus_process(nexus_bin, cfg_path):
+    with spy:
+        with tcp_echo() as echo_port, nexus_process(nexus_bin, cfg_path):
             # 1. Zero implicit DNS: domain target traverses ip-cidr rule BEFORE explicit domain block rule.
             # Must be rejected by blocked-explicit with ZERO DNS queries sent to spy!
-            before = spy.count()
-            try:
-                s = socks5_connect(socks_port, "never-dns.test", echo.port)
-                s.close()
-                raise AssertionError("never-dns.test should have been blocked")
-            except RuntimeError:
-                pass
-            assert spy.count() == before, f"Implicit DNS query leaked during route matching: {spy.queries}"
+            before = len(spy.queries)
+            expect_blocked(socks_port, "never-dns.test", echo_port)
+            assert len(spy.queries) == before, f"Implicit DNS query leaked during route matching: {spy.queries}"
 
             # 2. HTTPS (65) and SVCB (64) return instant empty NOERROR with zero upstream DNS queries!
             for qtype in (65, 64):
                 reply = dns_udp_exchange(dns_port, build_dns_query(0x4200 + qtype, "vip.reverse.test", qtype))
                 flags, qd, an = struct.unpack("!HHH", reply[2:8])
                 assert (flags & 0x000F) == 0 and an == 0, f"expected empty NOERROR for qtype={qtype}"
-            assert spy.count() == before, f"predefined HTTPS/SVCB leaked to upstream: {spy.queries}"
+            assert len(spy.queries) == before, f"predefined HTTPS/SVCB leaked to upstream: {spy.queries}"
 
             # 3. Before DNS A query, numeric 127.0.0.1:<echo> is NOT in reverse cache -> direct succeeds!
-            s = socks5_connect(socks_port, "127.0.0.1", echo.port)
-            s.sendall(b"before-rev")
-            assert exact(s, 10) == b"before-rev"
-            s.close()
+            with socks5_connect(socks_port, "127.0.0.1", echo_port) as conn:
+                conn.sendall(b"before-rev")
+                assert exact(conn, 10) == b"before-rev"
 
             # 4. Perform real DNS A query for vip.reverse.test -> passively records 127.0.0.1 -> vip.reverse.test
             reply = dns_udp_exchange(dns_port, build_dns_query(0x4301, "vip.reverse.test", 1))
             flags, qd, an = struct.unpack("!HHH", reply[2:8])
             assert (flags & 0x000F) == 0 and an == 1
-            assert spy.count() == before + 1
+            assert len(spy.queries) == before + 1
 
             # 5. Now numeric 127.0.0.1:<echo> matches domain-source="reverse" rule-set "vip-domains" -> BLOCKED!
             # And STILL emits zero additional DNS queries!
-            try:
-                s = socks5_connect(socks_port, "127.0.0.1", echo.port)
-                s.close()
-                raise AssertionError("127.0.0.1 should be blocked via passive reverse-mapping")
-            except RuntimeError:
-                pass
-            assert spy.count() == before + 1, "reverse lookup unexpectedly emitted DNS traffic!"
-        print("147.1+147.2 Zero implicit DNS + HTTPS/SVCB predefined NOERROR + passive reverse-mapping PASSED", flush=True)
-    finally:
-        spy.close()
+            expect_blocked(socks_port, "127.0.0.1", echo_port)
+            assert len(spy.queries) == before + 1, "reverse lookup unexpectedly emitted DNS traffic!"
+        print("Zero implicit DNS + HTTPS/SVCB predefined NOERROR + passive reverse-mapping PASSED", flush=True)
 
 
 def test_remote_ruleset_etag_hotswap_and_offline_cache(nexus_bin: Path, root: Path):
-    cert, key = make_self_signed_cert(root)
-    state = {"etag": '"v1"', "body": b'schema-version 2\nkind "predicate"\ndomain "blocked-v1.test"\n', "hits": 0, "not_modified": 0}
-    state_lock = threading.Lock()
+    cert, key = make_cert(root)
+    state = {"etag": '"v1"', "body": b'schema-version 2\nkind "predicate"\ndomain "blocked-v1.test"\n', "confirmed": None}
+    changed = threading.Condition()
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
-            with state_lock:
-                state["hits"] += 1
+            with changed:
                 inm = self.headers.get("If-None-Match")
                 if inm == state["etag"]:
-                    state["not_modified"] += 1
+                    state["confirmed"] = inm
+                    changed.notify_all()
                     self.send_response(304)
                     self.send_header("ETag", state["etag"])
                     self.end_headers()
@@ -256,22 +146,22 @@ def test_remote_ruleset_etag_hotswap_and_offline_cache(nexus_bin: Path, root: Pa
         def log_message(self, *args):
             pass
 
-    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(certfile=str(cert), keyfile=str(key))
-    httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
-    http_port = httpd.server_address[1]
-    t = threading.Thread(target=httpd.serve_forever, daemon=True)
-    t.start()
-
-    spy = SpyDnsServer({"localhost": socket.inet_aton("127.0.0.1"),
-                        "blocked-v1.test": socket.inet_aton("127.0.0.1"),
-                        "blocked-v2.test": socket.inet_aton("127.0.0.1")})
+    spy = DnsPeer(a_names={"localhost", "blocked-v1.test", "blocked-v2.test"})
     cache_dir = root / "cache"
     cache_dir.mkdir(mode=0o700)
-    socks_port = reserve()
+    socks_port = free_port()
     cfg_path = root / "remote.kdl"
-    cfg_path.write_text(f'''schema-version 1
+    with spy, tcp_echo() as echo_port:
+        def check_rules(blocked, allowed, payload):
+            expect_blocked(socks_port, blocked, echo_port)
+            with socks5_connect(socks_port, allowed, echo_port) as conn:
+                conn.sendall(payload)
+                assert exact(conn, len(payload)) == payload
+
+        with http_peer(Handler, ctx) as http_port:
+            cfg_path.write_text(f'''schema-version 1
 role "client"
 log {{
     level "debug"
@@ -315,69 +205,20 @@ routing {{
     final "direct"
 }}
 ''')
-    try:
-        with Echo() as echo:
             with nexus_process(nexus_bin, cfg_path):
-                # v1 active: blocked-v1.test blocked, blocked-v2.test allowed
-                try:
-                    socks5_connect(socks_port, "blocked-v1.test", echo.port).close()
-                    raise AssertionError("blocked-v1.test must be blocked initially")
-                except RuntimeError:
-                    pass
-                s = socks5_connect(socks_port, "blocked-v2.test", echo.port)
-                s.sendall(b"ok-v1")
-                assert exact(s, 5) == b"ok-v1"
-                s.close()
-
-                # Wait for at least one ETag 304 poll
-                deadline = time.monotonic() + 5.0
-                while time.monotonic() < deadline:
-                    with state_lock:
-                        if state["not_modified"] >= 1:
-                            break
-                    time.sleep(0.1)
-                with state_lock:
-                    assert state["not_modified"] >= 1, f"Expected ETag 304 poll, state={state}"
+                check_rules("blocked-v1.test", "blocked-v2.test", b"ok-v1")
+                # A conditional request for the new ETag follows the successful refresh.
+                with changed:
+                    assert changed.wait_for(lambda: state["confirmed"] == '"v1"', 5), state
                     state["etag"] = '"v2"'
                     state["body"] = b'schema-version 2\nkind "predicate"\ndomain "blocked-v2.test"\n'
+                    assert changed.wait_for(lambda: state["confirmed"] == '"v2"', 6), state
+                check_rules("blocked-v2.test", "blocked-v1.test", b"ok-v2")
 
-                # Wait for background hot-swap to activate v2
-                swapped = False
-                deadline = time.monotonic() + 6.0
-                while time.monotonic() < deadline:
-                    try:
-                        socks5_connect(socks_port, "blocked-v2.test", echo.port).close()
-                    except RuntimeError:
-                        swapped = True
-                        break
-                    time.sleep(0.15)
-                assert swapped, "Remote rule-set background atomic hot-swap to v2 did not activate!"
-                s = socks5_connect(socks_port, "blocked-v1.test", echo.port)
-                s.sendall(b"ok-v2")
-                assert exact(s, 5) == b"ok-v2"
-                s.close()
-
-            # Shut down HTTPS server completely -> restart nexus -> MUST boot from persisted offline cache!
-            httpd.shutdown()
-            httpd.server_close()
-            with nexus_process(nexus_bin, cfg_path):
-                try:
-                    socks5_connect(socks_port, "blocked-v2.test", echo.port).close()
-                    raise AssertionError("blocked-v2.test must stay blocked from offline persisted cache!")
-                except RuntimeError:
-                    pass
-                s = socks5_connect(socks_port, "blocked-v1.test", echo.port)
-                s.sendall(b"offline")
-                assert exact(s, 7) == b"offline"
-                s.close()
-        print("147.3 Remote rule-set + ETag 304 + atomic hot-swap + offline cache fallback PASSED", flush=True)
-    finally:
-        try:
-            httpd.shutdown()
-            httpd.server_close()
-        except Exception:
-            pass
-        spy.close()
+        # The server is now closed. Only the persisted v2 cache is available.
+        with nexus_process(nexus_bin, cfg_path):
+            check_rules("blocked-v2.test", "blocked-v1.test", b"offline")
+    print("Remote rule-set + ETag 304 + atomic hot-swap + offline cache fallback PASSED", flush=True)
 
 
 def test_working_dir_and_config_dir_cli(nexus_bin: Path, root: Path):
@@ -411,7 +252,7 @@ routing {
     dup = subprocess.run([str(nexus_bin), "-D", str(wd), "check", "-C", str(cfgd)],
                          capture_output=True, text=True)
     assert dup.returncode != 0 and "20-dup.kdl" in dup.stderr and "10-main.kdl" in dup.stderr, dup.stderr
-    print("147.4 -D working root + -C config dir (.bak ignored & duplicate diagnostics) PASSED", flush=True)
+    print("-D working root + -C config dir (.bak ignored & duplicate diagnostics) PASSED", flush=True)
 
 
 def main():
@@ -424,7 +265,7 @@ def main():
         test_zero_implicit_dns_and_reverse_mapping(binary, root)
         test_remote_ruleset_etag_hotswap_and_offline_cache(binary, root)
         test_working_dir_and_config_dir_cli(binary, root)
-    print(f"ALL BATCH 147 LIVE INTEGRATION TESTS PASSED [{binary.name}]", flush=True)
+    print(f"DNS AND RULE-SET INTEGRATION TESTS PASSED [{binary.name}]", flush=True)
 
 
 if __name__ == "__main__":

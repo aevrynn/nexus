@@ -9,91 +9,11 @@ import socket
 import subprocess
 import sys
 import tempfile
-import threading
-import time
 from pathlib import Path
-from e2e_harness import check_group_probe, enter_test_network, eventually, ip, isolated_network, line, peer_network, process
+from e2e_harness import (echo_pair, enter_test_network, free_port, ip, isolated_network,
+                         line, nexus_process, peer_network, process)
 from tun_dns_support import check_crash_recovery, check_kernel_bypass, check_strict_dns
 from tun_udp_policy_support import check_udp_policy
-
-
-def free_port(kind=socket.SOCK_STREAM):
-    with socket.socket(socket.AF_INET, kind) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-def start_tcp_echo(host, family=socket.AF_INET):
-    srv = socket.socket(family, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind((host, 0))
-    srv.listen(16)
-    stop = threading.Event()
-
-    def handle(c):
-        with c:
-            while not stop.is_set():
-                try:
-                    d = c.recv(65535)
-                except OSError:
-                    break
-                if not d:
-                    break
-                c.sendall(d)
-
-    def serve():
-        srv.settimeout(0.1)
-        while not stop.is_set():
-            try:
-                c, _ = srv.accept()
-                threading.Thread(target=handle, args=(c,), daemon=True).start()
-            except TimeoutError:
-                pass
-            except OSError:
-                break
-
-    threading.Thread(target=serve, daemon=True).start()
-    return srv, srv.getsockname()[1], stop
-
-
-def start_udp_echo(host, family=socket.AF_INET):
-    srv = socket.socket(family, socket.SOCK_DGRAM)
-    srv.bind((host, 0))
-    srv.settimeout(0.1)
-    stop = threading.Event()
-
-    def serve():
-        while not stop.is_set():
-            try:
-                d, p = srv.recvfrom(65535)
-                srv.sendto(d, p)
-            except TimeoutError:
-                pass
-            except OSError:
-                break
-
-    threading.Thread(target=serve, daemon=True).start()
-    return srv, srv.getsockname()[1], stop
-
-
-def launch_nexus(nexus_bin, cfg_path, expected_line):
-    proc = subprocess.Popen(
-        ["stdbuf", "-oL", nexus_bin, "run", "--config", str(cfg_path)],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
-    )
-    deadline = time.monotonic() + 8
-    lines = []
-    while time.monotonic() < deadline:
-        line = proc.stdout.readline()
-        if not line:
-            if proc.poll() is not None:
-                break
-            continue
-        lines.append(line.rstrip())
-        if expected_line in line:
-            return proc, line.strip()
-    proc.kill()
-    raise RuntimeError(f"nexus failed to start ({expected_line}):\n" + "\n".join(lines) + proc.stdout.read())
 
 
 def tcp_echo_check(family, host, port, payload):
@@ -118,6 +38,68 @@ def udp_echo_check(family, host, port, payload):
         rx, _ = s.recvfrom(65535)
         if rx != payload:
             raise RuntimeError(f"TUN UDP echo mismatch: {rx!r}")
+
+def check_group_probe(binary, root, prefix):
+    address = "192.0.2.2"
+    command = [*prefix, "ip", "addr", "show", "dev", "nxpeer"]
+    assert address in subprocess.check_output(command, text=True)
+    relay = f"""import http.server
+
+class Probe(http.server.BaseHTTPRequestHandler):
+    def do_HEAD(self):
+        assert self.path == "/health"
+        self.send_response(204)
+        self.end_headers()
+        print("probe", flush=True)
+
+    def log_message(self, *_):
+        pass
+
+with http.server.ThreadingHTTPServer(({address!r}, 0), Probe) as server:
+    print(server.server_port, flush=True)
+    server.serve_forever()
+"""
+    config, control = root / "tun-group.kdl", root / "tun-group.sock"
+    with process([*prefix, sys.executable, "-c", relay], bufsize=0) as sample:
+        port = int(line(sample))
+        config.write_text(f'''schema-version 1
+role "client"
+control socket="{control}"
+inbounds {{
+  inbound "input" type="tun" {{
+    interface-name "nx-strict"
+    inet4-address "198.51.100.1/32"
+    inet6-address "2001:db8:2::1/128"
+    auto-route #true
+    strict-route #true
+  }}
+}}
+outbounds {{
+  outbound "direct" type="direct"
+  outbound "blocked" type="block"
+  outbound "backup" type="fallback" {{
+      member "direct"
+      member "blocked"
+      probe-url "http://{address}:{port}/health"
+      probe-interval-ms 500
+      probe-timeout-ms 1700
+  }}
+  outbound "manual" type="selector" {{ member "backup"; }}
+}}
+routing {{ final "manual"; }}
+''')
+        with nexus_process(binary, config, ready=b"TUN listening on nx-strict"):
+            # Wait for the real health probe. Group state can lag the first HTTP response.
+            for _ in range(3):
+                assert line(sample) == b"probe\n"
+                result = subprocess.run([binary, "control", control, "group-health", "backup"],
+                                        capture_output=True, text=True, timeout=4)
+                if result.returncode == 0 and "member=direct state=up" in result.stdout:
+                    break
+            else:
+                raise AssertionError(result)
+    print("Outbound group probe uses routed TUN's marked socket and executor")
+
 
 def run_strict_route(nexus_bin):
     with tempfile.TemporaryDirectory(prefix="nexus-tun-strict-") as tmp, peer_network() as (peer_pid, prefix):
@@ -156,9 +138,7 @@ routing { final "direct"; }
             if line(target) != b"ready\n":
                 raise RuntimeError("strict-route echo peer did not start")
             cli = [nexus_bin, "run", "--config", config]
-            with process(["stdbuf", "-oL", *cli]) as nexus:
-                if b"TUN listening on nx-strict" not in line(nexus):
-                    raise RuntimeError("TUN strict-route did not start")
+            with nexus_process(nexus_bin, config, ready=b"TUN listening on nx-strict"):
                 for af, family, address, unreachable in (
                     (socket.AF_INET, "-4", "192.0.2.2", "198.51.100.85"),
                     (socket.AF_INET6, "-6", "2001:db8:1::2", "2001:db8:3::85"),
@@ -191,7 +171,7 @@ routing { final "direct"; }
             key.chmod(0o600)
             server = root / "ss.json"
             server.write_text(json.dumps({
-                "log": {"level": "error"},
+                "log": {"level": "info"},
                 "inbounds": [{"type": "shadowsocks", "listen": "192.0.2.2", "listen_port": 18082,
                               "method": "2022-blake3-aes-128-gcm", "password": key.read_text().strip()}],
                 "outbounds": [{"type": "direct", "tag": "direct"}],
@@ -216,11 +196,18 @@ routing {{ final "ss"; }}'''))
             sing_box = shutil.which("sing-box")
             if not sing_box:
                 raise RuntimeError("sing-box binary not found in PATH")
-            with process([*prefix, sing_box, "run", "-c", server]):
-                eventually(lambda: "192.0.2.2:18082" in subprocess.check_output([*prefix, "ss", "-nlt"], text=True))
-                with process(["stdbuf", "-oL", nexus_bin, "run", "--config", proxy]) as nexus:
-                    if b"TUN listening on nx-strict" not in line(nexus):
-                        raise RuntimeError("TUN strict-route proxy did not start")
+            with process([*prefix, sing_box, "run", "-c", server], stderr=subprocess.STDOUT, bufsize=0) as peer:
+                startup = []
+                for _ in range(16):
+                    entry = line(peer)
+                    startup.append(entry)
+                    if b"sing-box started" in entry:
+                        break
+                    if b"FATAL" in entry:
+                        raise RuntimeError(entry)
+                else:
+                    raise RuntimeError(f"sing-box did not announce startup: {startup!r}")
+                with nexus_process(nexus_bin, proxy, ready=b"TUN listening on nx-strict"):
                     tcp_echo_check(socket.AF_INET, "192.0.2.2", 18080, b"strict-proxy-tcp")
                     udp_echo_check(socket.AF_INET6, "2001:db8:1::2", 18080, b"strict-proxy-udp")
 
@@ -233,11 +220,12 @@ routing {{ final "ss"; }}'''))
                                                             capture_output=True).returncode == 0:
                 raise RuntimeError("strict-route conflict changed existing policy or left the TUN device")
             ip("-4", "rule", "del", "priority", "10000", "lookup", "main")
-            changed, _ = launch_nexus(nexus_bin, config, "TUN listening on nx-strict")
+            changed = subprocess.Popen(cli, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             try:
+                assert b"TUN listening on nx-strict" in line(changed)
                 ip("-4", "route", "add", "203.0.113.0/24", "dev", "nxphysical")
-                output, _ = changed.communicate(timeout=5)
-                if not changed.returncode or "TUN strict-route policy changed" not in output:
+                _, output = changed.communicate(timeout=5)
+                if not changed.returncode or b"TUN strict-route policy changed" not in output:
                     raise RuntimeError(f"strict-route drift did not stop the host: {output}")
             finally:
                 if changed.poll() is None:
@@ -267,12 +255,9 @@ def run_netns_inner(nexus_bin, ordered=False, native_ss=False):
     ):
         subprocess.run(cmd, check=True)
 
-    tcp4, tcp4_port, tcp4_stop = start_tcp_echo("10.88.0.2", socket.AF_INET)
-    udp4, udp4_port, udp4_stop = start_udp_echo("10.88.0.2", socket.AF_INET)
-    tcp6, tcp6_port, tcp6_stop = start_tcp_echo("fd88::2", socket.AF_INET6)
-    udp6, udp6_port, udp6_stop = start_udp_echo("fd88::2", socket.AF_INET6)
-
-    with tempfile.TemporaryDirectory(prefix="nexus-tun-e2e-") as tmp:
+    with (tempfile.TemporaryDirectory(prefix="nexus-tun-e2e-") as tmp,
+          echo_pair("10.88.0.2") as (tcp4_port, udp4_port),
+          echo_pair("fd88::2", socket.AF_INET6) as (tcp6_port, udp6_port)):
         root = Path(tmp)
         key_f = root / "ss.key"
         key_f.write_text(base64.b64encode(os.urandom(16)).decode() + "\n")
@@ -331,8 +316,7 @@ routing {{
     final "direct"
 }}
 ''')
-        p_direct, _ = launch_nexus(nexus_bin, cfg_direct, "TUN listening on nx-e2e0")
-        try:
+        with nexus_process(nexus_bin, cfg_direct, ready=b"TUN listening on nx-e2e0"):
             for family, target in (("-4", "10.88.0.2"), ("-6", "fd88::2")):
                 unmarked = subprocess.check_output(["ip", family, "route", "get", target], text=True)
                 marked = subprocess.check_output(["ip", family, "route", "get", target, "mark", "42"], text=True)
@@ -384,9 +368,6 @@ routing {{
                         raise RuntimeError(f"blocked target unexpectedly replied: {rx!r}")
             except OSError:
                 pass
-        finally:
-            p_direct.terminate()
-            p_direct.wait(timeout=5)
         if subprocess.run(["ip", "link", "show", "nx-e2e0"], capture_output=True).returncode == 0:
             raise RuntimeError("nx-e2e0 remained after nexus exit")
         for family in ("-4", "-6"):
@@ -414,9 +395,6 @@ outbounds {{
 }}
 routing {{ final "direct"; }}
 ''')
-        p_srv, srv_line = launch_nexus(nexus_bin, cfg_srv, "SS-2022 listening on ")
-        actual_ss = int(srv_line.rsplit(":", 1)[1])
-
         cfg_tun_ss = root / "tun_ss.kdl"
         udp_mode = 'udp-mode "native"' if native_ss else 'udp-over-tcp "v2"'
         cfg_tun_ss.write_text(f'''schema-version 1
@@ -433,7 +411,7 @@ inbounds {{
 outbounds {{
   outbound "direct" type="direct"
   outbound "ss" type="shadowsocks" {{
-      server host="127.0.0.1" port={actual_ss}
+      server host="127.0.0.1" port={ss_port}
       method "2022-blake3-aes-128-gcm"
       key-file "{key_f}"
       {udp_mode}
@@ -450,23 +428,13 @@ routing {{ final "ss"; }}
     }
     final "ss"
 }'''))
-        p_tun_ss, _ = launch_nexus(nexus_bin, cfg_tun_ss, "TUN listening on nx-e2e1")
-        try:
+        with (nexus_process(nexus_bin, cfg_srv, ready=b"SS-2022 listening on "),
+              nexus_process(nexus_bin, cfg_tun_ss, ready=b"TUN listening on nx-e2e1")):
             tcp_echo_check(socket.AF_INET, "10.88.0.2", tcp4_port, b"tun-ss-v4-tcp-" * 32)
             udp_echo_check(socket.AF_INET, "10.88.0.2", udp4_port, b"tun-ss-v4-udp")
             tcp_echo_check(socket.AF_INET6, "fd88::2", tcp6_port, b"tun-ss-v6-tcp-" * 32)
             udp_echo_check(socket.AF_INET6, "fd88::2", udp6_port, b"tun-ss-v6-udp")
-        finally:
-            p_tun_ss.terminate()
-            p_tun_ss.wait(timeout=5)
-            p_srv.terminate()
-            p_srv.wait(timeout=5)
         print(f"E2E TUN -> SS-2022 {'native UDP' if native_ss else 'UoT'} outbound IPv4/IPv6 TCP+UDP passed")
-
-    for s in (tcp4_stop, udp4_stop, tcp6_stop, udp6_stop):
-        s.set()
-    for s in (tcp4, udp4, tcp6, udp6):
-        s.close()
 
 
 if __name__ == "__main__":

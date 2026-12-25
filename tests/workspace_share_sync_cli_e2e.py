@@ -22,9 +22,9 @@ import struct
 import subprocess
 import sys
 import tempfile
-import threading
-import time
 from pathlib import Path
+
+from e2e_harness import free_port, nexus_process, ntp_reply, udp_responders
 
 
 def make_ob(oid: str, name: str, server: str = "198.51.100.1", sub: str = "", detour: str = "") -> dict:
@@ -223,9 +223,14 @@ def test_e2ee_sync(nexus: str, root: Path) -> None:
     os.chmod(ca_file, 0o600)
     ws_sec = {
         "schema_version": 2, "revision": 43, "updated_at_ms": 1730000002222,
-        "raw_configs": [{
-            "id": "raw_sec", "name": "SecRaw",
-            "kdl": f'outbounds {{ outbound "direct" type="direct" }}\nhttp-clients {{ http-client "c" outbound="direct" ca-file "{ca_file}" }}\nrouting {{ final "direct"; }}\n',
+        "outbounds": [{
+            "id": "ob_ca", "tag": "ob_ca", "name": "Custom CA", "kind": "custom_kdl",
+            "custom_kdl": (
+                'outbound "{{tag}}" type="http-connect" {\n'
+                '  server host="proxy.example.test" port=443\n'
+                f'  tls {{ server-name "proxy.example.test"; ca-file "{ca_file}"; }}\n'
+                '}\n'
+            ),
         }],
     }
     ws_sec_p = root / "sync-ws-sec.json"
@@ -241,94 +246,40 @@ def test_e2ee_sync(nexus: str, root: Path) -> None:
                           "--passphrase-file", str(pass_p), "--secrets-dir", str(dst_sec),
                           "--out-workspace", str(out_sec_ws), "--json-result"],
                          capture_output=True, text=True, timeout=20)
-    assert pso.returncode == 0 and json.loads(pso.stdout)["ok"], pso.stdout
-    restored_ws_txt = out_sec_ws.read_text(encoding="utf-8")
-    assert str(dst_sec) in restored_ws_txt and str(src_sec) not in restored_ws_txt, restored_ws_txt
-    restored_ca = dst_sec / ca_file.name
-    assert restored_ca.is_file() and "SYNC_SECRET_CA" in restored_ca.read_text(encoding="utf-8")
+    opened = json.loads(pso.stdout)
+    assert pso.returncode == 0 and opened["ok"], pso.stdout
+    restored, = opened["restored_secret_files"]
+    restored_ca = Path(restored)
+    assert restored_ca.parent == dst_sec and restored_ca.suffix == ".pem", restored_ca
+    restored_kdl = json.loads(out_sec_ws.read_text(encoding="utf-8"))["outbounds"][0]["custom_kdl"]
+    assert str(restored_ca) in restored_kdl and str(src_sec) not in restored_kdl, restored_kdl
+    assert restored_ca.read_bytes() == ca_file.read_bytes()
     assert stat.S_IMODE(restored_ca.stat().st_mode) == 0o600
 
 
-class MockUdpServers:
-    def __init__(self) -> None:
-        self.stop_evt = threading.Event()
-        self.socks: list[socket.socket] = []
-        self.threads: list[threading.Thread] = []
-        self.ports: dict[str, int] = {}
-
-    def start(self) -> None:
-        for kind, handler in [("ntp", self._ntp), ("dns", self._dns), ("stun", self._stun)]:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.bind(("127.0.0.1", 0))
-            s.settimeout(0.1)
-            self.ports[kind] = s.getsockname()[1]
-            self.socks.append(s)
-            t = threading.Thread(target=self._loop, args=(s, handler), daemon=True)
-            t.start()
-            self.threads.append(t)
-
-    def _loop(self, sock: socket.socket, handler) -> None:
-        while not self.stop_evt.is_set():
-            try:
-                data, addr = sock.recvfrom(2048)
-            except socket.timeout:
-                continue
-            except OSError:
-                break
-            rep = handler(data, addr)
-            if rep:
-                sock.sendto(rep, addr)
-
-    @staticmethod
-    def _ntp(data: bytes, _addr) -> bytes | None:
-        if len(data) < 48 or (data[0] & 7) != 3:
-            return None
-        rep = bytearray(48)
-        rep[0] = 0x24  # LI=0, VN=4, Mode=4
-        rep[1] = 2     # stratum 2
-        rep[24:32] = data[40:48]
-        rep[40:48] = b"\xe5\x00\x00\x01\x00\x00\x00\x01"
-        return bytes(rep)
-
-    @staticmethod
-    def _dns(data: bytes, _addr) -> bytes | None:
-        if len(data) < 12:
-            return None
-        txid = data[0:2]
-        # Minimal valid A response: QR=1, RD=1, RA=1, RCODE=0, QD=1, AN=1
-        hdr = txid + b"\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00"
-        q = data[12:]
-        ans = b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04\x5d\xb8\xd8\x22"
-        return hdr + q + ans
-
-    @staticmethod
-    def _stun(data: bytes, addr) -> bytes | None:
-        if len(data) < 20 or data[0:2] != b"\x00\x01" or data[4:8] != b"\x21\x12\xa4\x42":
-            return None
-        ip_b = socket.inet_aton(addr[0])
-        xport = addr[1] ^ 0x2112
-        xip = bytes(a ^ b for a, b in zip(ip_b, b"\x21\x12\xa4\x42"))
-        attr = struct.pack("!HHBBH", 0x0020, 8, 0, 1, xport) + xip
-        return struct.pack("!HHI", 0x0101, len(attr), 0x2112a442) + data[8:20] + attr
-
-    def close(self) -> None:
-        self.stop_evt.set()
-        for s in self.socks:
-            s.close()
-        for t in self.threads:
-            t.join(timeout=1.0)
+def _dns(data: bytes, _addr) -> bytes | None:
+    if len(data) < 12:
+        return None
+    txid = data[0:2]
+    # Minimal valid A response: QR=1, RD=1, RA=1, RCODE=0, QD=1, AN=1
+    hdr = txid + b"\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00"
+    q = data[12:]
+    ans = b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04\x5d\xb8\xd8\x22"
+    return hdr + q + ans
 
 
-def pick_free_tcp_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+def _stun(data: bytes, addr) -> bytes | None:
+    if len(data) < 20 or data[0:2] != b"\x00\x01" or data[4:8] != b"\x21\x12\xa4\x42":
+        return None
+    ip_b = socket.inet_aton(addr[0])
+    xport = addr[1] ^ 0x2112
+    xip = bytes(a ^ b for a, b in zip(ip_b, b"\x21\x12\xa4\x42"))
+    attr = struct.pack("!HHBBH", 0x0020, 8, 0, 1, xport) + xip
+    return struct.pack("!HHI", 0x0101, len(attr), 0x2112a442) + data[8:20] + attr
 
 
 def test_udp_probe_direct_and_socks5(nexus: str, root: Path) -> None:
-    mocks = MockUdpServers()
-    mocks.start()
-    socks_port = pick_free_tcp_port()
+    socks_port = free_port()
     cfg = root / "socks5-udp.kdl"
     cfg.write_text(
         'schema-version 1\nrole "client"\n'
@@ -341,22 +292,9 @@ def test_udp_probe_direct_and_socks5(nexus: str, root: Path) -> None:
         'routing { final "direct"; }\n',
         encoding="utf-8",
     )
-    proc = subprocess.Popen([nexus, "run", "--config", str(cfg)],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-    try:
-        # Wait for SOCKS5 listener ready
-        ready = False
-        for _ in range(50):
-            try:
-                with socket.create_connection(("127.0.0.1", socks_port), timeout=0.1):
-                    ready = True
-                    break
-            except OSError:
-                time.sleep(0.05)
-        assert ready, "nexus SOCKS5 listener failed to start"
-
+    with udp_responders(ntp=ntp_reply, dns=_dns, stun=_stun) as ports, nexus_process(nexus, cfg):
         for kind, expected_detail in [("ntp", "stratum=2"), ("dns", "answers=1"), ("stun", "mapped=127.0.0.1:")]:
-            target = f"127.0.0.1:{mocks.ports[kind]}"
+            target = f"127.0.0.1:{ports[kind]}"
             # Direct UDP
             pd = subprocess.run([nexus, "tools", "udp-probe", "--kind", kind, "--target", target,
                                  "--timeout-ms", "1500", "--attempts", "2", "--json"],
@@ -388,13 +326,6 @@ def test_udp_probe_direct_and_socks5(nexus: str, root: Path) -> None:
         assert p_bad_utf8.returncode == 1
         j_bad = json.loads(p_bad_utf8.stdout.decode("utf-8"))
         assert not j_bad["ok"] and "\ufffd" in j_bad["kind"], j_bad
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-        mocks.close()
 
 
 def main() -> int:

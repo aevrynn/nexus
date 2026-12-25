@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Wave 25 Track A: Native TCP TLS 1.3 ECH (RFC 9849 + RFC 9460 HTTPS/SVCB) E2E test."""
+"""Native TCP TLS 1.3 ECH (RFC 9849 + RFC 9460 HTTPS/SVCB) E2E test."""
 import argparse
 import contextlib
-import os
 import select
 import socket
 import struct
 import subprocess
 import sys
 import tempfile
-import threading
-import time
 from pathlib import Path
+
+from e2e_harness import (SocksRejected, core_binary, exact, free_port, line, nexus_process, process,
+                         question, socks5_connect, udp_responders)
 
 INNER_SNI = "inner.ech.test"
 PUBLIC_SNI = "public.ech.test"
@@ -137,13 +137,14 @@ func serveCmd(args []string) {
 	mode := fs.String("mode", "trojan", ""); certP := fs.String("cert", "", ""); keyP := fs.String("key", "", "")
 	echCfgP := fs.String("ech-cfg", "", ""); echKeyP := fs.String("ech-key", "", "")
 	secret := fs.String("secret", "", ""); inner := fs.String("inner-sni", "inner.ech.test", ""); hrr := fs.Bool("hrr", false, "")
+	retry := fs.Bool("retry", false, "")
 	_ = fs.Parse(args)
 	cert, err := tls.LoadX509KeyPair(*certP, *keyP); must(err)
 	echCfg, err := os.ReadFile(*echCfgP); must(err)
 	echKey, err := os.ReadFile(*echKeyP); must(err)
 	tlsCfg := &tls.Config{
 		MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert},
-		EncryptedClientHelloKeys: []tls.EncryptedClientHelloKey{{Config: echCfg, PrivateKey: echKey, SendAsRetry: true}},
+		EncryptedClientHelloKeys: []tls.EncryptedClientHelloKey{{Config: echCfg, PrivateKey: echKey, SendAsRetry: *retry}},
 	}
 	if *mode == "http-connect" { tlsCfg.NextProtos = []string{"http/1.1"} }
 	if *hrr { tlsCfg.CurvePreferences = []tls.CurveID{tls.CurveP256} }
@@ -163,44 +164,6 @@ func main() {
 '''
 
 
-def find_default_binary() -> Path:
-    if env_bin := os.environ.get("NEXUS_BIN"):
-        return Path(env_bin).resolve(strict=True)
-    root = Path(__file__).resolve().parent.parent
-    cands = sorted((root / "target").glob("**/bin/nexus"), key=lambda p: p.stat().st_mtime, reverse=True)
-    if not cands:
-        raise FileNotFoundError("nexus binary not found under target/; pass binary path explicitly")
-    return cands[0]
-
-
-def free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-def recv_exact(sock: socket.socket, n: int) -> bytes:
-    buf = bytearray()
-    while len(buf) < n:
-        chunk = sock.recv(n - len(buf))
-        if not chunk:
-            raise EOFError(f"expected {n} bytes, got {len(buf)}")
-        buf.extend(chunk)
-    return bytes(buf)
-
-
-def parse_dns_question(packet: bytes) -> tuple[str, int, int]:
-    pos, labels = 12, []
-    while pos < len(packet):
-        n = packet[pos]
-        pos += 1
-        if n == 0:
-            break
-        labels.append(packet[pos:pos + n].decode("ascii").lower())
-        pos += n
-    return ".".join(labels), struct.unpack("!H", packet[pos:pos + 2])[0], pos + 4
-
-
 def encode_svcb_rdata(config_list: bytes, alpns: list[str] | None, no_default_alpn: bool) -> bytes:
     out = bytearray(b"\x00\x01\x00")
     if alpns is not None:
@@ -212,92 +175,40 @@ def encode_svcb_rdata(config_list: bytes, alpns: list[str] | None, no_default_al
     return bytes(out)
 
 
-class EchDnsServer:
-    def __init__(self, match_name: str, qtype: int, rdata: bytes | None):
-        self.match_name, self.qtype, self.rdata = match_name.lower(), qtype, rdata
-        self.seen: list[tuple[str, int]] = []
-        self._stop = threading.Event()
-        self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self._sock.bind(("127.0.0.1", 0))
-        self._sock.settimeout(0.1)
-        self.port = self._sock.getsockname()[1]
-        self._thread = threading.Thread(target=self._loop, daemon=True)
+@contextlib.contextmanager
+def ech_dns_server(match_name: str, rdata: bytes | None):
+    seen = []
 
-    def __enter__(self):
-        self._thread.start()
-        return self
+    def answer(data, _addr):
+        qname, qtype, qend = question(data)
+        seen.append((qname, qtype))
+        ans = b""
+        if rdata is not None and qname == match_name.lower() and qtype == 65:
+            ans = b"\xc0\x0c" + struct.pack("!HHIH", qtype, 1, 30, len(rdata)) + rdata
+        hdr = data[:2] + struct.pack("!HHHHH", 0x8180, 1, int(bool(ans)), 0, 0)
+        return hdr + data[12:qend] + ans
 
-    def __exit__(self, *_):
-        self._stop.set()
-        self._thread.join(timeout=2.0)
-        self._sock.close()
-
-    def _loop(self):
-        while not self._stop.is_set():
-            try:
-                data, addr = self._sock.recvfrom(4096)
-            except (TimeoutError, OSError):
-                continue
-            qname, qtype, qend = parse_dns_question(data)
-            self.seen.append((qname, qtype))
-            ans = b""
-            if self.rdata is not None and qname == self.match_name and qtype == self.qtype:
-                ans = b"\xc0\x0c" + struct.pack("!HHIH", qtype, 1, 30, len(self.rdata)) + self.rdata
-            hdr = data[:2] + struct.pack("!HHHHH", 0x8180, 1, 1 if ans else 0, 0, 0)
-            self._sock.sendto(hdr + data[12:qend] + ans, addr)
+    with udp_responders(dns=answer) as ports:
+        yield ports["dns"], seen
 
 
 @contextlib.contextmanager
-def run_peer(peer_bin: Path, root: Path, mode: str, secret: str, hrr: bool = False):
+def run_peer(peer_bin: Path, root: Path, mode: str, secret: str, *, hrr: bool = False, retry: bool = False):
     cmd = [
         str(peer_bin), "serve", "--mode", mode,
         "--cert", str(root / "cert.pem"), "--key", str(root / "key.pem"),
         "--ech-cfg", str(root / "ech_cfg.bin"), "--ech-key", str(root / "ech_key.bin"),
         "--secret", secret, "--inner-sni", INNER_SNI,
-    ] + (["--hrr"] if hrr else [])
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    try:
-        if not select.select([proc.stdout], [], [], 5.0)[0]:
-            raise RuntimeError(f"Go ECH peer ({mode}) failed to start: {proc.stderr.read()}")
-        line = proc.stdout.readline().strip()
-        if not line.startswith("READY "):
-            raise RuntimeError(f"Unexpected Go ECH peer output: {line!r}")
-        yield int(line.split()[1])
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=3.0)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=3.0)
-
-
-@contextlib.contextmanager
-def run_nexus(binary: Path, cfg_path: Path, listen_port: int):
-    proc = subprocess.Popen(
-        [str(binary), "run", "--config", str(cfg_path)],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-    )
-    try:
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            if proc.poll() is not None:
-                raise RuntimeError(f"nexus exited early ({proc.returncode}): {proc.stderr.read()}")
-            try:
-                with socket.create_connection(("127.0.0.1", listen_port), timeout=0.2):
-                    break
-            except OSError:
-                time.sleep(0.05)
-        else:
-            raise RuntimeError(f"nexus failed to listen on {listen_port}: {proc.stderr.read()}")
-        yield proc
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=4.0)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=3.0)
+    ]
+    if hrr:
+        cmd.append("--hrr")
+    if retry:
+        cmd.append("--retry")
+    with process(cmd, text=True) as proc:
+        ready = line(proc).strip()
+        if not ready.startswith("READY "):
+            raise RuntimeError(f"Unexpected Go ECH peer output: {ready!r}")
+        yield int(ready.split()[1])
 
 
 def write_config(root: Path, mode: str, upstream_port: int, tls_extra: str, dns_port: int | None = None) -> tuple[Path, int]:
@@ -330,28 +241,17 @@ routing {{ final "edge"; }}
 
 
 def socks5_roundtrip(front: int, payload: bytes) -> bytes:
-    with socket.create_connection(("127.0.0.1", front), timeout=5.0) as s:
-        s.settimeout(5.0)
-        s.sendall(b"\x05\x01\x00")
-        if recv_exact(s, 2) != b"\x05\x00":
-            raise RuntimeError("SOCKS5 greeting rejected")
-        s.sendall(b"\x05\x01\x00\x01\x7f\x00\x00\x01\x00\x50")
-        reply = recv_exact(s, 10)
-        if reply[1] != 0:
-            raise RuntimeError(f"SOCKS5 CONNECT failed with code {reply[1]}")
-        s.sendall(payload)
-        return recv_exact(s, len(payload))
+    with socks5_connect(front, "127.0.0.1", 80) as conn:
+        conn.sendall(payload)
+        return exact(conn, len(payload))
 
 
 def expect_socks5_fail(front: int, label: str) -> None:
-    with socket.create_connection(("127.0.0.1", front), timeout=5.0) as s:
-        s.settimeout(5.0)
-        s.sendall(b"\x05\x01\x00")
-        if recv_exact(s, 2) != b"\x05\x00":
-            raise RuntimeError(f"{label}: SOCKS5 greeting rejected")
-        s.sendall(b"\x05\x01\x00\x01\x7f\x00\x00\x01\x00\x50")
-        if recv_exact(s, 10)[1] == 0:
-            raise RuntimeError(f"{label}: connection unexpectedly succeeded")
+    try:
+        with socks5_connect(front, "127.0.0.1", 80):
+            raise AssertionError(f"{label}: connection unexpectedly succeeded")
+    except SocksRejected:
+        pass
 
 
 def run_suite(binary: Path) -> None:
@@ -370,7 +270,7 @@ def run_suite(binary: Path) -> None:
         for mode, secret in (("trojan", TROJAN_PASS), ("vless", VLESS_UUID), ("http-connect", "")):
             with run_peer(peer_bin, root, mode, secret) as port:
                 cfg, front = write_config(root, mode, port, f'ech-config-file "{root / "ech.bin"}"')
-                with run_nexus(binary, cfg, front):
+                with nexus_process(binary, cfg):
                     msg = f"static-ech-{mode}".encode()
                     if socks5_roundtrip(front, msg) != msg:
                         raise RuntimeError(f"{mode} static ECH echo mismatch")
@@ -379,7 +279,7 @@ def run_suite(binary: Path) -> None:
         # 2. RFC 9849 HelloRetryRequest + fingerprint "chrome" (server forces P-256 HRR).
         with run_peer(peer_bin, root, "trojan", TROJAN_PASS, hrr=True) as port:
             cfg, front = write_config(root, "trojan", port, f'ech-config-file "{root / "ech.bin"}"; fingerprint "chrome"')
-            with run_nexus(binary, cfg, front):
+            with nexus_process(binary, cfg):
                 if socks5_roundtrip(front, b"hrr-chrome-ech-ok") != b"hrr-chrome-ech-ok":
                     raise RuntimeError("HRR + chrome fingerprint ECH echo mismatch")
         print("[PASS] HelloRetryRequest + fingerprint \"chrome\" TCP TLS 1.3 ECH", flush=True)
@@ -387,18 +287,18 @@ def run_suite(binary: Path) -> None:
         # 3. DNS HTTPS RR discovery (port-prefixed + RFC 9460 ALPN / default-ALPN compatibility).
         with run_peer(peer_bin, root, "trojan", TROJAN_PASS) as port:
             rdata = encode_svcb_rdata(ech_list, ["h2", "http/1.1"], False)
-            with EchDnsServer(f"_{port}._https.{INNER_SNI}", 65, rdata) as dns:
-                cfg, front = write_config(root, "trojan", port, "ech-dns #true", dns.port)
-                with run_nexus(binary, cfg, front):
+            with ech_dns_server(f"_{port}._https.{INNER_SNI}", rdata) as (dns_port, seen):
+                cfg, front = write_config(root, "trojan", port, "ech-dns #true", dns_port)
+                with nexus_process(binary, cfg):
                     if socks5_roundtrip(front, b"dns-https-prefixed") != b"dns-https-prefixed":
                         raise RuntimeError("Trojan DNS HTTPS RR ECH failed")
-                if (f"_{port}._https.{INNER_SNI}", 65) not in dns.seen:
+                if (f"_{port}._https.{INNER_SNI}", 65) not in seen:
                     raise RuntimeError("Trojan did not query port-prefixed HTTPS RR")
         with run_peer(peer_bin, root, "vless", VLESS_UUID) as port:
             rdata = encode_svcb_rdata(ech_list, ["h3"], False)
-            with EchDnsServer(INNER_SNI, 65, rdata) as dns:
-                cfg, front = write_config(root, "vless", port, "ech-dns #true", dns.port)
-                with run_nexus(binary, cfg, front):
+            with ech_dns_server(INNER_SNI, rdata) as (dns_port, _):
+                cfg, front = write_config(root, "vless", port, "ech-dns #true", dns_port)
+                with nexus_process(binary, cfg):
                     if socks5_roundtrip(front, b"dns-https-implicit-h1") != b"dns-https-implicit-h1":
                         raise RuntimeError("VLESS implicit default-ALPN DNS HTTPS ECH failed")
         print("[PASS] DNS HTTPS RR discovery (port-prefixed + RFC 9460 ALPN)", flush=True)
@@ -407,31 +307,36 @@ def run_suite(binary: Path) -> None:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as monitor:
             monitor.bind(("127.0.0.1", 0))
             monitor.listen(4)
-            with EchDnsServer(INNER_SNI, 65, encode_svcb_rdata(ech_list, ["h3"], True)) as dns:
-                cfg, front = write_config(root, "trojan", monitor.getsockname()[1], "ech-dns #true", dns.port)
-                with run_nexus(binary, cfg, front):
+            with ech_dns_server(INNER_SNI, encode_svcb_rdata(ech_list, ["h3"], True)) as (dns_port, _):
+                cfg, front = write_config(root, "trojan", monitor.getsockname()[1], "ech-dns #true", dns_port)
+                with nexus_process(binary, cfg):
                     expect_socks5_fail(front, "h3-only no-default-alpn")
                 if select.select([monitor], [], [], 0.15)[0]:
                     raise RuntimeError("TCP connect leaked despite h3-only no-default-alpn HTTPS RR")
         print("[PASS] h3-only + no-default-alpn HTTPS RR rejected with zero TCP leak", flush=True)
 
-        # 5. Wrong ECH key rejected cleanly.
-        with run_peer(peer_bin, root, "trojan", TROJAN_PASS) as port:
-            cfg, front = write_config(root, "trojan", port, f'ech-config-file "{root / "wrong_ech.bin"}"')
-            with run_nexus(binary, cfg, front):
-                expect_socks5_fail(front, "wrong ECH key")
-        print("[PASS] Wrong ECH key rejected cleanly", flush=True)
+        # The Go peer only serves application data after accepting ECH for INNER_SNI.
+        for retry in (False, True):
+            with run_peer(peer_bin, root, "trojan", TROJAN_PASS, retry=retry) as port:
+                cfg, front = write_config(root, "trojan", port, f'ech-config-file "{root / "wrong_ech.bin"}"')
+                with nexus_process(binary, cfg):
+                    if retry:
+                        if socks5_roundtrip(front, b"ech-retry") != b"ech-retry":
+                            raise RuntimeError("ECH retry with updated configuration failed")
+                    else:
+                        expect_socks5_fail(front, "stale ECH configuration without retry")
+        print("[PASS] Stale ECH configuration requires a valid retry", flush=True)
 
         # 6. Missing DNS ECH aborts BEFORE TCP connect (zero TCP SYN / plaintext SNI leak).
         for mode in ("trojan", "vless", "http-connect"):
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as monitor:
                 monitor.bind(("127.0.0.1", 0))
                 monitor.listen(4)
-                with EchDnsServer(INNER_SNI, 65, None) as dns:
-                    cfg, front = write_config(root, mode, monitor.getsockname()[1], "ech-dns #true", dns.port)
-                    with run_nexus(binary, cfg, front):
+                with ech_dns_server(INNER_SNI, None) as (dns_port, seen):
+                    cfg, front = write_config(root, mode, monitor.getsockname()[1], "ech-dns #true", dns_port)
+                    with nexus_process(binary, cfg):
                         expect_socks5_fail(front, f"missing-dns-{mode}")
-                    if (INNER_SNI, 65) not in dns.seen or select.select([monitor], [], [], 0.15)[0]:
+                    if (INNER_SNI, 65) not in seen or select.select([monitor], [], [], 0.15)[0]:
                         raise RuntimeError(f"{mode}: missing DNS query or leaked TCP connect")
         print("[PASS] Missing DNS ECH aborts before TCP connect (Trojan, VLESS, HTTP-CONNECT)", flush=True)
 
@@ -441,7 +346,7 @@ def run_suite(binary: Path) -> None:
                 monitor.bind(("127.0.0.1", 0))
                 monitor.listen(4)
                 cfg, front = write_config(root, mode, monitor.getsockname()[1], f'ech-config-file "{root / "same_name_ech.bin"}"')
-                with run_nexus(binary, cfg, front):
+                with nexus_process(binary, cfg):
                     expect_socks5_fail(front, f"same-name-{mode}")
                 if select.select([monitor], [], [], 0.15)[0]:
                     raise RuntimeError(f"{mode}: same public_name/server_name leaked TCP connect")
@@ -452,7 +357,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", nargs="?", type=Path, default=None)
     args = parser.parse_args()
-    run_suite(args.binary.resolve(strict=True) if args.binary else find_default_binary())
+    run_suite(core_binary(args.binary))
     return 0
 
 
