@@ -31,9 +31,8 @@ namespace {
         expect(bytes > 0, "current_process_memory_bytes reports positive private memory");
     }
 
-#ifndef _WIN32
     auto test_single_instance_wakeup() -> void {
-        auto app_id = std::format("nexus-desktop-test-{}", ::getpid());
+        auto app_id = std::string("nexus-desktop-test-wakeup");
         std::atomic<bool> woken{false};
         auto first = desktop::SingleInstanceGuard::acquire(app_id, [&] { woken.store(true); });
         expect(first != nullptr, "first instance acquired");
@@ -46,7 +45,6 @@ namespace {
         }
         expect(woken.load(), "first instance received wakeup callback");
     }
-#endif
 
     auto test_supervisor_missing_binary() -> void {
         desktop::CoreSupervisor sup("/nonexistent/nexus-binary");
