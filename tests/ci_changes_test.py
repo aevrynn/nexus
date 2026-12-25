@@ -72,7 +72,8 @@ class JobSelection(unittest.TestCase):
         self.assertEqual(select(["src/base/platform/socket_fast_io_linux.cpp"]), linux)
         self.assertEqual(select(["src/app/tools/tun_event_wait_linux.cpp"]), linux | {"peers"})
         self.assertEqual(select(["src/app/tools/tun_event_wait_linux.cpp", "src/app/tools/main.cpp"]), ALL_JOBS)
-        self.assertEqual(select(["src/base/platform/service_manager_windows.cpp"]), {"windows", "windows_core"})
+        for name in ("service_manager_windows.cpp", "windows_service_wait.cppm"):
+            self.assertEqual(select([f"src/base/platform/{name}"]), {"windows", "windows_core"}, name)
         self.assertEqual(select(["mcpp/ios-arm64/mcpp.toml"]), {"apple"})
 
     def test_network_regressions(self):

@@ -12,9 +12,8 @@ module;
 module desktop.workspace_sync;
 
 import std;
-
-#include "webdav_http_detail.hpp"
-#include "win_utf_detail.hpp"
+import :webdav;
+import desktop.win_utf;
 
 namespace desktop::webdav_detail {
     auto execute_http(

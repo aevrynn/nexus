@@ -105,8 +105,4 @@ namespace desktop::sup_os {
         std::filesystem::path const& log_path,
         bool elevate_session) -> ChildLaunchResult;
     [[nodiscard]] auto stop_child(ChildHandle const& h) -> std::string;
-    [[nodiscard]] auto run_core_capture(
-        std::vector<std::string> const& args,
-        std::string_view ok_fallback,
-        std::string_view fail_fallback) -> ValidationResult;
 }

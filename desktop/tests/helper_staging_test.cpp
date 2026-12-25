@@ -13,11 +13,9 @@ import desktop.telemetry_store;
 import desktop.tun_helper_protocol;
 import desktop.workspace_composer;
 import desktop.workspace_models;
+import desktop.workspace_persistence;
+import desktop.workspace_staging;
 import desktop.workspace_store;
-
-#include "../src/workspace_ui_helpers.hpp"
-#include "../src/workspace_persist_guard.hpp"
-#include "../src/workspace_staging_guards.hpp"
 
 namespace {
     auto expect(bool cond, std::string_view msg) -> void {

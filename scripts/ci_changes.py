@@ -48,7 +48,7 @@ def select(paths):
         }:
             jobs.add("quality")
         elif (path.startswith("mcpp/windows-x64/") or path in {
-            "include/nexus/detail/windows_service_wait.hpp", "src/base/platform/service_manager_windows.cpp",
+            "src/base/platform/windows_service_wait.cppm", "src/base/platform/service_manager_windows.cpp",
         }):
             jobs.update(("windows", "windows_core"))
         elif re.fullmatch(r"src/(?:app/tools|base/platform)/\w+_linux\.cppm?", path):

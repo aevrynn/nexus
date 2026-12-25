@@ -1,25 +1,31 @@
-# Nexus Desktop 外壳（Slint v1.19.1 · C++26 Modules + `mcpp` + SQLite 3 WAL）
+# Nexus Desktop
 
-本目录是 Nexus 面向 **Linux / Windows（并支持 macOS 构建及 `nexus-tun-helper`；macOS 正式发行 GUI 见 `apple/` 下的 SwiftUI `Nexus.app`）**的原生轻量 GUI 外壳工程，统一采用 **`mcpp` + 仓内 Slint `build.mcpp` 插件（`desktop/slint-plugin/`）+ `llvm@23.1.6` + C++26 `import std;` 标准模块**构建（Linux 对齐桌面发行生态采用 `libstdc++`，macOS/Windows 采用对应平台标准库），并内置公共领域 **SQLite 3 (WAL)** 统一客户端存储，通过本机 HTTP `/v1` + 多路复用 RFC 6455 WebSocket `/v1/ws` 控制面（`127.0.0.1` + 0600 Bearer Token 请求头）与 `nexus` 核心进程通信。
+Linux 和 Windows 客户端使用 Slint 1.19.1。macOS 也可以编译这套界面和 `nexus-tun-helper`，正式发行的 `Nexus.app` 使用 [SwiftUI](../apple/)。
 
-## 设计原则
+## 模块与构建
 
-- **全栈统一 `mcpp` + C++26 Modules (`llvm@23.1.6`)**：
-  - 桥接库 `nexus-desktop-bridge` 采用纯 C++26 标准模块与按 OS 路由的平台实现单元（见 `desktop/mcpp.toml`），全量保持**零 OS `#if`、零 Pimpl、零虚函数分发**（48 字节 SBO `AsyncTask` + `AsyncWorker` + 非虚 `NativeTraySession` 平台钩子），链接独立子包 `nexus-sqlite3`（`desktop/sqlite3/`，直接编译 vendored SQLite `3.55.0` `3rdparty/vendor/sqlite3/sqlite3.c`）；
-  - 仓内可复用 Slint 构建插件 `desktop/slint-plugin/`（`host-module` `nexus.mplugin.slint`）在 `desktop/build.mcpp` 中声明 `mcpp::action`（`role = source` + `--depfile` + `16` 个并行 `.cpp` 编译单元 + `mcpp::deploy` 自动部署 `libslint_cpp` + `$ORIGIN` / `@executable_path` RPATH + Windows `windows` 子系统）；
-  - 官方预编译 `libslint_cpp` 仅导出纯 `extern "C"` Rust FFI 符号（零 C++ mangled 符号），因此 `llvm@23.1.6` 在各平台均可直接链接零 ABI 冲突；
-  - Linux (`x86_64`/`aarch64`) 与 macOS (`arm64`) 通过 `3rdparty/mcpp-index/pkgs/s/slint-cpp-sdk.lua` 原生 SHA-256 校验自动拉取并缓存官方 Slint 1.19.1 C++ SDK；Windows 或离线环境支持通过 `NEXUS_SLINT_DIR` / `SLINT_DIR` 或 `~/.local/opt/slint-cpp-1.19.1` 覆盖。
-- **统一 SQLite 3 (WAL) 存储与零凭据落库**：工作区出站（`outbounds` + `outbound_payloads` 垂直分表）、订阅、路由方案、规则集、出站遥测、小时流量账本与本机选项统一持久化在私有 SQLite 数据库中（Schema v2），经由 `nexus workspace compose` 单一真源编译下发；WebDAV 密码与 E2EE 同步口令仅隔离存于 `0600` 凭据文件，绝不写入数据库或便携备份；
-- **零 C#/.NET、零 Electron 常驻与低内存回收**：窗口收进托盘、静默启动与启动 2.5s 稳定时执行 `PRAGMA shrink_memory` / `wal_checkpoint(PASSIVE)` 与平台堆内存回收；
-- Slint 使用 16 个编译单元并行构建。宽窗口左侧切换出站和路由模式，右侧查看实时流量、活跃连接和本地入站。收窄内容区时切换为单列，所有操作保留键盘入口。详见[客户端使用流程](../docs/design-principles/client-experience.md)。
-- **许可合规**：界面“关于”页内置 `AboutSlint` 署名，桌面分发兼容 GPLv3 及 Slint 免费 **Royalty-Free Desktop License**；
+- [desktop.bridge](src/bridge.cppm) 汇总核心进程管理、控制接口、工作区和系统集成。桥接库和测试可以独立编译，无需 Slint SDK。平台实现由 [mcpp.toml](mcpp.toml) 按目标系统选择。
+- [desktop.window](src/gui/window.cppm) 组织窗口逻辑。`:models`、`:workspace` 和 `:controls` 是模块内部的分区。只有 [desktop.slint](src/gui/slint.cppm) 直接包含 Slint 生成的 `app_window.h`，其余窗口代码通过模块使用界面类型。
+- [Slint 构建插件](slint-plugin/) 生成 16 个并行编译单元并部署 `libslint_cpp`。Linux 发布版 GUI 使用 ThinLTO。Linux x86_64、Linux arm64 和 macOS arm64 可自动下载并校验 SDK，Windows 和离线环境可用 `NEXUS_SLINT_DIR` 或 `SLINT_DIR` 指定本地 SDK。
+- 构建使用 `mcpp`、`llvm@23.1.6` 和 C++26。手动全量 CI 同时编译三个桌面平台的界面与 Windows、macOS 的 TUN 助手。
+
+## 运行与数据
+
+客户端通过回环地址上的 HTTP `/v1` 和 WebSocket `/v1/ws` 与核心通信，使用 Bearer Token 验证请求。桌面端在工作线程上读取、解析剪贴板内容，提交导入时再核对当前工作区的出站 ID。Linux 读取剪贴板需要 Wayland 下的 `wl-paste` 或 X11 下的 `xclip`、`xsel`，复制到 Wayland 剪贴板需要 `wl-copy`。
+
+工作区、订阅、路由、规则集、出站遥测、小时流量账本和本机选项保存在私有 SQLite 数据库中。`nexus workspace compose` 生成下发给核心的配置。WebDAV 密码与同步口令保存在权限受限的独立凭据文件中，不写入数据库或便携备份。
+
+宽窗口左侧切换出站和路由模式，右侧显示实时流量、活跃连接和本地入站。收窄内容区时切换为单列。详见[客户端使用流程](../docs/design-principles/client-experience.md)。
+
+界面“关于”页保留 Slint 的 `AboutSlint` 署名。
+
 - **提权 TUN 助手与运行时凭据沙箱（`nexus-tun-helper`）**：macOS（LaunchDaemon `io.nexus.tun-helper`）与 Windows（`NexusTunHelper` 系统服务）在启动提权 TUN 前会先校验已钉住的二进制 SHA-256（含 Windows `wintun.dll`、可执行文件 DACL 禁 `Everyone`/`Users` 写权限与 `SYSTEM`/`Administrators` 目录属主校验）以及调用者属主，随后对 `config.kdl` 执行严格沙箱校验（拒绝原始字符串、多行字符串、`\` 续行、类型注解、非 ASCII 裸 token、未知转义、`\r`/`\v`/`\f` 注释与换行逃逸、特权服务/提供源块以及 `rulesets`/`protect-path`/`netns` 等越界路径）并将 `workdir/secrets` 内的凭据文件安全复制到仅限 `root`/`SYSTEM` 访问的隔离运行时暂存目录（macOS `/Library/Application Support/Nexus/runtime` `0700/0600`；Windows `%ProgramData%\Nexus\helper\runtime` `D:P(A;OICI;GA;;;SY)`），停机、失败或卸载时立即清零擦除。
 - **架构规范**：详见 [配置边界与统一 SQLite 存储](../docs/architecture/config-boundary.md) 与 [多平台集成与运维原则](../docs/design-principles/platform-and-operations.md)。
 
 ## 构建与自测（`mcpp`）
 
 ```bash
-# 1. 无 Slint SDK 即可离线编测 C++26 桥接库与全部 13 组单测（可选接入实机 nexus 核心）
+# 1. 无 Slint SDK 即可离线编测 C++26 桥接库与全部 15 组单测（可选接入实机 nexus 核心）
 NEXUS_CORE_BIN=/path/to/nexus ./scripts/build-desktop.sh
 # 或直接调用 mcpp：
 (cd desktop && NEXUS_DISABLE_NATIVE_TRAY=1 mcpp --locked test --strict)

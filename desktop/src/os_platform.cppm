@@ -80,12 +80,18 @@ export namespace desktop::os {
     [[nodiscard]] auto copy_text_to_clipboard(std::string const& text) -> bool;
     [[nodiscard]] auto read_text_from_clipboard() -> std::string;
 
-    [[nodiscard]] auto run_capture_stdout_bounded(
+    enum class CaptureOutput { stdout_only, combined };
+    [[nodiscard]] auto run_capture_bounded(
         std::vector<std::string> const& args,
         std::size_t max_bytes,
         std::chrono::milliseconds timeout,
-        std::string_view timeout_msg) -> CapturedProcResult;
-    [[nodiscard]] auto run_execv_capture_combined(std::vector<std::string> const& args) -> CapturedProcResult;
+        std::string_view timeout_msg,
+        CaptureOutput streams = CaptureOutput::stdout_only) -> CapturedProcResult;
+    [[nodiscard]] inline auto run_workspace_command(std::vector<std::string> const& args) -> CapturedProcResult {
+        return run_capture_bounded(args, 16u * 1024u * 1024u, std::chrono::seconds(15),
+            "Core workspace command timed out");
+    }
+
     [[nodiscard]] auto accept_unix_same_uid(int listen_fd, std::uint32_t expected_uid) -> UnixAcceptResult;
 
     class TcpStream {

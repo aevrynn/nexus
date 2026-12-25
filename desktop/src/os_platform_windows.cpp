@@ -18,8 +18,7 @@ module;
 module desktop.os;
 
 import std;
-
-#include "win_utf_detail.hpp"
+import desktop.win_utf;
 
 namespace desktop::os {
     auto suspended_time() noexcept -> std::optional<std::chrono::milliseconds> {
@@ -317,78 +316,6 @@ namespace desktop::os {
         return out;
     }
 
-    auto run_capture_stdout_bounded(
-        std::vector<std::string> const& args,
-        std::size_t max_bytes,
-        std::chrono::milliseconds timeout,
-        std::string_view timeout_msg) -> CapturedProcResult {
-        if (args.empty() || args[0].empty()) return {false, -1, "empty command"};
-        SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-        HANDLE r_pipe = nullptr, w_pipe = nullptr;
-        if (!::CreatePipe(&r_pipe, &w_pipe, &sa, 0)) return {false, -1, "CreatePipe failed"};
-        (void)::SetHandleInformation(r_pipe, HANDLE_FLAG_INHERIT, 0);
-
-        std::wstring cmdline;
-        for (std::size_t i = 0; i < args.size(); ++i) {
-            if (i > 0) cmdline.push_back(L' ');
-            cmdline += win_detail::quote_win_arg(win_detail::utf8_to_wide(args[i]));
-        }
-        auto bin_w = win_detail::utf8_to_wide(args[0]);
-        HANDLE nul_h = ::CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                     &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        STARTUPINFOW si{};
-        si.cb = sizeof(si);
-        si.dwFlags = STARTF_USESTDHANDLES;
-        si.hStdInput = (nul_h != INVALID_HANDLE_VALUE) ? nul_h : INVALID_HANDLE_VALUE;
-        si.hStdOutput = w_pipe;
-        si.hStdError = (nul_h != INVALID_HANDLE_VALUE) ? nul_h : INVALID_HANDLE_VALUE;
-
-        PROCESS_INFORMATION pi{};
-        BOOL created = ::CreateProcessW(bin_w.c_str(), cmdline.data(), nullptr, nullptr, TRUE,
-                                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
-        ::CloseHandle(w_pipe);
-        if (nul_h != INVALID_HANDLE_VALUE) ::CloseHandle(nul_h);
-        if (!created) {
-            ::CloseHandle(r_pipe);
-            return {false, -1, std::format("CreateProcessW failed ({})", ::GetLastError())};
-        }
-        ::CloseHandle(pi.hThread);
-
-        auto const deadline = std::chrono::steady_clock::now() + timeout;
-        std::string out;
-        char buf[4096];
-        bool timed_out = false;
-        auto drain = [&] {
-            for (;;) {
-                DWORD avail = 0;
-                if (!::PeekNamedPipe(r_pipe, nullptr, 0, nullptr, &avail, nullptr) || avail == 0) break;
-                DWORD want = static_cast<DWORD>(std::min<std::size_t>(sizeof(buf), avail));
-                DWORD n = 0;
-                if (!::ReadFile(r_pipe, buf, want, &n, nullptr) || n == 0) break;
-                if (out.size() < max_bytes) {
-                    out.append(buf, std::min<std::size_t>(n, max_bytes - out.size()));
-                }
-            }
-        };
-        for (;;) {
-            drain();
-            if (::WaitForSingleObject(pi.hProcess, 25) == WAIT_OBJECT_0) { drain(); break; }
-            if (std::chrono::steady_clock::now() >= deadline) {
-                timed_out = true;
-                ::TerminateProcess(pi.hProcess, 1);
-                (void)::WaitForSingleObject(pi.hProcess, 2000);
-                break;
-            }
-        }
-        ::CloseHandle(r_pipe);
-        DWORD code = 1;
-        if (!timed_out) ::GetExitCodeProcess(pi.hProcess, &code);
-        ::CloseHandle(pi.hProcess);
-        if (timed_out) return {false, -1, std::string(timeout_msg)};
-        return {true, static_cast<int>(code), std::move(out)};
-    }
-
-    auto run_execv_capture_combined(std::vector<std::string> const&) -> CapturedProcResult { return {}; }
     auto accept_unix_same_uid(int, std::uint32_t) -> UnixAcceptResult { return {-1, false}; }
 
     TcpStream::~TcpStream() { close(); }

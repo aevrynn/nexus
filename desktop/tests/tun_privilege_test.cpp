@@ -8,9 +8,8 @@ import desktop.tun_helper_protocol;
 import desktop.tun_privilege;
 import desktop.ui_prefs;
 import desktop.workspace_models;
+import desktop.workspace_persistence;
 import desktop.workspace_store;
-
-#include "../src/workspace_persist_guard.hpp"
 
 namespace {
     auto expect(bool cond, std::string_view msg) -> void {

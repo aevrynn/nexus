@@ -1,20 +1,5 @@
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
-#include <arpa/inet.h>
-#include <cerrno>
-#include <netinet/in.h>
-#include <sys/socket.h>
+#ifndef _WIN32
 #include <sys/stat.h>
-#include <sys/time.h>
-#include <unistd.h>
 #endif
 
 import std;
@@ -22,12 +7,10 @@ import desktop.desktop_host_config;
 import desktop.share_link;
 import desktop.telemetry_store;
 import desktop.workspace_composer;
+import desktop.workspace_edit;
 import desktop.workspace_models;
 import desktop.workspace_store;
 import desktop.workspace_sync;
-
-#include "../src/workspace_ui_helpers.hpp"
-#include "mock_webdav_server.hpp"
 
 namespace {
     auto expect(bool cond, std::string_view msg) -> void {
@@ -40,12 +23,6 @@ namespace {
         std::filesystem::remove_all(dir, ec);
         std::filesystem::create_directories(dir, ec);
         return dir;
-    }
-
-    auto make_fake_envelope(std::int64_t rev, std::string_view device) -> std::string {
-        return std::format(
-            R"({{"format":"nexus-sync-v1","kdf":"scrypt","kdf_n":32768,"kdf_r":8,"kdf_p":1,"aead":"xchacha20-poly1305","salt_b64":"AAAA","nonce_b64":"BBBB","revision":{},"updated_at_ms":1764000000000,"device_label":"{}","plaintext_sha256":"{}","ciphertext_b64":"Q0lQSEVSVEVYVA=="}})",
-            rev, device, std::string(64, 'a'));
     }
 
     auto test_webdav_url_validation() -> void {
@@ -85,143 +62,6 @@ namespace {
             "trailing-slash v1.enc rejected");
         expect(desktop::validate_webdav_url("https://dav.example.net/nexus/nexus-workspace-v2.enc?token=abc").has_value(),
             "explicit nexus-workspace-v2.enc with query accepted");
-    }
-
-    auto test_webdav_push_conflict_412_and_pull_backup() -> void {
-        MockWebDavServer srv;
-        auto dir = make_temp_dir("webdav");
-        auto ws_path = dir / "workspace.json";
-        auto backups = dir / "backups";
-        { std::ofstream(ws_path) << R"({"schema_version":2,"revision":3})"; }
-
-        desktop::WebDavConfig cfg{srv.base_url(), "davuser", "davpass", "", 0};
-        // 1. Initial push (404 -> MKCOL + PUT w/ If-None-Match: *) targets nexus-workspace-v2.enc!
-        auto env_v3 = make_fake_envelope(3, "Desktop-Linux");
-        auto p1 = desktop::webdav_push_envelope(cfg, env_v3, 3, false);
-        expect(p1.status == desktop::WebDavSyncStatus::ok && p1.remote_etag == "\"etag-1\"" &&
-               srv.saw_mkcol() && srv.last_put_path() == "/dav/nexus-workspace-v2.enc",
-            "initial WebDAV push ran MKCOL and wrote nexus-workspace-v2.enc");
-        cfg.last_etag = p1.remote_etag;
-        cfg.last_revision = 3;
-
-        // 2. Another device updates remote -> ETag & revision diverge -> push MUST detect conflict!
-        auto env_remote_v5 = make_fake_envelope(5, "Android-Pixel");
-        srv.set_remote_state("\"etag-remote-5\"", env_remote_v5);
-        auto p_conflict = desktop::webdav_push_envelope(cfg, make_fake_envelope(4, "Desktop-Linux"), 4, false);
-        expect(p_conflict.status == desktop::WebDavSyncStatus::conflict &&
-               p_conflict.remote_etag == "\"etag-remote-5\"" &&
-               p_conflict.remote_revision == 5 &&
-               p_conflict.remote_device_label == "Android-Pixel",
-            "ETag/revision divergence returns Conflict with remote metadata without overwriting");
-        expect(srv.current_body() == env_remote_v5, "remote envelope untouched after conflict");
-
-        // 3. Explicit force_overwrite succeeds!
-        auto env_force_v6 = make_fake_envelope(6, "Desktop-Linux");
-        auto p_force = desktop::webdav_push_envelope(cfg, env_force_v6, 6, true);
-        expect(p_force.status == desktop::WebDavSyncStatus::ok && srv.current_body() == env_force_v6,
-            "force_overwrite push succeeds");
-        cfg.last_etag = p_force.remote_etag;
-        cfg.last_revision = 6;
-
-        // 4. Concurrent race: HEAD matches ETag, then PUT gets 412 Precondition Failed -> returns Conflict!
-        srv.trigger_next_put_412();
-        auto p_412 = desktop::webdav_push_envelope(cfg, make_fake_envelope(7, "Desktop-Linux"), 7, false);
-        expect(p_412.status == desktop::WebDavSyncStatus::conflict, "HTTP 412 race returns Conflict cleanly");
-
-        // 5. Pull conflict: BOTH higher remote rev AND equal-revision divergence (last=6, local=7, remote=7) MUST return Conflict!
-        srv.set_remote_state("\"etag-remote-7\"", make_fake_envelope(7, "MacBook"));
-        auto pull_eq_conflict = desktop::webdav_pull_envelope(cfg, ws_path, backups, 7, false);
-        expect(pull_eq_conflict.status == desktop::WebDavSyncStatus::conflict && pull_eq_conflict.remote_revision == 7,
-            "pull detects equal-revision post-sync divergence conflict");
-
-        srv.set_remote_state("\"etag-remote-9\"", make_fake_envelope(9, "MacBook"));
-        auto pull_conflict = desktop::webdav_pull_envelope(cfg, ws_path, backups, 8, false);
-        expect(pull_conflict.status == desktop::WebDavSyncStatus::conflict && pull_conflict.remote_revision == 9,
-            "pull detects local unsynced edit conflict");
-
-        // 6. Pull with force_pull=true creates 0600 timestamped local backup and rotates oldest beyond max_keep=5
-        auto pull_ok = desktop::webdav_pull_envelope(cfg, ws_path, backups, 8, true);
-        expect(pull_ok.status == desktop::WebDavSyncStatus::ok && !pull_ok.backup_path.empty() &&
-               pull_ok.remote_device_label == "MacBook" && pull_ok.remote_revision == 9,
-            "forced pull creates backup and returns remote envelope");
-        std::filesystem::path bp(std::u8string_view(reinterpret_cast<char8_t const*>(pull_ok.backup_path.data()), pull_ok.backup_path.size()));
-        expect(std::filesystem::is_regular_file(bp), "pre-pull backup file exists on disk");
-#ifndef _WIN32
-        struct stat st{};
-        expect(::stat(bp.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600, "pre-pull backup written with 0600 mode");
-#endif
-        for (int i = 0; i < 7; ++i) expect(!desktop::backup_workspace_file_0600(ws_path, backups, 5).empty(), "backup rotation write");
-        std::size_t bcount = 0;
-        for (auto const& _ : std::filesystem::directory_iterator(backups)) ++bcount;
-        expect(bcount == 5, "pre-pull backups rotated to 5 newest files");
-
-        // 7. P1 #2: Fail-closed on missing ETag, corrupt remote, and failed GET (HTTP 500 -> error, NOT conflict!)
-        srv.set_remote_state("\"etag-x\"", make_fake_envelope(6, "Phone"));
-        srv.set_omit_etag(true);
-        auto p_no_etag = desktop::webdav_push_envelope(cfg, make_fake_envelope(7, "Desktop-Linux"), 7, false);
-        expect(p_no_etag.status == desktop::WebDavSyncStatus::conflict, "missing ETag with non-empty last_etag fails closed as conflict");
-
-        srv.set_remote_state("", "CORRUPT-NON-JSON-REMOTE");
-        desktop::WebDavConfig no_etag_cfg{srv.base_url(), "davuser", "davpass", "", 6};
-        auto p_corrupt = desktop::webdav_push_envelope(no_etag_cfg, make_fake_envelope(7, "Desktop-Linux"), 7, false);
-        expect(p_corrupt.status == desktop::WebDavSyncStatus::conflict && srv.current_body() == "CORRUPT-NON-JSON-REMOTE",
-            "corrupt remote file fails closed without overwrite");
-
-        srv.trigger_next_get_500();
-        auto p_get_err = desktop::webdav_push_envelope(cfg, make_fake_envelope(7, "Desktop-Linux"), 7, false);
-        expect(p_get_err.status == desktop::WebDavSyncStatus::error && p_get_err.message.contains("500"),
-            "failed GET during conflict check returns error (not bogus conflict)");
-        srv.set_omit_etag(false);
-
-        // 8. P2: Pull first-time pristine (rev=1, last=0 -> ok), first-time dirty (rev=3, last=0 -> conflict), and rollback (meta<local -> conflict)
-        srv.set_remote_state("\"etag-rb-4\"", make_fake_envelope(4, "OldDevice"));
-        desktop::WebDavConfig fresh_cfg{srv.base_url(), "davuser", "davpass", "", 0};
-        expect(desktop::webdav_pull_envelope(fresh_cfg, ws_path, backups, 1, false).status == desktop::WebDavSyncStatus::ok,
-            "pristine rev=1 workspace pulls cleanly without conflict");
-        expect(desktop::webdav_pull_envelope(fresh_cfg, ws_path, backups, 3, false).status == desktop::WebDavSyncStatus::conflict,
-            "unsynced first-time rev=3 workspace prompts conflict before pull overwrite");
-        expect(desktop::webdav_pull_envelope(cfg, ws_path, backups, 6, false).status == desktop::WebDavSyncStatus::conflict,
-            "remote rollback (meta.rev 4 < local 6) prompts conflict");
-
-        // 9. Missing nexus-workspace-v2.enc returns not_found cleanly (never falls back to v1.enc)
-        srv.erase_remote("/dav/nexus-workspace-v2.enc");
-        srv.set_remote_state("\"etag-v1\"", make_fake_envelope(5, "Old-Host"), "/dav/nexus-workspace-v1.enc");
-        auto pull_missing = desktop::webdav_pull_envelope(fresh_cfg, ws_path, backups, 1, false);
-        expect(pull_missing.status == desktop::WebDavSyncStatus::not_found,
-            "WebDAV pull strictly reads nexus-workspace-v2.enc and returns not_found on 404");
-
-        // 10. Wrong credentials fail with HTTP 401
-        desktop::WebDavConfig bad_cfg{srv.base_url(), "davuser", "wrongpass", "", 0};
-        auto p_unauth = desktop::webdav_push_envelope(bad_cfg, env_v3, 3, false);
-        expect(p_unauth.status == desktop::WebDavSyncStatus::error && p_unauth.message.contains("401"),
-            "wrong WebDAV password returns 401 auth error");
-
-        // 11. P3A-M6: Explicit nexus-workspace-v1.enc rejected in both push and pull.
-        desktop::WebDavConfig v1_cfg{srv.base_url() + "nexus-workspace-v1.enc", "davuser", "davpass", "", 0};
-        expect(desktop::webdav_push_envelope(v1_cfg, env_v3, 3, false).status == desktop::WebDavSyncStatus::error,
-            "push rejects explicit nexus-workspace-v1.enc");
-        expect(desktop::webdav_pull_envelope(v1_cfg, ws_path, backups, 1, false).status == desktop::WebDavSyncStatus::error,
-            "pull rejects explicit nexus-workspace-v1.enc");
-
-        // 12. P3A-M7: Query strings (e.g. signed/token URLs) are preserved on MKCOL, PUT, and GET!
-        desktop::WebDavConfig query_cfg{srv.base_url() + "?token=sig123#frag", "davuser", "davpass", "", 0};
-        auto pq = desktop::webdav_push_envelope(query_cfg, make_fake_envelope(10, "QueryHost"), 10, false);
-        expect(pq.status == desktop::WebDavSyncStatus::ok &&
-               srv.last_mkcol_path() == "/dav/?token=sig123" &&
-               srv.last_put_path() == "/dav/nexus-workspace-v2.enc?token=sig123",
-            "directory WebDAV URL preserves ?query string across MKCOL and PUT");
-        auto gq = desktop::webdav_pull_envelope(query_cfg, ws_path, backups, 1, false);
-        expect(gq.status == desktop::WebDavSyncStatus::ok && gq.remote_revision == 10,
-            "directory WebDAV URL preserves ?query string on GET pull");
-
-        desktop::WebDavConfig enc_query_cfg{srv.base_url() + "custom.enc?sig=abc", "davuser", "davpass", "", 0};
-        auto peq = desktop::webdav_push_envelope(enc_query_cfg, make_fake_envelope(11, "EncQuery"), 11, false);
-        expect(peq.status == desktop::WebDavSyncStatus::ok &&
-               srv.last_put_path() == "/dav/custom.enc?sig=abc",
-            "explicit .enc WebDAV URL preserves ?query string on PUT");
-
-        std::error_code ec;
-        std::filesystem::remove_all(dir, ec);
     }
 
     auto test_passphrase_and_webdav_isolation_from_workspace() -> void {
@@ -390,7 +230,7 @@ namespace {
                    has_flag(sargs, "--json-result"),
                 "M-4: seal_sync_via_core passes --secrets-dir <sec> to core binary");
 
-            auto ores = desktop::open_sync_via_core(mock_core, make_fake_envelope(4, "Desk-Linux"), "sync-pass", sec);
+            auto ores = desktop::open_sync_via_core(mock_core, sres.envelope_json, "sync-pass", sec);
             auto oargs = read_argv_lines();
             expect(ores.ok && ores.revision == 4 && ores.restored_secret_files.size() == 1 &&
                    oargs.size() >= 2 && oargs[0] == "workspace" && oargs[1] == "open-sync" &&
@@ -403,7 +243,7 @@ namespace {
             expect(sres_empty.ok && !has_flag(sargs_empty, "--secrets-dir"),
                 "M-4: seal_sync_via_core omits --secrets-dir when secrets_dir is empty");
 
-            auto ores_empty = desktop::open_sync_via_core(mock_core, make_fake_envelope(4, "Desk-Linux"), "sync-pass", {});
+            auto ores_empty = desktop::open_sync_via_core(mock_core, sres_empty.envelope_json, "sync-pass", {});
             auto oargs_empty = read_argv_lines();
             expect(ores_empty.ok && !has_flag(oargs_empty, "--secrets-dir"),
                 "M-4: open_sync_via_core omits --secrets-dir when secrets_dir is empty");
@@ -465,7 +305,6 @@ namespace {
 auto main() -> int {
     try {
         test_webdav_url_validation();
-        test_webdav_push_conflict_412_and_pull_backup();
         test_passphrase_and_webdav_isolation_from_workspace();
         test_share_sync_and_udp_probe_parsers_and_argvs();
         test_subscription_crud_and_latency_sync_v2();

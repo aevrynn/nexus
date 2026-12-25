@@ -4,15 +4,11 @@ import std;
 import desktop.desktop_host_config;
 import desktop.mini_json;
 import desktop.os;
+import desktop.workspace_json;
 import desktop.workspace_models;
 import desktop.workspace_store;
 
-#include "workspace_compose_proc.hpp"
-#include "workspace_json_node.hpp"
-
 namespace desktop {
-    using compose_detail::run_core_compose_proc;
-
     auto resolve_live_switch_tag(WorkspaceDocument const& doc, std::string_view target_id_or_tag) -> std::string {
         if (target_id_or_tag.empty() || is_raw_config_mode(doc)) return {};
         if (auto const* ob = find_outbound(doc, target_id_or_tag)) {
@@ -144,7 +140,7 @@ namespace desktop {
         auto argv = build_workspace_compose_argv(
             core_binary, workspace_file, host_file, secrets_dir, active_target_id, emit_kdl_file, gc_secrets, previous_secrets);
         if (argv.empty()) { err.errors.push_back("missing compose arguments"); return err; }
-        auto [launched, code, output] = run_core_compose_proc(argv);
+        auto [launched, code, output] = os::run_workspace_command(argv);
         if (!launched) { err.errors.push_back(output); return err; }
         if (output.empty()) { err.errors.push_back(std::format("workspace compose no output (exit {})", code)); return err; }
         auto res = parse_workspace_compose_json(output);
@@ -180,7 +176,7 @@ namespace desktop {
         if (override_dns) argv.push_back("--override-dns");
         if (!emit_kdl_file.empty()) { argv.push_back("--emit-kdl"); argv.push_back(os::path_to_utf8(emit_kdl_file)); }
         argv.push_back("--json-result");
-        auto [launched, code, output] = run_core_compose_proc(argv);
+        auto [launched, code, output] = os::run_workspace_command(argv);
         if (!launched) { err.errors.push_back(output); return err; }
         if (output.empty()) { err.errors.push_back(std::format("raw compose no output (exit {})", code)); return err; }
         auto res = parse_workspace_compose_json(output);
@@ -230,7 +226,7 @@ namespace desktop {
         auto argv = build_workspace_refresh_argv(
             core_binary, workspace_file, subscription_id, payload_file, format, now_ms, out_workspace_file);
         if (argv.empty()) { err.errors.push_back("missing refresh-subscription arguments"); return err; }
-        auto [launched, code, output] = run_core_compose_proc(argv);
+        auto [launched, code, output] = os::run_workspace_command(argv);
         if (!launched) { err.errors.push_back(output); return err; }
         if (output.empty()) { err.errors.push_back(std::format("refresh-subscription no output (exit {})", code)); return err; }
         auto res = parse_workspace_refresh_json(output);
@@ -313,7 +309,7 @@ namespace desktop {
         }
         auto argv = build_convert_ovpn_argv(core_binary, ovpn_file, secrets_dir, true);
         if (argv.empty()) { err.errors.push_back("missing convert-config arguments"); return err; }
-        auto [launched, code, output] = run_core_compose_proc(argv);
+        auto [launched, code, output] = os::run_workspace_command(argv);
         if (!launched) { err.errors.push_back(output); return err; }
         if (output.empty()) {
             err.errors.push_back(std::format("convert-config produced no output (exit {})", code));

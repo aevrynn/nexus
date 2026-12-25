@@ -9,6 +9,7 @@ module desktop.tun_privilege;
 
 import std;
 import desktop.os;
+import desktop.posix_process;
 
 namespace desktop {
     namespace {
@@ -50,7 +51,7 @@ namespace desktop {
             }
             if (n < 0 && (errno == ENODATA || errno == ENOENT)) return false;
             if (auto getcap = resolve_privileged_executable_path("getcap")) {
-                auto out = os::run_execv_capture_combined({getcap->string(), canonical_bin.string()});
+                auto out = posix::capture_interactive({getcap->string(), canonical_bin.string()});
                 if (out.launched && out.exit_code == 0) return parse_getcap_has_net_admin(out.output);
             }
             return false;
@@ -77,7 +78,7 @@ namespace desktop {
             }
             auto const argv = grant ? build_linux_setcap_grant_argv(canon, pkexec->string(), setcap->string())
                                     : build_linux_setcap_revoke_argv(canon, pkexec->string(), setcap->string());
-            auto const exec = os::run_execv_capture_combined(argv);
+            auto const exec = posix::capture_interactive(argv);
             if (!exec.launched) return {false, false, tr_msg(is_en, "无法启动授权程序 pkexec", "Failed to launch pkexec")};
             if (exec.exit_code == 126 || exec.exit_code == 127) {
                 return {false, true, grant ? tr_msg(is_en, "已取消权限授权", "Authorization cancelled")

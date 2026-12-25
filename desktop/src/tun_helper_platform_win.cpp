@@ -8,23 +8,11 @@ module;
 #endif
 #include <windows.h>
 #include <aclapi.h>
-#include <knownfolders.h>
-#include <objbase.h>
-#include <sddl.h>
-#include <shellapi.h>
-#include <shlobj.h>
-#include "../../include/nexus/detail/windows_service_wait.hpp"
-
-#ifndef PIPE_REJECT_REMOTE_CLIENTS
-#define PIPE_REJECT_REMOTE_CLIENTS 0x00000008
-#endif
 
 module desktop.tun_helper_protocol;
 
 import std;
-
-#include "win_utf_detail.hpp"
-#include "tun_helper_win_impl.hpp"
+import desktop.win_utf;
 
 namespace desktop {
     namespace {

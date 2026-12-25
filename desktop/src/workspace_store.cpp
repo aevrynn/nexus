@@ -4,10 +4,9 @@ import std;
 import desktop.mini_json;
 import desktop.os;
 import desktop.regex_filter;
+import desktop.workspace_hash;
+import desktop.workspace_json;
 import desktop.workspace_models;
-
-#include "sha256_util.hpp"
-#include "workspace_json_codec.hpp"
 
 namespace desktop {
     namespace {
@@ -174,16 +173,20 @@ namespace desktop {
     }
 
     auto sanitize_workspace_id(std::string_view raw) -> std::string {
+        constexpr std::size_t limit = 48;
         std::string out;
+        out.reserve(std::min(limit, raw.size()));
         for (unsigned char c : raw) {
-            if (std::isalnum(c) || c == '-' || c == '_') out.push_back(static_cast<char>(std::tolower(c)));
-            else if (c == ' ' || c == '.' || c == '/') out.push_back('-');
+            char ch;
+            if (std::isalnum(c) || c == '_') ch = static_cast<char>(std::tolower(c));
+            else if (c == '-' || c == ' ' || c == '.' || c == '/') ch = '-';
+            else continue;
+            if (ch == '-' && out.empty()) continue;
+            if (out.size() < limit) out.push_back(ch);
+            else if (ch != '-') return out; // The retained prefix ends before the trailing separators.
         }
-        while (!out.empty() && out.front() == '-') out.erase(out.begin());
         while (!out.empty() && out.back() == '-') out.pop_back();
-        if (out.empty()) out = "item";
-        if (out.size() > 48) out.resize(48);
-        return out;
+        return out.empty() ? "item" : std::move(out);
     }
 
     auto is_raw_config_mode(WorkspaceDocument const& doc) noexcept -> bool {

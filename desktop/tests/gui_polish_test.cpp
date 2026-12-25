@@ -12,17 +12,39 @@ import desktop.share_link;
 import desktop.telemetry_store;
 import desktop.tun_privilege;
 import desktop.ui_actions;
-import desktop.ui_presentation;
 import desktop.ui_prefs;
+import desktop.ui_presentation;
+import desktop.workspace_edit;
 import desktop.workspace_models;
 import desktop.workspace_store;
-
-#include "../src/workspace_ui_helpers.hpp"
-#include "../src/workspace_form_builders.hpp"
 
 namespace {
     auto expect(bool cond, std::string_view msg) -> void {
         if (!cond) throw std::runtime_error(std::string(msg));
+    }
+
+    auto test_clipboard_import() -> void {
+        using namespace desktop_ui_helpers;
+        using Kind = ClipboardImport::Kind;
+        expect(prepare_clipboard_import(" \t\n", 0).kind == Kind::empty, "empty clipboard");
+        expect(prepare_clipboard_import(" nexus://bundle\n", 0).kind == Kind::bundle, "share bundle");
+        expect(prepare_clipboard_import("client\nremote host.test 1194\n", 0).kind == Kind::ovpn, "OpenVPN config");
+        expect(prepare_clipboard_import(" https://host.test/feed \n", 0).text == "https://host.test/feed",
+               "trim subscription URL");
+        auto links = prepare_clipboard_import("bad\nssh://u:p@a.test:22#Same\nssh://u:p@b.test:22#Same\n", 0);
+        expect(links.kind == Kind::links && links.outbounds.size() == 2, "skip invalid lines");
+        desktop::WorkspaceDocument doc;
+        for (auto id : {"ob-same", "ob-same-3"}) {
+            doc.outbounds.emplace_back().id = id;
+        }
+        append_share_outbounds(doc, std::move(links.outbounds));
+        expect(doc.outbounds.size() == 4 && doc.outbounds[2].id == "ob-same-2" && doc.outbounds[3].id == "ob-same-4",
+               "resolve names against the latest workspace and the current batch");
+        expect(doc.outbounds[3].tag == desktop::make_outbound_tag("ob-same-4"), "retag only after resolving a collision");
+        expect(desktop::sanitize_workspace_id(std::string(65536, '-') + "A/B.") == "a-b", "long leading separators");
+        auto prefix = std::string(47, 'a');
+        expect(desktop::sanitize_workspace_id(prefix + "----") == prefix &&
+               desktop::sanitize_workspace_id(prefix + "----b") == prefix + "-", "trim before truncating workspace IDs");
     }
 
     auto test_workspace_labels_and_targets() -> void {
@@ -425,6 +447,7 @@ namespace {
 
 auto main() -> int {
     try {
+        test_clipboard_import();
         test_workspace_labels_and_targets();
         test_offline_group_members();
         test_outbound_library();

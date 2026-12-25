@@ -13,9 +13,8 @@ module;
 module desktop.workspace_sync;
 
 import std;
+import :webdav;
 import desktop.os;
-
-#include "webdav_http_detail.hpp"
 
 namespace desktop::webdav_detail {
     namespace {
@@ -188,7 +187,7 @@ namespace desktop::webdav_detail {
             if (method == "HEAD") args.push_back("--head");
             if (!body.empty()) { args.push_back("--data-binary"); args.push_back("@" + body_p.string()); }
 
-            auto curl = os::run_capture_stdout_bounded(args, kMaxDavResponseBytes, kDavTimeout, "HTTPS WebDAV request timed out");
+            auto curl = os::run_capture_bounded(args, kMaxDavResponseBytes, kDavTimeout, "HTTPS WebDAV request timed out");
             std::ifstream hin(hdr_p, std::ios::binary);
             std::ostringstream hss;
             if (hin) hss << hin.rdbuf();

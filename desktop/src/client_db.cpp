@@ -5,14 +5,13 @@ module;
 module desktop.client_db;
 
 import std;
+import :schema;
 import desktop.mini_json;
 import desktop.os;
+import desktop.workspace_json;
 import desktop.workspace_models;
 import desktop.workspace_store;
 
-#include "workspace_json_codec.hpp"
-#include "client_db_schema.hpp"
-#include "client_db_meta.hpp"
 
 namespace desktop::db_detail {
     auto write_workspace_v2_rows(sqlite3* db, WorkspaceDocument const& doc, bool preserve_existing_pins)

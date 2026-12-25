@@ -9,8 +9,7 @@ module;
 module desktop.system_proxy;
 
 import std;
-
-#include "win_utf_detail.hpp"
+import desktop.win_utf;
 
 namespace desktop {
     namespace {

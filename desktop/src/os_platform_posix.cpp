@@ -231,21 +231,12 @@ namespace desktop::os {
         return off == out.size();
     }
 
-    auto run_capture_stdout_bounded(
+    auto run_capture_bounded(
         std::vector<std::string> const& args,
         std::size_t max_bytes,
         std::chrono::milliseconds timeout,
-        std::string_view timeout_msg) -> CapturedProcResult {
-        return posix::capture(args, max_bytes, timeout, timeout_msg, false);
-    }
-
-    auto run_execv_capture_combined(std::vector<std::string> const& args) -> CapturedProcResult {
-        // An interactive authorization prompt controls its own deadline.
-        auto res = posix::capture(args, 4096, std::nullopt, {}, true);
-        while (!res.output.empty() &&
-               (res.output.back() == ' ' || res.output.back() == '\t' || res.output.back() == '\r' || res.output.back() == '\n')) {
-            res.output.pop_back();
-        }
-        return res;
+        std::string_view timeout_msg,
+        CaptureOutput streams) -> CapturedProcResult {
+        return posix::capture(args, max_bytes, timeout, timeout_msg, streams == CaptureOutput::combined);
     }
 }

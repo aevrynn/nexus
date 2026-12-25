@@ -5,11 +5,10 @@ module;
 module desktop.client_db;
 
 import std;
+import :schema;
 import desktop.mini_json;
 import desktop.os;
 import desktop.telemetry_store;
-
-#include "client_db_schema.hpp"
 
 namespace desktop {
     using namespace db_detail;

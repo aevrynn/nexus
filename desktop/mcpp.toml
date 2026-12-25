@@ -31,7 +31,7 @@ nexus-slint-plugin = { path = "slint-plugin", host-module = true }
 default = []
 # `gui-local` builds the Slint 1.19.1 GUI using NEXUS_SLINT_DIR / SLINT_DIR / ~/.local/opt/slint-cpp-1.19.1.
 # `gui` additionally auto-fetches & SHA-256-verifies slint-cpp-sdk =1.19.1 on Linux & macOS.
-gui-local = []
+gui-local = { sources = ["src/gui/*.cppm", "src/gui/*.cpp"] }
 gui = ["gui-local"]
 tun-helper = []
 
@@ -43,16 +43,24 @@ opt = "z"
 lto = true
 strip = true
 
+[lib]
+path = "src/bridge.cppm"
+
 [build]
 lock_wait = "5m"
-include_dirs = ["src"]
 sources = [
     "src/async_worker.cppm",
+    "src/bridge.cppm",
     "src/client_db.cppm",
+    "src/client_db_schema.cppm",
+    "src/control_config.cppm",
     "src/core_supervisor.cppm",
     "src/desktop_host_config.cppm",
+    "src/desktop_host_inbounds.cppm",
     "src/desktop_paths.cppm",
     "src/http_control.cppm",
+    "src/http_ws_codec.cppm",
+    "src/loopback_ipv6.cppm",
     "src/mini_json.cppm",
     "src/os_platform.cppm",
     "src/regex_filter.cppm",
@@ -66,15 +74,23 @@ sources = [
     "src/ui_actions.cppm",
     "src/ui_prefs.cppm",
     "src/ui_presentation.cppm",
+    "src/webdav_http.cppm",
     "src/window_blur.cppm",
     "src/workspace_composer.cppm",
+    "src/workspace_edit.cppm",
+    "src/workspace_hash.cppm",
+    "src/workspace_json.cppm",
     "src/workspace_models.cppm",
+    "src/workspace_persistence.cppm",
+    "src/workspace_staging.cppm",
     "src/workspace_store.cppm",
     "src/workspace_sync.cppm",
     "src/async_worker.cpp",
     "src/client_db.cpp",
+    "src/client_db_meta.cpp",
     "src/client_db_ops.cpp",
     "src/client_db_stores.cpp",
+    "src/control_config.cpp",
     "src/core_supervisor.cpp",
     "src/desktop_host_config.cpp",
     "src/desktop_paths.cpp",
@@ -95,13 +111,22 @@ sources = [
     "src/ui_prefs.cpp",
     "src/ui_presentation.cpp",
     "src/webdav_client.cpp",
+    "src/workspace_clipboard.cpp",
     "src/workspace_composer.cpp",
+    "src/workspace_edit.cpp",
+    "src/workspace_form_builders.cpp",
+    "src/workspace_json_codec.cpp",
+    "src/workspace_json_node.cpp",
+    "src/workspace_json_node_extra.cpp",
+    "src/workspace_persistence.cpp",
+    "src/workspace_staging.cpp",
     "src/workspace_store.cpp",
     "src/workspace_sync.cpp",
 ]
 
 [target.'cfg(not(os = "windows"))'.build]
 sources = [
+    "src/core_supervisor_posix.cppm",
     "src/posix_process.cppm",
     "src/os_platform_posix.cpp",
     "src/os_platform_posix_net.cpp",
@@ -123,12 +148,17 @@ ldflags = ["-Wl,-z,noexecstack", "-Wl,-z,relro,-z,now", "-Wl,--as-needed", "-Wl,
 
 [target.'cfg(os = "windows")'.build]
 sources = [
+    "../src/base/platform/windows_service_wait.cppm",
+    "src/win_utf.cppm",
     "src/os_platform_windows.cpp",
+    "src/os_process_windows.cpp",
     "src/core_supervisor_win.cpp",
     "src/single_instance_win.cpp",
     "src/system_proxy_win.cpp",
     "src/tray_win32.cpp",
     "src/tun_helper_platform_win.cpp",
+    "src/tun_helper_win_stage.cppm",
+    "src/tun_helper_win_service.cpp",
     "src/tun_privilege_win.cpp",
     "src/webdav_http_win.cpp",
     "src/window_blur_win.cpp",
@@ -143,6 +173,8 @@ sources = [
     "src/core_supervisor_macos.cpp",
     "src/system_proxy_macos.cpp",
     "src/tun_helper_platform_macos.cpp",
+    "src/tun_helper_macos_stage.cppm",
+    "src/tun_helper_macos_service.cpp",
     "src/tun_privilege_macos.cpp",
     "src/window_blur_macos.cpp",
 ]
@@ -175,8 +207,10 @@ discover = [
     "tests/tun_privilege_test.cpp",
     "tests/workspace_test.cpp",
     "tests/workspace_sync_test.cpp",
+    "tests/webdav_test.cpp",
     "tests/client_db_test.cpp",
     "tests/paths_and_live_v2_test.cpp",
+    "tests/process_lifecycle_test.cpp",
     "tests/security_hardening_test.cpp",
     "tests/helper_staging_test.cpp",
     "tests/http_control_extra_test.cpp",

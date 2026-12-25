@@ -8,10 +8,9 @@ import desktop.mini_json;
 import desktop.share_link;
 import desktop.telemetry_store;
 import desktop.workspace_composer;
+import desktop.workspace_edit;
 import desktop.workspace_models;
 import desktop.workspace_store;
-
-#include "../src/workspace_ui_helpers.hpp"
 
 namespace {
     auto expect(bool cond, std::string_view msg) -> void {
@@ -390,7 +389,7 @@ namespace {
         std::unordered_set<std::string> ids;
         auto vless_ok = desktop_ui_helpers::build_outbound_from_share_uri(
             "vless://11111111-2222-3333-4444-555555555555@example.com:443?type=tcp&security=reality&flow=xtls-rprx-vision&sni=cdn.example.com&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA#HK%20Vision",
-            "manual", ids, 0);
+            "manual", 0);
         expect(vless_ok.has_value() && vless_ok->kind == "protocol" && vless_ok->node.transport.type.empty() &&
                vless_ok->node.flow == "xtls-rprx-vision" && vless_ok->node.tls.enabled &&
                vless_ok->node.tls.reality_public_key == "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" &&

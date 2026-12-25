@@ -1,0 +1,27 @@
+export module desktop.bridge;
+
+export import desktop.async_worker;
+export import desktop.client_db;
+export import desktop.control_config;
+export import desktop.core_supervisor;
+export import desktop.desktop_host_config;
+export import desktop.http_control;
+export import desktop.os;
+export import desktop.paths;
+export import desktop.share_link;
+export import desktop.single_instance;
+export import desktop.system_proxy;
+export import desktop.telemetry_store;
+export import desktop.tray_controller;
+export import desktop.tun_privilege;
+export import desktop.ui_actions;
+export import desktop.ui_prefs;
+export import desktop.ui_presentation;
+export import desktop.window_blur;
+export import desktop.workspace_composer;
+export import desktop.workspace_edit;
+export import desktop.workspace_models;
+export import desktop.workspace_persistence;
+export import desktop.workspace_staging;
+export import desktop.workspace_store;
+export import desktop.workspace_sync;

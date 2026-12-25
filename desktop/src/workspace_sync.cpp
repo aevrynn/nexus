@@ -4,9 +4,48 @@ import std;
 import desktop.mini_json;
 import desktop.os;
 
-#include "workspace_sync_proc.hpp"
-
 namespace desktop {
+    namespace {
+        // RAII transient 0600 file that zeroes its content on disk and unlinks immediately on scope exit.
+        class ScopedSecretTempFile {
+            std::filesystem::path path_;
+            std::size_t len_ = 0;
+
+        public:
+            ScopedSecretTempFile() = default;
+            ~ScopedSecretTempFile() { wipe_and_remove(); }
+            ScopedSecretTempFile(ScopedSecretTempFile const&) = delete;
+            auto operator=(ScopedSecretTempFile const&) -> ScopedSecretTempFile& = delete;
+
+            auto create(std::filesystem::path const& dir, std::string_view prefix, std::string_view content) -> bool {
+                wipe_and_remove();
+                std::error_code ec;
+                auto base_dir = dir.empty() ? std::filesystem::temp_directory_path(ec) : dir;
+                if (base_dir.empty()) return false;
+                std::filesystem::create_directories(base_dir, ec);
+                if (!dir.empty()) os::chmod_private_dir(base_dir);
+                static std::atomic<std::uint64_t> seq{0};
+                auto const n = seq.fetch_add(1, std::memory_order_relaxed);
+                auto cand = base_dir / std::format(".{}.{}.{}.tmp", prefix, os::current_pid(), n);
+                if (!os::write_file_exclusive_0600(cand, content, true)) return false;
+                path_ = std::move(cand);
+                len_ = content.size();
+                return true;
+            }
+
+            auto path() const noexcept -> std::filesystem::path const& { return path_; }
+
+            auto wipe_and_remove() noexcept -> void {
+                if (path_.empty()) return;
+                std::error_code ec;
+                if (len_ > 0) os::overwrite_file_zeros(path_, len_);
+                std::filesystem::remove(path_, ec);
+                path_.clear();
+                len_ = 0;
+            }
+        };
+    }
+
     auto parse_share_export_json(std::string_view json_text) -> ShareExportResult {
         ShareExportResult res{};
         auto parsed = json_parse(json_text);
@@ -217,7 +256,7 @@ namespace desktop {
         if (!std::filesystem::is_regular_file(core_binary, ec)) { err.errors.push_back("core binary not found"); return err; }
         auto argv = build_export_share_argv(core_binary, workspace_file, profile_ids);
         if (argv.empty()) { err.errors.push_back("missing export-share arguments"); return err; }
-        auto [launched, code, out] = ws_sync_detail::run_core_sync_proc(argv);
+        auto [launched, code, out] = os::run_workspace_command(argv);
         if (!launched) { err.errors.push_back(out); return err; }
         auto res = parse_share_export_json(out);
         if (code != 0) res.ok = false;
@@ -235,14 +274,14 @@ namespace desktop {
         std::error_code ec;
         if (!std::filesystem::is_regular_file(core_binary, ec)) { err.errors.push_back("core binary not found"); return err; }
         if (uri.empty()) { err.errors.push_back("share URI is required"); return err; }
-        ws_sync_detail::ScopedSecretTempFile uri_file;
+        ScopedSecretTempFile uri_file;
         if (!uri_file.create(secrets_dir, "nexus-share-uri", uri)) {
             err.errors.push_back("failed to stage transient 0600 share URI file");
             return err;
         }
         auto argv = build_import_share_argv(core_binary, workspace_file, uri_file.path(), subscription_id, out_workspace);
         if (argv.empty()) { uri_file.wipe_and_remove(); err.errors.push_back("missing import-share arguments"); return err; }
-        auto [launched, code, out] = ws_sync_detail::run_core_sync_proc(argv);
+        auto [launched, code, out] = os::run_workspace_command(argv);
         uri_file.wipe_and_remove();
         if (!launched) { err.errors.push_back(out); return err; }
         auto res = parse_share_import_json(out);
@@ -260,7 +299,7 @@ namespace desktop {
         std::error_code ec;
         if (!std::filesystem::is_regular_file(core_binary, ec)) { err.errors.push_back("core binary not found"); return err; }
         if (passphrase.empty()) { err.errors.push_back("sync passphrase is required"); return err; }
-        ws_sync_detail::ScopedSecretTempFile pass_file;
+        ScopedSecretTempFile pass_file;
         if (!pass_file.create(secrets_dir, "nexus-sync-pass", passphrase)) {
             err.errors.push_back("failed to create transient 0600 passphrase file");
             return err;
@@ -271,7 +310,7 @@ namespace desktop {
             err.errors.push_back("missing seal-sync arguments");
             return err;
         }
-        auto [launched, code, out] = ws_sync_detail::run_core_sync_proc(argv);
+        auto [launched, code, out] = os::run_workspace_command(argv);
         pass_file.wipe_and_remove();
         if (!launched) { err.errors.push_back(out); return err; }
         auto res = parse_sync_seal_json(out);
@@ -288,7 +327,7 @@ namespace desktop {
         std::error_code ec;
         if (!std::filesystem::is_regular_file(core_binary, ec)) { err.errors.push_back("core binary not found"); return err; }
         if (passphrase.empty() || envelope_json.empty()) { err.errors.push_back("envelope and sync passphrase are required"); return err; }
-        ws_sync_detail::ScopedSecretTempFile pass_file, env_file;
+        ScopedSecretTempFile pass_file, env_file;
         if (!pass_file.create(secrets_dir, "nexus-sync-pass", passphrase) ||
             !env_file.create(secrets_dir, "nexus-sync-env", envelope_json)) {
             err.errors.push_back("failed to create transient 0600 sync files");
@@ -301,7 +340,7 @@ namespace desktop {
             err.errors.push_back("missing open-sync arguments");
             return err;
         }
-        auto [launched, code, out] = ws_sync_detail::run_core_sync_proc(argv);
+        auto [launched, code, out] = os::run_workspace_command(argv);
         pass_file.wipe_and_remove();
         env_file.wipe_and_remove();
         if (!launched) { err.errors.push_back(out); return err; }
@@ -323,7 +362,7 @@ namespace desktop {
         if (!std::filesystem::is_regular_file(core_binary, ec)) { err.error = "core binary not found"; return err; }
         auto argv = build_udp_probe_argv(core_binary, kind, target, socks5, timeout_ms, attempts);
         if (argv.empty()) { err.error = "missing udp-probe arguments"; return err; }
-        auto [launched, code, out] = ws_sync_detail::run_core_sync_proc(argv);
+        auto [launched, code, out] = os::run_workspace_command(argv);
         if (!launched) { err.error = out; return err; }
         auto res = parse_udp_probe_json(out);
         if (code != 0) res.ok = false;

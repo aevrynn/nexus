@@ -5,6 +5,22 @@ import desktop.os;
 import desktop.tun_helper_protocol;
 
 namespace desktop {
+    namespace {
+        auto run_core_capture(
+            std::vector<std::string> const& args,
+            std::string_view ok_fallback,
+            std::string_view fail_fallback) -> ValidationResult {
+            if (args.empty()) return {false, std::string(fail_fallback)};
+            auto result = os::run_capture_bounded(args, 4096, std::chrono::seconds(5),
+                "core check timed out", os::CaptureOutput::combined);
+            if (!result.launched) return {false, std::move(result.output)};
+            auto& output = result.output;
+            while (!output.empty() && (output.back() == '\n' || output.back() == '\r')) output.pop_back();
+            bool ok = result.exit_code == 0;
+            return {ok, output.empty() ? std::string(ok ? ok_fallback : fail_fallback) : std::move(output)};
+        }
+    }
+
     CoreSupervisor::CoreSupervisor(std::filesystem::path binary)
         : binary_(std::move(binary)) {}
 
@@ -221,7 +237,7 @@ namespace desktop {
         args.push_back("check");
         args.push_back("--config");
         args.push_back(os::path_to_utf8(config_path));
-        return sup_os::run_core_capture(args, "配置校验通过", "配置校验失败");
+        return run_core_capture(args, "配置校验通过", "配置校验失败");
     }
 
     auto CoreSupervisor::explain_rule(
@@ -251,6 +267,6 @@ namespace desktop {
             }
         }
         if (!cur.empty()) args.push_back(std::move(cur));
-        return sup_os::run_core_capture(args, "ok", "rule explain failed");
+        return run_core_capture(args, "ok", "rule explain failed");
     }
 }

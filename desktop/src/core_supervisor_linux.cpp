@@ -12,10 +12,9 @@ module;
 module desktop.core_supervisor;
 
 import std;
+import :posix;
 import desktop.posix_process;
 import desktop.tun_privilege;
-
-#include "core_supervisor_posix_common.hpp"
 
 namespace desktop::sup_os {
     namespace {
@@ -323,12 +322,5 @@ namespace desktop::sup_os {
             return proc_matches_core(sig_pid, static_cast<uid_t>(ch.elevated_uid), ch.elevated_canon_bin, ch.elevated_config_path);
         });
         return {};
-    }
-
-    auto run_core_capture(
-        std::vector<std::string> const& args,
-        std::string_view ok_fallback,
-        std::string_view fail_fallback) -> ValidationResult {
-        return sup_posix::run_capture_posix(args, ok_fallback, fail_fallback);
     }
 }

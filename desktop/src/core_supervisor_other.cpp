@@ -11,9 +11,8 @@ module;
 module desktop.core_supervisor;
 
 import std;
+import :posix;
 import desktop.posix_process;
-
-#include "core_supervisor_posix_common.hpp"
 
 namespace desktop::sup_os {
     auto query_self_pid() noexcept -> std::uint64_t { return static_cast<std::uint64_t>(::getpid()); }
@@ -47,12 +46,5 @@ namespace desktop::sup_os {
     auto stop_child(ChildHandle const& h) -> std::string {
         sup_posix::stop_posix_process(h, [](pid_t, ChildHandle const&) { return true; });
         return {};
-    }
-
-    auto run_core_capture(
-        std::vector<std::string> const& args,
-        std::string_view ok_fallback,
-        std::string_view fail_fallback) -> ValidationResult {
-        return sup_posix::run_capture_posix(args, ok_fallback, fail_fallback);
     }
 }

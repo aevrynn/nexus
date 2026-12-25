@@ -77,7 +77,7 @@ sources = [
     "os_socket_windows.cpp", "os_fs_windows.cpp", "unique_fd_windows.cpp",
     "stream_peer_windows.cpp", "udp_batch_windows.cppm", "udp_batch_windows.cpp",
     "network_state_backend_windows.cppm", "network_state_windows.cpp", "network_state_windows_watch.cpp",
-    "service_manager_windows.cpp", "system_proxy_windows.cpp",
+    "windows_service_wait.cppm", "service_manager_windows.cpp", "system_proxy_windows.cpp",
 ]
 
 [target.'cfg(os = "android")'.build]

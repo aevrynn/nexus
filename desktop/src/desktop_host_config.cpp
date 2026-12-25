@@ -1,10 +1,9 @@
 module desktop.desktop_host_config;
 
 import std;
+import :inbounds;
 import desktop.mini_json;
 import desktop.os;
-
-#include "desktop_host_inbounds.hpp"
 
 namespace desktop {
     namespace {

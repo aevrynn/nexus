@@ -1,8 +1,7 @@
 module desktop.tun_helper_protocol;
 
 import std;
-
-#include "sha256_util.hpp"
+import desktop.workspace_hash;
 
 namespace desktop {
     namespace {
@@ -118,20 +117,7 @@ namespace desktop {
     }
 
     auto sha256_file(std::filesystem::path const& path) -> std::expected<std::string, std::string> {
-        std::error_code ec;
-        if (path.empty() || !std::filesystem::is_regular_file(path, ec)) {
-            return std::unexpected("target file does not exist or is not a regular file");
-        }
-        std::ifstream in(path, std::ios::binary);
-        if (!in) return std::unexpected("failed to open target file for SHA-256 verification");
-        ws_hash::Sha256State st;
-        std::array<std::uint8_t, 65536> buf{};
-        while (in.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size())) || in.gcount() > 0) {
-            st.update(buf.data(), static_cast<std::size_t>(in.gcount()));
-            if (in.eof()) break;
-        }
-        if (in.bad()) return std::unexpected("I/O error reading target file for SHA-256");
-        return st.finalize_hex();
+        return ws_hash::file_sha256_hex(path);
     }
 
     auto validate_windows_sid(std::string_view sid) noexcept -> bool {

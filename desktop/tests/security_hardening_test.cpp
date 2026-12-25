@@ -4,19 +4,18 @@
 
 import std;
 import desktop.client_db;
+import desktop.control_config;
 import desktop.desktop_host_config;
 import desktop.mini_json;
 import desktop.paths;
 import desktop.share_link;
 import desktop.telemetry_store;
 import desktop.workspace_composer;
+import desktop.workspace_edit;
 import desktop.workspace_models;
+import desktop.workspace_persistence;
+import desktop.workspace_staging;
 import desktop.workspace_store;
-
-#include "../src/control_config_parse.hpp"
-#include "../src/workspace_ui_helpers.hpp"
-#include "../src/workspace_persist_guard.hpp"
-#include "../src/workspace_staging_guards.hpp"
 
 namespace {
     auto expect(bool cond, std::string_view msg) -> void {
@@ -450,19 +449,18 @@ namespace {
                desktop_ui_helpers::upsert_subscription_v2(doc, "", "Ok", "node_list", "", "https://sub.example.net/list", 0, "", "", "", "").has_value(),
             "upsert_subscription_v2 restricts fetch URL to http(s)://");
 
-        std::unordered_set<std::string> ids{};
         auto ssh_ob = desktop_ui_helpers::build_outbound_from_share_uri(
-            "ssh://u:p@h.example.net:22?host-key-sha256=SHA256:abc123#SSHNode", "manual", ids, 0);
+            "ssh://u:p@h.example.net:22?host-key-sha256=SHA256:abc123#SSHNode", "manual", 0);
         expect(ssh_ob.has_value() && !ssh_ob->node.tls.enabled && ssh_ob->node.tls.sni.empty() &&
                ssh_ob->node.tls.cert_sha256.empty() && ssh_ob->node.extra.ssh_host_key_sha256 == std::vector<std::string>{"SHA256:abc123"},
             "SSH share link disables TLS and routes host-key-sha256 to extra.ssh_host_key_sha256");
         auto tuic_ob = desktop_ui_helpers::build_outbound_from_share_uri(
-            "tuic://11111111-2222-3333-4444-555555555555:pw@t.example.net:443?cc=bbr&udp_relay_mode=quic#TUICNode", "manual", ids, 1);
+            "tuic://11111111-2222-3333-4444-555555555555:pw@t.example.net:443?cc=bbr&udp_relay_mode=quic#TUICNode", "manual", 1);
         expect(tuic_ob.has_value() && tuic_ob->node.tls.enabled && tuic_ob->node.extra.tuic_congestion_control == "bbr" &&
                tuic_ob->node.extra.tuic_udp_over_stream,
             "TUIC share link preserves congestion_control and udp_relay_mode=quic");
         auto hy2_ob = desktop_ui_helpers::build_outbound_from_share_uri(
-            "hy2://pw@hy.example.net:443?cc=bbr#Hy2Node", "manual", ids, 2);
+            "hy2://pw@hy.example.net:443?cc=bbr#Hy2Node", "manual", 2);
         expect(hy2_ob.has_value() && hy2_ob->node.tls.enabled && hy2_ob->node.extra.tuic_congestion_control.empty(),
             "Hy2 share link does not write cc into tuic_congestion_control");
 

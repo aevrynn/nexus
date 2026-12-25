@@ -13,11 +13,10 @@ module;
 module desktop.core_supervisor;
 
 import std;
-import desktop.posix_process;
+import :posix;
 import desktop.os;
+import desktop.posix_process;
 import desktop.tun_helper_protocol;
-
-#include "core_supervisor_posix_common.hpp"
 
 namespace desktop::sup_os {
     namespace {
@@ -66,7 +65,7 @@ namespace desktop::sup_os {
             auto esc = escape_applescript_string(sh);
             if (!esc) { out.error = esc.error(); return out; }
 
-            auto const exec = os::run_execv_capture_combined({"/usr/bin/osascript", "-e",
+            auto const exec = posix::capture_interactive({"/usr/bin/osascript", "-e",
                 std::format("do shell script \"{}\" with administrator privileges", *esc)});
             if (!exec.launched) { out.error = "Failed to launch osascript"; return out; }
             if (exec.exit_code != 0) {
@@ -114,7 +113,7 @@ namespace desktop::sup_os {
             auto pid_str = std::to_string(static_cast<long>(pid));
             std::array<std::string_view, 3> kill_argv{"/bin/kill", "-TERM", pid_str};
             if (auto script = build_macos_osascript_admin_script(kill_argv)) {
-                (void)os::run_execv_capture_combined({"/usr/bin/osascript", "-e", *script});
+                (void)posix::capture_interactive({"/usr/bin/osascript", "-e", *script});
             }
         }
     }
@@ -170,12 +169,5 @@ namespace desktop::sup_os {
             sup_posix::stop_posix_process(h, [](pid_t, ChildHandle const&) { return true; });
         }
         return {};
-    }
-
-    auto run_core_capture(
-        std::vector<std::string> const& args,
-        std::string_view ok_fallback,
-        std::string_view fail_fallback) -> ValidationResult {
-        return sup_posix::run_capture_posix(args, ok_fallback, fail_fallback);
     }
 }

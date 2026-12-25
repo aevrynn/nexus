@@ -11,6 +11,7 @@ module desktop.tun_privilege;
 
 import std;
 import desktop.os;
+import desktop.posix_process;
 import desktop.tun_helper_protocol;
 
 namespace desktop {
@@ -101,7 +102,7 @@ namespace desktop {
             for (auto const& a : args) views.push_back(a);
             auto script = build_macos_osascript_admin_script(views);
             if (!script) return {false, false, script.error()};
-            auto const exec = os::run_execv_capture_combined({osascript_path, "-e", *script});
+            auto const exec = posix::capture_interactive({osascript_path, "-e", *script});
             if (!exec.launched) return {false, false, "Failed to launch osascript"};
             if (exec.exit_code != 0) {
                 bool const cancelled = exec.output.contains("-128") || exec.output.contains("User canceled") || exec.output.contains("User cancelled");

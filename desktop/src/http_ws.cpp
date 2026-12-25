@@ -2,9 +2,8 @@
 module desktop.http_control;
 
 import std;
+import :websocket;
 import desktop.os;
-
-#include "http_ws_codec.hpp"
 
 namespace desktop {
     using namespace ws_detail;

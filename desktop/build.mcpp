@@ -26,6 +26,11 @@ auto main() -> int {
         return 0;
     }
 
+    // Keep the generated Slint units parallel during Linux release links.
+    if (os == "linux" && std::string_view(mcpp::profile()) == "release") {
+        mcpp::cxxflag("-flto=thin");
+    }
+
     nexus::mplugin::slint::Options opts;
     opts.target_name = "nexus-desktop";
     opts.sources = {"ui/app_window.slint"};

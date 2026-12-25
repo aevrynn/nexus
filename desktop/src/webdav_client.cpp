@@ -1,9 +1,8 @@
 module desktop.workspace_sync;
 
 import std;
+import :webdav;
 import desktop.os;
-
-#include "webdav_http_detail.hpp"
 
 namespace desktop {
     namespace {

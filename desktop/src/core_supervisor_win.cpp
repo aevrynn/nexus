@@ -13,8 +13,7 @@ module;
 module desktop.core_supervisor;
 
 import std;
-
-#include "win_utf_detail.hpp"
+import desktop.win_utf;
 
 namespace desktop::sup_os {
     namespace {
@@ -248,76 +247,5 @@ namespace desktop::sup_os {
         ::CloseHandle(target);
         if (job_h) ::CloseHandle(job_h);
         return exited ? std::string{} : err;
-    }
-
-    auto run_core_capture(
-        std::vector<std::string> const& args,
-        std::string_view ok_fallback,
-        std::string_view fail_fallback) -> ValidationResult {
-        std::vector<std::wstring> wargs;
-        wargs.reserve(args.size());
-        for (auto const& a : args) wargs.push_back(win_detail::utf8_to_wide(a));
-
-        SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-        HANDLE read_pipe = nullptr, write_pipe = nullptr;
-        bool has_pipe = ::CreatePipe(&read_pipe, &write_pipe, &sa, 0) != FALSE;
-        if (has_pipe) (void)::SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
-
-        STARTUPINFOW si{};
-        si.cb = sizeof(si);
-        if (has_pipe) {
-            si.dwFlags = STARTF_USESTDHANDLES;
-            si.hStdInput = INVALID_HANDLE_VALUE;
-            si.hStdOutput = write_pipe;
-            si.hStdError = write_pipe;
-        }
-        auto cmd = build_win_cmdline(wargs);
-        PROCESS_INFORMATION pi{};
-        if (!::CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, has_pipe ? TRUE : FALSE,
-                              CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-            if (has_pipe) { ::CloseHandle(read_pipe); ::CloseHandle(write_pipe); }
-            return {false, std::string(fail_fallback)};
-        }
-        if (has_pipe) ::CloseHandle(write_pipe);
-
-        std::string output;
-        bool timed_out = false;
-        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        for (;;) {
-            if (has_pipe) {
-                DWORD avail = 0;
-                while (::PeekNamedPipe(read_pipe, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
-                    char buf[512];
-                    DWORD got = 0;
-                    if (!::ReadFile(read_pipe, buf, std::min<DWORD>(avail, static_cast<DWORD>(sizeof(buf))), &got, nullptr) || got == 0) break;
-                    if (output.size() < 4096) output.append(buf, got);
-                }
-            }
-            if (::WaitForSingleObject(pi.hProcess, 25) == WAIT_OBJECT_0) break;
-            if (std::chrono::steady_clock::now() >= deadline) {
-                timed_out = true;
-                ::TerminateProcess(pi.hProcess, 1);
-                ::WaitForSingleObject(pi.hProcess, 1000);
-                break;
-            }
-        }
-        if (has_pipe) {
-            DWORD avail = 0;
-            while (::PeekNamedPipe(read_pipe, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
-                char buf[512];
-                DWORD got = 0;
-                if (!::ReadFile(read_pipe, buf, std::min<DWORD>(avail, static_cast<DWORD>(sizeof(buf))), &got, nullptr) || got == 0) break;
-                if (output.size() < 4096) output.append(buf, got);
-            }
-            ::CloseHandle(read_pipe);
-        }
-        DWORD exit_code = 1;
-        ::GetExitCodeProcess(pi.hProcess, &exit_code);
-        ::CloseHandle(pi.hThread);
-        ::CloseHandle(pi.hProcess);
-        if (timed_out) return {false, "core check timed out"};
-        while (!output.empty() && (output.back() == '\n' || output.back() == '\r')) output.pop_back();
-        bool ok = exit_code == 0;
-        return {ok, output.empty() ? std::string(ok ? ok_fallback : fail_fallback) : std::move(output)};
     }
 }

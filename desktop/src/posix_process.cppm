@@ -98,10 +98,13 @@ export namespace desktop::posix {
         }
     };
 
+    enum class Executable { exact_path, search_path };
+
     // Keep one deadline for pipe I/O and process exit. EOF may precede exit
     // and an unbounded stream may continue long after the output cap is reached.
     [[nodiscard]] auto capture(std::vector<std::string> const& args, std::size_t max_bytes,
-        std::optional<std::chrono::milliseconds> timeout, std::string_view timeout_msg, bool merge_stderr)
+        std::optional<std::chrono::milliseconds> timeout, std::string_view timeout_msg, bool merge_stderr,
+        Executable executable = Executable::exact_path)
         -> os::CapturedProcResult {
         if (args.empty() || args[0].empty()) return {false, -1, "empty command"};
         int pipefd[2]{-1, -1};
@@ -136,7 +139,8 @@ export namespace desktop::posix {
             // Preserve pipefd[1] even when the parent had closed standard fds.
             if (!redirect(devnull, STDIN_FILENO) || !redirect(pipefd[1], STDOUT_FILENO) ||
                 !redirect(merge_stderr ? STDOUT_FILENO : devnull, STDERR_FILENO)) ::_exit(127);
-            ::execv(args[0].c_str(), argv.data());
+            if (executable == Executable::search_path) ::execvp(argv[0], argv.data());
+            else ::execv(argv[0], argv.data());
             ::_exit(127);
         }
         ::close(devnull);
@@ -179,5 +183,15 @@ export namespace desktop::posix {
         (void)::kill(child, SIGKILL);
         while (::waitpid(child, &status, 0) < 0 && errno == EINTR) {}
         return {false, -1, failed ? "process capture failed" : std::string(timeout_msg)};
+    }
+
+    auto capture_interactive(std::vector<std::string> const& args) -> os::CapturedProcResult {
+        // An interactive authorization prompt controls its own deadline.
+        auto res = capture(args, 4096, std::nullopt, {}, true);
+        while (!res.output.empty() &&
+               (res.output.back() == ' ' || res.output.back() == '\t' || res.output.back() == '\r' || res.output.back() == '\n')) {
+            res.output.pop_back();
+        }
+        return res;
     }
 }

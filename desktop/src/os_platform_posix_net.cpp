@@ -2,6 +2,7 @@ module;
 
 #include <arpa/inet.h>
 #include <cerrno>
+#include <csignal>
 #include <cstring>
 #include <fcntl.h>
 #include <netdb.h>
@@ -14,6 +15,7 @@ module;
 module desktop.os;
 
 import std;
+import desktop.posix_process;
 
 namespace desktop::os {
     namespace {
@@ -135,83 +137,66 @@ namespace desktop::os {
     }
 
     namespace detail {
+        constexpr auto clipboard_timeout = std::chrono::seconds(2);
+
         auto run_posix_clipboard_write(char const* const argv[], std::string const& text) -> bool {
             int pipefd[2]{-1, -1};
             if (::pipe(pipefd) != 0) return false;
-            (void)::fcntl(pipefd[0], F_SETFD, FD_CLOEXEC);
-            (void)::fcntl(pipefd[1], F_SETFD, FD_CLOEXEC);
-            pid_t child = ::fork();
-            if (child < 0) {
+            if (::fcntl(pipefd[0], F_SETFD, FD_CLOEXEC) < 0 || ::fcntl(pipefd[1], F_SETFD, FD_CLOEXEC) < 0 ||
+                ::fcntl(pipefd[1], F_SETFL, O_NONBLOCK) < 0) {
                 ::close(pipefd[0]);
                 ::close(pipefd[1]);
                 return false;
             }
+            pid_t child = ::fork();
             if (child == 0) {
                 ::close(pipefd[1]);
-                if (pipefd[0] == STDIN_FILENO) (void)::fcntl(pipefd[0], F_SETFD, 0);
-                else (void)::dup2(pipefd[0], STDIN_FILENO);
-                int devnull = ::open("/dev/null", O_WRONLY | O_CLOEXEC);
-                if (devnull >= 0) {
-                    (void)::dup2(devnull, STDOUT_FILENO);
-                    (void)::dup2(devnull, STDERR_FILENO);
-                }
+                if (pipefd[0] == STDIN_FILENO) {
+                    if (::fcntl(pipefd[0], F_SETFD, 0) < 0) ::_exit(127);
+                } else if (::dup2(pipefd[0], STDIN_FILENO) < 0) ::_exit(127);
+                int devnull = ::open("/dev/null", O_WRONLY);
+                if (devnull < 0 || ::dup2(devnull, STDOUT_FILENO) < 0 || ::dup2(devnull, STDERR_FILENO) < 0)
+                    ::_exit(127);
+                if (devnull > STDERR_FILENO) ::close(devnull);
                 ::execvp(argv[0], const_cast<char* const*>(argv));
                 ::_exit(127);
             }
             ::close(pipefd[0]);
+            if (child < 0) { ::close(pipefd[1]); return false; }
+            auto const deadline = posix::Clock::now() + clipboard_timeout;
             std::size_t off = 0;
-            while (off < text.size()) {
+            while (off < text.size() && posix::Clock::now() < deadline) {
                 auto n = ::write(pipefd[1], text.data() + off, text.size() - off);
+                if (n > 0) { off += static_cast<std::size_t>(n); continue; }
                 if (n < 0 && errno == EINTR) continue;
-                if (n <= 0) break;
-                off += static_cast<std::size_t>(n);
+                if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                    pollfd event{pipefd[1], POLLOUT, 0};
+                    int ready = ::poll(&event, 1, posix::poll_timeout(deadline));
+                    if ((ready < 0 && errno == EINTR) || (ready > 0 && (event.revents & POLLOUT))) continue;
+                }
+                break;
             }
             ::close(pipefd[1]);
             int status = 0;
-            while (::waitpid(child, &status, 0) < 0) {
-                if (errno != EINTR) return false;
+            if (off == text.size()) {
+                auto result = posix::ChildExitWaiter(child).wait_until(status, deadline);
+                if (result == child) return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+                if (result < 0 && errno == ECHILD) return false;
             }
-            return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+            (void)::kill(child, SIGKILL);
+            while (::waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+            return false;
         }
 
         auto run_posix_clipboard_read(char const* const argv[]) -> std::string {
-            int pipefd[2]{-1, -1};
-            if (::pipe(pipefd) != 0) return {};
-            (void)::fcntl(pipefd[0], F_SETFD, FD_CLOEXEC);
-            (void)::fcntl(pipefd[1], F_SETFD, FD_CLOEXEC);
-            pid_t child = ::fork();
-            if (child < 0) {
-                ::close(pipefd[0]);
-                ::close(pipefd[1]);
-                return {};
-            }
-            if (child == 0) {
-                ::close(pipefd[0]);
-                int devnull = ::open("/dev/null", O_RDWR | O_CLOEXEC);
-                if (devnull >= 0) {
-                    (void)::dup2(devnull, STDIN_FILENO);
-                    (void)::dup2(devnull, STDERR_FILENO);
-                }
-                if (pipefd[1] == STDOUT_FILENO) (void)::fcntl(pipefd[1], F_SETFD, 0);
-                else (void)::dup2(pipefd[1], STDOUT_FILENO);
-                ::execvp(argv[0], const_cast<char* const*>(argv));
-                ::_exit(127);
-            }
-            ::close(pipefd[1]);
-            std::string out;
-            char buf[4096];
-            while (out.size() < 2u * 1024u * 1024u) {
-                auto n = ::read(pipefd[0], buf, sizeof(buf));
-                if (n < 0 && errno == EINTR) continue;
-                if (n <= 0) break;
-                out.append(buf, static_cast<std::size_t>(n));
-            }
-            ::close(pipefd[0]);
-            int status = 0;
-            while (::waitpid(child, &status, 0) < 0) {
-                if (errno != EINTR) return {};
-            }
-            return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? out : std::string{};
+            std::vector<std::string> args;
+            for (; *argv; ++argv) args.emplace_back(*argv);
+            // An incomplete link or configuration must never be imported.
+            constexpr std::size_t limit = 2u * 1024u * 1024u;
+            auto result = posix::capture(args, limit + 1, clipboard_timeout, {}, false,
+                posix::Executable::search_path);
+            if (!result.launched || result.exit_code != 0 || result.output.size() > limit) return {};
+            return std::move(result.output);
         }
 
         auto spawn_detached_posix_open(char const* tool, std::filesystem::path const& dir, bool redirect_stdio)
