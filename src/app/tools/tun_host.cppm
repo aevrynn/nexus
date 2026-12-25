@@ -148,7 +148,6 @@ export namespace cli::tun_enabled {
         bool supervise_strict_network;
         std::optional<relay::DnsRouting> initial_dns_routing;
         relay::Server routing{relay::RoutingOnly{}};
-        platform::SocketBinding udp_binding{};
         TunDeviceRuntime device;
         TunEventWait events;
         std::shared_ptr<platform::ExternalTunBridge> bridge_handle;

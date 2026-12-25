@@ -62,9 +62,7 @@ namespace cli::tun_enabled {
           initial_dns_routing(std::move(initial_dns)),
           link_limits{std::max<std::size_t>(cfg.mtu, 1500), 256, 512 * 1024},
           link(link_limits), tcp4_link(link_limits), udp_link(link_limits), tcp6_link(link_limits),
-          mux(link, tcp4_link, udp_link, tcp6_link, true, true) {
-        udp_binding.routing_mark = cfg.socket_mark;
-    }
+          mux(link, tcp4_link, udp_link, tcp6_link, true, true) {}
 
     TunHost::~TunHost() { stop(); }
 

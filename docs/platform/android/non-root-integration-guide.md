@@ -35,10 +35,11 @@ flowchart LR
     MON -->|"LinkProperties DNS/搜索域"| CTRL
 ```
 
-### 为什么这套拓扑在 Android 免 Root 下既稳又快
-1. **数据面零跨进程/零 JNI 损耗**：TUN FD 只在启动时交接一次；`protect(fd)` 只在新建物理出站 socket 时经文件系统 UDS 走一次 `SCM_RIGHTS`（~20–50 µs；H2/XHTTP/QUIC/WG 多路复用下整条隧道仅调用 1 次）。所有收发包 100% 在原生进程与 Linux 内核间直通，不触发 ART 堆分配与 GC 抖动。
+### 数据路径和进程边界
+
+1. **按套接字保护**。启动时通过 `t.sock` 交接 TUN 描述符。直连 UDP 和 FakeIP 解析后的直连 UDP 都继承出站绑定配置。内核创建物理套接字时通过 `p.sock` 请求保护，同一套接字后续收发的数据包直接经过原生进程和系统内核。
 2. **进程隔离**。Compose UI 和 `NexusVpnService` 在应用进程运行。`CoreProcessSupervisor` 监控独立的原生子进程，意外退出时由服务记录错误并释放 VPN。
-3. **100% 统一 Clang（`llvm@23.1.6`）+ C++26 Modules + 静态 `libc++`**：原生侧由 Clang 交叉编译 `aarch64-linux-musl` 静态可执行文件（零 `-freflection`、零 `libstdc++` 动态依赖），同时产出 Linux ARM64 静态单文件发行版。
+3. **原生构建**。Clang 将 C++26 内核交叉编译为 `aarch64-linux-musl` 静态可执行文件，APK 以 `libnexus.so` 的文件名携带它，由服务作为独立进程启动。
 
 ---
 
@@ -159,11 +160,13 @@ Android 上按应用分流分两层，**能用第一层就不用第二层**：
 - **严禁使用 Abstract Namespace（`@...`）**：避免同机其他 App 探测连接以及 Android 10+ SELinux 限制。
 - 每次启动前先删除残留旧 `.sock` 文件再 `bind()`。
 
-### 6.2 Kotlin 侧纯标准库接收 `SCM_RIGHTS` FD（零 JNI）
-注意 Android `LocalServerSocket(String)` 默认走抽象命名空间；绑定文件系统路径时用 `android.system.Os`：
-1. `Os.socket(AF_UNIX, SOCK_STREAM, 0)` → `Os.bind(fd, UnixSocketAddress(path))`（或 `LocalSocket` 配合 `LocalSocketAddress(path, Namespace.FILESYSTEM)`）→ `Os.listen(fd, 128)` → 包装为 `LocalServerSocket(fd)`；
-2. 收到连接后读取 1 字节握手 + `client.ancillaryFileDescriptors` 拿到原生进程发来的 `FileDescriptor`；
-3. 调用 `vpnService.protect(rawFd)`，回写 1 字节结果码（`0` 成功 / 非 `0` 失败），**立即 `Os.close(dupFd)` 关闭本进程收到的 FD 副本**（极其重要！否则服务进程几千次建连后就会 FD 泄漏打满 `RLIMIT_NOFILE`！）。
+### 6.2 保护套接字的握手
+
+1. `UdsServerSocket.bind` 使用 `LocalSocketAddress.Namespace.FILESYSTEM` 绑定私有路径，将文件权限设为 `0600`，再用该描述符创建 `LocalServerSocket`。
+2. `ProtectSocketServer` 核对连接的 UID，读取一个请求字节，通过 `ancillaryFileDescriptors` 取得 `SCM_RIGHTS` 传入的套接字。它为每个描述符创建临时副本，调用 `VpnService.protect(fd)`，并在清理时关闭副本和接收到的描述符。
+3. 全部成功后，服务回写一个 `0x00` 字节。保护失败时直接关闭连接。内核将收到一个字节视为成功，**失败时不能发送非零字节**。
+
+Linux CI 用 `tests/tun_mobile_e2e.py` 通过文件描述符模拟移动端交接。它覆盖双栈直连和 FakeIP、拒绝保护、源地址绑定、TUN 路由标记和连续回包。系统 VPN 授权、真实 `protect` 调用和跨网络切换仍需在 Android 上验证。
 
 ---
 

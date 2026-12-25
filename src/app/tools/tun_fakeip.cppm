@@ -40,11 +40,12 @@ export namespace cli::tun_enabled {
         }
 
         template<class Bridge, class AliasFlow>
-        static auto drop_pending_packets(Bridge& bridge, udp::FlowId id, AliasFlow& flow) noexcept -> void {
+        static auto drop_pending_packets(Bridge& bridge, udp::FlowId id, AliasFlow& flow,
+            std::uint64_t now = now_ms()) noexcept -> void {
             while (!flow.pending_packets.empty()) {
                 auto tok = flow.pending_packets.front().token;
                 flow.pending_packets.pop_front();
-                if (tok) (void)bridge.complete(id, tok, false, now_ms());
+                if (tok) (void)bridge.complete(id, tok, false, now);
             }
             flow.pending_bytes = 0;
         }
@@ -366,7 +367,9 @@ export namespace cli::tun_enabled {
         template<class Impl, class Bridge>
         static auto send_udp_alias(Impl& host, Bridge& bridge, typename Impl::UdpAliases& aliases, udp::FlowId id,
             std::uint64_t token, net::UdpEndpoint alias, net::UdpEndpoint source, std::span<std::uint8_t const> payload,
-            Clock::time_point received, rules::IngressMetadata ingress) -> void {
+            Clock::time_point received, rules::IngressMetadata ingress, std::uint64_t now) -> void {
+            // Input, synchronous completion and reply polling share one batch timestamp.
+            // Advancing the flow table here would make a same-batch reply look older.
             auto cur_snap = host.routing.current_route_snapshot();
             auto const cur_gen = cur_snap ? cur_snap->generation : std::uint64_t{0};
             auto const& cur_policy = cur_snap ? cur_snap->matcher : host.routing.routing_policy();
@@ -382,7 +385,7 @@ export namespace cli::tun_enabled {
                 if (same_route && (flow.session.ingress == ingress || !flow.ready())) {
                     if (!flow.ready()) {
                         if (flow.alias == alias && enqueue_pending_packet(flow, token, payload)) return;
-                        (void)bridge.complete(id, token, false, now_ms());
+                        (void)bridge.complete(id, token, false, now);
                         return;
                     }
                     if (flow.proxy_ready) {
@@ -394,31 +397,32 @@ export namespace cli::tun_enabled {
                                 sent = true;
                             }
                         }
-                        (void)bridge.complete(id, token, sent, now_ms());
+                        (void)bridge.complete(id, token, sent, now);
                         return;
                     }
                     auto sent = flow.alias == alias && flow.socket.send(flow.target, payload);
                     if (sent) host.events.watch_udp(flow.socket.native_handles(), {flow.alias.family == 6, true, id});
-                    if (bridge.complete(id, token, sent, now_ms()) && sent) {
+                    if (bridge.complete(id, token, sent, now) && sent) {
                         flow.session.touched = Clock::now();
                         flow.session.count_traffic(true, payload.size(), false);
                     }
                     return;
                 }
                 host.events.unwatch_udp(flow.socket.native_handles());
-                drop_pending_packets(bridge, id, flow);
+                drop_pending_packets(bridge, id, flow, now);
                 retire_udp_alias(aliases, id);
             }
             auto permit = host.routing.acquire_session();
-            if (!permit) { (void)bridge.complete(id, token, false, now_ms()); return; }
-            auto flow = std::make_shared<typename Impl::UdpAliasFlow>(host.routing.executor_context(), &host.udp_binding, alias, source.port);
+            if (!permit) { (void)bridge.complete(id, token, false, now); return; }
+            auto flow = std::make_shared<typename Impl::UdpAliasFlow>(
+                host.routing.executor_context(), &host.routing.direct_socket_options().binding, alias, source.port);
             flow->route_generation = cur_gen;
             flow->route_mode = cur_mode;
             flow->global_outbound = cur_global;
             auto& session = flow->session;
             host.routing.attach_session(session, std::move(*permit), std::move(cur_snap));
             auto translated = dns::translate_fakeip_request(*session.fakeip, udp_alias_request(alias), session.fakeip_view);
-            if (!translated || !translated->target) { (void)bridge.complete(id, token, false, now_ms()); return; }
+            if (!translated || !translated->target) { (void)bridge.complete(id, token, false, now); return; }
             session.fakeip_target = std::move(translated->target);
             session.datagram_source = source;
             session.ingress = ingress;

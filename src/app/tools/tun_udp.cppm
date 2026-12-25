@@ -65,7 +65,8 @@ export namespace cli::tun_enabled {
 #ifdef NEXUS_ENABLE_FAKEIP
             if (allow_defer && batch.size() == 1 && host.routing.protects_fakeip(std::span(client_ep.address).first(is_v6 ? 16 : 4))) {
                 auto& aliases = is_v6 ? host.udp6_aliases : host.udp4_aliases;
-                TunFakeIpOps::send_udp_alias(host, bridge, aliases, flow, first.token, client_ep, source, first.payload, received, ingress);
+                TunFakeIpOps::send_udp_alias(host, bridge, aliases, flow, first.token, client_ep, source,
+                    first.payload, received, ingress, now);
                 return;
             }
 #endif
@@ -300,7 +301,10 @@ export namespace cli::tun_enabled {
                     complete_all(false); return;
                 }
                 auto traffic = host.routing.track_traffic(relay::TrafficProtocol::tun_udp, relay::ConnectPath::direct, source, client_ep.port, true);
-                it = direct_map.emplace(flow, std::make_unique<typename Impl::UdpDirectFlow>(&host.udp_binding, source.port, std::move(traffic), std::move(snapshot))).first;
+                // The inherited profile includes the TUN mark as well as the direct outbound's socket policy.
+                auto const& binding = host.routing.direct_socket_options().binding;
+                it = direct_map.emplace(flow, std::make_unique<typename Impl::UdpDirectFlow>(
+                    &binding, source.port, std::move(traffic), std::move(snapshot))).first;
             } else if (snapshot && it->second->route != snapshot) it->second->route = std::move(snapshot);
             if (!cached_out) {
                 if (can_cache_route) it->second->cached_route.set_route(client_ep, ingress, cur_mode, cur_global, 0, cur_gen);

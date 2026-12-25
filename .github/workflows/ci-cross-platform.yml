@@ -476,9 +476,10 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Check BEVE wire compatibility against the previous encoder
         run: NEXUS_IO_BACKEND=epoll python3 tests/rules_compat.py dist-musl/nexus
-      - name: Check IPv4 TUN reloads and mixed traffic in isolated Linux namespaces
+      - name: Check TUN reloads, mobile socket policy and mixed traffic in isolated Linux namespaces
         run: |
           sudo env NEXUS_IO_BACKEND=epoll python3 tests/tun_hot_reload_e2e.py dist-musl/nexus
+          sudo env NEXUS_IO_BACKEND=epoll python3 tests/tun_mobile_e2e.py dist-musl/nexus-client
           sudo env NEXUS_IO_BACKEND=epoll python3 tests/soak_handover_stability_e2e.py dist-musl/nexus --isolated --duration 6
       - name: Upload Linux x86_64 static musl + mimalloc artifacts
         uses: actions/upload-artifact@v7

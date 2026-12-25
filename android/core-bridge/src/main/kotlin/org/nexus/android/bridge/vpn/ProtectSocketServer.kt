@@ -11,12 +11,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 import org.nexus.android.bridge.ignoreFailure
 
 /**
- * Filesystem AF_UNIX SCM_RIGHTS protect-socket server matching src/platform/socket_namespace.cpp.
+ * Filesystem AF_UNIX SCM_RIGHTS server for the core's protect-path option.
  *
- * Wire protocol:
- *  1. Nexus core connects to protectSocketPath and sends 1 byte + SCM_RIGHTS fd.
+ *  1. Nexus core connects to the socket and sends 1 byte + SCM_RIGHTS fd.
  *  2. Server verifies SO_PEERCRED uid == Process.myUid() (strict same-UID boundary).
- *  3. Server calls VpnService.protect(fd), closes all received & duplicated fds, and replies 1 byte (0x00).
+ *  3. Server calls VpnService.protect(fd) and closes all received and duplicated fds.
+ *  4. Acknowledge with 0x00 on success. Close without writing on failure.
  */
 class ProtectSocketServer(
     private val socketPath: File,
