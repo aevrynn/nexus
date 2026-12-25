@@ -10,6 +10,12 @@
 - **异步驱动与握手预算**：客户端允许响应前发送首段载荷并在解析响应时保留同记录尾部；服务端在目标拨号成功后写出响应并移交预读数据。VLESS/TLS 入站为单次 TLS 握手施加 8 MiB 固定逻辑预算，应用记录交接完成后释放交接预留，超限时直接关闭连接。
 - **安全边界与 Vision 互操作**：基础 VLESS UUID 仅作用户身份标识，不提供外层机密性或完整性保护，部署须配合经验证的 TLS、REALITY 或 VLESS Encryption（`mlkem768x25519plus`）承载。Vision 流控独立验证内层握手与直通切换条件，不绕过外层身份与传输边界；与 `sing-box` / `Xray-core` 服务端语义对齐，配置 `flow "xtls-rprx-vision"` 的入站按单连接请求头自动分流——携带 `xtls-rprx-vision` 的 TCP/XUDP 走 Vision，无 `flow` 头的普通 TCP、裸 UDP（`Command=2`/`packetaddr`）与普通 XUDP 平滑降级为标准 VLESS 转发。
 
+### XUDP 连接切换
+
+同一入站配置下，只有认证用户、非零 `GlobalId` 和套接字绑定均一致时，新连接才能接管旧连接已释放的直连 UDP 套接字，保留原有源端口。活动连接独占套接字。显式结束会话立即回收，经路由转发的多路复用会话由原转发链管理。
+
+每份入站配置最多保留 64 个待接管套接字。候选在最后活动 30 秒后失效，在存入和取出时清理。实现见 [ServerDirect](../../../src/protocols/proxy/vless/xudp/server_direct.cppm)，回归见[跨连接端口测试](../../../tests/xudp_handover.py)。
+
 ## Trojan
 
 Trojan 在经严格身份验证的 TLS 1.2/1.3 隧道内以密码的 SHA-224 小写十六进制摘要认证用户，请求携带 CRLF、命令字（TCP `0x01` / UDP `0x03`）、目标地址/端口及后续载荷。

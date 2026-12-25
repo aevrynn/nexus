@@ -1,12 +1,12 @@
 # 验证体系与验收准则
 
-本文汇总 Nexus 在网络协议栈、DNS 与持久状态、Linux 系统集成与性能验证四个维度的验收准则与回归方法。当前生产支持范围见 [支持矩阵](proxy-kernel-support-matrix.md)。
-
----
+按改动选择[协议回归](#1-网络协议栈tls-与-http-验证)、[DNS 和状态检查](#2-dns-与持久状态验证)、[Linux 集成测试](#3-linux-系统集成验证)或[性能对照](#4-性能验证准则与压测方法)。发布时完成[候选版本检查](#5-发布前检查)。生产支持范围见[支持矩阵](proxy-kernel-support-matrix.md)。命令在仓库根目录运行，`./nexus` 指待验证的独立内核。
 
 ## 1. 网络协议栈、TLS 与 HTTP 验证
 
 在 Linux 上运行 `bash scripts/test-linux-network.sh` 可复现 CI 网络专项。脚本使用锁定依赖，先运行平台、HTTP/2、TUN 和协议单元测试，再从本次 mcpp 构建目录执行 UDP、QUIC 和 Tailscale 测试，覆盖 GRO 跨批收包、Hysteria 2 发送轮转与 TUIC 分片边界。每个独立程序有 90 秒超时。
+
+[证书信任测试样本](../../tests/fixtures/tls-trust/README.md)说明了证书来源和预期结果。用 `python3 tests/xudp_handover.py ./nexus` 检查同一 XUDP 会话在连续切换连接时保持源端口，显式结束后释放。
 
 静态内核的 UDP 回归分两组。用 `python3 tests/framed_udp.py ./nexus` 复现 SS2022 原生 UDP、UoT v2、VLESS fixed、packetaddr 和 XUDP 的边界收发，覆盖 16 KiB 缓冲刚好装满与多一个字节的情况。用 `NEXUS_BIN=./nexus python3 tests/snell_hopping_dashboard_rule_explain_e2e.py --transports-only` 验证固定 UDP 入站、Trojan 和 AnyTLS 的三种传输、Snell v4 到 v5 与 v6 到 v6 的双向收发以及 Hysteria 2 端口切换。两组都只使用回环地址，CI 日常验证选择 `epoll`。同机切换 `NEXUS_IO_BACKEND=io_uring` 可以复查另一后端。
 
@@ -16,16 +16,25 @@
 - **自研 TLS 与 uTLS**：覆盖 BoringSSL `libcrypto` 密钥交换（X25519 / NIST / `X25519MLKEM768`）、浏览器指纹默认后量子 `X25519MLKEM768`（`tests/config_tunnels.cpp`）、TLS 1.3/1.2 认证握手、带有效期校验的 pin-only 叶证书 / SPKI SHA-256 验证及过期/错钉/中间证书负例（`tests/tls_certificate_trust.cpp`）、证书压缩（zlib/Brotli/Zstandard）、ALPS、ECH、1-RTT PSK 恢复与负例（错名、错 CA、非法记录、OOM 恢复）。浏览器指纹基线通过 `utls-dump` + [audit-utls.py](../../scripts/audit-utls.py) 离线对照上游 `refraction-networking/utls` 或真实浏览器抓包，严格区分数据漂移与能力缺口。
 - **HTTP 与代理互通**：覆盖恶意 framing、请求走私边界、431 头超限、CONNECT 半关闭、HTTP/2 流控与 HTTP/3/QUIC 恢复；所有协议均需与独立第三方实现（OpenSSL、主流开源代理对端、OpenVPN/OpenConnect 对端等）实网互通验证，不以自连自测代替互操作。
 
----
-
 ## 2. DNS 与持久状态验证
+
+执行 `python3 tests/rules_compat.py ./nexus`，核对七组 BEVE 规则集与历史编码器的摘要。另有旧版内核时，执行 `python3 tests/rules_compat.py ./nexus ./nexus-old` 验证两个方向的读写兼容性。
 
 - **可控测试优先**：使用可编程假上游、虚拟时钟与可注入故障的存储适配器验证 TTL、负缓存、并发请求合并（singleflight）与双栈并发 `A`/`AAAA`、RFC 6891 EDNS0 响应兼容、FakeIP 无 IPv6 池时的合成 `AAAA` `NOERROR/NODATA`、带作用域链路本地 IPv6 hosts 跳过、乐观刷新、视图隔离与清空屏障；再在隔离 netns / 临时目录验证真实 `local` / DoT / DoH / DoQ / DoH3 / `resolved` / `dhcp` / `mdns`。
 - **原子落盘与崩溃恢复**：FakeIP WAL、DNS 缓存快照、规则集缓存与策略组状态均验证断电/写失败回滚、旧版兼容迁移与损坏文件降级恢复，确保故障时不破坏上次已提交状态。
 
----
-
 ## 3. Linux 系统集成验证
+
+以下命令需要 Linux 网络命名空间。TUN 用例还需要 `/dev/net/tun`，WireGuard 用例需要 `iproute2`、`wireguard-tools` 和内核支持。CI 使用 `epoll`，本地可通过 `NEXUS_IO_BACKEND` 切换后端。
+
+| 命令 | 检查内容 |
+| --- | --- |
+| `python3 tests/tun_hot_reload_e2e.py ./nexus` | IPv4 TUN 热重载、DNS 切换和严格路由 |
+| `python3 tests/tun_inbound_e2e.py ./nexus` | 真实 TUN 入站、转发与清理 |
+| `python3 tests/wireguard_multi_peer_e2e.py ./nexus` | 与 Linux WireGuard 多个对端双向互通 |
+| `python3 tests/soak_handover_stability_e2e.py ./nexus --isolated --duration 60` | 同时运行 DNS、UDP、TCP 和控制流，检查切网、重载和资源回收 |
+
+Linux 静态内核验证包含规则集摘要、TUN 热重载和 6 秒混合负载。修改独立对端测试或[对端安装脚本](../../scripts/install-interop-peers.sh)时，[CI](../../.github/workflows/ci-cross-platform.yml) 还验证 Linux WireGuard、固定版本的 sing-box 和 Xray，并运行 60 秒混合负载。手动任务也运行这组测试，每周任务将混合负载延长到一小时。
 
 - **隔离环境要求**：在独立网络命名空间或专用测试机验证，保留操作前后属于本实例的 nftables 表、策略路由、DNS 与服务状态，绝不清空宿主规则。
 - **核心场景**：
@@ -34,8 +43,6 @@
   - `auto-redirect`（TCP `redirect` / UDP `tproxy`、FakeIP 与 DNS 53 优先劫持、本地/绕行保护与防环回）；
   - `systemd-resolved` TUN 链路配置（含 `SetLinkDNSOverTLS("no")` 及退出恢复）与异常崩溃后清理；
   - 物理 socket 绑定（接口、双栈源地址、`routing-mark`、`netns`、`protect-path`、MPTCP、TFO 与候选回退）。
-
----
 
 ## 4. 性能验证准则与压测方法
 
@@ -66,14 +73,22 @@
 - 连续热重载多代配置，验证新连接采用新配置，旧会话正常排空。
 - 长时间混合运行短流、长流和高并发 DNS 查询，比较两种后端的行为与资源占用。
 
----
-
 ## 5. 发布前检查
 
 为候选提交记录实际检查结果。旧版本的通过记录仅作为历史基线。发布草稿由维护者确认后再公开。
 
 - 核对候选提交的[跨平台 CI](https://github.com/aevrynn/nexus/actions/workflows/ci-cross-platform.yml)。推送可能只检查部分平台，完整验证使用手动运行或同一提交的每周计划。各档位见[构建说明](../build/mcpp-workspace.md#日常-ci-与完整验证)。
-- 确认源码行数、依赖锁、架构检查、核心测试及安装包验证结果。核对连接重建、网络变化、测速超时和批量断开，参考[运行时与客户端记录](runtime-client-batches.md)。
-- 结合本次变更复核[上游差异](upstream-parity-watch.md)，对照[性能基线](../operations/benchmarks.md)注明平台、后端、工具链和负载。
-- 在目标设备验证安装、升级、连接授权、系统休眠和唤醒。Android 覆盖重启后首次解锁与磁贴，Apple 覆盖隧道扩展，桌面覆盖托盘与多显示器切换。
-- 核对签名、校验和、变更记录和发布说明，记录未覆盖的平台或场景。
+- 确认源码行数、依赖锁、架构检查、核心测试及安装包验证结果。结合变更复核[上游差异](upstream-parity-watch.md)，对照[性能基线](../operations/benchmarks.md)注明平台、后端、工具链和负载。
+- 分支构建的草稿可能跟随分支前移。逐一核对标签、附件中的 `SOURCE_COMMIT`、签名、`SHA256SUMS` 和变更记录。提交不一致时重新构建，或将发布标签指向已验证的提交。
+
+### 运行时和客户端回归
+
+| 场景 | 预期行为 |
+| --- | --- |
+| 连接管理与重载 | 按 ID 批量断开时区分空集合、重复、过期和部分失败。重载超时后跟踪原操作，忙碌或失败时保留可恢复的状态。 |
+| 选路与流量 | 修改规则后检查既有 TCP 连接和后续 UDP 选路。用重名出站验证切换按标签生效，流量按实际出站累计。 |
+| 网络变化与测速 | 检查超时、取消、切网、断线重连和迟到结果。旧结果不能覆盖新一轮测速。检查 DNS 和策略组刷新、WireGuard 重新握手、Tailscale 直连恢复与 DERP 回退。 |
+| 安装与恢复 | 在目标设备验证[安装、升级和回退](../../packaging/README.md#安装升级和回退)、连接授权、系统休眠与唤醒，检查代理、路由和 DNS 恢复。 |
+| 客户端交互 | 桌面覆盖托盘、分数缩放和多显示器，Android 覆盖重启后首次解锁和快捷磁贴，Apple 覆盖隧道扩展和回前台，Web 覆盖窄屏、大列表和重连。 |
+
+将自动化结果与真机验证分开记录，注明设备、系统版本、观察到的异常和未覆盖的场景。

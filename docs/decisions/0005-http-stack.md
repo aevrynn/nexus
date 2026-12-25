@@ -18,4 +18,4 @@ HTTP 能力贯穿代理入站/出站、传输层（WebSocket、HTTPUpgrade、gRP
 - 协议核心与 OS 套接字、Corosio 驱动及具体业务用途解耦，支持在内存对端直接做完整协议与故障测试。
 - 通过 CONNECT 隧道转发目标 HTTPS 与 Nexus 自身终止/发起 HTTPS 保持清晰区分，互不混淆语义。
 
-详细设计见[HTTP 栈](../architecture/http.md)、[HTTP 代理线规](../architecture/http-proxy-spec.md)与[QUIC 依赖边界](../build/quic-dependencies.md)。
+详细设计见[HTTP 栈](../architecture/http.md)、[HTTP 代理线规](../architecture/http-proxy-spec.md)与[QUIC 依赖边界](../build/third-party-modules.md#quic-依赖边界)。

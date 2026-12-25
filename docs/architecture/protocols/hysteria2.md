@@ -4,7 +4,7 @@ Hysteria 2 入站与出站已接入双后端生产运行时，完整配置与支
 
 ## QUIC 承载与依赖边界
 
-Nexus 采用**用户态、无网络 I/O 的通用 QUIC / HTTP/3 核心**（静态 `libngtcp2` + `libnghttp3`，见[QUIC 依赖](../../build/quic-dependencies.md)），由 Nexus 自身驱动异步 UDP I/O、定时唤醒（事件驱动，无忙轮询）、HTTP/3 认证与 Hysteria 2 编解码，并将自研 TLS 1.3 通过 QUIC TLS 加密级别接口接入。
+Nexus 采用**用户态、无网络 I/O 的通用 QUIC / HTTP/3 核心**（静态 `libngtcp2` + `libnghttp3`，见[QUIC 依赖](../../build/third-party-modules.md#quic-依赖边界)），由 Nexus 自身驱动异步 UDP I/O、定时唤醒（事件驱动，无忙轮询）、HTTP/3 认证与 Hysteria 2 编解码，并将自研 TLS 1.3 通过 QUIC TLS 加密级别接口接入。
 
 - **零第三方 `libssl`**：仅链接静态核心库与 BoringSSL `libcrypto` 原语，绝不链接任何第三方 `libssl` 或上游自带 TLS helper。
 - **独立模块层次**：第三方桥接模块为 `ngtcp2` / `nghttp3`，项目核心模块为 `quic` 与 `hysteria2`，分别处理 QUIC 加密级别密钥、头保护、AEAD、传输参数、PMTUD 重启与 Brutal 拥塞控制（单份精确补丁 `3rdparty/patches/ngtcp2/mcpp-exact.patch`）。

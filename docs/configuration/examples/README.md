@@ -1,15 +1,18 @@
 # 配置示例
 
-本目录提供按部署场景组织的 KDL 2.0 配置文件示例，全部遵循规范 `schema-version 1` 语法（详见 [主配置总纲](../spec.md)、[`inbounds` 详表](../inbounds.md)、[`outbounds` 详表](../outbounds.md)、[`dns` 与 `routing`](../dns-and-routing.md)、[顶层 `endpoints`](../endpoints.md) 与 [`services` 与基础设施](../services.md)）。运行前可通过 `nexus check --config <file>` 校验语法、引用与编译特性边界。
+在仓库根目录运行 `./nexus check -c docs/configuration/examples/socks5.kdl`。下表中的前两个示例可直接用于[本机启动](../../../README.md#在本机启动)，二者默认使用同一端口，请任选一个运行。复制文件时保留相对路径引用的规则集。
 
-## 1. 客户端与低内存基线示例
+## 1. 本机代理和静态转发
 
-- [low-memory-client.kdl](low-memory-client.kdl)：面向低内存移动端扩展与嵌入式路由器的精简客户端基线（`workers 1`、`tcp-splice-pipes 4`、有界 DNS/规则集缓存与本地控制面）。
-- [ergonomic-client.kdl](ergonomic-client.kdl)：演示规范 KDL 2.0 语法糖（`outbounds` 共享拨号默认项、`direct`/`block` 自动命名、`host:port` 短写、单用户 `vless` 直写 `uuid-file`、`members` 列表与 `- ip-is-private to="direct"` 简写）。
-- [socks5.kdl](socks5.kdl)：监听 `127.0.0.1:1080` 的最小 SOCKS5 入站配置，加载同目录相对路径规则集并执行 `block`/`direct` 路由。
-- [mixed.kdl](mixed.kdl)：将入站切换为 `mixed`，在同一端口同时支持 SOCKS5（TCP/UDP）与 HTTP/1.1（CONNECT 隧道及单次正向代理）。
+| 文件 | 适用场景 |
+| --- | --- |
+| [socks5.kdl](socks5.kdl) | SOCKS5 入站监听 `127.0.0.1:1080`。按[域名规则](paired/rules/blocked.kdl)分流到 `block` 或 `direct`。 |
+| [mixed.kdl](mixed.kdl) | 在同一端口接收 SOCKS5 和 HTTP/1.1，支持 CONNECT 隧道及单次正向代理。 |
+| [client.kdl](client.kdl)、[server.kdl](server.kdl) | 两个独立的 `fixed-tcp` 示例，分别监听本机的 18080 和 19090 端口，各自直连示例目标。 |
+| [low-memory-client.kdl](low-memory-client.kdl) | 移动端扩展和嵌入式路由器的起点。单 worker，限制管道数与 DNS、规则集缓存，启用本地控制面。 |
+| [ergonomic-client.kdl](ergonomic-client.kdl) | 共享拨号默认项、自动命名、地址短写、VLESS 凭据文件、策略组与规则简写。使用前准备凭据。 |
 
-所有配置均使用规范块结构：入站位于 `inbounds { ... }`、L3 端点位于顶层 `endpoints { ... }`、出站与策略组位于 `outbounds { ... }`、DNS 服务器位于 `dns { servers { ... } }`、规则位于 `rules { - ... }`。主配置与各实体数量不设人为硬上限（与 `sing-box` 对齐），外部规则集文件保留 `256 MiB` 反 zip-bomb 防护（最多 `4,000,000` 条规则）；任何未知节点、属性、已移除历史字段或未启用特性均在启动前拒绝。
+[主配置](../spec.md)使用 KDL 2.0、`schema-version 1`。独立[规则集](../rule-sets.md)使用自己的格式版本。按用途查阅[入站](../inbounds.md)、[出站与策略组](../outbounds.md)、[三层端点](../endpoints.md)、[DNS 和路由](../dns-and-routing.md)及[服务](../services.md)。未知字段、错误引用和未编译的功能会在启动前被拒绝。
 
 ## 2. DNS 上游与多级引导示例
 
@@ -34,7 +37,7 @@ dns {
 - 域名型上游须通过 `domain-resolver` 指定显式引导服务器，启动前检查缺失引用与循环依赖；数值地址不得声明 `domain-resolver`。
 - `strategy` 支持 `prefer_ipv4`、`prefer_ipv6`、`ipv4_only` 与 `ipv6_only`（双栈查询并发执行）；`disable-cache #true` 可禁用显式上游缓存；`edns #true` 启用 1232B EDNS(0)（按 RFC 6891 §7 兼容服务端常见标准选项与 `DO=1`，`hosts`/`mdns`/本地 `tailscale` 自动回显最小 OPT 记录）。
 
-## 3. 成对 Client / Server 示例
+## 3. 客户端与服务端配对
 
 ### VLESS / TLS 成对示例（`paired/`）
 
@@ -51,10 +54,6 @@ dns {
 ### WireGuard 顶层 `endpoints` 示例（`wireguard/`）
 
 - [wireguard/client.kdl](wireguard/client.kdl)（用户态 `wireguard` 端点 + SOCKS5 分流）、[wireguard/default-client.kdl](wireguard/default-client.kdl)（`system #true` 系统 TUN 默认出口）与 [wireguard/server.kdl](wireguard/server.kdl)（服务端 `endpoints` 装配）。更多 7 类端点示例见 [顶层 `endpoints` 参考](../endpoints.md)。
-
-### 最小静态转发参考
-
-- [client.kdl](client.kdl) 与 [server.kdl](server.kdl)：演示 `fixed-tcp`、`direct` 与默认路由的基础结构。
 
 ## 4. 常见片段参考
 

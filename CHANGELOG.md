@@ -4,6 +4,11 @@ All notable changes to Nexus are documented in this file.
 
 ## [0.1.0] - Unreleased (Release Candidate)
 
+### December 25 candidate update
+- Reuse Shadowsocks 2022 UDP buffers and grow replay state on demand. Forward complete datagram frames without copying and assemble partial frames as needed.
+- Suppress automatic IPv6 addresses on IPv4-only Linux TUN interfaces before bringing them up.
+- Exercise UDP framing, TUN reload and mixed traffic against the static Linux build. See the [paired measurements](docs/operations/benchmarks.md) for throughput and memory results.
+
 ### December 24 candidate update
 - Reclaim drained TUIC receive buffers after FIN and suspend maintenance for empty XHTTP pools. DNS query coalescing now allocates an owned key only for a new entry.
 - Preserve the direct UDP socket across a short authenticated VLESS XUDP reconnect. The new stream checks routing and reply permissions again.

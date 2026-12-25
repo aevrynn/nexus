@@ -1,6 +1,6 @@
 # mcpp 工作区与构建参考
 
-Nexus 使用 `mcpp`（`>= 2026.12.20.1`）多包工作区统一组织全部 C++26 Modules、跨平台构建视图、原生 `build.mcpp` 构建插件、两阶段 LLVM PGO 流水线、特性裁剪与离线锁定依赖。包边界与可选 API 约定见[模块与可选功能](../development/module-feature-policy.md)，源码目录结构见[源码目录规划](../architecture/source-tree.md)。
+Nexus 使用 `mcpp`（`>= 2026.12.20.1`）多包工作区统一组织全部 C++26 Modules、跨平台构建视图、原生 `build.mcpp` 构建插件、两阶段 LLVM PGO 流水线、特性裁剪与离线锁定依赖。包边界与可选 API 约定见[模块与可选功能](../architecture/modules.md)，源码目录结构见[源码目录规划](../architecture/source-tree.md)。
 
 ## 1. 工具链、统一优化档位与两阶段 LLVM PGO
 
@@ -54,7 +54,7 @@ Nexus 将 PGO 标志注入、GUI 源码生成、静态 musl 工具链装配与�
 | `profile-client-only` | 精简桌面侧车档（不含服务端入站、后台守护服务与嵌入式 Web 面板） |
 | `profile-linux` | Linux 旗舰全功能配置（唯一 Linux 聚合 Profile，编译启用 `io_uring`，运行期自动探测 `io_uring -> epoll` 回退，支持 `NEXUS_IO_BACKEND=auto\|io_uring\|epoll` 覆写） |
 
-各单项协议与子系统特性（`crypto`、`tls`、`ktls`、`vless`、`ss2022`、`trojan`、`anytls`、`http2`、`http2-client`、`hy2-cli`、`tuic`、`masque-*`、`wireguard-*`、`tailscale-*`、`tun-inbound`、`dns-fakeip`、`srs`、`control-http`、`metrics-openmetrics` 等；测试夹具开关 `test-bins` 独立定义于 `tests/fixtures/mcpp.toml`）均可独立按需组合，完整支持范围见[代理内核支持矩阵](../planning/proxy-kernel-support-matrix.md)与[QUIC 依赖边界](quic-dependencies.md)。
+各单项协议与子系统特性（`crypto`、`tls`、`ktls`、`vless`、`ss2022`、`trojan`、`anytls`、`http2`、`http2-client`、`hy2-cli`、`tuic`、`masque-*`、`wireguard-*`、`tailscale-*`、`tun-inbound`、`dns-fakeip`、`srs`、`control-http`、`metrics-openmetrics` 等；测试夹具开关 `test-bins` 独立定义于 `tests/fixtures/mcpp.toml`）均可独立按需组合，完整支持范围见[代理内核支持矩阵](../planning/proxy-kernel-support-matrix.md)与[QUIC 依赖边界](third-party-modules.md#quic-依赖边界)。
 
 ### `mcpp/` 独立跨平台构建入口
 
@@ -82,7 +82,9 @@ Android CI 和发布任务通过 `.github/actions/setup-android` 使用 Azul Zul
 
 工作流按档位隔离增量缓存。两种插桩档位共用测试目标、运行时限和检查项，审计阶段验证编译与链接插桩选项一致。静态分析与模糊测试并行，使用同一组 `fuzz-tests` 目标。静态分析通过普通 `ci` 档位生成模块和编译数据库，完整扫描所有匹配的源码。两个任务按检查类型和档位隔离缓存，排除已链接的程序和本轮自测的插件。直接运行 `scripts/run-libfuzzer.sh` 默认走 `fuzz`。发布工作流独立于这些日常档位。
 
-只改平台构建入口或测试文件时，`scripts/ci_changes.py` 选择受影响的任务。共享源码、无法识别的改动、定时与手动触发仍执行全量。Linux 核心单测已包含 `route_mode_control_unit`，直接覆盖网络恢复和策略组测速，无需单独构建夹具。
+推送和拉取请求由[任务选择脚本](../../scripts/ci_changes.py)按改动选择平台。共享源码和未知路径触发全部常规任务。修改独立对端互通脚本或对端安装脚本时，加跑 sing-box、Xray、WireGuard 和 60 秒混合负载。手动、每周任务和无法确定比较基线的构建覆盖全部平台及独立对端。Apple 任务使用本次编译的 Swift 应用和随附内核试打包，解包后与桌面共享 SVG 核对。
+
+Linux 核心单测已包含 `route_mode_control_unit`，直接覆盖网络恢复和策略组测速，无需单独构建夹具。
 
 离线验证要求本地缓存已包含 `mcpp.lock` 锁定的全部依赖归档：
 

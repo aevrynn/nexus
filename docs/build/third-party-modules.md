@@ -1,91 +1,46 @@
-# 第三方依赖的 C++ Modules 封装与导出
+# 第三方依赖与模块封装
 
-所有第三方依赖的模块封装源文件统一存放在 `3rdparty/modules/`，`src/` 仅保存项目自有源码。核心采用 **Clang（`llvm@23.1.6`，macOS/iOS 固定 `llvm@23.1.3`）+ 静态链接 `libc++` + C++26 Modules** 构建，第三方桥接模块统一采用无前缀裸模块名与同名命名空间：`glaze`、`capy`、`corosio`、`boringssl`、`blake3`、`nghttp2`、`ngtcp2`、`nghttp3` 以及上游原生模块 `proxy.v4`。依赖锁定与构建入口见[mcpp 工作区](mcpp-workspace.md)。
+## 版本与来源
 
-## 1. 模块层次与依赖方向
+| 范围 | 核对位置 |
+| --- | --- |
+| C++ 核心 | [本地索引](../../3rdparty/mcpp-index/pkgs/)中的配方声明归档地址、版本和 SHA-256。[补丁目录](../../3rdparty/patches/)保存精确补丁，[根锁文件](../../mcpp.lock)记录解析结果。 |
+| 桌面 | [桌面锁文件](../../desktop/mcpp.lock)固定 [Slint SDK](../../3rdparty/mcpp-index/pkgs/s/slint-cpp-sdk.lua) 等依赖。[SQLite 源码](../../3rdparty/vendor/sqlite3/README.md)单独维护，仅供桌面桥接层保存工作区。 |
+| Web | [包清单](../../web/package.json)声明依赖，[pnpm 锁文件](../../web/pnpm-lock.yaml)固定版本。构建后预压缩静态资源，通过 `#embed` 内置，运行时无需 Node.js。 |
 
-```text
-业务模块                                      第三方模块                 mcpp-index 包
-config / policy（配置与规则适配） ───────────> glaze     ──> glaze-kdl
-functional / relay-runtime       ───────────> proxy.v4  ──> proxy
-net / relay / dns                ───────────> capy / corosio
-crypto                           ───────────> boringssl ──> boringssl-crypto
-shadowsocks / state              ───────────> blake3    ──> blake3
-http2（可选）                    ───────────> nghttp2   ──> nghttp2
-quic（quic-native / http3-core） ───────────> ngtcp2 / nghttp3
-```
+升级时固定发布归档或完整提交，核对摘要和[上游补丁状态](../development/upstream-issues.md)，更新受影响的锁文件。工具链和构建步骤见 [mcpp 工作区](mcpp-workspace.md)。
 
-箭头仅表示编译依赖方向，不代表业务层需要公开重导出第三方接口：
-- 规则语义模型不依赖 `glaze`；HTTP 公共模型不暴露 `nghttp2` 句柄；网络与协议公共接口仅导出 Nexus 自有契约，第三方模块仅在实现层导入。
-- 仅当某业务模块有意将下层类型纳入自身公共契约时才使用 `export import ...;`；普通 `import` 不向下游消费者传播符号。
+## 模块与职责
 
-## 2. 各第三方模块导出与消费边界
+[桥接模块](../../3rdparty/modules/)封装第三方接口。仅在下层类型属于公共契约时使用 `export import`。规则语义模型独立于 Glaze，HTTP 公共模型隐藏 nghttp2 句柄。TUN 双栈、TLS 状态机、uTLS、REALITY 与 HTTP/1.1 由 Nexus 实现，设计依据见[网络栈决策](../decisions/0002-self-developed-network-stack.md)和 [BoringSSL 边界](../decisions/0007-boringssl-libcrypto-and-ktls.md)。
 
-| 命名模块 | 导出内容 | 消费与隔离边界 |
-| --- | --- | --- |
-| `glaze` | `read_kdl`、`write_kdl`、`read_beve_at`、`write_beve`、`Context` 等（`GLZ_REFLECTION26 = 0`） | 由 `config` / `policy` 封装 Nexus schema 与校验，不向外泄漏 Glaze 头文件 |
-| `proxy.v4` | 上游 `proxy/v4/proxy.ixx` 原生导出 `pro::facade_builder`、`pro::proxy`、`make_proxy_inplace` 等 | 由 `functional` 与运行时内部契约使用；需展开 `PRO_DEF_*` 宏的单元在 global module fragment 包含 `proxy/proxy_macros.h` |
-| `capy` / `corosio` | `task`、`when_all` / `when_any`、`async_event`、`async_waker`、`BoundWake`、`IntrusiveWorkNode`、`read` / `write`、`this_coro::environment`、`quitter`、`io_context`、`connect`、`tcp_socket`、`udp_socket`、`socket_option::no_delay` / `linger`、`signal_set`、`delay` / `timeout` 等（覆盖 Linux `uring`/`epoll`、Darwin `kqueue`、Windows `iocp`） | `protocols`、`dns`、`relay-runtime` 均通过命名模块交互，零原始头文件泄漏 |
-| `boringssl` | AEAD、摘要/MAC、HKDF、X25519 / ECDHE / RSA-PSS / ECDSA / Ed25519、ML-KEM-768、ML-DSA、RAND、X.509 与 `scrypt` 原语（含栈分配初始化原语 `EVP_AEAD_CTX_init`、`CBB_init_fixed` 与 RAII 栈包装 `ScopedEVP_AEAD_CTX`、`ScopedEVP_MD_CTX`、`ScopedHMAC_CTX`、`ScopedCBB`） | 仅由 `crypto`（及底层适配）导入并封装为 RAII + `std::expected` 接口，绝不向业务公共接口暴露裸句柄 |
-| `blake3` | 官方 BLAKE3 增量摘要与 `derive_key` 接口 | 供 `shadowsocks`（SS-2022）与 `state` 完整性校验使用 |
-| `nghttp2` | 固定 `libnghttp2 1.72.0` 的 session、callbacks、帧提交及内存收发（`mem_recv2` / `mem_send2`） | 仅在开启 `http2*` 特性时编译，由 `http2` 适配层转换事件与内存预算 |
-| `ngtcp2` / `nghttp3` | `scripts/mcpp-quic-modules.py` 按 `3rdparty/quic-boundary.json` 从固定 C 头生成的跨平台无文本包含模块 | 分别由 `quic-native` / `http3-core` 门控，不引入上游示例或第三方 TLS helper，详见[QUIC 依赖边界](quic-dependencies.md) |
+| 配方 | 用途和边界 |
+| --- | --- |
+| [glaze-kdl](../../3rdparty/mcpp-index/pkgs/g/glaze-kdl.lua) | `glaze` 模块提供 KDL 2.0 和 BEVE 读写，关闭 `GLZ_REFLECTION26`。`config` 和 `policy` 负责配置校验和[规则集转换](../configuration/rule-sets.md)。 |
+| [proxy](../../3rdparty/mcpp-index/pkgs/p/proxy.lua) | 使用上游的 `proxy.v4` 模块构建 `functional` 和转发层的多态接口，区分持有值与借用对象的生命周期。 |
+| [capy](../../3rdparty/mcpp-index/pkgs/c/capy.lua)、[corosio](../../3rdparty/mcpp-index/pkgs/c/corosio.lua)、[liburing](../../3rdparty/mcpp-index/pkgs/l/liburing.lua) | 协程、取消、异步唤醒和套接字。Linux 支持 `io_uring` 和 `epoll`，Darwin 用 `kqueue`，Windows 用 IOCP。`liburing` 仅在 Linux 静态编译。 |
+| [boringssl-crypto](../../3rdparty/mcpp-index/pkgs/b/boringssl-crypto.lua) | `boringssl` 仅封装 `libcrypto` 原语。由 `crypto` 和底层适配负责资源生命周期，业务 API 不暴露 C 句柄。 |
+| [blake3](../../3rdparty/mcpp-index/pkgs/b/blake3.lua)、[argon2](../../3rdparty/mcpp-index/pkgs/a/argon2.lua) | BLAKE3 用于 Shadowsocks 2022 和状态完整性校验，Argon2 用于口令派生。 |
+| [zlib](../../3rdparty/mcpp-index/pkgs/z/zlib.lua)、[brotli](../../3rdparty/mcpp-index/pkgs/b/brotli.lua)、[zstd](../../3rdparty/mcpp-index/pkgs/z/zstd.lua) | 静态压缩库，供证书压缩等功能使用。 |
+| [beman-inplace-vector](../../3rdparty/mcpp-index/pkgs/b/beman-inplace-vector.lua)、[mimalloc](../../3rdparty/mcpp-index/pkgs/m/mimalloc.lua) | 前者支持 `containers::inplace_vector`，后者用于 Linux musl 静态发行包的内存分配。 |
+| [nghttp2](../../3rdparty/mcpp-index/pkgs/n/nghttp2.lua) | `http2` 适配层管理会话、帧事件、流控和内存预算。只编译静态协议核心，不引入工具、示例及附带的事件循环。 |
+| [ngtcp2](../../3rdparty/mcpp-index/pkgs/n/ngtcp2.lua)、[nghttp3](../../3rdparty/mcpp-index/pkgs/n/nghttp3.lua) | 分别提供 QUIC 和 HTTP/3 的协议核心，特性开关和生成步骤见下节。 |
 
-## 3. 封装约定与典型结构
+## QUIC 依赖边界
 
-### Global Module Fragment 与显式选择性导出
+`quic-native` 选择 ngtcp2，`http3-core` 选择 nghttp3 和变长整数编码。`quic-crypto` 独立提供 Initial 密钥、AEAD 和头保护。单独启用 `hysteria2-core` 不需要这两个 C 库。各协议的可用组合见[支持矩阵](../planning/proxy-kernel-support-matrix.md)。
 
-第三方 C/C++ 头文件严格放在 `module;` 后的 global module fragment 中，随后通过 `export namespace <name>` 内的显式 `using` 仅导出所需声明，绝不使用 `export { #include ... }` 或导出整个第三方命名空间：
+1. [源码生成脚本](../../scripts/mcpp-quic-sources.py)固定上游版本与 SHA-256，核对归档和 `lib/CMakeLists.txt` 的核心源码清单，生成 Linux、Darwin、Windows 64 位配方。`config.h` 保持包内可见，nghttp3 内的 sfparse 使用私有符号前缀，避免与 nghttp2 冲突。
+2. [模块生成脚本](../../scripts/mcpp-quic-modules.py)按[导出清单](../../3rdparty/quic-boundary.json)从相同版本的 C 头生成 `ngtcp2` 和 `nghttp3` 模块。Nexus 管理 UDP I/O、TLS、密码回调和对象生命周期。
+3. [ngtcp2 补丁](../../3rdparty/patches/ngtcp2/mcpp-exact.patch)保留两个入口。`nexus_ngtcp2_restart_pmtud` 在本地 MTU 拒绝后降低路径上限并重启探测，`nexus_ngtcp2_set_brutal` 支持 Hysteria 2 的 Brutal 拥塞控制。
 
-```cpp
-// 3rdparty/modules/glaze.cppm 节选示意
-module;
-#include <glaze/kdl.hpp>
-#include <glaze/beve.hpp>
+## 封装与链接
 
-export module glaze;
+- 如需引入第三方头文件，在桥接模块的全局模块片段中包含，按需以 `using` 导出声明。遵循上游 C 链接约定。实际示例见 [Glaze](../../3rdparty/modules/glaze.cppm) 和 [BoringSSL](../../3rdparty/modules/boringssl.cppm)。
+- 命名模块不传播预处理宏。`PRO_DEF_*` 等上游宏仅在需要展开它们的单元内可见。转换为 `inline constexpr` 前，核对类型、语义和平台差异。
+- `mcpp.toml` 声明静态库和系统库的链接依赖。BMI 仅携带编译期声明。适配层负责 RAII 释放、错误转换、密钥清理和临时缓冲的有效期，例如在下一次调用前消费或复制 `nghttp2_session_mem_send2` 的输出并处理背压。
 
-export namespace glaze {
-    using ::glz::read_kdl;
-    using ::glz::write_kdl;
-    using ::glz::read_beve_at;
-    using ::glz::write_beve;
-}
-```
-
-对于 C 兼容库（如 `boringssl` 与 `nghttp2`），遵守上游头文件自带的 C linkage 声明，不为含 C++ 片段的头文件盲目外包 `extern "C"`：
-
-```cpp
-// 3rdparty/modules/boringssl.cppm 节选示意
-module;
-#include <openssl/aead.h>
-
-export module boringssl;
-
-export namespace boringssl {
-    using ::EVP_AEAD;
-    using ::EVP_AEAD_CTX;
-    using ::EVP_aead_aes_128_gcm;
-    using ::EVP_AEAD_CTX_init;
-    using ::EVP_AEAD_CTX_cleanup;
-    using ::EVP_AEAD_CTX_seal;
-    using ::EVP_AEAD_CTX_open;
-    // 以及 RAII 栈包装 ScopedEVP_AEAD_CTX / ScopedEVP_MD_CTX / ScopedHMAC_CTX / ScopedCBB
-}
-```
-
-### 宏与预处理边界
-
-命名模块导入不会向调用方传播宏定义：
-- 需要使用 `PRO_DEF_*` 等上游宏的模块单元，须在自身 global module fragment 中显式包含最小宏头文件；对稳定项目契约，优先在模块内直接定义并导出具名 C++ 类型，使下游消费者零 `#include`。
-- 宏常量仅在语义、类型与跨平台配置均明确后转换为 `inline constexpr` C++ 常量导出。
-
-### 静态链接与资源语义
-
-- 模块 BMI 仅携带编译期声明，不替代静态库链接输入；`mcpp.toml` 包依赖负责传递 `libcrypto`、`libnghttp2`、`libngtcp2`、`libnghttp3`、`libblake3` 及系统库链接要求。
-- 模块导出不自动赋予底层 C API 资源安全保障：适配层负责 RAII 释放配对、错误码到 `std::expected` 转换、密钥 `cleanse` 以及 `nghttp2_session_mem_send2` 等短生命周期输出缓冲的及时拷贝与背压管理。
-
-## 4. 持续验收纪律
+## 升级验证
 
 1. **独立模块消费**：所有业务与测试消费者仅经命名模块导入所需表面，并由 `nexus-net-core-consumer` 与各子包单测验证跨 TU 类型身份、CPO 导出与协程帧对齐。
 2. **依赖与裁剪审计**：通过 `mcpp --locked` 与 `tests/mcpp_sidecar_isolation.py` 核验特性裁剪（例如未开启 `http2`/`quic` 时不链接对应库；全仓任何构建均不引入第三方 `libssl` 或系统 OpenSSL）。
