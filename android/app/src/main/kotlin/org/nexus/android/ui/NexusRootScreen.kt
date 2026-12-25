@@ -422,8 +422,9 @@ internal fun NexusRootScreen(
         windowSizeClass = windowSizeClass,
         tabs = tabs,
         selectedTab = selectedTab,
-        currentTab = currentTab,
         showSplitTunnel = showSplitTunnel,
+        showQuickPower = (showSplitTunnel || currentTab != NexusTab.OVERVIEW) &&
+            (running || !workspaceState.needsOutboundSetup),
         running = running,
         heroState = heroState,
         downloadRateProvider = { telemetry.downloadRateBps },

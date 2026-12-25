@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -32,6 +33,20 @@ fun OverviewPhoneLightScreenshot() = SampleRootPreview(dark = false, running = t
 @Preview(name = "OverviewPhoneLightStandby", showBackground = true, widthDp = 412, heightDp = 915)
 @Composable
 fun OverviewPhoneLightStandbyScreenshot() = SampleRootPreview(dark = false, running = false)
+
+@PreviewTest
+@Preview(name = "FirstOutbound", showBackground = true, widthDp = 360, heightDp = 780, locale = "en")
+@Composable
+fun FirstOutboundScreenshot() {
+    CompositionLocalProvider(LocalNexusLang provides true) {
+        SampleRootPreview(dark = false, running = false, workspace = WorkspaceUiState())
+    }
+}
+
+@PreviewTest
+@Preview(name = "FirstOutboundLargeText", showBackground = true, widthDp = 360, heightDp = 800, fontScale = 1.7f, locale = "zh-rCN")
+@Composable
+fun FirstOutboundLargeTextScreenshot() = SampleRootPreview(dark = true, running = false, workspace = WorkspaceUiState())
 
 @PreviewTest
 @Preview(name = "OverviewPhoneStudioAmber", showBackground = true, widthDp = 412, heightDp = 915, uiMode = Configuration.UI_MODE_NIGHT_YES)

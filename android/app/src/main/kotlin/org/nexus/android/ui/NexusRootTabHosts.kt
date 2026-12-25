@@ -7,7 +7,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.ensureActive
@@ -70,13 +72,46 @@ internal fun OverviewTabHost(
     val probeScope = key(running, outboundMode, target.groupTag, target.memberName) { rememberCoroutineScope() }
     var probingExit by remember(probeScope) { mutableStateOf(false) }
     val isEn = LocalNexusLang.current
+    val setup = !running && heroState != HeroConnectionState.STARTING && workspaceState.needsOutboundSetup
+    var adding by rememberSaveable(setup) { mutableStateOf(false) }
+    if (adding) {
+        ProfileEditorSheet(
+            editingOutbound = null,
+            defaultSubId = "manual",
+            workspaceState = workspaceState,
+            workspaceActions = workspaceActions,
+            onFeedback = onSetDiagnostic,
+            onDismiss = { adding = false },
+        )
+    }
+    val context = LocalContext.current
+    val clipboardEmpty = nxT("剪贴板为空", "Clipboard is empty")
+    fun pasteOutbound() {
+        scope.launch {
+            val raw = context.readClipboardText()
+            if (raw.isEmpty()) {
+                onSetDiagnostic(clipboardEmpty)
+                return@launch
+            }
+            onSetDiagnostic(
+                importClipboardPayload(
+                    raw = raw,
+                    onImportWorkspaceShare = workspaceActions.onImportShareUri,
+                    onImportWorkspaceBackup = workspaceActions.onImportWorkspaceJson,
+                    onImportRawConfig = onImportRawConfig,
+                    onImportSubscription = onImportSubscription,
+                    onImportShareLink = onImportShareLink,
+                ),
+            )
+            onOpenProxies()
+        }
+    }
     OverviewScreen(
         heroState = heroState,
         powerSave = powerSave,
         uptimeMs = telemetry.uptimeMs,
         activeTargetTitle = activeTargetTitle,
         outboundMode = outboundMode,
-        hasAnyOutbound = workspaceState.hasAnyOutbound,
         activeExit = telemetry.activeExit,
         workspaceState = workspaceState,
         metrics = telemetry.metrics,
@@ -88,7 +123,7 @@ internal fun OverviewTabHost(
         errorDetail = errorDetail,
         windowSizeClass = windowSizeClass,
         contentPadding = contentPadding,
-        onStartStop = onStartStop,
+        onStartStop = { if (setup) adding = true else onStartStop() },
         onSwitchOutboundMode = onSwitchOutboundMode,
         onSelectRoutingScheme = { schemeId ->
             scope.launch {
@@ -96,21 +131,7 @@ internal fun OverviewTabHost(
                 if (running) telemetry.recordOnset("规则")
             }
         },
-        onQuickPasteImport = { raw ->
-            scope.launch {
-                onSetDiagnostic(
-                    importClipboardPayload(
-                        raw = raw,
-                        onImportWorkspaceShare = workspaceActions.onImportShareUri,
-                        onImportWorkspaceBackup = workspaceActions.onImportWorkspaceJson,
-                        onImportRawConfig = onImportRawConfig,
-                        onImportSubscription = onImportSubscription,
-                        onImportShareLink = onImportShareLink,
-                    ),
-                )
-                onOpenProxies()
-            }
-        },
+        onQuickPasteImport = if (setup) ::pasteOutbound else null,
         onOpenProxies = { if (group != null) picking = true else onOpenProxies() },
         onOpenTraffic = onOpenTraffic,
         onOpenSettings = onOpenSettings,

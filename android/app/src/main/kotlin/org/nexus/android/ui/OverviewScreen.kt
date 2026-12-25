@@ -7,33 +7,21 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import org.nexus.android.R
 import org.nexus.android.bridge.ipc.MetricsSummary
 import org.nexus.android.ui.theme.NexusTheme
 
@@ -44,7 +32,6 @@ fun OverviewScreen(
     uptimeMs: Long,
     activeTargetTitle: String,
     outboundMode: String,
-    hasAnyOutbound: Boolean,
     activeExit: ActiveExitSummary,
     workspaceState: WorkspaceUiState = WorkspaceUiState(),
     metrics: MetricsSummary,
@@ -59,7 +46,7 @@ fun OverviewScreen(
     onStartStop: () -> Unit,
     onSwitchOutboundMode: (String) -> Unit,
     onSelectRoutingScheme: (String) -> Unit = {},
-    onQuickPasteImport: (String) -> Unit,
+    onQuickPasteImport: (() -> Unit)?,
     onOpenProxies: () -> Unit,
     onOpenTraffic: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -102,6 +89,7 @@ fun OverviewScreen(
             isExpanded = isExpanded,
             isProbingExit = isProbingExit,
             onStartStop = onStartStop,
+            onQuickPasteImport = onQuickPasteImport,
             onSwitchOutboundMode = onSwitchOutboundMode,
             onSelectRoutingScheme = onSelectRoutingScheme,
             onOpenProxies = onOpenProxies,
@@ -150,11 +138,6 @@ fun OverviewScreen(
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        if (!hasAnyOutbound) {
-            item(key = "onboarding", contentType = "onboarding") {
-                QuickOnboardingCard(onPasteClipboard = onQuickPasteImport)
-            }
-        }
         if (running && runtimeHealth.needsAttention) {
             item(key = "runtime_health", contentType = "runtime_health") {
                 RuntimeHealthNoticeCard(
@@ -202,49 +185,6 @@ fun OverviewScreen(
             }
             item(key = "section_session", contentType = "section_session") {
                 sessionSection(Modifier.fillMaxWidth())
-            }
-        }
-    }
-}
-
-@Composable
-internal fun QuickOnboardingCard(
-    onPasteClipboard: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val ext = NexusTheme.colors
-    val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = ext.wellSurface,
-        border = BorderStroke(0.75.dp, ext.hairline),
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                text = nxT("暂无出站", "No outbounds yet"),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f),
-            )
-            FilledTonalButton(
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    val clip = context.getSystemService(ClipboardManager::class.java)
-                        ?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
-                    onPasteClipboard(clip)
-                },
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Icon(painterResource(R.drawable.ic_paste), null, Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(nxT("导入", "Import"), maxLines = 1)
             }
         }
     }

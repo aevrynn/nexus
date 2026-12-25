@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -91,6 +92,7 @@ internal fun FiveStateHeroCard(
     isExpanded: Boolean = false,
     isProbingExit: Boolean = false,
     onStartStop: () -> Unit,
+    onQuickPasteImport: (() -> Unit)?,
     onSwitchOutboundMode: (String) -> Unit = {},
     onSelectRoutingScheme: (String) -> Unit = {},
     onOpenProxies: () -> Unit,
@@ -122,8 +124,10 @@ internal fun FiveStateHeroCard(
         HeroConnectionState.ERROR -> nxT("连接异常", "Error")
     }
 
-    val isDirect = isLive && outboundMode.equals("direct", ignoreCase = true)
+    val setup = onQuickPasteImport != null
+    val isDirect = (isLive || activeTargetTitle.isEmpty()) && outboundMode.equals("direct", ignoreCase = true)
     val focalTitle = when {
+        setup -> nxT("暂无出站", "No outbounds yet")
         isDirect -> nxT("直连", "Direct")
         isLive && activeExit.displayLabel.isNotEmpty() -> activeExit.displayLabel
         activeTargetTitle.isNotEmpty() -> activeTargetTitle
@@ -162,6 +166,7 @@ internal fun FiveStateHeroCard(
         val pwrInteraction = remember { MutableInteractionSource() }
         val actionDesc = when {
             isStarting -> nxT("连接中", "Starting")
+            setup -> nxT("添加出站", "Add outbound")
             isError -> nxT("重试连接", "Retry connection")
             isLive -> nxT("断开连接", "Disconnect")
             else -> nxT("启动连接", "Connect")
@@ -194,7 +199,11 @@ internal fun FiveStateHeroCard(
                     )
                 } else {
                     Icon(
-                        painter = painterResource(if (isError) R.drawable.ic_refresh else R.drawable.ic_power),
+                        painter = painterResource(when {
+                            setup -> R.drawable.ic_add
+                            isError -> R.drawable.ic_refresh
+                            else -> R.drawable.ic_power
+                        }),
                         contentDescription = null,
                         tint = animatedButtonFg,
                         modifier = Modifier.size(22.dp),
@@ -259,7 +268,7 @@ internal fun FiveStateHeroCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
-                    .then(if (isDirect) Modifier else Modifier.clickable(
+                    .then(if (isDirect || setup) Modifier else Modifier.clickable(
                         role = Role.Button, onClickLabel = nxT("选择出站", "Select outbound"), onClick = onOpenProxies,
                     ))
                     .heightIn(min = 48.dp),
@@ -275,7 +284,15 @@ internal fun FiveStateHeroCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (!isDirect) {
+                if (onQuickPasteImport != null) {
+                    FilledTonalButton(
+                        onClick = onQuickPasteImport,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Icon(painterResource(R.drawable.ic_paste), null, Modifier.size(18.dp))
+                        Text(nxT("粘贴", "Paste"), modifier = Modifier.padding(start = 6.dp))
+                    }
+                } else if (!isDirect) {
                     Icon(painterResource(R.drawable.ic_chevron_right), null, Modifier.size(20.dp), tint = scheme.onSurfaceVariant)
                 }
             }

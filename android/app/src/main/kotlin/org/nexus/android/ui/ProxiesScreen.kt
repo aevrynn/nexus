@@ -1,6 +1,5 @@
 package org.nexus.android.ui
 
-import android.content.ClipboardManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -63,6 +62,7 @@ fun ProxiesScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val clipboardEmpty = nxT("剪贴板为空", "Clipboard is empty")
     val scope = rememberCoroutineScope()
     val layoutDirection = LocalLayoutDirection.current
     val ext = NexusTheme.colors
@@ -218,12 +218,9 @@ fun ProxiesScreen(
                         onCreateOutbound = { editingOutboundId = null; showOutboundEditor = true },
                         onEditOutbound = { ob -> editingOutboundId = ob.id; showOutboundEditor = true },
                         onImportClipboard = {
-                            val clip = context.getSystemService(ClipboardManager::class.java)
-                                ?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
-                            if (clip.isEmpty()) {
-                                feedback = "剪贴板为空"
-                            } else {
-                                scope.launch { feedback = workspaceActions.onImportShareUri(clip) }
+                            scope.launch {
+                                val clip = context.readClipboardText()
+                                feedback = if (clip.isEmpty()) clipboardEmpty else workspaceActions.onImportShareUri(clip)
                             }
                         },
                         onFeedback = { feedback = it },

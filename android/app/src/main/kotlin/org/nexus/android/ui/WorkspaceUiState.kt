@@ -13,6 +13,7 @@ import org.nexus.android.bridge.workspace.SubscriptionItem
 import org.nexus.android.bridge.workspace.SubscriptionKind
 import org.nexus.android.bridge.workspace.UdpProbeKind
 import org.nexus.android.bridge.workspace.UdpProbeResult
+import org.nexus.android.bridge.workspace.WorkspaceDefaults
 import org.nexus.android.bridge.workspace.WorkspaceDocument
 import org.nexus.android.bridge.workspace.WorkspaceGroup
 import org.nexus.android.bridge.workspace.WorkspaceOutbound
@@ -105,6 +106,17 @@ data class WorkspaceUiState(
 
     val hasAnyOutbound: Boolean
         get() = document.outbounds.isNotEmpty() || document.isRawConfigActive
+
+    // An empty default proxy group falls back to block. Leave intentional
+    // direct, custom routing and raw configurations under the user's control.
+    val needsOutboundSetup: Boolean
+        get() = !isStorageBlocked && !hasAnyOutbound && !outboundMode.equals("direct", true) &&
+            document.activeConfigMode == WorkspaceDocument.CONFIG_MODE_WORKSPACE &&
+            document.groups.all { it.staticMembers.isEmpty() } && activeRoutingScheme == initialRoute
+
+    private companion object {
+        val initialRoute = WorkspaceDefaults.defaultRoutingSchemes().single()
+    }
 }
 
 data class WorkspaceSaveResult(val state: WorkspaceUiState, val message: String, val saved: Boolean)

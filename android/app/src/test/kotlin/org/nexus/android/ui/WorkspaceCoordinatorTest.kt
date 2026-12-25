@@ -80,6 +80,13 @@ class WorkspaceCoordinatorTest {
         val emptyState = WorkspaceUiState(document = WorkspaceDocument())
         assertEquals("", emptyState.activeTargetTitle)
         assertFalse(emptyState.hasAnyOutbound)
+        assertTrue(emptyState.needsOutboundSetup)
+        assertFalse(emptyState.copy(outboundMode = "direct").needsOutboundSetup)
+        assertFalse(emptyState.copy(storageError = "read failed").needsOutboundSetup)
+        val custom = emptyState.activeRoutingScheme.copy(defaultTarget = "direct")
+        assertFalse(emptyState.copy(document = WorkspaceDocument(routingSchemes = listOf(custom))).needsOutboundSetup)
+        val group = WorkspaceDefaults.canonicalProxyGroup().copy(staticMembers = listOf("direct"))
+        assertFalse(emptyState.copy(document = WorkspaceDocument(groups = listOf(group))).needsOutboundSetup)
 
         val remote = WorkspaceOutbound(
             id = "hk-1",
@@ -94,6 +101,7 @@ class WorkspaceCoordinatorTest {
         )
         assertEquals("HK-01", withNode.activeTargetTitle)
         assertTrue(withNode.hasAnyOutbound)
+        assertFalse(withNode.needsOutboundSetup)
 
         val withRaw = WorkspaceUiState(
             document = WorkspaceDocument(
@@ -104,6 +112,7 @@ class WorkspaceCoordinatorTest {
         assertTrue(withRaw.document.isRawConfigActive)
         assertEquals("Corp Raw", withRaw.activeTargetTitle)
         assertTrue(withRaw.hasAnyOutbound)
+        assertFalse(withRaw.needsOutboundSetup)
     }
 
     @Test

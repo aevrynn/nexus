@@ -227,6 +227,7 @@ internal fun SampleRootPreview(
     themePreset: AndroidThemePreset = if (dark) AndroidThemePreset.OBSIDIAN else AndroidThemePreset.PAPER,
     tunnelState: VpnTunnelState = if (running) VpnTunnelState.RUNNING else VpnTunnelState.STOPPED,
     lastError: String = "",
+    workspace: WorkspaceUiState = PREVIEW_SAMPLE_WORKSPACE,
 ) {
     NexusTheme(darkTheme = dark, themePreset = themePreset) {
         NexusRootScreen(
@@ -236,9 +237,9 @@ internal fun SampleRootPreview(
             lastError = lastError,
             powerSave = false,
             localLogs = if (running) PREVIEW_SAMPLE_LOGS else emptyList(),
-            activeTargetTitle = "HK-01 香港高速",
+            activeTargetTitle = if (workspace.hasAnyOutbound) "HK-01 香港高速" else "",
             excludedPackages = setOf("com.android.chrome", "com.google.android.projection.gearhead"),
-            workspaceState = PREVIEW_SAMPLE_WORKSPACE,
+            workspaceState = workspace,
             onToggleExcluded = { _, _ -> },
             onStartStop = {},
             onImportRawConfig = { "已保存" },

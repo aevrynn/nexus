@@ -43,8 +43,8 @@ internal fun NexusAdaptiveShell(
     windowSizeClass: NexusWindowSizeClass,
     tabs: List<NexusTab>,
     selectedTab: Int,
-    currentTab: NexusTab,
     showSplitTunnel: Boolean,
+    showQuickPower: Boolean,
     running: Boolean,
     heroState: HeroConnectionState,
     downloadRateProvider: () -> Long,
@@ -75,7 +75,7 @@ internal fun NexusAdaptiveShell(
                         heroState = heroState,
                         downloadRateProvider = downloadRateProvider,
                         uploadRateProvider = uploadRateProvider,
-                        showQuickPower = showSplitTunnel || currentTab != NexusTab.OVERVIEW,
+                        showQuickPower = showQuickPower,
                         onSelectTab = { idx -> haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onSelectTab(idx) },
                         onStartStop = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onStartStop() },
                     )
@@ -90,7 +90,7 @@ internal fun NexusAdaptiveShell(
                     showSplitTunnel = showSplitTunnel,
                     running = running,
                     heroState = heroState,
-                    showQuickPower = showSplitTunnel || currentTab != NexusTab.OVERVIEW,
+                    showQuickPower = showQuickPower,
                     onSelectTab = onSelectTab,
                     onStartStop = onStartStop,
                 )

@@ -1,9 +1,13 @@
 package org.nexus.android.ui
 
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.nexus.android.bridge.model.TrafficRateFormatter
 import org.nexus.android.bridge.workspace.WorkspaceSyncBridge
 
@@ -65,6 +69,16 @@ internal fun formatCanonicalGroupLabel(tag: String, displayName: String = ""): S
         return "默认"
     }
     return cleanName.ifBlank { cleanTag }
+}
+
+// URI-backed clipboard entries may require a ContentResolver read.
+internal suspend fun Context.readClipboardText(): String = withContext(Dispatchers.IO) {
+    try {
+        getSystemService(ClipboardManager::class.java)?.primaryClip?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)?.coerceToText(this@readClipboardText)?.toString()?.trim().orEmpty()
+    } catch (_: SecurityException) {
+        ""
+    }
 }
 
 internal suspend fun importClipboardPayload(
