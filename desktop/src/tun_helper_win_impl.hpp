@@ -19,22 +19,6 @@ namespace {
 #include "tun_helper_win_stage.hpp"
 
 namespace {
-    auto stop_service_handle(SC_HANDLE svc) -> void {
-        SERVICE_STATUS_PROCESS ssp{};
-        DWORD needed = 0;
-        if (!::QueryServiceStatusEx(svc, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&ssp), sizeof(ssp), &needed)) return;
-        if (ssp.dwCurrentState == SERVICE_STOPPED) return;
-        SERVICE_STATUS ss{};
-        (void)::ControlService(svc, SERVICE_CONTROL_STOP, &ss);
-        for (int i = 0; i < 80; ++i) {
-            if (::QueryServiceStatusEx(svc, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&ssp), sizeof(ssp), &needed) &&
-                ssp.dwCurrentState == SERVICE_STOPPED) {
-                return;
-            }
-            ::Sleep(100);
-        }
-    }
-
     auto cmd_install(std::vector<std::wstring> const& args) -> int {
         std::filesystem::path bin, cfg, wd;
         std::string owner_sid;
@@ -61,7 +45,12 @@ namespace {
         SC_HANDLE scm = ::OpenSCManagerW(nullptr, nullptr, SC_MANAGER_ALL_ACCESS);
         if (!scm) return 6;
         SC_HANDLE existing = ::OpenServiceW(scm, svc_name.c_str(), SERVICE_ALL_ACCESS);
-        if (existing) stop_service_handle(existing);
+        if ((!existing && ::GetLastError() != ERROR_SERVICE_DOES_NOT_EXIST) ||
+            (existing && !nexus::windows_service::stop_and_wait(existing, 8'000))) {
+            if (existing) ::CloseServiceHandle(existing);
+            ::CloseServiceHandle(scm);
+            return 7;
+        }
 
         auto const stage_dir = resolve_win_stage_dir();
         auto const staged_helper = stage_dir / L"nexus-tun-helper.exe";
@@ -116,26 +105,17 @@ namespace {
                 scm, svc_name.c_str(), L"Nexus TUN Privilege Helper",
                 SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_NORMAL,
                 svc_cmd.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr);
-        } else {
-            (void)::ChangeServiceConfigW(
+        } else if (!::ChangeServiceConfigW(
                 svc, SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_NORMAL,
-                svc_cmd.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr, L"Nexus TUN Privilege Helper");
+                svc_cmd.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr, L"Nexus TUN Privilege Helper")) {
+            ::CloseServiceHandle(svc);
+            ::CloseServiceHandle(scm);
+            return 7;
         }
         if (!svc) { ::CloseServiceHandle(scm); return 7; }
 
         bool started = ::StartServiceW(svc, 0, nullptr) != FALSE || ::GetLastError() == ERROR_SERVICE_ALREADY_RUNNING;
-        bool running = false;
-        if (started) {
-            SERVICE_STATUS_PROCESS ssp{};
-            DWORD needed = 0;
-            for (int i = 0; i < 100; ++i) {
-                if (::QueryServiceStatusEx(svc, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&ssp), sizeof(ssp), &needed)) {
-                    if (ssp.dwCurrentState == SERVICE_RUNNING) { running = true; break; }
-                    if (ssp.dwCurrentState == SERVICE_STOPPED) break;
-                }
-                ::Sleep(100);
-            }
-        }
+        bool running = started && nexus::windows_service::wait_for_state(svc, SERVICE_RUNNING, 10'000);
         ::CloseServiceHandle(svc);
         ::CloseServiceHandle(scm);
         return running ? 0 : 8;
@@ -143,14 +123,17 @@ namespace {
 
     auto cmd_uninstall() -> int {
         auto svc_name = utf8_to_wide(desktop::kWinTunHelperServiceName);
-        if (SC_HANDLE scm = ::OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT)) {
-            if (SC_HANDLE svc = ::OpenServiceW(scm, svc_name.c_str(), SERVICE_STOP | SERVICE_QUERY_STATUS | DELETE)) {
-                stop_service_handle(svc);
-                (void)::DeleteService(svc);
-                ::CloseServiceHandle(svc);
-            }
-            ::CloseServiceHandle(scm);
+        auto scm = ::OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+        if (!scm) return 6;
+        auto svc = ::OpenServiceW(scm, svc_name.c_str(), SERVICE_STOP | SERVICE_QUERY_STATUS | DELETE);
+        bool removed = !svc && ::GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST;
+        if (svc) {
+            removed = nexus::windows_service::stop_and_wait(svc, 8'000) &&
+                (::DeleteService(svc) || ::GetLastError() == ERROR_SERVICE_MARKED_FOR_DELETE);
+            ::CloseServiceHandle(svc);
         }
+        ::CloseServiceHandle(scm);
+        if (!removed) return 7;
         auto subkey = utf8_to_wide(desktop::kWinTunHelperRegSubkey);
         (void)::RegDeleteTreeW(HKEY_LOCAL_MACHINE, subkey.c_str());
         (void)::RegDeleteKeyExW(HKEY_LOCAL_MACHINE, subkey.c_str(), KEY_WOW64_64KEY, 0);
@@ -300,7 +283,8 @@ namespace {
     auto finish_overlapped(HANDLE pipe, OVERLAPPED& ov, HANDLE ev, BOOL initial_ok, DWORD timeout_ms, DWORD& n) -> bool {
         if (initial_ok) return true;
         if (::GetLastError() != ERROR_IO_PENDING) { n = 0; return false; }
-        if (::WaitForSingleObject(ev, timeout_ms) == WAIT_OBJECT_0) {
+        HANDLE waits[]{g_stop_event, ev};
+        if (::WaitForMultipleObjects(2, waits, FALSE, timeout_ms) == WAIT_OBJECT_0 + 1) {
             if (::GetOverlappedResult(pipe, &ov, &n, FALSE)) return true;
             n = 0; return false;
         }
@@ -348,8 +332,12 @@ namespace {
             reply = {false, false, 0, "invalid command"};
         }
         auto wire = desktop::format_tun_helper_reply(reply) + "\n";
-        (void)write_overlapped_timeout(pipe, wire.data(), static_cast<DWORD>(wire.size()), 3000);
-        (void)::FlushFileBuffers(pipe);
+        if (write_overlapped_timeout(pipe, wire.data(), static_cast<DWORD>(wire.size()), 3000)) {
+            // One request per connection. The client closes after reading the
+            // newline. Wait for that close with the same cancellation path as I/O.
+            char ignored{};
+            (void)read_overlapped_timeout(pipe, &ignored, 1, 3000);
+        }
         (void)::DisconnectNamedPipe(pipe);
     }
 
@@ -376,8 +364,9 @@ namespace {
             PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
             1, desktop::kTunHelperMaxReplyBytes, desktop::kTunHelperMaxRequestBytes, 1000, &sa);
+        DWORD const pipe_error = pipe == INVALID_HANDLE_VALUE ? ::GetLastError() : NO_ERROR;
         ::LocalFree(sd);
-        if (pipe == INVALID_HANDLE_VALUE) { report_status(SERVICE_STOPPED, ::GetLastError()); return; }
+        if (pipe == INVALID_HANDLE_VALUE) { report_status(SERVICE_STOPPED, pipe_error); return; }
 
         g_stop_event = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
         HANDLE conn_event = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -390,31 +379,36 @@ namespace {
         }
 
         report_status(SERVICE_RUNNING);
-        while (::WaitForSingleObject(g_stop_event, 0) != WAIT_OBJECT_0) {
+        DWORD failure = NO_ERROR;
+        while (::WaitForSingleObject(g_stop_event, 0) == WAIT_TIMEOUT) {
             ::ResetEvent(conn_event);
-            OVERLAPPED ov{}; ov.hEvent = conn_event;
-            BOOL ok = ::ConnectNamedPipe(pipe, &ov);
-            bool connected = ok != FALSE;
-            if (!connected) {
-                DWORD err = ::GetLastError();
-                if (err == ERROR_PIPE_CONNECTED) {
-                    connected = true;
-                } else if (err == ERROR_IO_PENDING) {
-                    HANDLE waits[2] = {g_stop_event, conn_event};
-                    DWORD w = ::WaitForMultipleObjects(2, waits, FALSE, INFINITE);
-                    if (w == WAIT_OBJECT_0 + 1) {
-                        DWORD dummy = 0;
-                        connected = ::GetOverlappedResult(pipe, &ov, &dummy, FALSE) != FALSE;
-                    } else {
-                        DWORD dummy = 0;
-                        (void)::CancelIoEx(pipe, &ov);
-                        (void)::GetOverlappedResult(pipe, &ov, &dummy, TRUE);
-                    }
-                } else {
-                    ::Sleep(50);
+            OVERLAPPED ov{};
+            ov.hEvent = conn_event;
+            DWORD error = ::ConnectNamedPipe(pipe, &ov) ? NO_ERROR : ::GetLastError();
+            if (error == ERROR_IO_PENDING) {
+                HANDLE waits[]{g_stop_event, conn_event};
+                DWORD result = ::WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+                DWORD bytes = 0;
+                if (result != WAIT_OBJECT_0 + 1) {
+                    if (result == WAIT_FAILED) failure = ::GetLastError();
+                    (void)::CancelIoEx(pipe, &ov);
+                    (void)::GetOverlappedResult(pipe, &ov, &bytes, TRUE);
+                    break;
                 }
+                error = ::GetOverlappedResult(pipe, &ov, &bytes, FALSE) ? NO_ERROR : ::GetLastError();
             }
-            if (connected) handle_pipe_client(pipe, *cfg);
+            if (error == NO_ERROR || error == ERROR_PIPE_CONNECTED) {
+                handle_pipe_client(pipe, *cfg);
+            } else if (error == ERROR_NO_DATA || error == ERROR_BROKEN_PIPE || error == ERROR_PIPE_NOT_CONNECTED) {
+                // A client closed before ConnectNamedPipe completed.
+                if (!::DisconnectNamedPipe(pipe)) {
+                    DWORD const why = ::GetLastError();
+                    if (why != ERROR_PIPE_NOT_CONNECTED) { failure = why; break; }
+                }
+            } else {
+                failure = error;
+                break;
+            }
         }
 
         (void)g_runtime.stop();
@@ -422,7 +416,7 @@ namespace {
         ::CloseHandle(g_stop_event);
         g_stop_event = nullptr;
         ::CloseHandle(pipe);
-        report_status(SERVICE_STOPPED);
+        report_status(SERVICE_STOPPED, failure);
     }
 }
 

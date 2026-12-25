@@ -13,7 +13,7 @@ module;
 #include <sddl.h>
 #include <shellapi.h>
 #include <shlobj.h>
-#include <winsvc.h>
+#include "../../include/nexus/detail/windows_service_wait.hpp"
 
 #ifndef PIPE_REJECT_REMOTE_CLIENTS
 #define PIPE_REJECT_REMOTE_CLIENTS 0x00000008

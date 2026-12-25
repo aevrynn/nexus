@@ -3,6 +3,7 @@ module;
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include "../../../include/nexus/detail/windows_service_wait.hpp"
 
 module platform.service_manager;
 import std;
@@ -99,18 +100,10 @@ namespace platform {
         }
         bool ok = true;
         SERVICE_STATUS st{};
-        if (action == "stop" || action == "restart") {
-            if (!::ControlService(svc, SERVICE_CONTROL_STOP, &st)) {
-                DWORD const err = ::GetLastError();
-                if (err != ERROR_SERVICE_NOT_ACTIVE) ok = false;
-            } else if (action == "restart") {
-                auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
-                while (::QueryServiceStatus(svc, &st) && st.dwCurrentState != SERVICE_STOPPED &&
-                       std::chrono::steady_clock::now() < deadline) {
-                    ::Sleep(50);
-                }
-                if (st.dwCurrentState != SERVICE_STOPPED) ok = false;
-            }
+        if (action == "restart") {
+            ok = nexus::windows_service::stop_and_wait(svc, 15'000);
+        } else if (action == "stop") {
+            ok = ::ControlService(svc, SERVICE_CONTROL_STOP, &st) != FALSE || ::GetLastError() == ERROR_SERVICE_NOT_ACTIVE;
         }
         if (ok && (action == "start" || action == "restart")) ok = ::StartServiceW(svc, 0, nullptr) != 0;
         ::CloseServiceHandle(svc);

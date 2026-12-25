@@ -4,6 +4,7 @@ module;
 #include <poll.h>
 #include <spawn.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 module cli.tun_network_owner;
@@ -148,6 +149,54 @@ namespace cli::tun_enabled {
             return started;
         }
 
+        auto join_owner(int& channel, int& owner) noexcept -> bool {
+            if (channel >= 0) (void)::close(std::exchange(channel, -1));
+            pid_t const pid = std::exchange(owner, -1);
+            if (pid <= 0) return true;
+            int status = 0;
+            auto reap = [&](int flags) {
+                pid_t done;
+                do { done = ::waitpid(pid, &status, flags); } while (done < 0 && errno == EINTR);
+                return done;
+            };
+            auto clean = [&] {
+                return WIFEXITED(status) && (WEXITSTATUS(status) == 0 || WEXITSTATUS(status) == 2);
+            };
+            if (auto done = reap(WNOHANG)) return done == pid && clean();
+
+            auto const deadline = Clock::now() + 12s;
+            FileDescriptor event;
+#ifdef SYS_pidfd_open
+            event.reset(static_cast<int>(::syscall(SYS_pidfd_open, pid, 0)));
+#endif
+            if (event && (wait_events(event.get(), POLLIN, deadline) & (POLLIN | POLLHUP)))
+                return reap(0) == pid && clean();
+
+            // A sandbox or an older kernel can deny pidfd_open. Only the owner
+            // reaps the child, so its PID cannot be reused while we signal it.
+            std::future<bool> watcher;
+            if (Clock::now() < deadline) {
+                try {
+                    watcher = std::async(std::launch::async, [pid] {
+                        siginfo_t info{};
+                        int result;
+                        do { result = ::waitid(P_PID, pid, &info, WEXITED | WNOWAIT); } while (result < 0 && errno == EINTR);
+                        return result == 0;
+                    });
+                    if (watcher.wait_until(deadline) == std::future_status::ready && !watcher.get())
+                        return reap(0) == pid && clean();
+                } catch (...) {
+                    // A resource failure is not a timeout. Let the worker restore
+                    // networking before reaping it, even when no watcher can run.
+                    return reap(0) == pid && clean();
+                }
+            }
+            if (auto done = reap(WNOHANG)) return done == pid && clean();
+            (void)::kill(pid, SIGKILL);
+            (void)reap(0);
+            return false;
+        }
+
         struct NftStorage {
             std::vector<platform::nftables::Prefix> excluded, included, protected_list, local_destinations;
             std::vector<platform::nftables::UidRange> inc_uids, exc_uids;
@@ -209,12 +258,7 @@ namespace cli::tun_enabled {
         pid_=pid;
         socket_=local.release();
         auto cleanup_fail=[&](std::string msg) -> std::expected<packet::LinuxTun,std::string> {
-            if (socket_>=0) (void)::close(std::exchange(socket_,-1));
-            if (pid_>=0) {
-                int s=0; pid_t done; auto dl=Clock::now()+12s;
-                do { done=::waitpid(pid_,&s,WNOHANG); if (done==pid_ || (done<0 && errno!=EINTR)) { pid_=-1; break; } (void)::poll(nullptr,0,10); } while (Clock::now()<dl);
-                if (pid_>=0) { (void)::kill(pid_,SIGKILL); while(::waitpid(pid_,&s,0)<0 && errno==EINTR){} pid_=-1; }
-            }
+            (void)join_owner(socket_, pid_);
             return std::unexpected(std::move(msg));
         };
         StrictTunHeader hdr{
@@ -247,12 +291,7 @@ namespace cli::tun_enabled {
         if (excludes.size()>packet::max_tun_excludes || includes.size()>packet::max_tun_excludes)
             return std::unexpected("TUN route limit exceeded");
         auto abort_desync=[&](std::string msg) -> std::expected<void,std::string> {
-            if (socket_>=0) (void)::close(std::exchange(socket_,-1));
-            if (pid_>=0) {
-                int s=0; pid_t done; auto dl=Clock::now()+12s;
-                do { done=::waitpid(pid_,&s,WNOHANG); if (done==pid_ || (done<0 && errno!=EINTR)) { pid_=-1; break; } (void)::poll(nullptr,0,10); } while (Clock::now()<dl);
-                if (pid_>=0) { (void)::kill(pid_,SIGKILL); while(::waitpid(pid_,&s,0)<0 && errno==EINTR){} pid_=-1; }
-            }
+            (void)join_owner(socket_, pid_);
             return std::unexpected(std::move(msg));
         };
         auto send_dl=Clock::now()+4s;
@@ -281,23 +320,7 @@ namespace cli::tun_enabled {
 
     auto StrictTunOwner::stop() noexcept -> bool {
         std::lock_guard lock(io_mutex_);
-        if (socket_>=0) (void)::close(std::exchange(socket_,-1));
-        if (pid_<0) return true;
-        int status=0; pid_t done;
-        auto deadline=Clock::now()+12s;
-        do {
-            done=::waitpid(pid_,&status,WNOHANG);
-            if (done==pid_) {
-                pid_=-1;
-                return WIFEXITED(status) && (WEXITSTATUS(status)==0 || WEXITSTATUS(status)==2);
-            }
-            if (done<0 && errno!=EINTR) {pid_=-1;return false;}
-            (void)::poll(nullptr,0,10);
-        } while (Clock::now()<deadline);
-        (void)::kill(pid_,SIGKILL);
-        while (::waitpid(pid_,&status,0)<0 && errno==EINTR) {}
-        pid_=-1;
-        return false;
+        return join_owner(socket_, pid_);
     }
 
     auto run_strict_tun_owner() -> int {
