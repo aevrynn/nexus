@@ -66,7 +66,7 @@ class MainActivity : ComponentActivity() {
     private var ownerResolver: ConnectionOwnerResolver? = null
     private var askedNotificationPermission = false
     private var pendingLaunch: TunnelLaunch? = null
-    private var composeLaunchError by mutableStateOf("")
+    private var launchProblem by mutableStateOf<LaunchProblem?>(null)
     private var commandShortcutNonce by mutableIntStateOf(0)
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -85,7 +85,7 @@ class MainActivity : ComponentActivity() {
             if (result.resultCode == RESULT_OK) dispatchPendingLaunch()
             else if (pendingLaunch != null) {
                 pendingLaunch = null
-                composeLaunchError = "未获得 VPN 授权，可重新连接并在系统弹窗中允许"
+                launchProblem = LaunchProblem.consentDenied
             }
         }
 
@@ -198,6 +198,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val isEn = isEnglishLanguage(workspaceState.host.android.appLanguage)
+            val composeLaunchError = launchProblem?.text(isEn).orEmpty()
             LaunchedEffect(composeLaunchError) {
                 if (composeLaunchError.isNotBlank() && NexusVpnService.runningState.value) {
                     externalToast = composeLaunchError
@@ -206,7 +208,6 @@ class MainActivity : ComponentActivity() {
 
             val themePreset = workspaceState.host.android.themePreset
             val effectiveDark = resolveEffectiveDarkTheme(themePreset, isSystemInDarkTheme())
-            val isEn = isEnglishLanguage(workspaceState.host.android.appLanguage)
             LaunchedEffect(effectiveDark) {
                 val barStyle = if (effectiveDark) SystemBarStyle.dark(AndroidColor.TRANSPARENT)
                 else SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
@@ -241,17 +242,17 @@ class MainActivity : ComponentActivity() {
 
                 fun launchRestartAsync() {
                     scope.launch {
-                        composeLaunchError = ""
+                        launchProblem = null
                         workspaceCoordinator.clearPendingRestart()
                         val state = workspaceCoordinator.loadInitialState()
                         applyWorkspace(state)
                         if (state.isStorageBlocked) {
-                            composeLaunchError = state.storageError
+                            launchProblem = LaunchProblem(state.storageError)
                             return@launch
                         }
                         val composed = workspaceCoordinator.composeForLaunch()
                         if (!composed.ok || !socketPaths.composedConfigFile.isFile) {
-                            composeLaunchError = composed.errors.firstOrNull() ?: "配置生成失败"
+                            launchProblem = LaunchProblem.config(composed.errors.firstOrNull())
                             return@launch
                         }
                         requestLaunch(state, restart = true)
@@ -267,7 +268,7 @@ class MainActivity : ComponentActivity() {
                             applyWorkspace(next, syncConflict = conflict ?: workspaceState.syncConflict)
                         },
                         updateState = { transform -> workspaceState = transform(workspaceState) },
-                        clearLaunchError = { composeLaunchError = "" },
+                        clearLaunchError = { launchProblem = null },
                         onRestartNeeded = { launchRestartAsync() },
                         onRequestExportBackup = { exportBackupLauncher.launch("nexus-workspace-v2.json") },
                         onRequestImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
@@ -320,23 +321,23 @@ class MainActivity : ComponentActivity() {
                     },
                     onStartStop = { isRunning ->
                         if (isRunning) {
-                            composeLaunchError = ""
+                            launchProblem = null
                             workspaceCoordinator.clearPendingRestart()
                             stopVpnService()
                         } else {
                             scope.launch {
-                                composeLaunchError = ""
+                                launchProblem = null
                                 workspaceCoordinator.clearPendingRestart()
                                 val latest = workspaceCoordinator.loadInitialState()
                                 applyWorkspace(latest)
                                 if (latest.isStorageBlocked) {
-                                    composeLaunchError = latest.storageError
+                                    launchProblem = LaunchProblem(latest.storageError)
                                     return@launch
                                 }
                                 withContext(Dispatchers.IO) { runCatching { workspaceCoordinator.telemetryStore.clearUnexpectedCrash() } }
                                 val composed = workspaceCoordinator.composeForLaunch()
                                 if (!composed.ok || !socketPaths.composedConfigFile.isFile) {
-                                    composeLaunchError = composed.errors.firstOrNull() ?: "配置生成失败"
+                                    launchProblem = LaunchProblem.config(composed.errors.firstOrNull())
                                     return@launch
                                 }
                                 applyWorkspace(workspaceCoordinator.loadInitialState())
@@ -346,9 +347,10 @@ class MainActivity : ComponentActivity() {
                     },
                     onRestartVpn = { launchRestartAsync() },
                     onSwitchOutboundMode = { mode ->
-                        val (next, msg) = workspaceCoordinator.switchOutboundMode(mode, running)
-                        applyWorkspace(next)
-                        msg
+                        val changed = workspaceCoordinator.switchOutboundMode(mode, running)
+                        if (changed) workspaceState = workspaceState.copy(outboundMode = mode)
+                        else if (workspaceCoordinator.isStorageBlocked) applyWorkspace(workspaceCoordinator.blockedState())
+                        changed
                     },
                     onCreateRuleFromConnection = { host, action, outbound ->
                         val rule = WorkspaceCoordinator.buildRuleFromConnection(host, action, outbound)
@@ -450,8 +452,13 @@ class MainActivity : ComponentActivity() {
 
     private fun launchVpnConsentOrStart() {
         val launch = pendingLaunch ?: return
-        val prep = if (launch.needsVpn) VpnService.prepare(this) else null
-        if (prep != null) vpnPermissionLauncher.launch(prep) else dispatchPendingLaunch()
+        try {
+            val prep = if (launch.needsVpn) VpnService.prepare(this) else null
+            if (prep != null) vpnPermissionLauncher.launch(prep) else dispatchPendingLaunch()
+        } catch (_: SecurityException) {
+            pendingLaunch = null
+            launchProblem = LaunchProblem.permission
+        }
     }
 
     private fun stopVpnService() {
@@ -470,9 +477,9 @@ class MainActivity : ComponentActivity() {
                     .putExtra(NexusVpnService.EXTRA_FAKE_IPV6_POOL, launch.fakeIpv6Pool),
             )
         } catch (_: IllegalStateException) {
-            composeLaunchError = "系统暂时禁止启动服务，请回到前台重新连接"
+            launchProblem = LaunchProblem.background
         } catch (_: SecurityException) {
-            composeLaunchError = "启动服务所需权限不可用，请检查系统 VPN 设置"
+            launchProblem = LaunchProblem.permission
         }
     }
 

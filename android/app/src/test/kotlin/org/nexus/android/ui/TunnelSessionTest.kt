@@ -22,6 +22,16 @@ class TunnelSessionTest {
     }
 
     @Test
+    fun connectionFeedbackUsesTheActiveLanguageAndPreservesCoreDiagnostics() {
+        assertEquals("Direct", modeLabel("direct", true))
+        assertEquals("直连", modeLabel("direct", false))
+        assertTrue(LaunchProblem.consentDenied.text(true).contains("VPN access"))
+        assertTrue(LaunchProblem.consentDenied.text(false).contains("授权"))
+        assertTrue(LaunchProblem.config("").text(true).contains("configuration"))
+        assertEquals("line 4: invalid key", LaunchProblem.config("line 4: invalid key").text(true))
+    }
+
+    @Test
     fun websocketBackoffIsLocalToTheCurrentNetworkAndResetsOnLiveData() {
         val retry = TelemetryReconnect()
         assertTrue(retry.ready(0))

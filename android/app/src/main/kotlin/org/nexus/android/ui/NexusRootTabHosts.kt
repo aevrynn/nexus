@@ -41,7 +41,7 @@ internal fun OverviewTabHost(
     scope: CoroutineScope,
     onSetDiagnostic: (String) -> Unit,
     onStartStop: () -> Unit,
-    onSwitchOutboundMode: suspend (String) -> String,
+    onSwitchOutboundMode: (String) -> Unit,
     onImportRawConfig: suspend (String) -> String,
     onImportSubscription: suspend (String, String) -> String,
     onImportShareLink: suspend (String) -> String,
@@ -89,12 +89,7 @@ internal fun OverviewTabHost(
         windowSizeClass = windowSizeClass,
         contentPadding = contentPadding,
         onStartStop = onStartStop,
-        onSwitchOutboundMode = { m ->
-            scope.launch {
-                onSetDiagnostic(onSwitchOutboundMode(m))
-                if (running) telemetry.recordOnset(if (m == "global") "全局" else if (m == "direct") "直连" else "规则")
-            }
-        },
+        onSwitchOutboundMode = onSwitchOutboundMode,
         onSelectRoutingScheme = { schemeId ->
             scope.launch {
                 onSetDiagnostic(workspaceActions.onSelectRoutingScheme(schemeId))

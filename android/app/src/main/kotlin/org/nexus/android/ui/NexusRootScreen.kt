@@ -71,7 +71,7 @@ internal fun NexusRootScreen(
     onAddExcludedBatch: ((Set<String>) -> Unit)? = null,
     onStartStop: (Boolean) -> Unit,
     onRestartVpn: () -> Unit = {},
-    onSwitchOutboundMode: suspend (mode: String) -> String = { "" },
+    onSwitchOutboundMode: suspend (mode: String) -> Boolean = { false },
     onCreateRuleFromConnection: suspend (host: String, action: String, outbound: String) -> String = { _, _, _ -> "" },
     onImportRawConfig: suspend (String) -> String = { "" },
     onImportShareLink: suspend (String) -> String = { "" },
@@ -163,6 +163,23 @@ internal fun NexusRootScreen(
         previewOnsetMarkers = previewOnsetMarkers,
         previewCachedGroups = previewCachedGroups,
     )
+
+    val english = LocalNexusLang.current
+    var changingMode by remember { mutableStateOf(false) }
+    val switchMode: (String) -> Unit = { mode ->
+        if (!changingMode && mode != outboundMode) {
+            changingMode = true
+            scope.launch {
+                try {
+                    val changed = onSwitchOutboundMode(mode)
+                    diagnostic = if (changed) "" else if (english) "Could not switch routing mode" else "模式切换失败"
+                    if (changed && running) telemetry.recordOnset(modeLabel(mode, english))
+                } finally {
+                    changingMode = false
+                }
+            }
+        }
+    }
 
     BackHandler(enabled = showSplitTunnel) { showSplitTunnel = false }
 
@@ -295,7 +312,7 @@ internal fun NexusRootScreen(
                                     scope = scope,
                                     onSetDiagnostic = { diagnostic = it },
                                     onStartStop = { onStartStop(running) },
-                                    onSwitchOutboundMode = onSwitchOutboundMode,
+                                    onSwitchOutboundMode = switchMode,
                                     onImportRawConfig = onImportRawConfig,
                                     onImportSubscription = onImportSubscription,
                                     onImportShareLink = onImportShareLink,
@@ -440,7 +457,7 @@ internal fun NexusRootScreen(
         onFlushFakeIp = onFlushFakeIp,
         onClearCache = onClearCache,
         onClearCacheTarget = onClearCacheTarget,
-        onSwitchOutboundMode = onSwitchOutboundMode,
+        onSwitchOutboundMode = switchMode,
         onSelectMember = onSelectMember,
         onFetchGroups = onFetchGroups,
         onProbeGroup = onProbeGroup,

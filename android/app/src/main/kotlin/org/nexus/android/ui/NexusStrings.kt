@@ -23,6 +23,12 @@ internal fun nxT(zh: String, en: String): String = if (LocalNexusLang.current) e
 @Composable
 internal fun NexusTab.localizedLabel(): String = nxT(zh, en)
 
+internal fun modeLabel(mode: String, english: Boolean): String = when (mode) {
+    "global" -> if (english) "Global" else "全局"
+    "direct" -> if (english) "Direct" else "直连"
+    else -> if (english) "Rule" else "规则"
+}
+
 @Composable
 internal fun formatRestartReasonLocalized(reason: String): String {
     val isEn = LocalNexusLang.current

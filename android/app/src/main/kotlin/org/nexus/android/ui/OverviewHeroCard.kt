@@ -356,7 +356,7 @@ internal fun FiveStateHeroCard(
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         EmbeddedModeSegment(
-                            label = nxT("规则", "Rule"),
+                            label = modeLabel("rule", LocalNexusLang.current),
                             selected = !outboundMode.equals("global", true) && !outboundMode.equals("direct", true),
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -365,7 +365,7 @@ internal fun FiveStateHeroCard(
                             modifier = Modifier.weight(1f),
                         )
                         EmbeddedModeSegment(
-                            label = nxT("全局", "Global"),
+                            label = modeLabel("global", LocalNexusLang.current),
                             selected = outboundMode.equals("global", true),
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -374,7 +374,7 @@ internal fun FiveStateHeroCard(
                             modifier = Modifier.weight(1f),
                         )
                         EmbeddedModeSegment(
-                            label = nxT("直连", "Direct"),
+                            label = modeLabel("direct", LocalNexusLang.current),
                             selected = outboundMode.equals("direct", true),
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)

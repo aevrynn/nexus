@@ -188,7 +188,7 @@ internal fun NexusRootModals(
     onFlushFakeIp: suspend () -> FakeIpFlushResult,
     onClearCache: suspend () -> Boolean,
     onClearCacheTarget: (suspend (String) -> Boolean)?,
-    onSwitchOutboundMode: suspend (String) -> String,
+    onSwitchOutboundMode: (String) -> Unit,
     onSelectMember: suspend (String, String) -> Boolean,
     onFetchGroups: suspend () -> List<OutboundGroupSnapshot>?,
     onProbeGroup: suspend (String) -> Boolean,
@@ -218,12 +218,7 @@ internal fun NexusRootModals(
             groups = telemetry.cachedGroups,
             windowSizeClass = windowSizeClass,
             onDismiss = onDismissQuickCommand,
-            onSwitchMode = { m ->
-                scope.launch {
-                    onDiagnostic(onSwitchOutboundMode(m))
-                    if (running) telemetry.recordOnset(if (m == "global") "全局" else if (m == "direct") "直连" else "规则")
-                }
-            },
+            onSwitchMode = onSwitchOutboundMode,
             onSelectNode = { g, m ->
                 val label = telemetry.cachedGroups.firstOrNull { it.tag == g }?.members?.firstOrNull { it.name == m }?.label ?: m
                 scope.launch {

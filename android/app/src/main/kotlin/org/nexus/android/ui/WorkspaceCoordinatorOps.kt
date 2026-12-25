@@ -423,25 +423,12 @@ suspend fun WorkspaceCoordinator.exitRawConfig(running: Boolean): Pair<Workspace
 internal suspend fun WorkspaceCoordinator.switchOutboundMode(
     mode: String,
     running: Boolean,
-): Pair<WorkspaceUiState, String> = guardWorkspaceMutation {
-    val prevMode = withContext(Dispatchers.IO) {
-        val prev = telemetryStore.load().outboundMode
-        telemetryStore.setOutboundMode(mode)
-        prev
+): Boolean = runStorageGuarded(onBlocked = { false }) {
+    if (isStorageBlocked) return@runStorageGuarded false
+    if (running && !controlClient.setOutboundMode(mode, WorkspaceDefaults.CANONICAL_PROXY_GROUP_TAG).ok) {
+        return@runStorageGuarded false
     }
-    val label = when (mode) {
-        "global" -> "全局"
-        "direct" -> "直连"
-        else -> "规则"
-    }
-    if (running) {
-        val reply = controlClient.setOutboundMode(mode, WorkspaceDefaults.CANONICAL_PROXY_GROUP_TAG)
-        if (!reply.ok) {
-            withContext(Dispatchers.IO) { telemetryStore.setOutboundMode(prevMode) }
-            return@guardWorkspaceMutation loadInitialState() to "模式切换失败"
-        }
-    }
-    loadInitialState() to "模式 · $label"
+    withContext(Dispatchers.IO) { telemetryStore.setOutboundMode(mode).outboundMode == mode }
 }
 
 internal suspend fun WorkspaceCoordinator.clearCache(
