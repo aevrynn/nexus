@@ -20,7 +20,7 @@ on:
         type: string
         required: false
       linux_pgo_only:
-        description: "Only build and benchmark Linux x86_64 PGO cores (no release)"
+        description: "Linux x86_64 PGO cores, benchmarks and standalone Arch package only (no release)"
         type: boolean
         required: false
         default: false
@@ -269,8 +269,12 @@ jobs:
             release-linux/tar/*.tar.gz
 
   linux-arch-pkg:
-    name: Linux Arch Split Packages (.pkg.tar.zst)
-    needs: [resolve-version, linux-x86_64-pgo-and-gui]
+    # Linux-only runs skip the GUI dependency and use the tested PGO binary directly.
+    if: >-
+      ${{ !cancelled() && needs.linux-pgo.result == 'success' &&
+          (inputs.linux_pgo_only || needs.linux-x86_64-pgo-and-gui.result == 'success') }}
+    name: Linux Arch Packages (.pkg.tar.zst)
+    needs: [resolve-version, linux-pgo, linux-x86_64-pgo-and-gui]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     container:
@@ -285,31 +289,31 @@ jobs:
       - name: Download PGO Linux binaries
         uses: actions/download-artifact@v8
         with:
-          name: release-linux-bins
+          name: ${{ inputs.linux_pgo_only && 'linux-pgo-nexus' || 'release-linux-bins' }}
           path: dist-linux-bins
-      - name: Build & verify dual Arch .pkg.tar.zst packages
+      - name: Build and verify Arch packages
+        shell: bash
         env:
           VER: ${{ needs.resolve-version.outputs.version }}
+          ONLY: ${{ inputs.linux_pgo_only && 'core' || 'both' }}
         run: |
-          chmod +x dist-linux-bins/nexus dist-linux-bins/nexus-client dist-linux-bins/nexus-desktop
-          rm -rf /tmp/nexus-arch-rel "$GITHUB_WORKSPACE/release-arch"
-          mkdir -p /tmp/nexus-arch-rel/out "$GITHUB_WORKSPACE/release-arch"
-          chown -R builder:builder /tmp/nexus-arch-rel "$GITHUB_WORKSPACE/dist-linux-bins"
-          su - builder -c "
-            set -euo pipefail
-            SLINT_ARG=()
-            [ -f '$GITHUB_WORKSPACE/dist-linux-bins/libslint_cpp.so' ] && SLINT_ARG=(--slint-lib '$GITHUB_WORKSPACE/dist-linux-bins/libslint_cpp.so')
-            bash '$GITHUB_WORKSPACE/scripts/package-linux-arch.sh' \
-              --core-bin '$GITHUB_WORKSPACE/dist-linux-bins/nexus' \
-              --client-bin '$GITHUB_WORKSPACE/dist-linux-bins/nexus-client' \
-              --desktop-bin '$GITHUB_WORKSPACE/dist-linux-bins/nexus-desktop' \
-              \"\${SLINT_ARG[@]}\" \
-              --version '$VER' --out-dir /tmp/nexus-arch-rel/out
-          "
-          cp /tmp/nexus-arch-rel/out/*.pkg.tar.zst "$GITHUB_WORKSPACE/release-arch/"
-          pacman -U --noconfirm "$GITHUB_WORKSPACE"/release-arch/*.pkg.tar.zst
+          bins="$GITHUB_WORKSPACE/dist-linux-bins"
+          chmod +x "$bins/nexus"
+          args=(--only "$ONLY" --core-bin "$bins/nexus" --version "$VER")
+          if [[ "$ONLY" == both ]]; then
+            chmod +x "$bins/nexus-client" "$bins/nexus-desktop"
+            args+=(--client-bin "$bins/nexus-client" --desktop-bin "$bins/nexus-desktop")
+            if [[ -f "$bins/libslint_cpp.so" ]]; then args+=(--slint-lib "$bins/libslint_cpp.so"); fi
+          fi
+          mkdir -p release-arch
+          chown builder:builder release-arch
+          runuser -u builder -- bash scripts/package-linux-arch.sh "${args[@]}" --out-dir "$GITHUB_WORKSPACE/release-arch"
+          pacman -U --noconfirm release-arch/*.pkg.tar.zst
+          cmp "$bins/nexus" /usr/bin/nexus
           NEXUS_IO_BACKEND=epoll /usr/bin/nexus --version --json | grep -q '"backend":"epoll"'
-          /usr/lib/nexus-desktop/nexus --version --json | grep -q '"client-only"'
+          if [[ "$ONLY" == both ]]; then
+            /usr/lib/nexus-desktop/nexus --version --json | grep -q '"client-only"'
+          fi
       - name: Upload Arch .pkg.tar.zst release assets
         uses: ./.github/actions/upload-build
         with:

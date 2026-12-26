@@ -38,7 +38,7 @@ Windows 用 Clang 前端采集分支执行次数（`-fprofile-instr-generate` / 
 
 [构建产物上传](../../.github/actions/upload-build/action.yml)失败时，当前任务用原文件重试一次。重试仍失败或必需文件缺失，任务会报错。已压缩的安装包使用 ZIP 存储模式，避免重复压缩。等待该轮工作流结束后，`gh run rerun <运行编号> --failed` 可只重跑失败任务及其依赖方。
 
-仅验证 Linux x86-64 的发布优化时，可运行 `gh workflow run release.yml --ref main -f linux_pgo_only=true`。此模式生成两种内核和双后端基准报告，跳过其他平台、桌面打包及发布操作。
+仅验证 Linux x86-64 的发布优化时，可运行 `gh workflow run release.yml --ref main -f linux_pgo_only=true`。此模式生成两种内核、双后端基准报告和独立的 Arch 内核包，跳过其他平台、桌面打包及发布操作。从 `release-assets-linux-arch` 下载 `.pkg.tar.zst` 即可。工作流会安装该包，并逐字节核对 `/usr/bin/nexus` 与参与基准测试的 `linux-pgo-nexus`。
 
 Windows 发布任务在上传前解压两个 ZIP，核对独立内核和客户端内核的构建特性，并用两者检查 SOCKS5 和 mixed 示例配置。桌面测试通过 Windows UI Automation 确认 `Ctrl+2` 打开出站、`Ctrl+1` 返回首页。窗口最小化和关闭到托盘后，分别再次启动程序，确认原进程恢复窗口并重新测试快捷键，最后用 `Ctrl+Q` 退出。
 
