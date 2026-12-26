@@ -112,7 +112,7 @@ Android CI 和发布任务通过 `.github/actions/setup-android` 使用 Azul Zul
 
 推送和拉取请求按源码、工具链和构建选项分别匹配 Swift 应用及 macOS 内核缓存。完全匹配时可复用已通过任务的对应产物。手动和每周任务都执行 Swift 测试与内核构建。各档位均验证内核运行、应用打包和解包后的图标。
 
-Apple 任务默认使用 `xcode-27`。如果 GitHub 未能分配该镜像的执行机，手动触发 CI 或发布构建时可将 `apple_runner` 设为 `macos-latest`。可在任务日志中核对 Xcode 与 Swift 版本。
+推送、拉取请求和定时 CI 使用 `macos-latest`。手动触发 CI 和发布构建时，`apple_runner` 默认选择 `xcode-27`，也可切换到 `macos-latest`。可在任务日志中核对 Xcode 与 Swift 版本。
 
 Linux 桌面联调和发布打包都用随包的 `nexus-client` 运行工作区、控制 API 和 `/metrics` 测试。`metrics-openmetrics` 只依赖 `control-http-json`，需要静态 Web 资源时再启用 `control-http`。
 
