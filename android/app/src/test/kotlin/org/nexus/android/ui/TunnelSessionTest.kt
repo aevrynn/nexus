@@ -26,6 +26,8 @@ class TunnelSessionTest {
     fun connectionFeedbackUsesTheActiveLanguageAndPreservesCoreDiagnostics() {
         assertEquals("Direct", modeLabel("direct", true))
         assertEquals("直连", modeLabel("direct", false))
+        assertTrue(LaunchProblem.coreMissing.text(true).contains("APK"))
+        assertTrue(LaunchProblem.coreMissing.text(false).contains("安装包"))
         assertTrue(LaunchProblem.configNotReady.text(true).contains("Configuration"))
         assertTrue(LaunchProblem.configNotReady.text(false).contains("配置"))
         assertTrue(LaunchProblem.coreExit(9).text(true).contains("code=9"))

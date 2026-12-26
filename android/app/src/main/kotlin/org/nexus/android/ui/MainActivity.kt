@@ -241,7 +241,7 @@ class MainActivity : ComponentActivity() {
                     workspaceState.host.android.perAppPackages.toSet()
                 }
 
-                fun launchRestartAsync() {
+                fun launchTunnelAsync(restart: Boolean) {
                     scope.launch {
                         launchProblem = null
                         workspaceCoordinator.clearPendingRestart()
@@ -251,12 +251,21 @@ class MainActivity : ComponentActivity() {
                             launchProblem = LaunchProblem(state.storageError)
                             return@launch
                         }
+                        val hasCore = withContext(Dispatchers.IO) {
+                            if (!restart) ignoreFailure { workspaceCoordinator.telemetryStore.clearUnexpectedCrash() }
+                            supervisor.hasExecutableBinary()
+                        }
+                        if (!hasCore) {
+                            launchProblem = LaunchProblem.coreMissing
+                            return@launch
+                        }
                         val composed = workspaceCoordinator.composeForLaunch()
                         if (!composed.ok || !socketPaths.composedConfigFile.isFile) {
                             launchProblem = LaunchProblem.config(composed.errors.firstOrNull())
                             return@launch
                         }
-                        requestLaunch(state, restart = true)
+                        if (!restart) applyWorkspace(workspaceCoordinator.loadInitialState())
+                        requestLaunch(state, restart)
                     }
                 }
 
@@ -271,7 +280,7 @@ class MainActivity : ComponentActivity() {
                         },
                         updateState = { transform -> workspaceState = transform(workspaceState) },
                         clearLaunchError = { launchProblem = null },
-                        onRestartNeeded = { launchRestartAsync() },
+                        onRestartNeeded = { launchTunnelAsync(restart = true) },
                         onRequestExportBackup = { exportBackupLauncher.launch("nexus-workspace-v2.json") },
                         onRequestImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
                     )
@@ -309,7 +318,7 @@ class MainActivity : ComponentActivity() {
                     },
                     onBypassFromConnection = { pkg ->
                         scope.launch {
-                            applyWorkspace(workspaceCoordinator.mutateHost(running = running, onRestartNeeded = { launchRestartAsync() }) { cur ->
+                            applyWorkspace(workspaceCoordinator.mutateHost(running = running, onRestartNeeded = { launchTunnelAsync(restart = true) }) { cur ->
                                 MainTunnelCoordinator.applyBypassFromConnection(cur, pkg)
                             }.first)
                         }
@@ -327,27 +336,10 @@ class MainActivity : ComponentActivity() {
                             workspaceCoordinator.clearPendingRestart()
                             stopVpnService()
                         } else {
-                            scope.launch {
-                                launchProblem = null
-                                workspaceCoordinator.clearPendingRestart()
-                                val latest = workspaceCoordinator.loadInitialState()
-                                applyWorkspace(latest)
-                                if (latest.isStorageBlocked) {
-                                    launchProblem = LaunchProblem(latest.storageError)
-                                    return@launch
-                                }
-                                withContext(Dispatchers.IO) { runCatching { workspaceCoordinator.telemetryStore.clearUnexpectedCrash() } }
-                                val composed = workspaceCoordinator.composeForLaunch()
-                                if (!composed.ok || !socketPaths.composedConfigFile.isFile) {
-                                    launchProblem = LaunchProblem.config(composed.errors.firstOrNull())
-                                    return@launch
-                                }
-                                applyWorkspace(workspaceCoordinator.loadInitialState())
-                                requestLaunch(latest, restart = false)
-                            }
+                            launchTunnelAsync(restart = false)
                         }
                     },
-                    onRestartVpn = { launchRestartAsync() },
+                    onRestartVpn = { launchTunnelAsync(restart = true) },
                     onSwitchOutboundMode = { mode ->
                         val changed = workspaceCoordinator.switchOutboundMode(mode, running)
                         if (changed) workspaceState = workspaceState.copy(outboundMode = mode)

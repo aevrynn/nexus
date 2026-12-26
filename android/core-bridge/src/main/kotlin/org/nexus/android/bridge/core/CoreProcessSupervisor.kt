@@ -33,7 +33,7 @@ class CoreProcessSupervisor(
 
     private fun verifyCoreBinary(bin: File): CoreValidationResult? {
         if (!bin.isFile || !bin.canExecute()) {
-            return CoreValidationResult(false, "Missing executable core binary: ${bin.absolutePath}")
+            return CoreValidationResult(false, "Missing executable core binary")
         }
         val isDebuggable = runCatching {
             (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0

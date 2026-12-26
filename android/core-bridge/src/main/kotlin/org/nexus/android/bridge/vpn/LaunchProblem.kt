@@ -25,6 +25,10 @@ data class LaunchProblem(val zh: String, val en: String = zh) {
             "系统未授予 TUN 权限",
             "Android did not grant VPN interface access.",
         )
+        val coreMissing = LaunchProblem(
+            "内核不可用，请安装带内核的 Nexus 完整安装包",
+            "Core unavailable. Install the Nexus APK that includes the core.",
+        )
         val engineStartup = LaunchProblem("内核引擎启动失败", "Could not start the core.")
         fun coreExit(code: Int) = LaunchProblem(
             "内核异常退出 (code=$code)",
