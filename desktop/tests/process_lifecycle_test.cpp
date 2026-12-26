@@ -166,8 +166,8 @@ auto main(int argc, char** argv) -> int {
                 return 9;
             }
             sigset_t signals;
-            ::sigemptyset(&signals);
-            ::sigaddset(&signals, SIGTERM);
+            sigemptyset(&signals);
+            sigaddset(&signals, SIGTERM);
             if (::sigprocmask(SIG_BLOCK, &signals, nullptr) != 0) return 10;
             int sig = 0;
             if (::sigwait(&signals, &sig) != 0 || sig != SIGTERM) return 11;
