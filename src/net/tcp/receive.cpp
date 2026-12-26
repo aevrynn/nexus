@@ -16,6 +16,11 @@ namespace tcp {
         std::copy_n(bytes.data(), first, data_.data() + pos);
         if (bytes.size() > first) std::copy_n(bytes.data() + first, bytes.size() - first, data_.data());
     }
+    // Remember at most one window of sequence history, never the delivered data.
+    auto ReceiveBuffer::received_range() const noexcept -> SackBlock {
+        auto const end = base_ + static_cast<std::uint32_t>(ready_);
+        return {end - static_cast<std::uint32_t>(std::min(data_.size(), ready_ + history_)), end};
+    }
     auto ReceiveBuffer::insert(std::uint32_t sequence, std::span<std::uint8_t const> data) -> ReceiveResult {
         ReceiveResult result;
         if (data.empty()) return result;
@@ -31,6 +36,12 @@ namespace tcp {
             result.accepted = take;
             result.outside = data.size() - take;
             return result;
+        }
+        // A retransmission behind the read cursor can still warrant a D-SACK.
+        auto const received = received_range();
+        if (received.contains({sequence, sequence + 1})) {
+            auto const n = std::min<std::size_t>(received.right - sequence, data.size());
+            result.duplicate_block = {sequence, sequence + static_cast<std::uint32_t>(n)};
         }
         std::size_t data_off = 0, buf_off = 0, in_len = 0;
         if (start_off < limit) {
@@ -56,8 +67,8 @@ namespace tcp {
         if (rem_l == rem_r) return result;
 
         auto cur = rem_l, merged_l = rem_l, merged_r = rem_r;
-        std::size_t insert_at = ooo_len_, first_overlap = ooo_len_, overlap_count = 0;
-        for (std::size_t i = 0; i < ooo_len_; ++i) {
+        std::uint32_t insert_at = ooo_len_, first_overlap = ooo_len_, overlap_count = 0;
+        for (std::uint32_t i = 0; i < ooo_len_; ++i) {
             auto const& b = ooo_[i];
             if (b.right < rem_l) continue;
             if (b.left > rem_r) {
@@ -76,6 +87,7 @@ namespace tcp {
             }
             auto const ov_end = std::min(rem_r, b.right);
             if (cur < ov_end) {
+                if (result.duplicate_block.empty()) result.duplicate_block = {base_ + cur, base_ + ov_end};
                 result.duplicate += (ov_end - cur);
                 cur = ov_end;
             }
@@ -95,10 +107,10 @@ namespace tcp {
                 for (std::size_t i = first_overlap + overlap_count; i < ooo_len_; ++i)
                     ooo_[i - overlap_count] = ooo_[i];
                 ooo_len_ -= overlap_count;
-                recent_ = recent_ < overlap_count ? 0 : recent_ - static_cast<std::uint32_t>(overlap_count);
+                recent_ = recent_ < overlap_count ? 0 : recent_ - overlap_count;
             }
         } else if (overlap_count > 0) {
-            recent_ = static_cast<std::uint32_t>(first_overlap);
+            recent_ = first_overlap;
             ooo_[first_overlap] = {merged_l, merged_r};
             if (overlap_count > 1) {
                 for (std::size_t i = first_overlap + overlap_count; i < ooo_len_; ++i)
@@ -107,7 +119,7 @@ namespace tcp {
             }
         } else {
             for (std::size_t i = ooo_len_; i > insert_at; --i) ooo_[i] = ooo_[i - 1];
-            recent_ = static_cast<std::uint32_t>(insert_at);
+            recent_ = insert_at;
             ooo_[insert_at] = {merged_l, merged_r};
             ++ooo_len_;
         }
@@ -119,7 +131,7 @@ namespace tcp {
         auto offset = static_cast<std::uint32_t>(sequence - base_);
         if (offset < ready_ || offset >= cap) return FinResult::outside;
         fin_ = sequence;
-        for (std::size_t i = 0; i < ooo_len_; ++i) {
+        for (std::uint32_t i = 0; i < ooo_len_; ++i) {
             if (ooo_[i].right <= offset) continue;
             if (ooo_[i].left < offset) { ooo_[i].right = offset; ooo_len_ = i + 1; }
             else ooo_len_ = i;
@@ -136,6 +148,7 @@ namespace tcp {
         std::copy_n(data_.data() + head_, first, output.data());
         if (count > first) std::copy_n(data_.data(), count - first, output.data() + first);
         head_ = (head_ + count) % cap;
+        history_ = static_cast<std::uint32_t>(std::min(cap, history_ + count));
         base_ += static_cast<std::uint32_t>(count);
         ready_ -= count;
         for (std::size_t i = 0; i < ooo_len_; ++i) {
@@ -159,10 +172,16 @@ namespace tcp {
         }
         return {blocks, count};
     }
-    auto ReceiveBuffer::sack_options(std::span<std::uint8_t> storage) const noexcept -> std::span<std::uint8_t const> {
-        if (!has_gaps() || storage.size() < 12) return {};
+    auto ReceiveBuffer::sack_options(std::span<std::uint8_t> storage, SackBlock duplicate) const noexcept
+        -> std::span<std::uint8_t const> {
+        if (storage.size() < 12) return {};
         auto [blocks, count] = sack_blocks();
-        count = std::min(count, (storage.size() - 4) / 8);
+        auto const capacity = std::min(blocks.size(), (storage.size() - 4) / 8);
+        // RFC 2883: above the cumulative ACK the next block must cover the duplicate.
+        bool const dsack = !duplicate.empty() && (received_range().contains(duplicate) ||
+            (capacity >= 2 && count && blocks.front().contains(duplicate)));
+        count = std::min(count + dsack, capacity);
+        if (!count) return {};
         storage[0] = storage[1] = 1; // NOP alignment
         storage[2] = 5;
         storage[3] = static_cast<std::uint8_t>(2 + count * 8);
@@ -173,7 +192,8 @@ namespace tcp {
             storage[offset++] = static_cast<std::uint8_t>(v >> 8);
             storage[offset++] = static_cast<std::uint8_t>(v);
         };
-        for (auto const& block : std::span(blocks).first(count)) {
+        for (std::size_t i = 0; i < count; ++i) {
+            auto const& block = dsack && i == 0 ? duplicate : blocks[i - dsack];
             put32(block.left);
             put32(block.right);
         }

@@ -69,9 +69,23 @@ int main() {
         reordered->sack_options(std::span(opts).first(20)).size() != 20 ||
         reordered->sack_options(std::span(opts).first(12)).size() != 12 ||
         !reordered->sack_options(std::span(opts).first(11)).empty()) return 1;
-    if (reordered->insert(131, one).duplicate != 1 || reordered->sack_options(opts)[7] != 131) return 1;
+    r = reordered->insert(131, one);
+    if (r.duplicate != 1 || r.duplicate_block.left != 131 || r.duplicate_block.right != 132) return 1;
+    sack = reordered->sack_options(std::span(opts).first(12), r.duplicate_block);
+    if (sack.size() != 12 || sack[7] != 131 || sack[11] != 132) return 1;
+    sack = reordered->sack_options(std::span(opts).first(20), r.duplicate_block);
+    if (sack.size() != 20 || sack[7] != 131 || sack[15] != 131 || sack[19] != 132) return 1;
     r = reordered->insert(100, bytes);
     if (r.accepted != 32 || r.duplicate != 32 || reordered->next() != 164 ||
         reordered->has_gaps() || !reordered->sack_options(opts).empty()) return 1;
+    auto wrap = t::ReceiveBuffer::create(0xfffffffe, 4);
+    if (!wrap->insert(0xfffffffd, one).duplicate_block.empty() || wrap->insert(0xfffffffe, end).accepted != 4 ||
+        wrap->read(remaining) != 4) return 1;
+    r = wrap->insert(0xffffffff, overlap);
+    sack = wrap->sack_options(opts, r.duplicate_block);
+    if (r.outside != 3 || sack.size() != 12 || sack[4] != 255 || sack[7] != 255 ||
+        sack[11] != 2 || !wrap->sack_options(opts).empty()) return 1;
+    if (wrap->insert(2, end).accepted != 4 || wrap->read(remaining) != 4 ||
+        !wrap->insert(0xffffffff, overlap).duplicate_block.empty()) return 1;
     std::cout << "TCP bounded receive reordering, overlap and sequence wrap passed\n";
 }

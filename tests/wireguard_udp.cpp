@@ -135,12 +135,25 @@ namespace {
         std::array<std::uint8_t, 20> both{1, 1, 5, 18, 0, 0, 0, 112, 0, 0, 0, 116, 0, 0, 0, 104, 0, 0, 0, 108};
         require(ack() == 100 && std::ranges::equal(options(), negotiated ? View(both) : View{}),
                 "newest interval first");
+        inject(113, 0x18, {}, View(data).first(2));
+        std::array<std::uint8_t, 28> duplicate{1, 1, 5, 26, 0, 0, 0, 113, 0, 0, 0, 115,
+            0, 0, 0, 112, 0, 0, 0, 116, 0, 0, 0, 104, 0, 0, 0, 108};
+        require(ack() == 100 && std::ranges::equal(options(), negotiated ? View(duplicate) : View{}),
+                "D-SACK precedes its containing interval");
         Bytes full(flow->peer_mss);
         require(flow->send->enqueue(full).has_value(), "queue full segment");
         mux.flush_tx(*flow, ++now);
         require(sent.size() == local.mtu && options().empty(), "no SACK overflow on a full MTU");
         inject(100, 0x18, {}, data);
-        require(ack() == 116 && options().empty(), "only cumulative ACK when gaps close");
+        require(ack() == 116 && std::ranges::equal(options(), negotiated ? View(first) : View{}),
+                "gap fill reports the overlapping range below the cumulative ACK");
+        std::array<std::uint8_t, 16> drained{};
+        require(flow->recv->read(drained) == drained.size(), "drain once");
+        inject(104, 0x18, {}, View(data).first(4));
+        require(ack() == 116 && std::ranges::equal(options(), negotiated ? View(first) : View{}) &&
+                flow->recv->ready() == 0, "D-SACK after reading without redelivery");
+        inject(116, 0x18, {}, View(data).first(4));
+        require(ack() == 120 && options().empty(), "no stale D-SACK on a later segment");
     }
 
     struct Host {

@@ -180,12 +180,12 @@ export namespace relay {
 
         auto emit_tcp(TcpFlow const& f, std::uint32_t seq, std::uint32_t ack, std::uint16_t flags,
                       std::uint16_t win, std::span<std::uint8_t const> opts, std::span<std::uint8_t const> payload,
-                      std::span<std::uint8_t const> payload_tail = {}) -> bool {
+                      std::span<std::uint8_t const> payload_tail = {}, tcp::SackBlock duplicate = {}) -> bool {
             std::array<std::uint8_t, tcp::max_sack_option_bytes> sack;
-            if (f.peer_sack && (flags & 0x10) && opts.empty() && f.recv && f.recv->has_gaps()) {
+            if (f.peer_sack && (flags & 0x10) && opts.empty() && f.recv && (f.recv->has_gaps() || !duplicate.empty())) {
                 auto const used = (f.is_v6 ? 60u : 40u) + payload.size() + payload_tail.size();
                 if (used < cfg_.mtu)
-                    opts = f.recv->sack_options(std::span(sack).first(std::min(sack.size(), cfg_.mtu - used)));
+                    opts = f.recv->sack_options(std::span(sack).first(std::min(sack.size(), cfg_.mtu - used)), duplicate);
             }
             auto buf = std::exchange(tx_scratch_, {});
             if (!f.is_v6) {
@@ -224,10 +224,10 @@ export namespace relay {
             return static_cast<std::uint16_t>(std::min<std::size_t>(r.window(), 65535));
         }
 
-        auto send_ack(TcpFlow& f, std::uint64_t now) -> void {
+        auto send_ack(TcpFlow& f, std::uint64_t now, tcp::SackBlock duplicate = {}) -> void {
             auto const seq = f.fin_sent ? f.fin_seq + 1 : f.send->next();
             auto const rw = win16(*f.recv);
-            if (emit_tcp(f, seq, f.recv->next(), 0x10, rw, {}, {})) {
+            if (emit_tcp(f, seq, f.recv->next(), 0x10, rw, {}, {}, {}, duplicate)) {
                 f.last_rx_win = rw;
                 f.ack_retry = 0;
             } else {
@@ -268,6 +268,7 @@ export namespace relay {
                 return;
             }
             bool need_ack = false;
+            tcp::SackBlock duplicate;
             if (flags & 0x10) {
                 f.peer_window = peer_win;
                 if (f.peer_window > 0) { f.persist_deadline = 0; f.persist_retries = 0; }
@@ -284,7 +285,7 @@ export namespace relay {
             }
             if (!payload.empty()) {
                 // A retransmission below the read cursor still needs a cumulative ACK.
-                (void)f.recv->insert(seq, payload);
+                duplicate = f.recv->insert(seq, payload).duplicate_block;
                 need_ack = true;
             }
             if (flags & 0x01) {
@@ -292,7 +293,7 @@ export namespace relay {
                 if (fr == tcp::FinResult::accepted || fr == tcp::FinResult::duplicate) need_ack = true;
             }
             if (need_ack) {
-                if (!f.ack_retry) send_ack(f, now);
+                if (!f.ack_retry) send_ack(f, now, duplicate);
                 f.changed.set();
             }
         }
