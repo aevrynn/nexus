@@ -84,7 +84,7 @@ namespace desktop_ui_helpers {
         std::function<void()> on_tray_sync,
         std::vector<desktop::OutboundGroupSnapshot>& cached_groups,
         std::unordered_set<std::string> const& pinned_members,
-        MemberModelPipeline& member_models,
+        MemberModel& member_model,
         RateTracker& rate_tracker,
         std::optional<std::chrono::steady_clock::time_point>& core_started_at,
         std::atomic<bool>& metrics_in_flight,
@@ -150,7 +150,7 @@ namespace desktop_ui_helpers {
                     core_started_at = std::chrono::steady_clock::now();
                     rate_tracker.reset();
                     s->set_core_uptime(slint::SharedString("00:00:00"));
-                    poll_telemetry_async(weak_ui, worker, http_ctrl, cached_groups, pinned_members, member_models, rate_tracker,
+                    poll_telemetry_async(weak_ui, worker, http_ctrl, cached_groups, pinned_members, member_model, rate_tracker,
                                          metrics_in_flight, true, on_tray_sync);
                 } else if (!running) {
                     core_started_at.reset();

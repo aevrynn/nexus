@@ -17,7 +17,7 @@ namespace desktop_ui_helpers {
         std::function<void()> on_tray_sync,
         std::vector<desktop::OutboundGroupSnapshot>& cached_groups,
         std::unordered_set<std::string> const& pinned_members,
-        MemberModelPipeline& member_models,
+        MemberModel& member_model,
         RateTracker& rate_tracker,
         std::optional<std::chrono::steady_clock::time_point>& core_started_at,
         std::atomic<bool>& metrics_in_flight,
@@ -42,7 +42,7 @@ namespace desktop_ui_helpers {
         std::function<void()> on_tray_sync,
         std::vector<desktop::OutboundGroupSnapshot>& cached_groups,
         std::unordered_set<std::string> const& pinned_members,
-        MemberModelPipeline& member_models,
+        MemberModel& member_model,
         RateTracker& rate_tracker,
         std::optional<std::chrono::steady_clock::time_point>& core_started_at,
         std::atomic<bool>& metrics_in_flight,
@@ -65,7 +65,7 @@ namespace desktop_ui_helpers {
         std::filesystem::path const& config_path;
         std::vector<desktop::OutboundGroupSnapshot>& cached_groups;
         std::unordered_set<std::string>& pinned_members;
-        MemberModelPipeline& member_models;
+        MemberModel& member_model;
         ConnectionsModelPipeline& conn_models;
         LogsModelPipeline& log_models;
         std::deque<desktop::LogEntrySnapshot>& cached_logs;
@@ -101,7 +101,7 @@ namespace desktop_ui_helpers {
         desktop::TrayController& tray;
         std::vector<desktop::OutboundGroupSnapshot>& cached_groups;
         std::unordered_set<std::string>& pinned_members;
-        MemberModelPipeline& member_models;
+        MemberModel& member_model;
         ConnectionsModelPipeline& conn_models;
         LogsModelPipeline& log_models;
         RateTracker& rate_tracker;

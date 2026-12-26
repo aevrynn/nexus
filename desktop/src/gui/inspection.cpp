@@ -49,13 +49,13 @@ namespace desktop_ui_helpers {
                     auto it = results.find(member.name);
                     if (it == results.end()) continue;
                     auto const& res = it->second;
-                    if (total == 1) label = member_models.labels.label(member.name, member.label());
+                    if (total == 1) label = member_model.labels.label(member.name, member.label());
                     member.latency_ms = res.ok ? std::max<std::int64_t>(1, res.latency_ms) : 0;
                     member.state = res.ok ? "healthy" : (res.state.empty() ? "timeout" : res.state);
                     member.last_status = res.status_code;
                 }
                 push_group_snapshot_to_ui(*s, cached_groups, std::move(updated),
-                    std::string(s->get_selected_group()), member_models,
+                    std::string(s->get_selected_group()), member_model,
                     std::string_view(s->get_member_filter()), std::string_view(s->get_member_sort()), &pinned_members);
                 if (sync_tray) sync_tray();
                 auto const& res = results.begin()->second;
@@ -96,7 +96,7 @@ namespace desktop_ui_helpers {
                 apply_mode_snapshot(*s2, mode_snap);
                 if (gr_ok) {
                     push_group_snapshot_to_ui(*s2, cached_groups, std::move(groups),
-                        std::string(s2->get_selected_group()), member_models,
+                        std::string(s2->get_selected_group()), member_model,
                         std::string_view(s2->get_member_filter()),
                         std::string_view(s2->get_member_sort()), &pinned_members);
                     if (on_groups_synced) on_groups_synced(cached_groups, mode_snap);
@@ -380,11 +380,10 @@ namespace desktop_ui_helpers {
         g.on_probe_visible([this] {
             // Freeze the visible order before the first RTT can reorder the list.
             std::vector<std::string> names;
-            auto const& rows = *member_models.sorted;
-            auto const n = std::min<std::size_t>(24, rows.row_count());
+            auto const n = std::min<std::size_t>(24, member_model.row_count());
             names.reserve(n);
             for (std::size_t i = 0; i < n; ++i)
-                if (auto row = rows.row_data(i); row && !row->name.empty()) names.emplace_back(row->name);
+                if (auto row = member_model.row_data(i); row && !row->name.empty()) names.emplace_back(row->name);
             probe_members(std::move(names));
         });
         g.on_probe_member([this](slint::SharedString, slint::SharedString name) {

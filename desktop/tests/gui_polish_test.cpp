@@ -23,6 +23,36 @@ namespace {
         if (!cond) throw std::runtime_error(std::string(msg));
     }
 
+    auto test_member_order() -> void {
+        struct Row {
+            std::string_view name, display_name, proto_badge, state;
+            int latency_ms;
+            bool pinned;
+        };
+        std::vector<Row> rows{
+            {"us", "New York", "H2", "healthy", 10, false},
+            {"hk", "香港", "WG", "unknown", -1, true},
+            {"ca", "new york", "SS", "healthy", 10, false},
+            {"au", "", "SS", "timeout", 0, false},
+            {"jp", "Tokyo", "SS", "down", 80, true},
+        };
+        desktop_ui_helpers::MemberOrder order;
+        auto check = [&](std::vector<std::size_t> want) {
+            order.rebuild(rows);
+            expect(order.indices == want, "pinned order, stable ties and member filters");
+        };
+        check({1, 4, 0, 2, 3});
+        order.sort = "name"; check({4, 1, 3, 0, 2});
+        order.sort = "latency"; check({4, 1, 0, 2, 3});
+        order.hide_timeout = true; check({4, 1, 0, 2});
+        order.query = "ss"; check({4, 2});
+        order.pinned_only = true; check({4});
+        order.query = "香港"; check({1});
+        order.query = "healthy"; check({});
+        order.pinned_only = false; check({0, 2});
+        order.query.clear(); rows.clear(); check({});
+    }
+
     auto test_clipboard_import() -> void {
         using namespace desktop_ui_helpers;
         using Kind = ClipboardImport::Kind;
@@ -450,6 +480,7 @@ auto main() -> int {
         test_clipboard_import();
         test_workspace_labels_and_targets();
         test_offline_group_members();
+        test_member_order();
         test_outbound_library();
         test_traffic_scale_and_offline_spectrum();
         test_explain_rule_index_and_probe_domain();

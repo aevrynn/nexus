@@ -29,7 +29,7 @@ namespace desktop_ui_helpers {
         std::vector<std::string> last_secret_files;
         desktop::SystemProxyController* sys_proxy = nullptr;
         std::vector<desktop::OutboundGroupSnapshot>* cached_groups = nullptr;
-        MemberModelPipeline& member_models;
+        MemberModel& member_model;
         std::unordered_set<std::string>* pinned_members = nullptr;
         std::unordered_set<std::string> picker_selected_ids;
         std::uint64_t last_control_generation = 0;
@@ -61,7 +61,7 @@ namespace desktop_ui_helpers {
         bool clipboard_import_pending = false;
 
         [[nodiscard]] auto display_name(std::string_view ref, bool is_en) const -> std::string {
-            return desktop::resolve_display_name(doc, ref, is_en, &member_models.labels);
+            return desktop::resolve_display_name(doc, ref, is_en, &member_model.labels);
         }
     };
 

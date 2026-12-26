@@ -100,7 +100,7 @@ namespace desktop_ui_helpers {
             on_ui_thread(ctx.weak_ui, [&ctx, snapshot = std::move(snapshot), active_tag = std::move(active_tag), stop](auto& s) mutable {
                 if (stop.stop_requested()) return;
                 push_group_snapshot_to_ui(
-                    *s, ctx.cached_groups, std::move(snapshot), std::move(active_tag), ctx.member_models,
+                    *s, ctx.cached_groups, std::move(snapshot), std::move(active_tag), ctx.member_model,
                     std::string_view(s->get_member_filter()), std::string_view(s->get_member_sort()), &ctx.pinned_members);
                 bool const doc_changed = mirror_live_groups_to_db(ctx.ws_ctx, ctx.cached_groups);
                 desktop::TelemetryStoreData::Measurements live_ms;
@@ -118,10 +118,10 @@ namespace desktop_ui_helpers {
             });
         };
 
-        ctx.ui.on_filter_members([&ctx](slint::SharedString q) { ctx.member_models.set_filter(std::string_view(q)); });
-        ctx.ui.on_sort_members([&ctx](slint::SharedString mode) { ctx.member_models.set_sort(std::string_view(mode)); });
-        ctx.ui.on_pinned_only_changed([&ctx](bool value) { ctx.member_models.set_pinned_only(value); });
-        ctx.ui.on_hide_timeout_changed([&ctx](bool hide) { ctx.member_models.set_hide_timeout(hide); });
+        ctx.ui.on_filter_members([&ctx](slint::SharedString q) { ctx.member_model.set_filter(std::string_view(q)); });
+        ctx.ui.on_sort_members([&ctx](slint::SharedString mode) { ctx.member_model.set_sort(std::string_view(mode)); });
+        ctx.ui.on_pinned_only_changed([&ctx](bool value) { ctx.member_model.set_pinned_only(value); });
+        ctx.ui.on_hide_timeout_changed([&ctx](bool hide) { ctx.member_model.set_hide_timeout(hide); });
         ctx.ui.on_toggle_pin_member([&ctx, push_group_models](slint::SharedString group, slint::SharedString member) {
             std::string key = std::string(group) + "::" + std::string(member);
             if (!ctx.pinned_members.erase(key)) ctx.pinned_members.insert(std::move(key));
@@ -171,7 +171,7 @@ namespace desktop_ui_helpers {
                 }
                 break;
             }
-            push_group_snapshot_to_ui(ctx.ui, ctx.cached_groups, std::move(optimistic), g, ctx.member_models,
+            push_group_snapshot_to_ui(ctx.ui, ctx.cached_groups, std::move(optimistic), g, ctx.member_model,
                 std::string_view(ctx.ui.get_member_filter()), std::string_view(ctx.ui.get_member_sort()), &ctx.pinned_members);
             if (ctx.sync_tray) ctx.sync_tray();
             ctx.worker.post([&ctx, push_group_models, en, g = std::move(g), m = std::move(m),
@@ -196,7 +196,7 @@ namespace desktop_ui_helpers {
                         }
                         ctx.ws_ctx.telemetry.active_profile_id = prev_active_profile_id;
                         push_group_snapshot_to_ui(*s, ctx.cached_groups,
-                            fresh ? std::move(*fresh) : std::move(prev_groups), g, ctx.member_models,
+                            fresh ? std::move(*fresh) : std::move(prev_groups), g, ctx.member_model,
                             std::string_view(s->get_member_filter()), std::string_view(s->get_member_sort()), &ctx.pinned_members);
                         sync_workspace_to_ui(ctx.ws_ctx);
                         push_toast(*s, err, "error");

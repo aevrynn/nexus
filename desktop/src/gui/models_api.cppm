@@ -80,24 +80,21 @@ namespace desktop_ui_helpers {
         for (std::size_t i = cur_n; i > next_n; --i) model.erase(i - 1);
     }
 
-    // Slint 1.19 live FilterModel + SortModel pipeline for proxy group members
-    struct MemberModelPipeline {
-        desktop::OutboundLabels labels;
-        std::shared_ptr<slint::VectorModel<nexus_ui::OutboundMemberItem>> raw =
-            std::make_shared<slint::VectorModel<nexus_ui::OutboundMemberItem>>();
-        std::shared_ptr<std::string> filter_lc = std::make_shared<std::string>();
-        std::shared_ptr<std::string> sort_mode = std::make_shared<std::string>("default");
-        std::shared_ptr<bool> pinned_only = std::make_shared<bool>(false);
-        std::shared_ptr<bool> hide_timeout = std::make_shared<bool>(false);
-        std::shared_ptr<slint::FilterModel<nexus_ui::OutboundMemberItem>> filtered;
-        std::shared_ptr<slint::SortModel<nexus_ui::OutboundMemberItem>> sorted;
+    class MemberModel final : public slint::Model<nexus_ui::OutboundMemberItem> {
+        using Item = nexus_ui::OutboundMemberItem;
+        std::vector<Item> items;
+        MemberOrder order;
 
-        MemberModelPipeline();
-        auto replace(std::vector<nexus_ui::OutboundMemberItem> const& items, std::string_view filter, std::string_view sort) -> void;
+        auto refresh() -> void;
+    public:
+        desktop::OutboundLabels labels;
+        auto row_count() const -> std::size_t override { return order.indices.size(); }
+        auto row_data(std::size_t i) const -> std::optional<Item> override;
+        auto replace(std::vector<Item> next, std::string_view filter, std::string_view sort) -> void;
         auto set_filter(std::string_view filter) -> void;
-        auto set_pinned_only(bool value) -> void { if (std::exchange(*pinned_only, value) != value) filtered->reset(); }
-        auto set_sort(std::string_view sort) -> void { *sort_mode = sort.empty() ? "default" : std::string(sort); sorted->reset(); }
-        auto set_hide_timeout(bool hide) -> void { *hide_timeout = hide; filtered->reset(); }
+        auto set_sort(std::string_view sort) -> void;
+        auto set_pinned_only(bool value) -> void;
+        auto set_hide_timeout(bool value) -> void;
     };
 
     auto format_connection_detail(desktop::ActiveConnectionSnapshot const& c, bool is_en = false) -> std::string;
@@ -200,7 +197,7 @@ namespace desktop_ui_helpers {
         std::vector<desktop::OutboundGroupSnapshot>& cached_groups,
         std::vector<desktop::OutboundGroupSnapshot> snapshot,
         std::string active_tag,
-        MemberModelPipeline& member_models,
+        MemberModel& member_model,
         std::string_view member_filter = {},
         std::string_view sort_mode = "default",
         std::unordered_set<std::string> const* pinned_members = nullptr) -> void;
@@ -221,7 +218,7 @@ namespace desktop_ui_helpers {
         desktop::HttpControlClient const& http_ctrl,
         std::vector<desktop::OutboundGroupSnapshot>& cached_groups,
         std::unordered_set<std::string> const& pinned_members,
-        MemberModelPipeline& member_models,
+        MemberModel& member_model,
         RateTracker& rate_tracker,
         std::atomic<bool>& in_flight,
         bool refresh_groups_too,

@@ -13,56 +13,46 @@ namespace desktop_ui_helpers {
         return out;
     }
 
-    static auto is_timeout_member_item(nexus_ui::OutboundMemberItem const& m) noexcept -> bool {
-        return m.latency_ms <= 0 && is_timeout_member_state(std::string_view(m.state));
+    auto MemberModel::row_data(std::size_t i) const -> std::optional<Item> {
+        if (i >= row_count()) return std::nullopt;
+        return items[order.indices[i]];
     }
 
-    static auto member_sort_label(nexus_ui::OutboundMemberItem const& m) noexcept -> std::string_view {
-        return m.display_name.empty() ? std::string_view(m.name) : std::string_view(m.display_name);
+    auto MemberModel::refresh() -> void {
+        order.rebuild(items);
+        notify_reset();
     }
 
-    MemberModelPipeline::MemberModelPipeline() {
-        auto f_lc = filter_lc;
-        auto h_to = hide_timeout;
-        filtered = std::make_shared<slint::FilterModel<nexus_ui::OutboundMemberItem>>(
-            raw, [f_lc, h_to, pins = pinned_only](nexus_ui::OutboundMemberItem const& m) {
-                if ((*pins && !m.pinned) || (*h_to && is_timeout_member_item(m))) return false;
-                if (f_lc->empty()) return true;
-                return contains_folded(std::string_view(m.name), *f_lc)
-                    || contains_folded(std::string_view(m.display_name), *f_lc)
-                    || contains_folded(std::string_view(m.proto_badge), *f_lc)
-                    || contains_folded(std::string_view(m.state), *f_lc);
-            });
-        auto s_mode = sort_mode;
-        sorted = std::make_shared<slint::SortModel<nexus_ui::OutboundMemberItem>>(
-            filtered, [s_mode](nexus_ui::OutboundMemberItem const& a, nexus_ui::OutboundMemberItem const& b) {
-                if (a.pinned != b.pinned) return a.pinned > b.pinned;
-                if (*s_mode == "latency") {
-                    bool ha = a.latency_ms > 0, hb = b.latency_ms > 0;
-                    if (ha != hb) return ha > hb;
-                    if (ha && a.latency_ms != b.latency_ms) return a.latency_ms < b.latency_ms;
-                    return label_before(member_sort_label(a), member_sort_label(b));
-                }
-                if (*s_mode == "name") return label_before(member_sort_label(a), member_sort_label(b));
-                return false;
-            });
+    auto MemberModel::replace(std::vector<Item> next, std::string_view filter, std::string_view sort) -> void {
+        auto query = lower_ascii(filter);
+        if (sort.empty()) sort = "default";
+        if (order.query == query && order.sort == sort && items == next) return;
+        order.query = std::move(query);
+        order.sort = sort;
+        items = std::move(next);
+        refresh();
     }
 
-    auto MemberModelPipeline::replace(std::vector<nexus_ui::OutboundMemberItem> const& items, std::string_view filter, std::string_view sort) -> void {
-        auto next_filter = lower_ascii(filter);
-        std::string next_sort = sort.empty() ? "default" : std::string(sort);
-        bool const filter_changed = (*filter_lc != next_filter);
-        bool const sort_changed = (*sort_mode != next_sort);
-        *filter_lc = std::move(next_filter);
-        *sort_mode = std::move(next_sort);
-        sync_vector_model(*raw, items);
-        if (filter_changed) filtered->reset();
-        if (sort_changed) sorted->reset();
+    auto MemberModel::set_filter(std::string_view filter) -> void {
+        auto query = lower_ascii(filter);
+        if (order.query == query) return;
+        order.query = std::move(query);
+        refresh();
     }
 
-    auto MemberModelPipeline::set_filter(std::string_view filter) -> void {
-        auto next = lower_ascii(filter);
-        if (next != *filter_lc) { *filter_lc = std::move(next); filtered->reset(); }
+    auto MemberModel::set_sort(std::string_view sort) -> void {
+        if (sort.empty()) sort = "default";
+        if (order.sort == sort) return;
+        order.sort = sort;
+        refresh();
+    }
+
+    auto MemberModel::set_pinned_only(bool value) -> void {
+        if (std::exchange(order.pinned_only, value) != value) refresh();
+    }
+
+    auto MemberModel::set_hide_timeout(bool value) -> void {
+        if (std::exchange(order.hide_timeout, value) != value) refresh();
     }
 
     static auto format_duration_human(std::uint64_t ms) -> std::string {

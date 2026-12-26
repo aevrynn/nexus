@@ -242,7 +242,7 @@ namespace desktop_ui_helpers {
         std::vector<desktop::OutboundGroupSnapshot>& cached_groups,
         std::vector<desktop::OutboundGroupSnapshot> snapshot,
         std::string active_tag,
-        MemberModelPipeline& member_models,
+        MemberModel& member_model,
         std::string_view member_filter,
         std::string_view sort_mode,
         std::unordered_set<std::string> const* pinned_members) -> void {
@@ -266,7 +266,7 @@ namespace desktop_ui_helpers {
                 if (m.latency_ms > 0) ++healthy_cnt;
                 ui_members.push_back({
                     slint::SharedString(m.name),
-                    slint::SharedString(member_models.labels.label(m.name, m.label())),
+                    slint::SharedString(member_model.labels.label(m.name, m.label())),
                     slint::SharedString(compact_live_proto_badge(m.protocol, m.version)),
                     slint::SharedString(m.state),
                     static_cast<int>(m.latency_ms),
@@ -286,12 +286,12 @@ namespace desktop_ui_helpers {
         ui.set_active_group_auto(active_auto);
         ui.set_active_group_healthy(healthy_cnt);
         ui.set_active_group_total(total_cnt);
-        member_models.replace(ui_members, member_filter, sort_mode);
+        member_model.replace(std::move(ui_members), member_filter, sort_mode);
         ui.global<nexus_ui::TelemetryWaveState>().set_spectrum({
             spec.fast_ratio, spec.good_ratio, spec.mid_ratio, spec.slow_ratio, spec.timeout_ratio,
             spec.p50_ms, spec.max_ms, spec.has_data,
         });
-        sync_active_node_to_ui(ui, cached_groups, active_tag, member_models.labels);
+        sync_active_node_to_ui(ui, cached_groups, active_tag, member_model.labels);
     }
 
     auto sync_tray_state(
@@ -328,7 +328,7 @@ namespace desktop_ui_helpers {
         desktop::HttpControlClient const& http_ctrl,
         std::vector<desktop::OutboundGroupSnapshot>& cached_groups,
         std::unordered_set<std::string> const& pinned_members,
-        MemberModelPipeline& member_models,
+        MemberModel& member_model,
         RateTracker& rate_tracker,
         std::atomic<bool>& in_flight,
         bool refresh_groups_too,
@@ -363,7 +363,7 @@ namespace desktop_ui_helpers {
             }
             in_flight.store(false, std::memory_order_release);
             if (!m && !grp_snap && !ep_snap) return;
-            on_ui_thread(weak_ui, [&cached_groups, &pinned_members, &member_models, &rate_tracker, &http_ctrl, endpoint,
+            on_ui_thread(weak_ui, [&cached_groups, &pinned_members, &member_model, &rate_tracker, &http_ctrl, endpoint,
                                    m = std::move(m), grp_snap = std::move(grp_snap), mode_snap = std::move(mode_snap),
                                    ep_snap = std::move(ep_snap),
                                    on_tray_sync = std::move(on_tray_sync),
@@ -395,7 +395,7 @@ namespace desktop_ui_helpers {
                 apply_mode_snapshot(*s, mode_snap);
                 if (grp_snap) {
                     push_group_snapshot_to_ui(*s, cached_groups, std::move(*grp_snap), std::string(s->get_selected_group()),
-                                              member_models, std::string_view(s->get_member_filter()),
+                                              member_model, std::string_view(s->get_member_filter()),
                                               std::string_view(s->get_member_sort()), &pinned_members);
                     if (on_groups_synced) on_groups_synced(cached_groups, mode_snap);
                 }

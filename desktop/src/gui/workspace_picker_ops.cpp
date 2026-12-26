@@ -43,7 +43,7 @@ namespace desktop_ui_helpers {
         for (auto const& ob : ctx.doc.outbounds) {
             if (!self_id.empty() && ob.id == self_id) continue;
             std::string ep = ob.kind != "custom_kdl" ? std::format("{}:{}", ob.node.server, ob.node.port) : "custom";
-            push_opt(ob.id, std::string(ctx.member_models.labels.label(ob)), ep, desktop::outbound_protocol_badge(ob));
+            push_opt(ob.id, std::string(ctx.member_model.labels.label(ob)), ep, desktop::outbound_protocol_badge(ob));
         }
         ensure_workspace_models_bound(ctx);
         sync_vector_model(*ctx.picker_model, rows);

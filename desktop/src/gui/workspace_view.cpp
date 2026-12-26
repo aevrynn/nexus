@@ -81,7 +81,7 @@ namespace desktop_ui_helpers {
             samples.push_back({lat, lat == 0});
             bool const sel = (group.selected_target == mid || group.selected_target == tag);
             rows.push_back({
-                slint::SharedString(tag), slint::SharedString(target.label(en, ctx.member_models.labels)), slint::SharedString(badge),
+                slint::SharedString(tag), slint::SharedString(target.label(en, ctx.member_model.labels)), slint::SharedString(badge),
                 slint::SharedString(lat > 0 ? "healthy" : (lat == 0 ? "timeout" : "unknown")),
                 lat, -1, false, sel, false, pins.contains(tag),
             });
@@ -93,7 +93,7 @@ namespace desktop_ui_helpers {
         ctx.ui.set_selected_group_canonical(group.id == "grp_proxy" || group.tag == "proxy");
         ctx.ui.set_active_group_healthy(healthy_cnt);
         ctx.ui.set_active_group_total(static_cast<int>(ids.size()));
-        ctx.member_models.replace(rows, std::string_view(ctx.ui.get_member_filter()), std::string_view(ctx.ui.get_member_sort()));
+        ctx.member_model.replace(std::move(rows), std::string_view(ctx.ui.get_member_filter()), std::string_view(ctx.ui.get_member_sort()));
         ctx.ui.global<nexus_ui::TelemetryWaveState>().set_spectrum({
             spec.fast_ratio, spec.good_ratio, spec.mid_ratio, spec.slow_ratio, spec.timeout_ratio,
             spec.p50_ms, spec.max_ms, spec.has_data,
@@ -157,7 +157,7 @@ namespace desktop_ui_helpers {
         auto const& ws = ctx.ui.global<nexus_ui::WorkspaceState>();
         auto const query = lower_ascii(std::string_view(ws.get_outbound_search()));
         auto const mode = ws.get_outbound_sort();
-        auto const& labels = ctx.member_models.labels;
+        auto const& labels = ctx.member_model.labels;
         bool const en = is_en_ui(ctx.ui);
         auto const indices = desktop::outbound_scope(ctx.doc, scope);
         std::vector<nexus_ui::WorkspaceProfileRow> rows;
@@ -197,7 +197,7 @@ namespace desktop_ui_helpers {
 
     auto sync_workspace_to_ui(WorkspaceUiContext& ctx) -> void {
         ensure_workspace_models_bound(ctx);
-        auto& labels = ctx.member_models.labels;
+        auto& labels = ctx.member_model.labels;
         labels.refresh(ctx.doc.outbounds);
         desktop::WorkspaceTargetIndex targets(ctx.doc);
         bool const en = is_en_ui(ctx.ui);

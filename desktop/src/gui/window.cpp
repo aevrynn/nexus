@@ -48,10 +48,11 @@ auto desktop::run_window(char** argv) -> int {
     desktop::SystemProxyController sys_proxy;
     std::vector<desktop::OutboundGroupSnapshot> cached_groups;
     std::unordered_set<std::string> pinned_members;
-    desktop_ui_helpers::MemberModelPipeline member_models;
+    auto members = std::make_shared<desktop_ui_helpers::MemberModel>();
+    auto& member_model = *members;
     desktop_ui_helpers::ConnectionsModelPipeline conn_models;
     desktop_ui_helpers::LogsModelPipeline log_models;
-    ui->set_members(member_models.sorted);
+    ui->set_members(members);
     ui->set_connections(conn_models.model);
     ui->set_logs(log_models.model);
     std::deque<desktop::LogEntrySnapshot> cached_logs;
@@ -98,14 +99,14 @@ auto desktop::run_window(char** argv) -> int {
         *ui, weak_ui, worker, supervisor, http_ctrl, rate_tracker, core_started_at, lifecycle_busy,
         paths, config_path, sync_tray, client_db.get(),
         paths.secrets_dir(), {}, {}, {}, "proxy", {}, {}, &sys_proxy,
-        &cached_groups, member_models, &pinned_members, {}, 0, db_open_error,
+        &cached_groups, member_model, &pinned_members, {}, 0, db_open_error,
     };
 
     desktop::TrayController tray(desktop_ui_helpers::make_tray_callbacks(
         weak_ui, window_visible, sync_tray, on_window_shown, on_window_hidden, quit_once));
     sync_tray = [&] {
         desktop_ui_helpers::sync_tray_state(
-            tray, supervisor, *ui, cached_groups, pinned_members, ws_ctx.doc, member_models.labels,
+            tray, supervisor, *ui, cached_groups, pinned_members, ws_ctx.doc, member_model.labels,
             desktop_ui_helpers::active_proxy_selected_id(ws_ctx.doc), window_visible);
     };
     ui->set_tray_native_active(tray.native_backend_active());
@@ -136,13 +137,13 @@ auto desktop::run_window(char** argv) -> int {
 
     auto poll_telemetry = [&](bool refresh_groups_too) {
         desktop_ui_helpers::poll_telemetry_async(
-            weak_ui, worker, http_ctrl, cached_groups, pinned_members, member_models, rate_tracker, metrics_in_flight,
+            weak_ui, worker, http_ctrl, cached_groups, pinned_members, member_model, rate_tracker, metrics_in_flight,
             refresh_groups_too, sync_tray, record_traffic_totals, on_groups_synced);
     };
 
     desktop_ui_helpers::LiveInspectController inspect_ctrl{
         *ui, weak_ui, worker, probe_worker, supervisor, http_ctrl, tray,
-        cached_groups, pinned_members, member_models, conn_models, log_models, rate_tracker,
+        cached_groups, pinned_members, member_model, conn_models, log_models, rate_tracker,
         cached_logs, logs_mu, last_log_seq, sync_tray, record_traffic_totals, on_groups_synced,
     };
 
@@ -197,7 +198,7 @@ auto desktop::run_window(char** argv) -> int {
         desktop_ui_helpers::toggle_core_with_workspace(ws_ctx, [&, sys_proxy_rebind = std::move(sys_proxy_rebind)](
             std::string cfg_text, bool prefer_persistent, bool en) mutable {
             desktop_ui_helpers::toggle_core_async(
-                weak_ui, worker, supervisor, sys_proxy, http_ctrl, sync_tray, cached_groups, pinned_members, member_models, rate_tracker,
+                weak_ui, worker, supervisor, sys_proxy, http_ctrl, sync_tray, cached_groups, pinned_members, member_model, rate_tracker,
                 core_started_at, metrics_in_flight, lifecycle_busy, ws_ctx.paths.data_dir, ws_ctx.paths.log_dir, ws_ctx.config_path,
                 std::move(cfg_text), prefer_persistent, en, std::move(sys_proxy_rebind));
         });
@@ -212,7 +213,7 @@ auto desktop::run_window(char** argv) -> int {
         last_log_seq.store(0, std::memory_order_release);
         ui->set_core_toggling(true);
         desktop_ui_helpers::restart_core_async(
-            weak_ui, worker, supervisor, http_ctrl, sync_tray, cached_groups, pinned_members, member_models, rate_tracker,
+            weak_ui, worker, supervisor, http_ctrl, sync_tray, cached_groups, pinned_members, member_model, rate_tracker,
             core_started_at, metrics_in_flight, lifecycle_busy, ws_ctx.paths.data_dir, ws_ctx.paths.log_dir, ws_ctx.config_path,
             ui->get_tun_elevate_persistent(), en);
     });
@@ -232,7 +233,7 @@ auto desktop::run_window(char** argv) -> int {
 
     desktop_ui_helpers::DesktopCallbacksContext cb_ctx{
         *ui, weak_ui, worker, probe_worker, supervisor, http_ctrl, client_db.get(), ws_ctx,
-        ws_ctx.config_path, cached_groups, pinned_members, member_models, conn_models, log_models,
+        ws_ctx.config_path, cached_groups, pinned_members, member_model, conn_models, log_models,
         cached_logs, logs_mu, last_log_seq, sync_tray, inspect_ctrl.probe_stop,
     };
     desktop_ui_helpers::CommandPaletteController palette_ctrl{

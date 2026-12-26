@@ -67,7 +67,7 @@ namespace desktop_ui_helpers {
                     ctx.ui.set_selected_group(slint::SharedString(wg->tag));
                     if (ctx.supervisor.running() && ctx.cached_groups) {
                         push_group_snapshot_to_ui(
-                            ctx.ui, *ctx.cached_groups, *ctx.cached_groups, wg->tag, ctx.member_models,
+                            ctx.ui, *ctx.cached_groups, *ctx.cached_groups, wg->tag, ctx.member_model,
                             std::string_view(ctx.ui.get_member_filter()),
                             std::string_view(ctx.ui.get_member_sort()), ctx.pinned_members);
                     } else {
@@ -104,7 +104,7 @@ namespace desktop_ui_helpers {
             std::string const prev_active_profile_id = ctx.telemetry.active_profile_id;
             std::string const prev_profile_label(ctx.ui.get_active_profile());
             std::string const ob_id = ob->id;
-            std::string const label(ctx.member_models.labels.label(*ob));
+            std::string const label(ctx.member_model.labels.label(*ob));
             auto prev_groups = ctx.cached_groups ? *ctx.cached_groups : std::vector<desktop::OutboundGroupSnapshot>{};
             if (!ctx.db->update_group_selected_target("grp_proxy", ob_id).has_value()) {
                 auto msg = storage_error_text(ctx);
@@ -135,7 +135,7 @@ namespace desktop_ui_helpers {
                         break;
                     }
                     push_group_snapshot_to_ui(ctx.ui, *ctx.cached_groups, std::move(optimistic),
-                        std::string(ctx.ui.get_selected_group()), ctx.member_models,
+                        std::string(ctx.ui.get_selected_group()), ctx.member_model,
                         std::string_view(ctx.ui.get_member_filter()), std::string_view(ctx.ui.get_member_sort()), ctx.pinned_members);
                 }
                 ctx.worker.post([&ctx, decision, label, en, prev_target, prev_active_profile_id, prev_profile_label,
@@ -159,7 +159,7 @@ namespace desktop_ui_helpers {
                             if (ctx.cached_groups) {
                                 push_group_snapshot_to_ui(*s, *ctx.cached_groups,
                                     fresh ? std::move(*fresh) : std::move(prev_groups),
-                                    std::string(s->get_selected_group()), ctx.member_models,
+                                    std::string(s->get_selected_group()), ctx.member_model,
                                     std::string_view(s->get_member_filter()), std::string_view(s->get_member_sort()), ctx.pinned_members);
                             }
                             sync_workspace_to_ui(ctx);
@@ -169,7 +169,7 @@ namespace desktop_ui_helpers {
                         }
                         if (fresh && ctx.cached_groups) {
                             push_group_snapshot_to_ui(*s, *ctx.cached_groups, std::move(*fresh),
-                                std::string(s->get_selected_group()), ctx.member_models,
+                                std::string(s->get_selected_group()), ctx.member_model,
                                 std::string_view(s->get_member_filter()), std::string_view(s->get_member_sort()), ctx.pinned_members);
                             if (mirror_live_groups_to_db(ctx, *ctx.cached_groups)) sync_workspace_to_ui(ctx);
                         }

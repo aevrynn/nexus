@@ -55,6 +55,51 @@ export namespace desktop_ui_helpers {
     };
 
     [[nodiscard]] auto is_timeout_member_state(std::string_view st) noexcept -> bool;
+    // Keep one source row per member. Sorting indices avoids copying Slint strings in comparisons.
+    struct MemberOrder {
+        std::vector<std::size_t> indices;
+        std::string query, sort = "default";
+        bool pinned_only = false, hide_timeout = false;
+
+        template <typename Row>
+        auto rebuild(std::vector<Row> const& rows) -> void {
+            indices.clear();
+            indices.reserve(rows.size());
+            bool has_pins = false;
+            for (std::size_t i = 0; i < rows.size(); ++i) {
+                auto const& row = rows[i];
+                if (pinned_only && !row.pinned) continue;
+                if (hide_timeout && row.latency_ms <= 0 && is_timeout_member_state(std::string_view(row.state))) continue;
+                if (!query.empty() && !contains_folded(std::string_view(row.name), query)
+                    && !contains_folded(std::string_view(row.display_name), query)
+                    && !contains_folded(std::string_view(row.proto_badge), query)
+                    && !contains_folded(std::string_view(row.state), query)) continue;
+                has_pins |= row.pinned;
+                indices.push_back(i);
+            }
+            bool const latency = sort == "latency";
+            if (!latency && sort != "name") {
+                if (has_pins && !pinned_only)
+                    std::ranges::stable_partition(indices, [&](std::size_t i) { return rows[i].pinned; });
+                return;
+            }
+            auto label = [](Row const& row) {
+                return row.display_name.empty() ? std::string_view(row.name) : std::string_view(row.display_name);
+            };
+            std::ranges::stable_sort(indices, [&](std::size_t i, std::size_t j) {
+                auto const& a = rows[i];
+                auto const& b = rows[j];
+                if (a.pinned != b.pinned) return a.pinned;
+                if (latency) {
+                    bool const valid_a = a.latency_ms > 0, valid_b = b.latency_ms > 0;
+                    if (valid_a != valid_b) return valid_a;
+                    if (valid_a && a.latency_ms != b.latency_ms) return a.latency_ms < b.latency_ms;
+                }
+                return label_before(label(a), label(b));
+            });
+        }
+    };
+
     [[nodiscard]] auto compute_latency_spectrum(std::span<LatencySample const> samples) -> GroupLatencySpectrum;
     [[nodiscard]] auto compute_group_latency_spectrum(std::span<const desktop::OutboundMemberSnapshot> members) -> GroupLatencySpectrum;
     [[nodiscard]] auto compute_traffic_scale(double bytes, double max_bytes) noexcept -> float;

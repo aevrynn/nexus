@@ -7,11 +7,10 @@ export namespace slint {
     using ::slint::CloseRequestResponse;
     using ::slint::ComponentWeakHandle;
     using ::slint::EventLoopMode;
-    using ::slint::FilterModel;
     using ::slint::GraphicsAPI;
     using ::slint::RenderingState;
     using ::slint::SharedString;
-    using ::slint::SortModel;
+    using ::slint::Model;
     using ::slint::Timer;
     using ::slint::TimerMode;
     using ::slint::VectorModel;
