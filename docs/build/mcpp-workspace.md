@@ -6,15 +6,25 @@ Nexus 使用 `mcpp`（`>= 2026.12.20.1`）多包工作区统一组织全部 C++2
 
 - 核心使用 Clang 和 C++26 Modules（`import std;`）。默认工具链为 `llvm@23.1.6`，macOS 和 iOS 固定 `llvm@23.1.3`。根工作区及 Linux、Android 入口保留 `-fstack-protector-strong`。Windows 使用 MSVC 标准库，并在核心入口设置 `-fno-modules-reduced-bmi`。Linux 桌面端的 C++ 模块使用 libc++，预编译 Slint SDK 内部的 libstdc++ 依赖通过 C 接口隔离。
 - 使用 libc++ 的入口通过 `dialect_cxxflags` 统一设置 `-D_LIBCPP_ABI_ENABLE_UNIQUE_PTR_TRIVIAL_ABI`。Clang 可以用寄存器传递符合条件的 `std::unique_ptr`，按值传参时析构责任可能转移到被调方。这个选项改变 C++ 调用约定，保留原有所有权和堆分配行为。切换选项时需一起重建 `std` 模块、依赖和所有 C++ 调用方。独立的 mcpp 工程需在自己的根清单中设置同一选项。公开 C 接口不受影响。
-- **统一发布优化档位**适用于 `src/*` 和 `3rdparty/mcpp-corosio`。核心子包没有单独的 `-O3` 覆写。根工作区清单 `mcpp.toml` 定义以下完整档位集合，而各独立跨平台入口清单 `mcpp/*/mcpp.toml` 仅声明发布档位 `release` / `size` / `speed`（其中支持 PGO 的 `linux-musl-mimalloc`、`darwin-arm64`、`windows-x64`、`desktop-client` 额外声明 `pgo-gen`，不重复声明 `dev`/`ci`/`asan`）：
-  - `[workspace.profile.release]` / `[workspace.profile.size]`（默认发布档）：`opt = "z"`（`-Oz`）、`lto = true`、`strip = true`，在保持极致二进制体积的同时由两阶段 LLVM PGO 引导热路径精准内联与代码布局。
-  - `[workspace.profile.pgo-gen]`（Stage 1 采样专用档，同步声明于 `mcpp.toml` 及 `mcpp/{linux-musl-mimalloc,darwin-arm64,windows-x64,desktop-client}/mcpp.toml`）：`opt = "z"`、`lto = false`、`strip = false`。
-  - `[workspace.profile.dev]`（根工作区清单）：`opt = 0`、`debug = true`、`bmi_cutoff = "ignore-locations"`。开启 `ignore-locations` 后，模块接口中的注释、空行与源码位置变动不改变 BMI 内容指纹，避免下游模块发生无关级联重编。
-  - `[workspace.profile.speed]`（可选纯吞吐档：`opt = 3`、`lto = true`、`strip = true`），以及根工作区的 `[workspace.profile.ci]`（`opt = 0`、`debug = "lines"`）、`[workspace.profile.asan]`（`opt = 1`、`debug = true`、`address,undefined`）与 `[workspace.profile.fuzz]`（`opt = 1`、`debug = true`、`-DNEXUS_LIBFUZZER=1`、`fuzzer-no-link,address,undefined`）。
-- **两阶段 LLVM PGO 流水线**：
-  - 由 `scripts/build-core-pgo.sh`（Linux 静态 musl / macOS arm64）、`scripts/build-core-pgo.ps1`（Windows x64）、`scripts/build-linux-musl-mimalloc.sh` 与 `scripts/pgo-train-loopback.py` 编排：
-    1. **Stage 1（采样构建）**：当请求档位为 `release` 或 `size` 时，驱动脚本自动切换至 `pgo-gen` 档位（跳过高耗时 Full LTO）并注入 `NEXUS_PGO_GENERATE`；当请求 `--profile speed --pgo` 时 Stage 1 保持 `speed` 档位进行插桩采样；随后运行真实回环多协议训练载荷生成 `.profraw` 并经 `llvm-profdata` 合并为 `.profdata`。
-    2. **Stage 2（最终优化构建）**：切回请求的发布档位（`release` / `size` / `speed`）并注入 `NEXUS_PGO_USE`，保留完整 LTO 与热路径剖面优化。
+
+### 优化档位
+
+[根清单](../../mcpp.toml)为核心子包和 `3rdparty/mcpp-corosio` 统一选择优化档位。各平台的独立入口在 [`mcpp/`](../../mcpp) 下声明可用档位。默认发布构建使用 `-Oz` 和 LTO，PGO 由发布脚本单独启用。
+
+| 档位 | 编译与链接 | 用途 |
+| --- | --- | --- |
+| `release`、`size` | `-Oz`、LTO、去除调试符号 | 按体积优化 |
+| `speed` | `-O3`、LTO、去除调试符号 | 显式选择的吞吐对照 |
+| `pgo-gen` | `-Oz`、关闭 LTO、保留符号 | 采样用的中间构建 |
+| `dev` | `-O0`、开启调试信息 | 根工作区开发。`bmi_cutoff = "ignore-locations"` 可避免仅源码位置变化引起的下游重编 |
+| `ci` | `-O0` | 根工作区保留行号。`darwin-arm64` 和 `windows-x64` 入口关闭调试信息 |
+| `asan` | `-O1`、ASan、UBSan | 检查内存错误和未定义行为 |
+| `fuzz`、`fuzz-ci` | libFuzzer、ASan、UBSan | 前者使用 `-O1` 和完整调试信息，后者使用 `-O0` 和行号 |
+
+[Unix 构建脚本](../../scripts/build-core-pgo.sh)和 [Windows 构建脚本](../../scripts/build-core-pgo.ps1)将 PGO 分成两步。
+
+1. 插桩采样时设置 `NEXUS_PGO_GENERATE`。`release` 和 `size` 临时切换到 `pgo-gen`，`speed` 保持原档位。回环训练生成 `.profraw`，由 `llvm-profdata` 合并为 `.profdata`。
+2. 最终构建使用请求的档位，通过 `NEXUS_PGO_USE` 读取合并后的剖面并启用 LTO。
 
 ### PGO 训练与核验
 
@@ -36,7 +46,7 @@ Nexus 将 PGO 标志注入、GUI 源码生成、静态 musl 工具链装配与�
 
 | 组件 | 路径与模块名 | 职责 |
 | --- | --- | --- |
-| PGO 构建插件 | `mcpp/pgo-plugin/` -> `nexus.mplugin.pgo`（`host-module = true`） | 由根 `build.mcpp`、全部 `src/**` 核心子包与 `3rdparty/mcpp-corosio/build.mcpp` 共同导入；通过 `rerun_if_env_changed` 校验 `NEXUS_PGO_GENERATE` / `NEXUS_PGO_USE` 互斥性并受益于 `mcpp` 剔除继承 `PATH` 后的干净输出目录分桶，自动注入 `-fprofile-generate=... -fprofile-update=atomic` 或 `-fprofile-use=...` 编译与链接参数 |
+| PGO 构建插件 | `mcpp/pgo-plugin/` 中的 `nexus.mplugin.pgo`（`host-module = true`） | 根工程、核心子包与 `3rdparty/mcpp-corosio` 共用。插件跟踪 `NEXUS_PGO_GENERATE` 和 `NEXUS_PGO_USE`，禁止同时设置，按目标平台注入[插桩或优化参数](#1-工具链统一优化档位与两阶段-llvm-pgo)。 |
 | Slint UI 构建插件 | `desktop/slint-plugin/` -> `nexus.mplugin.slint`（`host-module = true`） | 由 `desktop/build.mcpp` 调用；解析自有索引 `slint-cpp-sdk`（`=1.19.1`）或本地 `NEXUS_SLINT_DIR`/`SLINT_DIR`，监听 `ui/**/*.slint` 与 `ui/icons/*.svg`，以 `--embed-resources=embed-files` 将界面编译为 16 个并行单元并自动配置动态库部署、rpath 与 Windows GUI subsystem |
 | Linux musl 工具链配置 | `mcpp/linux-musl-mimalloc/build.mcpp` | 通过 `[toolchain] default = { configure = "build.mcpp" }` 接入 `mcpp::phase() == "toolchain"` 阶段，探测 Alpine musl sysroot（或 `NEXUS_MUSL_TOOLCHAIN` / `NEXUS_MUSL_SYSROOT`）并合成指向 Alpine `libc++.a`、`libunwind.a` 与 `compiler-rt` 的 LLVM 23.1.6 overlay（含 `clang.cfg`/`clang++.cfg`）；普通配置阶段校验 PGO 运行时 `libclang_rt.profile.a`（`zlib` / `brotli` / `zstd` / `liburing` 均由 `3rdparty/mcpp-index` 全静态源码编译，无宿主机 C 库依赖） |
 | 原生 `mcpp pack` 与具名 runner | 根 `mcpp.toml`（`[pack]`）与根 `build.mcpp` | 声明 `[pack] include = ["docs/**", "packaging/**"]` 与 `descriptions = ["pkg-config", "cps"]`（库打包自动输出 `.pc` 与 CPS 0.15.0 描述文件）；Linux 目标上通过 `mcpp::provides_pack_format` 注册 `deb`、`rpm`、`arch` 三种原生打包格式（`mcpp::pack_program("nexus")`），将 `${mcpp.stage_dir}/bin/nexus` 交由 `scripts/package-linux-{deb,rpm,arch}.sh` 生成 `.deb`、`.rpm` 与 `.pkg.tar.zst`。同时注册 `smoke`、`ldd`、`check-lines` 具名 runner、`NEXUS_CHECK_LINES=1` 可选行限检查及 `web/dist/index.html` 嵌入式面板新鲜度校验 |
@@ -92,7 +102,7 @@ Android CI 和发布任务通过 `.github/actions/setup-android` 使用 Azul Zul
 
 推送和拉取请求按源码、工具链和构建选项分别匹配 Swift 应用及 macOS 内核缓存。完全匹配时可复用已通过任务的对应产物。手动和每周任务都执行 Swift 测试与内核构建。各档位均验证内核运行、应用打包和解包后的图标。
 
-Apple 任务默认使用 `xcode-27`。如果 GitHub 未能分配该镜像的执行机，手动运行时可将 `apple_runner` 设为 `macos-latest`，使用与发布任务相同的环境。可在任务日志中核对 Xcode 与 Swift 版本。
+Apple 任务默认使用 `xcode-27`。如果 GitHub 未能分配该镜像的执行机，手动触发 CI 或发布构建时可将 `apple_runner` 设为 `macos-latest`。可在任务日志中核对 Xcode 与 Swift 版本。
 
 Linux 桌面联调和发布打包都用随包的 `nexus-client` 运行工作区、控制 API 和 `/metrics` 测试。`metrics-openmetrics` 只依赖 `control-http-json`，需要静态 Web 资源时再启用 `control-http`。
 
