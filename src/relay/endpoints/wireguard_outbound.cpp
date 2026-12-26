@@ -135,7 +135,7 @@ namespace relay {
                         auto ms = now_ms();
                         while (auto pkt = h->multi->take_rx()) {
                             if (h->raw_l3.on_rx_ip) h->raw_l3.on_rx_ip(pkt->ip_packet);
-                            else h->mux.on_ip_packet(pkt->ip_packet, ms);
+                            else h->mux.on_ip_packet(pkt->ip_packet, ms, L3Mux::ReceiveMode::batched);
                             moved = true;
                         }
                         h->mux.tick(ms);
@@ -164,7 +164,7 @@ namespace relay {
                         auto ms = now_ms();
                         while (auto pkt = h->port->take_packet()) {
                             if (h->raw_l3.on_rx_ip) h->raw_l3.on_rx_ip(pkt->packet());
-                            else h->mux.on_ip_packet(pkt->packet(), ms);
+                            else h->mux.on_ip_packet(pkt->packet(), ms, L3Mux::ReceiveMode::batched);
                             moved = true;
                         }
                         h->mux.tick(ms);

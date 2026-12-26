@@ -1,10 +1,114 @@
 module relay.l3_mux;
 import std;
+import packet;
+import containers.ring_queue;
 import tcp.send;
 import tcp.receive;
 import capy;
 
 namespace relay {
+    auto L3Mux::handle_tcp_seg(bool is_v6, std::span<std::uint8_t const> src_ip, std::uint16_t sport, std::uint16_t dport,
+                              std::uint32_t seq, std::uint32_t ack, std::uint16_t flags, std::uint16_t peer_win,
+                              std::span<std::uint8_t const> opts, std::span<std::uint8_t const> payload,
+                              std::uint64_t now, ReceiveMode mode) -> void {
+        auto* fp = tcp_.find(dport);
+        if (!fp) return;
+        auto& f = *fp;
+        if (f.is_v6 != is_v6 || f.remote_port != sport || !same_remote(is_v6, f.remote, src_ip) || f.state == TcpFlow::State::closed)
+            return;
+        if (flags & 0x04) {
+            f.state = TcpFlow::State::closed;
+            f.changed.set();
+            return;
+        }
+        if (f.state == TcpFlow::State::syn_sent) {
+            if ((flags & 0x12) != 0x12 || ack != f.iss + 1) return;
+            auto syn = packet::parse_tcp_syn_options(opts);
+            if (!syn) return;
+            auto sb = tcp::TimedSend::create(f.iss + 1, 65536);
+            auto rb = tcp::ReceiveBuffer::create(seq + 1, 65536);
+            if (!sb || !rb) { f.state = TcpFlow::State::closed; f.changed.set(); return; }
+            f.send.emplace(std::move(*sb));
+            f.recv.emplace(std::move(*rb));
+            f.peer_mss = std::min(local_mss(is_v6), std::max<std::uint16_t>(536, syn->mss.value_or(536)));
+            f.peer_sack = syn->sack_permitted;
+            f.peer_window = peer_win;
+            f.send->set_peer_window(peer_win);
+            f.state = TcpFlow::State::established;
+            send_ack(f, now);
+            f.changed.set();
+            return;
+        }
+        bool need_ack = false, defer = false;
+        tcp::SackBlock duplicate;
+        if (flags & 0x10) {
+            f.peer_window = peer_win;
+            if (f.peer_window > 0) { f.persist_deadline = 0; f.persist_retries = 0; }
+            std::uint32_t data_ack = ack;
+            if (f.fin_sent && ack == f.fin_seq + 1) {
+                f.fin_acked = true;
+                data_ack = f.send->next();
+            }
+            bool carries_data_or_ctrl = !payload.empty() || ((flags & 0x03u) != 0);
+            (void)f.send->acknowledge(data_ack, now, carries_data_or_ctrl, static_cast<std::uint32_t>(peer_win));
+            flush_tx(f, now);
+            if (f.state == TcpFlow::State::closed) return;
+        }
+        if (!payload.empty()) {
+            // Pair in-order ACKs within one receive burst. A gap, a gap fill,
+            // a duplicate or a FIN must always be acknowledged immediately.
+            auto const ordered = seq == f.recv->next() && !f.recv->has_gaps();
+            auto const result = f.recv->insert(seq, payload);
+            duplicate = result.duplicate_block;
+            defer = mode == ReceiveMode::batched && !f.ack_pending && !(flags & 0x03) &&
+                ordered && result.accepted == payload.size() && f.recv->window() >= f.peer_mss;
+            need_ack = true;
+        }
+        if (flags & 0x01) {
+            auto fr = f.recv->insert_fin(seq + static_cast<std::uint32_t>(payload.size()));
+            if (fr == tcp::FinResult::accepted || fr == tcp::FinResult::duplicate) need_ack = true;
+        }
+        if (need_ack && !f.ack_retry) {
+            if (defer) f.ack_pending = true;
+            else send_ack(f, now, duplicate);
+        }
+        if (need_ack || (flags & 0x10)) f.changed.set();
+    }
+
+    auto L3Mux::on_ip_packet(std::span<std::uint8_t const> pkt, std::uint64_t now,
+                             ReceiveMode mode) -> void {
+        if (pkt.empty()) return;
+        auto ver = pkt[0] >> 4;
+        if (ver == 4) {
+            if (auto u = packet::parse_udp4(pkt)) {
+                if (auto* flow = udp_.find(u->destination_port); flow && !flow->rx_queue.full()) {
+                    UdpDatagram dg{false, {}, u->source_port, {u->payload.begin(), u->payload.end()}};
+                    std::ranges::copy(u->source, dg.source.begin());
+                    flow->rx_queue.push_back(std::move(dg));
+                    flow->rx_event.set();
+                }
+                return;
+            }
+            if (auto t = packet::parse_tcp4(pkt)) {
+                handle_tcp_seg(false, t->source, t->source_port, t->destination_port,
+                               t->sequence, t->acknowledgement, t->flags, t->window, t->options, t->payload, now, mode);
+            }
+        } else if (ver == 6) {
+            if (auto u = packet::parse_udp6(pkt)) {
+                if (auto* flow = udp_.find(u->destination_port); flow && !flow->rx_queue.full()) {
+                    UdpDatagram dg{true, u->source, u->source_port, {u->payload.begin(), u->payload.end()}};
+                    flow->rx_queue.push_back(std::move(dg));
+                    flow->rx_event.set();
+                }
+                return;
+            }
+            if (auto t = packet::parse_tcp6(pkt)) {
+                handle_tcp_seg(true, t->source, t->source_port, t->destination_port,
+                               t->sequence, t->acknowledgement, t->flags, t->window, t->options, t->payload, now, mode);
+            }
+        }
+    }
+
     auto L3Mux::tick(std::uint64_t now) -> void {
         // Holding only due flows keeps callbacks safe if they close another flow.
         auto snap = std::move(tick_scratch_);
@@ -13,7 +117,7 @@ namespace relay {
             if (f->state == TcpFlow::State::syn_sent) {
                 if (now >= f->syn_deadline) snap.push_back(f);
             } else if (f->state == TcpFlow::State::established &&
-                       ((f->ack_retry && now >= f->ack_retry) ||
+                       (f->ack_pending || (f->ack_retry && now >= f->ack_retry) ||
                         (f->write_retry && now >= f->write_retry) ||
                         (f->persist_deadline && now >= f->persist_deadline) ||
                         (f->fin_sent && !f->fin_acked && now >= f->fin_deadline) ||
@@ -31,7 +135,7 @@ namespace relay {
                 (void)emit_syn(*f);
             } else if (f->state == TcpFlow::State::established) {
                 if (f->write_retry && now >= f->write_retry) flush_tx(*f, now);
-                if (f->ack_retry && now >= f->ack_retry) send_ack(*f, now);
+                if (f->ack_pending || (f->ack_retry && now >= f->ack_retry)) send_ack(*f, now);
                 if (f->send->expired(now)) { f->state = TcpFlow::State::closed; f->changed.set(); continue; }
                 auto const rtx_max = f->peer_window ? std::min<std::size_t>(f->peer_mss, f->peer_window) : std::size_t{f->peer_mss};
                 if (auto d = f->send->due_view(now, rtx_max); d && *d) {

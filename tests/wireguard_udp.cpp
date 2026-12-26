@@ -114,14 +114,15 @@ namespace {
         };
         auto syn = packet::parse_tcp_syn_options(options());
         require(syn && syn->sack_permitted && syn->mss == (ipv6 ? 1220 : 1240), "SYN advertises MSS and SACK");
-        auto inject = [&](std::uint32_t seq, std::uint16_t flags, View opts, View payload) {
+        using Mode = relay::L3Mux::ReceiveMode;
+        auto inject = [&](std::uint32_t seq, std::uint16_t flags, View opts, View payload, Mode mode = Mode::immediate) {
             auto segment = ipv6
                 ? packet::make_tcp6({io::ipv6_address::loopback().to_bytes(), local.local_v6, 443,
                     flow->local_port, seq, 10, flags, 65535, 0, opts, payload})
                 : packet::make_tcp4({{127, 0, 0, 1}, local.local_v4, 443,
                     flow->local_port, seq, 10, flags, 65535, 0, opts, payload});
             sent.clear();
-            mux.on_ip_packet(segment.value(), ++now);
+            mux.on_ip_packet(segment.value(), ++now, mode);
         };
         std::array<std::uint8_t, 8> reply{2, 4, 5, 180, 4, 2, 1, 1};
         inject(99, 0x12, View(reply).first(negotiated ? 8 : 4), {});
@@ -154,6 +155,27 @@ namespace {
                 flow->recv->ready() == 0, "D-SACK after reading without redelivery");
         inject(116, 0x18, {}, View(data).first(4));
         require(ack() == 120 && options().empty(), "no stale D-SACK on a later segment");
+        inject(120, 0x10, {}, data, Mode::batched);
+        require(sent.empty() && mux.next_tick_ms(now) == now, "first in-order ACK waits only for batch end");
+        inject(132, 0x10, {}, data, Mode::batched);
+        require(ack() == 144 && !flow->ack_pending, "paired in-order ACK");
+        inject(144, 0x10, {}, data, Mode::batched);
+        require(sent.empty(), "odd final segment pending");
+        mux.tick(now);
+        require(ack() == 156 && !flow->ack_pending, "same-tick batch flush");
+        sent.clear();
+        std::array<std::uint8_t, 40> read{};
+        require(flow->recv->read(read) == read.size(), "drain contiguous data");
+        mux.on_rx_read(*flow, now);
+        require(sent.empty(), "a small read does not advertise the full window a second time");
+        inject(156, 0x10, {}, data, Mode::batched);
+        inject(180, 0x10, {}, data, Mode::batched);
+        require(ack() == 168 && !flow->ack_pending && (options().size() == (negotiated ? 12u : 0u)),
+                "gap prompts immediate feedback");
+        inject(168, 0x10, {}, data, Mode::batched);
+        require(ack() == 192 && !flow->ack_pending && options().empty(), "immediate gap-fill ACK");
+        inject(192, 0x11, {}, data, Mode::batched);
+        require(ack() == 205 && !flow->ack_pending, "FIN is acknowledged immediately");
     }
 
     struct Host {
