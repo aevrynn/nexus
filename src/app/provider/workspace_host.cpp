@@ -107,7 +107,7 @@ namespace provider::ws_detail {
                     if (k == "host") if (auto* s = std::get_if<std::string>(&v.data)) ctx.note_protect_host(*s);
         if (!detour.empty() && !std::ranges::any_of(node.children, [](auto const& c) { return c.name == "detour"; }))
             node.children.push_back(glaze::KdlNode{.name = "detour", .arguments = {glaze::KdlValue{std::string(detour), {}}}});
-        auto rendered = glaze::write_kdl(*doc);
+        auto rendered = glaze::write_kdl_document(*doc);
         if (!rendered) return std::unexpected("failed to serialize custom_kdl on " + std::string(tag));
         return *rendered;
     }

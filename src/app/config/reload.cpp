@@ -217,7 +217,7 @@ namespace config {
             if (scope != ReloadIdentity::full) strip_dns_policy_scope(*document);
             if (scope == ReloadIdentity::process) strip_process_scope(*document);
         }
-        auto encoded = g::write_kdl(*document);
+        auto encoded = g::write_kdl_document(*document);
         if (!encoded) return error("cannot compare reload configuration");
         return std::move(*encoded);
     }
@@ -228,7 +228,7 @@ namespace config {
         if (auto normalized = normalize_groups(*document); !normalized)
             return std::unexpected(std::move(normalized.error()));
         strip_reload_base(*document);
-        auto full = g::write_kdl(*document);
+        auto full = g::write_kdl_document(*document);
         if (!full) return error("cannot compare reload configuration");
         // Snapshot only the tiny dns nodes before in-place tun_live stripping so large
         // outbound tables are never deep-copied just to compute tun_live.
@@ -239,7 +239,7 @@ namespace config {
         for (std::size_t i = 0; i < document->size(); ++i)
             if ((*document)[i].name == "routing") saved_routing.emplace_back(i, (*document)[i]);
         strip_tun_live_scope(*document);
-        auto tun_live = g::write_kdl(*document);
+        auto tun_live = g::write_kdl_document(*document);
         if (!tun_live) return error("cannot compare reload configuration");
         // Restore dns and routing nodes in reverse order for dns_policy/process scopes.
         std::erase_if(*document, [](auto const& node) { return node.name == "dns"; });
@@ -253,10 +253,10 @@ namespace config {
             document->insert(document->begin() + static_cast<std::ptrdiff_t>(pos), std::move(node));
         }
         strip_dns_policy_scope(*document);
-        auto dns_policy = g::write_kdl(*document);
+        auto dns_policy = g::write_kdl_document(*document);
         if (!dns_policy) return error("cannot compare reload configuration");
         strip_process_scope(*document);
-        auto process = g::write_kdl(*document);
+        auto process = g::write_kdl_document(*document);
         if (!process) return error("cannot compare reload configuration");
         return ReloadIdentities{std::move(*full), std::move(*dns_policy), std::move(*process), std::move(*tun_live)};
     }

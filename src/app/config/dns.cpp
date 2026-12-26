@@ -407,7 +407,7 @@ namespace config {
                         field.name != "strategy" && field.name != "edns" &&
                         field.name != "disable-cache" && field.name != "optimistic-cache-seconds";
                 });
-                auto encoded = g::write_kdl(g::KdlDocument{std::move(view_policy)});
+                auto encoded = g::write_kdl_document(g::KdlDocument{std::move(view_policy)});
                 if (!encoded) return error("cannot encode the DNS bootstrap view policy");
                 result.policy_signature = std::move(*encoded);
             }
@@ -416,7 +416,7 @@ namespace config {
                 std::erase_if(policy.children, [](auto const& field) {
                     return field.name == "listen" || field.name == "cache-capacity" || field.name == "cache-max-bytes";
                 });
-                auto encoded = g::write_kdl(g::KdlDocument{std::move(policy)});
+                auto encoded = g::write_kdl_document(g::KdlDocument{std::move(policy)});
                 if (!encoded) return error("cannot encode the DNS message cache policy");
                 result.message_cache_policy = std::move(*encoded);
             }

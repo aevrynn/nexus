@@ -31,4 +31,9 @@ export namespace glaze {
     using KdlDocument = ::glz::kdl::document;
     using KdlNode = ::glz::kdl::node;
     using KdlValue = ::glz::kdl::value;
+
+    // Instantiate the document writer once, outside consuming module units.
+    [[nodiscard]] auto write_kdl_document(KdlDocument const& doc) {
+        return ::glz::write_kdl(doc);
+    }
 }

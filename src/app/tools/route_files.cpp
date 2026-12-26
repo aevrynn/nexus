@@ -195,7 +195,7 @@ namespace cli {
             }
             std::erase_if(*base_doc, [](auto const& n) { return n.name == "inbounds" && n.children.empty(); });
             for (auto& o : ov_others) base_doc->push_back(std::move(o));
-            auto merged = glaze::write_kdl(*base_doc);
+            auto merged = glaze::write_kdl_document(*base_doc);
             if (!merged) return std::unexpected("host-override: cannot serialize merged KDL");
             return std::move(*merged);
         }

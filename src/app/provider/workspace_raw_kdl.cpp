@@ -221,7 +221,7 @@ namespace provider::ws_detail {
         if (auto ok = emit_host_inbounds(ctx, in_os); !ok) return std::unexpected(ok.error());
         upsert(in_os.str(), "inbounds");
 
-        auto written = glaze::write_kdl(*base_doc);
+        auto written = glaze::write_kdl_document(*base_doc);
         if (!written) return std::unexpected("failed to serialize host-overridden raw_kdl");
         return std::move(*written);
     }
@@ -387,7 +387,7 @@ namespace provider::ws_detail {
                 changed = changed || *r;
             }
             if (changed) {
-                auto rewritten = glaze::write_kdl(*doc);
+                auto rewritten = glaze::write_kdl_document(*doc);
                 if (!rewritten) return std::unexpected("failed to rewrite custom_kdl on '" + ob.id + "'");
                 ob.custom_kdl = std::move(*rewritten);
             }
@@ -461,7 +461,7 @@ namespace provider::ws_detail {
             }
             if (!changed)
                 return std::unexpected("custom_kdl on '" + ob.id + "' contains unresolved sync-secret reference");
-            auto out_kdl = glaze::write_kdl(*doc);
+            auto out_kdl = glaze::write_kdl_document(*doc);
             if (!out_kdl) return std::unexpected("failed to serialize restored custom_kdl on '" + ob.id + "'");
             if (out_kdl->contains(kSyncSecretPrefix))
                 return std::unexpected("custom_kdl on '" + ob.id + "' retains unresolved sync-secret token");

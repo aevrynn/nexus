@@ -212,7 +212,7 @@ namespace rules {
             return node;
         };
         for (auto const& entry:normalized->rules) document.push_back(encode_rule(encode_rule,entry));
-        auto encoded = g::write_kdl(document);
+        auto encoded = g::write_kdl_document(document);
         if (!encoded) return std::unexpected(Error{ErrorCode::syntax, "could not encode KDL"});
         if (encoded->size() > max_input_bytes) return std::unexpected(Error{ErrorCode::limit, "KDL output exceeds 256 MiB"});
         return *std::move(encoded);

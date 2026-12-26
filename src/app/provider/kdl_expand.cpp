@@ -352,7 +352,7 @@ namespace provider {
                     if (auto ok = expand_group(ch); !ok) return std::unexpected(ok.error());
             }
         }
-        auto written = glaze::write_kdl(*doc);
+        auto written = glaze::write_kdl_document(*doc);
         if (!written) return std::unexpected("cannot serialize expanded KDL configuration");
         return *written;
     }
