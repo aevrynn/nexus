@@ -68,6 +68,8 @@ bash scripts/package-linux-rpm.sh \
 
 ### 2.3 Arch Linux（`.pkg.tar.zst` 拆分包）
 
+运行系统服务时只需安装独立内核包。校验后执行 `run0 pacman -U ./nexus-0.1.0-1-x86_64.pkg.tar.zst`，按实际版本替换文件名。配置权限、TUN 预检、服务切换及回退见 [Arch Linux 本机迁移与回退](../docs/operations/linux-service.md#4-arch-linux-本机迁移与回退)。
+
 - 规范与脚本：[arch/PKGBUILD](arch/PKGBUILD)（`pkgname=('nexus' 'nexus-desktop')`）+ [scripts/package-linux-arch.sh](../scripts/package-linux-arch.sh)。支持通过 `NEXUS_PREBUILT_BIN`、`NEXUS_CLIENT_BIN`、`NEXUS_DESKTOP_BIN` 直接复用静态 PGO 产物，`check()` 同时兼容纯静态 `musl`（校验无 `PT_INTERP`、`GNU_RELRO`、`GNU_STACK RW >= 2 MiB`）与动态 ELF。
 
 ```bash

@@ -10,7 +10,7 @@ Nexus 提供完整的独立 Linux 二进制、CLI 服务管理命令（`nexus se
 | 持久状态 | `/var/lib/nexus/`（多实例平级目录 `/var/lib/nexus-%i/`，`StateDirectory=nexus-%i`） | 策略组手动选择（`selectors.state`）、FakeIP WAL/检查点等影响正确性的持久状态 |
 | 可丢弃缓存 | `/var/cache/nexus/`（多实例平级目录 `/var/cache/nexus-%i/`，`CacheDirectory=nexus-%i`） | DNS 磁盘快照（`NXDN04`）与远程规则集内容寻址缓存，可独立清理而不破坏持久状态 |
 | 运行时目录 | `/run/nexus/`（多实例平级目录 `/run/nexus-%i/`，`RuntimeDirectory=nexus-%i`） | 本地 IPC 控制套接字（`control.sock`）、实例独占锁与运行期状态 |
-| 凭据文件 | `/etc/nexus/secrets/`（`0600`） | 密钥、UUID、密码与控制面 Bearer Token，严禁组/其他用户可读 |
+| 凭据文件 | `/etc/nexus/secrets/`（目录 `0700`，文件 `0600`，属主 `nexus`） | 密钥、UUID、密码与控制面 Bearer Token，严禁组/其他用户可读 |
 | 日志输出 | 默认继承 `stderr`（由 `journald` 收集） | 也可在 `log { ... }` 中显式配置轮转文件 sink 或原生 `journald` sink（`log-journald` 特性） |
 
 仓库在 `packaging/systemd/` 提供标准单实例单元 [nexus.service](../../packaging/systemd/nexus.service) 与模板单元 [nexus@.service](../../packaging/systemd/nexus@.service)，以及 OpenWrt 的 [nexus.init](../../packaging/openwrt/nexus.init)。多实例部署时除隔离状态与运行目录外，还须确保监听端口、TUN 设备名、nftables 表名与 `fwmark` 不发生冲突（见[Linux 网络集成](../platform/linux/networking.md)）。
@@ -19,8 +19,8 @@ Nexus 提供完整的独立 Linux 二进制、CLI 服务管理命令（`nexus se
 
 - **前台单进程运行**：`nexus run` 以前台单进程模式运行，不自行 daemonize；默认随附单元直接执行 `/usr/bin/nexus run --config /etc/nexus/config.kdl`（或 `%i.kdl`，自定义相对路径部署时亦可按需追加 `-D <dir>`），确保信号、退出码与资源回收可由 `systemd` 直接追踪。
 - **启动前静态校验**：通过 `nexus check --config <file>`（或 `--config-dir <dir>`）在启动或重载前验证 KDL 2.0 语法、组件引用、DAG 环、凭据权限与编译特性，防止将坏配置带入运行态。
-- **优雅热重载（`SIGHUP` 与控制面）**：官方单元使用两条原生 `ExecReload=`（先执行 `/usr/bin/nexus check ...` 预检，通过后再执行 `/bin/kill -HUP $MAINPID`，零 `/bin/sh -c` Shell 包装），亦支持调用 `nexus control reload` / `POST /v1/reload` 触发热重载。新配置须完整校验与编译成功后才原子切换路由、策略组与可热更组件；涉及不可热重载边界的变更保留当前运行实例并返回明确诊断（HTTP `202 Accepted` 附带 `restart_required: true` 与 `restart_reasons[]`，`/v1/health` 与 `/v1/status` 同步可见）。详见[主配置规范 §5](../configuration/spec.md#5-热重载与重启边界矩阵)。
-- **流量与运行诊断**：通过 `nexus control status` / `connections` / `diagnostics`、HTTP 控制面 `/v1/*` 与 OpenMetrics `/metrics` 观测运行健康状态；启用 `--traffic-stats` 时向进程发送 `SIGUSR1` 可直接向 `stderr` 输出即时流量快照。
+- **优雅热重载（`SIGHUP` 与控制面）**：官方单元使用两条原生 `ExecReload=`（先执行 `/usr/bin/nexus check ...` 预检，通过后再执行 `/bin/kill -HUP $MAINPID`，零 `/bin/sh -c` Shell 包装），亦支持调用 `nexus control /run/nexus/control.sock reload` / `POST /v1/reload` 触发热重载。新配置须完整校验与编译成功后才原子切换路由、策略组与可热更组件；涉及不可热重载边界的变更保留当前运行实例并返回明确诊断（HTTP `202 Accepted` 附带 `restart_required: true` 与 `restart_reasons[]`，`/v1/health` 与 `/v1/status` 同步可见）。详见[主配置规范 §5](../configuration/spec.md#5-热重载与重启边界矩阵)。
+- **流量与运行诊断**：通过 `nexus control /run/nexus/control.sock status` / `connections` / `diagnostics`、HTTP 控制面 `/v1/*` 与 OpenMetrics `/metrics` 观测运行健康状态；启用 `--traffic-stats` 时向进程发送 `SIGUSR1` 可直接向 `stderr` 输出即时流量快照。
 - **最小权限与默认单元能力**：随附的 `nexus.service` / `nexus@.service` 通过 `/usr/lib/sysusers.d/nexus.conf` 使用静态低权系统用户 `User=nexus` / `Group=nexus`（确保 `/etc/nexus/secrets/` 下 `0600` 凭据文件与运行期 `euid` 属主一致）、`ProtectSystem=strict`、`ProtectKernelTunables=no`（允许按需调整 `rp_filter`）并默认授予 `AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN`（及 `CapabilityBoundingSet` 同步收紧）以同时覆盖低端口监听、TUN、策略路由与 nftables `auto-redirect`，配套安装 polkit 规则 `50-nexus.rules` 以支持非 root 控制 `systemd-resolved`，且不启用会隔离宿主网络命名空间的 `PrivateNetwork`；仅运行普通高端口代理时可在 drop-in 中进一步清空上述 capabilities。
 
 ## 3. CLI 服务管理与 Shell 补全
@@ -28,6 +28,75 @@ Nexus 提供完整的独立 Linux 二进制、CLI 服务管理命令（`nexus se
 - `nexus service install / uninstall / start / stop / restart / status`：统一管理本机服务单元安装与启停（详见[CLI 参考](../reference/cli.md)）。
 - Shell 补全脚本位于 `packaging/completions/`（覆盖 `bash`、`zsh` 与 `fish`），发行包安装时自动部署。
 
-## 4. 运维验收要点
+## 4. Arch Linux 本机迁移与回退
+
+以下示例适用于提供 `run0` 的 systemd 256 及以上版本。只在系统授权窗口或本机终端输入密码。发行包已安装服务单元和系统用户定义，无需再执行 `nexus service install`。
+
+### 安装与预检
+
+先[核对安装包与发布提交](../../packaging/README.md#安装升级和回退)。以下命令使用独立内核包。升级时替换为实际文件名，保留上一版安装包和配置副本。
+
+```sh
+run0 pacman -U ./nexus-0.1.0-1-x86_64.pkg.tar.zst
+pacman -Q nexus
+getent passwd nexus
+run0 install -d -o root -g nexus -m 0750 /etc/nexus /etc/nexus/rules
+run0 install -d -o nexus -g nexus -m 0700 /etc/nexus/secrets
+```
+
+将主配置和本地规则集以 `root:nexus`、`0640` 安装。将凭据分文件保存为 `nexus:nexus`、`0600`，在 KDL 中引用绝对路径。配置里的远程规则、缓存及状态目录应独立于旧服务。不要把旧服务的缓存数据库作为 Nexus 状态文件。
+
+从 sing-box 迁移时，逐项核对入站、出站链、DNS、路由顺序和控制面。`convert-config` 只能辅助导入，无法自动复现整套系统路由。特别注意以下几项。
+
+- 开启 `host-dns "resolved"` 前确认 `systemd-resolved` 正在运行。`dns.listen` 须绑定本机 TUN 地址的 53 端口。UDP/53 和 TCP/53 分别检查，后者还需 `dns-hijack-tcp #true`。
+- 保留上游服务器所在的物理出口和 TUN 排除路由，避免把出站连接再次送回 TUN。域名分流同时核对嗅探结果和 DNS 反向映射。
+- 通过 `http-clients` 指定规则下载使用的解析器和出站。若仅下载使用 IPv4，可单独设置 [`domain-strategy "ipv4_only"`](../configuration/services.md)，同时保留全局 `prefer_ipv6`。
+- `check` 可离线检查配置。首次下载、证书验证和实际规则内容要在运行时验证。可先用临时配置在回环地址上测试 SOCKS 和 DNS，使用独立端口、控制套接字和状态目录，退出后再切换 TUN。
+
+```sh
+run0 -u nexus -D / -- /usr/bin/nexus check -c /etc/nexus/config.kdl
+systemctl is-enabled sing-box.service
+systemctl is-active sing-box.service systemd-resolved.service
+```
+
+### 切换与验收
+
+先保留旧包、配置和本地规则。两个服务接管同一主机路由时一次只运行一个。可用 `run0 systemctl edit nexus.service` 在本机写入以下互斥关系。
+
+```ini
+[Unit]
+Conflicts=sing-box.service
+After=sing-box.service
+```
+
+在本机终端切换。远程操作前应准备不依赖当前网络连接的回退通道。以下示例假设网卡名为 `nexus0`，并配置了本地控制套接字。
+
+```sh
+run0 systemctl stop sing-box.service
+run0 systemctl start nexus.service
+systemctl is-active nexus.service
+run0 -u nexus -D / -- /usr/bin/nexus control /run/nexus/control.sock status
+ip link show nexus0
+resolvectl status nexus0
+resolvectl query example.com
+curl -4 --noproxy '*' -I https://example.com/
+curl -6 --noproxy '*' -I https://example.com/
+run0 journalctl -u nexus.service -b -n 40 --no-pager
+```
+
+核对本地直连、代理链、拒绝规则和双栈解析，确认没有重启循环。原服务手动启动时，保持新服务手动启动即可。若原服务开机启动，验证通过后再执行 `run0 systemctl disable sing-box.service` 和 `run0 systemctl enable nexus.service`。二进制升级后执行 `run0 systemctl restart nexus.service`。仅变更可热更新的配置时使用 `run0 systemctl reload nexus.service`。
+
+### 恢复原服务
+
+```sh
+run0 systemctl stop nexus.service
+run0 systemctl start sing-box.service
+systemctl is-active sing-box.service
+resolvectl query example.com
+```
+
+若已变更开机启动设置，一并恢复。检查旧服务的 TUN、策略路由和 DNS 已恢复后，再决定是否卸载新包。只回退 Nexus 版本时，使用 `run0 pacman -U` 安装保留的旧包，恢复配套配置，重新预检并重启服务。
+
+## 5. 运维验收要点
 
 在隔离测试环境或网络命名空间中通过 `systemd-analyze verify` 核验单元文件，并结合[验证体系与实机基线](../planning/validation.md#3-linux-系统集成验证)验证无特权启动、坏配置退出码、`SIGHUP` 多代次热重载排空、`auto-redirect` 与 `systemd-resolved` 退出清理，以及强制 `SIGKILL` 后的残留识别与恢复。
