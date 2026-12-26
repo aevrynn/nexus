@@ -30,7 +30,8 @@ LIVE_TESTS = {
 # These implementations are also exercised against an independent peer or
 # the host kernel. Match complete names so that STUN does not select TUN.
 LIVE_IMPLEMENTATION = re.compile(
-    r"src/(?:protocols/(?:vpn/wireguard|proxy/shadowsocks)/|net/(?:tun|packet|udp|udp-runtime)/"
+    r"src/(?:protocols/(?:vpn/wireguard|proxy/shadowsocks)/|net/(?:tun|tcp|packet|udp|udp-runtime)/"
+    r"|relay/l3_mux\.cppm$"
     r"|(?:[^/]+/)*(?:[^/]+_)?(?:wireguard|tun|ss2022|shadowsocks)(?:[_.]|$))"
 )
 

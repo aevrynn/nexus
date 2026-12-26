@@ -140,7 +140,7 @@ routing {{
     print("PASS TUN reload preserved TCP and ifindex, and refreshed both UDP routes")
 
 
-def test_live_dns_swap(binary: str, root: Path, dns_a: DnsPeer, dns_b: DnsPeer) -> None:
+def test_live_dns_swap(binary: str, root: Path, dns_a: DnsPeer, dns_b: DnsPeer, listen_host: str) -> None:
     ip_a, ip_b, dns_vip = "198.51.100.11", "198.51.100.12", "198.51.100.85"
     for addr in (ip_a, ip_b):
         ip("addr", "add", addr + "/32", "dev", "lo")
@@ -180,7 +180,7 @@ outbounds {{
   outbound "direct" type="direct"
 }}
 dns {{
-  listen host="127.0.0.1" port={dns_listen}
+  listen host="{listen_host}" port={dns_listen}
   servers {{
     server "up" type="udp" host="127.0.0.1" port={upstream_port}
   }}
@@ -202,7 +202,7 @@ routing {{
         ip("route", "add", dns_vip + "/32", "dev", "nx-dns-live", "src", "10.92.0.1")
 
         assert dns_query_a(dns_vip, 53, "live.test") == ip_a
-        assert dns_query_a("127.0.0.1", dns_listen, "live.test") == ip_a
+        assert dns_query_a(listen_host, dns_listen, "live.test") == ip_a
         with socks5_connect(mixed_port, "live.test", common_port) as s:
             assert exact(s, 6) == b"PEER_A"
 
@@ -212,10 +212,10 @@ routing {{
         assert ipv4_only_index("nx-dns-live") == idx0, "TUN device was recreated on live DNS swap"
 
         assert dns_query_a(dns_vip, 53, "live.test") == ip_b
-        assert dns_query_a("127.0.0.1", dns_listen, "live.test") == ip_b
+        assert dns_query_a(listen_host, dns_listen, "live.test") == ip_b
         with socks5_connect(mixed_port, "live.test", common_port) as s:
             assert exact(s, 6) == b"PEER_B"
-    print("PASS test 2: routed TUN live DNS server swap succeeded without TUN teardown")
+    print(f"PASS TUN DNS swap preserved the interface with listener on {listen_host}")
 
 
 def test_strict_route_loopback_coexistence(binary: str, root: Path) -> None:
@@ -331,9 +331,9 @@ def run_subtest(binary: str, case: str) -> None:
         root = Path(tmp)
         if case == "inline":
             test_inline_routing_hot_reload(binary, root)
-        elif case == "dns":
+        elif case in ("dns", "dns-tun"):
             with DnsPeer() as first, DnsPeer() as second:
-                test_live_dns_swap(binary, root, first, second)
+                test_live_dns_swap(binary, root, first, second, "10.92.0.1" if case == "dns-tun" else "127.0.0.1")
         elif case == "strict":
             test_strict_route_loopback_coexistence(binary, root)
         else:
@@ -345,5 +345,5 @@ if __name__ == "__main__":
     if "NEXUS_TEST_PARENT_NETNS" in os.environ:
         run_subtest(binary, sys.argv[2])
     else:
-        for case in sys.argv[2:] or ("inline", "dns", "strict"):
+        for case in sys.argv[2:] or ("inline", "dns", "dns-tun", "strict"):
             isolated_network(__file__, binary, case, timeout=45)
