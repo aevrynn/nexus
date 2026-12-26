@@ -83,7 +83,8 @@ class JobSelection(unittest.TestCase):
                      "src/protocols/proxy/shadowsocks/chunk.cpp", "src/relay/shadowsocks_native.cppm",
                      "src/app/config/tun.cpp", "src/app/tools/tun_udp.cppm", "src/net/packet/memory.cpp",
                      "src/net/udp/bridge.cpp", "src/net/udp-runtime/resolve.cppm",
-                     "src/relay/l3_mux.cppm", "src/net/tcp/receive.cpp"):
+                     "src/relay/l3_mux.cppm", "src/relay/l3_mux.cpp", "src/relay/l3_tunnel.cppm",
+                     "src/net/tcp/receive.cpp"):
             self.assertEqual(select([path]), JOBS | {"peers"}, path)
         for path in ("src/net/sniff/stun.cppm", "src/app/tools/stun_rfc5780.cppm", "src/net/quic/connection.cppm"):
             self.assertEqual(select([path]), JOBS, path)

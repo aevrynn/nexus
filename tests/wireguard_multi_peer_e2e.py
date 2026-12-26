@@ -79,27 +79,35 @@ async def echo(reader, writer):
         writer.close()
 
 
-async def stream(addr, *, reject=False):
+async def connect(reader, writer, addr, *, reject=False):
+    writer.write(b"\x05\x01\x00")
+    if await reader.readexactly(2) != b"\x05\0":
+        raise AssertionError("SOCKS5 greeting failed")
+    ip = ipaddress.ip_address(addr)
+    writer.write(bytes([5, 1, 0, 1 if ip.version == 4 else 4]) + ip.packed + struct.pack("!H", 17777))
+    reply = await reader.readexactly(4)
+    if reject:
+        if reply[0] != 5 or not 1 <= reply[1] <= 8:
+            raise AssertionError(("disabled inner address family", addr, reply))
+        return
+    if reply[:2] != b"\x05\0" or reply[3] not in (1, 4):
+        raise AssertionError((addr, reply))
+    await reader.readexactly(6 if reply[3] == 1 else 18)
+
+
+async def stream(addr, *, reject=False, burst=False):
     reader, writer = await asyncio.open_connection("127.0.0.1", 1080)
     try:
-        writer.write(b"\x05\x01\x00")
-        if await reader.readexactly(2) != b"\x05\0":
-            raise AssertionError("SOCKS5 greeting failed")
-        ip = ipaddress.ip_address(addr)
-        writer.write(bytes([5, 1, 0, 1 if ip.version == 4 else 4]) + ip.packed + struct.pack("!H", 17777))
-        reply = await reader.readexactly(4)
+        await connect(reader, writer, addr, reject=reject)
         if reject:
-            if reply[0] != 5 or not 1 <= reply[1] <= 8:
-                raise AssertionError(("disabled inner address family", addr, reply))
             return
-        if reply[:2] != b"\x05\0" or reply[3] not in (1, 4):
-            raise AssertionError((addr, reply))
-        await reader.readexactly(6 if reply[3] == 1 else 18)
-        for _ in range(16):
-            data = os.urandom(16384)
+        # A single large write crosses the largest negotiated receive window.
+        # Read concurrently so both directions can make progress under backpressure.
+        for size in ((512 * 1024,) if burst else (16384,) * 16):
+            data = os.urandom(size)
             writer.write(data)
-            await writer.drain()
-            if await reader.readexactly(len(data)) != data:
+            _, echoed = await asyncio.gather(writer.drain(), reader.readexactly(size))
+            if echoed != data:
                 raise AssertionError(f"echo mismatch for {addr}")
     finally:
         writer.close()
@@ -116,7 +124,7 @@ async def exercise(binary, config, family):
                 # Both outer transports must work even for a single inner family.
                 allowed = [a for a in addresses if ipaddress.ip_address(a).version == family]
                 disabled = next(a for a in addresses if a not in allowed)
-                await asyncio.wait_for(asyncio.gather(*(stream(a) for a in allowed)), 18)
+                await asyncio.wait_for(asyncio.gather(*(stream(a, burst=True) for a in allowed)), 18)
                 await asyncio.wait_for(stream(disabled, reject=True), 5)
                 print(f"IPv{family}-only tunnel passed on IPv4 and IPv6 peers", flush=True)
                 return

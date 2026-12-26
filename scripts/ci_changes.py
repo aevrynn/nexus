@@ -24,14 +24,14 @@ LIVE_TESTS = {
     "tests/reverse_dns_ruleset_cache_e2e.py", "tests/protocols_e2e.py", "tests/tcp_tls_ech_e2e.py",
     "tests/naive_h2_h3_connect_udp_e2e.py", "tests/log_ring_drain_tls_fragment_e2e.py",
     "scripts/install-interop-peers.sh", "tests/interop_singbox_xray.py", "tests/interop_xray.py",
-    "tests/interop_ss2022_udp.py", "tests/wireguard_multi_peer_e2e.py",
+    "tests/interop_ss2022_udp.py", "tests/wireguard_multi_peer_e2e.py", "tests/bench_wireguard.py",
 }
 
 # These implementations are also exercised against an independent peer or
 # the host kernel. Match complete names so that STUN does not select TUN.
 LIVE_IMPLEMENTATION = re.compile(
     r"src/(?:protocols/(?:vpn/wireguard|proxy/shadowsocks)/|net/(?:tun|tcp|packet|udp|udp-runtime)/"
-    r"|relay/l3_mux\.cppm$"
+    r"|relay/l3_(?:mux|tunnel)\.cppm?$"
     r"|(?:[^/]+/)*(?:[^/]+_)?(?:wireguard|tun|ss2022|shadowsocks)(?:[_.]|$))"
 )
 

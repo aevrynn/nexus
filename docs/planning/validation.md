@@ -43,9 +43,9 @@
 
 | 命令 | 检查内容 |
 | --- | --- |
-| `python3 tests/tun_hot_reload_e2e.py ./nexus` | IPv4 TUN 热重载、DNS 切换和严格路由 |
+| `python3 tests/tun_hot_reload_e2e.py ./nexus` | IPv4 TUN 热重载、绑定回环或隧道地址时的 DNS 切换和严格路由 |
 | `python3 tests/tun_inbound_e2e.py ./nexus` | 双栈 TUN 入站、严格路由、崩溃恢复和转发，需将 `sing-box` 放入 `PATH` |
-| `python3 tests/wireguard_multi_peer_e2e.py ./nexus` | 与 Linux WireGuard 多个对端双向互通 |
+| `python3 tests/wireguard_multi_peer_e2e.py ./nexus` | 与 Linux WireGuard 多个对端双向互通，覆盖双栈、IPv4 和 IPv6 单栈、512 KiB 连续写入及空闲后恢复 |
 | `python3 tests/soak_handover_stability_e2e.py ./nexus --isolated --duration 60` | 同时运行 DNS、UDP、TCP 和控制流，检查切网、重载和资源回收 |
 
 [跨平台 CI](../../.github/workflows/ci-cross-platform.yml) 的 Linux 常规检查和扩展测试并行下载同一份静态内核，分别核验构建任务记录的 SHA-256 后再执行。
@@ -87,6 +87,17 @@
 比较同类产物，记录提交、工作流运行编号、编译器、特性、二进制和压测端 SHA-256。固定 CPU 亲和性、MTU、负载与后端，在同一台机器上交错运行新旧版本。分别报告 `epoll` 与 `io_uring` 的吞吐、短连接速率、尾延迟、每 GiB CPU 开销及 FD、RSS。加速路径和回退路径分别验证。
 
 校验失败的轮次保留错误记录并排除整轮，正常慢样本保留。报告样本数、中位数、变化方向和波动，避免从单次运行或不同构建间的差值推断代码收益。仅将 Nexus 自身的实测数据归档到[内核性能基准记录](../operations/benchmarks.md)。
+
+### WireGuard 双栈下载
+
+在支持网络命名空间和内核 WireGuard 的 Linux 上安装 `iproute2`、`wireguard-tools` 和 `ethtool`。以下示例将驱动和内核分别绑核，请按本机可用 CPU 调整。
+
+```sh
+NEXUS_IO_BACKEND=epoll taskset -c 4,5,7 python3 tests/bench_wireguard.py ./new/nexus \
+  --baseline ./old/nexus --core-cpu 6 --trials 5 > wireguard-epoll.json
+```
+
+每个样本在新的网络命名空间内预热两个对端，再并发下载四路各 2 MiB 数据，逐块校验。从首个请求发送到最后一块接收完成计时。按轮交替新旧顺序，默认覆盖固定延迟、随机乱序、每四包提前一包和随机丢包。用 `--scenario clean` 可只测固定延迟。报告中的 TCP 计数覆盖该命名空间内的全部连接，含回环 SOCKS。相同随机种子下两版实际丢包数仍可能不同，请同时核对 `drops`、`RetransSegs` 和 `TCPTimeouts`。
 
 ### 容量与稳定性
 

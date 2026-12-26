@@ -569,6 +569,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq wireguard-tools
           sudo env NEXUS_IO_BACKEND=epoll python3 tests/wireguard_multi_peer_e2e.py "$NEXUS_BIN"
+          sudo env NEXUS_IO_BACKEND=epoll python3 tests/bench_wireguard.py "$NEXUS_BIN" --scenario loopback --trials 1
       - name: Exercise concurrent traffic, reload and control streams
         run: sudo env NEXUS_IO_BACKEND=epoll python3 tests/soak_handover_stability_e2e.py "$NEXUS_BIN" --isolated --duration ${{ github.event_name == 'schedule' && '3600' || '60' }}
 
