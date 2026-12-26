@@ -4,7 +4,7 @@ import os
 import re
 import subprocess
 
-JOBS = {"windows_core", "web", "android", "windows", "apple", "linux", "core", "quality", "network"}
+JOBS = {"windows_core", "web", "android", "windows", "apple", "apple_desktop", "linux", "core", "quality", "network"}
 
 ALL_JOBS = JOBS | {"peers"}
 
@@ -80,6 +80,11 @@ def select(paths):
             jobs.add("apple")
         elif path.startswith("desktop/"):
             jobs.update(("windows", "linux"))
+            if ("_macos" in path or "_posix" in path or path.startswith(("desktop/slint-plugin/", "desktop/src/posix_"))
+                    or path in {"desktop/mcpp.toml", "desktop/mcpp.lock", "desktop/build.mcpp",
+                                "desktop/src/tun_helper_socket.cppm", "desktop/src/gui/slint.cppm",
+                                "desktop/tests/process_lifecycle_test.cpp"}):
+                jobs.update(("apple", "apple_desktop"))
             if path == "desktop/ui/icons/nexus-prism.svg":
                 jobs.add("apple")
         elif path.startswith(("packaging/", "scripts/package-linux-")):

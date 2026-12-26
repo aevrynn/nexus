@@ -7,13 +7,15 @@ Linux 和 Windows 客户端使用 Slint 1.19.1。macOS 也可以编译这套界�
 - [desktop.bridge](src/bridge.cppm) 汇总核心进程管理、控制接口、工作区和系统集成。桥接库和测试可以独立编译，无需 Slint SDK。平台实现由 [mcpp.toml](mcpp.toml) 按目标系统选择。
 - [desktop.window](src/gui/window.cppm) 组织窗口逻辑。`:models`、`:workspace` 和 `:controls` 是模块内部的分区。只有 [desktop.slint](src/gui/slint.cppm) 直接包含 Slint 生成的 `app_window.h`，其余窗口代码通过模块使用界面类型。
 - [Slint 构建插件](slint-plugin/) 生成 16 个并行编译单元并部署 `libslint_cpp`。Linux 发布版 GUI 使用 ThinLTO。Linux x86_64、Linux arm64 和 macOS arm64 可自动下载并校验 SDK，Windows 和离线环境可用 `NEXUS_SLINT_DIR` 或 `SLINT_DIR` 指定本地 SDK。
-- 构建使用 `mcpp` 和 C++26。Linux 与 Windows 使用 `llvm@23.1.6`，Apple Silicon 使用与内核一致的 `llvm@23.1.3`。手动全量 CI 同时编译三个桌面平台的界面与 Windows、macOS 的 TUN 助手。
+- 构建使用 `mcpp` 和 C++26。Linux 与 Windows 使用 `llvm@23.1.6`，Apple Silicon 使用与内核一致的 `llvm@23.1.3`。全量 CI 编译三个桌面平台的界面与 Windows、macOS 的 TUN 助手。改动 macOS 平台文件、共享 POSIX 实现或桌面构建清单时，常规 CI 也会编译 macOS 桌面端并验证子进程和本地套接字生命周期。
 
 ## 运行与数据
 
 客户端通过回环地址上的 HTTP `/v1` 和 WebSocket `/v1/ws` 与核心通信，使用 Bearer Token 验证请求。桌面端在工作线程上读取、解析剪贴板内容，提交导入时再核对当前工作区的出站 ID。Linux 读取剪贴板需要 Wayland 下的 `wl-paste` 或 X11 下的 `xclip`、`xsel`，复制到 Wayland 剪贴板需要 `wl-copy`。
 
 工作区、订阅、路由、规则集、出站遥测、小时流量账本和本机选项保存在私有 SQLite 数据库中。`nexus workspace compose` 生成下发给核心的配置。WebDAV 密码与同步口令保存在权限受限的独立凭据文件中，不写入数据库或便携备份。
+
+出站组保留一份成员数据，筛选和排序只调整索引。列表按可见范围创建卡片，默认按配置顺序显示，同组置顶项优先。按延迟排序时，有有效测量值的成员排在未测或超时项前，同延迟时按显示名称排序。
 
 宽窗口左侧切换出站和路由模式，右侧显示实时流量、活跃连接和本地入站。收窄内容区时切换为单列。详见[客户端使用流程](../docs/design-principles/client-experience.md)。
 

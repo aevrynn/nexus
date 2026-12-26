@@ -7,7 +7,9 @@ All notable changes to Nexus are documented in this file.
 ### December 26 candidate update
 - Migrate the desktop bridge, window management and platform helpers to C++ modules. Keep the public C interface available to native clients.
 - Render only visible outbound cards in the desktop app. Keep search, selection and scrolling available with large profiles.
-- Check the Slint desktop and TUN helper on Apple Silicon in full CI runs, using the same LLVM version as the macOS core. Update CI and release builds to mcpp 2026.12.24.1.
+- Handle macOS helper requests and child exits with kqueue. Use a single deadline for each local socket exchange.
+- Explain how to install a build with a core when Android detects a missing executable.
+- Check the Slint desktop and TUN helper on Apple Silicon in full CI runs and on platform changes, using the same LLVM version as the macOS core. Update CI and release builds to mcpp 2026.12.24.1.
 
 ### December 25 candidate update
 - Include OpenMetrics in the bundled client so generated desktop and mobile configurations can start the HTTP control service. The slim client still excludes the embedded dashboard.

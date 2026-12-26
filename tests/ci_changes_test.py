@@ -16,6 +16,13 @@ class JobSelection(unittest.TestCase):
         self.assertEqual(select(["android/App.kt", "apple/Menu.swift"]), {"android", "apple"})
         self.assertEqual(select(["desktop/main.cpp", "web/src/store.ts"]), {"windows", "linux", "web"})
 
+    def test_macos_desktop_inputs(self):
+        for path in ("desktop/src/tun_helper_macos_service.cpp", "desktop/src/os_platform_posix.cpp",
+                     "desktop/src/posix_process.cppm", "desktop/src/tun_helper_socket.cppm", "desktop/mcpp.toml",
+                     "desktop/src/gui/slint.cppm", "desktop/build.mcpp", "desktop/tests/process_lifecycle_test.cpp"):
+            self.assertEqual(select([path]), {"linux", "windows", "apple", "apple_desktop"}, path)
+        self.assertEqual(select(["desktop/src/os_platform_windows.cpp"]), {"linux", "windows"})
+
     def test_packaging_inputs(self):
         self.assertEqual(select(["desktop/ui/icons/nexus-prism.svg"]), {"windows", "linux", "apple"})
         self.assertEqual(select(["scripts/package-linux-deb.sh", "packaging/rpm/nexus.spec"]), {"linux"})

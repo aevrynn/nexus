@@ -41,6 +41,7 @@ jobs:
       windows: ${{ steps.changes.outputs.windows }}
       windows_core: ${{ steps.changes.outputs.windows_core }}
       apple: ${{ steps.changes.outputs.apple }}
+      apple_desktop: ${{ steps.changes.outputs.apple_desktop }}
       linux: ${{ steps.changes.outputs.linux }}
       core: ${{ steps.changes.outputs.core }}
       quality: ${{ steps.changes.outputs.quality }}
@@ -309,10 +310,10 @@ jobs:
           path: target/ci-apple/nexus
           key: apple-core-v1-${{ runner.arch }}-${{ env.SIDECAR_PROFILE }}-${{ steps.swift-env.outputs.id }}-${{ steps.swift-env.outputs.core }}
       - name: Install pinned mcpp on macOS arm64
-        if: steps.mac-core.outputs.cache-hit != 'true'
+        if: steps.mac-core.outputs.cache-hit != 'true' || needs.audit.outputs.apple_desktop == 'true'
         uses: ./.github/actions/setup-mcpp
       - name: Cache macOS mcpp toolchain & upstream sources
-        if: steps.mac-core.outputs.cache-hit != 'true'
+        if: steps.mac-core.outputs.cache-hit != 'true' || needs.audit.outputs.apple_desktop == 'true'
         uses: actions/cache@v6
         with:
           path: |
@@ -323,19 +324,22 @@ jobs:
           restore-keys: |
             apple-macos-mcpp-v${{ env.MCPP_VER }}-
       - name: Cache macOS incremental mcpp build
-        if: steps.mac-core.outputs.cache-hit != 'true'
+        if: steps.mac-core.outputs.cache-hit != 'true' || needs.audit.outputs.apple_desktop == 'true'
         uses: actions/cache@v6
         with:
           path: |
             ~/.mcpp/build-cache
             mcpp/darwin-arm64/target
-          key: apple-macos-build-v2-${{ env.SIDECAR_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ steps.swift-env.outputs.core }}
+            desktop/target
+          key: apple-macos-build-v3-${{ env.SIDECAR_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ steps.swift-env.outputs.core }}-${{ hashFiles('desktop/mcpp.*', 'desktop/build.mcpp', 'desktop/slint-plugin/**', 'desktop/src/**', 'desktop/ui/**', 'desktop/tests/process_lifecycle_test.cpp') }}
           restore-keys: |
-            apple-macos-build-v2-${{ env.SIDECAR_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
+            apple-macos-build-v3-${{ env.SIDECAR_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
       - name: Build the macOS desktop modules and TUN helper
-        if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+        if: needs.audit.outputs.apple_desktop == 'true'
         working-directory: desktop
-        run: mcpp --locked build --strict --features gui,tun-helper nexus-desktop nexus-tun-helper
+        run: |
+          mcpp --locked build --strict --features gui,tun-helper nexus-desktop nexus-tun-helper
+          mcpp --locked test --strict process_lifecycle_test
       - name: Build macOS arm64 core
         if: steps.mac-core.outputs.cache-hit != 'true'
         run: |
