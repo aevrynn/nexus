@@ -20,7 +20,12 @@ on:
         type: string
         required: false
       linux_pgo_only:
-        description: "Linux x86_64 PGO cores, benchmarks and standalone Arch package only (no release)"
+        description: "Linux x86_64 PGO cores and standalone Arch package only (no release)"
+        type: boolean
+        required: false
+        default: false
+      linux_pgo_benchmarks:
+        description: "Also generate benchmark reports for a Linux-only run"
         type: boolean
         required: false
         default: false
@@ -645,6 +650,7 @@ jobs:
           path: release-web/nexus-web-dashboard.tar.gz
 
   linux-benchmark:
+    if: ${{ !inputs.linux_pgo_only || inputs.linux_pgo_benchmarks }}
     name: Linux benchmark reports (epoll + io_uring)
     needs: linux-pgo
     runs-on: ubuntu-latest
