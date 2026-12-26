@@ -26,10 +26,27 @@ Linux 和 Windows 客户端使用 Slint 1.19.1。macOS 也可以编译这套界�
 - **提权 TUN 助手与运行时凭据沙箱（`nexus-tun-helper`）**：macOS（LaunchDaemon `io.nexus.tun-helper`）与 Windows（`NexusTunHelper` 系统服务）在启动提权 TUN 前会先校验已钉住的二进制 SHA-256（含 Windows `wintun.dll`、可执行文件 DACL 禁 `Everyone`/`Users` 写权限与 `SYSTEM`/`Administrators` 目录属主校验）以及调用者属主，随后对 `config.kdl` 执行严格沙箱校验（拒绝原始字符串、多行字符串、`\` 续行、类型注解、非 ASCII 裸 token、未知转义、`\r`/`\v`/`\f` 注释与换行逃逸、特权服务/提供源块以及 `rulesets`/`protect-path`/`netns` 等越界路径）并将 `workdir/secrets` 内的凭据文件安全复制到仅限 `root`/`SYSTEM` 访问的隔离运行时暂存目录（macOS `/Library/Application Support/Nexus/runtime` `0700/0600`；Windows `%ProgramData%\Nexus\helper\runtime` `D:P(A;OICI;GA;;;SY)`），停机、失败或卸载时立即清零擦除。
 - **架构规范**：详见 [配置边界与统一 SQLite 存储](../docs/architecture/config-boundary.md) 与 [多平台集成与运维原则](../docs/design-principles/platform-and-operations.md)。
 
+## 大型工作区实测
+
+在同一台 i9-13900H 上交替运行三组 Linux x86_64 CI 产物，各与 [`3ed06f93`](https://github.com/aevrynn/nexus/actions/runs/51892972637) 对照。每个规模、每组各测 6 对，表中为各自的中位数。每次启动都复制同一份保留完整协议字段的 SQLite 工作区，不启动内核。环境为 Sway 1.12、1280 × 760、缩放 1、Slint 1.19.1 `winit-software`。
+
+| 对照版本 | 出站数 | 启动到首页（ms） | 点击到出站选中标记可见（ms） | 累计 CPU（秒） | RSS（MiB） |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [`6f3fa9e0`](https://github.com/aevrynn/nexus/actions/runs/51794908642) | 1,000 | 196.95 → 188.65 | 147.55 → 44.60 | 0.200 → 0.065 | 98.63 → 62.92 |
+| [`6f3fa9e0`](https://github.com/aevrynn/nexus/actions/runs/51794908642) | 10,000 | 1227.55 → 373.50 | 2489.70 → 44.55 | 3.570 → 0.270 | 446.34 → 89.29 |
+| [`3defa2cf`](https://github.com/aevrynn/nexus/actions/runs/51803249220) | 1,000 | 188.15 → 184.50 | 67.60 → 44.15 | 0.105 → 0.065 | 61.36 → 62.81 |
+| [`3defa2cf`](https://github.com/aevrynn/nexus/actions/runs/51803249220) | 10,000 | 462.70 → 380.20 | 349.60 → 44.65 | 0.660 → 0.270 | 115.35 → 89.38 |
+| [`87612d97`](https://github.com/aevrynn/nexus/actions/runs/51889983126) | 1,000 | 202.50 → 177.95 | 60.05 → 44.20 | 0.110 → 0.060 | 64.77 → 63.11 |
+| [`87612d97`](https://github.com/aevrynn/nexus/actions/runs/51889983126) | 10,000 | 477.45 → 382.65 | 350.15 → 44.70 | 0.670 → 0.270 | 116.34 → 89.14 |
+
+首页计时包括托盘注册，出站页计时包括输入、合成和画面检测。CPU 为桌面进程启动至选中标记可见的用户态与内核态时间之和，RSS 在标记出现时采样。未测显卡加速和真实网络连接。
+
+`6f3fa9e0` 为列表按需渲染前的版本，`3defa2cf` 已改为只渲染可见卡片。最后一组只跨越工作区读取优化，1 万条出站的 6 对测试中，打开出站页的耗时均下降。与 `3defa2cf` 相比，1,000 条时的 RSS 在 6 对中均上升。与 `6f3fa9e0` 相比，桌面可执行文件由 16,539,032 增至 17,115,960 字节（+3.49%），共享的 Slint 库未变。
+
 ## 构建与自测（`mcpp`）
 
 ```bash
-# 1. 无 Slint SDK 即可离线编测 C++26 桥接库与全部 15 组单测（可选接入实机 nexus 核心）
+# 1. 无 Slint SDK 即可离线编测 C++26 桥接库与 mcpp.toml 中登记的全部测试（可选接入实机 nexus 核心）
 NEXUS_CORE_BIN=/path/to/nexus ./scripts/build-desktop.sh
 # 或直接调用 mcpp：
 (cd desktop && NEXUS_DISABLE_NATIVE_TRAY=1 mcpp --locked test --strict)
