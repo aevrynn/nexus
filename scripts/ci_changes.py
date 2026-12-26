@@ -6,7 +6,15 @@ import subprocess
 
 JOBS = {"windows_core", "web", "android", "windows", "apple", "apple_desktop", "linux", "core", "quality", "network"}
 
-ALL_JOBS = JOBS | {"peers"}
+ALL_JOBS = JOBS | {"peers", "windows_gui"}
+
+# Reserve Slint setup for UI changes and full verification runs.
+WINDOWS_GUI_INPUTS = (
+    "desktop/ui/", "desktop/src/gui/", "desktop/slint-plugin/",
+    "desktop/src/ui_", "desktop/src/single_instance.cppm", "desktop/src/single_instance_win.cpp",
+    "desktop/src/tray_controller", "desktop/src/tray_win32.cpp", "desktop/src/window_blur_win.cpp",
+    "desktop/src/main.cpp", "desktop/mcpp.", "desktop/build.mcpp",
+)
 
 # The live job uses the same static binary as the ordinary Linux checks.
 LIVE_TESTS = {
@@ -78,8 +86,12 @@ def select(paths):
             jobs.add("android")
         elif path.startswith(("apple/", "packaging/launchd/")) or path == "scripts/package-macos-release.sh":
             jobs.add("apple")
+        elif path == "tests/windows_desktop.ps1" or path.startswith(".github/actions/setup-slint-windows/"):
+            jobs.update(("windows", "windows_gui"))
         elif path.startswith("desktop/"):
             jobs.update(("windows", "linux"))
+            if path.startswith(WINDOWS_GUI_INPUTS):
+                jobs.add("windows_gui")
             if ("_macos" in path or "_posix" in path or path.startswith(("desktop/slint-plugin/", "desktop/src/posix_"))
                     or path in {"desktop/mcpp.toml", "desktop/mcpp.lock", "desktop/build.mcpp",
                                 "desktop/src/tun_helper_socket.cppm", "desktop/src/gui/slint.cppm",

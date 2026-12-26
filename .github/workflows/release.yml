@@ -15,6 +15,10 @@ on:
         type: choice
         default: xcode-27
         options: [xcode-27, macos-latest]
+      verify_windows_run:
+        description: Only test Windows packages from this release run ID (no build or upload)
+        type: string
+        required: false
       linux_pgo_only:
         description: "Only build and benchmark Linux x86_64 PGO cores (no release)"
         type: boolean
@@ -35,14 +39,51 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.linux_pgo_only && 'linux-pgo' || 'all' }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.verify_windows_run && 'verify-windows' || inputs.linux_pgo_only && 'linux-pgo' || 'all' }}
   cancel-in-progress: false
 
 env:
   MCPP_LOCK_WAIT: "5m"
 
 jobs:
+  verify-windows:
+    if: inputs.verify_windows_run != ''
+    name: Verify existing Windows packages
+    runs-on: windows-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Require a successful release build from this repository
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_RUN: ${{ inputs.verify_windows_run }}
+        run: |
+          if ($env:RELEASE_RUN -notmatch '^[1-9][0-9]+$') { throw 'Invalid run ID' }
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:RELEASE_RUN" | ConvertFrom-Json
+          if ($run.path -ne '.github/workflows/release.yml' -or $run.conclusion -ne 'success' -or
+              $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY -or $run.event -notin 'push','workflow_dispatch') {
+            throw 'Not a trusted release run'
+          }
+          Write-Host "Release build $($run.html_url) at $($run.head_sha)"
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-assets-windows
+          path: release-win
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.verify_windows_run }}
+      - &test-windows-desktop
+        name: Test packaged cores, desktop shortcuts and window restore
+        shell: powershell
+        run: .\tests\windows_desktop.ps1 -PackageDir release-win
+
   resolve-version:
+    if: inputs.verify_windows_run == ''
     name: Resolve Release Version
     runs-on: ubuntu-latest
     outputs:
@@ -442,6 +483,7 @@ jobs:
             -SlintDll $slintDll `
             -Version $ver `
             -OutputDir "release-win"
+      - *test-windows-desktop
       - name: Upload Windows release assets
         uses: ./.github/actions/upload-build
         with:

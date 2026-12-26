@@ -40,6 +40,7 @@ jobs:
       android: ${{ steps.changes.outputs.android }}
       windows: ${{ steps.changes.outputs.windows }}
       windows_core: ${{ steps.changes.outputs.windows_core }}
+      windows_gui: ${{ steps.changes.outputs.windows_gui }}
       apple: ${{ steps.changes.outputs.apple }}
       apple_desktop: ${{ steps.changes.outputs.apple_desktop }}
       linux: ${{ steps.changes.outputs.linux }}
@@ -208,7 +209,7 @@ jobs:
           restore-keys: |
             desktop-win-build-v2-${{ env.SIDECAR_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
       - uses: ./.github/actions/setup-slint-windows
-        if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+        if: needs.audit.outputs.windows_gui == 'true'
       - name: Build Windows core, desktop and TUN helper
         shell: cmd
         run: |
@@ -234,13 +235,24 @@ jobs:
           )
           set "NEXUS_DISABLE_NATIVE_TRAY=1"
           cd desktop || exit /b 1
+          mcpp --locked test --strict || exit /b 1
           if defined NEXUS_SLINT_DIR (
             mcpp --locked build --profile release --strict --features gui,tun-helper nexus-desktop nexus-tun-helper || exit /b 1
           ) else (
             mcpp --locked build --profile release --strict --features tun-helper nexus-desktop-bridge nexus-tun-helper || exit /b 1
           )
-          mcpp --locked test --strict || exit /b 1
-          mcpp clean --stale || exit /b 1
+      - name: Test native desktop shortcuts and window restore
+        if: needs.audit.outputs.windows_gui == 'true'
+        shell: powershell
+        run: |
+          $last = (Get-Content desktop\target\.last-result.json -Raw | ConvertFrom-Json).data
+          $result = (Get-Content -LiteralPath $last.result -Raw | ConvertFrom-Json).data
+          $gui = @($result.artifacts | Where-Object { $_.name -eq 'nexus-desktop' -and $_.kind -eq 'bin' })
+          if ($result.status -ne 'ok' -or $gui.Count -ne 1) { throw 'Expected one built nexus-desktop.exe' }
+          .\tests\windows_desktop.ps1 -DesktopBinary $gui[0].path
+      - name: Clean stale desktop outputs
+        working-directory: desktop
+        run: mcpp clean --stale
 
   apple-swift6:
     needs: audit

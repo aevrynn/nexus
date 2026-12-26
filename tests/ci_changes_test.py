@@ -18,13 +18,24 @@ class JobSelection(unittest.TestCase):
 
     def test_macos_desktop_inputs(self):
         for path in ("desktop/src/tun_helper_macos_service.cpp", "desktop/src/os_platform_posix.cpp",
-                     "desktop/src/posix_process.cppm", "desktop/src/tun_helper_socket.cppm", "desktop/mcpp.toml",
-                     "desktop/src/gui/slint.cppm", "desktop/build.mcpp", "desktop/tests/process_lifecycle_test.cpp"):
+                     "desktop/src/posix_process.cppm", "desktop/src/tun_helper_socket.cppm",
+                     "desktop/tests/process_lifecycle_test.cpp"):
             self.assertEqual(select([path]), {"linux", "windows", "apple", "apple_desktop"}, path)
+        for path in ("desktop/mcpp.toml", "desktop/src/gui/slint.cppm", "desktop/build.mcpp"):
+            self.assertEqual(select([path]), {"linux", "windows", "windows_gui", "apple", "apple_desktop"}, path)
         self.assertEqual(select(["desktop/src/os_platform_windows.cpp"]), {"linux", "windows"})
 
+    def test_windows_desktop_inputs(self):
+        for path in ("desktop/ui/shortcuts.slint", "desktop/src/gui/window.cpp", "desktop/src/ui_prefs.cpp",
+                     "desktop/src/single_instance_win.cpp", "desktop/src/tray_win32.cpp"):
+            self.assertEqual(select([path]), {"linux", "windows", "windows_gui"}, path)
+        for path in ("tests/windows_desktop.ps1", ".github/actions/setup-slint-windows/action.yml"):
+            self.assertEqual(select([path]), {"windows", "windows_gui"}, path)
+        self.assertNotIn("windows_gui", select(["src/app/main.cpp"]))
+        self.assertIn("windows_gui", select(["src/app/main.cpp", "desktop/ui/app_window.slint"]))
+
     def test_packaging_inputs(self):
-        self.assertEqual(select(["desktop/ui/icons/nexus-prism.svg"]), {"windows", "linux", "apple"})
+        self.assertEqual(select(["desktop/ui/icons/nexus-prism.svg"]), {"windows", "windows_gui", "linux", "apple"})
         self.assertEqual(select(["scripts/package-linux-deb.sh", "packaging/rpm/nexus.spec"]), {"linux"})
         self.assertEqual(select(["scripts/package-macos-release.sh"]), {"apple"})
         self.assertEqual(select(["packaging/launchd/org.nexus.apple.daemon.plist"]), {"apple"})
@@ -72,13 +83,13 @@ class JobSelection(unittest.TestCase):
                      "src/protocols/proxy/shadowsocks/chunk.cpp", "src/relay/shadowsocks_native.cppm",
                      "src/app/config/tun.cpp", "src/app/tools/tun_udp.cppm", "src/net/packet/memory.cpp",
                      "src/net/udp/bridge.cpp", "src/net/udp-runtime/resolve.cppm"):
-            self.assertEqual(select([path]), ALL_JOBS, path)
+            self.assertEqual(select([path]), JOBS | {"peers"}, path)
         for path in ("src/net/sniff/stun.cppm", "src/app/tools/stun_rfc5780.cppm", "src/net/quic/connection.cppm"):
             self.assertEqual(select([path]), JOBS, path)
         linux = {"linux", "android", "core", "quality", "network"}
         self.assertEqual(select(["src/base/platform/socket_fast_io_linux.cpp"]), linux)
         self.assertEqual(select(["src/app/tools/tun_event_wait_linux.cpp"]), linux | {"peers"})
-        self.assertEqual(select(["src/app/tools/tun_event_wait_linux.cpp", "src/app/tools/main.cpp"]), ALL_JOBS)
+        self.assertEqual(select(["src/app/tools/tun_event_wait_linux.cpp", "src/app/tools/main.cpp"]), JOBS | {"peers"})
         for name in ("service_manager_windows.cpp", "windows_service_wait.cppm"):
             self.assertEqual(select([f"src/base/platform/{name}"]), {"windows", "windows_core"}, name)
         self.assertEqual(select(["mcpp/ios-arm64/mcpp.toml"]), {"apple"})

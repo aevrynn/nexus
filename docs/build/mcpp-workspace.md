@@ -40,6 +40,14 @@ Windows 用 Clang 前端采集分支执行次数（`-fprofile-instr-generate` / 
 
 仅验证 Linux x86-64 的发布优化时，可运行 `gh workflow run release.yml --ref main -f linux_pgo_only=true`。此模式生成两种内核和双后端基准报告，跳过其他平台、桌面打包及发布操作。
 
+Windows 发布任务在上传前解压两个 ZIP，核对独立内核和客户端内核的构建特性，并用两者检查 SOCKS5 和 mixed 示例配置。桌面测试通过 Windows UI Automation 确认 `Ctrl+2` 打开出站、`Ctrl+1` 返回首页。窗口最小化和关闭到托盘后，分别再次启动程序，确认原进程恢复窗口并重新测试快捷键，最后用 `Ctrl+Q` 退出。
+
+要复测已成功构建的 Windows 包，把 `RUN_ID` 换成发布工作流的运行编号。该命令读取保留期内的 `release-assets-windows`，只运行 Windows 测试，不重新构建或更新发布草稿。
+
+```sh
+gh workflow run release.yml --ref main -f verify_windows_run=RUN_ID
+```
+
 ## 2. 原生 `build.mcpp` 插件、工具链阶段与 `mcpp pack`
 
 Nexus 将 PGO 标志注入、GUI 源码生成、静态 musl 工具链装配与发行打包均收口至原生 `build.mcpp` 体系（`mcpp/pgo-plugin` 使用 `c++23`，其余主机插件与核心包使用 `c++26`）：
@@ -99,6 +107,8 @@ Android CI 和发布任务通过 `.github/actions/setup-android` 使用 Azul Zul
 工作流按档位隔离增量缓存。两种插桩档位共用测试目标、运行时限和检查项，审计阶段验证编译与链接插桩选项一致。静态分析与模糊测试并行，使用同一组 `fuzz-tests` 目标。静态分析通过普通 `ci` 档位生成模块和编译数据库，完整扫描所有匹配的源码。两个任务按检查类型和档位隔离缓存，排除已链接的程序和本轮自测的插件。直接运行 `scripts/run-libfuzzer.sh` 默认走 `fuzz`。发布工作流独立于这些日常档位。
 
 推送和拉取请求由[任务选择脚本](../../scripts/ci_changes.py)按改动选择平台。纯文档改动只运行仓库审计。共享源码和未知路径触发全部常规任务。手动、每周任务和无法确定比较基线的构建覆盖全部平台及[Linux 扩展测试](../planning/validation.md#3-linux-系统集成验证)。
+
+桌面界面、快捷键、单实例和 Windows 托盘相关改动会在 `windows-latest` 上构建 Slint 应用，并对本次构建的程序运行[原生窗口测试](../../tests/windows_desktop.ps1)。手动和每周任务也执行这项测试。只改内核时，Windows 任务沿用桥接层和 TUN 助手构建，跳过 Slint 安装。
 
 推送和拉取请求按源码、工具链和构建选项分别匹配 Swift 应用及 macOS 内核缓存。完全匹配时可复用已通过任务的对应产物。手动和每周任务都执行 Swift 测试与内核构建。各档位均验证内核运行、应用打包和解包后的图标。
 
