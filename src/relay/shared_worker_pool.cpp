@@ -84,13 +84,6 @@ namespace relay {
             while (!slot.stop_requested.load(std::memory_order_acquire)) {
                 drain_cmds(slot);
                 if (slot.stop_requested.load(std::memory_order_acquire)) break;
-                if (slot.servers.empty()) {
-                    std::unique_lock lk(slot.ctrl_mu);
-                    slot.ctrl_cv.wait_for(lk, 50ms, [&] {
-                        return slot.stop_requested.load(std::memory_order_acquire) || slot.cmd_head != nullptr;
-                    });
-                    continue;
-                }
                 auto wait = 200ms;
                 bool has_active = false;
                 for (auto& e : slot.servers) {
@@ -108,7 +101,8 @@ namespace relay {
                 }
                 if (!has_active) {
                     std::unique_lock lk(slot.ctrl_mu);
-                    slot.ctrl_cv.wait_for(lk, 50ms, [&] {
+                    // Attach and stop both publish under ctrl_mu before notifying.
+                    slot.ctrl_cv.wait(lk, [&] {
                         return slot.stop_requested.load(std::memory_order_acquire) || slot.cmd_head != nullptr;
                     });
                     continue;

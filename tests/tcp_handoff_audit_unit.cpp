@@ -304,6 +304,19 @@ namespace {
         s2.stop();
         pool.stop();
         require(!pool.running(), "pool stopped cleanly");
+
+        // Restart without listeners. Only queued commands and stop can wake a slot.
+        pool.ensure_started();
+        for (unsigned i = 0; i < pool.worker_count(); ++i) {
+            std::thread::id owner;
+            pool.exec_on_worker(i, [&] { owner = std::this_thread::get_id(); });
+            require(owner != std::this_thread::get_id(), "idle slot executes on worker");
+            pool.exec_on_worker(i, [&] {
+                require(owner == std::this_thread::get_id(), "idle slot accepts another command");
+            });
+        }
+        pool.stop();
+        require(!pool.running(), "idle pool stopped cleanly");
     }
 }
 
