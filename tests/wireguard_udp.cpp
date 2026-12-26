@@ -86,7 +86,7 @@ namespace {
         require(sink.ack == 228 && !flow->recv->read(data), "ACK old retransmit without redelivery");
     }
 
-    auto test_tcp_sack(bool ipv6, bool negotiated) -> void {
+    auto test_tcp_options(bool ipv6, bool negotiated, bool scale) -> void {
         using Bytes = std::vector<std::uint8_t>;
         using View = std::span<std::uint8_t const>;
         Bytes sent;
@@ -112,8 +112,12 @@ namespace {
             return ipv6 ? packet::parse_tcp6(sent).value().acknowledgement
                         : packet::parse_tcp4(sent).value().acknowledgement;
         };
+        auto window = [&]() {
+            return ipv6 ? packet::parse_tcp6(sent).value().window : packet::parse_tcp4(sent).value().window;
+        };
         auto syn = packet::parse_tcp_syn_options(options());
-        require(syn && syn->sack_permitted && syn->mss == (ipv6 ? 1220 : 1240), "SYN advertises MSS and SACK");
+        require(syn && syn->sack_permitted && syn->mss == (ipv6 ? 1220 : 1240) &&
+                syn->window_scale == 2 && window() == 65535, "unscaled SYN advertises MSS, SACK and WS");
         using Mode = relay::L3Mux::ReceiveMode;
         auto inject = [&](std::uint32_t seq, std::uint16_t flags, View opts, View payload, Mode mode = Mode::immediate) {
             auto segment = ipv6
@@ -124,11 +128,16 @@ namespace {
             sent.clear();
             mux.on_ip_packet(segment.value(), ++now, mode);
         };
-        std::array<std::uint8_t, 8> reply{2, 4, 5, 180, 4, 2, 1, 1};
-        inject(99, 0x12, View(reply).first(negotiated ? 8 : 4), {});
+        std::array<std::uint8_t, 12> reply{2, 4, 5, 180, 4, 2, 1, 1, 1, 3, 3, 0};
+        if (!negotiated) reply[4] = reply[5] = 1;
+        if (!ipv6) reply[11] = 15;
+        inject(99, 0x12, View(reply).first(scale ? 12 : 8), {});
         require(ack() == 100 && options().empty(), "SYN options do not leak into ACKs");
+        require(flow->peer_window == 65535 && window() == (scale ? 16384 : 65535),
+                "SYN-ACK is unscaled, first ACK uses negotiated local shift");
         std::array<std::uint8_t, 12> data{};
         inject(104, 0x18, {}, View(data).first(4));
+        require(flow->peer_window == (65535u << (scale && !ipv6 ? 14 : 0)), "independent bounded peer shift");
         std::array<std::uint8_t, 12> first{1, 1, 5, 10, 0, 0, 0, 104, 0, 0, 0, 108};
         require(ack() == 100 && std::ranges::equal(options(), negotiated ? View(first) : View{}),
                 "SACK only if negotiated");
@@ -166,7 +175,7 @@ namespace {
         sent.clear();
         std::array<std::uint8_t, 40> read{};
         require(flow->recv->read(read) == read.size(), "drain contiguous data");
-        mux.on_rx_read(*flow, now);
+        mux.on_rx_read(*flow, now, read.size());
         require(sent.empty(), "a small read does not advertise the full window a second time");
         inject(156, 0x10, {}, data, Mode::batched);
         inject(180, 0x10, {}, data, Mode::batched);
@@ -175,7 +184,60 @@ namespace {
         inject(168, 0x10, {}, data, Mode::batched);
         require(ack() == 192 && !flow->ack_pending && options().empty(), "immediate gap-fill ACK");
         inject(192, 0x11, {}, data, Mode::batched);
-        require(ack() == 205 && !flow->ack_pending, "FIN is acknowledged immediately");
+        require(ack() == 205 && window() == 0 && !flow->ack_pending, "FIN is acknowledged immediately");
+    }
+
+    auto test_receive_growth() -> void {
+        std::uint16_t window = 0;
+        auto send = [](void* ctx, std::span<std::uint8_t const> pkt) {
+            *static_cast<std::uint16_t*>(ctx) = packet::parse_tcp4(pkt).value().window;
+            return true;
+        };
+        relay::L3Mux mux({}, send, &window);
+        auto open = [&](bool scale) {
+            auto flow = mux.open_tcp(io::endpoint(io::ipv4_address::loopback(), 443), 9, 10);
+            std::array<std::uint8_t, 4> opts{1, 3, 3, 0};
+            mux.on_ip_packet(packet::make_tcp4({{127, 0, 0, 1}, mux.endpoint().local_v4, 443, flow->local_port,
+                99, 10, 0x12, 4096, 0, std::span(opts).first(scale ? 4 : 0), {}}).value(), 11);
+            return flow;
+        };
+        constexpr std::size_t initial = 64 * 1024;
+        std::vector<std::uint8_t> bytes(initial);
+        auto drain = [&](auto& flow, std::size_t n, std::uint64_t now) {
+            auto& recv = *flow->recv;
+            require(recv.insert(recv.next(), std::span(bytes).first(n)).accepted == n && recv.read(bytes) == n,
+                    "ordered read");
+            mux.on_rx_read(*flow, now, n);
+        };
+        auto plain = open(false);
+        drain(plain, initial, 12);
+        require(plain->recv->capacity() == initial, "a peer without window scale keeps the original ring");
+        auto fast = open(true);
+        drain(fast, initial / 2, 12);
+        drain(fast, initial / 2, 1012);
+        require(fast->recv->capacity() == initial, "slow reads do not accumulate");
+        drain(fast, initial / 2, 1013);
+        require(fast->recv->capacity() == 2 * initial && window == 32768, "advertise a larger drained ring");
+        drain(fast, initial, 1014);
+        drain(fast, initial, 1015);
+        require(fast->recv->capacity() == 4 * initial && window == 65535, "scaled window saturates without wrap");
+        for (unsigned i = 0; i < 125; ++i) {
+            auto f = open(true);
+            drain(f, initial, 12);
+        }
+        auto waiting = open(true);
+        drain(waiting, initial, 12);
+        require(waiting->recv->capacity() == initial, "growth stays within the shared budget");
+        mux.close_tcp(*fast);
+        drain(waiting, initial, 13);
+        require(waiting->recv->capacity() == 2 * initial, "close returns growth budget");
+        drain(waiting, initial, 14);
+        drain(waiting, initial, 15);
+        require(waiting->recv->capacity() == 4 * initial, "both growth steps are reclaimed");
+        mux.reset_flows();
+        auto fresh = open(true);
+        drain(fresh, initial, 12);
+        require(fresh->recv->capacity() == 2 * initial, "reset returns growth budget");
     }
 
     struct Host {
@@ -293,8 +355,10 @@ namespace {
 int main() {
     test_blocked_tcp();
     test_lost_ack();
+    test_receive_growth();
     for (bool ipv6 : {false, true})
-        for (bool negotiated : {false, true}) test_tcp_sack(ipv6, negotiated);
+        for (bool negotiated : {false, true})
+            for (bool scale : {false, true}) test_tcp_options(ipv6, negotiated, scale);
     auto context = corosio::make_io_context(false);
     bool done = false;
     capy::run_async(context.get_executor())(exercise(context, done));

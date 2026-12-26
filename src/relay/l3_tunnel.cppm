@@ -173,7 +173,7 @@ namespace relay::l3_detail {
                 if (canceled_ || session_.closed) co_return std::unexpected("IP tunnel closed");
                 if (flow->recv) {
                     if (auto n = flow->recv->read(out); n > 0) {
-                        host_->mux.on_rx_read(*flow, l3_now_ms());
+                        host_->mux.on_rx_read(*flow, l3_now_ms(), n);
                         session_.touched = Clock::now();
                         co_return n;
                     }

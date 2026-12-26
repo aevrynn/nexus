@@ -157,6 +157,15 @@ namespace tcp {
         }
         return count;
     }
+    auto ReceiveBuffer::grow_if_empty(std::size_t capacity) -> bool {
+        if (data_.empty() || ready_ || has_gaps() || fin_ || capacity <= data_.size() || capacity >= 0x80000000ull)
+            return false;
+        // Only the read cursor and D-SACK history survive a drained ring.
+        try { std::vector<std::uint8_t>(capacity).swap(data_); }
+        catch (std::bad_alloc const&) { return false; }
+        head_ = 0;
+        return true;
+    }
     auto ReceiveBuffer::finished() const noexcept -> bool {
         return fin_ && *fin_ == base_ + static_cast<std::uint32_t>(ready_);
     }

@@ -32,6 +32,9 @@ export namespace relay {
             std::uint16_t remote_port = 0, local_port = 0, peer_mss = 1360;
             std::uint32_t peer_window = 65535;
             std::uint16_t last_rx_win = 65535;
+            std::uint8_t peer_shift = 0, local_shift = 0;
+            std::uint32_t read_bytes = 0;
+            std::uint64_t read_started = 0;
             State state = State::syn_sent;
             std::uint32_t iss = 0;
             std::uint64_t syn_deadline = 0;
@@ -143,6 +146,10 @@ export namespace relay {
             }
         };
 
+        static constexpr std::uint8_t rx_shift = 2;
+        static constexpr std::size_t initial_rx = 64 * 1024, max_rx = initial_rx << rx_shift;
+        static constexpr std::size_t extra_rx_budget = 8 * 1024 * 1024;
+        std::size_t extra_rx_ = 0;
         L3Endpoint cfg_;
         SendPacketFn send_fn_;
         void* send_ctx_;
@@ -211,11 +218,15 @@ export namespace relay {
             return ok;
         }
 
+        auto offer_scale(TcpFlow const& f) const noexcept -> bool {
+            return cfg_.mtu >= (f.is_v6 ? 60u : 40u) + 12u;
+        }
+
         auto emit_syn(TcpFlow const& f) -> bool {
             auto mss = local_mss(f.is_v6);
-            std::array<std::uint8_t, 8> opt{2, 4, static_cast<std::uint8_t>(mss >> 8),
-                static_cast<std::uint8_t>(mss), 4, 2, 1, 1}; // MSS, SACK permitted, padding
-            return emit_tcp(f, f.iss, 0, 0x02, 65535, opt, {});
+            std::array<std::uint8_t, 12> opt{2, 4, static_cast<std::uint8_t>(mss >> 8),
+                static_cast<std::uint8_t>(mss), 4, 2, 1, 1, 1, 3, 3, rx_shift}; // MSS, SACK permitted, window scale
+            return emit_tcp(f, f.iss, 0, 0x02, 65535, std::span(opt).first(offer_scale(f) ? 12u : 8u), {});
         }
 
         static auto same_remote(bool is_v6, std::array<std::uint8_t, 16> const& a, std::span<std::uint8_t const> b) noexcept -> bool {
@@ -223,14 +234,14 @@ export namespace relay {
             return b.size() >= n && std::equal(a.begin(), a.begin() + static_cast<std::ptrdiff_t>(n), b.begin());
         }
 
-        static auto win16(tcp::ReceiveBuffer const& r) noexcept -> std::uint16_t {
-            return static_cast<std::uint16_t>(std::min<std::size_t>(r.window(), 65535));
+        static auto win16(TcpFlow const& f) noexcept -> std::uint16_t {
+            return static_cast<std::uint16_t>(std::min<std::size_t>(f.recv->window() >> f.local_shift, 65535));
         }
 
         auto send_ack(TcpFlow& f, std::uint64_t now, tcp::SackBlock duplicate = {}) -> void {
             f.ack_pending = false;
             auto const seq = f.fin_sent ? f.fin_seq + 1 : f.send->next();
-            auto const rw = win16(*f.recv);
+            auto const rw = win16(f);
             if (emit_tcp(f, seq, f.recv->next(), 0x10, rw, {}, {}, {}, duplicate)) {
                 f.last_rx_win = rw;
                 f.ack_retry = 0;
@@ -262,6 +273,7 @@ export namespace relay {
         auto reset_flows() -> void {
             for (auto& f : tcp_.items()) { f->state = TcpFlow::State::closed; f->changed.set(); if (port_pool_) port_pool_->release_tcp(f->local_port); }
             tcp_.clear();
+            extra_rx_ = 0;
             for (auto& f : udp_.items()) { f->closed = true; f->rx_event.set(); if (port_pool_) port_pool_->release_udp(f->local_port); }
             udp_.clear();
         }
@@ -289,7 +301,11 @@ export namespace relay {
             }
             f.state = TcpFlow::State::closed; f.changed.set();
             auto const port = f.local_port;
-            if (tcp_.erase(port, &f) && port_pool_) port_pool_->release_tcp(port);
+            auto const capacity = f.recv ? f.recv->capacity() : 0;
+            if (tcp_.erase(port, &f)) {
+                if (capacity > initial_rx) extra_rx_ -= capacity - initial_rx;
+                if (port_pool_) port_pool_->release_tcp(port);
+            }
         }
 
         auto request_fin(TcpFlow& f, std::uint64_t now) -> void {
@@ -298,13 +314,7 @@ export namespace relay {
             flush_tx(f, now);
         }
 
-        auto on_rx_read(TcpFlow& f, std::uint64_t now) -> void {
-            if (f.state != TcpFlow::State::established || !f.recv || f.recv->finished()) return;
-            auto const rw = win16(*f.recv);
-            if (rw > f.last_rx_win && (f.last_rx_win < f.peer_mss || rw - f.last_rx_win >= 16384)) {
-                if (!f.ack_retry) send_ack(f, now);
-            }
-        }
+        auto on_rx_read(TcpFlow& f, std::uint64_t now, std::size_t bytes) -> void;
 
         auto flush_tx(TcpFlow& f, std::uint64_t now) -> void {
             if (f.state != TcpFlow::State::established) return;
@@ -314,7 +324,7 @@ export namespace relay {
                 auto const budget = std::min<std::size_t>(f.peer_mss, cap - f.send->in_flight());
                 auto slice = f.send->unsent_view(budget);
                 if (slice.empty()) break;
-                auto const rw = win16(*f.recv);
+                auto const rw = win16(f);
                 if (!emit_tcp(f, slice.sequence, f.recv->next(), 0x18, rw, {}, slice.head, slice.tail)) {
                     // A refused first segment has no ACK or retransmit timer to resume it.
                     if (!f.send->in_flight()) {
@@ -336,7 +346,7 @@ export namespace relay {
                 f.fin_sent = true;
                 f.fin_retries = 0;
                 f.fin_deadline = now + 1000;
-                auto const rw = win16(*f.recv);
+                auto const rw = win16(f);
                 if (emit_tcp(f, f.fin_seq, f.recv->next(), 0x11, rw, {}, {})) {
                     f.last_rx_win = rw;
                     f.ack_pending = false;

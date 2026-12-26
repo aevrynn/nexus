@@ -34,6 +34,8 @@ export namespace tcp {
         [[nodiscard]] auto insert(std::uint32_t sequence, std::span<std::uint8_t const> data) -> ReceiveResult;
         [[nodiscard]] auto insert_fin(std::uint32_t sequence) noexcept -> FinResult;
         [[nodiscard]] auto read(std::span<std::uint8_t> output) noexcept -> std::size_t;
+        [[nodiscard]] auto capacity() const noexcept -> std::size_t { return data_.size(); }
+        [[nodiscard]] auto grow_if_empty(std::size_t capacity) -> bool;
         auto release_storage() noexcept -> void { std::vector<std::uint8_t>{}.swap(data_); }
         [[nodiscard]] auto next() const noexcept -> std::uint32_t;
         [[nodiscard]] auto ready() const noexcept -> std::size_t { return ready_; }

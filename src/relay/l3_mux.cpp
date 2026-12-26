@@ -26,12 +26,17 @@ namespace relay {
             auto syn = packet::parse_tcp_syn_options(opts);
             if (!syn) return;
             auto sb = tcp::TimedSend::create(f.iss + 1, 65536);
-            auto rb = tcp::ReceiveBuffer::create(seq + 1, 65536);
+            auto rb = tcp::ReceiveBuffer::create(seq + 1, initial_rx);
             if (!sb || !rb) { f.state = TcpFlow::State::closed; f.changed.set(); return; }
             f.send.emplace(std::move(*sb));
             f.recv.emplace(std::move(*rb));
             f.peer_mss = std::min(local_mss(is_v6), std::max<std::uint16_t>(536, syn->mss.value_or(536)));
             f.peer_sack = syn->sack_permitted;
+            if (syn->window_scale && offer_scale(f)) {
+                f.peer_shift = *syn->window_scale;
+                f.local_shift = rx_shift;
+            }
+            // RFC 7323: SYN and SYN-ACK window fields are never scaled.
             f.peer_window = peer_win;
             f.send->set_peer_window(peer_win);
             f.state = TcpFlow::State::established;
@@ -42,7 +47,7 @@ namespace relay {
         bool need_ack = false, defer = false;
         tcp::SackBlock duplicate;
         if (flags & 0x10) {
-            f.peer_window = peer_win;
+            f.peer_window = static_cast<std::uint32_t>(peer_win) << ((flags & 0x02) ? 0 : f.peer_shift);
             if (f.peer_window > 0) { f.persist_deadline = 0; f.persist_retries = 0; }
             std::uint32_t data_ack = ack;
             if (f.fin_sent && ack == f.fin_seq + 1) {
@@ -50,7 +55,7 @@ namespace relay {
                 data_ack = f.send->next();
             }
             bool carries_data_or_ctrl = !payload.empty() || ((flags & 0x03u) != 0);
-            (void)f.send->acknowledge(data_ack, now, carries_data_or_ctrl, static_cast<std::uint32_t>(peer_win));
+            (void)f.send->acknowledge(data_ack, now, carries_data_or_ctrl, f.peer_window);
             flush_tx(f, now);
             if (f.state == TcpFlow::State::closed) return;
         }
@@ -73,6 +78,29 @@ namespace relay {
             else send_ack(f, now, duplicate);
         }
         if (need_ack || (flags & 0x10)) f.changed.set();
+    }
+
+    auto L3Mux::on_rx_read(TcpFlow& f, std::uint64_t now, std::size_t bytes) -> void {
+        if (f.state != TcpFlow::State::established || !f.recv || f.recv->finished()) return;
+        auto const capacity = f.recv->capacity();
+        if (f.local_shift && capacity < max_rx && extra_rx_ + capacity <= extra_rx_budget) {
+            // Sample application consumption on reads only. Grow one step after a
+            // full window in two RTTs, and only when there is nothing to copy.
+            auto const interval = 2 * std::clamp<std::uint64_t>(f.send->srtt_ms().value_or(50), 8, 250);
+            if (!f.read_bytes || now - f.read_started > interval) {
+                f.read_started = now;
+                f.read_bytes = 0;
+            }
+            f.read_bytes = static_cast<std::uint32_t>(std::min(capacity, f.read_bytes + bytes));
+            if (f.read_bytes == capacity && !f.recv->ready() && !f.recv->has_gaps()) {
+                if (f.recv->grow_if_empty(capacity * 2)) extra_rx_ += capacity;
+                f.read_bytes = 0;
+            }
+        }
+        auto const prior = static_cast<std::uint32_t>(f.last_rx_win) << f.local_shift;
+        auto const window = static_cast<std::uint32_t>(win16(f)) << f.local_shift;
+        if (!f.ack_retry && window > prior && (prior < f.peer_mss || window - prior >= 16384))
+            send_ack(f, now);
     }
 
     auto L3Mux::on_ip_packet(std::span<std::uint8_t const> pkt, std::uint64_t now,
@@ -139,7 +167,7 @@ namespace relay {
                 if (f->send->expired(now)) { f->state = TcpFlow::State::closed; f->changed.set(); continue; }
                 auto const rtx_max = f->peer_window ? std::min<std::size_t>(f->peer_mss, f->peer_window) : std::size_t{f->peer_mss};
                 if (auto d = f->send->due_view(now, rtx_max); d && *d) {
-                    auto const rw = win16(*f->recv);
+                    auto const rw = win16(*f);
                     if (emit_tcp(*f, (*d)->sequence, f->recv->next(), 0x18, rw, {}, (*d)->head, (*d)->tail)) {
                         f->last_rx_win = rw;
                         (void)f->send->retransmitted(now);
@@ -149,13 +177,13 @@ namespace relay {
                     if (f->persist_retries >= 8) { f->state = TcpFlow::State::closed; f->changed.set(); continue; }
                     ++f->persist_retries;
                     f->persist_deadline = now + (500ull << std::min(f->persist_retries, 4u));
-                    auto const rw = win16(*f->recv);
+                    auto const rw = win16(*f);
                     if (emit_tcp(*f, f->send->una() - 1, f->recv->next(), 0x10, rw, {}, {})) f->last_rx_win = rw;
                 } else if (f->fin_sent && !f->fin_acked && now >= f->fin_deadline) {
                     if (f->fin_retries >= 8) { f->state = TcpFlow::State::closed; f->changed.set(); continue; }
                     ++f->fin_retries;
                     f->fin_deadline = now + (1000ull << std::min(f->fin_retries, 3u));
-                    auto const rw = win16(*f->recv);
+                    auto const rw = win16(*f);
                     if (emit_tcp(*f, f->fin_seq, f->recv->next(), 0x11, rw, {}, {})) f->last_rx_win = rw;
                 }
             }

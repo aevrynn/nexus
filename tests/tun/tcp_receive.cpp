@@ -7,9 +7,10 @@ int main() {
     if (!buffer) return 1;
     std::array<std::uint8_t, 2> later{'c','d'}, first{'a','b'};
     auto r = buffer->insert(0, later);
-    if (r.accepted != 2 || buffer->ready() || buffer->next() != 0xfffffffe) return 1;
+    if (r.accepted != 2 || buffer->ready() || buffer->next() != 0xfffffffe || buffer->grow_if_empty(12)) return 1;
     r = buffer->insert(0xfffffffe, first);
-    if (r.accepted != 2 || buffer->ready() != 4 || buffer->next() != 2 || buffer->window() != 2) return 1;
+    if (r.accepted != 2 || buffer->ready() != 4 || buffer->next() != 2 || buffer->window() != 2 ||
+        buffer->grow_if_empty(12)) return 1;
     std::array<std::uint8_t, 3> overlap{'X','Y','e'};
     r = buffer->insert(0, overlap);
     if (r.duplicate != 2 || r.accepted != 1 || buffer->next() != 3) return 1;
@@ -50,7 +51,7 @@ int main() {
     if (closing->read(output) != 3 || output != before_fin || !closing->finished() || closing->next() != 2) return 1;
     auto full_fin = t::ReceiveBuffer::create(10, 2);
     if (full_fin->insert_fin(12) != t::FinResult::outside || full_fin->insert_fin(10) != t::FinResult::accepted ||
-        !full_fin->finished() || full_fin->next() != 11) return 1;
+        !full_fin->finished() || full_fin->next() != 11 || full_fin->grow_if_empty(4)) return 1;
     auto acknowledged = t::ReceiveBuffer::create(50, 2);
     if (acknowledged->insert(50, first).accepted != 2 || acknowledged->window() != 0 ||
         acknowledged->insert_fin(51) != t::FinResult::outside ||
@@ -87,5 +88,11 @@ int main() {
         sack[11] != 2 || !wrap->sack_options(opts).empty()) return 1;
     if (wrap->insert(2, end).accepted != 4 || wrap->read(remaining) != 4 ||
         !wrap->insert(0xffffffff, overlap).duplicate_block.empty()) return 1;
+    if (wrap->grow_if_empty(4) || wrap->grow_if_empty(0x80000000ull) || !wrap->grow_if_empty(8) ||
+        wrap->next() != 6 || wrap->window() != 8 || wrap->insert(2, end).duplicate_block.right != 6 ||
+        !wrap->insert(1, one).duplicate_block.empty() || wrap->insert(6, first).accepted != 2 ||
+        wrap->read(drained) != 2 || drained != first) return 1;
+    wrap->release_storage();
+    if (wrap->grow_if_empty(8)) return 1;
     std::cout << "TCP bounded receive reordering, overlap and sequence wrap passed\n";
 }
