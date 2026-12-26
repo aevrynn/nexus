@@ -1,6 +1,7 @@
 // Shared Snell v4/v6 outbound relay, direct/pooled tunnel, worker cache, and factory builder.
 module relay:snell_outbound_core;
 import std;
+import utility;
 import proxy.v4;
 import config;
 import snell.record;
@@ -178,7 +179,7 @@ namespace relay::snell_detail {
             if (starting_ || connected_ || stop_.stop_requested() || session_.closed) co_return TunnelConnectResult::failed;
             if (Clock::now() >= deadline) co_return TunnelConnectResult::timeout;
             starting_ = true;
-            struct Guard { SnellDirectTunnelCore& self; bool done = false; ~Guard() { self.starting_ = false; if (!done) self.cancel(); } } guard{*this};
+            utility::scope_exit guard{[this]() noexcept { starting_ = false; if (!connected_) cancel(); }};
             auto bound = co_await bind_snell_socket(mode_, session_, context_, profile_.target, options_, detour_,
                 dns_, lower_, lower_stream_, tcp_, fast_, socket_, deadline);
             if (stop_.stop_requested() || session_.closed) co_return TunnelConnectResult::failed;
@@ -186,7 +187,8 @@ namespace relay::snell_detail {
             TunnelConnectResult result = packets ? co_await relay_.start_packets(deadline) : co_await relay_.start(target, deadline, domain);
             if (stop_.stop_requested() || session_.closed) co_return TunnelConnectResult::failed;
             if (result != TunnelConnectResult::connected) co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : result;
-            connected_ = true; guard.done = true; co_return result;
+            connected_ = true;
+            co_return result;
         }
         auto send(std::span<std::uint8_t const> b) { return relay_.send(b); }
         auto read(std::span<std::uint8_t> b) { return relay_.read(b); }
@@ -380,24 +382,25 @@ namespace relay::snell_detail {
             if (starting_ || ready_ || packet_tunnel_ || stop_.stop_requested() || session_.closed) co_return TunnelConnectResult::failed;
             if (Clock::now() >= deadline) co_return TunnelConnectResult::timeout;
             starting_ = true;
-            struct Guard { SnellPooledTunnelCore& self; bool done = false; ~Guard() { self.starting_ = false; if (!done) self.cancel(); } } guard{*this};
-            auto lease = worker_.pool.take([this] { return worker_.create(); });
-            if (!lease) co_return TunnelConnectResult::failed;
-            lease_.emplace(std::move(*lease));
+            utility::scope_exit guard{[this]() noexcept { starting_ = false; if (!ready_) cancel(); }};
+            // The moved-from lease need not live in the coroutine frame.
+            if (auto lease = worker_.pool.take([this] { return worker_.create(); })) {
+                lease_.emplace(std::move(*lease));
+            } else co_return TunnelConnectResult::failed;
             auto result = co_await lease_->node().start(endpoint, deadline, domain);
             if (stop_.stop_requested() || session_.closed || lease_->node().stopping()) co_return TunnelConnectResult::failed;
-            if (result != TunnelConnectResult::connected) co_return result;
-            ready_ = true; guard.done = true; co_return result;
+            ready_ = result == TunnelConnectResult::connected;
+            co_return result;
         }
         auto connect_packets(Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
             if (starting_ || ready_ || packet_tunnel_ || stop_.stop_requested() || session_.closed) co_return TunnelConnectResult::failed;
             starting_ = true;
-            struct Guard { SnellPooledTunnelCore& self; bool done = false; ~Guard() { self.starting_ = false; if (!done) self.cancel(); } } guard{*this};
+            utility::scope_exit guard{[this]() noexcept { starting_ = false; if (!ready_) cancel(); }};
             packet_tunnel_ = pro::make_proxy<TunnelFacade, SnellDirectTunnelCore<Traits>>(
                 worker_.mode, session_, worker_.env.context, worker_.profile, local_, worker_.options, worker_.detour);
             auto result = co_await packet_tunnel_->connect_packets(deadline);
             if (stop_.stop_requested() || session_.closed) co_return TunnelConnectResult::failed;
-            if (result == TunnelConnectResult::connected) { ready_ = true; guard.done = true; }
+            ready_ = result == TunnelConnectResult::connected;
             co_return result;
         }
         auto send(std::span<std::uint8_t const> data) -> capy::task<bool> {
