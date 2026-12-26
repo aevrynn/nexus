@@ -6,7 +6,8 @@ import dns.fakeip_response;
 import dns.fakeip_target;
 export import dns.fakeip_registry;
 export namespace dns {
-    // A single mutex serializes registry and pool operations across workers.
+    // Sealing publishes immutable range bounds. The mutex still serializes
+    // registration, pool lifetimes, mapping changes and lease operations.
     // Handles retain the state; each individual handle still has one owner.
     class FakeIpShared {
         struct State {
@@ -15,9 +16,9 @@ export namespace dns {
             functional::copyable_function<void()> on_flush;
             std::mutex mutex;
             FakeIpRegistry registry;
-            std::optional<FakeIpIpv6Range> ipv6;
+            std::optional<FakeIpIpv6Range> const ipv6;
             std::size_t ranges=0;
-            bool sealed=false;
+            std::atomic<bool> sealed{false};
             explicit State(std::size_t limit,std::shared_ptr<void> owner,std::optional<FakeIpIpv6Range> prefix)
                 : lifetime(std::move(owner)),registry(limit),ipv6(prefix) {}
         };
@@ -25,7 +26,7 @@ export namespace dns {
         [[nodiscard]] auto lookup_ptr_locked(std::span<std::uint8_t const> address,std::uint64_t view,
             std::chrono::steady_clock::time_point now) const
             -> std::expected<FakeIpPtrLookup,FakeIpRegistryError> {
-            if (!state_->sealed) return std::unexpected(FakeIpRegistryError::unsealed);
+            if (!sealed()) return std::unexpected(FakeIpRegistryError::unsealed);
             if (address.size()!=4 && address.size()!=16) return std::unexpected(FakeIpRegistryError::invalid);
             if (address.size()==16 && state_->ipv6 && state_->ipv6->contains(address.first<16>())) {
                 if (!std::ranges::equal(address.first(12),state_->ipv6->network))
@@ -90,7 +91,7 @@ export namespace dns {
         [[nodiscard]] auto reserve(std::uint32_t first,std::uint32_t last)
             -> std::expected<void,FakeIpRegistryError> {
             std::lock_guard guard(state_->mutex);
-            if (state_->sealed) return std::unexpected(FakeIpRegistryError::sealed);
+            if (sealed()) return std::unexpected(FakeIpRegistryError::sealed);
             auto result=state_->registry.add(first,last,nullptr);
             if (result) ++state_->ranges;
             return result;
@@ -98,7 +99,7 @@ export namespace dns {
         [[nodiscard]] auto add_pool(std::uint32_t first,std::uint32_t last,std::unique_ptr<FakeIpPool> pool)
             -> std::expected<void,FakeIpRegistryError> {
             std::lock_guard guard(state_->mutex);
-            if (state_->sealed) return std::unexpected(FakeIpRegistryError::sealed);
+            if (sealed()) return std::unexpected(FakeIpRegistryError::sealed);
             auto result=state_->registry.add(first,last,std::move(pool));
             if (result) ++state_->ranges;
             return result;
@@ -115,7 +116,7 @@ export namespace dns {
             std::chrono::steady_clock::time_point start,std::chrono::steady_clock::duration interval)
             -> std::expected<void,FakeIpRegistryError> {
             std::lock_guard guard(state_->mutex);
-            if (state_->sealed) return std::unexpected(FakeIpRegistryError::sealed);
+            if (sealed()) return std::unexpected(FakeIpRegistryError::sealed);
             auto result=state_->registry.add_quarantined(first,last,alloc_first,alloc_last,ttl,grace,start,interval);
             if (result) ++state_->ranges;
             return result;
@@ -124,7 +125,7 @@ export namespace dns {
             std::uint32_t alloc_first,std::uint32_t alloc_last,std::chrono::seconds ttl,std::chrono::seconds grace,
             std::chrono::steady_clock::duration interval) -> std::expected<void,FakeIpRegistryError> {
             std::lock_guard guard(state_->mutex);
-            if (state_->sealed) return std::unexpected(FakeIpRegistryError::sealed);
+            if (sealed()) return std::unexpected(FakeIpRegistryError::sealed);
             auto result=state_->registry.add_quarantined(first,last,alloc_first,alloc_last,ttl,grace,
                                                          std::chrono::steady_clock::now(),interval);
             if (result) ++state_->ranges;
@@ -134,11 +135,11 @@ export namespace dns {
         [[nodiscard]] auto seal() -> std::expected<void,FakeIpRegistryError> {
             std::lock_guard guard(state_->mutex);
             if (!state_->ranges) return std::unexpected(FakeIpRegistryError::invalid);
-            state_->sealed=true;
+            state_->sealed.store(true,std::memory_order_release);
             return {};
         }
-        [[nodiscard]] auto sealed() const -> bool {
-            std::lock_guard guard(state_->mutex); return state_->sealed;
+        [[nodiscard]] auto sealed() const noexcept -> bool {
+            return state_->sealed.load(std::memory_order_acquire);
         }
         auto set_flush_hook(functional::copyable_function<void()> flush_fn) -> void {
             std::lock_guard guard(state_->mutex);
@@ -157,13 +158,11 @@ export namespace dns {
             return state_->registry.flush_unpinned();
         }
         [[nodiscard]] auto contains(std::uint32_t address) const -> std::expected<bool,FakeIpRegistryError> {
-            std::lock_guard guard(state_->mutex);
-            if (!state_->sealed) return std::unexpected(FakeIpRegistryError::unsealed);
+            if (!sealed()) return std::unexpected(FakeIpRegistryError::unsealed);
             return state_->registry.contains(address);
         }
         [[nodiscard]] auto contains(std::span<std::uint8_t const> address) const -> std::expected<bool,FakeIpRegistryError> {
-            std::lock_guard guard(state_->mutex);
-            if (!state_->sealed) return std::unexpected(FakeIpRegistryError::unsealed);
+            if (!sealed()) return std::unexpected(FakeIpRegistryError::unsealed);
             if (address.size()!=4 && address.size()!=16) return std::unexpected(FakeIpRegistryError::invalid);
             if (address.size()==16 && state_->ipv6 && state_->ipv6->contains(address.first<16>())) return true;
             auto key=fakeip_ipv4_key(address);
@@ -173,7 +172,7 @@ export namespace dns {
             std::chrono::steady_clock::time_point now)
             -> std::expected<std::unique_ptr<Response>,std::variant<FakeIpRegistryError,FakeIpDnsError>> {
             std::lock_guard guard(state_->mutex);
-            if (!state_->sealed) return std::unexpected(std::variant<FakeIpRegistryError,FakeIpDnsError>{FakeIpRegistryError::unsealed});
+            if (!sealed()) return std::unexpected(std::variant<FakeIpRegistryError,FakeIpDnsError>{FakeIpRegistryError::unsealed});
             auto response=state_->registry.respond(first,query,view,now);
             if (!response) return std::unexpected(response.error());
             return std::unique_ptr<Response>(new Response(state_,std::move(*response)));
@@ -182,25 +181,35 @@ export namespace dns {
         [[nodiscard]] auto respond(std::uint32_t first,std::span<std::uint8_t const> query,std::uint64_t view,bool ipv6=false)
             -> std::expected<std::unique_ptr<Response>,std::variant<FakeIpRegistryError,FakeIpDnsError>> {
             std::lock_guard guard(state_->mutex);
-            if (!state_->sealed) return std::unexpected(std::variant<FakeIpRegistryError,FakeIpDnsError>{FakeIpRegistryError::unsealed});
+            if (!sealed()) return std::unexpected(std::variant<FakeIpRegistryError,FakeIpDnsError>{FakeIpRegistryError::unsealed});
             if (ipv6 && !state_->ipv6) return std::unexpected(std::variant<FakeIpRegistryError,FakeIpDnsError>{FakeIpDnsError::unsupported});
             auto response=state_->registry.respond(first,query,view,std::chrono::steady_clock::now(),ipv6 ? state_->ipv6 : std::nullopt);
             if (!response) return std::unexpected(response.error());
             return std::unique_ptr<Response>(new Response(state_,std::move(*response)));
         }
+    private:
+        [[nodiscard]] auto acquire_key(std::uint32_t address,std::uint64_t view,bool alias,
+            std::optional<std::chrono::steady_clock::time_point> now={})
+            -> std::expected<std::unique_ptr<Target>,FakeIpRegistryError> {
+            if (!state_->registry.contains(address)) {
+                if (alias) return std::unexpected(FakeIpRegistryError::unknown);
+                return std::unique_ptr<Target>{};
+            }
+            std::lock_guard guard(state_->mutex);
+            auto target=state_->registry.acquire(address,view,now ? *now : std::chrono::steady_clock::now());
+            if (!target) return std::unexpected(target.error());
+            if (!*target) return std::unexpected(FakeIpRegistryError::unknown);
+            return std::unique_ptr<Target>(new Target(state_,std::move(*target)));
+        }
+    public:
         [[nodiscard]] auto acquire(std::uint32_t address,std::uint64_t view,std::chrono::steady_clock::time_point now)
             -> std::expected<std::unique_ptr<Target>,FakeIpRegistryError> {
-            std::lock_guard guard(state_->mutex);
-            if (!state_->sealed) return std::unexpected(FakeIpRegistryError::unsealed);
-            auto target=state_->registry.acquire(address,view,now);
-            if (!target) return std::unexpected(target.error());
-            if (!*target) return std::unique_ptr<Target>{};
-            return std::unique_ptr<Target>(new Target(state_,std::move(*target)));
+            if (!sealed()) return std::unexpected(FakeIpRegistryError::unsealed);
+            return acquire_key(address,view,false,now);
         }
         [[nodiscard]] auto acquire(std::span<std::uint8_t const> address,std::uint64_t view)
             -> std::expected<std::unique_ptr<Target>,FakeIpRegistryError> {
-            std::lock_guard guard(state_->mutex);
-            if (!state_->sealed) return std::unexpected(FakeIpRegistryError::unsealed);
+            if (!sealed()) return std::unexpected(FakeIpRegistryError::unsealed);
             if (address.size()!=4 && address.size()!=16) return std::unexpected(FakeIpRegistryError::invalid);
             auto key=fakeip_ipv4_key(address);
             bool alias=address.size()==16 && state_->ipv6 && state_->ipv6->contains(address.first<16>());
@@ -210,20 +219,12 @@ export namespace dns {
                 key=fakeip_ipv4_key(address.last(4));
             }
             if (!key) return std::unique_ptr<Target>{};
-            auto result=state_->registry.acquire(*key,view,std::chrono::steady_clock::now());
-            if (!result) return std::unexpected(result.error());
-            if (*result) return std::unique_ptr<Target>(new Target(state_,std::move(*result)));
-            if (alias) return std::unexpected(FakeIpRegistryError::unknown);
-            return std::unique_ptr<Target>{};
+            return acquire_key(*key,view,alias);
         }
         [[nodiscard]] auto acquire(std::uint32_t address,std::uint64_t view)
             -> std::expected<std::unique_ptr<Target>,FakeIpRegistryError> {
-            std::lock_guard guard(state_->mutex);
-            if (!state_->sealed) return std::unexpected(FakeIpRegistryError::unsealed);
-            auto target=state_->registry.acquire(address,view,std::chrono::steady_clock::now());
-            if (!target) return std::unexpected(target.error());
-            if (!*target) return std::unique_ptr<Target>{};
-            return std::unique_ptr<Target>(new Target(state_,std::move(*target)));
+            if (!sealed()) return std::unexpected(FakeIpRegistryError::unsealed);
+            return acquire_key(address,view,false);
         }
         [[nodiscard]] auto lookup_ptr(std::span<std::uint8_t const> address,std::uint64_t view,
             std::chrono::steady_clock::time_point now) const

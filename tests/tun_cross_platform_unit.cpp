@@ -22,6 +22,8 @@ import packet.tun_network_darwin;
 import packet.tun_network_windows;
 import cli.tun_host;
 import cli.tun_enabled;
+import dns.fakeip;
+import dns.fakeip_shared;
 import state.fakeip;
 
 namespace {
@@ -93,6 +95,38 @@ namespace {
         platform::close_unadopted_socket(*sock);
         nexus_core_set_protect_fd_callback(nullptr, nullptr);
         require(!platform::has_protect_fd_callback(), "protect_fd cleared cleanly");
+    }
+
+    auto test_fakeip_ranges() -> void {
+        using namespace std::chrono_literals;
+        constexpr std::uint32_t base = 0xc6120000u;
+        dns::FakeIpShared registry(2, {}, dns::FakeIpIpv6Range{{0xfd, 0x12}, 48});
+        require(!registry.contains(base) && !registry.acquire(base, 0), "unpublished ranges fail closed");
+        require(registry.reserve(base + 256, base + 511) &&
+                registry.add(base, base + 255, base + 1, base + 254, 60s, 1s) && registry.seal(),
+                "publish the configured and historical ranges");
+        require(!registry.reserve(0, 1), "cannot change published bounds");
+        std::array<std::uint8_t, 16> mapped{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 198, 18, 0, 1};
+        std::array<std::uint8_t, 16> alias{0xfd, 0x12};
+        require(registry.contains(alias).value_or(false) && !registry.acquire(alias, 0),
+                "an IPv6 alias with no backing address stays protected");
+        alias[7] = 1;
+        require(registry.contains(alias).value_or(false) && !registry.acquire(alias, 0),
+                "unused portion of the IPv6 prefix stays protected");
+        std::latch ready(3);
+        auto reader = [&] {
+            ready.arrive_and_wait();
+            for (int i = 0; i < 4096; ++i) {
+                auto outside = registry.acquire(base - 1, 0);
+                require(outside && !*outside && !registry.contains(base + 512).value_or(true) &&
+                        registry.contains(mapped).value_or(false) && registry.contains(base + 511).value_or(false),
+                        "normal addresses bypass the pools while reserved and retiring ranges stay protected");
+            }
+        };
+        std::jthread first(reader), second(reader);
+        ready.arrive_and_wait();
+        require(registry.retire(base) && !registry.acquire(mapped, 0) && registry.contains(base).value_or(false),
+                "retiring a range never makes its addresses routable");
     }
 
     auto test_route_plans_and_attach() -> void {
@@ -390,6 +424,7 @@ routing { final "direct"; }
 }
 
 int main() {
+    test_fakeip_ranges();
     test_protect_fd();
     test_route_plans_and_attach();
     test_ios_bridge_e2e();

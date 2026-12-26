@@ -16,7 +16,7 @@ export namespace dns {
     // target handles. No operation provides restart safety.
     class FakeIpRegistry {
         using Clock=std::chrono::steady_clock;
-        struct Range { std::uint32_t first,last; std::unique_ptr<FakeIpPool> pool; bool active;
+        struct Range { std::uint32_t const first,last; std::unique_ptr<FakeIpPool> pool; bool active;
             std::optional<Clock::time_point> quarantine_start, quarantine_end; };
         std::vector<Range> ranges_;
         std::size_t limit_;
@@ -38,8 +38,8 @@ export namespace dns {
             std::chrono::seconds grace,Clock::time_point start,Clock::duration interval)
             -> std::expected<void,FakeIpRegistryError>;
         [[nodiscard]] auto retire(std::uint32_t first) -> std::expected<void,FakeIpRegistryError>;
-        // Includes reserved, quarantined and retired ranges. Serialized with
-        // all registry mutations; does not inspect or pin any mapping.
+        // Reads only immutable bounds, including reserved, quarantined and
+        // retired ranges. Concurrent reads are safe once registration ends.
         [[nodiscard]] auto contains(std::uint32_t address) const noexcept -> bool;
         // A pending response can still finish after its range is retired.
         [[nodiscard]] auto respond(std::uint32_t first,std::span<std::uint8_t const> query,
