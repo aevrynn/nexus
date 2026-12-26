@@ -100,7 +100,11 @@ Linux 裸 TCP 直连路径在握手与已读前缀写完后进入零拷贝 `rela
 
 编译期间用 IPv4 和 IPv6 的合法前缀长度直接定位分组，所有指令复用同一张临时表。运行时仍按原有规则顺序匹配。清空 DNS 已缓存的回复时统一重置字节数，保留等待上游的查询。
 
-配置与规则源经解析、规范化、校验与编译形成不可变 `RouteProgram` 执行模型，按精确域名、标签后缀、IP 与端口区间选择专用索引结构。平铺型 `schema-version 2` / `kind "predicate"` KDL 规则集在 `src/net/rules/kdl.cpp` 走零 DOM 单遍扫描快路径（遇嵌套逻辑、转义或非法语法无缝回退 Glaze 全量解析）；`RouteProgram::compile()` 与 `Matcher::compile_raw(RuleSet&&)`（`src/net/rules/program.cpp`、`matcher.cpp`）以移动语义单次规范化、在构树后即刻释放中间规则向量，并对已建立 `local_any_indexes_` 的大规模规则集指令按需跳过全局重复索引与排序，同步压缩冷启动耗时、常驻 RSS 与峰值 HWM。TLS 服务端证书链验签路径（`src/net/tls/certificate_trust.cpp`）基于不可变 `SharedTrustAnchors` 维护无锁 `thread_local` `X509_STORE` 缓存，消除每连接重复 `d2i_X509` 解析与信任库重建；密码学热路径（`src/base/crypto/crypto.cpp`、`mlkem.cpp`）全面改用栈分配 BoringSSL 上下文与 RAII 包装（`EVP_AEAD_CTX_init`、`CBB_init_fixed`、`ScopedEVP_AEAD_CTX`、`ScopedEVP_MD_CTX`、`ScopedHMAC_CTX`），消除单次加解密、摘要与 ML-KEM 公钥序列化的堆分配。规则集支持 KDL 文本与 BEVE / NXMM 二进制表示，详见[格式设计](rule-set-format.md)与[转换设计](../configuration/rule-sets.md)。
+配置和规则源经过解析、规范化和校验后编译成不可变的 `RouteProgram`。平铺的 KDL 规则集由 `src/net/rules/kdl.cpp` 单遍扫描，遇到嵌套逻辑、转义或非法语法时交给 Glaze 完整解析。SRS 解码直接读取位图，按父节点索引还原域名，在输出规则时保留原始顺序。规范化负责验证合成逻辑节点的深度，解码阶段无需创建临时匹配器。
+
+`Matcher::compile_raw` 根据整棵规则树的节点数、子项数和文本字节数分配空间。条目和索引引用同一段只读文本，复制匹配器时共享文本，移动时保留引用。已有局部索引的大型规则组可跳过重复的全局索引和排序。生成 NXMM 时先对域名排序去重，计算包含索引、地址区间和 BEVE 尾部的完整大小，检查预算后写入同一个输出缓冲区。详见[格式设计](rule-set-format.md)与[转换设计](../configuration/rule-sets.md)。
+
+TLS 服务端证书链验签路径（`src/net/tls/certificate_trust.cpp`）基于不可变 `SharedTrustAnchors` 维护无锁 `thread_local` `X509_STORE` 缓存，消除每连接重复 `d2i_X509` 解析与信任库重建；密码学热路径（`src/base/crypto/crypto.cpp`、`mlkem.cpp`）全面改用栈分配 BoringSSL 上下文与 RAII 包装（`EVP_AEAD_CTX_init`、`CBB_init_fixed`、`ScopedEVP_AEAD_CTX`、`ScopedEVP_MD_CTX`、`ScopedHMAC_CTX`），消除单次加解密、摘要与 ML-KEM 公钥序列化的堆分配。
 
 首个命中与信息不足语义始终优先于索引加速；缓存按代次隔离配置变化，DNS TTL、负缓存、同键合并及乐观后台刷新见[DNS 设计](dns.md)，批写阈值与持久化边界见[缓存与状态](state-and-cache.md)。
 
