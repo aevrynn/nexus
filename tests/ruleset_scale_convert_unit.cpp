@@ -279,7 +279,7 @@ namespace {
         cli::run_detail::RemoteRulesetManager mgr;
         cli::RuleFileInput in1(cfg_path);
         auto f1 = mgr.fetch_initial(*c1, k1, in1);
-        check(bool(f1) && bool(cli::run_detail::load_dns_rules(*c1->dns, in1)), "R5 P2-4 initial remote DNS rule-set fetches & loads");
+        check(bool(f1) && bool(cli::load_dns_rules(*c1->dns, in1)), "R5 P2-4 initial remote DNS rule-set fetches & loads");
 
         // Changing URL to an unreachable one fails cleanly without wiping existing cached entry.
         cli::RuleFileInput inf(cfg_path);
@@ -291,7 +291,7 @@ namespace {
         auto s2 = mgr.prepare_reload(*c2, k2, in2);
         check(bool(s2), s2 ? "R5 P2-4 prepare_reload fetches new URL" : ("R5 P2-4 prepare_reload error: " + s2.error()));
         if (s2) {
-            auto loaded2 = cli::run_detail::load_dns_rules(*c2->dns, in2);
+            auto loaded2 = cli::load_dns_rules(*c2->dns, in2);
             check(bool(loaded2), loaded2 ? "R5 P2-4 load_dns_rules succeeds on changed URL" : loaded2.error());
             mgr.commit_reload(std::move(*s2));
             cli::RuleFileInput in_cached(cfg_path);

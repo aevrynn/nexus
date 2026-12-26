@@ -46,7 +46,7 @@ export namespace dns {
     }
     [[nodiscard]] inline auto rule_has_response_ip_predicate(ResponseRule const& rule) noexcept -> bool {
         if (!rule.match_response) return false;
-        return rule.rule_set_needs_response || rule.inline_needs_response ||
+        return rule.rule_set.needs_response || rule.inline_binding.needs_response ||
             (rule.response && (rule.response->address || rule.response->address_private || rule.response->address_any));
     }
     [[nodiscard]] inline auto response_is_clean_nodata(Response const& response) noexcept -> bool {
@@ -72,7 +72,7 @@ export namespace dns {
         auto question=policy::dns_question_truth(rule,name,type,input);
         if(!question)return std::optional<Truth>{};
         bool const question_passed=*question!=Truth::no;
-        if(*question==Truth::unknown && rule.match_response && (rule.rule_set_needs_response || rule.inline_needs_response) && response) {
+        if(*question==Truth::unknown && rule.match_response && (rule.rule_set.needs_response || rule.inline_binding.needs_response) && response) {
             if(!addresses) {
                 try {
                     std::optional<InputBudget::Lease> reservation;

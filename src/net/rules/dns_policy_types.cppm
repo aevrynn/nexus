@@ -72,6 +72,11 @@ export namespace policy {
         std::optional<std::string_view> client{};
         std::optional<std::span<std::string const>> process_paths{};
     };
+    struct DnsPredicateBinding {
+        std::shared_ptr<rules::Matcher const> matcher;
+        bool needs_source=false, needs_auth_user=false, needs_response=false;
+        bool needs_source_uid=false, needs_process=false, needs_network=false, needs_dns_context=false;
+    };
     struct DnsRule {
         std::string domain;
         bool suffix=false;
@@ -117,15 +122,12 @@ export namespace policy {
         // All context predicates must match. Compiled at configuration time,
         // with the same unknown and source-address semantics as traffic rules.
         std::vector<rules::Rule> context;
-        std::optional<rules::Matcher> context_matcher;
-        bool has_rule_set=false, rule_set_needs_source=false, rule_set_needs_auth_user=false, rule_set_needs_response=false;
-        bool rule_set_needs_source_uid=false, rule_set_needs_process=false, rule_set_needs_network=false, rule_set_needs_dns_context=false;
-        std::optional<rules::Matcher> rule_set_matcher;
+        std::shared_ptr<rules::Matcher const> context_matcher;
+        bool has_rule_set=false;
+        DnsPredicateBinding rule_set;
         // Optional inline logical predicate tree (mode="logical" logic="and"|"or" or nested and/or/not blocks).
         std::optional<rules::Rule> inline_predicate;
-        std::optional<rules::Matcher> inline_matcher;
-        bool inline_needs_source=false, inline_needs_auth_user=false, inline_needs_response=false;
-        bool inline_needs_source_uid=false, inline_needs_process=false, inline_needs_network=false, inline_needs_dns_context=false;
+        DnsPredicateBinding inline_binding;
         // Empty optionals denote the anonymous evaluate slot.
         std::optional<std::string> evaluate_tag,match_response_tag;
     };

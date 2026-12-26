@@ -261,8 +261,15 @@ export namespace config {
     };
     using DnsRule=policy::DnsRule;
     enum class DnsStrategy { automatic, prefer_ipv4, prefer_ipv6, ipv4_only, ipv6_only };
+    [[nodiscard]] constexpr auto parse_dns_strategy(std::string_view name) noexcept -> std::optional<DnsStrategy> {
+        if (name=="prefer_ipv4") return DnsStrategy::prefer_ipv4;
+        if (name=="prefer_ipv6") return DnsStrategy::prefer_ipv6;
+        if (name=="ipv4_only") return DnsStrategy::ipv4_only;
+        if (name=="ipv6_only") return DnsStrategy::ipv6_only;
+        return {};
+    }
     struct DnsListen {std::array<std::uint8_t,16> address{};bool ipv6=false;std::uint16_t port=0;};
-    struct DnsRuleFile {std::size_t rule;BlockRules file;};
+    struct DnsRuleFile {std::vector<std::size_t> rules;BlockRules file;};
     struct DnsFakeIp {
         std::uint32_t first, last, ttl_seconds;
         std::string state_directory;
@@ -305,6 +312,7 @@ export namespace config {
         std::size_t max_bytes=1024*1024;
         std::size_t resolver_index=0, outbound_index=0;
         HttpProtocol protocol=HttpProtocol::http1;
+        std::optional<DnsStrategy> domain_strategy;
         std::string ech_config_file;
         std::optional<std::size_t> max_udp_payload;
         std::vector<std::pair<std::string,std::string>> headers;

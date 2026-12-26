@@ -147,6 +147,7 @@ services {
 | --- | --- | --- | --- | --- |
 | `outbound` | **是** | 手动出站/端点/`selector` 标签 | — | 禁止 `block` 或自动策略组。 |
 | `domain-resolver` | 条件必填 | DNS 服务器名 | 回退 `dns { default }` | 二者均未设置时报错。 |
+| `domain-strategy` | 否 | `"prefer_ipv4"`、`"prefer_ipv6"`、`"ipv4_only"`、`"ipv6_only"` | 继承 `dns.strategy` | 仅用于此客户端解析请求的目标域名。例如，远程规则下载可指定 `"ipv4_only"`，其他 DNS 查询仍可优先使用 IPv6。 |
 | `ca-file` | 条件必填 | 绝对路径 | 回退 `certificate` | 回退后仍空时报错。 |
 | `protocol` | 否 | `"http/1.1"` \| `"h2"` \| `"h3"` \| `"auto"` | `"http/1.1"` | — |
 | `timeout-ms` | 否 | `1..3600000` | `10000` | 单请求总超时。 |

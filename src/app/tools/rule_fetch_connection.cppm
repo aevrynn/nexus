@@ -31,6 +31,7 @@ export namespace http::detail {
         std::size_t index;
         http::ConnectRequest target;
         std::span<cli::DnsProtection const> protection;
+        config::DnsStrategy strategy = config.strategy;
         dns::MessageProgram* active = nullptr;
         bool canceled = false;
 
@@ -65,13 +66,13 @@ export namespace http::detail {
                 upstreams.push_back(std::move(upstream));
             }
             using Strategy = config::DnsStrategy;
-            bool v6_first = config.strategy == Strategy::ipv6_only || config.strategy == Strategy::prefer_ipv6;
+            bool v6_first = strategy == Strategy::ipv6_only || strategy == Strategy::prefer_ipv6;
             std::array<std::uint16_t, 2> types{1, 28};
             if (v6_first) std::swap(types[0], types[1]);
             for (auto type : types) {
                 if (canceled || Clock::now() >= deadline) break;
-                if ((type == 1 && config.strategy == Strategy::ipv6_only) ||
-                    (type == 28 && config.strategy == Strategy::ipv4_only)) continue;
+                if ((type == 1 && strategy == Strategy::ipv6_only) ||
+                    (type == 28 && strategy == Strategy::ipv4_only)) continue;
                 dns::MessageProgram program(context, {}, upstreams, index);
                 struct Reset { dns::MessageProgram*& slot; ~Reset() { slot = nullptr; } } reset{active};
                 active = &program;

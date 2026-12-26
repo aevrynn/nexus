@@ -364,10 +364,10 @@ routing {{
             prog.dns->rule_files[0].file.sha256 = bad_sha;
             cli::RuleFileInput in("/tmp/r6.kdl");
             in.seed("https://rules.test/shared.kdl", body);
-            auto loaded = cli::run_detail::load_dns_rules(*prog.dns, in);
+            auto loaded = cli::load_dns_rules(*prog.dns, in);
             check(!loaded && loaded.error().contains("SHA-256"), "R6 P1-2 load_dns_rules rejects mismatched sha256");
             prog.dns->rule_files[0].file.sha256 = good_sha;
-            check(cli::run_detail::load_dns_rules(*prog.dns, in).has_value(), "R6 P1-2 load_dns_rules accepts matching sha256");
+            check(cli::load_dns_rules(*prog.dns, in).has_value(), "R6 P1-2 load_dns_rules accepts matching sha256");
         }
     }
 

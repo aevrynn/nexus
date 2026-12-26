@@ -72,8 +72,11 @@ namespace config {
         if (node.tag || !node.arguments.empty() || !node.properties.empty()) return error("dns takes no arguments or properties");
         DnsRouting result;
         std::vector<std::pair<DnsRule,std::string>> pending;
-        struct NamedFile {std::string name;BlockRules file;};
-        std::vector<NamedFile> rule_files;
+        struct NamedFile {
+            BlockRules file;
+            std::array<std::optional<std::size_t>,2> bindings{};
+        };
+        FlatNameMap<NamedFile> rule_files;
         std::vector<std::pair<std::size_t,std::pair<std::string,bool>>> rule_references;
         std::vector<std::pair<std::size_t,std::string>> dependencies;
         std::optional<std::string> final, fakeip_server;
@@ -282,10 +285,9 @@ namespace config {
                 views.emplace_back(*name,*fallback);
             } else if (child.name=="rule-set") {
                 auto parsed=parse_rule_set_spec(child);
-                if (!parsed ||
-                    std::ranges::any_of(rule_files,[&](auto const& file){return file.name==parsed->first;}))
-                    return error(parsed ? "duplicate DNS rule-set entry" : parsed.error());
-                rule_files.push_back({std::move(parsed->first),std::move(parsed->second)});
+                if (!parsed) return error(parsed.error());
+                if (!rule_files.try_emplace(std::move(parsed->first),NamedFile{std::move(parsed->second)}).second)
+                    return error("duplicate DNS rule-set entry");
             } else if (child.name=="rule") {
                 auto parsed=parse_dns_rule(child,pending,rule_references);
                 if (!parsed) return std::unexpected(std::move(parsed.error()));
@@ -296,11 +298,9 @@ namespace config {
             } else if (child.name=="strategy") {
                 auto value=scalar(child);
                 if (strategy_seen || !value) return error("invalid DNS strategy");
-                if (*value=="prefer_ipv4") result.strategy=DnsStrategy::prefer_ipv4;
-                else if (*value=="prefer_ipv6") result.strategy=DnsStrategy::prefer_ipv6;
-                else if (*value=="ipv4_only") result.strategy=DnsStrategy::ipv4_only;
-                else if (*value=="ipv6_only") result.strategy=DnsStrategy::ipv6_only;
-                else return error("unsupported DNS strategy");
+                auto strategy=parse_dns_strategy(*value);
+                if (!strategy) return error("unsupported DNS strategy");
+                result.strategy=*strategy;
                 strategy_seen=true;
             } else if (child.name=="optimistic-cache-seconds") {
                 if (child.tag || !child.properties.empty() || !child.children.empty() || child.arguments.size()!=1)
@@ -378,15 +378,27 @@ namespace config {
         }
         if(!policy::validate_dns_response_tags(result.rules))return error("DNS evaluate tags must be unique and referenced only after their definition");
         if(!policy::validate_dns_concurrency(result.rules))return error("DNS concurrent rules exceed query or race capacity");
-        for(auto const& [index,reference]:rule_references) {
-            auto file=std::ranges::find(rule_files,reference.first,&NamedFile::name);
-            if(file==rule_files.end())return error("DNS rule-set reference not found");
-            if(reference.second && file->file.format!=RuleFormat::srs && file->file.format!=RuleFormat::nxmm)return error("DNS ip-cidr-match-source requires SRS or NXMM format");
-            auto selected=file->file;selected.ip_cidr_match_source=reference.second;
-            result.rule_files.push_back({index,std::move(selected)});
+        // Keep one decoded set per name and source/destination interpretation.
+        // Rules retain independent query predicates and their original evaluation order.
+        result.rule_files.reserve(rule_files.size());
+        std::size_t used_files=0;
+        for (auto const& [index,reference]:rule_references) {
+            auto found=rule_files.find(reference.first);
+            if (found==rule_files.end()) return error("DNS rule-set reference not found");
+            auto& entry=found->second;
+            if (reference.second && entry.file.format!=RuleFormat::srs && entry.file.format!=RuleFormat::nxmm)
+                return error("DNS ip-cidr-match-source requires SRS or NXMM format");
+            auto& slot=entry.bindings[reference.second];
+            if (!slot) {
+                if (!entry.bindings[!reference.second]) ++used_files;
+                slot=result.rule_files.size();
+                auto& file=result.rule_files.emplace_back().file;
+                file=entry.file.inline_rules ? std::move(entry.file) : entry.file;
+                file.ip_cidr_match_source=reference.second;
+            }
+            result.rule_files[*slot].rules.push_back(index);
         }
-        for(auto const& file:rule_files)
-            if(std::ranges::none_of(rule_references,[&](auto const& reference){return reference.second.first==file.name;}))return error("unreferenced DNS rule-set");
+        if (used_files!=rule_files.size()) return error("unreferenced DNS rule-set");
         for (auto const& [server,name] : dependencies) {
             auto selected=index(name);
             if (!selected) return error("DNS domain-resolver not found");

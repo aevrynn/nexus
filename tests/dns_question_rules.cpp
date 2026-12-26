@@ -245,6 +245,13 @@ rule action="route" server="a";)");
     if (parse(R"(rule rule-set="q" ip-cidr-match-source=#true server="a";)",R"(rulesets { q path="q.kdl" format="kdl"; };)") ||
         parse(R"(rule rule-set="missing" server="a";)",R"(rulesets { q path="q.srs" format="srs"; };)") ||
         parse(R"(rule action="reject";)",R"(rulesets { q path="q.srs" format="srs"; };)") ) return 76;
+    auto directions=parse(R"(rule rule-set="q" ip-cidr-match-source=#true server="a";
+rule rule-set="q" server="b";
+rule rule-set="q" ip-cidr-match-source=#true server="b";)",R"(rulesets { q path="q.srs" format="srs"; };)");
+    if (!directions || !directions->dns || directions->dns->rule_files.size()!=2) return 78;
+    auto const& files=directions->dns->rule_files;
+    if (!files[0].file.ip_cidr_match_source || files[1].file.ip_cidr_match_source ||
+        files[0].rules!=std::vector<std::size_t>{0,2} || files[1].rules!=std::vector<std::size_t>{1}) return 79;
 
     dns::detail::AddressAnswers<true> combined;
     if (!combined.add(answer("canonical.test",32,60)) || !combined.add(answer("canonical.test",32,12))) return 6;

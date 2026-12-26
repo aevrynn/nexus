@@ -37,45 +37,6 @@ namespace {
             config.masque_outbounds,config.ssh_outbounds,config.naive_outbounds,config.tcp_proxy_outbounds);
     }
 
-    auto bind_dns_rule_files(config::DnsRouting& routing, cli::RuleFileInput& rinput)
-        -> std::expected<void,std::string> {
-        if (routing.rule_files.empty()) return {};
-        std::vector<std::string> keys;
-        std::size_t total=0, nodes=0;
-        for (auto const& ref : routing.rule_files) {
-            std::optional<rules::RuleSet> parsed;
-            if (ref.file.inline_rules) {
-                parsed=*ref.file.inline_rules;
-            } else if (!ref.file.url.empty() && rinput.allows_unfetched_remote()) {
-                rules::RuleSet placeholder{.version=2};
-                placeholder.rules.push_back({"domain","remote-placeholder.invalid",{}});
-                parsed=std::move(placeholder);
-            } else {
-                auto const& key=!ref.file.url.empty() ? ref.file.url : ref.file.path;
-                auto data=rinput.read(key);
-                if (!data) return std::unexpected("DNS rule-set: "+data.error());
-                if (std::ranges::find(keys,key)==keys.end()) {
-                    total+=data->size();
-                    if (total>rules::max_input_bytes) return std::unexpected("DNS rule sets exceed 256 MiB total");
-                    keys.push_back(key);
-                }
-                auto fmt=cli::rule_input_format(ref.file.format);
-                auto dec=rules::parse_rule_input(*data,fmt,ref.file.ip_cidr_match_source);
-                if (!dec) return std::unexpected("DNS rule-set: "+dec.error().message);
-                parsed=std::move(*dec);
-            }
-            auto count=[&](auto&& self,rules::Rule const& rule) -> bool {
-                if (++nodes>rules::max_rules) return false;
-                return std::ranges::all_of(rule.children,[&](auto const& child) { return self(self,child); });
-            };
-            if (!std::ranges::all_of(parsed->rules,[&](auto const& rule) { return count(count,rule); }))
-                return std::unexpected("DNS rule-set predicates exceed limit");
-            if (!policy::bind_dns_rule_set(routing.rules[ref.rule],std::move(*parsed)))
-                return std::unexpected("DNS rule-set contains unsupported conditions or exceeds limits");
-        }
-        return {};
-    }
-
     auto evaluate_dns_policy(config::Config& config,std::string_view config_path,Query const& q)
         -> std::expected<std::string,std::string> {
         if (!config.dns) return std::string("none");
@@ -85,7 +46,7 @@ namespace {
             : q.input.reverse_domain;
         if (!domain) return std::string("none");
         cli::RuleFileInput rinput(config_path,true);
-        if (auto bound=bind_dns_rule_files(*config.dns,rinput); !bound)
+        if (auto bound=cli::load_dns_rules(*config.dns,rinput); !bound)
             return std::unexpected(std::move(bound.error()));
         policy::DnsContext ctx{.network=q.input.network,.source_port=q.input.source_port,
             .inbound=q.input.inbound,.auth_user=q.input.auth_user,.source_interface=q.input.source_interface,
@@ -412,7 +373,7 @@ auto nexus_check(int argc,char** argv) -> int {
 #endif
     cli::RuleFileInput rule_input(path,true);
     if (cfg->dns) {
-        if (auto loaded=bind_dns_rule_files(*cfg->dns,rule_input); !loaded) return fail(loaded.error());
+        if (auto loaded=cli::load_dns_rules(*cfg->dns,rule_input); !loaded) return fail(loaded.error());
     }
     auto files=cli::load_route_files(*cfg,rule_input);
     if (!files) return fail(files.error());

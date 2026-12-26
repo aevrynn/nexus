@@ -11,9 +11,6 @@ import logging;
 import logging.cli;
 import platform.network_state;
 import relay;
-import rules;
-import rules.rule_input;
-import state.core;
 
 export namespace cli::run_detail {
     inline auto make_reverse_cache(std::optional<std::size_t> capacity = {}) -> std::shared_ptr<dns::ReverseCache> {
@@ -23,54 +20,6 @@ export namespace cli::run_detail {
             (std::uint64_t(rd()) << 32) | std::uint64_t(rd())
         };
         return std::make_shared<dns::ReverseCache>(capacity.value_or(dns::ReverseCache::default_capacity), 1, key);
-    }
-
-    inline auto load_dns_rules(config::DnsRouting& routing, RuleFileInput& input) -> std::expected<void, std::string> {
-        if (routing.rule_files.empty()) return {};
-        routing.cache_rule_fingerprints.clear();
-        std::set<std::string_view> keys;
-        std::size_t total = 0, nodes = 0;
-        for (auto const& reference : routing.rule_files) {
-            std::optional<::rules::RuleSet> parsed;
-            if (reference.file.inline_rules) {
-                parsed = *reference.file.inline_rules;
-                if (!routing.unified_cache_root.empty() || routing.fakeip) {
-                    auto hash = ::state::fingerprint(std::as_bytes(std::span(reference.file.inline_kdl)));
-                    routing.cache_rule_fingerprints.append(reinterpret_cast<char const*>(hash.data()), hash.size());
-                }
-            } else {
-                auto const& key = !reference.file.url.empty() ? reference.file.url : reference.file.path;
-                auto data = input.read(key);
-                if (!data) return std::unexpected("DNS rule-set: " + data.error());
-                if (!reference.file.url.empty()) {
-                    if (auto ok = cli::verify_remote_ruleset_sha256(reference.file, *data); !ok)
-                        return std::unexpected("DNS rule-set: " + ok.error());
-                }
-                if (keys.insert(key).second) {
-                    total += data->size();
-                    if (total > ::rules::max_input_bytes) return std::unexpected("DNS rule sets exceed 256 MiB total");
-                }
-                if (!routing.unified_cache_root.empty() || routing.fakeip) {
-                    auto hash = ::state::fingerprint(std::as_bytes(std::span(*data)));
-                    routing.cache_rule_fingerprints.append(reinterpret_cast<char const*>(hash.data()), hash.size());
-                }
-                auto format = cli::rule_input_format(reference.file.format);
-                auto decoded = ::rules::parse_rule_input(*data, format, reference.file.ip_cidr_match_source);
-                if (!decoded) return std::unexpected("DNS rule-set: " + decoded.error().message);
-                parsed = std::move(*decoded);
-            }
-            auto count = [&](auto&& self, ::rules::Rule const& rule) -> bool {
-                if (++nodes > ::rules::max_rules) return false;
-                return std::ranges::all_of(rule.children, [&](auto const& child) { return self(self, child); });
-            };
-            if (!std::ranges::all_of(parsed->rules, [&](auto const& rule) { return count(count, rule); })) {
-                return std::unexpected("DNS rule-set predicates exceed limit");
-            }
-            if (!::policy::bind_dns_rule_set(routing.rules[reference.rule], std::move(*parsed))) {
-                return std::unexpected("DNS rule-set contains unsupported conditions or exceeds limits");
-            }
-        }
-        return {};
     }
 
     struct DnsRuleSource {

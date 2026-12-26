@@ -111,12 +111,12 @@ namespace policy {
         };
         for (auto const& rule:entries) {
             for (auto const& field:rule.context) mark(field.type);
-            result.source |= rule.rule_set_needs_source || rule.inline_needs_source;
-            result.auth_user |= rule.rule_set_needs_auth_user || rule.inline_needs_auth_user;
-            result.source_uid |= rule.rule_set_needs_source_uid || rule.inline_needs_source_uid;
-            result.process |= rule.rule_set_needs_process || rule.inline_needs_process;
-            result.network_state |= rule.rule_set_needs_network || rule.inline_needs_network;
-            result.dns_context |= rule.rule_set_needs_dns_context || rule.inline_needs_dns_context;
+            result.source |= rule.rule_set.needs_source || rule.inline_binding.needs_source;
+            result.auth_user |= rule.rule_set.needs_auth_user || rule.inline_binding.needs_auth_user;
+            result.source_uid |= rule.rule_set.needs_source_uid || rule.inline_binding.needs_source_uid;
+            result.process |= rule.rule_set.needs_process || rule.inline_binding.needs_process;
+            result.network_state |= rule.rule_set.needs_network || rule.inline_binding.needs_network;
+            result.dns_context |= rule.rule_set.needs_dns_context || rule.inline_binding.needs_dns_context;
         }
         return result;
     }
@@ -124,7 +124,7 @@ namespace policy {
     auto scan_dns_predicate_tree(rules::Rule const& node,bool allow_response_ip,
         unsigned depth,DnsPredicateScan& scan) noexcept -> bool {
         if (depth>rules::max_rule_depth || ++scan.nodes>rules::max_rules) return false;
-        if (node.type=="and" || node.type=="or" || node.type=="not") {
+        if (node.type=="and" || node.type=="or" || node.type=="any" || node.type=="all" || node.type=="not") {
             if (node.children.empty() || (node.type=="not" && node.children.size()!=1)) return false;
             return std::ranges::all_of(node.children,[&](auto const& child){
                 return scan_dns_predicate_tree(child,allow_response_ip,depth+1,scan);
@@ -147,25 +147,25 @@ namespace policy {
             node.type=="query-type" || (allow_response_ip && is_ip);
     }
 
+    auto predicate_binding(rules::Matcher matcher, DnsPredicateScan const& scan) -> DnsPredicateBinding {
+        return {.matcher=std::make_shared<rules::Matcher const>(std::move(matcher)),
+            .needs_source=scan.source, .needs_auth_user=scan.auth, .needs_response=scan.response,
+            .needs_source_uid=scan.uid, .needs_process=scan.proc, .needs_network=scan.net,
+            .needs_dns_context=scan.dns_ctx};
+    }
+
     auto bind_dns_rule_set(DnsRule& rule,rules::RuleSet set) -> bool {
-        if (!rule.has_rule_set || set.rules.empty()) return false;
-        auto normalized=rules::normalize_set(std::move(set));
-        if (!normalized) return false;
-        set=std::move(*normalized);
+        if (!rule.has_rule_set || set.version!=2 || set.rules.empty()) return false;
         DnsPredicateScan scan;
         if (!std::ranges::all_of(set.rules,[&](auto const& node){return scan_dns_predicate_tree(node,rule.match_response,1,scan);})) return false;
-        if (set.rules.size()>1) set.rules={rules::Rule{"or","",std::move(set.rules)}};
-        set.version=2;
-        auto compiled=rules::Matcher::compile(set);
+        if (set.rules.size()>1) {
+            auto children=std::move(set.rules);
+            set.rules.clear();
+            set.rules.push_back({"or","",std::move(children)});
+        }
+        auto compiled=rules::Matcher::compile(std::move(set));
         if (!compiled) return false;
-        rule.rule_set_matcher=std::move(*compiled);
-        rule.rule_set_needs_source=scan.source;
-        rule.rule_set_needs_auth_user=scan.auth;
-        rule.rule_set_needs_response=scan.response;
-        rule.rule_set_needs_source_uid=scan.uid;
-        rule.rule_set_needs_process=scan.proc;
-        rule.rule_set_needs_network=scan.net;
-        rule.rule_set_needs_dns_context=scan.dns_ctx;
+        rule.rule_set=predicate_binding(std::move(*compiled),scan);
         return true;
     }
 
@@ -203,8 +203,8 @@ namespace policy {
             (rule.timeout_ms && !*rule.timeout_ms) ||
             ((rule.action==DnsAction::predefined)!=rule.predefined.has_value()) ||
             (rule.query_type && !*rule.query_type) || (rule.query_class && !*rule.query_class) || rule.context.size()>24 ||
-            (rule.has_rule_set && !rule.rule_set_matcher && !allow_unloaded_rule_set) || (!rule.has_rule_set && rule.rule_set_matcher) ||
-            (rule.rule_set_needs_response && !rule.match_response) ||
+            (rule.has_rule_set && !rule.rule_set.matcher && !allow_unloaded_rule_set) || (!rule.has_rule_set && rule.rule_set.matcher) ||
+            (rule.rule_set.needs_response && !rule.match_response) ||
             (rule.race && (!rule.match_response || rule.speculative || (rule.action!=DnsAction::route && rule.action!=DnsAction::respond && rule.action!=DnsAction::reject && rule.action!=DnsAction::predefined))) ||
             (rule.speculative && rule.action!=DnsAction::route && rule.action!=DnsAction::evaluate) ||
             (rule.evaluate_tag && (rule.action!=DnsAction::evaluate || rule.evaluate_tag->empty() || rule.evaluate_tag->size()>255 || rule.evaluate_tag->find('\0')!=std::string::npos)) ||
@@ -266,35 +266,29 @@ namespace policy {
         }
 #endif
         rule.context_matcher.reset();
-        rule.inline_matcher.reset();
-        rule.inline_needs_source=rule.inline_needs_auth_user=rule.inline_needs_response=false;
-        rule.inline_needs_source_uid=rule.inline_needs_process=rule.inline_needs_network=rule.inline_needs_dns_context=false;
+        rule.inline_binding={};
         rule.domain_regex.reset();
         for (auto& field:rule.context) {
             if (!field.children.empty() || !is_dns_context_predicate(field.type)) return false;
         }
         if (!rule.context.empty()) {
-            rules::Rule expression{"and","",rule.context};
-            auto matcher=rules::Matcher::compile({{std::move(expression)},2});
+            rules::RuleSet expression{.version=2};
+            expression.rules.push_back({"and","",rule.context});
+            auto matcher=rules::Matcher::compile(std::move(expression));
             if (!matcher) return false;
-            rule.context_matcher=std::move(*matcher);
+            rule.context_matcher=std::make_shared<rules::Matcher const>(std::move(*matcher));
         }
         if (rule.inline_predicate) {
             auto norm=rules::normalize_rule(*rule.inline_predicate);
             if (!norm) return false;
             DnsPredicateScan scan;
             if (!scan_dns_predicate_tree(*norm,rule.match_response,1,scan)) return false;
-            auto matcher=rules::Matcher::compile({{*norm},2});
+            rules::RuleSet expression{.version=2};
+            expression.rules.push_back(*norm);
+            auto matcher=rules::Matcher::compile(std::move(expression));
             if (!matcher) return false;
             rule.inline_predicate=std::move(*norm);
-            rule.inline_matcher=std::move(*matcher);
-            rule.inline_needs_source=scan.source;
-            rule.inline_needs_auth_user=scan.auth;
-            rule.inline_needs_response=scan.response;
-            rule.inline_needs_source_uid=scan.uid;
-            rule.inline_needs_process=scan.proc;
-            rule.inline_needs_network=scan.net;
-            rule.inline_needs_dns_context=scan.dns_ctx;
+            rule.inline_binding=predicate_binding(std::move(*matcher),scan);
         }
         if (rule.query_subnet && ((rule.query_subnet->size!=4 && rule.query_subnet->size!=16) || rule.query_subnet->bits>rule.query_subnet->size*8)) return false;
         if (rule.match_all) return rule.domain.empty() && !rule.query_type && !rule.query_class && !rule.query_dnssec && !rule.query_checking_disabled && !rule.query_authenticated_data && !rule.query_subnet && rule.context.empty() && !rule.has_rule_set && !rule.inline_predicate && !rule.suffix && rule.pattern==DnsPattern::name;
@@ -386,27 +380,20 @@ namespace policy {
                 if (remaining && ((actual.address[whole]^wanted.address[whole]) & (0xffu<<(8-remaining)))) return Truth::no;
             }
         }
-        if (rule.has_rule_set) {
-            if (!rule.rule_set_matcher) return {};
+        if (rule.has_rule_set || rule.inline_predicate) {
             auto domain=rules::valid_domain(name) ? std::optional(name) : std::nullopt;
             auto qtype=type ? std::optional(type) : std::nullopt;
-            auto result=rule.rule_set_matcher->match_truth_mapped(
-                dns_context_to_match_input(domain,qtype,context),
-                rule.match_response ? context.response_addresses : std::nullopt);
-            if (!result) return {};
-            if (*result==Truth::no) return Truth::no;
-            if (*result==Truth::unknown) truth=Truth::unknown;
-        }
-        if (rule.inline_predicate) {
-            if (!rule.inline_matcher) return {};
-            auto domain=rules::valid_domain(name) ? std::optional(name) : std::nullopt;
-            auto qtype=type ? std::optional(type) : std::nullopt;
-            auto result=rule.inline_matcher->match_truth_mapped(
-                dns_context_to_match_input(domain,qtype,context),
-                rule.match_response ? context.response_addresses : std::nullopt);
-            if (!result) return {};
-            if (*result==Truth::no) return Truth::no;
-            if (*result==Truth::unknown) truth=Truth::unknown;
+            auto input=dns_context_to_match_input(domain,qtype,context);
+            auto addresses=rule.match_response ? context.response_addresses : std::nullopt;
+            for (auto binding:{rule.has_rule_set ? &rule.rule_set : nullptr,
+                              rule.inline_predicate ? &rule.inline_binding : nullptr}) {
+                if (!binding) continue;
+                if (!binding->matcher) return {};
+                auto result=binding->matcher->match_truth_mapped(input,addresses);
+                if (!result) return {};
+                if (*result==Truth::no) return Truth::no;
+                if (*result==Truth::unknown) truth=Truth::unknown;
+            }
         }
         if (rule.context.empty()) return truth;
         if (!rule.context_matcher) return {};

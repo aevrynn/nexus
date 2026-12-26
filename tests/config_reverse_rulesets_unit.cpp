@@ -42,6 +42,7 @@ dns {
         - rule-set="inline-block" query-type="HTTPS" action="predefined" predefined-rcode="NOERROR"
         - domain-suffix="no6.example" query-type="SVCB" action="predefined" predefined-rcode="NOERROR"
         - domain-suffix="nx.example" query-type="caa" action="predefined" predefined-rcode="nxdomain"
+        - rule-set="inline-block" query-type="AAAA" to="up"
     }
     final "up"
 }
@@ -54,7 +55,7 @@ routing {
         check(parsed->dns.has_value(), "dns missing");
         check(parsed->dns->reverse_mapping, "reverse-mapping not enabled");
         check(parsed->dns->cache_flush_interval_ms == 5000, "cache-flush-interval-ms mismatch");
-        check(parsed->dns->rules.size() == 3, "expected 3 dns rules");
+        check(parsed->dns->rules.size() == 4, "expected 4 dns rules");
         check(parsed->dns->rules[0].query_type == 65, "HTTPS should be type 65");
         check(parsed->dns->rules[0].predefined && parsed->dns->rules[0].predefined->rcode == 0 &&
               parsed->dns->rules[0].predefined->records.empty(), "empty NOERROR predefined failed");
@@ -63,6 +64,18 @@ routing {
         check(parsed->dns->rules[2].predefined && parsed->dns->rules[2].predefined->rcode == 3, "NXDOMAIN rcode != 3");
         check(parsed->dns->rule_files.size() == 1 && parsed->dns->rule_files[0].file.inline_rules.has_value(),
               "inline DNS rule-set missing");
+        auto& dns = *parsed->dns;
+        check(dns.rule_files.front().rules == std::vector<std::size_t>{0, 3}, "DNS rule-set order");
+        cli::RuleFileInput input("config.kdl");
+        check(cli::load_dns_rules(dns, input).has_value(), "bind shared inline DNS rule-set");
+        auto original = dns.rules[0].rule_set.matcher;
+        check(original && dns.rules[3].rule_set.matcher == original && !dns.rules[1].rule_set.matcher,
+              "nonadjacent DNS rules should share their matcher");
+        auto next = dns;
+        next.rule_files.front().file.inline_rules->rules = {{"domain", "updated.example", {}}};
+        check(cli::load_dns_rules(next, input).has_value() && next.rules[0].rule_set.matcher != original &&
+              next.rules[0].rule_set.matcher == next.rules[3].rule_set.matcher && dns.rules[3].rule_set.matcher == original,
+              "reloading DNS rules should leave the active generation unchanged");
     }
 
     auto test_reverse_mapping_and_zero_implicit_dns() -> void {
@@ -201,6 +214,7 @@ http-clients {
     direct-http {
         outbound "direct"
         domain-resolver "up"
+        domain-strategy "ipv4_only"
         ca-file "/tmp/ca.pem"
     }
     alt-http {
@@ -224,6 +238,15 @@ routing {
         auto parsed = config::parse_kdl(cfg);
         check(parsed.has_value(), parsed ? "" : "3-tier http-clients remote rule-set rejected: " + parsed.error());
         check(parsed->default_http_client == "direct-http", "default_http_client mismatch");
+        check(parsed->http_clients[0].domain_strategy == config::DnsStrategy::ipv4_only &&
+              !parsed->http_clients[1].domain_strategy && parsed->dns->strategy == config::DnsStrategy::automatic,
+              "HTTP domain strategy must not affect DNS or other clients");
+        auto digest = cli::http_client_signature(*parsed, "direct-http");
+        parsed->http_clients[0].domain_strategy.reset();
+        check(cli::http_client_signature(*parsed, "direct-http") != digest, "client identity must include DNS strategy");
+        auto invalid = std::string(cfg);
+        invalid.replace(invalid.find("ipv4_only"), 9, "other");
+        check(!config::parse_kdl(invalid), "unknown HTTP domain strategy must fail");
         check(parsed->ordered_tcp && parsed->ordered_tcp->rules.size() == 2, "expected 2 routes");
         check(parsed->ordered_tcp->rules[0].file && parsed->ordered_tcp->rules[0].file->http_client == "direct-http", "r1 did not inherit default-http-client");
         check(parsed->ordered_tcp->rules[1].file && parsed->ordered_tcp->rules[1].file->http_client == "alt-http", "r2 did not override http-client");

@@ -159,7 +159,7 @@ auto main() -> int {
         ::policy::DnsRule evaluate; evaluate.match_all = true; evaluate.action = ::policy::DnsAction::evaluate;
         ::policy::DnsRule matched; matched.has_rule_set = true; matched.match_response = true; matched.action = ::policy::DnsAction::respond;
         ::rules::RuleSet set{{{"or", "", {{"domain-suffix", "domain.test", {}}, {"ip-cidr", "127.0.0.0/8", {}}}}}, 2};
-        if (!::policy::bind_dns_rule_set(matched, std::move(set)) || !matched.rule_set_needs_response ||
+        if (!::policy::bind_dns_rule_set(matched, std::move(set)) || !matched.rule_set.needs_response ||
             !d::normalize_response_rule(evaluate, 1) || !d::normalize_response_rule(matched, 1)) return 164;
         std::array rules{evaluate, matched}; d::ResponseWalk walk(rules, 0);
         auto step = walk.next("other.test", 1); if (!step || step->action != ::policy::DnsAction::evaluate) return 165;

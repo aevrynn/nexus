@@ -173,6 +173,15 @@ auto NamedHttpClient::create(config::Config config,std::string_view name,std::st
     auto shaped=tls::ShapedClientProfile::create(std::move(*profile),*fingerprint,selected->record_size_limit);
     if (!shaped) return std::unexpected(std::move(shaped.error()));
 
+    // A named client resolves its authority through its explicit resolver. Its
+    // private relay can be created while the main DNS rule sets are being fetched.
+    if (std::ranges::any_of(config.dns->rules,[](auto const& r) {
+            return r.has_rule_set && !r.rule_set.matcher;
+        })) {
+        config.dns->rules.clear();
+        config.dns->rule_files.clear();
+        config.dns->final=selected->resolver_index;
+    }
     auto transports=cli::prepare_dns_transports(config);
     if (!transports) return std::unexpected(std::move(transports.error()));
     auto index=static_cast<std::size_t>(selected-config.http_clients.begin());
@@ -257,7 +266,8 @@ auto NamedHttpClient::get(NamedHttpRequest request,HttpBodyConsumer body,std::op
         auto budget=std::min((request.deadline-now)/3,Clock::duration(std::chrono::milliseconds(500)));
         connect_by=std::min(connect_by,now+budget);
     }
-    Resolver resolver{context,*config_.dns,selected.resolver_index,destination,dns_transports_};
+    Resolver resolver{context,*config_.dns,selected.resolver_index,destination,dns_transports_,
+        selected.domain_strategy.value_or(config_.dns->strategy)};
     auto policy=fetch::ResponsePolicy{request.allow_not_modified,request.allow_redirect};
     auto const* observe=headers ? &*headers : nullptr;
     fetch::Transfer transfer{authority_,request.target,selected.max_bytes,request.deadline,

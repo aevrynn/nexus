@@ -42,6 +42,7 @@ export namespace cli {
         } else {
             auto const& c = *it;
             push(c.outbound); push(c.resolver); push(c.ca_file); push(c.ech_config_file);
+            if (c.domain_strategy) raw += std::format("ds={};", static_cast<unsigned>(*c.domain_strategy));
             raw += std::format("p={};f={};k={};mb={};mr={};mtu={};rsl={};pmtu={};",
                 static_cast<unsigned>(c.protocol), static_cast<unsigned>(c.fingerprint),
                 static_cast<unsigned>(c.key_exchange), c.max_bytes, c.max_redirects,
@@ -119,6 +120,8 @@ export namespace cli {
         [[nodiscard]] auto open_mapped(std::string const& path,
             std::size_t max_bytes = rules::max_input_bytes) -> std::expected<std::shared_ptr<rules::MmapMatcher const>,std::string>;
     };
+
+    [[nodiscard]] auto load_dns_rules(config::DnsRouting&, RuleFileInput&) -> std::expected<void,std::string>;
 
     struct RouteFiles {
         std::vector<std::string> data;

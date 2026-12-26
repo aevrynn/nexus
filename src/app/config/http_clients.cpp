@@ -90,7 +90,10 @@ namespace config {
                 if (!value) return error("invalid HTTP client field");
                 if (field.name == "outbound" && valid_name(*value)) client.outbound = *value;
                 else if (field.name == "domain-resolver" && valid_name(*value)) client.resolver = *value;
-                else if (field.name == "ca-file" && absolute_path(*value)) client.ca_file = *value;
+                else if (field.name == "domain-strategy") {
+                    client.domain_strategy = parse_dns_strategy(*value);
+                    if (!client.domain_strategy) return error("unsupported HTTP client domain strategy");
+                } else if (field.name == "ca-file" && absolute_path(*value)) client.ca_file = *value;
                 else if (field.name == "ech-config-file" && absolute_path(*value)) client.ech_config_file = *value;
                 else if (field.name == "fingerprint") {
                     auto fingerprint = parse_tls_fingerprint(*value);
