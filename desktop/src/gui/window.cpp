@@ -13,7 +13,7 @@ using desktop_ui_helpers::tr;
 
 auto desktop::run_window(char** argv) -> int {
     desktop::os::ignore_sigpipe();
-    auto exe_dir = desktop::current_executable_dir();
+    auto exe_dir = desktop::os::current_executable_dir();
     if (exe_dir.empty() && argv && argv[0]) exe_dir = std::filesystem::path(argv[0]).parent_path();
     auto paths = desktop::resolve_runtime_desktop_paths(exe_dir);
     (void)desktop::ensure_desktop_directories(paths);

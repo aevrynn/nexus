@@ -16,7 +16,6 @@ namespace desktop::os {
     auto ignore_sigpipe() noexcept -> void { std::signal(SIGPIPE, SIG_IGN); }
     auto current_pid() noexcept -> std::uint64_t { return static_cast<std::uint64_t>(::getpid()); }
     auto current_uid() noexcept -> std::uint32_t { return static_cast<std::uint32_t>(::geteuid()); }
-    auto path_env_separator() noexcept -> char { return ':'; }
 
     auto system_exec_fallback_dirs() noexcept -> std::span<std::string_view const> {
         static constexpr std::array<std::string_view, 4> kDirs{"/usr/bin", "/usr/sbin", "/sbin", "/bin"};

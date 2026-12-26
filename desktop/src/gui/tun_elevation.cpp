@@ -184,9 +184,6 @@ namespace desktop_ui_helpers {
                                               next_host = std::move(next_host),
                                               prev_secrets = std::move(prev_secrets), notices = std::move(notices),
                                               active_id = std::move(active_id)]() mutable {
-                auto write_cfg_sv = [](std::filesystem::path const& p, std::string_view txt) {
-                    return write_file_atomic(p, std::string(txt));
-                };
                 auto finish_err = [&](std::string msg, std::string tone, std::optional<desktop::TunPrivilegeProbe> probe = std::nullopt,
                                       std::optional<bool> core_running_override = std::nullopt) {
                     slint::invoke_from_event_loop([&ws_ctx, weak_ui = ws_ctx.weak_ui, busy_guard, on,
@@ -228,13 +225,23 @@ namespace desktop_ui_helpers {
                 TunTransitionPhase phase{};
                 std::string prev_cfg;
                 desktop::CoreStartOptions prev_core_opts{.data_dir = data_dir, .log_dir = log_dir};
-                auto restart_prev = [&] { return ws_ctx.supervisor.start(ws_ctx.config_path, prev_core_opts); };
-                auto restore_prev_ctrl = [&] {
-                    if (!prev_cfg.empty()) {
+                auto rollback = [&](std::string& message) {
+                    auto rec = rollback_tun_on_exception(
+                        phase, ws_ctx.db, ws_ctx.secrets_dir, prev_host, ws_ctx.config_path, prev_cfg,
+                        desktop::os::write_file_atomic_0600,
+                        [&] { return ws_ctx.supervisor.start(ws_ctx.config_path, prev_core_opts); });
+                    append_tun_recovery_notice(message, rec, en);
+                    if (rec.core_recovered && !prev_cfg.empty()) {
                         auto ctl = parse_control_config(prev_cfg, data_dir);
                         ws_ctx.http_ctrl.set_endpoint(ctl.http_host, ctl.http_port);
                         ws_ctx.http_ctrl.set_bearer_token(ctl.bearer_token);
                     }
+                    return rec;
+                };
+                auto finish_exception = [&](std::string message) {
+                    auto rec = rollback(message);
+                    finish_err(std::move(message), "error", std::nullopt,
+                               phase.core_stopped ? std::optional<bool>(rec.core_recovered) : std::nullopt);
                 };
                 try {
                 auto composed_exp = compose_workspace_v2(
@@ -258,11 +265,9 @@ namespace desktop_ui_helpers {
                         return;
                     }
                     phase.host_persisted = true;
-                    if (!write_file_atomic(ws_ctx.config_path, composed.kdl)) {
+                    if (!desktop::os::write_file_atomic_0600(ws_ctx.config_path, composed.kdl)) {
                         auto msg = tr(en, "保存配置失败", "Save failed");
-                        auto rec = rollback_tun_on_exception(
-                            phase, ws_ctx.db, ws_ctx.secrets_dir, prev_host, ws_ctx.config_path, prev_cfg, write_cfg_sv, restart_prev);
-                        append_tun_recovery_notice(msg, rec, en);
+                        rollback(msg);
                         finish_err(std::move(msg), "error", probe);
                         return;
                     }
@@ -277,10 +282,7 @@ namespace desktop_ui_helpers {
                             bool const cancelled = ws_ctx.supervisor.last_start_cancelled();
                             auto reason = cancelled ? tr(en, "已取消授权", "Auth cancelled")
                                 : (tr(en, "TUN 启动失败: ", "TUN start failed: ") + ws_ctx.supervisor.last_error());
-                            auto rec = rollback_tun_on_exception(
-                                phase, ws_ctx.db, ws_ctx.secrets_dir, prev_host, ws_ctx.config_path, prev_cfg, write_cfg_sv, restart_prev);
-                            append_tun_recovery_notice(reason, rec, en);
-                            if (rec.core_recovered) restore_prev_ctrl();
+                            auto rec = rollback(reason);
                             bool const rb_ok = rec.core_recovered && rec.rollback.host_restored && rec.rollback.config_restored;
                             finish_err(std::move(reason), (cancelled && rb_ok) ? "warn" : "error", probe, rec.core_recovered);
                             return;
@@ -331,11 +333,9 @@ namespace desktop_ui_helpers {
                     return;
                 }
                 phase.host_persisted = true;
-                if (!write_file_atomic(ws_ctx.config_path, composed.kdl)) {
+                if (!desktop::os::write_file_atomic_0600(ws_ctx.config_path, composed.kdl)) {
                     auto msg = tr(en, "保存配置失败", "Save failed");
-                    auto rec = rollback_tun_on_exception(
-                        phase, ws_ctx.db, ws_ctx.secrets_dir, prev_host, ws_ctx.config_path, prev_cfg, write_cfg_sv, restart_prev);
-                    append_tun_recovery_notice(msg, rec, en);
+                    rollback(msg);
                     finish_err(std::move(msg), "error");
                     return;
                 }
@@ -369,11 +369,7 @@ namespace desktop_ui_helpers {
                         reload_res = std::move(rr);
                     }
                     if (!op_ok) {
-                        // P4A-M6: Roll back host + KDL and restart previous elevated/helper Core if stopped.
-                        auto rec = rollback_tun_on_exception(
-                            phase, ws_ctx.db, ws_ctx.secrets_dir, prev_host, ws_ctx.config_path, prev_cfg, write_cfg_sv, restart_prev);
-                        append_tun_recovery_notice(ok_msg, rec, en);
-                        if (rec.core_recovered) restore_prev_ctrl();
+                        auto rec = rollback(ok_msg);
                         auto probe = desktop::probe_tun_privilege(ws_ctx.supervisor.binary_path());
                         finish_err(std::move(ok_msg), "error", probe,
                                    restarted ? std::optional<bool>(rec.core_recovered) : std::nullopt);
@@ -431,21 +427,9 @@ namespace desktop_ui_helpers {
                     }
                 });
                 } catch (std::exception const& e) {
-                    auto msg = tr(en, "TUN 切换异常: ", "TUN transition error: ") + std::string(e.what());
-                    auto rec = rollback_tun_on_exception(
-                        phase, ws_ctx.db, ws_ctx.secrets_dir, prev_host, ws_ctx.config_path, prev_cfg, write_cfg_sv, restart_prev);
-                    append_tun_recovery_notice(msg, rec, en);
-                    if (rec.core_recovered) restore_prev_ctrl();
-                    finish_err(std::move(msg), "error", std::nullopt,
-                               phase.core_stopped ? std::optional<bool>(rec.core_recovered) : std::nullopt);
+                    finish_exception(tr(en, "TUN 切换异常: ", "TUN transition error: ") + e.what());
                 } catch (...) {
-                    auto msg = tr(en, "TUN 切换异常", "TUN transition error");
-                    auto rec = rollback_tun_on_exception(
-                        phase, ws_ctx.db, ws_ctx.secrets_dir, prev_host, ws_ctx.config_path, prev_cfg, write_cfg_sv, restart_prev);
-                    append_tun_recovery_notice(msg, rec, en);
-                    if (rec.core_recovered) restore_prev_ctrl();
-                    finish_err(std::move(msg), "error", std::nullopt,
-                               phase.core_stopped ? std::optional<bool>(rec.core_recovered) : std::nullopt);
+                    finish_exception(tr(en, "TUN 切换异常", "TUN transition error"));
                 }
             });
             if (!posted) {

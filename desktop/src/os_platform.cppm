@@ -42,7 +42,6 @@ export namespace desktop::os {
     [[nodiscard]] auto current_uid() noexcept -> std::uint32_t;
     auto reclaim_os_heap() noexcept -> void;
 
-    [[nodiscard]] auto path_env_separator() noexcept -> char;
     [[nodiscard]] auto system_exec_fallback_dirs() noexcept -> std::span<std::string_view const>;
     [[nodiscard]] auto default_temp_fallback_dir() -> std::filesystem::path;
     [[nodiscard]] auto detect_system_locale_raw() -> std::string;

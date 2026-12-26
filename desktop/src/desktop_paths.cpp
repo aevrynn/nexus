@@ -31,12 +31,8 @@ namespace desktop {
             return false;
         }
 
-        auto default_is_executable(std::filesystem::path const& p) -> bool {
-            return os::is_executable_file(p);
-        }
-
         auto find_in_path_env(std::string_view path_env, std::string_view exe_name, DesktopPlatform plat,
-                              std::function<bool(std::filesystem::path const&)> const& is_exec)
+                              auto const& is_exec)
             -> std::filesystem::path {
             char const sep = (plat == DesktopPlatform::windows) ? ';' : ':';
             std::size_t pos = 0;
@@ -72,10 +68,6 @@ namespace desktop {
             }
             return true;
         }
-
-        auto write_atomic_0600(std::filesystem::path const& path, std::string_view content) -> bool {
-            return os::write_file_atomic_0600(path, content);
-        }
     }
 
     auto current_desktop_platform() noexcept -> DesktopPlatform {
@@ -88,14 +80,10 @@ namespace desktop {
         return DesktopPlatform::linux_os;
     }
 
-    auto current_executable_dir() -> std::filesystem::path {
-        return os::current_executable_dir();
-    }
-
     auto detect_path_resolve_env(std::filesystem::path const& exe_dir_override) -> PathResolveEnv {
         PathResolveEnv env{};
         env.platform = current_desktop_platform();
-        env.exe_dir = exe_dir_override.empty() ? current_executable_dir() : exe_dir_override;
+        env.exe_dir = exe_dir_override.empty() ? os::current_executable_dir() : exe_dir_override;
         env.home_dir = env_str("HOME");
         env.xdg_config_home = env_str("XDG_CONFIG_HOME");
         env.xdg_data_home = env_str("XDG_DATA_HOME");
@@ -152,7 +140,7 @@ namespace desktop {
             {"cache_dir", trim_str(overrides.cache_dir)},
             {"log_dir", trim_str(overrides.log_dir)},
         };
-        if (!write_atomic_0600(paths_json, json_stringify(JsonValue(std::move(root)), true))) {
+        if (!os::write_file_atomic_0600(paths_json, json_stringify(JsonValue(std::move(root)), true))) {
             return std::unexpected("failed to save path overrides");
         }
         return {};
@@ -164,7 +152,9 @@ namespace desktop {
         DesktopPaths p{};
         p.platform = env.platform;
         p.overrides = overrides;
-        auto is_exec = env.is_executable ? env.is_executable : std::function<bool(std::filesystem::path const&)>(default_is_executable);
+        auto is_exec = [&env](std::filesystem::path const& path) {
+            return env.is_executable ? env.is_executable(path) : os::is_executable_file(path);
+        };
 
         auto home = env.home_dir.empty() ? std::filesystem::path(".") : utf8_to_path(env.home_dir);
         if (env.platform == DesktopPlatform::windows) {

@@ -5,7 +5,6 @@ import desktop.bridge;
 import desktop.slint;
 
 namespace desktop_ui_helpers {
-    auto write_file_atomic(std::filesystem::path const& path, std::string const& text) -> bool;
     auto tr(bool en, std::string_view zh, std::string_view en_s) -> std::string;
     auto format_bytes_human(std::uint64_t b) -> std::string;
     auto format_uptime(std::chrono::seconds elapsed) -> std::string;

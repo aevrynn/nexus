@@ -177,11 +177,11 @@ namespace desktop_ui_helpers {
                     .data_dir = data_dir,
                     .log_dir = log_dir,
                 };
-                bool wrote = write_file_atomic(ctx.config_path, composed.kdl);
+                bool wrote = desktop::os::write_file_atomic_0600(ctx.config_path, composed.kdl);
                 ctx.supervisor.stop();
                 bool started = wrote && ctx.supervisor.start(ctx.config_path, opts);
                 if (!started) {
-                    if (!prev_cfg.empty()) (void)write_file_atomic(ctx.config_path, prev_cfg);
+                    if (!prev_cfg.empty()) (void)desktop::os::write_file_atomic_0600(ctx.config_path, prev_cfg);
                     bool recovered = ctx.supervisor.start(ctx.config_path, prev_opts);
                     busy_guard.release();
                     auto err = tr(en, "重启失败，已回滚: ", "Restart failed; rolled back: ") + ctx.supervisor.last_error();
@@ -222,7 +222,7 @@ namespace desktop_ui_helpers {
                 return;
             }
 
-            bool saved = write_file_atomic(ctx.config_path, composed.kdl);
+            bool saved = desktop::os::write_file_atomic_0600(ctx.config_path, composed.kdl);
             bool reload_ok = saved;
             desktop::ReloadResult reload_res{};
             std::string reload_err;

@@ -7,18 +7,6 @@ import desktop.os;
 
 namespace desktop {
     namespace {
-        auto is_loopback_listen(std::string_view spec) noexcept -> bool {
-            return host_detail::is_loopback_listen_endpoint(spec);
-        }
-
-        auto current_desktop_platform_id() noexcept -> std::string_view {
-            return os::current_platform_name();
-        }
-
-        auto write_file_atomic_host(std::filesystem::path const& path, std::string_view content) -> bool {
-            return os::write_file_atomic_0600(path, content);
-        }
-
         auto generate_random_hex_token() -> std::string {
             std::array<unsigned char, 32> bytes{};
             if (!os::fill_random_bytes(bytes)) {
@@ -81,7 +69,7 @@ namespace desktop {
             };
             JsonObject root{
                 {"schema_version", static_cast<std::int64_t>(2)},
-                {"platform", cfg.platform.empty() ? std::string(current_desktop_platform_id()) : cfg.platform},
+                {"platform", cfg.platform.empty() ? std::string(os::current_platform_name()) : cfg.platform},
                 {"log_level", cfg.log_level},
                 {"log_file", cfg.log_file},
                 {"workers", cfg.workers},
@@ -157,7 +145,7 @@ namespace desktop {
         std::filesystem::path const& log_file) -> DesktopHostConfig {
         DesktopHostConfig cfg{};
         cfg.schema_version = 2;
-        cfg.platform = std::string(current_desktop_platform_id());
+        cfg.platform = std::string(os::current_platform_name());
         cfg.state_dir = os::path_to_utf8(data_dir / "state");
         cfg.cache_dir = os::path_to_utf8(cache_dir.empty() ? (data_dir / "cache") : cache_dir);
         if (!log_file.empty()) cfg.log_file = os::path_to_utf8(log_file);
@@ -175,7 +163,7 @@ namespace desktop {
     auto normalize_desktop_host_config(DesktopHostConfig& cfg, bool is_en) -> std::vector<std::string> {
         std::vector<std::string> notices;
         cfg.schema_version = 2;
-        if (cfg.platform.empty()) cfg.platform = std::string(current_desktop_platform_id());
+        if (cfg.platform.empty()) cfg.platform = std::string(os::current_platform_name());
         if (cfg.workers < 0) cfg.workers = 1;
         if (cfg.workers_max < 0) cfg.workers_max = 0;
         if (!cfg.workers_spec.empty() && !is_valid_workers_spec(cfg.workers_spec)) {
@@ -299,7 +287,7 @@ namespace desktop {
         bool const created = std::filesystem::create_directories(secrets_dir, ec);
         if (ec) return false;
         os::chmod_private_dir_if_needed(secrets_dir, created);
-        return write_file_atomic_host(path, *payload_json);
+        return os::write_file_atomic_0600(path, *payload_json);
     }
 
     auto save_sync_secrets(std::filesystem::path const& secrets_dir, SyncSecrets const& secrets) -> bool {
@@ -317,7 +305,7 @@ namespace desktop {
         }
         DesktopHostConfig cfg{};
         cfg.schema_version = 2;
-        cfg.platform = json_get_string(root, "platform", current_desktop_platform_id());
+        cfg.platform = json_get_string(root, "platform", os::current_platform_name());
         cfg.log_level = json_get_string(root, "log_level", "info");
         cfg.log_file = json_get_string(root, "log_file", "");
         cfg.workers = json_get_i64(root, "workers", 1);
@@ -393,6 +381,6 @@ namespace desktop {
     }
 
     auto save_desktop_host_config(std::filesystem::path const& path, DesktopHostConfig const& cfg) -> bool {
-        return write_file_atomic_host(path, desktop_host_to_json(cfg));
+        return os::write_file_atomic_0600(path, desktop_host_to_json(cfg));
     }
 }

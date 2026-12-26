@@ -154,7 +154,7 @@ namespace desktop_ui_helpers {
             ov.data_dir = std::string(trim_ascii_ws(std::string_view(g.get_override_data_dir())));
             ov.cache_dir = std::string(trim_ascii_ws(std::string_view(g.get_override_cache_dir())));
             ov.log_dir = std::string(trim_ascii_ws(std::string_view(g.get_override_log_dir())));
-            auto env = desktop::detect_path_resolve_env(desktop::current_executable_dir());
+            auto env = desktop::detect_path_resolve_env();
             auto candidate = desktop::resolve_desktop_paths(env, ov);
             if (auto v = desktop::validate_desktop_paths(candidate, !ov.core_binary_path.empty()); !v) {
                 g.set_storage_ok(false); g.set_storage_status(slint::SharedString(v.error()));
@@ -181,7 +181,7 @@ namespace desktop_ui_helpers {
             auto const& g = ctx.ui.global<nexus_ui::WorkspaceState>();
             desktop::DesktopPathOverrides empty{};
             (void)desktop::save_path_overrides(ctx.paths.paths_override_file(), empty);
-            ctx.paths = desktop::resolve_runtime_desktop_paths(desktop::current_executable_dir());
+            ctx.paths = desktop::resolve_runtime_desktop_paths();
             ctx.supervisor.set_binary_path(ctx.paths.core_binary_path);
             ctx.supervisor.set_runtime_dirs(ctx.paths.data_dir, ctx.paths.log_dir);
             sync_storage_paths_to_ui(ctx);

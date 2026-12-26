@@ -400,7 +400,7 @@ namespace desktop_ui_helpers {
             ctx.worker.post([&ctx, out_path = std::move(out_path), en] {
                 std::string body;
                 { std::lock_guard lock(ctx.logs_mu); body = format_logs_snapshot(ctx.cached_logs); }
-                bool ok = !body.empty() && write_file_atomic(out_path, body);
+                bool ok = !body.empty() && desktop::os::write_file_atomic_0600(out_path, body);
                 auto msg = ok ? tr(en, "已导出日志", "Logs exported") : tr(en, "暂无日志", "No logs");
                 on_ui_thread(ctx.weak_ui, [ok, msg = std::move(msg)](auto& s) {
                     s->set_log_export_ok(ok); s->set_log_export_status(slint::SharedString(msg));
@@ -424,7 +424,7 @@ namespace desktop_ui_helpers {
                 bool use_draft = false;
                 auto composed = compose_workspace_v2(
                     data_dir, ctx.supervisor.binary_path(), ctx.ws_ctx.secrets_dir, doc_snap, host_snap, active_id, {}, en);
-                if (composed && write_file_atomic(draft, composed->kdl)) use_draft = true;
+                if (composed && desktop::os::write_file_atomic_0600(draft, composed->kdl)) use_draft = true;
                 auto const eff_inb = select_active_inbound_tag(host_snap, i);
                 auto res = ctx.supervisor.explain_rule(use_draft ? draft : ctx.config_path, eff_inb, n, t, e);
                 if (use_draft) { std::error_code ec; std::filesystem::remove(draft, ec); }

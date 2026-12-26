@@ -9,12 +9,6 @@ import desktop.workspace_json;
 import desktop.workspace_models;
 
 namespace desktop {
-    namespace {
-        auto write_file_atomic_ws(std::filesystem::path const& path, std::string_view content) -> bool {
-            return os::write_file_atomic_0600(path, content);
-        }
-    }
-
     auto make_outbound_tag(std::string_view id) -> std::string {
         return ws_hash::make_collision_free_tag("ob_", id);
     }
@@ -157,7 +151,7 @@ namespace desktop {
     }
 
     auto save_workspace_atomic(std::filesystem::path const& path, WorkspaceDocument const& doc) -> bool {
-        return write_file_atomic_ws(path, workspace_to_json(doc));
+        return os::write_file_atomic_0600(path, workspace_to_json(doc));
     }
 
     auto is_safe_subscription_link(std::string_view url) noexcept -> bool {

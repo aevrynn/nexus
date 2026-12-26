@@ -180,7 +180,7 @@ namespace desktop_ui_helpers {
             bool use_draft = false;
             auto composed = compose_workspace_v2(
                 tmp_root, supervisor.binary_path(), tmp_secrets, doc_snap, host_snap, active_id, {}, en);
-            if (composed && write_file_atomic(draft, composed->kdl)) use_draft = true;
+            if (composed && desktop::os::write_file_atomic_0600(draft, composed->kdl)) use_draft = true;
             if (diag_seq.load(std::memory_order_acquire) != seq) return;
             auto const eff_inb = select_active_inbound_tag(host_snap);
             auto explain = supervisor.explain_rule(use_draft ? draft : config_path, eff_inb, "tcp", domain + ":443", "");

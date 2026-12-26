@@ -70,7 +70,6 @@ namespace desktop::os {
         (void)::SetProcessWorkingSetSizeEx(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1), 0);
     }
 
-    auto path_env_separator() noexcept -> char { return ';'; }
     auto system_exec_fallback_dirs() noexcept -> std::span<std::string_view const> { return {}; }
     auto default_temp_fallback_dir() -> std::filesystem::path { return "."; }
 

@@ -405,10 +405,6 @@ namespace desktop {
         return fallback;
     }
 
-    auto json_get_u64(JsonObject const& obj, std::string_view key, std::uint64_t fallback) noexcept -> std::uint64_t {
-        return json_as_u64(json_find(obj, key), fallback);
-    }
-
     auto json_as_string_vec(JsonValue const* v) -> std::vector<std::string> {
         std::vector<std::string> out;
         if (v && v->is_array()) {

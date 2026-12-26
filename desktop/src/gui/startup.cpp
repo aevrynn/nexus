@@ -6,10 +6,6 @@ import desktop.slint;
 import :models;
 
 namespace desktop_ui_helpers {
-    auto write_file_atomic(std::filesystem::path const& path, std::string const& text) -> bool {
-        return desktop::os::write_file_atomic_0600(path, text);
-    }
-
     auto tr(bool en, std::string_view zh, std::string_view en_s) -> std::string {
         return std::string(en ? en_s : zh);
     }
@@ -75,7 +71,7 @@ namespace desktop_ui_helpers {
         std::string const& payload,
         bool is_en) -> desktop::ValidationResult {
         auto tmp = cfg_dir / ".validate-draft.kdl";
-        if (!write_file_atomic(tmp, payload)) {
+        if (!desktop::os::write_file_atomic_0600(tmp, payload)) {
             return {false, tr(is_en, "写入校验文件失败", "Validation write failed")};
         }
         auto res = supervisor.validate_config(tmp);
@@ -129,7 +125,7 @@ namespace desktop_ui_helpers {
                 res.error_message = std::move(val.message);
                 return res;
             }
-            if (!write_file_atomic(config_path, composed_text)) {
+            if (!desktop::os::write_file_atomic_0600(config_path, composed_text)) {
                 res.error_message = tr(is_en, "保存配置失败", "Config write failed");
                 return res;
             }

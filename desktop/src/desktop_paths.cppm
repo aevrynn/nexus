@@ -86,7 +86,6 @@ export namespace desktop {
     };
 
     [[nodiscard]] auto current_desktop_platform() noexcept -> DesktopPlatform;
-    [[nodiscard]] auto current_executable_dir() -> std::filesystem::path;
     [[nodiscard]] auto detect_path_resolve_env(std::filesystem::path const& exe_dir = {}) -> PathResolveEnv;
 
     [[nodiscard]] auto load_path_overrides(std::filesystem::path const& paths_json) -> DesktopPathOverrides;
