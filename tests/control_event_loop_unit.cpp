@@ -325,7 +325,7 @@ namespace {
         wait.watch_udp({udp_rx.fd, -1}, {false, true, 42});
         require(::sendto(udp_tx.fd, "ping", 4, 0, reinterpret_cast<sockaddr*>(&uaddr), sizeof(uaddr)) == 4, "udp sendto");
         std::vector<cli::tun_enabled::UdpWatchKey> ready_keys;
-        require(wait.drain_ready_udp([&](cli::tun_enabled::UdpWatchKey k) { ready_keys.push_back(k); }), "drain_ready_udp");
+        wait.drain_ready_udp([&](cli::tun_enabled::UdpWatchKey k) { ready_keys.push_back(k); return true; });
         require(ready_keys.size() == 1 && !ready_keys[0].is_v6 && ready_keys[0].is_alias && ready_keys[0].flow == 42, "exact UdpWatchKey");
         wait.unwatch_udp({udp_rx.fd, -1});
 #endif
@@ -443,7 +443,7 @@ namespace {
         require(!ops.reload_status().restart_required && ops.reload_status().restart_reasons.empty(),
             "successful reload clears restart_required");
         config::Config sn_r{}, sn_c{};
-        sn_r.inbounds.push_back(config::InboundConfig{.name = "sn", .type = config::Inbound::snell, .port = 8388,
+        sn_r.inbounds.push_back(config::InboundConfig{.name = "sn", .port = 8388, .type = config::Inbound::snell,
             .snell = config::SnellInbound{.psk_file = "/tmp/sn.psk", .replay_cache_capacity = 65536}});
         sn_c = sn_r; sn_c.inbounds[0].snell->replay_cache_capacity = 131072;
         require(std::ranges::contains(cli::run_detail::classify_reload_restart_reasons(sn_r, sn_c, true, false, false),
