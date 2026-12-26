@@ -43,6 +43,12 @@ export namespace desktop {
     [[nodiscard]] auto json_escape_utf8(std::string_view text) -> std::string;
 
     [[nodiscard]] auto json_find(JsonObject const& obj, std::string_view key) noexcept -> JsonValue const*;
+    [[nodiscard]] auto json_as_string(JsonValue const* value, std::string_view fallback = {}) -> std::string;
+    [[nodiscard]] auto json_as_bool(JsonValue const* value, bool fallback = false) noexcept -> bool;
+    [[nodiscard]] auto json_as_i64(JsonValue const* value, std::int64_t fallback = 0) noexcept -> std::int64_t;
+    [[nodiscard]] auto json_as_u64(JsonValue const* value, std::uint64_t fallback = 0) noexcept -> std::uint64_t;
+    [[nodiscard]] auto json_as_string_vec(JsonValue const* value) -> std::vector<std::string>;
+
     [[nodiscard]] auto json_get_string(JsonObject const& obj, std::string_view key, std::string_view fallback = {}) -> std::string;
     [[nodiscard]] auto json_get_bool(JsonObject const& obj, std::string_view key, bool fallback = false) noexcept -> bool;
     [[nodiscard]] auto json_get_i64(JsonObject const& obj, std::string_view key, std::int64_t fallback = 0) noexcept -> std::int64_t;

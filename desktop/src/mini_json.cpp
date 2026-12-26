@@ -170,7 +170,9 @@ namespace desktop {
             auto parse_object(int depth) -> std::expected<JsonValue, std::string> {
                 ++pos_;
                 JsonObject obj;
-                std::uint64_t seen = 0;
+                // Full protocol options have over 70 keys. Keep a small filter on
+                // the stack and compare decoded keys exactly on a possible hit.
+                std::bitset<256> seen;
                 skip_ws();
                 if (peek() == '}') { ++pos_; return JsonValue(std::move(obj)); }
                 for (;;) {
@@ -182,14 +184,12 @@ namespace desktop {
                     ++pos_;
                     auto val = parse_value(depth + 1);
                     if (!val) return std::unexpected(val.error());
-                    // Most fields are unique. Only scan previous keys on a possible
-                    // match, preserving first position and last value for duplicates.
-                    auto const bit = std::uint64_t{1} << (std::hash<std::string_view>{}(*key) & 63);
+                    auto const bit = std::hash<std::string_view>{}(*key) % seen.size();
                     auto found = obj.end();
-                    if (seen & bit) {
+                    if (seen[bit]) {
                         found = std::ranges::find(obj, *key, &JsonObject::value_type::first);
                     }
-                    seen |= bit;
+                    seen[bit] = true;
                     if (found == obj.end()) obj.emplace_back(std::move(*key), std::move(*val));
                     else found->second = std::move(*val);
                     skip_ws();
@@ -353,18 +353,26 @@ namespace desktop {
         return nullptr;
     }
 
-    auto json_get_string(JsonObject const& obj, std::string_view key, std::string_view fallback) -> std::string {
-        if (auto const* v = json_find(obj, key); v && v->is_string()) return std::get<std::string>(v->data);
+    auto json_as_string(JsonValue const* v, std::string_view fallback) -> std::string {
+        if (v && v->is_string()) return std::get<std::string>(v->data);
         return std::string(fallback);
     }
 
-    auto json_get_bool(JsonObject const& obj, std::string_view key, bool fallback) noexcept -> bool {
-        if (auto const* v = json_find(obj, key); v && v->is_bool()) return std::get<bool>(v->data);
+    auto json_get_string(JsonObject const& obj, std::string_view key, std::string_view fallback) -> std::string {
+        return json_as_string(json_find(obj, key), fallback);
+    }
+
+    auto json_as_bool(JsonValue const* v, bool fallback) noexcept -> bool {
+        if (v && v->is_bool()) return std::get<bool>(v->data);
         return fallback;
     }
 
-    auto json_get_i64(JsonObject const& obj, std::string_view key, std::int64_t fallback) noexcept -> std::int64_t {
-        if (auto const* v = json_find(obj, key)) {
+    auto json_get_bool(JsonObject const& obj, std::string_view key, bool fallback) noexcept -> bool {
+        return json_as_bool(json_find(obj, key), fallback);
+    }
+
+    auto json_as_i64(JsonValue const* v, std::int64_t fallback) noexcept -> std::int64_t {
+        if (v) {
             if (v->is_i64()) return std::get<std::int64_t>(v->data);
             if (v->is_double()) {
                 double d = std::get<double>(v->data);
@@ -376,8 +384,12 @@ namespace desktop {
         return fallback;
     }
 
-    auto json_get_u64(JsonObject const& obj, std::string_view key, std::uint64_t fallback) noexcept -> std::uint64_t {
-        if (auto const* v = json_find(obj, key)) {
+    auto json_get_i64(JsonObject const& obj, std::string_view key, std::int64_t fallback) noexcept -> std::int64_t {
+        return json_as_i64(json_find(obj, key), fallback);
+    }
+
+    auto json_as_u64(JsonValue const* v, std::uint64_t fallback) noexcept -> std::uint64_t {
+        if (v) {
             if (v->is_u64()) return std::get<std::uint64_t>(v->data);
             if (v->is_i64()) {
                 auto n = std::get<std::int64_t>(v->data);
@@ -393,14 +405,22 @@ namespace desktop {
         return fallback;
     }
 
-    auto json_get_string_vec(JsonObject const& obj, std::string_view key) -> std::vector<std::string> {
+    auto json_get_u64(JsonObject const& obj, std::string_view key, std::uint64_t fallback) noexcept -> std::uint64_t {
+        return json_as_u64(json_find(obj, key), fallback);
+    }
+
+    auto json_as_string_vec(JsonValue const* v) -> std::vector<std::string> {
         std::vector<std::string> out;
-        if (auto const* v = json_find(obj, key); v && v->is_array()) {
+        if (v && v->is_array()) {
             for (auto const& elem : std::get<JsonArray>(v->data)) {
                 if (elem.is_string()) out.push_back(std::get<std::string>(elem.data));
             }
         }
         return out;
+    }
+
+    auto json_get_string_vec(JsonObject const& obj, std::string_view key) -> std::vector<std::string> {
+        return json_as_string_vec(json_find(obj, key));
     }
 
     auto json_get_string_map(JsonObject const& obj, std::string_view key) -> std::vector<std::pair<std::string, std::string>> {

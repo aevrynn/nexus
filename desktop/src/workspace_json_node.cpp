@@ -140,7 +140,7 @@ namespace desktop::ws_codec {
             n.multiplex.padding = json_get_bool(o, "padding", false);
         }
         if (auto const* ex = json_find(obj, "extra"); ex && ex->is_object()) {
-            n.extra = node_extra_from_json(std::get<JsonObject>(ex->data));
+            read_node_extra(std::get<JsonObject>(ex->data), n.extra);
         }
         return n;
     }
@@ -175,15 +175,14 @@ namespace desktop::ws_codec {
     }
 
     auto outbound_from_json(JsonObject const& o) -> OutboundItem {
-        OutboundItem ob{};
+        auto const* node = json_find(o, "node");
+        OutboundItem ob{.node = node && node->is_object() ? node_from_json(std::get<JsonObject>(node->data)) : NodeConfig{}};
         ob.id = json_get_string(o, "id");
         ob.tag = json_get_string(o, "tag");
         ob.name = json_get_string(o, "name");
         if (ob.name.empty()) ob.name = ob.id;
         ob.subscription_id = json_get_string(o, "subscription_id");
         ob.kind = json_get_string(o, "kind", "protocol");
-        if (auto const* nv = json_find(o, "node"); nv && nv->is_object())
-            ob.node = node_from_json(std::get<JsonObject>(nv->data));
         ob.custom_kdl = json_get_string(o, "custom_kdl");
         ob.detour_target = json_get_string(o, "detour_target");
         ob.detour_broken = json_get_bool(o, "detour_broken", false);

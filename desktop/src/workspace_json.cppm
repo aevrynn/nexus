@@ -29,7 +29,7 @@ export namespace desktop::ws_codec {
 
 namespace desktop::ws_codec {
     auto node_extra_to_json(NodeExtraConfig const& e) -> JsonValue;
-    auto node_extra_from_json(JsonObject const& o) -> NodeExtraConfig;
+    auto read_node_extra(JsonObject const& o, NodeExtraConfig& e) -> void;
     auto pairs_to_obj(std::vector<std::pair<std::string, std::string>> const& items) -> JsonValue;
     auto pairs_from_obj(JsonObject const& parent, std::string_view key)
         -> std::vector<std::pair<std::string, std::string>>;

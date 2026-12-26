@@ -73,6 +73,44 @@ namespace {
             "compact database rows and old full payloads export identically");
     }
 
+    auto test_extension_field_order() -> void {
+        desktop::OutboundItem item{.id = "x"};
+        auto& extra = item.node.extra;
+        extra.hy2_ports = "3300-3400";
+        extra.tuic_udp_over_stream = true;
+        extra.wg_listen_port = 65535;
+        extra.wg_peers.push_back({.server = "example.org", .port = 8080, .allowed_ips = {"192.0.2.1/32"}});
+        extra.masque_advertise_routes = {"198.51.100.0/24"};
+        extra.ovpn_reneg_bytes = 1ULL << 63;
+        extra.ovpn_key_direction = 1;
+        extra.ovpn_pull_filters.push_back({.action = "ignore", .prefix = "route"});
+        extra.finalmask_param = "last";
+        auto encoded = desktop::ws_codec::outbound_to_json(item);
+        auto& fields = std::get<desktop::JsonObject>(encoded.data);
+        auto object = [](desktop::JsonObject& parent, std::string_view key) -> desktop::JsonObject& {
+            auto it = std::ranges::find(parent, key, &desktop::JsonObject::value_type::first);
+            expect(it != parent.end() && it->second.is_object(), "expected nested workspace object");
+            return std::get<desktop::JsonObject>(it->second.data);
+        };
+        auto& options = object(object(fields, "node"), "extra");
+        auto check = [&] {
+            expect(desktop::ws_codec::outbound_from_json(fields).node.extra == extra,
+                "read all extension fields regardless of order");
+        };
+        check();
+        std::ranges::reverse(options);
+        check();
+        options.emplace_back("unknown", false);
+        std::erase_if(options, [](auto const& entry) { return entry.first == "oc_dtls"; });
+        check();
+        auto sparse = desktop::json_parse(
+            R"({"extra":{"wg_listen_port":65536,"hy2_ports":"a","hy2_\u0070orts":"b","oc_dtls":"bad","finalmask_type":"tail"}})");
+        expect(sparse && sparse->is_object(), "sparse extension object");
+        auto decoded = desktop::ws_codec::node_from_json(std::get<desktop::JsonObject>(sparse->data));
+        expect(decoded.extra.wg_listen_port == 0 && decoded.extra.hy2_ports == "b" && decoded.extra.oc_dtls &&
+               decoded.extra.finalmask_type == "tail", "missing, invalid and duplicate extension values follow field defaults");
+    }
+
     auto test_workspace_json_strings_and_keys() -> void {
         auto parsed = desktop::json_parse(
             R"({"name":"first","empty":"","path":"dir\\子目录\/\uD83D\uDE80\nfile","na\u006de":"last"})");
@@ -86,15 +124,16 @@ namespace {
         expect(!desktop::json_parse("\"raw\ncontrol\"") && !desktop::json_parse(R"("bad\uDC00")") &&
                !desktop::json_parse(R"("dangling\)") && !desktop::json_parse(R"("open)"),
             "reject malformed strings");
+        constexpr int field_count = 300; // More keys than the duplicate filter has bits.
         std::string many = "{";
-        for (int i = 0; i < 150; ++i) many += std::format("\"field{}\":{},", i, i);
+        for (int i = 0; i < field_count; ++i) many += std::format("\"field{}\":{},", i, i);
         many += R"("field21":-1})";
         auto fields = desktop::json_parse(many);
         expect(fields && fields->is_object(), "large object parses");
         auto const& values = std::get<desktop::JsonObject>(fields->data);
-        expect(values.size() == 150 && desktop::json_get_i64(values, "field21") == -1,
+        expect(values.size() == field_count && desktop::json_get_i64(values, "field21") == -1,
             "large objects retain duplicate semantics");
-        for (int i = 0; i < 150; ++i) {
+        for (int i = 0; i < field_count; ++i) {
             expect(desktop::json_get_i64(values, std::format("field{}", i), -2) == (i == 21 ? -1 : i),
                 "collisions never overwrite a distinct key");
         }
@@ -113,6 +152,7 @@ auto main() -> int {
     try {
         test_incomplete_workspace_cannot_replace_storage();
         test_workspace_payload_formats();
+        test_extension_field_order();
         test_workspace_json_strings_and_keys();
         test_workspace_json_numbers();
         std::println("nexus-desktop-workspace-json-tests: ALL PASSED");
