@@ -102,14 +102,12 @@ export namespace cli::nxmm_detail {
     // Attempt to open or compile+persist a content-addressed .nxmm sidecar for an .srs blob.
     // Returns nullptr cleanly on read-only/unavailable cache dirs or compilation failure so callers
     // transparently fall back to in-memory RuleSet parsing.
-    [[nodiscard]] inline auto try_mmap_srs_sidecar(std::filesystem::path const& cache_dir,
-        std::string_view srs_bytes, bool ip_cidr_match_source,
-        std::uint64_t max_bytes = rules::max_input_bytes,
-        std::span<std::filesystem::path const> pinned = {}) -> std::shared_ptr<rules::MmapMatcher const> {
+    [[nodiscard]] inline auto map_srs_at(std::filesystem::path const& cache_dir, std::filesystem::path const& path,
+        std::string_view srs_bytes, bool ip_cidr_match_source, std::uint64_t max_bytes,
+        std::span<std::filesystem::path const> pinned) -> std::shared_ptr<rules::MmapMatcher const> {
         if (cache_dir.empty() || srs_bytes.empty()) return {};
         auto map_budget = static_cast<std::size_t>(std::min<std::uint64_t>(
             std::max<std::uint64_t>(rules::max_input_bytes, max_bytes), std::numeric_limits<std::uint32_t>::max()));
-        auto path = sidecar_path(cache_dir, srs_bytes, ip_cidr_match_source);
         std::vector<std::filesystem::path> keep(pinned.begin(), pinned.end());
         keep.push_back(path);
         if (auto existing = rules::MmapMatcher::open_file(path.string(), map_budget); existing && verify_mmap_usable(*existing)) {
@@ -131,6 +129,13 @@ export namespace cli::nxmm_detail {
         auto mapped = rules::MmapMatcher::open_file(path.string(), map_budget);
         if (!mapped || !verify_mmap_usable(*mapped)) return {};
         return std::make_shared<rules::MmapMatcher const>(std::move(*mapped));
+    }
+
+    [[nodiscard]] inline auto try_mmap_srs_sidecar(std::filesystem::path const& cache_dir,
+        std::string_view srs_bytes, bool ip_cidr_match_source, std::uint64_t max_bytes = rules::max_input_bytes)
+        -> std::shared_ptr<rules::MmapMatcher const> {
+        return map_srs_at(cache_dir, sidecar_path(cache_dir, srs_bytes, ip_cidr_match_source),
+            srs_bytes, ip_cidr_match_source, max_bytes, {});
     }
 
     inline auto prewarm_srs_sidecar(std::filesystem::path const& cache_dir, std::string_view srs_bytes,
@@ -210,6 +215,24 @@ export namespace cli::nxmm_detail {
         return ruleset_can_match_tcp(*tail, false);
     }
 
+    // Keep a single direct rule-set operand mapped. Other shapes, including
+    // nested references and disjunctions, use the full expression expander.
+    inline auto mapped_operand(rules::Rule const& root) noexcept -> rules::Rule const* {
+        if (root.type == "rule-set" && root.children.empty()) return &root;
+        if (root.type != "and" || !root.value.empty() || root.children.size() < 2) return nullptr;
+        auto references_set = [](auto& self, rules::Rule const& node) -> bool {
+            if (node.type == "rule-set") return true;
+            for (auto const& child : node.children) if (self(self, child)) return true;
+            return false;
+        };
+        rules::Rule const* operand = nullptr;
+        for (auto const& child : root.children) {
+            if (child.type == "rule-set" && child.children.empty() && !operand) operand = &child;
+            else if (references_set(references_set, child)) return nullptr;
+        }
+        return operand;
+    }
+
     template<class ReadFn, class HasSeedFn>
     inline auto load_ordered_program(config::Config const& config, bool allows_unfetched_remote,
         ReadFn&& read_file, HasSeedFn&& has_seed,
@@ -277,20 +300,30 @@ export namespace cli::nxmm_detail {
                 rule.extra.sniff_timeout_ms, rule.extra.udp_disable_domain_unmapping,
                 rule.action == config::OrderedTcpAction::bypass && rule.outbound_name.has_value()};
             std::shared_ptr<rules::MmapMatcher const> direct_mmap;
+            rules::RuleSet guard;
             bool direct_mmap_src = false;
             if (rule.file) {
                 if (rule.set_tag) used.insert(*rule.set_tag);
                 auto mm = try_mmap(*rule.file);
                 if (!mm) return std::unexpected(std::move(mm.error()));
                 if (*mm) { direct_mmap = std::move(*mm); direct_mmap_src = rule.file->ip_cidr_match_source; }
-            } else if (rule.predicates.rules.size() == 1 && rule.predicates.rules[0].type == "rule-set") {
-                if (auto found = find_entry(rule.predicates.rules[0].value); found != sets.end()) {
+            } else if (rule.predicates.rules.size() == 1) {
+                auto const& root = rule.predicates.rules.front();
+                auto const* operand = mapped_operand(root);
+                if (auto found = operand ? find_entry(operand->value) : sets.end(); found != sets.end()) {
                     auto mm = try_mmap(found->second);
                     if (!mm) return std::unexpected(std::move(mm.error()));
                     if (*mm) {
                         used.insert(found->first);
                         direct_mmap = std::move(*mm);
                         direct_mmap_src = found->second.ip_cidr_match_source;
+                        if (operand != &root) {
+                            rules::Rule remaining{"and", {}, {}};
+                            for (auto const& child : root.children)
+                                if (&child != operand) remaining.children.push_back(child);
+                            if (remaining.children.size() == 1) guard.rules.push_back(std::move(remaining.children.front()));
+                            else guard.rules.push_back(std::move(remaining));
+                        }
                     }
                 }
             }
@@ -298,9 +331,10 @@ export namespace cli::nxmm_detail {
                 if (rule.fallback_delay_ms) {
                     auto tcp_ok = mmap_can_match_tcp(*direct_mmap);
                     if (!tcp_ok) return std::unexpected(std::move(tcp_ok.error()));
-                    if (!*tcp_ok) return std::unexpected("fallback-delay is unsupported on non-TCP routing rules");
+                    if (!*tcp_ok || !ruleset_can_match_tcp(guard, true))
+                        return std::unexpected("fallback-delay is unsupported on non-TCP routing rules");
                 }
-                ordered.push_back({rules::RuleSet{.version = 2}, std::move(action),
+                ordered.push_back({std::move(guard), std::move(action),
                     domain_source_for(rule.domain), std::move(direct_mmap), direct_mmap_src});
                 continue;
             }

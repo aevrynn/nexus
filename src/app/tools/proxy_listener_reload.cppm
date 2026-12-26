@@ -146,7 +146,7 @@ export namespace cli::run_detail {
                 if (*next_msec != system_secrets_id) return std::unexpected("system endpoint credential change requires restart");
             }
             if (config->dns) {
-                auto loaded = load_dns_rules(*config->dns, rule_input);
+                auto loaded = load_dns_rules(*config->dns, rule_input, config->state);
                 if (!loaded) return std::unexpected(std::move(loaded.error()));
             }
             auto files = cli::load_route_files(*config, rule_input);

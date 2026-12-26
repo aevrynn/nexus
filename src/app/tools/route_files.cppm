@@ -106,6 +106,7 @@ export namespace cli {
         using File = std::variant<std::string, std::shared_ptr<std::string const>>;
         std::map<std::string,File,std::less<>> files_;
         std::map<std::string,std::shared_ptr<rules::MmapMatcher const>,std::less<>> mmaps_;
+        std::map<std::filesystem::path,std::shared_ptr<rules::MmapMatcher const>> sidecars_;
         bool allow_unfetched_remote_=false;
     public:
         explicit RuleFileInput(std::string_view config_path,bool allow_unfetched_remote=false)
@@ -117,11 +118,14 @@ export namespace cli {
         }
         [[nodiscard]] auto allows_unfetched_remote() const noexcept -> bool { return allow_unfetched_remote_; }
         [[nodiscard]] auto read(std::string const& path) -> std::expected<std::string_view,std::string>;
+        [[nodiscard]] auto map_srs(std::string_view data, bool match_source, config::StateOptions const& state)
+            -> std::shared_ptr<rules::MmapMatcher const>;
         [[nodiscard]] auto open_mapped(std::string const& path,
             std::size_t max_bytes = rules::max_input_bytes) -> std::expected<std::shared_ptr<rules::MmapMatcher const>,std::string>;
     };
 
-    [[nodiscard]] auto load_dns_rules(config::DnsRouting&, RuleFileInput&) -> std::expected<void,std::string>;
+    [[nodiscard]] auto load_dns_rules(config::DnsRouting&, RuleFileInput&,
+        std::optional<config::StateOptions> const& state = {}) -> std::expected<void,std::string>;
 
     struct RouteFiles {
         std::vector<std::string> data;

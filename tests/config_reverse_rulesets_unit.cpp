@@ -2,6 +2,7 @@ import std;
 import config;
 import cli.route_files;
 import dns.message;
+import dns.policy;
 import dns.reverse;
 import rules;
 
@@ -76,6 +77,41 @@ routing {
         check(cli::load_dns_rules(next, input).has_value() && next.rules[0].rule_set.matcher != original &&
               next.rules[0].rule_set.matcher == next.rules[3].rule_set.matcher && dns.rules[3].rule_set.matcher == original,
               "reloading DNS rules should leave the active generation unchanged");
+    }
+
+    auto test_dns_mapped_predicates() -> void {
+        using Truth = rules::Matcher::Truth;
+        auto map = [](rules::RuleSet set, bool source = false) {
+            auto bytes = rules::compile_nxmm(std::move(set), source);
+            check(bool(bytes), "encode mapped DNS predicates");
+            auto mm = rules::MmapMatcher::open_bytes(std::move(*bytes));
+            check(bool(mm), "open mapped DNS predicates");
+            return std::make_shared<rules::MmapMatcher const>(std::move(*mm));
+        };
+        policy::DnsRule rule{.has_rule_set = true};
+        auto domains = map({{{"domain-suffix", "example.org"}, {"domain-keyword", "special"}, {"query-type", "28"}}});
+        check(policy::bind_mapped_dns_rule_set(rule, domains), "bind indexed DNS domains with BEVE tail");
+        auto matcher = rule.rule_set.matcher;
+        check(matcher->match_truth_mapped({.domain = "sub.EXAMPLE.org.", .query_type = 1}) == Truth::yes &&
+              matcher->match_truth_mapped({.domain = "special.test", .query_type = 1}) == Truth::yes &&
+              matcher->match_truth_mapped({.domain = "other.test", .query_type = 28}) == Truth::yes &&
+              matcher->match_truth_mapped({.domain = "other.test", .query_type = 1}) == Truth::no,
+              "mapped DNS indexed and tail predicates have OR semantics");
+        check(!policy::bind_mapped_dns_rule_set(rule, map({{{"port", "443"}}})), "disallow port in mapped DNS tail");
+        auto addresses = map({{{"ip-cidr", "192.0.2.0/24"}}});
+        check(!policy::bind_mapped_dns_rule_set(rule, addresses), "question cannot evaluate response IP");
+        check(policy::bind_mapped_dns_rule_set(rule, map({{{"source-ip-cidr", "192.0.2.0/24"}}}, true)) &&
+              rule.rule_set.needs_source && !rule.rule_set.needs_response &&
+              rule.rule_set.matcher->match_truth_mapped({.source_ip = "192.0.2.5"}) == Truth::yes,
+              "source IP is distinct from response IP");
+        rule.match_response = true;
+        check(policy::bind_mapped_dns_rule_set(rule, addresses) && rule.rule_set.needs_response,
+              "response rule accepts a mapped IP set");
+        std::array<rules::ProgramAddress, 1> hits{{{{192, 0, 2, 4}, 4}}};
+        check(rule.rule_set.matcher->match_truth_mapped({}) == Truth::unknown &&
+              rule.rule_set.matcher->match_truth_mapped({}, std::span<rules::ProgramAddress const>{}) == Truth::no &&
+              rule.rule_set.matcher->match_truth_mapped({}, hits) == Truth::yes,
+              "mapped response distinguishes missing, empty and matching candidates");
     }
 
     auto test_reverse_mapping_and_zero_implicit_dns() -> void {
@@ -431,6 +467,7 @@ routing { final "direct"; }
 
 int main() {
     test_symbolic_dns_types_and_predefined();
+    test_dns_mapped_predicates();
     test_reverse_mapping_and_zero_implicit_dns();
     test_three_tier_http_clients_and_remote_rulesets();
     test_working_dir_and_config_dir();

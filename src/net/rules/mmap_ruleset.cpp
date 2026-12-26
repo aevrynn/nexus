@@ -444,12 +444,13 @@ namespace rules {
         return nxmm_to_ruleset(mm);
     }
 
-    auto Matcher::compile_nxmm(std::shared_ptr<MmapMatcher const> mmap) -> std::expected<Matcher, Error> {
+    auto Matcher::compile_nxmm(std::shared_ptr<MmapMatcher const> mmap, TailValidator validate_tail) -> std::expected<Matcher, Error> {
         if (!mmap) return std::unexpected(Error{ErrorCode::invalid_rule, "null mmap matcher"});
         Matcher out;
         if (mmap->tail_beve_bytes() > 0) {
             auto tail = parse_beve(mmap->tail_beve());
             if (!tail) return std::unexpected(std::move(tail.error()));
+            if (!validate_tail(*tail)) return std::unexpected(Error{ErrorCode::invalid_rule, "unsupported mapped tail predicates"});
             auto compiled = Matcher::compile(std::move(*tail));
             if (!compiled) return std::unexpected(std::move(compiled.error()));
             out = std::move(*compiled);

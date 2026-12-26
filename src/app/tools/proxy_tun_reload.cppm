@@ -286,7 +286,7 @@ export namespace cli::run_detail {
                 auto selected = config::reselect_outbounds(*rt.reload_config, reselected);
                 if (!selected) return std::unexpected(std::move(selected.error()));
                 if (requested.dns && !requested.dns->rule_files.empty()) {
-                    if (auto loaded = load_dns_rules(*requested.dns, rule_input); !loaded)
+                    if (auto loaded = load_dns_rules(*requested.dns, rule_input, requested.state); !loaded)
                         return std::unexpected(std::move(loaded.error()));
                     selected->dns->rules = std::move(requested.dns->rules);
                     selected->dns->cache_rule_fingerprints = std::move(requested.dns->cache_rule_fingerprints);
@@ -381,7 +381,7 @@ export namespace cli::run_detail {
                 if (*next_msec != rt.system_secrets_id) return std::unexpected("system endpoint credential change requires restart");
             }
             if (next_cfg.dns) {
-                if (auto loaded = load_dns_rules(*next_cfg.dns, rule_input); !loaded)
+                if (auto loaded = load_dns_rules(*next_cfg.dns, rule_input, next_cfg.state); !loaded)
                     return std::unexpected(std::move(loaded.error()));
             }
 #ifdef NEXUS_DNS_RESPONSE

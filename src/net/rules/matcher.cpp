@@ -66,6 +66,32 @@ namespace rules {
                 *parse_network_type(value.substr(0, colon))};
     }
 
+    auto Matcher::match(MatchInput input) const -> std::expected<std::optional<std::size_t>, Error> {
+        auto prepared = prepare(input);
+        if (!prepared) return std::unexpected(std::move(prepared.error()));
+        return first_match(*prepared);
+    }
+
+    auto Matcher::match_mapped(MatchInput input) const -> std::expected<std::optional<std::size_t>, Error> {
+        auto prepared = prepare(input);
+        if (!prepared) return std::unexpected(std::move(prepared.error()));
+        prepared->match_mapped_ipv4 = true;
+        return first_match(*prepared);
+    }
+
+    auto Matcher::match_truth_mapped(MatchInput input, std::optional<std::span<ProgramAddress const>> candidates) const -> std::expected<Truth, Error> {
+        if (!mmap_ && roots_.size() != 1) return std::unexpected(Error{ErrorCode::invalid_query, "truth requires one root"});
+        if (candidates && (input.ip || !std::ranges::all_of(*candidates, [](auto const& value) {
+            return (value.size == 4 && std::ranges::all_of(std::span(value.bytes).subspan(4), [](auto byte) { return byte == 0; })) || value.size == 16;
+        }))) return std::unexpected(Error{ErrorCode::invalid_query, "invalid candidate addresses"});
+        auto prepared = prepare(input);
+        if (!prepared) return std::unexpected(std::move(prepared.error()));
+        prepared->match_mapped_ipv4 = true;
+        prepared->candidates = candidates;
+        if (mmap_) return eval_mmap(*mmap_, this, *prepared, mmap_->ip_cidr_match_source());
+        return evaluate(roots_[0], *prepared);
+    }
+
     auto Matcher::compile(RuleSet const& set) -> std::expected<Matcher, Error> {
         return compile(RuleSet(set));
     }

@@ -241,6 +241,7 @@ export namespace rules {
     };
 
     struct ProgramRule {
+        // With a mapped rule set, an optional single predicate is its AND guard.
         RuleSet predicates;
         ProgramAction action;
         DomainSource domain_source = DomainSource::explicit_target;

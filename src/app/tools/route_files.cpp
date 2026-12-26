@@ -364,16 +364,27 @@ namespace cli {
         return mmaps_.emplace(path, ptr).first->second;
     }
 
+    auto RuleFileInput::map_srs(std::string_view data, bool match_source, config::StateOptions const& state)
+        -> std::shared_ptr<rules::MmapMatcher const> {
+        if (state.cache_directory.empty() || data.empty()) return {};
+        auto path = nxmm_detail::sidecar_path(state.cache_directory, data, match_source);
+        if (auto it = sidecars_.find(path); it != sidecars_.end()) return it->second;
+        std::vector<std::filesystem::path> pinned;
+        pinned.reserve(sidecars_.size());
+        for (auto const& [active, _] : sidecars_) pinned.push_back(active);
+        auto mapped = nxmm_detail::map_srs_at(state.cache_directory, path, data, match_source,
+            state.ruleset_cache_max_bytes, pinned);
+        if (mapped) sidecars_.emplace(std::move(path), mapped);
+        return mapped;
+    }
+
     auto load_route_files(config::Config const& config,RuleFileInput& input) -> std::expected<RouteFiles,std::string> {
         RouteFiles result;
         if(!config.ordered_tcp)return result;
 
-        std::filesystem::path cache_dir = (config.state && !config.state->cache_directory.empty())
-            ? std::filesystem::path(config.state->cache_directory) : std::filesystem::path{};
         std::uint64_t nxmm_max_bytes = config.state ? config.state->ruleset_cache_max_bytes : rules::max_input_bytes;
         auto mapped_budget = static_cast<std::size_t>(std::min<std::uint64_t>(
             std::max<std::uint64_t>(rules::max_input_bytes, nxmm_max_bytes), std::numeric_limits<std::uint32_t>::max()));
-        std::vector<std::filesystem::path> active_nxmm;
         std::size_t total_inline=0, total_mapped=0;
         std::map<std::string,std::size_t,std::less<>> keys;
         auto read=[&](config::BlockRules const& file, bool allow_mmap) -> std::expected<std::size_t,std::string> {
@@ -404,10 +415,9 @@ namespace cli {
                         auto mm=rules::MmapMatcher::open_bytes(std::string(*seeded), mapped_budget);
                         if (!mm) return std::unexpected(std::move(mm.error()));
                         mapped=std::make_shared<rules::MmapMatcher const>(std::move(*mm));
-                    } else if (allow_mmap && file.format==config::RuleFormat::srs && !cache_dir.empty()) {
-                        mapped=nxmm_detail::try_mmap_srs_sidecar(cache_dir,*seeded,file.ip_cidr_match_source,nxmm_max_bytes,active_nxmm);
-                        if (mapped) active_nxmm.push_back(nxmm_detail::sidecar_path(cache_dir,*seeded,file.ip_cidr_match_source));
-                        else content.assign(*seeded);
+                    } else if (allow_mmap && file.format==config::RuleFormat::srs && config.state) {
+                        mapped=input.map_srs(*seeded,file.ip_cidr_match_source,*config.state);
+                        if (!mapped) content.assign(*seeded);
                     } else content.assign(*seeded);
                 } else if (input.allows_unfetched_remote()) {
                     content="schema-version 2\nkind \"predicate\"\ndomain \"remote-placeholder.invalid\"\n";
@@ -419,9 +429,8 @@ namespace cli {
             } else {
                 auto data=input.read(file.path);
                 if(!data)return std::unexpected(std::move(data.error()));
-                if (allow_mmap && file.format==config::RuleFormat::srs && !cache_dir.empty()) {
-                    mapped=nxmm_detail::try_mmap_srs_sidecar(cache_dir,*data,file.ip_cidr_match_source,nxmm_max_bytes,active_nxmm);
-                    if (mapped) active_nxmm.push_back(nxmm_detail::sidecar_path(cache_dir,*data,file.ip_cidr_match_source));
+                if (allow_mmap && file.format==config::RuleFormat::srs && config.state) {
+                    mapped=input.map_srs(*data,file.ip_cidr_match_source,*config.state);
                 }
                 if (!mapped) content.assign(*data);
             }

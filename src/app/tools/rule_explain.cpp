@@ -46,7 +46,7 @@ namespace {
             : q.input.reverse_domain;
         if (!domain) return std::string("none");
         cli::RuleFileInput rinput(config_path,true);
-        if (auto bound=cli::load_dns_rules(*config.dns,rinput); !bound)
+        if (auto bound=cli::load_dns_rules(*config.dns, rinput, config.state); !bound)
             return std::unexpected(std::move(bound.error()));
         policy::DnsContext ctx{.network=q.input.network,.source_port=q.input.source_port,
             .inbound=q.input.inbound,.auth_user=q.input.auth_user,.source_interface=q.input.source_interface,
@@ -373,7 +373,7 @@ auto nexus_check(int argc,char** argv) -> int {
 #endif
     cli::RuleFileInput rule_input(path,true);
     if (cfg->dns) {
-        if (auto loaded=cli::load_dns_rules(*cfg->dns,rule_input); !loaded) return fail(loaded.error());
+        if (auto loaded=cli::load_dns_rules(*cfg->dns, rule_input, cfg->state); !loaded) return fail(loaded.error());
     }
     auto files=cli::load_route_files(*cfg,rule_input);
     if (!files) return fail(files.error());

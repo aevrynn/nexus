@@ -142,7 +142,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
         cli::RuleFileInput rule_input(run_args.config_path);
         if (auto fetched=remote_rulesets.fetch_initial(*config,reload_source,rule_input); !fetched) return log_failure(logs,logging::Domain::route,"remote rule-set failed",fetched.error());
         if (config->dns) {
-            if (auto loaded=load_dns_rules(*config->dns,rule_input); !loaded) return log_failure(logs,logging::Domain::core,"proxy configuration failed",loaded.error());
+            if (auto loaded=load_dns_rules(*config->dns, rule_input, config->state); !loaded) return log_failure(logs,logging::Domain::core,"proxy configuration failed",loaded.error());
             if (config->dns->reverse_mapping) reverse_cache=make_reverse_cache(config->dns->cache_capacity);
         }
         auto shared_outbounds=cli::build_shared_outbounds(*config,{},config->services.tor ? &*config->services.tor : nullptr,1);

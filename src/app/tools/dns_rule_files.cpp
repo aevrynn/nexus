@@ -7,7 +7,8 @@ import rules.rule_input;
 import state.core;
 
 namespace cli {
-    auto load_dns_rules(config::DnsRouting& routing, RuleFileInput& input) -> std::expected<void, std::string> {
+    auto load_dns_rules(config::DnsRouting& routing, RuleFileInput& input,
+        std::optional<config::StateOptions> const& state) -> std::expected<void, std::string> {
         routing.cache_rule_fingerprints.clear();
         auto fingerprint = [&](std::string_view bytes) {
             if (routing.unified_cache_root.empty() && !routing.fakeip) return;
@@ -19,6 +20,7 @@ namespace cli {
         for (auto const& [indices, file] : routing.rule_files) {
             if (indices.empty() || indices.front() >= routing.rules.size())
                 return std::unexpected("invalid DNS rule-set reference");
+            std::shared_ptr<rules::MmapMatcher const> mapped;
             ::rules::RuleSet parsed{.version=2};
             if (file.inline_rules) {
                 parsed = *file.inline_rules;
@@ -38,12 +40,18 @@ namespace cli {
                     remaining -= data->size();
                 }
                 fingerprint(*data);
-                auto decoded = ::rules::parse_rule_input(*data, rule_input_format(file.format), file.ip_cidr_match_source);
-                if (!decoded) return std::unexpected("DNS rule-set: " + decoded.error().message);
-                parsed = std::move(*decoded);
+                if (file.format == config::RuleFormat::srs && state)
+                    mapped = input.map_srs(*data, file.ip_cidr_match_source, *state);
+                if (!mapped) {
+                    auto decoded = ::rules::parse_rule_input(*data, rule_input_format(file.format), file.ip_cidr_match_source);
+                    if (!decoded) return std::unexpected("DNS rule-set: " + decoded.error().message);
+                    parsed = std::move(*decoded);
+                }
             }
             auto& first = routing.rules[indices.front()];
-            if (!::policy::bind_dns_rule_set(first, std::move(parsed)))
+            bool bound = mapped ? ::policy::bind_mapped_dns_rule_set(first, std::move(mapped))
+                                : ::policy::bind_dns_rule_set(first, std::move(parsed));
+            if (!bound)
                 return std::unexpected("DNS rule-set contains unsupported conditions or exceeds limits");
             for (auto index : std::span(indices).subspan(1)) {
                 if (index >= routing.rules.size()) return std::unexpected("invalid DNS rule-set reference");

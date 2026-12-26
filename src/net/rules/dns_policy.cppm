@@ -25,6 +25,7 @@ export namespace policy {
     [[nodiscard]] auto dns_context_requirements(std::span<DnsRule const> entries) noexcept -> DnsContextRequirements;
     [[nodiscard]] auto scan_dns_predicate_tree(rules::Rule const& node,bool allow_response_ip,
         unsigned depth,DnsPredicateScan& scan) noexcept -> bool;
+    [[nodiscard]] auto bind_mapped_dns_rule_set(DnsRule& rule, std::shared_ptr<rules::MmapMatcher const> mapped) -> bool;
     [[nodiscard]] auto bind_dns_rule_set(DnsRule& rule,rules::RuleSet set) -> bool;
     [[nodiscard]] auto normalize_dns_owner(std::string& name) -> bool;
     [[nodiscard]] auto normalize_dns_rule(DnsRule& rule,std::size_t servers,bool allow_unloaded_rule_set=false) -> bool;
@@ -152,6 +153,26 @@ namespace policy {
             .needs_source=scan.source, .needs_auth_user=scan.auth, .needs_response=scan.response,
             .needs_source_uid=scan.uid, .needs_process=scan.proc, .needs_network=scan.net,
             .needs_dns_context=scan.dns_ctx};
+    }
+
+    auto bind_mapped_dns_rule_set(DnsRule& rule, std::shared_ptr<rules::MmapMatcher const> mapped) -> bool {
+        if (!rule.has_rule_set || !mapped) return false;
+        DnsPredicateScan scan;
+        scan.nodes = std::size_t(mapped->exact_count()) + mapped->suffix_count() + mapped->v4_count() + mapped->v6_count();
+        if (scan.nodes > rules::max_rules || (!scan.nodes && !mapped->tail_beve_bytes())) return false;
+        if (mapped->has_ip()) {
+            if (mapped->ip_cidr_match_source()) scan.source = true;
+            else if (rule.match_response) scan.response = true;
+            else return false;
+        }
+        auto compiled = rules::Matcher::compile_nxmm(std::move(mapped), [&](rules::RuleSet const& tail) {
+            return std::ranges::all_of(tail.rules, [&](auto const& node) {
+                return scan_dns_predicate_tree(node, rule.match_response, 1, scan);
+            });
+        });
+        if (!compiled || !scan.nodes) return false;
+        rule.rule_set = predicate_binding(std::move(*compiled), scan);
+        return true;
     }
 
     auto bind_dns_rule_set(DnsRule& rule,rules::RuleSet set) -> bool {

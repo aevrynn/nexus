@@ -99,29 +99,16 @@ namespace rules {
         }
     }
 
-    auto Matcher::match(MatchInput input) const -> std::expected<std::optional<std::size_t>, Error> {
-        auto prepared = prepare(input);
-        if (!prepared) return std::unexpected(std::move(prepared.error()));
-        return first_match(*prepared);
-    }
-
-    auto Matcher::match_mapped(MatchInput input) const -> std::expected<std::optional<std::size_t>, Error> {
-        auto prepared = prepare(input);
-        if (!prepared) return std::unexpected(std::move(prepared.error()));
-        prepared->match_mapped_ipv4 = true;
-        return first_match(*prepared);
-    }
-
-    auto Matcher::match_truth_mapped(MatchInput input, std::optional<std::span<ProgramAddress const>> candidates) const -> std::expected<Truth, Error> {
-        if (roots_.size() != 1) return std::unexpected(Error{ErrorCode::invalid_query, "truth requires one root"});
-        if (candidates && (input.ip || !std::ranges::all_of(*candidates, [](auto const& value) {
-            return (value.size == 4 && std::ranges::all_of(std::span(value.bytes).subspan(4), [](auto byte) { return byte == 0; })) || value.size == 16;
-        }))) return std::unexpected(Error{ErrorCode::invalid_query, "invalid candidate addresses"});
-        auto prepared = prepare(input);
-        if (!prepared) return std::unexpected(std::move(prepared.error()));
-        prepared->match_mapped_ipv4 = true;
-        prepared->candidates = candidates;
-        return evaluate(roots_[0], *prepared);
+    auto RouteProgram::evaluate_mapped(Instruction const& instruction, Matcher::Prepared const& input) const noexcept
+        -> Matcher::Truth {
+        // The guard and the mapped set form a conjunction. A definite miss
+        // overrides unknown on either side, including during pre-sniff routing.
+        using Truth = Matcher::Truth;
+        auto guard = instruction.first == instruction.last ? Truth::yes :
+            matcher_.evaluate(matcher_.roots_[instruction.first], input);
+        if (guard == Truth::no) return Truth::no;
+        auto hit = Matcher::eval_mmap(*instruction.mmap, instruction.mmap_tail.get(), input, instruction.mmap_match_source);
+        return hit == Truth::yes ? guard : hit;
     }
 
     auto RouteProgram::compile(std::span<ProgramRule const> rules, std::size_t outbound_count)
@@ -138,6 +125,7 @@ namespace rules {
         RuleSet flattened{.version = 2};
         program.instructions_.reserve(rules.size());
         bool tail_proc = false, tail_uid = false, tail_dns = false;
+        std::map<MmapMatcher const*, std::shared_ptr<Matcher const>> tails;
         for (auto const& rule : rules) {
             auto const& act = rule.action;
             auto kind = act.kind;
@@ -198,26 +186,6 @@ namespace rules {
             if (rule.domain_source != DomainSource::explicit_target && rule.domain_source != DomainSource::fakeip &&
                 rule.domain_source != DomainSource::reverse_dns && rule.domain_source != DomainSource::sniffed)
                 return std::unexpected(Error{ErrorCode::invalid_rule, "invalid domain source"});
-            if (rule.mmap) {
-                if (!rule.predicates.rules.empty())
-                    return std::unexpected(Error{ErrorCode::invalid_rule, "mmap program rule cannot also carry inline predicates"});
-                std::shared_ptr<Matcher const> tail;
-                if (rule.mmap->tail_beve_bytes() > 0) {
-                    auto dec = parse_beve(rule.mmap->tail_beve());
-                    if (!dec) return std::unexpected(std::move(dec.error()));
-                    auto cm = Matcher::compile(std::move(*dec));
-                    if (!cm) return std::unexpected(std::move(cm.error()));
-                    tail_proc |= cm->uses_process_;
-                    tail_uid |= cm->uses_source_uid_;
-                    tail_dns |= cm->uses_dns_context_;
-                    tail = std::make_shared<Matcher const>(std::move(*cm));
-                }
-                auto off = flattened.rules.size();
-                auto src_idx = rule.source_index.value_or(program.instructions_.size());
-                program.instructions_.push_back({off, off, act, rule.domain_source, rule.mmap, std::move(tail),
-                    rule.mmap_match_source || rule.mmap->ip_cidr_match_source(), 0, 0, no_index, no_index, 0, src_idx});
-                continue;
-            }
             if (rule.predicates.version != 2)
                 return std::unexpected(Error{ErrorCode::invalid_rule, "unsupported rule schema version"});
             for (auto const& predicate : rule.predicates.rules)
@@ -225,8 +193,27 @@ namespace rules {
             auto first = flattened.rules.size();
             flattened.rules.append_range(rule.predicates.rules);
             auto src_idx = rule.source_index.value_or(program.instructions_.size());
-            program.instructions_.push_back({first, flattened.rules.size(), act, rule.domain_source, {}, {}, false,
-                0, 0, no_index, no_index, 0, src_idx});
+            std::shared_ptr<Matcher const> tail;
+            if (rule.mmap) {
+                if (rule.predicates.rules.size() > 1)
+                    return std::unexpected(Error{ErrorCode::invalid_rule, "mapped rule requires at most one guard"});
+                if (rule.mmap->tail_beve_bytes()) {
+                    auto& cached = tails[rule.mmap.get()];
+                    if (!cached) {
+                        auto dec = parse_beve(rule.mmap->tail_beve());
+                        if (!dec) return std::unexpected(std::move(dec.error()));
+                        auto cm = Matcher::compile(std::move(*dec));
+                        if (!cm) return std::unexpected(std::move(cm.error()));
+                        tail_proc |= cm->uses_process_;
+                        tail_uid |= cm->uses_source_uid_;
+                        tail_dns |= cm->uses_dns_context_;
+                        cached = std::make_shared<Matcher const>(std::move(*cm));
+                    }
+                    tail = cached;
+                }
+            }
+            program.instructions_.push_back({first, flattened.rules.size(), act, rule.domain_source, rule.mmap, std::move(tail),
+                rule.mmap_match_source || (rule.mmap && rule.mmap->ip_cidr_match_source()), 0, 0, no_index, no_index, 0, src_idx});
         }
         auto compiled = Matcher::compile_raw(std::move(flattened));
         if (!compiled) return std::unexpected(std::move(compiled.error()));
@@ -336,7 +323,7 @@ namespace rules {
             prepared->domain_absent = input.domain_absent[src];
             bool matches = false;
             if (instruction.mmap) {
-                matches = Matcher::eval_mmap(*instruction.mmap, instruction.mmap_tail.get(), *prepared, instruction.mmap_match_source) == Matcher::Truth::yes;
+                matches = evaluate_mapped(instruction, *prepared) == Matcher::Truth::yes;
             } else if (instruction.first == instruction.last) {
                 matches = true;
             } else if (instruction.local_any_index != no_index) {
@@ -425,7 +412,7 @@ namespace rules {
             prepared->domain_absent = input.domain_absent[src];
             bool yes = false, unknown = false;
             if (instruction.mmap) {
-                auto value = Matcher::eval_mmap(*instruction.mmap, instruction.mmap_tail.get(), *prepared, instruction.mmap_match_source);
+                auto value = evaluate_mapped(instruction, *prepared);
                 yes = value == Matcher::Truth::yes; unknown = value == Matcher::Truth::unknown;
             } else if (instruction.first == instruction.last) {
                 yes = true;

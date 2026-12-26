@@ -93,9 +93,8 @@ namespace rules {
                     if (!dec) return std::unexpected(std::move(dec.error()));
                     if (auto ok = scan_tree(*dec); !ok) return std::unexpected(std::move(ok.error()));
                 }
-            } else {
-                if (auto ok = scan_tree(rule.predicates); !ok) return std::unexpected(std::move(ok.error()));
             }
+            if (auto ok = scan_tree(rule.predicates); !ok) return std::unexpected(std::move(ok.error()));
         }
         auto compiled = compile(rules, outbound_count);
         if (!compiled) return std::unexpected(std::move(compiled.error()));

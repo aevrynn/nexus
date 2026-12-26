@@ -127,7 +127,9 @@ export namespace rules {
 
         [[nodiscard]] static auto compile(RuleSet const& set) -> std::expected<Matcher, Error>;
         [[nodiscard]] static auto compile(RuleSet&& set) -> std::expected<Matcher, Error>;
-        [[nodiscard]] static auto compile_nxmm(std::shared_ptr<MmapMatcher const> mmap) -> std::expected<Matcher, Error>;
+        using TailValidator = functional::function_ref<bool(RuleSet const&)>;
+        [[nodiscard]] static auto compile_nxmm(std::shared_ptr<MmapMatcher const> mmap,
+            TailValidator validate_tail = [](RuleSet const&) { return true; }) -> std::expected<Matcher, Error>;
         [[nodiscard]] auto empty() const noexcept -> bool { return roots_.empty() && !mmap_; }
         [[nodiscard]] auto match(MatchInput input) const -> std::expected<std::optional<std::size_t>, Error>;
         // Evaluate a mapped IPv6 address against both IPv6 and IPv4 predicates.
@@ -186,6 +188,7 @@ export namespace rules {
             DomainSource domain_source = DomainSource::explicit_target;
             std::uint8_t flags = 0;
         };
+        [[nodiscard]] auto evaluate_mapped(Instruction const&, Matcher::Prepared const&) const noexcept -> Matcher::Truth;
         Matcher matcher_;
         std::vector<Instruction> instructions_;
         std::vector<Matcher::AnyIndex> local_any_indexes_;
