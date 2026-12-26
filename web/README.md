@@ -12,7 +12,7 @@ Static build artifacts (`web/dist/`) can be embedded directly into the Nexus Cor
 
 ## Development & Build
 
-CI and releases use Node.js 26.15.1 LTS and pnpm 12.30.1. The shared [Web build action](../.github/actions/build-web/action.yml) checks the lockfile and embedded assets.
+CI and releases use Node.js 26.15.1 LTS and pnpm 12.31.0. The shared [Web build action](../.github/actions/build-web/action.yml) checks the lockfile and embedded assets.
 
 ```bash
 cd web
