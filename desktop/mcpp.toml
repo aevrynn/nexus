@@ -128,6 +128,7 @@ sources = [
 ]
 
 [target.'cfg(not(os = "windows"))'.build]
+dialect_cxxflags = ["-D_LIBCPP_ABI_ENABLE_UNIQUE_PTR_TRIVIAL_ABI"]
 sources = [
     "src/core_supervisor_posix.cppm",
     "src/posix_process.cppm",

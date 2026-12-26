@@ -5,10 +5,13 @@ All notable changes to Nexus are documented in this file.
 ## [0.1.0] - Unreleased (Release Candidate)
 
 ### December 26 candidate update
+- Enable Clang's trivial ABI for eligible `std::unique_ptr` arguments and return values in libc++ builds. Rebuild C++ modules and consumers together. The public C ABI is unchanged.
 - Migrate the desktop bridge, window management and platform helpers to C++ modules. Keep the public C interface available to native clients.
 - Render only visible outbound cards in the desktop app. Keep search, selection and scrolling available with large profiles.
+- Reuse desktop workspaces until another SQLite connection commits changes. Keep the last readable state and pause writes if a refresh fails. Preserve all protocol fields in exports and sync.
 - Handle macOS helper requests and child exits with kqueue. Use a single deadline for each local socket exchange.
 - Explain how to install a build with a core when Android detects a missing executable.
+- Build full and slim Windows and macOS cores in parallel using separate PGO samples. Retry Clang crashes once on Windows and retry failed package transfers on the same runner.
 - Check the Slint desktop and TUN helper on Apple Silicon in full CI runs and on platform changes, using the same LLVM version as the macOS core. Update CI and release builds to mcpp 2026.12.24.1.
 
 ### December 25 candidate update

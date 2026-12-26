@@ -19,6 +19,7 @@ nexus = { path = "../..", default-features = false, features = ["profile-sidecar
 
 [build]
 lock_wait = "5m"
+dialect_cxxflags = ["-D_LIBCPP_ABI_ENABLE_UNIQUE_PTR_TRIVIAL_ABI"]
 cxxflags = ["-fvisibility=hidden"]
 cxx_runtime = { shared = "self-contained" }
 sources = ["c_api_anchor.cpp"]

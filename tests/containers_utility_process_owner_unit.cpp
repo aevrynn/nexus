@@ -17,6 +17,9 @@ inline auto require(T const& cond, std::source_location loc = std::source_locati
     if (!static_cast<bool>(cond)) { std::cerr << "FAIL " << loc.file_name() << ":" << loc.line() << "\n"; std::exit(1); }
 }
 
+// Check the type from the project's std BMI, not just a macro on this translation unit.
+static_assert(__can_pass_in_regs(std::unique_ptr<int>));
+static_assert(__can_pass_in_regs(std::unique_ptr<int[]>));
 static_assert(sizeof(functional::function_ref<void()>) == 2 * sizeof(void*));
 static_assert(std::is_trivially_copyable_v<functional::function_ref<int(int)>>);
 static_assert(std::is_trivially_destructible_v<functional::function_ref<int(int)>>);

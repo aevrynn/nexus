@@ -21,7 +21,7 @@ nexus = { path = "../..", default-features = false, features = ["profile-sidecar
 
 [build]
 lock_wait = "5m"
-dialect_cxxflags = ["-fstack-protector-strong"]
+dialect_cxxflags = ["-fstack-protector-strong", "-D_LIBCPP_ABI_ENABLE_UNIQUE_PTR_TRIVIAL_ABI"]
 sources = []
 
 [target.'cfg(os = "linux")'.build]

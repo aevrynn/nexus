@@ -6,8 +6,11 @@ standard = "c++26"
 mcpp = ">=2026.12.20.1"
 
 [workspace.build]
-# Stack protector mode must match between the shared std BMI and every workspace member.
+# ABI flags must reach the std BMI, module scans and every C++ consumer together.
 dialect_cxxflags = ["-fstack-protector-strong"]
+
+[workspace.target.'cfg(not(os = "windows"))'.build]
+dialect_cxxflags = ["-D_LIBCPP_ABI_ENABLE_UNIQUE_PTR_TRIVIAL_ABI"]
 
 [package]
 name = "nexus"

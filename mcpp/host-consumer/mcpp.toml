@@ -18,6 +18,7 @@ nexus = { path = "../..", default-features = false, features = ["tun-inbound"] }
 
 [build]
 lock_wait = "5m"
+dialect_cxxflags = ["-D_LIBCPP_ABI_ENABLE_UNIQUE_PTR_TRIVIAL_ABI"]
 sources = []
 
 [profile.release]

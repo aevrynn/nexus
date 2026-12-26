@@ -23,6 +23,9 @@ nexus = { path = "../..", default-features = false, features = ["profile-desktop
 lock_wait = "5m"
 sources = []
 
+[target.'cfg(not(os = "windows"))'.build]
+dialect_cxxflags = ["-D_LIBCPP_ABI_ENABLE_UNIQUE_PTR_TRIVIAL_ABI"]
+
 [target.'cfg(os = "windows")'.build]
 # Disable Clang's reduced BMI on MSVC ABI so diamond module imports do not lose
 # implicitly-synthesized field destructors (MicrosoftCXXABI::EmitDestructorCall crash).

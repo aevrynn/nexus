@@ -4,7 +4,8 @@ Nexus 使用 `mcpp`（`>= 2026.12.20.1`）多包工作区统一组织全部 C++2
 
 ## 1. 工具链、统一优化档位与两阶段 LLVM PGO
 
-- **统一工具链与方言基线**：核心采用 Clang（`llvm@23.1.6`，macOS/iOS 入口清单固定 `llvm@23.1.3`）+ 静态链接 `libc++` + C++26 Modules（`import std;`），零 `-freflection`；根工作区及 Linux/Android 入口清单启用 `dialect_cxxflags = ["-fstack-protector-strong"]`（Windows 入口清单设置 `dialect_cxxflags = ["-fno-modules-reduced-bmi"]`；Linux 桌面端为匹配预编译 Slint SDK 使用 `libstdc++`）。
+- 核心使用 Clang 和 C++26 Modules（`import std;`）。默认工具链为 `llvm@23.1.6`，macOS 和 iOS 固定 `llvm@23.1.3`。根工作区及 Linux、Android 入口保留 `-fstack-protector-strong`。Windows 使用 MSVC 标准库，并在核心入口设置 `-fno-modules-reduced-bmi`。Linux 桌面端的 C++ 模块使用 libc++，预编译 Slint SDK 内部的 libstdc++ 依赖通过 C 接口隔离。
+- 使用 libc++ 的入口通过 `dialect_cxxflags` 统一设置 `-D_LIBCPP_ABI_ENABLE_UNIQUE_PTR_TRIVIAL_ABI`。Clang 可以用寄存器传递符合条件的 `std::unique_ptr`，按值传参时析构责任可能转移到被调方。这个选项改变 C++ 调用约定，保留原有所有权和堆分配行为。切换选项时需一起重建 `std` 模块、依赖和所有 C++ 调用方。独立的 mcpp 工程需在自己的根清单中设置同一选项。公开 C 接口不受影响。
 - **统一发布优化档位（零核心子包 `-O3` 覆写）**：所有核心成员（`src/*` 与 `3rdparty/mcpp-corosio`）均不设置单包 `-O3` 覆写。根工作区清单 `mcpp.toml` 定义以下完整档位集合，而各独立跨平台入口清单 `mcpp/*/mcpp.toml` 仅声明发布档位 `release` / `size` / `speed`（其中支持 PGO 的 `linux-musl-mimalloc`、`darwin-arm64`、`windows-x64`、`desktop-client` 额外声明 `pgo-gen`，不重复声明 `dev`/`ci`/`asan`）：
   - `[workspace.profile.release]` / `[workspace.profile.size]`（默认发布档）：`opt = "z"`（`-Oz`）、`lto = true`、`strip = true`，在保持极致二进制体积的同时由两阶段 LLVM PGO 引导热路径精准内联与代码布局。
   - `[workspace.profile.pgo-gen]`（Stage 1 采样专用档，同步声明于 `mcpp.toml` 及 `mcpp/{linux-musl-mimalloc,darwin-arm64,windows-x64,desktop-client}/mcpp.toml`）：`opt = "z"`、`lto = false`、`strip = false`。
@@ -17,11 +18,13 @@ Nexus 使用 `mcpp`（`>= 2026.12.20.1`）多包工作区统一组织全部 C++2
 
 ### PGO 训练与核验
 
-[发布工作流](../../.github/workflows/release.yml)在同一提交上分别构建完整版和精简客户端。Linux x86-64 和 Android arm64 使用对应架构的插桩完整版作为回环服务端。Windows 与 macOS 复用刚生成的完整版。客户端只合并自身数据。单独在本地构建精简客户端时可用 `NEXUS_PGO_SERVER` 指定同版本完整版的绝对路径，省略时仅执行本地 SOCKS5 和 HTTP 阶段。
+[发布工作流](../../.github/workflows/release.yml)在每个平台上并行构建完整版和精简客户端的插桩程序。两者来自同一轮工作流的同一架构，经 `NEXUS_PGO_STAGE1_DIR` 传给第二阶段。两种内核并行训练和优化，客户端使用插桩完整版作回环服务端，只合并自己的采样数据。每个平台单独打包。Windows 构建遇到 Clang 崩溃时保留本次编译已完成的目标文件，改用单个编译进程重试一次。单独在本地构建精简客户端时可用 `NEXUS_PGO_SERVER` 指定同版本完整版的绝对路径，省略时仅执行本地 SOCKS5 和 HTTP 阶段。
 
 [训练脚本](../../scripts/pgo-train-loopback.py)等待监听就绪，覆盖 DNS、规则、SOCKS5、HTTP、三种 Shadowsocks 2022 配置、VLESS、Trojan、Hysteria 2 与 TUIC。混合阶段保留一条 TCP 长连接，并发运行 DNS、规则查询、TCP 短连接、批量传输和 UDP。启用 `control-http` 时在两轮之间发送网络变化通知，检查原 TCP 连接可继续收发。隧道阶段并发运行 TCP 和 48 至 1160 字节的 UDP 负载，再执行 8 MiB 单向下载。TLS 场景使用临时证书并启用验证。
 
 每个后端的完整训练检查 16 个目标进程，配对的精简客户端检查 9 个。Linux x86-64 发布任务通过 `NEXUS_PGO_DUAL_BACKEND=1` 分别运行 epoll 和 io_uring，核验实际后端及两组阶段名后合并。Android 保持 epoll。输出目录不得混入旧采样。每个目标进程退出后检查自己的 `.profraw`，辅助命令与外部服务端的采样单独隔离。[合并工具](../../scripts/pgo_profiles.py)拒绝损坏、空白或没有命中函数的剖面，记录合并摘要和按符号名称匹配的函数数。编译器内联和符号命名会影响计数，各组可能重叠。判断性能变化仍需对比同类发布内核。
+
+[构建产物上传](../../.github/actions/upload-build/action.yml)失败时，当前任务用原文件重试一次。重试仍失败或必需文件缺失，任务会报错。已压缩的安装包使用 ZIP 存储模式，避免重复压缩。等待该轮工作流结束后，`gh run rerun <运行编号> --failed` 可只重跑失败任务及其依赖方。
 
 仅验证 Linux x86-64 的发布优化时，可运行 `gh workflow run release.yml --ref main -f linux_pgo_only=true`。此模式生成两种内核和双后端基准报告，跳过其他平台、桌面打包及发布操作。
 
