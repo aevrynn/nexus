@@ -18,13 +18,13 @@ export namespace rules {
         };
         struct Compiler;
         std::vector<State> states_;
-        StateId first_=absent;
+        StateId first_=absent, delimiter_=absent;
+        bool anchored_=false;
         BoundedRegex()=default;
 
     public:
         [[nodiscard]] static auto compile(std::string_view) -> std::expected<BoundedRegex,std::string_view>;
         [[nodiscard]] auto search(std::string_view,bool lowercase=false) const noexcept -> bool;
-        [[nodiscard]] auto state_count() const noexcept -> std::size_t {return states_.size();}
     };
 }
 
@@ -72,15 +72,17 @@ namespace rules {
             case 'n': byte='\n'; return true;
             case 'r': byte='\r'; return true;
             case 't': byte='\t'; return true;
-            case 'w':
+            case 'w': case 'W':
                 for (unsigned i='a';i<='z';++i) {mask.set(i);mask.set(i-'a'+'A');}
                 mask.set('_');
                 [[fallthrough]];
-            case 'd':
+            case 'd': case 'D':
                 for (unsigned i='0';i<='9';++i) mask.set(i);
+                if (escaped_byte=='D' || escaped_byte=='W') mask.flip();
                 return true;
-            case 's':
+            case 's': case 'S':
                 for (unsigned char c:std::string_view(" \t\n\r\f")) mask.set(c);
+                if (escaped_byte=='S') mask.flip();
                 return true;
             default:
                 if (!std::string_view(R"(\.^$|?*+()[]{}-)").contains(static_cast<char>(escaped_byte))) return false;
@@ -216,8 +218,11 @@ namespace rules {
             auto quantifier=pattern.front();
             auto atom_text=start.substr(0,start.size()-pattern.size());
             pattern.remove_prefix(1);
-            if (quantifier=='{') return counted(std::move(*item),atom_text,first_state);
-            return quantify(std::move(*item),quantifier);
+            auto result=quantifier=='{' ? counted(std::move(*item),atom_text,first_state)
+                                        : quantify(std::move(*item),quantifier);
+            // Only membership is observable. A lazy quantifier accepts the same strings.
+            if (result) take('?');
+            return result;
         }
         auto sequence() -> std::optional<Fragment> {
             auto combined=repetition();
@@ -255,6 +260,21 @@ namespace rules {
         BoundedRegex regex;
         regex.first_=expression->first;
         regex.states_=std::move(compiler.states);
+        // An anchored pattern only needs a new NFA seed at the start of the
+        // input or after its delimiter, e.g. (^|\.) in domain lists.
+        auto const& entry=regex.states_[regex.first_];
+        if (entry.op==Op::begin) {
+            regex.anchored_=true;
+            regex.first_=entry.next;
+        } else if (entry.op==Op::branch) {
+            auto const& left=regex.states_[entry.next];
+            auto const& right=regex.states_[entry.alternative];
+            if (left.op==Op::begin && right.op==Op::byte && left.next==right.next) {
+                regex.anchored_=true;
+                regex.delimiter_=entry.alternative;
+                regex.first_=left.next;
+            }
+        }
         return regex;
     }
 
@@ -273,11 +293,11 @@ namespace rules {
         StateSet sets[2];
         auto* current=&sets[0];
         auto* next=&sets[1];
+        current->add(first_);
         for (std::size_t position=0;;++position) {
             auto at_end=position==text.size();
             auto byte=at_end ? 0 : static_cast<unsigned char>(text[position]);
             if (lowercase && byte>='A' && byte<='Z') byte+=('a'-'A');
-            current->add(first_);
             for (std::size_t i=0;i<current->size;++i) {
                 auto const& state=states_[current->pending[i]];
                 switch (state.op) {
@@ -302,6 +322,9 @@ namespace rules {
                 }
             }
             if (at_end) return false;
+            if (!anchored_ || (delimiter_!=absent && states_[delimiter_].bytes.test(byte)))
+                next->add(first_);
+            else if (delimiter_==absent && !next->size) return false;
             current->clear();
             std::swap(current,next);
         }

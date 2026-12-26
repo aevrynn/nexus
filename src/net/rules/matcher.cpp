@@ -134,12 +134,9 @@ namespace rules {
     }
 
     auto Matcher::compile_raw(RuleSet&& set) -> std::expected<Matcher, Error> {
-        if (set.rules.size() > max_rules)
-            return std::unexpected(Error{ErrorCode::limit, "rule nesting or count exceeds limit"});
         Matcher result;
         auto normalized = normalize_matcher_set(std::move(set), result.regexes_);
         if (!normalized) return std::unexpected(std::move(normalized.error()));
-        static_assert(max_rules <= std::numeric_limits<std::uint32_t>::max());
         result.roots_.reserve(normalized->rules.size());
         result.entries_.reserve(normalized->rules.size());
         std::size_t text_count = 0, text_bytes = 0;

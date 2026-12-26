@@ -290,7 +290,7 @@ namespace {
         std::cout << "  [PASS] >256 indexed route rules compile and match\n";
     }
 
-    // 4. Anti-DoS guards strictly preserved: SRS bomb ratio, max_rule_depth=32, JSON depth 64, regex states 2048.
+    // 4. Bound decompression, recursion and individual expression complexity.
     auto test_anti_dos_guards_preserved() -> void {
         using namespace rules;
 
@@ -324,14 +324,17 @@ namespace {
         auto json_res = parse_rule_input(deep_json, InputFormat::json, false, true);
         check(!json_res, "JSON nesting depth 64 still enforced");
 
-        // 4d. Regex total state limit 2048 preserved
+        // 4d. Independent expressions do not share a fixed state budget.
         RuleSet many_rx{.version = 2};
-        for (int i = 0; i < 120; ++i)
-            many_rx.rules.push_back({"domain-regex", "^[a-z]{10}-[0-9]{10}\\.example\\.com$", {}});
+        for (int i = 0; i < 200; ++i)
+            many_rx.rules.push_back({"domain-regex", "(^|\\.)edge" + std::to_string(i) + R"(-\S+?-[0-9]{2}?\.example$)", {}});
         auto rx_res = Matcher::compile(many_rx);
-        check(!rx_res && rx_res.error().code == ErrorCode::limit, "total regex state limit 2048 still enforced");
+        check(rx_res && rx_res->match({.domain="x.edge199-ab-42.example"}).value() == 199,
+              "match the final expression beyond the old aggregate state limit");
+        many_rx.rules.push_back({"domain-regex", "^a{192}$", {}});
+        check(!Matcher::compile(many_rx), "oversized individual expression rejected");
 
-        std::cout << "  [PASS] Anti-DoS guards preserved (SRS bomb ratio, depth=32, JSON depth=64, regex states=2048)\n";
+        std::cout << "  [PASS] SRS expansion, depth, JSON nesting and per-expression bounds\n";
     }
 }
 

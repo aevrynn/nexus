@@ -126,11 +126,11 @@ namespace rules {
 
     auto RouteProgram::compile(std::span<ProgramRule const> rules, std::size_t outbound_count)
         -> std::expected<RouteProgram, Error> {
-        if (!outbound_count || rules.size() > max_rules)
+        if (!outbound_count || rules.size() > max_program_nodes)
             return std::unexpected(Error{ErrorCode::invalid_rule, "invalid program size or outbound count"});
         std::size_t nodes = 0;
         auto count = [&](auto&& self, Rule const& rule, unsigned depth) -> bool {
-            if (depth > max_rule_depth || ++nodes > max_rules) return false;
+            if (depth > max_rule_depth || ++nodes > max_program_nodes) return false;
             for (auto const& child : rule.children) if (!self(self, child, depth + 1)) return false;
             return true;
         };

@@ -41,9 +41,9 @@ namespace relay {
             std::size_t outbound_count,std::optional<std::string_view> inbound,
             std::vector<std::size_t>* referenced=nullptr)
             -> std::expected<rules::RouteProgram,std::string> {
-            if (fallback>=outbound_count || input.size()>rules::max_rules) return std::unexpected("invalid route action or count");
+            if (fallback>=outbound_count || input.size()>rules::max_program_nodes) return std::unexpected("invalid route action or count");
             std::vector<rules::ProgramRule> route_rules;
-            std::size_t predicate_count=0;
+            route_rules.reserve(input.size());
             for (std::size_t index=0;index<input.size();++index) {
                 auto const& rule=input[index];
                 auto format=input_format(rule.format);
@@ -56,9 +56,6 @@ namespace relay {
                         if (!opened) return std::unexpected(std::move(opened.error()));
                         mmap = std::make_shared<rules::MmapMatcher const>(std::move(*opened));
                     }
-                    auto n = std::uint64_t(mmap->exact_count()) + mmap->suffix_count() + mmap->v4_count() + mmap->v6_count();
-                    if (n > rules::max_rules - predicate_count) return std::unexpected("too many route predicates");
-                    predicate_count += static_cast<std::size_t>(n);
                     if (mmap->has_domain() || mmap->has_ip() || mmap->tail_beve_bytes() > 0) {
                         route_rules.push_back({{}, {rules::ProgramActionKind::route, rule.outbound},
                             rules::DomainSource::explicit_target, std::move(mmap), rule.ip_cidr_match_source, index});
@@ -68,8 +65,6 @@ namespace relay {
                 }
                 auto parsed=rules::parse_rule_input(rule.data,*format,rule.ip_cidr_match_source);
                 if (!parsed) return std::unexpected(parsed.error().message);
-                if (parsed->rules.size()>rules::max_rules-predicate_count) return std::unexpected("too many route predicates");
-                predicate_count+=parsed->rules.size();
                 if (!parsed->rules.empty()) {
                     route_rules.push_back({std::move(*parsed), {rules::ProgramActionKind::route, rule.outbound},
                         rules::DomainSource::explicit_target, {}, false, index});

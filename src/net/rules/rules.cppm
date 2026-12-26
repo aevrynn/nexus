@@ -299,7 +299,10 @@ export namespace rules {
         // poll may still pause at another rule after a continuing action.
         [[nodiscard]] auto skip_unknown(std::size_t rule_index) noexcept -> std::expected<void, ProgramCursorError>;
     };
+    // The input budget applies to one decoded set. A compiled program can
+    // combine many sets; its flat tables reserve UINT32_MAX as the missing index.
     inline constexpr unsigned max_rules = 4000000;
+    inline constexpr std::size_t max_program_nodes = std::numeric_limits<std::uint32_t>::max() - 1u;
     inline constexpr unsigned max_rule_depth = 32;
     inline constexpr unsigned max_input_bytes = 268435456;
 

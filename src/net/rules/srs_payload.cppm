@@ -59,7 +59,10 @@ namespace rules {
             for (std::size_t i=0;i<pattern.size();++i) {
                 auto ch=pattern[i];
                 if (static_cast<unsigned char>(ch)>=128) return false;
-                if (std::exchange(escaped,false)) continue;
+                if (std::exchange(escaped,false)) {
+                    if (ch=='D' || ch=='S' || ch=='W') return false;
+                    continue;
+                }
                 if (ch=='\\') escaped=true;
                 else if (ch==']') in_class=false;
                 else if (!in_class) {

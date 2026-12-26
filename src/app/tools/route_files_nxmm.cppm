@@ -250,7 +250,6 @@ export namespace cli::nxmm_detail {
         std::map<std::string_view, rules::RuleSet> loaded;
         std::set<std::string_view> used;
         std::optional<std::string> load_error;
-        std::size_t budget = rules::max_rules;
         auto const& sets = config.ordered_tcp->sets;
         auto find_entry = [&](std::string_view tag) {
             return std::ranges::find_if(sets, [&](auto const& item) { return item.first == tag; });
@@ -316,6 +315,7 @@ export namespace cli::nxmm_detail {
                     source = &*mapped;
                 }
             }
+            std::size_t budget = rules::max_rules;
             auto predicates = rules::expand_rule_sets(*source, lookup, budget);
             if (!predicates) return std::unexpected(load_error.value_or(predicates.error().message));
             if (rule.fallback_delay_ms && !ruleset_can_match_tcp(*predicates, !rule.file && rule.predicates.rules.empty()))

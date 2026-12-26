@@ -1,5 +1,6 @@
 import std;
 import rules;
+import rules.regex;
 
 namespace {
     using namespace ::rules;
@@ -21,9 +22,33 @@ namespace {
             check(result && *result == test.expected, test.label);
         }
     }
+
+    auto test_domain_regexes() -> void {
+        auto label=BoundedRegex::compile(R"((^|\.)edge[0-9]{2}?\.example$)");
+        check(label && label->search("edge02.example") && label->search("a.EDGE28.EXAMPLE",true) &&
+              !label->search("edgE02.example") && !label->search("xedge02.example") &&
+              !label->search("a.edge2.example") && !label->search("edge02.example.more"),
+              "lazy fixed repetition and domain label boundary");
+        auto node=BoundedRegex::compile(R"(^node-\S+?-\d+\.example$)");
+        check(node && node->search("node-aa_1-42.example") && !node->search("x.node-aa-42.example") &&
+              !node->search("node-a b-42.example") && !node->search("node-a\tb-42.example"),
+              "non-whitespace class and lazy repetition");
+        auto classes=BoundedRegex::compile(R"(^[\D]+?\W[\S]\s\w$)");
+        check(classes && classes->search("ab!1 c") && !classes->search("a1!1 c") &&
+              !classes->search("abc1 c") && !classes->search("ab!  c"), "complemented ASCII classes");
+        auto either=BoundedRegex::compile(R"(^prefix|suffix$)");
+        check(either && either->search("prefixx") && either->search("xsuffix") &&
+              !either->search("xprefix"), "alternatives with independent anchors");
+        auto anchors=BoundedRegex::compile(R"((^|[.:])ab??c$)");
+        check(anchors && anchors->search("ac") && anchors->search("x:abc") &&
+              !anchors->search("xac") && !anchors->search("x:abbc"), "delimiter class and lazy optional");
+        for (auto pattern:{"a*??","a++","a{2}??","a{4,1}?","a{500}","^?","\\Qabc"})
+            check(!BoundedRegex::compile(pattern), "malformed or oversized expression rejected");
+    }
 }
 
 int main() {
+    test_domain_regexes();
     constexpr auto source = R"(schema-version 2
 kind "predicate"
 rule type="ip-cidr" value="10.123.45.67/8"

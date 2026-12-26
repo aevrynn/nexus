@@ -51,7 +51,7 @@ namespace rules {
     auto RouteProgram::compile_policy(std::span<ProgramRule const> rules, std::size_t default_outbound,
         std::size_t outbound_count, SourceMetadata source, std::optional<std::string_view> inbound,
         AuthMetadata auth) -> std::expected<RouteProgram, Error> {
-        if (!outbound_count || default_outbound >= outbound_count || rules.size() > max_rules)
+        if (!outbound_count || default_outbound >= outbound_count || rules.size() > max_program_nodes)
             return std::unexpected(Error{ErrorCode::invalid_rule, "invalid route action or rule count"});
         std::optional<std::string> bound_inbound;
         if (inbound) {

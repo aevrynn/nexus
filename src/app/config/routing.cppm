@@ -196,8 +196,8 @@ export namespace config::routing_detail {
                 if (!opts) return std::unexpected(std::move(opts.error()));
                 PendingOrderedTcp program{opts->timeout, opts->skip, opts->udp, {},
                     opts->max_packets, opts->max_bytes, opts->max_flows, std::move(opts->skip_ports)};
-                std::size_t predicate_count = 0;
                 for (auto const& item : child.children) {
+                    std::size_t predicate_count = 0;
                     auto action = text_property(item, "action"), set = text_property(item, "rule-set"),
                          outbound = text_property(item, "outbound"), source = text_property(item, "domain-source");
                     auto timeout_value = property(item, "connect-timeout-ms"), ip_source_value = property(item, "ip-cidr-match-source"),
@@ -379,7 +379,7 @@ export namespace config::routing_detail {
             file_index.reserve(route.files.size());
             for (std::size_t i = 0; i < route.files.size(); ++i) file_index.emplace(route.files[i].name, i);
             std::vector<Memo> memo(route.files.size());
-            std::size_t budget = rules::max_rules;
+            std::size_t budget = rules::max_program_nodes;
             auto eval_node = [&](this auto const& self, rules::Rule const& r, auto&& on_set) -> TcpDom {
                 if (!budget) return {true, true}; --budget;
                 if (r.type == "network") return r.value == "tcp" ? TcpDom{true, false} : TcpDom{false, true};

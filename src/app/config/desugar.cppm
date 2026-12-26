@@ -4,6 +4,7 @@ import std;
 import glaze;
 import config.kdl_common;
 import platform.ip_address;
+import rules;
 
 export namespace config::desugar_detail {
     using namespace config::kdl;
@@ -139,7 +140,7 @@ export namespace config::desugar_detail {
 
     inline auto desugar_ergonomic_route_rule(Node& r, std::vector<Node>& defaults_out,
         std::vector<Node>& program_out, SubRuleMap const& sub_rules,
-        std::vector<std::string_view>& visiting, bool allow_default, bool force_child_ruleset = false,
+        std::vector<std::string_view>& visiting, std::size_t& remaining, bool allow_default, bool force_child_ruleset = false,
         std::vector<Node> const& inherited_guards = {}) -> std::expected<void, std::string> {
         if (r.tag) return error("tagged rule node in routing rules");
         bool invert = false;
@@ -203,9 +204,11 @@ export namespace config::desugar_detail {
             }
             visiting.push_back(found->first);
             for (auto const& sub_item : found->second) {
+                if (!remaining) return error("sub-rule expansion exceeds predicate budget");
+                --remaining;
                 Node copy = sub_item;
                 if (auto ok = desugar_ergonomic_route_rule(copy, defaults_out, program_out, sub_rules,
-                        visiting, false, true, combined); !ok) {
+                        visiting, remaining, false, true, combined); !ok) {
                     visiting.pop_back();
                     return ok;
                 }
@@ -302,7 +305,6 @@ export namespace config::desugar_detail {
             for (auto it = inherited_guards.rbegin(); it != inherited_guards.rend(); ++it)
                 r.children.insert(r.children.begin(), *it);
         }
-        if (program_out.size() >= 65535u) return error("expanded routing rules exceed 65535 limit");
         canonicalize_rule_props(r);
         r.name = "-";
         program_out.push_back(std::move(r));
@@ -458,8 +460,11 @@ export namespace config::desugar_detail {
             if (p_skip) rules_node.properties.push_back({"sniff-skip-ports", *p_skip});
             std::vector<Node> lifted_defaults;
             std::vector<std::string_view> visiting;
+            rules_node.children.reserve(child.children.size());
             for (auto& r : child.children) {
-                if (auto ok = desugar_ergonomic_route_rule(r, lifted_defaults, rules_node.children, sub_rules, visiting, true); !ok)
+                // Bound fan-out per invocation, not the number of independent routing rules.
+                std::size_t remaining = rules::max_rules;
+                if (auto ok = desugar_ergonomic_route_rule(r, lifted_defaults, rules_node.children, sub_rules, visiting, remaining, true); !ok)
                     return ok;
             }
             out_children.push_back(std::move(rules_node));

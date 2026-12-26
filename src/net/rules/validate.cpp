@@ -166,13 +166,13 @@ namespace rules {
         }
 
         struct Normalization {
-            std::size_t nodes=0;
-            std::size_t regex_states=0;
+            std::size_t remaining=max_rules;
             std::vector<BoundedRegex>* programs=nullptr;
         };
         auto normalize(Rule rule,unsigned depth,Normalization& state) -> std::expected<Rule, Error> {
-            if (depth>max_rule_depth || ++state.nodes>max_rules)
+            if (depth>max_rule_depth || !state.remaining)
                 return std::unexpected(Error{ErrorCode::limit,"rule nesting or count exceeds limit"});
+            --state.remaining;
             if (rule.type=="all") rule.type="and";
             if (rule.type=="any") rule.type="or";
             if (rule.type=="and" || rule.type=="or" || rule.type=="not") {
@@ -197,9 +197,6 @@ namespace rules {
             } else if (rule.type=="domain-regex" || rule.type=="process-path-regex" || rule.type=="package-name-regex") {
                 auto program=BoundedRegex::compile(rule.value);
                 if (!program) return invalid(std::string(program.error()));
-                state.regex_states+=program->state_count();
-                if (state.regex_states>2048)
-                    return std::unexpected(Error{ErrorCode::limit,"regular expressions exceed total state limit"});
                 if (state.programs) state.programs->push_back(std::move(*program));
             } else if (rule.type=="ip-cidr" || rule.type=="source-ip-cidr" || rule.type=="default-interface-address") {
                 if (!valid_cidr(rule.value)) return invalid("invalid IPv4/IPv6 CIDR");
@@ -329,7 +326,7 @@ namespace rules {
     namespace {
         auto normalize_rules(RuleSet set,Normalization state) -> std::expected<RuleSet, Error> {
             if (set.version!=2) return invalid("unsupported rule schema version");
-            if (set.rules.size()>max_rules)
+            if (set.rules.size()>state.remaining)
                 return std::unexpected(Error{ErrorCode::limit,"rule nesting or count exceeds limit"});
             for (auto& entry:set.rules) {
                 auto normalized=normalize(std::move(entry),1,state);
@@ -343,6 +340,6 @@ namespace rules {
         return normalize_rules(std::move(set),{});
     }
     auto normalize_matcher_set(RuleSet set,std::vector<BoundedRegex>& expressions) -> std::expected<RuleSet, Error> {
-        return normalize_rules(std::move(set),{.programs=&expressions});
+        return normalize_rules(std::move(set),{.remaining=max_program_nodes,.programs=&expressions});
     }
 }

@@ -38,7 +38,7 @@
 ### 1.3 容量策略（默认对齐 `sing-box`，保留 `0 = 无上限`）
 - **配置实体与运行期容器无硬上限**：主配置与 `-C` 目录合并体积、`inbounds`、`outbounds`、`endpoints`、策略组、各协议 `users`、路由/DNS 规则与规则集引用、`dns.servers` / `dns.view`、`http-clients`、REALITY `server-name` / `short-id`、WireGuard `peer`，以及 QUIC / XUDP / SS-2022 UDP / Hysteria 2 UDP / AnyTLS / gRPC / WireGuard 多 peer 运行期会话容器均**不设人为硬编码数量上限**（仅受宿主内存与 OS 句柄约束）。
 - **默认值对齐 `sing-box`**：如 `sessions-per-listener` 默认 `0`（不限）、`sniff-max-packets=16`、`sniff-max-bytes=65535`、`sniff-max-flows=0`（三者均支持设为 `0` 解除上限）、连接池 `max-sessions=0`、gRPC `max-concurrent-streams=0`、REALITY `max-time-difference=0`、Hysteria 2 默认 `congestion-control "bbr"`、DNS 保留上游 TTL。
-- **防放大保护边界**：外部/远程规则集（KDL/BEVE/SRS 等）保留防 zip-bomb 单文件解析上限 `256 MiB`（`4,000,000` 条谓词、最大逻辑深度 `32`、总正则状态数 `<= 2048`）。
+- **规则容量**按输入来源和处理阶段计算。独立的路由与 DNS 规则不共享条数或正则状态配额。外部文件解压、单次子规则展开和单条正则仍有[防放大边界](rule-sets.md#13-防放大与解析安全边界srcnetrulesvalidatecpp)。
 
 ---
 
@@ -98,7 +98,7 @@
 | 6 | 策略组（4 类） | `members "a" "b" "c"`、`use "p1" "p2"` | 分别展开为多条 `member "a"; member "b"; ...` 与 `use "p1"; use "p2"; ...`。 |
 | 7 | `http-clients {}` | `default "<client-name>"` | 提升为全局默认 HTTP 客户端（供 `rulesets` 远程规则集与 `proxy-providers` HTTP 源回退使用）。旧版 `client "<name>"` 子节点已被拒绝。 |
 | 8 | `dns {}` | `servers { <type> "<name>" ... }`、`default "<srv>"`、`rulesets { <name> ... }`、`rules { - <pred> v1 v2 to="srv" rcode="..." }` | `servers` 展开为 `server "<name>" type="<type>"`；`default` 提升为全局默认域名解析器；`rulesets` 提升元数据子节点为属性；`rules` 中 `to=` → `server=`、`rcode=` → `predefined-rcode=` / `reject-rcode=`、无参布尔谓词补 `#true`、多参谓词展开为 `or {}`（多值 `rule-set` 复制为多条规则，不可与 `invert=#true`/`tag=`/`logic="or"` 同用）。 |
-| 9 | `routing {}` | `rulesets { <name> ... }`、`sub-rule "<name>" { - ... }`、`rules { - <action\|pred> ... to="ob" invert=#true; - final "ob" }` | `to=` → `outbound=`；`invert=#true` 自动包装 `not {}`；`- final "<ob>"` 提升至 `routing { final "<ob>" }`；`sub-rule` 静态内联展开（最大嵌套深度 `8`、防环、总展开规则 `<= 65535`）；省略 `rules` 属性时自动注入 `sniff-timeout-ms=300 unknown="skip" udp=#true`。 |
+| 9 | `routing {}` | `rulesets { <name> ... }`、`sub-rule "<name>" { - ... }`、`rules { - <action\|pred> ... to="ob" invert=#true; - final "ob" }` | `to=` → `outbound=`；`invert=#true` 自动包装 `not {}`；`- final "<ob>"` 提升至 `routing { final "<ob>" }`；`sub-rule` 静态内联展开（最大嵌套深度 `8`、防环、每次顶层调用最多展开 `4,000,000` 项）；省略 `rules` 属性时自动注入 `sniff-timeout-ms=300 unknown="skip" udp=#true`。 |
 
 ---
 

@@ -249,6 +249,24 @@ routing {
         }
     }
 
-    std::cout << "BATCH 173 KDL ERGONOMICS UNIT TESTS PASSED\n";
+    {
+        std::string input=R"kdl(schema-version 1
+role "client"
+inbounds { socks5 "s" { listen "127.0.0.1:1080"; authentication "none"; }; }
+outbounds { direct; }
+routing {
+    sub-rule "pair" {
+        - port 80 to="direct"
+        - port 443 to="direct"
+    }
+    rules {
+)kdl";
+        for (unsigned i=0;i<32768;++i) input+="- sub-rule \"pair\"\n";
+        input+="}\nfinal \"direct\"\n}\n";
+        auto cfg=config::parse_kdl(input);
+        require(cfg && cfg->ordered_tcp && cfg->ordered_tcp->rules.size()==65536,
+            "expanded routing lists cross the 16-bit boundary");
+    }
+    std::cout << "KDL ergonomics unit tests passed\n";
     return 0;
 }
