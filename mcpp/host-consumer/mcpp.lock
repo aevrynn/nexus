@@ -17,13 +17,13 @@ version = "1.8.10"
 source  = "index+mcpplibs@1.8.10"
 hash    = "fnv1a:f8f7e4a55cc7e671"
 
-[package."boringssl-crypto+p648e3ac3eacb"]
+[package."boringssl-crypto+p2f7978c2c37e"]
 namespace = "mcpplibs"
-version = "0.1.15"
-source  = "index+mcpplibs@0.1.15"
-hash    = "fnv1a:2b506ac0c311fc0e"
-variant = "648e3ac3eacb1a704c71bc3dd36090c2834b355d550eb55555450adc6d27a6a9"
-patches = ["../../3rdparty/patches/boringssl/mcpp-exact.patch#sha256:48bf8ff11a7af2ce96ed6a0fc7c2967d42fd075854ecbc84a989a6a36349b87a"]
+version = "0.1.16"
+source  = "index+mcpplibs@0.1.16"
+hash    = "fnv1a:bf174863c3420837"
+variant = "2f7978c2c37eb98db9f1f013a951f94553702c099fec018e9b76459e544d971f"
+patches = ["../../3rdparty/patches/boringssl/mcpp-exact.patch#sha256:93a07c3e4a96931e34e95064da91d23c0c1d643487ee6fbee2d9d0b246a4e7e1"]
 
 [package."capy"]
 namespace = "mcpplibs"

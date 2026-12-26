@@ -1,5 +1,5 @@
---- a/boringssl-9ad24e37bd811266de61a78e96e79b115c74ce1a/crypto/x509/x_pubkey.cc
-+++ b/boringssl-9ad24e37bd811266de61a78e96e79b115c74ce1a/crypto/x509/x_pubkey.cc
+--- a/boringssl-f24cd3cd5e22fcfda0080cfe2da127db5b26e8d3/crypto/x509/x_pubkey.cc
++++ b/boringssl-f24cd3cd5e22fcfda0080cfe2da127db5b26e8d3/crypto/x509/x_pubkey.cc
 @@ -39,6 +39,19 @@
  
  namespace {
