@@ -5,6 +5,10 @@ All notable changes to Nexus are documented in this file.
 ## [0.1.0] - Unreleased (Release Candidate)
 
 ### December 26 candidate update
+- Run Linux strict TUN routing in the main process. Packaged systemd services verify and clean up policy state after abnormal exits. Maintain connections across same-path default route metric changes.
+- Load TUN route sets even when routing uses only a final outbound. Reject incomplete route expansions and support large Netlink route dumps.
+- Share mapped rule sets across DNS and guarded traffic rules. Reuse outbound indexes during configuration checks and avoid copying full inbound configurations.
+- Refresh BoringSSL to `f24cd3cd5e`, Vite to 8.4.6 and pnpm to 12.31.0.
 - Enable Clang's trivial ABI for eligible `std::unique_ptr` arguments and return values in libc++ builds. Rebuild C++ modules and consumers together. The public C ABI is unchanged.
 - Migrate the desktop bridge, window management and platform helpers to C++ modules. Keep the public C interface available to native clients.
 - Render only visible outbound cards in the desktop app. Keep search, selection and scrolling available with large profiles.
@@ -14,7 +18,7 @@ All notable changes to Nexus are documented in this file.
 - Explain how to install a build with a core when Android detects a missing executable.
 - Use Clang front-end instrumentation for Windows PGO. Keep the KDL document writer in the Glaze module and release temporary Snell leases before suspending.
 - Build full and slim Windows and macOS cores in parallel using separate PGO samples. Retry Clang crashes once on Windows and retry failed package transfers on the same runner.
-- Check the Slint desktop and TUN helper on Apple Silicon in full CI runs and on platform changes, using the same LLVM version as the macOS core. Update CI and release builds to mcpp 2026.12.24.1.
+- Check the Slint desktop and TUN helper on Apple Silicon in full CI runs and on platform changes, using the same LLVM version as the macOS core. Update CI and release builds to mcpp 2026.12.26.1.
 
 ### December 25 candidate update
 - Include OpenMetrics in the bundled client so generated desktop and mobile configurations can start the HTTP control service. The slim client still excludes the embedded dashboard.
