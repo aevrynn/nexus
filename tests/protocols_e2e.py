@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise ShadowTLS, TUIC and MASQUE with the static core on loopback."""
+"""Exercise AnyTLS, ShadowTLS, TUIC and MASQUE with the static core on loopback."""
 import argparse
 import os
 import socket
@@ -7,8 +7,77 @@ import ssl
 import tempfile
 from pathlib import Path
 
-from e2e_harness import (core_binary, echo_pair, exact, free_port, make_cert, nexus_process,
-                         socks5_connect, socks5_udp_echo, tcp_responder)
+from e2e_harness import (SocksRejected, core_binary, echo_pair, exact, free_port, listener_ports,
+                         make_cert, nexus_process, reload_signal, socks5_connect, socks5_udp_echo, tcp_responder)
+
+
+def anytls_users(binary, root, cert, key, echo_port):
+    server_port, client_port = listener_ports(2)
+    server, client = root / "anytls-server.kdl", root / "anytls-client.kdl"
+    users = ("first", "second")
+    for name in users:
+        path = root / name
+        path.touch(mode=0o600)
+        path.write_text(os.urandom(24).hex())
+
+    def configure(blocked, members=users):
+        entries = " ".join(f'user "{name}" password-file="{root / name}";' for name in members)
+        server.write_text(f'''schema-version 1
+role "server"
+inbounds {{
+  inbound "secure" type="anytls" {{
+    listen host="127.0.0.1" port={server_port}
+    authentication {{ {entries} }}
+    tls {{ certificate-file "{cert}"; private-key-file "{key}"; }}
+  }}
+}}
+outbounds {{ direct; }}
+routing {{ rules {{
+  - action="reject" {{ auth-user "{blocked}"; }}
+  - final "direct"
+}}; }}
+''')
+
+    def check(name, allowed):
+        # Each client starts a new AnyTLS session against the same running listener.
+        client.write_text(f'''schema-version 1
+role "client"
+inbounds {{ socks5 "local" {{ listen host="127.0.0.1" port={client_port}; authentication "none"; }}; }}
+outbounds {{
+  direct
+  outbound "up" type="anytls" {{
+    server host="127.0.0.1" port={server_port}
+    authentication {{ password-file "{root / name}"; }}
+    tls {{ server-name "localhost"; ca-file "{cert}"; verify #true; }}
+  }}
+}}
+routing {{ final "up"; }}
+''')
+        with nexus_process(binary, client):
+            try:
+                with socks5_connect(client_port, "127.0.0.1", echo_port) as conn:
+                    conn.sendall(b"probe")
+                    if allowed:
+                        assert exact(conn, 5) == b"probe"
+                    else:
+                        assert conn.recv(1) == b"", f"{name} unexpectedly reached the target"
+            except (SocksRejected, ConnectionResetError, BrokenPipeError, EOFError):
+                if allowed:
+                    raise
+
+    configure("first")
+    with nexus_process(binary, server) as process:
+        check("second", True)
+        check("first", False)
+        configure("second")
+        reload_signal(process)
+        check("first", True)
+        check("second", False)
+        configure("unused", ("second",))
+        reload_signal(process)
+        check("second", True)
+        check("first", False)
+    print("AnyTLS authenticated routing, policy reload and account removal passed")
 
 
 def tls13_cover(cert, key):
@@ -32,6 +101,7 @@ def run_e2e(nexus_bin):
           echo_pair() as (tcp_port, udp_port)):
         root = Path(tmp)
         cert, key = make_cert(root)
+        anytls_users(nexus_bin, root, cert, key, tcp_port)
         pass_f = root / "pass.txt"
         pass_f.write_text("e2e-secret\n")
         os.chmod(pass_f, 0o600)
