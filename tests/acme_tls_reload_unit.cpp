@@ -222,7 +222,16 @@ namespace {
 
         // P1-4 regression: AliDNS returning uppercase "Example.COM" for apex & subdomain must normalize safely (no npos underflow),
         // and unrelated/spoofed zone must be rejected.
+        auto utc = [] { return acme::percent_encode_rfc3986(
+            std::format("{:%FT%TZ}", std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()))); };
+        auto const before = utc();
         auto ali_upper_http = [&](acme::HttpRequest const& req) -> std::expected<acme::HttpResponse, std::string> {
+            constexpr std::string_view key = "&Timestamp=";
+            auto const at = req.url.find(key);
+            require(at != std::string_view::npos, "alidns timestamp present");
+            auto const rest = req.url.substr(at + key.size());
+            auto const timestamp = rest.substr(0, rest.find('&'));
+            require(timestamp.size() == before.size() && before <= timestamp && timestamp <= utc(), "alidns UTC seconds");
             if (req.url.contains("Action=DescribeDomainInfo"))
                 return acme::HttpResponse{200, {}, {}, R"({"DomainName":"Example.COM"})"};
             if (req.url.contains("Action=AddDomainRecord")) {
@@ -232,7 +241,7 @@ namespace {
             }
             return std::unexpected("unexpected upper alidns request");
         };
-        auto ali_upper = ali.publish("Example.COM", "txt-upper", ali_upper_http, "2026-11-26T00:00:02Z", "nonce3");
+        auto ali_upper = ali.publish("Example.COM", "txt-upper", ali_upper_http, {}, "nonce3");
         require(ali_upper && ali_upper->zone == "example.com" && ali_upper->record_id == "ali-upper-1", "alidns uppercase apex");
 
         auto ali_spoof = ali.publish("edge.example.com", "txt-spoof", [](acme::HttpRequest const& req) -> std::expected<acme::HttpResponse, std::string> {

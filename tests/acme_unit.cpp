@@ -1,6 +1,8 @@
 #include <openssl/bio.h>
+#include <openssl/nid.h>
 #include <openssl/pem.h>
 #include <openssl/x509.h>
+#include <openssl/x509v3.h>
 
 import std;
 import boringssl;
@@ -24,6 +26,49 @@ namespace {
         pos += pat.size();
         auto end = json.find('"', pos);
         return end == std::string_view::npos ? std::string{} : std::string(json.substr(pos, end - pos));
+    }
+
+    auto require_dns_san(STACK_OF(X509_EXTENSION) const* extensions, std::span<std::string const> expected) -> void {
+        require(extensions);
+        int critical = -1;
+        std::unique_ptr<GENERAL_NAMES, decltype(&GENERAL_NAMES_free)> names(
+            static_cast<GENERAL_NAMES*>(X509V3_get_d2i(extensions, NID_subject_alt_name, &critical, nullptr)),
+            GENERAL_NAMES_free);
+        require(names && critical == 0 && sk_GENERAL_NAME_num(names.get()) == expected.size());
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            auto const* name = sk_GENERAL_NAME_value(names.get(), i);
+            require(name && name->type == GEN_DNS && name->d.dNSName);
+            auto const* value = name->d.dNSName;
+            auto const* bytes = ASN1_STRING_get0_data(value);
+            require(bytes && ASN1_STRING_length(value) > 0);
+            require(std::string_view(reinterpret_cast<char const*>(bytes),
+                static_cast<std::size_t>(ASN1_STRING_length(value))) == expected[i]);
+        }
+    }
+
+    auto check_csr_dns_names() -> void {
+        std::string const label(63, 'a');
+        std::array<std::string, 3> domains{"Edge.example.com", "*.example.com",
+            label + "." + label + "." + label + "." + std::string(61, 'b')};
+        auto csr = acme::generate_csr(domains);
+        require(csr);
+        auto der = acme::base64url_decode(csr->csr_der_base64url);
+        require(der);
+        auto const* cursor = der->data();
+        std::unique_ptr<X509_REQ, decltype(&X509_REQ_free)> req(
+            d2i_X509_REQ(nullptr, &cursor, static_cast<long>(der->size())), X509_REQ_free);
+        require(req && cursor == der->data() + der->size());
+        auto free_extensions = [](STACK_OF(X509_EXTENSION)* s) { sk_X509_EXTENSION_pop_free(s, X509_EXTENSION_free); };
+        std::unique_ptr<STACK_OF(X509_EXTENSION), decltype(free_extensions)> extensions(
+            X509_REQ_get_extensions(req.get()), free_extensions);
+        require(extensions);
+        require_dns_san(extensions.get(), domains);
+        domains.back() += 'b';
+        require(!acme::generate_csr(domains));
+        for (auto bad : {"", "example.com,DNS:additional.example.com", "a\\b.example", "a\"b.example", "\xc3\xa9.example"}) {
+            domains.back() = bad;
+            require(!acme::generate_csr(domains));
+        }
     }
 
     auto sign_cert_from_csr_der(std::span<std::uint8_t const> csr_der) -> std::string {
@@ -133,6 +178,7 @@ namespace {
 }
 
 int main() {
+    check_csr_dns_names();
     auto key = acme::EcAccountKey::generate_p256();
     require(key.has_value());
     auto reloaded = acme::EcAccountKey::from_pem(key->to_pem());
@@ -142,6 +188,15 @@ int main() {
     require(alpn_dig.has_value());
     auto sample_cert = acme::generate_alpn01_cert("edge.example.com", *alpn_dig);
     require(sample_cert.has_value() && sample_cert->cert_pem.contains("BEGIN CERTIFICATE"));
+    {
+        std::unique_ptr<BIO, decltype(&BIO_free)> bio(
+            BIO_new_mem_buf(sample_cert->cert_pem.data(), static_cast<int>(sample_cert->cert_pem.size())), BIO_free);
+        require(bio);
+        std::unique_ptr<X509, decltype(&X509_free)> cert(PEM_read_bio_X509(bio.get(), nullptr, nullptr, nullptr), X509_free);
+        require(cert);
+        require_dns_san(X509_get0_extensions(cert.get()), std::array{std::string("edge.example.com")});
+        require(!acme::generate_alpn01_cert(std::string_view("edge\0.example", 13), *alpn_dig));
+    }
     require(acme::verify_cert_key_pair(sample_cert->cert_pem, sample_cert->key_pem).has_value());
     auto sample_cert2 = acme::generate_alpn01_cert("edge.example.com", *alpn_dig);
     require(sample_cert2.has_value());

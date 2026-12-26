@@ -94,6 +94,26 @@ namespace acme {
                 return c <= 0x20 || c >= 0x7f || c == ',' || c == '"' || c == '\\';
             });
         }
+
+        using Extension = SslPtr<X509_EXTENSION, X509_EXTENSION_free>;
+
+        auto dns_san(std::string_view primary, std::span<std::string const> additional = {}) -> Extension {
+            SslPtr<GENERAL_NAMES, GENERAL_NAMES_free> names(GENERAL_NAMES_new());
+            auto add_name = [&](std::string_view domain) {
+                SslPtr<GENERAL_NAME, GENERAL_NAME_free> name(GENERAL_NAME_new());
+                SslPtr<ASN1_IA5STRING, ASN1_IA5STRING_free> dns(ASN1_IA5STRING_new());
+                if (!name || !dns || !ASN1_STRING_set(dns.get(), domain.data(), static_cast<int>(domain.size())))
+                    return false;
+                GENERAL_NAME_set0_value(name.get(), GEN_DNS, std::exchange(dns.ptr, nullptr));
+                if (!sk_GENERAL_NAME_push(names.get(), name.get())) return false;
+                name.ptr = nullptr;
+                return true;
+            };
+            if (!names || !add_name(primary)) return Extension{};
+            for (auto const& domain : additional)
+                if (!add_name(domain)) return Extension{};
+            return Extension(X509V3_EXT_i2d(NID_subject_alt_name, 0, names.get()));
+        }
     }
 
     auto base64url_encode(std::span<std::uint8_t const> bytes) -> std::string {
@@ -266,13 +286,7 @@ namespace acme {
         X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
             reinterpret_cast<unsigned char const*>(domains[0].data()), static_cast<int>(domains[0].size()), -1, 0);
 
-        std::string san;
-        for (std::size_t i = 0; i < domains.size(); ++i) {
-            if (i > 0) san += ',';
-            san += "DNS:" + domains[i];
-        }
-        SslPtr<X509_EXTENSION, X509_EXTENSION_free> ext(
-            X509V3_EXT_nconf_nid(nullptr, nullptr, NID_subject_alt_name, san.c_str()));
+        auto ext = dns_san(domains.front(), domains.subspan(1));
         auto sk_free = [](STACK_OF(X509_EXTENSION)* s) { sk_X509_EXTENSION_pop_free(s, X509_EXTENSION_free); };
         std::unique_ptr<STACK_OF(X509_EXTENSION), decltype(sk_free)> exts(sk_X509_EXTENSION_new_null(), sk_free);
         if (!ext || !exts || !sk_X509_EXTENSION_push(exts.get(), ext.ptr))
@@ -314,8 +328,7 @@ namespace acme {
             reinterpret_cast<unsigned char const*>(domain.data()), static_cast<int>(domain.size()), -1, 0);
         X509_set_issuer_name(x.get(), sub);
 
-        std::string san = "DNS:" + std::string(domain);
-        SslPtr<X509_EXTENSION, X509_EXTENSION_free> san_ext(X509V3_EXT_nconf_nid(nullptr, nullptr, NID_subject_alt_name, san.c_str()));
+        auto san_ext = dns_san(domain);
         if (!san_ext || !X509_add_ext(x.get(), san_ext.get(), -1)) return std::unexpected("ALPN SAN add failed");
 
         // RFC 8737 §3: id-pe-acmeIdentifier (1.3.6.1.5.5.7.1.31), critical, DER OCTET STRING of 32-byte digest.

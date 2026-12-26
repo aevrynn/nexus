@@ -56,8 +56,14 @@ namespace acme {
         }
 
         auto utc_iso8601_now() -> std::string {
-            auto sec = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
-            return std::format("{:%FT%TZ}", sec);
+            using namespace std::chrono;
+            auto const now = floor<seconds>(system_clock::now());
+            auto const midnight = floor<days>(now);
+            year_month_day const date{midnight};
+            hh_mm_ss const time{now - midnight};
+            return std::format("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+                int(date.year()), unsigned(date.month()), unsigned(date.day()),
+                time.hours().count(), time.minutes().count(), time.seconds().count());
         }
 
         auto random_nonce_hex() -> std::expected<std::string, std::string> {
