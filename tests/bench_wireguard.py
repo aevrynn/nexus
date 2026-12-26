@@ -6,7 +6,9 @@ import json
 import os
 from pathlib import Path
 import random
+import socket
 import statistics
+import struct
 import tempfile
 import time
 
@@ -38,10 +40,20 @@ def tcp_stats():
     return {key: values[key] for key in COUNTERS}
 
 
-async def download(reader, writer, blocks):
+def sender_stats(sock):
+    # Linux UAPI struct tcp_info. tcpi_snd_wnd was appended in Linux 5.4.
+    info = sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 256)
+    return {"retransmits": struct.unpack_from("=I", info, 100)[0],
+            "send_window_bytes": struct.unpack_from("=I", info, 228)[0] if len(info) >= 232 else None}
+
+
+async def download(reader, writer, blocks, peers):
     try:
         if await reader.readexactly(1) != b"?":
             raise ValueError("missing start marker")
+        # Keep the four kernel TCP sockets inspectable until all payloads are verified.
+        if peers is not None:
+            peers.append(writer.get_extra_info("socket").dup())
         for block in blocks:
             writer.write(block)
             await writer.drain()
@@ -72,9 +84,15 @@ async def measure(binary, root, mode, seed, cpu):
     rng = random.Random(seed)
     blocks = {a: [rng.randbytes(CHUNK) for _ in range(BLOCKS)] for a in ADDRESSES}
     servers = []
+    senders = []
+    measuring = False
+
+    async def serve(reader, writer, addr):
+        await download(reader, writer, blocks[addr], senders if measuring else None)
+
     try:
         for addr in ADDRESSES:
-            servers.append(await asyncio.start_server(partial(download, blocks=blocks[addr]), addr, 17777))
+            servers.append(await asyncio.start_server(partial(serve, addr=addr), addr, 17777))
         async with run_core(binary, config, cpu=cpu):
             await wait_tcp(1080)
             for addr in ADDRESSES[:2]:
@@ -88,16 +106,24 @@ async def measure(binary, root, mode, seed, cpu):
                     opts.extend(("seed", str(seed + i)))
                 command("tc", "qdisc", "add", "dev", dev, "root", "netem", *opts)
             before = tcp_stats()
+            measuring = True
             barrier = asyncio.Barrier(len(ADDRESSES))
             times = await asyncio.gather(*(receive(a, barrier, blocks[a]) for a in ADDRESSES))
             elapsed = max(end for _, end in times) - min(start for start, _ in times)
             after = tcp_stats()
+            if len(senders) != len(ADDRESSES):
+                raise RuntimeError("missing WireGuard sender")
+            peers = {s.getsockname()[0]: sender_stats(s) for s in senders}
+            if set(peers) != set(ADDRESSES):
+                raise RuntimeError("unexpected WireGuard path")
             queues = [json.loads(command("tc", "-j", "-s", "qdisc", "show", "dev", d))[0] for d in devices]
-            return {"scenario": mode, "seed": seed, "elapsed_ns": elapsed,
+            return {"scenario": mode, "seed": seed, "elapsed_ns": elapsed, "senders": peers,
                     "drops": sum(q["drops"] for q in queues) if queues else None,
                     "packets": sum(q["packets"] for q in queues) if queues else None,
                     "netns": {key: after[key] - before[key] for key in COUNTERS}}
     finally:
+        for sock in senders:
+            sock.close()
         for server in servers:
             server.close()
             await server.wait_closed()

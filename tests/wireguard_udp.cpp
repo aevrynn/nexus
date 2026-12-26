@@ -238,6 +238,17 @@ namespace {
         auto fresh = open(true);
         drain(fresh, initial, 12);
         require(fresh->recv->capacity() == 2 * initial, "reset returns growth budget");
+        auto interrupted = open(true);
+        drain(interrupted, initial / 2, 12);
+        auto duplicate = packet::make_tcp4({{127, 0, 0, 1}, mux.endpoint().local_v4, 443, interrupted->local_port,
+            100, 10, 0x18, 4096, 0, {}, std::span(bytes).first(8)}).value();
+        mux.on_ip_packet(duplicate, 13);
+        auto resume = 13 + interrupted->send->rto();
+        drain(interrupted, initial, resume - 1);
+        require(interrupted->recv->capacity() == initial && !mux.next_tick_ms(13),
+                "pressure suppresses growth without delaying reads or arming a timer");
+        drain(interrupted, initial, resume);
+        require(interrupted->recv->capacity() == 2 * initial, "a clean window can grow again after recovery");
     }
 
     struct Host {

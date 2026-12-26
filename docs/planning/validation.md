@@ -97,7 +97,9 @@ NEXUS_IO_BACKEND=epoll taskset -c 4,5,7 python3 tests/bench_wireguard.py ./new/n
   --baseline ./old/nexus --core-cpu 6 --trials 5 > wireguard-epoll.json
 ```
 
-每个样本在新的网络命名空间内预热两个对端，再并发下载四路各 2 MiB 数据，逐块校验。从首个请求发送到最后一块接收完成计时。按轮交替新旧顺序，默认覆盖固定延迟、随机乱序、每四包提前一包和随机丢包。用 `--scenario clean` 可只测固定延迟。报告中的 TCP 计数覆盖该命名空间内的全部连接，含回环 SOCKS。相同随机种子下两版实际丢包数仍可能不同，请同时核对 `drops`、`RetransSegs` 和 `TCPTimeouts`。
+每个样本在新的网络命名空间内预热两个对端，再并发下载四路各 2 MiB 数据，逐块校验。从首个请求发送到最后一块接收完成计时。按轮交替新旧顺序，默认覆盖固定延迟、随机乱序、每四包提前一包和随机丢包。`--scenario clean` 只测固定延迟，`--scenario loopback` 跳过流量整形，适合 CI 检查数据完整性。
+
+`senders` 来自四条内层连接的 Linux `TCP_INFO`，包括各自的累计重传数和下载结束时对端通告的窗口字节数。旧内核未提供该字段时显示 `null`。`netns` 统计命名空间内的所有 TCP 连接，含回环 SOCKS。相同随机种子下两版实际丢包数仍可能不同，请同时核对 `drops`、`RetransSegs` 和 `TCPTimeouts`。
 
 ### 容量与稳定性
 

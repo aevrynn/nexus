@@ -64,6 +64,13 @@ namespace relay {
             // a duplicate or a FIN must always be acknowledged immediately.
             auto const ordered = seq == f.recv->next() && !f.recv->has_gaps();
             auto const result = f.recv->insert(seq, payload);
+            // On window pressure or a duplicate while holes remain, wait one
+            // RTO before sampling growth again. Reads and ACKs stay immediate.
+            if ((result.outside || (!result.duplicate_block.empty() && f.recv->has_gaps())) &&
+                f.local_shift && f.recv->capacity() < max_rx) {
+                f.read_bytes = 0;
+                f.read_started = now + f.send->rto();
+            }
             duplicate = result.duplicate_block;
             defer = mode == ReceiveMode::batched && !f.ack_pending && !(flags & 0x03) &&
                 ordered && result.accepted == payload.size() && f.recv->window() >= f.peer_mss;
@@ -83,7 +90,7 @@ namespace relay {
     auto L3Mux::on_rx_read(TcpFlow& f, std::uint64_t now, std::size_t bytes) -> void {
         if (f.state != TcpFlow::State::established || !f.recv || f.recv->finished()) return;
         auto const capacity = f.recv->capacity();
-        if (f.local_shift && capacity < max_rx && extra_rx_ + capacity <= extra_rx_budget) {
+        if (f.local_shift && capacity < max_rx && extra_rx_ + capacity <= extra_rx_budget && now >= f.read_started) {
             // Sample application consumption on reads only. Grow one step after a
             // full window in two RTTs, and only when there is nothing to copy.
             auto const interval = 2 * std::clamp<std::uint64_t>(f.send->srtt_ms().value_or(50), 8, 250);
