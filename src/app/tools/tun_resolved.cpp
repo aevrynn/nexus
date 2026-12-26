@@ -12,6 +12,8 @@ namespace cli::tun_enabled {
         public:
             using Clock=TunResolvedClock;
             endpoint::ResolvedHostDns<> resolver;
+            auto native_handle() const noexcept -> int { return resolver.native_handle(); }
+            auto next_poll() const noexcept -> Clock::time_point { return resolver.next_poll(); }
             auto poll(Clock::time_point now,Clock::time_point deadline) -> bool {
                 return resolver.poll(now,deadline).has_value();
             }

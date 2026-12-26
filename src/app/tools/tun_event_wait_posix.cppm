@@ -22,7 +22,8 @@ export namespace cli::tun_enabled {
             std::atomic_bool stopped{false};
             std::atomic_bool uring_stopped{false};
             std::atomic_bool wake_pipe_ready{false};
-            std::array<Watcher, 4> watchers{};
+            std::atomic_bool policy_ready{false};
+            std::array<Watcher, 5> watchers{};
         };
 
         std::shared_ptr<SharedState> state_;
@@ -50,6 +51,11 @@ export namespace cli::tun_enabled {
 
         auto start(corosio::io_context& io, int tun_fd, int uring_fd = -1, void* = nullptr) -> void;
         auto stop_uring() noexcept -> void;
+        auto watch_policy(int fd) -> void;
+        [[nodiscard]] auto has_policy_watch() const noexcept -> bool { return state_ && state_->watchers[4].desc.has_value(); }
+        [[nodiscard]] auto take_policy_ready() noexcept -> bool {
+            return state_ && state_->policy_ready.exchange(false, std::memory_order_acq_rel);
+        }
         auto notify_async() const noexcept -> void;
         auto wake_local() noexcept -> void;
         auto drain_wake() noexcept -> void;

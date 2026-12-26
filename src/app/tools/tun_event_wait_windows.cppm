@@ -35,6 +35,9 @@ export namespace cli::tun_enabled {
 
         auto start(corosio::io_context& io, int, int = -1, void* read_wait_handle = nullptr) -> void;
         auto stop_uring() noexcept -> void {}
+        auto watch_policy(int) noexcept -> void {}
+        [[nodiscard]] auto has_policy_watch() const noexcept -> bool { return false; }
+        [[nodiscard]] auto take_policy_ready() const noexcept -> bool { return false; }
         auto notify_async() const noexcept -> void;
         auto wake_local() noexcept -> void;
         auto drain_wake() noexcept -> void;

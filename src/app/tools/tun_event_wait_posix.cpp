@@ -43,6 +43,7 @@ namespace cli::tun_enabled {
             if (!s->stopped.load(std::memory_order_acquire) &&
                 !(i == 3 && s->uring_stopped.load(std::memory_order_acquire))) {
                 if (i == 0) s->wake_pipe_ready.store(true, std::memory_order_release);
+                if (i == 4) s->policy_ready.store(true, std::memory_order_release);
                 if (s->io) s->io->stop();
             }
         };
@@ -86,6 +87,12 @@ namespace cli::tun_enabled {
             }
         }
         start_platform_watchers(uring_fd);
+    }
+
+    auto TunEventWait::watch_policy(int fd) -> void {
+        if (fd < 0) return;
+        ScopedFd copy{::fcntl(fd, F_DUPFD_CLOEXEC, 0)};
+        if (init_watcher(4, copy.fd)) (void)copy.release();
     }
 
     auto TunEventWait::notify_async() const noexcept -> void {

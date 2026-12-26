@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end TUN inbound test in an isolated Linux network namespace."""
 import argparse
+import asyncio
 import base64
 import json
 import os
@@ -12,7 +13,7 @@ import tempfile
 from pathlib import Path
 from e2e_harness import (echo_pair, enter_test_network, free_port, ip, isolated_network,
                          line, nexus_process, peer_network, process)
-from tun_dns_support import check_crash_recovery, check_kernel_bypass, check_strict_dns
+from tun_dns_support import check_crash_recovery, check_kernel_bypass, check_metric_replacement, check_strict_dns
 from tun_udp_policy_support import check_udp_policy
 
 
@@ -220,6 +221,8 @@ routing {{ final "ss"; }}'''))
                                                             capture_output=True).returncode == 0:
                 raise RuntimeError("strict-route conflict changed existing policy or left the TUN device")
             ip("-4", "rule", "del", "priority", "10000", "lookup", "main")
+            asyncio.run(check_metric_replacement(nexus_bin, config))
+            assert rules() == saved_rules
             changed = subprocess.Popen(cli, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             try:
                 assert b"TUN listening on nx-strict" in line(changed)

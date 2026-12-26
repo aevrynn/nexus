@@ -21,7 +21,7 @@ network = { sources = [
     "../packet/endpoint_tun_linux_net.cpp", "!../packet/endpoint_tun_linux_nonet.cpp",
 ] }
 
-default-network = { implies = ["network", "platform/netlink-policy"], sources = ["../packet/tun_default_policy.cppm"] }
+default-network = { implies = ["network", "platform/netlink-policy"], sources = ["../packet/tun_policy_routes.cppm", "../packet/tun_default_policy.cppm"] }
 bridge = { sources = ["../packet/bridge.cppm", "../packet/bridge.cpp"] }
 
 [build]
@@ -58,4 +58,4 @@ sources = ["../packet/fd_stub.cppm", "../packet/tun_windows.cppm", "../packet/tu
 sources = ["../packet/fd_stub.cppm", "../packet/tun_device_stub.cppm", "../packet/endpoint_tun_stub.cpp"]
 
 [target.'cfg(not(os = "linux"))'.build]
-sources = ["!../packet/tun_network_types.cppm", "!../packet/tun_network_records.cppm", "!../packet/tun_network_requests.cppm", "!../packet/tun_network_view.cppm", "!../packet/tun_network.cppm", "!../packet/tun_default_policy.cppm", "!../packet/endpoint_tun_linux_*"]
+sources = ["!../packet/tun_network_types.cppm", "!../packet/tun_network_records.cppm", "!../packet/tun_network_requests.cppm", "!../packet/tun_network_view.cppm", "!../packet/tun_network.cppm", "!../packet/tun_policy_routes.cppm", "!../packet/tun_default_policy.cppm", "!../packet/endpoint_tun_linux_*"]

@@ -3,6 +3,7 @@ module;
 #include <csignal>
 #include <poll.h>
 #include <spawn.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -136,7 +137,8 @@ namespace cli::tun_enabled {
             if (::posix_spawnattr_init(&attributes)) { (void)::posix_spawn_file_actions_destroy(&actions); return false; }
             char executable[]="/proc/self/exe";
             char action[]="--internal-tun-network-owner";
-            char* argv[]{executable,action,nullptr};
+            char name[]="nexus-tun";
+            char* argv[]{name,action,nullptr};
             bool started=::posix_spawn_file_actions_adddup2(&actions,child_end,child_socket)==0 &&
 #if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 34))
                 ::posix_spawn_file_actions_addclosefrom_np(&actions,child_socket+1)==0 &&
@@ -150,7 +152,11 @@ namespace cli::tun_enabled {
         }
 
         auto join_owner(int& channel, int& owner) noexcept -> bool {
-            if (channel >= 0) (void)::close(std::exchange(channel, -1));
+            if (channel >= 0) {
+                // The pump may still own a readiness-only duplicate during a failed reload.
+                (void)::shutdown(channel, SHUT_RDWR);
+                (void)::close(std::exchange(channel, -1));
+            }
             pid_t const pid = std::exchange(owner, -1);
             if (pid <= 0) return true;
             int status = 0;
@@ -326,6 +332,7 @@ namespace cli::tun_enabled {
     auto run_strict_tun_owner() -> int {
         FileDescriptor channel(child_socket);
         if (!channel_is_private(channel.get()) || !wait_events(channel.get(),POLLIN,Clock::now()+2s)) return 2;
+        (void)::prctl(PR_SET_NAME,"nexus-tun",0UL,0UL,0UL);
         StrictTunHeader hdr{};
         static_assert(std::is_trivially_copyable_v<StrictTunHeader>);
         if (::recv(channel.get(),&hdr,sizeof hdr,MSG_TRUNC)!=sizeof hdr ||
@@ -381,9 +388,19 @@ namespace cli::tun_enabled {
             }
         }
         if (send_fd(channel.get(),tun->native_handle())) {
+            pollfd watched[]{{channel.get(),POLLIN,0}, {policy.native_handle(),POLLIN,0},
+                             {resolver ? resolver->native_handle() : -1,POLLIN,0}};
             for (;;) {
-                auto ev=wait_events(channel.get(),POLLIN,Clock::now()+100ms);
-                if (ev) {
+                // Route changes and channel EOF wake us directly. Only resolved
+                // has a deadline for revalidating its ownership snapshot.
+                int timeout = -1;
+                if (resolver) {
+                    auto remaining = std::chrono::ceil<std::chrono::milliseconds>(resolver->next_poll() - Clock::now());
+                    timeout = static_cast<int>(std::clamp(remaining, 0ms, std::chrono::milliseconds{std::numeric_limits<int>::max()}).count());
+                }
+                auto ready = ::poll(watched, std::size(watched), timeout);
+                if (ready < 0 && errno == EINTR) continue;
+                if (ready > 0 && watched[0].revents) {
                     RouteUpdateHeader upd{};
                     auto n=::recv(channel.get(),&upd,sizeof upd,MSG_DONTWAIT|MSG_TRUNC);
                     if (n==sizeof upd && upd.tag=='U') {
@@ -421,7 +438,8 @@ namespace cli::tun_enabled {
                     }
                     break;
                 }
-                bool healthy=policy.check().has_value();
+                bool healthy=ready>=0 && !(watched[1].revents & (POLLERR|POLLHUP|POLLNVAL)) &&
+                    !(watched[2].revents & (POLLERR|POLLHUP|POLLNVAL)) && policy.check().has_value();
                 if (healthy && resolver) healthy=resolver->poll(Clock::now(),Clock::now()+200ms);
                 if (!healthy) {
                     drift=true;

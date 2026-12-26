@@ -88,7 +88,8 @@ export namespace cli::run_detail {
     }
 
     inline auto log_detail(logging::Runtime const& logs, std::string_view detail) noexcept -> std::string_view {
-        constexpr std::array<std::string_view, 13> public_diagnostics{
+        constexpr auto public_diagnostics = std::to_array<std::string_view>({
+            "TUN strict-route policy changed", "TUN bridge closed", "TUN device error", "TUN device closed", "TUN device invalid",
             "DNS over TLS is unavailable in this build", "DNS over HTTPS is unavailable in this build",
             "DNS over HTTP/3 is unavailable in this build", "DNS over QUIC is unavailable in this build",
             "FakeIP requires the dns-fakeip build feature", "shadowsocks UDP is not available in this build",
@@ -97,7 +98,7 @@ export namespace cli::run_detail {
             "selector state instance lock must be a private regular file", "selector state has an unsupported or damaged format",
             "selector state contains invalid or duplicate choices",
             "selector state does not match a configured manual group and member"
-        };
+        });
         for (auto message : public_diagnostics)
             if (detail == message || (detail.starts_with("DNS ") && detail.ends_with(message))) return message;
         return logs.private_text(detail);

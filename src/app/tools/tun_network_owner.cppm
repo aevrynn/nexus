@@ -40,6 +40,7 @@ export namespace cli::tun_enabled {
         auto start(StrictTunRequest const&) -> std::expected<packet::LinuxTun,std::string>;
         auto update_routes(std::span<packet::TunAddress const> excludes,
             std::span<packet::TunAddress const> includes) -> std::expected<void,std::string>;
+        [[nodiscard]] auto native_handle() const noexcept -> int { return socket_; }
         auto healthy() const noexcept -> bool;
         auto stop() noexcept -> bool;
     };

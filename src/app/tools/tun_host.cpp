@@ -250,6 +250,7 @@ namespace cli::tun_enabled {
         if (auto err = init_engines_and_spawn(); !err) return std::unexpected(err.error());
         if (auto st = device.activate_strict_policy(); !st) return std::unexpected(std::move(st.error()));
         events.start(routing.executor_context(), device.native_fd(), device.uring_fd(), device.read_wait_handle());
+        events.watch_policy(device.policy_fd());
         routing.set_traffic_close_wake(this, [](void* ctx) noexcept {
             auto* h = static_cast<TunHost*>(ctx);
             h->close_wake_.store(true, std::memory_order_release);
@@ -266,11 +267,18 @@ namespace cli::tun_enabled {
             return static_cast<TunHost*>(ctx)->valid_output(out);
         };
         Clock::time_point next_policy_check{};
+        bool const check_policy = device.has_policy_health() || cfg.auto_redirect;
+        bool const poll_policy = check_policy && !events.has_policy_watch();
         try {
             while (!stop_flag.load(std::memory_order_acquire)) {
-                if ((device.has_policy_health() || cfg.auto_redirect) && Clock::now() >= next_policy_check) {
+                if (check_policy && Clock::now() >= next_policy_check) {
                     bool policy_ok = true;
-                    { std::lock_guard lock(policy_mutex); policy_ok = device.check_policy_health(); }
+                    // A live route-set update can wait for netlink acknowledgements.
+                    // Keep forwarding packets until its transaction finishes.
+                    {
+                        std::unique_lock lock(policy_mutex, std::try_to_lock);
+                        if (lock.owns_lock()) policy_ok = device.check_policy_health();
+                    }
                     if (!policy_ok || (cfg.auto_redirect && !routing.healthy())) {
                         record_failure("TUN strict-route policy changed");
                         break;
@@ -323,13 +331,14 @@ namespace cli::tun_enabled {
 #ifdef NEXUS_ENABLE_FAKEIP
                         !udp4_aliases.empty() || !udp6_aliases.empty() ||
 #endif
-                        device.has_policy_health() || cfg.auto_redirect;
+                        poll_policy;
                     auto wait_ms = no_tcp ? std::chrono::milliseconds(has_udp_or_policy ? 100 : 500)
                                           : std::chrono::milliseconds(10);
                     struct PollGuard { bool& f; ~PollGuard() { f = false; } } poll_guard{in_blocking_poll_};
                     in_blocking_poll_ = true;
                     routing.poll(wait_ms);
                     in_blocking_poll_ = false;
+                    if (events.take_policy_ready()) next_policy_check = {};
                     events.drain_wake();
                 }
             }

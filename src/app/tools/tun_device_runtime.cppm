@@ -180,6 +180,10 @@ export namespace cli::tun_enabled {
         }
         [[nodiscard]] auto has_uring_rx() const noexcept -> bool { return uring_fd() >= 0; }
         [[nodiscard]] auto has_policy_health() const noexcept -> bool { return default_policy.has_value() || network_owner.has_value(); }
+        [[nodiscard]] auto policy_fd() const noexcept -> int {
+            if (network_owner) return network_owner->native_handle();
+            return default_policy ? default_policy->native_handle() : -1;
+        }
         [[nodiscard]] auto start_bridge(std::shared_ptr<platform::ExternalTunBridge> b,
             packet::MemoryLink& link, std::uint16_t mtu) -> std::expected<std::string, std::string> {
             if (!b) return std::unexpected("TUN bridge handle is null");

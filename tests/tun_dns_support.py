@@ -1,4 +1,5 @@
-"""DNS peers and assertions for the isolated strict-route TUN fixture."""
+"""DNS peers and policy assertions for the isolated strict-route TUN fixture."""
+import asyncio
 import os
 import socket
 import struct
@@ -93,6 +94,53 @@ def check_kernel_bypass(nexus_bin, root, baseline):
         guard = subprocess.run(["ip", "-4", "route", "get", "198.51.100.85"], capture_output=True, text=True, timeout=3)
         assert guard.returncode and "unreachable" in guard.stderr.lower(), guard
     print("TUN pre-match kernel exclusions and unreachable guard passed")
+
+
+async def check_metric_replacement(nexus_bin, config):
+    def defaults(action, metric):
+        ip("-4", "route", action, "default", "via", "192.0.2.2", "dev", "nxphysical",
+           "proto", "dhcp", "src", "192.0.2.1", "metric", str(metric))
+        ip("-6", "route", action, "default", "via", "2001:db8:1::2", "dev", "nxphysical",
+           "proto", "ra", "metric", str(metric))
+
+    defaults("add", 300)
+    private = config.with_name("metric.kdl")
+    private.write_text(config.read_text().replace('log { privacy "verbose"; }', ''))
+    proc = await asyncio.create_subprocess_exec(nexus_bin, "run", "--config", private,
+                                                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    try:
+        assert b"TUN listening on nx-strict" in await asyncio.wait_for(proc.stdout.readline(), 10)
+        children = list(Path(f"/proc/{proc.pid}/task").glob("*/children"))
+        if children:
+            owners = [Path("/proc") / pid for path in children for pid in path.read_text().split()]
+            assert any((p / "comm").read_text().strip() == "nexus-tun" and
+                       (p / "cmdline").read_bytes().startswith(b"nexus-tun\0") for p in owners)
+        reader, writer = await asyncio.wait_for(asyncio.open_connection("192.0.2.2", 18080), 5)
+        try:
+            for previous, new in ((300, 20300), (20300, 300)):
+                defaults("add", new)
+                defaults("del", previous)
+                # A drift notification from the owner would terminate the proxy.
+                try:
+                    await asyncio.wait_for(proc.wait(), 0.5)
+                except asyncio.TimeoutError:
+                    pass
+                else:
+                    raise AssertionError(await proc.stderr.read())
+                writer.write(b"metric")
+                await writer.drain()
+                assert await asyncio.wait_for(reader.readexactly(6), 5) == b"metric"
+        finally:
+            writer.close()
+            await asyncio.wait_for(writer.wait_closed(), 5)
+        defaults("del", 300)
+        _, output = await asyncio.wait_for(proc.communicate(), 5)
+        assert proc.returncode and b"TUN strict-route policy changed" in output, output
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+    print("Strict TUN preserves live TCP across IPv4/IPv6 metric changes and detects route loss")
 
 
 def check_crash_recovery(nexus_bin, config):

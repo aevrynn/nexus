@@ -3,6 +3,7 @@ import config;
 import platform.nftables;
 #if defined(__linux__)
 import packet.tun_default_policy;
+import packet.tun_network_records;
 import packet.tun_network_types;
 #endif
 
@@ -444,6 +445,23 @@ routing { final "direct"; }
 #if defined(__linux__)
         // SmallList inline compaction & tail reallocation stability + PrefixIndex O(log N) coverage.
         namespace pd = packet::tun_policy_detail;
+        packet::tun_network_detail::GatewayRouteRecord original{};
+        original.destination.family = 4;
+        original.index = 7;
+        auto replacement = original;
+        replacement.priority = 20300;
+        pd::DefaultRoutePath path;
+        check(!path.observe(original, true), "new default is drift");
+        path.remember(original);
+        check(path.observe(original, true) && !path.observe(original, false), "duplicate cannot hide a deletion");
+        check(path.observe(replacement, true) && path.observe(replacement, false), "cancelled metric replacement");
+        check(path.observe(replacement, true) && path.observe(original, false), "metric changed from zero");
+        check(path.observe(original, true) && path.observe(replacement, false), "metric restored to zero");
+        auto changed = replacement;
+        changed.gateway.emplace()[0] = 192;
+        check(!path.observe(changed, true) && !path.observe(original, false), "gateway or route loss is drift");
+        path.remember(changed);
+        check(!path.observe(replacement, true), "metric can affect competing defaults");
         pd::SmallList<int, 4> sl;
         for (int i = 0; i < 4; ++i) sl.push_back(i);
         sl.erase_if([](int v) { return v == 1; }); // inline head compaction

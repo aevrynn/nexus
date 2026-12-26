@@ -15,6 +15,7 @@ import packet.tun_network_types;
 import packet.tun_network_records;
 import packet.tun_network_requests;
 import packet.tun_network_view;
+export import packet.tun_policy_routes;
 export namespace packet {
     namespace tun_policy_detail {
         namespace a=platform::netlink_abi; namespace n=platform::netlink; namespace r=platform::routing; namespace t=tun_network_detail;
@@ -45,27 +46,6 @@ export namespace packet {
         inline auto same_key(r::Rule const& l,r::Rule const& r) noexcept -> bool {return r::same_selector(l,r);}
         inline auto valid_ifname(std::array<char,16> const& name) noexcept -> bool { auto nul=std::ranges::find(name,'\0'); return name[0]!='\0' && nul!=name.end() && std::ranges::all_of(std::span(name).subspan(static_cast<std::size_t>(nul-name.begin())),[](char c){return c=='\0';}); }
         inline auto valid_policy_prefix(TunAddress const& p,bool allow_default) noexcept -> bool { return (allow_default && !p.prefix) ? ((p.family==4 || p.family==6) && std::ranges::all_of(p.bytes,[](auto b){return b==0;})) : (p.prefix && t::valid(p,true)); }
-        inline auto cidr_covers(TunAddress const& o,TunAddress const& i) noexcept -> bool {
-            if (o.family!=i.family || o.prefix>i.prefix) return false;
-            std::size_t n=o.prefix/8u, rem=o.prefix%8u; for (std::size_t k=0;k<n;++k) if (o.bytes[k]!=i.bytes[k]) return false;
-            return !rem || ((o.bytes[n]^i.bytes[n])&static_cast<std::uint8_t>(0xffu<<(8u-rem)))==0;
-        }
-        struct PrefixIndex {
-            std::array<std::vector<TunAddress>,2> by_fam;
-            explicit PrefixIndex(std::span<TunAddress const> prefixes) {
-                for (auto const& p : prefixes) if (p.family==4 || p.family==6) by_fam[p.family==4?0:1].push_back(p);
-                for (auto& v : by_fam) {
-                    std::ranges::sort(v,[](auto const& a,auto const& b){ return a.bytes<b.bytes || (a.bytes==b.bytes && a.prefix<b.prefix); });
-                    std::size_t w=0; for (auto const& p : v) if (!w || !cidr_covers(v[w-1],p)) v[w++]=p;
-                    v.resize(w);
-                }
-            }
-            [[nodiscard]] auto covers(TunAddress const& c) const noexcept -> bool {
-                if (c.family!=4 && c.family!=6) return false;
-                auto const& v=by_fam[c.family==4?0:1]; auto it=std::ranges::upper_bound(v,c.bytes,{},[](auto const& x) noexcept -> auto const& { return x.bytes; });
-                return it!=v.begin() && cidr_covers(*std::prev(it),c);
-            }
-        };
     }
     inline constexpr std::size_t max_tun_excludes=65536;
     struct TunDefaultOptions { std::uint32_t capture_table=60000,bypass_table=60001,priority=10000,mark=0x6e780001; std::optional<platform::RoutingMarkFilter> include_mark, exclude_mark; std::uint32_t route_table=60002; bool dynamic_route_table=false; std::uint32_t mark_mask=0xffffffffU; bool block_disabled_family=false; };
@@ -79,6 +59,7 @@ export namespace packet {
         tun_policy_detail::SmallList<Entry<Route>,66> routes_; tun_policy_detail::SmallList<Entry<Rule>,160> rules_;
         containers::FlatHashMap<tun_policy_detail::RouteKey,std::size_t,tun_policy_detail::RouteKeyHash> route_index_;
         containers::inplace_vector<TunAddress,32> local_destinations_;
+        std::array<tun_policy_detail::DefaultRoutePath, 2> default_paths_;
         std::array<bool,2> enabled_{}, blocked_{}; std::array<std::optional<std::array<std::uint8_t,16>>,2> tun_source_{};
         std::uint32_t capture_priority_=0,last_priority_=0; std::int32_t index_=0;
         bool starting_=false,started_=false,stopped_=false,drift_=false,uncertain_=false,watch_local_=false,use_route_table_=false,route_index_valid_=false;
@@ -123,7 +104,10 @@ export namespace packet {
                     copy.header.nlmsg_type=d::a::RTM_NEWROUTE;
                     auto parsed=d::t::parse_route<Route>(copy);if(!parsed)return std::unexpected(parsed.error());
                     event(message,*parsed,routes_);
-                    if(parsed->table==d::a::RT_TABLE_MAIN)drift_=true;
+                    if (parsed->table == d::a::RT_TABLE_MAIN) {
+                        auto& path = default_paths_[parsed->destination.family == 4 ? 0 : 1];
+                        if (!path.observe(*parsed, message.header.nlmsg_type == d::a::RTM_NEWROUTE)) drift_ = true;
+                    }
                     if(watch_local_ && parsed->table==d::a::RT_TABLE_LOCAL && parsed->type==d::a::RTN_LOCAL)drift_=true;
                     if(message.header.nlmsg_pid!=socket_.port_id() && owns_table(parsed->table))drift_=true;
                 } else if(message.header.nlmsg_type==d::a::RTM_NEWNETCONF || message.header.nlmsg_type==d::a::RTM_DELNETCONF) {
@@ -254,6 +238,7 @@ export namespace packet {
                     }
                     if(!enabled_[family==4?0:1] || route.table!=d::a::RT_TABLE_MAIN)return {};
                     if(route.complex || !route.index || route.index==std::uint32_t(index_) || route.type!=d::a::RTN_UNICAST || route.flags || routes_.size()==64) { rejected=TunPolicyError::unsupported; return d::n::fail(d::n::Error::configuration); }
+                    default_paths_[family == 4 ? 0 : 1].remember(route);
                     route.table=options_.bypass_table;route.protocol=d::a::RTPROT_STATIC; routes_.push_back({route}); return {};
                 });
                 if(!scanned) return scanned.error().code==d::n::Error::configuration ? fail(rejected) : failure(scanned.error());
