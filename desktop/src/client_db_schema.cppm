@@ -181,11 +181,16 @@ PRAGMA user_version = 2;
         return ::sqlite3_bind_text(s, idx, sv.data() ? sv.data() : "", static_cast<int>(sv.size()), SQLITE_TRANSIENT);
     }
 
-    auto col_text(sqlite3_stmt* s, int col) -> std::string {
+    // Borrow only until the statement steps, resets or converts the column.
+    auto col_text_view(sqlite3_stmt* s, int col) -> std::string_view {
         auto const* ptr = reinterpret_cast<char const*>(::sqlite3_column_text(s, col));
         int const len = ::sqlite3_column_bytes(s, col);
         if (!ptr || len <= 0) return {};
-        return std::string(ptr, static_cast<std::size_t>(len));
+        return {ptr, static_cast<std::size_t>(len)};
+    }
+
+    auto col_text(sqlite3_stmt* s, int col) -> std::string {
+        return std::string(col_text_view(s, col));
     }
 
     struct TxGuard {

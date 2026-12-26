@@ -45,6 +45,8 @@ export namespace desktop {
         std::filesystem::path db_path_;
         void* db_ = nullptr;
         std::unique_ptr<std::mutex> mu_;
+        // A failed read must not let the UI replace the database with a fallback document.
+        bool workspace_read_failed_ = false;
 
         ClientDatabase(std::filesystem::path db_path, void* db, std::unique_ptr<std::mutex> mu) noexcept;
 
@@ -60,6 +62,8 @@ export namespace desktop {
 
         [[nodiscard]] auto path(this ClientDatabase const& self) noexcept -> std::filesystem::path const&;
         [[nodiscard]] auto user_version(this ClientDatabase& self) -> std::expected<int, std::string>;
+        // Comparable only on this connection. Local writes do not advance PRAGMA data_version.
+        [[nodiscard]] auto external_data_version(this ClientDatabase& self) -> std::optional<std::int64_t>;
         [[nodiscard]] auto has_workspace_data(this ClientDatabase& self) -> std::expected<bool, std::string>;
         [[nodiscard]] auto has_telemetry_data(this ClientDatabase& self) -> std::expected<bool, std::string>;
 

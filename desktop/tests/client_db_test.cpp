@@ -66,6 +66,10 @@ namespace {
         n2.node.server = "jp2.example.net";
         n2.node.port = 8443;
         n2.node.password = "pw-jp-2";
+        n2.node.extra.wg_mtu = 1312;
+        n2.node.extra.wg_local_addresses = {"10.0.0.2/32", "fd00::2/128"};
+        n2.node.extra.ovpn_key_direction = 0;
+        n2.node.extra.oc_dtls = false;
         doc.outbounds.push_back(n2);
 
         desktop::OutboundItem co{
@@ -93,7 +97,21 @@ namespace {
         doc.rule_sets.push_back({.tag = "geo-cn", .source_type = "local", .format = "srs", .path = "cn.srs"});
         doc.raw_configs.push_back({.id = "raw-lab", .name = "Lab KDL", .override_dns = true, .kdl = "schema-version 2\n"});
 
+        auto const version = db->external_data_version();
+        expect(version.has_value(), "can observe external database changes");
         expect(db->save_workspace(doc).has_value(), "save_workspace v2 succeeds");
+        expect(db->external_data_version() == version, "local workspace commit leaves external version alone");
+        {
+            auto peer = desktop::ClientDatabase::open(db_path);
+            expect(peer.has_value() && peer->set_outbound_pinned("n-jp-2", true).has_value(),
+                "another connection can edit the workspace");
+            auto const changed = db->external_data_version();
+            expect(changed && changed != version && db->external_data_version() == changed,
+                "external commit changes the version once");
+            auto reloaded = db->load_outbound_payload("n-jp-2");
+            expect(reloaded && *reloaded && (**reloaded).pinned, "external pin is visible on refresh");
+            expect((**reloaded).node.extra == n2.node.extra, "non-default protocol settings survive SQLite storage");
+        }
         expect(db->set_outbound_pinned("n-jp-2", true).has_value(), "pin n-jp-2");
 
         // Fast index-only outbound listing puts pinned first & filters by subscription_id and kind.
@@ -110,6 +128,7 @@ namespace {
         auto payload = db->load_outbound_payload("n-hk-1");
         expect(payload.has_value() && payload->has_value() && (**payload).node.tls.sni == "cdn.example.net",
             "load_outbound_payload reads full vertical-split JSON");
+        expect((**payload).node.extra == n1.node.extra, "omitted extension fields retain all defaults");
 
         // Verify ON DELETE CASCADE removes matching outbound_payloads row.
         auto cnt_before = db->count_outbound_payloads();

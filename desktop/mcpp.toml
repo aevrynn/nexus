@@ -210,6 +210,7 @@ discover = [
     "tests/tray_test.cpp",
     "tests/tun_privilege_test.cpp",
     "tests/workspace_test.cpp",
+    "tests/workspace_json_test.cpp",
     "tests/workspace_sync_test.cpp",
     "tests/webdav_test.cpp",
     "tests/client_db_test.cpp",

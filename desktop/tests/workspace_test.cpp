@@ -149,12 +149,6 @@ namespace {
         expect(!desktop::desktop_host_from_json(R"({"platform":"desktop-linux"})").has_value(),
             "desktop_host_from_json rejects absent schema_version cleanly");
 
-        auto parsed_big = desktop::json_parse(R"({"big": 1e300, "ok": 42.0})");
-        expect(parsed_big.has_value() && parsed_big->is_object(), "json_parse big double");
-        auto const& bobj = std::get<desktop::JsonObject>(parsed_big->data);
-        expect(desktop::json_get_i64(bobj, "big", -9) == -9 && desktop::json_get_i64(bobj, "ok", -9) == 42,
-            "json_get_i64 range-checks double before int64 cast");
-
         std::error_code ec;
         std::filesystem::remove_all(dir, ec);
     }

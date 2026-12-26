@@ -147,6 +147,8 @@ export namespace desktop {
         std::int64_t oc_mtu = 0;
         std::string finalmask_type;
         std::string finalmask_param;
+
+        auto operator==(NodeExtraConfig const&) const -> bool = default;
     };
 
     struct NodeConfig {

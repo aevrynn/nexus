@@ -35,7 +35,7 @@ namespace desktop::ws_codec {
         return out;
     }
 
-    static auto node_to_json(NodeConfig const& n) -> JsonValue {
+    static auto node_to_json(NodeConfig const& n, bool include_extra) -> JsonValue {
         JsonObject tls{
             {"enabled", n.tls.enabled}, {"sni", n.tls.sni}, {"fingerprint", n.tls.fingerprint},
             {"key_exchange", n.tls.key_exchange}, {"ca_pem", n.tls.ca_pem},
@@ -63,13 +63,22 @@ namespace desktop::ws_codec {
             {"enabled", n.multiplex.enabled}, {"protocol", n.multiplex.protocol},
             {"max_connections", n.multiplex.max_connections}, {"padding", n.multiplex.padding},
         };
-        return JsonValue(JsonObject{
-            {"protocol", n.protocol}, {"server", n.server}, {"port", n.port},
-            {"username", n.username}, {"password", n.password}, {"method", n.method},
-            {"flow", n.flow}, {"encryption", n.encryption}, {"packet_encoding", n.packet_encoding},
-            {"tls", JsonValue(std::move(tls))}, {"transport", JsonValue(std::move(tr))},
-            {"multiplex", JsonValue(std::move(mux))}, {"extra", node_extra_to_json(n.extra)},
-        });
+        JsonObject node;
+        node.reserve(13);
+        node.emplace_back("protocol", n.protocol);
+        node.emplace_back("server", n.server);
+        node.emplace_back("port", n.port);
+        node.emplace_back("username", n.username);
+        node.emplace_back("password", n.password);
+        node.emplace_back("method", n.method);
+        node.emplace_back("flow", n.flow);
+        node.emplace_back("encryption", n.encryption);
+        node.emplace_back("packet_encoding", n.packet_encoding);
+        node.emplace_back("tls", std::move(tls));
+        node.emplace_back("transport", std::move(tr));
+        node.emplace_back("multiplex", std::move(mux));
+        if (include_extra) node.emplace_back("extra", node_extra_to_json(n.extra));
+        return JsonValue(std::move(node));
     }
 
     auto node_from_json(JsonObject const& obj) -> NodeConfig {
@@ -136,14 +145,33 @@ namespace desktop::ws_codec {
         return n;
     }
 
+    static auto encode_outbound(OutboundItem const& ob, std::string_view tag, bool pinned, bool include_extra)
+        -> JsonValue {
+        JsonObject item;
+        item.reserve(11);
+        item.emplace_back("id", ob.id);
+        item.emplace_back("tag", tag);
+        item.emplace_back("name", ob.name);
+        item.emplace_back("subscription_id", ob.subscription_id);
+        item.emplace_back("kind", ob.kind);
+        item.emplace_back("node", node_to_json(ob.node, include_extra));
+        item.emplace_back("custom_kdl", ob.custom_kdl);
+        item.emplace_back("detour_target", ob.detour_target);
+        item.emplace_back("detour_broken", ob.detour_broken);
+        item.emplace_back("pinned", pinned);
+        item.emplace_back("sort_order", ob.sort_order);
+        return JsonValue(std::move(item));
+    }
+
     auto outbound_to_json(OutboundItem const& ob) -> JsonValue {
-        return JsonValue(JsonObject{
-            {"id", ob.id}, {"tag", ob.tag}, {"name", ob.name},
-            {"subscription_id", ob.subscription_id}, {"kind", ob.kind},
-            {"node", node_to_json(ob.node)}, {"custom_kdl", ob.custom_kdl},
-            {"detour_target", ob.detour_target}, {"detour_broken", ob.detour_broken},
-            {"pinned", ob.pinned}, {"sort_order", ob.sort_order},
-        });
+        return encode_outbound(ob, ob.tag, ob.pinned, true);
+    }
+
+    auto outbound_payload_json(OutboundItem const& ob, std::string_view tag, bool pinned) -> std::string {
+        // SQLite can omit a wholly default extension block. Exports always include
+        // the full object, and node_from_json accepts both representations.
+        static NodeExtraConfig const defaults{};
+        return json_stringify(encode_outbound(ob, tag, pinned, ob.node.extra != defaults), false);
     }
 
     auto outbound_from_json(JsonObject const& o) -> OutboundItem {

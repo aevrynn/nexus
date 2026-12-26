@@ -180,7 +180,7 @@ namespace desktop {
         if (auto kv = prepare_stmt(db, "SELECT value_json FROM host_kv WHERE key = 'active_profile_id';"); kv) {
             int rc = ::sqlite3_step(kv->get());
             if (rc == SQLITE_ROW) {
-                if (auto p = json_parse(col_text(kv->get(), 0)); p && std::holds_alternative<std::string>(p->data)) {
+                if (auto p = json_parse(col_text_view(kv->get(), 0)); p && std::holds_alternative<std::string>(p->data)) {
                     out.active_profile_id = std::get<std::string>(p->data);
                 }
             } else if (rc != SQLITE_DONE) {
@@ -315,6 +315,7 @@ namespace desktop {
             return std::unexpected("refusing to store secret credentials in SQLite host_kv");
         }
         std::scoped_lock lk(*self.mu_);
+        if (self.workspace_read_failed_) return std::unexpected("reload workspace before replacing it");
         TxGuard tx(db);
         if (auto b = tx.begin(); !b) return std::unexpected(b.error());
         if (auto w = write_workspace_v2_rows(db, doc, true); !w) return std::unexpected(w.error());

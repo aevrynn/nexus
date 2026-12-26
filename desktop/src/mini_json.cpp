@@ -56,11 +56,18 @@ namespace desktop {
                 if (peek() != '"') return std::unexpected("expected '\"'");
                 ++pos_;
                 std::string out;
+                auto start = pos_;
                 while (pos_ < sv_.size()) {
-                    unsigned char uc = static_cast<unsigned char>(sv_[pos_++]);
-                    if (uc == '"') return out;
+                    auto const uc = static_cast<unsigned char>(sv_[pos_++]);
+                    if (uc >= 0x20u && uc != '"' && uc != '\\') continue;
                     if (uc < 0x20u) return std::unexpected("unescaped control character in JSON string");
-                    if (uc != '\\') { out.push_back(static_cast<char>(uc)); continue; }
+                    auto const segment = sv_.substr(start, pos_ - start - 1);
+                    if (uc == '"') {
+                        if (out.empty()) return std::string(segment);
+                        out.append(segment);
+                        return out;
+                    }
+                    out.append(segment);
                     if (pos_ >= sv_.size()) return std::unexpected("unterminated escape sequence");
                     char esc = sv_[pos_++];
                     switch (esc) {
@@ -93,6 +100,7 @@ namespace desktop {
                     }
                     default: return std::unexpected("invalid JSON escape character");
                     }
+                    start = pos_;
                 }
                 return std::unexpected("unterminated JSON string");
             }
@@ -162,6 +170,7 @@ namespace desktop {
             auto parse_object(int depth) -> std::expected<JsonValue, std::string> {
                 ++pos_;
                 JsonObject obj;
+                std::uint64_t seen = 0;
                 skip_ws();
                 if (peek() == '}') { ++pos_; return JsonValue(std::move(obj)); }
                 for (;;) {
@@ -173,11 +182,16 @@ namespace desktop {
                     ++pos_;
                     auto val = parse_value(depth + 1);
                     if (!val) return std::unexpected(val.error());
-                    bool updated = false;
-                    for (auto& kv : obj) {
-                        if (kv.first == *key) { kv.second = std::move(*val); updated = true; break; }
+                    // Most fields are unique. Only scan previous keys on a possible
+                    // match, preserving first position and last value for duplicates.
+                    auto const bit = std::uint64_t{1} << (std::hash<std::string_view>{}(*key) & 63);
+                    auto found = obj.end();
+                    if (seen & bit) {
+                        found = std::ranges::find(obj, *key, &JsonObject::value_type::first);
                     }
-                    if (!updated) obj.emplace_back(std::move(*key), std::move(*val));
+                    seen |= bit;
+                    if (found == obj.end()) obj.emplace_back(std::move(*key), std::move(*val));
+                    else found->second = std::move(*val);
                     skip_ws();
                     if (peek() == '}') { ++pos_; return JsonValue(std::move(obj)); }
                     if (peek() != ',') return std::unexpected("expected ',' or '}' in JSON object");
@@ -333,7 +347,9 @@ namespace desktop {
     }
 
     auto json_find(JsonObject const& obj, std::string_view key) noexcept -> JsonValue const* {
-        for (auto const& kv : obj) if (kv.first == key) return &kv.second;
+        for (auto const& [name, value] : obj) {
+            if (name.size() == key.size() && name == key) return &value;
+        }
         return nullptr;
     }
 

@@ -7,6 +7,7 @@ import desktop.workspace_models;
 export namespace desktop::ws_codec {
     auto node_from_json(JsonObject const& obj) -> NodeConfig;
     auto outbound_to_json(OutboundItem const& ob) -> JsonValue;
+    auto outbound_payload_json(OutboundItem const& ob, std::string_view tag, bool pinned) -> std::string;
     auto outbound_from_json(JsonObject const& o) -> OutboundItem;
     auto group_to_json(GroupItem const& g) -> JsonValue;
     auto group_from_json(JsonObject const& o) -> GroupItem;

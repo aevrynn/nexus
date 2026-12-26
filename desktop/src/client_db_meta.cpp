@@ -49,38 +49,31 @@ namespace desktop::db_detail {
         if (!st) return std::unexpected(st.error());
         int rc = SQLITE_OK;
         while ((rc = ::sqlite3_step(st->get())) == SQLITE_ROW) {
-            auto k = col_text(st->get(), 0);
-            auto v = col_text(st->get(), 1);
-            if (k == "sync_revision") {
-                std::int64_t n = 0;
-                auto [p, ec] = std::from_chars(v.data(), v.data() + v.size(), n);
-                if (ec == std::errc{}) doc.revision = n;
-            } else if (k == "updated_at_ms") {
-                std::int64_t n = 0;
-                auto [p, ec] = std::from_chars(v.data(), v.data() + v.size(), n);
-                if (ec == std::errc{}) doc.updated_at_ms = n;
-            } else if (k == "active_config_mode") {
-                if (auto p = json_parse(v); p && std::holds_alternative<std::string>(p->data))
-                    doc.active_config_mode = std::get<std::string>(p->data);
-            } else if (k == "active_routing_scheme_id") {
-                if (auto p = json_parse(v); p && std::holds_alternative<std::string>(p->data))
-                    doc.active_routing_scheme_id = std::get<std::string>(p->data);
-            } else if (k == "dns") {
-                if (auto p = json_parse(v); p && p->is_object())
-                    doc.dns = ws_codec::dns_from_json(std::get<JsonObject>(p->data));
-            } else if (k == "rule_sets") {
-                if (auto p = json_parse(v); p && p->is_array()) {
-                    for (auto const& e : std::get<JsonArray>(p->data))
-                        if (e.is_object()) doc.rule_sets.push_back(ws_codec::rule_set_from_json(std::get<JsonObject>(e.data)));
+            auto const key = col_text_view(st->get(), 0);
+            auto const raw = col_text_view(st->get(), 1);
+            if (key == "sync_revision" || key == "updated_at_ms") {
+                auto& value = key == "sync_revision" ? doc.revision : doc.updated_at_ms;
+                auto [end, ec] = std::from_chars(raw.data(), raw.data() + raw.size(), value);
+                if (ec != std::errc{} || end != raw.data() + raw.size()) return std::unexpected("invalid workspace counter");
+            } else if (key == "active_config_mode" || key == "active_routing_scheme_id" || key == "default_http_client") {
+                auto value = json_parse(raw);
+                if (!value || !value->is_string()) return std::unexpected("invalid workspace string");
+                auto& field = key == "active_config_mode" ? doc.active_config_mode
+                    : key == "active_routing_scheme_id" ? doc.active_routing_scheme_id : doc.default_http_client;
+                field = std::move(std::get<std::string>(value->data));
+            } else if (key == "dns") {
+                auto value = json_parse(raw);
+                if (!value || !value->is_object()) return std::unexpected("invalid workspace DNS");
+                doc.dns = ws_codec::dns_from_json(std::get<JsonObject>(value->data));
+            } else if (key == "rule_sets" || key == "http_clients") {
+                auto value = json_parse(raw);
+                if (!value || !value->is_array()) return std::unexpected("invalid workspace list");
+                for (auto const& item : std::get<JsonArray>(value->data)) {
+                    if (!item.is_object()) return std::unexpected("invalid workspace list entry");
+                    auto const& obj = std::get<JsonObject>(item.data);
+                    if (key == "rule_sets") doc.rule_sets.push_back(ws_codec::rule_set_from_json(obj));
+                    else doc.http_clients.push_back(ws_codec::http_client_from_json(obj));
                 }
-            } else if (k == "http_clients") {
-                if (auto p = json_parse(v); p && p->is_array()) {
-                    for (auto const& e : std::get<JsonArray>(p->data))
-                        if (e.is_object()) doc.http_clients.push_back(ws_codec::http_client_from_json(std::get<JsonObject>(e.data)));
-                }
-            } else if (k == "default_http_client") {
-                if (auto p = json_parse(v); p && std::holds_alternative<std::string>(p->data))
-                    doc.default_http_client = std::get<std::string>(p->data);
             }
         }
         if (rc != SQLITE_DONE) return std::unexpected(sqlite_err_msg(db, "read workspace_meta"));
