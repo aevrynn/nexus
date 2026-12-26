@@ -140,7 +140,7 @@ export namespace cli::run_detail {
                 a->inet6_address == b->inet6_address && a->mtu == b->mtu &&
                 a->auto_route == b->auto_route && a->strict_route == b->strict_route &&
                 a->auto_redirect == b->auto_redirect && a->host_dns_resolved == b->host_dns_resolved &&
-                a->host_dns_server == b->host_dns_server && a->tcp_flows == b->tcp_flows &&
+                a->dns_listener_address == b->dns_listener_address && a->tcp_flows == b->tcp_flows &&
                 a->tcp_buffer == b->tcp_buffer && a->udp_idle_ms == b->udp_idle_ms &&
                 a->socket_mark == b->socket_mark && a->udp_mapping == b->udp_mapping &&
                 a->udp_filtering == b->udp_filtering && a->dns_hijack_tcp == b->dns_hijack_tcp &&

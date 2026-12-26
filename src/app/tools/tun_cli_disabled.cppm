@@ -24,7 +24,7 @@ export namespace cli::tun_enabled {
         [[nodiscard]] auto endpoint_count() const noexcept -> std::size_t { return 0; }
         [[nodiscard]] auto endpoint_healthy(std::size_t) const noexcept -> bool { return false; }
         [[nodiscard]] auto endpoint_device_name(std::size_t) const -> std::string { return {}; }
-        auto owns_host_dns() const noexcept -> bool {return false;}
+        auto owns_dns_listener() const noexcept -> bool {return false;}
         auto healthy() const noexcept -> bool { return true; }
         [[nodiscard]] auto queue_outbound_probe(std::size_t,std::shared_ptr<relay::OutboundProbe>) noexcept -> bool {return false;}
         auto failure() const -> std::optional<std::string> { return {}; }

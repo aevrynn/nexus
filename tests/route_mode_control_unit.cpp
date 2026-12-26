@@ -27,6 +27,36 @@ namespace {
     }
 
 #include "support/route_mode_files.hpp"
+    auto test_tun_dns_listener_order() -> void {
+        auto config_for = [](std::string_view host, unsigned port, bool resolved) {
+            return config::parse_kdl(std::format(R"(schema-version 1
+role "client"
+inbounds {{ tun "tun0" {{
+    inet4-address "198.18.0.1/24"
+    inet6-address "fd00::1/64"
+    {}
+}} }}
+outbounds {{ direct; }}
+dns {{
+    listen host="{}" port={}
+    servers {{ udp "local" host="192.0.2.1"; }}
+    final "local"
+}}
+routing {{ final "direct"; }}
+)", resolved ? "auto-route #true; strict-route #true; host-dns \"resolved\"" : "", host, port));
+        };
+        for (auto host:{"198.18.0.1","fd00::1","127.0.0.1"}) {
+            auto config=config_for(host,5353,false);
+            expect(config && config->inbounds.front().tun, "DNS listener without host DNS");
+            auto const& tun=*config->inbounds.front().tun;
+            expect(!tun.host_dns_resolved &&
+                   tun.dns_listener_address==(std::string_view(host)=="127.0.0.1" ? "" : host),
+                   "defer only listeners bound to TUN addresses");
+        }
+        expect(!config_for("198.18.0.1",5353,true) && !config_for("127.0.0.1",53,true),
+               "resolved integration still requires port 53 on the TUN address");
+    }
+
     auto test_p1_1_tun_route_set_same_config_reload() -> void {
         TempDir dir("tun_rs");
         auto inc_file = dir.path / "inc.kdl";
@@ -412,6 +442,7 @@ int main() {
     auto s_glob = prog->next(ProgramInput{.port = 443, .network = Network::tcp, .route_mode = RouteMode::global});
     expect(s_glob && !s_glob->has_value(), "program skips route_mode=rule when global");
 
+    test_tun_dns_listener_order();
     test_p1_1_tun_route_set_same_config_reload();
     test_p1_2_global_mode_selector_sync();
     test_r2_p2_3_route_mode_unconfirmed_persistence();

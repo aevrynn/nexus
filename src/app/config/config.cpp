@@ -33,7 +33,7 @@ namespace config {
     auto parse_tuic_outbound(g::KdlNode const&) -> std::expected<TuicOutbound,std::string>;
     auto parse_vless_outbound(g::KdlNode const&) -> std::expected<VlessOutbound,std::string>;
     auto tun_endpoints_overlap(std::optional<TunInbound> const&,std::optional<TunInbound> const&) noexcept -> bool;
-    auto configure_tun_strict_route(Config&) -> std::expected<void,std::string>;
+    auto configure_tun_network(Config&) -> std::expected<void,std::string>;
     auto validate_tun_rule_set_refs(Config const&,std::span<std::string const>,bool,std::span<std::string const>) -> std::expected<void,std::string>;
     auto parse_masque_outbound(g::KdlNode const&) -> std::expected<MasqueOutbound,std::string>;
     auto parse_ssh_outbound(g::KdlNode const&) -> std::expected<SshOutbound,std::string>;
@@ -413,7 +413,7 @@ namespace config {
             return outbound_index(result,*direct,block,name);
         };
         if (auto valid=bind_outbound_dependencies(result,*direct,block); !valid) return std::unexpected(valid.error());
-        if (auto valid=configure_tun_strict_route(result); !valid) return std::unexpected(valid.error());
+        if (auto valid=configure_tun_network(result); !valid) return std::unexpected(valid.error());
         auto fallback=outbound(*route->default_outbound);
         if (!fallback || *fallback==1) return error("routing final must name a direct or tunnel outbound");
         if (std::ranges::any_of(result.inbounds,[](auto const& entry) {

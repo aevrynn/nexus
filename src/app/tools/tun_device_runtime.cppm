@@ -201,9 +201,9 @@ export namespace cli::tun_enabled {
 #ifndef NEXUS_TUN_HOST_DNS
                 return std::unexpected("TUN host-dns backend is not enabled in this build");
 #else
-                if (cfg.host_dns_server.empty() || cfg.host_dns_server.size() >= request.dns_stub.size())
+                if (cfg.dns_listener_address.empty() || cfg.dns_listener_address.size() >= request.dns_stub.size())
                     return std::unexpected("TUN host-dns requires a supervised strict-route and a DNS stub");
-                std::ranges::copy(cfg.host_dns_server, request.dns_stub.begin());
+                std::ranges::copy(cfg.dns_listener_address, request.dns_stub.begin());
 #endif
             }
             auto& nopts = request.network;

@@ -46,8 +46,8 @@ export namespace cli::tun_enabled {
         [[nodiscard]] auto endpoint_device_name(std::size_t idx) const -> std::string;
         [[nodiscard]] auto queue_outbound_probe(std::size_t,std::shared_ptr<relay::OutboundProbe>) -> bool;
         auto healthy() const noexcept -> bool;
-        auto owns_host_dns() const noexcept -> bool {
-            return std::ranges::any_of(entries_,[](auto const& entry) {return entry && entry->config.host_dns_resolved;});
+        auto owns_dns_listener() const noexcept -> bool {
+            return std::ranges::any_of(entries_,[](auto const& entry) {return entry && !entry->config.dns_listener_address.empty();});
         }
         auto failure() const -> std::optional<std::string>;
         auto begin_drain() noexcept -> void;

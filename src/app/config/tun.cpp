@@ -361,29 +361,28 @@ namespace config {
                 existing->device_fd->number==requested->device_fd->number);
     }
 
-    auto configure_tun_host_dns(Config const& config,TunInbound& tun)
-        -> std::expected<void,std::string> {
-        if (!tun.host_dns_resolved) return {};
-        if (!config.dns || !config.dns->listen || config.dns->listen->port!=53)
-            return std::unexpected("TUN host-dns requires a DNS listener on port 53 bound to a TUN address");
-        auto const& listener=*config.dns->listen;
+    auto tun_dns_listener(TunInbound const& tun, DnsListen const& listener) -> std::string {
         auto const& configured=listener.ipv6 ? tun.inet6_address : tun.inet4_address;
-        if (configured) {
-            auto host=configured->substr(0,configured->find('/'));
-            if (listener.ipv6) {
-                if (auto ip=dns_ipv6(host);ip && *ip==listener.address) {
-                    tun.host_dns_server=std::move(host);
-                    return {};
-                }
-            } else if (auto ip=dns_ipv4(host);ip && std::ranges::equal(*ip,std::span(listener.address).first(4))) {
-                tun.host_dns_server=std::move(host);
-                return {};
-            }
+        if (!configured) return {};
+        auto host=configured->substr(0,configured->find('/'));
+        if (listener.ipv6) {
+            if (auto ip=dns_ipv6(host);ip && *ip==listener.address) return host;
+        } else if (auto ip=dns_ipv4(host);ip && std::ranges::equal(*ip,std::span(listener.address).first(4))) {
+            return host;
         }
-        return std::unexpected("TUN host-dns requires a DNS listener on port 53 bound to a TUN address");
+        return {};
     }
 
-    auto configure_tun_strict_route(Config& config) -> std::expected<void, std::string> {
+    auto configure_tun_network(Config& config) -> std::expected<void, std::string> {
+        // Binding to the interface depends on TUN readiness even without resolved.
+        auto const* listener=config.dns && config.dns->listen ? &*config.dns->listen : nullptr;
+        for (auto& entry:config.inbounds) {
+            if (!entry.tun) continue;
+            auto& tun=*entry.tun;
+            if (listener) tun.dns_listener_address=tun_dns_listener(tun,*listener);
+            if (tun.host_dns_resolved && (!listener || listener->port!=53 || tun.dns_listener_address.empty()))
+                return std::unexpected("TUN host-dns requires a DNS listener on port 53 bound to a TUN address");
+        }
         auto found = std::ranges::find_if(config.inbounds, [](auto const& entry) {
             return entry.tun && entry.tun->strict_route;
         });
@@ -456,7 +455,6 @@ namespace config {
             }, ep.config);
             if (!ok) return ok;
         }
-        if (auto host_dns=configure_tun_host_dns(config,tun); !host_dns) return host_dns;
         tun.socket_mark = mark;
         return {};
     }

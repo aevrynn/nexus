@@ -271,7 +271,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
     if (install_signals) if (auto ok = signal_guard.install(true, traffic_stats); !ok)
         return log_failure(logs, logging::Domain::core, ok.error());
     ControlEventBridge control_wake;
-    ProxyHost host{listeners,dns_messages,udp,hy2,masque,tuic,tun,listener_reload.retired_tcp,{},tun.owns_host_dns(),{},shared_io.get(),&control_wake,&openvpn_servers,&system_endpoints,endpoint_server,
+    ProxyHost host{listeners,dns_messages,udp,hy2,masque,tuic,tun,listener_reload.retired_tcp,{},tun.owns_dns_listener(),{},shared_io.get(),&control_wake,&openvpn_servers,&system_endpoints,endpoint_server,
         control_http_config ? listener_reload.outbound_traffic.emplace().bind(route_outbound_names) : nullptr};
     if (!control_socket.empty()) {
         auto started=control.start(control_socket,control_read_uid);

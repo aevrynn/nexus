@@ -37,7 +37,7 @@ export namespace config {
         std::uint16_t mtu = 1500;
         bool auto_route = false, strict_route = false, auto_redirect = false;
         bool host_dns_resolved = false;
-        std::string host_dns_server;
+        std::string dns_listener_address;
         std::size_t tcp_flows = 4096, tcp_buffer = 262144;
         std::uint32_t udp_idle_ms = 300000;
         std::optional<std::uint32_t> socket_mark;
