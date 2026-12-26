@@ -6,10 +6,9 @@ module;
 #include <fcntl.h>
 #include <mach-o/dyld.h>
 #include <notify.h>
-#include <poll.h>
+#include <sys/event.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/time.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -19,6 +18,7 @@ module desktop.tun_helper_protocol;
 import std;
 import :staging;
 import desktop.posix_process;
+import desktop.tun_helper_socket;
 
 namespace {
     using desktop::tun_stage::ensure_root_dir;
@@ -103,7 +103,7 @@ namespace {
         ::close(in_fd);
         if (ok) ok = (::fchown(out_fd, 0, 0) == 0 && ::fchmod(out_fd, 0755) == 0 && ::fsync(out_fd) == 0);
         ::close(out_fd);
-        if (!ok || ::rename(tmp.c_str(), dest.c_str()) != 0) { ::unlink(tmp.c_str()); return false; }
+        if (!ok || std::rename(tmp.c_str(), dest.c_str()) != 0) { ::unlink(tmp.c_str()); return false; }
         return true;
     }
 
@@ -291,7 +291,7 @@ namespace {
 
         int srv = ::socket(AF_UNIX, SOCK_STREAM, 0);
         if (srv < 0) return 4;
-        (void)::fcntl(srv, F_SETFD, FD_CLOEXEC);
+        if (!desktop::helper_socket::prepare(srv)) { ::close(srv); return 4; }
         std::string const sock_path(desktop::kMacTunHelperSocketPath);
         (void)::unlink(sock_path.c_str());
 
@@ -310,21 +310,42 @@ namespace {
             return 6;
         }
 
+        // The listener and lifecycle signals share one queue. A child can exit
+        // between requests, including immediately before the daemon starts waiting.
+        int queue = ::kqueue();
+        struct kevent changes[4]{};
+        EV_SET(&changes[0], static_cast<std::uintptr_t>(srv), EVFILT_READ, EV_ADD, 0, 0, nullptr);
+        EV_SET(&changes[1], SIGCHLD, EVFILT_SIGNAL, EV_ADD, 0, 0, nullptr);
+        EV_SET(&changes[2], SIGTERM, EVFILT_SIGNAL, EV_ADD, 0, 0, nullptr);
+        EV_SET(&changes[3], SIGINT, EVFILT_SIGNAL, EV_ADD, 0, 0, nullptr);
+        if (queue < 0 || ::fcntl(queue, F_SETFD, FD_CLOEXEC) != 0 ||
+            ::kevent(queue, changes, 4, nullptr, 0, nullptr) != 0) {
+            if (queue >= 0) ::close(queue);
+            ::close(srv);
+            (void)::unlink(sock_path.c_str());
+            return 7;
+        }
         (void)::notify_post(desktop::kMacTunHelperReady);
         ChildProcess child{};
+        int result = 0;
         while (!g_stop_requested) {
-            (void)child.refresh();
-            struct pollfd pfd{srv, POLLIN, 0};
-            int pr = ::poll(&pfd, 1, 250);
-            if (pr <= 0 || !(pfd.revents & POLLIN)) continue;
-
+            struct kevent event{};
+            int rc = ::kevent(queue, nullptr, 0, &event, 1, nullptr);
+            if (rc < 0 && errno == EINTR) continue;
+            if (rc <= 0 || (event.flags & EV_ERROR)) { result = 8; break; }
+            if (event.filter == EVFILT_SIGNAL) {
+                if (event.ident != SIGCHLD) break;
+                (void)child.refresh();
+                continue;
+            }
+            if (g_stop_requested) break;
             int cli = ::accept(srv, nullptr, nullptr);
-            if (cli < 0) continue;
-            (void)::fcntl(cli, F_SETFD, FD_CLOEXEC);
-            struct timeval tv{2, 0};
-            (void)::setsockopt(cli, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-            (void)::setsockopt(cli, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-
+            if (cli < 0) {
+                if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNABORTED) continue;
+                result = 9;
+                break;
+            }
+            if (!desktop::helper_socket::prepare(cli)) { ::close(cli); continue; }
             uid_t peer_uid = static_cast<uid_t>(-1);
             gid_t peer_gid = static_cast<gid_t>(-1);
             if (::getpeereid(cli, &peer_uid, &peer_gid) != 0 || (peer_uid != *owner_uid && peer_uid != 0)) {
@@ -332,19 +353,11 @@ namespace {
                 continue;
             }
 
-            std::string req;
-            char buf[desktop::kTunHelperMaxRequestBytes + 2]{};
-            while (req.size() <= desktop::kTunHelperMaxRequestBytes) {
-                auto n = ::recv(cli, buf, sizeof(buf) - 1, 0);
-                if (n < 0 && errno == EINTR) continue;
-                if (n <= 0) break;
-                req.append(buf, static_cast<std::size_t>(n));
-                if (req.contains('\n')) break;
-            }
-            while (!req.empty() && (req.back() == '\n' || req.back() == '\r')) req.pop_back();
-
+            auto const deadline = desktop::posix::Clock::now() + std::chrono::seconds(2);
+            auto req = desktop::helper_socket::read_line(cli, desktop::kTunHelperMaxRequestBytes, deadline);
+            if (!req || g_stop_requested) { ::close(cli); continue; }
             TunHelperReply reply{};
-            if (auto cmd = desktop::parse_tun_helper_request(req)) {
+            if (auto cmd = desktop::parse_tun_helper_request(*req)) {
                 switch (*cmd) {
                 case TunHelperCommand::ping: reply = {true, false, 0, "PONG"}; break;
                 case TunHelperCommand::status: reply = child.status(); break;
@@ -355,20 +368,15 @@ namespace {
                 reply = {false, false, 0, "invalid command"};
             }
             auto wire = desktop::format_tun_helper_reply(reply) + "\n";
-            std::size_t sent = 0;
-            while (sent < wire.size()) {
-                auto wn = ::send(cli, wire.data() + sent, wire.size() - sent, 0);
-                if (wn < 0 && errno == EINTR) continue;
-                if (wn <= 0) break;
-                sent += static_cast<std::size_t>(wn);
-            }
+            (void)desktop::helper_socket::send_all(cli, wire, deadline);
             ::close(cli);
         }
 
         (void)child.stop();
+        ::close(queue);
         ::close(srv);
         (void)::unlink(sock_path.c_str());
-        return 0;
+        return result;
     }
 }
 

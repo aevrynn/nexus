@@ -10,6 +10,8 @@
 #else
 #include <cerrno>
 #include <cstdlib>
+#include <fcntl.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -17,6 +19,9 @@
 import std;
 import desktop.core_supervisor;
 import desktop.os;
+#ifndef _WIN32
+import desktop.tun_helper_socket;
+#endif
 
 namespace {
     auto expect(bool cond, std::string_view message) -> void {
@@ -64,6 +69,34 @@ namespace {
         std::filesystem::remove_all(dir);
     }
 #endif
+
+    auto test_helper_socket() -> void {
+        using namespace std::chrono_literals;
+        using namespace desktop::helper_socket;
+        int fds[2]{};
+        expect(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0, "helper socket pair");
+        for (auto fd : fds) {
+            expect(prepare(fd), "prepare helper socket");
+            expect((::fcntl(fd, F_GETFL) & O_NONBLOCK) != 0 && (::fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0,
+                   "helper socket stays nonblocking and private");
+        }
+        auto deadline = std::chrono::steady_clock::now() + 5s;
+        expect(finish_connect(fds[0], deadline), "connected socket");
+        std::string chunk(256, 'x');
+        expect(send_all(fds[0], chunk, deadline) && send_all(fds[0], "\r\n", deadline), "split helper frame");
+        expect(read_line(fds[1], 256, deadline) == chunk, "accept exactly the payload limit plus CRLF");
+        expect(send_all(fds[1], chunk + "x\n", deadline) && !read_line(fds[0], 256, deadline), "reject oversized frame");
+        expect(send_all(fds[1], "OK PONG\n", deadline) && read_line(fds[0], 1024, deadline) == "OK PONG",
+               "parse a framed reply");
+        expect(send_all(fds[0], "STAR", deadline), "partial helper request");
+        auto expired = std::chrono::steady_clock::now() + 10ms;
+        expect(!read_line(fds[1], 256, expired), "partial input must not become a request after a timeout");
+        expect(!send_all(fds[1], "late", expired), "a reply uses the same deadline as its request");
+        ::close(fds[1]);
+        expect(!read_line(fds[0], 256, deadline) && !send_all(fds[0], "test", deadline),
+               "peer shutdown is reported without SIGPIPE");
+        ::close(fds[0]);
+    }
 
     auto test_supervisor(std::filesystem::path const& executable) -> void {
         auto dir = std::filesystem::temp_directory_path() / std::format("nexus-supervisor-{}", ::getpid());
@@ -135,6 +168,7 @@ auto main(int argc, char** argv) -> int {
 #endif
         test_capture(desktop::os::path_to_utf8(executable));
 #ifndef _WIN32
+        test_helper_socket();
         test_supervisor(executable);
 #endif
 #ifdef __linux__

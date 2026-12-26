@@ -131,6 +131,7 @@ sources = [
 sources = [
     "src/core_supervisor_posix.cppm",
     "src/posix_process.cppm",
+    "src/tun_helper_socket.cppm",
     "src/os_platform_posix.cpp",
     "src/os_platform_posix_net.cpp",
     "src/single_instance_posix.cpp",

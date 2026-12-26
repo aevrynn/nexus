@@ -1,7 +1,6 @@
 module;
 
 #include <cerrno>
-#include <cstdio>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -38,7 +37,7 @@ namespace desktop::tun_stage {
         }
         bool ok = (::fchmod(fd, mode) == 0 && ::fchown(fd, 0, 0) == 0 && ::fsync(fd) == 0);
         ::close(fd);
-        if (!ok || ::rename(tmp.c_str(), dest.c_str()) != 0) { ::unlink(tmp.c_str()); return false; }
+        if (!ok || std::rename(tmp.c_str(), dest.c_str()) != 0) { ::unlink(tmp.c_str()); return false; }
         return true;
     }
 
