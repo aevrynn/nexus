@@ -7,6 +7,7 @@ import dns.policy;
 import relay;
 import rules;
 import rules.rule_input;
+import rules.srs_domain;
 import rules.srs_file;
 import rules.srs_payload;
 import cli.route_files;
@@ -109,6 +110,36 @@ namespace {
         std::vector<std::uint8_t> frame{static_cast<std::uint8_t>(msg.size() >> 8), static_cast<std::uint8_t>(msg.size() & 0xffu)};
         frame.insert(frame.end(), msg.begin(), msg.end());
         return frame;
+    }
+
+    auto test_trie_boundaries() -> void {
+        using namespace rules::srs_detail;
+        std::vector<std::uint8_t> encoded;
+        std::string suffix(55, 's');
+        suffix += ".example";
+        append_succinct_trie(encoded, {suffix, "a." + suffix, "bb." + suffix, "\nfoo.test", "\r.bar.test"});
+        Reader reader{encoded};
+        std::vector<rules::Rule> result;
+        check(read_domain_set(reader, result) && reader.offset == encoded.size() && result.size() == 5 &&
+              result[0].type == "domain-suffix" && result[0].value == "foo.test" && result[1].type == "and" &&
+              result[2].value == suffix && result[3].value == "a." + suffix && result[4].value == "bb." + suffix,
+              "trie with shared paths and leaves crossing word boundaries");
+        auto parse = [](std::uint64_t leaves, std::uint64_t topology, std::string_view labels) {
+            std::vector<std::uint8_t> wire{0, 1};
+            push_u64_be(wire, leaves);
+            wire.push_back(1);
+            push_u64_be(wire, topology);
+            push_varint(wire, labels.size());
+            wire.insert(wire.end(), labels.begin(), labels.end());
+            Reader input{wire};
+            std::vector<rules::Rule> group;
+            return read_domain_set(input, group).has_value();
+        };
+        check(parse(6, 0b11100, "ab") && parse(4, 0b11010, "aa"), "sibling and repeated path labels");
+        check(!parse(6, 0b11100, "aa") && !parse(7, 0b11100, "ab") && !parse(8, 0b11100, "ab"),
+              "duplicate sibling, root leaf and past-end leaf rejected");
+        check(!parse(4, 0b01100, "ab") && !parse(4, 0b111100, "ab") && !parse(4, 0b11101, "ab"),
+              "missing terminator, nonzero padding and unreachable edge rejected");
     }
 
     auto test_srs_v2_v5_and_json() -> void {
@@ -437,6 +468,7 @@ routing {{
 }
 
 int main() {
+    test_trie_boundaries();
     test_srs_v2_v5_and_json();
     test_srs_nxmm_ordered_mmap_and_tun_cap();
     test_sniff_parity();

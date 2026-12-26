@@ -81,6 +81,17 @@ namespace rules {
             if(!reader.take_node())return std::unexpected(Error{ErrorCode::limit,"SRS rule count exceeds limit"});
             return Rule{std::string(op),{},std::move(rules)};
         }
+        auto finish(Reader& reader, std::vector<Rule> parts, std::string_view op, bool invert)
+            -> std::expected<std::optional<Rule>, Error> {
+            if (parts.empty() && reader.lenient) return std::optional<Rule>{};
+            auto result = grouped(reader, std::move(parts), op);
+            if (!result) return std::unexpected(std::move(result.error()));
+            if (!invert) return std::optional<Rule>{std::move(*result)};
+            if (!reader.take_node()) return std::unexpected(Error{ErrorCode::limit, "SRS rule count exceeds limit"});
+            Rule negated{"not", {}, {}};
+            negated.children.push_back(std::move(*result));
+            return std::optional<Rule>{std::move(negated)};
+        }
         auto read_prefix(Reader& reader) -> std::expected<std::string,Error> {
             auto len=reader.varint();
             if (!len || (*len!=4 && *len!=16) || *len+1>reader.input.size()-reader.offset)
@@ -151,16 +162,7 @@ namespace rules {
                     if(*child) children.push_back(std::move(**child));
                 }
                 auto invert=reader.byte();if(!invert || *invert>1)return failure("invalid SRS inversion");
-                if(children.empty()) {
-                    if(reader.lenient) return std::optional<Rule>{};
-                    return failure("SRS condition has no values");
-                }
-                auto result=grouped(reader,std::move(children),*mode ? "or" : "and");if(!result)return std::unexpected(std::move(result.error()));
-                if(*invert) {
-                    if(!reader.take_node())return std::unexpected(Error{ErrorCode::limit,"SRS rule count exceeds limit"});
-                    return std::optional<Rule>{Rule{"not",{},std::vector<Rule>{std::move(*result)}}};
-                }
-                return std::optional<Rule>{std::move(*result)};
+                return finish(reader, std::move(children), *mode ? "or" : "and", *invert != 0);
             }
             if(*type!=0)return failure("unknown SRS rule type");
             std::array<std::vector<Rule>,21> groups;
@@ -283,16 +285,7 @@ namespace rules {
                 auto part=grouped(reader,std::move(group),"or");if(!part)return std::unexpected(std::move(part.error()));
                 parts.push_back(std::move(*part));
             }
-            if(parts.empty()) {
-                if(reader.lenient) return std::optional<Rule>{};
-                return failure("SRS condition has no values");
-            }
-            auto result=grouped(reader,std::move(parts),"and");if(!result)return std::unexpected(std::move(result.error()));
-            if(*invert) {
-                if(!reader.take_node())return std::unexpected(Error{ErrorCode::limit,"SRS rule count exceeds limit"});
-                return std::optional<Rule>{Rule{"not",{},std::vector<Rule>{std::move(*result)}}};
-            }
-            return std::optional<Rule>{std::move(*result)};
+            return finish(reader, std::move(parts), "and", *invert != 0);
         }
     }
     auto decode_srs_payload(std::span<std::uint8_t const> bytes, bool ip_cidr_match_source, bool lenient) -> std::expected<RuleSet,Error> {
@@ -305,10 +298,8 @@ namespace rules {
             if(*rule) result.rules.push_back(std::move(**rule));
         }
         if(reader.offset!=bytes.size())return failure("trailing SRS payload bytes");
-        // Compile validates both the translated predicates and the final tree
-        // depth, including grouping and inversion nodes introduced above.
-        auto normalized=normalize_set(std::move(result));if(!normalized)return std::unexpected(std::move(normalized.error()));
-        auto checked=Matcher::compile(*normalized);if(!checked)return std::unexpected(std::move(checked.error()));
-        return normalized;
+        // SRS has no unbound rule-set references. Normalization validates the
+        // predicates and final tree (including synthetic groups and inversions).
+        return normalize_set(std::move(result));
     }
 }

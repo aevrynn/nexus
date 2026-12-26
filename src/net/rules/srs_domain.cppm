@@ -139,25 +139,43 @@ export namespace rules::srs_detail {
         return adguard_parts_to_rule(std::string(raw), is_suffix, has_start, has_end, lenient);
     }
 
-    struct SuccinctLeaf { std::string key; bool has_children = false; };
+    // Words are big-endian on the wire, with bit zero at the low end of each word.
+    struct Bitmap {
+        std::span<std::uint8_t const> bytes;
+        auto size() const noexcept -> std::size_t { return bytes.size() * 8; }
+        auto test(std::size_t bit) const noexcept -> bool {
+            return bit < size() && (bytes[(bit / 8) ^ 7u] & (1u << (bit % 8))) != 0;
+        }
+        auto any_from(std::size_t bit) const noexcept -> bool {
+            while (bit < size() && bit % 64) {
+                if (test(bit++)) return true;
+            }
+            return bit < size() && std::ranges::any_of(bytes.subspan(bit / 8), [](auto b) { return b != 0; });
+        }
+        auto count() const noexcept -> std::size_t {
+            std::size_t result = 0;
+            for (std::size_t i = 0; i < bytes.size(); i += 8) {
+                std::uint64_t word;
+                std::memcpy(&word, bytes.data() + i, sizeof(word));
+                result += std::popcount(word);
+            }
+            return result;
+        }
+    };
 
-    // SRS stores a breadth-first trie as zero-labelled edges and one terminator
-    // per node. Rebuild parent links once; never repeatedly scan the bitmap.
-    inline auto decode_succinct_trie(Reader& reader) -> std::expected<std::vector<SuccinctLeaf>, Error> {
+    // A zero adds one edge and a one ends a node. Edge i leads to node i+1,
+    // so only parent indices need storage. Emit leaves in wire order.
+    template<class Emit>
+    auto decode_succinct_trie(Reader& reader, std::vector<Rule>& group, Emit emit) -> std::expected<void, Error> {
         auto version = reader.byte();
         if (!version || *version != 0) return failure("unsupported SRS domain set version");
-        auto words = [&]() -> std::expected<std::vector<std::uint64_t>, Error> {
+        auto words = [&]() -> std::expected<Bitmap, Error> {
             auto count = reader.varint();
             if (!count || *count > (reader.input.size() - reader.offset) / 8)
                 return failure("truncated SRS domain bitmap");
-            std::vector<std::uint64_t> result;
-            result.reserve(static_cast<std::size_t>(*count));
-            for (std::uint64_t i = 0; i < *count; ++i) {
-                std::uint64_t word = 0;
-                for (unsigned j = 0; j < 8; ++j) word = (word << 8) | *reader.byte();
-                result.push_back(word);
-            }
-            return result;
+            auto bytes = reader.input.subspan(reader.offset, static_cast<std::size_t>(*count) * 8);
+            reader.offset += bytes.size();
+            return Bitmap{bytes};
         };
         auto leaves = words();
         if (!leaves) return std::unexpected(std::move(leaves.error()));
@@ -165,76 +183,66 @@ export namespace rules::srs_detail {
         if (!bitmap) return std::unexpected(std::move(bitmap.error()));
         auto count = reader.varint();
         constexpr std::size_t max_trie_labels = max_rules * 4u;
-        if (!count || *count > reader.input.size() - reader.offset || *count >= max_input_bytes || *count > max_trie_labels)
+        static_assert(max_trie_labels < std::numeric_limits<std::uint32_t>::max());
+        if (!count || !*count || *count > reader.input.size() - reader.offset || *count > max_trie_labels)
             return failure("invalid SRS domain labels");
         auto labels = reader.input.subspan(reader.offset, static_cast<std::size_t>(*count));
-        reader.offset += static_cast<std::size_t>(*count);
-        if (labels.empty() || bitmap->empty()) return failure("empty SRS domain trie");
-        std::size_t const rem_rules = reader.nodes < max_rules ? (max_rules - reader.nodes) : 0u;
-        std::size_t leaf_bits = 0;
-        for (auto word : *leaves) {
-            leaf_bits += static_cast<std::size_t>(std::popcount(word));
-            if (leaf_bits > rem_rules)
-                return std::unexpected(Error{ErrorCode::limit, "SRS rule count exceeds limit"});
-        }
-        if (leaf_bits == 0) return failure("SRS domain set has no leaves");
-        auto bit = [](std::vector<std::uint64_t> const& values, std::size_t index) {
-            return index / 64 < values.size() && (values[index / 64] & (std::uint64_t{1} << (index % 64))) != 0;
-        };
-        struct Node { std::uint32_t parent; std::uint16_t depth; std::uint8_t label; bool children = false; };
-        std::vector<Node> nodes;
-        nodes.reserve(labels.size() + 1);
-        nodes.push_back({0, 0, 0});
-        std::size_t pos = 0, edge = 0;
-        for (std::size_t parent = 0; parent < nodes.size(); ++parent) {
-            std::array<bool, 256> seen{};
-            while (pos < bitmap->size() * 64 && !bit(*bitmap, pos)) {
-                if (edge >= labels.size() || nodes[parent].depth >= 255)
-                    return failure("invalid SRS domain trie topology");
+        reader.offset += labels.size();
+        auto const bits = 2 * labels.size() + 1;
+        if (bitmap->size() < bits || !bitmap->test(bits - 1) || bitmap->any_from(bits))
+            return failure("invalid SRS domain bitmap");
+        if (leaves->test(0) || leaves->any_from(labels.size() + 1)) return failure("invalid SRS domain leaves");
+        auto const leaf_count = leaves->count();
+        if (!leaf_count) return failure("SRS domain set has no leaves");
+        if (reader.nodes >= max_rules || leaf_count > max_rules - reader.nodes)
+            return std::unexpected(Error{ErrorCode::limit, "SRS rule count exceeds limit"});
+
+        std::vector<std::uint32_t> parents;
+        parents.reserve(labels.size() + 1);
+        parents.push_back(0);
+        std::array<std::uint32_t, 256> last_parent{};
+        std::size_t pos = 0, edge = 0, depth = 0, level_end = 1, total_bytes = 0;
+        constexpr std::size_t max_leaf_bytes = 64u * 1024u * 1024u;
+        if (group.empty()) group.reserve(leaf_count);
+        for (std::size_t node = 0; node < parents.size(); ++node) {
+            if (node == level_end) {
+                level_end = parents.size();
+                ++depth;
+            }
+            auto const first = edge;
+            while (pos < bits && !bitmap->test(pos)) {
+                if (edge == labels.size() || depth >= 255) return failure("invalid SRS domain trie topology");
                 auto label = labels[edge++];
-                if (seen[label]) return failure("duplicate SRS domain edge");
-                seen[label] = true;
-                nodes[parent].children = true;
-                nodes.push_back({static_cast<std::uint32_t>(parent),
-                    static_cast<std::uint16_t>(nodes[parent].depth + 1), label});
+                auto const owner = static_cast<std::uint32_t>(node);
+                if (last_parent[label] == owner + 1) return failure("duplicate SRS domain edge");
+                last_parent[label] = owner + 1;
+                parents.push_back(owner);
                 ++pos;
             }
-            if (pos == bitmap->size() * 64) return failure("unterminated SRS domain node");
+            if (pos == bits) return failure("unterminated SRS domain node");
             ++pos;
-        }
-        if (edge != labels.size()) return failure("unreachable SRS domain edges");
-        for (auto i = pos; i < bitmap->size() * 64; ++i)
-            if (bit(*bitmap, i)) return failure("extra SRS domain nodes");
-        for (auto i = nodes.size(); i < leaves->size() * 64; ++i)
-            if (bit(*leaves, i)) return failure("extra SRS domain leaves");
-        if (bit(*leaves, 0)) return failure("empty SRS domain");
-        std::vector<SuccinctLeaf> out;
-        out.reserve(leaf_bits);
-        constexpr std::size_t max_leaf_bytes = 64u * 1024u * 1024u;
-        std::size_t total_leaf_bytes = 0;
-        for (std::size_t i = 1; i < nodes.size(); ++i) {
-            if (!bit(*leaves, i)) continue;
-            total_leaf_bytes += nodes[i].depth;
-            if (out.size() >= rem_rules || total_leaf_bytes > max_leaf_bytes)
-                return std::unexpected(Error{ErrorCode::limit, "SRS domain trie exceeds memory or rule limit"});
+            if (!leaves->test(node)) continue;
+            total_bytes += depth;
+            if (total_bytes > max_leaf_bytes)
+                return std::unexpected(Error{ErrorCode::limit, "SRS domain trie exceeds memory limit"});
             std::string name;
-            name.reserve(nodes[i].depth);
-            for (auto cursor = i; cursor; cursor = nodes[cursor].parent)
-                name.push_back(static_cast<char>(nodes[cursor].label));
-            out.push_back({std::move(name), nodes[i].children});
+            name.resize_and_overwrite(depth, [&](char* dest, std::size_t) noexcept {
+                std::size_t written = 0;
+                for (auto cur = node; cur; cur = parents[cur])
+                    dest[written++] = static_cast<char>(labels[cur - 1]);
+                return written;
+            });
+            if (auto ok = emit(std::move(name), edge != first); !ok) return ok;
         }
-        if (out.empty()) return failure("SRS domain set has no leaves");
-        return out;
+        if (edge != labels.size() || pos != bits) return failure("unreachable SRS domain edges");
+        return {};
     }
 
     inline auto read_domain_set(Reader& reader, std::vector<Rule>& group) -> std::expected<void, Error> {
-        auto keys = decode_succinct_trie(reader);
-        if (!keys) return std::unexpected(std::move(keys.error()));
-        for (auto& leaf : *keys) {
-            auto& name = leaf.key;
+        return decode_succinct_trie(reader, group, [&](std::string name, bool has_children) -> std::expected<void, Error> {
             bool root = name.front() == '\n', subdomains = name.front() == '\r';
             if (root || subdomains) {
-                if (leaf.has_children) return failure("nonterminal SRS suffix marker");
+                if (has_children) return failure("nonterminal SRS suffix marker");
                 name.erase(0, 1);
                 if (subdomains) {
                     if (name.empty() || name.front() != '.') return failure("invalid SRS subdomain suffix");
@@ -243,33 +251,33 @@ export namespace rules::srs_detail {
             }
             if (reader.lenient) {
                 for (auto& c : name) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
-                if (!valid_domain(name)) continue;
+                if (!valid_domain(name)) return {};
             } else {
                 if (!valid_domain(name) || std::ranges::any_of(name, [](char c) { return c >= 'A' && c <= 'Z'; }))
                     return failure("unsupported SRS domain name or uppercase condition");
             }
             if (!reader.take_node()) return std::unexpected(Error{ErrorCode::limit, "SRS rule count exceeds limit"});
-            Rule suffix{root || subdomains ? "domain-suffix" : "domain", name, {}};
             if (subdomains) {
                 // A leading-dot suffix excludes the apex. Nexus suffix includes it.
                 if (!reader.take_node(3))
                     return std::unexpected(Error{ErrorCode::limit, "SRS rule count exceeds limit"});
-                Rule exact{"domain", name, {}};
-                Rule negated{"not", {}, std::vector<Rule>{std::move(exact)}};
-                group.push_back({"and", {}, std::vector<Rule>{std::move(suffix), std::move(negated)}});
+                Rule prefix{"and", {}, {}};
+                prefix.children.reserve(2);
+                prefix.children.push_back({"domain-suffix", name, {}});
+                Rule negated{"not", {}, {}};
+                negated.children.push_back({"domain", std::move(name), {}});
+                prefix.children.push_back(std::move(negated));
+                group.push_back(std::move(prefix));
             } else {
-                group.push_back(std::move(suffix));
+                group.push_back({root ? "domain-suffix" : "domain", std::move(name), {}});
             }
-        }
-        return {};
+            return {};
+        });
     }
 
     inline auto read_adguard_domain_set(Reader& reader, std::vector<Rule>& group) -> std::expected<void, Error> {
         auto initial_size = group.size();
-        auto keys = decode_succinct_trie(reader);
-        if (!keys) return std::unexpected(std::move(keys.error()));
-        for (auto& leaf : *keys) {
-            auto& key = leaf.key;
+        auto parsed = decode_succinct_trie(reader, group, [&](std::string key, bool) -> std::expected<void, Error> {
             bool is_suffix = false, has_start = false, has_end = false;
             if (key.front() == '\n') { is_suffix = true; key.erase(0, 1); }
             else if (key.front() == '\r') { key.erase(0, 1); }
@@ -278,11 +286,13 @@ export namespace rules::srs_detail {
             else has_end = true;
             auto converted = adguard_parts_to_rule(std::move(key), is_suffix, has_start, has_end, reader.lenient);
             if (!converted) return std::unexpected(std::move(converted.error()));
-            if (!*converted) continue;
+            if (!*converted) return {};
             std::size_t cost = (*converted)->type == "and" ? 4u : 1u;
             if (!reader.take_node(cost)) return std::unexpected(Error{ErrorCode::limit, "SRS rule count exceeds limit"});
             group.push_back(std::move(**converted));
-        }
+            return {};
+        });
+        if (!parsed) return parsed;
         if (group.size() == initial_size && !reader.lenient)
             return failure("SRS AdGuard domain set has no usable rules");
         return {};
