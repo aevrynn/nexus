@@ -24,7 +24,7 @@ export namespace relay {
 
         struct TcpFlow {
             enum class State { syn_sent, established, closed };
-            bool is_v6 = false;
+            bool is_v6 = false, peer_sack = false;
             std::array<std::uint8_t, 16> remote{};
             std::uint16_t remote_port = 0, local_port = 0, peer_mss = 1360;
             std::uint32_t peer_window = 65535;
@@ -181,6 +181,12 @@ export namespace relay {
         auto emit_tcp(TcpFlow const& f, std::uint32_t seq, std::uint32_t ack, std::uint16_t flags,
                       std::uint16_t win, std::span<std::uint8_t const> opts, std::span<std::uint8_t const> payload,
                       std::span<std::uint8_t const> payload_tail = {}) -> bool {
+            std::array<std::uint8_t, tcp::max_sack_option_bytes> sack;
+            if (f.peer_sack && (flags & 0x10) && opts.empty() && f.recv && f.recv->has_gaps()) {
+                auto const used = (f.is_v6 ? 60u : 40u) + payload.size() + payload_tail.size();
+                if (used < cfg_.mtu)
+                    opts = f.recv->sack_options(std::span(sack).first(std::min(sack.size(), cfg_.mtu - used)));
+            }
             auto buf = std::exchange(tx_scratch_, {});
             if (!f.is_v6) {
                 packet::Address4 dst{};
@@ -204,26 +210,14 @@ export namespace relay {
 
         auto emit_syn(TcpFlow const& f) -> bool {
             auto mss = local_mss(f.is_v6);
-            std::array<std::uint8_t, 4> opt{2, 4, static_cast<std::uint8_t>(mss >> 8), static_cast<std::uint8_t>(mss)};
+            std::array<std::uint8_t, 8> opt{2, 4, static_cast<std::uint8_t>(mss >> 8),
+                static_cast<std::uint8_t>(mss), 4, 2, 1, 1}; // MSS, SACK permitted, padding
             return emit_tcp(f, f.iss, 0, 0x02, 65535, opt, {});
         }
 
         static auto same_remote(bool is_v6, std::array<std::uint8_t, 16> const& a, std::span<std::uint8_t const> b) noexcept -> bool {
             std::size_t n = is_v6 ? 16 : 4;
             return b.size() >= n && std::equal(a.begin(), a.begin() + static_cast<std::ptrdiff_t>(n), b.begin());
-        }
-
-        static auto parse_peer_mss(std::span<std::uint8_t const> opts, std::uint16_t limit) noexcept -> std::uint16_t {
-            if (auto parsed = packet::parse_tcp_options(opts)) {
-                for (std::size_t i = 0; i < parsed->count; ++i) {
-                    auto const& item = parsed->items[i];
-                    if (item.kind == 2 && item.data.size() == 2) {
-                        auto m = static_cast<std::uint16_t>((std::uint16_t(item.data[0]) << 8) | item.data[1]);
-                        return std::min<std::uint16_t>(std::max<std::uint16_t>(m, 536), limit);
-                    }
-                }
-            }
-            return std::min<std::uint16_t>(536, limit);
         }
 
         static auto win16(tcp::ReceiveBuffer const& r) noexcept -> std::uint16_t {
@@ -257,12 +251,15 @@ export namespace relay {
             }
             if (f.state == TcpFlow::State::syn_sent) {
                 if ((flags & 0x12) != 0x12 || ack != f.iss + 1) return;
+                auto syn = packet::parse_tcp_syn_options(opts);
+                if (!syn) return;
                 auto sb = tcp::TimedSend::create(f.iss + 1, 65536);
                 auto rb = tcp::ReceiveBuffer::create(seq + 1, 65536);
                 if (!sb || !rb) { f.state = TcpFlow::State::closed; f.changed.set(); return; }
                 f.send.emplace(std::move(*sb));
                 f.recv.emplace(std::move(*rb));
-                f.peer_mss = parse_peer_mss(opts, local_mss(is_v6));
+                f.peer_mss = std::min(local_mss(is_v6), std::max<std::uint16_t>(536, syn->mss.value_or(536)));
+                f.peer_sack = syn->sack_permitted;
                 f.peer_window = peer_win;
                 f.send->set_peer_window(peer_win);
                 f.state = TcpFlow::State::established;

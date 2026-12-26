@@ -19,8 +19,7 @@ export namespace tcp {
         std::uint32_t peer_window_ = 0, max_peer_window_ = 0;
         std::uint16_t effective_mss_ = 536;
         std::uint32_t window_sequence_ = 0, window_ack_ = 0;
-        mutable std::array<std::uint8_t, 28> ack_opts_{};
-        mutable std::size_t ack_opts_len_ = 0;
+        mutable std::array<std::uint8_t, max_sack_option_bytes> ack_opts_{};
         bool close_requested_ = false, fin_sent_ = false, fin_acked_ = false;
         bool active_close_ = false, retired_ = false, reader_detached_ = false;
         std::optional<std::uint64_t> time_wait_deadline_, detach_deadline_;
@@ -58,9 +57,9 @@ export namespace tcp {
         auto detach_reader() noexcept -> void;
         [[nodiscard]] auto reader_detached() const noexcept -> bool { return reader_detached_; }
         [[nodiscard]] auto eof() const noexcept -> bool { return state_ != ConnectionState::reset && receive_.finished() && receive_.ready() == 0; }
-        [[nodiscard]] auto ack(std::size_t max_options = 28) const -> packet::Tcp4View;
+        [[nodiscard]] auto ack(std::size_t max_options = max_sack_option_bytes) const -> packet::Tcp4View;
         // Preview the window after reading up to maximum bytes; no data is consumed.
-        [[nodiscard]] auto ack_after_read(std::size_t maximum, std::size_t max_options = 28) const -> packet::Tcp4View {
+        [[nodiscard]] auto ack_after_read(std::size_t maximum, std::size_t max_options = max_sack_option_bytes) const -> packet::Tcp4View {
             auto result = ack(max_options);
             if (state_ != ConnectionState::reset && !receive_.finished()) {
                 auto win = receive_.window() + std::min(maximum, receive_.ready());
@@ -89,7 +88,7 @@ export namespace tcp {
         [[nodiscard]] auto probe_sent(std::uint64_t now) -> std::expected<void, ConnectionError>;
         [[nodiscard]] auto close_send() noexcept -> std::expected<void, ConnectionError>;
         [[nodiscard]] auto fin_ready() const noexcept -> bool;
-        [[nodiscard]] auto fin(std::size_t max_options = 28) const -> packet::Tcp4View;
+        [[nodiscard]] auto fin(std::size_t max_options = max_sack_option_bytes) const -> packet::Tcp4View;
         [[nodiscard]] auto fin_sent(std::uint64_t now) noexcept -> std::expected<void, ConnectionError>;
         [[nodiscard]] auto fin_due(std::uint64_t now) const noexcept -> std::expected<bool, ConnectionError>;
         [[nodiscard]] auto fin_retransmitted(std::uint64_t now) noexcept -> std::expected<void, ConnectionError>;
@@ -116,9 +115,9 @@ export namespace tcp {
         [[nodiscard]] auto input(packet::Tcp6View segment, std::uint64_t now = 0) -> std::expected<bool, ConnectionError>;
         [[nodiscard]] auto initial_dscp() const noexcept -> std::uint8_t { return core_.initial_dscp(); }
         [[nodiscard]] auto syn_ack() const -> packet::Tcp6View { return as_ipv6(core_.syn_ack()); }
-        [[nodiscard]] auto ack(std::size_t max_options = 28) const -> packet::Tcp6View { return as_ipv6(core_.ack(max_options)); }
-        [[nodiscard]] auto ack_after_read(std::size_t n, std::size_t max_options = 28) const -> packet::Tcp6View { return as_ipv6(core_.ack_after_read(n, max_options)); }
-        [[nodiscard]] auto fin(std::size_t max_options = 28) const -> packet::Tcp6View { return as_ipv6(core_.fin(max_options)); }
+        [[nodiscard]] auto ack(std::size_t max_options = max_sack_option_bytes) const -> packet::Tcp6View { return as_ipv6(core_.ack(max_options)); }
+        [[nodiscard]] auto ack_after_read(std::size_t n, std::size_t max_options = max_sack_option_bytes) const -> packet::Tcp6View { return as_ipv6(core_.ack_after_read(n, max_options)); }
+        [[nodiscard]] auto fin(std::size_t max_options = max_sack_option_bytes) const -> packet::Tcp6View { return as_ipv6(core_.fin(max_options)); }
         [[nodiscard]] auto poll(std::uint64_t now) { return core_.poll(now); }
         [[nodiscard]] auto retransmitted(std::uint64_t now) { return core_.retransmitted(now); }
         [[nodiscard]] auto read(std::span<std::uint8_t> output) noexcept -> std::size_t { return core_.read(output); }

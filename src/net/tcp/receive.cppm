@@ -6,12 +6,13 @@ export namespace tcp {
     enum class FinResult { accepted, duplicate, outside, conflict };
     struct ReceiveResult { std::size_t accepted = 0, duplicate = 0, outside = 0; };
     struct SackBlock { std::uint32_t left = 0, right = 0; };
-    // Single owner. Flat byte ring + 16-entry sorted SACK interval table (no per-byte bitmap).
+    inline constexpr std::size_t max_sack_option_bytes = 4 + 3 * 8;
+    // Offsets into the receive ring. No allocation on the packet path.
     class ReceiveBuffer {
         std::vector<std::uint8_t> data_;
-        std::array<SackBlock, 16> ooo_{};
+        std::array<SackBlock, 32> ooo_{};
         std::size_t ooo_len_ = 0;
-        std::uint32_t base_ = 0;
+        std::uint32_t base_ = 0, recent_ = 0;
         std::size_t head_ = 0, ready_ = 0;
         std::optional<std::uint32_t> fin_;
         ReceiveBuffer(std::uint32_t initial, std::size_t capacity);
@@ -27,7 +28,9 @@ export namespace tcp {
         [[nodiscard]] auto ready() const noexcept -> std::size_t { return ready_; }
         [[nodiscard]] auto finished() const noexcept -> bool;
         [[nodiscard]] auto window() const noexcept -> std::size_t { return finished() ? 0 : data_.size() - ready_; }
-        // Returns up to 3 RFC 2018 SACK blocks when out-of-order bytes are buffered.
+        [[nodiscard]] auto has_gaps() const noexcept -> bool { return ooo_len_ != 0; }
+        [[nodiscard]] auto sack_options(std::span<std::uint8_t> storage) const noexcept -> std::span<std::uint8_t const>;
+        // The first block covers the segment that triggered the ACK (RFC 2018 section 4).
         [[nodiscard]] auto sack_blocks() const noexcept -> std::pair<std::array<SackBlock, 3>, std::size_t>;
     };
 }

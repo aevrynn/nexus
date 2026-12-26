@@ -95,8 +95,10 @@ namespace tcp {
                 for (std::size_t i = first_overlap + overlap_count; i < ooo_len_; ++i)
                     ooo_[i - overlap_count] = ooo_[i];
                 ooo_len_ -= overlap_count;
+                recent_ = recent_ < overlap_count ? 0 : recent_ - static_cast<std::uint32_t>(overlap_count);
             }
         } else if (overlap_count > 0) {
+            recent_ = static_cast<std::uint32_t>(first_overlap);
             ooo_[first_overlap] = {merged_l, merged_r};
             if (overlap_count > 1) {
                 for (std::size_t i = first_overlap + overlap_count; i < ooo_len_; ++i)
@@ -105,6 +107,7 @@ namespace tcp {
             }
         } else {
             for (std::size_t i = ooo_len_; i > insert_at; --i) ooo_[i] = ooo_[i - 1];
+            recent_ = static_cast<std::uint32_t>(insert_at);
             ooo_[insert_at] = {merged_l, merged_r};
             ++ooo_len_;
         }
@@ -120,6 +123,7 @@ namespace tcp {
             if (ooo_[i].right <= offset) continue;
             if (ooo_[i].left < offset) { ooo_[i].right = offset; ooo_len_ = i + 1; }
             else ooo_len_ = i;
+            if (recent_ >= ooo_len_) recent_ = 0;
             break;
         }
         return FinResult::accepted;
@@ -149,8 +153,30 @@ namespace tcp {
     auto ReceiveBuffer::sack_blocks() const noexcept -> std::pair<std::array<SackBlock, 3>, std::size_t> {
         std::array<SackBlock, 3> blocks{};
         auto const count = std::min<std::size_t>(blocks.size(), ooo_len_);
-        for (std::size_t i = 0; i < count; ++i)
-            blocks[i] = {base_ + ooo_[i].left, base_ + ooo_[i].right};
+        for (std::size_t i = 0; i < count; ++i) {
+            auto const& block = ooo_[i == 0 ? recent_ : i <= recent_ ? i - 1 : i];
+            blocks[i] = {base_ + block.left, base_ + block.right};
+        }
         return {blocks, count};
+    }
+    auto ReceiveBuffer::sack_options(std::span<std::uint8_t> storage) const noexcept -> std::span<std::uint8_t const> {
+        if (!has_gaps() || storage.size() < 12) return {};
+        auto [blocks, count] = sack_blocks();
+        count = std::min(count, (storage.size() - 4) / 8);
+        storage[0] = storage[1] = 1; // NOP alignment
+        storage[2] = 5;
+        storage[3] = static_cast<std::uint8_t>(2 + count * 8);
+        std::size_t offset = 4;
+        auto put32 = [&](std::uint32_t v) {
+            storage[offset++] = static_cast<std::uint8_t>(v >> 24);
+            storage[offset++] = static_cast<std::uint8_t>(v >> 16);
+            storage[offset++] = static_cast<std::uint8_t>(v >> 8);
+            storage[offset++] = static_cast<std::uint8_t>(v);
+        };
+        for (auto const& block : std::span(blocks).first(count)) {
+            put32(block.left);
+            put32(block.right);
+        }
+        return storage.first(offset);
     }
 }

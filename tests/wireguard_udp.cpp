@@ -86,6 +86,63 @@ namespace {
         require(sink.ack == 228 && !flow->recv->read(data), "ACK old retransmit without redelivery");
     }
 
+    auto test_tcp_sack(bool ipv6, bool negotiated) -> void {
+        using Bytes = std::vector<std::uint8_t>;
+        using View = std::span<std::uint8_t const>;
+        Bytes sent;
+        auto send = [](void* ctx, View packet) {
+            static_cast<Bytes*>(ctx)->assign(packet.begin(), packet.end());
+            return true;
+        };
+        relay::L3Endpoint local{};
+        local.has_v6 = true;
+        local.local_v6[0] = 0xfd;
+        local.local_v6.back() = 1;
+        local.mtu = 1280;
+        relay::L3Mux mux(local, send, &sent);
+        auto peer = ipv6 ? io::endpoint(io::ipv6_address::loopback(), 443)
+                         : io::endpoint(io::ipv4_address::loopback(), 443);
+        std::uint64_t now = 100;
+        auto flow = mux.open_tcp(peer, 9, now);
+        require(flow && !sent.empty(), "active TCP SYN");
+        auto options = [&]() -> View {
+            return ipv6 ? packet::parse_tcp6(sent).value().options : packet::parse_tcp4(sent).value().options;
+        };
+        auto ack = [&]() {
+            return ipv6 ? packet::parse_tcp6(sent).value().acknowledgement
+                        : packet::parse_tcp4(sent).value().acknowledgement;
+        };
+        auto syn = packet::parse_tcp_syn_options(options());
+        require(syn && syn->sack_permitted && syn->mss == (ipv6 ? 1220 : 1240), "SYN advertises MSS and SACK");
+        auto inject = [&](std::uint32_t seq, std::uint16_t flags, View opts, View payload) {
+            auto segment = ipv6
+                ? packet::make_tcp6({io::ipv6_address::loopback().to_bytes(), local.local_v6, 443,
+                    flow->local_port, seq, 10, flags, 65535, 0, opts, payload})
+                : packet::make_tcp4({{127, 0, 0, 1}, local.local_v4, 443,
+                    flow->local_port, seq, 10, flags, 65535, 0, opts, payload});
+            sent.clear();
+            mux.on_ip_packet(segment.value(), ++now);
+        };
+        std::array<std::uint8_t, 8> reply{2, 4, 5, 180, 4, 2, 1, 1};
+        inject(99, 0x12, View(reply).first(negotiated ? 8 : 4), {});
+        require(ack() == 100 && options().empty(), "SYN options do not leak into ACKs");
+        std::array<std::uint8_t, 12> data{};
+        inject(104, 0x18, {}, View(data).first(4));
+        std::array<std::uint8_t, 12> first{1, 1, 5, 10, 0, 0, 0, 104, 0, 0, 0, 108};
+        require(ack() == 100 && std::ranges::equal(options(), negotiated ? View(first) : View{}),
+                "SACK only if negotiated");
+        inject(112, 0x18, {}, View(data).first(4));
+        std::array<std::uint8_t, 20> both{1, 1, 5, 18, 0, 0, 0, 112, 0, 0, 0, 116, 0, 0, 0, 104, 0, 0, 0, 108};
+        require(ack() == 100 && std::ranges::equal(options(), negotiated ? View(both) : View{}),
+                "newest interval first");
+        Bytes full(flow->peer_mss);
+        require(flow->send->enqueue(full).has_value(), "queue full segment");
+        mux.flush_tx(*flow, ++now);
+        require(sent.size() == local.mtu && options().empty(), "no SACK overflow on a full MTU");
+        inject(100, 0x18, {}, data);
+        require(ack() == 116 && options().empty(), "only cumulative ACK when gaps close");
+    }
+
     struct Host {
         std::unique_ptr<MultiPeerOutbound> multi;
         std::optional<io::udp_socket> multi_udp_v4, multi_udp_v6;
@@ -201,6 +258,8 @@ namespace {
 int main() {
     test_blocked_tcp();
     test_lost_ack();
+    for (bool ipv6 : {false, true})
+        for (bool negotiated : {false, true}) test_tcp_sack(ipv6, negotiated);
     auto context = corosio::make_io_context(false);
     bool done = false;
     capy::run_async(context.get_executor())(exercise(context, done));

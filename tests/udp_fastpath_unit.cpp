@@ -148,8 +148,8 @@ namespace {
         auto r3 = rb->insert(15, d3);
         require(r1.accepted == 4 && r2.accepted == 4 && r3.accepted == 4, "ReceiveBuffer OOO accept");
         auto [blocks, nblocks] = rb->sack_blocks();
-        require(nblocks == 3 && blocks[0].left == 1 && blocks[0].right == 5 &&
-                blocks[1].left == 7 && blocks[1].right == 11 && blocks[2].left == 15 && blocks[2].right == 19,
+        require(nblocks == 3 && blocks[0].left == 15 && blocks[0].right == 19 &&
+                blocks[1].left == 1 && blocks[1].right == 5 && blocks[2].left == 7 && blocks[2].right == 11,
                 "ReceiveBuffer SACK interval list");
         std::array<std::uint8_t, 3> d0{'a', 'b', 'c'};
         auto r0 = rb->insert(0xfffffffe, d0);
@@ -157,7 +157,7 @@ namespace {
         std::array<std::uint8_t, 5> out{};
         require(rb->read(out) == 5 && rb->ready() == 2 && rb->next() == 5, "ReceiveBuffer read shift");
         auto [blocks2, nb2] = rb->sack_blocks();
-        require(nb2 == 2 && blocks2[0].left == 7 && blocks2[0].right == 11, "ReceiveBuffer SACK post-read");
+        require(nb2 == 2 && blocks2[0].left == 15 && blocks2[0].right == 19, "ReceiveBuffer SACK post-read");
         require(rb->insert_fin(11) == tcp::FinResult::accepted, "ReceiveBuffer fin trims tail OOO");
         auto [blocks3, nb3] = rb->sack_blocks();
         require(nb3 == 1 && blocks3[0].left == 7 && blocks3[0].right == 11, "ReceiveBuffer tail trimmed at fin");

@@ -223,29 +223,9 @@ namespace tcp {
         result.acknowledgement = receive_.next();
         result.flags = 0x10;
         result.window = static_cast<std::uint16_t>(std::min<std::size_t>(65535, receive_.window() >> handshake_.local_window_scale()));
-        ack_opts_len_ = 0;
-        if (handshake_.sack_permitted() && max_options >= 12) {
-            auto [blocks, n] = receive_.sack_blocks();
-            n = std::min<std::size_t>(n, (max_options - 4) / 8);
-            if (n > 0) {
-                ack_opts_[0] = 1; ack_opts_[1] = 1; // 2x NOP for 4-byte alignment
-                ack_opts_[2] = 5; // SACK kind
-                ack_opts_[3] = static_cast<std::uint8_t>(2 + n * 8);
-                std::size_t off = 4;
-                for (std::size_t i = 0; i < n; ++i) {
-                    auto put32 = [&](std::uint32_t v) {
-                        ack_opts_[off++] = static_cast<std::uint8_t>(v >> 24);
-                        ack_opts_[off++] = static_cast<std::uint8_t>(v >> 16);
-                        ack_opts_[off++] = static_cast<std::uint8_t>(v >> 8);
-                        ack_opts_[off++] = static_cast<std::uint8_t>(v);
-                    };
-                    put32(blocks[i].left);
-                    put32(blocks[i].right);
-                }
-                ack_opts_len_ = off;
-            }
-        }
-        result.options = std::span<std::uint8_t const>(ack_opts_.data(), ack_opts_len_);
+        result.options = {};
+        if (handshake_.sack_permitted() && receive_.has_gaps())
+            result.options = receive_.sack_options(std::span(ack_opts_).first(std::min(ack_opts_.size(), max_options)));
         return result;
     }
     auto PassiveConnection::abort(std::uint64_t now) noexcept -> std::expected<void, ConnectionError> {

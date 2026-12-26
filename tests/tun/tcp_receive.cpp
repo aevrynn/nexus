@@ -57,5 +57,21 @@ int main() {
         acknowledged->insert_fin(52) != t::FinResult::outside || acknowledged->next() != 52) return 1;
     if (acknowledged->read(drained) != 2 || acknowledged->insert_fin(52) != t::FinResult::accepted ||
         !acknowledged->finished() || acknowledged->next() != 53) return 1;
+    auto reordered = t::ReceiveBuffer::create(100, 128);
+    std::array<std::uint8_t, 64> bytes{};
+    auto one = std::span(bytes).first(1);
+    for (std::uint32_t i = 0; i < 32; ++i)
+        if (reordered->insert(101 + 2 * i, one).accepted != 1) return 1;
+    if (reordered->insert(165, one).outside != 1 || reordered->next() != 100) return 1;
+    std::array<std::uint8_t, t::max_sack_option_bytes> opts{};
+    auto sack = reordered->sack_options(opts);
+    if (sack.size() != 28 || sack[3] != 26 || sack[7] != 163 || sack[11] != 164 ||
+        reordered->sack_options(std::span(opts).first(20)).size() != 20 ||
+        reordered->sack_options(std::span(opts).first(12)).size() != 12 ||
+        !reordered->sack_options(std::span(opts).first(11)).empty()) return 1;
+    if (reordered->insert(131, one).duplicate != 1 || reordered->sack_options(opts)[7] != 131) return 1;
+    r = reordered->insert(100, bytes);
+    if (r.accepted != 32 || r.duplicate != 32 || reordered->next() != 164 ||
+        reordered->has_gaps() || !reordered->sack_options(opts).empty()) return 1;
     std::cout << "TCP bounded receive reordering, overlap and sequence wrap passed\n";
 }
