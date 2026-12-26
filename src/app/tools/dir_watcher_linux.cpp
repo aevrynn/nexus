@@ -1,48 +1,45 @@
 module;
-#include <poll.h>
 #include <sys/inotify.h>
 #include <unistd.h>
 
 module cli.dir_watcher;
 import std;
+import capy;
+import corosio;
+import platform.unique_fd;
 
 namespace cli {
-    DirWatcher::~DirWatcher() { close(); }
-
-    auto DirWatcher::open_for_files(std::span<std::string const> file_paths) -> bool {
-        close();
-        fd_ = ::inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
-        if (fd_ < 0) return false;
-        std::vector<std::string> dirs;
-        dirs.reserve(file_paths.size());
-        for (auto const& p : file_paths) {
-            auto dir = std::filesystem::path(p).parent_path().string();
-            if (dir.empty()) dir = ".";
-            dirs.push_back(std::move(dir));
+    auto DirWatcher::watch(std::span<std::string const> paths, std::stop_token stop,
+                           Interval next, Check check, corosio::io_context& io) -> capy::task<> {
+        platform::UniqueFd fd{::inotify_init1(IN_NONBLOCK | IN_CLOEXEC)};
+        corosio::posix_stream_descriptor events(io);
+        if (!fd || events.assign(fd.get())) {
+            co_await fallback(stop, next, check);
+            co_return;
         }
-        std::ranges::sort(dirs);
-        dirs.erase(std::unique(dirs.begin(), dirs.end()), dirs.end());
-        for (auto const& dir : dirs) {
-            (void)::inotify_add_watch(fd_, dir.c_str(),
-                IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_ATTRIB | IN_MODIFY);
+        int const native = fd.release();
+        // The kernel coalesces duplicate watches for the same directory.
+        bool watching = false;
+        for (auto const& p : paths) {
+            auto dir = std::filesystem::path(p).parent_path();
+            auto wd = ::inotify_add_watch(native, dir.empty() ? "." : dir.c_str(),
+                IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_ATTRIB | IN_MODIFY | IN_DELETE | IN_MOVED_FROM);
+            watching |= wd >= 0;
         }
-        return true;
-    }
-
-    auto DirWatcher::wait_and_drain(long long timeout_ms) noexcept -> bool {
-        if (fd_ < 0) return false;
-        auto const slice = std::min<long long>(timeout_ms, 200);
-        pollfd pfd{fd_, POLLIN, 0};
-        if (::poll(&pfd, 1, static_cast<int>(std::max<long long>(slice, 10))) > 0 && (pfd.revents & POLLIN)) {
-            alignas(inotify_event) std::array<char, 2048> drain{};
-            while (::read(fd_, drain.data(), drain.size()) > 0) {}
+        // Cover the gap between taking the initial snapshot and registering watches.
+        if (!stop.stop_requested()) check();
+        while (watching && !stop.stop_requested()) {
+            auto [ec] = co_await corosio::timeout(events.wait(corosio::wait_type::read),
+                                                 std::chrono::milliseconds(std::max(10LL, next())));
+            if (stop.stop_requested()) co_return;
+            if (ec && !capy::is_timeout(ec)) break;
+            if (!ec) {
+                alignas(inotify_event) std::array<char, 4096> buffer;
+                while (!stop.stop_requested() && ::read(native, buffer.data(), buffer.size()) > 0) {}
+            }
+            if (!stop.stop_requested()) check();
         }
-        return true;
-    }
-
-    auto DirWatcher::close() noexcept -> void {
-        if (fd_ >= 0) {
-            ::close(std::exchange(fd_, -1));
-        }
+        events.close();
+        if (!stop.stop_requested()) co_await fallback(stop, next, check);
     }
 }

@@ -74,9 +74,6 @@ export namespace cli::run_detail {
         logging::Runtime const* logs_ = nullptr;
 
         std::atomic_bool updated_{false};
-        std::atomic_bool stopping_{false};
-        std::mutex cv_mu_;
-        std::condition_variable_any cv_;
         std::jthread worker_;
 
         [[nodiscard]] static auto snapshot_stamps(std::vector<std::string> const& paths) -> std::vector<RulesetFileStamp> {
@@ -94,22 +91,10 @@ export namespace cli::run_detail {
             return std::clamp<long long>(rem.count(), 10, poll_interval_.count());
         }
 
-        auto watch_loop(std::stop_token st, std::vector<std::string> watched_paths) -> void {
-            DirWatcher watcher;
-            (void)watcher.open_for_files(watched_paths);
-            while (!st.stop_requested() && !stopping_.load(std::memory_order_acquire)) {
-                auto wait_ms = next_wait_ms();
-                if (watcher.active()) {
-                    (void)watcher.wait_and_drain(wait_ms);
-                    (void)check_now(false);
-                    continue;
-                }
-                std::unique_lock lk(cv_mu_);
-                cv_.wait_for(lk, st, std::chrono::milliseconds(std::max<long long>(wait_ms, 10)),
-                    [this] { return stopping_.load(std::memory_order_acquire); });
-                lk.unlock();
-                if (!st.stop_requested() && !stopping_.load(std::memory_order_acquire)) (void)check_now(false);
-            }
+        auto watch_loop(std::stop_token st, std::span<std::string const> watched_paths) -> void {
+            auto next = [this] { return next_wait_ms(); };
+            auto check = [this] { (void)check_now(false); };
+            DirWatcher::run(watched_paths, st, next, check);
         }
 
     public:
@@ -149,7 +134,6 @@ export namespace cli::run_detail {
                 pending_.reset();
                 logs_ = logs;
             }
-            stopping_.store(false, std::memory_order_release);
             worker_ = std::jthread([this, list = std::move(paths)](std::stop_token st) { watch_loop(st, list); });
         }
 
@@ -158,10 +142,8 @@ export namespace cli::run_detail {
         }
 
         auto stop() noexcept -> void {
-            stopping_.store(true, std::memory_order_release);
             if (worker_.joinable()) {
                 worker_.request_stop();
-                cv_.notify_all();
                 worker_.join();
             }
         }

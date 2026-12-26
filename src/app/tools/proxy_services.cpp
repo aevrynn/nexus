@@ -193,18 +193,25 @@ namespace cli {
                 auto cache_dir = cert_cache_dir_for(endpoint_tag, domains.front());
                 auto publish_dns01 = [tag = endpoint_tag, stop](std::string_view dom, std::string_view txt) -> bool {
                     if (stop.stop_requested()) return false;
-                    std::promise<std::expected<void, std::string>> prom;
-                    auto fut = prom.get_future();
+                    // Completion may outlive issuance after cancellation or timeout.
+                    struct Reply {
+                        std::mutex mutex;
+                        std::condition_variable_any ready;
+                        std::optional<bool> ok;
+                    };
+                    auto reply = std::make_shared<Reply>();
                     auto dl = std::chrono::steady_clock::now() + std::chrono::seconds(15);
                     tailscale_outbound::cert_set_dns_txt(tag, dom, txt, dl,
-                        [p = std::move(prom)](std::expected<void, std::string> res) mutable {
-                            try { p.set_value(std::move(res)); } catch (...) {}
+                        [reply](std::expected<void, std::string> res) {
+                            {
+                                std::lock_guard lock(reply->mutex);
+                                reply->ok = res.has_value();
+                            }
+                            reply->ready.notify_one();
                         });
-                    while (std::chrono::steady_clock::now() < dl && !stop.stop_requested()) {
-                        if (fut.wait_for(std::chrono::milliseconds(50)) == std::future_status::ready)
-                            return fut.get().has_value();
-                    }
-                    return false;
+                    std::unique_lock lock(reply->mutex);
+                    return reply->ready.wait_until(lock, stop, dl, [&] { return reply->ok.has_value(); }) &&
+                           !stop.stop_requested() && *reply->ok;
                 };
                 auto issued = cert_provider_detail::issue_dns01_cert_bundle(
                     dir_url, cache_dir, ca_file, domains, renew_before, publish_dns01, stop);

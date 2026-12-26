@@ -1,7 +1,6 @@
 export module cli.cert_reloader;
 import std;
 import cli.dir_watcher;
-import coro.async_scheduler;
 import logging;
 import logging.cli;
 import platform.os_fs;
@@ -49,7 +48,6 @@ export namespace cli {
         std::optional<PairStamp> failed_stamp_{};
         std::uint64_t reload_failures_ = 0;
 
-        std::atomic_bool stopping_{false};
         std::jthread watcher_;
 
         StaticCertReloader(std::string cert_path, std::string key_path,
@@ -86,18 +84,9 @@ export namespace cli {
 
         auto watch_loop(std::stop_token st) -> void {
             std::array<std::string, 2> watched{cert_path_, key_path_};
-            DirWatcher watcher;
-            (void)watcher.open_for_files(watched);
-            while (!st.stop_requested() && !stopping_.load(std::memory_order_acquire)) {
-                auto wait_ms = next_wait_ms();
-                if (watcher.active()) {
-                    (void)watcher.wait_and_drain(wait_ms);
-                    (void)check_now(false);
-                    continue;
-                }
-                (void)coro::async_wait_for(std::chrono::milliseconds(std::max<long long>(wait_ms, 10)), st);
-                if (!st.stop_requested() && !stopping_.load(std::memory_order_acquire)) (void)check_now(false);
-            }
+            auto next = [this] { return next_wait_ms(); };
+            auto check = [this] { (void)check_now(false); };
+            DirWatcher::run(watched, st, next, check);
         }
 
         auto next_wait_ms() const noexcept -> long long {
@@ -130,12 +119,10 @@ export namespace cli {
 
         auto start() -> void {
             if (watcher_.joinable()) return;
-            stopping_.store(false, std::memory_order_release);
             watcher_ = std::jthread([this](std::stop_token st) { watch_loop(st); });
         }
 
         auto stop() noexcept -> void {
-            if (stopping_.exchange(true, std::memory_order_acq_rel)) return;
             watcher_.request_stop();
             if (watcher_.joinable()) watcher_.join();
         }

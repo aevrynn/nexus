@@ -1,9 +1,11 @@
 module cli.dir_watcher;
 import std;
+import capy;
+import corosio;
 
 namespace cli {
-    DirWatcher::~DirWatcher() = default;
-    auto DirWatcher::open_for_files(std::span<std::string const>) -> bool { return false; }
-    auto DirWatcher::wait_and_drain(long long) noexcept -> bool { return false; }
-    auto DirWatcher::close() noexcept -> void {}
+    auto DirWatcher::watch(std::span<std::string const>, std::stop_token stop,
+                           Interval next, Check check, corosio::io_context&) -> capy::task<> {
+        return fallback(stop, next, check);
+    }
 }
