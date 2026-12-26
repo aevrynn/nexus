@@ -68,20 +68,20 @@ export namespace config {
         bool permit_without_stream = false;
         [[nodiscard]] auto effective_max_concurrent_streams(bool client) const noexcept -> std::uint32_t;
     };
+    struct VlessReality {
+        std::string private_key_file, certificate_file, signing_key_file, mldsa65_seed_file, fallback_host;
+        std::uint16_t fallback_port = 0;
+        std::vector<std::string> server_names;
+        std::vector<std::array<std::uint8_t, 8>> short_ids;
+        std::uint64_t max_time_difference_seconds = 0;
+        std::optional<std::string> fallback_resolver;
+        std::optional<std::size_t> fallback_resolver_index;
+    };
     struct VlessInbound {
-        struct Reality {
-            std::string private_key_file, certificate_file, signing_key_file, mldsa65_seed_file, fallback_host;
-            std::uint16_t fallback_port = 0;
-            std::vector<std::string> server_names;
-            std::vector<std::array<std::uint8_t, 8>> short_ids;
-            std::uint64_t max_time_difference_seconds = 0;
-            std::optional<std::string> fallback_resolver;
-            std::optional<std::size_t> fallback_resolver_index;
-        };
         std::vector<VlessUser> users;
         std::string certificate_file, private_key_file;
         bool vision = false;
-        std::optional<Reality> reality;
+        std::optional<VlessReality> reality;
         std::optional<HttpUpgradeTransport> transport;
         std::optional<GrpcTransport> grpc;
         std::optional<xhttp::Profile> xhttp;
