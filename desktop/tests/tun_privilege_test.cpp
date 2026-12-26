@@ -189,6 +189,7 @@ namespace {
 
         auto plist = desktop::render_macos_tun_helper_plist("/Applications/Nexus & Co <1>.app/Contents/MacOS/nexus-tun-helper");
         expect(plist.has_value(), "macOS LaunchDaemon plist rendered");
+        expect(plist->contains("<key>ExitTimeOut</key>\n    <integer>50</integer>"), "helper can outlive core cleanup");
         expect(plist->contains("<string>io.nexus.tun-helper</string>"), "plist contains default label");
         expect(plist->contains("Nexus &amp; Co &lt;1&gt;.app/Contents/MacOS/nexus-tun-helper"), "plist XML-escapes binary path");
         expect(plist->contains("<string>--daemon</string>") && plist->contains("<key>RunAtLoad</key>"),

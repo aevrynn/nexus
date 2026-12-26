@@ -3,6 +3,7 @@ module config;
 import std;
 import glaze;
 import config.kdl_common;
+import platform.core_shutdown;
 import http.connect;
 
 namespace config {
@@ -17,7 +18,7 @@ namespace config {
     auto parse_process_option(Node const& node, Config& config) -> std::expected<void, std::string> {
         if (node.name == "shutdown-grace-ms") {
             auto value = kdl::integer(node);
-            if (config.shutdown_grace_ms || !value || *value > 30000)
+            if (config.shutdown_grace_ms || !value || *value > platform::core_shutdown::max_grace_ms)
                 return error("shutdown-grace-ms must be an integer from 0 to 30000");
             config.shutdown_grace_ms = static_cast<std::uint32_t>(*value);
             return {};

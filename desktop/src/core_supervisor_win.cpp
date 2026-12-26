@@ -13,6 +13,7 @@ module;
 module desktop.core_supervisor;
 
 import std;
+import platform.core_shutdown;
 import desktop.win_utf;
 
 namespace desktop::sup_os {
@@ -228,7 +229,7 @@ namespace desktop::sup_os {
         if (HANDLE ev = ::OpenEventW(EVENT_MODIFY_STATE, FALSE, ev_name.c_str())) {
             ::SetEvent(ev);
             ::CloseHandle(ev);
-            (void)::WaitForSingleObject(target, 1500);
+            (void)::WaitForSingleObject(target, platform::core_shutdown::timeout_ms);
         }
         bool exited = (::WaitForSingleObject(target, 0) == WAIT_OBJECT_0);
         if (!exited) {

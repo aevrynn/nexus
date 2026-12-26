@@ -8,6 +8,7 @@ module;
 module platform.service_manager;
 import std;
 import platform.windows_service_wait;
+import platform.core_shutdown;
 
 namespace platform {
     namespace {
@@ -99,13 +100,7 @@ namespace platform {
             ::CloseServiceHandle(scm);
             return std::unexpected("service not found");
         }
-        bool ok = true;
-        SERVICE_STATUS st{};
-        if (action == "restart") {
-            ok = platform::windows_service::stop_and_wait(svc, 15'000);
-        } else if (action == "stop") {
-            ok = ::ControlService(svc, SERVICE_CONTROL_STOP, &st) != FALSE || ::GetLastError() == ERROR_SERVICE_NOT_ACTIVE;
-        }
+        bool ok = action == "start" || platform::windows_service::stop_and_wait(svc, core_shutdown::timeout_ms);
         if (ok && (action == "start" || action == "restart")) ok = ::StartServiceW(svc, 0, nullptr) != 0;
         ::CloseServiceHandle(svc);
         ::CloseServiceHandle(scm);

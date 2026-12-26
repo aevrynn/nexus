@@ -26,7 +26,7 @@ sources = [
     "process_owner.cppm", "linux_random.cppm", "platform_defaults.cppm",
     "socket_options.cppm", "byte_pool.cppm", "socket_fast_io.cppm", "os_socket.cppm", "socket_protect.cpp",
     "wall_clock.cppm", "wall_clock.cpp", "tun_bridge.cppm",
-    "system_proxy.cppm", "service_manager.cppm", "ip_address.cppm", "ip_address.cpp",
+    "system_proxy.cppm", "core_shutdown.cppm", "service_manager.cppm", "ip_address.cppm", "ip_address.cpp",
     "stream_peer.cppm", "os_fs.cppm", "unique_fd.cppm",
     "network_state.cppm", "network_state_common.cpp", "network_selection.cppm",
     "uring_buf_ring_disabled.cppm", "worker_affinity.cppm", "udp_batch_common.cpp", "udp_gro.cppm",

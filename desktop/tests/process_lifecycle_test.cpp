@@ -9,6 +9,7 @@
 #include <windows.h>
 #else
 #include <cerrno>
+#include <csignal>
 #include <cstdlib>
 #include <fcntl.h>
 #include <sys/socket.h>
@@ -110,6 +111,7 @@ namespace {
         expect(supervisor.start(config) && supervisor.running(), "core survives startup check");
         supervisor.stop();
         expect(!supervisor.running(), "core stopped");
+        expect(std::filesystem::exists(dir / "clean-stop"), "supervisor must wait for SIGTERM cleanup");
         int status = 0;
         expect(::waitpid(-1, &status, WNOHANG) == -1 && errno == ECHILD, "no live or zombie child remains");
         std::filesystem::remove_all(dir);
@@ -163,7 +165,14 @@ auto main(int argc, char** argv) -> int {
                 std::println(std::cerr, "startup-error");
                 return 9;
             }
-            for (;;) ::pause();
+            sigset_t signals;
+            ::sigemptyset(&signals);
+            ::sigaddset(&signals, SIGTERM);
+            if (::sigprocmask(SIG_BLOCK, &signals, nullptr) != 0) return 10;
+            int sig = 0;
+            if (::sigwait(&signals, &sig) != 0 || sig != SIGTERM) return 11;
+            std::ofstream(std::filesystem::path(argv[2]) / "clean-stop") << "done";
+            return 0;
         }
 #endif
         test_capture(desktop::os::path_to_utf8(executable));

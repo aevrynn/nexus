@@ -1,6 +1,7 @@
 export module platform.service_manager;
 import std;
 import platform.platform_defaults;
+import platform.core_shutdown;
 
 export namespace platform {
     struct ServiceSpec {
@@ -139,7 +140,7 @@ export namespace platform {
         out += std::format("ExecStart=\"{}\" run --config \"{}\"\n", spec.binary_path, spec.config_path);
         if (!spec.user_scope) out += std::format("ExecStopPost=\"{}\" --cleanup-tun\n", spec.binary_path);
         out += "ExecReload=/bin/kill -HUP $MAINPID\n";
-        out += "Restart=on-failure\nRestartSec=3s\nTimeoutStopSec=15s\n";
+        out += std::format("Restart=on-failure\nRestartSec=3s\nTimeoutStopSec={}s\n", core_shutdown::timeout_ms / 1000);
         if (!spec.log_path.empty()) {
             out += std::format("StandardOutput=append:{}\nStandardError=append:{}\n", spec.log_path, spec.log_path);
         }
@@ -183,6 +184,7 @@ export namespace platform {
             out += std::format("    <key>StandardOutPath</key>\n    <string>{}</string>\n", escaped);
             out += std::format("    <key>StandardErrorPath</key>\n    <string>{}</string>\n", escaped);
         }
+        out += std::format("    <key>ExitTimeOut</key>\n    <integer>{}</integer>\n", core_shutdown::timeout_ms / 1000);
         out += "    <key>RunAtLoad</key>\n    <true/>\n    <key>KeepAlive</key>\n    <true/>\n</dict>\n</plist>\n";
         return out;
     }

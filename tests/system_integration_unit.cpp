@@ -90,7 +90,7 @@ namespace {
         };
         auto unit = platform::render_systemd_unit(sys_spec);
         require(unit.has_value() && unit->contains("User=nexus") && unit->contains("Group=nexus") &&
-            unit->contains("StateDirectory=nexus") &&
+            unit->contains("StateDirectory=nexus") && unit->contains("TimeoutStopSec=45s") &&
             unit->contains("RuntimeDirectoryMode=0700") &&
             unit->contains("ExecStopPost=\"/usr/bin/nexus\" --cleanup-tun") &&
             unit->contains("AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN") &&
@@ -107,7 +107,7 @@ namespace {
         auto plist = platform::render_launchd_plist(sys_spec);
         require(plist.has_value() && plist->contains("<string>org.nexus.core.daemon.nexus-test</string>") &&
             plist->contains("<string>/usr/bin/nexus</string>") &&
-            plist->contains("<key>KeepAlive</key>") &&
+            plist->contains("<key>KeepAlive</key>") && plist->contains("<key>ExitTimeOut</key>\n    <integer>45</integer>") &&
             platform::launchd_service_label("nexus") == "org.nexus.core.daemon" &&
             platform::launchd_service_label("org.nexus.core.daemon") == "org.nexus.core.daemon.org.nexus.core.daemon",
             "launchd plist rendered with unified label");

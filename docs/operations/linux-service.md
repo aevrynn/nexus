@@ -17,6 +17,10 @@ Nexus 提供完整的独立 Linux 二进制、CLI 服务管理命令（`nexus se
 
 ## 2. `systemd` 运行与重载模型
 
+使用 `systemctl stop nexus.service` 或 `nexus service stop` 停止系统服务。前台运行时可按 Ctrl+C 或发送 `SIGTERM`。Nexus 停止接入新连接，按 `shutdown-grace-ms` 排空现有会话，再撤销自己安装的转发规则、DNS 与策略路由并关闭设备。默认排空时间为零，最大为 30 秒。随包单元的 `TimeoutStopSec=45s` 给网络清理留出余量，进程退出后立即继续。
+
+排查停机残留时，在启动前和停止后分别运行 `ip -4 rule`、`ip -6 rule`、`ip -4 route show table all` 和 `ip -6 route show table all`。核对物理出口和自定义路由，并确认 TUN 已从 `resolvectl status` 消失。Nexus 保留运行期间由其他程序改动的对象。若日志提示清理无法确认，先查 `journalctl -u nexus.service -b`，不要清空整张路由表。
+
 - **前台单进程运行**：`nexus run` 以前台单进程模式运行，不自行 daemonize；默认随附单元直接执行 `/usr/bin/nexus run --config /etc/nexus/config.kdl`（或 `%i.kdl`，自定义相对路径部署时亦可按需追加 `-D <dir>`），确保信号、退出码与资源回收可由 `systemd` 直接追踪。
 - **启动前静态校验**：通过 `nexus check --config <file>`（或 `--config-dir <dir>`）在启动或重载前验证 KDL 2.0 语法、组件引用、DAG 环、凭据权限与编译特性，防止将坏配置带入运行态。
 - **优雅热重载（`SIGHUP` 与控制面）**：官方单元使用两条原生 `ExecReload=`（先执行 `/usr/bin/nexus check ...` 预检，通过后再执行 `/bin/kill -HUP $MAINPID`，零 `/bin/sh -c` Shell 包装），亦支持调用 `nexus control /run/nexus/control.sock reload` / `POST /v1/reload` 触发热重载。新配置须完整校验与编译成功后才原子切换路由、策略组与可热更组件；涉及不可热重载边界的变更保留当前运行实例并返回明确诊断（HTTP `202 Accepted` 附带 `restart_required: true` 与 `restart_reasons[]`，`/v1/health` 与 `/v1/status` 同步可见）。详见[主配置规范 §5](../configuration/spec.md#5-热重载与重启边界矩阵)。

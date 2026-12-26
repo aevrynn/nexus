@@ -16,6 +16,7 @@ module;
 module desktop.tun_helper_protocol;
 
 import std;
+import platform.core_shutdown;
 import :staging;
 import desktop.posix_process;
 import desktop.tun_helper_socket;
@@ -216,7 +217,7 @@ namespace {
             if (!refresh()) { wipe_macos_runtime_dir(); return {true, false, 0, "STOPPED"}; }
             (void)::kill(pid, SIGTERM);
             int st = 0;
-            if (desktop::posix::ChildExitWaiter(pid).wait_for(st, std::chrono::milliseconds(1500)) == 0) {
+            if (desktop::posix::ChildExitWaiter(pid).wait_for(st, platform::core_shutdown::timeout) == 0) {
                 (void)::kill(pid, SIGKILL);
                 while (::waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
             }
@@ -353,7 +354,7 @@ namespace {
                 continue;
             }
 
-            auto const deadline = desktop::posix::Clock::now() + std::chrono::seconds(2);
+            auto deadline = desktop::posix::Clock::now() + std::chrono::seconds(2);
             auto req = desktop::helper_socket::read_line(cli, desktop::kTunHelperMaxRequestBytes, deadline);
             if (!req || g_stop_requested) { ::close(cli); continue; }
             TunHelperReply reply{};
@@ -362,7 +363,10 @@ namespace {
                 case TunHelperCommand::ping: reply = {true, false, 0, "PONG"}; break;
                 case TunHelperCommand::status: reply = child.status(); break;
                 case TunHelperCommand::start: reply = child.start(*cfg, *owner_uid); break;
-                case TunHelperCommand::stop: reply = child.stop(); break;
+                case TunHelperCommand::stop:
+                    deadline += platform::core_shutdown::timeout;
+                    reply = child.stop();
+                    break;
                 }
             } else {
                 reply = {false, false, 0, "invalid command"};

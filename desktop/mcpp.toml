@@ -57,6 +57,7 @@ sources = [
     "src/client_db.cppm",
     "src/client_db_schema.cppm",
     "src/control_config.cppm",
+    "../src/base/platform/core_shutdown.cppm",
     "src/core_supervisor.cppm",
     "src/desktop_host_config.cppm",
     "src/desktop_host_inbounds.cppm",

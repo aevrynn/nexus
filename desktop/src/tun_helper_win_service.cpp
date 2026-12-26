@@ -19,6 +19,7 @@ module;
 module desktop.tun_helper_protocol;
 
 import std;
+import platform.core_shutdown;
 import :staging;
 import desktop.win_utf;
 import platform.windows_service_wait;
@@ -74,7 +75,7 @@ namespace {
         if (!scm) return 6;
         SC_HANDLE existing = ::OpenServiceW(scm, svc_name.c_str(), SERVICE_ALL_ACCESS);
         if ((!existing && ::GetLastError() != ERROR_SERVICE_DOES_NOT_EXIST) ||
-            (existing && !platform::windows_service::stop_and_wait(existing, 8'000))) {
+            (existing && !platform::windows_service::stop_and_wait(existing, platform::core_shutdown::helper_timeout_ms))) {
             if (existing) ::CloseServiceHandle(existing);
             ::CloseServiceHandle(scm);
             return 7;
@@ -156,7 +157,7 @@ namespace {
         auto svc = ::OpenServiceW(scm, svc_name.c_str(), SERVICE_STOP | SERVICE_QUERY_STATUS | DELETE);
         bool removed = !svc && ::GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST;
         if (svc) {
-            removed = platform::windows_service::stop_and_wait(svc, 8'000) &&
+            removed = platform::windows_service::stop_and_wait(svc, platform::core_shutdown::helper_timeout_ms) &&
                 (::DeleteService(svc) || ::GetLastError() == ERROR_SERVICE_MARKED_FOR_DELETE);
             ::CloseServiceHandle(svc);
         }
@@ -197,7 +198,7 @@ namespace {
             if (HANDLE ev = ::OpenEventW(EVENT_MODIFY_STATE, FALSE, ev_name.c_str())) {
                 ::SetEvent(ev); ::CloseHandle(ev);
             }
-            if (::WaitForSingleObject(proc, 1500) == WAIT_TIMEOUT) {
+            if (::WaitForSingleObject(proc, platform::core_shutdown::timeout_ms) == WAIT_TIMEOUT) {
                 (void)::TerminateProcess(proc, 0);
                 (void)::WaitForSingleObject(proc, 1000);
             }
@@ -301,7 +302,7 @@ namespace {
 
     auto WINAPI svc_ctrl_handler(DWORD ctrl, DWORD, LPVOID, LPVOID) -> DWORD {
         if (ctrl == SERVICE_CONTROL_STOP || ctrl == SERVICE_CONTROL_SHUTDOWN) {
-            report_status(SERVICE_STOP_PENDING, NO_ERROR, 5000);
+            report_status(SERVICE_STOP_PENDING, NO_ERROR, platform::core_shutdown::helper_timeout_ms);
             if (g_stop_event) ::SetEvent(g_stop_event);
             return NO_ERROR;
         }

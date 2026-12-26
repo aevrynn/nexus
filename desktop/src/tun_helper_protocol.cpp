@@ -1,6 +1,7 @@
 module desktop.tun_helper_protocol;
 
 import std;
+import platform.core_shutdown;
 import desktop.workspace_hash;
 
 namespace desktop {
@@ -194,6 +195,8 @@ namespace desktop {
             "        <string>{}</string>\n"
             "        <string>--daemon</string>\n"
             "    </array>\n"
+            "    <key>ExitTimeOut</key>\n"
+            "    <integer>{}</integer>\n"
             "    <key>RunAtLoad</key>\n"
             "    <true/>\n"
             "    <key>KeepAlive</key>\n"
@@ -204,7 +207,7 @@ namespace desktop {
             "    <string>{}</string>\n"
             "</dict>\n"
             "</plist>\n",
-            esc_label, esc_bin, esc_log, esc_log);
+            esc_label, esc_bin, platform::core_shutdown::helper_timeout_ms / 1000, esc_log, esc_log);
     }
 
     auto quote_posix_sh_arg(std::string_view arg) -> std::expected<std::string, std::string> {

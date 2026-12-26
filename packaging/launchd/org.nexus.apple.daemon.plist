@@ -17,6 +17,8 @@
     </array>
     <key>WorkingDirectory</key>
     <string>/Library/Application Support/NexusDesktop</string>
+    <key>ExitTimeOut</key>
+    <integer>45</integer>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>

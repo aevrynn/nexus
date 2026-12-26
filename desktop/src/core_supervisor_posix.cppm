@@ -10,6 +10,7 @@ module;
 module desktop.core_supervisor:posix;
 
 import std;
+import platform.core_shutdown;
 import desktop.core_supervisor;
 import desktop.posix_process;
 
@@ -138,7 +139,7 @@ namespace desktop::sup_posix {
         };
 
         if (can_signal()) (void)::kill(sig_pid, SIGTERM);
-        if (waiter.wait_for(status, std::chrono::milliseconds(1500)) != 0) return;
+        if (waiter.wait_for(status, platform::core_shutdown::timeout) != 0) return;
 
         if (can_signal()) (void)::kill(sig_pid, SIGKILL);
         if (is_grandchild) {

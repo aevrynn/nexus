@@ -15,6 +15,8 @@
     </array>
     <key>WorkingDirectory</key>
     <string>/usr/local/var/lib/nexus</string>
+    <key>ExitTimeOut</key>
+    <integer>45</integer>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>

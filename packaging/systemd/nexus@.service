@@ -41,7 +41,7 @@ ExecReload=/usr/bin/nexus check --config /etc/nexus/%i.kdl
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=3s
-TimeoutStopSec=15s
+TimeoutStopSec=45s
 
 [Install]
 WantedBy=multi-user.target

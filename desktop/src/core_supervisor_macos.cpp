@@ -13,6 +13,7 @@ module;
 module desktop.core_supervisor;
 
 import std;
+import platform.core_shutdown;
 import :posix;
 import desktop.os;
 import desktop.posix_process;
@@ -105,7 +106,7 @@ namespace desktop::sup_os {
             if (!macos_pid_matches_binary(pid, canonical_bin)) return;
             posix::ChildExitWaiter watcher(pid);
             if (::kill(pid, SIGTERM) == 0) {
-                auto const exited = watcher.exit_event_until(posix::Clock::now() + std::chrono::milliseconds(1500));
+                auto const exited = watcher.exit_event_until(posix::Clock::now() + platform::core_shutdown::timeout);
                 if (exited && !*exited && macos_pid_matches_binary(pid, canonical_bin)) (void)::kill(pid, SIGKILL);
                 return;
             }

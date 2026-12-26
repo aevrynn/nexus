@@ -1,6 +1,7 @@
 module desktop.core_supervisor;
 
 import std;
+import platform.core_shutdown;
 import desktop.os;
 import desktop.tun_helper_protocol;
 
@@ -195,7 +196,7 @@ namespace desktop {
             }
         }
         if (stop_helper) {
-            auto r = tun_helper_rpc(TunHelperCommand::stop, 5000);
+            auto r = tun_helper_rpc(TunHelperCommand::stop, platform::core_shutdown::helper_timeout_ms);
             std::scoped_lock lk(self.state_mu_);
             self.persistent_helper_active_ = false;
             self.helper_cached_running_ = false;
