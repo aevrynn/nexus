@@ -116,25 +116,24 @@ namespace relay::dns_detail {
         if (!session.dns || !routing_ptr || selected >= routing_ptr->servers.size())
             co_return std::unexpected(Error::state);
         auto const& routing = *routing_ptr;
-        std::vector<std::size_t> chain;
-        auto current = selected;
-        while (routing.servers[current].resolver) { chain.push_back(current); current = *routing.servers[current].resolver; }
-        std::vector<corosio::endpoint> upstreams;
-        if (routing.servers[current].port) upstreams.push_back(active_dns_endpoint(session, current));
-        for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
-            auto const& next = routing.servers[*it];
-            auto resolved = co_await query_server_endpoints(session, context, current, upstreams, next.host, next.port,
-                strategy(session), deadline, dns_operation, cancel_dns, retained);
-            if (session.closed || canceled) co_return std::unexpected(Error::canceled);
-            if (!resolved) co_return std::unexpected(resolved.error());
-            upstreams = std::move(*resolved);
-            current = *it;
-        }
-        if (upstreams.empty())
+        auto const& server = routing.servers[selected];
+        if (!server.port)
             co_return co_await response_local(session, context, name, type, deadline, retained, disabled,
                 dns_operation, cancel_dns, canceled, rotation_override, fixed_candidate, subnet, rule_scope);
-        auto const& server = routing.servers[current];
-        auto const& protection = active_dns_protection(session, current);
+        corosio::endpoint literal;
+        std::vector<corosio::endpoint> candidates;
+        std::span<corosio::endpoint const> upstreams;
+        if (server.resolver) {
+            auto resolved = co_await resolve_server_chain(session, context, routing, selected, deadline,
+                dns_operation, cancel_dns, &canceled, retained);
+            if (!resolved) co_return std::unexpected(resolved.error());
+            candidates = std::move(*resolved);
+            upstreams = candidates;
+        } else {
+            literal = active_dns_endpoint(session, selected);
+            upstreams = {&literal, 1};
+        }
+        auto const& protection = active_dns_protection(session, selected);
         for (auto const& upstream : upstreams) {
             if (!valid_destination(upstream)) continue;
             if (session.closed || canceled) co_return std::unexpected(Error::canceled);
@@ -148,7 +147,7 @@ namespace relay::dns_detail {
             }
             if (!session.dns->response_coordinator || cancel_dns)
                 co_return std::unexpected(Error::state);
-            auto view = active_dns_view(session, current, upstream, subnet, rule_scope);
+            auto view = active_dns_view(session, selected, upstream, subnet, rule_scope);
             std::uint64_t active_view = 0;
             bool bypass = disabled;
             if (view) active_view = *view;

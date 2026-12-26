@@ -34,6 +34,7 @@
 ### 1.2 `fake-ip` 精确约束（需 `dns-fakeip` 特性）
 - `ipv4-pool`（**必填**）：规范 IPv4 CIDR（无主机位），前缀长度 `8..30`（推荐 `198.18.0.0/16`）。
 - `server`（**必填**）：引用 `dns.servers` 中已声明的真实上游服务器。
+- 解析出站服务器域名及其 DNS 引导链时，Nexus 会逐跳排除本机 FakeIP 池内的候选地址。混合应答保留其余地址的顺序，全部落入池内时本次解析失败。此检查也适用于缓存结果与命名视图，未配置的网段不受影响。
 - `ipv6-pool`（可选）：必须落在 ULA `fc00::/7`、RFC 5180 `2001:2::/48` 或 RFC 6666 `100::/64` 内，前缀 `<= /96` 且无主机位。省略时对 `AAAA` 查询直接合成 `NOERROR/NODATA` 防双栈泄露。
 - **前置与兼容条件**：必须同时配置 `dns { listen ... }` 与 `state { directory "..." }`；与非 `socks5`/`mixed`/`http`/`naive`/`redirect`/`tproxy`/`tun` 入站互斥；配合 `tun` 入站时要求 `tun` 的 `udp-mapping` **不能**为 `"endpoint-independent"`（需设为 `"address-dependent"` 或 `"address-port-dependent"`）。
 

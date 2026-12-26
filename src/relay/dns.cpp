@@ -11,6 +11,7 @@ import dns.local_response;
 import dns.shared_coordinator;
 import platform.socket_options;
 import relay.dns_backend;
+import relay.request_backend;
 import capy;
 import corosio;
 namespace relay {
@@ -67,8 +68,36 @@ namespace relay {
             if constexpr (Full) co_return std::move(*addresses);
             else { auto r=endpoints(*addresses,port); if (r.empty()) co_return std::unexpected(dns::detail::ResolveError::no_data); co_return r; }
         }
-        auto resolve_local_impl(Session& s, corosio::io_context& c, std::string n, std::uint16_t p, dns::detail::AddressStrategy f, Clock::time_point d)
-            -> capy::task<DnsResult> { co_return co_await resolve_local_value<false>(s,c,std::move(n),p,f,d,s.dns_operation,s.cancel_dns); }
+        // Only filter infrastructure lookups. A mixed answer keeps the order
+        // of its usable candidates, including when the answer came from cache.
+        auto filter_bootstrap(Session const& session, std::vector<corosio::endpoint>& candidates) -> bool {
+#ifdef NEXUS_ENABLE_FAKEIP
+            if (session.fakeip) {
+                std::erase_if(candidates, [&](auto const& ep) {
+                    auto address = ep.address();
+                    return address.is_v4() ? !dns::validate_fakeip_resolution(*session.fakeip, address.to_v4().to_bytes())
+                                           : !dns::validate_fakeip_resolution(*session.fakeip, address.to_v6().to_bytes());
+                });
+            }
+#endif
+            return !candidates.empty();
+        }
+        auto bootstrap_endpoints(Session const& session, DnsResult&& result, bool const* canceled)
+            -> std::optional<std::vector<corosio::endpoint>> {
+            if (!result || session.closed || (canceled && *canceled) || !filter_bootstrap(session, *result))
+                return std::nullopt;
+            return std::move(*result);
+        }
+        auto resolve_local_bootstrap(Session& session, corosio::io_context& context, std::string name,
+            std::uint16_t port, Clock::time_point deadline, void*& operation, void (*&cancel)(void*) noexcept,
+            bool const* canceled = nullptr) -> capy::task<std::optional<std::vector<corosio::endpoint>>> {
+            if (canceled && *canceled) co_return std::nullopt;
+            auto result = co_await resolve_local_value<false>(session, context, name, port,
+                dns::detail::AddressStrategy::prefer_ipv4, deadline, operation, cancel);
+            if (!result && !session.closed && (!canceled || !*canceled))
+                notify_dns_exchange_failure(dns_detail::active_dns_routing(session), name, 1, 0, result.error());
+            co_return bootstrap_endpoints(session, std::move(result), canceled);
+        }
         template<bool Full>
         auto try_resolve_cached(Session& session, std::size_t server_index, std::span<corosio::endpoint const> servers,
             std::string_view name, std::uint16_t port, dns::detail::AddressStrategy family, CachePolicy cache_policy,
@@ -181,44 +210,44 @@ namespace relay {
                 }
                 co_return co_await query_server<Full>(session,context,selected,{},name,port,family,deadline,dns_operation,cancel_dns,retained,cache_policy,subnet,rule_scope);
             }
-            std::vector<std::size_t> chain; auto current=selected;
-            while (routing.servers[current].resolver) { chain.push_back(current); current=*routing.servers[current].resolver; }
-            std::vector<corosio::endpoint> eps;
-            if (routing.servers[current].port) eps.push_back(dns_detail::active_dns_endpoint(session, current));
-            for (auto it=chain.rbegin();it!=chain.rend();++it) {
-                if (canceled && *canceled) co_return std::unexpected(dns::detail::ResolveError::canceled);
-                auto const& next=routing.servers[*it];
-                auto resolved=co_await query_server<false>(session,context,current,eps,next.host,next.port,strategy(session),deadline,dns_operation,cancel_dns,retained);
-                if (!resolved) co_return std::unexpected(resolved.error());
-                eps=std::move(*resolved); current=*it;
-            }
-            if (canceled && *canceled) co_return std::unexpected(dns::detail::ResolveError::canceled);
-            co_return co_await query_server<Full>(session,context,current,eps,name,port,family,deadline,dns_operation,cancel_dns,retained,cache_policy,subnet,rule_scope);
+            auto servers = co_await dns_detail::resolve_server_chain(session, context, routing, selected,
+                deadline, dns_operation, cancel_dns, canceled, retained);
+            if (!servers) co_return std::unexpected(servers.error());
+            co_return co_await query_server<Full>(session,context,selected,*servers,name,port,family,deadline,dns_operation,cancel_dns,retained,cache_policy,subnet,rule_scope);
         }
     }
 
     namespace dns_detail {
-        auto strategy(Session const& session) -> dns::detail::AddressStrategy {
-            auto const* r = active_dns_routing(session);
-            auto value = r ? r->strategy : DnsStrategy::automatic;
-            using F = dns::detail::AddressStrategy;
-            return value == DnsStrategy::prefer_ipv6 ? F::prefer_ipv6 : value == DnsStrategy::ipv4_only ? F::ipv4_only :
-                value == DnsStrategy::ipv6_only ? F::ipv6_only : F::prefer_ipv4;
-        }
-        auto endpoints(std::span<dns::Address const> addresses, std::uint16_t port) -> std::vector<corosio::endpoint> {
-            std::vector<corosio::endpoint> result; result.reserve(addresses.size());
-            for (auto const& address : addresses) {
-                if (address.size == 4) {
-                    corosio::ipv4_address::bytes_type bytes{}; std::copy_n(address.bytes.begin(), 4, bytes.begin());
-                    result.emplace_back(corosio::ipv4_address(bytes), port);
-                } else if (address.size == 16) result.emplace_back(corosio::ipv6_address(address.bytes), port);
+        auto resolve_server_chain(Session& session, corosio::io_context& context, DnsRouting const& routing,
+            std::size_t selected, Clock::time_point deadline, void*& operation, void (*&cancel)(void*) noexcept,
+            bool const* canceled, LocalSnapshotRef retained) -> capy::task<DnsResult> {
+            using Error = dns::detail::ResolveError;
+            std::vector<std::size_t> chain;
+            auto current = selected;
+            while (auto resolver = routing.servers[current].resolver) {
+                chain.push_back(current);
+                current = *resolver;
             }
-            return result;
-        }
-        auto query_server_endpoints(Session& s, corosio::io_context& ctx, std::size_t idx, std::span<corosio::endpoint const> sv,
-            std::string const& name, std::uint16_t port, dns::detail::AddressStrategy fam, Clock::time_point dl,
-            void*& op, void (*&can)(void*) noexcept, LocalSnapshotRef ret) -> capy::task<DnsResult> {
-            return query_server<false>(s, ctx, idx, sv, name, port, fam, dl, op, can, ret);
+            corosio::endpoint root;
+            std::span<corosio::endpoint const> upstreams;
+            if (routing.servers[current].port) {
+                root = active_dns_endpoint(session, current);
+                upstreams = {&root, 1};
+            }
+            std::vector<corosio::endpoint> candidates;
+            for (auto index : chain | std::views::reverse) {
+                if (session.closed || (canceled && *canceled)) co_return std::unexpected(Error::canceled);
+                auto const& next = routing.servers[index];
+                auto resolved = co_await query_server<false>(session, context, current, upstreams, next.host,
+                    next.port, strategy(session), deadline, operation, cancel, retained);
+                if (session.closed || (canceled && *canceled)) co_return std::unexpected(Error::canceled);
+                if (!resolved) co_return std::unexpected(resolved.error());
+                if (!filter_bootstrap(session, *resolved)) co_return std::unexpected(Error::policy_rejected);
+                candidates = std::move(*resolved);
+                upstreams = candidates;
+                current = index;
+            }
+            co_return candidates;
         }
         auto resolve_dns_full(Session& s, corosio::io_context& ctx, std::size_t sel, std::string name, std::uint16_t port,
             dns::detail::AddressStrategy fam, Clock::time_point dl, void*& op, void (*&can)(void*) noexcept, bool const* cxl,
@@ -393,16 +422,11 @@ namespace relay {
     }
     auto resolve_local(Session& session, corosio::io_context& context, std::string name, std::uint16_t port,
                        Clock::time_point deadline) -> capy::task<std::optional<std::vector<corosio::endpoint>>> {
-        auto r=co_await resolve_local_impl(session,context,name,port,dns::detail::AddressStrategy::prefer_ipv4,deadline);
-        if (!r && !session.closed) notify_dns_exchange_failure(dns_detail::active_dns_routing(session),name,1,0,r.error());
-        co_return r ? std::optional(std::move(*r)) : std::nullopt;
+        return resolve_local_bootstrap(session, context, std::move(name), port, deadline, session.dns_operation, session.cancel_dns);
     }
     auto resolve_local_owned(Session& session, corosio::io_context& context, DnsSlot& slot, std::string name,
                              std::uint16_t port, Clock::time_point deadline) -> capy::task<std::optional<std::vector<corosio::endpoint>>> {
-        if (slot.canceled) co_return std::nullopt;
-        auto r=co_await resolve_local_value<false>(session,context,name,port,dns::detail::AddressStrategy::prefer_ipv4,deadline,slot.operation,slot.cancel_operation);
-        if (!r && !session.closed && !slot.canceled) notify_dns_exchange_failure(dns_detail::active_dns_routing(session),name,1,0,r.error());
-        co_return r ? std::optional(std::move(*r)) : std::nullopt;
+        return resolve_local_bootstrap(session, context, std::move(name), port, deadline, slot.operation, slot.cancel_operation, &slot.canceled);
     }
     auto resolve_bootstrap_impl(Session& session, corosio::io_context& context, std::size_t selected,
                            std::string name, std::uint16_t port, Clock::time_point deadline,
@@ -415,15 +439,15 @@ namespace relay {
             auto resolved=co_await resolve_dns_value<false>(session,context,selected,name,port,family,deadline,dns_operation,cancel_dns,canceled);
             if (!resolved && !session.closed && (!canceled || !*canceled))
                 notify_dns_exchange_failure(&routing,name,dns::detail::address_types(family)[0],selected,resolved.error());
-            co_return (resolved && !session.closed && (!canceled || !*canceled)) ? std::optional(std::move(*resolved)) : std::nullopt;
+            co_return bootstrap_endpoints(session, std::move(resolved), canceled);
         }
         auto resolved=co_await resolve_destination_policy(session,context,std::move(name),port,deadline,{},dns_operation,cancel_dns,canceled,routing.view_finals[selected-routing.servers.size()]);
-        co_return (resolved && !session.closed && (!canceled || !*canceled)) ? std::optional(std::move(*resolved)) : std::nullopt;
+        co_return bootstrap_endpoints(session, std::move(resolved), canceled);
     }
     auto resolve_bootstrap(Session& s, corosio::io_context& c, std::size_t sel, std::string n, std::uint16_t p, Clock::time_point d)
-        -> capy::task<std::optional<std::vector<corosio::endpoint>>> { co_return co_await resolve_bootstrap_impl(s,c,sel,std::move(n),p,d,s.dns_operation,s.cancel_dns); }
+        -> capy::task<std::optional<std::vector<corosio::endpoint>>> { return resolve_bootstrap_impl(s,c,sel,std::move(n),p,d,s.dns_operation,s.cancel_dns); }
     auto resolve_bootstrap_owned(Session& s, corosio::io_context& c, DnsSlot& sl, std::size_t sel, std::string n, std::uint16_t p, Clock::time_point d)
-        -> capy::task<std::optional<std::vector<corosio::endpoint>>> { co_return co_await resolve_bootstrap_impl(s,c,sel,std::move(n),p,d,sl.operation,sl.cancel_operation,&sl.canceled); }
+        -> capy::task<std::optional<std::vector<corosio::endpoint>>> { return resolve_bootstrap_impl(s,c,sel,std::move(n),p,d,sl.operation,sl.cancel_operation,&sl.canceled); }
 
     auto Server::resolve_bootstrap_host(std::size_t selected, std::string host, std::uint16_t port, Clock::time_point deadline)
         -> capy::task<std::optional<std::vector<io::endpoint>>> {

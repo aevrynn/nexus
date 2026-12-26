@@ -4,6 +4,7 @@
 2. Passive dns.reverse-mapping routing + HTTPS(65)/SVCB(64) empty NOERROR
 3. Managed remote rule-set + ETag 304 + atomic background hot-swap + offline cache
 4. -D working root + -C config dir (.bak ignored, duplicate tag reports both files)
+5. FakeIP exclusion for bootstrap DNS, resolver chains, policy views and cached answers
 """
 import argparse
 import http.server
@@ -16,7 +17,7 @@ import threading
 from pathlib import Path
 
 from e2e_harness import (DnsPeer, SocksRejected, exact, free_port, http_peer, listener_ports, make_cert, nexus_process,
-                         socks5_connect, tcp_echo, wire_name)
+                         socks5_connect, tcp_echo, tcp_responder, wire_name)
 
 
 def build_dns_query(txid: int, domain: str, qtype: int) -> bytes:
@@ -36,6 +37,75 @@ def expect_blocked(port, host, dst_port):
             raise AssertionError(f"{host} should have been blocked")
     except SocksRejected:
         pass
+
+
+def test_bootstrap_fakeip(nexus_bin: Path, root: Path):
+    contacts = []
+
+    def proxy(conn):
+        request = bytearray()
+        while b"\r\n\r\n" not in request:
+            request += exact(conn, 1)
+            assert len(request) < 4096
+        assert request.startswith(b"CONNECT ")
+        contacts.append(request.split()[1])
+        conn.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\nok")
+
+    with (tcp_responder(proxy) as port, DnsPeer(a_names={"proxy.test", "dns.test", "mixed.test"}) as resolver,
+          DnsPeer(a_names={"chained.test"}) as nested):
+        for protected in (False, True):
+            # A reachable loopback address must still be rejected if it belongs to our pool.
+            pool = "127.0.0.0/30" if protected else "127.0.0.4/30"
+            reserved = "127.0.0.2" if protected else "127.0.0.5"
+            state = root / f"bootstrap-{protected}"
+            state.mkdir(mode=0o700)
+            socks, dns = listener_ports(1, tcp_udp=True)
+            cfg = root / "bootstrap.kdl"
+            cfg.write_text(f'''schema-version 1
+role "client"
+workers 1
+state {{ directory "{state}"; }}
+inbounds {{ socks5 "socks" {{ listen "127.0.0.1:{socks}"; authentication "none"; }}; }}
+outbounds {{
+    direct
+    outbound "plain" type="http-connect" {{ server host="proxy.test" port={port}; domain-resolver "spy"; }}
+    outbound "via-view" type="http-connect" {{ server host="mixed.test" port={port}; domain-resolver "dial"; }}
+    outbound "via-dns" type="http-connect" {{ server host="chained.test" port={port}; domain-resolver "chain"; }}
+}}
+dns {{
+    listen host="127.0.0.1" port={dns}
+    servers {{
+        udp "spy" host="127.0.0.1" port={resolver.port}
+        udp "chain" host="dns.test" port={nested.port} domain-resolver="spy"
+        udp "synth" host="127.0.0.1" port={resolver.port}
+    }}
+    fake-ip server="synth" ipv4-pool="{pool}"
+    view "dial" final="spy"
+    rules {{
+        - domain "mixed.test" query-type="A" action="predefined" rcode="NOERROR" {{
+            record section="answer" name="@" type="A" ttl=60 address="{reserved}"
+            record section="answer" name="@" type="A" ttl=60 address="127.0.0.1"
+        }}
+    }}
+    final "spy"
+}}
+routing {{ rules {{ - port 445 to="via-view"; - port 444 to="via-dns"; - port 443 to="plain"; - final "direct"; }}; }}
+''')
+            resolver.queries.clear()
+            nested.queries.clear()
+            contacts.clear()
+            with nexus_process(nexus_bin, cfg):
+                for target in (445, 444, 443, 443):
+                    if protected:
+                        expect_blocked(socks, "127.0.0.42", target)
+                    else:
+                        with socks5_connect(socks, "127.0.0.42", target) as conn:
+                            assert exact(conn, 2) == b"ok"
+            # The second request for the same proxy uses its cached address.
+            assert resolver.queries.count(("proxy.test", 1)) == 1 and ("dns.test", 1) in resolver.queries, resolver.queries
+            assert bool(nested.queries) == (not protected), nested.queries
+            assert len(contacts) == (0 if protected else 4), contacts
+    print("FakeIP bootstrap isolation PASSED", flush=True)
 
 
 def test_zero_implicit_dns_and_reverse_mapping(nexus_bin: Path, root: Path):
@@ -263,6 +333,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="nexus-reverse-ruleset-e2e-") as d:
         root = Path(d)
         test_zero_implicit_dns_and_reverse_mapping(binary, root)
+        test_bootstrap_fakeip(binary, root)
         test_remote_ruleset_etag_hotswap_and_offline_cache(binary, root)
         test_working_dir_and_config_dir_cli(binary, root)
     print(f"DNS AND RULE-SET INTEGRATION TESTS PASSED [{binary.name}]", flush=True)

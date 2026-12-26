@@ -63,8 +63,24 @@ namespace relay::dns_detail {
         return transports ? transports->address_view(*id) : *id;
     }
 
-    auto strategy(Session const& session) -> dns::detail::AddressStrategy;
-    auto endpoints(std::span<dns::Address const> addresses, std::uint16_t port) -> std::vector<corosio::endpoint>;
+    [[nodiscard]] inline auto strategy(Session const& session) -> dns::detail::AddressStrategy {
+        auto const* r = active_dns_routing(session);
+        auto value = r ? r->strategy : DnsStrategy::automatic;
+        using F = dns::detail::AddressStrategy;
+        return value == DnsStrategy::prefer_ipv6 ? F::prefer_ipv6 : value == DnsStrategy::ipv4_only ? F::ipv4_only :
+            value == DnsStrategy::ipv6_only ? F::ipv6_only : F::prefer_ipv4;
+    }
+
+    [[nodiscard]] inline auto endpoints(std::span<dns::Address const> addresses, std::uint16_t port) -> std::vector<corosio::endpoint> {
+        std::vector<corosio::endpoint> result; result.reserve(addresses.size());
+        for (auto const& address : addresses) {
+            if (address.size == 4) {
+                corosio::ipv4_address::bytes_type bytes{}; std::copy_n(address.bytes.begin(), 4, bytes.begin());
+                result.emplace_back(corosio::ipv4_address(bytes), port);
+            } else if (address.size == 16) result.emplace_back(corosio::ipv6_address(address.bytes), port);
+        }
+        return result;
+    }
 
     [[nodiscard]] inline auto to_address_strategy(std::optional<rules::DnsRuleStrategy> value,
         dns::detail::AddressStrategy fallback) noexcept -> dns::detail::AddressStrategy {
@@ -80,10 +96,10 @@ namespace relay::dns_detail {
         return fallback;
     }
 
-    auto query_server_endpoints(Session& session, corosio::io_context& context, std::size_t server_index,
-        std::span<corosio::endpoint const> servers, std::string const& name, std::uint16_t port,
-        dns::detail::AddressStrategy family, Clock::time_point deadline,
-        void*& dns_operation, void (*&cancel_dns)(void*) noexcept, LocalSnapshotRef retained)
+    // Only called for a named upstream with a validated, acyclic resolver chain.
+    auto resolve_server_chain(Session& session, corosio::io_context& context, DnsRouting const& routing,
+        std::size_t selected, Clock::time_point deadline, void*& operation, void (*&cancel)(void*) noexcept,
+        bool const* canceled, LocalSnapshotRef retained)
         -> capy::task<std::expected<std::vector<corosio::endpoint>, dns::detail::ResolveError>>;
 
     auto resolve_dns_full(Session& session, corosio::io_context& context, std::size_t selected,
