@@ -7,13 +7,12 @@ import config;
 import dns.corosio_query;
 import dns.input_budget;
 import dns.message;
-import net.datagram_frame;
+import net.packet_stream_socket;
 import platform.ip_address;
 import relay;
 import relay.session_quota;
 import rulefile;
 import state.core;
-import uot;
 
 namespace cli {
     namespace {
@@ -333,53 +332,42 @@ namespace cli {
 
                 tunnel = server->open_packet_tunnel(session, outbound);
                 if (!tunnel) co_return std::unexpected(Error::transport);
-                auto target = endpoint_dns_wire::endpoint_to_proxy_address(endpoint);
-                auto conn = co_await tunnel->connect_until(target, deadline);
+                auto connect_by = tunnel->connection_deadline(deadline);
+                auto conn = co_await tunnel->connect_until(net::packet_peer_address(endpoint), connect_by);
                 if (stop.stop_requested()) co_return std::unexpected(Error::canceled);
                 if (conn != relay::PacketConnectResult::connected)
                     co_return std::unexpected(conn == relay::PacketConnectResult::timeout ? Error::timeout : Error::transport);
-                auto pt = tunnel->transport();
-                if (pt.needs_uot_request) {
-                    auto uot_req = uot::encode_request({false, target});
-                    if (!uot_req) co_return std::unexpected(Error::transport);
-                    auto [uot_to, ok] = co_await endpoint_dns_wire::await_with_deadline(tunnel->send(*uot_req), deadline, cancel_all);
-                    if (uot_to || !ok || !*ok) co_return std::unexpected(uot_to ? Error::timeout : Error::transport);
-                }
-                auto pkt = net::encode_datagram(pt.framing, target, *encoded);
-                if (!pkt) co_return std::unexpected(Error::invalid_query);
-                auto [tx_to, tx_ok] = co_await endpoint_dns_wire::await_with_deadline(tunnel->send(*pkt), deadline, cancel_all);
-                if (stop.stop_requested()) co_return std::unexpected(Error::canceled);
-                if (tx_to || !tx_ok || !*tx_ok) co_return std::unexpected(tx_to ? Error::timeout : Error::transport);
-
-                net::DatagramDecoder decoder(pt.framing, target);
-                std::array<std::uint8_t, 8192> buf{};
-                std::size_t attempts = 0;
-                for (;;) {
-                    auto [rd_to, rd_res] = co_await endpoint_dns_wire::await_with_deadline(tunnel->read(buf), deadline, cancel_all);
+                net::PacketStreamSocket<relay::PacketTunnel> socket(context);
+                if (!socket.attach(*tunnel, tunnel->transport(), endpoint) || !co_await socket.prepare(connect_by)) {
                     if (stop.stop_requested()) co_return std::unexpected(Error::canceled);
-                    if (rd_to) co_return std::unexpected(Error::timeout);
-                    if (!rd_res || !*rd_res || **rd_res == 0) co_return std::unexpected(Error::transport);
-                    auto span = std::span(buf).first(**rd_res);
-                    while (!span.empty()) {
-                        auto dg = decoder.next(span);
-                        span = span.subspan(dg.consumed);
-                        if (dg.status == net::DatagramStatus::accepted) {
-                            if (++attempts > 64) co_return std::unexpected(Error::response_limit);
-                            if (!pt.framing.connected && !endpoint_dns_wire::same_responder(dg.destination, target)) continue;
-                            std::optional<dns::InputBudget::Lease> budget_lease;
-                            if (&budget != &dns::default_upstream_receive_budget()) {
-                                budget_lease = budget.acquire(dg.payload.size());
-                                if (!budget_lease) co_return std::unexpected(Error::budget_exhausted);
-                            }
-                            dns::Bytes wire(dg.payload.begin(), dg.payload.end());
-                            auto parsed = dns::parse_owned_response(std::move(wire), id, query.question);
-                            if (parsed) co_return std::move(*parsed);
-                            if (parsed.error() == dns::MessageError::truncated) co_return std::unexpected(Error::truncated);
-                        } else if (dg.status != net::DatagramStatus::incomplete) {
-                            co_return std::unexpected(Error::protocol);
-                        }
-                    }
+                    co_return std::unexpected(std::chrono::steady_clock::now() >= connect_by ? Error::timeout : Error::transport);
                 }
+                auto [tx_to, tx] = co_await endpoint_dns_wire::await_with_deadline(
+                    socket.send_to({encoded->data(), encoded->size()}, endpoint), deadline, cancel_all);
+                if (stop.stop_requested()) co_return std::unexpected(Error::canceled);
+                if (tx_to || !tx) co_return std::unexpected(tx_to ? Error::timeout : Error::transport);
+                auto const& [send_error, sent] = *tx;
+                if (send_error || sent != encoded->size()) co_return std::unexpected(Error::transport);
+                for (unsigned attempt = 0; attempt < 64; ++attempt) {
+                    dns::Bytes wire;
+                    corosio::endpoint source;
+                    auto [rd_to, rx] = co_await endpoint_dns_wire::await_with_deadline(
+                        socket.recv_owned(wire, source), deadline, cancel_all);
+                    if (stop.stop_requested()) co_return std::unexpected(Error::canceled);
+                    if (rd_to || !rx) co_return std::unexpected(rd_to ? Error::timeout : Error::transport);
+                    auto const& [read_error, received] = *rx;
+                    if (read_error) co_return std::unexpected(Error::transport);
+                    if (!received || source != endpoint) continue;
+                    std::optional<dns::InputBudget::Lease> budget_lease;
+                    if (&budget != &dns::default_upstream_receive_budget()) {
+                        budget_lease = budget.acquire(received);
+                        if (!budget_lease) co_return std::unexpected(Error::budget_exhausted);
+                    }
+                    auto parsed = dns::parse_owned_response(std::move(wire), id, query.question);
+                    if (parsed) co_return std::move(*parsed);
+                    if (parsed.error() == dns::MessageError::truncated) co_return std::unexpected(Error::truncated);
+                }
+                co_return std::unexpected(Error::response_limit);
             }
         };
     }

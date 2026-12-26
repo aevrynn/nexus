@@ -121,6 +121,16 @@ export namespace net {
             guard.completed=true;co_return capy::results<std::size_t>{std::error_code{},buffer.size()};
         }
         auto recv_from(capy::mutable_buffer buffer,Endpoint& source) -> capy::task<capy::results<std::size_t>> {
+            return receive(buffer,source,nullptr);
+        }
+        // DNS owns a complete wire response. Transfer the XUDP payload without
+        // allocating a maximum-size intermediate receive buffer.
+        auto recv_owned(std::vector<std::uint8_t>& bytes,Endpoint& source) -> capy::task<capy::results<std::size_t>> {
+            return receive({},source,&bytes);
+        }
+    private:
+        auto receive(capy::mutable_buffer buffer,Endpoint& source,std::vector<std::uint8_t>* owned)
+            -> capy::task<capy::results<std::size_t>> {
             if(!prepared_ || closed_ || reading_)co_return capy::results<std::size_t>{failure(std::errc::invalid_argument),0};
             reading_=true;struct Active{bool& value;~Active(){value=false;}} active{reading_};Guard guard{*this};
             auto output=std::span(static_cast<std::uint8_t*>(buffer.data()),buffer.size());
@@ -135,9 +145,14 @@ export namespace net {
                     if(event->action!=xudp::Incoming::datagram || event->session!=session_ || !event->source || *event->source!=xaddress())continue;
                     // The complete datagram was consumed even if the caller's buffer is short.
                     guard.completed=true;
-                    if(event->payload.size()>output.size())co_return capy::results<std::size_t>{failure(std::errc::message_size),0};
-                    std::ranges::copy(event->payload,output.begin());source=peer_;
-                    co_return capy::results<std::size_t>{std::error_code{},event->payload.size()};
+                    auto size=event->payload.size();
+                    if(owned) *owned=std::move(event->payload);
+                    else {
+                        if(size>output.size())co_return capy::results<std::size_t>{failure(std::errc::message_size),0};
+                        std::ranges::copy(event->payload,output.begin());
+                    }
+                    source=peer_;
+                    co_return capy::results<std::size_t>{std::error_code{},size};
                 }
             } else while(!closed_) {
                 if(begin_==end_) {
@@ -149,12 +164,13 @@ export namespace net {
                 if(packet.status==DatagramStatus::incomplete && packet.consumed)continue;
                 if(packet.status!=DatagramStatus::accepted)break;
                 if(packet.destination!=target_) continue;
-                if(packet.payload.size()>output.size()) {
-                    guard.completed=true;
-                    co_return capy::results<std::size_t>{failure(std::errc::message_size),0};
+                auto size=packet.payload.size();guard.completed=true;
+                if(owned) owned->assign(packet.payload.begin(),packet.payload.end());
+                else {
+                    if(size>output.size())co_return capy::results<std::size_t>{failure(std::errc::message_size),0};
+                    std::ranges::copy(packet.payload,output.begin());
                 }
-                auto size=packet.payload.size();std::ranges::copy(packet.payload,output.begin());
-                source=peer_;guard.completed=true;
+                source=peer_;
                 co_return capy::results<std::size_t>{std::error_code{},size};
             }
             co_return capy::results<std::size_t>{failure(closed_ ? std::errc::operation_canceled : std::errc::io_error),0};

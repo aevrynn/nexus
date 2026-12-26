@@ -56,7 +56,7 @@ auto exercise(io::io_context& context,bool ipv6,unsigned mode,bool& ok) -> capy:
         auto opened=x::parse(stream.output);if(opened.status!=x::Status::ready || opened.frame.kind!=x::Kind::open || opened.frame.session!=1 || opened.frame.payload.size()!=payload.size())co_return;
         auto reply=x::encode(x::Frame{1,x::Kind::data,true,false,{}, {},payload});if(!reply)co_return;
         auto empty=x::encode(x::Frame{1,x::Kind::data,true,false,{}, {},{}});if(!empty)co_return;
-        stream.push(*skipped);stream.push(*reply);stream.push(*empty);
+        stream.push(*skipped);stream.push(*reply);stream.push(*empty);stream.push(*reply);stream.push(*empty);
     } else {
         auto wire=net::parse_datagram(framing,target,stream.output);if(wire.status!=net::DatagramStatus::accepted || wire.payload.size()!=payload.size())co_return;
         auto wrong=target;wrong.port++;
@@ -64,7 +64,7 @@ auto exercise(io::io_context& context,bool ipv6,unsigned mode,bool& ok) -> capy:
         auto skipped=net::encode_datagram(framing,target,oversized);
         if(!skipped)co_return;
         auto reply=net::encode_datagram(framing,target,payload),empty=net::encode_datagram(framing,target,{});
-        if(!reply || !empty)co_return;stream.push(*skipped);stream.push(*reply);stream.push(*empty);
+        if(!reply || !empty)co_return;stream.push(*skipped);stream.push(*reply);stream.push(*empty);stream.push(*reply);stream.push(*empty);
     }
     std::array<std::uint8_t,20> output{};io::endpoint source;
     auto [short_error,partial]=co_await socket.recv_from(capy::mutable_buffer(output.data(),payload.size()),source);
@@ -73,6 +73,12 @@ auto exercise(io::io_context& context,bool ipv6,unsigned mode,bool& ok) -> capy:
     if(first || n!=payload.size() || source!=peer || !std::ranges::equal(std::span(output).first(n),payload))co_return;
     auto [second,empty]=co_await socket.recv_from(capy::mutable_buffer(output.data(),output.size()),source);
     if(second || empty || source!=peer)co_return;
+    std::vector<std::uint8_t> owned{9,9,9,9,9};
+    source={};
+    auto [third,received]=co_await socket.recv_owned(owned,source);
+    if(third || received!=payload.size() || source!=peer || !std::ranges::equal(owned,payload))co_return;
+    auto [fourth,zero]=co_await socket.recv_owned(owned,source);
+    if(fourth || zero || !owned.empty() || source!=peer)co_return;
     auto [wrong,written]=co_await socket.send_to(capy::const_buffer(payload.data(),payload.size()),io::endpoint(io::ipv4_address::loopback(),999));
     if(!wrong || written)co_return;
     bool pending=false,closed=false;

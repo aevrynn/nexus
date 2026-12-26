@@ -106,7 +106,7 @@ tls-resumption = ["tls-resumption-client", "net-core/tls-resumption"]
 tls-certificate-compression = ["tls", "net-core/tls-certificate-compression"]
 ktls = { implies = ["tls", "net-core/ktls"], defines = ["NEXUS_ENABLE_KTLS"] }
 dns-fakeip = { implies = ["dns/fakeip", "relay-runtime/fakeip"], defines = ["NEXUS_ENABLE_FAKEIP"], sources = ["src/app/tools/dns_fakeip_backend.cppm", "!src/app/tools/dns_fakeip_backend_disabled.cppm"] }
-dns-tls = { implies = ["tls", "dns/tls-query"], sources = ["src/app/tools/dns_transports.cpp", "src/app/tools/dns_extra_transports.cpp", "src/app/tools/dns_proxy_stream.cppm", "src/app/tools/dns_proxy_tls.cppm", "src/app/tools/dns_proxy_tls.cpp"] }
+dns-tls = { implies = ["tls", "dns/tls-query", "packet-stream-socket"], sources = ["src/app/tools/dns_transports.cpp", "src/app/tools/dns_extra_transports.cpp", "src/app/tools/dns_proxy_stream.cppm", "src/app/tools/dns_proxy_tls.cppm", "src/app/tools/dns_proxy_tls.cpp"] }
 dns-https = { implies = ["dns-tls", "http2-client", "dns/https-query"], sources = ["src/app/tools/dns_proxy_https.cpp"] }
 dns-quic = { implies = ["dns-tls", "quic-tls-client", "quic-shared-port", "packet-stream-socket", "dns/quic-query"], sources = ["src/app/tools/dns_proxy_quic.cpp"] }
 dns-quic-resumption = ["dns-quic", "quic-resumption-client", "dns/quic-query-resumption"]
