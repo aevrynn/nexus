@@ -49,9 +49,13 @@ namespace cli::tun_enabled {
         };
         auto finish = [st, idx]() noexcept {
             st->watchers[idx].in_flight = false;
-            if (st->stopped.load(std::memory_order_acquire) ||
-                (idx == 3 && st->uring_stopped.load(std::memory_order_acquire)))
+            if (st->stopped.load(std::memory_order_acquire)) {
                 st->watchers[idx].desc.reset();
+                if (st->io && std::ranges::none_of(st->watchers, [](auto const& w) { return w.in_flight; }))
+                    st->io->stop();
+            } else if (idx == 3 && st->uring_stopped.load(std::memory_order_acquire)) {
+                st->watchers[idx].desc.reset();
+            }
         };
         try {
             capy::run_async(io_->get_executor(),
@@ -141,11 +145,13 @@ namespace cli::tun_enabled {
         if (st) {
             for (auto& w : st->watchers) if (w.desc) w.desc->close();
             if (io_) {
+                // The last cancellation completion stops the context immediately.
                 auto const deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
-                while (std::ranges::any_of(st->watchers, [](auto const& w) { return w.in_flight; }) &&
-                       std::chrono::steady_clock::now() < deadline) {
+                while (std::ranges::any_of(st->watchers, [](auto const& w) { return w.in_flight; })) {
+                    auto const now = std::chrono::steady_clock::now();
+                    if (now >= deadline) break;
                     io_->restart();
-                    if (!io_->poll()) (void)io_->run_for(std::chrono::milliseconds(5));
+                    if (!io_->run_for(deadline - now)) break;
                 }
             }
             for (auto& w : st->watchers) {

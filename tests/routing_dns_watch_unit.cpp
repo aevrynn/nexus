@@ -29,8 +29,8 @@ namespace {
         }
     }
 
-    std::atomic<int> g_watcher_wakes{0};
-    void record_wake() noexcept { g_watcher_wakes.fetch_add(1, std::memory_order_acq_rel); }
+    std::counting_semaphore<> watcher_wakes{0};
+    void record_wake() noexcept { watcher_wakes.release(); }
 
     struct TempDir {
         std::filesystem::path path;
@@ -84,7 +84,6 @@ routing {
         require(std::ranges::contains(collected, local_a.lexically_normal().string()), "contains local-a.kdl");
         require(std::ranges::contains(collected, local_b.lexically_normal().string()), "contains local-b.txt");
 
-        g_watcher_wakes.store(0, std::memory_order_release);
         cli::run_detail::LocalRulesetWatcher watcher(
             std::chrono::milliseconds(80), std::chrono::milliseconds(50), &record_wake);
         watcher.start(*parsed, cfg_path.string());
@@ -95,22 +94,13 @@ routing {
         auto tmp = dir.path / "local-a.kdl.tmp";
         write_text(tmp, "schema-version 2\nkind \"predicate\"\nrule type=\"domain\" value=\"a2.test\"\n");
         std::filesystem::rename(tmp, local_a);
-        bool triggered = false;
-        for (int i = 0; i < 60; ++i) {
-            if (watcher.consume_updated()) { triggered = true; break; }
-            std::this_thread::sleep_for(std::chrono::milliseconds(25));
-        }
-        require(triggered, "atomic rename triggers local ruleset watcher");
-        require(g_watcher_wakes.load(std::memory_order_acquire) >= 1, "wake callback invoked");
+        require(watcher_wakes.try_acquire_for(std::chrono::seconds(2)) && watcher.consume_updated(),
+                "atomic rename triggers local ruleset watcher");
 
         // In-place modification also triggers reload.
         write_text(local_b, "b1.test\nb2.test\n");
-        triggered = false;
-        for (int i = 0; i < 60; ++i) {
-            if (watcher.consume_updated()) { triggered = true; break; }
-            std::this_thread::sleep_for(std::chrono::milliseconds(25));
-        }
-        require(triggered, "in-place edit triggers local ruleset watcher");
+        require(watcher_wakes.try_acquire_for(std::chrono::seconds(2)) && watcher.consume_updated(),
+                "in-place edit triggers local ruleset watcher");
         watcher.stop();
         std::println("  [PASS] local rule-set watcher (collect + debounce + inotify/stat + atomic rename)");
     }
@@ -335,24 +325,29 @@ routing { rules udp=#true { - action="reject" { network "icmp"; source-ip-cidr "
             snaps->store(std::make_shared<std::vector<relay::RouteSnapshot> const>(std::move(vec)), std::memory_order_release);
             require((*srv)->set_route_snapshots(snaps, 0), "set TUN ICMP snapshots");
             config::TunInbound tcfg{}; tcfg.mtu = 1500; tcfg.inet4_address = "198.18.0.1/24";
-            auto bridge = std::make_shared<platform::ExternalTunBridge>(1500);
+            struct Capture {
+                std::binary_semaphore ready{0};
+                std::vector<std::uint8_t> packet;
+            } capture;
+            auto on_reply = +[](std::uint8_t const* bytes, std::size_t size, void* ctx) {
+                auto& result = *static_cast<Capture*>(ctx);
+                if (result.packet.empty()) {
+                    result.packet.assign(bytes, bytes + size);
+                    result.ready.release();
+                }
+            };
+            auto bridge = std::make_shared<platform::ExternalTunBridge>(1500, on_reply, &capture);
             cli::tun_enabled::TunHost host(**srv, tcfg);
             auto started = host.start(bridge);
             require(started.has_value(), started ? "" : started.error());
             auto req_blk = packet::make_icmp_echo4({{10, 0, 0, 99}, {198, 18, 0, 1}, packet::EchoKind::request, 42, 1, icmp_payload}, 1500);
             auto req_ok = packet::make_icmp_echo4({{10, 0, 0, 2}, {198, 18, 0, 1}, packet::EchoKind::request, 42, 2, icmp_payload}, 1500);
             require(req_blk && req_ok && bridge->inject_packet(*req_blk).has_value() && bridge->inject_packet(*req_ok).has_value(), "inject ICMP packets");
-            std::array<std::uint8_t, 1500> out{};
-            std::optional<packet::IcmpEcho4View> got;
-            for (int i = 0; i < 100 && !got; ++i) {
-                if (auto n = bridge->pop_outbound(out)) {
-                    auto p = packet::parse_icmp_echo4(std::span(out).first(*n));
-                    require(p && p->kind == packet::EchoKind::reply && p->sequence == 2 && p->destination == std::array<std::uint8_t, 4>{10, 0, 0, 2},
-                        "rejected source dropped, bypassed source replied");
-                    got = *p;
-                } else std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            }
-            require(got.has_value(), "received live TUN ICMP echo reply");
+            require(capture.ready.try_acquire_for(std::chrono::seconds(2)), "received TUN ICMP reply");
+            auto p = packet::parse_icmp_echo4(capture.packet);
+            require(p && p->kind == packet::EchoKind::reply && p->sequence == 2 &&
+                    p->destination == std::array<std::uint8_t, 4>{10, 0, 0, 2},
+                    "rejected source dropped, bypassed source replied");
             host.stop();
         }
         std::println("  [PASS] network=icmp matcher, TUN ICMP routing & outbound bypass pre-match");

@@ -69,12 +69,9 @@ export namespace cli::run_detail {
         if (has_event()) return;
         auto const deadline = std::chrono::steady_clock::now() + wait;
         std::unique_lock lock(wake_cv_mutex());
-        while (!has_event()) {
-            auto const now = std::chrono::steady_clock::now();
-            if (now >= deadline) break;
-            auto const slice = std::min(deadline, now + std::chrono::milliseconds(10));
-            if (wake_cv().wait_until(lock, slice, has_event)) break;
-        }
+        // POSIX signal delivery uses the wake pipe. This fallback only needs
+        // one interruptible wait, bounded by the caller's next maintenance event.
+        (void)wake_cv().wait_until(lock, deadline, has_event);
     }
 
     class SignalGuard {

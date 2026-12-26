@@ -1,6 +1,7 @@
 """DNS peers and policy assertions for the isolated strict-route TUN fixture."""
 import asyncio
 import os
+import signal
 import socket
 import struct
 import subprocess
@@ -155,7 +156,12 @@ def check_crash_recovery(nexus_bin, config):
                                 capture_output=True, timeout=10)
         assert (result.returncode == 0) == expect_success, result
 
+    def routes():
+        # Include system tables and independent routes, excluding per-destination cache entries.
+        return [sorted(ip(family, "route", "show", "table", "all").splitlines()) for family in ("-4", "-6")]
+
     original = rules()
+    baseline = routes()
     reverse_path = Path("/proc/sys/net/ipv4/conf/nxphysical/rp_filter")
     original_reverse_path = reverse_path.read_text()
     # Force a strict per-interface value in this isolated namespace when permitted.
@@ -230,9 +236,18 @@ def check_crash_recovery(nexus_bin, config):
     assert not record.exists() and "10100:" in ip("-4", "rule", "show")
     ip("-4", "rule", "del", "priority", "10100", "lookup", "main")
     assert rules() == original and reverse_path.read_text() == saved_filter
-    with process(command, env=env) as nexus:
-        assert b"TUN listening on nx-strict" in line(nexus)
-    assert not record.exists() and rules() == original and reverse_path.read_text() == saved_filter
+    assert routes() == baseline, "crash recovery changed host routes"
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        with process(command, env=env) as nexus:
+            assert b"TUN listening on nx-strict" in line(nexus)
+            assert routes() != baseline and record.exists()
+            nexus.send_signal(sig)
+            assert nexus.wait(timeout=8) == 0, f"unclean stop on {sig.name}"
+        assert not record.exists() and rules() == original and reverse_path.read_text() == saved_filter
+        assert routes() == baseline, f"route changes survived {sig.name}"
+        cleanup()
+        assert routes() == baseline and rules() == original
+    print("TUN SIGTERM and SIGINT restore the original dual-stack routes and policy")
     if original_reverse_path != saved_filter:
         reverse_path.write_text(original_reverse_path)
     print("TUN single-process service cleanup, ownership checks and restart after SIGKILL passed")

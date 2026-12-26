@@ -57,19 +57,23 @@ namespace cli::tun_enabled {
     }
 
     TunHost::TunHost(relay::Server& src, config::TunInbound opts, TunRedirectConfig redir,
-        std::optional<relay::DnsRouting> initial_dns)
+        std::optional<relay::DnsRouting> initial_dns, void (*failure_wake)() noexcept)
         : redirect(redir), parent(src), cfg(std::move(opts)),
           initial_dns_routing(std::move(initial_dns)),
           link_limits{std::max<std::size_t>(cfg.mtu, 1500), 256, 512 * 1024},
           link(link_limits), tcp4_link(link_limits), udp_link(link_limits), tcp6_link(link_limits),
-          mux(link, tcp4_link, udp_link, tcp6_link, true, true) {}
+          mux(link, tcp4_link, udp_link, tcp6_link, true, true), failure_wake_(failure_wake) {}
 
     TunHost::~TunHost() { stop(); }
 
     auto TunHost::record_failure(std::string msg) -> void {
-        std::lock_guard lock(failure_mutex);
-        if (!failure_msg) failure_msg = std::move(msg);
-        failed_flag.store(true, std::memory_order_release);
+        {
+            std::lock_guard lock(failure_mutex);
+            if (failure_msg) return;
+            failure_msg = std::move(msg);
+            failed_flag.store(true, std::memory_order_release);
+        }
+        if (failure_wake_) failure_wake_();
     }
 
     auto TunHost::udp_rx_buffer() -> std::span<std::uint8_t, 65536> {

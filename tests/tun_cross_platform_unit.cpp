@@ -169,6 +169,8 @@ namespace {
         ::close(sv[0]); ::close(sv[1]);
     }
 
+    std::binary_semaphore bridge_failed{0};
+
     auto test_ios_bridge_e2e() -> void {
         struct Capture {
             std::mutex mutex;
@@ -218,11 +220,10 @@ namespace {
         // Closing bridge triggers fatal error propagation on TunHost::healthy().
         require(nexus_core_tun_bridge_enable(1, 1500, nullptr, nullptr) == 0, "re-enable bridge");
         auto b2 = platform::global_tun_bridge();
-        cli::tun_enabled::TunHost host2(**server, tun_cfg);
+        cli::tun_enabled::TunHost host2(**server, tun_cfg, {}, {}, []() noexcept { bridge_failed.release(); });
         require(host2.start(b2).has_value(), "start TunHost for bridge close health test");
         b2->close();
-        for (int i = 0; i < 100 && host2.healthy(); ++i)
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        require(bridge_failed.try_acquire_for(std::chrono::seconds(2)), "bridge failure wakes the supervisor");
         require(!host2.healthy() && host2.failure().has_value(),
             "TunHost marks unhealthy when TUN bridge closes");
         host2.stop();

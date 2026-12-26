@@ -202,6 +202,7 @@ export namespace cli::tun_enabled {
         std::atomic<std::size_t> active_flows{0};
         std::optional<std::string> failure_msg;
         mutable std::mutex failure_mutex;
+        void (*failure_wake_)() noexcept = nullptr;
         std::mutex policy_mutex;
         std::thread worker;
         bool start_attempted = false;
@@ -223,7 +224,8 @@ export namespace cli::tun_enabled {
         auto stop_internal() noexcept -> void;
     public:
         TunHost(relay::Server& routing_source, config::TunInbound options,
-            TunRedirectConfig redirect = {}, std::optional<relay::DnsRouting> initial_dns = {});
+            TunRedirectConfig redirect = {}, std::optional<relay::DnsRouting> initial_dns = {},
+            void (*failure_wake)() noexcept = nullptr);
         ~TunHost();
         TunHost(TunHost const&) = delete;
         auto operator=(TunHost const&) -> TunHost& = delete;
