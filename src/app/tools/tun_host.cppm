@@ -145,7 +145,6 @@ export namespace cli::tun_enabled {
         TunRedirectConfig redirect;
         relay::Server& parent;
         config::TunInbound cfg;
-        bool supervise_strict_network;
         std::optional<relay::DnsRouting> initial_dns_routing;
         relay::Server routing{relay::RoutingOnly{}};
         TunDeviceRuntime device;
@@ -223,7 +222,7 @@ export namespace cli::tun_enabled {
         auto release_device() noexcept -> void;
         auto stop_internal() noexcept -> void;
     public:
-        TunHost(relay::Server& routing_source, config::TunInbound options, bool supervise_strict_network = false,
+        TunHost(relay::Server& routing_source, config::TunInbound options,
             TunRedirectConfig redirect = {}, std::optional<relay::DnsRouting> initial_dns = {});
         ~TunHost();
         TunHost(TunHost const&) = delete;

@@ -36,6 +36,7 @@ LimitNOFILE=1048576
 
 ExecStartPre=/usr/bin/nexus check --config /etc/nexus/config.kdl
 ExecStart=/usr/bin/nexus run --config /etc/nexus/config.kdl
+ExecStopPost=/usr/bin/nexus --cleanup-tun
 ExecReload=/usr/bin/nexus check --config /etc/nexus/config.kdl
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure

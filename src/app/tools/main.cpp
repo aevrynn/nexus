@@ -246,9 +246,9 @@ namespace {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--cleanup-tun")
+        return cli::tun_enabled::cleanup_tun();
     cli::ensure_http_fetchers_registered();
-    if (argc==2 && std::string_view(argv[1])=="--internal-tun-network-owner")
-        return cli::tun_enabled::run_strict_tun_owner();
     while (argc>=2 && (std::string_view(argv[1])=="-D" || std::string_view(argv[1])=="--directory")) {
         if (argc<3) { std::cerr << "-D/--directory requires a directory path\n"; return 2; }
         std::error_code ec;

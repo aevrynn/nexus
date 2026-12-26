@@ -336,7 +336,7 @@ routing { rules udp=#true { - action="reject" { network "icmp"; source-ip-cidr "
             require((*srv)->set_route_snapshots(snaps, 0), "set TUN ICMP snapshots");
             config::TunInbound tcfg{}; tcfg.mtu = 1500; tcfg.inet4_address = "198.18.0.1/24";
             auto bridge = std::make_shared<platform::ExternalTunBridge>(1500);
-            cli::tun_enabled::TunHost host(**srv, tcfg, false);
+            cli::tun_enabled::TunHost host(**srv, tcfg);
             auto started = host.start(bridge);
             require(started.has_value(), started ? "" : started.error());
             auto req_blk = packet::make_icmp_echo4({{10, 0, 0, 99}, {198, 18, 0, 1}, packet::EchoKind::request, 42, 1, icmp_payload}, 1500);

@@ -6,7 +6,7 @@ import relay.dns_routing;
 import cli.tun_host;
 import cli.masque_tun;
 import cli.tun_redirect_config;
-export import cli.tun_network_owner;
+export import cli.tun_strict_network;
 
 namespace cli::tun_enabled {
     auto receive_tun_fd_from_env_socket() -> std::expected<std::optional<int>, std::string>;

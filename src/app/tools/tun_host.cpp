@@ -56,9 +56,9 @@ namespace cli::tun_enabled {
         containers::FlatHashMap<relay::Server const*, TunHost*> g_active_tun_hosts;
     }
 
-    TunHost::TunHost(relay::Server& src, config::TunInbound opts, bool supervised, TunRedirectConfig redir,
+    TunHost::TunHost(relay::Server& src, config::TunInbound opts, TunRedirectConfig redir,
         std::optional<relay::DnsRouting> initial_dns)
-        : redirect(redir), parent(src), cfg(std::move(opts)), supervise_strict_network(supervised),
+        : redirect(redir), parent(src), cfg(std::move(opts)),
           initial_dns_routing(std::move(initial_dns)),
           link_limits{std::max<std::size_t>(cfg.mtu, 1500), 256, 512 * 1024},
           link(link_limits), tcp4_link(link_limits), udp_link(link_limits), tcp6_link(link_limits),
@@ -245,7 +245,7 @@ namespace cli::tun_enabled {
         if (stop_flag.load(std::memory_order_acquire) || std::exchange(start_attempted, true))
             return std::unexpected("TUN startup already attempted");
         struct Rollback { TunHost& host; bool started = false; ~Rollback() { if (!started) host.stop_internal(); } } rollback{*this};
-        auto name = device.start_platform_device(routing, parent, cfg, redirect, link, supervise_strict_network, std::move(supplied));
+        auto name = device.start_platform_device(routing, parent, cfg, redirect, link, std::move(supplied));
         if (!name) return std::unexpected(std::move(name.error()));
         if (auto err = init_engines_and_spawn(); !err) return std::unexpected(err.error());
         if (auto st = device.activate_strict_policy(); !st) return std::unexpected(std::move(st.error()));
@@ -345,6 +345,7 @@ namespace cli::tun_enabled {
         } catch (std::bad_alloc const&) { record_failure("TUN out of memory"); }
         catch (std::exception const& ex) { record_failure(std::string("TUN runtime error: ") + ex.what()); }
         catch (...) { record_failure("TUN unexpected error"); }
+        stop_flag.store(true, std::memory_order_release);
         active_flows.store(0, std::memory_order_release);
         for (auto& [id, s] : tcp4_flows) { s->closed = true; s->wake(); }
         for (auto& [id, s] : tcp6_flows) { s->closed = true; s->wake(); }
@@ -370,6 +371,7 @@ namespace cli::tun_enabled {
     }
 
     auto TunHost::release_device() noexcept -> void {
+        std::lock_guard lock(policy_mutex);
         std::string err; bool had = failed_flag.load(std::memory_order_acquire);
         device.release(err, had);
         if (!err.empty() && !failed_flag.load(std::memory_order_acquire)) record_failure(std::move(err));

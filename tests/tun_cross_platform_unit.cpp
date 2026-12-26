@@ -192,7 +192,7 @@ namespace {
         config::TunInbound tun_cfg;
         tun_cfg.mtu = 1500;
         tun_cfg.interface_name = "utun-ios";
-        cli::tun_enabled::TunHost host(**server, tun_cfg, false, {});
+        cli::tun_enabled::TunHost host(**server, tun_cfg);
         auto started = host.start(bridge);
         require(started.has_value() && *started == "nexus-bridge", "TunHost started on ExternalTunBridge");
 
@@ -218,7 +218,7 @@ namespace {
         // Closing bridge triggers fatal error propagation on TunHost::healthy().
         require(nexus_core_tun_bridge_enable(1, 1500, nullptr, nullptr) == 0, "re-enable bridge");
         auto b2 = platform::global_tun_bridge();
-        cli::tun_enabled::TunHost host2(**server, tun_cfg, false, {});
+        cli::tun_enabled::TunHost host2(**server, tun_cfg);
         require(host2.start(b2).has_value(), "start TunHost for bridge close health test");
         b2->close();
         for (int i = 0; i < 100 && host2.healthy(); ++i)

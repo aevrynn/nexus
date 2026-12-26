@@ -208,7 +208,7 @@ routing {{ final "direct"; }}
         };
         auto enabled=parse("auto-route #true; auto-redirect #true");
         check(enabled && enabled->inbounds[0].tun->strict_route && enabled->inbounds[0].tun->socket_mark,
-            "auto-redirect implies supervised strict route");
+            "auto-redirect implies strict route");
         auto disabled=parse("auto-route #true");
         check(disabled && !disabled->inbounds[0].tun->auto_redirect,"opt in only");
         for (auto spec:{"auto-redirect #true","auto-route #true; auto-redirect #true; device-fd 4",

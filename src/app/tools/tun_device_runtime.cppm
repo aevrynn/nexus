@@ -12,7 +12,7 @@ import packet.tun_network_types;
 import packet.tun_network;
 import packet.tun_default_policy;
 import cli.tun_redirect_config;
-import cli.tun_network_owner;
+import cli.tun_strict_network;
 export import cli.tun_device_runtime_common;
 import platform.uring_buf_ring;
 
@@ -147,8 +147,7 @@ export namespace cli::tun_enabled {
         std::optional<packet::TunDevicePump<platform::ExternalTunBridge>> bridge_pump;
         std::optional<packet::FdPump> fd_pump;
         std::optional<packet::TunNetworkLease<>> lease;
-        std::optional<packet::TunDefaultPolicy<>> default_policy;
-        std::optional<StrictTunOwner> network_owner;
+        std::unique_ptr<StrictTunNetwork> strict;
         std::optional<StrictTunRequest> pending_strict_request;
 #if defined(NEXUS_ENABLE_IO_URING)
         std::optional<platform::UringMultishotLoop> uring_rx;
@@ -179,11 +178,8 @@ export namespace cli::tun_enabled {
 #endif
         }
         [[nodiscard]] auto has_uring_rx() const noexcept -> bool { return uring_fd() >= 0; }
-        [[nodiscard]] auto has_policy_health() const noexcept -> bool { return default_policy.has_value() || network_owner.has_value(); }
-        [[nodiscard]] auto policy_fd() const noexcept -> int {
-            if (network_owner) return network_owner->native_handle();
-            return default_policy ? default_policy->native_handle() : -1;
-        }
+        [[nodiscard]] auto has_policy_health() const noexcept -> bool { return strict != nullptr; }
+        [[nodiscard]] auto policy_fd() const noexcept -> int { return strict ? strict->native_handle() : -1; }
         [[nodiscard]] auto start_bridge(std::shared_ptr<platform::ExternalTunBridge> b,
             packet::MemoryLink& link, std::uint16_t mtu) -> std::expected<std::string, std::string> {
             if (!b) return std::unexpected("TUN bridge handle is null");
@@ -205,9 +201,9 @@ export namespace cli::tun_enabled {
 #ifndef NEXUS_TUN_HOST_DNS
                 return std::unexpected("TUN host-dns backend is not enabled in this build");
 #else
-                if (cfg.dns_listener_address.empty() || cfg.dns_listener_address.size() >= request.dns_stub.size())
-                    return std::unexpected("TUN host-dns requires a supervised strict-route and a DNS stub");
-                std::ranges::copy(cfg.dns_listener_address, request.dns_stub.begin());
+                if (!cfg.strict_route || cfg.dns_listener_address.empty())
+                    return std::unexpected("TUN host-dns requires strict-route and a DNS stub");
+                request.dns_stub = cfg.dns_listener_address;
 #endif
             }
             auto& nopts = request.network;
@@ -222,8 +218,6 @@ export namespace cli::tun_enabled {
             if (auto ok = add_fam(cfg.inet4_address, false); !ok) return std::unexpected(std::move(ok.error()));
             if (auto ok = add_fam(cfg.inet6_address, true); !ok) return std::unexpected(std::move(ok.error()));
             if (cfg.strict_route) {
-                if (cfg.interface_name.size() >= request.name.size()) return std::unexpected("invalid TUN interface-name");
-                std::ranges::copy(cfg.interface_name, request.name.begin());
                 if (cfg.socket_mark) request.policy.mark = *cfg.socket_mark;
                 request.policy.include_mark = cfg.include_routing_mark;
                 request.policy.exclude_mark = cfg.exclude_routing_mark;
@@ -234,26 +228,20 @@ export namespace cli::tun_enabled {
             } else if (auto ok = detail::populate_non_strict_routes(cfg, nopts); !ok) {
                 return std::unexpected(std::move(ok.error()));
             }
-            request.multi_queue = cfg.multi_queue; request.vnet_hdr = false;
             return request;
         }
 
         [[nodiscard]] auto start_linux_device(config::TunInbound const& cfg, packet::MemoryLink& link,
-            bool supervise_strict_network, StrictTunRequest const& request,
+            StrictTunRequest&& request,
             std::optional<packet::PlatformTun> supplied) -> std::expected<std::string, std::string> {
             using Clock = std::chrono::steady_clock;
             if (supplied) platform_tun.emplace(std::move(*supplied));
-            else if (cfg.strict_route && supervise_strict_network) {
-                network_owner.emplace();
-                auto started = network_owner->start(request);
-                if (!started) return std::unexpected(std::move(started.error()));
-                platform_tun.emplace(std::move(*started));
-            } else {
+            else {
                 auto t = packet::LinuxTun::create(cfg.interface_name, {.vnet_hdr = false, .multi_queue = cfg.multi_queue});
                 if (!t) return std::unexpected("failed creating TUN device " + cfg.interface_name);
                 platform_tun.emplace(std::move(*t));
             }
-            if (request.network.address_count && !network_owner) {
+            if (request.network.address_count) {
                 auto tok = platform_tun->claim_network();
                 if (!tok) return std::unexpected("failed claiming TUN network");
                 if (auto st = packet::TunNetworkLease<>::emplace_into(lease, std::move(*tok), request.network); !st)
@@ -277,13 +265,13 @@ export namespace cli::tun_enabled {
             }
 #endif
             active_name = std::string(platform_tun->name());
-            if (cfg.strict_route && !network_owner) pending_strict_request = request;
+            if (cfg.strict_route) pending_strict_request.emplace(std::move(request));
             return active_name;
         }
 
         template<class Server>
         [[nodiscard]] auto start_platform_device(Server& routing, Server& parent, config::TunInbound const& cfg,
-            TunRedirectConfig const& redirect, packet::MemoryLink& link, bool supervise_strict_network,
+            TunRedirectConfig const& redirect, packet::MemoryLink& link,
             std::optional<packet::PlatformTun> supplied) -> std::expected<std::string, std::string> {
             if (supplied && (supplied->native_handle() < 0 || cfg.inet4_address || cfg.inet6_address ||
                 cfg.auto_route || cfg.strict_route || (!cfg.interface_name.empty() && cfg.interface_name != supplied->name())))
@@ -291,8 +279,8 @@ export namespace cli::tun_enabled {
             routing.inherit_routing(parent, 0, 1, cfg.socket_mark);
             std::optional<std::uint16_t> redirect_port;
             if (cfg.auto_redirect) {
-                if (!supervise_strict_network || !cfg.strict_route)
-                    return std::unexpected("TUN auto-redirect requires a supervised strict-route");
+                if (!cfg.strict_route)
+                    return std::unexpected("TUN auto-redirect requires strict-route");
                 auto port = routing.start_tun_redirect(cfg.inet4_address.has_value(), cfg.inet6_address.has_value(), cfg.dns_hijack_tcp);
                 if (!port) return std::unexpected("TUN auto-redirect listener: " + port.error().message());
                 redirect_port = *port;
@@ -300,34 +288,26 @@ export namespace cli::tun_enabled {
                 if (auto ok = routing.prepare_routing(1, false); !ok) return std::unexpected(ok.error().message());
                 if (auto ok = routing.activate_context(); !ok) return std::unexpected(ok.error().message());
             }
-            if (cfg.host_dns_resolved && (!supervise_strict_network || !cfg.strict_route))
-                return std::unexpected("TUN host-dns requires a supervised strict-route and a DNS stub");
             auto req = prepare_linux_request(cfg, redirect, redirect_port);
             if (!req) return std::unexpected(std::move(req.error()));
-            return start_linux_device(cfg, link, supervise_strict_network, *req, std::move(supplied));
+            return start_linux_device(cfg, link, std::move(*req), std::move(supplied));
         }
 
         [[nodiscard]] auto activate_strict_policy() -> std::expected<void, std::string> {
             if (!pending_strict_request) return {};
-            auto req = std::move(*pending_strict_request); pending_strict_request.reset();
             if (!lease) return std::unexpected("TUN strict-route requires an address");
-            using Clock = std::chrono::steady_clock;
-            default_policy.emplace();
-            auto dl = Clock::now() + std::chrono::seconds(3);
-            auto ok = default_policy->start(*lease, req.policy, dl, dl + std::chrono::seconds(2), req.excludes, req.redirect, req.includes);
-            if (!ok) return std::unexpected(std::format("TUN strict-route installation failed (code={})", static_cast<int>(ok.error().code)));
-            return {};
+            strict = std::make_unique<StrictTunNetwork>();
+            auto result = strict->start(*lease, std::move(*pending_strict_request));
+            pending_strict_request.reset();
+            return result;
         }
 
         [[nodiscard]] auto update_route_sets(config::TunInbound const& next_cfg) -> std::expected<void, std::string> {
             using Clock = std::chrono::steady_clock;
-            if (network_owner || default_policy) {
+            if (strict) {
                 std::vector<packet::TunAddress> excludes, includes;
                 if (auto ok = detail::collect_linux_route_cidrs(next_cfg, false, excludes, includes); !ok) return ok;
-                if (network_owner) return network_owner->update_routes(excludes, includes);
-                auto upd = default_policy->update_routes(excludes, includes, Clock::now() + std::chrono::seconds(3));
-                if (!upd) return std::unexpected(std::format("TUN policy update failed (code={})", static_cast<int>(upd.error().code)));
-                return {};
+                return strict->update_routes(std::move(excludes), std::move(includes));
             }
             if (lease) {
                 auto opts = lease->network_options();
@@ -398,9 +378,7 @@ export namespace cli::tun_enabled {
         }
 
         [[nodiscard]] auto check_policy_health() -> bool {
-            if (default_policy && !default_policy->check()) return false;
-            if (network_owner && !network_owner->healthy()) return false;
-            return true;
+            return !strict || strict->healthy();
         }
 
         auto release(std::string& error_out, bool& had_error) noexcept -> void {
@@ -410,14 +388,16 @@ export namespace cli::tun_enabled {
             disable_uring_rx();
 #endif
             fd_pump.reset();
-            if (default_policy) {
-                (void)default_policy->stop(Clock::now() + std::chrono::seconds(3));
-                if (!default_policy->drained()) { error_out = "TUN strict-route cleanup could not be verified"; had_error = true; }
-                default_policy.reset();
+            if (strict) {
+                if (!strict->stop() && !had_error) { error_out = "TUN strict-route cleanup could not be verified"; had_error = true; }
+                strict.reset();
             }
-            if (lease) { (void)lease->stop(Clock::now() + std::chrono::seconds(3)); lease.reset(); }
+            if (lease) {
+                (void)lease->stop(Clock::now() + std::chrono::seconds(3));
+                if (!lease->drained() && !had_error) { error_out = "TUN device cleanup could not be verified"; had_error = true; }
+                lease.reset();
+            }
             if (platform_tun) { platform_tun->close(); platform_tun.reset(); }
-            if (network_owner) { if (!network_owner->stop() && !had_error) { error_out = "TUN strict-route cleanup could not be verified"; had_error = true; } network_owner.reset(); }
         }
     };
 }

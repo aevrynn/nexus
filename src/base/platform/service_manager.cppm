@@ -137,6 +137,7 @@ export namespace platform {
             out += std::format("WorkingDirectory={}\n", spec.working_dir);
         out += std::format("ExecStartPre=\"{}\" check --config \"{}\"\n", spec.binary_path, spec.config_path);
         out += std::format("ExecStart=\"{}\" run --config \"{}\"\n", spec.binary_path, spec.config_path);
+        if (!spec.user_scope) out += std::format("ExecStopPost=\"{}\" --cleanup-tun\n", spec.binary_path);
         out += "ExecReload=/bin/kill -HUP $MAINPID\n";
         out += "Restart=on-failure\nRestartSec=3s\nTimeoutStopSec=15s\n";
         if (!spec.log_path.empty()) {

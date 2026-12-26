@@ -1,5 +1,6 @@
 export module packet.tun_default_policy;
 import std;
+import functional;
 import containers.inplace_vector;
 import containers.flat_hash_map;
 import containers.flat_hash_set;
@@ -19,25 +20,7 @@ export import packet.tun_policy_routes;
 export namespace packet {
     namespace tun_policy_detail {
         namespace a=platform::netlink_abi; namespace n=platform::netlink; namespace r=platform::routing; namespace t=tun_network_detail;
-        using Clock=std::chrono::steady_clock; inline constexpr std::uint8_t kRtnThrow=8; inline constexpr std::size_t kInlineRuleExcludeCap=64;
-        template<class Record> struct Entry {Record value;bool attempted=false,owned=false;};
-        template<class T,std::size_t InlineN> class SmallList {
-            containers::inplace_vector<T,InlineN> head_; std::vector<T> tail_;
-        public:
-            [[nodiscard]] auto size() const noexcept -> std::size_t { return head_.size()+tail_.size(); }
-            auto operator[](std::size_t i) noexcept -> T& { return i<head_.size() ? head_[i] : tail_[i-head_.size()]; }
-            auto push_back(T value) -> void { if (tail_.empty() && head_.size()<InlineN) head_.push_back(std::move(value)); else tail_.push_back(std::move(value)); }
-            auto reserve_extra(std::size_t n) -> void { tail_.reserve(tail_.size() + n); }
-            auto sort_head(auto&& cmp) -> void { if (tail_.empty()) std::ranges::sort(head_,cmp); }
-            auto for_each(auto&& fn) -> void { for (auto& v:head_) fn(v); for (auto& v:tail_) fn(v); }
-            auto for_each(auto&& fn) const -> void { for (auto const& v:head_) fn(v); for (auto const& v:tail_) fn(v); }
-            auto for_each_reverse(auto&& fn) -> void { for (auto it=tail_.rbegin();it!=tail_.rend();++it) fn(*it); for (auto it=head_.rbegin();it!=head_.rend();++it) fn(*it); }
-            auto any_of(auto&& pred) const -> bool { return std::ranges::any_of(head_,pred) || std::ranges::any_of(tail_,pred); }
-            auto erase_if(auto&& pred) -> void {
-                std::size_t w=0; for (std::size_t i=0;i<head_.size();++i) if (!pred(head_[i])) { if (w!=i) head_[w]=std::move(head_[i]); ++w; }
-                while (head_.size()>w) head_.pop_back(); std::erase_if(tail_,pred);
-            }
-        };
+        using Clock=std::chrono::steady_clock; inline constexpr std::size_t kInlineRuleExcludeCap=64;
         struct AddrHash { auto operator()(TunAddress const& v) const noexcept -> std::size_t { std::size_t h=(std::size_t(v.family)<<8)^v.prefix; for (auto b:v.bytes) h=(h^b)*1099511628211ull; return h; } };
         struct RouteKey { TunAddress destination{}; std::uint32_t table=0,priority=0,index=0; auto operator==(RouteKey const&) const -> bool = default; };
         struct RouteKeyHash { auto operator()(RouteKey const& k) const noexcept -> std::size_t { return AddrHash{}(k.destination)^(std::size_t(k.table)*2654435761ull)^(std::size_t(k.priority)<<16)^k.index; } };
@@ -65,6 +48,15 @@ export namespace packet {
         bool starting_=false,started_=false,stopped_=false,drift_=false,uncertain_=false,watch_local_=false,use_route_table_=false,route_index_valid_=false;
         struct Pending {std::uint16_t type=0;std::uint32_t sequence=0;bool seen=false;};
         Pending pending_; TunPolicyCleanup cleanup_;
+        friend struct TunPolicyRecovery;
+        functional::move_only_function<bool()> save_recovery_;
+        auto open_channels() -> std::expected<void,TunPolicyFailure> {
+            namespace d=tun_policy_detail;
+            if(auto opened=socket_.open();!opened)return failure(opened.error());
+            std::array groups{d::a::RTNLGRP_IPV4_NETCONF,d::a::RTNLGRP_LINK,d::a::RTNLGRP_IPV4_ROUTE,d::a::RTNLGRP_IPV6_ROUTE,d::a::RTNLGRP_IPV4_RULE,d::a::RTNLGRP_IPV6_RULE};
+            if(auto opened=watch_.open(groups);!opened)return failure(opened.error());
+            return {};
+        }
         static auto fail(TunPolicyError code) -> std::unexpected<TunPolicyFailure> {return std::unexpected(TunPolicyFailure{code,{}});}
         static auto failure(platform::netlink::Failure value) -> std::unexpected<TunPolicyFailure> {return std::unexpected(TunPolicyFailure{TunPolicyError::netlink,value});}
         auto invalidate() noexcept -> void { uncertain_=drift_=true;reverse_.invalidate(); rules_.for_each([](auto& v){v.owned=false;}); routes_.for_each([](auto& v){v.owned=false;}); }
@@ -130,12 +122,16 @@ export namespace packet {
             namespace d=tun_policy_detail;
             return socket_.dump(d::a::RTM_GETRULE,d::t::native_family(family),deadline,[&](d::n::Message message)->std::expected<void,d::n::Failure> { auto p=d::r::parse_rule(message); return !p ? std::unexpected(p.error()) : visitor(*p); });
         }
-        template<class Record> auto count(Record const& desired,Clock::time_point deadline) -> std::expected<std::size_t,TunPolicyFailure> {
-            namespace d=tun_policy_detail; std::size_t found=0; bool exact=true;
-            auto visit=[&](Record const& value)->std::expected<void,d::n::Failure> { if(d::same_key(value,desired)){++found;exact&=value==desired;} return {}; };
+        template<class Record> auto count(Record const& desired,Clock::time_point deadline,bool recovering=false) -> std::expected<std::size_t,TunPolicyFailure> {
+            namespace d=tun_policy_detail; std::size_t found=0; bool conflict=false;
+            auto visit=[&](Record const& value)->std::expected<void,d::n::Failure> {
+                if(d::same_key(value,desired)){if(value==desired)++found;else conflict=true;}
+                return {};
+            };
             auto scanned=[&]{ if constexpr(std::same_as<Record,Rule>) return rules(desired.family,deadline,visit); else return d::t::View(socket_,index_,deadline).template routes<Route>(desired.destination.family,visit); }();
             if(!scanned) return failure(scanned.error());
-            return exact ? std::expected<std::size_t,TunPolicyFailure>(found) : fail(TunPolicyError::ownership);
+            if(conflict && (!recovering || found))return fail(TunPolicyError::ownership);
+            return found;
         }
         template<class Record> auto request(Record const& value,bool add) -> platform::netlink::Request {
             if constexpr(std::same_as<Record,Rule>) return platform::routing::rule_request(value,add);
@@ -205,7 +201,7 @@ export namespace packet {
             r.priority=1024; r.protocol=d::a::RTPROT_STATIC; r.scope=family==4?d::a::RT_SCOPE_LINK:d::a::RT_SCOPE_UNIVERSE; r.type=d::a::RTN_UNICAST; r.source=tun_source_[family==4?0:1]; return r;
         }
         auto make_throw_route(TunAddress const& dest) const noexcept -> Route {
-            namespace d=tun_policy_detail; Route r{}; r.destination=dest; r.table=options_.route_table; r.priority=1023; r.protocol=d::a::RTPROT_STATIC; r.scope=d::a::RT_SCOPE_UNIVERSE; r.type=d::kRtnThrow; return r;
+            namespace d=tun_policy_detail; Route r{}; r.destination=dest; r.table=options_.route_table; r.priority=1023; r.protocol=d::a::RTPROT_STATIC; r.scope=d::a::RT_SCOPE_UNIVERSE; r.type=d::a::RTN_THROW; return r;
         }
         auto build_route_table_entries(std::span<TunAddress const> excludes,std::span<TunAddress const> includes,auto&& emit) const -> void {
             namespace d=tun_policy_detail; d::PrefixIndex const exc_index(excludes);
@@ -316,6 +312,7 @@ export namespace packet {
             if (excludes.size()>max_tun_excludes || includes.size()>max_tun_excludes || redirect.protected_count>redirect.protected_destinations.size() ||
                 redirect.include_uid_count>redirect.include_uids.size() || redirect.exclude_uid_count>redirect.exclude_uids.size() ||
                 redirect.include_if_count>redirect.include_interfaces.size() || redirect.exclude_if_count>redirect.exclude_interfaces.size() ||
+                !std::ranges::all_of(std::span(redirect.protected_destinations).first(redirect.protected_count), [](auto const& p){ return d::t::valid(p,true); }) ||
                 !valid_uids(std::span(redirect.include_uids).first(redirect.include_uid_count)) || !valid_uids(std::span(redirect.exclude_uids).first(redirect.exclude_uid_count)) ||
                 !valid_ifs(std::span(redirect.include_interfaces).first(redirect.include_if_count)) || !valid_ifs(std::span(redirect.exclude_interfaces).first(redirect.exclude_if_count)) ||
                 (options.include_mark && !options.include_mark->valid()) || (options.exclude_mark && !options.exclude_mark->valid()) ||
@@ -329,10 +326,9 @@ export namespace packet {
             if (options.priority > 32765 || pre_slots + cap_slots > 32766u - options.priority) return fail(TunPolicyError::configuration);
             capture_priority_=static_cast<std::uint32_t>(options.priority+pre_slots); last_priority_=static_cast<std::uint32_t>(capture_priority_+cap_slots-1);
             auto device=lease.verified_device(deadline); if(!device)return fail(TunPolicyError::ownership); index_=device->index;
-            if(auto opened=socket_.open();!opened)return failure(opened.error());
-            std::array groups{d::a::RTNLGRP_IPV4_NETCONF,d::a::RTNLGRP_LINK,d::a::RTNLGRP_IPV4_ROUTE,d::a::RTNLGRP_IPV6_ROUTE,d::a::RTNLGRP_IPV4_RULE,d::a::RTNLGRP_IPV6_RULE};
-            if(auto opened=watch_.open(groups);!opened)return failure(opened.error());
+            if(auto opened=open_channels(); !opened) return opened;
             auto result=preflight(network,deadline,excludes,device->name,redirect,includes);
+            if (result && save_recovery_ && !save_recovery_()) result=fail(TunPolicyError::state);
             if(result) if(auto rev=reverse_.start([&]{return synchronize();},[&](auto index,auto name){return same_link(index,name,deadline);}); !rev) result=failure(rev.error());
             if(result) routes_.for_each([&](auto& e){if(result && (!use_route_table_ || e.value.table!=options_.route_table)) result=mutate(e,true,deadline);});
             if(result && use_route_table_) { std::vector<Entry<Route>*> bulk; routes_.for_each([&](auto& e){if(e.value.table==options_.route_table) bulk.push_back(&e);}); result=mutate_route_table_batch(bulk,true,deadline); }
@@ -363,15 +359,15 @@ export namespace packet {
             std::vector<AddUndo> undo_adds; std::vector<RemUndo> undo_rems; containers::FlatHashMap<d::RouteKey,std::size_t,d::RouteKeyHash> rem_undo_pos, add_undo_pos;
             routes_.for_each([&](auto const& e) {
                 if (e.value.table!=options_.route_table || !e.owned) return;
-                auto k=d::route_key(e.value); pre_table.emplace(k,e.value); (e.value.type==d::kRtnThrow ? pre_thr : pre_uni).push_back(e.value.destination);
-                if (!desired.contains(k)) { (e.value.type==d::kRtnThrow ? rem_thr : rem_uni).push_back(k); rem_undo_pos.emplace(k,undo_rems.size()); undo_rems.push_back({k,e.value}); }
+                auto k=d::route_key(e.value); pre_table.emplace(k,e.value); (e.value.type==d::a::RTN_THROW ? pre_thr : pre_uni).push_back(e.value.destination);
+                if (!desired.contains(k)) { (e.value.type==d::a::RTN_THROW ? rem_thr : rem_uni).push_back(k); rem_undo_pos.emplace(k,undo_rems.size()); undo_rems.push_back({k,e.value}); }
             });
             d::PrefixIndex const pre_uni_idx(pre_uni), pre_thr_idx(pre_thr);
             auto pre_captured=[&](TunAddress const& dst){ return pre_uni_idx.covers(dst) && !pre_thr_idx.covers(dst); };
             std::size_t max_guards=0;
             for (auto const& [k,r] : desired) if (!pre_table.contains(k)) {
-                bool const carve=(r.type==d::kRtnThrow && pre_captured(r.destination)); max_guards+=carve;
-                (r.type==d::kRtnThrow ? (carve ? add_thr_carve : add_thr_safe) : add_uni).push_back(k); add_undo_pos.emplace(k,undo_adds.size()); undo_adds.push_back({k,r});
+                bool const carve=(r.type==d::a::RTN_THROW && pre_captured(r.destination)); max_guards+=carve;
+                (r.type==d::a::RTN_THROW ? (carve ? add_thr_carve : add_thr_safe) : add_uni).push_back(k); add_undo_pos.emplace(k,undo_adds.size()); undo_adds.push_back({k,r});
             }
             // Preallocate route storage, batches, and undo journal before the first kernel mutation.
             routes_.reserve_extra(undo_adds.size() + undo_rems.size() + max_guards);
@@ -400,24 +396,24 @@ export namespace packet {
                 (void)observe(); bool policy_breach=false, any_guarded=false;
                 auto is_owned=[&](d::RouteKey const& k) noexcept { auto* e=find_entry(k); return e && e->owned; };
                 auto track=[&](d::RouteKey const& k,Route const& r) noexcept { if (auto* e=find_entry(k)) e->attempted=true; else { route_index_valid_=false; route_index_.clear(); routes_.push_back({r,true,false}); } };
-                auto has_unrestored_sub_throw=[&](TunAddress const& dst) noexcept { return std::ranges::any_of(undo_rems,[&](auto const& ur){ return ur.attempted && ur.route.type==d::kRtnThrow && !ur.restored && d::cidr_covers(dst,ur.route.destination); }); };
+                auto has_unrestored_sub_throw=[&](TunAddress const& dst) noexcept { return std::ranges::any_of(undo_rems,[&](auto const& ur){ return ur.attempted && ur.route.type==d::a::RTN_THROW && !ur.restored && d::cidr_covers(dst,ur.route.destination); }); };
                 auto guard_throw=[&](AddUndo& ua) -> bool {
-                    if (ua.route.type!=d::kRtnThrow || !pre_captured(ua.route.destination) || ua.guarded) return true;
+                    if (ua.route.type!=d::a::RTN_THROW || !pre_captured(ua.route.destination) || ua.guarded) return true;
                     if (Clock::now()>=rb_dl || has_unrestored_sub_throw(ua.route.destination)) return false;
                     Route g=make_tun_route(ua.route.destination.family,options_.route_table,ua.route.destination); g.priority=1022;
                     track(d::route_key(g),g); if (!reconcile_route(g,true,rb_dl)) return false; ua.guarded=true; any_guarded=true; return true;
                 };
-                auto mark_unguarded=[&]() noexcept { for (auto const& ua : undo_adds) if (ua.attempted && ua.route.type==d::kRtnThrow && !ua.cleared && !ua.guarded && pre_captured(ua.route.destination)) policy_breach=true; };
+                auto mark_unguarded=[&]() noexcept { for (auto const& ua : undo_adds) if (ua.attempted && ua.route.type==d::a::RTN_THROW && !ua.cleared && !ua.guarded && pre_captured(ua.route.destination)) policy_breach=true; };
                 auto restore_all_rems=[&]{
-                    for (bool want_thr : {true,false}) for (auto& ur : undo_rems) { if (!ur.attempted || (ur.route.type==d::kRtnThrow)!=want_thr || ur.restored) continue; if (Clock::now()>=rb_dl) { policy_breach=true; break; } track(ur.key,ur.route); if (reconcile_route(ur.route,true,rb_dl)) ur.restored=true; else policy_breach=true; }
+                    for (bool want_thr : {true,false}) for (auto& ur : undo_rems) { if (!ur.attempted || (ur.route.type==d::a::RTN_THROW)!=want_thr || ur.restored) continue; if (Clock::now()>=rb_dl) { policy_breach=true; break; } track(ur.key,ur.route); if (reconcile_route(ur.route,true,rb_dl)) ur.restored=true; else policy_breach=true; }
                     for (auto const& ur : undo_rems) if (ur.attempted && !ur.restored) policy_breach=true;
                 };
                 auto const now1=Clock::now(); auto const dump_dl=now1<rb_dl ? now1+(rb_dl-now1)/2 : rb_dl;
                 auto live=(now1<rb_dl) ? try_dump(dump_dl) : decltype(dump_route_table(dump_dl))(fail(TunPolicyError::readback));
                 if (!live) {
                     restore_all_rems();
-                    if (!policy_breach) for (auto& ua : undo_adds) if (ua.attempted && ua.route.type!=d::kRtnThrow && is_owned(ua.key)) if (Clock::now()>=rb_dl || !reconcile_route(ua.route,false,rb_dl)) break;
-                    for (auto& ua : undo_adds) if (ua.attempted && ua.route.type==d::kRtnThrow && !ua.cleared && !ua.guarded) {
+                    if (!policy_breach) for (auto& ua : undo_adds) if (ua.attempted && ua.route.type!=d::a::RTN_THROW && is_owned(ua.key)) if (Clock::now()>=rb_dl || !reconcile_route(ua.route,false,rb_dl)) break;
+                    for (auto& ua : undo_adds) if (ua.attempted && ua.route.type==d::a::RTN_THROW && !ua.cleared && !ua.guarded) {
                         if (Clock::now()>=rb_dl) break; if (has_unrestored_sub_throw(ua.route.destination)) continue;
                         if (is_owned(ua.key) && reconcile_route(ua.route,false,rb_dl)) ua.cleared=true; else (void)guard_throw(ua);
                     }
@@ -426,12 +422,12 @@ export namespace packet {
                 for (auto& ur : undo_rems) if (ur.attempted) if (auto lit=live->find(ur.key); lit!=live->end() && lit->second.first==ur.route) ur.restored=true;
                 for (auto const& [k,r] : pre_table) { auto uit=rem_undo_pos.find(k); if (uit!=rem_undo_pos.end() && undo_rems[uit->second].attempted) continue; auto it=live->find(k); if (it==live->end() || it->second.first!=r) policy_breach=true; }
                 restore_all_rems();
-                if (!policy_breach) for (auto& ua : undo_adds) if (ua.attempted && ua.route.type!=d::kRtnThrow) {
+                if (!policy_breach) for (auto& ua : undo_adds) if (ua.attempted && ua.route.type!=d::a::RTN_THROW) {
                     auto lit=live->find(ua.key); if (lit==live->end()) continue;
                     bool mine=is_owned(ua.key) || (!prev_drift && !drift_ && lit->second.second==1 && lit->second.first==ua.route);
                     if (Clock::now()>=rb_dl || !mine || !reconcile_route(ua.route,false,rb_dl)) { policy_breach=true; break; }
                 }
-                for (auto& ua : undo_adds) if (ua.attempted && ua.route.type==d::kRtnThrow && !ua.cleared && !ua.guarded) {
+                for (auto& ua : undo_adds) if (ua.attempted && ua.route.type==d::a::RTN_THROW && !ua.cleared && !ua.guarded) {
                     auto lit=live->find(ua.key); if (lit==live->end()) { ua.cleared=true; continue; }
                     if (Clock::now()>=rb_dl) { mark_unguarded(); break; } if (has_unrestored_sub_throw(ua.route.destination)) { policy_breach=true; continue; }
                     bool mine=is_owned(ua.key) || (!prev_drift && !drift_ && lit->second.second==1 && lit->second.first==ua.route);
@@ -455,6 +451,8 @@ export namespace packet {
             };
             std::expected<void,TunPolicyFailure> res;
             try {
+                // Both old and staged routes must be recoverable throughout a reload.
+                if (save_recovery_ && !save_recovery_()) { sweep_clean(); return fail(TunPolicyError::state); }
                 if (res=mutate_route_table_batch(b_add_thr_safe,true,deadline,&touched_adds); res) if (res=mutate_route_table_batch(b_add_uni,true,deadline,&touched_adds); res) if (res=mutate_route_table_batch(b_add_thr_carve,true,deadline,&touched_adds); res) if (res=mutate_route_table_batch(b_rem_uni,false,deadline,&touched_rems); res) if (res=mutate_route_table_batch(b_rem_thr,false,deadline,&touched_rems); res) { if (auto obs=observe(); !obs || drift_) res=!obs ? obs : fail(TunPolicyError::drift); else { sweep_clean(); return {}; } }
             } catch (...) { pending_={}; route_index_valid_=false; route_index_.clear(); if (sync_attempted()) try { (void)rollback(prev_drift); } catch (...) { invalidate_route_table(); } else { erase_unattempted(); try { rebuild_route_index(); } catch (...) {} } throw; }
             if (!sync_attempted()) { erase_unattempted(); try { rebuild_route_index(); } catch (...) {} return drift_ ? fail(TunPolicyError::drift) : res; }
@@ -477,9 +475,21 @@ export namespace packet {
             } catch (...) { routes_.for_each([&](auto& e){if(e.value.table==options_.route_table)remove(e);}); }
             routes_.for_each([&](auto& e){if(e.value.table==options_.capture_table)remove(e);}); rules_.for_each_reverse([&](auto& e){if(e.value.table!=options_.capture_table && (!use_route_table_ || e.value.table!=options_.route_table) && e.value.priority<capture_priority_)remove(e);});
             routes_.for_each_reverse([&](auto& e){if(e.value.table==options_.bypass_table)remove(e);});
-            auto reverse=reverse_.stop([&]{return synchronize();},[&](auto index,auto name){return same_link(index,name,deadline);});
+            auto reverse=reverse_.stop([&]{return synchronize();},[&](auto index,auto name)->std::optional<bool>{
+                auto link=tun_network_detail::View(socket_,index,deadline).link();
+                if(!link)return {};
+                return *link && (**link).name==name;
+            });
             cleanup_.settings_restored=reverse.restored;cleanup_.settings_preserved=reverse.preserved;cleanup_.uncertain+=reverse.uncertain; socket_.close();watch_.close();stopped_=true;cleanup_.descriptors_closed=true;return cleanup_;
         }
         [[nodiscard]] auto native_handle() const noexcept -> int{return watch_.native_handle();} [[nodiscard]] auto local_destinations() const noexcept -> std::span<TunAddress const> {return local_destinations_;} [[nodiscard]] auto cleanup() const noexcept -> TunPolicyCleanup{return cleanup_;} [[nodiscard]] auto drained() const noexcept -> bool{return stopped_ && cleanup_.descriptors_closed && !cleanup_.uncertain;}
+    };
+
+    struct TunPolicyRecovery {
+        static auto attach(TunDefaultPolicy<>& policy, functional::move_only_function<bool()> save) -> void {
+            policy.save_recovery_ = std::move(save);
+        }
+        [[nodiscard]] static auto encode(TunDefaultPolicy<> const& policy, std::string& bytes) -> bool;
+        [[nodiscard]] static auto restore(std::span<std::uint8_t const> bytes, std::chrono::steady_clock::time_point deadline) -> bool;
     };
 }

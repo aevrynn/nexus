@@ -198,6 +198,10 @@ export namespace packet::tun_network_detail {
         });
         if (!parsed) return std::unexpected(parsed.error());
         if (!destination && result.destination.prefix) return nl::fail(nl::Error::protocol);
+        // Linux attaches lo to IPv6 throw routes with no outgoing device.
+        // Normalize only that implicit OIF for dump and notification identity.
+        if (result.destination.family == 6 && result.type == abi::RTN_THROW &&
+            result.index == abi::LOOPBACK_IFINDEX) result.index = 0;
         return result;
     }
 } // namespace packet::tun_network_detail

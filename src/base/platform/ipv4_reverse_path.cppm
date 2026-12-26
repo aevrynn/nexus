@@ -75,6 +75,15 @@ export namespace platform::routing {
             if(!all_ || !std::ranges::all_of(std::span(found).first(entries_.size()),[](bool value){return value;}))return d::n::fail(d::n::Error::protocol);
             return {};
         }
+        auto for_each_change(auto&& emit) const -> void {
+            if (all_) for (auto const& entry : entries_)
+                if (std::max(*all_, entry.original) == 1) emit(entry);
+        }
+        [[nodiscard]] auto resume(std::int32_t index, std::array<char,16> name, std::int32_t original) -> bool {
+            if (index <= 0 || original < 0 || original > 1 || entries_.size() == entries_.capacity()) return false;
+            entries_.push_back({index, original, name, true, true});
+            return true;
+        }
         [[nodiscard]] auto observe(netlink::Message message) -> std::expected<void,netlink::Failure> {
             namespace d=reverse_path_detail;
             auto value=d::parse(message);if(!value){invalidate();return std::unexpected(value.error());}
@@ -120,7 +129,9 @@ export namespace platform::routing {
             for(auto& entry:entries_)if(entry.attempted) {
                 auto drained=observe();
                 if(!drained || !entry.owned){++report.preserved;if(uncertain_)++report.uncertain;continue;}
-                if(!verify(entry.index,entry.name)){++report.preserved;continue;}
+                std::optional<bool> same=verify(entry.index,entry.name);
+                if(!same){++report.uncertain;continue;}
+                if(!*same){++report.preserved;continue;}
                 auto before=d::access(entry);
                 if(!before){++report.uncertain;continue;}
                 if(*before!=2){entry.owned=false;++report.preserved;continue;}

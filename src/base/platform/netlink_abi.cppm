@@ -231,6 +231,8 @@ export namespace platform::netlink_abi {
     inline constexpr int RT_SCOPE_LINK=253;
     inline constexpr int RTN_UNICAST=1;
     inline constexpr int RTN_LOCAL=2;
+    inline constexpr int RTN_THROW=8;
+    inline constexpr int LOOPBACK_IFINDEX=1;
     inline constexpr int RTM_F_LOOKUP_TABLE=4096;
     inline constexpr int IPPROTO_UDP=17;
     inline constexpr int TUNSETPERSIST=1074025675;

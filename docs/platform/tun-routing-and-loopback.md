@@ -12,7 +12,7 @@
 
 ## 2. Linux：标记、策略路由与 `auto-redirect`
 
-Linux 路由式 TUN（`tun-inbound`、`tun-host-dns`）按实例分配独立 mark、路由表与优先级（不占用其他 VPN/防火墙的 mark 位），IPv4 与 IPv6 各自维护对称规则集：
+Linux 的 `strict-route` 默认使用 `socket-mark 0x6e780001`，策略规则从优先级 `10000` 开始。接管表、绕行表和按前缀分流的路由表分别使用 `60000`、`60001`、`60002`。启动前检查冲突，已占用的表和规则保持原样。IPv4 与 IPv6 分别安装以下规则。
 
 | 优先级顺序 | 规则与目的 |
 | --- | --- |
@@ -22,7 +22,7 @@ Linux 路由式 TUN（`tun-inbound`、`tun-host-dns`）按实例分配独立 mar
 | 流量接管 | 对目标未标记流量 `lookup nexus_tun` 导入 TUN（或经 `auto-redirect` nftables 透明重定向 TCP/UDP 与优先劫持 DNS 53） |
 
 - 物理出站套接字通过 `SO_MARK` 设置对应 mark；`nftables` 链在 `output` / `prerouting` 钩子显式排除 Nexus mark、回环、TUN 返回流、MPTCP 子流（配置 `exclude-mptcp` 时）及用户排除段。
-- 持续监听 `rtnetlink` 路由、地址、接口与默认网关事件（事件丢失后全量快照重读），确保接口切换或上游变化时绕行表同步更新。多实例间强制检测 TUN 设备名、表名、mark 与优先级冲突。
+- 通过 `rtnetlink` 监听路由和接口。唯一默认路由在同一出口和网关上先添加新 metric、再删除旧值时，保留现有连接。路径改变或事件丢失导致无法确认策略时，服务退出并由 systemd 重新启动。
 
 ## 3. Windows、Apple 与 Android 边界
 
@@ -38,7 +38,7 @@ Linux 路由式 TUN（`tun-inbound`、`tun-host-dns`）按实例分配独立 mar
 ## 5. `SIGKILL` 异常终止与残留恢复
 
 `SIGKILL` 不会触发进程内析构。为保证宿主网络可恢复：
-- Linux 路由式 TUN 的独立网络所有者与客户端宿主监督进程将所创建的设备、netlink 路由/规则、nftables 表与 `systemd-resolved` 链路状态按实例身份记录并持有独立清理路径；数据面异常退出或租约失效后按记录反向撤销本实例对象。
+- Linux 路由式 TUN 由主进程直接维护设备、Netlink 路由与规则、nftables 表和 resolved 链路状态。服务异常退出时由 systemd 启动一次清理，详见 [TUN 生命周期](../architecture/tun.md#系统集成)。
 - 若遇到整机断电或监督进程同样被强杀，下次启动前须先核对并清理带本实例标识的残留网络对象；无法确认所有权时拒绝覆写并输出精确诊断，绝不执行全表清空。
 
 验证方法见[验证体系与实机基线](../planning/validation.md#3-linux-系统集成验证)。

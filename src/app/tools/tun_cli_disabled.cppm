@@ -33,7 +33,7 @@ export namespace cli::tun_enabled {
         auto stop() noexcept -> void {}
     };
 
-    inline auto run_strict_tun_owner() -> int { return 2; }
+    inline auto cleanup_tun() -> int { return 0; }
     [[nodiscard]] inline auto update_active_tun_route_sets(relay::Server const*, config::TunInbound const&)
         -> std::expected<bool, std::string> { return false; }
 }

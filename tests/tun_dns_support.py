@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from e2e_harness import dns_request, exact, free_port, ip, line, nexus_process, process, wire_name
+from e2e_harness import dns_request, exact, free_port, ip, line, nexus_process, process, reload_signal, wire_name
 
 
 def check_strict_dns(nexus_bin, root, prefix, config):
@@ -110,17 +110,14 @@ async def check_metric_replacement(nexus_bin, config):
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     try:
         assert b"TUN listening on nx-strict" in await asyncio.wait_for(proc.stdout.readline(), 10)
-        children = list(Path(f"/proc/{proc.pid}/task").glob("*/children"))
-        if children:
-            owners = [Path("/proc") / pid for path in children for pid in path.read_text().split()]
-            assert any((p / "comm").read_text().strip() == "nexus-tun" and
-                       (p / "cmdline").read_bytes().startswith(b"nexus-tun\0") for p in owners)
+        for path in Path(f"/proc/{proc.pid}/task").glob("*/children"):
+            assert not path.read_text().strip(), "TUN must run in the serving process"
         reader, writer = await asyncio.wait_for(asyncio.open_connection("192.0.2.2", 18080), 5)
         try:
             for previous, new in ((300, 20300), (20300, 300)):
                 defaults("add", new)
                 defaults("del", previous)
-                # A drift notification from the owner would terminate the proxy.
+                # A real policy change would terminate the proxy.
                 try:
                     await asyncio.wait_for(proc.wait(), 0.5)
                 except asyncio.TimeoutError:
@@ -147,23 +144,95 @@ def check_crash_recovery(nexus_bin, config):
     def rules():
         return [ip(family, "rule", "show") for family in ("-4", "-6")]
 
+    runtime = config.parent / "service-runtime"
+    runtime.mkdir(mode=0o700)
+    invocation = os.urandom(16).hex()
+    env = dict(os.environ, RUNTIME_DIRECTORY=str(runtime), INVOCATION_ID=invocation)
+    record = runtime / f"tun-{invocation}.lease"
+
+    def cleanup(expect_success=True, **extra):
+        result = subprocess.run([nexus_bin, "--cleanup-tun"], env={**env, **extra},
+                                capture_output=True, timeout=10)
+        assert (result.returncode == 0) == expect_success, result
+
     original = rules()
     reverse_path = Path("/proc/sys/net/ipv4/conf/nxphysical/rp_filter")
     original_reverse_path = reverse_path.read_text()
-    command = [nexus_bin, "run", "--config", config]
-    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as nexus:
+    # Force a strict per-interface value in this isolated namespace when permitted.
+    try:
+        reverse_path.write_text("1")
+    except OSError:
+        pass
+    saved_filter = reverse_path.read_text()
+    dynamic = config.with_name("recover.kdl")
+    exclusions = config.with_name("recover-excluded.kdl")
+
+    def exclude(prefix):
+        exclusions.write_text('schema-version 2\nkind "predicate"\n'
+                              f'rule type="ip-cidr" value="{prefix}"\n')
+
+    exclude("198.51.100.0/24")
+    text = config.read_text().replace("strict-route #true", """strict-route #true
+      route-exclude-address-set "excluded"
+      route-exclude "2001:db8:3::/64" """)
+    dynamic.write_text(text.replace('routing { final "direct"; }', """routing {
+    rulesets { "excluded" path="recover-excluded.kdl" format="kdl"; }
+    final "direct"
+}"""))
+    command = [nexus_bin, "run", "--config", dynamic]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, bufsize=0) as nexus:
         try:
-            assert b"TUN listening on nx-strict" in line(nexus)
+            try:
+                assert b"TUN listening on nx-strict" in line(nexus)
+            except RuntimeError as exc:
+                if nexus.poll() is None:
+                    raise
+                raise AssertionError(nexus.stderr.read()) from exc
             assert original != rules()
+            if max(int(Path("/proc/sys/net/ipv4/conf/all/rp_filter").read_text()), int(saved_filter)) == 1:
+                assert int(reverse_path.read_text()) == 2
+            assert record.is_file() and record.stat().st_mode & 0o777 == 0o600
+            cleanup(False)
+            assert original != rules() and record.exists()
+            assert "198.51.100.0/24" in ip("-4", "route", "show", "table", "60002")
+            exclude("203.0.113.0/24")
+            reload_signal(nexus)
+            updated = ip("-4", "route", "show", "table", "60002")
+            assert "203.0.113.0/24" in updated and "198.51.100.0/24" not in updated, updated
         finally:
             if nexus.poll() is None:
                 nexus.kill()
-            # The network owner inherits the pipes. EOF follows its rollback after SIGKILL.
             nexus.communicate(timeout=8)
-        link = subprocess.run(["ip", "link", "show", "nx-strict"], capture_output=True, timeout=2)
-        assert link.returncode != 0 and rules() == original
-        assert reverse_path.read_text() == original_reverse_path
-    with process(command) as nexus:
+    link = subprocess.run(["ip", "link", "show", "nx-strict"], capture_output=True, timeout=2)
+    assert link.returncode != 0 and rules() != original
+    cleanup(INVOCATION_ID=os.urandom(16).hex())
+    assert rules() != original and record.exists()
+    contents = record.read_bytes()
+    record.write_bytes(contents[:-1])
+    cleanup(False)
+    assert rules() != original and record.exists()
+    record.write_bytes(contents)
+    # Never delete an ambiguous rule or claim recovery succeeded with one left behind.
+    conflict = ("priority", "10000", "lookup", "main")
+    ip("-4", "rule", "add", *conflict)
+    cleanup(False)
+    assert record.exists() and ip("-4", "rule", "show").count("10000:") == 2
+    ip("-4", "rule", "del", *conflict)
+    # Preserve rules added independently after a crash, even in our priority range.
+    ip("-4", "rule", "add", "priority", "10100", "lookup", "main")
+    previous = ("throw", "198.51.100.0/24", "table", "60002", "metric", "1023", "proto", "static")
+    ip("-4", "route", "add", *previous)
+    cleanup()
+    cleanup()
+    surviving = ip("-4", "route", "show", "table", "60002")
+    assert "198.51.100.0/24" in surviving and "203.0.113.0/24" not in surviving, surviving
+    ip("-4", "route", "del", *previous)
+    assert not record.exists() and "10100:" in ip("-4", "rule", "show")
+    ip("-4", "rule", "del", "priority", "10100", "lookup", "main")
+    assert rules() == original and reverse_path.read_text() == saved_filter
+    with process(command, env=env) as nexus:
         assert b"TUN listening on nx-strict" in line(nexus)
-    assert rules() == original and reverse_path.read_text() == original_reverse_path
-    print("TUN strict-route cleanup and restart after proxy SIGKILL passed")
+    assert not record.exists() and rules() == original and reverse_path.read_text() == saved_filter
+    if original_reverse_path != saved_filter:
+        reverse_path.write_text(original_reverse_path)
+    print("TUN single-process service cleanup, ownership checks and restart after SIGKILL passed")

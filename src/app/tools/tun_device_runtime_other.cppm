@@ -47,7 +47,7 @@ export namespace cli::tun_enabled {
 
         template<class Server>
         [[nodiscard]] auto start_platform_device(Server& routing, Server& parent, config::TunInbound const& cfg,
-            TunRedirectConfig const&, packet::MemoryLink& link, bool,
+            TunRedirectConfig const&, packet::MemoryLink& link,
             std::optional<packet::PlatformTun> supplied) -> std::expected<std::string, std::string> {
             routing.inherit_routing(parent, 0, 1, cfg.socket_mark);
             if (auto ok = routing.prepare_routing(1, false); !ok) return std::unexpected(ok.error().message());

@@ -1,5 +1,4 @@
 #include "../include/nexus/core_c_api.h"
-#include <cassert>
 #include <unistd.h>
 
 import std;
@@ -92,6 +91,8 @@ namespace {
         auto unit = platform::render_systemd_unit(sys_spec);
         require(unit.has_value() && unit->contains("User=nexus") && unit->contains("Group=nexus") &&
             unit->contains("StateDirectory=nexus") &&
+            unit->contains("RuntimeDirectoryMode=0700") &&
+            unit->contains("ExecStopPost=\"/usr/bin/nexus\" --cleanup-tun") &&
             unit->contains("AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN") &&
             unit->contains("ExecStartPre=\"/usr/bin/nexus\" check --config \"/etc/nexus/config.kdl\"") &&
             unit->contains("WantedBy=multi-user.target"), "systemd system unit rendered");
@@ -100,6 +101,7 @@ namespace {
         user_spec.user_scope = true;
         auto user_unit = platform::render_systemd_unit(user_spec);
         require(user_unit.has_value() && !user_unit->contains("User=nexus") &&
+            !user_unit->contains("ExecStopPost=") &&
             user_unit->contains("WantedBy=default.target"), "systemd user unit rendered");
 
         auto plist = platform::render_launchd_plist(sys_spec);
@@ -295,7 +297,6 @@ namespace {
 
     auto test_groups_and_network() -> void {
         using Clock = std::chrono::steady_clock;
-        // 1. KDL parsing for interrupt-exist-connections, idle-timeout-ms, probe-concurrency
         char const* valid_kdl = R"(
 schema-version 1
 role "client"
@@ -349,7 +350,6 @@ routing {
             cfg.selectors[2].probe.probe_concurrency == 2,
             "30B parsed group options match");
 
-        // Invalid probe-concurrency / idle-timeout-ms rejected
         auto bad1 = config::parse_kdl(R"(
 schema-version 1
 role "client"

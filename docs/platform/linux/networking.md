@@ -27,7 +27,7 @@ flowchart LR
 
 - **分阶段提交与补偿回收**：启动按“探测 → 计算路由/nftables 计划 → 打开 TUN 与透明监听 → 提交规则 → 就绪发布”执行；任意步骤失败按逆序撤销本实例已创建的对象。
 - **多实例隔离**：多实例部署须协调各自的 TUN 接口名、nftables 表名、`fwmark` 位域、策略路由表/priority 与监听端口，不可仅靠 systemd `%i` 目录隔离。
-- **安全停止与残留识别**：正常退出撤销本实例 nftables 表、策略路由、地址与网卡句柄；异常终止重启时仅核对并清理带本实例标识的对象，严禁清空宿主全局 ruleset。
+- 正常停止会撤销实例的 nftables 表、策略路由、地址与网卡句柄。进程被强杀后，内核随 Netlink 套接字关闭删除带 `NFT_TABLE_F_OWNER` 的表。随包的 systemd 单元使用 [`ExecStopPost` 恢复策略路由与接口设置](../../architecture/tun.md#系统集成)。
 
 ## DNS 与网络变化
 
