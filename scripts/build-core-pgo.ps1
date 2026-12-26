@@ -13,6 +13,7 @@ param(
     [string]$Profile = "release",
     [switch]$ClientOnly,
     [switch]$NoPgo,
+    [string]$PgoGenerate = "",
     [switch]$Offline,
     [switch]$NoVerify,
     [switch]$DryRun,
@@ -21,6 +22,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if ($NoPgo -and $PgoGenerate) { throw "-NoPgo and -PgoGenerate are mutually exclusive" }
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $manifestDir = if ($ClientOnly) { "mcpp/desktop-client" } else { "mcpp/windows-x64" }
 $pkgDir = Join-Path $RepoRoot $manifestDir
@@ -40,6 +42,7 @@ if ($DryRun) {
     Write-Host "  profile:     $Profile (-Oz + LTO when release/size)"
     Write-Host "  client-only: $($ClientOnly.IsPresent)"
     Write-Host "  pgo:         $(-not $NoPgo.IsPresent) (native build.mcpp NEXUS_PGO_GENERATE -> train -> llvm-profdata -> NEXUS_PGO_USE)"
+    if ($PgoGenerate) { Write-Host "  generate:    $PgoGenerate (Stage 1 only)" }
     Write-Host "  manifest:    $pkgDir\mcpp.toml"
     Write-Host "  out:         $Out"
     exit 0
@@ -47,9 +50,10 @@ if ($DryRun) {
 
 function Invoke-McppWindowsBuild([string]$PkgDir, [string]$DestExe, [string]$PgoMode, [string]$PgoPath, [string]$LogPath) {
     $stageProfile = if ($PgoMode -eq "generate" -and ($Profile -eq "release" -or $Profile -eq "size")) { "pgo-gen" } else { $Profile }
-    $args = @()
-    if ($Offline) { $args += "--offline" }
-    $args += @("build", "--profile", $stageProfile, "--print-fingerprint", "--cache=off", "nexus")
+    # Keep completed objects for a crash retry. --cache=off clears the whole lineage.
+    $buildArgs = @()
+    if ($Offline) { $buildArgs += "--offline" }
+    $buildArgs += @("build", "--profile", $stageProfile, "--print-fingerprint", "--cache=local")
     $prevHome = $env:MCPP_HOME
     $prevGen = $env:NEXUS_PGO_GENERATE
     $prevUse = $env:NEXUS_PGO_USE
@@ -58,10 +62,10 @@ function Invoke-McppWindowsBuild([string]$PkgDir, [string]$DestExe, [string]$Pgo
     $env:NEXUS_PGO_USE = if ($PgoMode -eq "use") { $PgoPath } else { "" }
     Push-Location $PkgDir
     try {
-        & mcpp @args 2>&1 | Tee-Object -FilePath $LogPath
+        & mcpp @buildArgs nexus 2>&1 | Tee-Object -FilePath $LogPath
         if ($LASTEXITCODE -ne 0 -and (Select-String -Path $LogPath -Pattern 'PLEASE submit a bug report|Exception Code: 0xC0000005' -Quiet)) {
-            Write-Warning "Transient clang++ crash detected; retrying incremental mcpp build once..."
-            & mcpp @args 2>&1 | Tee-Object -FilePath $LogPath
+            Write-Warning "Clang crashed. Retrying unfinished steps once with one compiler process."
+            & mcpp @buildArgs --jobs 1 nexus 2>&1 | Tee-Object -FilePath $LogPath
         }
         if ($LASTEXITCODE -ne 0) { throw "mcpp build failed with exit code $LASTEXITCODE" }
     } finally {
@@ -92,7 +96,10 @@ $workRoot = Join-Path $RepoRoot ("target\pgo-win-" + [System.Guid]::NewGuid().To
 New-Item -ItemType Directory -Force -Path $workRoot | Out-Null
 try {
     $origReg = Join-Path $McppHome "registry"
-    if ($NoPgo) {
+    if ($PgoGenerate) {
+        $samples = New-Item -ItemType Directory -Force -Path $PgoGenerate
+        Invoke-McppWindowsBuild $pkgDir $Out "generate" $samples.FullName (Join-Path $workRoot "mcpp-gen.log")
+    } elseif ($NoPgo) {
         Invoke-McppWindowsBuild $pkgDir $Out "none" "" (Join-Path $workRoot "mcpp-build.log")
     } else {
         $profrawDir = Join-Path $workRoot "profraw"
@@ -100,14 +107,23 @@ try {
         $mergedProf = Join-Path $workRoot "merged.profdata"
         New-Item -ItemType Directory -Force -Path $profrawDir | Out-Null
 
-        Write-Host "==> [Windows PGO 1/3] Building Stage 1 instrumented nexus.exe via build.mcpp..."
-        Invoke-McppWindowsBuild $pkgDir $stage1Exe "generate" $profrawDir (Join-Path $workRoot "mcpp-gen.log")
+        $server = $env:NEXUS_PGO_SERVER
+        if ($env:NEXUS_PGO_STAGE1_DIR) {
+            $stage1Exe = Join-Path $env:NEXUS_PGO_STAGE1_DIR "nexus.exe"
+            if ($ClientOnly) {
+                $server = $stage1Exe
+                $stage1Exe = Join-Path $env:NEXUS_PGO_STAGE1_DIR "nexus-client.exe"
+            }
+        } else {
+            Write-Host "==> [Windows PGO 1/3] Building Stage 1 instrumented nexus.exe via build.mcpp..."
+            Invoke-McppWindowsBuild $pkgDir $stage1Exe "generate" $profrawDir (Join-Path $workRoot "mcpp-gen.log")
+        }
 
         Write-Host "==> [Windows PGO 2/3] Running cross-platform loopback PGO training workload..."
         $py = if (Get-Command python -ErrorAction SilentlyContinue) { "python" } else { "python3" }
         $trainArgs = @((Join-Path $RepoRoot "scripts\pgo-train-loopback.py"), $stage1Exe, "--profraw-dir", $profrawDir)
         if ($ClientOnly) { $trainArgs += "--client-only" }
-        if ($env:NEXUS_PGO_SERVER) { $trainArgs += @("--server-binary", $env:NEXUS_PGO_SERVER) }
+        if ($server) { $trainArgs += @("--server-binary", $server) }
         & $py @trainArgs
         if ($LASTEXITCODE -ne 0) { throw "PGO loopback training failed with exit code $LASTEXITCODE" }
 

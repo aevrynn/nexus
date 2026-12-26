@@ -16,6 +16,7 @@ set -euo pipefail
 #   --client-only                           Build minimal client-only GUI sidecar core
 #   --no-io-uring                           Disable default io-uring feature on Linux musl
 #   --no-pgo                                Build single-stage profile without PGO training
+#   --pgo-generate <profdir>                Only build the instrumented Stage 1 binary
 #   --out <path>                            Output binary path
 #   --engine <auto|podman|docker>           Container engine for Linux musl builds
 #   --native | --container                  Linux musl execution mode
@@ -31,6 +32,7 @@ FEATURES=""
 CLIENT_ONLY=0
 IO_URING=1
 USE_PGO=1
+PGO_GENERATE=""
 OUT_BIN=""
 ENGINE="auto"
 LINUX_MODE=""
@@ -66,6 +68,7 @@ while [ "$#" -gt 0 ]; do
         --client-only) CLIENT_ONLY=1; shift ;;
         --no-io-uring) IO_URING=0; shift ;;
         --no-pgo) USE_PGO=0; shift ;;
+        --pgo-generate) PGO_GENERATE="${2:?--pgo-generate requires a directory path}"; shift 2 ;;
         --out) OUT_BIN="${2:?--out requires a path}"; shift 2 ;;
         --out=*) OUT_BIN="${1#*=}"; shift ;;
         --engine) ENGINE="${2:?--engine requires auto|podman|docker}"; shift 2 ;;
@@ -76,12 +79,17 @@ while [ "$#" -gt 0 ]; do
         --no-verify) VERIFY=0; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         -h|--help)
-            sed -n '4,24p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '4,25p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *) echo "error: unknown argument: $1" >&2; exit 2 ;;
     esac
 done
+
+if [ "$USE_PGO" -eq 0 ] && [ -n "$PGO_GENERATE" ]; then
+    echo "error: --no-pgo and --pgo-generate are mutually exclusive" >&2
+    exit 2
+fi
 
 if [ "$TARGET" = "auto" ]; then
     case "$(uname -s)" in
@@ -101,11 +109,16 @@ if [ "$TARGET" = "linux-musl" ]; then
     if [ "$IO_URING" -eq 1 ] && [[ ",$LINUX_FEATURES," != *",io-uring,"* ]]; then
         LINUX_FEATURES="${LINUX_FEATURES:+$LINUX_FEATURES,}io-uring"
     fi
+    if [ -n "$PGO_GENERATE" ] && [ "$PROFILE" != "speed" ]; then PROFILE="pgo-gen"; fi
     ARGS=(--profile "$PROFILE" --engine "$ENGINE")
     [ -n "$ARCH" ] && ARGS+=(--arch "$ARCH")
     [ -n "$LINUX_FEATURES" ] && ARGS+=(--features "$LINUX_FEATURES")
     [ "$CLIENT_ONLY" -eq 1 ] && ARGS+=(--client-only)
-    [ "$USE_PGO" -eq 1 ] && ARGS+=(--pgo)
+    if [ -n "$PGO_GENERATE" ]; then
+        ARGS+=(--pgo-generate "$PGO_GENERATE")
+    elif [ "$USE_PGO" -eq 1 ]; then
+        ARGS+=(--pgo)
+    fi
     [ -n "$OUT_BIN" ] && ARGS+=(--out "$OUT_BIN")
     [ -n "$LINUX_MODE" ] && ARGS+=("$LINUX_MODE")
     [ "$OFFLINE" -eq 1 ] && ARGS+=(--offline)
@@ -130,6 +143,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
     echo "  profile:     $PROFILE (-Oz + LTO when release/size)"
     echo "  client-only: $CLIENT_ONLY"
     echo "  pgo:         $USE_PGO (native build.mcpp NEXUS_PGO_GENERATE -> train -> llvm-profdata -> NEXUS_PGO_USE)"
+    [ -z "$PGO_GENERATE" ] || echo "  generate:    $PGO_GENERATE (Stage 1 only)"
     echo "  features:    ${FEATURES:-<default>}"
     echo "  manifest:    $PKG_DIR/mcpp.toml"
     echo "  out:         $OUT_BIN"
@@ -189,7 +203,7 @@ build_darwin_stage() {
     local lineage built_bin
     lineage="$(awk '/^Lineage:[[:space:]]+/ { print $2; exit }' "$build_log")"
     [ -n "$lineage" ] || { echo "error: failed to extract mcpp lineage" >&2; return 1; }
-    built_bin="$(find "$pkg_dir/target" -path "*/$lineage/bin/nexus" -type f -perm +111 | head -n 1)"
+    built_bin="$(find "$pkg_dir/target" -path "*/$lineage/bin/nexus" -type f | head -n 1)"
     [ -x "$built_bin" ] || { echo "error: built nexus binary not found for lineage $lineage" >&2; return 1; }
     mkdir -p "$(dirname "$dest_bin")"
     install -m 0755 "$built_bin" "$dest_bin"
@@ -199,7 +213,10 @@ WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/nexus-darwin-pgo.XXXXXX")"
 _cleanup_dirs+=("$WORK_DIR")
 HOST_MCPP_HOME="${MCPP_HOME:-$HOME/.mcpp}"
 
-if [ "$USE_PGO" -eq 0 ]; then
+if [ -n "$PGO_GENERATE" ]; then
+    mkdir -p "$PGO_GENERATE"
+    build_darwin_stage "$PKG_DIR" "$OUT_BIN" "generate" "$(resolve_abs_path "$PGO_GENERATE")"
+elif [ "$USE_PGO" -eq 0 ]; then
     build_darwin_stage "$PKG_DIR" "$OUT_BIN" "none" ""
 else
     command -v python3 >/dev/null 2>&1 || { echo "error: python3 required for PGO training" >&2; exit 1; }
@@ -208,13 +225,22 @@ else
     MERGED_PROF="$WORK_DIR/merged.profdata"
     mkdir -p "$PROFRAW_DIR"
 
-    echo "==> [macOS PGO 1/3] Building Stage 1 instrumented binary via build.mcpp..."
-    build_darwin_stage "$PKG_DIR" "$STAGE1_BIN" "generate" "$PROFRAW_DIR"
+    SERVER="${NEXUS_PGO_SERVER:-}"
+    if [ -n "${NEXUS_PGO_STAGE1_DIR:-}" ]; then
+        STAGE1_BIN="$NEXUS_PGO_STAGE1_DIR/nexus"
+        if [ "$CLIENT_ONLY" -eq 1 ]; then
+            SERVER="$STAGE1_BIN"
+            STAGE1_BIN="$NEXUS_PGO_STAGE1_DIR/nexus-client"
+        fi
+    else
+        echo "==> [macOS PGO 1/3] Building Stage 1 instrumented binary via build.mcpp..."
+        build_darwin_stage "$PKG_DIR" "$STAGE1_BIN" "generate" "$PROFRAW_DIR"
+    fi
 
     echo "==> [macOS PGO 2/3] Running loopback PGO training workload..."
     TRAIN_ARGS=("$STAGE1_BIN" --profraw-dir "$PROFRAW_DIR")
     [ "$CLIENT_ONLY" -eq 1 ] && TRAIN_ARGS+=(--client-only)
-    [ -n "${NEXUS_PGO_SERVER:-}" ] && TRAIN_ARGS+=(--server-binary "$NEXUS_PGO_SERVER")
+    [ -n "$SERVER" ] && TRAIN_ARGS+=(--server-binary "$SERVER")
     python3 "$ROOT/scripts/pgo-train-loopback.py" "${TRAIN_ARGS[@]}"
 
     PROFDATA_BIN="$(find_darwin_llvm_profdata)" || {

@@ -104,12 +104,11 @@ jobs:
           fi
           bash scripts/build-linux-musl-mimalloc.sh --arch "$ARCH" --engine docker --profile pgo-gen \
             --pgo-generate "$RUNNER_TEMP/profraw" --no-verify "${flags[@]}" --out "stage1/$BINARY"
-      - uses: actions/upload-artifact@v7
+      - uses: ./.github/actions/upload-build
         with:
           name: stage1-${{ matrix.arch }}-${{ matrix.binary }}
           path: stage1/${{ matrix.binary }}
           retention-days: 1
-          overwrite: true
 
   linux-pgo:
     name: Linux x86_64 PGO ${{ matrix.binary }}
@@ -148,7 +147,7 @@ jobs:
           else
             python3 tests/rules_compat.py dist-linux-bins/nexus
           fi
-      - uses: actions/upload-artifact@v7
+      - uses: ./.github/actions/upload-build
         with:
           name: linux-pgo-${{ matrix.binary }}
           path: dist-linux-bins/${{ matrix.binary }}
@@ -209,14 +208,15 @@ jobs:
           bash scripts/package-linux-rpm.sh --core-bin dist-linux-bins/nexus --client-bin dist-linux-bins/nexus-client --desktop-bin dist-linux-bins/nexus-desktop "${SLINT_ARG[@]}" --version "$VER" --arch x86_64 --out-dir release-linux/rpm
           bash scripts/package-linux-release.sh --core-bin dist-linux-bins/nexus --client-bin dist-linux-bins/nexus-client --desktop-bin dist-linux-bins/nexus-desktop "${SLINT_ARG[@]}" --version "$VER" --arch x86_64 --out-dir release-linux/tar
       - name: Upload intermediate Linux binaries for Arch packaging
-        uses: actions/upload-artifact@v7
+        uses: ./.github/actions/upload-build
         with:
           name: release-linux-bins
           path: dist-linux-bins/*
       - name: Upload Linux .deb, .rpm, and .tar.gz release assets
-        uses: actions/upload-artifact@v7
+        uses: ./.github/actions/upload-build
         with:
           name: release-assets-linux-deb-rpm-tar
+          compression-level: 0
           path: |
             release-linux/deb/*.deb
             release-linux/rpm/*.rpm
@@ -265,40 +265,135 @@ jobs:
           NEXUS_IO_BACKEND=epoll /usr/bin/nexus --version --json | grep -q '"backend":"epoll"'
           /usr/lib/nexus-desktop/nexus --version --json | grep -q '"client-only"'
       - name: Upload Arch .pkg.tar.zst release assets
-        uses: actions/upload-artifact@v7
+        uses: ./.github/actions/upload-build
         with:
           name: release-assets-linux-arch
+          compression-level: 0
           path: release-arch/*.pkg.tar.zst
 
-  windows-x64-pgo-and-gui:
+  windows-instrumented:
     if: ${{ !inputs.linux_pgo_only }}
-    name: Windows x64 (PGO Cores + Slint GUI Bundles)
-    needs: [resolve-version]
+    name: Sample binary Windows ${{ matrix.binary }}
+    needs: resolve-version
     runs-on: windows-latest
-    timeout-minutes: 120
-    steps:
+    timeout-minutes: 45
+    strategy: &native-cores
+      fail-fast: false
+      matrix:
+        binary: [nexus, nexus-client]
+    steps: &native-stage1
       - uses: actions/checkout@v7
-      - name: Install mcpp toolchain on Windows
-        uses: ./.github/actions/setup-mcpp
-      - name: Cache mcpp registry & upstream sources
+      - uses: ./.github/actions/setup-mcpp
+      - &native-cache
+        name: Cache native mcpp toolchain & upstream sources
         uses: actions/cache@v6
         with:
           path: |
             ${{ env.MCPP_HOME }}/registry
             ${{ env.MCPP_HOME }}/cache
             ${{ env.MCPP_HOME }}/indices
-          key: release-win-mcpp-${{ env.MCPP_VER }}-${{ hashFiles('mcpp.lock', 'mcpp/windows-x64/mcpp.toml', '3rdparty/mcpp-index/**/*.lua', '3rdparty/patches/**') }}
-          restore-keys: |
-            release-win-mcpp-${{ env.MCPP_VER }}-
-      - name: Build 2-stage LLVM PGO full & client-only nexus.exe
-        shell: cmd
+          key: release-${{ runner.os == 'Windows' && 'win' || 'macos' }}-mcpp-${{ env.MCPP_VER }}-${{ hashFiles('mcpp.lock', 'mcpp/*/mcpp.toml', '3rdparty/mcpp-index/**/*.lua', '3rdparty/patches/**') }}
+          restore-keys: release-${{ runner.os == 'Windows' && 'win' || 'macos' }}-mcpp-${{ env.MCPP_VER }}-
+      - &windows-pgo
+        name: Compile Windows core
+        if: runner.os == 'Windows'
+        env:
+          BINARY: ${{ matrix.binary }}
+        shell: pwsh
         run: |
-          set "VSWHERE_DIR=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer"
-          for /f "usebackq delims=" %%i in (`"%VSWHERE_DIR%\vswhere.exe" -latest -prerelease -products * -find VC\Auxiliary\Build\vcvarsall.bat`) do set "VCVARS=%%i"
-          call "%VCVARS%" x64 || exit /b 1
-          pwsh -NoProfile -File scripts\build-core-pgo.ps1 -Profile release -Out "dist-win\nexus.exe" || exit /b 1
-          set "NEXUS_PGO_SERVER=%CD%\dist-win\nexus.exe"
-          pwsh -NoProfile -File scripts\build-core-pgo.ps1 -Profile release -ClientOnly -Out "dist-win\nexus-client.exe" || exit /b 1
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = & $vswhere -latest -prerelease -products * -find VC\Auxiliary\Build\vcvarsall.bat | Select-Object -First 1
+          if (-not $vcvars) { throw "vcvarsall.bat not found" }
+          $flags = @()
+          if ($env:BINARY -eq "nexus-client") { $flags += "-ClientOnly" }
+          if (-not $env:NEXUS_PGO_STAGE1_DIR) { $flags += @("-PgoGenerate", "profraw", "-NoVerify") }
+          cmd /d /c "call `"$vcvars`" x64 && pwsh -NoProfile -File scripts\build-core-pgo.ps1 -Out dist-core\$env:BINARY.exe $flags"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - &macos-pgo
+        name: Compile macOS core
+        shell: bash
+        if: runner.os == 'macOS'
+        env:
+          BINARY: ${{ matrix.binary }}
+        run: |
+          flags=()
+          if [[ "$BINARY" == nexus-client ]]; then flags+=(--client-only); fi
+          if [[ -z "${NEXUS_PGO_STAGE1_DIR:-}" ]]; then
+            flags+=(--pgo-generate "$RUNNER_TEMP/profraw" --no-verify)
+          else
+            chmod +x "$NEXUS_PGO_STAGE1_DIR"/{nexus,nexus-client}
+          fi
+          bash scripts/build-core-pgo.sh --target darwin-arm64 --out "dist-core/$BINARY" "${flags[@]}"
+      - uses: ./.github/actions/upload-build
+        with:
+          name: native-stage1-${{ runner.os }}-${{ matrix.binary }}
+          path: dist-core/*
+          retention-days: 1
+
+  macos-instrumented:
+    if: ${{ !inputs.linux_pgo_only }}
+    name: Sample binary macOS ${{ matrix.binary }}
+    needs: resolve-version
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy: *native-cores
+    steps: *native-stage1
+
+  windows-pgo:
+    if: ${{ !inputs.linux_pgo_only }}
+    name: PGO Windows ${{ matrix.binary }}
+    needs: windows-instrumented
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy: *native-cores
+    env:
+      NEXUS_PGO_STAGE1_DIR: stage1
+    steps: &native-stage2
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-mcpp
+      - *native-cache
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-stage1-${{ runner.os }}-*
+          merge-multiple: true
+          path: stage1
+      # Profiling runs before the first mcpp build in this job, even on a cold runner.
+      - name: Ensure the matching llvm-profdata is installed
+        run: mcpp toolchain install llvm ${{ runner.os == 'Windows' && '23.1.6' || '23.1.3' }}
+      - *windows-pgo
+      - *macos-pgo
+      - uses: ./.github/actions/upload-build
+        with:
+          name: native-pgo-${{ runner.os }}-${{ matrix.binary }}
+          path: dist-core/*
+          retention-days: 1
+
+  macos-pgo:
+    if: ${{ !inputs.linux_pgo_only }}
+    name: PGO macOS ${{ matrix.binary }}
+    needs: macos-instrumented
+    runs-on: macos-latest
+    timeout-minutes: 60
+    strategy: *native-cores
+    env:
+      NEXUS_PGO_STAGE1_DIR: stage1
+    steps: *native-stage2
+
+  windows-x64-pgo-and-gui:
+    if: ${{ !inputs.linux_pgo_only }}
+    name: Windows x64 desktop & packages
+    needs: [resolve-version, windows-pgo]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-mcpp
+      - *native-cache
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-pgo-Windows-*
+          merge-multiple: true
+          path: dist-win
       - uses: ./.github/actions/setup-slint-windows
       - name: Test and build nexus-desktop.exe (mcpp)
         shell: pwsh
@@ -343,38 +438,26 @@ jobs:
             -Version $ver `
             -OutputDir "release-win"
       - name: Upload Windows release assets
-        uses: actions/upload-artifact@v7
+        uses: ./.github/actions/upload-build
         with:
           name: release-assets-windows
+          compression-level: 0
           path: release-win/*.zip
 
   macos-arm64-pgo-and-gui:
     if: ${{ !inputs.linux_pgo_only }}
-    name: macOS arm64 (PGO Cores + Nexus.app Bundle)
-    needs: [resolve-version]
+    name: macOS arm64 desktop & packages
+    needs: [resolve-version, macos-pgo]
     runs-on: macos-latest
-    timeout-minutes: 120
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - name: Install pinned mcpp toolchain on macOS arm64
-        uses: ./.github/actions/setup-mcpp
-      - name: Cache mcpp toolchain & upstream sources
-        uses: actions/cache@v6
+      - uses: actions/download-artifact@v8
         with:
-          path: |
-            ~/.mcpp/registry
-            ~/.mcpp/cache
-            ~/.mcpp/indices
-          key: release-macos-mcpp-${{ env.MCPP_VER }}-${{ hashFiles('mcpp.lock', 'mcpp/darwin-arm64/mcpp.toml', '3rdparty/mcpp-index/**/*.lua', '3rdparty/patches/**') }}
-          restore-keys: |
-            release-macos-mcpp-${{ env.MCPP_VER }}-
-      - name: Build 2-stage LLVM PGO macOS arm64 full & client-only cores
-        run: |
-          mkdir -p dist-macos
-          bash scripts/build-core-pgo.sh \
-            --target darwin-arm64 --profile release --out dist-macos/nexus
-          NEXUS_PGO_SERVER="$PWD/dist-macos/nexus" bash scripts/build-core-pgo.sh \
-            --target darwin-arm64 --profile release --client-only --out dist-macos/nexus-client
+          pattern: native-pgo-macOS-*
+          merge-multiple: true
+          path: dist-macos
+      - run: chmod +x dist-macos/{nexus,nexus-client}
       - name: Build & test SwiftUI macOS GUI (NexusMenuBarApp)
         working-directory: apple
         run: |
@@ -392,9 +475,10 @@ jobs:
             --dmg \
             dist-macos/nexus "$VER" arm64 release-macos
       - name: Upload macOS release assets
-        uses: actions/upload-artifact@v7
+        uses: ./.github/actions/upload-build
         with:
           name: release-assets-macos
+          compression-level: 0
           path: |
             release-macos/*.tar.gz
             release-macos/*.app.zip
@@ -426,7 +510,7 @@ jobs:
             --target linux-musl --engine docker --arch aarch64 --profile release \
             --client-only --no-io-uring --features android-sidecar --out dist-android-core/nexus-arm64
       - name: Upload Android arm64 core binary
-        uses: actions/upload-artifact@v7
+        uses: ./.github/actions/upload-build
         with:
           name: release-android-arm64-core
           path: dist-android-core/nexus-arm64
@@ -482,9 +566,10 @@ jobs:
           "$APKSIGNER" verify --verbose "$OUT_APK"
           ls -lh "$OUT_APK"
       - name: Upload Android release APK
-        uses: actions/upload-artifact@v7
+        uses: ./.github/actions/upload-build
         with:
           name: release-assets-android
+          compression-level: 0
           path: release-android/nexus-android-arm64-v8a.apk
 
   web-dashboard:
@@ -502,9 +587,10 @@ jobs:
           tar -C web/dist -czf release-web/nexus-web-dashboard.tar.gz .
           ls -lh release-web/nexus-web-dashboard.tar.gz
       - name: Upload Web Dashboard archive
-        uses: actions/upload-artifact@v7
+        uses: ./.github/actions/upload-build
         with:
           name: release-assets-web
+          compression-level: 0
           path: release-web/nexus-web-dashboard.tar.gz
 
   linux-benchmark:
@@ -523,10 +609,9 @@ jobs:
           chmod +x dist-linux-bins/nexus
           python3 tests/release_benchmarks.py dist-linux-bins/nexus reports
       - name: Upload benchmark reports
-        uses: actions/upload-artifact@v7
+        uses: ./.github/actions/upload-build
         with:
           name: release-assets-benchmark
-          if-no-files-found: error
           path: |
             reports/benchmark-epoll.json
             reports/benchmark-io_uring.json
@@ -568,6 +653,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: nexus-release-${{ needs.resolve-version.outputs.tag }}
+          if-no-files-found: error
+          overwrite: ${{ github.run_attempt > 1 }}
+          compression-level: 0
           path: release-final/*
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true

@@ -141,7 +141,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/build-web
-      - uses: actions/upload-artifact@v7
+      - uses: ./.github/actions/upload-build
         with:
           name: nexus-web-dist
           path: web/dist
@@ -429,7 +429,7 @@ jobs:
       - name: Record the checksum before parallel verification
         working-directory: dist-musl
         run: sha256sum ${{ matrix.binary }} > ${{ matrix.binary }}.sha256
-      - uses: actions/upload-artifact@v7
+      - uses: ./.github/actions/upload-build
         with:
           name: musl-build-${{ matrix.binary }}
           path: |
@@ -503,7 +503,7 @@ jobs:
           sudo env NEXUS_IO_BACKEND=epoll python3 tests/tun_mobile_e2e.py dist-musl/nexus-client
           sudo env NEXUS_IO_BACKEND=epoll python3 tests/soak_handover_stability_e2e.py dist-musl/nexus --isolated --duration 6
       - name: Upload Linux x86_64 static musl + mimalloc artifacts
-        uses: actions/upload-artifact@v7
+        uses: ./.github/actions/upload-build
         with:
           name: nexus-linux-x86_64-musl-mimalloc
           path: |
@@ -614,14 +614,13 @@ jobs:
           fi
           (cd desktop && mcpp clean --stale)
       - name: Upload desktop tests for live core verification
-        uses: actions/upload-artifact@v7
+        uses: ./.github/actions/upload-build
         with:
           name: nexus-desktop-tests
           path: target/desktop-tests.tar
-          if-no-files-found: error
           retention-days: 1
       - name: Upload Linux desktop binary for packaging
-        uses: actions/upload-artifact@v7
+        uses: ./.github/actions/upload-build
         with:
           name: nexus-linux-desktop-bin
           path: dist-desktop/*
@@ -698,9 +697,10 @@ jobs:
           wait "$rpm" || status=$?
           exit "$status"
       - name: Upload verified dual .deb and .rpm artifacts
-        uses: actions/upload-artifact@v7
+        uses: ./.github/actions/upload-build
         with:
           name: nexus-linux-x86_64-deb-rpm
+          compression-level: 0
           path: |
             dist-deb/*.deb
             dist-deb/SHA256SUMS
@@ -778,9 +778,10 @@ jobs:
             exit 1
           fi
       - name: Upload Arch Linux split package artifacts
-        uses: actions/upload-artifact@v7
+        uses: ./.github/actions/upload-build
         with:
           name: nexus-arch-x86_64-pkg
+          compression-level: 0
           path: |
             dist-arch/*.pkg.tar.zst
             dist-arch/SHA256SUMS

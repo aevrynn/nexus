@@ -1,0 +1,39 @@
+name: Upload build artifact
+description: Upload required files and retry once on the same runner.
+inputs:
+  name:
+    description: Artifact name within this workflow run
+    required: true
+  path:
+    description: Files or globs to archive
+    required: true
+  retention-days:
+    description: Days to retain the artifact, or 0 for the repository default
+    default: '0'
+  compression-level:
+    description: ZIP compression level, or 0 for precompressed packages
+    default: '6'
+runs:
+  using: composite
+  steps:
+    - id: upload
+      uses: actions/upload-artifact@v7
+      continue-on-error: true
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+        retention-days: ${{ inputs.retention-days }}
+        compression-level: ${{ inputs.compression-level }}
+        if-no-files-found: error
+        overwrite: ${{ github.run_attempt > 1 }}
+    # A failed transfer may have reserved the name before losing its connection.
+    - name: Retry upload
+      if: ${{ !cancelled() && steps.upload.outcome == 'failure' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+        retention-days: ${{ inputs.retention-days }}
+        compression-level: ${{ inputs.compression-level }}
+        if-no-files-found: error
+        overwrite: true
