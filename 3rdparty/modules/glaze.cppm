@@ -26,14 +26,18 @@ export namespace glaze {
     using ::glz::write_padding_bytes;
     using ::glz::write_beve;
     using ::glz::write_json;
-    using ::glz::write_kdl;
     using Context = ::glz::context;
     using KdlDocument = ::glz::kdl::document;
     using KdlNode = ::glz::kdl::node;
     using KdlValue = ::glz::kdl::value;
 
-    // Instantiate the document writer once, outside consuming module units.
-    [[nodiscard]] auto write_kdl_document(KdlDocument const& doc) {
-        return ::glz::write_kdl(doc);
-    }
+    [[nodiscard]] auto write_kdl_document(KdlDocument const& doc)
+        -> ::glz::expected<std::string, ::glz::error_ctx>;
+}
+
+module :private;
+
+// Keep the constrained KDL writer out of importing translation units.
+auto glaze::write_kdl_document(KdlDocument const& doc) -> ::glz::expected<std::string, ::glz::error_ctx> {
+    return ::glz::write_kdl(doc);
 }

@@ -111,7 +111,9 @@ export namespace config::kdl {
             ver.arguments.push_back(g::KdlValue{std::int64_t{2}});
             doc.push_back(std::move(ver));
             for (auto const& c : child.children) doc.push_back(c);
-            if (auto encoded = g::write_kdl(doc)) spec.inline_kdl = std::move(*encoded);
+            auto encoded = g::write_kdl_document(doc);
+            if (!encoded) return error("cannot encode inline rule-set");
+            spec.inline_kdl = std::move(*encoded);
             return std::pair{std::string(name), std::move(spec)};
         }
         if (url) {
