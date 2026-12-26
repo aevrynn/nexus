@@ -130,7 +130,7 @@ NEXUS/1 ERROR\n<error-code>\n
 | `select <group> <member \| --auto> [gen [instance]]` | 原子发布 `selector` 手动选择或 `url-test` 临时覆盖（递增 `control-generation`，新连接立即生效，存量连接保持原代次）；传 `--auto` 清除 `url-test` 组的手动覆盖（`fallback` / `load-balance` 返回 `group-is-automatic`）。若配置了 `selector-state-directory`，先原子落盘 `selectors.state` 再发布。 |
 | `probe <group>` | 触发自动组的全成员探测，返回 `group=<tag> probe=triggered id=<op_id> state=pending`。使用 `operation <op_id>` 查询完成状态，再查看 `group-health`。手动组返回 `not-probe-group`。 |
 | `probe-outbound <tag> [url \| - [timeout-ms \| - [http \| h2-ping]]]` | 对单个具名出站发起探测，返回 `id=<qid> outbound=... resolved=... state=pending`。使用 `-` 占位可沿用默认 URL 或超时。 |
-| `probe-result <id>` | 查询单节点探测的键值行。`state` 为 `pending`、`up` 或 `down`，可附带 `latency-ms`、`status-code`。结果最多保留 64 条，完成 60 秒后过期。 |
+| `probe-result <id>` | 查询单个出站的探测结果。`state` 为 `pending`、`up` 或 `down`，可附带 `latency-ms`、`status-code`。多个请求可并行完成，按 ID 查询。结果最多保留 64 条，完成 60 秒后过期。 |
 | `group-health <group>` | 返回组类型、当前选中项及每个成员的物理出站、状态（`up`/`down`/`stale`/`unknown`/`not-probed`）、`probing=0\|1`、`latency-ms`、`ewma-ms`、`sample-age-ms` 与熔断标记。读取不触发探测。 |
 | `user-usage <listener>` | 返回指定监听器各认证用户的活跃连接/流数与累计字节配额状态。 |
 | `reload` | 将既有主配置热重载排入宿主主循环，返回 `id=<op_id> state=pending\n`（完成状态与 `restart-required` / `restart-reasons` 通过 `operation <id>` 或 `status` 查询）。 |

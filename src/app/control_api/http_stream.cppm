@@ -16,7 +16,7 @@ export namespace control_api::http_detail {
     inline constexpr auto kSseStallDeadline = std::chrono::seconds(30);
     inline constexpr auto kPeerIoTimeout = std::chrono::seconds(2);
     inline constexpr auto kProbePollInterval = std::chrono::milliseconds(10);
-    inline constexpr auto kProbeHardCap = std::chrono::seconds(65);
+    inline constexpr auto kProbeQueueAndReplyLimit = std::chrono::seconds(65);
     inline constexpr std::string_view kDefaultProbeUrl = "https://www.gstatic.com/generate_204";
     inline constexpr std::string_view kSseHeaders =
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\n"
@@ -336,9 +336,9 @@ export namespace control_api::http_detail {
             return;
         }
         peer.pending_probe_id = started->first.id;
-        peer.probe_hard_deadline = now + kProbeHardCap;
-        peer.deadline = std::min(peer.probe_hard_deadline,
-            now + std::chrono::milliseconds(started->second) + std::chrono::seconds(2));
+        auto budget = std::chrono::milliseconds(started->second);
+        peer.probe_hard_deadline = now + kProbeQueueAndReplyLimit + budget;
+        peer.deadline = now + budget + std::chrono::seconds(2);
         peer.next_stream_poll = now;
     }
 

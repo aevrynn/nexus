@@ -15,7 +15,7 @@ import threading
 import time
 from pathlib import Path
 
-from control_h2_probe import check_h2_probe
+from control_h2_probe import check_h2_probe, check_parallel_probes
 from quic_loopback import generate_self_signed
 
 
@@ -406,6 +406,7 @@ routing {{
 
                 # 5. Ad-hoc single-outbound delay probe (POST /v1/outbounds/{tag}/probe)
                 await check_h2_probe(cert, key, http_req, ctrl_port, token)
+                await check_parallel_probes(http_req, ctrl_port, token)
                 probe_url = f"http://127.0.0.1:{probe_port}/generate_204"
                 probe_500 = f"http://127.0.0.1:{probe_port}/status500"
 

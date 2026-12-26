@@ -69,15 +69,21 @@ routing { final "auto-grp"; })kdl";
     expect(state(queued).contains("state=failed"), "network switch also drops queued manual rounds");
     cli::run_detail::AdHocOutboundProber adhoc;
     auto submit = [&] { return adhoc.enqueue(*parsed, "node-a", {}, {}, {}, true).has_value(); };
-    expect(submit() && submit(), "two manual probes queued");
-    std::shared_ptr<relay::OutboundProbe> late;
-    adhoc.poll([&](auto p) { late = std::move(p); return true; });
+    expect(submit() && submit() && submit(), "three manual probes queued");
+    std::vector<std::shared_ptr<relay::OutboundProbe>> late;
+    adhoc.poll([&](auto p) {
+        if (late.size() == 2) return false;
+        late.push_back(std::move(p));
+        return true;
+    });
     adhoc.invalidate_network();
-    expect(late && late->stop.stop_requested() && !adhoc.has_pending(), "retire active and queued manual probes");
-    late->result.store(50);
+    expect(late.size() == 2 && late[0]->stop.stop_requested() && late[1]->stop.stop_requested() &&
+           !adhoc.has_pending(), "retire all active and queued manual probes");
+    late[0]->result.store(50);
     expect(adhoc.result(1) == std::unexpected(std::string("network-changed")) &&
-           adhoc.result(2) == std::unexpected(std::string("network-changed")), "ignore stale completions");
-    expect(submit() && adhoc.result(3).value_or("").contains("state=pending"), "new network accepts fresh probes");
+           adhoc.result(2) == std::unexpected(std::string("network-changed")) &&
+           adhoc.result(3) == std::unexpected(std::string("network-changed")), "ignore stale completions");
+    expect(submit() && adhoc.result(4).value_or("").contains("state=pending"), "new network accepts fresh probes");
     expect(health->version() > before, "network changes invalidate the group snapshot");
     auto after = health->observe(*parsed, 0, 0, net_snap.generation);
     expect(after.state == "unknown" && !after.latency_ms && !health->best_up_member(*parsed, 0, net_snap.generation),
@@ -95,6 +101,44 @@ routing { final "auto-grp"; })kdl";
     std::cout << "  [PASS] R3 P2-2 group health (up, not stale) & R4 P2-5 HTTP-only unique non-empty instance_id\n";
 }
 
+auto test_manual_probe_deadlines(config::Config const& cfg) -> void {
+    using namespace std::chrono_literals;
+    cli::run_detail::AdHocOutboundProber prober;
+    auto submit = [&] { return prober.enqueue(cfg, "node", {}, 500, {}, true); };
+    for (std::size_t i = 0; i < prober.kMaxPending; ++i)
+        expect(submit().has_value(), "fill shared probe budget");
+    auto now = std::chrono::steady_clock::now();
+    std::vector<std::shared_ptr<relay::OutboundProbe>> accepted;
+    std::size_t attempts = 0;
+    auto admit = [&](auto p) {
+        ++attempts;
+        if (accepted.size() == 2) return false;
+        accepted.push_back(std::move(p));
+        return true;
+    };
+    prober.poll(admit, now);
+    expect(accepted.size() == 2 && attempts == 3 && submit() == std::unexpected(std::string("probe-busy")),
+           "parallel admission stops at the first refusal and never exceeds the total budget");
+    accepted[1]->status_code.store(204, std::memory_order_relaxed);
+    accepted[1]->result.store(2, std::memory_order_release);
+    prober.poll(admit, now + 30ms);
+    expect(prober.result(2).value_or("").contains("state=up latency-ms=0 status-code=204") &&
+           prober.result(1).value_or("").contains("state=pending"), "later probe completes independently");
+    expect(submit().has_value(), "completed probe frees one slot");
+    prober.poll(admit, now + 2s);
+    expect(accepted[0]->stop.stop_requested() && !accepted[1]->stop.stop_requested() &&
+           prober.result(1).value_or("").contains("state=down"), "cancel the expired probe only");
+    accepted[0]->result.store(70);
+    accepted.clear();
+    prober.poll(admit, now + 3s);
+    expect(accepted.size() == 2 && accepted[0]->deadline == now + 3500ms &&
+           accepted[1]->deadline == now + 3500ms && prober.result(1).value_or("").contains("state=down"),
+           "queue time does not consume a probe deadline and late results are ignored");
+    prober.poll(admit, now + 61s);
+    expect(!prober.has_pending() && prober.result(5).value_or("").contains("state=down"),
+           "expire unadmitted work independently of the measurement budget");
+}
+
 auto test_group_probe_deadlines() -> void {
     using namespace std::chrono_literals;
     using Health = cli::run_detail::OutboundGroupHealth;
@@ -109,6 +153,7 @@ outbounds {
 routing { final "first"; })kdl";
     auto cfg = config::parse_kdl(kdl);
     expect(cfg.has_value(), cfg ? "" : cfg.error());
+    test_manual_probe_deadlines(*cfg);
     auto now = std::chrono::steady_clock::now();
     auto health = Health::create(*cfg, now);
     expect(health.has_value(), "create group health with two jobs");

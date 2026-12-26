@@ -22,6 +22,7 @@ export namespace cli::run_detail {
             std::string url;
             std::uint32_t timeout_ms = kDefaultTimeoutMs;
             State state = State::pending;
+            bool dispatched = false;
             std::optional<std::uint32_t> latency_ms;
             std::optional<std::uint16_t> status_code;
             Clock::time_point enqueued_at{};
@@ -30,8 +31,7 @@ export namespace cli::run_detail {
         };
 
         std::uint64_t next_id_ = 1, network_start_ = 1;
-        std::optional<Entry> active_;
-        std::deque<Entry> queue_;
+        std::vector<Entry> pending_;
         std::deque<Entry> results_;
 
         auto reap(Clock::time_point now) noexcept -> void {
@@ -39,7 +39,11 @@ export namespace cli::run_detail {
                 results_.pop_front();
         }
 
-        auto store_completed(Entry&& entry) -> void {
+        auto complete(Entry& entry, Clock::time_point now, std::uint32_t measurement = 1) -> void {
+            entry.state = measurement > 1 ? State::up : State::down;
+            if (measurement > 1) entry.latency_ms = measurement - 2;
+            entry.completed_at = now;
+            entry.probe.reset();
             while (results_.size() >= kMaxResults) results_.pop_front();
             results_.push_back(std::move(entry));
         }
@@ -65,7 +69,7 @@ export namespace cli::run_detail {
         static constexpr std::uint32_t kMaxTimeoutMs = 30000;
 
         [[nodiscard]] auto has_pending() const noexcept -> bool {
-            return active_.has_value() || !queue_.empty();
+            return !pending_.empty();
         }
 
         auto enqueue(config::Config const& cfg, std::string_view tag, std::string_view url_arg,
@@ -98,7 +102,7 @@ export namespace cli::run_detail {
                 return std::unexpected("invalid-mode");
 
             std::uint32_t clamped_timeout = std::clamp(timeout_ms.value_or(kDefaultTimeoutMs), kMinTimeoutMs, kMaxTimeoutMs);
-            if (queue_.size() + (active_ ? 1u : 0u) >= kMaxPending)
+            if (pending_.size() >= kMaxPending)
                 return std::unexpected("probe-busy");
 
             auto matcher = rules::RouteProgram::compile_policy({}, *idx, 2 + cfg.tunnel_count());
@@ -113,7 +117,6 @@ export namespace cli::run_detail {
             probe->tls_server_name = std::move(parsed->host);
             if (cfg.certificate && !cfg.certificate->ca_file.empty())
                 probe->tls_ca_file = cfg.certificate->ca_file;
-            probe->deadline = now + std::chrono::milliseconds(clamped_timeout);
 
             Entry entry{};
             entry.id = next_id_++;
@@ -127,69 +130,53 @@ export namespace cli::run_detail {
 
             auto reply = std::format("id={} outbound={} resolved={} state=pending\n",
                 entry.id, control_name(entry.outbound), control_name(entry.resolved));
-            queue_.push_back(std::move(entry));
+            pending_.push_back(std::move(entry));
             return reply;
         }
 
         auto invalidate_network() noexcept -> void {
             // A worker may still own the old probe. Drop the only path back
             // to the results cache and never reuse its ticket.
-            if (active_) active_->probe->stop.request_stop();
+            for (auto& entry : pending_)
+                if (entry.dispatched) entry.probe->stop.request_stop();
             network_start_ = next_id_;
-            active_.reset();
-            queue_.clear();
+            pending_.clear();
             results_.clear();
         }
 
         auto result(std::uint64_t id) -> std::expected<std::string, std::string> {
             if (id && id < network_start_) return std::unexpected("network-changed");
             reap(Clock::now());
-            if (active_ && active_->id == id) return format_entry(*active_);
-            for (auto const& e : queue_) if (e.id == id) return format_entry(e);
+            for (auto const& e : pending_) if (e.id == id) return format_entry(e);
             for (auto const& e : results_) if (e.id == id) return format_entry(e);
             return std::unexpected("unknown-probe");
         }
 
-        auto poll(functional::function_ref<bool(std::shared_ptr<relay::OutboundProbe>)> enqueue_fn) -> void {
-            auto now = Clock::now();
+        auto poll(functional::function_ref<bool(std::shared_ptr<relay::OutboundProbe>)> enqueue_fn,
+                  Clock::time_point now = Clock::now()) -> void {
             reap(now);
-            if (active_) {
-                auto measurement = active_->probe->result.load(std::memory_order_acquire);
-                if (measurement != 0) {
-                    auto code = active_->probe->status_code.load(std::memory_order_relaxed);
-                    active_->state = measurement > 1 ? State::up : State::down;
-                    if (measurement > 1) active_->latency_ms = measurement - 2;
-                    if (code) active_->status_code = code;
-                    active_->completed_at = now;
-                    active_->probe.reset();
-                    store_completed(std::move(*active_));
-                    active_.reset();
-                } else if (now >= active_->probe->deadline + std::chrono::seconds(1)) {
-                    active_->probe->stop.request_stop();
-                    active_->state = State::down;
-                    active_->completed_at = now;
-                    active_->probe.reset();
-                    store_completed(std::move(*active_));
-                    active_.reset();
-                }
-            }
-            while (!active_ && !queue_.empty()) {
-                auto& front = queue_.front();
-                if (now >= front.enqueued_at + kMaxQueueWait) {
-                    front.state = State::down;
-                    front.completed_at = now;
-                    front.probe.reset();
-                    store_completed(std::move(front));
-                    queue_.pop_front();
+            // Preserve admission order, but let accepted probes finish independently.
+            for (auto& entry : pending_) {
+                auto& probe = *entry.probe;
+                if (!entry.dispatched) {
+                    if (now >= entry.enqueued_at + kMaxQueueWait) {
+                        complete(entry, now);
+                        continue;
+                    }
+                    probe.deadline = now + std::chrono::milliseconds(entry.timeout_ms);
+                    if (!enqueue_fn(entry.probe)) break;
+                    entry.dispatched = true;
                     continue;
                 }
-                front.probe->deadline = now + std::chrono::milliseconds(front.timeout_ms);
-                if (enqueue_fn(front.probe)) {
-                    active_ = std::move(front);
-                    queue_.pop_front();
+                if (auto measurement = probe.result.load(std::memory_order_acquire)) {
+                    if (auto code = probe.status_code.load(std::memory_order_relaxed)) entry.status_code = code;
+                    complete(entry, now, measurement);
+                } else if (now >= probe.deadline + std::chrono::seconds(1)) {
+                    probe.stop.request_stop();
+                    complete(entry, now);
                 }
-                break;
             }
+            std::erase_if(pending_, [](auto const& e) { return !e.probe; });
         }
     };
 

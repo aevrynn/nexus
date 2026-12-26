@@ -1,7 +1,40 @@
-"""Exercise HTTP/2 probe framing against a loopback TLS peer."""
+"""Exercise concurrent outbound probes and HTTP/2 framing on loopback."""
 import asyncio
 import json
 import ssl
+
+
+async def check_parallel_probes(request, control_port, token):
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    async def respond(reader, writer):
+        try:
+            header = await reader.readuntil(b"\r\n\r\n")
+            if b" /slow " in header.split(b"\r\n", 1)[0]:
+                waiting.set()
+                await release.wait()
+            writer.write(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+            await writer.drain()
+        finally:
+            writer.close()
+
+    async with await asyncio.start_server(respond, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+
+        async def probe(path):
+            body = json.dumps({"url": f"http://127.0.0.1:{port}/{path}", "timeout_ms": 6000})
+            status, _, raw = await asyncio.to_thread(
+                request, control_port, "POST", "/v1/outbounds/direct/probe", token, body)
+            assert status == 200 and json.loads(raw)["state"] == "up", (status, raw)
+
+        slow = asyncio.create_task(probe("slow"))
+        try:
+            await asyncio.wait_for(waiting.wait(), 3)
+            await asyncio.wait_for(probe("fast"), 3)
+            assert not slow.done(), "second probe must finish before the stalled response"
+        finally:
+            release.set()
+            await slow
 
 
 async def check_h2_probe(cert, key, request, control_port, token):

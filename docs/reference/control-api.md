@@ -308,6 +308,8 @@ curl -sS -X PUT http://127.0.0.1:9090/v1/mode \
 
 对单个具名出站发起实时连通性与延迟探活。请求体为空或可选 JSON 对象 `{"url": "https://www.gstatic.com/generate_204", "timeout_ms": 5000, "mode": "http"}`（`mode` 可选 `"http"` 默认或 `"h2-ping"`）。
 
+- `http` 计入建立连接和等到 HTTP 响应的时间。`h2-ping` 要求 HTTPS，完成连接和 TLS 握手后开始计时，收到匹配的 HTTP/2 PING 确认即结束。两种模式都从派发时计算超时预算，预算包含握手。
+- HTTP 和本地控制套接字共享 16 个手动探测名额，包含排队和执行中的请求。按提交顺序派发，结果独立返回。等待派发最长 60 秒，排队时间不计入 `timeout_ms`。
 - 服务器异步执行探活并在同一连接上等待完成后返回 **`200 OK`**（含 `outbound`、`resolved_outbound`、`state` (`"up"`/`"down"`)、`latency_ms`（数值或 `null`）、可选 `status_code`、`url`）。
 - 参数非法返回 `400`，出站不存在返回 `404`，探测不可用返回 `409`，队列已满返回 `429`。切换网络会取消旧网络上排队和执行中的探测，旧请求返回 `409 network-changed`，客户端应丢弃该轮结果。
 
