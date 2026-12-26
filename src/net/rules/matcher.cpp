@@ -15,68 +15,14 @@ namespace rules {
 
     auto normalize_matcher_set(RuleSet set, std::vector<BoundedRegex>& expressions) -> std::expected<RuleSet, Error>;
 
-    auto Matcher::rebind_text_views() noexcept -> void {
-        std::size_t text_index = 0;
-        for (auto& entry : entries_)
-            if (is_text_kind(entry.kind)) {
-                auto [off, len] = text_spans_[text_index++];
-                entry.text = std::string_view(text_arena_.data() + off, len);
-            }
-        for (auto* index : {&domains_, &suffixes_})
-            for (auto& item : *index) item.text = entries_[roots_[item.rule]].text;
-    }
-
     Matcher::Matcher() = default;
-    Matcher::Matcher(Matcher const& other)
-        : uses_source_uid_(other.uses_source_uid_), uses_process_(other.uses_process_), uses_dns_context_(other.uses_dns_context_),
-          entries_(other.entries_), text_arena_(other.text_arena_), text_spans_(other.text_spans_),
-          regexes_(other.regexes_), dns_server_addrs_(other.dns_server_addrs_), children_(other.children_), roots_(other.roots_),
-          domains_(other.domains_), suffixes_(other.suffixes_), ipv4_(other.ipv4_), ipv6_(other.ipv6_),
-          any_indexes_(other.any_indexes_), unindexed_(other.unindexed_),
-          ip_roots_(other.ip_roots_), domain_roots_(other.domain_roots_), mmap_(other.mmap_) {
-        rebind_text_views();
-    }
-    Matcher::Matcher(Matcher&& other) noexcept
-        : uses_source_uid_(other.uses_source_uid_), uses_process_(other.uses_process_), uses_dns_context_(other.uses_dns_context_),
-          entries_(std::move(other.entries_)), text_arena_(std::move(other.text_arena_)),
-          text_spans_(std::move(other.text_spans_)), regexes_(std::move(other.regexes_)),
-          dns_server_addrs_(std::move(other.dns_server_addrs_)), children_(std::move(other.children_)), roots_(std::move(other.roots_)),
-          domains_(std::move(other.domains_)), suffixes_(std::move(other.suffixes_)),
-          ipv4_(std::move(other.ipv4_)), ipv6_(std::move(other.ipv6_)),
-          any_indexes_(std::move(other.any_indexes_)), unindexed_(std::move(other.unindexed_)),
-          ip_roots_(std::move(other.ip_roots_)), domain_roots_(std::move(other.domain_roots_)),
-          mmap_(std::move(other.mmap_)) {
-        rebind_text_views();
-    }
+    Matcher::Matcher(Matcher const&) = default;
+    Matcher::Matcher(Matcher&&) noexcept = default;
     auto Matcher::operator=(Matcher const& other) -> Matcher& {
         if (this != &other) *this = Matcher(other);
         return *this;
     }
-    auto Matcher::operator=(Matcher&& other) noexcept -> Matcher& {
-        if (this != &other) {
-            uses_source_uid_ = other.uses_source_uid_;
-            uses_process_ = other.uses_process_;
-            uses_dns_context_ = other.uses_dns_context_;
-            entries_ = std::move(other.entries_);
-            text_arena_ = std::move(other.text_arena_);
-            text_spans_ = std::move(other.text_spans_);
-            regexes_ = std::move(other.regexes_);
-            dns_server_addrs_ = std::move(other.dns_server_addrs_);
-            children_ = std::move(other.children_);
-            roots_ = std::move(other.roots_);
-            domains_ = std::move(other.domains_);
-            suffixes_ = std::move(other.suffixes_);
-            ipv4_ = std::move(other.ipv4_);
-            ipv6_ = std::move(other.ipv6_);
-            any_indexes_ = std::move(other.any_indexes_);
-            unindexed_ = std::move(other.unindexed_);
-            ip_roots_ = std::move(other.ip_roots_);
-            domain_roots_ = std::move(other.domain_roots_);
-            mmap_ = std::move(other.mmap_);
-            rebind_text_views();
-        }
-        return *this;
-    }
+    auto Matcher::operator=(Matcher&&) noexcept -> Matcher& = default;
     Matcher::~Matcher() = default;
 
     auto is_private_address(std::span<std::uint8_t const> addr) noexcept -> bool {
@@ -138,20 +84,21 @@ namespace rules {
         auto normalized = normalize_matcher_set(std::move(set), result.regexes_);
         if (!normalized) return std::unexpected(std::move(normalized.error()));
         result.roots_.reserve(normalized->rules.size());
-        result.entries_.reserve(normalized->rules.size());
-        std::size_t text_count = 0, text_bytes = 0;
-        auto count_texts = [&](auto&& self, Rule const& rule) -> void {
-            if (text_rule_kind(rule.type)) {
-                ++text_count;
-                text_bytes += rule.value.size();
-            }
+        std::size_t node_count = 0, text_bytes = 0;
+        auto measure = [&](auto&& self, Rule const& rule) -> void {
+            ++node_count;
+            if (text_rule_kind(rule.type)) text_bytes += rule.value.size();
             for (auto const& child : rule.children) self(self, child);
         };
-        for (auto const& rule : normalized->rules) count_texts(count_texts, rule);
-        if (text_bytes > std::numeric_limits<std::uint32_t>::max())
-            return std::unexpected(Error{ErrorCode::limit, "rule text exceeds 32-bit arena limit"});
-        result.text_arena_.reserve(text_bytes);
-        result.text_spans_.reserve(text_count);
+        for (auto const& rule : normalized->rules) measure(measure, rule);
+        result.entries_.reserve(node_count);
+        result.children_.reserve(node_count - normalized->rules.size());
+        char* cursor = nullptr;
+        if (text_bytes) {
+            auto arena = std::make_shared_for_overwrite<char[]>(text_bytes);
+            cursor = arena.get();
+            result.text_arena_ = std::move(arena);
+        }
         std::uint32_t regex_index = 0;
         auto append = [&](auto&& self, Rule const& rule) -> std::size_t {
             auto index = result.entries_.size();
@@ -163,11 +110,13 @@ namespace rules {
                     entry.kind == Kind::package_name;
                 result.uses_source_uid_ |= entry.kind == Kind::source_user;
                 result.uses_dns_context_ |= entry.kind == Kind::dns_search_domain;
-                auto off = static_cast<std::uint32_t>(result.text_arena_.size());
-                auto len = static_cast<std::uint32_t>(rule.value.size());
-                result.text_arena_.append(rule.value);
-                result.text_spans_.emplace_back(off, len);
-                entry.text = std::string_view(result.text_arena_.data() + off, len);
+                if (rule.value.empty()) {
+                    entry.text = {};
+                } else {
+                    std::memcpy(cursor, rule.value.data(), rule.value.size());
+                    entry.text = std::string_view(cursor, rule.value.size());
+                    cursor += rule.value.size();
+                }
             } else if (rule.type == "domain-regex" || rule.type == "process-path-regex" || rule.type == "package-name-regex") {
                 entry.kind = rule.type == "domain-regex" ? Kind::domain_regex :
                     rule.type == "process-path-regex" ? Kind::process_path_regex : Kind::package_name_regex;

@@ -205,7 +205,7 @@ namespace rules {
                 if (rule.mmap->tail_beve_bytes() > 0) {
                     auto dec = parse_beve(rule.mmap->tail_beve());
                     if (!dec) return std::unexpected(std::move(dec.error()));
-                    auto cm = Matcher::compile(*dec);
+                    auto cm = Matcher::compile(std::move(*dec));
                     if (!cm) return std::unexpected(std::move(cm.error()));
                     tail_proc |= cm->uses_process_;
                     tail_uid |= cm->uses_source_uid_;

@@ -85,17 +85,10 @@ export namespace rules {
             std::vector<std::uint32_t> domains, suffixes, remainder;
             bool has_ip = false, has_domain = false;
         };
-        static constexpr auto is_text_kind(Kind kind) noexcept -> bool {
-            return kind == Kind::domain || kind == Kind::suffix || kind == Kind::keyword ||
-                kind == Kind::wildcard || kind == Kind::inbound || kind == Kind::auth_user ||
-                kind == Kind::process_name || kind == Kind::process_path || kind == Kind::source_interface ||
-                kind == Kind::wifi_ssid || kind == Kind::source_user || kind == Kind::package_name ||
-                kind == Kind::client || kind == Kind::dns_search_domain;
-        }
         bool uses_source_uid_ = false, uses_process_ = false, uses_dns_context_ = false;
         std::vector<Entry> entries_;
-        std::string text_arena_;
-        std::vector<std::pair<std::uint32_t, std::uint32_t>> text_spans_;
+        // Immutable after compilation. Both entries and sorted indexes borrow these bytes.
+        std::shared_ptr<char const[]> text_arena_;
         std::vector<BoundedRegex> regexes_;
         std::vector<DnsServerAddrEntry> dns_server_addrs_;
         std::vector<std::uint32_t> children_;
@@ -116,7 +109,6 @@ export namespace rules {
             std::uint8_t idx_mask = 0x0fu) const noexcept -> std::size_t;
         [[nodiscard]] auto first_match(Prepared const&) const noexcept -> std::optional<std::size_t>;
         [[nodiscard]] auto first_match(Prepared const&, std::size_t, std::size_t) const noexcept -> std::optional<std::size_t>;
-        auto rebind_text_views() noexcept -> void;
         [[nodiscard]] static auto compile_raw(RuleSet&& set) -> std::expected<Matcher, Error>;
         // One-based group offsets for the IPv4 and IPv6 prefix lengths.
         // Only the compiler needs this scratch space.
@@ -315,7 +307,7 @@ export namespace rules {
     [[nodiscard]] auto write_kdl(RuleSet const& set) -> std::expected<std::string, Error>;
     [[nodiscard]] auto parse_beve(std::string_view input) -> std::expected<RuleSet, Error>;
     [[nodiscard]] auto write_beve(RuleSet const& set) -> std::expected<std::string, Error>;
-    [[nodiscard]] auto compile_nxmm(RuleSet const& set, bool ip_cidr_match_source = false,
+    [[nodiscard]] auto compile_nxmm(RuleSet set, bool ip_cidr_match_source = false,
         std::size_t max_bytes = max_input_bytes) -> std::expected<std::string, Error>;
     [[nodiscard]] auto parse_nxmm(std::string_view input) -> std::expected<RuleSet, Error>;
     [[nodiscard]] auto nxmm_to_ruleset(MmapMatcher const& matcher) -> std::expected<RuleSet, Error>;

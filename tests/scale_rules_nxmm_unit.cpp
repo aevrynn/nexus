@@ -291,6 +291,35 @@ namespace {
     }
 
     // 4. Bound decompression, recursion and individual expression complexity.
+    auto test_nxmm_ownership_and_budget() -> void {
+        using namespace rules;
+        RuleSet input{{{"or", {}, {
+            {"domain", "b.test", {}},
+            {"domain-suffix", "a.sufficiently-long-suffix.test", {}},
+            {"domain", "B.test", {}},
+            {"ip-cidr", "192.0.2.0/24", {}},
+            {"ip-cidr", "2001:db8::/32", {}},
+            {"and", {}, {{"domain", "tail.test", {}}, {"port", "443", {}}}}
+        }}}};
+        auto encoded = compile_nxmm(input);
+        check(encoded && input.rules[0].children[2].value == "B.test", "NXMM leaves lvalue input intact");
+        if (!encoded) return;
+        check(!compile_nxmm(input, false, encoded->size() - 1), "one byte short including NXMM tables and tail");
+        auto moved = compile_nxmm(std::move(input), false, encoded->size());
+        check(moved && *moved == *encoded, "moving rules preserves NXMM output at the exact limit");
+        auto parsed = parse_nxmm(*encoded);
+        encoded->back() ^= 1;
+        check(!parse_nxmm(*encoded), "borrowed NXMM input still validates its checksum");
+        encoded->clear();
+        check(parsed && parsed->rules.size() == 5 && parsed->rules.front().value == "b.test" &&
+              !parsed->rules.back().children.empty() && parsed->rules.back().children.front().value == "tail.test",
+              "decoded rules own both indexed and fallback values");
+        if (!moved || !parsed) return;
+        auto mm = MmapMatcher::open_bytes(std::move(*moved));
+        auto again = compile_nxmm(std::move(*parsed));
+        check(mm && again && mm->bytes() == *again, "mixed tables and fallback rules re-encode consistently");
+    }
+
     auto test_anti_dos_guards_preserved() -> void {
         using namespace rules;
 
@@ -340,6 +369,7 @@ namespace {
 
 int main() {
     TempDir tmp("nexus-scale-rules-nxmm");
+    test_nxmm_ownership_and_budget();
     test_nxmm_300k_zero_copy(tmp);
     test_unbounded_query_context();
     test_indexed_routes_over_256();

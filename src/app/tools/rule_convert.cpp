@@ -49,14 +49,13 @@ namespace {
         return overwrite ? ::rulefile::replace_file(path, output) : ::rulefile::publish_new_file(path, output);
     }
 
-    auto encode_verified(::rules::RuleSet const& rules, std::string_view target_fmt) -> std::expected<std::string, std::string> {
+    auto encode_verified(::rules::RuleSet rules, std::string_view target_fmt) -> std::expected<std::string, std::string> {
         if (target_fmt == "nxmm") {
-            auto output = ::rules::compile_nxmm(rules);
+            auto output = ::rules::compile_nxmm(std::move(rules));
             if (!output) return std::unexpected("encode: " + output.error().message);
-            auto mapped = ::rules::MmapMatcher::open_bytes(*output);
-            if (!mapped) return std::unexpected("output verification failed: " + mapped.error());
-            auto roundtrip = ::rules::nxmm_to_ruleset(*mapped);
-            if (!roundtrip || !::rules::Matcher::compile(*roundtrip))
+            auto roundtrip = ::rules::parse_nxmm(*output);
+            if (!roundtrip) return std::unexpected("output verification failed: " + roundtrip.error().message);
+            if (!::rules::Matcher::compile(std::move(*roundtrip)))
                 return std::unexpected("output verification failed");
             return *std::move(output);
         }
@@ -104,7 +103,7 @@ auto nexus_rule_convert(int argc, char** argv) -> int {
         std::cerr << pos[2] << ": " << rules.error().message << '\n';
         return 1;
     }
-    auto output = encode_verified(*rules, pos[1]);
+    auto output = encode_verified(std::move(*rules), pos[1]);
     if (!output) {
         std::cerr << output.error() << '\n';
         return 1;

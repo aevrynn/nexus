@@ -307,24 +307,23 @@ namespace rules {
         return false;
     }
 
-    auto compile_nxmm(RuleSet const& set, bool ip_cidr_match_source, std::size_t max_bytes) -> std::expected<std::string, Error> {
-        if (set.rules.size() > max_rules)
-            return std::unexpected(Error{ErrorCode::limit, "rule nesting or count exceeds limit"});
+    auto compile_nxmm(RuleSet set, bool ip_cidr_match_source, std::size_t max_bytes) -> std::expected<std::string, Error> {
         auto limit_bytes = max_bytes == 0 ? std::size_t(max_input_bytes)
             : std::min<std::size_t>(max_bytes, std::numeric_limits<std::uint32_t>::max());
-        auto normalized = normalize_set(set);
+        auto normalized = normalize_set(std::move(set));
         if (!normalized) return std::unexpected(std::move(normalized.error()));
 
-        std::vector<std::string> exact, suffix;
+        // The normalized tree stays in place until all borrowed names have been written.
+        std::vector<std::string_view> exact, suffix;
         struct V4I { std::uint32_t first, last; };
         struct V6I { V6Bytes first, last; };
         std::vector<V4I> v4;
         std::vector<V6I> v6;
         std::vector<Rule> tail_rules;
 
-        auto collect = [&](auto&& self, Rule const& r) -> void {
+        auto collect = [&](auto&& self, Rule& r) -> void {
             if (r.type == "or") {
-                for (auto const& c : r.children) self(self, c);
+                for (auto& c : r.children) self(self, c);
                 return;
             }
             if (r.type == "domain") { exact.push_back(r.value); return; }
@@ -344,9 +343,9 @@ namespace rules {
                 }
                 return;
             }
-            tail_rules.push_back(r);
+            tail_rules.push_back(std::move(r));
         };
-        for (auto const& r : normalized->rules) collect(collect, r);
+        for (auto& r : normalized->rules) collect(collect, r);
 
         std::ranges::sort(exact);
         exact.erase(std::unique(exact.begin(), exact.end()), exact.end());
@@ -362,37 +361,13 @@ namespace rules {
             tail_beve = std::move(*encoded);
         }
 
-        std::string arena, body;
-        std::vector<std::pair<std::uint32_t, std::uint32_t>> exact_refs, suffix_refs;
-        exact_refs.reserve(exact.size());
-        suffix_refs.reserve(suffix.size());
-        for (auto const& s : exact) {
-            if (arena.size() > limit_bytes || s.size() > limit_bytes - arena.size())
-                return std::unexpected(Error{ErrorCode::limit, "NXMM output exceeds budget"});
-            exact_refs.emplace_back(static_cast<std::uint32_t>(arena.size()), static_cast<std::uint32_t>(s.size()));
-            arena.append(s);
-        }
-        for (auto const& s : suffix) {
-            if (arena.size() > limit_bytes || s.size() > limit_bytes - arena.size())
-                return std::unexpected(Error{ErrorCode::limit, "NXMM output exceeds budget"});
-            suffix_refs.emplace_back(static_cast<std::uint32_t>(arena.size()), static_cast<std::uint32_t>(s.size()));
-            arena.append(s);
-        }
-
-        for (auto [off, len] : exact_refs) { write_u32(body, off); write_u32(body, len); }
-        for (auto [off, len] : suffix_refs) { write_u32(body, off); write_u32(body, len); }
-        for (auto const& r : v4) { write_u32(body, r.first); write_u32(body, r.last); }
-        for (auto const& r : v6) {
-            body.append(reinterpret_cast<char const*>(r.first.data()), 16);
-            body.append(reinterpret_cast<char const*>(r.last.data()), 16);
-        }
-        body.append(arena);
-        body.append(tail_beve);
-
-        std::uint64_t total_size = kNxmmHeaderSize + body.size();
+        std::uint64_t arena_size = 0;
+        for (auto* table : {&exact, &suffix})
+            for (auto name : *table) arena_size += name.size();
+        auto const total_size = kNxmmHeaderSize + arena_size + tail_beve.size() +
+            8ull * (exact.size() + suffix.size() + v4.size()) + 32ull * v6.size();
         if (total_size > limit_bytes)
             return std::unexpected(Error{ErrorCode::limit, "NXMM output exceeds budget"});
-        std::uint64_t crc = fnv1a64({reinterpret_cast<std::uint8_t const*>(body.data()), body.size()});
 
         std::string out;
         out.reserve(static_cast<std::size_t>(total_size));
@@ -404,11 +379,31 @@ namespace rules {
         write_u32(out, static_cast<std::uint32_t>(suffix.size()));
         write_u32(out, static_cast<std::uint32_t>(v4.size()));
         write_u32(out, static_cast<std::uint32_t>(v6.size()));
-        write_u32(out, static_cast<std::uint32_t>(arena.size()));
+        write_u32(out, static_cast<std::uint32_t>(arena_size));
         write_u32(out, static_cast<std::uint32_t>(tail_beve.size()));
-        write_u64(out, crc);
+        auto const checksum_offset = out.size();
         write_u64(out, 0u);
-        out.append(body);
+        write_u64(out, 0u);
+        std::uint32_t offset = 0;
+        for (auto* table : {&exact, &suffix}) {
+            for (auto name : *table) {
+                auto const length = static_cast<std::uint32_t>(name.size());
+                write_u32(out, offset);
+                write_u32(out, length);
+                offset += length;
+            }
+        }
+        for (auto const& r : v4) { write_u32(out, r.first); write_u32(out, r.last); }
+        for (auto const& r : v6) {
+            out.append(reinterpret_cast<char const*>(r.first.data()), 16);
+            out.append(reinterpret_cast<char const*>(r.last.data()), 16);
+        }
+        for (auto* table : {&exact, &suffix})
+            for (auto name : *table) out.append(name);
+        out.append(tail_beve);
+        auto const checksum = fnv1a64({reinterpret_cast<std::uint8_t const*>(out.data() + kNxmmHeaderSize),
+                                       out.size() - kNxmmHeaderSize});
+        std::memcpy(out.data() + checksum_offset, &checksum, sizeof(checksum));
         return out;
     }
 
@@ -441,9 +436,12 @@ namespace rules {
     }
 
     auto parse_nxmm(std::string_view input) -> std::expected<RuleSet, Error> {
-        auto mm = MmapMatcher::open_bytes(std::string(input));
-        if (!mm) return std::unexpected(Error{ErrorCode::schema, std::move(mm.error())});
-        return nxmm_to_ruleset(*mm);
+        // Only owned rules escape this call, so the input need not be copied.
+        MmapMatcher mm;
+        mm.buf_ = {reinterpret_cast<std::uint8_t const*>(input.data()), input.size()};
+        if (auto ok = mm.init_and_validate(max_input_bytes, max_rules); !ok)
+            return std::unexpected(Error{ErrorCode::schema, std::move(ok.error())});
+        return nxmm_to_ruleset(mm);
     }
 
     auto Matcher::compile_nxmm(std::shared_ptr<MmapMatcher const> mmap) -> std::expected<Matcher, Error> {
@@ -452,7 +450,7 @@ namespace rules {
         if (mmap->tail_beve_bytes() > 0) {
             auto tail = parse_beve(mmap->tail_beve());
             if (!tail) return std::unexpected(std::move(tail.error()));
-            auto compiled = Matcher::compile(*tail);
+            auto compiled = Matcher::compile(std::move(*tail));
             if (!compiled) return std::unexpected(std::move(compiled.error()));
             out = std::move(*compiled);
         }

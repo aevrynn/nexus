@@ -120,11 +120,13 @@ export namespace cli::nxmm_detail {
         }
         auto parsed = rules::parse_rule_input(srs_bytes, rules::InputFormat::srs, ip_cidr_match_source);
         if (!parsed || parsed->rules.empty()) return {};
-        auto nxmm = rules::compile_nxmm(*parsed, ip_cidr_match_source, map_budget);
+        auto nxmm = rules::compile_nxmm(std::move(*parsed), ip_cidr_match_source, map_budget);
         if (!nxmm) return {};
-        auto check = rules::MmapMatcher::open_bytes(*nxmm, map_budget);
-        if (!check || !verify_mmap_usable(*check)) return {};
-        if (!write_sidecar_atomic(cache_dir, path, *nxmm)) return {};
+        {
+            auto check = rules::MmapMatcher::open_bytes(std::move(*nxmm), map_budget);
+            if (!check || !verify_mmap_usable(*check)) return {};
+            if (!write_sidecar_atomic(cache_dir, path, check->bytes())) return {};
+        }
         prune_nxmm_sidecars(cache_dir, max_bytes, keep);
         auto mapped = rules::MmapMatcher::open_file(path.string(), map_budget);
         if (!mapped || !verify_mmap_usable(*mapped)) return {};

@@ -6,8 +6,11 @@ import rules.any_index;
 
 export namespace rules {
     inline constexpr std::uint32_t nxmm_flag_ip_cidr_source = 1u;
+    struct RuleSet;
+    struct Error;
 
     class MmapMatcher {
+        friend auto parse_nxmm(std::string_view) -> std::expected<RuleSet, Error>;
         std::shared_ptr<void const> owner_;
         std::span<std::uint8_t const> buf_;
         std::uint32_t exact_count_ = 0, suffix_count_ = 0, v4_count_ = 0, v6_count_ = 0;
@@ -41,6 +44,9 @@ export namespace rules {
         [[nodiscard]] auto has_domain() const noexcept -> bool { return exact_count_ > 0 || suffix_count_ > 0; }
         [[nodiscard]] auto has_ip() const noexcept -> bool { return v4_count_ > 0 || v6_count_ > 0; }
         [[nodiscard]] auto byte_size() const noexcept -> std::size_t { return buf_.size(); }
+        [[nodiscard]] auto bytes() const noexcept -> std::string_view {
+            return {reinterpret_cast<char const*>(buf_.data()), buf_.size()};
+        }
 
         [[nodiscard]] auto exact_at(std::size_t i) const noexcept -> std::string_view { return read_span(exact_off_, i); }
         [[nodiscard]] auto suffix_at(std::size_t i) const noexcept -> std::string_view { return read_span(suffix_off_, i); }
