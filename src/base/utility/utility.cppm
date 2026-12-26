@@ -15,56 +15,6 @@ export namespace utility {
         if (!buffer.empty()) secure_zero(buffer.data(), buffer.size_bytes());
     }
 
-#if defined(__cpp_lib_atomic_shared_ptr) && __cpp_lib_atomic_shared_ptr >= 201711L
-    template<class T>
-    class atomic_shared_ptr {
-        std::atomic<std::shared_ptr<T>> value_{};
-        std::atomic<std::uint64_t> version_{0};
-    public:
-        constexpr atomic_shared_ptr() noexcept = default;
-        atomic_shared_ptr(std::shared_ptr<T> desired) noexcept
-            : version_(desired ? 1 : 0) {
-            value_.store(std::move(desired), std::memory_order_relaxed);
-        }
-        atomic_shared_ptr(atomic_shared_ptr const&) = delete;
-        auto operator=(atomic_shared_ptr const&) -> atomic_shared_ptr& = delete;
-
-        [[nodiscard]] auto version(std::memory_order order = std::memory_order_acquire) const noexcept -> std::uint64_t {
-            return version_.load(order);
-        }
-        [[nodiscard]] auto load(std::memory_order order = std::memory_order_seq_cst) const noexcept -> std::shared_ptr<T> {
-            return value_.load(order);
-        }
-        auto store(std::shared_ptr<T> desired, std::memory_order order = std::memory_order_seq_cst) noexcept -> void {
-            value_.store(std::move(desired), order);
-            version_.fetch_add(1, std::memory_order_release);
-        }
-        [[nodiscard]] auto exchange(std::shared_ptr<T> desired,
-                                    std::memory_order order = std::memory_order_seq_cst) noexcept -> std::shared_ptr<T> {
-            auto old = value_.exchange(std::move(desired), order);
-            version_.fetch_add(1, std::memory_order_release);
-            return old;
-        }
-        auto compare_exchange_strong(std::shared_ptr<T>& expected, std::shared_ptr<T> desired,
-                                     std::memory_order success = std::memory_order_seq_cst,
-                                     std::memory_order failure = std::memory_order_seq_cst) noexcept -> bool {
-            if (value_.compare_exchange_strong(expected, std::move(desired), success, failure)) {
-                version_.fetch_add(1, std::memory_order_release);
-                return true;
-            }
-            return false;
-        }
-        auto compare_exchange_weak(std::shared_ptr<T>& expected, std::shared_ptr<T> desired,
-                                   std::memory_order success = std::memory_order_seq_cst,
-                                   std::memory_order failure = std::memory_order_seq_cst) noexcept -> bool {
-            if (value_.compare_exchange_weak(expected, std::move(desired), success, failure)) {
-                version_.fetch_add(1, std::memory_order_release);
-                return true;
-            }
-            return false;
-        }
-    };
-#else
     template<class T>
     class atomic_shared_ptr {
         mutable std::atomic_flag lock_{};
@@ -146,7 +96,6 @@ export namespace utility {
             return compare_exchange_strong(expected, std::move(desired), success, failure);
         }
     };
-#endif
 
     template<class Fn>
     class scope_exit {

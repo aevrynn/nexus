@@ -95,12 +95,20 @@ int main() {
 
     {
         int factor = 3;
-        functional::function_ref<int(int)> mul = [&](int x) { return x * factor; };
+        auto multiply = [&](int x) noexcept { return x * factor; };
+        functional::function_ref<int(int)> mul = multiply;
         require(mul(7) == 21);
-        functional::function_ref<int(int) const> cmul = [&](int x) { return x * factor; };
+        functional::function_ref<int(int) const> cmul = multiply;
         require(cmul(5) == 15);
+        functional::function_ref<int(int) const noexcept> safe_mul = multiply;
+        static_assert(noexcept(safe_mul(1)));
+        factor = 4;
+        require(safe_mul(5) == 20);
         int accum = 10;
-        functional::function_ref<int(int)> mut = [&](int x) mutable { accum += x; return accum; };
+        auto increment = [&](int x) mutable { accum += x; return accum; };
+        static_assert(!std::constructible_from<functional::function_ref<int(int) const>, decltype(increment)&>);
+        static_assert(!std::constructible_from<functional::function_ref<int(int) noexcept>, decltype(increment)&>);
+        functional::function_ref<int(int)> mut = increment;
         require(mut(4) == 14 && accum == 14);
         functional::function_ref<int(int, int) noexcept> add = &sum_via_ref;
         require(add(19, 23) == 42);
@@ -146,12 +154,27 @@ int main() {
         require(big_cp(5) == 55);
         require(big_cp2(10) == 60);
         require(big_cp(1) == 56);
+
+        auto twice = [](int x) noexcept { return 2 * x; };
+        functional::move_only_function<int(int) noexcept> move_cb;
+        functional::copyable_function<int(int) noexcept> copy_cb;
+        functional::copyable_function<int(int) const noexcept> const_cb;
+        static_assert(!std::copy_constructible<decltype(move_cb)>);
+        static_assert(noexcept(move_cb(0)) && noexcept(copy_cb(0)) && noexcept(std::as_const(const_cb)(0)));
+        static_assert(!std::is_assignable_v<decltype(move_cb)&, BigCopy>);
+        static_assert(!std::is_assignable_v<decltype(const_cb)&, BigCopy>);
+        move_cb = twice;
+        copy_cb = twice;
+        const_cb = twice;
+        auto saved = const_cb;
+        const_cb = nullptr;
+        require(!const_cb && saved(2) == 4 && copy_cb(3) == 6 && move_cb(4) == 8);
     }
 
     {
         utility::atomic_shared_ptr<int> ptr(std::make_shared<int>(42));
         auto loaded = ptr.load();
-        require(loaded && *loaded == 42);
+        require(loaded && *loaded == 42 && ptr.version() == 1);
         auto prev = ptr.exchange(std::make_shared<int>(99));
         require(prev && *prev == 42);
         require(*ptr.load() == 99);
@@ -159,11 +182,11 @@ int main() {
         auto expected = std::make_shared<int>(10);
         auto desired = std::make_shared<int>(77);
         require(!ptr.compare_exchange_strong(expected, desired));
-        require(expected && *expected == 99);
+        require(expected && *expected == 99 && ptr.version() == 2);
         require(ptr.compare_exchange_strong(expected, desired));
-        require(*ptr.load() == 77);
+        require(*ptr.load() == 77 && ptr.version() == 3);
         ptr.store(nullptr);
-        require(!ptr.load());
+        require(!ptr.load() && ptr.version() == 4);
     }
 
     {

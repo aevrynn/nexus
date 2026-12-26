@@ -19,18 +19,7 @@ export namespace functional {
         }
 
         template<bool IsConst, bool Noexcept, class R, class... Args>
-        struct call_overload;
-        template<class R, class... Args>
-        struct call_overload<false, false, R, Args...> : std::type_identity<R(Args...)> {};
-        template<class R, class... Args>
-        struct call_overload<false, true, R, Args...> : std::type_identity<R(Args...) noexcept> {};
-        template<class R, class... Args>
-        struct call_overload<true, false, R, Args...> : std::type_identity<R(Args...) const> {};
-        template<class R, class... Args>
-        struct call_overload<true, true, R, Args...> : std::type_identity<R(Args...) const noexcept> {};
-
-        template<bool IsConst, bool Noexcept, class R, class... Args>
-        using call_overload_t = typename call_overload<IsConst, Noexcept, R, Args...>::type;
+        using call_overload_t = std::conditional_t<IsConst, R(Args...) const noexcept(Noexcept), R(Args...) noexcept(Noexcept)>;
 
         template<bool Noexcept, class R, class... Args>
         struct view_callable_facade : pro::facade_builder
@@ -49,34 +38,29 @@ export namespace functional {
             ::template support_relocation<pro::constraint_level::nothrow>
             ::build {};
 
+        template<bool IsConst, bool Noexcept, class R, class T, class... Args>
+        inline constexpr bool callable_as = [] {
+            using Target = std::conditional_t<IsConst, T const&, T&>;
+            if constexpr (Noexcept) return std::is_nothrow_invocable_r_v<R, Target, Args...>;
+            else return std::is_invocable_r_v<R, Target, Args...>;
+        }();
+
         template<class Base, bool IsConst, bool Noexcept, class R, class F, class... Args>
         concept view_callable_target =
             (!std::is_base_of_v<Base, std::remove_cvref_t<F>>) &&
             (!std::is_pointer_v<std::remove_cvref_t<F>>) &&
             (!std::is_function_v<std::remove_reference_t<F>>) &&
             (!std::is_member_pointer_v<std::remove_cvref_t<F>>) &&
-            (IsConst ? (Noexcept ? std::is_nothrow_invocable_r_v<R, F const&, Args...>
-                                 : std::is_invocable_r_v<R, F const&, Args...>)
-                     : (Noexcept ? std::is_nothrow_invocable_r_v<R, std::remove_reference_t<F>&, Args...>
-                                 : std::is_invocable_r_v<R, std::remove_reference_t<F>&, Args...>));
+            callable_as<IsConst, Noexcept, R, std::remove_reference_t<F>, Args...>;
 
         template<class Base, bool Copyable, bool IsConst, bool Noexcept, class R, class F, class... Args>
         concept owning_callable_target =
             (!std::is_base_of_v<Base, std::decay_t<F>>) &&
             (!std::is_member_pointer_v<std::decay_t<F>>) &&
-            (IsConst ? (Noexcept ? std::is_nothrow_invocable_r_v<R, std::decay_t<F> const&, Args...>
-                                 : std::is_invocable_r_v<R, std::decay_t<F> const&, Args...>)
-                     : (Noexcept ? std::is_nothrow_invocable_r_v<R, std::decay_t<F>&, Args...>
-                                 : std::is_invocable_r_v<R, std::decay_t<F>&, Args...>)) &&
+            callable_as<IsConst, Noexcept, R, std::decay_t<F>, Args...> &&
             std::constructible_from<std::decay_t<F>, F> &&
             (!Copyable || std::copy_constructible<std::decay_t<F>>);
-    }
 
-#if defined(__cpp_lib_function_ref) && __cpp_lib_function_ref >= 202306L
-    template<class... S>
-    using function_ref = std::function_ref<S...>;
-#else
-    namespace detail {
         template<bool IsConst, bool Noexcept, class R, class... Args>
         class function_ref_impl {
             using Facade = view_callable_facade<Noexcept, R, Args...>;
@@ -114,35 +98,20 @@ export namespace functional {
     template<class Sig>
     class function_ref;
 
-    template<class R, class... Args>
-    class function_ref<R(Args...)> : public detail::function_ref_impl<false, false, R, Args...> {
-        using Base = detail::function_ref_impl<false, false, R, Args...>;
+    template<bool Noexcept, class R, class... Args>
+    class function_ref<R(Args...) noexcept(Noexcept)> : public detail::function_ref_impl<false, Noexcept, R, Args...> {
+        using Base = detail::function_ref_impl<false, Noexcept, R, Args...>;
     public:
         using Base::Base;
         using Base::operator();
     };
-    template<class R, class... Args>
-    class function_ref<R(Args...) noexcept> : public detail::function_ref_impl<false, true, R, Args...> {
-        using Base = detail::function_ref_impl<false, true, R, Args...>;
+    template<bool Noexcept, class R, class... Args>
+    class function_ref<R(Args...) const noexcept(Noexcept)> : public detail::function_ref_impl<true, Noexcept, R, Args...> {
+        using Base = detail::function_ref_impl<true, Noexcept, R, Args...>;
     public:
         using Base::Base;
         using Base::operator();
     };
-    template<class R, class... Args>
-    class function_ref<R(Args...) const> : public detail::function_ref_impl<true, false, R, Args...> {
-        using Base = detail::function_ref_impl<true, false, R, Args...>;
-    public:
-        using Base::Base;
-        using Base::operator();
-    };
-    template<class R, class... Args>
-    class function_ref<R(Args...) const noexcept> : public detail::function_ref_impl<true, true, R, Args...> {
-        using Base = detail::function_ref_impl<true, true, R, Args...>;
-    public:
-        using Base::Base;
-        using Base::operator();
-    };
-#endif
 
     namespace detail {
         template<bool Copyable, bool IsConst, bool Noexcept, class R, class... Args>
@@ -187,73 +156,50 @@ export namespace functional {
         };
     }
 
-#if defined(__cpp_lib_move_only_function) && __cpp_lib_move_only_function >= 202110L
-    template<class... S>
-    using move_only_function = std::move_only_function<S...>;
-#else
     template<class Sig>
     class move_only_function;
 
-    template<class R, class... Args>
-    class move_only_function<R(Args...)> : public detail::owning_fn_impl<false, false, false, R, Args...> {
-        using Base = detail::owning_fn_impl<false, false, false, R, Args...>;
+    template<bool Noexcept, class R, class... Args>
+    class move_only_function<R(Args...) noexcept(Noexcept)> : public detail::owning_fn_impl<false, false, Noexcept, R, Args...> {
+        using Base = detail::owning_fn_impl<false, false, Noexcept, R, Args...>;
     public:
         using Base::Base;
         using Base::operator();
         move_only_function(move_only_function&&) noexcept = default;
         auto operator=(move_only_function&&) noexcept -> move_only_function& = default;
-        auto operator=(std::nullptr_t) noexcept -> move_only_function& { this->reset(); return *this; }
-        template<class F> requires detail::owning_callable_target<Base, false, false, false, R, F, Args...>
-        auto operator=(F&& fn) -> move_only_function& { move_only_function t(std::forward<F>(fn)); *this = std::move(t); return *this; }
+        auto operator=(std::nullptr_t) noexcept -> move_only_function& {
+            this->reset();
+            return *this;
+        }
+        template<class F> requires detail::owning_callable_target<Base, false, false, Noexcept, R, F, Args...>
+        auto operator=(F&& fn) -> move_only_function& {
+            return *this = move_only_function(std::forward<F>(fn));
+        }
     };
-    template<class R, class... Args>
-    class move_only_function<R(Args...) noexcept> : public detail::owning_fn_impl<false, false, true, R, Args...> {
-        using Base = detail::owning_fn_impl<false, false, true, R, Args...>;
+    template<bool Noexcept, class R, class... Args>
+    class move_only_function<R(Args...) const noexcept(Noexcept)> : public detail::owning_fn_impl<false, true, Noexcept, R, Args...> {
+        using Base = detail::owning_fn_impl<false, true, Noexcept, R, Args...>;
     public:
         using Base::Base;
         using Base::operator();
         move_only_function(move_only_function&&) noexcept = default;
         auto operator=(move_only_function&&) noexcept -> move_only_function& = default;
-        auto operator=(std::nullptr_t) noexcept -> move_only_function& { this->reset(); return *this; }
-        template<class F> requires detail::owning_callable_target<Base, false, false, true, R, F, Args...>
-        auto operator=(F&& fn) -> move_only_function& { move_only_function t(std::forward<F>(fn)); *this = std::move(t); return *this; }
+        auto operator=(std::nullptr_t) noexcept -> move_only_function& {
+            this->reset();
+            return *this;
+        }
+        template<class F> requires detail::owning_callable_target<Base, false, true, Noexcept, R, F, Args...>
+        auto operator=(F&& fn) -> move_only_function& {
+            return *this = move_only_function(std::forward<F>(fn));
+        }
     };
-    template<class R, class... Args>
-    class move_only_function<R(Args...) const> : public detail::owning_fn_impl<false, true, false, R, Args...> {
-        using Base = detail::owning_fn_impl<false, true, false, R, Args...>;
-    public:
-        using Base::Base;
-        using Base::operator();
-        move_only_function(move_only_function&&) noexcept = default;
-        auto operator=(move_only_function&&) noexcept -> move_only_function& = default;
-        auto operator=(std::nullptr_t) noexcept -> move_only_function& { this->reset(); return *this; }
-        template<class F> requires detail::owning_callable_target<Base, false, true, false, R, F, Args...>
-        auto operator=(F&& fn) -> move_only_function& { move_only_function t(std::forward<F>(fn)); *this = std::move(t); return *this; }
-    };
-    template<class R, class... Args>
-    class move_only_function<R(Args...) const noexcept> : public detail::owning_fn_impl<false, true, true, R, Args...> {
-        using Base = detail::owning_fn_impl<false, true, true, R, Args...>;
-    public:
-        using Base::Base;
-        using Base::operator();
-        move_only_function(move_only_function&&) noexcept = default;
-        auto operator=(move_only_function&&) noexcept -> move_only_function& = default;
-        auto operator=(std::nullptr_t) noexcept -> move_only_function& { this->reset(); return *this; }
-        template<class F> requires detail::owning_callable_target<Base, false, true, true, R, F, Args...>
-        auto operator=(F&& fn) -> move_only_function& { move_only_function t(std::forward<F>(fn)); *this = std::move(t); return *this; }
-    };
-#endif
 
-#if defined(__cpp_lib_copyable_function) && __cpp_lib_copyable_function >= 202306L
-    template<class... S>
-    using copyable_function = std::copyable_function<S...>;
-#else
     template<class Sig>
     class copyable_function;
 
-    template<class R, class... Args>
-    class copyable_function<R(Args...)> : public detail::owning_fn_impl<true, false, false, R, Args...> {
-        using Base = detail::owning_fn_impl<true, false, false, R, Args...>;
+    template<bool Noexcept, class R, class... Args>
+    class copyable_function<R(Args...) noexcept(Noexcept)> : public detail::owning_fn_impl<true, false, Noexcept, R, Args...> {
+        using Base = detail::owning_fn_impl<true, false, Noexcept, R, Args...>;
     public:
         using Base::Base;
         using Base::operator();
@@ -261,13 +207,18 @@ export namespace functional {
         copyable_function(copyable_function&&) noexcept = default;
         auto operator=(copyable_function const&) -> copyable_function& = default;
         auto operator=(copyable_function&&) noexcept -> copyable_function& = default;
-        auto operator=(std::nullptr_t) noexcept -> copyable_function& { this->reset(); return *this; }
-        template<class F> requires detail::owning_callable_target<Base, true, false, false, R, F, Args...>
-        auto operator=(F&& fn) -> copyable_function& { copyable_function t(std::forward<F>(fn)); *this = std::move(t); return *this; }
+        auto operator=(std::nullptr_t) noexcept -> copyable_function& {
+            this->reset();
+            return *this;
+        }
+        template<class F> requires detail::owning_callable_target<Base, true, false, Noexcept, R, F, Args...>
+        auto operator=(F&& fn) -> copyable_function& {
+            return *this = copyable_function(std::forward<F>(fn));
+        }
     };
-    template<class R, class... Args>
-    class copyable_function<R(Args...) noexcept> : public detail::owning_fn_impl<true, false, true, R, Args...> {
-        using Base = detail::owning_fn_impl<true, false, true, R, Args...>;
+    template<bool Noexcept, class R, class... Args>
+    class copyable_function<R(Args...) const noexcept(Noexcept)> : public detail::owning_fn_impl<true, true, Noexcept, R, Args...> {
+        using Base = detail::owning_fn_impl<true, true, Noexcept, R, Args...>;
     public:
         using Base::Base;
         using Base::operator();
@@ -275,37 +226,13 @@ export namespace functional {
         copyable_function(copyable_function&&) noexcept = default;
         auto operator=(copyable_function const&) -> copyable_function& = default;
         auto operator=(copyable_function&&) noexcept -> copyable_function& = default;
-        auto operator=(std::nullptr_t) noexcept -> copyable_function& { this->reset(); return *this; }
-        template<class F> requires detail::owning_callable_target<Base, true, false, true, R, F, Args...>
-        auto operator=(F&& fn) -> copyable_function& { copyable_function t(std::forward<F>(fn)); *this = std::move(t); return *this; }
+        auto operator=(std::nullptr_t) noexcept -> copyable_function& {
+            this->reset();
+            return *this;
+        }
+        template<class F> requires detail::owning_callable_target<Base, true, true, Noexcept, R, F, Args...>
+        auto operator=(F&& fn) -> copyable_function& {
+            return *this = copyable_function(std::forward<F>(fn));
+        }
     };
-    template<class R, class... Args>
-    class copyable_function<R(Args...) const> : public detail::owning_fn_impl<true, true, false, R, Args...> {
-        using Base = detail::owning_fn_impl<true, true, false, R, Args...>;
-    public:
-        using Base::Base;
-        using Base::operator();
-        copyable_function(copyable_function const&) = default;
-        copyable_function(copyable_function&&) noexcept = default;
-        auto operator=(copyable_function const&) -> copyable_function& = default;
-        auto operator=(copyable_function&&) noexcept -> copyable_function& = default;
-        auto operator=(std::nullptr_t) noexcept -> copyable_function& { this->reset(); return *this; }
-        template<class F> requires detail::owning_callable_target<Base, true, true, false, R, F, Args...>
-        auto operator=(F&& fn) -> copyable_function& { copyable_function t(std::forward<F>(fn)); *this = std::move(t); return *this; }
-    };
-    template<class R, class... Args>
-    class copyable_function<R(Args...) const noexcept> : public detail::owning_fn_impl<true, true, true, R, Args...> {
-        using Base = detail::owning_fn_impl<true, true, true, R, Args...>;
-    public:
-        using Base::Base;
-        using Base::operator();
-        copyable_function(copyable_function const&) = default;
-        copyable_function(copyable_function&&) noexcept = default;
-        auto operator=(copyable_function const&) -> copyable_function& = default;
-        auto operator=(copyable_function&&) noexcept -> copyable_function& = default;
-        auto operator=(std::nullptr_t) noexcept -> copyable_function& { this->reset(); return *this; }
-        template<class F> requires detail::owning_callable_target<Base, true, true, true, R, F, Args...>
-        auto operator=(F&& fn) -> copyable_function& { copyable_function t(std::forward<F>(fn)); *this = std::move(t); return *this; }
-    };
-#endif
 }
