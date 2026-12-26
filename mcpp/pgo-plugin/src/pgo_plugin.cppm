@@ -51,8 +51,13 @@ inline auto apply(Options const& opts = {}) -> int {
         return 0;
     }
 
+    // Clang 23's IR profiles for split MSVC coroutines can disagree with the
+    // LTO build. Instrument the source control flow on that ABI in both stages.
+    bool const windows = std::string_view(mcpp::target_os()) == "windows";
     if (!gen.empty()) {
-        std::string const flag = "-fprofile-generate=" + normalize_slashes(gen);
+        std::string const flag = windows
+            ? "-fprofile-instr-generate=" + normalize_slashes(gen) + "/default-%m.profraw"
+            : "-fprofile-generate=" + normalize_slashes(gen);
         mcpp::cxxflag(flag.c_str());
         mcpp::cxxflag("-fprofile-update=atomic");
         mcpp::cflag(flag.c_str());
@@ -61,7 +66,7 @@ inline auto apply(Options const& opts = {}) -> int {
         return 0;
     }
 
-    std::string const flag = "-fprofile-use=" + normalize_slashes(use);
+    std::string const flag = (windows ? "-fprofile-instr-use=" : "-fprofile-use=") + normalize_slashes(use);
     mcpp::cxxflag(flag.c_str());
     mcpp::cxxflag("-Wno-profile-instr-out-of-date");
     mcpp::cxxflag("-Wno-profile-instr-unprofiled");

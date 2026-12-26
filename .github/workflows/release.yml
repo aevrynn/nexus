@@ -10,6 +10,11 @@ on:
         description: "Release version (e.g. 0.1.0; defaults to tag name without leading v)"
         required: false
         default: "0.1.0"
+      apple_runner:
+        description: Apple image for both PGO stages and packaging
+        type: choice
+        default: xcode-27
+        options: [xcode-27, macos-latest]
       linux_pgo_only:
         description: "Only build and benchmark Linux x86_64 PGO cores (no release)"
         type: boolean
@@ -334,7 +339,7 @@ jobs:
     if: ${{ !inputs.linux_pgo_only }}
     name: Sample binary macOS ${{ matrix.binary }}
     needs: resolve-version
-    runs-on: macos-latest
+    runs-on: ${{ inputs.apple_runner == 'macos-latest' && 'macos-latest' || 'xcode-27' }}
     timeout-minutes: 45
     strategy: *native-cores
     steps: *native-stage1
@@ -372,7 +377,7 @@ jobs:
     if: ${{ !inputs.linux_pgo_only }}
     name: PGO macOS ${{ matrix.binary }}
     needs: macos-instrumented
-    runs-on: macos-latest
+    runs-on: ${{ inputs.apple_runner == 'macos-latest' && 'macos-latest' || 'xcode-27' }}
     timeout-minutes: 60
     strategy: *native-cores
     env:
@@ -448,7 +453,7 @@ jobs:
     if: ${{ !inputs.linux_pgo_only }}
     name: macOS arm64 desktop & packages
     needs: [resolve-version, macos-pgo]
-    runs-on: macos-latest
+    runs-on: ${{ inputs.apple_runner == 'macos-latest' && 'macos-latest' || 'xcode-27' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
