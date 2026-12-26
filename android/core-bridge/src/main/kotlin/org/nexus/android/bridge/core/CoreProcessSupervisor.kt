@@ -2,7 +2,9 @@ package org.nexus.android.bridge.core
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -20,7 +22,11 @@ class CoreProcessSupervisor(
     private val context: Context,
     private val nativeLibDirOverride: File? = null,
 ) {
-    @Volatile private var process: Process? = null
+    private class Child(val process: Process) {
+        val exited = CompletableDeferred<Int>()
+    }
+
+    @Volatile private var child: Child? = null
 
     fun binaryFile(): File = File(nativeLibDirOverride?.absolutePath ?: context.applicationInfo.nativeLibraryDir, "libnexus.so")
 
@@ -29,7 +35,7 @@ class CoreProcessSupervisor(
         bin.isFile && bin.canExecute()
     }.getOrDefault(false)
 
-    fun isRunning(): Boolean = process?.isAlive == true
+    fun isRunning(): Boolean = child?.process?.isAlive == true
 
     private fun verifyCoreBinary(bin: File): CoreValidationResult? {
         if (!bin.isFile || !bin.canExecute()) {
@@ -303,7 +309,8 @@ class CoreProcessSupervisor(
             builder.environment()["NEXUS_TUN_FD_SOCK"] = tunFdSocket.absolutePath
         }
         val proc = runCatching { builder.start() }.getOrNull() ?: return false
-        process = proc
+        val started = Child(proc)
+        child = started
 
         Thread({
             ignoreFailure {
@@ -315,9 +322,10 @@ class CoreProcessSupervisor(
                 }
             }
             val exitCode = runCatching { proc.waitFor() }.getOrDefault(-1)
+            started.exited.complete(exitCode)
             val unexpected = synchronized(this@CoreProcessSupervisor) {
-                if (process === proc) {
-                    process = null
+                if (child === started) {
+                    child = null
                     true
                 } else {
                     false
@@ -333,14 +341,17 @@ class CoreProcessSupervisor(
         return true
     }
 
-    @Synchronized
-    fun stop() {
-        val proc = process ?: return
-        process = null
-        proc.destroy()
-        if (!proc.waitFor(1500, TimeUnit.MILLISECONDS)) {
-            proc.destroyForcibly()
-            proc.waitFor(1000, TimeUnit.MILLISECONDS)
+    suspend fun stop() {
+        val stopping = synchronized(this) {
+            val current = child ?: return
+            child = null
+            current
+        }
+        stopping.process.destroy()
+        // The log reader already owns the process exit notification.
+        if (withTimeoutOrNull(45_000L) { stopping.exited.await() } == null) {
+            stopping.process.destroyForcibly()
+            withTimeoutOrNull(1_000L) { stopping.exited.await() }
         }
     }
 

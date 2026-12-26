@@ -12,7 +12,6 @@ import android.service.quicksettings.TileService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,6 +19,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.nexus.android.bridge.core.CoreProcessSupervisor
 import org.nexus.android.bridge.dns.AndroidDnsBridge
 import org.nexus.android.bridge.ipc.NexusControlClient
@@ -148,8 +149,10 @@ class NexusVpnService : VpnService() {
 
     override fun onDestroy() {
         destroyed = true
-        lifecycleExecutor.execute {
-            stopTunnelLocked(stopSelfAfter = false, preserveError = _tunnelState.value == VpnTunnelState.ERROR)
+        lifecycleScope.launch {
+            lifecycleMutex.withLock {
+                stopTunnelLocked(stopSelfAfter = false, preserveError = _tunnelState.value == VpnTunnelState.ERROR)
+            }
         }
         super.onDestroy()
     }
@@ -180,8 +183,10 @@ class NexusVpnService : VpnService() {
         return false
     }
 
-    private fun submitLifecycle(task: () -> Unit) {
-        if (!destroyed) lifecycleExecutor.execute { if (!destroyed) task() }
+    private fun submitLifecycle(task: suspend () -> Unit) {
+        if (!destroyed) lifecycleScope.launch {
+            lifecycleMutex.withLock { if (!destroyed) task() }
+        }
     }
 
     private fun readActiveProfileName(): String = runCatching {
@@ -244,7 +249,7 @@ class NexusVpnService : VpnService() {
         }
     }
 
-    private fun startTunnelLocked(req: LaunchRequest, hostConfig: AndroidHostConfig) {
+    private suspend fun startTunnelLocked(req: LaunchRequest, hostConfig: AndroidHostConfig) {
         if (supervisor.isRunning()) return
         val host = hostConfig.android
         _lastError.value = null
@@ -402,7 +407,7 @@ class NexusVpnService : VpnService() {
         }
     }
 
-    private fun stopTunnelLocked(stopSelfAfter: Boolean, preserveError: Boolean = false) {
+    private suspend fun stopTunnelLocked(stopSelfAfter: Boolean, preserveError: Boolean = false) {
         serviceScope?.cancel(); serviceScope = null
         ignoreFailure { screenMonitor?.close() }; screenMonitor = null
         _dozeMode.value = false; _powerSaveMode.value = false
@@ -444,7 +449,8 @@ class NexusVpnService : VpnService() {
         const val EXTRA_FAKE_IPV6_POOL = "org.nexus.android.extra.FAKE_IPV6_POOL"
 
         // The next service instance must wait for the previous TUN and sockets to close.
-        private val lifecycleExecutor = Dispatchers.IO.limitedParallelism(1).asExecutor()
+        private val lifecycleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+        private val lifecycleMutex = Mutex()
         private const val TUN_DNS_V4 = "172.19.0.2"
         private const val TUN_DNS_V6 = "fdfe:dcba:9876::2"
 
