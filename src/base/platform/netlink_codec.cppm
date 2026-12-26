@@ -136,9 +136,14 @@ export namespace platform::netlink {
         abi::nlmsghdr request;
         bool dump = false, lookup = false, done = false;
         std::size_t received = 0;
+        // A single table can hold far more than 4096 prefixes. The streaming
+        // kernel dump is bounded by its deadline and the fixed receive buffer.
+        [[nodiscard]] auto route_dump() const noexcept -> bool {
+            return dump && request.nlmsg_type == abi::RTM_GETROUTE;
+        }
         template <class Visitor> auto receive(Message message, std::uint32_t local, Visitor &&visitor) -> std::expected<void, Failure> {
             auto const &header = message.header;
-            if (++received > 4096) return fail(Error::limit);
+            if (!route_dump() && ++received > 4096) return fail(Error::limit);
             if (header.nlmsg_pid != local || !header.nlmsg_seq) return fail(Error::protocol);
             if (header.nlmsg_seq < request.nlmsg_seq) return {}; // Delayed reply from an earlier transaction on this private socket.
             if (done || header.nlmsg_seq != request.nlmsg_seq || (header.nlmsg_flags & abi::NLM_F_DUMP_INTR)) return fail(Error::protocol);

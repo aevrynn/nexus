@@ -3,6 +3,7 @@ import config;
 import logging;
 import ntp;
 import platform.netlink_abi;
+import platform.netlink_codec;
 import platform.network_selection;
 import platform.network_state;
 import platform.nftables;
@@ -82,6 +83,25 @@ namespace {
         }
         expect(sink_count == 6, "148A: sink must receive exactly 6 warn/error entries");
         std::filesystem::remove(tmp, ec);
+    }
+
+    auto test_large_route_dump() -> void {
+        namespace n = platform::netlink;
+        namespace a = platform::netlink_abi;
+        n::ReplyState dump{{.nlmsg_type = a::RTM_GETROUTE, .nlmsg_seq = 7}, true};
+        n::Message route{{.nlmsg_type = a::RTM_NEWROUTE, .nlmsg_flags = a::NLM_F_MULTI,
+                          .nlmsg_seq = 7, .nlmsg_pid = 17}, {}};
+        std::size_t visited = 0;
+        auto visit = [&](n::Message) -> std::expected<void, n::Failure> { ++visited; return {}; };
+        for (int i = 0; i < 65537; ++i) if (!dump.receive(route, 17, visit)) break;
+        expect(visited == 65537 && !dump.done, "multipart route dump accepts large tables");
+        std::array<std::uint8_t, 4> status{};
+        n::Message done{{.nlmsg_type = a::NLMSG_DONE, .nlmsg_seq = 7, .nlmsg_pid = 17}, status};
+        expect(dump.receive(done, 17, visit).has_value() && dump.done, "multipart route dump terminates");
+        expect(!dump.receive(route, 17, visit), "route dump rejects data after completion");
+        n::ReplyState other{{.nlmsg_type = a::RTM_GETLINK, .nlmsg_seq = 7}, true, false, false, 4096};
+        auto rejected = other.receive(route, 17, visit);
+        expect(!rejected && rejected.error().code == n::Error::limit, "non-route reply bound retained");
     }
 
     auto test_fallback_network_and_tun_config() -> void {
@@ -460,6 +480,7 @@ routing { final "pool" }
 
 int main() {
     test_log_ring();
+    test_large_route_dump();
     test_fallback_network_and_tun_config();
     test_nftables_mptcp_and_reject_guard();
     test_tls_fragment_cert_pins_and_ntp();

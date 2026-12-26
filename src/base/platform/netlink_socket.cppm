@@ -126,12 +126,12 @@ export namespace platform::netlink {
                 if (!ready) return ready;
             }
             ReplyState state{request.header(), dump,lookup};
-            auto receive_deadline = std::min(deadline, Clock::now() + std::chrono::milliseconds(250));
+            auto receive_deadline = state.route_dump() ? deadline : std::min(deadline, Clock::now() + std::chrono::milliseconds(250));
             std::size_t datagrams = 0;
             while (!state.done) {
                 if constexpr(cancellable) { if (!cancellation_.disabled && Hooks::cancelled()) return fail(Error::canceled,{},mutation); }
                 if (Clock::now()>=receive_deadline) return fail(Error::timeout, {}, mutation);
-                if (++datagrams > 4096) return fail(Error::limit, {}, mutation);
+                if (!state.route_dump() && ++datagrams > 4096) return fail(Error::limit, {}, mutation);
                 abi::sockaddr_nl source{};
                 unsigned int size = sizeof(source);
                 auto count = abi::recvfrom(fd_, input_.data(), input_.size(), abi::MSG_TRUNC, reinterpret_cast<abi::sockaddr *>(&source), &size);
