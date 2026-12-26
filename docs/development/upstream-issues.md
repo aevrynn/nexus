@@ -21,7 +21,7 @@
 
 ### mcpp 构建工具
 
-CI 和发布流程使用 [mcpp 2026.12.22.3](https://github.com/mcpp-community/mcpp/releases/tag/v2026.12.22.3)。自 2026.12.22.1 起，mcpp 恢复了按可用处理器和内存自动并行编译，修复了 [Windows 盘符丢失](https://github.com/mcpp-community/mcpp/issues/1115) 和 [文件复制时丢失执行权限](https://github.com/mcpp-community/mcpp/issues/1113)。Windows 直接执行严格构建，Linux 直接运行 `mcpp test --no-run --archive` 生成的测试归档。
+CI 和发布流程使用 [mcpp 2026.12.24.1](https://github.com/mcpp-community/mcpp/releases/tag/v2026.12.24.1)。自 2026.12.22.1 起，mcpp 恢复了按可用处理器和内存自动并行编译，修复了 [Windows 盘符丢失](https://github.com/mcpp-community/mcpp/issues/1115) 和 [文件复制时丢失执行权限](https://github.com/mcpp-community/mcpp/issues/1113)。Windows 直接执行严格构建，Linux 直接运行 `mcpp test --no-run --archive` 生成的测试归档。
 
 ## 二、Clang + MSVC ABI（Windows）编译器上游缺陷跟踪
 

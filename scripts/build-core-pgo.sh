@@ -172,7 +172,6 @@ build_darwin_stage() {
         mcpp_cmd+=(--offline)
     fi
     mcpp_cmd+=(build --profile "$stage_profile" --print-fingerprint --cache=off)
-    if [ "$CLIENT_ONLY" -eq 1 ]; then mcpp_cmd+=(--toolchain llvm@23.1.3); fi
     if [ -n "$FEATURES" ]; then
         mcpp_cmd+=(--features "$FEATURES")
     fi

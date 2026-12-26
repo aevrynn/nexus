@@ -332,6 +332,10 @@ jobs:
           key: apple-macos-build-v2-${{ env.SIDECAR_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-${{ steps.swift-env.outputs.core }}
           restore-keys: |
             apple-macos-build-v2-${{ env.SIDECAR_PROFILE }}-${{ env.MCPP_VER }}-${{ hashFiles('3rdparty/modules/**') }}-
+      - name: Build the macOS desktop modules and TUN helper
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+        working-directory: desktop
+        run: mcpp --locked build --strict --features gui,tun-helper nexus-desktop nexus-tun-helper
       - name: Build macOS arm64 core
         if: steps.mac-core.outputs.cache-hit != 'true'
         run: |
@@ -346,10 +350,6 @@ jobs:
           DARWIN_BIN="$(find mcpp/darwin-arm64/target -path "*/$LINEAGE/bin/nexus" -type f -perm +111 | head -n 1)"
           test -x "$DARWIN_BIN"
           install -m 755 "$DARWIN_BIN" target/ci-apple/nexus
-      - name: Build the macOS desktop modules and TUN helper
-        if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
-        working-directory: desktop
-        run: mcpp --locked build --strict --features gui,tun-helper nexus-desktop nexus-tun-helper
       - name: Verify macOS arm64 core and package the Swift app with its icon
         run: |
           bash scripts/build-apple-xcframework.sh --dry-run

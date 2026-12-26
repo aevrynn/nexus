@@ -7,7 +7,7 @@ Linux 和 Windows 客户端使用 Slint 1.19.1。macOS 也可以编译这套界�
 - [desktop.bridge](src/bridge.cppm) 汇总核心进程管理、控制接口、工作区和系统集成。桥接库和测试可以独立编译，无需 Slint SDK。平台实现由 [mcpp.toml](mcpp.toml) 按目标系统选择。
 - [desktop.window](src/gui/window.cppm) 组织窗口逻辑。`:models`、`:workspace` 和 `:controls` 是模块内部的分区。只有 [desktop.slint](src/gui/slint.cppm) 直接包含 Slint 生成的 `app_window.h`，其余窗口代码通过模块使用界面类型。
 - [Slint 构建插件](slint-plugin/) 生成 16 个并行编译单元并部署 `libslint_cpp`。Linux 发布版 GUI 使用 ThinLTO。Linux x86_64、Linux arm64 和 macOS arm64 可自动下载并校验 SDK，Windows 和离线环境可用 `NEXUS_SLINT_DIR` 或 `SLINT_DIR` 指定本地 SDK。
-- 构建使用 `mcpp`、`llvm@23.1.6` 和 C++26。手动全量 CI 同时编译三个桌面平台的界面与 Windows、macOS 的 TUN 助手。
+- 构建使用 `mcpp` 和 C++26。Linux 与 Windows 使用 `llvm@23.1.6`，Apple Silicon 使用与内核一致的 `llvm@23.1.3`。手动全量 CI 同时编译三个桌面平台的界面与 Windows、macOS 的 TUN 助手。
 
 ## 运行与数据
 

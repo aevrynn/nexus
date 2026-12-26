@@ -96,6 +96,17 @@ def check_sidecar_features() -> None:
     print("sidecar, embedded and desktop client isolation ok")
 
 
+def check_macos_toolchains() -> None:
+    darwin = tomllib.loads((ROOT / "mcpp/darwin-arm64/mcpp.toml").read_text(encoding="utf-8"))
+    expected = darwin["toolchain"]["default"]
+    for manifest in ("desktop/mcpp.toml", "mcpp/desktop-client/mcpp.toml"):
+        data = tomllib.loads((ROOT / manifest).read_text(encoding="utf-8"))
+        macos = data.get("target", {}).get("aarch64-macos", {})
+        selected = macos.get("toolchain", data["toolchain"]["default"])
+        if selected != expected:
+            raise SystemExit(f"{manifest}: aarch64-macos selects {selected}, expected {expected}")
+
+
 def check_index_descriptors() -> None:
     descriptors = sorted((ROOT / "3rdparty/mcpp-index/pkgs").glob("*/*.lua"))
     if not descriptors:
@@ -305,5 +316,6 @@ if __name__ == "__main__":
     check_layer2_proxy_isolation()
     check_protocol_horizontal_isolation()
     check_subproject_opt_profiles()
+    check_macos_toolchains()
     check_index_descriptors()
     check_portable_sources()
