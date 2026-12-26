@@ -16,20 +16,10 @@ namespace config {
     auto parse_certificate_block(g::KdlNode const&) -> std::expected<CertificateConfig, std::string>;
     auto apply_state_options(Config&) -> std::expected<void, std::string>;
     auto apply_certificate_defaults(Config&) -> std::expected<void, std::string>;
-    auto parse_direct_dial(kdl::Node const&, Config&) -> std::expected<void, std::string>;
     auto parse_outbound_selector(g::KdlNode const&, std::string_view, std::string_view) -> std::expected<OutboundSelector, std::string>;
-    auto parse_vless_outbound(kdl::Node const&) -> std::expected<VlessOutbound, std::string>;
-    auto shadowsocks_outbound(kdl::Node const&) -> std::expected<ShadowsocksOutbound, std::string>;
-    auto parse_trojan_outbound(kdl::Node const&) -> std::expected<TrojanOutbound, std::string>;
-    auto parse_anytls_outbound(kdl::Node const&) -> std::expected<AnyTlsOutbound, std::string>;
-    auto parse_hysteria2_outbound(kdl::Node const&) -> std::expected<Hysteria2Outbound, std::string>;
-    auto parse_snell_outbound(kdl::Node const&) -> std::expected<SnellOutbound, std::string>;
-    auto parse_tcp_proxy_outbound(kdl::Node const&, TcpProxyProtocol) -> std::expected<TcpProxyOutbound, std::string>;
-    auto parse_shadowtls_outbound(kdl::Node const&) -> std::expected<ShadowTlsOutbound, std::string>;
-    auto parse_tuic_outbound(kdl::Node const&) -> std::expected<TuicOutbound, std::string>;
-    auto parse_masque_outbound(kdl::Node const&) -> std::expected<MasqueOutbound, std::string>;
-    auto parse_ssh_outbound(kdl::Node const&) -> std::expected<SshOutbound, std::string>;
-    auto parse_naive_outbound(kdl::Node const&) -> std::expected<NaiveOutbound, std::string>;
+    auto parse_physical_outbound(kdl::Node const&, std::string const&, std::string_view, Config&,
+                                 std::optional<std::string>&, std::optional<std::string>&)
+        -> std::expected<bool, std::string>;
     auto parse_endpoint_node(kdl::Node const&) -> std::expected<NamedEndpoint, std::string>;
     auto parse_certificate_providers_node(kdl::Node const&, std::vector<CertificateProviderConfig>&) -> std::expected<void, std::string>;
 
@@ -252,49 +242,8 @@ namespace config {
                 return {};
             }
             if (!parse_physical) return {};
-            if (*t == "direct" && !direct) {
-                if (auto d = parse_direct_dial(ob, out); !d) return std::unexpected(d.error());
-                direct = *n;
-            } else if (*t == "block" && !block && ob.children.empty()) {
-                block = *n;
-            } else if (*t == "vless") {
-                auto p = parse_vless_outbound(ob); if (!p) return std::unexpected(p.error());
-                out.vless_outbounds.push_back({*n, std::move(*p)});
-            } else if (*t == "shadowsocks") {
-                auto p = shadowsocks_outbound(ob); if (!p) return std::unexpected(p.error());
-                out.shadowsocks_outbounds.push_back({*n, std::move(*p)});
-            } else if (*t == "trojan") {
-                auto p = parse_trojan_outbound(ob); if (!p) return std::unexpected(p.error());
-                out.trojan_outbounds.push_back({*n, std::move(*p)});
-            } else if (*t == "anytls") {
-                auto p = parse_anytls_outbound(ob); if (!p) return std::unexpected(p.error());
-                out.anytls_outbounds.push_back({*n, std::move(*p)});
-            } else if (*t == "hysteria2") {
-                auto p = parse_hysteria2_outbound(ob); if (!p) return std::unexpected(p.error());
-                out.hysteria2_outbounds.push_back({*n, std::move(*p)});
-            } else if (*t == "snell") {
-                auto p = parse_snell_outbound(ob); if (!p) return std::unexpected(p.error());
-                out.snell_outbounds.push_back({*n, std::move(*p)});
-            } else if (*t == "socks5" || *t == "http-connect") {
-                auto proto = *t == "socks5" ? TcpProxyProtocol::socks5 : TcpProxyProtocol::http_connect;
-                auto p = parse_tcp_proxy_outbound(ob, proto); if (!p) return std::unexpected(p.error());
-                out.tcp_proxy_outbounds.push_back({*n, std::move(*p)});
-            } else if (*t == "shadowtls") {
-                auto p = parse_shadowtls_outbound(ob); if (!p) return std::unexpected(p.error());
-                out.shadowtls_outbounds.push_back({*n, std::move(*p)});
-            } else if (*t == "tuic") {
-                auto p = parse_tuic_outbound(ob); if (!p) return std::unexpected(p.error());
-                out.tuic_outbounds.push_back({*n, std::move(*p)});
-            } else if (*t == "masque") {
-                auto p = parse_masque_outbound(ob); if (!p) return std::unexpected(p.error());
-                out.masque_outbounds.push_back({*n, std::move(*p)});
-            } else if (*t == "ssh") {
-                auto p = parse_ssh_outbound(ob); if (!p) return std::unexpected(p.error());
-                out.ssh_outbounds.push_back({*n, std::move(*p)});
-            } else if (*t == "naive") {
-                auto p = parse_naive_outbound(ob); if (!p) return std::unexpected(p.error());
-                out.naive_outbounds.push_back({*n, std::move(*p)});
-            }
+            auto parsed = parse_physical_outbound(ob, *n, *t, out, direct, block);
+            if (!parsed) return std::unexpected(std::move(parsed.error()));
             return {};
         };
         std::vector<Node const*> outbound_blocks, endpoint_blocks;

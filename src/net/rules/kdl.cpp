@@ -83,7 +83,7 @@ namespace rules {
 
         // Fast zero-DOM single-pass parser for flat predicate KDL rulesets.
         // Returns std::nullopt on any complex/nested/escaped/malformed input so
-        // parse_kdl falls back seamlessly to glaze::read_kdl for full KDL compliance.
+        // parse_kdl falls back to glaze::read_kdl_document for full KDL compliance.
         auto try_fast_parse_kdl(std::string_view input) -> std::optional<RuleSet> {
             if (input.size() >= 3 && static_cast<unsigned char>(input[0]) == 0xef &&
                 static_cast<unsigned char>(input[1]) == 0xbb && static_cast<unsigned char>(input[2]) == 0xbf)
@@ -154,7 +154,7 @@ namespace rules {
         if (auto fast = try_fast_parse_kdl(input)) return normalize_set(std::move(*fast));
         RuleSet result;
         {
-            auto document = g::read_kdl<g::KdlDocument>(input);
+            auto document = g::read_kdl_document(input);
             if (!document) return std::unexpected(Error{ErrorCode::syntax, g::format_error(document.error(), input)});
             bool version_seen = false, kind_seen = false;
             std::size_t count = 0;

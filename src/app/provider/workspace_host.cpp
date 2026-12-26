@@ -76,7 +76,7 @@ namespace provider::ws_detail {
         };
         replace_all(text, "{{tag}}", tag);
         replace_all(text, "{{detour}}", detour);
-        auto doc = glaze::read_kdl<glaze::KdlDocument>(text);
+        auto doc = glaze::read_kdl_document(text);
         if (!doc || doc->size() != 1)
             return std::unexpected("custom_kdl must contain exactly one outbound node on " + std::string(tag));
         auto& node = doc->front();

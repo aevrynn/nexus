@@ -331,8 +331,7 @@ routing {{
 
         auto guarded = *cfg;
         auto& row = guarded.ordered_tcp->rules.front();
-        row.file.reset();
-        row.set_tag.reset();
+        row.set_index.reset();
         row.predicates.rules = {{"and", {}, {{"ip-version", "6"}, {"rule-set", "geo"}}}};
         cli::RuleFileInput input((tmp.path / "cfg.kdl").string());
         auto shared = input.map_srs(srs_bytes, false, *guarded.state);

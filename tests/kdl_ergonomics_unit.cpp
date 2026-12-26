@@ -159,7 +159,8 @@ routing {
         require(c2->ordered_tcp && c1->ordered_tcp &&
             c2->ordered_tcp->rules.size() == c1->ordered_tcp->rules.size() && c2->ordered_tcp->udp, "ordered rules count");
         require(c2->ordered_tcp->rules[2].predicates == c1->ordered_tcp->rules[2].predicates, "multi-value or predicates");
-        require(c2->ordered_tcp->rules[3].set_tag == std::optional<std::string>("geo-ads") &&
+        require(c2->ordered_tcp->rules[3].set_index && *c2->ordered_tcp->rules[3].set_index < c2->route_sets.size() &&
+            c2->route_sets[*c2->ordered_tcp->rules[3].set_index].name == "geo-ads" &&
             c2->ordered_tcp->rules[3].outbound == 1, "rule-set target");
         require(c2->ordered_tcp->rules[4].reject_method == rules::RejectMethod::drop, "reject method");
         require(c2->ordered_tcp->rules[6].predicates == c1->ordered_tcp->rules[6].predicates, "dscp multi-arg");

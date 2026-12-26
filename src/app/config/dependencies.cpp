@@ -11,20 +11,20 @@ namespace config {
                                     std::optional<std::string> const& block)
         -> std::shared_ptr<rules::OutboundDistribution const>;
 
+    auto bind_indexed_dependencies(Config&, std::string_view, std::optional<std::string> const&)
+        -> std::expected<void, std::string>;
+    auto detour_supports_udp(Config const&, std::size_t) noexcept -> bool;
+
     static auto populate_physical_index(Config& config,std::string_view direct,std::optional<std::string> const& block) -> void {
         config.physical_index.clear();
         config.physical_index.reserve(1 + std::size_t{block.has_value()} + config.tunnel_count());
-        config.physical_index.emplace(std::string(direct), std::uint32_t{0});
+        config.physical_index.try_emplace(direct, std::uint32_t{0});
         if (block) config.physical_index.emplace(*block, std::uint32_t{1});
         std::uint32_t idx = 2;
-        auto add = [&](auto const& entries) {
+        config.visit_outbound_lists([&](auto const& entries, std::string_view) {
             for (auto const& e : entries) config.physical_index.emplace(e.name, idx++);
-        };
-        add(config.vless_outbounds); add(config.shadowsocks_outbounds); add(config.trojan_outbounds);
-        add(config.anytls_outbounds); add(config.hysteria2_outbounds); add(config.snell_outbounds);
-        add(config.shadowtls_outbounds); add(config.tuic_outbounds); add(config.masque_outbounds);
-        add(config.ssh_outbounds); add(config.naive_outbounds);
-        add(config.tcp_proxy_outbounds);
+            return true;
+        });
         for (auto const& ep : config.endpoints)
             if (ep.is_routable()) config.physical_index.emplace(ep.name, idx++);
     }
@@ -36,7 +36,7 @@ namespace config {
             config.selector_index.emplace(config.selectors[i].name, i);
     }
 
-    static auto find_selector(Config const& config, std::string_view name) noexcept -> OutboundSelector const* {
+    auto find_selector(Config const& config, std::string_view name) noexcept -> OutboundSelector const* {
         if (!config.selectors.empty() && config.selector_index.size() == config.selectors.size()) {
             auto it = config.selector_index.find(name);
             return it == config.selector_index.end() ? nullptr : &config.selectors[it->second];
@@ -54,40 +54,19 @@ namespace config {
             auto it = config.physical_index.find(name);
             return it == config.physical_index.end() ? std::nullopt : std::optional<std::size_t>{it->second};
         }
-        auto found=std::ranges::find(config.vless_outbounds,name,&NamedVlessOutbound::name);
-        if (found!=config.vless_outbounds.end()) return static_cast<std::size_t>(found-config.vless_outbounds.begin())+2;
-        auto ss=std::ranges::find(config.shadowsocks_outbounds,name,&NamedShadowsocksOutbound::name);
-        if (ss!=config.shadowsocks_outbounds.end()) return static_cast<std::size_t>(ss-config.shadowsocks_outbounds.begin())+2+config.vless_outbounds.size();
-        auto trojan=std::ranges::find(config.trojan_outbounds,name,&NamedTrojanOutbound::name);
-        if (trojan!=config.trojan_outbounds.end()) return static_cast<std::size_t>(trojan-config.trojan_outbounds.begin())+2+config.vless_outbounds.size()+config.shadowsocks_outbounds.size();
-        auto anytls=std::ranges::find(config.anytls_outbounds,name,&NamedAnyTlsOutbound::name);
-        auto prefix=2+config.vless_outbounds.size()+config.shadowsocks_outbounds.size()+config.trojan_outbounds.size();
-        if(anytls!=config.anytls_outbounds.end())return static_cast<std::size_t>(anytls-config.anytls_outbounds.begin())+prefix;
-        auto hy2=std::ranges::find(config.hysteria2_outbounds,name,&NamedHysteria2Outbound::name);
-        if(hy2!=config.hysteria2_outbounds.end())return static_cast<std::size_t>(hy2-config.hysteria2_outbounds.begin())+prefix+config.anytls_outbounds.size();
-        auto snell=std::ranges::find(config.snell_outbounds,name,&NamedSnellOutbound::name);
-        if(snell!=config.snell_outbounds.end())return static_cast<std::size_t>(snell-config.snell_outbounds.begin())+prefix+config.anytls_outbounds.size()+config.hysteria2_outbounds.size();
-        auto base=prefix+config.anytls_outbounds.size()+config.hysteria2_outbounds.size()+config.snell_outbounds.size();
-        auto stls=std::ranges::find(config.shadowtls_outbounds,name,&NamedShadowTlsOutbound::name);
-        if(stls!=config.shadowtls_outbounds.end())return static_cast<std::size_t>(stls-config.shadowtls_outbounds.begin())+base;
-        auto tuic=std::ranges::find(config.tuic_outbounds,name,&NamedTuicOutbound::name);
-        if(tuic!=config.tuic_outbounds.end())return static_cast<std::size_t>(tuic-config.tuic_outbounds.begin())+base+config.shadowtls_outbounds.size();
-        auto masque=std::ranges::find(config.masque_outbounds,name,&NamedMasqueOutbound::name);
-        if(masque!=config.masque_outbounds.end())return static_cast<std::size_t>(masque-config.masque_outbounds.begin())+base+config.shadowtls_outbounds.size()+config.tuic_outbounds.size();
-        auto ssh_base=base+config.shadowtls_outbounds.size()+config.tuic_outbounds.size()+config.masque_outbounds.size();
-        auto ssh=std::ranges::find(config.ssh_outbounds,name,&NamedSshOutbound::name);
-        if(ssh!=config.ssh_outbounds.end())return static_cast<std::size_t>(ssh-config.ssh_outbounds.begin())+ssh_base;
-        auto naive=std::ranges::find(config.naive_outbounds,name,&NamedNaiveOutbound::name);
-        if(naive!=config.naive_outbounds.end())return static_cast<std::size_t>(naive-config.naive_outbounds.begin())+ssh_base+config.ssh_outbounds.size();
-        auto tcp_base=ssh_base+config.ssh_outbounds.size()+config.naive_outbounds.size();
-        auto tcp=std::ranges::find(config.tcp_proxy_outbounds,name,&NamedTcpProxyOutbound::name);
-        if (tcp!=config.tcp_proxy_outbounds.end())
-            return static_cast<std::size_t>(tcp-config.tcp_proxy_outbounds.begin())+tcp_base;
-        auto ep_idx=tcp_base+config.tcp_proxy_outbounds.size();
+        // Partial manifests and manually constructed Config values may lack an index.
+        std::size_t index = 2;
+        if (!config.visit_outbound_lists([&](auto const& entries, std::string_view) {
+                for (auto const& entry : entries) {
+                    if (entry.name == name) return false;
+                    ++index;
+                }
+                return true;
+            })) return index;
         for (auto const& ep : config.endpoints) {
             if (!ep.is_routable()) continue;
-            if (ep.name == name) return ep_idx;
-            ++ep_idx;
+            if (ep.name == name) return index;
+            ++index;
         }
         return {};
     }
@@ -116,9 +95,13 @@ namespace config {
         for (std::uint32_t index=0;index<config.selectors.size();++index) {
             auto const& selector=config.selectors[index];
             if (config.physical_index.contains(selector.name) ||
-                std::ranges::any_of(config.endpoints, [&](auto const& ep) { return ep.name == selector.name; }) ||
                 !config.selector_index.emplace(selector.name,index).second)
                 return std::unexpected("outbound names must be unique");
+        }
+        if (!config.selectors.empty()) {
+            for (auto const& ep : config.endpoints)
+                if (!ep.is_routable() && config.selector_index.contains(ep.name))
+                    return std::unexpected("outbound names must be unique");
         }
         std::vector<policy::DependencyEdge> edges;
         for (std::size_t index=0;index<config.selectors.size();++index) {
@@ -178,12 +161,9 @@ namespace config {
             auto const& name=outbound.detour;
             return !name || selected_outbound(running,*name)==selected_outbound(next,*name);
         };
-        auto stable_detours=[&](auto const&... outbounds) {
-            return (std::ranges::all_of(outbounds,same_detour) && ...);
-        };
-        if (!stable_detours(next.vless_outbounds,next.shadowsocks_outbounds,next.trojan_outbounds,
-            next.anytls_outbounds,next.hysteria2_outbounds,next.snell_outbounds,next.shadowtls_outbounds,
-            next.tuic_outbounds,next.masque_outbounds,next.ssh_outbounds,next.naive_outbounds,next.tcp_proxy_outbounds) ||
+        if (!next.visit_outbound_lists([&](auto const& entries, std::string_view) {
+                return std::ranges::all_of(entries, same_detour);
+            }) ||
             !std::ranges::all_of(next.endpoints, [&](auto const& ep) {
                 return std::visit([&](auto const& c) {
                     if constexpr (requires { c.detour; })
@@ -201,7 +181,7 @@ namespace config {
         if (next.ordered_tcp)
             for (auto& rule : next.ordered_tcp->rules)
                 if (rule.outbound_name) rule.outbound=lookup(*rule.outbound_name);
-        if (auto bound=bind_outbound_dependencies(next,direct,block); !bound)
+        if (auto bound=bind_indexed_dependencies(next,direct,block); !bound)
             return std::unexpected(std::move(bound.error()));
         return next;
     }
@@ -210,6 +190,12 @@ namespace config {
         -> std::expected<void,std::string> {
         populate_physical_index(config,direct,block);
         populate_selector_index(config);
+        return bind_indexed_dependencies(config, direct, block);
+    }
+
+    // Full parsing and hot reselect already indexed both name spaces when resolving selectors.
+    auto bind_indexed_dependencies(Config& config, std::string_view direct, std::optional<std::string> const& block)
+        -> std::expected<void, std::string> {
         auto group_base=config.tunnel_count()+2;
         auto count=group_base+config.selectors.size();
         auto declared=[&](std::string_view name) -> std::optional<std::size_t> {
@@ -219,66 +205,58 @@ namespace config {
         };
         std::vector<policy::DependencyEdge> dependencies;
         for (std::size_t index=0;index<config.selectors.size();++index)
-            for (auto const& member : config.selectors[index].members)
-                dependencies.push_back({group_base+index,*declared(member)});
-        auto bind=[&](auto& outbound,std::size_t index) -> bool {
+            for (auto const& member : config.selectors[index].members) {
+                auto target = declared(member);
+                if (!target) return std::unexpected("unknown selector member: " + member);
+                dependencies.push_back({group_base + index, *target});
+            }
+        auto bind_detour = [&](std::string_view name, std::optional<std::size_t>& target_index, std::size_t index) {
+            auto const* group = find_selector(config, name);
+            if (group && (group->uses_probe || group->uses_balance)) return false;
+            auto leaf = group ? std::string_view(group->selected_leaf) : name;
+            auto target = physical_outbound_index(config, direct, block, leaf);
+            if (!target || *target == 1) return false;
+            target_index = *target;
+            auto node = group ? group_base + static_cast<std::size_t>(group - config.selectors.data()) : *target;
+            dependencies.push_back({index, node});
+            return true;
+        };
+        auto bind = [&](auto& outbound, std::size_t index) {
             if (outbound.detour) {
-                auto const* group=find_selector(config,*outbound.detour);
-                if (group && (group->uses_probe || group->uses_balance)) return false;
-                auto target=outbound_index(config,direct,block,*outbound.detour);
-                if (!target || *target==1) return false;
-                auto const& tcp_opts = [&]() -> TcpSocketOptions const& {
+                auto const& options = [&]() -> TcpSocketOptions const& {
                     if constexpr (requires { outbound.effective_tcp_options(); }) return outbound.effective_tcp_options();
                     else return outbound.tcp_options;
                 }();
-                if (tcp_opts.configured()) return false;
-                outbound.detour_index=*target;
-                dependencies.push_back({index,*declared(*outbound.detour)});
+                if (options.configured() || !bind_detour(*outbound.detour, outbound.detour_index, index)) return false;
             }
-            if (outbound.bootstrap_index) dependencies.push_back({index,count+*outbound.bootstrap_index});
+            if (outbound.bootstrap_index) dependencies.push_back({index, count + *outbound.bootstrap_index});
             return true;
         };
-        for (std::size_t i=0;i<config.vless_outbounds.size();++i)
-            if (!bind(config.vless_outbounds[i].config,i+2)) return std::unexpected("invalid vless detour or TCP socket settings on a layered node");
-        for (std::size_t i=0;i<config.shadowsocks_outbounds.size();++i)
-            if (!bind(config.shadowsocks_outbounds[i].config,i+2+config.vless_outbounds.size())) return std::unexpected("invalid shadowsocks detour or TCP socket settings on a layered node");
-        for (std::size_t i=0;i<config.trojan_outbounds.size();++i)
-            if (!bind(config.trojan_outbounds[i].config,i+2+config.vless_outbounds.size()+config.shadowsocks_outbounds.size())) return std::unexpected("invalid Trojan detour or TCP socket settings on a layered node");
-        for (std::size_t i=0;i<config.anytls_outbounds.size();++i)
-            if (!bind(config.anytls_outbounds[i].config.connection,i+2+config.vless_outbounds.size()+config.shadowsocks_outbounds.size()+config.trojan_outbounds.size()))
-                return std::unexpected("invalid AnyTLS detour or TCP socket settings on a layered node");
-        for(std::size_t i=0;i<config.hysteria2_outbounds.size();++i)
-            if(!bind(config.hysteria2_outbounds[i].config.connection,i+2+config.vless_outbounds.size()+config.shadowsocks_outbounds.size()+config.trojan_outbounds.size()+config.anytls_outbounds.size()))
+        std::size_t next = 2;
+        std::string_view invalid_protocol;
+        auto bind_list = [&](auto& entries, std::string_view kind) {
+            for (auto& entry : entries) {
+                auto& outbound = [&]() -> auto& {
+                    if constexpr (requires { entry.config.connection; }) return entry.config.connection;
+                    else return entry.config;
+                }();
+                if (!bind(outbound, next++)) {
+                    invalid_protocol = kind;
+                    return false;
+                }
+                if constexpr (std::same_as<std::remove_cvref_t<decltype(outbound)>, TcpProxyOutbound>) {
+                    if (outbound.udp && outbound.protocol != TcpProxyProtocol::http_connect && outbound.detour_index.value_or(0))
+                        return false;
+                }
+            }
+            return true;
+        };
+        if (!config.visit_outbound_lists(bind_list)) {
+            if (invalid_protocol.empty()) return std::unexpected("SOCKS5 UDP requires a physical or direct detour outbound");
+            if (invalid_protocol == "Hysteria2")
                 return std::unexpected("invalid Hysteria2 detour or physical UDP socket settings on a layered node");
-        for(std::size_t i=0;i<config.snell_outbounds.size();++i)
-            if(!bind(config.snell_outbounds[i].config,i+2+config.vless_outbounds.size()+config.shadowsocks_outbounds.size()+config.trojan_outbounds.size()+config.anytls_outbounds.size()+config.hysteria2_outbounds.size()))
-                return std::unexpected("invalid Snell detour or TCP socket settings on a layered node");
-        auto extra_base=2+config.vless_outbounds.size()+config.shadowsocks_outbounds.size()+config.trojan_outbounds.size()+config.anytls_outbounds.size()+config.hysteria2_outbounds.size()+config.snell_outbounds.size();
-        for(std::size_t i=0;i<config.shadowtls_outbounds.size();++i)
-            if(!bind(config.shadowtls_outbounds[i].config.connection,i+extra_base))
-                return std::unexpected("invalid ShadowTLS detour or TCP socket settings on a layered node");
-        for(std::size_t i=0;i<config.tuic_outbounds.size();++i)
-            if(!bind(config.tuic_outbounds[i].config,i+extra_base+config.shadowtls_outbounds.size()))
-                return std::unexpected("invalid TUIC detour or socket settings on a layered node");
-        for(std::size_t i=0;i<config.masque_outbounds.size();++i)
-            if(!bind(config.masque_outbounds[i].config,i+extra_base+config.shadowtls_outbounds.size()+config.tuic_outbounds.size()))
-                return std::unexpected("invalid MASQUE detour or socket settings on a layered node");
-        auto ssh_base=extra_base+config.shadowtls_outbounds.size()+config.tuic_outbounds.size()+config.masque_outbounds.size();
-        for(std::size_t i=0;i<config.ssh_outbounds.size();++i)
-            if(!bind(config.ssh_outbounds[i].config,i+ssh_base))
-                return std::unexpected("invalid SSH detour or socket settings on a layered node");
-        for(std::size_t i=0;i<config.naive_outbounds.size();++i)
-            if(!bind(config.naive_outbounds[i].config,i+ssh_base+config.ssh_outbounds.size()))
-                return std::unexpected("invalid NaiveProxy detour or socket settings on a layered node");
-        auto tcp_base=ssh_base+config.ssh_outbounds.size()+config.naive_outbounds.size();
-        for (std::size_t index=0;index<config.tcp_proxy_outbounds.size();++index) {
-            auto& outbound=config.tcp_proxy_outbounds[index].config;
-            if (!bind(outbound,tcp_base+index))
-                return std::unexpected("invalid TCP proxy detour or socket settings on a layered node");
-            if (outbound.udp && outbound.protocol!=TcpProxyProtocol::http_connect && outbound.detour_index.value_or(0))
-                return std::unexpected("SOCKS5 UDP requires a physical or direct detour outbound");
+            return std::unexpected("invalid " + std::string(invalid_protocol) + " detour or socket settings on a layered node");
         }
-        auto ep_idx = tcp_base + config.tcp_proxy_outbounds.size();
         for (auto& ep : config.endpoints) {
             if (!ep.is_routable()) {
                 if (auto* ts = std::get_if<TailscaleEndpoint>(&ep.config); ts && ts->detour) {
@@ -294,42 +272,32 @@ namespace config {
             }
             auto ok = std::visit([&](auto& c) {
                 if constexpr (requires { c.detour; c.detour_index; c.bootstrap_index; c.tcp_options; })
-                    return bind(c, ep_idx);
+                    return bind(c, next);
                 else return true;
             }, ep.config);
             if (!ok) return std::unexpected("invalid endpoint detour or socket settings on " + ep.name);
-            ++ep_idx;
+            ++next;
         }
-        auto packet_capable=[&](std::string_view name) {
-            name=selected_outbound(config,name);
-            auto proxy=std::ranges::find(config.tcp_proxy_outbounds,name,&NamedTcpProxyOutbound::name);
-            if (proxy!=config.tcp_proxy_outbounds.end()) return proxy->config.udp;
-            if (std::ranges::find(config.shadowtls_outbounds,name,&NamedShadowTlsOutbound::name)!=config.shadowtls_outbounds.end() ||
-                std::ranges::find(config.ssh_outbounds,name,&NamedSshOutbound::name)!=config.ssh_outbounds.end() ||
-                std::ranges::find(config.naive_outbounds,name,&NamedNaiveOutbound::name)!=config.naive_outbounds.end())
-                return false;
-            auto ss=std::ranges::find(config.shadowsocks_outbounds,name,&NamedShadowsocksOutbound::name);
-            if (ss!=config.shadowsocks_outbounds.end())return ss->config.udp_over_tcp || ss->config.udp_native;
-            auto hy2=std::ranges::find(config.hysteria2_outbounds,name,&NamedHysteria2Outbound::name);
-            return hy2==config.hysteria2_outbounds.end() || hy2->config.transport.udp;
+        auto packet_capable = [&](std::optional<std::size_t> index) {
+            return !index || detour_supports_udp(config, *index);
         };
         for(auto const& entry:config.tcp_proxy_outbounds)
-            if(entry.config.udp && entry.config.protocol==TcpProxyProtocol::http_connect && entry.config.detour && !packet_capable(*entry.config.detour))
+            if(entry.config.udp && entry.config.protocol==TcpProxyProtocol::http_connect && !packet_capable(entry.config.detour_index))
                 return std::unexpected("HTTP CONNECT-UDP detour requires a datagram-capable outbound");
         for(auto const& entry:config.naive_outbounds)
-            if(entry.config.protocol==NaiveProtocol::h3 && entry.config.detour && !packet_capable(*entry.config.detour))
+            if(entry.config.protocol==NaiveProtocol::h3 && !packet_capable(entry.config.detour_index))
                 return std::unexpected("NaiveProxy H3 detour requires a datagram-capable outbound");
         for(auto const& entry:config.shadowsocks_outbounds)
-            if(entry.config.udp_native && entry.config.detour && !packet_capable(*entry.config.detour))
+            if(entry.config.udp_native && !packet_capable(entry.config.detour_index))
                 return std::unexpected("Shadowsocks native UDP detour requires a datagram-capable outbound");
         for(auto const& entry:config.tuic_outbounds)
-            if(entry.config.detour && !packet_capable(*entry.config.detour))
+            if(!packet_capable(entry.config.detour_index))
                 return std::unexpected("TUIC detour requires a datagram-capable outbound");
         for(auto const& entry:config.masque_outbounds)
-            if(entry.config.detour && !packet_capable(*entry.config.detour))
+            if(!packet_capable(entry.config.detour_index))
                 return std::unexpected("MASQUE detour requires a datagram-capable outbound");
         for (auto const& ep : config.endpoints) {
-            if (auto const* mc = std::get_if<MasqueClientEndpoint>(&ep.config); mc && mc->detour && !packet_capable(*mc->detour))
+            if (auto const* mc = std::get_if<MasqueClientEndpoint>(&ep.config); mc && !packet_capable(mc->detour_index))
                 return std::unexpected("MASQUE client endpoint detour requires a datagram-capable outbound");
             if (auto const* oc = std::get_if<OpenConnectEndpoint>(&ep.config); oc && oc->dtls && !oc->dtls_fallback && oc->detour_index && *oc->detour_index != 0)
                 return std::unexpected("OpenConnect strict DTLS cannot use non-direct TCP detour");
@@ -350,8 +318,8 @@ namespace config {
                 if (!upstream) continue;
                 if (upstream->resolver) dependencies.push_back({count+i,count+*upstream->resolver});
                 if (!upstream->detour) continue;
-                auto group=std::ranges::find(config.selectors,*upstream->detour,&OutboundSelector::name);
-                upstream->detour_group=group!=config.selectors.end();
+                auto const* group = find_selector(config, *upstream->detour);
+                upstream->detour_group = group != nullptr;
                 bool packets=upstream->tls ?
                     (upstream->tls->transport==DnsSecurity::quic || upstream->tls->transport==DnsSecurity::https3) :
                     !upstream->tcp;
@@ -359,7 +327,7 @@ namespace config {
                     auto target=outbound_index(config,direct,block,name);
                     if (!target || *target==1)
                         return std::unexpected("encrypted DNS detour must name a direct or proxy outbound");
-                    if (packets && !packet_capable(name))
+                    if (packets && !detour_supports_udp(config, *target))
                         return std::unexpected("DNS over QUIC/UDP detour requires a datagram-capable outbound");
                     return *target;
                 };
@@ -368,12 +336,12 @@ namespace config {
                 if (upstream->detour_group && (group->uses_probe || group->uses_balance)) {
                     std::vector<bool> visited(config.selectors.size());
                     auto all_members=[&](auto&& self,std::string_view name) -> std::expected<void,std::string> {
-                        auto nested=std::ranges::find(config.selectors,name,&OutboundSelector::name);
-                        if (nested==config.selectors.end()) {
+                        auto const* nested = find_selector(config, name);
+                        if (!nested) {
                             auto result=validate(name);
                             if (!result) return std::unexpected(std::move(result.error()));
                         } else {
-                            auto index=static_cast<std::size_t>(nested-config.selectors.begin());
+                            auto index=static_cast<std::size_t>(nested-config.selectors.data());
                             if (visited[index]) return {};
                             visited[index]=true;
                             for (auto const& member:nested->members)

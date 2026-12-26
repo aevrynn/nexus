@@ -6,12 +6,9 @@ import platform.ip_address;
 import glaze;
 
 namespace config {
-    auto dns_ipv4(std::string_view) -> std::optional<std::array<std::uint8_t, 4>>;
-    auto dns_hostname(std::string_view) -> bool;
     auto parse_tcp_dial_option(glaze::KdlNode const&, TcpSocketOptions&) -> std::expected<bool, std::string>;
     auto parse_quic_ech_field(glaze::KdlNode const&, QuicEchOptions&) -> bool;
     auto parse_outbound_tls_fragment(glaze::KdlNode const&, OutboundTlsFragment&) -> std::expected<void, std::string>;
-    auto validate_quic_ech(QuicEchOptions const&, std::string_view, bool) -> std::expected<void, std::string>;
 
     namespace {
         using namespace config::kdl;
@@ -203,13 +200,17 @@ namespace config {
         return cfg;
     }
 
-    auto parse_naive_inbound(Node const& node) -> std::expected<InboundConfig, std::string> {
+    auto extract_delegated_inbound_tls(glaze::KdlNode&, std::string&, std::string&, std::vector<std::string>&, bool&)
+        -> std::expected<void, std::string>;
+    auto parse_naive_inbound(Node& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
+        auto& cfg = result.naive.emplace();
+        if (auto ok = extract_delegated_inbound_tls(node, cfg.certificate_provider, cfg.ech_key_file,
+            cfg.alpn, cfg.cert_hot_reload); !ok) return std::unexpected(std::move(ok.error()));
         auto tag = argument(node);
         auto type = text_property(node, "type");
         if (!tag || !valid_name(*tag) || node.properties.size() != 1 || !type || *type != "naive")
             return error("invalid NaiveProxy inbound");
-        InboundConfig result{*tag, 0, Inbound::naive};
-        NaiveInbound cfg;
+        result.type = Inbound::naive;
         bool listen_seen = false, tls_seen = false, auth_seen = false, proto_seen = false;
         bool pad_seen = false, fb_seen = false, hs_seen = false, idle_seen = false, mem_seen = false;
         for (auto const& child : node.children) {
@@ -242,7 +243,7 @@ namespace config {
                     else if (f.name == "private-key-file" && cfg.private_key_file.empty()) cfg.private_key_file = *v;
                     else return error("unsupported or duplicate NaiveProxy TLS field");
                 }
-                if (cfg.certificate_file.empty() || cfg.private_key_file.empty())
+                if (cfg.certificate_provider.empty() && (cfg.certificate_file.empty() || cfg.private_key_file.empty()))
                     return error("NaiveProxy TLS requires certificate-file and private-key-file");
             } else if (child.name == "authentication") {
                 if (std::exchange(auth_seen, true) || child.tag || !child.arguments.empty() || !child.properties.empty())
@@ -294,42 +295,6 @@ namespace config {
         }
         if (!listen_seen || !tls_seen || !auth_seen)
             return error("NaiveProxy inbound requires listen, tls and authentication");
-        result.naive = std::move(cfg);
-        return result;
-    }
-
-    auto validate_naive_outbounds(Config& config, std::string_view direct, std::optional<std::string> const& block,
-                                  bool (*check_ref)(void const*, std::string_view), void const* ref_ctx)
-        -> std::expected<void, std::string> {
-        auto name_exists = [&](std::string_view name, std::size_t self_idx) -> bool {
-            if (name == direct || (block && name == *block)) return true;
-            auto any = [&](auto const& vec) {
-                return std::ranges::any_of(vec, [&](auto const& item) { return item.name == name; });
-            };
-            for (std::size_t j = 0; j < self_idx; ++j)
-                if (config.naive_outbounds[j].name == name) return true;
-            return any(config.vless_outbounds) || any(config.shadowsocks_outbounds) ||
-                   any(config.trojan_outbounds) || any(config.anytls_outbounds) ||
-                   any(config.hysteria2_outbounds) || any(config.snell_outbounds) ||
-                   any(config.shadowtls_outbounds) || any(config.tuic_outbounds) ||
-                   any(config.masque_outbounds) || any(config.ssh_outbounds) ||
-                   any(config.tcp_proxy_outbounds) || any(config.endpoints);
-        };
-        for (std::size_t i = 0; i < config.naive_outbounds.size(); ++i) {
-            auto& entry = config.naive_outbounds[i];
-            if (name_exists(entry.name, i)) return error("outbound names must be unique");
-            if (!check_ref(ref_ctx, entry.name)) return error("NaiveProxy must be referenced by routing or a detour");
-            if (entry.config.bootstrap_resolver) {
-                if (!config.dns || !dns_hostname(entry.config.host) || dns_ipv4(entry.config.host))
-                    return error("NaiveProxy bootstrap-resolver requires DNS and domain host");
-                entry.config.bootstrap_index = config.dns->resolver_index(*entry.config.bootstrap_resolver);
-                if (!entry.config.bootstrap_index)
-                    return error("NaiveProxy domain-resolver references unknown DNS server or view: " +
-                                 *entry.config.bootstrap_resolver);
-            }
-            if (auto ok = validate_quic_ech(entry.config.ech, entry.config.server_name, config.dns.has_value()); !ok)
-                return ok;
-        }
-        return {};
+        return result.port;
     }
 }

@@ -3,14 +3,11 @@ module config;
 import std;
 import glaze;
 import config.kdl_common;
-import config.routing;
 
 namespace config {
     using namespace config::kdl;
     auto parse_tcp_dial_option(g::KdlNode const&, TcpSocketOptions&) -> std::expected<bool, std::string>;
     auto parse_outbound_multiplex(g::KdlNode const&) -> std::expected<MultiplexConfig, std::string>;
-    auto dns_ipv4(std::string_view) -> std::optional<std::array<std::uint8_t, 4>>;
-    auto dns_hostname(std::string_view) -> bool;
 
     auto shadowsocks_outbound(Node const& node) -> std::expected<ShadowsocksOutbound, std::string> {
         ShadowsocksOutbound result;
@@ -88,28 +85,5 @@ namespace config {
             return error("shadowsocks identity keys require an AES method");
         if (result.detour && result.tcp_fast_open) return error("tcp-fast-open belongs to the physical outbound, not a layered node");
         return result;
-    }
-
-    auto validate_shadowsocks(Config& result, std::string const& direct,
-        std::optional<std::string> const& block, std::unordered_set<std::string_view> const& referenced) -> std::expected<void, std::string> {
-        std::unordered_set<std::string_view> seen;
-        seen.reserve(result.vless_outbounds.size() + result.shadowsocks_outbounds.size());
-        for (auto const& v : result.vless_outbounds) seen.insert(v.name);
-        for (std::size_t i = 0; i < result.shadowsocks_outbounds.size(); ++i) {
-            auto& outbound = result.shadowsocks_outbounds[i].config;
-            if (outbound.bootstrap_resolver) {
-                if (!result.dns || !dns_hostname(outbound.host) || dns_ipv4(outbound.host))
-                    return error("shadowsocks bootstrap-resolver requires DNS configuration and a domain server host");
-                outbound.bootstrap_index = result.dns->resolver_index(*outbound.bootstrap_resolver);
-                if (!outbound.bootstrap_index)
-                    return error("shadowsocks domain-resolver references unknown DNS server or view: " + *outbound.bootstrap_resolver);
-            }
-            auto const& name = result.shadowsocks_outbounds[i].name;
-            if (name == direct || (block && name == *block) || !seen.insert(name).second)
-                return error("outbound names must be unique");
-            if (!referenced.contains(name))
-                return error("shadowsocks must be referenced by routing or a detour");
-        }
-        return {};
     }
 }

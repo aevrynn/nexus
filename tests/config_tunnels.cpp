@@ -107,6 +107,45 @@ routing { final "edge"; }
     auto parsed_hy2_inbound = config::parse_kdl(add_inbound(complete, hy2_inbound));
     if (!parsed_hy2_inbound || !parsed_hy2_inbound->inbounds.back().hysteria2 ||
         parsed_hy2_inbound->inbounds.back().hysteria2->transport.salamander_password_file != "/tmp/obfs") return 1;
+    {
+        auto text = add_inbound(complete, replace(hy2_inbound, "quic {", R"(
+        user-limits { user "test" streams=7; }
+        reuse-addr #false
+        masquerade { type "string"; content "ok"; }
+        quic {)"));
+        auto parsed = config::parse_kdl(text);
+        if (!parsed || parsed->inbounds.size() != 2 || parsed->inbounds.front().listen.configured()) return 1;
+        auto const& listener = parsed->inbounds.back();
+        if (!listener.hysteria2 || listener.name != "hy-in" || listener.port != 8443 ||
+            listener.hysteria2->listen_host != "127.0.0.1" || listener.listen.reuse_addr != false ||
+            listener.hysteria2->listen != listener.listen || listener.hysteria2->masquerade.target != "ok" ||
+            listener.user_limits.size() != 1 || listener.user_limits.front().streams != 7) return 1;
+        if (config::parse_kdl(replace(text, "reuse-addr #false", "reuse-addr #false; reuse-addr #true")) ||
+            config::parse_kdl(replace(text, "reuse-addr #false", "user-limits { user \"test\" streams=1; }")) ||
+            config::parse_kdl(replace(text, "streams=7", "streams=7; user \"missing\" streams=2"))) return 1;
+    }
+    {
+        auto text = add_inbound(complete, R"(
+    naive "front" {
+        tcp-keepalive #true
+        listen host="::1" port=7443
+        authentication { user "u" password-file="/tmp/pass"; }
+        tls { certificate-provider "acme"; ech-key-file "/tmp/ech.key"; alpn "h2"; }
+    }
+)");
+        text += R"(log { sink "stderr"; }
+services { acme directory-url="https://acme.example/dir" email="a@b.c" state-dir="/tmp/acme" { domain "front.example"; }; }
+)";
+        auto parsed = config::parse_kdl(text);
+        if (!parsed || parsed->inbounds.size() != 2 || !parsed->inbounds.back().naive ||
+            !parsed->inbounds.back().listen_ipv6 || !std::ranges::contains(parsed->log_protected_paths, std::string("/tmp/ech.key"))) return 1;
+        auto const& listener = *parsed->inbounds.back().naive;
+        if (listener.certificate_provider != "acme" || !listener.certificate_file.empty() || !listener.private_key_file.empty() ||
+            listener.ech_key_file != "/tmp/ech.key" || listener.alpn.size() != 1 || listener.alpn.front() != "h2" ||
+            listener.listen.tcp_keepalive != true) return 1;
+        for (auto field : {"certificate-file \"/tmp/cert\"", "private-key-file \"/tmp/key\"", "cert-hot-reload #true"})
+            if (config::parse_kdl(replace(text, "alpn \"h2\"", field))) return 1;
+    }
     auto hy2_mtu = replace(hy2_obfs, "salamander-password-file \"/tmp/obfs\"", "salamander-password-file \"/tmp/obfs\"; max-udp-payload-size 1208; disable-path-mtu-discovery #true");
     auto mtu_out = config::parse_kdl(hy2_mtu);
     if (!mtu_out || mtu_out->hysteria2_outbounds[0].config.transport.max_udp_payload_size != 1208 ||

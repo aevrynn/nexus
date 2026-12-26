@@ -87,6 +87,21 @@ routing {{
         write_text(cfg_file, kdl);
         auto cfg = config::parse_kdl(kdl);
         expect(cfg.has_value(), cfg ? "" : cfg.error());
+        auto direct = kdl;
+        constexpr std::string_view program = R"(rules udp=#true { - final "direct"; })";
+        direct.replace(direct.find(program), program.size(), R"(final "direct")");
+        auto plain = config::parse_kdl(direct);
+        expect(plain && !plain->ordered_tcp && plain->route_sets.size() == 2, "TUN sets independent of ordered rules");
+        auto plain_files = cli::load_route_files(*plain, cfg_file.string());
+        auto direct_tun = *plain->inbounds.front().tun;
+        expect(!cli::apply_tun_route_sets(direct_tun, {}), "missing TUN data rejected");
+        expect(plain_files && plain_files->ordered.empty() && cli::apply_tun_route_sets(direct_tun, *plain_files) &&
+               direct_tun.route_includes == std::vector<std::string>{"10.10.0.0/16"} &&
+               direct_tun.route_excludes == std::vector<std::string>{"10.10.1.0/24"}, "TUN-only route files expanded");
+        direct_tun.route_includes.resize(65536);
+        expect(cli::apply_tun_route_sets(direct_tun, *plain_files).has_value(), "TUN duplicate at capacity is harmless");
+        direct_tun.route_includes.front() = "10.20.0.0/16";
+        expect(!cli::apply_tun_route_sets(direct_tun, *plain_files), "TUN route overflow rejected instead of truncating");
         auto srv = relay::Server::create();
         expect(srv.has_value(), "create relay server");
         std::vector<cli::run_detail::Listener> listeners;
@@ -426,7 +441,7 @@ int main() {
     expect(m_lb && (m_lb->outbound == 2 || m_lb->outbound == 3), "global mode distributes across load-balance group");
 
     // 4. RouteProgram supports route-mode predicate & KDL predicate decoding
-    auto doc = glaze::read_kdl<glaze::KdlDocument>("route-mode \"rule\"");
+    auto doc = glaze::read_kdl_document("route-mode \"rule\"");
     expect(doc && doc->size() == 1, "parse KDL route-mode");
     std::size_t kcount = 0;
     auto kpred = decode_kdl_predicate((*doc)[0], 1, kcount);

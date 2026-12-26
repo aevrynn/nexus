@@ -8,55 +8,63 @@ export namespace cli::detail {
     inline constexpr std::size_t max_tun_route_cidrs = 65536;
 
     auto collect_ip_cidrs(rules::RuleSet const& set, std::vector<std::string>& out,
-        bool include_v4, bool include_v6, std::size_t limit = max_tun_route_cidrs) -> void;
+        bool include_v4, bool include_v6) -> void;
 
     auto collect_ip_cidrs_mmap(rules::MmapMatcher const& mm, std::vector<std::string>& out,
-        bool include_v4, bool include_v6, std::size_t limit = max_tun_route_cidrs) -> std::expected<void, std::string>;
+        bool include_v4, bool include_v6) -> std::expected<void, std::string>;
 }
 
 module :private;
 
 namespace cli::detail {
-    auto collect_ip_cidrs(rules::RuleSet const& set, std::vector<std::string>& out,
-        bool include_v4, bool include_v6, std::size_t limit) -> void {
-        std::unordered_set<std::string> seen(out.begin(), out.end());
-        auto visit = [&](auto&& self, rules::Rule const& r) -> void {
-            if (out.size() >= limit) return;
-            if (r.type == "ip-cidr") {
-                bool is_v6 = r.value.contains(':');
-                if ((is_v6 && include_v6) || (!is_v6 && include_v4)) {
-                    if (seen.insert(r.value).second) out.push_back(r.value);
+    namespace {
+        // The same set can serve separate v4 and v6 devices. Keep one overflow
+        // entry per family so the enabled routes can never be silently truncated.
+        struct Cidrs {
+            std::vector<std::string>& out;
+            std::array<std::size_t,2> left;
+            std::unordered_set<std::string> seen;
+            Cidrs(std::vector<std::string>& dst, bool v4, bool v6)
+                : out(dst), left{v4 ? max_tun_route_cidrs+1 : 0, v6 ? max_tun_route_cidrs+1 : 0} {}
+            auto push(std::string cidr, bool v6) -> void {
+                if (left[v6] && seen.insert(cidr).second) {
+                    out.push_back(std::move(cidr));
+                    --left[v6];
                 }
-                return;
             }
-            if (r.type == "and" || r.type == "or") {
-                for (auto const& ch : r.children) self(self, ch);
+            auto visit(rules::Rule const& r) -> void {
+                if (r.type == "ip-cidr") {
+                    bool v6 = r.value.contains(':');
+                    if (left[v6]) push(r.value, v6);
+                } else if (r.type == "and" || r.type == "or") {
+                    for (auto const& ch : r.children) visit(ch);
+                }
             }
         };
-        for (auto const& r : set.rules) visit(visit, r);
+    }
+
+    auto collect_ip_cidrs(rules::RuleSet const& set, std::vector<std::string>& out,
+        bool include_v4, bool include_v6) -> void {
+        Cidrs cidrs(out, include_v4, include_v6);
+        for (auto const& r : set.rules) cidrs.visit(r);
     }
 
     auto collect_ip_cidrs_mmap(rules::MmapMatcher const& mm, std::vector<std::string>& out,
-        bool include_v4, bool include_v6, std::size_t limit) -> std::expected<void, std::string> {
-        std::unordered_set<std::string> seen(out.begin(), out.end());
-        auto push = [&](std::string cidr) -> bool {
-            if (out.size() >= limit) return false;
-            if (seen.insert(cidr).second) out.push_back(std::move(cidr));
-            return out.size() < limit;
-        };
+        bool include_v4, bool include_v6) -> std::expected<void, std::string> {
+        Cidrs cidrs(out, include_v4, include_v6);
         if (!mm.ip_cidr_match_source()) {
             if (include_v4) {
-                for (std::uint32_t i = 0; i < mm.v4_count() && out.size() < limit; ++i) {
+                for (std::uint32_t i = 0; i < mm.v4_count() && cidrs.left[0]; ++i) {
                     auto [lo, hi] = mm.v4_at(i);
                     std::uint64_t cur = lo, end = hi;
-                    while (cur <= end && out.size() < limit) {
+                    while (cur <= end && cidrs.left[0]) {
                         unsigned tz = cur == 0 ? 32u : static_cast<unsigned>(std::countr_zero(cur));
                         std::uint64_t rem = end - cur + 1;
                         unsigned max_k = rem >= (std::uint64_t{1} << 32) ? 32u : static_cast<unsigned>(63 - std::countl_zero(rem));
                         unsigned k = std::min(tz, max_k);
                         auto cidr = std::format("{}.{}.{}.{}/{}", (cur >> 24) & 0xffu, (cur >> 16) & 0xffu,
                             (cur >> 8) & 0xffu, cur & 0xffu, 32u - k);
-                        if (!push(std::move(cidr))) break;
+                        cidrs.push(std::move(cidr), false);
                         cur += (std::uint64_t{1} << k);
                     }
                 }
@@ -89,13 +97,14 @@ namespace cli::detail {
                     wrapped = carry != 0;
                     return cur;
                 };
-                for (std::uint32_t i = 0; i < mm.v6_count() && out.size() < limit; ++i) {
+                for (std::uint32_t i = 0; i < mm.v6_count() && cidrs.left[1]; ++i) {
                     auto [cur, end] = mm.v6_at(i);
-                    while (out.size() < limit) {
+                    while (cidrs.left[1]) {
                         unsigned k = ctz(cur);
                         while (k > 0 && !fits(cur, end, k)) --k;
                         auto txt = platform::format_ip_address(cur);
-                        if (!txt || !push(std::format("{}/{}", *txt, 128u - k))) break;
+                        if (!txt) return std::unexpected("cannot format TUN IPv6 route");
+                        cidrs.push(std::format("{}/{}", *txt, 128u - k), true);
                         bool wrapped = false;
                         cur = add_p2(cur, k, wrapped);
                         if (wrapped || cur > end) break;
@@ -103,10 +112,10 @@ namespace cli::detail {
                 }
             }
         }
-        if (mm.tail_beve_bytes() > 0 && out.size() < limit) {
+        if (mm.tail_beve_bytes() > 0 && (cidrs.left[0] || cidrs.left[1])) {
             auto tail = rules::parse_beve(mm.tail_beve());
             if (!tail) return std::unexpected(tail.error().message);
-            collect_ip_cidrs(*tail, out, include_v4, include_v6, limit);
+            for (auto const& r : tail->rules) cidrs.visit(r);
         }
         return {};
     }

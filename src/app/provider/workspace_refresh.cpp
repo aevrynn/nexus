@@ -1,7 +1,6 @@
 // Canonical Core 5-tier identity-preserving subscription matcher & full_config importer.
 module provider.workspace_compose;
 import std;
-import glaze;
 import provider;
 import provider.kdl_escape;
 import provider.types;
@@ -245,7 +244,7 @@ namespace provider {
             }
             if (opts.now_ms > 0) { sub.updated_at_ms = opts.now_ms; ws.updated_at_ms = opts.now_ms; }
             ++ws.revision;
-            auto encoded = glaze::write_json(ws);
+            auto encoded = encode_workspace(ws);
             if (!encoded) { res.errors.push_back("failed to serialize workspace JSON"); return res; }
             res.ok = true;
             res.workspace_json = sanitize_json_payload(*encoded);
@@ -399,7 +398,7 @@ namespace provider {
             else if (d.code == "rule_quarantined") res.quarantined_rule_ids.push_back(d.entity_id);
         }
 
-        auto encoded = glaze::write_json(ws);
+        auto encoded = encode_workspace(ws);
         if (!encoded) { res.errors.push_back("failed to serialize refreshed workspace JSON"); return res; }
         res.ok = true;
         res.workspace_json = sanitize_json_payload(*encoded);

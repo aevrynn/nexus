@@ -103,11 +103,11 @@ routing {
         require(parsed->defaults.default_domain_resolver == "sys", "dns default dial resolver parsed");
         require(parsed->http_clients.size() == 1 && parsed->http_clients[0].resolver == "sys",
             "http-client inherited dns.default resolver");
-        require(parsed->ordered_tcp.has_value() && parsed->ordered_tcp->sets.size() == 7,
+        require(parsed->ordered_tcp.has_value() && parsed->route_sets.size() == 7,
             "all 7 canonical rulesets parsed");
 
         auto find_rs = [&](std::string_view name) -> config::BlockRules const& {
-            for (auto const& [k, v] : parsed->ordered_tcp->sets)
+            for (auto const& [k, v] : parsed->route_sets)
                 if (k == name) return v;
             require(false, "missing expected ruleset");
             std::unreachable();

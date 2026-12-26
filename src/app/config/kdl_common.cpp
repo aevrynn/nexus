@@ -6,6 +6,10 @@ import platform.ip_address;
 import platform.platform_defaults;
 
 namespace config::kdl {
+    // Keep construction and allocation for literal diagnostics off the parse path.
+    auto error(char const* text) -> std::unexpected<std::string> {
+        return std::unexpected<std::string>(std::in_place, text);
+    }
     auto error(std::string text) -> std::unexpected<std::string> { return std::unexpected(std::move(text)); }
     auto string(Value const& value) -> std::string const* {
         return value.tag ? nullptr : std::get_if<std::string>(&value.data);
@@ -95,7 +99,7 @@ namespace config::kdl {
     }
     auto read_document(std::string_view input, std::size_t limit) -> std::expected<glaze::KdlDocument, std::string> {
         if (limit && input.size()>limit) return error(std::format("configuration exceeds {} bytes", limit));
-        auto document=glaze::read_kdl<glaze::KdlDocument>(input);
+        auto document=glaze::read_kdl_document(input);
         if (!document) return error(glaze::format_error(document.error(),input));
         return std::move(*document);
     }

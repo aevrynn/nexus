@@ -29,7 +29,7 @@ sources = [
     "listen_types.cppm", "listen_types.cpp", "routing_defaults_types.cppm",
     "config.cppm", "desugar.cppm", "desugar_blocks.cppm", "rule_set_parse.cppm",
     "dns_predefined.cppm", "routing.cppm", "config.cpp",
-    "workers.cpp", "providers.cpp", "shadowsocks.cpp", "inbound.cpp", "user_limits.cpp",
+    "workers.cpp", "providers.cpp", "outbounds.cpp", "shadowsocks.cpp", "inbound.cpp", "user_limits.cpp",
     "http_clients.cpp", "state_options.cpp", "extra_parse.cpp", "groups.cpp", "reload.cpp",
     "vless_outbound.cpp", "finalmask.cpp", "dns.cpp", "dns_fakeip.cpp", "dns_rule.cpp", "dial.cpp",
     "dependencies.cpp", "udp_capability.cpp", "trojan.cpp", "anytls.cpp", "hysteria2.cpp", "snell.cpp",

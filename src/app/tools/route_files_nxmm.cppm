@@ -234,26 +234,26 @@ export namespace cli::nxmm_detail {
     }
 
     template<class ReadFn, class HasSeedFn>
-    inline auto load_ordered_program(config::Config const& config, bool allows_unfetched_remote,
+    inline auto load_route_program(config::Config const& config, bool allows_unfetched_remote,
         ReadFn&& read_file, HasSeedFn&& has_seed,
-        std::vector<std::string>& data, std::vector<std::shared_ptr<rules::MmapMatcher const>>& data_mmaps,
+        std::vector<std::string_view> const& data, std::vector<std::shared_ptr<rules::MmapMatcher const>> const& data_mmaps,
         std::vector<rules::ProgramRule>& ordered,
         std::vector<std::pair<std::string, std::vector<std::string>>>& tun_cidrs) -> std::expected<void, std::string> {
-        auto try_mmap = [&](config::BlockRules const& file)
+        auto try_mmap = [&](config::BlockRules const& file, bool match_source = false)
             -> std::expected<std::shared_ptr<rules::MmapMatcher const>, std::string> {
             if (file.inline_rules) return std::shared_ptr<rules::MmapMatcher const>{};
             if (file.format != config::RuleFormat::nxmm && file.format != config::RuleFormat::srs)
                 return std::shared_ptr<rules::MmapMatcher const>{};
             if (!file.url.empty() && allows_unfetched_remote && !has_seed(file.url))
                 return std::shared_ptr<rules::MmapMatcher const>{};
-            auto index = read_file(file, true);
+            auto index = read_file(file, match_source);
             if (!index) return std::unexpected(std::move(index.error()));
             auto mm = data_mmaps[*index];
             if (mm && !mm->has_domain() && !mm->has_ip() && mm->tail_beve_bytes() == 0)
                 return std::unexpected("routing rule-set must not be empty");
             return mm;
         };
-        auto load = [&](config::BlockRules const& file) -> std::expected<rules::RuleSet, std::string> {
+        auto load = [&](config::BlockRules const& file, bool match_source = false) -> std::expected<rules::RuleSet, std::string> {
             if (file.inline_rules) {
                 if (file.inline_rules->rules.empty()) return std::unexpected("routing rule-set must not be empty");
                 return *file.inline_rules;
@@ -263,32 +263,45 @@ export namespace cli::nxmm_detail {
                 placeholder.rules.push_back({"domain", "remote-placeholder.invalid", {}});
                 return placeholder;
             }
-            auto index = read_file(file, true);
+            auto index = read_file(file, match_source);
             if (!index) return std::unexpected(std::move(index.error()));
             auto set = data_mmaps[*index]
                 ? rules::nxmm_to_ruleset(*data_mmaps[*index])
-                : rules::parse_rule_input(data[*index], input_format_for(file.format), file.ip_cidr_match_source);
+                : rules::parse_rule_input(data[*index], input_format_for(file.format), match_source);
             if (!set) return std::unexpected(std::move(set.error().message));
             if (set->rules.empty()) return std::unexpected("routing rule-set must not be empty");
             return std::move(*set);
         };
-        std::map<std::string_view, rules::RuleSet> loaded;
-        std::set<std::string_view> used;
+        auto const& sets = config.route_sets;
+        std::vector<std::uint8_t> used(sets.size());
+        std::vector<rules::RuleSet const*> parsed_sets(sets.size());
+        std::deque<rules::RuleSet> loaded;
         std::optional<std::string> load_error;
-        auto const& sets = config.ordered_tcp->sets;
-        auto find_entry = [&](std::string_view tag) {
-            return std::ranges::find_if(sets, [&](auto const& item) { return item.first == tag; });
+        std::unordered_map<std::string_view,std::size_t> by_name;
+        auto find_entry = [&](std::string_view tag) -> std::optional<std::size_t> {
+            if (by_name.empty()) {
+                by_name.reserve(sets.size());
+                for (std::size_t i=0; i<sets.size(); ++i) by_name.emplace(sets[i].name, i);
+            }
+            if (auto it=by_name.find(tag); it!=by_name.end()) return it->second;
+            return {};
+        };
+        auto lookup_index = [&](std::size_t i) -> rules::RuleSet const* {
+            used[i] = 1;
+            if (parsed_sets[i]) return parsed_sets[i];
+            auto const& file = sets[i].file;
+            if (file.inline_rules && !file.inline_rules->rules.empty()) return &*file.inline_rules;
+            auto parsed = load(file);
+            if (!parsed) { load_error = std::move(parsed.error()); return nullptr; }
+            parsed_sets[i] = &loaded.emplace_back(std::move(*parsed));
+            return parsed_sets[i];
         };
         auto lookup = [&](std::string_view tag) -> rules::RuleSet const* {
-            used.insert(tag);
-            if (auto previous = loaded.find(tag); previous != loaded.end()) return &previous->second;
-            auto found = find_entry(tag);
-            if (found == sets.end()) return nullptr;
-            auto parsed = load(found->second);
-            if (!parsed) { load_error = std::move(parsed.error()); return nullptr; }
-            return &loaded.emplace(found->first, std::move(*parsed)).first->second;
+            auto i = find_entry(tag);
+            return i ? lookup_index(*i) : nullptr;
         };
-        for (auto const& rule : config.ordered_tcp->rules) {
+        if (config.ordered_tcp) ordered.reserve(config.ordered_tcp->rules.size());
+        if (config.ordered_tcp) for (auto const& rule : config.ordered_tcp->rules) {
             rules::ProgramAction action{action_for_rule(rule), rule.outbound, rule.connect_timeout_ms, rule.route_only,
                 rule.reject_method, rule.reject_no_drop, rule.tls_record_fragment,
                 rule.tls_fragment_min, rule.tls_fragment_max, rule.tcp_prefix, rule.tcp_prefix_len,
@@ -302,21 +315,21 @@ export namespace cli::nxmm_detail {
             std::shared_ptr<rules::MmapMatcher const> direct_mmap;
             rules::RuleSet guard;
             bool direct_mmap_src = false;
-            if (rule.file) {
-                if (rule.set_tag) used.insert(*rule.set_tag);
-                auto mm = try_mmap(*rule.file);
+            if (rule.set_index) {
+                if (*rule.set_index >= sets.size()) return std::unexpected("unknown ordered rule-set");
+                used[*rule.set_index] = 1;
+                auto mm = try_mmap(sets[*rule.set_index].file, rule.ip_cidr_match_source);
                 if (!mm) return std::unexpected(std::move(mm.error()));
-                if (*mm) { direct_mmap = std::move(*mm); direct_mmap_src = rule.file->ip_cidr_match_source; }
+                if (*mm) { direct_mmap = std::move(*mm); direct_mmap_src = rule.ip_cidr_match_source; }
             } else if (rule.predicates.rules.size() == 1) {
                 auto const& root = rule.predicates.rules.front();
                 auto const* operand = mapped_operand(root);
-                if (auto found = operand ? find_entry(operand->value) : sets.end(); found != sets.end()) {
-                    auto mm = try_mmap(found->second);
+                if (auto found = operand ? find_entry(operand->value) : std::nullopt) {
+                    auto mm = try_mmap(sets[*found].file);
                     if (!mm) return std::unexpected(std::move(mm.error()));
                     if (*mm) {
-                        used.insert(found->first);
+                        used[*found] = 1;
                         direct_mmap = std::move(*mm);
-                        direct_mmap_src = found->second.ip_cidr_match_source;
                         if (operand != &root) {
                             rules::Rule remaining{"and", {}, {}};
                             for (auto const& child : root.children)
@@ -340,12 +353,12 @@ export namespace cli::nxmm_detail {
             }
             auto source = &rule.predicates;
             std::optional<rules::RuleSet> mapped;
-            if (rule.file) {
-                if (rule.set_tag && !rule.file->ip_cidr_match_source) {
-                    source = lookup(*rule.set_tag);
+            if (rule.set_index) {
+                if (!rule.ip_cidr_match_source) {
+                    source = lookup_index(*rule.set_index);
                     if (!source) return std::unexpected(load_error.value_or("unknown ordered rule-set"));
                 } else {
-                    auto parsed = load(*rule.file);
+                    auto parsed = load(sets[*rule.set_index].file, true);
                     if (!parsed) return std::unexpected(std::move(parsed.error()));
                     mapped.emplace(std::move(*parsed));
                     source = &*mapped;
@@ -354,23 +367,26 @@ export namespace cli::nxmm_detail {
             std::size_t budget = rules::max_rules;
             auto predicates = rules::expand_rule_sets(*source, lookup, budget);
             if (!predicates) return std::unexpected(load_error.value_or(predicates.error().message));
-            if (rule.fallback_delay_ms && !ruleset_can_match_tcp(*predicates, !rule.file && rule.predicates.rules.empty()))
+            if (rule.fallback_delay_ms && !ruleset_can_match_tcp(*predicates, !rule.set_index && rule.predicates.rules.empty()))
                 return std::unexpected("fallback-delay is unsupported on non-TCP routing rules");
             ordered.push_back({std::move(*predicates), std::move(action), domain_source_for(rule.domain)});
         }
         for (auto const& in : config.inbounds) {
             if (!in.tun) continue;
+            // A strict TUN is the only routed device. Other profiles can share sets across devices.
+            bool v4 = !in.tun->strict_route || in.tun->inet4_address;
+            bool v6 = !in.tun->strict_route || in.tun->inet6_address;
             for (auto const* list : {&in.tun->route_address_sets, &in.tun->route_exclude_address_sets}) {
                 for (auto const& tag : *list) {
                     if (std::ranges::contains(tun_cidrs, tag, [](auto const& x) noexcept -> auto const& { return x.first; }))
                         continue;
                     std::vector<std::string> cidrs;
-                    if (auto found = find_entry(tag); found != sets.end()) {
-                        auto mm = try_mmap(found->second);
+                    if (auto found = find_entry(tag)) {
+                        auto mm = try_mmap(sets[*found].file);
                         if (!mm) return std::unexpected(std::move(mm.error()));
                         if (*mm) {
-                            used.insert(found->first);
-                            if (auto ok = detail::collect_ip_cidrs_mmap(**mm, cidrs, true, true); !ok)
+                            used[*found] = 1;
+                            if (auto ok = detail::collect_ip_cidrs_mmap(**mm, cidrs, v4, v6); !ok)
                                 return std::unexpected(std::move(ok.error()));
                             tun_cidrs.emplace_back(tag, std::move(cidrs));
                             continue;
@@ -378,15 +394,13 @@ export namespace cli::nxmm_detail {
                     }
                     auto const* src = lookup(tag);
                     if (!src) return std::unexpected(load_error.value_or("unknown TUN rule-set: " + tag));
-                    detail::collect_ip_cidrs(*src, cidrs, true, true);
+                    detail::collect_ip_cidrs(*src, cidrs, v4, v6);
                     tun_cidrs.emplace_back(tag, std::move(cidrs));
                 }
             }
         }
-        for (auto const& [tag, file] : sets)
-            if (!used.contains(tag)) return std::unexpected("unreferenced rule-set: " + tag);
-        data.clear();
-        data_mmaps.clear();
+        for (std::size_t i=0; i<sets.size(); ++i)
+            if (!used[i]) return std::unexpected("unreferenced rule-set: " + sets[i].name);
         return {};
     }
 
@@ -395,14 +409,16 @@ export namespace cli::nxmm_detail {
         -> std::expected<void, std::string> {
         auto add_from = [&](std::vector<std::string> const& tags, std::vector<std::string>& dst, std::size_t cap)
             -> std::expected<void, std::string> {
+            if (tags.empty()) return {};
             std::unordered_set<std::string> seen(dst.begin(), dst.end());
             for (auto const& tag : tags) {
                 auto it = std::ranges::find(tun_cidrs, tag, [](auto const& x) noexcept -> auto const& { return x.first; });
-                if (it == tun_cidrs.end()) continue;
+                if (it == tun_cidrs.end()) return std::unexpected("TUN rule-set not loaded: " + tag);
                 for (auto const& cidr : it->second) {
-                    if (dst.size() >= cap) break;
                     if (!(cidr.contains(':') ? tun.inet6_address : tun.inet4_address)) continue;
-                    if (seen.insert(cidr).second) dst.push_back(cidr);
+                    if (!seen.insert(cidr).second) continue;
+                    if (dst.size() >= cap) return std::unexpected("TUN route-set CIDR limit exceeded: " + tag);
+                    dst.push_back(cidr);
                 }
             }
             return {};

@@ -115,7 +115,8 @@ namespace {
             auto label=[&] {
                 if (query.oneline) return;
                 std::cout << "rule=" << next->rule_index+1;
-                if (configured.file) std::cout << " file=" << std::quoted(configured.file->path);
+                if (configured.set_index)
+                    std::cout << " file=" << std::quoted(config.route_sets[*configured.set_index].file.path);
                 std::cout << ' ';
             };
             if (next->kind==rules::ProgramPreflightKind::uncertain) {

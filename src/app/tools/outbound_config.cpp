@@ -446,7 +446,7 @@ namespace cli {
             if (*boot < cfg.dns->servers.size()) {
                 auto const& srv = cfg.dns->servers[*boot];
                 std::optional<std::size_t> ep_slot;
-                if ((srv.kind == config::DnsServerKind::tailscale || srv.kind == config::DnsServerKind::openvpn || srv.kind == config::DnsServerKind::openconnect) && !srv.endpoint_tag.empty() && masque_reload_detail::dns_endpoint_slot(cfg, srv.kind, srv.endpoint_tag, ep_slot) && ep_slot)
+                if ((srv.kind == config::DnsServerKind::tailscale || srv.kind == config::DnsServerKind::openvpn || srv.kind == config::DnsServerKind::openconnect) && !srv.endpoint_tag.empty() && dns_endpoint_slot(cfg, srv.kind, srv.endpoint_tag, ep_slot) && ep_slot)
                     self_out(self_out, self_dns, *ep_slot);
                 if (srv.kind == config::DnsServerKind::hosts && !srv.hosts_file.empty()) {
                     if (auto h = hosts_lookup ? (*hosts_lookup)(*boot) : std::nullopt) hosts_hashes.emplace_back(srv.hosts_file, std::move(*h));
@@ -461,7 +461,7 @@ namespace cli {
                 for (auto const& rule : cfg.dns->rules) if (rule.action == policy::DnsAction::route || rule.action == policy::DnsAction::evaluate) self_dns(self_dns, self_out, rule.server);
                 for (auto const& srv : cfg.dns->servers) if ((srv.kind == config::DnsServerKind::tailscale || srv.kind == config::DnsServerKind::openvpn || srv.kind == config::DnsServerKind::openconnect) && !srv.endpoint_tag.empty()) {
                     std::optional<std::size_t> ep_slot;
-                    if (masque_reload_detail::dns_endpoint_slot(cfg, srv.kind, srv.endpoint_tag, ep_slot) && ep_slot) self_out(self_out, self_dns, *ep_slot);
+                    if (dns_endpoint_slot(cfg, srv.kind, srv.endpoint_tag, ep_slot) && ep_slot) self_out(self_out, self_dns, *ep_slot);
                 }
             }
         };

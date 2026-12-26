@@ -61,6 +61,10 @@ namespace provider::ws_detail {
         }
     }
 
+    auto encode_workspace(Workspace const& ws) -> glaze::WriteResult {
+        return glaze::write_json(ws);
+    }
+
     auto load_workspace_v2(std::string_view workspace_json) -> std::expected<Workspace, std::string> {
         if (workspace_json.size() > kMaxWorkspaceJsonBytes)
             return std::unexpected("workspace.json exceeds 8 MiB limit");

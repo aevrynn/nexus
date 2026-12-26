@@ -248,25 +248,6 @@ export namespace cli {
             default: return false;
             }
         }
-        inline auto dns_endpoint_slot(config::Config const& cfg, config::DnsServerKind dk,
-                                      std::string_view tag, std::optional<std::size_t>& slot_out) noexcept -> bool {
-            slot_out.reset();
-            auto match = [&](config::EndpointKind ek) noexcept {
-                return (dk == config::DnsServerKind::tailscale && ek == config::EndpointKind::tailscale) ||
-                    (dk == config::DnsServerKind::openvpn && ek == config::EndpointKind::openvpn_client) ||
-                    (dk == config::DnsServerKind::openconnect && ek == config::EndpointKind::openconnect);
-            };
-            std::size_t idx = 2u + cfg.vless_outbounds.size() + cfg.shadowsocks_outbounds.size() +
-                cfg.trojan_outbounds.size() + cfg.anytls_outbounds.size() + cfg.hysteria2_outbounds.size() +
-                cfg.snell_outbounds.size() + cfg.shadowtls_outbounds.size() + cfg.tuic_outbounds.size() +
-                cfg.masque_outbounds.size() + cfg.ssh_outbounds.size() + cfg.naive_outbounds.size() +
-                cfg.tcp_proxy_outbounds.size();
-            for (auto const& ep : cfg.endpoints) {
-                if (ep.name == tag && match(ep.kind)) { if (ep.is_routable()) slot_out = idx; return true; }
-                if (ep.is_routable()) ++idx;
-            }
-            return false;
-        }
         inline auto same_chain(config::Config const& running, config::Config const& candidate,
                                std::optional<std::size_t> start_det, std::optional<std::size_t> start_boot) noexcept -> bool {
             try {

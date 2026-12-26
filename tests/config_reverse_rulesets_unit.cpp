@@ -284,8 +284,17 @@ routing {
         invalid.replace(invalid.find("ipv4_only"), 9, "other");
         check(!config::parse_kdl(invalid), "unknown HTTP domain strategy must fail");
         check(parsed->ordered_tcp && parsed->ordered_tcp->rules.size() == 2, "expected 2 routes");
-        check(parsed->ordered_tcp->rules[0].file && parsed->ordered_tcp->rules[0].file->http_client == "direct-http", "r1 did not inherit default-http-client");
-        check(parsed->ordered_tcp->rules[1].file && parsed->ordered_tcp->rules[1].file->http_client == "alt-http", "r2 did not override http-client");
+        check(parsed->route_sets.size() == 2 && parsed->ordered_tcp->rules[0].set_index == 0 &&
+              parsed->route_sets[0].file.http_client == "direct-http", "r1 did not inherit default-http-client");
+        check(parsed->route_sets.size() == 2 && parsed->ordered_tcp->rules[1].set_index == 1 &&
+              parsed->route_sets[1].file.http_client == "alt-http", "r2 did not override http-client");
+        auto shared = std::string(cfg);
+        shared.insert(shared.find(R"(- rule-set="r2")"), R"(- rule-set="r1" ip-cidr-match-source=#true to="direct"; )");
+        auto directions = config::parse_kdl(shared);
+        check(directions && directions->route_sets.size() == 2 && directions->ordered_tcp &&
+              directions->ordered_tcp->rules.size() == 3 && directions->ordered_tcp->rules[0].set_index == 0 &&
+              directions->ordered_tcp->rules[1].set_index == 0 && !directions->ordered_tcp->rules[0].ip_cidr_match_source &&
+              directions->ordered_tcp->rules[1].ip_cidr_match_source, "two directions share one rule-set definition");
         auto files = cli::load_route_files(*parsed, "/tmp/c.kdl", true);
         check(files.has_value(), "nexus check offline remote placeholder failed");
     }

@@ -168,7 +168,7 @@ namespace provider {
         std::string_view raw_kdl,
         std::map<std::string, std::vector<std::pair<std::string, std::string>>> const& provider_outbounds_kdl)
         -> std::expected<std::string, std::string> {
-        auto doc = glaze::read_kdl<glaze::KdlDocument>(raw_kdl);
+        auto doc = glaze::read_kdl_document(raw_kdl);
         if (!doc) return std::unexpected(glaze::format_error(doc.error(), raw_kdl));
         std::erase_if(*doc, [](glaze::KdlNode const& n) {
             return n.name == "proxy-providers";
@@ -247,7 +247,7 @@ namespace provider {
             for (std::size_t i = 0; i < items.size(); ++i) {
                 auto const& [orig_tag, kdl] = items[i];
                 auto const& eff_tag = eff_tags[i];
-                auto sub = glaze::read_kdl<glaze::KdlDocument>(kdl);
+                auto sub = glaze::read_kdl_document(kdl);
                 if (!sub || sub->empty()) return std::unexpected("internal error parsing provider outbound " + orig_tag);
                 for (auto& ob : *sub) {
                     if (eff_tag != orig_tag && (ob.name == "outbound" || ob.name == "endpoint") && !ob.arguments.empty())

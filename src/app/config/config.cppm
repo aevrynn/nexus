@@ -31,15 +31,37 @@ export namespace config {
         std::string inline_kdl{}, url{}, http_client{}, sha256{};
         std::uint32_t update_interval_ms = 0;
     };
+    struct NamedRouteFile { std::string name; BlockRules file; };
     enum class OrderedTcpAction { sniff,resolve,route,reject,route_options,hijack_dns,bypass };
     enum class OrderedTcpDomain { explicit_target,fakeip,reverse_dns,sniffed };
-    struct OrderedTcpRule { std::optional<BlockRules> file; OrderedTcpAction action; OrderedTcpDomain domain; std::size_t outbound=0; std::uint32_t connect_timeout_ms=0; std::optional<std::string> outbound_name{}; bool route_only=false; rules::RuleSet predicates{}; std::optional<std::string> set_tag{}; rules::RejectMethod reject_method=rules::RejectMethod::default_rst; bool reject_no_drop=false, tls_record_fragment=false; std::uint16_t tls_fragment_min=0, tls_fragment_max=0; std::array<std::uint8_t,64> tcp_prefix{}; std::uint8_t tcp_prefix_len=0; std::uint32_t udp_timeout_ms=0; bool udp_adaptive_timeout=false; std::optional<std::string> override_address{}; std::uint16_t override_port=0; std::uint32_t tls_fragment_fallback_delay_ms=0, fallback_delay_ms=0; OrderedTcpActionExtra extra{}; };
+    struct OrderedTcpRule {
+        // Index into Config::route_sets. The match direction belongs to the reference.
+        std::optional<std::size_t> set_index{};
+        OrderedTcpAction action;
+        OrderedTcpDomain domain;
+        std::size_t outbound = 0;
+        std::uint32_t connect_timeout_ms = 0;
+        std::optional<std::string> outbound_name{};
+        bool route_only = false;
+        rules::RuleSet predicates{};
+        bool ip_cidr_match_source = false;
+        rules::RejectMethod reject_method = rules::RejectMethod::default_rst;
+        bool reject_no_drop = false, tls_record_fragment = false;
+        std::uint16_t tls_fragment_min = 0, tls_fragment_max = 0;
+        std::array<std::uint8_t,64> tcp_prefix{};
+        std::uint8_t tcp_prefix_len = 0;
+        std::uint32_t udp_timeout_ms = 0;
+        bool udp_adaptive_timeout = false;
+        std::optional<std::string> override_address{};
+        std::uint16_t override_port = 0;
+        std::uint32_t tls_fragment_fallback_delay_ms = 0, fallback_delay_ms = 0;
+        OrderedTcpActionExtra extra{};
+    };
     struct OrderedTcpConfig {
         std::uint32_t sniff_timeout_ms = 300;
         bool skip_unknown = true;
         bool udp = true;
         std::vector<OrderedTcpRule> rules;
-        std::vector<std::pair<std::string,BlockRules>> sets;
         // 0 = unbounded; defaults (16 packets / 65535 bytes / 0 flows) align with sing-box.
         // nullopt sniff_skip_ports uses sing-box defaults (25,110,143,465,587,993,995); empty skips none.
         std::uint32_t sniff_max_packets = 16;
@@ -343,6 +365,7 @@ export namespace config {
         std::optional<std::uint32_t> control_read_uid;
         std::string selector_state_directory;
         std::optional<ControlHttpConfig> control_http;
+        std::vector<NamedRouteFile> route_sets;
         std::optional<OrderedTcpConfig> ordered_tcp;
         std::size_t default_outbound = 0;
         std::string default_outbound_name, direct_outbound_name, global_outbound_name;
@@ -377,12 +400,32 @@ export namespace config {
             for (auto const& ep : endpoints) if (ep.is_routable()) ++n;
             return n;
         }
+        // Physical slots 0 and 1 are reserved for direct and block. These lists
+        // start at 2, followed by routable endpoints. Return false to stop early.
+        auto visit_outbound_lists(this auto& self, auto&& visit) -> bool {
+            return visit(self.vless_outbounds, "vless") &&
+                   visit(self.shadowsocks_outbounds, "shadowsocks") &&
+                   visit(self.trojan_outbounds, "Trojan") &&
+                   visit(self.anytls_outbounds, "AnyTLS") &&
+                   visit(self.hysteria2_outbounds, "Hysteria2") &&
+                   visit(self.snell_outbounds, "Snell") &&
+                   visit(self.shadowtls_outbounds, "ShadowTLS") &&
+                   visit(self.tuic_outbounds, "TUIC") &&
+                   visit(self.masque_outbounds, "MASQUE") &&
+                   visit(self.ssh_outbounds, "SSH") &&
+                   visit(self.naive_outbounds, "NaiveProxy") &&
+                   visit(self.tcp_proxy_outbounds, "TCP proxy");
+        }
+        [[nodiscard]] auto proxy_count() const noexcept -> std::size_t {
+            std::size_t count = 0;
+            visit_outbound_lists([&](auto const& entries, std::string_view) {
+                count += entries.size();
+                return true;
+            });
+            return count;
+        }
         [[nodiscard]] auto tunnel_count() const noexcept -> std::size_t {
-            return vless_outbounds.size()+shadowsocks_outbounds.size()+trojan_outbounds.size()+
-                anytls_outbounds.size()+hysteria2_outbounds.size()+snell_outbounds.size()+
-                shadowtls_outbounds.size()+tuic_outbounds.size()+masque_outbounds.size()+
-                ssh_outbounds.size()+naive_outbounds.size()+tcp_proxy_outbounds.size()+
-                routable_endpoint_count();
+            return proxy_count() + routable_endpoint_count();
         }
         std::optional<DnsRouting> dns;
         std::optional<CertificateConfig> certificate; std::optional<NtpConfig> ntp; ServicesConfig services; std::vector<ProxyProviderConfig> proxy_providers;

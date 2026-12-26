@@ -113,9 +113,9 @@ namespace cli {
             constexpr auto kUnboundedConfig = std::numeric_limits<std::size_t>::max();
             auto ov_text = rulefile::read_regular_file(resolve_cli_path(override_path).string(), kUnboundedConfig);
             if (!ov_text) return std::unexpected("host-override: " + ov_text.error());
-            auto base_doc = glaze::read_kdl<glaze::KdlDocument>(base_text);
+            auto base_doc = glaze::read_kdl_document(base_text);
             if (!base_doc) return std::unexpected("invalid KDL syntax in base config");
-            auto ov_doc = glaze::read_kdl<glaze::KdlDocument>(*ov_text);
+            auto ov_doc = glaze::read_kdl_document(*ov_text);
             if (!ov_doc) return std::unexpected("host-override: invalid KDL syntax");
             auto val_str = [](glaze::KdlValue const& v) -> std::string_view {
                 auto* s = v.tag ? nullptr : std::get_if<std::string>(&v.data);
@@ -246,7 +246,7 @@ namespace cli {
                 auto fname=file.filename().string();
                 auto text=rulefile::read_regular_file(file.string(), std::numeric_limits<std::size_t>::max());
                 if (!text) return std::unexpected(fname+": "+text.error());
-                auto doc=glaze::read_kdl<glaze::KdlDocument>(*text);
+                auto doc=glaze::read_kdl_document(*text);
                 if (!doc) return std::unexpected(fname+": invalid KDL syntax");
                 auto check_named=[&](std::map<std::string,std::string>& seen,std::string_view kind,glaze::KdlNode const& n) -> std::expected<void,std::string> {
                     std::string_view tag;
@@ -279,13 +279,14 @@ namespace cli {
                                           : apply_host_override(merged, host_override_path);
     }
     auto outbound_names(config::Config const& config) -> std::vector<std::string> {
-        std::vector<std::string> names{config.direct_outbound_name,config.block_outbound_name.value_or("block")};
-        names.reserve(2+config.tunnel_count());
-        auto visit=[&](auto const& entries) { for (auto const& entry : entries) names.push_back(entry.name); };
-        auto append=[&](auto const&... groups) { (visit(groups),...); };
-        append(config.vless_outbounds,config.shadowsocks_outbounds,config.trojan_outbounds,config.anytls_outbounds,
-            config.hysteria2_outbounds,config.snell_outbounds,config.shadowtls_outbounds,config.tuic_outbounds,
-            config.masque_outbounds,config.ssh_outbounds,config.naive_outbounds,config.tcp_proxy_outbounds);
+        std::vector<std::string> names;
+        names.reserve(2 + config.tunnel_count());
+        names.push_back(config.direct_outbound_name);
+        names.push_back(config.block_outbound_name.value_or("block"));
+        config.visit_outbound_lists([&](auto const& entries, std::string_view) {
+            for (auto const& entry : entries) names.push_back(entry.name);
+            return true;
+        });
         for (auto const& ep : config.endpoints) if (ep.is_routable()) names.push_back(ep.name);
         return names;
     }
@@ -380,59 +381,51 @@ namespace cli {
 
     auto load_route_files(config::Config const& config,RuleFileInput& input) -> std::expected<RouteFiles,std::string> {
         RouteFiles result;
-        if(!config.ordered_tcp)return result;
+        if(!config.ordered_tcp && config.route_sets.empty())return result;
 
         std::uint64_t nxmm_max_bytes = config.state ? config.state->ruleset_cache_max_bytes : rules::max_input_bytes;
         auto mapped_budget = static_cast<std::size_t>(std::min<std::uint64_t>(
             std::max<std::uint64_t>(rules::max_input_bytes, nxmm_max_bytes), std::numeric_limits<std::uint32_t>::max()));
         std::size_t total_inline=0, total_mapped=0;
-        std::map<std::string,std::size_t,std::less<>> keys;
-        auto read=[&](config::BlockRules const& file, bool allow_mmap) -> std::expected<std::size_t,std::string> {
-            if (file.inline_rules) {
-                if (file.inline_kdl.empty()) return std::unexpected("inline rule-set encoding unavailable");
-                result.data.emplace_back(file.inline_kdl);
-                result.data_mmaps.emplace_back();
-                return result.data.size()-1;
+        // RuleFileInput owns the backing bytes throughout this load. Only compiled
+        // predicates and shared mappings escape the loader.
+        std::vector<std::string_view> data;
+        std::vector<std::shared_ptr<rules::MmapMatcher const>> data_mmaps;
+        using Key = std::tuple<std::string_view,config::RuleFormat,bool,bool>;
+        std::map<Key,std::size_t> keys;
+        auto read=[&](config::BlockRules const& file, bool match_source) -> std::expected<std::size_t,std::string> {
+            bool remote = !file.url.empty();
+            auto const& path = remote ? file.url : file.path;
+            std::string_view content;
+            if (remote) {
+                auto seeded = input.read(path);
+                if (!seeded) return std::unexpected("remote rule-set "+path+": "+seeded.error());
+                content = *seeded;
+                // The same URL may be referenced with different integrity requirements.
+                if (auto ok=verify_remote_ruleset_sha256(file,content); !ok)
+                    return std::unexpected(std::move(ok.error()));
             }
-            if (!file.url.empty() && !file.sha256.empty()) {
-                if (auto seeded=input.read(file.url)) {
-                    if (auto ok=verify_remote_ruleset_sha256(file,*seeded); !ok)
-                        return std::unexpected(std::move(ok.error()));
-                } else if (!input.allows_unfetched_remote()) {
-                    return std::unexpected("remote rule-set "+file.url+": "+seeded.error());
-                }
-            }
-            auto key=!file.url.empty() ? file.url : file.path;
-            if ((file.format==config::RuleFormat::srs || file.format==config::RuleFormat::nxmm) && file.ip_cidr_match_source)
-                key.append("#src");
+            Key key{path,file.format,remote,match_source && file.format==config::RuleFormat::srs};
             if (auto previous=keys.find(key);previous!=keys.end()) return previous->second;
-            std::string content;
             std::shared_ptr<rules::MmapMatcher const> mapped;
-            if (!file.url.empty()) {
-                auto seeded=input.read(file.url);
-                if (seeded) {
-                    if (allow_mmap && file.format==config::RuleFormat::nxmm) {
-                        auto mm=rules::MmapMatcher::open_bytes(std::string(*seeded), mapped_budget);
-                        if (!mm) return std::unexpected(std::move(mm.error()));
-                        mapped=std::make_shared<rules::MmapMatcher const>(std::move(*mm));
-                    } else if (allow_mmap && file.format==config::RuleFormat::srs && config.state) {
-                        mapped=input.map_srs(*seeded,file.ip_cidr_match_source,*config.state);
-                        if (!mapped) content.assign(*seeded);
-                    } else content.assign(*seeded);
-                } else if (input.allows_unfetched_remote()) {
-                    content="schema-version 2\nkind \"predicate\"\ndomain \"remote-placeholder.invalid\"\n";
-                } else return std::unexpected("remote rule-set "+file.url+": "+seeded.error());
-            } else if (allow_mmap && file.format == config::RuleFormat::nxmm) {
-                auto mm = input.open_mapped(file.path, mapped_budget);
-                if (!mm) return std::unexpected(std::move(mm.error()));
-                mapped = std::move(*mm);
-            } else {
-                auto data=input.read(file.path);
-                if(!data)return std::unexpected(std::move(data.error()));
-                if (allow_mmap && file.format==config::RuleFormat::srs && config.state) {
-                    mapped=input.map_srs(*data,file.ip_cidr_match_source,*config.state);
+            if (file.format == config::RuleFormat::nxmm) {
+                if (remote) {
+                    auto mm=rules::MmapMatcher::open_bytes(std::string(content), mapped_budget);
+                    if (!mm) return std::unexpected(std::move(mm.error()));
+                    mapped=std::make_shared<rules::MmapMatcher const>(std::move(*mm));
+                } else {
+                    auto mm = input.open_mapped(path, mapped_budget);
+                    if (!mm) return std::unexpected(std::move(mm.error()));
+                    mapped = std::move(*mm);
                 }
-                if (!mapped) content.assign(*data);
+            } else {
+                if (!remote) {
+                    auto bytes=input.read(path);
+                    if(!bytes)return std::unexpected(std::move(bytes.error()));
+                    content=*bytes;
+                }
+                if (file.format==config::RuleFormat::srs && config.state)
+                    mapped=input.map_srs(content,match_source,*config.state);
             }
             if (mapped) {
                 total_mapped += mapped->byte_size();
@@ -441,18 +434,16 @@ namespace cli {
                 total_inline += content.size();
                 if (total_inline > rules::max_input_bytes) return std::unexpected("routing rules exceed 256 MiB total");
             }
-            keys.emplace(std::move(key),result.data.size());
-            result.data.emplace_back(std::move(content));
-            result.data_mmaps.emplace_back(std::move(mapped));
-            return result.data.size()-1;
+            keys.emplace(std::move(key),data.size());
+            data.push_back(content);
+            data_mmaps.emplace_back(std::move(mapped));
+            return data.size()-1;
         };
 
-        if(config.ordered_tcp) {
-            auto has_seed=[&](std::string const& url) -> bool { return input.read(url).has_value(); };
-            if (auto ok=nxmm_detail::load_ordered_program(config,input.allows_unfetched_remote(),
-                    read,has_seed,result.data,result.data_mmaps,result.ordered,result.tun_cidrs); !ok)
-                return std::unexpected(std::move(ok.error()));
-        }
+        auto has_seed=[&](std::string const& url) -> bool { return input.read(url).has_value(); };
+        if (auto ok=nxmm_detail::load_route_program(config,input.allows_unfetched_remote(),
+                read,has_seed,data,data_mmaps,result.ordered,result.tun_cidrs); !ok)
+            return std::unexpected(std::move(ok.error()));
         return result;
     }
 

@@ -359,34 +359,32 @@ namespace config {
         return false;
     }
 
-    auto extract_delegated_inbound_tls(g::KdlNode const& input, std::string& provider, std::string& ech_key,
-        std::vector<std::string>& alpn, bool& cert_hot_reload) -> std::expected<g::KdlNode, std::string> {
-        g::KdlNode copy = input;
+    auto extract_delegated_inbound_tls(g::KdlNode& input, std::string& provider, std::string& ech_key,
+        std::vector<std::string>& alpn, bool& cert_hot_reload) -> std::expected<void, std::string> {
         bool reload_seen = false;
-        for (auto& child : copy.children) {
+        for (auto& child : input.children) {
             if (child.name != "tls" || child.tag || !child.arguments.empty() || !child.properties.empty()) continue;
-            std::vector<g::KdlNode> kept;
+            auto keep = child.children.begin();
             bool has_cert = false, has_key = false;
-            for (auto const& field : child.children) {
+            for (auto it = keep; it != child.children.end(); ++it) {
+                auto& field = *it;
                 auto matched = parse_shared_inbound_tls_field(field, provider, ech_key, alpn, cert_hot_reload, reload_seen);
-                if (!matched) return std::unexpected(matched.error());
+                if (!matched) return std::unexpected(std::move(matched.error()));
                 if (*matched) continue;
                 if (field.name == "certificate-file") has_cert = true;
                 if (field.name == "private-key-file") has_key = true;
-                kept.push_back(field);
+                if (keep != it) *keep = std::move(field);
+                ++keep;
             }
             if (!provider.empty()) {
                 if (has_cert || has_key)
                     return error("TLS certificate-provider cannot be combined with certificate-file or private-key-file");
                 if (cert_hot_reload)
                     return error("TLS cert-hot-reload cannot be combined with certificate-provider");
-                g::KdlNode cf{.name = "certificate-file"}; cf.arguments.push_back(g::KdlValue{.data = std::string("/__provider__")});
-                g::KdlNode kf{.name = "private-key-file"}; kf.arguments.push_back(g::KdlValue{.data = std::string("/__provider__")});
-                kept.push_back(std::move(cf)); kept.push_back(std::move(kf));
             }
-            child.children = std::move(kept);
+            child.children.erase(keep, child.children.end());
             break;
         }
-        return copy;
+        return {};
     }
 }

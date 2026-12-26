@@ -20,7 +20,6 @@ export namespace config::routing_detail {
                protocol == wireguard || protocol == tailscale_disco;
     }
 
-    struct NamedRouteFile { std::string name; BlockRules file; };
     struct PendingOrderedTcpRule {
         std::optional<std::string> set, outbound;
         OrderedTcpAction action; OrderedTcpDomain domain;
@@ -34,6 +33,7 @@ export namespace config::routing_detail {
         std::optional<std::string> override_address{}; std::uint16_t override_port = 0;
         std::uint32_t tls_fragment_fallback_delay_ms = 0, fallback_delay_ms = 0;
         OrderedTcpActionExtra extra{};
+        std::optional<std::size_t> set_index{};
     };
     struct PendingOrderedTcp {
         std::uint32_t timeout; bool skip; bool udp; std::vector<PendingOrderedTcpRule> rules;
@@ -49,29 +49,30 @@ export namespace config::routing_detail {
         RoutingDefaults defaults{};
     };
 
-    inline auto referenced_outbound_set(Config const& config, Route const& route) -> std::unordered_set<std::string_view> {
-        std::unordered_set<std::string_view> refs;
-        std::size_t est = config.http_clients.size() + 2;
-        for (auto const& sel : config.selectors) est += sel.members.size();
-        refs.reserve(est);
-        auto add_detour = [&](auto const& list) {
-            for (auto const& e : list) if (e.config.detour) refs.insert(*e.config.detour);
+    // The physical index is complete before reference validation. A selector's
+    // members count as references independently of its current selection.
+    inline auto referenced_outbounds(Config const& config, Route const& route) -> std::vector<std::uint8_t> {
+        std::vector<std::uint8_t> refs(config.proxy_count() + 2);
+        auto mark = [&](std::string_view name) {
+            if (auto it = config.physical_index.find(name); it != config.physical_index.end() && it->second < refs.size())
+                refs[it->second] = 1;
         };
-        auto add_conn_detour = [&](auto const& list) {
-            for (auto const& e : list) if (e.config.connection.detour) refs.insert(*e.config.connection.detour);
-        };
-        for (auto const& hc : config.http_clients) refs.insert(hc.outbound);
-        if (config.dns) for (auto const& s : config.dns->servers) if (s.upstream && s.upstream->detour) refs.insert(*s.upstream->detour);
-        if (route.default_outbound) refs.insert(*route.default_outbound);
-        if (route.global_outbound) refs.insert(*route.global_outbound);
-        if (route.ordered_tcp) for (auto const& r : route.ordered_tcp->rules) if (r.outbound) refs.insert(*r.outbound);
-        for (auto const& sel : config.selectors) for (auto const& m : sel.members) refs.insert(m);
-        add_detour(config.vless_outbounds); add_detour(config.shadowsocks_outbounds); add_detour(config.trojan_outbounds);
-        add_conn_detour(config.anytls_outbounds); add_conn_detour(config.hysteria2_outbounds); add_detour(config.snell_outbounds);
-        add_conn_detour(config.shadowtls_outbounds); add_detour(config.tuic_outbounds); add_detour(config.masque_outbounds);
-        add_detour(config.ssh_outbounds); add_detour(config.naive_outbounds); add_detour(config.tcp_proxy_outbounds);
+        for (auto const& hc : config.http_clients) mark(hc.outbound);
+        if (config.dns) for (auto const& s : config.dns->servers) if (s.upstream && s.upstream->detour) mark(*s.upstream->detour);
+        if (route.default_outbound) mark(*route.default_outbound);
+        if (route.global_outbound) mark(*route.global_outbound);
+        if (route.ordered_tcp) for (auto const& r : route.ordered_tcp->rules) if (r.outbound) mark(*r.outbound);
+        for (auto const& sel : config.selectors) for (auto const& m : sel.members) mark(m);
+        config.visit_outbound_lists([&](auto const& entries, std::string_view) {
+            for (auto const& entry : entries) {
+                if constexpr (requires { entry.config.connection; }) {
+                    if (entry.config.connection.detour) mark(*entry.config.connection.detour);
+                } else if (entry.config.detour) mark(*entry.config.detour);
+            }
+            return true;
+        });
         for (auto const& ep : config.endpoints) std::visit([&](auto const& c) {
-            if constexpr (requires { c.detour; }) if (c.detour) refs.insert(*c.detour);
+            if constexpr (requires { c.detour; }) if (c.detour) mark(*c.detour);
         }, ep.config);
         return refs;
     }
@@ -434,10 +435,11 @@ export namespace config::routing_detail {
                 for (auto const& pr : rule.predicates.rules) { auto c = eval_node(pr, eval_set); out.ct |= c.ct; out.cf &= c.cf; }
                 return out.ct;
             };
-            for (auto const& rule : route.ordered_tcp->rules) {
+            for (auto& rule : route.ordered_tcp->rules) {
                 if (rule.set) {
                     auto it = file_index.find(*rule.set);
                     if (it == file_index.end()) return error("routing rule-set not found");
+                    rule.set_index = it->second;
                     if (rule.ip_cidr_match_source && route.files[it->second].file.format != RuleFormat::srs && route.files[it->second].file.format != RuleFormat::nxmm)
                         return error("ip-cidr-match-source requires SRS or NXMM format");
                 }

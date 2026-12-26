@@ -8,39 +8,22 @@ import platform.ip_address;
 
 namespace config {
     using namespace config::kdl;
-    auto parse_trojan_inbound(g::KdlNode const&) -> std::expected<InboundConfig, std::string>;
-    auto parse_anytls_inbound(g::KdlNode const&) -> std::expected<InboundConfig, std::string>;
+    auto parse_password_tls_inbound(Node const&, Inbound, InboundConfig&) -> std::expected<std::uint16_t, std::string>;
     auto parse_vless_transport(g::KdlNode const&, bool)
         -> std::expected<std::variant<HttpUpgradeTransport, GrpcTransport, xhttp::Profile>, std::string>;
     auto validate_vless_encryption_spec(std::string_view, bool) -> std::expected<bool, std::string>;
     auto parse_finalmask(g::KdlNode const&) -> std::expected<net::finalmask::Config, std::string>;
-    auto parse_masque_inbound(g::KdlNode const&) -> std::expected<InboundConfig, std::string>;
-    auto parse_snell_inbound(g::KdlNode const&) -> std::expected<InboundConfig, std::string>;
-    auto parse_hysteria2_inbound(g::KdlNode const&) -> std::expected<InboundConfig, std::string>;
-    auto parse_shadowtls_inbound(g::KdlNode const&) -> std::expected<InboundConfig, std::string>;
-    auto parse_tuic_inbound(g::KdlNode const&) -> std::expected<InboundConfig, std::string>;
-    auto parse_tun_inbound(g::KdlNode const&) -> std::expected<InboundConfig, std::string>;
-    auto parse_naive_inbound(g::KdlNode const&) -> std::expected<InboundConfig, std::string>;
+    auto parse_masque_inbound(Node&, InboundConfig&) -> std::expected<std::uint16_t, std::string>;
+    auto parse_snell_inbound(Node const&, InboundConfig&) -> std::expected<std::uint16_t, std::string>;
+    auto parse_hysteria2_inbound(Node const&, InboundConfig&) -> std::expected<std::uint16_t, std::string>;
+    auto parse_shadowtls_inbound(Node const&, InboundConfig&) -> std::expected<std::uint16_t, std::string>;
+    auto parse_tuic_inbound(Node const&, InboundConfig&) -> std::expected<std::uint16_t, std::string>;
+    auto parse_tun_inbound(Node const&, InboundConfig&) -> std::expected<std::uint16_t, std::string>;
+    auto parse_naive_inbound(Node&, InboundConfig&) -> std::expected<std::uint16_t, std::string>;
     auto parse_inbound_multiplex(g::KdlNode const&) -> std::expected<InboundMultiplexConfig, std::string>;
-    auto extract_listen_options(g::KdlNode const&, ListenOptions&) -> std::expected<g::KdlNode, std::string>;
+    auto extract_listen_options(Node&, ListenOptions&) -> std::expected<void, std::string>;
     auto parse_shared_inbound_tls_field(g::KdlNode const&, std::string&, std::string&, std::vector<std::string>&, bool&, bool&)
         -> std::expected<bool, std::string>;
-    auto extract_delegated_inbound_tls(g::KdlNode const&, std::string&, std::string&, std::vector<std::string>&, bool&)
-        -> std::expected<g::KdlNode, std::string>;
-    namespace {
-        struct LocalSharedTls {
-            std::string certificate_provider, ech_key_file;
-            std::vector<std::string> alpn;
-            bool cert_hot_reload = false, reload_seen = false;
-        };
-        auto apply_shared_tls(auto& dst, LocalSharedTls&& s) -> void {
-            if (!s.certificate_provider.empty()) { dst.certificate_file.clear(); dst.private_key_file.clear(); }
-            dst.certificate_provider = std::move(s.certificate_provider);
-            dst.ech_key_file = std::move(s.ech_key_file);
-            dst.alpn = std::move(s.alpn);
-            dst.cert_hot_reload = s.cert_hot_reload;
-        }
-    }
 
     auto fixed_tcp_inbound(Node const& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
         auto name = argument(node);
@@ -127,36 +110,11 @@ namespace config {
         return listen_port;
     }
 
-    auto inbound(Node const& raw_node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
-        auto name = argument(raw_node);
-        auto type = text_property(raw_node, "type");
-        ListenOptions listen_opts{};
-        Node filtered_node;
-        Node const* active = &raw_node;
-        if (type && *type != "tun") {
-            auto extracted = extract_listen_options(raw_node, listen_opts);
-            if (!extracted) return std::unexpected(std::move(extracted.error()));
-            filtered_node = std::move(*extracted);
-            active = &filtered_node;
-        }
-        auto const& node = *active;
-        auto finish = [&](std::expected<std::uint16_t, std::string> port) -> std::expected<std::uint16_t, std::string> {
-            if (!port) return port;
-            result.listen = listen_opts;
-            auto set_l = [&](auto& opt) { if (opt) opt->listen = listen_opts; };
-            set_l(result.vless); set_l(result.shadowsocks); set_l(result.trojan);
-            set_l(result.anytls); set_l(result.snell); set_l(result.hysteria2);
-            set_l(result.masque); set_l(result.shadowtls); set_l(result.tuic);
-            set_l(result.http); set_l(result.naive);
-            if (result.fixed_udp) {
-                result.fixed_udp->listen = listen_opts;
-                if (listen_opts.udp_timeout_ms && result.fixed_udp->idle_timeout_ms == 60000)
-                    result.fixed_udp->idle_timeout_ms = *listen_opts.udp_timeout_ms;
-            }
-            return port;
-        };
-        if (type && *type == "fixed-tcp") return finish(fixed_tcp_inbound(node, result));
-        if (type && *type == "fixed-udp") return finish(fixed_udp_inbound(node, result));
+    static auto parse_inbound_protocol(Node& node, InboundConfig& result, std::string const* type)
+        -> std::expected<std::uint16_t, std::string> {
+        auto name = argument(node);
+        if (type && *type == "fixed-tcp") return fixed_tcp_inbound(node, result);
+        if (type && *type == "fixed-udp") return fixed_udp_inbound(node, result);
         if (type && (*type == "redirect" || *type == "tproxy")) {
             if (!name || !valid_name(*name) || node.properties.size() != 1 || node.children.empty() || node.children.size() > 2)
                 return error("transparent inbound requires one numeric listen endpoint");
@@ -182,72 +140,33 @@ namespace config {
                     return error("tproxy udp requires one boolean");
                 result.transparent_udp = std::get<bool>(udp.arguments[0].data);
             }
-            return finish(static_cast<std::uint16_t>(*number));
+            return static_cast<std::uint16_t>(*number);
         }
-        if (type && *type == "masque") {
-            LocalSharedTls stls;
-            auto stripped = extract_delegated_inbound_tls(node, stls.certificate_provider, stls.ech_key_file, stls.alpn, stls.cert_hot_reload);
-            if (!stripped) return std::unexpected(stripped.error());
-            auto entry = parse_masque_inbound(*stripped);
-            if (!entry) return std::unexpected(entry.error());
-            apply_shared_tls(*entry->masque, std::move(stls));
-            result.type = Inbound::masque; result.listen_ipv6 = entry->listen_ipv6;
-            result.masque = std::move(entry->masque); return finish(entry->port);
-        }
-        if (type && *type == "shadowtls") {
-            auto entry = parse_shadowtls_inbound(node); if (!entry) return std::unexpected(entry.error());
-            result.type = Inbound::shadowtls; result.listen_ipv6 = entry->listen_ipv6;
-            result.shadowtls = std::move(entry->shadowtls); return finish(entry->port);
-        }
-        if (type && *type == "tuic") {
-            auto entry = parse_tuic_inbound(node); if (!entry) return std::unexpected(entry.error());
-            result.type = Inbound::tuic; result.listen_ipv6 = entry->listen_ipv6;
-            result.tuic = std::move(entry->tuic); return finish(entry->port);
-        }
-        if (type && *type == "tun") {
-            auto entry = parse_tun_inbound(node); if (!entry) return std::unexpected(entry.error());
-            result.type = Inbound::tun; result.tun = std::move(entry->tun); return entry->port;
-        }
-        if (type && *type == "snell") {
-            auto entry = parse_snell_inbound(node); if (!entry) return std::unexpected(entry.error());
-            result.type = Inbound::snell; result.listen_ipv6 = entry->listen_ipv6;
-            result.snell = std::move(entry->snell); return finish(entry->port);
-        }
-        if (type && *type == "hysteria2") {
-            auto entry = parse_hysteria2_inbound(node); if (!entry) return std::unexpected(entry.error());
-            result.type = Inbound::hysteria2; result.listen_ipv6 = entry->listen_ipv6;
-            result.hysteria2 = std::move(entry->hysteria2); return finish(entry->port);
-        }
-        if (type && *type == "anytls") {
-            auto entry = parse_anytls_inbound(node); if (!entry) return std::unexpected(entry.error());
-            result.type = Inbound::anytls; result.listen_ipv6 = entry->listen_ipv6;
-            result.anytls = std::move(entry->anytls); return finish(entry->port);
-        }
-        if (type && *type == "trojan") {
-            auto entry = parse_trojan_inbound(node); if (!entry) return std::unexpected(entry.error());
-            result.type = Inbound::trojan; result.listen_ipv6 = entry->listen_ipv6;
-            result.trojan = std::move(entry->trojan); return finish(entry->port);
-        }
-        if (type && *type == "naive") {
-            LocalSharedTls stls;
-            auto stripped = extract_delegated_inbound_tls(node, stls.certificate_provider, stls.ech_key_file, stls.alpn, stls.cert_hot_reload);
-            if (!stripped) return std::unexpected(stripped.error());
-            auto entry = parse_naive_inbound(*stripped);
-            if (!entry) return std::unexpected(entry.error());
-            apply_shared_tls(*entry->naive, std::move(stls));
-            result.type = Inbound::naive; result.listen_ipv6 = entry->listen_ipv6;
-            result.naive = std::move(entry->naive); return finish(entry->port);
-        }
+        if (type && *type == "masque") return parse_masque_inbound(node, result);
+        if (type && *type == "shadowtls") return parse_shadowtls_inbound(node, result);
+        if (type && *type == "tuic") return parse_tuic_inbound(node, result);
+        if (type && *type == "tun") return parse_tun_inbound(node, result);
+        if (type && *type == "snell") return parse_snell_inbound(node, result);
+        if (type && *type == "hysteria2") return parse_hysteria2_inbound(node, result);
+        if (type && *type == "anytls") return parse_password_tls_inbound(node, Inbound::anytls, result);
+        if (type && *type == "trojan") return parse_password_tls_inbound(node, Inbound::trojan, result);
+        if (type && *type == "naive") return parse_naive_inbound(node, result);
         if (!name || !valid_name(*name) || node.properties.size() != 1 || !type ||
             (*type != "socks5" && *type != "mixed" && *type != "http" && *type != "vless" && *type != "shadowsocks"))
             return error("inbound requires a name and a supported type");
-        auto tcp_proxy = *type == "socks5" || *type == "mixed" || *type == "http";
+        auto& http_cfg = result.http;
+        auto& vless = result.vless;
+        auto& ss = result.shadowsocks;
+        if (*type == "http") { result.type = Inbound::http; http_cfg.emplace(); }
+        else if (*type == "vless") { result.type = Inbound::vless; vless.emplace(); }
+        else if (*type == "shadowsocks") { result.type = Inbound::shadowsocks; ss.emplace(); }
+        else result.type = *type == "mixed" ? Inbound::mixed : Inbound::socks5;
+        bool const tcp_proxy = !vless && !ss;
         bool listen_seen = false, auth_seen = false, tls_seen = false, flow_seen = false, dec_seen = false;
         bool http2_seen = false, http3_seen = false, connect_udp_seen = false, hs_seen = false, idle_seen = false, mem_seen = false;
-        std::string listen_host_str; std::optional<platform::IpAddress> listen_ip_parsed;
-        HttpInbound http_cfg; VlessInbound vless; ShadowsocksInbound ss; std::uint16_t port = 0;
+        std::uint16_t port = 0;
         for (auto const& child : node.children) {
-            if (child.name == "udp-advertise-ip" && (*type == "socks5" || *type == "mixed")) {
+            if (child.name == "udp-advertise-ip" && (result.type == Inbound::socks5 || result.type == Inbound::mixed)) {
                 auto text = scalar(child);
                 auto ip = text ? platform::parse_ip_address(*text) : std::nullopt;
                 if (result.udp_advertise_ip || !ip || !std::ranges::any_of(ip->view(), [](auto byte) { return byte != 0; }) ||
@@ -263,100 +182,103 @@ namespace config {
                 auto parsed_ip = host ? platform::parse_ip_address(*host) : std::nullopt;
                 if (!host || !number || *number == 0 || *number > 65535 || !parsed_ip)
                     return error("listen requires a supported numeric host and port 1..65535");
-                (void)tcp_proxy;
                 result.listen_ipv6 = parsed_ip->size == 16; result.listen_host = *host; result.listen_address = parsed_ip->bytes;
-                listen_host_str = *host; listen_ip_parsed = *parsed_ip; port = static_cast<std::uint16_t>(*number); listen_seen = true;
-            } else if (*type == "http" && child.name == "tls") {
+                port = static_cast<std::uint16_t>(*number); listen_seen = true;
+            } else if (http_cfg && child.name == "tls") {
                 if (tls_seen || child.tag || !child.arguments.empty() || !child.properties.empty()) return error("invalid HTTP inbound TLS");
-                LocalSharedTls stls;
+                bool reload_seen = false;
                 for (auto const& f : child.children) {
-                    auto matched = parse_shared_inbound_tls_field(f, stls.certificate_provider, stls.ech_key_file, stls.alpn, stls.cert_hot_reload, stls.reload_seen);
-                    if (!matched) return std::unexpected(matched.error());
+                    auto matched = parse_shared_inbound_tls_field(f, http_cfg->certificate_provider, http_cfg->ech_key_file, http_cfg->alpn, http_cfg->cert_hot_reload, reload_seen);
+                    if (!matched) return std::unexpected(std::move(matched.error()));
                     if (*matched) continue;
                     auto v = scalar(f);
                     if (!v || !absolute_path(*v)) return error("HTTP TLS requires absolute file paths");
-                    if (f.name == "certificate-file" && http_cfg.certificate_file.empty()) http_cfg.certificate_file = *v;
-                    else if (f.name == "private-key-file" && http_cfg.private_key_file.empty()) http_cfg.private_key_file = *v;
+                    if (f.name == "certificate-file" && http_cfg->certificate_file.empty()) http_cfg->certificate_file = *v;
+                    else if (f.name == "private-key-file" && http_cfg->private_key_file.empty()) http_cfg->private_key_file = *v;
                     else return error("unsupported or duplicate HTTP TLS field");
                 }
-                if (!stls.certificate_provider.empty()) {
-                    if (!http_cfg.certificate_file.empty() || !http_cfg.private_key_file.empty() || stls.cert_hot_reload)
+                if (!http_cfg->certificate_provider.empty()) {
+                    if (!http_cfg->certificate_file.empty() || !http_cfg->private_key_file.empty() || http_cfg->cert_hot_reload)
                         return error("HTTP TLS certificate-provider cannot be combined with static cert/key or cert-hot-reload");
-                } else if (http_cfg.certificate_file.empty() || http_cfg.private_key_file.empty())
+                } else if (http_cfg->certificate_file.empty() || http_cfg->private_key_file.empty())
                     return error("HTTP TLS requires certificate-file and private-key-file or certificate-provider");
-                apply_shared_tls(http_cfg, std::move(stls)); http_cfg.has_tls = true; tls_seen = true;
-            } else if (*type == "http" && (child.name == "http2" || child.name == "http3" || child.name == "connect-udp")) {
+                http_cfg->has_tls = true; tls_seen = true;
+            } else if (http_cfg && (child.name == "http2" || child.name == "http3" || child.name == "connect-udp")) {
                 auto v = boolean(child);
                 if (!v) return error("invalid HTTP inbound protocol flag");
-                if (child.name == "http2" && !std::exchange(http2_seen, true)) http_cfg.http2 = *v;
-                else if (child.name == "http3" && !std::exchange(http3_seen, true)) http_cfg.http3 = *v;
-                else if (child.name == "connect-udp" && !std::exchange(connect_udp_seen, true)) http_cfg.connect_udp = *v;
+                if (child.name == "http2" && !std::exchange(http2_seen, true)) http_cfg->http2 = *v;
+                else if (child.name == "http3" && !std::exchange(http3_seen, true)) http_cfg->http3 = *v;
+                else if (child.name == "connect-udp" && !std::exchange(connect_udp_seen, true)) http_cfg->connect_udp = *v;
                 else return error("duplicate HTTP inbound flag");
-            } else if (*type == "http" && (child.name == "handshake-timeout-ms" || child.name == "idle-timeout-ms" || child.name == "native-bytes")) {
+            } else if (http_cfg && (child.name == "handshake-timeout-ms" || child.name == "idle-timeout-ms" || child.name == "native-bytes")) {
                 auto v = integer(child);
                 if (!v) return error("invalid HTTP inbound integer option");
                 if (child.name == "handshake-timeout-ms" && !std::exchange(hs_seen, true) && *v > 0 && *v <= 3600000)
-                    http_cfg.handshake_timeout_ms = static_cast<std::uint32_t>(*v);
+                    http_cfg->handshake_timeout_ms = static_cast<std::uint32_t>(*v);
                 else if (child.name == "idle-timeout-ms" && !std::exchange(idle_seen, true) && *v > 0 && *v <= 86400000)
-                    http_cfg.idle_timeout_ms = static_cast<std::uint32_t>(*v);
+                    http_cfg->idle_timeout_ms = static_cast<std::uint32_t>(*v);
                 else if (child.name == "native-bytes" && !std::exchange(mem_seen, true) && *v >= 65536 && *v <= 1024ull * 1024 * 1024)
-                    http_cfg.native_bytes = static_cast<std::size_t>(*v);
+                    http_cfg->native_bytes = static_cast<std::size_t>(*v);
                 else return error("invalid or duplicate HTTP inbound option");
-            } else if (child.name == "transport" && *type == "vless") {
-                if (vless.transport || vless.grpc || vless.xhttp) return error("duplicate vless transport");
+            } else if (child.name == "transport" && vless) {
+                if (vless->transport || vless->grpc || vless->xhttp) return error("duplicate vless transport");
                 auto parsed = parse_vless_transport(child, false);
-                if (!parsed) return std::unexpected(parsed.error());
-                if (auto grpc = std::get_if<GrpcTransport>(&*parsed)) vless.grpc = std::move(*grpc);
-                else if (auto split = std::get_if<xhttp::Profile>(&*parsed)) vless.xhttp = std::move(*split);
-                else vless.transport = std::move(std::get<HttpUpgradeTransport>(*parsed));
-            } else if (child.name == "multiplex" && (*type == "vless" || *type == "shadowsocks")) {
+                if (!parsed) return std::unexpected(std::move(parsed.error()));
+                if (auto grpc = std::get_if<GrpcTransport>(&*parsed)) vless->grpc = std::move(*grpc);
+                else if (auto split = std::get_if<xhttp::Profile>(&*parsed)) vless->xhttp = std::move(*split);
+                else vless->transport = std::move(std::get<HttpUpgradeTransport>(*parsed));
+            } else if (child.name == "multiplex" && (vless || ss)) {
                 auto parsed = parse_inbound_multiplex(child);
-                if (!parsed) return std::unexpected(parsed.error());
-                if (*type == "vless") {
-                    if (vless.multiplex) return error("duplicate vless multiplex");
-                    vless.multiplex = std::move(*parsed);
+                if (!parsed) return std::unexpected(std::move(parsed.error()));
+                if (vless) {
+                    if (vless->multiplex) return error("duplicate vless multiplex");
+                    vless->multiplex = std::move(*parsed);
                 } else {
-                    if (ss.multiplex) return error("duplicate shadowsocks multiplex");
-                    ss.multiplex = std::move(*parsed);
+                    if (ss->multiplex) return error("duplicate shadowsocks multiplex");
+                    ss->multiplex = std::move(*parsed);
                 }
-            } else if (*type == "shadowsocks" && (child.name == "method" || child.name == "key-file")) {
+            } else if (ss && (child.name == "method" || child.name == "key-file")) {
                 auto value = scalar(child);
                 if (!value) return error("invalid shadowsocks inbound field");
-                if (child.name == "method" && ss.method.empty() && (*value == "2022-blake3-aes-128-gcm" ||
-                    *value == "2022-blake3-aes-256-gcm" || *value == "2022-blake3-chacha20-poly1305")) ss.method = *value;
-                else if (child.name == "key-file" && ss.key_file.empty() && absolute_path(*value)) ss.key_file = *value;
+                if (child.name == "method" && ss->method.empty() && (*value == "2022-blake3-aes-128-gcm" ||
+                    *value == "2022-blake3-aes-256-gcm" || *value == "2022-blake3-chacha20-poly1305")) ss->method = *value;
+                else if (child.name == "key-file" && ss->key_file.empty() && absolute_path(*value)) ss->key_file = *value;
                 else return error("invalid or duplicate shadowsocks inbound field");
-            } else if (child.name == "authentication" && *type == "shadowsocks") {
+            } else if (child.name == "authentication" && ss) {
                 if (child.tag || !child.arguments.empty() || !child.properties.empty() ||
-                    child.children.empty() || !ss.users.empty())
+                    child.children.empty() || !ss->users.empty())
                     return error("invalid shadowsocks authentication");
                 std::unordered_set<std::string_view> seen_names, seen_paths;
+                seen_names.reserve(child.children.size()); seen_paths.reserve(child.children.size());
+                ss->users.reserve(child.children.size());
                 for (auto const& user : child.children) {
                     auto uname = argument(user), path = text_property(user, "key-file");
                     if (user.tag || user.name != "user" || !uname || !valid_name(*uname) || !path ||
                         !absolute_path(*path) || user.properties.size() != 1 || !user.children.empty() ||
                         !seen_names.insert(*uname).second || !seen_paths.insert(*path).second)
                         return error("invalid or duplicate shadowsocks user");
-                    ss.users.push_back({std::move(*uname), std::move(*path)});
+                    ss->users.push_back({*uname, *path});
                 }
-            } else if (child.name == "flow" && *type == "vless") {
+            } else if (child.name == "flow" && vless) {
                 auto value = scalar(child);
                 if (flow_seen || !value || *value != "xtls-rprx-vision") return error("invalid vless inbound flow");
-                vless.vision = true; flow_seen = true;
-            } else if (child.name == "decryption" && *type == "vless") {
+                vless->vision = true; flow_seen = true;
+            } else if (child.name == "decryption" && vless) {
                 auto value = scalar(child);
                 if (dec_seen || !value) return error("invalid vless inbound decryption");
                 auto active = validate_vless_encryption_spec(*value, false);
                 if (!active) return std::unexpected(active.error());
-                if (*active) vless.decryption = *value; dec_seen = true;
-            } else if (child.name == "finalmask" && *type == "vless") {
-                if (vless.finalmask) return error("duplicate vless inbound finalmask");
-                auto parsed = parse_finalmask(child); if (!parsed) return std::unexpected(parsed.error());
-                vless.finalmask = std::move(*parsed);
-            } else if (child.name == "authentication" && *type == "vless") {
+                if (*active) vless->decryption = *value; dec_seen = true;
+            } else if (child.name == "finalmask" && vless) {
+                if (vless->finalmask) return error("duplicate vless inbound finalmask");
+                auto parsed = parse_finalmask(child); if (!parsed) return std::unexpected(std::move(parsed.error()));
+                vless->finalmask = std::move(*parsed);
+            } else if (child.name == "authentication" && vless) {
                 if (auth_seen || child.tag || !child.arguments.empty() || !child.properties.empty())
                     return error("invalid vless authentication");
                 std::unordered_set<std::string_view> seen_names;
+                seen_names.reserve(child.children.size());
+                vless->users.reserve(child.children.size());
                 for (auto const& user : child.children) {
                     auto user_name = argument(user), path = text_property(user, "uuid-file"), uflow = text_property(user, "flow");
                     if (user.name != "user" || !user_name || !valid_name(*user_name) || !path || !absolute_path(*path) ||
@@ -364,18 +286,18 @@ namespace config {
                         return error("invalid or duplicate vless user");
                     std::optional<bool> uv;
                     if (uflow) { if (*uflow == "xtls-rprx-vision") uv = true; else if (uflow->empty()) uv = false; else return error("invalid vless user flow"); }
-                    vless.users.push_back({*user_name, *path, uv});
+                    vless->users.push_back({*user_name, *path, uv});
                 }
-                if (vless.users.empty()) return error("vless requires at least one user");
+                if (vless->users.empty()) return error("vless requires at least one user");
                 auth_seen = true;
-            } else if (child.name == "tls" && *type == "vless") {
+            } else if (child.name == "tls" && vless) {
                 if (tls_seen || child.tag || !child.arguments.empty() || !child.properties.empty()) return error("invalid vless tls");
-                LocalSharedTls stls;
+                bool reload_seen = false;
                 for (auto const& field : child.children) {
                     if (field.name == "reality") {
-                        if (vless.reality || field.tag || !field.arguments.empty() || !field.properties.empty())
+                        if (vless->reality || field.tag || !field.arguments.empty() || !field.properties.empty())
                             return error("invalid inbound Reality");
-                        VlessInbound::Reality reality;
+                        auto& reality = vless->reality.emplace();
                         bool skew_seen = false;
                         for (auto const& item : field.children) {
                             if (item.name == "max-time-difference") {
@@ -430,27 +352,26 @@ namespace config {
                         if (reality.private_key_file.empty() || (reality.certificate_file.empty() != reality.signing_key_file.empty()) ||
                             reality.fallback_host.empty() || reality.server_names.empty())
                             return error("inbound Reality missing required fields");
-                        vless.reality = std::move(reality);
                         continue;
                     }
-                    auto matched = parse_shared_inbound_tls_field(field, stls.certificate_provider, stls.ech_key_file, stls.alpn, stls.cert_hot_reload, stls.reload_seen);
-                    if (!matched) return std::unexpected(matched.error());
+                    auto matched = parse_shared_inbound_tls_field(field, vless->certificate_provider, vless->ech_key_file, vless->alpn, vless->cert_hot_reload, reload_seen);
+                    if (!matched) return std::unexpected(std::move(matched.error()));
                     if (*matched) continue;
                     auto path = scalar(field);
                     if (!path || !absolute_path(*path)) return error("vless tls requires absolute file paths");
-                    if (field.name == "certificate-file" && vless.certificate_file.empty()) vless.certificate_file = *path;
-                    else if (field.name == "private-key-file" && vless.private_key_file.empty()) vless.private_key_file = *path;
+                    if (field.name == "certificate-file" && vless->certificate_file.empty()) vless->certificate_file = *path;
+                    else if (field.name == "private-key-file" && vless->private_key_file.empty()) vless->private_key_file = *path;
                     else return error("unsupported or duplicate vless tls field");
                 }
-                if (vless.reality) {
-                    if (!vless.certificate_file.empty() || !vless.private_key_file.empty() || !stls.certificate_provider.empty() || stls.cert_hot_reload)
+                if (vless->reality) {
+                    if (!vless->certificate_file.empty() || !vless->private_key_file.empty() || !vless->certificate_provider.empty() || vless->cert_hot_reload)
                         return error("vless tls cannot combine Reality with certificate files or certificate-provider");
-                } else if (!stls.certificate_provider.empty()) {
-                    if (!vless.certificate_file.empty() || !vless.private_key_file.empty() || stls.cert_hot_reload)
+                } else if (!vless->certificate_provider.empty()) {
+                    if (!vless->certificate_file.empty() || !vless->private_key_file.empty() || vless->cert_hot_reload)
                         return error("vless tls certificate-provider cannot be combined with static cert/key or cert-hot-reload");
-                } else if (vless.certificate_file.empty() || vless.private_key_file.empty())
+                } else if (vless->certificate_file.empty() || vless->private_key_file.empty())
                     return error("vless tls requires certificate and key, certificate-provider, or Reality");
-                apply_shared_tls(vless, std::move(stls)); tls_seen = true;
+                tls_seen = true;
             } else if (child.name == "authentication") {
                 auto mode = argument(child);
                 if (auth_seen || !mode || !child.children.empty()) return error("invalid authentication");
@@ -460,7 +381,7 @@ namespace config {
                     auto path = text_property(child, "password-file");
                     auto valid_user = username && !username->empty() && username->size() <= 255 &&
                         std::all_of(username->begin(), username->end(), [](unsigned char c) { return c >= 32 && c <= 126; }) &&
-                        (*type == "socks5" || !username->contains(':'));
+                        (result.type == Inbound::socks5 || !username->contains(':'));
                     if (!valid_user || !path || !absolute_path(*path))
                         return error("password authentication requires username and absolute password-file");
                     result.password_auth = PasswordAuth{*username, *path};
@@ -468,32 +389,49 @@ namespace config {
                 auth_seen = true;
             } else return error("unsupported inbound node: " + child.name);
         }
-        if (!listen_seen || (*type == "shadowsocks" ? ss.method.empty() || ss.key_file.empty() || auth_seen : !auth_seen) ||
-            (*type == "vless" && !tls_seen && !vless.xhttp && vless.decryption.empty()))
+        if (!listen_seen || (ss ? ss->method.empty() || ss->key_file.empty() || auth_seen : !auth_seen) ||
+            (vless && !tls_seen && !vless->xhttp && vless->decryption.empty()))
             return error("inbound is missing required fields");
-        if (*type == "http") {
-            if (!http_cfg.has_tls) {
+        if (http_cfg) {
+            if (!http_cfg->has_tls) {
                 if (http2_seen || http3_seen || connect_udp_seen || hs_seen || idle_seen || mem_seen)
                     return error("HTTP/2, HTTP/3 and TLS timeouts require HTTP inbound tls");
+                http_cfg.reset();
             } else {
-                if (http_cfg.connect_udp && !http_cfg.http3) return error("HTTP inbound connect-udp requires http3 #true");
-                if (!http_cfg.http2 && !http_cfg.http3) return error("TLS HTTP inbound requires http2 or http3");
-                http_cfg.listen_host = std::move(listen_host_str); http_cfg.listen_address = listen_ip_parsed->bytes;
-                result.http = std::move(http_cfg);
+                if (http_cfg->connect_udp && !http_cfg->http3) return error("HTTP inbound connect-udp requires http3 #true");
+                if (!http_cfg->http2 && !http_cfg->http3) return error("TLS HTTP inbound requires http2 or http3");
+                http_cfg->listen_host = result.listen_host; http_cfg->listen_address = *result.listen_address;
             }
         }
-        if (ss.method == "2022-blake3-chacha20-poly1305" && !ss.users.empty())
+        if (ss && ss->method == "2022-blake3-chacha20-poly1305" && !ss->users.empty())
             return error("shadowsocks multi-user authentication requires an AES method");
-        bool const any_vision = vless.vision || std::ranges::any_of(vless.users, [](auto const& u) { return u.vision.value_or(false); });
-        if ((vless.transport || vless.grpc) && any_vision) return error("HTTPUpgrade/gRPC cannot be combined with VLESS Vision");
-        if (vless.xhttp && (any_vision || (vless.xhttp->endpoint.version == xhttp::HttpVersion::http3 && (!tls_seen || vless.reality))))
+        if (!vless) return port;
+        bool const any_vision = vless->vision || std::ranges::any_of(vless->users, [](auto const& u) { return u.vision.value_or(false); });
+        if ((vless->transport || vless->grpc) && any_vision) return error("HTTPUpgrade/gRPC cannot be combined with VLESS Vision");
+        if (vless->xhttp && (any_vision || (vless->xhttp->endpoint.version == xhttp::HttpVersion::http3 && (!tls_seen || vless->reality))))
             return error("invalid VLESS XHTTP TLS or flow options");
-        if (!vless.decryption.empty() && (any_vision || vless.grpc || vless.xhttp))
+        if (!vless->decryption.empty() && (any_vision || vless->grpc || vless->xhttp))
             return error("VLESS inbound decryption cannot be combined with vision, grpc or xhttp");
-        if (vless.multiplex && vless.multiplex->enabled && (any_vision || vless.xhttp)) return error("VLESS inbound multiplex cannot be combined with vision or xhttp");
-        result.type = *type == "mixed" ? Inbound::mixed : *type == "http" ? Inbound::http : *type == "vless" ? Inbound::vless : *type == "shadowsocks" ? Inbound::shadowsocks : Inbound::socks5;
-        if (*type == "vless") result.vless = std::move(vless);
-        if (*type == "shadowsocks") result.shadowsocks = std::move(ss);
-        return finish(port);
+        if (vless->multiplex && vless->multiplex->enabled && (any_vision || vless->xhttp)) return error("VLESS inbound multiplex cannot be combined with vision or xhttp");
+        return port;
+    }
+
+    auto inbound(Node& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
+        auto type = text_property(node, "type");
+        if (type && *type != "tun") {
+            if (auto ok = extract_listen_options(node, result.listen); !ok)
+                return std::unexpected(std::move(ok.error()));
+        }
+        auto port = parse_inbound_protocol(node, result, type);
+        auto const& listen = result.listen;
+        if (!port || !listen.configured()) return port;
+        auto apply = [&](auto& opt) { if (opt) opt->listen = listen; };
+        apply(result.vless); apply(result.shadowsocks); apply(result.trojan);
+        apply(result.anytls); apply(result.snell); apply(result.hysteria2);
+        apply(result.masque); apply(result.shadowtls); apply(result.tuic);
+        apply(result.http); apply(result.naive); apply(result.fixed_udp);
+        if (result.fixed_udp && listen.udp_timeout_ms && result.fixed_udp->idle_timeout_ms == 60000)
+            result.fixed_udp->idle_timeout_ms = *listen.udp_timeout_ms;
+        return port;
     }
 }

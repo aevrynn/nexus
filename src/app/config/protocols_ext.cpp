@@ -10,8 +10,6 @@ namespace config {
     auto dns_ipv6(std::string_view) -> std::optional<std::array<std::uint8_t,16>>;
     auto dns_hostname(std::string_view) -> bool;
     auto parse_tcp_dial_option(glaze::KdlNode const&,TcpSocketOptions&) -> std::expected<bool,std::string>;
-    auto validate_naive_outbounds(Config&,std::string_view,std::optional<std::string> const&,bool (*)(void const*,std::string_view),void const*) -> std::expected<void,std::string>;
-    auto validate_proxy_providers(Config&) -> std::expected<void,std::string>;
     auto parse_finalmask(glaze::KdlNode const&) -> std::expected<net::finalmask::Config,std::string>;
 
     auto parse_quic_ech_field(kdl::Node const& field, QuicEchOptions& options) -> bool {
@@ -298,96 +296,5 @@ namespace config {
             return error("alternate MASQUE protocol requires a static local-address");
         if (cfg.tcp_options.tcp_configured()) return error("TCP-only dial options are not valid for MASQUE");
         return cfg;
-    }
-
-    auto validate_extra_outbounds(Config& config, std::string_view direct, std::optional<std::string> const& block,
-                                  bool (*check_ref)(void const*, std::string_view), void const* ref_ctx)
-        -> std::expected<void, std::string> {
-        auto check_boot = [&](auto& cfg, std::string_view kind) -> std::expected<void, std::string> {
-            if (!cfg.bootstrap_resolver) return {};
-            if (!config.dns || !dns_hostname(cfg.host) || dns_ipv4(cfg.host))
-                return error(std::string(kind) + " bootstrap-resolver requires DNS and domain host");
-            cfg.bootstrap_index=config.dns->resolver_index(*cfg.bootstrap_resolver);
-            if (!cfg.bootstrap_index) return error(std::string(kind) + " domain-resolver references unknown DNS server or view: "+*cfg.bootstrap_resolver);
-            return {};
-        };
-        auto name_exists = [&](std::string_view name, auto const& self_vec, std::size_t self_idx) -> bool {
-            if (name == direct || (block && name == *block)) return true;
-            auto any = [&](auto const& vec) {
-                for (std::size_t j = 0; j < vec.size(); ++j) {
-                    if constexpr (std::same_as<decltype(vec), decltype(self_vec)>) {
-                        if (&vec == &self_vec && j >= self_idx) break;
-                    }
-                    if (vec[j].name == name) return true;
-                }
-                return false;
-            };
-            return any(config.vless_outbounds) || any(config.shadowsocks_outbounds) ||
-                   any(config.trojan_outbounds) || any(config.anytls_outbounds) ||
-                   any(config.hysteria2_outbounds) || any(config.snell_outbounds) ||
-                   any(config.tcp_proxy_outbounds) ||
-                   any(config.shadowtls_outbounds) || any(config.tuic_outbounds) ||
-                   any(config.masque_outbounds) || any(config.ssh_outbounds) ||
-                   any(config.naive_outbounds) || any(config.endpoints);
-        };
-        for (std::size_t index=0;index<config.tcp_proxy_outbounds.size();++index) {
-            auto& entry=config.tcp_proxy_outbounds[index];
-            if (name_exists(entry.name,config.tcp_proxy_outbounds,index)) return error("outbound names must be unique");
-            if (!check_ref(ref_ctx,entry.name)) return error("TCP proxy must be referenced by routing or a detour");
-            if (auto checked=check_boot(entry.config,"TCP proxy");!checked) return checked;
-            if (entry.config.tls)
-                if (auto ok = validate_quic_ech(entry.config.tls->ech, entry.config.tls->server_name, config.dns.has_value()); !ok) return ok;
-        }
-        for (std::size_t i = 0; i < config.shadowtls_outbounds.size(); ++i) {
-            auto const& name = config.shadowtls_outbounds[i].name;
-            if (name_exists(name, config.shadowtls_outbounds, i)) return error("outbound names must be unique");
-            if (!check_ref(ref_ctx, name)) return error("ShadowTLS must be referenced by routing or a detour");
-            if (auto ok = check_boot(config.shadowtls_outbounds[i].config.connection, "ShadowTLS"); !ok) return ok;
-        }
-        for (std::size_t i = 0; i < config.tuic_outbounds.size(); ++i) {
-            auto const& name = config.tuic_outbounds[i].name;
-            if (name_exists(name, config.tuic_outbounds, i)) return error("outbound names must be unique");
-            if (!check_ref(ref_ctx, name)) return error("TUIC must be referenced by routing or a detour");
-            if (auto ok = check_boot(config.tuic_outbounds[i].config, "TUIC"); !ok) return ok;
-            auto const& value = config.tuic_outbounds[i].config;
-            if (auto ok = validate_quic_ech(value.ech, value.server_name, config.dns.has_value()); !ok) return ok;
-        }
-        for (std::size_t i = 0; i < config.masque_outbounds.size(); ++i) {
-            auto const& name = config.masque_outbounds[i].name;
-            if (name_exists(name, config.masque_outbounds, i)) return error("outbound names must be unique");
-            auto const& value = config.masque_outbounds[i].config;
-            if (auto ok = validate_quic_ech(value.ech, value.server_name, config.dns.has_value()); !ok) return ok;
-            if (!check_ref(ref_ctx, name)) return error("MASQUE outbound must be referenced by routing or a detour");
-            if (auto ok = check_boot(config.masque_outbounds[i].config, "MASQUE"); !ok) return ok;
-        }
-        for (std::size_t i = 0; i < config.ssh_outbounds.size(); ++i) {
-            auto const& name = config.ssh_outbounds[i].name;
-            if (name_exists(name, config.ssh_outbounds, i)) return error("outbound names must be unique");
-            if (!check_ref(ref_ctx, name)) return error("SSH outbound must be referenced by routing or a detour");
-            if (auto ok = check_boot(config.ssh_outbounds[i].config, "SSH"); !ok) return ok;
-        }
-        for (std::size_t i = 0; i < config.endpoints.size(); ++i) {
-            auto& ep = config.endpoints[i];
-            if (name_exists(ep.name, config.endpoints, i)) return error("outbound and endpoint names must be unique");
-            auto ok = std::visit([&](auto& c) -> std::expected<void, std::string> {
-                using T = std::remove_cvref_t<decltype(c)>;
-                if constexpr (requires { c.bootstrap_resolver; c.bootstrap_index; c.host; }) {
-                    if (auto b = check_boot(c, endpoint_kind_name(ep.kind)); !b) return b;
-                } else if constexpr (std::same_as<T, TailscaleEndpoint>) {
-                    if (c.bootstrap_resolver) {
-                        if (!config.dns) return error("tailscale bootstrap-resolver requires DNS");
-                        c.bootstrap_index = config.dns->resolver_index(*c.bootstrap_resolver);
-                        if (!c.bootstrap_index) return error("tailscale domain-resolver references unknown DNS server or view: " + *c.bootstrap_resolver);
-                    }
-                }
-                if constexpr (std::same_as<T, MasqueClientEndpoint>) {
-                    if (auto e = validate_quic_ech(c.ech, c.server_name, config.dns.has_value()); !e) return e;
-                }
-                return {};
-            }, ep.config);
-            if (!ok) return ok;
-        }
-        if (auto ok = validate_naive_outbounds(config, direct, block, check_ref, ref_ctx); !ok) return ok;
-        return validate_proxy_providers(config);
     }
 }

@@ -141,7 +141,7 @@ namespace provider {
 
         // Re-serialize strictly through canonical Layer 1 v2 schema (with encrypted bundle when secrets exist).
         auto canonical_pt = bundled_secrets.empty()
-            ? glaze::write_json(ws)
+            ? encode_workspace(ws)
             : glaze::write_json(SyncPlaintextBundle{1, ws, bundled_secrets});
         if (!canonical_pt) {
             res.errors.push_back("failed to canonicalize workspace.json");
@@ -304,7 +304,7 @@ namespace provider {
                         static_cast<std::uint32_t>(err.ec), err.count, err.custom_error_message, pt_view));
                     return res;
                 }
-                auto ws_tmp = glaze::write_json(bundle.workspace);
+                auto ws_tmp = encode_workspace(bundle.workspace);
                 if (!ws_tmp) { res.errors.push_back("failed to validate bundled workspace.json"); return res; }
                 struct StrCleaner {
                     std::string& s;
@@ -327,7 +327,7 @@ namespace provider {
 
             res.source_schema_version = 2;
             ws.schema_version = 2;
-            auto sanitized = glaze::write_json(ws);
+            auto sanitized = encode_workspace(ws);
             if (!sanitized) { res.errors.push_back("failed to sanitize decrypted workspace.json"); return res; }
             *sanitized = sanitize_json_payload(*sanitized);
 

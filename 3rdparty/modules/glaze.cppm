@@ -21,7 +21,6 @@ export namespace glaze {
     }
     using ::glz::opts;
     using ::glz::read_beve_at;
-    using ::glz::read_kdl;
     using ::glz::beve_size;
     using ::glz::write_padding_bytes;
     using ::glz::write_beve;
@@ -31,13 +30,18 @@ export namespace glaze {
     using KdlNode = ::glz::kdl::node;
     using KdlValue = ::glz::kdl::value;
 
-    [[nodiscard]] auto write_kdl_document(KdlDocument const& doc)
-        -> ::glz::expected<std::string, ::glz::error_ctx>;
+    using WriteResult = ::glz::expected<std::string, ::glz::error_ctx>;
+    [[nodiscard]] auto read_kdl_document(std::string_view input) -> ::glz::expected<KdlDocument, ::glz::error_ctx>;
+    [[nodiscard]] auto write_kdl_document(KdlDocument const& doc) -> WriteResult;
 }
 
 module :private;
 
-// Keep the constrained KDL writer out of importing translation units.
-auto glaze::write_kdl_document(KdlDocument const& doc) -> ::glz::expected<std::string, ::glz::error_ctx> {
+// Instantiate the document codecs once, outside importing translation units.
+auto glaze::read_kdl_document(std::string_view input) -> ::glz::expected<KdlDocument, ::glz::error_ctx> {
+    return ::glz::read_kdl<KdlDocument>(input);
+}
+
+auto glaze::write_kdl_document(KdlDocument const& doc) -> WriteResult {
     return ::glz::write_kdl(doc);
 }

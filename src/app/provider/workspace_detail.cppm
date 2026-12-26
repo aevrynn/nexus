@@ -1,6 +1,7 @@
 // Internal helpers & shared state for Workspace v2 compiler, matcher, share & sync.
 module provider.workspace_compose:detail;
 import std;
+import glaze;
 import crypto;
 import encoding.base64;
 import encoding.hex;
@@ -341,6 +342,7 @@ namespace provider::ws_detail {
     };
 
     // Implemented in workspace_reconcile.cpp
+    [[nodiscard]] auto encode_workspace(Workspace const& ws) -> glaze::WriteResult;
     auto load_workspace_v2(std::string_view workspace_json)
         -> std::expected<Workspace, std::string>;
     auto ensure_canonical_proxy_group(Workspace& ws) -> void;

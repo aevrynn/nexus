@@ -353,7 +353,7 @@ namespace provider {
 
         ws.schema_version = 2;
         if (ws.groups.empty() && !ws.outbounds.empty()) ensure_canonical_proxy_group(ws);
-        auto out_json = glaze::write_json(ws);
+        auto out_json = encode_workspace(ws);
         if (!out_json) { res.errors.push_back("failed to serialize updated workspace.json"); return res; }
         res.workspace_json = sanitize_json_payload(*out_json);
         res.ok = true;

@@ -79,13 +79,13 @@ namespace config {
         }
     }
 
-    auto parse_tun_inbound(Node const& node) -> std::expected<InboundConfig, std::string> {
+    auto parse_tun_inbound(Node const& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
         auto tag = argument(node);
         auto type = text_property(node, "type");
         if (!tag || !valid_name(*tag) || node.properties.size() != 1 || !type || *type != "tun")
             return error("invalid TUN inbound");
-        InboundConfig result{*tag, 0, Inbound::tun};
-        TunInbound cfg;
+        result.type = Inbound::tun;
+        auto& cfg = result.tun.emplace();
         bool if_seen=false,v4_seen=false,v6_seen=false,mtu_seen=false,auto_seen=false,strict_seen=false;
         bool flows_seen=false,buf_seen=false,udp_seen=false,mark_seen=false,map_seen=false,filter_seen=false;
         bool reject_seen=false,dns_tcp_seen=false,reply_fragment_seen=false,private_seen=false,redirect_seen=false;
@@ -349,8 +349,7 @@ namespace config {
         if (!mtu_seen || cfg.mtu == 0) cfg.mtu = platform::host_default_tun_mtu();
         if (cfg.auto_route && !cfg.inet4_address && !cfg.inet6_address) return error("TUN auto-route requires inet4-address or inet6-address");
         if (cfg.inet6_address && cfg.mtu < 88) return error("TUN IPv6 mtu must be 88..65535");
-        result.tun = std::move(cfg);
-        return result;
+        return result.port;
     }
 
     auto tun_endpoints_overlap(std::optional<TunInbound> const& existing,

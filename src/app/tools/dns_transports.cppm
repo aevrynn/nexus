@@ -139,21 +139,28 @@ export namespace cli {
         }
     }
 
-    [[nodiscard]] inline auto resolve_endpoint_outbound_index(config::Config const& config,
-                                                              config::DnsServerKind dns_kind,
-                                                              std::string_view endpoint_tag) noexcept -> std::optional<std::size_t> {
-        if (endpoint_tag.empty()) return std::nullopt;
-        std::size_t idx = 2u + config.vless_outbounds.size() + config.shadowsocks_outbounds.size() +
-            config.trojan_outbounds.size() + config.anytls_outbounds.size() + config.hysteria2_outbounds.size() +
-            config.snell_outbounds.size() + config.shadowtls_outbounds.size() + config.tuic_outbounds.size() +
-            config.masque_outbounds.size() + config.ssh_outbounds.size() + config.naive_outbounds.size() +
-            config.tcp_proxy_outbounds.size();
-        for (auto const& ep : config.endpoints) {
-            if (!ep.is_routable()) continue;
-            if (ep.name == endpoint_tag && endpoint_kind_matches_dns(ep.kind, dns_kind)) return idx;
-            ++idx;
+    // A system endpoint can be known without occupying a routable slot.
+    [[nodiscard]] inline auto dns_endpoint_slot(config::Config const& cfg, config::DnsServerKind kind,
+        std::string_view tag, std::optional<std::size_t>& slot) noexcept -> bool {
+        slot.reset();
+        if (tag.empty()) return false;
+        auto index = 2u + cfg.proxy_count();
+        for (auto const& ep : cfg.endpoints) {
+            bool routable = ep.is_routable();
+            if (ep.name == tag && endpoint_kind_matches_dns(ep.kind, kind)) {
+                if (routable) slot = index;
+                return true;
+            }
+            index += routable;
         }
-        return std::nullopt;
+        return false;
+    }
+
+    [[nodiscard]] inline auto resolve_endpoint_outbound_index(config::Config const& cfg,
+        config::DnsServerKind kind, std::string_view tag) noexcept -> std::optional<std::size_t> {
+        std::optional<std::size_t> slot;
+        (void)dns_endpoint_slot(cfg, kind, tag, slot);
+        return slot;
     }
 
     [[nodiscard]] inline auto collect_endpoint_dns_bindings(config::Config const& config) -> std::vector<EndpointDnsBindingKey> {

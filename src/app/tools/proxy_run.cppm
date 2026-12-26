@@ -212,7 +212,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
                 dns_generation->seal();
             } catch (std::bad_alloc const&) { return log_failure(logs,logging::Domain::core,"DNS shared setup: out of memory"); } catch (std::logic_error const& e) { return log_failure(logs,logging::Domain::core,"DNS shared setup",e.what()); }
         }
-        bool has_route_files=config->ordered_tcp && !config->ordered_tcp->sets.empty();
+        bool has_route_files=!config->route_sets.empty();
         bool has_dns_rule_files=config->dns && !config->dns->rule_files.empty();
         bool specialized_listener=has_udp || std::ranges::any_of(listeners,[](auto const& item) {
             return item.masque || (item.tun && !item.routed_tun);

@@ -2,40 +2,73 @@ module config;
 import std;
 
 namespace config {
+    auto find_selector(Config const&, std::string_view) noexcept -> OutboundSelector const*;
+
     namespace {
-        auto find_sel(Config const& config, std::string_view name) noexcept -> OutboundSelector const* {
-            if (auto it = config.selector_index.find(name); it != config.selector_index.end())
-                return &config.selectors[it->second];
-            for (auto const& s : config.selectors) if (s.name == name) return &s;
-            return nullptr;
+        // Packet forwarding and packet detours have distinct transport requirements.
+        enum class UdpSupport { both, neither, route_only, detour_only, shadowsocks_disabled, hysteria2_disabled };
+
+        auto udp_support(Config const& config, std::size_t index) noexcept -> UdpSupport {
+            using enum UdpSupport;
+            if (index < 2) return index == 0 ? both : neither;
+            index -= 2;
+            auto support = both;
+            auto scan = [&](auto const& entries, std::string_view) {
+                if (index >= entries.size()) {
+                    index -= entries.size();
+                    return true;
+                }
+                auto const& value = entries[index].config;
+                using T = std::remove_cvref_t<decltype(value)>;
+                if constexpr (std::same_as<T, ShadowsocksOutbound>) {
+                    if (!value.udp_over_tcp && !value.udp_native) support = shadowsocks_disabled;
+                } else if constexpr (std::same_as<T, Hysteria2Outbound>) {
+                    if (!value.transport.udp) support = hysteria2_disabled;
+                } else if constexpr (std::same_as<T, ShadowTlsOutbound> || std::same_as<T, SshOutbound>) {
+                    support = neither;
+                } else if constexpr (std::same_as<T, NaiveOutbound>) {
+                    support = value.protocol == NaiveProtocol::h2 ? neither : route_only;
+                } else if constexpr (std::same_as<T, TcpProxyOutbound>) {
+                    if (!value.udp) support = neither;
+                    else if (value.protocol == TcpProxyProtocol::http_connect) support = detour_only;
+                }
+                return false;
+            };
+            if (!config.visit_outbound_lists(scan)) return support;
+            return index < config.routable_endpoint_count() ? both : neither;
         }
 
         auto physical_supports_udp(Config const& config, std::string_view name) noexcept -> bool {
-            if (!config.direct_outbound_name.empty() && name == config.direct_outbound_name) return true;
+            if (name.empty()) return false;
+            if (name == config.direct_outbound_name) return true;
             if (config.block_outbound_name && name == *config.block_outbound_name) return false;
-            if (auto it = config.physical_index.find(name); it != config.physical_index.end()) {
-                if (it->second == 0) return true;
-                if (it->second == 1) return false;
-            }
-            for (auto const& x : config.vless_outbounds) if (x.name == name) return true;
-            for (auto const& x : config.shadowsocks_outbounds) if (x.name == name) return x.config.udp_over_tcp || x.config.udp_native;
-            for (auto const& x : config.trojan_outbounds) if (x.name == name) return true;
-            for (auto const& x : config.anytls_outbounds) if (x.name == name) return true;
-            for (auto const& x : config.hysteria2_outbounds) if (x.name == name) return x.config.transport.udp;
-            for (auto const& x : config.snell_outbounds) if (x.name == name) return true;
-            for (auto const& x : config.shadowtls_outbounds) if (x.name == name) return false;
-            for (auto const& x : config.tuic_outbounds) if (x.name == name) return true;
-            for (auto const& x : config.masque_outbounds) if (x.name == name) return true;
-            for (auto const& x : config.ssh_outbounds) if (x.name == name) return false;
-            for (auto const& x : config.naive_outbounds) if (x.name == name) return x.config.protocol != NaiveProtocol::h2;
-            for (auto const& x : config.tcp_proxy_outbounds) if (x.name == name) return x.config.protocol == TcpProxyProtocol::socks5 && x.config.udp;
-            for (auto const& ep : config.endpoints) if (ep.is_routable() && ep.name == name) return true;
-            return false;
+            auto it = config.physical_index.find(name);
+            auto index = it == config.physical_index.end() ? configured_outbound_index(config, name)
+                                                           : std::optional<std::size_t>{it->second};
+            if (!index) return false;
+            auto support = udp_support(config, *index);
+            return support == UdpSupport::both || support == UdpSupport::route_only;
         }
     }
 
+    auto detour_supports_udp(Config const& config, std::size_t index) noexcept -> bool {
+        auto support = udp_support(config, index);
+        return support == UdpSupport::both || support == UdpSupport::detour_only;
+    }
+
+    auto validate_hysteria2_detour(Config const& config, std::string_view name) -> std::expected<void, std::string> {
+        auto it = config.physical_index.find(name);
+        if (it == config.physical_index.end()) return {};
+        auto support = udp_support(config, it->second);
+        if (support == UdpSupport::shadowsocks_disabled)
+            return std::unexpected("Hysteria2 detour requires a Shadowsocks datagram transport");
+        if (support == UdpSupport::hysteria2_disabled)
+            return std::unexpected("Hysteria2 detour requires UDP on the lower Hysteria2 outbound");
+        return {};
+    }
+
     auto selected_udp_outbound(Config const& config, std::string_view name) noexcept -> std::string_view {
-        auto const* group = find_sel(config, name);
+        auto const* group = find_selector(config, name);
         if (!group) return name;
         return !group->selected_udp_leaf.empty() ? std::string_view(group->selected_udp_leaf)
                                                  : std::string_view(group->selected_leaf);
@@ -44,7 +77,7 @@ namespace config {
     auto outbound_supports_udp(Config const& config, std::string_view name) noexcept -> bool {
         std::string_view cur = name;
         for (std::size_t depth = 0; depth <= config.selectors.size(); ++depth) {
-            auto const* group = find_sel(config, cur);
+            auto const* group = find_selector(config, cur);
             if (!group) return physical_supports_udp(config, cur);
             if (group->mode == OutboundGroupMode::load_balance) {
                 for (auto const& m : group->members) {
@@ -76,7 +109,7 @@ namespace config {
     auto distribution_index(Config const& config, std::string_view direct,
                             std::optional<std::string> const& block, std::string_view name)
         -> std::optional<std::size_t> {
-            auto const* group = find_sel(config, name);
+            auto const* group = find_selector(config, name);
             if (group && (group->uses_balance || group->uses_split_udp))
                 return config.tunnel_count() + 2 + static_cast<std::size_t>(group - config.selectors.data());
             return outbound_index(config, direct, block, name);

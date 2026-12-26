@@ -3,12 +3,7 @@ import std;
 import glaze;
 
 namespace config {
-    auto parse_password_tls_inbound(glaze::KdlNode const&,std::string_view,Inbound,std::string_view extra={}) -> std::expected<InboundConfig,std::string>;
     auto parse_password_tls_outbound(glaze::KdlNode const&,std::string_view,std::string_view) -> std::expected<PasswordTlsOutbound,std::string>;
-    auto validate_password_tls_outbound(PasswordTlsOutbound&,Config const&,std::string_view) -> std::expected<void,std::string>;
-    auto parse_anytls_inbound(glaze::KdlNode const& node) -> std::expected<InboundConfig,std::string> {
-        return parse_password_tls_inbound(node,"anytls",Inbound::anytls);
-    }
     auto parse_anytls_outbound(glaze::KdlNode const& node) -> std::expected<AnyTlsOutbound,std::string> {
         auto connection=parse_password_tls_outbound(node,"AnyTLS","pool");
         if (!connection) return std::unexpected(connection.error());
@@ -43,18 +38,5 @@ namespace config {
         }
         if (result.pool.max_sessions>0 && result.pool.min_idle>result.pool.max_sessions) return std::unexpected("AnyTLS min-idle exceeds max-sessions");
         return result;
-    }
-    auto validate_anytls(Config& result,std::string_view direct,std::optional<std::string> const& block) -> std::expected<void,std::string> {
-        for (std::size_t i=0;i<result.anytls_outbounds.size();++i) {
-            auto& entry=result.anytls_outbounds[i];
-            if (entry.name==direct || (block && entry.name==*block) ||
-                std::ranges::any_of(result.vless_outbounds,[&](auto const& other) { return other.name==entry.name; }) ||
-                std::ranges::any_of(result.shadowsocks_outbounds,[&](auto const& other) { return other.name==entry.name; }) ||
-                std::ranges::any_of(result.trojan_outbounds,[&](auto const& other) { return other.name==entry.name; }) ||
-                std::ranges::any_of(std::span(result.anytls_outbounds).first(i),[&](auto const& other) { return other.name==entry.name; }))
-                return std::unexpected("outbound names must be unique");
-            if (auto valid=validate_password_tls_outbound(entry.config.connection,result,"AnyTLS"); !valid) return valid;
-        }
-        return {};
     }
 }

@@ -63,9 +63,9 @@ export namespace cli::run_detail {
                 else if (r.action == config::OrderedTcpAction::bypass) rm.target = cfg.direct_outbound_name;
                 else if (r.action == config::OrderedTcpAction::reject) rm.target = "reject";
                 else if (r.action == config::OrderedTcpAction::hijack_dns) rm.target = "dns";
-                if (r.set_tag) {
+                if (r.set_index && *r.set_index < cfg.route_sets.size()) {
                     rm.type = "rule-set";
-                    rm.summary = "rule-set=" + *r.set_tag;
+                    rm.summary = "rule-set=" + cfg.route_sets[*r.set_index].name;
                 } else if (!r.predicates.rules.empty()) {
                     rm.type = r.predicates.rules.front().type;
                     rm.summary = summarize_rule_predicate(r.predicates.rules.front());

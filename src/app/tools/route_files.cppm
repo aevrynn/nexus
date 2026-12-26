@@ -128,8 +128,6 @@ export namespace cli {
         std::optional<config::StateOptions> const& state = {}) -> std::expected<void,std::string>;
 
     struct RouteFiles {
-        std::vector<std::string> data;
-        std::vector<std::shared_ptr<rules::MmapMatcher const>> data_mmaps;
         std::vector<rules::ProgramRule> ordered;
         std::vector<std::pair<std::string, std::vector<std::string>>> tun_cidrs;
     };

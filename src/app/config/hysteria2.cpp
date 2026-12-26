@@ -4,10 +4,8 @@ import glaze;
 import config.kdl_common;
 
 namespace config {
-    auto parse_password_tls_inbound(glaze::KdlNode const&,std::string_view,Inbound,std::string_view) -> std::expected<InboundConfig,std::string>;
+    auto parse_password_tls_inbound(glaze::KdlNode const&, Inbound, InboundConfig&) -> std::expected<std::uint16_t, std::string>;
     auto parse_password_tls_outbound(glaze::KdlNode const&,std::string_view,std::string_view) -> std::expected<PasswordTlsOutbound,std::string>;
-    auto validate_quic_ech(QuicEchOptions const&, std::string_view, bool) -> std::expected<void, std::string>;
-    auto validate_password_tls_outbound(PasswordTlsOutbound&,Config const&,std::string_view) -> std::expected<void,std::string>;
     namespace {
         auto parse_quic_options(glaze::KdlNode const& node,bool inbound) -> std::expected<Hysteria2Transport,std::string> {
             Hysteria2Transport result;bool block=false;std::array<bool,14> fields{};
@@ -335,16 +333,16 @@ namespace config {
             return out;
         }
     }
-    auto parse_hysteria2_inbound(glaze::KdlNode const& node) -> std::expected<InboundConfig,std::string> {
-        glaze::KdlNode filtered = node;
-        std::erase_if(filtered.children, [](auto const& child) { return child.name == "masquerade"; });
-        auto parsed=parse_password_tls_inbound(filtered,"hysteria2",Inbound::hysteria2,"quic");if(!parsed)return std::unexpected(parsed.error());
-        auto options=parse_quic_options(node,true);if(!options)return std::unexpected(options.error());
-        auto masq=parse_masquerade(node);if(!masq)return std::unexpected(masq.error());
-        if (!parsed->hysteria2) return kdl::error("Hysteria2 inbound payload missing");
-        parsed->hysteria2->transport=*options;
-        parsed->hysteria2->masquerade=std::move(*masq);
-        return parsed;
+    auto parse_hysteria2_inbound(glaze::KdlNode const& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
+        auto port = parse_password_tls_inbound(node, Inbound::hysteria2, result);
+        if (!port) return port;
+        auto options = parse_quic_options(node, true);
+        if (!options) return std::unexpected(std::move(options.error()));
+        auto masq = parse_masquerade(node);
+        if (!masq) return std::unexpected(std::move(masq.error()));
+        result.hysteria2->transport = std::move(*options);
+        result.hysteria2->masquerade = std::move(*masq);
+        return port;
     }
     auto parse_hysteria2_outbound(glaze::KdlNode const& node) -> std::expected<Hysteria2Outbound,std::string> {
         auto parsed=parse_password_tls_outbound(node,"Hysteria2","quic");if(!parsed)return std::unexpected(parsed.error());
@@ -353,29 +351,5 @@ namespace config {
         if(parsed->tcp_options.tcp_configured())return kdl::error("TCP-only dial options are not valid for Hysteria2");
         auto options=parse_quic_options(node,false);if(!options)return std::unexpected(options.error());
         return Hysteria2Outbound{std::move(*parsed),*options};
-    }
-    auto validate_hysteria2(Config& config,std::string_view direct,std::optional<std::string> const& block) -> std::expected<void,std::string> {
-        for(std::size_t i=0;i<config.hysteria2_outbounds.size();++i){
-            auto& entry=config.hysteria2_outbounds[i];
-            if(entry.name==direct || (block && entry.name==*block) ||
-                std::ranges::any_of(config.vless_outbounds,[&](auto const& other){return other.name==entry.name;}) ||
-                std::ranges::any_of(config.shadowsocks_outbounds,[&](auto const& other){return other.name==entry.name;}) ||
-                std::ranges::any_of(config.trojan_outbounds,[&](auto const& other){return other.name==entry.name;}) ||
-                std::ranges::any_of(config.anytls_outbounds,[&](auto const& other){return other.name==entry.name;}) ||
-                std::ranges::any_of(std::span(config.hysteria2_outbounds).first(i),[&](auto const& other){return other.name==entry.name;}))return kdl::error("outbound names must be unique");
-            if(auto valid=validate_password_tls_outbound(entry.config.connection,config,"Hysteria2");!valid)return valid;
-            auto const& tls = entry.config.connection;
-            if (auto valid = validate_quic_ech(tls.ech, tls.server_name, config.dns.has_value()); !valid) return valid;
-            if(entry.config.connection.detour && *entry.config.connection.detour!=direct) {
-                auto const& name=*entry.config.connection.detour;
-                auto ss=std::ranges::find(config.shadowsocks_outbounds,name,&NamedShadowsocksOutbound::name);
-                if(ss!=config.shadowsocks_outbounds.end() && !ss->config.udp_over_tcp && !ss->config.udp_native)
-                    return kdl::error("Hysteria2 detour requires a Shadowsocks datagram transport");
-                auto hy2=std::ranges::find(config.hysteria2_outbounds,name,&NamedHysteria2Outbound::name);
-                if(hy2!=config.hysteria2_outbounds.end() && !hy2->config.transport.udp)
-                    return kdl::error("Hysteria2 detour requires UDP on the lower Hysteria2 outbound");
-            }
-        }
-        return {};
     }
 }

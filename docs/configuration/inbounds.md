@@ -309,7 +309,7 @@ vless "vless-in" {
 | `native-bytes` | 否 | `65536..1073741824` | `8388608` | — |
 | `user-limits` | 否 | 限额块（§1.3，不含 `streams`） | — | — |
 
-### 2.14 `tun` 入站（用户态 Routed L4 TUN，全 35+ 字段）
+### 2.14 `tun` 入站（用户态 L4 协议栈）
 
 > `tun` 入站**不接受** `ListenOptions` 与 `user-limits`。L3 `CONNECT-IP` 请使用顶层 `endpoints { masque-client }`；已彻底移除 `endpoint-independent-nat`、`gso`、`vnet-hdr`、`connect-ip-outbound`、`connect-ip-route`。
 
@@ -349,3 +349,5 @@ vless "vless-in" {
 | | `dns-hijack-tcp` | `#bool` | `#false` | 拦截 TCP/53（需 `dns` 与 `routing` 中的 `hijack-dns` 规则）。 |
 | | `udp-reply-fragment` | `#bool` | `#false` | 允许对超 MTU UDP 回包进行 IP 分片。 |
 | | `multi-queue` | `#bool` | `#false` | 开启 Linux `IFF_MULTI_QUEUE` 多队列并发。 |
+
+`route-address-set` 和 `route-exclude-address-set` 可以单独引用 `routing.rulesets`。即使 `routing` 只配置了 `final`，启动和热更新也会加载这些文件。Nexus 按启用的地址族提取目标 CIDR，与显式前缀合并去重。包含和排除列表各自最多下发 65536 个前缀。超出容量时，启动或热更新会报错，避免只应用部分路由。此限制只针对系统路由下发。

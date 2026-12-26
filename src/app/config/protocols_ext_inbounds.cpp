@@ -87,13 +87,13 @@ namespace config {
         }
     }
 
-    auto parse_shadowtls_inbound(Node const& node) -> std::expected<InboundConfig, std::string> {
+    auto parse_shadowtls_inbound(Node const& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
         auto tag = argument(node);
         auto type = text_property(node, "type");
         if (!tag || !valid_name(*tag) || node.properties.size() != 1 || !type || *type != "shadowtls")
             return error("invalid ShadowTLS inbound");
-        InboundConfig result{*tag, 0, Inbound::shadowtls};
-        ShadowTlsInbound cfg;
+        result.type = Inbound::shadowtls;
+        auto& cfg = result.shadowtls.emplace();
         bool listen = false, hs = false, tgt = false, auth = false, strict_seen = false, wildcard_seen = false;
         for (auto const& child : node.children) {
             if (child.name == "listen") {
@@ -157,8 +157,7 @@ namespace config {
         }
         if (!listen || !hs || !tgt || !auth)
             return error("ShadowTLS inbound requires listen, handshake, target and authentication");
-        result.shadowtls = std::move(cfg);
-        return result;
+        return result.port;
     }
 
     auto parse_shadowtls_outbound(Node const& node) -> std::expected<ShadowTlsOutbound, std::string> {
@@ -175,13 +174,13 @@ namespace config {
         return out;
     }
 
-    auto parse_tuic_inbound(Node const& node) -> std::expected<InboundConfig, std::string> {
+    auto parse_tuic_inbound(Node const& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
         auto tag = argument(node);
         auto type = text_property(node, "type");
         if (!tag || !valid_name(*tag) || node.properties.size() != 1 || !type || *type != "tuic")
             return error("invalid TUIC inbound");
-        InboundConfig result{*tag, 0, Inbound::tuic};
-        TuicInbound cfg;
+        result.type = Inbound::tuic;
+        auto& cfg = result.tuic.emplace();
         bool listen = false, auth = false, tls = false, cc = false, udp = false, hs_t = false, idle_t = false, mem = false, zrt = false;
         for (auto const& child : node.children) {
             if (child.name == "listen") {
@@ -263,7 +262,6 @@ namespace config {
             } else return error("unsupported TUIC inbound field: " + child.name);
         }
         if (!listen || !auth || !tls) return error("TUIC inbound requires listen, authentication and TLS");
-        result.tuic = std::move(cfg);
-        return result;
+        return result.port;
     }
 }

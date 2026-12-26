@@ -129,7 +129,7 @@ namespace provider::ws_detail {
     auto validate_untrusted_raw_kdl(std::string_view raw_kdl) -> std::expected<void, std::string> {
         if (raw_kdl.size() > kMaxWorkspaceJsonBytes)
             return std::unexpected("raw_kdl exceeds 8 MiB limit");
-        auto doc = glaze::read_kdl<glaze::KdlDocument>(raw_kdl);
+        auto doc = glaze::read_kdl_document(raw_kdl);
         if (!doc) return std::unexpected("raw_kdl has invalid KDL syntax");
         for (auto const& node : *doc) {
             if (auto ok = check_untrusted_node(node, {}); !ok) return ok;
@@ -142,7 +142,7 @@ namespace provider::ws_detail {
         -> std::expected<std::string, std::string> {
         if (raw_kdl.size() > kMaxWorkspaceJsonBytes)
             return std::unexpected("raw_kdl exceeds 8 MiB limit");
-        auto base_doc = glaze::read_kdl<glaze::KdlDocument>(raw_kdl);
+        auto base_doc = glaze::read_kdl_document(raw_kdl);
         if (!base_doc) return std::unexpected("raw_kdl has invalid KDL syntax");
 
         if (untrusted) {
@@ -156,7 +156,7 @@ namespace provider::ws_detail {
         }
 
         auto upsert = [&](std::string_view kdl_snippet, std::string_view name) {
-            auto sub = glaze::read_kdl<glaze::KdlDocument>(kdl_snippet);
+            auto sub = glaze::read_kdl_document(kdl_snippet);
             if (!sub || sub->empty()) return;
             auto it = std::ranges::find(*base_doc, name, &glaze::KdlNode::name);
             if (it != base_doc->end()) {
@@ -345,7 +345,7 @@ namespace provider::ws_detail {
         std::size_t total_bytes = 0;
         for (auto& ob : ws.outbounds) {
             if (ob.kind != "custom_kdl" || ob.custom_kdl.empty()) continue;
-            auto doc = glaze::read_kdl<glaze::KdlDocument>(ob.custom_kdl);
+            auto doc = glaze::read_kdl_document(ob.custom_kdl);
             if (!doc) continue;
             bool changed = false;
             auto visit = [&](std::string& ref) -> std::expected<bool, std::string> {
@@ -442,7 +442,7 @@ namespace provider::ws_detail {
         for (std::size_t i = 0; i < ws.outbounds.size(); ++i) {
             auto const& ob = ws.outbounds[i];
             if (ob.kind != "custom_kdl" || !ob.custom_kdl.contains(kSyncSecretPrefix)) continue;
-            auto doc = glaze::read_kdl<glaze::KdlDocument>(ob.custom_kdl);
+            auto doc = glaze::read_kdl_document(ob.custom_kdl);
             if (!doc) return std::unexpected("invalid custom_kdl in sync envelope on '" + ob.id + "'");
             bool changed = false;
             auto visit = [&](std::string& ref) -> std::expected<bool, std::string> {

@@ -272,7 +272,7 @@ namespace provider::ws_detail {
         std::set<std::string> ref_dns_sets;
 
         if (lower_ascii(ctx.ws.dns.mode) == "raw_kdl" && !trim(ctx.ws.dns.raw_kdl).empty()) {
-            auto doc = glaze::read_kdl<glaze::KdlDocument>(ctx.ws.dns.raw_kdl);
+            auto doc = glaze::read_kdl_document(ctx.ws.dns.raw_kdl);
             if (!doc) return std::unexpected("invalid dns.raw_kdl syntax");
             if (doc->size() == 1 && doc->front().name == "dns")
                 dns_out << ctx.ws.dns.raw_kdl << (ctx.ws.dns.raw_kdl.ends_with('\n') ? "" : "\n");

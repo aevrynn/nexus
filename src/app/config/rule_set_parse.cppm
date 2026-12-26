@@ -74,7 +74,7 @@ export namespace config::kdl {
         return {};
     }
 
-    inline auto parse_rule_set_entry(Node const& child, std::string_view name)
+    inline auto parse_rule_set_entry(Node const& child, std::string_view name, bool encode_for_dns = false)
         -> std::expected<std::pair<std::string, BlockRules>, std::string> {
         if (!valid_name(name)) return error("invalid rule-set name");
         auto type = text_property(child, "type");
@@ -105,6 +105,7 @@ export namespace config::kdl {
             BlockRules spec{};
             spec.format = RuleFormat::kdl;
             spec.inline_rules = std::move(*normalized);
+            if (!encode_for_dns) return std::pair{std::string(name), std::move(spec)};
             g::KdlDocument doc;
             g::KdlNode ver;
             ver.name = "version";
@@ -143,6 +144,6 @@ export namespace config::kdl {
     inline auto parse_rule_set_spec(Node const& child) -> std::expected<std::pair<std::string, BlockRules>, std::string> {
         auto name = argument(child);
         if (!name) return error("invalid rule-set name");
-        return parse_rule_set_entry(child, *name);
+        return parse_rule_set_entry(child, *name, true);
     }
 }

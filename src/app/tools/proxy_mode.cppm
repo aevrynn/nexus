@@ -34,7 +34,7 @@ export namespace cli::run_detail {
             }
             if (cfg.ordered_tcp) {
                 for (auto const& rule : cfg.ordered_tcp->rules) {
-                    if (rule.action != config::OrderedTcpAction::route || !rule.outbound_name || rule.set_tag || rule.file) continue;
+                    if (rule.action != config::OrderedTcpAction::route || !rule.outbound_name || rule.set_index) continue;
                     if (rule.predicates.rules.size() == 1 &&
                         rule.predicates.rules[0].children.empty() &&
                         rule.predicates.rules[0].type == "route-mode" &&

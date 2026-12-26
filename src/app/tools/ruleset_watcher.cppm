@@ -51,11 +51,7 @@ export namespace cli::run_detail {
             auto resolved = resolve_local_ruleset_path(config_path, spec.path);
             if (!resolved.empty()) out.push_back(std::move(resolved));
         };
-        if (cfg.ordered_tcp) {
-            for (auto const& [tag, spec] : cfg.ordered_tcp->sets) add(spec);
-            for (auto const& rule : cfg.ordered_tcp->rules)
-                if (rule.file) add(*rule.file);
-        }
+        for (auto const& [tag, spec] : cfg.route_sets) add(spec);
         if (cfg.dns) for (auto const& ref : cfg.dns->rule_files) add(ref.file);
         std::ranges::sort(out);
         out.erase(std::unique(out.begin(), out.end()), out.end());

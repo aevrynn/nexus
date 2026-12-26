@@ -25,15 +25,15 @@ namespace config {
         }
     }
 
-    auto parse_snell_inbound(kdl::Node const& node) -> std::expected<InboundConfig, std::string> {
+    auto parse_snell_inbound(kdl::Node const& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
         using namespace config::kdl;
         auto name = argument(node);
         auto type = text_property(node, "type");
         if (!name || !valid_name(*name) || !type || *type != "snell" || node.properties.size() != 1)
             return error("invalid Snell inbound");
-        SnellInbound cfg;
+        auto& cfg = result.snell.emplace();
         bool listen = false, version_seen = false, window = false, replay_cap_seen = false, obfs_seen = false, mode_seen = false, users_seen = false;
-        InboundConfig result{*name, 0, Inbound::snell};
+        result.type = Inbound::snell;
         for (auto const& c : node.children) {
             if (c.name == "listen") {
                 auto host = text_property(c, "host");
@@ -111,8 +111,7 @@ namespace config {
         if (cfg.user_file && !cfg.users.empty()) return error("Snell inbound cannot combine user-file and users");
         if (cfg.version == 6 && obfs_seen) return error("Snell v6 does not support obfs-mode");
         if (cfg.version == 5 && mode_seen) return error("Snell mode requires version 6");
-        result.snell = std::move(cfg);
-        return result;
+        return result.port;
     }
 
     auto parse_snell_outbound(kdl::Node const& node) -> std::expected<SnellOutbound, std::string> {

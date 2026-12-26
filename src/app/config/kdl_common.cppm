@@ -6,6 +6,7 @@ export namespace config::kdl {
     namespace g = ::glaze;
     using Node = g::KdlNode;
     using Value = g::KdlValue;
+    [[gnu::cold, gnu::noinline]] auto error(char const* text) -> std::unexpected<std::string>;
     auto error(std::string text) -> std::unexpected<std::string>;
     auto string(Value const& value) -> std::string const*;
     auto argument(Node const& node) -> std::string const*;

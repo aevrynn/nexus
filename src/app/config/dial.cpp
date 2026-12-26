@@ -270,34 +270,17 @@ namespace config {
         return true;
     }
 
-    auto extract_listen_options(glaze::KdlNode const& node, ListenOptions& listen) -> std::expected<glaze::KdlNode, std::string> {
-        glaze::KdlNode filtered = node;
-        filtered.children.clear();
-        filtered.children.reserve(node.children.size());
-        for (auto const& child : node.children) {
-            auto matched = parse_listen_option(child, listen);
+    auto extract_listen_options(glaze::KdlNode& node, ListenOptions& listen) -> std::expected<void, std::string> {
+        auto keep = node.children.begin();
+        for (auto it = keep; it != node.children.end(); ++it) {
+            auto matched = parse_listen_option(*it, listen);
             if (!matched) return std::unexpected(std::move(matched.error()));
-            if (!*matched) filtered.children.push_back(child);
+            if (*matched) continue;
+            if (keep != it) *keep = std::move(*it);
+            ++keep;
         }
-        return filtered;
-    }
-
-    namespace {
-        template<class Visit>
-        void visit_outbounds(Config& config, Visit visit) {
-            visit(config.vless_outbounds);
-            visit(config.shadowsocks_outbounds);
-            visit(config.trojan_outbounds);
-            visit(config.anytls_outbounds);
-            visit(config.hysteria2_outbounds);
-            visit(config.snell_outbounds);
-            visit(config.shadowtls_outbounds);
-            visit(config.tuic_outbounds);
-            visit(config.masque_outbounds);
-            visit(config.ssh_outbounds);
-            visit(config.naive_outbounds);
-            visit(config.tcp_proxy_outbounds);
-        }
+        node.children.erase(keep, node.children.end());
+        return {};
     }
 
     void attach_source_monitor(Config& config, std::shared_ptr<platform::network::Monitor>& monitor) {
@@ -307,13 +290,14 @@ namespace config {
             b.source_monitor = monitor;
         };
         attach(config.direct_tcp_options.binding);
-        visit_outbounds(config, [&](auto& outbounds) {
+        config.visit_outbound_lists([&](auto& outbounds, std::string_view) {
             for (auto& entry : outbounds) {
                 if constexpr (requires { entry.config.connection; }) attach(entry.config.connection.tcp_options.binding);
                 else if constexpr (requires { entry.config.mutable_tcp_options(); }) {
                     if (entry.config.tcp_options) attach(entry.config.tcp_options->binding);
                 } else attach(entry.config.tcp_options.binding);
             }
+            return true;
         });
         for (auto& ep : config.endpoints) std::visit([&](auto& ob) {
             if constexpr (requires { ob.tcp_options.binding; }) attach(ob.tcp_options.binding);
@@ -353,7 +337,7 @@ namespace config {
             !config.direct_tcp_options.binding.inet6_bind_address) {
             config.direct_network = *d.default_network_strategy;
         }
-        auto inherit_outbound = [&](auto& outbounds) -> void {
+        config.visit_outbound_lists([&](auto& outbounds, std::string_view) {
             for (auto& entry : outbounds) {
                 auto& ob = [&]() -> auto& {
                     if constexpr (requires { entry.config.connection; }) return entry.config.connection;
@@ -377,8 +361,8 @@ namespace config {
                     ob.bootstrap_index = *d.default_domain_resolver_index;
                 }
             }
-        };
-        visit_outbounds(config, inherit_outbound);
+            return true;
+        });
         for (auto& ep : config.endpoints) {
             std::visit([&](auto& ob) {
                 if constexpr (requires { ob.detour; ob.tcp_options; ob.bootstrap_resolver; ob.bootstrap_index; }) {

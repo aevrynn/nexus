@@ -236,7 +236,8 @@ export namespace cli::run_detail {
         if (!tcp_admission_reloadable && outbounds_changed && !error_hint.empty()) add("outbounds");
 
         if (!tcp_admission_reloadable && !has_routed_tun && !error_hint.empty()) {
-            bool routing_changed = running.ordered_tcp.has_value() != candidate.ordered_tcp.has_value();
+            bool routing_changed = running.ordered_tcp.has_value() != candidate.ordered_tcp.has_value() ||
+                running.route_sets.size() != candidate.route_sets.size();
             if (!routing_changed && running.ordered_tcp) {
                 routing_changed = running.ordered_tcp->udp != candidate.ordered_tcp->udp ||
                     running.ordered_tcp->skip_unknown != candidate.ordered_tcp->skip_unknown ||
@@ -245,8 +246,7 @@ export namespace cli::run_detail {
                     running.ordered_tcp->sniff_max_bytes != candidate.ordered_tcp->sniff_max_bytes ||
                     running.ordered_tcp->sniff_max_flows != candidate.ordered_tcp->sniff_max_flows ||
                     running.ordered_tcp->sniff_skip_ports != candidate.ordered_tcp->sniff_skip_ports ||
-                    running.ordered_tcp->rules.size() != candidate.ordered_tcp->rules.size() ||
-                    running.ordered_tcp->sets.size() != candidate.ordered_tcp->sets.size();
+                    running.ordered_tcp->rules.size() != candidate.ordered_tcp->rules.size();
             }
             if (routing_changed) add("routing");
         }

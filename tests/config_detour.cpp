@@ -16,8 +16,110 @@ outbound "block" type="block"
 )")+nodes+"}\n"+std::string(extra_top)+R"(routing { final "exit"; }
 )");
     }
+    auto index_order_and_udp() -> bool {
+        config::Config cfg;
+        cfg.direct_outbound_name = "direct";
+        cfg.block_outbound_name = "block";
+        cfg.vless_outbounds.emplace_back().name = "vl";
+        cfg.shadowsocks_outbounds.emplace_back().name = "ss";
+        cfg.shadowsocks_outbounds.emplace_back().name = "ss-udp";
+        cfg.shadowsocks_outbounds.back().config.udp_native = true;
+        cfg.trojan_outbounds.emplace_back().name = "trojan";
+        cfg.anytls_outbounds.emplace_back().name = "anytls";
+        cfg.hysteria2_outbounds.emplace_back().name = "hy";
+        cfg.hysteria2_outbounds.back().config.transport.udp = false;
+        cfg.snell_outbounds.emplace_back().name = "snell";
+        cfg.shadowtls_outbounds.emplace_back().name = "shadow";
+        cfg.tuic_outbounds.emplace_back().name = "tuic";
+        cfg.masque_outbounds.emplace_back().name = "masque";
+        cfg.ssh_outbounds.emplace_back().name = "ssh";
+        cfg.naive_outbounds.emplace_back().name = "naive";
+        cfg.naive_outbounds.back().config.protocol = config::NaiveProtocol::h3;
+        cfg.tcp_proxy_outbounds.emplace_back().name = "socks";
+        cfg.tcp_proxy_outbounds.back().config.udp = true;
+        cfg.tcp_proxy_outbounds.emplace_back().name = "http";
+        cfg.tcp_proxy_outbounds.back().config.protocol = config::TcpProxyProtocol::http_connect;
+        cfg.tcp_proxy_outbounds.back().config.udp = true;
+        cfg.endpoints.push_back({"server", config::EndpointKind::masque_server, config::MasqueServerEndpoint{}});
+        cfg.endpoints.push_back({"wg", config::EndpointKind::wireguard, config::WireGuardEndpoint{}});
+        auto check = [&] {
+            constexpr std::pair<std::string_view, bool> expected[] = {
+                {"direct", true}, {"block", false}, {"vl", true}, {"ss", false}, {"ss-udp", true},
+                {"trojan", true}, {"anytls", true}, {"hy", false}, {"snell", true}, {"shadow", false},
+                {"tuic", true}, {"masque", true}, {"ssh", false}, {"naive", true}, {"socks", true},
+                {"http", false}, {"wg", true}
+            };
+            std::size_t idx = 0;
+            for (auto [name, udp] : expected) {
+                if (config::configured_outbound_index(cfg, name) != idx++ ||
+                    config::outbound_supports_udp(cfg, name) != udp) return false;
+            }
+            return !config::configured_outbound_index(cfg, "server") && !config::outbound_supports_udp(cfg, "missing");
+        };
+        if (!check() || !config::bind_outbound_selectors(cfg, cfg.direct_outbound_name, cfg.block_outbound_name) ||
+            !check()) return false;
+        // An HTTP CONNECT-UDP proxy can carry a packet detour, whereas a Naive H3 route cannot.
+        auto& tuic = cfg.tuic_outbounds.front().config;
+        tuic.detour = "http";
+        if (!config::bind_outbound_dependencies(cfg, cfg.direct_outbound_name, cfg.block_outbound_name) ||
+            tuic.detour_index != 15) return false;
+        tuic.detour = "naive";
+        auto rejected = config::bind_outbound_dependencies(cfg, cfg.direct_outbound_name, cfg.block_outbound_name);
+        return !rejected && rejected.error().contains("TUIC detour");
+    }
+
+    auto namespace_collisions() -> bool {
+        auto duplicate = [](std::string nodes, std::string_view extra = {}) {
+            auto result = parse(std::move(nodes), extra);
+            return !result && result.error().contains("names must be unique");
+        };
+        auto group = std::string("selector \"exit\" { member \"direct\"; }\n");
+        auto proxy = std::string("socks5 \"exit\" { server \"127.0.0.1:1089\"; }\n");
+        if (!duplicate(ss("exit") + ss("exit")) || !duplicate(ss("exit") + proxy) ||
+            !duplicate(ss("exit") + ss("block")) || !duplicate(ss("exit") + ss("direct")) ||
+            !duplicate(ss("exit") + group) || !duplicate(group + group)) return false;
+        constexpr auto system = R"(endpoints { tailscale "exit" { system #true; interface-name "ts0"; }; }
+)";
+        if (!duplicate(proxy, system) || !duplicate(group, system) ||
+            !duplicate(proxy, "endpoints { tailscale \"exit\" { hostname \"test\"; }; }\n")) return false;
+        auto hidden = parse(proxy, R"(endpoints {
+            tailscale "sys" { system #true; interface-name "ts0"; }
+            tailscale "wg" { hostname "other"; }
+        }
+)");
+        if (!hidden || config::configured_outbound_index(*hidden, "sys") ||
+            config::configured_outbound_index(*hidden, "wg") != 3) return false;
+        return duplicate(proxy, R"(endpoints {
+            tailscale "sys" { system #true; interface-name "ts0"; }
+            tailscale "sys" { system #true; interface-name "ts1"; }
+        }
+)");
+    }
+
+    auto provider_leaf_parsing() -> bool {
+        auto manifest = config::parse_provider_manifest(R"(
+            proxy-providers { file "feed" { path "/tmp/provider.txt"; }; }
+            outbounds {
+                direct "net"
+                socks5 "hop" { server "127.0.0.1:1089"; }
+                selector "static" { member "hop"; }
+                selector "remote" { use "feed"; }
+                outbound "future" type="unknown"
+            }
+        )");
+        if (!manifest || manifest->direct_outbound_name != "net" || manifest->selectors.size() != 1 ||
+            config::configured_outbound_index(*manifest, "static") != 2) return false;
+        auto malformed = config::parse_provider_manifest(R"(
+            proxy-providers { file "feed" { path "/tmp/provider.txt"; }; }
+            outbounds { direct; socks5 "hop" { server host="127.0.0.1" port=0; }; }
+        )");
+        return !malformed && !parse("outbound \"exit\" type=\"unknown\"\n");
+    }
 }
 int main() {
+    if (!index_order_and_udp()) { std::cerr << "physical index or UDP role mismatch\n"; return 23; }
+    if (!namespace_collisions()) { std::cerr << "incorrect outbound name validation\n"; return 24; }
+    if (!provider_leaf_parsing()) { std::cerr << "provider leaf parsing mismatch\n"; return 25; }
     auto middle=R"(outbound "middle" type="vless" {
 server host="middle.test" port=443
 detour "front"

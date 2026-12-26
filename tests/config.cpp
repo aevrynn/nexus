@@ -154,8 +154,8 @@ routing { final "edge"; }
         config::parse_kdl(replace(ss_boot, "bootstrap-resolver \"boot\";", "bootstrap-resolver \"boot\"; bootstrap-resolver \"boot\";"))) return 1;
 
     if (!config || config->inbounds.empty() || config->inbounds[0].port != 1080 || !config->ordered_tcp || config->ordered_tcp->rules.empty() ||
-        !config->ordered_tcp->rules[0].file || config->ordered_tcp->rules[0].file->path != "rules/blocked.kdl" ||
-        config->ordered_tcp->rules[0].file->format != config::RuleFormat::kdl) {
+        config->ordered_tcp->rules[0].set_index != 0 || config->route_sets.empty() || config->route_sets[0].file.path != "rules/blocked.kdl" ||
+        config->route_sets[0].file.format != config::RuleFormat::kdl) {
         std::cerr << "valid configuration rejected\n"; return 1;
     }
     auto grouped_config = config::parse_kdl("dns { servers { server \"system\" type=\"local\"; server \"up\" type=\"udp\" host=\"127.0.0.1\"; }; final \"up\"; }\n" + complete);
@@ -348,7 +348,7 @@ routing { final "edge"; }
     if (!auth_mixed || auth_mixed->inbounds.empty() || !auth_mixed->inbounds[0].password_auth) return 1;
     auto binary = config::parse_kdl(replace(complete, "format=\"kdl\"", "format=\"beve\""));
     if (!binary || !binary->ordered_tcp || binary->ordered_tcp->rules.empty() ||
-        !binary->ordered_tcp->rules[0].file || binary->ordered_tcp->rules[0].file->format != config::RuleFormat::beve) return 1;
+        binary->ordered_tcp->rules[0].set_index != 0 || binary->route_sets.empty() || binary->route_sets[0].file.format != config::RuleFormat::beve) return 1;
     auto minimal = config::parse_kdl(R"(schema-version 1
 role "server"
 inbounds { inbound "local" type="socks5" { listen host="127.0.0.1" port=65535; authentication "none"; }; }
@@ -378,8 +378,8 @@ routing { final "lb"; })")) return 1;
         "rules {", "rules {\n        - rule-set=\"other\" to=\"direct\"");
     auto ordered_config = config::parse_kdl(ordered);
     if (!ordered_config || !ordered_config->ordered_tcp || ordered_config->ordered_tcp->rules.size() != 2 ||
-        !ordered_config->ordered_tcp->rules[0].file || ordered_config->ordered_tcp->rules[0].file->path != "other.beve" ||
-        ordered_config->ordered_tcp->rules[0].file->format != config::RuleFormat::beve ||
+        ordered_config->ordered_tcp->rules[0].set_index != 0 || ordered_config->route_sets.empty() || ordered_config->route_sets[0].file.path != "other.beve" ||
+        ordered_config->route_sets[0].file.format != config::RuleFormat::beve ||
         ordered_config->ordered_tcp->rules[0].outbound != 0 || ordered_config->ordered_tcp->rules[1].outbound != 1) return 1;
     auto direct_net = replace(complete, "outbound \"direct\" type=\"direct\"",
         "outbound \"direct\" type=\"direct\" {\n    network strategy=\"require\" type=\"wifi\" { interface \"wlan0\" type=\"wifi\"; }\n}");

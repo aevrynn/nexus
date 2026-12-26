@@ -26,11 +26,16 @@ namespace config {
             return options;
         }
     }
-    auto parse_masque_inbound(kdl::Node const& node) -> std::expected<InboundConfig,std::string> {
+    auto extract_delegated_inbound_tls(glaze::KdlNode&, std::string&, std::string&, std::vector<std::string>&, bool&)
+        -> std::expected<void, std::string>;
+    auto parse_masque_inbound(kdl::Node& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {
         using namespace config::kdl;
+        auto& config = result.masque.emplace();
+        if (auto ok = extract_delegated_inbound_tls(node, config.certificate_provider, config.ech_key_file,
+            config.alpn, config.cert_hot_reload); !ok) return std::unexpected(std::move(ok.error()));
         auto tag=argument(node),type=text_property(node,"type");
         if(!tag || !valid_name(*tag) || node.properties.size()!=1 || !type || *type!="masque")return error("invalid MASQUE inbound");
-        InboundConfig result{*tag,0,Inbound::masque};MasqueInbound config;
+        result.type = Inbound::masque;
         bool listen=false,auth=false,tls=false,policy=false,authority=false,dns_timeout=false,native=false;
         for(auto const& child:node.children) {
             if(child.name=="listen") {
@@ -54,7 +59,7 @@ namespace config {
                     else if(field.name=="private-key-file" && config.private_key_file.empty())config.private_key_file=*file;
                     else return error("unsupported or duplicate MASQUE TLS field");
                 }
-                if(config.certificate_file.empty() || config.private_key_file.empty())return error("MASQUE TLS requires certificate and key");tls=true;
+                if(config.certificate_provider.empty() && (config.certificate_file.empty() || config.private_key_file.empty()))return error("MASQUE TLS requires certificate and key");tls=true;
             } else if(child.name=="connect-ip") {
                 if(config.ip)return error("duplicate MASQUE connect-ip block");
                 auto options=parse_ip_tun(child);if(!options)return std::unexpected(options.error());
@@ -83,7 +88,7 @@ namespace config {
         }
         if(!listen || !auth || !tls || !authority || (!policy && !config.ip))
             return error("MASQUE requires listen, authority, authentication, TLS and an allow rule or connect-ip");
-        result.masque=std::move(config);return result;
+        return result.port;
     }
 
     auto parse_masque_spki_der(std::string_view input) -> std::expected<std::vector<std::uint8_t>, std::string> {

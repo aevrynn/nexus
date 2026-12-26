@@ -196,7 +196,7 @@ namespace {
               q.contains("\\u{2028}") && q.contains("\\u{2029}") && q.contains("\\u{feff}") &&
               q.contains("\\u{202e}") && q.contains("\xef\xbf\xbd"),
               "C-M8 kdl_quote_v2 escapes all forbidden chars & sanitizes invalid UTF-8");
-        auto kdl_doc = glaze::read_kdl<glaze::KdlDocument>("node " + q + "\n");
+        auto kdl_doc = glaze::read_kdl_document("node " + q + "\n");
         check(kdl_doc.has_value() && kdl_doc->size() == 1, "C-M8 quoted string parses as valid KDL 2.0");
 
         // C-M9: JSON trailing token & RFC 8259 number grammar

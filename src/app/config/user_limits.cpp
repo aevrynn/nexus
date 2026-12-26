@@ -6,17 +6,7 @@ import config.kdl_common;
 
 namespace config {
     using namespace config::kdl;
-    auto inbound(Node const& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string>;
-
-    auto inbound_with_limits(Node const& node, InboundConfig& parsed, Node const*& limits)
-        -> std::expected<std::uint16_t, std::string> {
-        auto found = std::ranges::find(node.children, std::string_view("user-limits"), &Node::name);
-        if (found == node.children.end()) return inbound(node, parsed);
-        limits = &*found;
-        auto protocol = node;
-        protocol.children.erase(protocol.children.begin() + (found - node.children.begin()));
-        return inbound(protocol, parsed);
-    }
+    auto inbound(Node&, InboundConfig&) -> std::expected<std::uint16_t, std::string>;
 
     auto parse_user_limits(InboundConfig& inbound, Node const* block) -> std::expected<void, std::string> {
         auto& limits = inbound.user_limits;
@@ -67,5 +57,18 @@ namespace config {
                 return error("burst-bytes requires bytes-per-second");
         }
         return {};
+    }
+
+    auto inbound_with_limits(Node& node, InboundConfig& parsed) -> std::expected<void, std::string> {
+        std::optional<Node> limits;
+        auto found = std::ranges::find(node.children, std::string_view("user-limits"), &Node::name);
+        if (found != node.children.end()) {
+            limits.emplace(std::move(*found));
+            node.children.erase(found);
+        }
+        auto port = inbound(node, parsed);
+        if (!port) return std::unexpected(std::move(port.error()));
+        parsed.port = *port;
+        return parse_user_limits(parsed, limits ? &*limits : nullptr);
     }
 }

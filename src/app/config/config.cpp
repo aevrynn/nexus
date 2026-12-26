@@ -19,42 +19,22 @@ namespace config {
     auto dns_ipv4(std::string_view) -> std::optional<std::array<std::uint8_t,4>>;
     auto dns_hostname(std::string_view) -> bool;
     auto parse_dns(g::KdlNode const&) -> std::expected<DnsRouting,std::string>;
-    auto parse_direct_dial(g::KdlNode const&,Config&) -> std::expected<void,std::string>;
     auto apply_routing_defaults(Config&) -> std::expected<void,std::string>;
-    auto parse_trojan_outbound(g::KdlNode const&) -> std::expected<TrojanOutbound,std::string>;
-    auto validate_trojan(Config&,std::string_view,std::optional<std::string> const&) -> std::expected<void,std::string>;
-    auto parse_anytls_outbound(g::KdlNode const&) -> std::expected<AnyTlsOutbound,std::string>;
-    auto validate_anytls(Config&,std::string_view,std::optional<std::string> const&) -> std::expected<void,std::string>;
-    auto parse_snell_outbound(g::KdlNode const&) -> std::expected<SnellOutbound,std::string>;
-    auto parse_tcp_proxy_outbound(g::KdlNode const&,TcpProxyProtocol) -> std::expected<TcpProxyOutbound,std::string>;
-    auto parse_hysteria2_outbound(g::KdlNode const&) -> std::expected<Hysteria2Outbound,std::string>;
-    auto validate_hysteria2(Config&,std::string_view,std::optional<std::string> const&) -> std::expected<void,std::string>;
-    auto parse_shadowtls_outbound(g::KdlNode const&) -> std::expected<ShadowTlsOutbound,std::string>;
-    auto parse_tuic_outbound(g::KdlNode const&) -> std::expected<TuicOutbound,std::string>;
-    auto parse_vless_outbound(g::KdlNode const&) -> std::expected<VlessOutbound,std::string>;
     auto tun_endpoints_overlap(std::optional<TunInbound> const&,std::optional<TunInbound> const&) noexcept -> bool;
     auto configure_tun_network(Config&) -> std::expected<void,std::string>;
     auto validate_tun_rule_set_refs(Config const&,std::span<std::string const>,bool,std::span<std::string const>) -> std::expected<void,std::string>;
-    auto parse_masque_outbound(g::KdlNode const&) -> std::expected<MasqueOutbound,std::string>;
-    auto parse_ssh_outbound(g::KdlNode const&) -> std::expected<SshOutbound,std::string>;
-    auto parse_naive_outbound(g::KdlNode const&) -> std::expected<NaiveOutbound,std::string>;
+    auto parse_physical_outbound(kdl::Node const&, std::string const&, std::string_view, Config&,
+                                 std::optional<std::string>&, std::optional<std::string>&)
+        -> std::expected<bool, std::string>;
     auto parse_endpoint_node(g::KdlNode const&) -> std::expected<NamedEndpoint,std::string>;
-    auto validate_naive_outbounds(Config&,std::string_view,std::optional<std::string> const&,
-                                  bool (*)(void const*,std::string_view),void const*) -> std::expected<void,std::string>;
-    auto validate_extra_outbounds(Config&,std::string_view,std::optional<std::string> const&,
-                                  bool (*)(void const*,std::string_view),void const*) -> std::expected<void,std::string>;
-    auto validate_quic_ech(QuicEchOptions const&,std::string_view,bool) -> std::expected<void,std::string>;
+    auto validate_outbounds(Config&, std::span<std::uint8_t const>) -> std::expected<void, std::string>;
+    auto bind_indexed_dependencies(Config&, std::string_view, std::optional<std::string> const&)
+        -> std::expected<void, std::string>;
     using namespace config::kdl;
     using routing_detail::Route;
-    using routing_detail::NamedRouteFile;
     using routing_detail::valid_fakeip_routing;
     using routing_detail::routing;
-    using routing_detail::referenced_outbound_set;
-    auto shadowsocks_outbound(kdl::Node const&) -> std::expected<ShadowsocksOutbound, std::string>;
-    auto validate_shadowsocks(Config&, std::string const&, std::optional<std::string> const&, std::unordered_set<std::string_view> const&) -> std::expected<void, std::string>;
-    auto inbound(kdl::Node const&, Config&) -> std::expected<std::uint16_t, std::string>;
-    auto inbound_with_limits(kdl::Node const&, InboundConfig&, kdl::Node const*&) -> std::expected<std::uint16_t, std::string>;
-    auto parse_user_limits(InboundConfig&, kdl::Node const*) -> std::expected<void, std::string>;
+    auto inbound_with_limits(kdl::Node&, InboundConfig&) -> std::expected<void, std::string>;
     auto parse_http_clients(kdl::Node const&) -> std::expected<std::vector<NamedHttpClient>, std::string>;
     auto parse_state_options(kdl::Node const&) -> std::expected<StateOptions, std::string>;
     auto apply_state_options(Config&) -> std::expected<void, std::string>;
@@ -74,26 +54,30 @@ namespace config {
         bool version_seen = false, role_seen = false, inbound_seen = false, workers_seen = false, dns_seen = false;
         std::optional<std::string> direct, block;
         std::optional<Route> route;
-        std::vector<Node const*> nodes;
+        std::vector<Node*> nodes;
         bool inbounds_block=false, outbounds_block=false, endpoints_block=false;
-        for (auto const& node : *document) {
+        bool has_log = false;
+        for (auto& node : *document) {
             if (node.name=="inbounds" || node.name=="outbounds" || node.name=="endpoints") {
                 auto& seen = node.name=="inbounds" ? inbounds_block : node.name=="outbounds" ? outbounds_block : endpoints_block;
                 auto expected = node.name=="inbounds" ? "inbound" : node.name=="outbounds" ? "outbound" : "endpoint";
                 if (seen || node.tag || !node.arguments.empty() || !node.properties.empty())
                     return error("invalid or duplicate " + node.name + " block");
                 seen=true;
-                for (auto const& child : node.children) {
+                for (auto& child : node.children) {
                     if (child.name!=expected) return error("invalid child in " + node.name);
                     nodes.push_back(&child);
                 }
             } else if (node.name=="inbound" || node.name=="outbound" || node.name=="endpoint") {
                 return error("top-level " + node.name + " is removed; wrap in " + node.name + "s { ... }");
             } else {
+                if (node.name == "log") has_log = true;
                 nodes.push_back(&node);
             }
         }
-        for (auto const* item : nodes) {
+        // Inbound parsers consume their own children. Protect every original file path first.
+        if (has_log) result.log_protected_paths = logging_paths(*document);
+        for (auto* item : nodes) {
             auto const& node=*item;
             if (node.name == "schema-version") {
                 if (version_seen || !version(node)) return error("expected one schema-version 1");
@@ -142,85 +126,25 @@ namespace config {
                 auto name=argument(node);
                 if (!name || std::ranges::any_of(result.inbounds,
                     [&](auto const& entry) { return entry.name==*name; })) return error("invalid or duplicate inbound name");
-                InboundConfig parsed_inbound;
-                parsed_inbound.name = *name;
-                Node const* limit=nullptr;
-                auto port=inbound_with_limits(node,parsed_inbound,limit);
-                if (!port) return std::unexpected(port.error());
-                parsed_inbound.port = *port;
-                result.inbounds.push_back(std::move(parsed_inbound));
-                if (auto limits=parse_user_limits(result.inbounds.back(),limit); !limits)
-                    return std::unexpected(limits.error());
+                auto& parsed = result.inbounds.emplace_back();
+                parsed.name = *name;
+                if (auto ok = inbound_with_limits(*item, parsed); !ok)
+                    return std::unexpected(std::move(ok.error()));
                 inbound_seen = true;
             } else if (node.name == "outbound") {
                 auto name = argument(node);
                 auto type = text_property(node, "type");
                 if (!name || !valid_name(*name) || !type || node.properties.size() != 1)
                     return error("outbound requires a name and type");
-                if (*type == "direct" && !direct) {
-                    if (auto dial=parse_direct_dial(node,result); !dial) return std::unexpected(dial.error());
-                    direct=*name;
-                }
-                else if (*type == "block" && !block && node.children.empty()) block = *name;
-                else if (*type=="selector" || *type=="fallback" || *type=="url-test" || *type=="load-balance") {
-                    auto selector=parse_outbound_selector(node,*name,*type);
-                    if (!selector) return std::unexpected(selector.error());
+                if (*type == "selector" || *type == "fallback" || *type == "url-test" || *type == "load-balance") {
+                    auto selector = parse_outbound_selector(node, *name, *type);
+                    if (!selector) return std::unexpected(std::move(selector.error()));
                     result.selectors.push_back(std::move(*selector));
+                } else {
+                    auto parsed = parse_physical_outbound(node, *name, *type, result, direct, block);
+                    if (!parsed) return std::unexpected(std::move(parsed.error()));
+                    if (!*parsed) return error("unsupported or duplicate outbound type");
                 }
-                else if (*type == "vless") {
-                    auto parsed=parse_vless_outbound(node);
-                    if (!parsed) return std::unexpected(parsed.error());
-                    result.vless_outbounds.push_back({*name,std::move(*parsed)});
-                }
-                else if (*type == "shadowsocks") {
-                    auto parsed=shadowsocks_outbound(node);
-                    if (!parsed) return std::unexpected(parsed.error());
-                    result.shadowsocks_outbounds.push_back({*name,std::move(*parsed)});
-                }
-                else if (*type=="trojan") {
-                    auto parsed=parse_trojan_outbound(node);
-                    if (!parsed) return std::unexpected(parsed.error());
-                    result.trojan_outbounds.push_back({*name,std::move(*parsed)});
-                }
-                else if (*type=="anytls") {
-                    auto parsed=parse_anytls_outbound(node);
-                    if (!parsed) return std::unexpected(parsed.error());
-                    result.anytls_outbounds.push_back({*name,std::move(*parsed)});
-                }
-                else if(*type=="hysteria2"){
-                    auto parsed=parse_hysteria2_outbound(node);if(!parsed)return std::unexpected(parsed.error());
-                    result.hysteria2_outbounds.push_back({*name,std::move(*parsed)});
-                }
-                else if(*type=="snell") {
-                    auto parsed=parse_snell_outbound(node);if(!parsed)return std::unexpected(parsed.error());
-                    result.snell_outbounds.push_back({*name,std::move(*parsed)});
-                }
-                else if (*type=="socks5" || *type=="http-connect") {
-                    auto protocol=*type=="socks5" ? TcpProxyProtocol::socks5 : TcpProxyProtocol::http_connect;
-                    auto parsed=parse_tcp_proxy_outbound(node,protocol);
-                    if (!parsed) return std::unexpected(parsed.error());
-                    result.tcp_proxy_outbounds.push_back({*name,std::move(*parsed)});
-                }
-                else if(*type=="shadowtls") {
-                    auto parsed=parse_shadowtls_outbound(node);if(!parsed)return std::unexpected(parsed.error());
-                    result.shadowtls_outbounds.push_back({*name,std::move(*parsed)});
-                }
-                else if(*type=="tuic") {
-                    auto parsed=parse_tuic_outbound(node);if(!parsed)return std::unexpected(parsed.error());
-                    result.tuic_outbounds.push_back({*name,std::move(*parsed)});
-                }
-                else if(*type=="masque") {
-                    auto parsed=parse_masque_outbound(node);if(!parsed)return std::unexpected(parsed.error());
-                    result.masque_outbounds.push_back({*name,std::move(*parsed)});
-                }
-                else if(*type=="ssh") {
-                    auto parsed=parse_ssh_outbound(node);if(!parsed)return std::unexpected(parsed.error());
-                    result.ssh_outbounds.push_back({*name,std::move(*parsed)});
-                } else if(*type=="naive") {
-                    auto parsed=parse_naive_outbound(node);if(!parsed)return std::unexpected(parsed.error());
-                    result.naive_outbounds.push_back({*name,std::move(*parsed)});
-                }
-                else return error("unsupported or duplicate outbound type");
             } else if (node.name == "endpoint") {
                 auto parsed = parse_endpoint_node(node);
                 if (!parsed) return std::unexpected(parsed.error());
@@ -236,7 +160,6 @@ namespace config {
             return error("Tailscale endpoint supports at most 16 workers");
         if (auto applied=apply_state_options(result); !applied) return std::unexpected(applied.error());
         if (auto certs=apply_certificate_defaults(result); !certs) return std::unexpected(certs.error());
-        if (result.log) result.log_protected_paths = logging_paths(*document);
         if (!version_seen || !role_seen || (!inbound_seen && result.endpoints.empty()) || !direct || !route)
             return error("schema-version, role, inbound or endpoint, direct outbound and routing are required");
         {
@@ -308,7 +231,11 @@ namespace config {
                 sys_ifs.push_back(ep.l3().interface_name);
             }
         }
-        if (auto bound=bind_outbound_selectors(result,*direct,block); !bound) return std::unexpected(bound.error());
+        if (auto bound = bind_outbound_selectors(result, *direct, block); !bound)
+            return std::unexpected(std::move(bound.error()));
+        // Slots 0 and 1 are reserved for direct and block, even when block is absent.
+        if (result.physical_index.size() != 1 + std::size_t{block.has_value()} + result.tunnel_count())
+            return error("outbound names must be unique");
         for(auto& client:result.http_clients) {
             if(!result.dns) return error("HTTP client requires a DNS block");
             auto group=std::ranges::find(result.selectors,client.outbound,&OutboundSelector::name);
@@ -345,7 +272,6 @@ namespace config {
             if (auto ok=bind_remote_client(file.file); !ok) return std::unexpected(std::move(ok.error()));
         if (result.dns) for (auto& entry : result.dns->rule_files)
             if (auto ok=bind_remote_client(entry.file); !ok) return std::unexpected(std::move(ok.error()));
-        if (block && *block==*direct) return error("outbound names must be unique");
         for (auto& inbound_config:result.inbounds) {
             if (!inbound_config.vless || !inbound_config.vless->reality) continue;
             auto& reality=*inbound_config.vless->reality;
@@ -356,63 +282,15 @@ namespace config {
             if (found==result.dns->servers.end()) return error("Reality fallback-resolver not found");
             reality.fallback_resolver_index=static_cast<std::size_t>(found-result.dns->servers.begin());
         }
-        auto referenced = referenced_outbound_set(result, *route);
-        {
-            std::unordered_set<std::string_view> seen_vless;
-            seen_vless.reserve(result.vless_outbounds.size());
-            std::unordered_map<std::string_view, utility::SharedString> interned_paths;
-            auto intern_path = [&](utility::SharedString& s) {
-                if (s.empty()) return;
-                if (auto it = interned_paths.find(s.view()); it != interned_paths.end()) s = it->second;
-                else interned_paths.emplace(s.view(), s);
-            };
-            for (auto& entry : result.vless_outbounds) {
-                auto& outbound_config=entry.config;
-                intern_path(outbound_config.uuid_file);
-                intern_path(outbound_config.ca_file);
-                if (outbound_config.bootstrap_resolver) {
-                    if (!result.dns || !dns_hostname(outbound_config.host) || dns_ipv4(outbound_config.host))
-                        return error("vless bootstrap-resolver requires DNS configuration and a domain server host");
-                    outbound_config.bootstrap_index=result.dns->resolver_index(*outbound_config.bootstrap_resolver);
-                    if (!outbound_config.bootstrap_index) return error("vless domain-resolver references unknown DNS server or view: "+*outbound_config.bootstrap_resolver);
-                }
-                if (auto ok=validate_quic_ech(outbound_config.effective_ech(),outbound_config.server_name,result.dns.has_value()); !ok) return std::unexpected(ok.error());
-                if (entry.name==*direct || (block && entry.name==*block) || !seen_vless.insert(entry.name).second)
-                    return error("outbound names must be unique");
-                if (!referenced.contains(entry.name)) return error("vless must be referenced by routing or a detour");
-            }
-        }
-        if (auto valid=validate_shadowsocks(result,*direct,block,referenced); !valid) return std::unexpected(valid.error());
-        if (auto valid=validate_trojan(result,*direct,block); !valid) return std::unexpected(valid.error());
-        for (auto const& named:result.trojan_outbounds)
-            if (!referenced.contains(named.name)) return error("Trojan must be referenced by routing or a detour");
-        if (auto valid=validate_anytls(result,*direct,block); !valid) return std::unexpected(valid.error());
-        for (auto const& named:result.anytls_outbounds)
-            if (!referenced.contains(named.name)) return error("AnyTLS must be referenced by routing or a detour");
-        if(auto valid=validate_hysteria2(result,*direct,block);!valid)return std::unexpected(valid.error());
-        for(auto const& named:result.hysteria2_outbounds)
-            if(!referenced.contains(named.name))return error("Hysteria2 must be referenced by routing or a detour");
-        if(!result.snell_outbounds.empty()){std::unordered_set<std::string_view> seen{*direct};if(block)seen.insert(*block);
-            for(auto const& x:result.vless_outbounds)seen.insert(x.name);for(auto const& x:result.shadowsocks_outbounds)seen.insert(x.name);
-            for(auto const& x:result.trojan_outbounds)seen.insert(x.name);for(auto const& x:result.anytls_outbounds)seen.insert(x.name);
-            for(auto const& x:result.hysteria2_outbounds)seen.insert(x.name);
-            for(auto& entry:result.snell_outbounds){auto& c=entry.config;
-                if(!seen.insert(entry.name).second)return error("outbound names must be unique");
-                if(!referenced.contains(entry.name))return error("Snell must be referenced by routing or a detour");
-                if(c.bootstrap_resolver){if(!result.dns||!dns_hostname(c.host)||dns_ipv4(c.host))return error("Snell bootstrap-resolver requires DNS and domain server");
-                    c.bootstrap_index=result.dns->resolver_index(*c.bootstrap_resolver);
-                    if (!c.bootstrap_index) return error("Snell domain-resolver references unknown DNS server or view: "+*c.bootstrap_resolver);}
-            }
-        }
-        if (auto valid=validate_extra_outbounds(result,*direct,block,[](void const* p,std::string_view n) {
-            return static_cast<std::unordered_set<std::string_view> const*>(p)->contains(n);
-        },&referenced); !valid) return std::unexpected(valid.error());
+        if (auto valid = validate_outbounds(result, routing_detail::referenced_outbounds(result, *route)); !valid)
+            return std::unexpected(std::move(valid.error()));
         result.defaults=std::move(route->defaults);
         if (auto applied=apply_routing_defaults(result); !applied) return std::unexpected(applied.error());
         auto outbound=[&](std::string const& name) -> std::optional<std::size_t> {
             return outbound_index(result,*direct,block,name);
         };
-        if (auto valid=bind_outbound_dependencies(result,*direct,block); !valid) return std::unexpected(valid.error());
+        if (auto valid = bind_indexed_dependencies(result, *direct, block); !valid)
+            return std::unexpected(std::move(valid.error()));
         if (auto valid=configure_tun_network(result); !valid) return std::unexpected(valid.error());
         auto fallback=outbound(*route->default_outbound);
         if (!fallback || *fallback==1) return error("routing final must name a direct or tunnel outbound");
@@ -451,20 +329,24 @@ namespace config {
             if (dns_hijack && (!result.dns || (!route->ordered_tcp->udp && !tun_dns_tcp) ||
                 (route->ordered_tcp->udp && !dns_udp_inbounds)))
                 return error("hijack-dns requires DNS and an enabled interception path");
-            OrderedTcpConfig program{route->ordered_tcp->timeout,route->ordered_tcp->skip,route->ordered_tcp->udp,{},{},
+            OrderedTcpConfig program{route->ordered_tcp->timeout,route->ordered_tcp->skip,route->ordered_tcp->udp,{},
                 route->ordered_tcp->max_packets,route->ordered_tcp->max_bytes,
-                route->ordered_tcp->max_flows,route->ordered_tcp->skip_ports};
-            for (auto const& file:route->files) program.sets.emplace_back(file.name,file.file);
-            for(auto const& rule:route->ordered_tcp->rules) {
-                std::optional<BlockRules> file;
-                if(rule.set) {file=std::ranges::find(route->files,*rule.set,&NamedRouteFile::name)->file;file->ip_cidr_match_source=rule.ip_cidr_match_source;}
+                route->ordered_tcp->max_flows,std::move(route->ordered_tcp->skip_ports)};
+            program.rules.reserve(route->ordered_tcp->rules.size());
+            for(auto& rule:route->ordered_tcp->rules) {
                 std::size_t index=0;
                 if(rule.outbound) {auto selected=outbound(*rule.outbound);if(!selected)return error("routing rule outbound not found");index=*selected;}
-                program.rules.push_back({std::move(file),rule.action,rule.domain,index,rule.connect_timeout_ms,rule.outbound,rule.route_only,rule.predicates,rule.set,rule.reject_method,rule.reject_no_drop,rule.tls_record_fragment,rule.tls_fragment_min,rule.tls_fragment_max,rule.tcp_prefix,rule.tcp_prefix_len,rule.udp_timeout_ms,rule.udp_adaptive_timeout,rule.override_address,rule.override_port,rule.tls_fragment_fallback_delay_ms,rule.fallback_delay_ms,rule.extra});
+                program.rules.push_back({rule.set_index,rule.action,rule.domain,index,rule.connect_timeout_ms,
+                    std::move(rule.outbound),rule.route_only,std::move(rule.predicates),rule.ip_cidr_match_source,
+                    rule.reject_method,rule.reject_no_drop,rule.tls_record_fragment,rule.tls_fragment_min,
+                    rule.tls_fragment_max,rule.tcp_prefix,rule.tcp_prefix_len,rule.udp_timeout_ms,
+                    rule.udp_adaptive_timeout,std::move(rule.override_address),rule.override_port,
+                    rule.tls_fragment_fallback_delay_ms,rule.fallback_delay_ms,std::move(rule.extra)});
             }
             result.ordered_tcp=std::move(program);
             if (auto bound=routing_detail::bind_ordered_resolve_servers(result); !bound) return error(std::move(bound.error()));
         }
+        result.route_sets = std::move(route->files);
         // This MASQUE slice uses its explicit CIDR allowlist and system local
         // resolver; other routing/DNS programs are not yet wired to it.
         if(std::ranges::any_of(result.inbounds,[](auto const& entry){return entry.masque.has_value();}) &&

@@ -86,12 +86,8 @@ export namespace cli::run_detail {
                 out.push_back(spec);
                 return {};
             };
-            if (config.ordered_tcp) {
-                for (auto const& [tag, spec] : config.ordered_tcp->sets)
-                    if (auto ok = add(spec); !ok) return std::unexpected(std::move(ok.error()));
-                for (auto const& r : config.ordered_tcp->rules)
-                    if (r.file) if (auto ok = add(*r.file); !ok) return std::unexpected(std::move(ok.error()));
-            }
+            for (auto const& [tag, spec] : config.route_sets)
+                if (auto ok = add(spec); !ok) return std::unexpected(std::move(ok.error()));
             if (config.dns) for (auto const& ref : config.dns->rule_files)
                 if (auto ok = add(ref.file); !ok) return std::unexpected(std::move(ok.error()));
             return out;
