@@ -50,7 +50,8 @@ namespace relay {
             return std::unexpected("stop the server before changing outbound detours");
         if (detours.size()>outbounds.size()) return std::unexpected("too many outbound detours");
         std::vector<policy::DependencyEdge> edges;
-        std::vector<bool> seen(outbounds.size(), false);
+        edges.reserve(detours.size());
+        std::vector<bool> seen(detours.empty() ? 0 : outbounds.size());
         for (auto [outbound,detour]:detours) {
             if (outbound<2 || outbound-2>=outbounds.size() || detour==1 || (detour>=2 && detour-2>=outbounds.size()))
                 return std::unexpected("invalid outbound detour index");
@@ -61,7 +62,7 @@ namespace relay {
             seen[index]=true;
             if (detour) edges.push_back({index,detour-2});
         }
-        if (!policy::dependency_order(outbounds.size(),edges)) return std::unexpected("outbound detour cycle");
+        if (!policy::validate_dependencies(outbounds.size(),edges)) return std::unexpected("outbound detour cycle");
         for (auto& factory:outbounds) { factory.detour.reset(); factory.detour_direct=false; }
         for (auto edge:edges) outbounds[edge.consumer].detour=edge.prerequisite;
         for (auto [outbound,detour]:detours) if (!detour) outbounds[outbound-2].detour_direct=true;

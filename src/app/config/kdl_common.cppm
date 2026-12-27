@@ -33,6 +33,13 @@ export namespace config::kdl {
     auto parse_hex_bytes(std::string_view text, std::span<std::uint8_t> out) -> std::optional<std::size_t>;
     auto parse_duration_ms(std::string_view text) -> std::optional<std::uint32_t>;
     auto parse_port_list(std::string_view text) -> std::optional<std::vector<std::uint16_t>>;
+    // Bind the names after the server and rule-set declarations have
+    // been parsed. Both strings belong to the immutable KDL document.
+    struct DnsRuleNames {
+        std::string const* server;
+        std::string const* rule_set;
+        bool ip_source;
+    };
     struct RulesBlockOptions {
         std::uint32_t timeout = 300;
         bool skip = true;

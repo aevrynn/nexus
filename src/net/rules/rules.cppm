@@ -327,6 +327,8 @@ export namespace policy {
     inline constexpr std::size_t max_dependency_nodes = 131072;
     inline constexpr std::size_t max_dependency_edges = 2097152;
 
+    [[nodiscard]] auto validate_dependencies(std::size_t count, std::span<DependencyEdge const> edges)
+        -> std::expected<void, DependencyError>;
     [[nodiscard]] auto dependency_order(std::size_t count, std::span<DependencyEdge const> edges)
         -> std::expected<std::vector<std::size_t>, DependencyError>;
 }

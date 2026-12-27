@@ -1,12 +1,10 @@
 module config;
 import std;
+import config.kdl_common;
 import platform.ip_address;
 import rules;
 
 namespace config {
-    auto distribution_index(Config const& config, std::string_view direct,
-                            std::optional<std::string> const& block, std::string_view name)
-        -> std::optional<std::size_t>;
     auto make_outbound_distribution(Config const& config, std::string_view direct,
                                     std::optional<std::string> const& block)
         -> std::shared_ptr<rules::OutboundDistribution const>;
@@ -96,12 +94,12 @@ namespace config {
             auto const& selector=config.selectors[index];
             if (config.physical_index.contains(selector.name) ||
                 !config.selector_index.emplace(selector.name,index).second)
-                return std::unexpected("outbound names must be unique");
+                return kdl::error("outbound names must be unique");
         }
         if (!config.selectors.empty()) {
             for (auto const& ep : config.endpoints)
                 if (!ep.is_routable() && config.selector_index.contains(ep.name))
-                    return std::unexpected("outbound names must be unique");
+                    return kdl::error("outbound names must be unique");
         }
         std::vector<policy::DependencyEdge> edges;
         for (std::size_t index=0;index<config.selectors.size();++index) {
@@ -113,39 +111,40 @@ namespace config {
             }
         }
         auto order=policy::dependency_order(config.selectors.size(),edges);
-        if (!order) return std::unexpected("outbound selector cycle");
+        if (!order) return kdl::error("outbound selector cycle");
         for (auto index : *order) {
             auto& selector=config.selectors[index];
             selector.selected_leaf=selector.selected.empty() ? std::string_view{} : selected_outbound(config,selector.selected);
             auto udp_pick = pick_initial_udp_member(config, selector);
             selector.selected_udp = std::string(udp_pick);
             selector.selected_udp_leaf = udp_pick.empty() ? std::string_view{} : selected_udp_outbound(config, udp_pick);
-            auto has_member=[&](bool OutboundSelector::*flag) {
-                return std::ranges::any_of(selector.members,[&](auto const& name) {
-                    auto const* member=find_selector(config,name);
-                    return member && (*member).*flag;
-                });
-            };
             auto probes=selector.mode==OutboundGroupMode::fallback || selector.mode==OutboundGroupMode::url_test;
-            selector.uses_balance=selector.mode==OutboundGroupMode::load_balance || has_member(&OutboundSelector::uses_balance);
-            selector.uses_split_udp=(selector.selected_udp_leaf!=selector.selected_leaf) || has_member(&OutboundSelector::uses_split_udp);
-            selector.uses_probe=probes || has_member(&OutboundSelector::uses_probe);
+            selector.uses_balance=selector.mode==OutboundGroupMode::load_balance;
+            selector.uses_split_udp=selector.selected_udp_leaf!=selector.selected_leaf;
+            selector.uses_probe=probes;
+            for (auto const& name : selector.members) {
+                if (auto const* member=find_selector(config,name)) {
+                    selector.uses_balance |= member->uses_balance;
+                    selector.uses_split_udp |= member->uses_split_udp;
+                    selector.uses_probe |= member->uses_probe;
+                }
+            }
             if (probes && selector.uses_balance)
-                return std::unexpected("outbound probe groups require deterministically selected members");
+                return kdl::error("outbound probe groups require deterministically selected members");
         }
         return {};
     }
 
     auto reselect_outbounds(Config const& running,Config const& requested) -> std::expected<Config,std::string> {
         if (running.selectors.size()!=requested.selectors.size())
-            return std::unexpected("selector definitions require restart");
+            return kdl::error("selector definitions require restart");
         auto next=running;
         next.outbound_display_names=requested.outbound_display_names;
         for (auto& selector : next.selectors) {
             auto const* wanted=find_selector(requested,selector.name);
             if (!wanted || wanted->members!=selector.members ||
                 wanted->mode!=selector.mode || wanted->probe!=selector.probe)
-                return std::unexpected("selector definitions require restart");
+                return kdl::error("selector definitions require restart");
             selector.selected=wanted->selected;
             selector.selected_udp=wanted->selected_udp;
         }
@@ -171,13 +170,13 @@ namespace config {
                     else return true;
                 }, ep.config);
             }))
-            return std::unexpected("selector change alters a running detour and requires restart");
+            return kdl::error("selector change alters a running detour and requires restart");
 
         auto lookup=[&](std::string_view name) {return *outbound_index(next,direct,block,name);};
         next.default_outbound=lookup(next.default_outbound_name);
-        if (next.default_outbound==1) return std::unexpected("default-outbound cannot select block");
+        if (next.default_outbound==1) return kdl::error("default-outbound cannot select block");
         if (!next.global_outbound_name.empty() && lookup(next.global_outbound_name)==1)
-            return std::unexpected("global-outbound cannot select block");
+            return kdl::error("global-outbound cannot select block");
         if (next.ordered_tcp)
             for (auto& rule : next.ordered_tcp->rules)
                 if (rule.outbound_name) rule.outbound=lookup(*rule.outbound_name);
@@ -198,10 +197,15 @@ namespace config {
         -> std::expected<void, std::string> {
         auto group_base=config.tunnel_count()+2;
         auto count=group_base+config.selectors.size();
+        auto physical=[&](std::string_view name) -> std::optional<std::size_t> {
+            auto found=config.physical_index.find(name);
+            if (found==config.physical_index.end()) return {};
+            return found->second;
+        };
         auto declared=[&](std::string_view name) -> std::optional<std::size_t> {
             if (auto it=config.selector_index.find(name); it!=config.selector_index.end())
                 return group_base+it->second;
-            return physical_outbound_index(config,direct,block,name);
+            return physical(name);
         };
         std::vector<policy::DependencyEdge> dependencies;
         for (std::size_t index=0;index<config.selectors.size();++index)
@@ -214,7 +218,7 @@ namespace config {
             auto const* group = find_selector(config, name);
             if (group && (group->uses_probe || group->uses_balance)) return false;
             auto leaf = group ? std::string_view(group->selected_leaf) : name;
-            auto target = physical_outbound_index(config, direct, block, leaf);
+            auto target = physical(leaf);
             if (!target || *target == 1) return false;
             target_index = *target;
             auto node = group ? group_base + static_cast<std::size_t>(group - config.selectors.data()) : *target;
@@ -252,9 +256,9 @@ namespace config {
             return true;
         };
         if (!config.visit_outbound_lists(bind_list)) {
-            if (invalid_protocol.empty()) return std::unexpected("SOCKS5 UDP requires a physical or direct detour outbound");
+            if (invalid_protocol.empty()) return kdl::error("SOCKS5 UDP requires a physical or direct detour outbound");
             if (invalid_protocol == "Hysteria2")
-                return std::unexpected("invalid Hysteria2 detour or physical UDP socket settings on a layered node");
+                return kdl::error("invalid Hysteria2 detour or physical UDP socket settings on a layered node");
             return std::unexpected("invalid " + std::string(invalid_protocol) + " detour or socket settings on a layered node");
         }
         for (auto& ep : config.endpoints) {
@@ -283,24 +287,24 @@ namespace config {
         };
         for(auto const& entry:config.tcp_proxy_outbounds)
             if(entry.config.udp && entry.config.protocol==TcpProxyProtocol::http_connect && !packet_capable(entry.config.detour_index))
-                return std::unexpected("HTTP CONNECT-UDP detour requires a datagram-capable outbound");
+                return kdl::error("HTTP CONNECT-UDP detour requires a datagram-capable outbound");
         for(auto const& entry:config.naive_outbounds)
             if(entry.config.protocol==NaiveProtocol::h3 && !packet_capable(entry.config.detour_index))
-                return std::unexpected("NaiveProxy H3 detour requires a datagram-capable outbound");
+                return kdl::error("NaiveProxy H3 detour requires a datagram-capable outbound");
         for(auto const& entry:config.shadowsocks_outbounds)
             if(entry.config.udp_native && !packet_capable(entry.config.detour_index))
-                return std::unexpected("Shadowsocks native UDP detour requires a datagram-capable outbound");
+                return kdl::error("Shadowsocks native UDP detour requires a datagram-capable outbound");
         for(auto const& entry:config.tuic_outbounds)
             if(!packet_capable(entry.config.detour_index))
-                return std::unexpected("TUIC detour requires a datagram-capable outbound");
+                return kdl::error("TUIC detour requires a datagram-capable outbound");
         for(auto const& entry:config.masque_outbounds)
             if(!packet_capable(entry.config.detour_index))
-                return std::unexpected("MASQUE detour requires a datagram-capable outbound");
+                return kdl::error("MASQUE detour requires a datagram-capable outbound");
         for (auto const& ep : config.endpoints) {
             if (auto const* mc = std::get_if<MasqueClientEndpoint>(&ep.config); mc && !packet_capable(mc->detour_index))
-                return std::unexpected("MASQUE client endpoint detour requires a datagram-capable outbound");
+                return kdl::error("MASQUE client endpoint detour requires a datagram-capable outbound");
             if (auto const* oc = std::get_if<OpenConnectEndpoint>(&ep.config); oc && oc->dtls && !oc->dtls_fallback && oc->detour_index && *oc->detour_index != 0)
-                return std::unexpected("OpenConnect strict DTLS cannot use non-direct TCP detour");
+                return kdl::error("OpenConnect strict DTLS cannot use non-direct TCP detour");
         }
         if (config.dns) {
             for (auto const& srv : config.dns->servers) {
@@ -312,7 +316,7 @@ namespace config {
                 if (ep == config.endpoints.end() || ep->kind != expected)
                     return std::unexpected("DNS server '" + srv.name + "' references missing or mismatched endpoint '" + srv.endpoint_tag + "'");
             }
-            auto distribution=make_outbound_distribution(config,direct,block);
+            std::shared_ptr<rules::OutboundDistribution const> distribution;
             for (std::size_t i=0;i<config.dns->servers.size();++i) {
                 auto& upstream=config.dns->servers[i].upstream;
                 if (!upstream) continue;
@@ -326,9 +330,9 @@ namespace config {
                 auto validate=[&](std::string_view name) -> std::expected<std::size_t,std::string> {
                     auto target=outbound_index(config,direct,block,name);
                     if (!target || *target==1)
-                        return std::unexpected("encrypted DNS detour must name a direct or proxy outbound");
+                        return kdl::error("encrypted DNS detour must name a direct or proxy outbound");
                     if (packets && !detour_supports_udp(config, *target))
-                        return std::unexpected("DNS over QUIC/UDP detour requires a datagram-capable outbound");
+                        return kdl::error("DNS over QUIC/UDP detour requires a datagram-capable outbound");
                     return *target;
                 };
                 auto target=validate(*upstream->detour);
@@ -357,13 +361,14 @@ namespace config {
                     if (host.empty()) {
                         auto address=platform::format_ip_address(
                             std::span(upstream->address).first(upstream->ipv6 ? 16u : 4u));
-                        if (!address) return std::unexpected("cannot format DNS upstream target");
+                        if (!address) return kdl::error("cannot format DNS upstream target");
                         formatted=std::move(*address);
                         host=formatted;
                     }
-                    target=distribution->choose(*distribution_index(config,direct,block,*upstream->detour),host);
+                    if (!distribution) distribution=make_outbound_distribution(config,direct,block);
+                    target=distribution->choose(group_base+static_cast<std::size_t>(group-config.selectors.data()),host);
                 }
-                dependencies.push_back({count+i,*declared(*upstream->detour)});
+                dependencies.push_back({count+i,group ? group_base+static_cast<std::size_t>(group-config.selectors.data()) : *target});
                 upstream->detour_index=*target ? std::optional(*target) : std::nullopt;
             }
         }
@@ -372,31 +377,55 @@ namespace config {
             auto const& dns=*config.dns;
             auto view_base=count+dns.servers.size();
             nodes=view_base+dns.views.size();
-            for (std::size_t i=0;i<dns.views.size();++i) {
-                dependencies.push_back({view_base+i,count+dns.views[i].final});
-                for (auto const& rule:dns.rules)
-                    if (rule.action==policy::DnsAction::route || rule.action==policy::DnsAction::evaluate)
-                        dependencies.push_back({view_base+i,count+rule.server});
+            // All views evaluate the same rule targets but have independent
+            // fallbacks. Represent that shared fan-out once, without charging
+            // an extra node or edge to configurations at either graph limit.
+            if (!dns.views.empty()) {
+                std::vector<std::uint8_t> seen(dns.servers.size());
+                std::vector<std::size_t> targets;
+                for (auto const& rule:dns.rules) {
+                    if (rule.action!=policy::DnsAction::route && rule.action!=policy::DnsAction::evaluate) continue;
+                    if (rule.server>=seen.size()) return kdl::error("DNS rule server not found");
+                    if (!std::exchange(seen[rule.server],1)) targets.push_back(count+rule.server);
+                }
+                if (dns.views.size()>1 && targets.size()>1 && nodes<policy::max_dependency_nodes) {
+                    for (auto target:targets) dependencies.push_back({nodes,target});
+                    targets.assign(1,nodes++);
+                }
+                for (std::size_t i=0;i<dns.views.size();++i) {
+                    dependencies.push_back({view_base+i,count+dns.views[i].final});
+                    for (auto target:targets) {
+                        if (dependencies.size()>=policy::max_dependency_edges)
+                            return kdl::error("outbound or DNS dependency limit exceeded");
+                        dependencies.push_back({view_base+i,target});
+                    }
+                }
             }
         }
-        if (!policy::dependency_order(nodes,dependencies))
-            return std::unexpected("outbound or DNS dependency cycle (detour, DNS server or policy view)");
+        if (!policy::validate_dependencies(nodes,dependencies))
+            return kdl::error("outbound or DNS dependency cycle (detour, DNS server or policy view)");
         std::vector<policy::DependencyEdge> inbound_edges;
+        containers::FlatHashMap<std::string_view,std::size_t> inbound_names;
         for (std::size_t i=0;i<config.inbounds.size();++i) {
             auto const& detour=config.inbounds[i].listen.detour;
             if (!detour) continue;
-            auto target=std::ranges::find(config.inbounds,*detour,&InboundConfig::name);
-            if (target==config.inbounds.end())
+            if (inbound_names.empty()) {
+                inbound_names.reserve(config.inbounds.size());
+                for (std::size_t j=0;j<config.inbounds.size();++j)
+                    inbound_names.try_emplace(std::string_view(config.inbounds[j].name),j);
+            }
+            auto target=inbound_names.find(*detour);
+            if (target==inbound_names.end())
                 return std::unexpected("unknown inbound detour target: "+*detour);
-            auto idx=static_cast<std::size_t>(target-config.inbounds.begin());
+            auto idx=target->second;
             if (idx==i) return std::unexpected("inbound cannot detour to itself: "+*detour);
-            if (target->type==Inbound::tun)
+            if (config.inbounds[idx].type==Inbound::tun)
                 return std::unexpected("inbound detour target cannot be a TUN inbound: "+*detour);
             config.inbounds[i].detour_index=idx;
             inbound_edges.push_back({i,idx});
         }
-        if (!inbound_edges.empty() && !policy::dependency_order(config.inbounds.size(),inbound_edges))
-            return std::unexpected("inbound detour cycle");
+        if (!inbound_edges.empty() && !policy::validate_dependencies(config.inbounds.size(),inbound_edges))
+            return kdl::error("inbound detour cycle");
         for (auto const& cp : config.certificate_providers) {
             if (cp.kind == CertificateProviderKind::tailscale) {
                 auto ep = std::ranges::find(config.endpoints, cp.endpoint_tag, &NamedEndpoint::name);
@@ -420,7 +449,7 @@ namespace config {
         for (auto const& in : config.inbounds) {
             if (in.vless) { if (auto ok = check_cert_provider(in.vless->certificate_provider); !ok) return ok;
                 if (in.vless->xhttp && in.vless->xhttp->endpoint.version == xhttp::HttpVersion::http3 && !in.vless->ech_key_file.empty())
-                    return std::unexpected("VLESS XHTTP HTTP/3 inbound does not support TLS ech-key-file"); }
+                    return kdl::error("VLESS XHTTP HTTP/3 inbound does not support TLS ech-key-file"); }
             if (in.trojan) { if (auto ok = check_cert_provider(in.trojan->certificate_provider); !ok) return ok; }
             if (in.anytls) { if (auto ok = check_cert_provider(in.anytls->certificate_provider); !ok) return ok; }
             if (in.hysteria2) { if (auto ok = check_quic_tls("Hysteria2", in.hysteria2->connection.certificate_provider, in.hysteria2->connection.alpn); !ok) return ok; }
@@ -428,10 +457,10 @@ namespace config {
             if (in.masque) { if (auto ok = check_quic_tls("MASQUE", in.masque->certificate_provider, in.masque->alpn); !ok) return ok; }
             if (in.http) { if (auto ok = check_cert_provider(in.http->certificate_provider); !ok) return ok;
                 if (in.http->has_tls && in.http->http3 && !in.http->ech_key_file.empty())
-                    return std::unexpected("HTTP/3 inbound does not support TLS ech-key-file"); }
+                    return kdl::error("HTTP/3 inbound does not support TLS ech-key-file"); }
             if (in.naive) { if (auto ok = check_cert_provider(in.naive->certificate_provider); !ok) return ok;
                 if (in.naive->protocol != NaiveProtocol::h2 && !in.naive->ech_key_file.empty())
-                    return std::unexpected("NaiveProxy HTTP/3 inbound does not support TLS ech-key-file"); }
+                    return kdl::error("NaiveProxy HTTP/3 inbound does not support TLS ech-key-file"); }
         }
         for (auto const& ep : config.endpoints) {
             if (auto const* os = std::get_if<OpenVpnServerEndpoint>(&ep.config)) { if (auto ok = check_cert_provider(os->certificate_provider); !ok) return ok; }

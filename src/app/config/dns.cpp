@@ -10,10 +10,7 @@ import rules.kdl_predicate;
 namespace config {
     namespace g = ::glaze;
     using namespace config::kdl;
-    auto parse_dns_rule(g::KdlNode const& child,
-        std::vector<std::pair<DnsRule,std::string>>& pending,
-        std::vector<std::pair<std::size_t,std::pair<std::string,bool>>>& references)
-        -> std::expected<void,std::string>;
+    auto parse_dns_rule(g::KdlNode const& child,DnsRule& rule) -> std::expected<DnsRuleNames,std::string>;
     auto dns_ipv4(std::string_view text) -> std::optional<std::array<std::uint8_t,4>> {
         std::array<std::uint8_t,4> bytes{};
         for (std::size_t i=0;i<bytes.size();++i) {
@@ -68,26 +65,30 @@ namespace config {
     }
     auto parse_fakeip(kdl::Node const&) -> std::expected<std::pair<DnsFakeIp, std::string>, std::string>;
 
-    auto parse_dns(Node const& node) -> std::expected<DnsRouting, std::string> {
+    [[gnu::cold]] auto parse_dns(Node const& node) -> std::expected<DnsRouting, std::string> {
         if (node.tag || !node.arguments.empty() || !node.properties.empty()) return error("dns takes no arguments or properties");
         DnsRouting result;
-        std::vector<std::pair<DnsRule,std::string>> pending;
+        std::vector<DnsRuleNames> bindings;
+        containers::FlatHashMap<std::string_view,std::size_t> server_index,view_index;
         struct NamedFile {
             BlockRules file;
             std::array<std::optional<std::size_t>,2> bindings{};
         };
         FlatNameMap<NamedFile> rule_files;
-        std::vector<std::pair<std::size_t,std::pair<std::string,bool>>> rule_references;
-        std::vector<std::pair<std::size_t,std::string>> dependencies;
+        std::vector<std::pair<std::size_t,std::string_view>> dependencies;
         std::optional<std::string> final, fakeip_server;
         bool strategy_seen=false, cache_seen=false, edns_seen=false, reverse_seen=false, flush_seen=false, capacity_seen=false, max_bytes_seen=false;
         std::vector<Node const*> children;
         std::vector<std::pair<std::string,std::string>> views;
-        bool servers_seen=false; for (auto const& child : node.children) {
+        std::size_t rule_count=0;
+        bool servers_seen=false;
+        for (auto const& child : node.children) {
             if (child.name=="servers") {
                 if (servers_seen || child.tag || !child.arguments.empty() || !child.properties.empty())
                     return error("invalid or duplicate DNS servers block");
                 servers_seen=true;
+                server_index.reserve(child.children.size());
+                result.servers.reserve(child.children.size());
                 for (auto const& server : child.children) {
                     if (server.name!="server") return error("servers accepts only server nodes");
                     children.push_back(&server);
@@ -95,9 +96,12 @@ namespace config {
             } else if (child.name=="server") {
                 return error("bare DNS server is removed; use dns { servers { ... } }");
             } else {
+                if (child.name=="rule") ++rule_count;
                 children.push_back(&child);
             }
         }
+        result.rules.reserve(rule_count);
+        bindings.reserve(rule_count);
         for (auto const* item : children) {
             auto const& child=*item;
             if (child.name=="listen") {
@@ -119,7 +123,7 @@ namespace config {
                 auto type=text_property(child,"type");
                 bool allows_children = type && (*type=="hosts" || *type=="tailscale" || *type=="openvpn" || *type=="openconnect");
                 if (!name || !valid_name(*name) || !type || (!child.children.empty() && !allows_children) ||
-                    std::ranges::any_of(result.servers,[&](auto const& server) { return server.name==*name; }))
+                    !server_index.try_emplace(std::string_view(*name),result.servers.size()).second)
                     return error("invalid or duplicate DNS server name");
                 std::optional<DnsUpstream> upstream;
                 DnsServer server_entry{*name, std::nullopt};
@@ -280,7 +284,7 @@ namespace config {
                 auto name=argument(child), fallback=text_property(child,"final");
                 if (!name || !valid_name(*name) || !fallback || !valid_name(*fallback) ||
                     child.properties.size()!=1 || !child.children.empty() ||
-                    std::ranges::any_of(views,[&](auto const& entry){return entry.first==*name;}))
+                    !view_index.try_emplace(std::string_view(*name),views.size()).second)
                     return error("invalid or duplicate DNS view");
                 views.emplace_back(*name,*fallback);
             } else if (child.name=="rule-set") {
@@ -289,8 +293,9 @@ namespace config {
                 if (!rule_files.try_emplace(std::move(parsed->first),NamedFile{std::move(parsed->second)}).second)
                     return error("duplicate DNS rule-set entry");
             } else if (child.name=="rule") {
-                auto parsed=parse_dns_rule(child,pending,rule_references);
+                auto parsed=parse_dns_rule(child,result.rules.emplace_back());
                 if (!parsed) return std::unexpected(std::move(parsed.error()));
+                bindings.push_back(*parsed);
             } else if (child.name=="final") {
                 auto name=scalar(child);
                 if (final || !name || !valid_name(*name)) return error("invalid DNS final server");
@@ -351,11 +356,12 @@ namespace config {
             } else return error("unsupported DNS node: " + child.name);
         }
         if (result.servers.empty()) return error("dns requires at least one server");
-        auto index=[&](std::string const& name) -> std::optional<std::size_t> {
-            auto found=std::ranges::find(result.servers,name,&DnsServer::name);
-            if (found==result.servers.end()) return {};
-            return static_cast<std::size_t>(found-result.servers.begin());
+        auto index=[&](std::string_view name) -> std::optional<std::size_t> {
+            auto found=server_index.find(name);
+            if (found==server_index.end()) return {};
+            return found->second;
         };
+        result.views.reserve(views.size());
         for (auto& [name,fallback] : views) {
             if (index(name)) return error("DNS view conflicts with server: "+name);
             auto selected=index(fallback);
@@ -368,13 +374,11 @@ namespace config {
             if (!selected) return error("DNS final server not found");
             result.final=*selected;
         }
-        for (auto& [rule,server] : pending) {
-            if (rule.action==policy::DnsAction::route || rule.action==policy::DnsAction::evaluate) {
-                auto selected=index(server);
-                if (!selected) return error("DNS rule server not found");
-                rule.server=*selected;
-            }
-            result.rules.push_back(std::move(rule));
+        for (std::size_t i=0;i<bindings.size();++i) {
+            if (!bindings[i].server) continue;
+            auto selected=index(*bindings[i].server);
+            if (!selected) return error("DNS rule server not found");
+            result.rules[i].server=*selected;
         }
         if(!policy::validate_dns_response_tags(result.rules))return error("DNS evaluate tags must be unique and referenced only after their definition");
         if(!policy::validate_dns_concurrency(result.rules))return error("DNS concurrent rules exceed query or race capacity");
@@ -382,34 +386,34 @@ namespace config {
         // Rules retain independent query predicates and their original evaluation order.
         result.rule_files.reserve(rule_files.size());
         std::size_t used_files=0;
-        for (auto const& [index,reference]:rule_references) {
-            auto found=rule_files.find(reference.first);
+        for (std::size_t i=0;i<bindings.size();++i) {
+            auto const& binding=bindings[i];
+            if (!binding.rule_set) continue;
+            auto found=rule_files.find(*binding.rule_set);
             if (found==rule_files.end()) return error("DNS rule-set reference not found");
             auto& entry=found->second;
-            if (reference.second && entry.file.format!=RuleFormat::srs && entry.file.format!=RuleFormat::nxmm)
+            if (binding.ip_source && entry.file.format!=RuleFormat::srs && entry.file.format!=RuleFormat::nxmm)
                 return error("DNS ip-cidr-match-source requires SRS or NXMM format");
-            auto& slot=entry.bindings[reference.second];
+            auto& slot=entry.bindings[binding.ip_source];
             if (!slot) {
-                if (!entry.bindings[!reference.second]) ++used_files;
+                if (!entry.bindings[!binding.ip_source]) ++used_files;
                 slot=result.rule_files.size();
                 auto& file=result.rule_files.emplace_back().file;
                 file=entry.file.inline_rules ? std::move(entry.file) : entry.file;
-                file.ip_cidr_match_source=reference.second;
+                file.ip_cidr_match_source=binding.ip_source;
             }
-            result.rule_files[*slot].rules.push_back(index);
+            result.rule_files[*slot].rules.push_back(i);
         }
         if (used_files!=rule_files.size()) return error("unreferenced DNS rule-set");
+        std::vector<policy::DependencyEdge> edges;
+        edges.reserve(dependencies.size());
         for (auto const& [server,name] : dependencies) {
             auto selected=index(name);
             if (!selected) return error("DNS domain-resolver not found");
             result.servers[server].upstream->resolver=*selected;
+            edges.push_back({server,*selected});
         }
-        std::vector<policy::DependencyEdge> edges;
-        edges.reserve(dependencies.size());
-        for (std::size_t i=0;i<result.servers.size();++i)
-            if (result.servers[i].upstream && result.servers[i].upstream->resolver)
-                edges.push_back({i,*result.servers[i].upstream->resolver});
-        if (!policy::dependency_order(result.servers.size(),edges))
+        if (!policy::validate_dependencies(result.servers.size(),edges))
             return error("circular DNS domain-resolver dependency");
         if (!result.views.empty() || (result.listen && (!result.disable_cache || result.fakeip))) {
             if (!result.views.empty()) {
@@ -435,9 +439,9 @@ namespace config {
         }
         if (result.fakeip) {
             if (!result.listen) return error("fake-ip requires a DNS message listen endpoint");
-            auto upstream=std::ranges::find(result.servers,*fakeip_server,&DnsServer::name);
-            if (upstream==result.servers.end()) return error("fake-ip server is unknown");
-            result.fakeip->upstream=static_cast<std::size_t>(upstream-result.servers.begin());
+            auto upstream=index(*fakeip_server);
+            if (!upstream) return error("fake-ip server is unknown");
+            result.fakeip->upstream=*upstream;
         }
         return result;
     }

@@ -294,7 +294,7 @@ namespace relay {
                 return std::unexpected(std::make_error_code(std::errc::invalid_argument));
             dependencies.push_back({i,*server.resolver});
         }
-        if (!policy::dependency_order(routing.servers.size(),dependencies))
+        if (!policy::validate_dependencies(routing.servers.size(),dependencies))
             return std::unexpected(std::make_error_code(std::errc::invalid_argument));
         this->dns_routing=std::move(routing);
         this->dns.reset();

@@ -269,30 +269,64 @@ namespace rules {
 }
 
 namespace policy {
+    namespace {
+        // Nodes, offsets and degrees are bounded by the existing graph limits.
+        // The queue doubles as the order when a caller needs it.
+        auto traverse(std::size_t count, std::span<DependencyEdge const> edges,
+                      std::vector<std::size_t>* order) -> std::expected<void, DependencyError> {
+            if (count > max_dependency_nodes || edges.size() > max_dependency_edges)
+                return std::unexpected(DependencyError::limit);
+            if (edges.empty()) {
+                if (order) {
+                    order->reserve(count);
+                    for (auto i=count; i; --i) order->push_back(i-1);
+                }
+                return {};
+            }
+
+            using Index = std::uint32_t;
+            static_assert(std::max(max_dependency_nodes, max_dependency_edges) <= std::numeric_limits<Index>::max());
+            auto storage = std::make_unique_for_overwrite<Index[]>(3 * count + 1 + edges.size());
+            auto* offsets = storage.get();
+            auto* indegree = offsets + count + 1;
+            auto* queue = indegree + count;
+            auto* adjacent = queue + count;
+            std::fill(offsets, queue, 0u);
+            for (auto edge : edges) {
+                if (edge.consumer >= count || edge.prerequisite >= count)
+                    return std::unexpected(DependencyError::invalid_edge);
+                ++offsets[edge.consumer];
+                ++indegree[edge.prerequisite];
+            }
+            // Fill backwards from each range end. This restores the starts and
+            // keeps equal-priority dependencies in their original input order.
+            for (std::size_t i=1; i<=count; ++i) offsets[i] += offsets[i-1];
+            for (auto edge : edges | std::views::reverse)
+                adjacent[--offsets[edge.consumer]] = static_cast<Index>(edge.prerequisite);
+            std::size_t end=0;
+            for (Index i=0; i<count; ++i) if (!indegree[i]) queue[end++]=i;
+            for (std::size_t next=0; next<end; ++next) {
+                auto node=queue[next];
+                for (auto i=offsets[node]; i<offsets[node+1]; ++i) {
+                    auto target=adjacent[i];
+                    if (--indegree[target]==0) queue[end++]=target;
+                }
+            }
+            if (end!=count) return std::unexpected(DependencyError::cycle);
+            if (order) order->assign(std::make_reverse_iterator(queue+end),std::make_reverse_iterator(queue));
+            return {};
+        }
+    }
+
+    auto validate_dependencies(std::size_t count, std::span<DependencyEdge const> edges)
+        -> std::expected<void, DependencyError> {
+        return traverse(count,edges,nullptr);
+    }
+
     auto dependency_order(std::size_t count, std::span<DependencyEdge const> edges)
         -> std::expected<std::vector<std::size_t>, DependencyError> {
-        if (count > max_dependency_nodes || edges.size() > max_dependency_edges)
-            return std::unexpected(DependencyError::limit);
-        std::vector<std::size_t> offsets(count + 1), indegree(count);
-        for (auto edge : edges) {
-            if (edge.consumer >= count || edge.prerequisite >= count)
-                return std::unexpected(DependencyError::invalid_edge);
-            ++offsets[edge.consumer + 1]; ++indegree[edge.prerequisite];
-        }
-        for (std::size_t i = 0; i < count; ++i) offsets[i + 1] += offsets[i];
-        auto cursor = offsets;
-        std::vector<std::size_t> adjacent(edges.size());
-        for (auto edge : edges) adjacent[cursor[edge.consumer]++] = edge.prerequisite;
         std::vector<std::size_t> order;
-        order.reserve(count);
-        for (std::size_t i = 0; i < count; ++i) if (!indegree[i]) order.push_back(i);
-        for (std::size_t next = 0; next < order.size(); ++next) {
-            auto node = order[next];
-            for (auto i = offsets[node]; i < offsets[node + 1]; ++i)
-                if (--indegree[adjacent[i]] == 0) order.push_back(adjacent[i]);
-        }
-        if (order.size() != count) return std::unexpected(DependencyError::cycle);
-        std::ranges::reverse(order);
+        if (auto result=traverse(count,edges,&order); !result) return std::unexpected(result.error());
         return order;
     }
 }

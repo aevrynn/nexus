@@ -239,6 +239,29 @@ routing { final "edge"; }
         rules.replace(rules.find("detour=\"edge\""),13,"detour=\"lower\"");
         auto graph=parse("dial",rules,dependency);
         check(!graph && graph.error().contains("dependency cycle"),"indirect cycle rejected");
+
+        std::string multi=R"kdl(dns {
+    rules {
+        - domain="edge.test" server="wire"
+        - domain="other.test" server="fallback"
+        - domain="repeat.test" server="wire"
+    }
+    view "dial" final="wire"
+    view "other" final="loop"
+    servers {
+        server "wire" type="udp" host="127.0.0.1" port=20053
+        server "fallback" type="udp" host="127.0.0.1" port=20054
+        server "loop" type="tls" host="127.0.0.1" port=853 server-name="resolver.test" ca-file="/tmp/ca.pem" detour="edge"
+    }
+})kdl";
+        auto ok=parse("dial",multi);
+        check(ok && ok->dns && ok->dns->rules.size()==3 && ok->dns->rules[1].server==1 &&
+              ok->dns->rules[2].server==0,"views share rule targets but not fallback edges");
+        auto fallback=parse("other",multi);
+        check(!fallback && fallback.error().contains("dependency cycle"),"cycle through second view fallback rejected");
+        multi.replace(multi.find("server=\"fallback\""),17,"server=\"loop\"");
+        auto route=parse("dial",multi);
+        check(!route && route.error().contains("dependency cycle"),"shared view rule cycle rejected");
     }
 
     auto datagram_rules() -> void {

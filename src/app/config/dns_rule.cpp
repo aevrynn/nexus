@@ -106,11 +106,7 @@ namespace config {
             return std::move(*decoded);
         }
     }
-    auto parse_dns_rule(g::KdlNode const& child,
-        std::vector<std::pair<DnsRule,std::string>>& pending,
-        std::vector<std::pair<std::size_t,std::pair<std::string,bool>>>& references)
-        -> std::expected<void,std::string> {
-        DnsRule rule;
+    auto parse_dns_rule(g::KdlNode const& child,DnsRule& rule) -> std::expected<DnsRuleNames,std::string> {
         auto set=text_property(child,"rule-set");auto set_field=property(child,"rule-set");
         auto ip_source_field=property(child,"ip-cidr-match-source");
         auto ip_source=ip_source_field && !ip_source_field->tag ? std::get_if<bool>(&ip_source_field->data) : nullptr;
@@ -423,8 +419,6 @@ namespace config {
             rule.query_class=static_cast<std::uint16_t>(*number);
         }
         if (!policy::normalize_dns_rule(rule,1,true)) return error("invalid DNS question rule");
-        if(set)references.push_back({pending.size(),{*set,ip_source && *ip_source}});
-        pending.push_back({std::move(rule),server ? *server : ""});
-        return {};
+        return DnsRuleNames{server,set,ip_source && *ip_source};
     }
 }
