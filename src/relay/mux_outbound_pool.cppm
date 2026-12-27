@@ -28,20 +28,7 @@ namespace relay::mux_pool_detail {
         auto cancel() noexcept -> void { if (lower) lower->cancel(); }
     };
 
-    struct PaddedLower {
-        LowerAdapter raw;
-        mux::sing::PaddingStream<LowerAdapter> padded{raw};
-        bool use_padding = false;
-        explicit PaddedLower(bool pad) noexcept : use_padding(pad) {}
-        auto read(std::span<std::uint8_t> dst) -> capy::task<std::expected<std::size_t, std::string>> {
-            return use_padding ? padded.read(dst) : raw.read(dst);
-        }
-        auto send(std::span<std::uint8_t const> src) -> capy::task<bool> {
-            return use_padding ? padded.send(src) : raw.send(src);
-        }
-        auto close_output() { return raw.close_output(); }
-        auto cancel() noexcept -> void { raw.cancel(); }
-    };
+    using PaddedLower = mux::sing::PaddingStream<LowerAdapter>;
 
     inline auto timed_bool(capy::task<bool> op) -> capy::task<capy::results<bool>> {
         bool const ok = co_await std::move(op);
@@ -81,6 +68,7 @@ namespace relay::mux_pool_detail {
     struct Carrier {
         using Proto = typename Traits::Proto;
         Session state;
+        LowerAdapter raw;
         PaddedLower lower;
         Proto proto;
         bool starting = false, running = false, canceled = false;
@@ -98,7 +86,7 @@ namespace relay::mux_pool_detail {
         }
 
         Carrier(OutboundContext const& env, config::MultiplexConfig const& cfg, bool direct)
-            : state(env.context), lower(cfg.padding), proto(Traits::make_proto(lower, cfg)) {
+            : state(env.context), lower(raw, cfg.padding), proto(Traits::make_proto(lower, cfg)) {
             state.dns = env.resolve_dns();
             state.local_dns = env.resolve_local_dns();
             state.route_snapshot = env.resolve_route_snapshot();
@@ -201,15 +189,15 @@ namespace relay::mux_pool_detail {
             struct StartGuard { CarrierT& c; bool committed = false; ~StartGuard() noexcept { c.starting = false; if (!committed) c.cancel(); } } start_guard{*carrier};
             carriers.push_back(carrier);
             reaper_.added(carriers.size());
-            carrier->lower.raw.lower = detour ? inner.through(carrier->state, env.context, *detour, false)
+            carrier->raw.lower = detour ? inner.through(carrier->state, env.context, *detour, false)
                 : inner.create(carrier->state, env.context, false, direct ? env.direct_options : nullptr);
-            if (!carrier->lower.raw.lower) co_return std::unexpected(TunnelConnectResult::failed);
+            if (!carrier->raw.lower) co_return std::unexpected(TunnelConnectResult::failed);
             std::stop_callback cb(stop.get_token(), [carrier]() noexcept { carrier->cancel(); });
-            auto connected = co_await carrier->lower.raw.lower->connect_domain(mux::sing::magic_domain, mux::sing::magic_port, deadline);
+            auto connected = co_await carrier->raw.lower->connect_domain(mux::sing::magic_domain, mux::sing::magic_port, deadline);
             if (connected != TunnelConnectResult::connected || stopped || stop.stop_requested())
                 co_return std::unexpected(connected == TunnelConnectResult::connected ? TunnelConnectResult::failed : connected);
             auto sreq = mux::sing::encode_session_request({mux::sing::version_1, Traits::proto_id, cfg.padding});
-            auto [ec, sent] = co_await corosio::timeout(timed_bool(carrier->lower.raw.send(sreq)), deadline);
+            auto [ec, sent] = co_await corosio::timeout(timed_bool(carrier->raw.send(sreq)), deadline);
             if (ec || !sent || stopped || stop.stop_requested())
                 co_return std::unexpected(capy::is_timeout(ec) || Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed);
             carrier->starting = false; carrier->start_run(carrier, env.context); start_guard.committed = true;

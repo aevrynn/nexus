@@ -107,9 +107,9 @@ export namespace mux::smux {
                         begin=0; end=available;
                     }
                     auto room = std::span(buffer.get()+end,capacity-end);
-                    auto r = co_await lower.read(room);
+                    auto r = co_await mux::read_wire(lower, room);
                     if (!r || !*r || *r>room.size()) break;
-                    end += *r;
+                    end += mux::decode_wire(lower, room.first(*r));
                     continue;
                 }
                 auto payload = std::span<std::uint8_t const>(buffer.get()+begin,needed);
@@ -127,6 +127,27 @@ export namespace mux::smux {
                 header.reset();
             }
             co_return capy::results<>{closed_ ? std::error_code{} : std::make_error_code(std::errc::io_error)};
+        }
+
+        auto prepare_frame(Command cmd, std::uint32_t sid, std::span<std::uint8_t const> payload)
+            -> std::span<std::uint8_t const> {
+            FrameHeader hdr{streams_.version(), cmd, static_cast<std::uint16_t>(payload.size()), sid};
+            // All callers keep write_mutex_ locked until the lower write finishes.
+            // Header-only frames also need storage that survives suspension.
+            auto header = encode_header(hdr);
+            if (payload.empty()) {
+                write_header_ = header;
+                return write_header_;
+            }
+            auto const total = header_size + payload.size();
+            if (write_capacity_<total) {
+                auto const size=std::max(total,std::min(write_capacity_*2,header_size+65535));
+                write_buf_=std::make_unique_for_overwrite<std::uint8_t[]>(size);
+                write_capacity_=size;
+            }
+            std::memcpy(write_buf_.get(),header.data(),header_size);
+            std::memcpy(write_buf_.get()+header_size,payload.data(),payload.size());
+            return {write_buf_.get(),total};
         }
 
         template<class Lower>
@@ -205,20 +226,7 @@ export namespace mux::smux {
 
         auto send_locked(Command cmd, std::uint32_t sid, std::span<std::uint8_t const> payload = {})
             -> capy::task<bool> {
-            FrameHeader hdr{streams_.version(), cmd, static_cast<std::uint16_t>(payload.size()), sid};
-            // All callers keep write_mutex_ locked until the lower write finishes.
-            // Header-only frames also need storage that survives suspension.
-            write_header_ = encode_header(hdr);
-            if (payload.empty()) return lower().send(write_header_);
-            auto const total = header_size + payload.size();
-            if (write_capacity_<total) {
-                auto const size=std::max(total,std::min(write_capacity_*2,header_size+65535));
-                write_buf_=std::make_unique_for_overwrite<std::uint8_t[]>(size);
-                write_capacity_=size;
-            }
-            std::memcpy(write_buf_.get(),write_header_.data(),header_size);
-            std::memcpy(write_buf_.get()+header_size,payload.data(),payload.size());
-            return lower().send(std::span<std::uint8_t const>(write_buf_.get(),total));
+            return lower().send(prepare_frame(cmd, sid, payload));
         }
 
         auto write_frame(Command cmd, std::uint32_t sid, std::span<std::uint8_t const> payload = {})

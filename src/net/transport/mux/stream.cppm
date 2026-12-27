@@ -4,6 +4,19 @@ import capy;
 import platform.socket_options;
 
 export namespace mux {
+    // A framing adapter can strip metadata from the completed read in
+    // place. A zero payload still represents progress on the wire.
+    template<class Lower>
+    auto read_wire(Lower& lower, std::span<std::uint8_t> buffer) {
+        if constexpr (requires { lower.read_wire(buffer); }) return lower.read_wire(buffer);
+        else return lower.read(buffer);
+    }
+    template<class Lower>
+    auto decode_wire(Lower& lower, std::span<std::uint8_t> bytes) -> std::size_t {
+        if constexpr (requires { lower.decode_wire(bytes); }) return lower.decode_wire(bytes);
+        else return bytes.size();
+    }
+
     // A stream is a byte sequence. Consume directly into the caller's buffer.
     // Flow-control limits are enforced by the owning protocol before append.
     class ByteQueue {

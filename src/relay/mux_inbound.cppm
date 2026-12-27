@@ -297,12 +297,8 @@ namespace relay {
         if (!req || session.closed || (cfg.padding && !req->padding)) co_return;
         session.relaying = true;
         session.touched = Clock::now();
-        if (req->padding) {
-            mux::sing::PaddingStream<Stream> padded(underlying);
-            co_await mux_in::run_mux_server(session, context, policy, padded, req->protocol, cfg.max_streams);
-        } else {
-            co_await mux_in::run_mux_server(session, context, policy, underlying, req->protocol, cfg.max_streams);
-        }
+        mux::sing::PaddingStream lower(underlying, req->padding);
+        co_await mux_in::run_mux_server(session, context, policy, lower, req->protocol, cfg.max_streams);
     }
 }
 

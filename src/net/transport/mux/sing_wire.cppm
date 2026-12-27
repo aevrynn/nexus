@@ -191,31 +191,70 @@ export namespace mux::sing {
         co_return true;
     }
 
+    // The first 16 chunks may be split or coalesced at arbitrary byte
+    // boundaries. Only a partial header and two lengths survive a read.
+    class PaddingDecoder {
+        std::array<std::uint8_t, 4> header_{};
+        std::uint8_t filled_ = 0, chunks_;
+        std::uint16_t data_ = 0, padding_ = 0;
+
+        auto unpack(std::span<std::uint8_t> bytes) noexcept -> std::size_t {
+            auto* dst = bytes.data();
+            auto src = bytes;
+            while (chunks_ && !src.empty()) {
+                if (filled_ < header_.size()) {
+                    auto n = std::min(header_.size() - filled_, src.size());
+                    std::memcpy(header_.data() + filled_, src.data(), n);
+                    filled_ += n;
+                    src = src.subspan(n);
+                    if (filled_ < header_.size()) break;
+                    data_ = (header_[0] << 8) | header_[1];
+                    padding_ = (header_[2] << 8) | header_[3];
+                }
+                auto n = std::min<std::size_t>(data_, src.size());
+                if (n && src.data() != dst) std::memmove(dst, src.data(), n);
+                dst += n;
+                src = src.subspan(n);
+                data_ -= n;
+                if (data_) break;
+                auto skip = std::min<std::size_t>(padding_, src.size());
+                padding_ -= skip;
+                src = src.subspan(skip);
+                if (padding_) break;
+                filled_ = 0;
+                --chunks_;
+            }
+            // A read may span the last padding byte and unframed payload.
+            if (!src.empty() && src.data() != dst) std::memmove(dst, src.data(), src.size());
+            return static_cast<std::size_t>(dst - bytes.data()) + src.size();
+        }
+    public:
+        explicit PaddingDecoder(bool padded = true) noexcept : chunks_(padded ? first_paddings : 0) {}
+        [[nodiscard]] auto active() const noexcept -> bool { return chunks_ != 0; }
+        [[nodiscard]] auto incomplete() const noexcept -> bool { return filled_ != 0; }
+        [[nodiscard]] auto consume(std::span<std::uint8_t> bytes) noexcept -> std::size_t {
+            return active() && !bytes.empty() ? unpack(bytes) : bytes.size();
+        }
+    };
+
     template<class Lower>
     class PaddingStream {
         Lower& lower_;
-        std::size_t read_chunks_{0}, write_chunks_{0};
-        std::size_t read_remaining_{0}, padding_remaining_{0};
-
-        auto skip_padding() -> capy::task<bool> {
-            std::array<std::uint8_t, 512> scratch{};
-            while (padding_remaining_ > 0) {
-                auto want = std::min(padding_remaining_, scratch.size());
-                auto r = co_await lower_.read(std::span(scratch).first(want));
-                if (!r || *r == 0 || *r > want) co_return false;
-                padding_remaining_ -= *r;
-            }
-            co_return true;
-        }
+        PaddingDecoder decoder_;
+        std::uint8_t write_chunks_;
     public:
-        explicit PaddingStream(Lower& lower) noexcept : lower_(lower) {}
+        explicit PaddingStream(Lower& lower, bool padded = true) noexcept
+            : lower_(lower), decoder_(padded), write_chunks_(padded ? first_paddings : 0) {}
 
-        using ReadTask=capy::task<std::expected<std::size_t, std::string>>;
+        // Session drivers can process a read with no payload (header or
+        // padding only) in their existing loop. Preserve the lower awaitable.
+        auto read_wire(std::span<std::uint8_t> out) { return lower_.read(out); }
+        auto decode_wire(std::span<std::uint8_t> bytes) noexcept { return decoder_.consume(bytes); }
 
+        using ReadTask = capy::task<std::expected<std::size_t, std::string>>;
         auto read(std::span<std::uint8_t> out) -> ReadTask {
-            if constexpr (std::same_as<decltype(lower_.read(out)),ReadTask>) {
-                if (read_chunks_==first_paddings && !read_remaining_ && !padding_remaining_)
-                    return lower_.read(out);
+            if constexpr (std::same_as<decltype(lower_.read(out)), ReadTask>) {
+                if (!decoder_.active()) return lower_.read(out);
             }
             return read_padded(out);
         }
@@ -224,46 +263,23 @@ export namespace mux::sing {
         auto read_padded(std::span<std::uint8_t> out) -> ReadTask {
             if (out.empty()) co_return std::size_t{0};
             for (;;) {
-                if (read_remaining_ > 0) {
-                    auto want = std::min(out.size(), read_remaining_);
-                    auto r = co_await lower_.read(out.first(want));
-                    if (!r || *r == 0 || *r > want) co_return std::unexpected(std::string("padded stream EOF"));
-                    read_remaining_ -= *r;
-                    co_return *r;
+                auto r = co_await read_wire(out);
+                if (!r || *r > out.size()) co_return std::unexpected(std::string("mux lower read failed"));
+                if (!*r) {
+                    if (decoder_.incomplete()) co_return std::unexpected(std::string("truncated padded chunk"));
+                    co_return std::size_t{0};
                 }
-                if (padding_remaining_ > 0) {
-                    if (!co_await skip_padding()) co_return std::unexpected(std::string("padded skip EOF"));
-                }
-                if (read_chunks_ < first_paddings) {
-                    std::array<std::uint8_t, 4> hdr{};
-                    std::size_t got = 0;
-                    while (got < hdr.size()) {
-                        auto r = co_await lower_.read(std::span(hdr).subspan(got));
-                        if (!r || *r>hdr.size()-got) co_return std::unexpected(std::string("padded header read error"));
-                        if (*r == 0) {
-                            if (got == 0) co_return std::size_t{0};
-                            co_return std::unexpected(std::string("truncated padded header"));
-                        }
-                        got += *r;
-                    }
-                    read_remaining_ = (static_cast<std::size_t>(hdr[0]) << 8) | hdr[1];
-                    padding_remaining_ = (static_cast<std::size_t>(hdr[2]) << 8) | hdr[3];
-                    ++read_chunks_;
-                    continue;
-                }
-                auto r = co_await lower_.read(out);
-                if (!r) co_return std::unexpected(std::string("mux lower read failed"));
-                co_return *r;
+                if (auto n = decode_wire(out.first(*r))) co_return n;
             }
         }
 
         auto send_padded(std::span<std::uint8_t const> bytes) -> capy::task<bool> {
             while (!bytes.empty()) {
-                if (write_chunks_ < first_paddings) {
+                if (write_chunks_) {
                     auto chunk = bytes.first(std::min<std::size_t>(bytes.size(), 65535));
                     auto wire = encode_padding_chunk(chunk);
                     if (!co_await lower_.send(wire)) co_return false;
-                    ++write_chunks_;
+                    --write_chunks_;
                     bytes = bytes.subspan(chunk.size());
                 } else {
                     if (!co_await lower_.send(bytes)) co_return false;
@@ -275,7 +291,7 @@ export namespace mux::sing {
 
     public:
         auto send(std::span<std::uint8_t const> bytes) -> capy::task<bool> {
-            if (write_chunks_==first_paddings && !bytes.empty()) return lower_.send(bytes);
+            if (!write_chunks_ && !bytes.empty()) return lower_.send(bytes);
             return send_padded(bytes);
         }
         auto close_output() { return lower_.close_output(); }

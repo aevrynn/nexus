@@ -2,6 +2,7 @@ import std;
 import capy;
 import corosio;
 import mux.stream;
+import mux.sing_wire;
 import mux.smux_wire;
 import mux.smux_streams;
 import mux.smux_session;
@@ -11,6 +12,44 @@ import platform.socket_options;
 namespace {
     namespace smux=mux::smux;
     using namespace std::chrono_literals;
+
+    auto padding_boundaries() -> bool {
+        using namespace mux::sing;
+        std::vector<std::uint8_t> encoded, expected;
+        // Include empty chunks, zero padding and an unframed tail in the
+        // same read. Split at every possible offset, including in a header.
+        for (std::size_t i = 0; i < first_paddings; ++i) {
+            std::vector<std::uint8_t> data(i % 5, static_cast<std::uint8_t>(i));
+            auto chunk = encode_padding_chunk(data, static_cast<std::uint16_t>(i % 4));
+            encoded.append_range(chunk);
+            expected.append_range(data);
+        }
+        std::array<std::uint8_t, 5> tail{0, 0, 0, 0, 91};
+        encoded.append_range(tail);
+        expected.append_range(tail);
+        for (std::size_t split = 0; split <= encoded.size(); ++split) {
+            PaddingDecoder decoder;
+            auto wire = encoded;
+            auto head = std::span(wire).first(split), rest = std::span(wire).subspan(split);
+            auto first = decoder.consume(head);
+            auto second = decoder.consume(rest);
+            if (decoder.active() || decoder.incomplete() || first + second != expected.size()) return false;
+            if (!std::ranges::equal(head.first(first), std::span(expected).first(first)) ||
+                !std::ranges::equal(rest.first(second), std::span(expected).subspan(first))) return false;
+        }
+        PaddingDecoder plain(false);
+        auto copy = encoded;
+        if (plain.consume(copy) != encoded.size() || copy != encoded) return false;
+        // A partial header, missing data and unfinished padding are all
+        // incomplete until their last byte arrives.
+        PaddingDecoder fragmented;
+        std::array<std::uint8_t, 7> single{0, 1, 0, 2, 42, 0, 0};
+        for (std::size_t i = 0; i < single.size(); ++i) {
+            auto n = fragmented.consume(std::span(single).subspan(i, 1));
+            if (n != (i == 4 ? 1u : 0u) || fragmented.incomplete() != (i + 1 < single.size())) return false;
+        }
+        return fragmented.active();
+    }
 
     auto queue_wrap_and_grow() -> bool {
         mux::ByteQueue queue;
@@ -205,5 +244,6 @@ int main() {
     if (!fragmented_max_frame()) return 4;
     if (!buffer_reclaim()) return 5;
     if (!tx_wraparound()) return 6;
+    if (!padding_boundaries()) return 7;
     std::println("Multiplexed buffering, stream-local wakeups, shutdown and reclaim passed");
 }

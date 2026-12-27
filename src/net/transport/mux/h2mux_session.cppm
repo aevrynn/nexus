@@ -60,10 +60,13 @@ export namespace mux::h2mux {
             constexpr std::size_t kBuf = 16640;
             auto buf = std::make_unique_for_overwrite<std::uint8_t[]>(kBuf);
             while (!closed_) {
-                auto r = co_await lower.read(std::span<std::uint8_t>(buf.get(), kBuf));
+                auto room = std::span(buf.get(), kBuf);
+                auto r = co_await mux::read_wire(lower, room);
                 if (closed_) break;
                 if (!r || *r == 0 || *r > kBuf) break;
-                std::span<std::uint8_t const> pending(buf.get(), *r);
+                auto n = mux::decode_wire(lower, room.first(*r));
+                if (!n) continue;
+                std::span<std::uint8_t const> pending(buf.get(), n);
                 while (!pending.empty() && !closed_) {
                     auto consumed = core_.receive(pending);
                     if (!consumed || *consumed == 0 || *consumed > pending.size()) {
