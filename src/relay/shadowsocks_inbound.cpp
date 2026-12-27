@@ -20,6 +20,7 @@ import capy;
 import relay.stream_relay;
 import uot;
 import net.stream_datagrams;
+import :stream_datagrams;
 import net.udp_route;
 import net.udp_authorization;
 import xudp;
@@ -186,7 +187,6 @@ namespace relay {
             auto close_output() { return incoming.close_output(); }
             auto cancel() noexcept -> void { incoming.cancel(); }
         };
-        using UotHooks=net::stream_datagrams::NoHooks;
         struct DynamicTcpGuard {
             std::shared_ptr<ShadowsocksDynamicUser> user;
             ~DynamicTcpGuard() { if (user) user->tcp_sessions.fetch_sub(1, std::memory_order_relaxed); }
@@ -276,14 +276,12 @@ namespace relay {
                 auto config=*request.request();
                 session.begin_traffic(TrafficProtocol::shadowsocks_uot,config.connected ? config.destination.port : 0);
                 session.select_traffic_path(ConnectPath::datagrams);
-                auto resolver=[&](std::string name,std::uint16_t port,Clock::time_point deadline) {
-                    return resolve_udp_domain(session,context,std::move(name),port,deadline);
-                };
+                UdpDomainResolver resolver{session, context};
                 auto source=source_endpoint(session,session.ordered_tcp || policy.needs_source() || session.dns_requirements().source);
                 auto router=session.ordered_tcp ? ordered_datagram_router(session,context,source) : net::stream_datagrams::OrderedRouter{};
-                net::stream_datagrams::Server<Session,Incoming,decltype(resolver),UotHooks> state(session,context,incoming,policy,resolver,
+                net::stream_datagrams::Server state(session,context,incoming,policy,resolver,
                     {net::AddressWire::uot,config.connected,false},config.destination,source,std::move(router));
-                try { (void)co_await capy::when_all(net::stream_datagrams::tasks(state,std::span(bytes).subspan(begin,end-begin))); }
+                try { (void)co_await net::stream_datagrams::run(state,std::span(bytes).subspan(begin,end-begin)); }
                 catch (...) { session.close(); state.cancel(); }
                 fail(); co_return;
             }

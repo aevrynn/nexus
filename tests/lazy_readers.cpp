@@ -69,7 +69,7 @@ Context::~Context() {
     destroy();
 }
 struct State {
-    net::LazyReaders<32> owner;
+    net::LazyReaders owner{32};
     capy::async_event release,readiness,reading;
     std::array<unsigned,32> made{},entered{},destroyed{};
     unsigned live=0,rounds=0;
@@ -124,7 +124,7 @@ auto zero_and_precanceled() -> bool {
 auto requested_and_stable_factory() -> bool {
     State s;Context ctx;Result r;
     if(!s.owner.request(7) || !s.owner.request(7) || s.owner.request(32))return false;
-    // Temporary closure is destroyed after run() has copied it into its frame.
+    // The coroutine must own the temporary factory while it waits for later requests.
     launch(ctx,r,[&]{return s.owner.run([ptr=&s](std::size_t i){++ptr->made[i];return wait_reader(*ptr,i);});});
     ctx.pump();
     if(s.live!=1 || s.made[7]!=1 || r.done)return false;

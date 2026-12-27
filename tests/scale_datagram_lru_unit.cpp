@@ -92,7 +92,7 @@ namespace {
         check(erased > 1000 && slab.size() + erased == 4096, "LruSlab safe erase during for_each");
     }
 
-    // 2. RoutedDatagramSlots (>512 outbounds), FixedDatagramSlots (>512 peers), LazyReaders<0> (>512 readers).
+    // 2. RoutedDatagramSlots (>512 outbounds), FixedDatagramSlots (>512 peers), LazyReaders (>512 readers).
     auto test_datagram_slots_and_lazy_readers_scale() -> void {
         struct DummySlot { int tag = 0; bool canceled = false; };
 
@@ -142,20 +142,20 @@ namespace {
         auto check1 = fixed.select_or_evict(0, make_v4_peer(1), [](DummySlot&) {});
         check(check1 && !check1->evicted && fixed.slot(check1->index).tag == 1, "FixedDatagramSlots touched peer 1 survived");
 
-        // 2c. LazyReaders<0> handling 4096 concurrent readers in flat O(1)-stack loop (normal drain + error cancel).
+        // 2c. LazyReaders handling 4096 concurrent readers in flat O(1)-stack loop (normal drain + error cancel).
         {
             constexpr std::size_t kScale = 4096;
             auto ctx = corosio::make_io_context(false);
-            net::LazyReaders<0> readers(4608);
+            net::LazyReaders readers(4608);
             capy::async_event release;
             std::atomic<int> entered{0}, exited{0};
             for (std::size_t i = 0; i < kScale; ++i) {
                 if (!readers.request(i) || !readers.request(i)) {
-                    check(false, "LazyReaders<0> request 0..4095 & dedup");
+                    check(false, "LazyReaders request 0..4095 & dedup");
                     break;
                 }
             }
-            check(!readers.request(4608), "LazyReaders<0> rejects out-of-bounds index");
+            check(!readers.request(4608), "LazyReaders rejects out-of-bounds index");
             bool done = false, had_err = false;
             capy::run_async(ctx.get_executor(),
                 [&](capy::results<> v) { done = true; had_err = bool(std::get<0>(v)); },
@@ -168,20 +168,20 @@ namespace {
                 }));
             ctx.run_for(2s);
             ctx.restart();
-            check(entered.load() == static_cast<int>(kScale) && !done, "LazyReaders<0> launched all 4096 readers");
+            check(entered.load() == static_cast<int>(kScale) && !done, "LazyReaders launched all 4096 readers");
             readers.stop();
             ctx.run_for(20ms);
             ctx.restart();
-            check(!done && exited.load() == 0, "LazyReaders<0> stop() does not cancel running readers");
+            check(!done && exited.load() == 0, "LazyReaders stop() does not cancel running readers");
             release.set();
             ctx.run_for(2s);
             check(done && !had_err && exited.load() == static_cast<int>(kScale),
-                  "LazyReaders<0> flat O(1)-stack drained all 4096 readers cleanly");
+                  "LazyReaders flat O(1)-stack drained all 4096 readers cleanly");
         }
         {
             constexpr std::size_t kScale = 4096;
             auto ctx = corosio::make_io_context(false);
-            net::LazyReaders<0> readers(4608);
+            net::LazyReaders readers(4608);
             capy::async_event never_set;
             std::atomic<int> entered{0}, exited{0};
             for (std::size_t i = 0; i < kScale - 1; ++i) (void)readers.request(i);
@@ -197,11 +197,11 @@ namespace {
                 }));
             ctx.run_for(2s);
             ctx.restart();
-            check(entered.load() == static_cast<int>(kScale - 1) && !done, "LazyReaders<0> 4095 readers parked");
-            check(readers.request(kScale - 1), "LazyReaders<0> request failing reader #4095");
+            check(entered.load() == static_cast<int>(kScale - 1) && !done, "LazyReaders 4095 readers parked");
+            check(readers.request(kScale - 1), "LazyReaders request failing reader #4095");
             ctx.run_for(2s);
             check(done && had_err && exited.load() == static_cast<int>(kScale),
-                  "LazyReaders<0> error propagates & cancels/drains all 4096 readers in flat O(1) stack");
+                  "LazyReaders error propagates & cancels/drains all 4096 readers in flat O(1) stack");
         }
     }
 
@@ -212,6 +212,7 @@ namespace {
         std::atomic<int> connects{0}, sends{0}, cancels{0};
         std::atomic<int> reads_before_connect{0}, reads_after_connect{0};
         capy::async_event* connect_gate = nullptr;
+        capy::async_event original_readers, connecting, replacement_reader;
         std::uint16_t gated_port = 0;
         std::vector<std::uint16_t> connected_ports;
         std::vector<std::uint16_t> canceled_ports;
@@ -231,7 +232,10 @@ namespace {
             auto connect_packets(net::ProxyAddress const& dst, std::chrono::steady_clock::time_point)
                 -> capy::task<MockConnectResult> {
                 port = dst.port;
-                if (st->connect_gate && st->gated_port == port) (void)co_await st->connect_gate->wait();
+                if (st->connect_gate && st->gated_port == port) {
+                    st->connecting.set();
+                    (void)co_await st->connect_gate->wait();
+                }
                 connected = true;
                 ++st->connects;
                 st->connected_ports.push_back(port);
@@ -243,7 +247,11 @@ namespace {
             }
             auto read(std::span<std::uint8_t>) -> capy::task<std::expected<std::size_t, std::string>> {
                 if (!connected) ++st->reads_before_connect;
-                else ++st->reads_after_connect;
+                else {
+                    auto count = ++st->reads_after_connect;
+                    if (st->connect_gate && count == 2) st->original_readers.set();
+                    if (st->connect_gate && port == st->gated_port) st->replacement_reader.set();
+                }
                 if (!canceled) (void)co_await wait_ev.wait();
                 co_return std::unexpected(std::string("canceled"));
             }
@@ -410,8 +418,9 @@ namespace {
                 auto dl = std::chrono::steady_clock::now() + 10s;
                 check(co_await net::stream_datagrams::forward(srv, 0, make_v4_peer(1), payload, dl), "3c peer 1");
                 check(co_await net::stream_datagrams::forward(srv, 0, make_v4_peer(2), payload, dl), "3c peer 2");
+                (void)co_await ts.original_readers.wait();
                 auto releaser = [&]() -> capy::task<capy::results<>> {
-                    (void)co_await corosio::delay(30ms);
+                    (void)co_await ts.connecting.wait();
                     check(ts.reads_before_connect.load() == 0, "3c no read on unconnected replacement during connect");
                     connect_gate.set();
                     co_return capy::results<>{};
@@ -421,7 +430,7 @@ namespace {
                     co_return capy::results<>{};
                 };
                 (void)co_await capy::when_all(evictor(), releaser());
-                (void)co_await corosio::delay(20ms);
+                (void)co_await ts.replacement_reader.wait();
                 check(ts.reads_before_connect.load() == 0 && ts.reads_after_connect.load() >= 3,
                       "3c reader resumed cleanly after replacement finished connecting");
                 session.close();

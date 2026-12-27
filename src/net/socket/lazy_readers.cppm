@@ -1,6 +1,7 @@
 export module net.lazy_readers;
 import std;
 import capy;
+import functional;
 import containers.lru_slab;
 import containers.swiss_group;
 
@@ -201,18 +202,16 @@ export namespace net {
     // One association/executor, at most one reader per physical slot.
     // Flat O(1)-stack dispatch loop launches each slot reader once via run_async
     // and drains all active readers on stop/error/cancel without coroutine recursion.
-    template<std::size_t Capacity = 0>
     class LazyReaders {
         static constexpr std::uint8_t kIdle = 0, kRequested = 1, kStarted = 2;
-        std::size_t max_capacity_ = Capacity ? Capacity : 65536;
+        std::size_t max_capacity_;
         std::vector<std::uint8_t> states_;
         std::deque<std::size_t> queue_;
         capy::async_event changed_;
         bool stopped_ = false;
     public:
-        LazyReaders() = default;
         explicit LazyReaders(std::size_t capacity) noexcept
-            : max_capacity_(Capacity ? Capacity : std::max<std::size_t>(capacity, 1)) {}
+            : max_capacity_(std::max<std::size_t>(capacity, 1)) {}
         LazyReaders(LazyReaders const&) = delete;
         auto operator=(LazyReaders const&) -> LazyReaders& = delete;
 
@@ -239,11 +238,20 @@ export namespace net {
         }
         [[nodiscard]] auto stopped(this LazyReaders const& self) noexcept -> bool { return self.stopped_; }
 
-        template<class Factory>
+        // Own the temporary closure. The factory runs once per slot, never per packet.
+        using Factory = functional::move_only_function<capy::task<capy::results<>>(std::size_t)>;
         auto run(this LazyReaders& self, Factory factory) -> capy::task<capy::results<>> {
             auto const* env = co_await capy::this_coro::environment;
             auto ex = env->executor;
             auto token = env->stop_token;
+            // Direct-only traffic needs no child stop source or shared completion state.
+            while (self.queue_.empty() && !self.stopped_ && !token.stop_requested()) {
+                self.changed_.clear();
+                if (!self.queue_.empty() || self.stopped_) break;
+                auto [error] = co_await self.changed_.wait();
+                if (error) co_return capy::results<>{error};
+            }
+            if (self.stopped_ || token.stop_requested()) co_return capy::results<>{};
 
             auto st = std::make_shared<detail::LazyRunState>();
             st->owner_changed = &self.changed_;

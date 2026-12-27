@@ -454,15 +454,16 @@ routing {{ final "g"; }})kdl", port);
             auto restarted = inbounds.start(dns_cfg);
             check(!restarted && inbounds.stop() && inbounds.drained(), "F3-M7B clean restart and second stop()");
         }
-        // P4B-M5: Verify net::stream_datagrams::Server::sending stays true while process() awaits send().
+        // P4B-M5: Verify net::stream_datagrams::Server::sending stays true while process() awaits routing.
         {
             ::corosio::io_context sd_ctx; relay::Session sd_sess(sd_ctx);
             struct DummyIn { auto send_packet(net::ProxyAddress const&, std::span<std::uint8_t const>) -> ::capy::task<bool> { co_return true; } } in;
             bool saw_sending = false;
             auto pol = rules::RouteProgram::compile_policy({}, 0, 2);
-            auto resolver = [](std::string, std::uint16_t, std::chrono::steady_clock::time_point)
+            ::capy::async_event resolving, release;
+            auto resolver = [&](std::string, std::uint16_t, std::chrono::steady_clock::time_point)
                 -> ::capy::task<std::expected<std::vector<::corosio::endpoint>, std::error_code>> {
-                (void)co_await ::corosio::delay(std::chrono::milliseconds(5));
+                resolving.set(); (void)co_await release.wait();
                 co_return std::vector<::corosio::endpoint>{};
             };
             net::stream_datagrams::Server<relay::Session, DummyIn, decltype(resolver)> st(sd_sess, sd_ctx, in, *pol, std::move(resolver), net::DatagramFraming{});
@@ -471,14 +472,14 @@ routing {{ final "g"; }})kdl", port);
             st.pending.push_back({dom, {1, 2, 3}, std::chrono::steady_clock::now()}); st.pending_bytes += 3;
             bool proc_done = false;
             ::capy::run_async(sd_ctx.get_executor(), [&](auto) { proc_done = true; }, [&](std::exception_ptr) noexcept { proc_done = true; })(net::stream_datagrams::process(st));
-            ::capy::run_async(sd_ctx.get_executor())([](bool& saw, auto& state, relay::Session& sess) -> ::capy::task<> {
-                (void)co_await ::corosio::delay(std::chrono::milliseconds(1));
-                saw = state.pending.empty() && state.sending;
-                (void)co_await ::corosio::delay(std::chrono::milliseconds(15));
-                sess.close(); state.cancel();
-            }(saw_sending, st, sd_sess));
+            auto observe = [&]() -> ::capy::task<> {
+                (void)co_await resolving.wait();
+                saw_sending = st.pending.empty() && st.sending;
+                sd_sess.close(); st.cancel(); release.set();
+            };
+            ::capy::run_async(sd_ctx.get_executor())(observe());
             sd_ctx.run_for(std::chrono::seconds(2));
-            check(saw_sending && !st.sending && proc_done, "P4B-M5: stream_datagrams sending flag blocks fast-path while send() suspended");
+            check(saw_sending && !st.sending && proc_done, "P4B-M5: stream_datagrams sending flag blocks fast-path while routing is suspended");
         }
     }
 }

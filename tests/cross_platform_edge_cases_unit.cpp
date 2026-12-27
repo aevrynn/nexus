@@ -13,6 +13,10 @@ import net.happy_eyeballs;
 import quic.packet_keys;
 import quic.varint;
 import sniff.quic;
+import sniff.udp_quic;
+import net.stream_datagram_quic;
+import capy;
+import corosio;
 import tls.record;
 import tls.client_flight;
 import tls.application_io;
@@ -269,6 +273,62 @@ namespace {
         return 0;
     }
 
+    auto test_quic_lookahead() -> int {
+        using namespace std::chrono_literals;
+        using Clock=std::chrono::steady_clock;
+        struct State {
+            struct Packet {
+                int destination;
+                std::vector<std::uint8_t> payload;
+                Clock::time_point deadline;
+                std::optional<sniff::QuicProbeResult> quic{};
+            };
+            struct Session { bool closed=false; void close() noexcept { closed=true; } } session;
+            bool canceled=false;
+            std::deque<Packet> pending;
+            capy::async_event pending_wake;
+        };
+        auto sample=hex_bytes(kSampleCryptoPayload);
+        auto hello=std::span(sample).subspan(4);
+        auto fragment=[&](std::uint8_t pn, std::size_t start, std::size_t length) {
+            std::vector<std::uint8_t> plain{6};
+            (void)quic::append_varint(plain,start);
+            (void)quic::append_varint(plain,length);
+            auto bytes=hello.subspan(start,length);
+            plain.insert(plain.end(),bytes.begin(),bytes.end());
+            return seal_initial_packet(pn,std::move(plain));
+        };
+        for (int mode=0; mode<3; ++mode) {
+            State state;
+            auto limit=Clock::now()+1s;
+            State::Packet first{1,fragment(0,0,64),limit};
+            std::optional<sniff::QuicProbeResult> result;
+            auto ctx=corosio::make_io_context(false);
+            capy::run_async(ctx.get_executor(),[&](auto r) { result=std::move(r); },[](std::exception_ptr) noexcept {})(
+                net::stream_datagrams::inspect_quic(state,first,limit));
+            ctx.poll();
+            if (result || !first.quic) return 72;
+            if (mode==0) {
+                state.pending.push_back({2,fragment(1,64,hello.size()-64),limit});
+                state.pending_wake.set(); ctx.poll();
+                if (result || state.pending.front().quic) return 73;
+                state.pending.push_back({1,fragment(1,64,hello.size()-64),limit});
+            } else if (mode==1) {
+                state.canceled=true;
+            } else {
+                state.pending.push_back({1,fragment(1,64,32),Clock::now()+15ms});
+            }
+            state.pending_wake.set();
+            ctx.run_for(500ms);
+            if (!result || state.session.closed) return 74;
+            if (mode==0) {
+                auto& next=state.pending.back();
+                if (result->domain!="example.com" || !next.quic || next.quic->domain!=result->domain) return 75;
+            } else if (result->status!=sniff::QuicProbeStatus::unknown) return 76;
+        }
+        return 0;
+    }
+
     auto test_quic_connection_close_sniff() -> int {
         auto sample = hex_bytes(kSampleCryptoPayload);
         auto hello = std::span(sample).subspan(4);
@@ -310,6 +370,7 @@ auto main() -> int {
     if (auto rc = test_dns_fec0_filter(); rc != 0) { std::println("FAIL dns_fec0_filter rc={}", rc); return rc; }
     if (auto rc = test_happy_eyeballs(); rc != 0) { std::println("FAIL happy_eyeballs rc={}", rc); return rc; }
     if (auto rc = test_ktls_kernel_matrix(); rc != 0) { std::println("FAIL ktls_kernel_matrix rc={}", rc); return rc; }
+    if (auto rc = test_quic_lookahead(); rc != 0) { std::println("FAIL quic lookahead rc={}", rc); return rc; }
     if (auto rc = test_quic_connection_close_sniff(); rc != 0) { std::println("FAIL quic_0x1c rc={}", rc); return rc; }
     std::println("ALL BATCH 135-138 CROSS-PLATFORM & EDGE-CASE UNIT TESTS PASSED!");
     return 0;

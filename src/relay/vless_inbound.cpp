@@ -29,6 +29,7 @@ import xudp;
 import xudp.server_io;
 import net.udp_socket;
 import net.stream_datagrams;
+import :stream_datagrams;
 import net.datagram_frame;
 import relay.dns_state;
 import httpupgrade;
@@ -69,7 +70,6 @@ namespace relay {
             mutable xudp::ServerDirect::Handover handover;
             explicit OwnedProfile(vless::ServerProfile&& profile) : value(std::move(profile)) {}
         };
-        struct RelayHooks {};
         struct MuxStream {
             Session& session; Incoming* incoming; VisionIncoming* vision;
             auto read(std::span<std::uint8_t> bytes) -> capy::task<std::expected<std::size_t,int>> {
@@ -110,16 +110,14 @@ namespace relay {
             session.begin_traffic(TrafficProtocol::vless,destination.port);
             session.select_traffic_path(ConnectPath::datagrams);
             session.relaying=true; session.touched=Clock::now();
-            auto resolver=[&](std::string name,std::uint16_t port,Clock::time_point until) {
-                return resolve_udp_domain(session,context,std::move(name),port,until);
-            };
+            UdpDomainResolver resolver{session, context};
             auto source=source_endpoint(session,session.ordered_tcp || policy.needs_source() || session.dns_requirements().source);
             auto router=session.ordered_tcp ? ordered_datagram_router(session,context,source) : net::stream_datagrams::OrderedRouter{};
             auto framing=packetaddr ? net::DatagramFraming{.address=net::AddressWire::packetaddr} :
                 net::DatagramFraming{.connected=true};
             net::stream_datagrams::Server state(session,context,incoming,policy,resolver,
                 framing,destination,source,std::move(router));
-            try { (void)co_await capy::when_all(net::stream_datagrams::tasks(state)); }
+            try { (void)co_await net::stream_datagrams::run(state); }
             catch (...) { session.close(); state.cancel(); throw; }
         }
         auto establish(Session& session,corosio::io_context& context,OwnedProfile const& owned,
@@ -265,10 +263,10 @@ namespace relay {
             }
             session.relaying=true; session.touched=Clock::now();
             try {
-                auto first=stream_relay::direction<RelayHooks>(session,vision ?
-                    stream_relay::upload<RelayHooks>(session,*vision_incoming) : stream_relay::upload<RelayHooks>(session,*incoming));
-                auto second=stream_relay::direction<RelayHooks>(session,vision ?
-                    stream_relay::download<RelayHooks>(session,*vision_incoming) : stream_relay::download<RelayHooks>(session,*incoming));
+                auto first=stream_relay::direction(session,vision ?
+                    stream_relay::upload(session,*vision_incoming) : stream_relay::upload(session,*incoming));
+                auto second=stream_relay::direction(session,vision ?
+                    stream_relay::download(session,*vision_incoming) : stream_relay::download(session,*incoming));
                 (void)co_await capy::when_all(std::move(first),std::move(second));
             } catch (...) {
                 session.close();

@@ -26,7 +26,7 @@ namespace relay::session_udp_detail {
 #ifdef NEXUS_ENABLE_FAKEIP
     struct UotAliasTunnels {
         static constexpr std::size_t limit = alias_udp_slots;
-        using Readers = net::LazyReaders<0>;
+        using Readers = net::LazyReaders;
         enum class Send { dropped, forwarded, retry };
 
         struct AliasKey {
@@ -312,7 +312,7 @@ namespace relay::session_udp_detail {
     struct UotState {
         net::RoutedDatagramSlots<UotSlot, routed_udp_slots> routed;
         net::FixedDatagramSlots<UotSlot, socks5::UdpPeer, fixed_udp_slots> fixed;
-        net::LazyReaders<0> readers;
+        net::LazyReaders readers;
 #ifdef NEXUS_ENABLE_FAKEIP
         std::unique_ptr<UotAliasTunnels> aliases;
         std::size_t alias_cap = alias_udp_slots;

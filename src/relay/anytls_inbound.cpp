@@ -34,6 +34,7 @@ import relay.dns_state;
 import sniff.tcp;
 import sniff.tcp_io;
 import net.stream_datagrams;
+import :stream_datagrams;
 import platform.stream_peer;
 import rules;
 import socks5;
@@ -207,15 +208,13 @@ namespace relay {
             child.begin_traffic(TrafficProtocol::anytls_uot, config.connected ? config.destination.port : 0);
             child.select_traffic_path(ConnectPath::datagrams);
             child.relaying = true; child.touched = Clock::now();
-            auto resolver = [&](std::string name, std::uint16_t port, Clock::time_point limit) {
-                return resolve_udp_domain(child, context, std::move(name), port, limit);
-            };
+            UdpDomainResolver resolver{child, context};
             auto source = source_endpoint(child, child.ordered_tcp || policy.needs_source() || child.dns_requirements().source);
             auto router = child.ordered_tcp ? ordered_datagram_router(child, context, source)
                                             : net::stream_datagrams::OrderedRouter{};
             net::stream_datagrams::Server state(child, context, incoming, policy, resolver,
                 {net::AddressWire::uot, config.connected, false}, config.destination, source, std::move(router));
-            try { (void)co_await capy::when_all(net::stream_datagrams::tasks(state, std::span(bytes).subspan(begin, end - begin))); }
+            try { (void)co_await net::stream_datagrams::run(state, std::span(bytes).subspan(begin, end - begin)); }
             catch (...) { child.close(); state.cancel(); throw; }
         }
 

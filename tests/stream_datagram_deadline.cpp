@@ -1,6 +1,7 @@
 import std;
 import net.stream_datagrams;
 import net.udp_direct;
+import net.udp_domain_cache;
 import rules;
 import xudp;
 import xudp.client_io;
@@ -42,7 +43,8 @@ struct State {
     bool resolving=false,canceled=false;
     d::Clock::time_point deadline{};
     bool writer_done=false,write_failed=false,payload_live=false,held_until_release=false;
-    auto cancel() noexcept -> void {tunnel.cancel();}
+    capy::async_event timeout_wake, canceled_wake;
+    auto cancel() noexcept -> void {tunnel.cancel(); canceled_wake.set(); timeout_wake.set();}
 };
 
 auto write_xudp(State& state) -> capy::task<capy::results<>> {
@@ -54,6 +56,7 @@ auto write_xudp(State& state) -> capy::task<capy::results<>> {
     struct Guard {bool& live;~Guard(){live=false;}} guard{state.payload_live};
     x::Address target{x::Family::ipv4,{127,0,0,1},4,443};
     state.slot.active_deadline=d::Clock::now()+10ms;
+    state.timeout_wake.set();
     auto sent=co_await client.open(target,payload);
     // A transport success after expiry must not become a committed XUDP ID.
     state.write_failed=!sent;
@@ -62,8 +65,7 @@ auto write_xudp(State& state) -> capy::task<capy::results<>> {
 }
 
 auto release_after_timeout(State& state) -> capy::task<capy::results<>> {
-    auto bound=d::Clock::now()+500ms;
-    while(!state.session.closed && d::Clock::now()<bound)(void)co_await io::delay(1ms);
+    (void)co_await io::timeout(state.canceled_wake.wait(),d::Clock::now()+500ms);
     state.held_until_release=state.session.closed && state.tunnel.canceled &&
         state.tunnel.entered && state.payload_live && !state.writer_done;
     state.tunnel.release.set();
@@ -105,19 +107,54 @@ auto expired_direct() -> bool {
     std::array<std::uint8_t,32> bytes{};
     auto empty=origin.receive(bytes);if(!empty || *empty)return false;
     if(!direct.send(target,*endpoint,data,nullptr,{},d::Clock::now()+1s))return false;
-    auto until=d::Clock::now()+100ms;
-    do {
-        auto received=origin.receive(bytes);if(!received)return false;
-        if(*received)return (**received).size==data.size() &&
-            std::ranges::equal(std::span(bytes).first(data.size()),data);
-        std::this_thread::sleep_for(1ms);
-    } while(d::Clock::now()<until);
-    return false;
+    auto ctx=io::make_io_context(false);
+    d::DirectSocketWait ready(ctx);
+    ready.watch({origin.native_handle(),-1});
+    auto receive=[&]() -> capy::task<bool> {
+        do {
+            auto received=origin.receive(bytes);
+            if (!received) co_return false;
+            if (*received) co_return (**received).size==data.size() &&
+                std::ranges::equal(std::span(bytes).first(data.size()),data);
+        } while (co_await ready.wait(false));
+        co_return false;
+    };
+    bool delivered=false;
+    capy::run_async(ctx.get_executor(),[&](bool ok){delivered=ok;},[](std::exception_ptr) noexcept {})(receive());
+    ctx.run_for(1s);
+    ready.stop();
+    if (!delivered) ctx.run_for(100ms);
+    return delivered;
+}
+
+auto domain_cache_views() -> bool {
+    n::UdpDomainCache cache;
+    auto now=d::Clock::time_point{};
+    int route=0;
+    cache.sync_version(1,&route,1);
+    std::vector<n::UdpEndpoint> peers{{4,{127,0,0,1},443},{4,{127,0,0,2},443}};
+    auto const* data=peers.data();
+    auto stored=cache.store("a.example",443,std::move(peers),now);
+    if (stored.size()!=2 || stored.data()!=data) return false;
+    (void)cache.store("b.example",443,{{4,{127,0,0,3},443}},now);
+    auto hit=cache.lookup("A.EXAMPLE",443,now);
+    if (hit.size()!=2 || hit.data()!=data || hit[1].address[3]!=2) return false;
+    if (!cache.lookup("a.example",80,now).empty()) return false;
+    cache.invalidate("a.example",443);
+    if (!cache.lookup("a.example",443,now).empty()) return false;
+    if (!cache.lookup("b.example",443,now+n::UdpDomainCache::kTtl).empty()) return false;
+    for (auto [generation, network] : {std::pair{2,1},std::pair{2,2}}) {
+        (void)cache.store("a.example",443,{{4,{127,0,0,4},443}},now);
+        cache.sync_version(generation,&route,network);
+        if (!cache.lookup("a.example",443,now).empty()) return false;
+    }
+    return true;
 }
 
 auto main() -> int {
     if(!expired_direct())return 1;
     if(!timeout_and_drain(false))return 2;
     if(io::has_uring && !timeout_and_drain(true))return 3;
-    std::println("stream datagram deadline: expired direct skip, late XUDP write rejection and payload held through cancellation acknowledgement passed");
+    if (!domain_cache_views()) return 4;
+    std::println("stream datagram deadline: domain cache ownership and invalidation, expired direct skip, late XUDP write rejection and payload held through cancellation acknowledgement passed");
 }

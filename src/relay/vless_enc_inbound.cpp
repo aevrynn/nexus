@@ -25,6 +25,7 @@ import net.socket_stream;
 import net.unified_stream;
 import net.finalmask_tcp;
 import net.stream_datagrams;
+import :stream_datagrams;
 import net.datagram_frame;
 import relay.stream_relay;
 import relay.vless_mux;
@@ -153,14 +154,12 @@ namespace relay {
             session.begin_traffic(TrafficProtocol::vless, destination.port);
             session.select_traffic_path(ConnectPath::datagrams);
             session.relaying = true; session.touched = Clock::now();
-            auto resolver = [&](std::string name, std::uint16_t port, Clock::time_point until) {
-                return resolve_udp_domain(session, context, std::move(name), port, until);
-            };
+            UdpDomainResolver resolver{session, context};
             auto source = source_endpoint(session, session.ordered_tcp || policy.needs_source() || session.dns_requirements().source);
             auto router = session.ordered_tcp ? ordered_datagram_router(session, context, source) : net::stream_datagrams::OrderedRouter{};
             auto framing = packetaddr ? net::DatagramFraming{.address = net::AddressWire::packetaddr} : net::DatagramFraming{.connected = true};
             net::stream_datagrams::Server state(session, context, incoming, policy, resolver, framing, destination, source, std::move(router));
-            try { (void)co_await capy::when_all(net::stream_datagrams::tasks(state)); }
+            try { (void)co_await net::stream_datagrams::run(state); }
             catch (...) { session.close(); state.cancel(); throw; }
         }
 

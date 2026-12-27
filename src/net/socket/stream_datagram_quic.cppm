@@ -17,7 +17,6 @@ export namespace net::stream_datagrams {
     auto inspect_quic(State& state, typename State::Packet& packet, Clock::time_point deadline,
         std::uint32_t max_packets = 16, std::uint32_t max_bytes = sniff::kDefaultSniffMaxCryptoBytes)
         -> capy::task<sniff::QuicProbeResult> {
-        using namespace std::chrono_literals;
         if (state.session.closed || state.canceled || Clock::now() >= packet.deadline) {
             packet.quic = sniff::QuicProbeResult{};
             co_return *packet.quic;
@@ -38,12 +37,15 @@ export namespace net::stream_datagrams {
         std::size_t index = 0;
         auto const lookahead_cap = max_packets ? std::size_t(max_packets) : std::numeric_limits<std::size_t>::max();
         while (!state.session.closed && !state.canceled && Clock::now() < deadline && index < lookahead_cap) {
-            if (std::ranges::any_of(members, [&](auto member) {
-                return Clock::now() >= state.pending[member].deadline;
-            })) break;
             if (index >= state.pending.size()) {
-                auto [error] = co_await io::delay(1ms);
-                if (error) state.session.close();
+                state.pending_wake.clear();
+                if (state.session.closed || state.canceled) break;
+                if (index < state.pending.size()) continue;
+                auto [error] = co_await io::timeout(state.pending_wake.wait(), deadline);
+                if (error) {
+                    if (!capy::is_timeout(error)) state.session.close();
+                    break;
+                }
                 continue;
             }
             auto& next = state.pending[index];
@@ -51,8 +53,10 @@ export namespace net::stream_datagrams {
                 auto observed = probe->feed(next.payload);
                 if (observed.status == sniff::QuicProbeStatus::waiting ||
                     observed.status == sniff::QuicProbeStatus::matched ||
-                    observed.status == sniff::QuicProbeStatus::unknown)
+                    observed.status == sniff::QuicProbeStatus::unknown) {
                     members.push_back(index);
+                    deadline = std::min(deadline, next.deadline);
+                }
                 if (observed.status == sniff::QuicProbeStatus::matched) {
                     classification = std::move(observed);
                     break;
@@ -61,10 +65,7 @@ export namespace net::stream_datagrams {
             }
             ++index;
         }
-        if (state.session.closed || state.canceled || Clock::now() >= deadline ||
-            std::ranges::any_of(members, [&](auto member) {
-                return Clock::now() >= state.pending[member].deadline;
-            }))
+        if (state.session.closed || state.canceled || Clock::now() >= deadline)
             classification = {};
         for (auto member : members) {
             state.pending[member].quic = classification;

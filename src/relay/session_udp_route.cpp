@@ -219,8 +219,8 @@ namespace relay {
                                 ov.strategy.has_value() || ov.server.has_value() ||
                                 ov.client_subnet.has_value() || ov.rewrite_ttl.has_value();
                             if (!bypass) {
-                                if (auto cached = domain_cache.lookup(*target_domain, packet->port)) {
-                                    auto eps = net::to_corosio_endpoints(*cached);
+                                if (auto cached = domain_cache.lookup(*target_domain, packet->port); !cached.empty()) {
+                                    auto eps = net::to_corosio_endpoints(cached);
                                     if (!eps.empty() && (input.ip || candidates.assign(eps, input))) {
                                         endpoints = std::move(eps);
                                         co_return true;

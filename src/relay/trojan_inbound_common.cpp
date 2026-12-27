@@ -11,6 +11,7 @@ import tls.byte_stream;
 import trojan;
 import trojan.stream;
 import net.stream_datagrams;
+import :stream_datagrams;
 import mux.sing_wire;
 import relay.stream_relay;
 import :types;
@@ -86,15 +87,13 @@ namespace relay::trojan_in {
             session.begin_traffic(TrafficProtocol::trojan_udp, 0);
             session.select_traffic_path(ConnectPath::datagrams);
             session.relaying = true; session.touched = Clock::now();
-            auto resolver = [&](std::string name, std::uint16_t port, Clock::time_point limit) {
-                return resolve_udp_domain(session, context, std::move(name), port, limit);
-            };
+            UdpDomainResolver resolver{session, context};
             auto source = source_endpoint(session, session.ordered_tcp || policy.needs_source() || session.dns_requirements().source);
             auto router = session.ordered_tcp ? ordered_datagram_router(session, context, source)
                                               : net::stream_datagrams::OrderedRouter{};
             net::stream_datagrams::Server state(session, context, incoming, policy, resolver,
                 trojan::datagram_framing, net::ProxyAddress{}, source, std::move(router));
-            try { (void)co_await capy::when_all(net::stream_datagrams::tasks(state)); }
+            try { (void)co_await net::stream_datagrams::run(state); }
             catch (...) { session.close(); state.cancel(); throw; }
             co_return;
         }

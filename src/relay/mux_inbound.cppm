@@ -11,6 +11,7 @@ import sniff.tcp_io;
 import sniff.route_tcp;
 import net.datagram_frame;
 import net.stream_datagrams;
+import :stream_datagrams;
 import platform.stream_peer;
 import mux.smux_wire;
 import mux.sing_wire;
@@ -184,16 +185,14 @@ namespace relay::mux_in {
             child.select_traffic_path(ConnectPath::datagrams);
             child.relaying = true;
             child.touched = Clock::now();
-            auto resolver = [&](std::string name, std::uint16_t port, Clock::time_point limit) {
-                return resolve_udp_domain(child, context, std::move(name), port, limit);
-            };
+            UdpDomainResolver resolver{child, context};
             auto source = source_endpoint(child, child.ordered_tcp || policy.needs_source() || child.dns_requirements().source);
             auto router = child.ordered_tcp ? ordered_datagram_router(child, context, source)
                                             : net::stream_datagrams::OrderedRouter{};
             net::DatagramFraming framing{net::AddressWire::socks, !req->packet_addr, false};
             net::stream_datagrams::Server state(child, context, incoming, policy, resolver, framing,
                 req->packet_addr ? net::ProxyAddress{} : req->destination, source, std::move(router));
-            try { (void)co_await capy::when_all(net::stream_datagrams::tasks(state)); }
+            try { (void)co_await net::stream_datagrams::run(state); }
             catch (...) { child.close(); state.cancel(); throw; }
             co_return;
         }

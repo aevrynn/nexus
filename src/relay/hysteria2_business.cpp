@@ -41,6 +41,7 @@ namespace relay {
             UdpOwner& owner;h::UdpSessionHandle handle;std::uint32_t id;Session session;bool active=true;
             struct Incoming {
                 Slot& slot;
+                static constexpr bool native_packets=true;
                 static constexpr bool accounts_download=true;
                 auto send_packet(net::ProxyAddress const& address,std::span<std::uint8_t const> payload,bool is_proxy=false)->capy::task<bool> {
                     if(address.family!=net::ProxyAddressFamily::ipv4 && address.family!=net::ProxyAddressFamily::ipv6) co_return false;
@@ -141,16 +142,9 @@ namespace relay {
         }
         static auto run(Slot& slot)->capy::task<> {
             try {
-            auto& state=*slot.state;std::vector<capy::task<capy::results<>>> tasks;
-            tasks.push_back(net::stream_datagrams::process(state));tasks.push_back(net::stream_datagrams::download(state));tasks.push_back(net::stream_datagrams::timeout(state));
-            if(slot.session.tunnel_factories && !slot.session.tunnel_factories->empty())
-                tasks.push_back(state.readers.run([&state](std::size_t index) {
-                    return net::stream_datagrams::tunnel_download(state,index);
-                }));
-            auto [error]=co_await capy::when_all(std::move(tasks));
-            if(error && !slot.session.closed)slot.stop();
-            }catch(...){slot.stop();}
-
+                auto [error]=co_await net::stream_datagrams::run(*slot.state);
+                if (error && !slot.session.closed) slot.stop();
+            } catch (...) { slot.stop(); }
         }
         auto input(std::span<std::uint8_t const> bytes) noexcept -> int {
             if(stopping)return 0;auto now=Clock::now();auto status=receiver.receive(bytes,now);

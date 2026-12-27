@@ -9,11 +9,10 @@ export namespace relay::stream_relay {
     // Inbound supplies read, send and close_output operations for a byte stream.
     // Session owns either the direct socket or the selected outbound stream.
     // Both directions run on the session's executor; its owner must drain them.
-    struct NoHooks {};
 
     // A successful dial fixes the tunnel choice until both directions drain.
     // Session::close cancels that tunnel without replacing it.
-    template<class Hooks,class Session,class Inbound,bool Upload,bool Tunnel>
+    template<class Session,class Inbound,bool Upload,bool Tunnel>
     struct InboundAdapter {
         Session& session;
         Inbound& incoming;
@@ -36,11 +35,7 @@ export namespace relay::stream_relay {
             else return platform::kInvalidSocketHandle;
         }
 
-        auto start() -> bool {
-            if constexpr (Upload) { if constexpr (requires { Hooks::upload(); }) Hooks::upload(); }
-            else { if constexpr (requires { Hooks::download(); }) Hooks::download(); }
-            return true;
-        }
+        auto start() const noexcept -> bool { return true; }
         auto read(std::span<std::uint8_t> bytes) {
             if constexpr (Upload) return incoming.read(bytes);
             else if constexpr (Tunnel) return session.tunnel->read(bytes);
@@ -80,23 +75,22 @@ export namespace relay::stream_relay {
         }
     };
 
-    template<class Hooks=NoHooks,class Session,class Inbound>
+    template<class Session,class Inbound>
     auto upload(Session& session,Inbound& incoming) -> capy::quitter<bool> {
-        if (session.tunnel) return net::stream_relay::transfer<capy::quitter>(InboundAdapter<Hooks,Session,Inbound,true,true>{session,incoming});
-        return net::stream_relay::transfer<capy::quitter>(InboundAdapter<Hooks,Session,Inbound,true,false>{session,incoming});
+        if (session.tunnel) return net::stream_relay::transfer<capy::quitter>(InboundAdapter<Session,Inbound,true,true>{session,incoming});
+        return net::stream_relay::transfer<capy::quitter>(InboundAdapter<Session,Inbound,true,false>{session,incoming});
     }
 
-    template<class Hooks=NoHooks,class Session,class Inbound>
+    template<class Session,class Inbound>
     auto download(Session& session,Inbound& incoming) -> capy::quitter<bool> {
-        if (session.tunnel) return net::stream_relay::transfer<capy::quitter>(InboundAdapter<Hooks,Session,Inbound,false,true>{session,incoming});
-        return net::stream_relay::transfer<capy::quitter>(InboundAdapter<Hooks,Session,Inbound,false,false>{session,incoming});
+        if (session.tunnel) return net::stream_relay::transfer<capy::quitter>(InboundAdapter<Session,Inbound,false,true>{session,incoming});
+        return net::stream_relay::transfer<capy::quitter>(InboundAdapter<Session,Inbound,false,false>{session,incoming});
     }
 
     // A failed direction closes the session before the join cancels and drains
     // its sibling. Successful EOF leaves the other direction running.
-    template<class Observer=NoHooks,class Session>
+    template<class Session>
     auto direction(Session& session,capy::quitter<bool> operation) -> capy::task<capy::results<>> {
-        [[maybe_unused]] Observer observer;
         try {
             if (co_await std::move(operation)) co_return capy::results<>{};
             session.close();

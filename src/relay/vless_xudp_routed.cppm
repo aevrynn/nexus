@@ -5,6 +5,7 @@ import containers.flat_hash_map;
 import containers.flat_id_map;
 import net.datagram_frame;
 import net.stream_datagrams;
+import :stream_datagrams;
 import net.udp_socket;
 import rules;
 import xudp;
@@ -188,9 +189,7 @@ namespace relay::vless_mux {
         session.select_traffic_path(ConnectPath::datagrams);
         session.relaying = true;
         session.touched = Clock::now();
-        auto resolver = [&](std::string name, std::uint16_t port, Clock::time_point until) {
-            return resolve_udp_domain(session, context, std::move(name), port, until);
-        };
+        UdpDomainResolver resolver{session, context};
         auto source = source_endpoint(session, session.ordered_tcp || policy.needs_source() || session.dns_requirements().source);
         auto router = ordered_datagram_router(session, context, source);
         xudp_detail::XudpPacketStream<MuxStream> adapter{session, stream, {}, {}, 0, false};
@@ -201,8 +200,6 @@ namespace relay::vless_mux {
             decltype(state)& st;
             ~Guard() { session.close(); st.cancel(); }
         } guard{session, state};
-        auto ts = net::stream_datagrams::tasks(state);
-        ts.push_back(adapter.upload_task(state));
-        (void)co_await capy::when_all(std::move(ts));
+        (void)co_await net::stream_datagrams::run(state);
     }
 }

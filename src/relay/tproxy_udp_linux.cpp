@@ -13,6 +13,7 @@ import containers.lru_slab;
 import containers.swiss_group;
 import net.udp_socket;
 import net.stream_datagrams;
+import :stream_datagrams;
 import relay.request_backend;
 import capy;
 import corosio;
@@ -82,14 +83,6 @@ namespace relay {
                 return Status::failed;
             }
         };
-        struct Resolve {
-            Session& session;
-            corosio::io_context& context;
-            net::UdpEndpoint source;
-            auto operator()(std::string name,std::uint16_t port,Clock::time_point deadline) {
-                return resolve_udp_domain(session,context,std::move(name),port,deadline,&source);
-            }
-        };
         struct FlowKey {
             net::UdpEndpoint client, target;
             std::uint32_t ingress_ifindex = 0;
@@ -108,7 +101,7 @@ namespace relay {
             Session session;
             Incoming incoming;
             net::ProxyAddress route_target;
-            using Relays=net::stream_datagrams::Server<Session,Incoming,Resolve>;
+            using Relays=net::stream_datagrams::Server<Session,Incoming,UdpDomainResolver>;
             std::optional<Relays> relays;
             std::uint32_t ingress_ifindex=0;
             std::array<char,IF_NAMESIZE> ingress_name{};
@@ -195,7 +188,7 @@ namespace relay {
             auto router=flow->session.ordered_tcp && flow->session.ordered_tcp->udp ?
                 ordered_datagram_router(flow->session,context,client,fakeip_alias) : net::stream_datagrams::OrderedRouter{};
             flow->relays.emplace(flow->session,context,flow->incoming,policy,
-                Resolve{flow->session,context,client},net::DatagramFraming{},net::ProxyAddress{},client,std::move(router));
+                UdpDomainResolver{flow->session,context,&flow->incoming.client},net::DatagramFraming{},net::ProxyAddress{},client,std::move(router));
             auto* current=flow.get();
             auto [slot_idx, inserted]=flows_.emplace_or_evict(key,
                 [](std::uint32_t,FlowKey const&,std::shared_ptr<Flow>& victim) noexcept {
@@ -220,7 +213,7 @@ namespace relay {
         }
 
         static auto relay(std::shared_ptr<Flow> flow) -> capy::task<> {
-            (void)co_await capy::when_all(net::stream_datagrams::tasks(*flow->relays));
+            (void)co_await net::stream_datagrams::run(*flow->relays);
         }
 
         auto dispatch_datagram(msghdr& header, std::uint8_t const* data, std::size_t length, bool ipv6, Clock::time_point now) -> void {

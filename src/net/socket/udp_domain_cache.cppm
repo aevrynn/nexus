@@ -96,13 +96,15 @@ export namespace net {
             }
         }
 
+        // Only the serialized routing task accesses this cache. A returned view
+        // is borrowed until the next cache operation. Empty entries are never stored.
         [[nodiscard]] auto lookup(std::string_view domain, std::uint16_t port,
-            Clock::time_point now = Clock::now()) -> std::optional<std::vector<UdpEndpoint>> {
+            Clock::time_point now = Clock::now()) -> std::span<UdpEndpoint const> {
             auto it = find(domain, port);
-            if (it == entries_.end()) return std::nullopt;
+            if (it == entries_.end()) return {};
             if (now >= it->expires) {
                 entries_.erase(it);
-                return std::nullopt;
+                return {};
             }
             if (std::next(it) != entries_.end())
                 std::rotate(it, std::next(it), entries_.end());
@@ -110,13 +112,14 @@ export namespace net {
         }
 
         auto store(std::string_view domain, std::uint16_t port, std::vector<UdpEndpoint> endpoints,
-            Clock::time_point now = Clock::now()) -> void {
-            if (domain.empty() || !port || endpoints.empty()) return;
+            Clock::time_point now = Clock::now()) -> std::span<UdpEndpoint const> {
+            if (domain.empty() || !port || endpoints.empty()) return {};
             std::erase_if(entries_, [&](Entry const& e) noexcept {
                 return now >= e.expires || (e.port == port && eq_ci(e.domain, domain));
             });
             while (entries_.size() >= kCapacity) entries_.erase(entries_.begin());
             entries_.push_back({std::string(domain), port, std::move(endpoints), now + kTtl});
+            return entries_.back().endpoints;
         }
 
         auto invalidate(std::string_view domain, std::uint16_t port) noexcept -> void {

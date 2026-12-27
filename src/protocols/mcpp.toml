@@ -41,7 +41,7 @@ capy-corosio = { path = "../../3rdparty/mcpp-corosio" }
 
 [features]
 packet-stream-socket = { implies = ["net-core/unified-datagram"], sources = ["../net/socket/packet_stream_socket.cppm"] }
-stream-datagrams = { implies = ["net-core/stream-datagram-base"], sources = ["../net/socket/stream_datagrams.cppm"] }
+stream-datagrams = { implies = ["net-core/stream-datagram-base"], sources = ["../net/socket/stream_datagram_route.cppm", "../net/socket/stream_datagrams.cppm"] }
 ntp = { sources = ["service/ntp/sntp.cppm", "service/ntp/sntp.cpp", "service/ntp/sntp_posix.cpp", "service/ntp/sntp_windows.cpp"] }
 acme = { implies = ["net-core/tls"], sources = ["service/acme/types.cppm", "service/acme/jws.cppm", "service/acme/jws.cpp", "service/acme/store.cppm", "service/acme/store.cpp", "service/acme/client.cppm", "service/acme/client.cpp", "service/acme/dns01_providers.cppm", "service/acme/dns01_providers.cpp"] }
 

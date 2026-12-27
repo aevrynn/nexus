@@ -6,6 +6,7 @@ import snell.packet;
 import relay.stream_relay;
 import net.datagram_frame;
 import net.stream_datagrams;
+import :stream_datagrams;
 import rules;
 import capy;
 import corosio;
@@ -160,9 +161,7 @@ namespace relay::snell_detail {
                 session.touched = Clock::now();
                 session.begin_traffic(TrafficProtocol::snell_udp, 0);
                 session.select_traffic_path(ConnectPath::datagrams);
-                auto resolver = [&](std::string name, std::uint16_t port, Clock::time_point limit) {
-                    return resolve_udp_domain(session, context, std::move(name), port, limit);
-                };
+                UdpDomainResolver resolver{session, context};
                 auto source = source_endpoint(
                     session, session.ordered_tcp || policy.needs_source() || session.dns_requirements().source);
                 auto router = session.ordered_tcp
@@ -171,7 +170,7 @@ namespace relay::snell_detail {
                     session, context, incoming, policy, resolver,
                     net::DatagramFraming{}, net::ProxyAddress{}, source, std::move(router));
                 try {
-                    (void)co_await capy::when_all(net::stream_datagrams::tasks(state));
+                    (void)co_await net::stream_datagrams::run(state);
                 } catch (...) {
                     fail();
                     state.cancel();
