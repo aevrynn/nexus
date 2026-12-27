@@ -1,5 +1,5 @@
 -- Official BLAKE3 C implementation at the pinned upstream revision.
--- Upstream portable C sources plus the aarch64 NEON guard source.
+-- Use the upstream baseline SIMD backend for each supported 64-bit target.
 package = {
   spec = "1", name = "blake3",
   description = "Pinned portable BLAKE3 C sources", licenses = { "Apache-2.0", "CC0-1.0" },
@@ -15,12 +15,11 @@ package = {
   },
   mcpp = { language = "c++23", import_std = false,
     include_dirs = { "*/c" },
-    defines = { "BLAKE3_NO_SSE2", "BLAKE3_NO_SSE41",
-                "BLAKE3_NO_AVX2", "BLAKE3_NO_AVX512" },
+    defines = { "BLAKE3_NO_SSE41", "BLAKE3_NO_AVX2", "BLAKE3_NO_AVX512" },
     generated_files = {
-      ["mcpp_generated/blake3_neon_guard.c"] = "#if defined(__aarch64__) || defined(_M_ARM64)\n#include \"blake3_neon.c\"\n#else\ntypedef int blake3_neon_guard_unused;\n#endif\n",
+      ["mcpp_generated/blake3_simd.c"] = "#if defined(__aarch64__) || defined(_M_ARM64)\n#include \"blake3_neon.c\"\n#elif defined(__x86_64__) || defined(_M_X64)\n#include \"blake3_sse2.c\"\n#endif\n",
     },
-    sources = { "*/c/blake3.c", "*/c/blake3_dispatch.c", "*/c/blake3_portable.c", "mcpp_generated/blake3_neon_guard.c" },
+    sources = { "*/c/blake3.c", "*/c/blake3_dispatch.c", "*/c/blake3_portable.c", "mcpp_generated/blake3_simd.c" },
     windows = { cflags = { "-DWIN32_LEAN_AND_MEAN", "-D_CRT_SECURE_NO_WARNINGS" } },
   },
 }
