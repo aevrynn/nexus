@@ -78,6 +78,7 @@ export namespace cli::tun_enabled {
         static constexpr std::uint64_t ttl_ms = 5000;
         containers::ClockTable<Entry> table_;
     public:
+        auto clear() noexcept -> void { table_.clear(); }
         explicit TunUdpOwnerCache(std::size_t capacity = max_entries) : table_(capacity) {}
         [[nodiscard]] auto size() const noexcept -> std::size_t { return table_.size(); }
         auto lookup_or_query(std::uint64_t now_ms_val, std::span<std::uint8_t const> local_ip, std::uint16_t local_port,

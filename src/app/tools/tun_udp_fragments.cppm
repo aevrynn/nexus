@@ -85,6 +85,7 @@ export namespace cli::tun_enabled {
             return bytes;
         }
     public:
+        auto clear() noexcept -> void { sets_.clear(); }
         auto expire(Clock::time_point now) noexcept -> void {
             if (!sets_.empty() && sets_.front().expires <= now)
                 containers::erase_if(sets_, [&](Set const& set) { return set.expires <= now; });

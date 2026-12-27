@@ -11,6 +11,7 @@ import cli.proxy_group_health;
 import cli.proxy_listener;
 import cli.proxy_log;
 import cli.proxy_mode;
+import cli.proxy_run_state;
 import cli.proxy_selector_state;
 import cli.route_files;
 import cli.tun_enabled;
@@ -38,6 +39,7 @@ export namespace cli::run_detail {
         std::uint64_t config_generation = 0;
         std::string_view system_secrets_id{};
         std::shared_ptr<::platform::network::Monitor const> network{};
+        ConfigFetchStop stop{};
     };
 
     namespace tun_reload_detail {
@@ -245,15 +247,16 @@ export namespace cli::run_detail {
             config::Config const& cfg, RouteFiles const& files, bool replace_dns_policy,
             OutboundGroupHealth const* health, auto&& apply_fn,
             std::shared_ptr<rules::RuntimeRouteMode const> runtime_mode = {},
-            relay::SharedOutboundsHandle fallback_outbounds = {}) -> std::expected<void, std::string> {
+            relay::SharedOutboundsHandle fallback_outbounds = {}, ConfigFetchStop stop = {}) -> std::expected<void, std::string> {
             auto pending = plan_route_set_updates(cfg, files);
             if (!pending) return std::unexpected(std::move(pending.error()));
             auto apply_tun = [&]() -> std::expected<void, std::string> {
+                if (stop.stop_requested()) return std::unexpected("route reload canceled");
                 return commit_route_set_updates(*pending, cfg.inbounds.size(), apply_fn);
             };
             using Hook = functional::function_ref<std::expected<void, std::string>()>;
             return publish_group_routes(listeners, snapshots, cfg, files, replace_dns_policy,
-                pending->empty() ? std::optional<Hook>{} : std::optional<Hook>{apply_tun}, health, std::move(runtime_mode),
+                std::optional<Hook>{apply_tun}, health, std::move(runtime_mode),
                 0, {}, std::move(fallback_outbounds));
         }
 
@@ -261,11 +264,11 @@ export namespace cli::run_detail {
             config::Config const& cfg, RouteFiles const& files, bool replace_dns_policy,
             OutboundGroupHealth const* health,
             std::shared_ptr<rules::RuntimeRouteMode const> runtime_mode = {},
-            relay::SharedOutboundsHandle fallback_outbounds = {}) -> std::expected<void, std::string> {
+            relay::SharedOutboundsHandle fallback_outbounds = {}, ConfigFetchStop stop = {}) -> std::expected<void, std::string> {
             return publish_same_config_routes_with(listeners, snapshots, cfg, files, replace_dns_policy, health,
                 [&](std::size_t idx, config::TunInbound const& tun) {
                     return cli::tun_enabled::update_active_tun_route_sets(listeners[idx].server.get(), tun);
-                }, std::move(runtime_mode), std::move(fallback_outbounds));
+                }, std::move(runtime_mode), std::move(fallback_outbounds), std::move(stop));
         }
 
         auto apply_same_config(TunReloadRuntime rt, std::string_view config_path, config::Config requested,
@@ -273,7 +276,7 @@ export namespace cli::run_detail {
             std::vector<SelectorChoice>* pruned_out = nullptr,
             RuntimeRouteModeController* route_mode = nullptr) -> std::expected<bool, std::string> {
             cli::RuleFileInput rule_input(config_path);
-            auto staged_remote = rt.remote_rulesets.prepare_reload(requested, input, rule_input);
+            auto staged_remote = rt.remote_rulesets.prepare_reload(requested, input, rule_input, rt.stop);
             if (!staged_remote) return std::unexpected(std::move(staged_remote.error()));
             if (!rt.system_secrets_id.empty()) {
                 auto next_msec = cli::system_endpoint_secrets_fingerprint(requested, &rule_input);
@@ -304,7 +307,8 @@ export namespace cli::run_detail {
             }
             auto replacing_dns = selection && selection->dns && !selection->dns->rule_files.empty();
             auto published = publish_same_config_routes(rt.listeners, *rt.route_snapshots, cfg, *files,
-                replacing_dns, rt.group_health ? &*rt.group_health : nullptr, std::move(pub_mode), rt.dns_messages.shared_outbounds_handle());
+                replacing_dns, rt.group_health ? &*rt.group_health : nullptr, std::move(pub_mode),
+                rt.dns_messages.shared_outbounds_handle(), rt.stop);
             if (!published) return std::unexpected(std::move(published.error()));
             if (route_mode && staged_mode) route_mode->commit(std::move(*staged_mode));
             rt.remote_rulesets.commit_reload(std::move(*staged_remote));
@@ -373,7 +377,7 @@ export namespace cli::run_detail {
             }
 
             cli::RuleFileInput rule_input(config_path);
-            auto staged_remote = rt.remote_rulesets.prepare_reload(next_cfg, input, rule_input);
+            auto staged_remote = rt.remote_rulesets.prepare_reload(next_cfg, input, rule_input, rt.stop);
             if (!staged_remote) return std::unexpected(std::move(staged_remote.error()));
             if (!rt.system_secrets_id.empty()) {
                 auto next_msec = cli::system_endpoint_secrets_fingerprint(next_cfg, &rule_input);
@@ -448,6 +452,7 @@ export namespace cli::run_detail {
             }
             if (next->empty() && (dns_rule_snap || *transports)) { relay::RouteSnapshot c{}; c.dns = dns_rule_snap; c.dns_transports = *transports; c.dns_runtime = dns_runtime; c.dns_disabled = !next_cfg.dns.has_value(); c.group_tags = group_tags; c.generation = generation; next->push_back(std::move(c)); }
             auto next_full_identity = compact_reload_identity(ids.full);
+            if (rt.stop.stop_requested()) return std::unexpected("route reload canceled");
             if (auto committed = commit_route_set_updates(*pending_tun, next_cfg.inbounds.size(),
                     [&](std::size_t idx, config::TunInbound const& tun) {
                         return cli::tun_enabled::update_active_tun_route_sets(rt.listeners[idx].server.get(), tun);

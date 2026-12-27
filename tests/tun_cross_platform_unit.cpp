@@ -3,6 +3,8 @@
 #include <cerrno>
 #include <cstdlib>
 #include <fcntl.h>
+#include <arpa/inet.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -292,12 +294,39 @@ routing { final "direct"; }
         require(cfg.has_value(), "parse Android-style TUN config");
         auto r_srv = relay::Server::create();
         require(r_srv.has_value(), "create server for NEXUS_TUN_FD_SOCK");
+        require((*r_srv)->set_routes({}, relay::RouteAction::direct).has_value(), "configure direct UDP route");
         cli::tun_enabled::Runtime rt;
         rt.resize(1);
         require(rt.configure(0, cfg->inbounds[0], *cfg).has_value(), "configure TUN runtime");
         auto started_name = rt.start(0, **r_srv);
         require(started_name.has_value() && *started_name == "tun-android",
             "Runtime::start receives TUN FD over NEXUS_TUN_FD_SOCK");
+        // Count constructed dial sockets rather than testing ephemeral port numbers,
+        // which a kernel is free to reuse immediately after closing a UDP socket.
+        int peer = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        sockaddr_in local{};
+        local.sin_family = AF_INET;
+        local.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t len = sizeof(local);
+        require(peer >= 0 && !::bind(peer, reinterpret_cast<sockaddr*>(&local), len) &&
+            !::getsockname(peer, reinterpret_cast<sockaddr*>(&local), &len), "bind loopback UDP peer");
+        std::atomic<unsigned> opened{0};
+        nexus_core_set_protect_fd_callback(+[](int, void* ctx) {
+            ++*static_cast<std::atomic<unsigned>*>(ctx);
+            return 0;
+        }, &opened);
+        auto send_udp = [&](std::uint8_t marker) {
+            auto wire = packet::make_udp4({10,0,0,2}, {127,0,0,1}, 41999, ntohs(local.sin_port), std::array{marker});
+            require(wire && ::send(tun_sv[1], wire->data(), wire->size(), 0) == static_cast<ssize_t>(wire->size()),
+                    "inject UDP into mock TUN");
+            pollfd ready{peer, POLLIN, 0};
+            std::uint8_t payload = 0;
+            require(::poll(&ready, 1, 2000) == 1 && ::recv(peer, &payload, 1, MSG_DONTWAIT) == 1 && payload == marker,
+                    "direct UDP delivered to loopback peer");
+        };
+        send_udp(1);
+        send_udp(2);
+        require(opened.load() == 1, "unchanged TUN flow reuses UDP socket");
         // With no packets in flight, processing the request must release
         // the pending snapshot without waiting for another packet or stop.
         std::binary_semaphore consumed{0};
@@ -311,7 +340,11 @@ routing { final "direct"; }
         snapshot.reset();
         require(consumed.try_acquire_for(std::chrono::seconds(2)), "idle TUN pump consumed network change");
         require(rt.healthy(), "reclaim and network change preserve TUN");
+        send_udp(3);
+        require(opened.load() == 2, "same tuple after network change uses a new UDP socket");
         rt.stop();
+        nexus_core_set_protect_fd_callback(nullptr, nullptr);
+        ::close(peer);
         sender.join();
         ::unsetenv("NEXUS_TUN_FD_SOCK");
         ::close(srv);

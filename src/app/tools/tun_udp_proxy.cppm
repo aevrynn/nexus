@@ -2,6 +2,7 @@
 export module cli.tun_udp_proxy;
 import std;
 import capy;
+import cli.tun_udp_quic;
 import dns.message;
 import dns.reverse;
 import net.datagram_frame;
@@ -17,6 +18,9 @@ import sniff.udp_quic;
 import sniff.route_udp;
 import udp;
 import uot;
+import utility;
+import xudp;
+import xudp.client_io;
 
 export namespace cli::tun_enabled {
     struct TunUdpProxyOps {
@@ -26,6 +30,10 @@ export namespace cli::tun_enabled {
         template<class Impl>
         static auto udp_proxy_writer(Impl& host, std::shared_ptr<typename Impl::UdpProxyFlow> st)
             -> capy::task<capy::results<>> {
+            utility::scope_exit finish([&]() noexcept {
+                st->failed = true;
+                st->cancel_packets();
+            });
             while (!host.stop_flag.load(std::memory_order_acquire) && !st->failed) {
                 if (st->tx_queue.empty()) {
                     st->work.clear();
@@ -36,23 +44,48 @@ export namespace cli::tun_enabled {
                 auto pkt = std::move(st->tx_queue.front());
                 st->tx_queue.pop_front();
                 if (Clock::now() >= pkt.deadline) continue;
-                if (!co_await st->tunnel->send(pkt.wire)) break;
+                if (st->xudp) {
+                    xudp::Address target;
+                    target.family = pkt.target.family == 4 ? xudp::Family::ipv4 : xudp::Family::ipv6;
+                    target.length = pkt.target.family == 4 ? 4 : 16;
+                    target.port = pkt.target.port;
+                    std::copy_n(pkt.target.address.begin(),target.length,target.bytes.begin());
+                    if (!co_await st->xudp->send(target,pkt.wire)) break;
+                } else if (!co_await st->tunnel->send(pkt.wire)) break;
                 st->session.count_traffic(true, pkt.payload_size, true);
             }
-            st->failed = true;
             co_return capy::results<>{};
         }
 
         template<class Impl>
         static auto udp_proxy_reader(Impl& host, bool is_v6, udp::FlowId flow, std::shared_ptr<typename Impl::UdpProxyFlow> st)
             -> capy::task<capy::results<>> {
+            // when_all keeps the owner alive until the parked writer has resumed.
+            utility::scope_exit finish([&]() noexcept {
+                st->failed = true;
+                st->work.set();
+                st->cancel_packets();
+            });
+            if (st->xudp) {
+                while (!host.stop_flag.load(std::memory_order_acquire) && !st->failed) {
+                    auto packet = co_await st->xudp->read();
+                    if (!packet || st->failed) break;
+                    auto const& peer = *packet->address;
+                    if (host.udp_replies.full() || peer.family != (is_v6 ? xudp::Family::ipv6 : xudp::Family::ipv4)) continue;
+                    typename Impl::UdpReply rep{is_v6,flow,{},peer.port,{packet->payload.begin(),packet->payload.end()},st};
+                    std::copy_n(peer.bytes.begin(),is_v6 ? 16 : 4,rep.source.begin());
+                    host.udp_replies.push_back(std::move(rep));
+                    host.notify_tx();
+                }
+                co_return capy::results<>{};
+            }
             net::stream_relay::PooledRelayBuffer<65536, 4> buf;
-            if (!buf.acquire()) { st->failed = true; co_return capy::results<>{}; }
+            if (!buf.acquire()) co_return capy::results<>{};
             auto rx = std::span<std::uint8_t>(buf.get(), buf.size);
             net::DatagramDecoder decoder(st->framing, st->first_target);
             while (!host.stop_flag.load(std::memory_order_acquire) && !st->failed) {
                 auto n = co_await st->tunnel->read(rx);
-                if (!n || *n == 0) break;
+                if (!n || !*n || *n > rx.size() || st->failed) break;
                 auto span = rx.first(*n);
                 while (!span.empty()) {
                     auto dg = decoder.next(span);
@@ -76,12 +109,10 @@ export namespace cli::tun_enabled {
                             host.notify_tx();
                         }
                     } else if (dg.status != net::DatagramStatus::incomplete) {
-                        st->failed = true;
                         co_return capy::results<>{};
                     }
                 }
             }
-            st->failed = true;
             co_return capy::results<>{};
         }
 
@@ -92,7 +123,7 @@ export namespace cli::tun_enabled {
                 Impl& host; bool is_v6; udp::FlowId flow; std::shared_ptr<typename Impl::UdpProxyFlow> st;
                 ~Guard() {
                     st->failed = true;
-                    if (st->tunnel) st->tunnel->cancel();
+                    st->cancel_packets();
                     st->session.close();
                     auto& flows = is_v6 ? host.udp6_proxy : host.udp4_proxy;
                     auto it = flows.find(flow);
@@ -105,13 +136,14 @@ export namespace cli::tun_enabled {
             std::stop_callback cancel(st->session.stop.get_token(), [&]() noexcept {
                 st->failed = true;
                 st->work.set();
-                st->tunnel->cancel();
+                st->cancel_packets();
             });
+            if (st->failed) co_return; // Retired while queued on the routing executor.
             if (co_await st->tunnel->connect(st->first_target, st->connect_deadline) != relay::PacketConnectResult::connected) co_return;
-            if (Clock::now() >= st->connect_deadline) co_return;
+            if (st->failed || Clock::now() >= st->connect_deadline) co_return;
             if (st->needs_uot_request) {
                 auto req = uot::encode_request({false, st->first_target});
-                if (!req || !co_await st->tunnel->send(*req) || Clock::now() >= st->connect_deadline) co_return;
+                if (!req || !co_await st->tunnel->send(*req) || st->failed || Clock::now() >= st->connect_deadline) co_return;
             }
             st->session.select_traffic_path(relay::ConnectPath::tunnel);
             st->session.relaying = true;
@@ -131,7 +163,7 @@ export namespace cli::tun_enabled {
             std::unique_ptr<sniff::QuicProbe>* waiting_probe = nullptr,
             std::chrono::milliseconds* waiting_timeout = nullptr,
             bool* route_cacheable = nullptr,
-            std::optional<std::size_t>* route_rule_out = nullptr)
+            std::optional<std::size_t>* route_rule_out = nullptr, UdpQuicObservation* observation = nullptr)
             -> std::optional<rules::ProgramAction> {
             if (route_cacheable) *route_cacheable = false;
             if (route_rule_out) route_rule_out->reset();
@@ -150,7 +182,9 @@ export namespace cli::tun_enabled {
                     cacheable = false;
                 } else input.domain_absent[static_cast<std::size_t>(rules::DomainSource::reverse_dns)] = true;
             } else input.domain_absent[static_cast<std::size_t>(rules::DomainSource::reverse_dns)] = true;
-            std::string name, client_name;
+            std::string name;
+            std::optional<sniff::QuicProbeResult> temporary;
+            auto& decoded = observation ? observation->matched : temporary;
             rules::ProgramCursor cursor;
             std::uint32_t udp_timeout_ms = 0;
             bool udp_adaptive = false;
@@ -229,33 +263,38 @@ export namespace cli::tun_enabled {
                     cacheable = false;
                     saw_non_terminal = true;
                     sniff::UdpSniffer sniffer{step.action.sniff_protocols};
-                    auto apply_quic = [&](sniff::QuicProbeResult quic) {
-                        if (quic.status != sniff::QuicProbeStatus::matched) return;
+                    auto apply_quic = [&](sniff::QuicProbeResult const& quic) {
                         input.protocol = rules::Protocol::quic;
-                        if (quic.domain) name = std::move(*quic.domain);
-                        if (quic.client) { client_name = std::move(*quic.client); input.client = client_name; }
+                        if (quic.domain) input.sniffed_domain = *quic.domain;
+                        if (quic.client) input.client = *quic.client;
                     };
                     if (pre_sniffed_quic && sniffer.allows(rules::Protocol::quic) &&
                         pre_sniffed_quic->status == sniff::QuicProbeStatus::matched) {
                         apply_quic(*pre_sniffed_quic);
-                        if (!name.empty()) input.sniffed_domain = name;
+                        if (observation && !decoded) decoded = *pre_sniffed_quic;
                         break;
                     }
                     auto query = sniffer.allows(rules::Protocol::dns) ? dns::parse_query(payload)
                         : std::expected<dns::QueryMessage, dns::MessageError>(std::unexpected(dns::MessageError::truncated));
                     if (query) {
                         input.protocol = rules::Protocol::dns;
-                        if (rules::valid_domain(query->question.name)) name = std::move(query->question.name);
+                        if (rules::valid_domain(query->question.name)) {
+                            name = std::move(query->question.name);
+                            input.sniffed_domain = name;
+                        }
                     } else if (auto protocol = sniffer.inspect(payload)) {
                         sniff::apply_udp_protocol(input, *protocol);
                     } else if (sniffer.allows(rules::Protocol::quic)) {
-                        sniff::QuicProbeResult quic{};
-                        if (pre_sniffed_quic) {
-                            quic = *pre_sniffed_quic;
-                        } else if (waiting_probe) {
+                        if (pre_sniffed_quic) break;
+                        if (observation && observation->previous) {
+                            apply_quic(observation->previous->result);
+                            observation->reused = true;
+                            break;
+                        }
+                        if (!decoded && waiting_probe) {
                             if (auto probe = sniff::make_quic_probe(policy.sniff_max_bytes)) {
-                                quic = probe->feed(payload);
-                                if (quic.status == sniff::QuicProbeStatus::waiting) {
+                                decoded = probe->feed(payload);
+                                if (decoded->status == sniff::QuicProbeStatus::waiting) {
                                     *waiting_probe = std::move(probe);
                                     if (waiting_timeout)
                                         *waiting_timeout = step.action.sniff_timeout_ms
@@ -264,12 +303,11 @@ export namespace cli::tun_enabled {
                                     return std::nullopt;
                                 }
                             }
-                        } else {
-                            quic = sniff::sniff_quic_datagram(payload, policy.sniff_max_bytes);
+                        } else if (!decoded) {
+                            decoded = sniff::sniff_quic_datagram(payload, policy.sniff_max_bytes);
                         }
-                        apply_quic(std::move(quic));
+                        if (decoded && decoded->status == sniff::QuicProbeStatus::matched) apply_quic(*decoded);
                     }
-                    if (!name.empty()) input.sniffed_domain = name;
                     break;
                 }
                 case rules::ProgramActionKind::route_options:

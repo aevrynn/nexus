@@ -37,6 +37,7 @@ namespace cli::tun_enabled {
             for (auto const& u : std::span(hdr.redirect.exclude_uids).first(hdr.redirect.exclude_uid_count))
                 st.exc_uids.push_back({u.min,u.max});
             auto& o=st.options;
+            o.fib_local=hdr.redirect.fib_local;
             o.port=hdr.redirect.port; o.intercept_dns=hdr.redirect.tcp_dns; o.intercept_udp_dns=hdr.redirect.udp_dns;
             o.exclude_mptcp=hdr.redirect.exclude_mptcp; o.socket_mark=hdr.policy.mark;
             o.include_mark=hdr.policy.include_mark; o.exclude_mark=hdr.policy.exclude_mark;
@@ -65,6 +66,11 @@ namespace cli::tun_enabled {
         if (redirect.include_mac_count > redirect.include_macs.size() ||
             redirect.exclude_mac_count > redirect.exclude_macs.size())
             return std::unexpected("TUN invalid redirect MAC count");
+        if (redirect.port) {
+            auto fib = platform::nftables::Table::probe_local_fib(Clock::now() + 2s);
+            if (!fib) return std::unexpected("TUN auto-redirect FIB probe: " + fib.error().message());
+            request.redirect.fib_local = *fib;
+        }
         if (!prepare_recovery()) return std::unexpected("TUN strict-route recovery state unavailable");
         auto deadline = Clock::now() + 3s;
         auto installed = policy_.start(lease, request.policy, deadline, deadline + 2s,

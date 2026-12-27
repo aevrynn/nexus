@@ -36,7 +36,7 @@ struct Resolver {
 };
 using Server=x::ServerIo<Stream,Resolver>;
 struct ActiveResolver : Resolver { io::io_context& context; };
-auto execute(x::ServerIo<Stream,ActiveResolver>& server,Stream& stream,int fd,bool& ok) -> capy::task<> {
+auto execute(x::ServerIo<Stream,ActiveResolver>& server,Stream& stream,int fd,bool domain,bool& ok) -> capy::task<> {
     if (!co_await server.read_one()) co_return;
     std::array<std::uint8_t,32> data{}; sockaddr_storage source{}; socklen_t length=sizeof(source);
     auto n=::recvfrom(fd,data.data(),data.size(),0,reinterpret_cast<sockaddr*>(&source),&length);
@@ -57,7 +57,7 @@ auto execute(x::ServerIo<Stream,ActiveResolver>& server,Stream& stream,int fd,bo
         if (!result || *result!=(round!=2)) co_return;
         auto parsed=x::parse(stream.output);
         if (parsed.status!=x::Status::ready || parsed.frame.session!=(round==1 ? 65535 : 1) || parsed.frame.kind!=x::Kind::data ||
-            !std::ranges::equal(parsed.frame.payload,std::string_view("reply"))) co_return;
+            parsed.frame.address.has_value()==domain || !std::ranges::equal(parsed.frame.payload,std::string_view("reply"))) co_return;
         if (round==2) {
             auto again=x::parse(std::span(stream.output).subspan(parsed.consumed));
             if (again.status!=x::Status::ready || again.frame.session!=1 || again.frame.kind!=x::Kind::data ||
@@ -99,7 +99,7 @@ auto run(int family,std::size_t chunk,bool domain) -> bool {
     io::io_context context(io::epoll);
     ActiveResolver resolver{{},context}; resolver.candidate=candidate;
     x::ServerIo<Stream,ActiveResolver> server(stream,resolver,*policy,2); bool ok=false;
-    capy::run_async(context.get_executor())(execute(server,stream,fd,ok)); (void)context.run_for(2s); return context.stopped() && ok && resolver.calls==2*int(domain);
+    capy::run_async(context.get_executor())(execute(server,stream,fd,domain,ok)); (void)context.run_for(2s); return context.stopped() && ok && resolver.calls==2*int(domain);
 }
 auto read_step(Server& server,bool& done,bool& ok) -> capy::task<> { auto result=co_await server.read_one(); ok=bool(result); done=true; }
 auto poll_step(Server& server,bool& done,bool& ok) -> capy::task<> { auto result=co_await server.poll_one(); ok=result && *result; done=true; }

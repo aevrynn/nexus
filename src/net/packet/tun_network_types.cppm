@@ -26,6 +26,7 @@ export namespace packet {
         std::uint8_t include_if_count=0, exclude_if_count=0;
         std::array<std::array<std::uint8_t,6>,16> include_macs{}, exclude_macs{};
         std::uint8_t include_mac_count=0, exclude_mac_count=0;
+        bool fib_local=false;
     };
     struct TunNetworkOptions {
         std::uint32_t mtu = 1420;

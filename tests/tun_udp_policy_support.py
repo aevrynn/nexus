@@ -1,10 +1,86 @@
-"""Isolated routed TUN tests for UDP source filtering and ICMP rejection."""
+"""Isolated routed TUN tests for UDP forwarding, source filtering and ICMP rejection."""
+import asyncio
 import select
 import socket
 import struct
+import subprocess
 import sys
+import uuid
 
-from e2e_harness import ip, line, nexus_process, process
+from e2e_harness import free_port, ip, line, nexus_process, process
+from quic_loopback import echo, generate_self_signed, quic_pair, socks5_connect
+
+
+async def check_quic_xudp(binary, root):
+    """Only QUIC identified by its ClientHello may pass, including later application packets."""
+    cert, key = generate_self_signed(root)
+    user = root / "tunnel-user"
+    user.write_text(str(uuid.uuid4()) + "\n")
+    port = free_port()
+    server, client = root / "vless.kdl", root / "tun-vless.kdl"
+    server.write_text(f'''schema-version 1
+role "server"
+inbounds {{
+  inbound "vless" type="vless" {{
+    listen host="127.0.0.1" port={port}
+    authentication {{ user "tester" uuid-file="{user}"; }}
+    tls {{ certificate-file "{cert}"; private-key-file "{key}"; }}
+  }}
+}}
+outbounds {{ outbound "direct" type="direct" {{ routing-mark 42; }}; }}
+routing {{ final "direct"; }}
+''')
+    (root / "sniffed.kdl").write_text(
+        'schema-version 2\nkind "predicate"\nrule type="domain" value="localhost"\n')
+    client.write_text(f'''schema-version 1
+role "client"
+inbounds {{
+  inbound "tun" type="tun" {{
+    interface-name "nx-e2e2"
+    inet4-address "10.88.0.1/24"
+    mtu 1420
+    socket-mark 42
+  }}
+}}
+outbounds {{
+  outbound "direct" type="direct"
+  outbound "tunnel" type="vless" {{
+    server host="127.0.0.1" port={port}
+    authentication {{ uuid-file "{user}"; }}
+    tls {{ server-name "localhost"; ca-file "{cert}"; verify #true; }}
+  }}
+}}
+routing {{
+  rulesets {{ site format="kdl" path="sniffed.kdl"; }}
+  rules unknown="skip" udp=#true {{
+    - action="sniff"
+    - action="route" rule-set="site" domain-source="sniffed" outbound="tunnel"
+    - action="reject"
+  }}
+  final "direct"
+}}
+''')
+    with nexus_process(binary, server), nexus_process(binary, client, ready=b"TUN listening on nx-e2e2"):
+        route = subprocess.check_output(["ip", "route", "get", "10.88.0.2"], text=True)
+        if "dev nx-e2e2" not in route:
+            raise RuntimeError(f"QUIC traffic missed the test TUN: {route}")
+        async with (
+            asyncio.timeout(12),
+            await asyncio.start_server(echo, "127.0.0.1", 0) as target,
+            quic_pair(binary, root, cert, key, "hysteria2", server_host="10.88.0.2") as pair,
+        ):
+            reader, writer = await asyncio.open_connection("127.0.0.1", pair[2])
+            try:
+                await socks5_connect(reader, writer, target.sockets[0].getsockname()[1])
+                for payload in (b"first", bytes(range(256)) * 256, b"last"):
+                    writer.write(payload)
+                    await writer.drain()
+                    if await reader.readexactly(len(payload)) != payload:
+                        raise RuntimeError("QUIC application data changed in the tunnel")
+            finally:
+                writer.close()
+                await writer.wait_closed()
+    print("E2E QUIC through TUN, sniffed-domain routing and default VLESS XUDP passed")
 
 
 def check_udp_policy(nexus_bin, root, prefix, baseline):

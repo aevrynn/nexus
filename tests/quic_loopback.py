@@ -135,12 +135,13 @@ def generate_self_signed(root: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path
 
 @asynccontextmanager
 async def quic_pair(binary: pathlib.Path, root: pathlib.Path, cert: pathlib.Path, key: pathlib.Path, proto: str,
-                    *, link=None, client_cpu=None, server_cpu=None, server_binary=None):
+                    *, link=None, client_cpu=None, server_cpu=None, server_binary=None, server_host="127.0.0.1"):
     if proto not in ("hysteria2", "tuic"):
         raise ValueError(proto)
     server_port = free_port(socket.SOCK_DGRAM)
     if link is not None:
-        link.server = ("127.0.0.1", server_port)
+        link.server = (server_host, server_port)
+    destination_host = "127.0.0.1" if link is not None else server_host
     destination_port = link.port if link is not None else server_port
     socks_port = free_port(socket.SOCK_STREAM)
     ctrl_port = free_port(socket.SOCK_STREAM)
@@ -159,7 +160,7 @@ async def quic_pair(binary: pathlib.Path, root: pathlib.Path, cert: pathlib.Path
 
     if proto == "hysteria2":
         srv_in = f'''    inbound "hy2-in" type="hysteria2" {{
-        listen host="127.0.0.1" port={server_port}
+        listen host="{server_host}" port={server_port}
         authentication {{ user "u1" password-file="{pw_file}"; }}
         tls {{
             certificate-file "{cert}"
@@ -167,7 +168,7 @@ async def quic_pair(binary: pathlib.Path, root: pathlib.Path, cert: pathlib.Path
         }}
     }}'''
         cli_out = f'''    outbound "proxy" type="hysteria2" {{
-        server host="127.0.0.1" port={destination_port}
+        server host="{destination_host}" port={destination_port}
         authentication {{ password-file "{pw_file}"; }}
         tls {{
             server-name "localhost"
@@ -177,7 +178,7 @@ async def quic_pair(binary: pathlib.Path, root: pathlib.Path, cert: pathlib.Path
     }}'''
     else:
         srv_in = f'''    inbound "tuic-in" type="tuic" {{
-        listen host="127.0.0.1" port={server_port}
+        listen host="{server_host}" port={server_port}
         congestion-control "bbr"
         authentication {{ user "u1" uuid-file="{uuid_file}" password-file="{pw_file}"; }}
         tls {{
@@ -186,7 +187,7 @@ async def quic_pair(binary: pathlib.Path, root: pathlib.Path, cert: pathlib.Path
         }}
     }}'''
         cli_out = f'''    outbound "proxy" type="tuic" {{
-        server host="127.0.0.1" port={destination_port}
+        server host="{destination_host}" port={destination_port}
         congestion-control "bbr"
         authentication {{ uuid-file "{uuid_file}"; password-file "{pw_file}"; }}
         tls {{

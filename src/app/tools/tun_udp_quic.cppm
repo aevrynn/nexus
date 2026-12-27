@@ -23,7 +23,72 @@ export namespace cli::tun_enabled {
         return std::ranges::equal(std::span(a.address).first(n), std::span(b.address).first(n));
     }
 
+    struct UdpQuicFlowKey {
+        bool ipv6 = false;
+        std::array<std::uint8_t, 16> src_ip{};
+        std::uint16_t src_port = 0;
+        std::array<std::uint8_t, 16> dst_ip{};
+        std::uint16_t dst_port = 0;
+        auto operator==(UdpQuicFlowKey const&) const noexcept -> bool = default;
+    };
+
+    struct QuicLongHeader {
+        using Bytes = std::span<std::uint8_t const>;
+        std::uint32_t version = 0;
+        std::uint8_t type = 0; // normalized v1 type numbering
+        Bytes destination{}, source{};
+
+        static auto parse(Bytes bytes) noexcept -> QuicLongHeader {
+            if (bytes.size() < 7 || (bytes[0] & 0xc0) != 0xc0) return {};
+            auto version = (std::uint32_t(bytes[1]) << 24) | (std::uint32_t(bytes[2]) << 16) |
+                           (std::uint32_t(bytes[3]) << 8) | bytes[4];
+            if (version != 1 && version != 0xff00001du && version != 0x6b3343cfu) return {};
+            auto type = ((bytes[0] >> 4) + (version == 0x6b3343cfu ? 3 : 0)) & 3;
+            auto d = std::size_t(bytes[5]);
+            if (d > 20 || bytes.size() < 7 + d) return {};
+            auto s = std::size_t(bytes[6 + d]);
+            if (s > 20 || bytes.size() < 7 + d + s + 20) return {};
+            return {version, static_cast<std::uint8_t>(type), bytes.subspan(6, d), bytes.subspan(7 + d, s)};
+        }
+    };
+
+    struct ConfirmedQuic {
+        UdpQuicFlowKey key;
+        rules::IngressMetadata ingress;
+        std::uint64_t generation, expires;
+        sniff::QuicProbeResult result;
+        std::uint32_t version = 0;
+        std::uint8_t client_size = 0, server_size = 0;
+        std::array<std::uint8_t, 20> client{}, server{};
+
+        auto learn_reply(net::UdpEndpoint const& from, QuicLongHeader::Bytes bytes) noexcept -> void {
+            if (server_size || !client_size || bytes.empty() || !(bytes.front() & 0x80)) return;
+            if (!same_udp_endpoint(from, {static_cast<std::uint8_t>(key.ipv6 ? 6 : 4), key.dst_ip, key.dst_port})) return;
+            auto h = QuicLongHeader::parse(bytes);
+            if (h.version != version || (h.type != 0 && h.type != 2) ||
+                !std::ranges::equal(h.destination, std::span(client).first(client_size))) return;
+            server_size = static_cast<std::uint8_t>(h.source.size());
+            std::ranges::copy(h.source, server.begin());
+        }
+
+        auto continues(QuicLongHeader::Bytes bytes) const noexcept -> bool {
+            if (bytes.size() < 21) return false;
+            if ((bytes[0] & 0xc0) == 0x40) return true;
+            auto h = QuicLongHeader::parse(bytes);
+            if (!h.version || h.version != version || h.type == 3 ||
+                !std::ranges::equal(h.source, std::span(client).first(client_size))) return false;
+            // ACKs in the Initial space follow the server's first flight. Require
+            // both non-empty IDs observed in opposite directions for this case.
+            if (h.type == 0) return client_size && server_size &&
+                std::ranges::equal(h.destination, std::span(server).first(server_size));
+            return true;
+        }
+    };
+
     struct CachedUdpRoute {
+        // An endpoint-independent NAT mapping can carry several concurrent
+        // destinations on one socket. Keep their handshake metadata separate.
+        std::vector<ConfirmedQuic> quic;
         net::UdpEndpoint target{};
         rules::IngressMetadata ingress{};
         rules::RouteMode mode = rules::RouteMode::rule;
@@ -31,6 +96,16 @@ export namespace cli::tun_enabled {
         std::uint64_t generation = 0;
         bool valid = false;
         std::vector<UdpOverrideMapping> overrides{};
+        auto learn_quic_reply(net::UdpEndpoint const& from, QuicLongHeader::Bytes bytes) noexcept -> void {
+            if (quic.empty() || bytes.empty() || !(bytes.front() & 0x80)) return;
+            for (auto& entry : quic) entry.learn_reply(from, bytes);
+        }
+        auto remember_quic(ConfirmedQuic entry, std::uint64_t now) -> void {
+            std::erase_if(quic, [&](auto const& old) {
+                return old.generation != entry.generation || now >= old.expires || old.key == entry.key;
+            });
+            quic.push_back(std::move(entry));
+        }
         auto matches(net::UdpEndpoint const& ep, rules::IngressMetadata const& in,
             rules::RouteMode m, std::size_t g, std::uint64_t gen = 0) const noexcept -> bool {
             return valid && generation == gen && same_udp_endpoint(target, ep) && ingress == in && mode == m && global_outbound == g;
@@ -59,15 +134,6 @@ export namespace cli::tun_enabled {
         }
     };
 
-    struct UdpQuicFlowKey {
-        bool ipv6 = false;
-        std::array<std::uint8_t, 16> src_ip{};
-        std::uint16_t src_port = 0;
-        std::array<std::uint8_t, 16> dst_ip{};
-        std::uint16_t dst_port = 0;
-        auto operator==(UdpQuicFlowKey const&) const noexcept -> bool = default;
-    };
-
     struct UdpDatagramRef {
         std::uint64_t token = 0;
         std::span<std::uint8_t const> payload;
@@ -76,6 +142,47 @@ export namespace cli::tun_enabled {
         std::uint8_t dscp = 0;
         std::chrono::steady_clock::time_point received{};
         rules::IngressMetadata ingress{};
+    };
+
+    // Keep only confirmed metadata on the existing socket/tunnel owner. Routing,
+    // DNS, ingress and process rules are still evaluated for each datagram.
+    struct UdpQuicObservation {
+        UdpQuicFlowKey const& key;
+        UdpDatagramRef const& packet;
+        std::uint64_t generation, now, idle;
+        ConfirmedQuic* previous = nullptr;
+        CachedUdpRoute* origin = nullptr;
+        std::optional<sniff::QuicProbeResult> matched{};
+        bool reused = false;
+
+        auto inspect(CachedUdpRoute& route) noexcept -> void {
+            auto& entries = route.quic;
+            auto entry = std::ranges::find(entries, key, &ConfirmedQuic::key);
+            if (entry == entries.end()) return;
+            if (entry->generation != generation || now >= entry->expires || !entry->continues(packet.payload)) {
+                entries.erase(entry);
+                return;
+            }
+            if (entry->ingress == packet.ingress) { previous = &*entry; origin = &route; }
+        }
+
+        auto remember(CachedUdpRoute& route) -> void {
+            if (matched && matched->status == sniff::QuicProbeStatus::matched) {
+                auto h = QuicLongHeader::parse(packet.payload);
+                if (!h.version || h.type != 0) return;
+                ConfirmedQuic entry{key, packet.ingress, generation, now + idle, std::move(*matched), h.version};
+                entry.client_size = static_cast<std::uint8_t>(h.source.size());
+                std::ranges::copy(h.source, entry.client.begin());
+                route.remember_quic(std::move(entry), now);
+            } else if (reused && previous) {
+                if (origin == &route) previous->expires = now + idle;
+                else {
+                    auto entry = *previous;
+                    entry.expires = now + idle;
+                    route.remember_quic(std::move(entry), now);
+                }
+            }
+        }
     };
 
     struct PendingQuicDatagram {
@@ -171,6 +278,7 @@ export namespace cli::tun_enabled {
 
         auto clear() noexcept -> void {
             flows_.clear();
+            ++wake_gen;
             wake_armed = false;
         }
 

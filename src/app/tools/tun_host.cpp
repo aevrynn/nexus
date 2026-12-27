@@ -109,6 +109,15 @@ namespace cli::tun_enabled {
             moved = true;
             net::UdpEndpoint reply_src{static_cast<std::uint8_t>(rep.ipv6 ? 6 : 4), rep.source, rep.source_port};
             if (rep.owner) reply_src = rep.owner->cached_route.translate_reply_source(reply_src);
+#ifdef NEXUS_ENABLE_FAKEIP
+            if (rep.alias_owner) {
+                // A route change can replace the alias without replacing the
+                // NAT entry. Never inject an already queued reply into its successor.
+                auto& aliases = rep.ipv6 ? udp6_aliases : udp4_aliases;
+                auto it = aliases.find(rep.flow);
+                if (it == aliases.end() || it->second != rep.alias_owner) continue;
+            }
+#endif
             std::expected<packet::Bytes, udp::BridgeError> built;
             if (!rep.ipv6) {
                 udp::Endpoint4 src{{}, reply_src.port};
@@ -119,7 +128,11 @@ namespace cli::tun_enabled {
                 built = udp6->reply(rep.flow, src, rep.payload, now);
             }
             if (built && queue_udp_reply(std::move(*built))) {
-                if (rep.owner) { rep.owner->session.touched = Clock::now(); rep.owner->session.count_traffic(false, rep.payload.size(), true); }
+                if (rep.owner) {
+                    rep.owner->cached_route.learn_quic_reply(reply_src, rep.payload);
+                    rep.owner->session.touched = Clock::now();
+                    rep.owner->session.count_traffic(false, rep.payload.size(), true);
+                }
 #ifdef NEXUS_ENABLE_FAKEIP
                 else if (rep.alias_owner) { rep.alias_owner->session.touched = Clock::now(); rep.alias_owner->session.count_traffic(false, rep.payload.size(), true); }
 #endif
@@ -210,7 +223,7 @@ namespace cli::tun_enabled {
                 TunFakeIpOps::retire_udp_alias(ali, id);
 #endif
                 if (auto it = prx.find(id); it != prx.end())
-                    for (auto const& flow : it->second) { flow->failed = true; flow->work.set(); flow->tunnel->cancel(); }
+                    for (auto const& flow : it->second) { flow->failed = true; flow->work.set(); flow->cancel_packets(); }
             }};
         };
         auto r4 = make_retire.template operator()<false>(), r6 = make_retire.template operator()<true>();
@@ -292,6 +305,19 @@ namespace cli::tun_enabled {
                 }
                 tx_notify.store(false, std::memory_order_relaxed);
                 auto now = now_ms();
+                if (reset_udp.load(std::memory_order_acquire) && reset_udp.exchange(false, std::memory_order_acq_rel)) {
+                    // Retire on the pump thread. Reuse both tables so late completions
+                    // cannot match a newly allocated flow with the same tuple.
+                    if (!udp4->clear(now) || !udp6->clear(now)) {
+                        record_failure("TUN UDP network reset failed");
+                        break;
+                    }
+                    udp_quic_pending.clear();
+                    udp_owner_cache.clear();
+                    udp_fragments.clear();
+                    udp_replies.clear();
+                    udp_reply_fragments.clear();
+                }
                 bool active = false;
                 for (int round = 0; round < 32; ++round) {
                     auto dev = device.step(validate, this);
@@ -356,12 +382,12 @@ namespace cli::tun_enabled {
         for (auto& [id, s] : tcp6_flows) { s->closed = true; s->wake(); }
         for (auto* flows : {&udp4_proxy, &udp6_proxy})
             for (auto& [id, slots] : *flows)
-                for (auto const& flow : slots) { flow->failed = true; flow->work.set(); flow->tunnel->cancel(); }
+                for (auto const& flow : slots) { flow->failed = true; flow->work.set(); flow->cancel_packets(); }
 #ifdef NEXUS_ENABLE_FAKEIP
         for (auto* aliases : {&udp4_aliases, &udp6_aliases})
             for (auto& [id, flow] : *aliases) {
                 flow->proxy_failed = true; flow->tx_work.set();
-                if (flow->tunnel) flow->tunnel->cancel();
+                flow->cancel_packets();
                 flow->socket.close(); flow->session.close(); flow->pending_event.set();
             }
 #endif
@@ -416,6 +442,8 @@ namespace cli::tun_enabled {
     auto TunHost::request_network_change(std::shared_ptr<platform::network::Snapshot const> const& previous,
         std::shared_ptr<platform::network::Snapshot const> const& current) noexcept -> void {
         if (!current || stop_flag.load(std::memory_order_acquire)) return;
+        // The supervisor has already filtered unrelated topology updates.
+        reset_udp.store(true, std::memory_order_release);
         routing.request_network_change(previous, current);
         events.notify_async();
     }

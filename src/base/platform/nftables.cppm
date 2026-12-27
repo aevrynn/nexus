@@ -23,6 +23,7 @@ export namespace platform::nftables {
         std::span<std::array<std::uint8_t,6> const> include_macs{}, exclude_macs{};
         std::uint32_t socket_mark_mask=0xffffffffU, input_mark_mask=0xffffffffU, output_mark_mask=0xffffffffU,
             reset_mark_mask=0xffffffffU, tproxy_mark_mask=0xffffffffU;
+        bool fib_local=false;
     };
     struct Transaction {
         std::vector<std::uint8_t> bytes;
@@ -47,10 +48,12 @@ export namespace platform::nftables {
         std::uint32_t sequence_=1, gen_=0;
         bool owned_=false, had_tproxy_=false, dirty_=false;
         std::vector<std::string> active_chains_, active_sets_;
-        struct ExchangeResult { std::error_code error; bool rejected=false; };
+        struct ExchangeResult { std::error_code error; bool rejected=false; std::uint32_t rejected_seq=0; };
+        static auto encode_fib_probe(std::string_view,std::uint32_t) -> Transaction;
         auto close_socket() noexcept -> void;
         auto exchange(Transaction const&,Clock::time_point) -> ExchangeResult;
     public:
+        [[nodiscard]] static auto probe_local_fib(Clock::time_point) -> std::expected<bool,std::error_code>;
         Table()=default;
         Table(Table const&)=delete;
         auto operator=(Table const&) -> Table& = delete;

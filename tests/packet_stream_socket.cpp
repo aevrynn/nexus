@@ -3,6 +3,7 @@ import net.packet_stream_socket;
 import net.unified_datagram;
 import net.datagram_frame;
 import xudp;
+import xudp.client_io;
 import uot;
 import capy;
 import corosio;
@@ -103,6 +104,7 @@ auto roaming(io::io_context& context,bool multiplexed,bool& ok) -> capy::task<> 
         if(multiplexed) {
             auto parsed=x::parse(stream.output);
             if(parsed.status!=x::Status::ready || !std::ranges::equal(parsed.frame.payload,payload))co_return;
+            if(!parsed.frame.address || parsed.frame.address->port!=peer.port())co_return;
             if(peer==second && (!parsed.frame.address || parsed.frame.address->family!=x::Family::ipv6 ||
                 parsed.frame.address->port!=peer.port()))co_return;
             auto packet=x::encode(x::Frame{1,x::Kind::data,true,false,parsed.frame.address,{},payload});
@@ -193,7 +195,37 @@ auto cancel_backpressure(io::io_context& context,bool xudp,bool& ok) -> capy::ta
     auto [error,a,b,c]=co_await capy::when_all(writer(),reader(),cancel());(void)a;(void)b;(void)c;
     ok=!error && blocked && writer_failed && reader_failed && stream.canceled;
 }
+auto domain_channel() -> capy::task<bool> {
+    Stream stream;
+    x::PacketChannel<Stream> channel(stream);
+    x::Address name{x::Family::domain,{'a','.','t','e','s','t'},6,443};
+    std::array<std::uint8_t,1> bytes{42};
+    if (!co_await channel.send(name,bytes)) co_return false;
+    auto request=x::parse(stream.output);
+    if (request.status!=x::Status::ready || request.frame.address!=name) co_return false;
+    // A matching port is insufficient evidence for a numeric reply to a name.
+    auto foreign=x::encode({1,x::Kind::data,true,false,x::Address{x::Family::ipv4,{192,0,2,1},4,443},{},bytes});
+    auto named=x::encode({1,x::Kind::data,true,false,name,{},bytes});
+    bytes[0]=43;
+    auto implicit=x::encode({1,x::Kind::data,true,false,{}, {},bytes});
+    if (!foreign || !named || !implicit) co_return false;
+    stream.push(*foreign); stream.push(*implicit); stream.push(*named);
+    auto first=co_await channel.read();
+    if (!first || first->address!=name || first->payload.size()!=1 || first->payload.front()!=43) co_return false;
+    auto second=co_await channel.read();
+    if (!second || second->address!=name || second->payload.size()!=1 || second->payload.front()!=42) co_return false;
+    channel.cancel();
+    co_return stream.canceled && !co_await channel.read();
+}
+
 auto main() -> int {
+    {
+        auto context=io::make_io_context(false);
+        bool ok=false;
+        capy::run_async(context.get_executor(),[&](bool passed){ok=passed;},[](std::exception_ptr) noexcept {})(domain_channel());
+        context.poll();
+        if (!ok) return 7;
+    }
     for(bool uring:{false,true})for(bool ipv6:{false,true})for(unsigned mode=0;mode<4;++mode) {
         io::io_context context=io::make_io_context(uring);bool ok=false,done=false;
         capy::run_async(context.get_executor(),[&]() noexcept {done=true;},[&](std::exception_ptr) noexcept {done=true;})(exercise(context,ipv6,mode,ok));

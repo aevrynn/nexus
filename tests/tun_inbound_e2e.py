@@ -14,7 +14,7 @@ from pathlib import Path
 from e2e_harness import (echo_pair, enter_test_network, free_port, ip, isolated_network,
                          line, nexus_process, peer_network, process)
 from tun_dns_support import check_crash_recovery, check_kernel_bypass, check_metric_replacement, check_strict_dns
-from tun_udp_policy_support import check_udp_policy
+from tun_udp_policy_support import check_quic_xudp, check_udp_policy
 
 
 def tcp_echo_check(family, host, port, payload):
@@ -438,6 +438,8 @@ routing {{ final "ss"; }}
             tcp_echo_check(socket.AF_INET6, "fd88::2", tcp6_port, b"tun-ss-v6-tcp-" * 32)
             udp_echo_check(socket.AF_INET6, "fd88::2", udp6_port, b"tun-ss-v6-udp")
         print(f"E2E TUN -> SS-2022 {'native UDP' if native_ss else 'UoT'} outbound IPv4/IPv6 TCP+UDP passed")
+        if not (ordered or native_ss):
+            asyncio.run(check_quic_xudp(nexus_bin, root))
 
 
 if __name__ == "__main__":

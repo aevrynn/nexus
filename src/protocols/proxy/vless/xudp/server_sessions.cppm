@@ -32,6 +32,7 @@ export namespace xudp {
             Authorized first{};
             std::vector<Authorized> others;
             std::size_t recent=0;
+            bool mixed=false;
             auto lookup(Peer const& address) noexcept -> Authorized* {
                 if (!first.serial) return nullptr;
                 if (first.destination==address) return &first;
@@ -80,6 +81,8 @@ export namespace xudp {
                 if (frame.kind==Kind::end) { entries_.erase(entry); result.action=ServerAction::ended; return result; }
                 if (frame.kind!=Kind::data) return result;
                 if (!frame.has_data) { result.action=ServerAction::ignored; return result; }
+                if (frame.address && entry->second.initial.family==Family::domain &&
+                    *frame.address!=entry->second.initial) entry->second.mixed=true;
                 result.action=ServerAction::datagram; result.destination=frame.address ? frame.address : std::optional<Address>{entry->second.initial};
             }
             result.has_data=frame.has_data; result.payload=frame.payload; return result;
@@ -105,11 +108,17 @@ export namespace xudp {
             catch (...) { return false; }
             return true;
         }
-        [[nodiscard]] auto accepts(ServerToken token,Peer const& source) noexcept -> bool {
+        // Only an authenticated reply to the original, unambiguous domain can
+        // omit the source. A fresh open resets this flag and all authorization.
+        [[nodiscard]] auto accepts(ServerToken token,Peer const& source,bool* implicit=nullptr) noexcept -> bool {
+            if (implicit) *implicit=false;
             if (closed_) return false;
             auto* entry=find_token(token);
             if (!entry) return false;
-            return entry->lookup(source)!=nullptr;
+            if (!entry->lookup(source)) return false;
+            if (implicit && !entry->mixed && entry->initial.family==Family::domain &&
+                entry->initial.port==source.port) *implicit=true;
+            return true;
         }
         auto close() noexcept -> void { closed_=true; entries_.clear(); }
     };

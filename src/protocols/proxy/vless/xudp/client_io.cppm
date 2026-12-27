@@ -125,4 +125,61 @@ export namespace xudp {
             co_return out;
         }
     };
+
+    // One XUDP session per stream, with one reader and one serialized writer.
+    // The first successful write publishes its ID. Later packets can roam
+    // without changing the meaning of an omitted address (the initial peer).
+    template<class Stream>
+    class PacketChannel {
+        struct Adapter {
+            Stream& stream;
+            auto write(std::span<std::uint8_t const> bytes) { return stream.send(bytes); }
+            auto read(std::span<std::uint8_t> bytes) { return stream.read(bytes); }
+            auto cancel() noexcept -> void { stream.cancel(); }
+        } adapter_;
+        ClientIo<Adapter> client_;
+        capy::async_event ready_;
+        Address initial_;
+        std::uint16_t session_=0;
+        bool closed_=false,roaming_=false;
+    public:
+        explicit PacketChannel(Stream& stream) : adapter_{stream}, client_(adapter_,1) {}
+        auto cancel() noexcept -> void {
+            if (std::exchange(closed_,true)) return;
+            ready_.set();
+            client_.cancel();
+        }
+        auto send(Address destination,std::span<std::uint8_t const> payload) -> capy::task<bool> {
+            if (closed_) co_return false;
+            if (!session_) {
+                auto opened=co_await client_.open(destination,payload);
+                if (!opened || closed_) { cancel(); co_return false; }
+                initial_=destination;
+                session_=*opened;
+                ready_.set();
+                co_return true;
+            }
+            // Some older relays use the most recent destination when omitted.
+            // Once the peer changes, always include it, even on returning home.
+            if (!roaming_ && destination!=initial_) roaming_=true;
+            auto sent=co_await client_.send(session_,roaming_ ? std::optional<Address>(destination) :
+                std::nullopt,payload);
+            if (!sent || closed_) { cancel(); co_return false; }
+            co_return true;
+        }
+        // The returned view borrows the decoder until the following read.
+        auto read() -> capy::task<std::optional<IncomingFrame>> {
+            if (!session_ && !closed_) {
+                auto [error]=co_await ready_.wait();
+                if (error) { cancel(); co_return std::nullopt; }
+            }
+            if (!closed_) {
+                auto event=co_await client_.read_borrowed();
+                if (!closed_ && event && event->action==Incoming::datagram &&
+                    event->session==session_ && event->address) co_return *event;
+            }
+            cancel();
+            co_return std::nullopt;
+        }
+    };
 }

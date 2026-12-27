@@ -22,6 +22,8 @@ import tcp.table;
 import udp;
 import udp.route;
 import uot;
+import xudp.client_io;
+import xudp;
 import cli.tun_device_runtime;
 import cli.tun_event_wait;
 import cli.tun_fakeip;
@@ -73,21 +75,59 @@ export namespace cli::tun_enabled {
             std::vector<std::uint8_t> wire;
             std::size_t payload_size = 0;
             Clock::time_point deadline{};
+            net::UdpEndpoint target{};
         };
         using UdpTxQueue = containers::BoundedRing<PendingWire, 64>;
-        struct UdpProxyFlow {
+        // Framed packets are encoded at admission. XUDP needs the session ID
+        // established by the first completed write, so queue its payload and peer.
+        struct UdpPacketFlow {
             relay::Session session;
             std::unique_ptr<relay::PacketTunnel> tunnel;
+            std::unique_ptr<::xudp::PacketChannel<relay::PacketTunnel>> xudp;
             net::DatagramFraming framing{};
             bool needs_uot_request = false;
+            UdpTxQueue tx_queue;
+            explicit UdpPacketFlow(corosio::io_context& ctx) : session(ctx) {}
+
+            auto attach_packets() -> bool {
+                if (!tunnel) return false;
+                auto transport = tunnel->transport();
+                if (transport.kind == net::PacketTransportKind::xudp)
+                    xudp = std::make_unique<::xudp::PacketChannel<relay::PacketTunnel>>(*tunnel);
+                else if (transport.kind != net::PacketTransportKind::framed) return false;
+                framing = transport.framing;
+                needs_uot_request = transport.needs_uot_request;
+                return true;
+            }
+
+            auto cancel_packets() noexcept -> void {
+                if (xudp) xudp->cancel();
+                else if (tunnel) tunnel->cancel();
+            }
+
+            auto enqueue(net::ProxyAddress const& target, std::span<std::uint8_t const> payload,
+                std::chrono::steady_clock::time_point deadline, net::UdpEndpoint peer = {}) -> bool {
+                if (tx_queue.full()) return false;
+                if (xudp) return tx_queue.push_back({{payload.begin(),payload.end()},payload.size(),deadline,peer});
+                if (auto wire = net::encode_datagram(framing,target,payload))
+                    return tx_queue.push_back({std::move(*wire),payload.size(),deadline});
+                return false;
+            }
+
+            static auto destination(net::ProxyAddress const& target) noexcept -> ::xudp::Address {
+                auto family = target.family == net::ProxyAddressFamily::ipv4 ? ::xudp::Family::ipv4 :
+                    target.family == net::ProxyAddressFamily::ipv6 ? ::xudp::Family::ipv6 : ::xudp::Family::domain;
+                return {family,target.bytes,target.length,target.port};
+            }
+        };
+        struct UdpProxyFlow : UdpPacketFlow {
             uot::Address first_target{};
             Clock::time_point connect_deadline{};
             std::size_t outbound = 0;
             bool connected = false, failed = false;
             CachedUdpRoute cached_route{};
-            UdpTxQueue tx_queue;
             capy::async_event work;
-            explicit UdpProxyFlow(corosio::io_context& ctx) : session(ctx) {}
+            using UdpPacketFlow::UdpPacketFlow;
         };
         // Late utun replies can loop back to a wildcard socket using the application's port.
         static constexpr auto avoid_udp_port(std::uint16_t source_port) noexcept -> std::uint16_t {
@@ -103,7 +143,7 @@ export namespace cli::tun_enabled {
                 : socket(binding, avoid_udp_port(source_port)), traffic(std::move(registration)), route(std::move(snapshot)) {}
         };
 #ifdef NEXUS_ENABLE_FAKEIP
-        struct UdpAliasFlow {
+        struct UdpAliasFlow : UdpPacketFlow {
             static constexpr std::size_t kMaxPendingPackets = 16;
             static constexpr std::size_t kMaxPendingBytes = 256 * 1024;
             struct PendingPacket {
@@ -111,13 +151,10 @@ export namespace cli::tun_enabled {
                 std::vector<std::uint8_t> payload;
             };
             // Close the socket before the session releases its mapping lease.
-            relay::Session session;
             net::UdpDialSockets socket;
-            std::unique_ptr<relay::PacketTunnel> tunnel;
-            net::DatagramFraming framing{};
             net::ProxyAddress proxy_target{};
             std::size_t outbound = 0;
-            bool proxy_ready = false, proxy_failed = false, needs_uot_request = false;
+            bool proxy_ready = false, proxy_failed = false;
             net::UdpEndpoint alias, target;
             std::uint64_t route_generation = 0;
             rules::RouteMode route_mode = rules::RouteMode::rule;
@@ -133,12 +170,11 @@ export namespace cli::tun_enabled {
                 return max_pending_bytes != 0 && pending_bytes + extra > max_pending_bytes;
             }
             capy::async_event pending_event;
-            UdpTxQueue tx_queue;
             capy::async_event tx_work;
             [[nodiscard]] auto ready() const noexcept -> bool { return target.port != 0 || proxy_ready; }
             UdpAliasFlow(corosio::io_context& context, platform::SocketBinding const* binding,
                 net::UdpEndpoint original, std::uint16_t source_port)
-                : session(context), socket(binding, avoid_udp_port(source_port)), alias(original) {}
+                : UdpPacketFlow(context), socket(binding, avoid_udp_port(source_port)), alias(original) {}
         };
         using UdpAliases = containers::SlotMap<udp::FlowId, std::shared_ptr<UdpAliasFlow>, 20>;
         UdpAliases udp4_aliases, udp6_aliases;
@@ -152,7 +188,7 @@ export namespace cli::tun_enabled {
         TunEventWait events;
         std::shared_ptr<platform::ExternalTunBridge> bridge_handle;
         Clock::time_point next_udp_sweep{};
-        std::atomic_bool tx_notify{false};
+        std::atomic_bool tx_notify{false}, reset_udp{false};
         packet::DeviceLimits link_limits;
         packet::MemoryLink link, tcp4_link, udp_link, tcp6_link;
         packet::MemorySwitch mux;

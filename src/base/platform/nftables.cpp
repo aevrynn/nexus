@@ -63,7 +63,7 @@ namespace platform::nftables {
                         return {std::make_error_code(std::errc::protocol_error),false};
                     nlmsgerr ack{};
                     std::memcpy(&ack,buffer.data()+offset+NLMSG_HDRLEN,sizeof ack);
-                    if (ack.error) return {{-ack.error,std::generic_category()},true};
+                    if (ack.error) return {{-ack.error,std::generic_category()},true,header.nlmsg_seq};
                     auto index=header.nlmsg_seq-first;
                     if (index && index<span_len-1 && !acknowledgements[index]) {
                         acknowledgements[index]=1;
@@ -75,6 +75,25 @@ namespace platform::nftables {
             if (!remaining) return {{},false};
         }
         return {std::make_error_code(std::errc::timed_out),false};
+    }
+
+    // A separate owner socket removes the unhooked probe table on every exit,
+    // including a lost ACK. Never replay the production transaction.
+    auto Table::probe_local_fib(Clock::time_point deadline) -> std::expected<bool,std::error_code> {
+        Table probe;
+        std::array<std::uint64_t,2> token{};
+        if (auto random=secure_random(std::as_writable_bytes(std::span(token)));!random)
+            return std::unexpected(random.error());
+        auto name=std::format("nexus_auto_redirect_probe_{:016x}{:016x}",token[0],token[1]);
+        auto tx=encode_fib_probe(name,probe.sequence_);
+        probe.socket_=::socket(AF_NETLINK,SOCK_RAW|SOCK_NONBLOCK|SOCK_CLOEXEC,NETLINK_NETFILTER);
+        if (probe.socket_<0) return std::unexpected(error());
+        auto res=probe.exchange(tx,deadline);
+        if (!res.error) return true;
+        // Only the rule immediately before BATCH_END tests expression support.
+        if (res.rejected_seq==tx.end-2 && (res.error==std::errc::operation_not_supported ||
+                                         res.error==std::errc::no_such_file_or_directory)) return false;
+        return std::unexpected(res.error);
     }
 
     Table::~Table() { close_socket(); }

@@ -72,6 +72,10 @@ namespace relay::vless_mux {
             containers::FlatHashMap<XudpAddrKey, std::uint16_t, XudpAddrHash> reply_routes;
             std::uint16_t latest_session = 0;
             bool has_session = false;
+            // The routed sockets are shared by all IDs. Once a second session
+            // or destination occurs, a numeric source cannot be mapped back to
+            // one original name, even if the other ID subsequently retires.
+            bool single_domain = false, opened = false;
 
             // Share the decoder and admission loop across transports returning
             // the same read operation. Keep custom awaiters (e.g. gRPC) intact.
@@ -98,6 +102,7 @@ namespace relay::vless_mux {
                         auto frame = decoder.frame();
                         if (!frame) { session.close(); break; }
                         if (frame->kind == xudp::Kind::end) {
+                            single_domain = false;
                             auto const ended_sid = frame->session;
                             if (auto sit = sessions.find(ended_sid); sit != sessions.end()) {
                                 if (sit->second.reply_key) {
@@ -128,7 +133,13 @@ namespace relay::vless_mux {
                                     rit != reply_routes.end() && rit->second == frame->session)
                                     reply_routes.erase(rit);
                             }
-                            entry.addr = dest;
+                            if (!opened) {
+                                single_domain = frame->kind == xudp::Kind::open && !frame->global_id &&
+                                    dest.family == net::ProxyAddressFamily::domain;
+                                opened = true;
+                            } else if (single_domain && (frame->kind == xudp::Kind::open ||
+                                       frame->session != latest_session || entry.addr != dest)) single_domain = false;
+                            if (frame->kind == xudp::Kind::open || !entry.addr.port) entry.addr = dest;
                             entry.reply_key = new_key;
                             latest_session = frame->session;
                             has_session = true;
@@ -187,7 +198,10 @@ namespace relay::vless_mux {
                 reply.session = sid;
                 reply.kind = xudp::Kind::data;
                 reply.has_data = true;
-                reply.address = to_xudp_addr(address);
+                // Direct and tunnel readers validate the source before this call.
+                if (!single_domain || address.family == net::ProxyAddressFamily::domain ||
+                    address.port != sessions.begin()->second.addr.port)
+                    reply.address = to_xudp_addr(address);
                 reply.payload = payload;
                 auto wire = xudp::encode(reply);
                 if (!wire) co_return false;

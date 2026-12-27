@@ -20,6 +20,7 @@ import socks5;
 import udp;
 import udp.route;
 import uot;
+import utility;
 
 export namespace cli::tun_enabled {
     struct TunFakeIpOps {
@@ -32,7 +33,7 @@ export namespace cli::tun_enabled {
             if (found == aliases.end()) return;
             found->second->proxy_failed = true;
             found->second->tx_work.set();
-            if (found->second->tunnel) found->second->tunnel->cancel();
+            found->second->cancel_packets();
             found->second->socket.close();
             found->second->session.close();
             found->second->pending_event.set();
@@ -153,6 +154,7 @@ export namespace cli::tun_enabled {
             std::span<std::uint8_t const> payload, Clock::time_point received, Clock::time_point& deadline)
             -> capy::task<std::optional<UdpAliasTarget>> {
             auto& session = flow.session;
+            if (session.closed || flow.proxy_failed) co_return std::nullopt;
             auto const& domain = session.fakeip_target->mapping().domain;
             auto domain_pa = make_domain_proxy_address(domain, flow.alias.port);
             if (!domain_pa) co_return std::nullopt;
@@ -223,6 +225,10 @@ export namespace cli::tun_enabled {
         template<class Impl>
         static auto alias_proxy_writer(Impl& host, std::shared_ptr<typename Impl::UdpAliasFlow> flow)
             -> capy::task<capy::results<>> {
+            utility::scope_exit finish([&]() noexcept {
+                flow->proxy_failed = true;
+                flow->cancel_packets();
+            });
             while (!host.stop_flag.load(std::memory_order_acquire) && !flow->proxy_failed && !flow->session.closed) {
                 if (flow->tx_queue.empty()) {
                     flow->tx_work.clear();
@@ -233,42 +239,53 @@ export namespace cli::tun_enabled {
                 auto pkt = std::move(flow->tx_queue.front());
                 flow->tx_queue.pop_front();
                 if (Clock::now() >= pkt.deadline) continue;
-                if (!co_await flow->tunnel->send(pkt.wire)) break;
+                if (flow->xudp) {
+                    if (!co_await flow->xudp->send(flow->destination(flow->proxy_target),pkt.wire)) break;
+                } else if (!co_await flow->tunnel->send(pkt.wire)) break;
                 flow->session.touched = Clock::now();
                 flow->session.count_traffic(true, pkt.payload_size, true);
             }
-            flow->proxy_failed = true;
             co_return capy::results<>{};
         }
 
         template<class Impl>
         static auto alias_proxy_reader(Impl& host, bool is_v6, udp::FlowId id, std::shared_ptr<typename Impl::UdpAliasFlow> flow)
             -> capy::task<capy::results<>> {
+            utility::scope_exit finish([&]() noexcept {
+                flow->proxy_failed = true;
+                flow->tx_work.set();
+                flow->cancel_packets();
+            });
+            auto deliver = [&](std::span<std::uint8_t const> payload) {
+                if (flow->proxy_failed || host.udp_replies.full()) return;
+                typename Impl::UdpReply rep{is_v6,id,flow->alias.address,flow->alias.port,
+                    {payload.begin(),payload.end()}, {},flow};
+                host.udp_replies.push_back(std::move(rep));
+                host.notify_tx();
+            };
+            if (flow->xudp) {
+                while (!host.stop_flag.load(std::memory_order_acquire) && !flow->proxy_failed) {
+                    auto packet = co_await flow->xudp->read();
+                    if (!packet) break;
+                    deliver(packet->payload);
+                }
+                co_return capy::results<>{};
+            }
             net::stream_relay::PooledRelayBuffer<65536, 4> buf;
-            if (!buf.acquire()) { flow->proxy_failed = true; co_return capy::results<>{}; }
+            if (!buf.acquire()) co_return capy::results<>{};
             auto rx = std::span<std::uint8_t>(buf.get(), buf.size);
             net::DatagramDecoder decoder(flow->framing, flow->proxy_target);
             while (!host.stop_flag.load(std::memory_order_acquire) && !flow->proxy_failed && !flow->session.closed) {
                 auto n = co_await flow->tunnel->read(rx);
-                if (!n || *n == 0) break;
+                if (!n || !*n || *n > rx.size()) break;
                 auto span = rx.first(*n);
                 while (!span.empty()) {
                     auto dg = decoder.next(span);
                     span = span.subspan(dg.consumed);
-                    if (dg.status == net::DatagramStatus::accepted) {
-                        if (!dg.payload.empty() && !host.udp_replies.full()) {
-                            typename Impl::UdpReply rep{is_v6, id, flow->alias.address, flow->alias.port,
-                                {dg.payload.begin(), dg.payload.end()}, {}, flow};
-                            host.udp_replies.push_back(std::move(rep));
-                            host.notify_tx();
-                        }
-                    } else if (dg.status != net::DatagramStatus::incomplete) {
-                        flow->proxy_failed = true;
-                        co_return capy::results<>{};
-                    }
+                    if (dg.status == net::DatagramStatus::accepted) deliver(dg.payload);
+                    else if (dg.status != net::DatagramStatus::incomplete) co_return capy::results<>{};
                 }
             }
-            flow->proxy_failed = true;
             co_return capy::results<>{};
         }
 
@@ -284,10 +301,8 @@ export namespace cli::tun_enabled {
             }
             if (target && target->outbound >= 2 && Clock::now() < deadline && host.routing.has_packet_outbound(target->outbound)) {
                 flow->tunnel = host.routing.open_packet_tunnel(flow->session, target->outbound);
-                if (flow->tunnel && flow->tunnel->transport().kind == net::PacketTransportKind::framed) {
+                if (flow->attach_packets()) {
                     flow->outbound = target->outbound;
-                    flow->framing = flow->tunnel->transport().framing;
-                    flow->needs_uot_request = flow->tunnel->transport().needs_uot_request;
                     flow->proxy_target = target->proxy_target;
                     flow->session.record_traffic_route(
                         {target->ordered ? relay::TrafficRouteMode::ordered : relay::TrafficRouteMode::indexed,
@@ -296,7 +311,7 @@ export namespace cli::tun_enabled {
                     std::stop_callback cancel_cb(flow->session.stop.get_token(), [&]() noexcept {
                         flow->proxy_failed = true;
                         flow->tx_work.set();
-                        if (flow->tunnel) flow->tunnel->cancel();
+                        flow->cancel_packets();
                     });
                     bool connected = (co_await flow->tunnel->connect(flow->proxy_target, deadline)) == relay::PacketConnectResult::connected &&
                         Clock::now() < deadline && !flow->session.closed && !host.stop_flag.load(std::memory_order_acquire);
@@ -305,22 +320,17 @@ export namespace cli::tun_enabled {
                         connected = req && (co_await flow->tunnel->send(*req)) && Clock::now() < deadline && !flow->session.closed;
                     }
                     if (connected) {
-                        auto first_wire = net::encode_datagram(flow->framing, flow->proxy_target, payload);
-                        if (first_wire && bridge.complete(id, token, true, now_ms())) {
+                        if (flow->enqueue(flow->proxy_target, payload, received + std::chrono::seconds(10)) &&
+                            bridge.complete(id, token, true, now_ms())) {
                             flow->proxy_ready = true;
                             flow->session.select_traffic_path(relay::ConnectPath::tunnel);
                             flow->session.relaying = true;
                             flow->session.touched = Clock::now();
-                            flow->tx_queue.push_back({std::move(*first_wire), payload.size(), received + std::chrono::seconds(10)});
                             while (!flow->pending_packets.empty()) {
                                 auto queued = std::move(flow->pending_packets.front());
                                 flow->pending_packets.pop_front();
                                 flow->pending_bytes -= std::min(flow->pending_bytes, queued.payload.size());
-                                bool qok = false;
-                                if (!flow->tx_queue.full()) {
-                                    if (auto wire = net::encode_datagram(flow->framing, flow->proxy_target, queued.payload))
-                                        qok = flow->tx_queue.push_back({std::move(*wire), queued.payload.size(), Clock::now() + std::chrono::seconds(10)});
-                                }
+                                bool qok = flow->enqueue(flow->proxy_target, queued.payload, Clock::now() + std::chrono::seconds(10));
                                 if (queued.token) (void)bridge.complete(id, queued.token, qok, now_ms());
                             }
                             flow->tx_work.set();
@@ -389,14 +399,8 @@ export namespace cli::tun_enabled {
                         return;
                     }
                     if (flow.proxy_ready) {
-                        bool sent = false;
-                        if (flow.alias == alias && !flow.tx_queue.full()) {
-                            if (auto wire = net::encode_datagram(flow.framing, flow.proxy_target, payload)) {
-                                flow.tx_queue.push_back({std::move(*wire), payload.size(), received + std::chrono::seconds(10)});
-                                flow.tx_work.set();
-                                sent = true;
-                            }
-                        }
+                        bool sent = flow.alias == alias && flow.enqueue(flow.proxy_target, payload, received + std::chrono::seconds(10));
+                        if (sent) flow.tx_work.set();
                         (void)bridge.complete(id, token, sent, now);
                         return;
                     }

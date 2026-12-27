@@ -54,6 +54,7 @@ export namespace cli::tun_enabled {
             return link.send_packets(packet::Side::second, std::move(group));
         }
     public:
+        auto clear() noexcept -> void { packet::Bytes{}.swap(pending_); }
         auto seed() noexcept -> bool {
             return platform::secure_random(std::as_writable_bytes(std::span{&identification_, 1})).has_value();
         }

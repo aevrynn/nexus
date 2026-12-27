@@ -350,4 +350,6 @@ vless "vless-in" {
 | | `udp-reply-fragment` | `#bool` | `#false` | 允许对超 MTU UDP 回包进行 IP 分片。 |
 | | `multi-queue` | `#bool` | `#false` | 开启 Linux `IFF_MULTI_QUEUE` 多队列并发。 |
 
+TUN 转发 UDP 到 VLESS 出站时可以使用默认的 XUDP，FakeIP 目标也支持这条路径。回包仍按会话和目标检查来源。启用 QUIC 域名分流时，参见[嗅探与路由规则](dns-and-routing.md)。
+
 `route-address-set` 和 `route-exclude-address-set` 可以单独引用 `routing.rulesets`。即使 `routing` 只配置了 `final`，启动和热更新也会加载这些文件。Nexus 按启用的地址族提取目标 CIDR，与显式前缀合并去重。包含和排除列表各自最多下发 65536 个前缀。超出容量时，启动或热更新会报错，避免只应用部分路由。此限制只针对系统路由下发。

@@ -5,6 +5,7 @@ module;
 #include <linux/netfilter/nf_tables.h>
 #include <linux/netfilter/nfnetlink.h>
 #include <linux/netlink.h>
+#include <linux/rtnetlink.h>
 module platform.nftables;
 import std;
 import platform.socket_options;
@@ -79,6 +80,13 @@ namespace platform::nftables {
                     bitwise(u32_bytes(keep),u32_bytes(value));
                 }
                 expr("meta",[&]{u32(NFTA_META_KEY,NFT_META_MARK);u32(NFTA_META_SREG,reg);});
+            }
+            auto fib_daddr_type() -> void {
+                expr("fib",[&]{
+                    u32(NFTA_FIB_DREG,reg);
+                    u32(NFTA_FIB_RESULT,NFT_FIB_RESULT_ADDRTYPE);
+                    u32(NFTA_FIB_FLAGS,NFTA_FIB_F_DADDR);
+                });
             }
             auto compare(std::span<std::uint8_t const> data,int op=NFT_CMP_EQ) -> void {
                 expr("cmp",[&]{u32(NFTA_CMP_SREG,reg);u32(NFTA_CMP_OP,op);nest(NFTA_CMP_DATA,[&]{raw(NFTA_DATA_VALUE,data);});});
@@ -233,11 +241,13 @@ namespace platform::nftables {
             auto emit_one=[&](auto&& dest_match){
                 w.emit_bypass(tbl,ch,[&]{
                     if (l4) { w.meta(NFT_META_L4PROTO); w.compare(std::array{l4}); }
-                    dest_match();
                     if (l4) { w.payload(NFT_PAYLOAD_TRANSPORT_HEADER,2,2); w.compare(std::array{static_cast<std::uint8_t>(port>>8),static_cast<std::uint8_t>(port)}); }
+                    dest_match();
                 });
             };
-            if (s.use_local_sets) {
+            // Match the destination without constraining it to the ingress device or packet mark.
+            if (o.fib_local) emit_one([&]{w.fib_daddr_type();w.compare(u32_bytes(RTN_LOCAL));});
+            else if (s.use_local_sets) {
                 if (!s.local_v4.empty()) emit_one([&]{w.lookup_daddr_set(false,s.local_v4,false);});
                 if (!s.local_v6.empty()) emit_one([&]{w.lookup_daddr_set(true,s.local_v6,false);});
             } else for (auto const& prefix : o.local_destinations) emit_one([&]{w.destination(prefix);});
@@ -350,7 +360,7 @@ namespace platform::nftables {
                     valid_opt_mark(redirect->reset_mark,redirect->reset_mark_mask) && valid_opt_mark(redirect->tproxy_mark,redirect->tproxy_mark_mask) &&
                     (!redirect->include_mark || redirect->include_mark->valid()) && (!redirect->exclude_mark || redirect->exclude_mark->valid()) &&
                     redirect->excludes.size()<=kMaxCidrs && redirect->includes.size()<=kMaxCidrs &&
-                    redirect->protected_destinations.size()<=2 && redirect->local_destinations.size()<=32 &&
+                    redirect->protected_destinations.size()<=2 && (!redirect->fib_local || redirect->local_destinations.empty()) &&
                     redirect->include_uids.size()<=16 && redirect->exclude_uids.size()<=16 &&
                     redirect->include_interfaces.size()<=8 && redirect->exclude_interfaces.size()<=8 &&
                     redirect->include_macs.size()<=16 && redirect->exclude_macs.size()<=16 &&
@@ -387,6 +397,14 @@ namespace platform::nftables {
             if (r.tproxy_mark) { tproxy_chain(w,table,"tproxy_output",true,r,sets); tproxy_chain(w,table,"tproxy_prerouting",false,r,sets); }
             w.fence(NFNL_MSG_BATCH_END); return w.release();
         }
+    }
+
+    auto Table::encode_fib_probe(std::string_view table,std::uint32_t first) -> Transaction {
+        Writer w(first); w.fence(NFNL_MSG_BATCH_BEGIN);
+        w.command(NFT_MSG_NEWTABLE,true); w.text(NFTA_TABLE_NAME,table); w.u32(NFTA_TABLE_FLAGS,NFT_TABLE_F_OWNER); w.end();
+        w.open_regular_chain(table,"probe");
+        w.emit_rule(table,"probe",[&]{w.fib_daddr_type();},[]{});
+        w.fence(NFNL_MSG_BATCH_END); return w.release();
     }
 
     auto encode(std::string_view table,Redirect const* redirect,std::uint32_t first,bool replace_existing)

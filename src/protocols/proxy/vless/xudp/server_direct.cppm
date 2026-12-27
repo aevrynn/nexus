@@ -12,7 +12,7 @@ import rules;
 export namespace xudp {
     enum class ServerDirectError { closed, stale, invalid, authorization };
     using ServerDirectFailure=std::variant<ServerDirectError,net::UdpRouteError,std::error_code>;
-    struct ServerDirectReply { ServerToken token; Address source; std::size_t size=0; };
+    struct ServerDirectReply { ServerToken token; std::optional<Address> source; std::size_t size=0; };
     // Nonblocking direct-only UDP sockets, one per Mux session. All calls use
     // one executor; the caller resolves domains, preserves frame payload while
     // retrying backpressure, and closes the owner when the stream ends.
@@ -250,12 +250,16 @@ export namespace xudp {
                     metadata.valid=metadata.valid && **consumed==metadata.size;
                 }
                 cursor_=(index+1)%slots_.size();
-                if (!metadata.valid || !sessions_.accepts(slot.token,metadata.source)) {
+                bool implicit=false;
+                if (!metadata.valid || !sessions_.accepts(slot.token,metadata.source,&implicit)) {
                     if (dropped) *dropped=true;
                     return std::optional<ServerDirectReply>{};
                 }
                 touch(slot,Clock::now());
-                return std::optional{ServerDirectReply{slot.token,to_address(metadata.source),metadata.size}};
+                // Handover sockets can contain packets from an earlier generation.
+                std::optional<Address> source;
+                if (!implicit || slot.global!=GlobalId{}) source=to_address(metadata.source);
+                return std::optional{ServerDirectReply{slot.token,source,metadata.size}};
             }
             return std::optional<ServerDirectReply>{};
         }

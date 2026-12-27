@@ -92,6 +92,12 @@ export namespace cli::tun_enabled {
                         cached_out = owner->cached_route.outbound; cached_pf = owner; break;
                     }
             }
+            UdpQuicObservation observation{key, first, cur_gen, now, host.cfg.udp_idle_ms};
+            if (ordered && !cached_out) {
+                if (direct != direct_map.end()) observation.inspect(direct->second->cached_route);
+                if (tunnels != proxy_map.end()) for (auto const& owner : tunnels->second)
+                    if (!owner->failed) observation.inspect(owner->cached_route);
+            }
             std::size_t out_idx = 0;
             std::optional<std::size_t> route_rule;
             std::optional<TunOwnerInfo> owner_info;
@@ -164,7 +170,7 @@ export namespace cli::tun_enabled {
                         default_idle, &flow_idle_ms, pre_sniffed_quic,
                         (allow_defer && !pre_sniffed_quic) ? &waiting_probe : nullptr,
                         (allow_defer && !pre_sniffed_quic) ? &waiting_timeout : nullptr,
-                        can_cache_route ? &ordered_cacheable : nullptr, &route_rule);
+                        can_cache_route ? &ordered_cacheable : nullptr, &route_rule, &observation);
                     if (waiting_probe) {
                         if (TunUdpQuicOps::try_defer(host, key, flow, first, waiting_probe, waiting_timeout, deadline,
                                 ordered->sniff_max_packets, ordered->sniff_max_bytes, ordered->sniff_max_flows))
@@ -176,7 +182,7 @@ export namespace cli::tun_enabled {
                             default_idle, &flow_idle_ms, &fallback_quic, nullptr, nullptr, nullptr, &route_rule);
                     }
                     can_cache_route = can_cache_route && ordered_cacheable;
-                    if (flow_idle_ms && !ov) (void)bridge.set_flow_idle_ms(flow, flow_idle_ms);
+                    if (flow_idle_ms && !ov) { observation.idle = flow_idle_ms; (void)bridge.set_flow_idle_ms(flow, flow_idle_ms); }
                     if (action && action->kind == rules::ProgramActionKind::reject) {
                         if (!ov) {
                             complete_all(false);
@@ -269,10 +275,10 @@ export namespace cli::tun_enabled {
                         {ordered ? relay::TrafficRouteMode::ordered : relay::TrafficRouteMode::indexed, out_idx, route_rule, {}, dial_ep},
                         relay::ConnectPath::dialing);
                     pf->tunnel = host.routing.open_packet_tunnel(pf->session, out_idx);
-                    if (!pf->tunnel || pf->tunnel->transport().kind != net::PacketTransportKind::framed) {
+                    if (!pf->attach_packets()) {
                         pf->session.close(); complete_all(false); return;
                     }
-                    pf->framing = pf->tunnel->transport().framing; pf->needs_uot_request = pf->tunnel->transport().needs_uot_request; pf->first_target = pa;
+                    pf->first_target = pa;
                     proxy_map[flow].push_back(pf);
                     capy::run_async(host.routing.executor_context().get_executor(), [] {}, [pf](std::exception_ptr) noexcept { pf->failed = true; })(
                         TunUdpProxyOps::run_udp_proxy(host, is_v6, flow, pf));
@@ -285,12 +291,10 @@ export namespace cli::tun_enabled {
                 bool any_sent = false;
                 for (auto const& pkt : batch) {
                     if (pf->tx_queue.full()) break;
-                    if (auto wire = net::encode_datagram(pf->framing, pa, pkt.payload)) {
-                        pf->tx_queue.push_back({std::move(*wire), pkt.payload.size(), std::min(deadline, pkt.received + std::chrono::seconds(10))});
-                        any_sent = true;
-                    }
+                    auto until = std::min(deadline, pkt.received + std::chrono::seconds(10));
+                    any_sent |= pf->enqueue(pa, pkt.payload, until, dial_ep);
                 }
-                if (any_sent) pf->work.set();
+                if (any_sent) { observation.remember(pf->cached_route); pf->work.set(); }
                 complete_all(any_sent);
                 return;
             }
@@ -319,6 +323,7 @@ export namespace cli::tun_enabled {
             for (auto const& pkt : batch) if (it->second->socket.send(dial_ep, pkt.payload).has_value()) {
                 any_sent = true; it->second->traffic.count(true, pkt.payload.size(), false);
             }
+            if (any_sent) observation.remember(it->second->cached_route);
             if (any_sent) host.events.watch_udp(it->second->socket.native_handles(), {is_v6, false, flow});
             complete_all(any_sent);
         }
@@ -439,8 +444,10 @@ export namespace cli::tun_enabled {
                             udp::Endpoint6 rep{reply_src.address, reply_src.port};
                             built = bridge->reply(flow, rep, buf.first((**pkt).size), now);
                         }
-                        if (built && host.queue_udp_reply(std::move(*built)))
+                        if (built && host.queue_udp_reply(std::move(*built))) {
+                            sock.cached_route.learn_quic_reply(reply_src, buf.first((**pkt).size));
                             sock.traffic.count(false, (**pkt).size, false);
+                        }
                     }
                 };
                 if (host.events.has_udp_epoll()) {

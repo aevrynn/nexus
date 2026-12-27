@@ -5,6 +5,19 @@ namespace x=xudp;
 int main() {
     x::Address a; a.length=4; a.port=53; a.bytes[0]=127; a.bytes[3]=1;
     auto b=a; b.port=54; std::array<std::uint8_t,1> data{7};
+    x::ServerSessions alias(1);
+    auto name=a; name.family=x::Family::domain; name.bytes={97,46,105,111};
+    auto named=alias.receive({7,x::Kind::open,true,false,name,{},data});
+    bool implicit=false;
+    if (alias.accepts(named.token,a,&implicit) || implicit || !alias.sent(named.token,a) ||
+        !alias.accepts(named.token,a,&implicit) || !implicit) return 20;
+    auto other=a; other.bytes[3]=2;
+    if (alias.accepts(named.token,other,&implicit) || implicit) return 21;
+    (void)alias.receive({7,x::Kind::data,true,false,other,{},data});
+    if (!alias.accepts(named.token,a,&implicit) || implicit) return 22;
+    (void)alias.receive({7,x::Kind::end});
+    auto replacement=alias.receive({7,x::Kind::open,true,false,name,{},data});
+    if (alias.accepts(named.token,a,&implicit) || alias.accepts(replacement.token,a,&implicit) || implicit) return 23;
     x::ServerSessions sessions(2);
     auto first=sessions.receive({1,x::Kind::open,true,false,a,{},data});
     if (first.action!=x::ServerAction::opened || first.destination!=a || !first.has_data || sessions.accepts(first.token,a)) return 1;

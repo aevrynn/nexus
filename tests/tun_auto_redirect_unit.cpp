@@ -60,20 +60,21 @@ namespace {
         auto contains_str=[&](std::span<std::uint8_t const> hay, std::string_view s) {
             return contains_seq(hay,{reinterpret_cast<std::uint8_t const*>(s.data()),s.size()});
         };
-        for (bool v6 : {false, true}) {
+        for (bool fib : {false, true}) for (bool v6 : {false, true}) {
             // Verify prerouting orders listener-port guard -> protected/FakeIP -> local_destinations -> intercept_dns -> excludes
-            // (sing-tun@4a3549f4 parity: route_exclude_address / route_address must NOT bypass DNS 53 hijack)
             auto local_ip=v6 ? nft::Prefix{6,128,{0x20,1,0xd,0xb8,0,1,0,0,0,0,0,0,0,0,0,1}} : nft::Prefix{4,32,{192,168,1,1}};
             auto fake_ip=v6 ? nft::Prefix{6,96,{0xfd,0x42,0xaa,0xbb}} : nft::Prefix{4,29,{198,18,0,0}};
             auto excluded=v6 ? nft::Prefix{6,32,{0xfd,0x42,0xcc,0xdd}} : private_ip;
             nft::Redirect ordered{.port=32123,.ipv4=!v6,.ipv6=v6,.intercept_dns=true,.socket_mark=42,
                 .excludes=std::span(&excluded,1),.protected_destinations=std::span(&fake_ip,1),
                 .local_destinations=std::span(&local_ip,1)};
+            if (fib) { ordered.local_destinations={}; ordered.fib_local=true; }
             auto enc_ordered=nft::encode(table,&ordered,129);
             check(enc_ordered.has_value(),"encode ordered prerouting");
             std::size_t guard_idx=999, fake_idx=999, dns_idx=999, local_idx=999, excl_idx=999, rule_idx=0;
             auto bytes=[&](nft::Prefix const& p) { return std::span(p.address).first(v6 ? 16 : 4); };
-            auto local_b=bytes(local_ip), fake_b=bytes(fake_ip), excl_b=bytes(excluded);
+            constexpr std::array<std::uint8_t,4> fib_name{'f','i','b',0};
+            auto local_b=fib ? std::span<std::uint8_t const>(fib_name) : bytes(local_ip), fake_b=bytes(fake_ip), excl_b=bytes(excluded);
             constexpr std::array<std::uint8_t,2> port_b{0x7d,0x7b}, dns_b{0,53};
             for (std::size_t pos=0;pos<enc_ordered->bytes.size();) {
                 auto msg=std::span(enc_ordered->bytes).subspan(pos);
@@ -105,7 +106,7 @@ namespace {
             // Verify UDP tproxy_prerouting orders port guard < protected/FakeIP < local_destinations < intercept_udp_dns < excludes/includes
             nft::Redirect udp_ordered{.port=32123,.ipv4=!v6,.ipv6=v6,.intercept_dns=true,.intercept_udp_dns=true,
                 .socket_mark=42,.excludes=std::span(&excluded,1),.protected_destinations=std::span(&fake_ip,1),
-                .local_destinations=std::span(&local_ip,1),.tproxy_mark=0x4444u,.tproxy_port=15444u};
+                .local_destinations=ordered.local_destinations,.tproxy_mark=0x4444u,.tproxy_port=15444u,.fib_local=fib};
             auto enc_udp=nft::encode(table,&udp_ordered,129);
             check(enc_udp.has_value(),"encode ordered UDP tproxy_prerouting");
             std::size_t ug_idx=999, ufake_idx=999, udns_idx=999, ulocal_idx=999, uexcl_idx=999, ur_idx=0;
@@ -147,7 +148,7 @@ namespace {
 
         // Verify staged encoding splits large CIDR sets AND max-selector subchains into <=16 KiB datagrams + atomic commit.
         std::vector<nft::Prefix> many_locals, many_v6;
-        for (std::uint8_t i=1; i<=32; ++i) many_locals.push_back({6,128,{0xfe,0x80,0,0,0,0,0,0,0,0,0,0,0,0,0,i}});
+        for (std::uint8_t i=1; i<=96; ++i) many_locals.push_back({6,128,{0xfe,0x80,0,0,0,0,0,0,0,0,0,0,0,0,0,i}});
         for (std::uint32_t i=0; i<400; ++i) many_v6.push_back({6,64,{0x20,0x01,0x0d,0xb8,static_cast<std::uint8_t>(i>>7),static_cast<std::uint8_t>((i&0x7f)<<1),0,0}});
         std::array<nft::UidRange,16> max_uids; for (std::size_t i=0;i<16;++i) max_uids[i]={static_cast<std::uint32_t>(1000+i*10),static_cast<std::uint32_t>(1005+i*10)};
         std::array<std::array<std::uint8_t,6>,16> max_macs{}; for (std::size_t i=0;i<16;++i) max_macs[i]={0x02,0,0,0,0,static_cast<std::uint8_t>(i+1)};

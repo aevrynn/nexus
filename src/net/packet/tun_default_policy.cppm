@@ -1,7 +1,6 @@
 export module packet.tun_default_policy;
 import std;
 import functional;
-import containers.inplace_vector;
 import containers.flat_hash_map;
 import containers.flat_hash_set;
 import platform.netlink_abi;
@@ -41,11 +40,11 @@ export namespace packet {
         TunDefaultOptions options_; Socket socket_; platform::netlink::Watch watch_; platform::routing::IPv4ReversePathLease reverse_;
         tun_policy_detail::SmallList<Entry<Route>,66> routes_; tun_policy_detail::SmallList<Entry<Rule>,160> rules_;
         containers::FlatHashMap<tun_policy_detail::RouteKey,std::size_t,tun_policy_detail::RouteKeyHash> route_index_;
-        containers::inplace_vector<TunAddress,32> local_destinations_;
+        std::vector<TunAddress> local_destinations_;
         std::array<tun_policy_detail::DefaultRoutePath, 2> default_paths_;
         std::array<bool,2> enabled_{}, blocked_{}; std::array<std::optional<std::array<std::uint8_t,16>>,2> tun_source_{};
         std::uint32_t capture_priority_=0,last_priority_=0; std::int32_t index_=0;
-        bool starting_=false,started_=false,stopped_=false,drift_=false,uncertain_=false,watch_local_=false,use_route_table_=false,route_index_valid_=false;
+        bool starting_=false,started_=false,stopped_=false,drift_=false,uncertain_=false,watch_local_=false,fib_local_=false,use_route_table_=false,route_index_valid_=false;
         struct Pending {std::uint16_t type=0;std::uint32_t sequence=0;bool seen=false;};
         Pending pending_; TunPolicyCleanup cleanup_;
         friend struct TunPolicyRecovery;
@@ -100,7 +99,8 @@ export namespace packet {
                         auto& path = default_paths_[parsed->destination.family == 4 ? 0 : 1];
                         if (!path.observe(*parsed, message.header.nlmsg_type == d::a::RTM_NEWROUTE)) drift_ = true;
                     }
-                    if(watch_local_ && parsed->table==d::a::RT_TABLE_LOCAL && parsed->type==d::a::RTN_LOCAL)drift_=true;
+                    if(watch_local_ && parsed->table==d::a::RT_TABLE_LOCAL && parsed->type==d::a::RTN_LOCAL &&
+                       (!fib_local_ || parsed->index==std::uint32_t(index_)))drift_=true;
                     if(message.header.nlmsg_pid!=socket_.port_id() && owns_table(parsed->table))drift_=true;
                 } else if(message.header.nlmsg_type==d::a::RTM_NEWNETCONF || message.header.nlmsg_type==d::a::RTM_DELNETCONF) {
                     auto observed=reverse_.observe(message);if(!observed)return observed;
@@ -228,8 +228,8 @@ export namespace packet {
                 TunPolicyError rejected=TunPolicyError::conflict;
                 scanned=d::t::View(socket_,index_,deadline).template routes<Route>(family,[&](Route route)->std::expected<void,d::n::Failure> {
                     if(owns_table(route.table))return d::n::fail(d::n::Error::configuration);
-                    if(watch_local_ && enabled_[family==4?0:1] && route.table==d::a::RT_TABLE_LOCAL && route.type==d::a::RTN_LOCAL && std::ranges::find(local_destinations_,route.destination)==local_destinations_.end()) {
-                        if (local_destinations_.size()==local_destinations_.capacity() || !d::t::valid(route.destination,true)) { rejected=TunPolicyError::unsupported; return d::n::fail(d::n::Error::configuration); }
+                    if(watch_local_ && !fib_local_ && enabled_[family==4?0:1] && route.table==d::a::RT_TABLE_LOCAL && route.type==d::a::RTN_LOCAL) {
+                        if (!d::t::valid(route.destination,true)) { rejected=TunPolicyError::unsupported; return d::n::fail(d::n::Error::configuration); }
                         local_destinations_.push_back(route.destination);
                     }
                     if(!enabled_[family==4?0:1] || route.table!=d::a::RT_TABLE_MAIN)return {};
@@ -305,7 +305,7 @@ export namespace packet {
             TunRedirectOptions const& redirect={},std::span<TunAddress const> includes={}) -> std::expected<void,TunPolicyFailure> {
             namespace d=tun_policy_detail;
             if(starting_ || stopped_)return fail(TunPolicyError::state);
-            starting_=true;options_=options;if(!options_.mark_mask)options_.mark_mask=0xffffffffU;watch_local_=redirect.port!=0;auto const& network=lease.network_options();
+            starting_=true;options_=options;if(!options_.mark_mask)options_.mark_mask=0xffffffffU;watch_local_=redirect.port!=0;fib_local_=redirect.fib_local;auto const& network=lease.network_options();
             use_route_table_=options.dynamic_route_table || !includes.empty() || excludes.size()>d::kInlineRuleExcludeCap;
             auto valid_uids=[](std::span<TunUidRange const> s){return std::ranges::all_of(s,[](auto const& u){return u.min<=u.max;});};
             auto valid_ifs=[](std::span<std::array<char,16> const> s){return std::ranges::all_of(s,d::valid_ifname);};

@@ -30,12 +30,6 @@ export namespace net {
         using Clock=std::chrono::steady_clock;
         using Io=corosio::io_context;
         using Endpoint=corosio::endpoint;
-        struct Adapter {
-            Stream& stream;
-            auto write(std::span<std::uint8_t const> bytes) {return stream.send(bytes);}
-            auto read(std::span<std::uint8_t> bytes) {return stream.read(bytes);}
-            auto cancel() noexcept -> void {stream.cancel();}
-        };
         struct Guard {
             PacketStreamSocket& owner;bool completed=false;
             ~Guard(){if(!completed)owner.close();}
@@ -47,14 +41,7 @@ export namespace net {
             std::size_t begin=0,end=0;
             Framed(DatagramFraming framing,ProxyAddress const& target):decoder(framing,target) {}
         };
-        struct Multiplexed {
-            Adapter adapter;
-            xudp::ClientIo<Adapter> client;
-            capy::async_event ready;
-            xudp::Address target;
-            std::uint16_t session=0;
-            explicit Multiplexed(Stream& stream):adapter{stream},client(adapter,1) {}
-        };
+        using Multiplexed=xudp::PacketChannel<Stream>;
         // The two codecs are mutually exclusive. Each uses its own input
         // buffer and keeps incomplete frames until the following receive.
         std::variant<std::monostate,Framed,Multiplexed> channel_;
@@ -133,8 +120,7 @@ export namespace net {
         auto close() noexcept -> void {
             if(std::exchange(closed_,true))return;
             if(auto* mux=std::get_if<Multiplexed>(&channel_)) {
-                mux->ready.set();
-                mux->client.cancel();
+                mux->cancel();
             } else {
                 if(auto* framed=std::get_if<Framed>(&channel_))framed->decoder.close();
                 if(stream_)stream_->cancel();
@@ -148,20 +134,8 @@ export namespace net {
             writing_=true;struct Active{bool& value;~Active(){value=false;}} active{writing_};Guard guard{*this};
             auto bytes=std::span(static_cast<std::uint8_t const*>(buffer.data()),buffer.size());
             if(auto* mux=std::get_if<Multiplexed>(&channel_)) {
-                if(!mux->session) {
-                    mux->target=xaddress(destination);
-                    auto opened=co_await mux->client.open(mux->target,bytes);
-                    if(!opened || closed_)co_return capy::results<std::size_t>{failure(std::errc::io_error),0};
-                    mux->session=*opened;mux->ready.set();
-                } else {
-                    std::optional<xudp::Address> target;
-                    if(!fixed_peer()) {
-                        auto addr=xaddress(destination);
-                        if(addr!=mux->target) target=addr;
-                    }
-                    auto sent=co_await mux->client.send(mux->session,target,bytes);
-                    if(!sent || closed_)co_return capy::results<std::size_t>{failure(std::errc::io_error),0};
-                }
+                if(!co_await mux->send(xaddress(destination),bytes) || closed_)
+                    co_return capy::results<std::size_t>{failure(std::errc::io_error),0};
             } else {
                 auto& output=std::get<Framed>(channel_).output;
                 auto encoded=fixed_peer()
@@ -198,17 +172,10 @@ export namespace net {
                 return capy::results<std::size_t>{std::error_code{},bytes.size()};
             };
             if(auto* mux=std::get_if<Multiplexed>(&channel_)) {
-                while(!closed_ && !mux->session) {
-                    mux->ready.clear();auto [error]=co_await mux->ready.wait();
-                    if(error)co_return capy::results<std::size_t>{error,0};
-                }
-                while(!closed_) {
-                    auto event=co_await mux->client.read_borrowed();
-                    if(!event || closed_ || event->action==xudp::Incoming::ended)break;
-                    if(event->action!=xudp::Incoming::datagram || event->session!=mux->session || !event->address)continue;
-                    if(fixed_peer()) {
-                        if(*event->address==mux->target)co_return deliver(peer_,event->payload);
-                    } else if(auto peer=endpoint(*event->address)) co_return deliver(*peer,event->payload);
+                auto event=co_await mux->read();
+                if(event && !closed_) {
+                    if(fixed_peer())co_return deliver(peer_,event->payload);
+                    if(auto peer=endpoint(*event->address))co_return deliver(*peer,event->payload);
                 }
             } else {
                 auto& framed=std::get<Framed>(channel_);

@@ -1,5 +1,17 @@
 import std;
+import xudp.client_io;
+import xudp;
 import packet;
+import capy;
+import corosio;
+import cli.tun_udp_proxy;
+import cli.tun_udp_quic;
+import dns.message;
+import net.datagram_frame;
+import net.udp_dial;
+import rules;
+import sniff.route_tcp;
+import sniff.udp_quic;
 import cli.tun_udp_fragments;
 import cli.tun_udp_reply_fragments;
 
@@ -24,7 +36,255 @@ static auto fragment(Bytes const& packet, std::size_t start, std::size_t length,
     return part;
 }
 
+static auto quic_routing() -> bool {
+    using namespace cli::tun_enabled;
+    using namespace rules;
+    RuleSet match{{{"and","",{{"domain","site.example"},{"protocol","quic"},{"client","chrome"}}}},2};
+    std::vector<ProgramRule> steps{
+        {RuleSet{{},2},{ProgramActionKind::sniff}},
+        {match,{ProgramActionKind::route,2},DomainSource::sniffed},
+        {RuleSet{{{"protocol","dns"}},2},{ProgramActionKind::route,0}},
+        {RuleSet{{},2},{ProgramActionKind::reject}}
+    };
+    auto compiled = RouteProgram::compile(steps, 3);
+    if (!compiled) return false;
+    struct Policy {
+        RouteProgram program;
+        std::size_t fallback = 1;
+        std::chrono::milliseconds sniff_timeout{100};
+        sniff::UnknownRoutePolicy unknown_policy = sniff::UnknownRoutePolicy::skip;
+        std::uint32_t sniff_max_bytes = 65535;
+    } policy{std::move(*compiled)};
+    UdpQuicFlowKey key{false, {10,0,0,2}, 43210, {203,0,113,1}, 443};
+    CachedUdpRoute cache;
+    auto start = std::chrono::steady_clock::now();
+    auto deadline = start + std::chrono::seconds(10);
+    auto select = [&](UdpQuicObservation& obs, sniff::QuicProbeResult const* replay = nullptr) {
+        obs.inspect(cache);
+        return TunUdpProxyOps::route_ordered_udp(obs.packet.payload,
+            ProgramInput{.port=443, .network=Network::udp}, policy, start, deadline, nullptr, {}, 0, 100,
+            nullptr, replay, nullptr, nullptr, nullptr, nullptr, &obs);
+    };
+    Bytes initial{0xc0,0,0,0,1,8,1,2,3,4,5,6,7,8,2,9,10};
+    initial.resize(64);
+    UdpDatagramRef packet{.payload=initial};
+    sniff::QuicProbeResult hello{sniff::QuicProbeStatus::matched, "site.example", "chrome"};
+    auto seed = [&] {
+        UdpQuicObservation first{key, packet, 9, 10, 100};
+        auto action = select(first, &hello);
+        first.remember(cache);
+        return action && action->outbound == 2 && cache.quic.size() == 1 && !cache.valid;
+    };
+    if (!seed()) return false;
+    Bytes server{0xc0,0,0,0,1,2,9,10,3,20,21,22};
+    server.resize(64);
+    Bytes ack{0xc0,0,0,0,1,3,20,21,22,2,9,10};
+    ack.resize(64);
+    cache.learn_quic_reply({4,key.dst_ip,53}, server);
+    if (cache.quic.front().continues(ack)) return false;
+    cache.learn_quic_reply({4,key.dst_ip,443}, server);
+    if (!cache.quic.front().continues(ack)) return false;
+    ack[11]++;
+    if (cache.quic.front().continues(ack)) return false;
+    Bytes short_header(32, 0x40);
+    UdpDatagramRef next{.payload=short_header};
+    UdpQuicObservation follow{key, next, 9, 11, 100};
+    auto routed = select(follow);
+    if (!routed || routed->outbound != 2 || !follow.reused) return false;
+    follow.remember(cache);
+    auto dns_wire = dns::make_query(0x4020, {"other.example", 1});
+    if (!dns_wire) return false;
+    UdpDatagramRef dns_packet{.payload=*dns_wire};
+    UdpQuicObservation query{key, dns_packet, 9, 12, 100};
+    auto dns_action = select(query);
+    if (!dns_action || dns_action->kind != ProgramActionKind::route || dns_action->outbound || query.reused) return false;
+    auto misses = [&](UdpQuicFlowKey changed, UdpDatagramRef datagram, std::uint64_t gen, std::uint64_t now) {
+        UdpQuicObservation obs{changed, datagram, gen, now, 100};
+        obs.inspect(cache);
+        return !obs.previous;
+    };
+    auto other = key;
+    other.dst_port++;
+    if (!misses(other, next, 9, 13)) return false;
+    // A second destination on the same NAT mapping cannot steal the
+    // first connection's name or server connection ID.
+    UdpQuicObservation second{other, packet, 9, 13, 100};
+    sniff::QuicProbeResult peer{sniff::QuicProbeStatus::matched, "peer.example", "chrome"};
+    (void)select(second, &peer);
+    second.remember(cache);
+    if (cache.quic.size() != 2) return false;
+    UdpQuicObservation again{key, next, 9, 14, 100}, other_next{other, next, 9, 14, 100};
+    auto original = select(again), peer_action = select(other_next);
+    if (!original || original->outbound != 2 || !again.reused || !peer_action ||
+        peer_action->kind != ProgramActionKind::reject || !other_next.reused) return false;
+    if (!misses(other, packet, 9, 15) || cache.quic.size() != 1) return false;
+    other = key;
+    other.src_port++;
+    if (!misses(other, next, 9, 13)) return false;
+    auto tagged = next;
+    tagged.ingress.dscp = 7;
+    if (!misses(key, tagged, 9, 13) || cache.quic.empty() || !misses(key, next, 9, 111) || !cache.quic.empty()) return false;
+    if (!seed() || !misses(key, next, 10, 13) || !cache.quic.empty()) return false;
+    if (!seed() || !misses(key, packet, 9, 13) || !cache.quic.empty()) return false;
+    if (!seed()) return false;
+    Bytes initial_v2{0xd0,0x6b,0x33,0x43,0xcf,0,0};
+    initial_v2.resize(64);
+    if (!misses(key, UdpDatagramRef{.payload=initial_v2}, 9, 14) || !cache.quic.empty()) return false;
+    initial[14] = 0;
+    if (!seed() || !cache.quic.front().continues(short_header) || cache.quic.front().continues(initial)) return false;
+    cache.quic.clear();
+    UdpQuicObservation unknown{key, packet, 9, 15, 100};
+    sniff::QuicProbeResult incomplete{sniff::QuicProbeStatus::waiting, {}};
+    (void)select(unknown, &incomplete);
+    unknown.remember(cache);
+    return cache.quic.empty();
+}
+
+namespace {
+    struct Tunnel {
+        capy::async_event eof;
+        bool cancelled = false, reading = false;
+        auto cancel() noexcept -> void { cancelled = true; eof.set(); }
+        bool echo = false;
+        Bytes replies;
+        unsigned writes = 0;
+        auto send(std::span<std::uint8_t const> bytes) -> capy::task<bool> {
+            if (!echo || cancelled) co_return false;
+            auto parsed = xudp::parse(bytes);
+            if (parsed.status != xudp::Status::ready || parsed.frame.session != 1 ||
+                parsed.frame.kind != (writes ? xudp::Kind::data : xudp::Kind::open)) co_return false;
+            ++writes;
+            auto reply = parsed.frame;
+            reply.kind = xudp::Kind::data;
+            if (writes == 1) {
+                auto wrong = reply;
+                ++wrong.address->port;
+                auto rejected = xudp::encode(wrong);
+                if (!rejected) co_return false;
+                replies.insert(replies.end(), rejected->begin(), rejected->end());
+            }
+            auto encoded = xudp::encode(reply);
+            if (!encoded) co_return false;
+            replies.insert(replies.end(), encoded->begin(), encoded->end());
+            eof.set();
+            co_return true;
+        }
+        auto read(std::span<std::uint8_t> out) -> capy::task<std::expected<std::size_t, std::string>> {
+            reading = true;
+            if (!echo) { (void)co_await eof.wait(); co_return std::size_t{0}; }
+            while (!cancelled && replies.empty()) {
+                eof.clear();
+                (void)co_await eof.wait();
+            }
+            auto size = std::min({replies.size(), out.size(), std::size_t{1400}});
+            std::copy_n(replies.begin(), size, out.begin());
+            replies.erase(replies.begin(), replies.begin() + static_cast<std::ptrdiff_t>(size));
+            co_return size;
+        }
+    };
+    struct ProxyHost {
+        struct Pending {
+            Bytes wire;
+            std::size_t payload_size = 0;
+            std::chrono::steady_clock::time_point deadline{};
+            net::UdpEndpoint target{};
+        };
+        struct UdpProxyFlow {
+            struct Session { void count_traffic(bool, std::size_t, bool) {} } session;
+            std::unique_ptr<Tunnel> tunnel = std::make_unique<Tunnel>();
+            std::unique_ptr<::xudp::PacketChannel<Tunnel>> xudp;
+            void cancel_packets() noexcept { if (xudp) xudp->cancel(); else tunnel->cancel(); }
+            net::DatagramFraming framing{};
+            net::ProxyAddress first_target{};
+            bool failed = false;
+            capy::async_event work;
+            std::deque<Pending> tx_queue;
+        };
+        struct UdpReply {
+            bool ipv6;
+            std::uint64_t flow;
+            std::array<std::uint8_t, 16> source;
+            std::uint16_t port;
+            Bytes payload;
+            std::shared_ptr<UdpProxyFlow> owner;
+        };
+        struct Replies {
+            bool full() const { return false; }
+            std::vector<UdpReply> delivered;
+            void push_back(UdpReply reply) { delivered.push_back(std::move(reply)); }
+        } udp_replies;
+        std::atomic_bool stop_flag{false};
+        void notify_tx() {}
+    };
+
+    auto proxy_xudp(bool retire_before_write) -> bool {
+        using cli::tun_enabled::TunUdpProxyOps;
+        auto ctx = corosio::make_io_context(false);
+        ProxyHost host;
+        auto owner = std::make_shared<ProxyHost::UdpProxyFlow>();
+        owner->tunnel->echo = true;
+        owner->xudp = std::make_unique<xudp::PacketChannel<Tunnel>>(*owner->tunnel);
+        bool joined = false;
+        auto worker = [&]() -> capy::task<> {
+            (void)co_await capy::when_all(TunUdpProxyOps::udp_proxy_writer(host, owner),
+                                         TunUdpProxyOps::udp_proxy_reader(host, false, 1, owner));
+            joined = true;
+        };
+        capy::run_async(ctx.get_executor())(worker());
+        ctx.poll();
+        auto queue = [&](std::uint8_t ip, Bytes data) {
+            auto size = data.size();
+            owner->tx_queue.push_back({std::move(data),size,std::chrono::steady_clock::time_point::max(),{4,{192,0,2,ip},443}});
+            owner->work.set();
+        };
+        if (!retire_before_write) {
+            queue(1,Bytes(8972,42));
+            queue(2,Bytes{8});
+            ctx.poll();
+            queue(1,Bytes{9,10});
+            ctx.poll();
+        }
+        owner->failed = true;
+        owner->work.set();
+        owner->cancel_packets();
+        ctx.poll();
+        if (!joined || !owner->tunnel->cancelled) return false;
+        auto const& got = host.udp_replies.delivered;
+        if (retire_before_write) return got.empty() && !owner->tunnel->writes;
+        return got.size()==3 && got[0].source[3]==1 && got[0].payload==Bytes(8972,42) &&
+               got[1].source[3]==2 && got[1].payload==Bytes{8} && got[2].source[3]==1 &&
+               got[2].payload==Bytes{9,10} && got[0].port==443 && owner->tunnel->writes==3;
+    }
+
+    auto proxy_shutdown(bool send_failure) -> bool {
+        using cli::tun_enabled::TunUdpProxyOps;
+        auto ctx = corosio::make_io_context(false);
+        ProxyHost host;
+        auto owner = std::make_shared<ProxyHost::UdpProxyFlow>();
+        bool joined = false;
+        auto worker = [&]() -> capy::task<> {
+            (void)co_await capy::when_all(TunUdpProxyOps::udp_proxy_writer(host, owner),
+                                         TunUdpProxyOps::udp_proxy_reader(host, false, 1, owner));
+            joined = true;
+        };
+        capy::run_async(ctx.get_executor())(worker());
+        ctx.poll();
+        if (joined || !owner->tunnel->reading) return false;
+        if (send_failure) {
+            owner->tx_queue.push_back({{1}, 1, std::chrono::steady_clock::time_point::max()});
+            owner->work.set();
+        } else owner->tunnel->eof.set();
+        ctx.poll();
+        bool ok = joined && owner->failed && owner->tunnel->cancelled;
+        if (!joined) { owner->work.set(); owner->tunnel->cancel(); ctx.poll(); }
+        return ok;
+    }
+}
+
 int main() {
+    if (!proxy_xudp(false) || !proxy_xudp(true)) return 33;
+    if (!proxy_shutdown(false) || !proxy_shutdown(true)) return 32;
+    if (!quic_routing()) return 31;
     auto now = std::chrono::steady_clock::now();
     auto whole = packet::make_udp6({}, {}, 1234, 4321, Bytes(65527, 0xab), 65575);
     if (!whole) return 1;
@@ -39,6 +299,10 @@ int main() {
         if (sets.feed(reverse ? fragment(*whole, 0, 32768, true, true) : last, now)) return 5;
     }
     TunUdpFragments sets;
+    if (sets.feed(first, now)) return 27;
+    sets.clear();
+    if (sets.feed(last, now)) return 28;
+    sets.clear();
     if (sets.feed(first, now) || sets.feed(first, now) || sets.feed(last, now)) return 6;
     sets.expire(now + std::chrono::seconds(16));
     if (sets.feed(first, now) || sets.feed(last, now) != whole.value()) return 7;
@@ -93,6 +357,9 @@ int main() {
         if (!one || !*one || **one != *small || !replies.flush(tiny, mtu)) return 25;
         auto two = tiny.receive(packet::Side::first);
         if (!two || !*two || **two != *small || replies.blocked()) return 26;
+        if (!replies.send(tiny, *small, mtu) || !replies.send(tiny, *small, mtu) || !replies.blocked()) return 29;
+        replies.clear();
+        if (replies.blocked() || replies.flush(tiny, mtu)) return 30;
     }
     std::println("IPv4 and IPv6 UDP maximum payload, ordering, extension limits, overlap, expiry and atomic fragments passed");
 }
