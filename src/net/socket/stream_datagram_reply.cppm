@@ -29,14 +29,6 @@ export namespace net::stream_datagrams {
             return std::optional<UnmeteredDatagram>(std::in_place);
     }
 
-    template<class State>
-    auto count_download(State& state, std::size_t payload_size, bool is_proxy, std::size_t outbound) -> void {
-        // Some transports return success for a deliberate drop and report
-        // delivery at their own write-completion boundary.
-        if constexpr (!requires { state.incoming.accounts_download; })
-            state.session.count_traffic(false, payload_size, is_proxy, outbound);
-    }
-
     template<class Stream>
     inline constexpr bool has_sync_send_packet =
         !requires(Stream& s) { s.accounts_download; } &&
@@ -57,83 +49,101 @@ export namespace net::stream_datagrams {
             return incoming.send_packet(address, payload);
     }
 
-    template<class State>
-    auto try_send_reply_sync(State& state, ProxyAddress const& address, std::span<std::uint8_t const> payload,
-        bool is_proxy = false, std::size_t outbound = 1) -> SyncReplyResult {
-        if constexpr (!has_sync_send_packet<std::remove_reference_t<decltype(state.incoming)>>) {
-            (void)state; (void)address; (void)payload; (void)is_proxy;
+    // The adapter is copied into each reader's coroutine frame. It borrows
+    // the server until the existing join, never a temporary callback.
+    struct AsyncReplies {
+        void* owner;
+        capy::task<bool> (*send)(void*,ProxyAddress const&,std::span<std::uint8_t const>,
+                                  Clock::time_point,bool,std::size_t);
+    };
+
+    // The synchronous fast path keeps the concrete transport and never
+    // dispatches through an indirect call, including after a credit miss.
+    template<class Stream>
+    struct SyncReplies { Stream& incoming; };
+
+    template<class State,class Replies>
+    auto try_send_reply_sync(State& state,Replies replies,ProxyAddress const& address,
+        std::span<std::uint8_t const> payload,bool is_proxy=false,std::size_t outbound=1) -> SyncReplyResult {
+        if constexpr (std::same_as<Replies,AsyncReplies>) {
             return SyncReplyResult::need_async;
         } else {
-            auto credit = reserve_datagram_bytes(state.session, false, payload.size());
+            auto credit=reserve_datagram_bytes(state.session,false,payload.size());
             if (!credit) return SyncReplyResult::need_async;
             credit->submit();
-            auto const now = Clock::now();
-            auto res = invoke_sync_send_packet(state.incoming, address, payload, now);
-            if constexpr (std::same_as<decltype(res), ReplySendStatus>) {
-                if (res == ReplySendStatus::failed) return SyncReplyResult::failed;
-                if (res == ReplySendStatus::dropped) { credit->complete(0); return SyncReplyResult::sent; }
-            } else if (!res) {
-                return SyncReplyResult::failed;
-            }
+            auto const now=Clock::now();
+            auto res=invoke_sync_send_packet(replies.incoming,address,payload,now);
+            if constexpr (std::same_as<decltype(res),ReplySendStatus>) {
+                if (res==ReplySendStatus::failed) return SyncReplyResult::failed;
+                if (res==ReplySendStatus::dropped) { credit->complete(0); return SyncReplyResult::sent; }
+            } else if (!res) return SyncReplyResult::failed;
             credit->complete(payload.size());
-            count_download(state, payload.size(), is_proxy, outbound);
-            state.session.touched = now;
+            state.session.count_traffic(false,payload.size(),is_proxy,outbound);
+            state.session.touched=now;
             return SyncReplyResult::sent;
         }
     }
 
+    template<class State,class Stream>
+    auto send_reply(State& state,SyncReplies<Stream> replies,ProxyAddress const& address,
+        std::span<std::uint8_t const> payload,Clock::time_point,bool is_proxy=false,std::size_t outbound=1)
+        -> capy::task<bool> {
+        // Recheck credit at the asynchronous boundary just as for a normal send.
+        auto result=try_send_reply_sync(state,replies,address,payload,is_proxy,outbound);
+        if (result!=SyncReplyResult::need_async) co_return result==SyncReplyResult::sent;
+        auto [error]=co_await io::delay(std::chrono::milliseconds(1));
+        co_return !error && !state.session.closed;
+    }
+
     template<class State>
-    auto send_reply(State& state, ProxyAddress const& address, std::span<std::uint8_t const> payload,
-        Clock::time_point deadline = Clock::now() + std::chrono::seconds(300), bool is_proxy = false, std::size_t outbound = 1) -> capy::task<bool> {
-        using namespace std::chrono_literals;
-        // A transport with asynchronous datagram completion reserves and
-        // settles its own replies, including deliberate transport drops.
+    auto send_reply(State&,AsyncReplies replies,ProxyAddress const& address,
+        std::span<std::uint8_t const> payload,Clock::time_point deadline,bool is_proxy=false,std::size_t outbound=1)
+        -> capy::task<bool> {
+        return replies.send(replies.owner,address,payload,deadline,is_proxy,outbound);
+    }
+
+    template<class State>
+    auto send_async_reply(State& state,ProxyAddress const& address,std::span<std::uint8_t const> payload,
+        Clock::time_point deadline,bool is_proxy,std::size_t outbound) -> capy::task<bool> {
         if constexpr (requires { state.incoming.accounts_download; }) {
-            if constexpr (requires { state.incoming.send_packet(address, payload, is_proxy); }) {
-                if (!co_await state.incoming.send_packet(address, payload, is_proxy)) co_return false;
-            } else {
-                if (!co_await state.incoming.send_packet(address, payload)) co_return false;
+            // A transport with asynchronous datagram completion settles its
+            // own replies, including deliberate drops.
+            if constexpr (requires { state.incoming.send_packet(address,payload,is_proxy); }) {
+                if (!co_await state.incoming.send_packet(address,payload,is_proxy)) co_return false;
+            } else if (!co_await state.incoming.send_packet(address,payload)) co_return false;
+        } else {
+            auto credit=reserve_datagram_bytes(state.session,false,payload.size());
+            if (!credit) {
+                auto [error]=co_await io::delay(std::chrono::milliseconds(1));
+                co_return !error && !state.session.closed;
             }
-            state.session.touched = Clock::now();
-            co_return true;
-        }
-        auto credit = reserve_datagram_bytes(state.session, false, payload.size());
-        if (!credit) {
-            auto [error] = co_await io::delay(1ms);
-            co_return !error && !state.session.closed;
-        }
-        if constexpr (has_sync_send_packet<std::remove_reference_t<decltype(state.incoming)>>) {
-            credit->submit();
-            auto const now = Clock::now();
-            auto res = invoke_sync_send_packet(state.incoming, address, payload, now);
-            if constexpr (std::same_as<decltype(res), ReplySendStatus>) {
-                if (res == ReplySendStatus::failed) co_return false;
-                if (res == ReplySendStatus::dropped) { credit->complete(0); co_return true; }
-            } else if (!res) {
-                co_return false;
+            if constexpr (requires { state.incoming.send_packet(address,payload); }) {
+                credit->submit();
+                auto res=co_await state.incoming.send_packet(address,payload);
+                if constexpr (std::same_as<decltype(res),ReplySendStatus>) {
+                    if (res==ReplySendStatus::failed) co_return false;
+                    if (res==ReplySendStatus::dropped) { credit->complete(0); co_return true; }
+                } else if (!res) co_return false;
+            } else {
+                auto wire=encode_datagram(state.framing,address,payload);
+                if (!wire) co_return false;
+                credit->submit();
+                if (!co_await state.incoming.send(*wire,deadline)) co_return false;
             }
             credit->complete(payload.size());
-            count_download(state, payload.size(), is_proxy, outbound);
-            state.session.touched = now;
-            co_return true;
-        } else if constexpr (requires { state.incoming.send_packet(address, payload); }) {
-            credit->submit();
-            auto res = co_await state.incoming.send_packet(address, payload);
-            if constexpr (std::same_as<decltype(res), ReplySendStatus>) {
-                if (res == ReplySendStatus::failed) co_return false;
-                if (res == ReplySendStatus::dropped) { credit->complete(0); co_return true; }
-            } else if (!res) {
-                co_return false;
-            }
-        } else {
-            auto wire = encode_datagram(state.framing, address, payload);
-            if (!wire) co_return false;
-            credit->submit();
-            if (!co_await state.incoming.send(*wire, deadline)) co_return false;
+            state.session.count_traffic(false,payload.size(),is_proxy,outbound);
         }
-        credit->complete(payload.size());
-        count_download(state, payload.size(), is_proxy, outbound);
-        state.session.touched = Clock::now();
+        state.session.touched=Clock::now();
         co_return true;
+    }
+
+    template<class State>
+    auto replies_for(State& state) noexcept {
+        using Stream=std::remove_reference_t<decltype(state.incoming)>;
+        if constexpr (has_sync_send_packet<Stream>) return SyncReplies<Stream>{state.incoming};
+        else return AsyncReplies{&state,[](void* owner,ProxyAddress const& address,std::span<std::uint8_t const> payload,
+                                            Clock::time_point deadline,bool proxy,std::size_t outbound) {
+            return send_async_reply(*static_cast<State*>(owner),address,payload,deadline,proxy,outbound);
+        }};
     }
 }

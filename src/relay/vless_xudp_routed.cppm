@@ -62,11 +62,8 @@ namespace relay::vless_mux {
             return k;
         }
 
-        template<class MuxStream>
-        struct XudpPacketStream {
-            static constexpr bool native_packets = true;
+        struct XudpSessions {
             Session& session;
-            MuxStream& lower;
             struct SessionEntry {
                 net::ProxyAddress addr;
                 std::optional<XudpAddrKey> reply_key;
@@ -76,35 +73,21 @@ namespace relay::vless_mux {
             std::uint16_t latest_session = 0;
             bool has_session = false;
 
-            auto send_packet(net::ProxyAddress const& address, std::span<std::uint8_t const> payload) -> capy::task<bool> {
-                if (session.closed || !has_session) co_return false;
-                std::uint16_t sid = latest_session;
-                if (auto key = make_addr_key(address)) {
-                    if (auto it = reply_routes.find(*key); it != reply_routes.end()) sid = it->second;
-                }
-                xudp::Frame reply{};
-                reply.session = sid;
-                reply.kind = xudp::Kind::data;
-                reply.has_data = true;
-                reply.address = to_xudp_addr(address);
-                reply.payload = payload;
-                auto wire = xudp::encode(reply);
-                if (!wire) co_return false;
-                co_return co_await lower.write(*wire);
-            }
-
-            template<class State>
-            auto upload_task(State& state) -> capy::task<capy::results<>> {
+            // Share the decoder and admission loop across transports returning
+            // the same read operation. Keep custom awaiters (e.g. gRPC) intact.
+            template<class Read>
+            auto upload(DatagramAssociation& state, void* owner, Read (*read)(void*, std::span<std::uint8_t>))
+                -> capy::task<capy::results<>> {
                 using namespace std::chrono_literals;
                 struct Guard {
                     Session& session;
-                    State& st;
+                    DatagramAssociation& st;
                     ~Guard() { session.close(); st.cancel(); }
                 } guard{session, state};
                 xudp::Decoder decoder(65535);
-                std::array<std::uint8_t, 16384> buf{};
+                std::array<std::uint8_t, 16384> buf;
                 while (!session.closed) {
-                    auto n = co_await lower.read(buf);
+                    auto n = co_await read(owner, buf);
                     if (!n || !*n || *n > buf.size()) break;
                     std::size_t offset = 0;
                     while (offset < *n && !session.closed) {
@@ -160,7 +143,7 @@ namespace relay::vless_mux {
                         }
                         if (frame->has_data && !frame->payload.empty()) {
                             auto received = Clock::now();
-                            auto dl = received + State::Packet::budget;
+                            auto dl = received + DatagramAssociation::Packet::budget;
                             while (!session.closed && Clock::now() < dl &&
                                    (state.pending.size() >= 64 || state.pending_bytes + frame->payload.size() > 1024 * 1024)) {
                                 state.space_wake.clear();
@@ -180,6 +163,37 @@ namespace relay::vless_mux {
                 co_return capy::results<>{};
             }
         };
+
+        template<class MuxStream>
+        struct XudpPacketStream : XudpSessions {
+            static constexpr bool native_packets = true;
+            MuxStream& lower;
+
+            XudpPacketStream(Session& owner, MuxStream& stream) : XudpSessions{owner, {}, {}}, lower(stream) {}
+
+            auto upload_task(DatagramAssociation& state) -> capy::task<capy::results<>> {
+                return upload(state, &lower, +[](void* owner, std::span<std::uint8_t> bytes) {
+                    return static_cast<MuxStream*>(owner)->read(bytes);
+                });
+            }
+
+            auto send_packet(net::ProxyAddress const& address, std::span<std::uint8_t const> payload) -> capy::task<bool> {
+                if (session.closed || !has_session) co_return false;
+                std::uint16_t sid = latest_session;
+                if (auto key = make_addr_key(address)) {
+                    if (auto it = reply_routes.find(*key); it != reply_routes.end()) sid = it->second;
+                }
+                xudp::Frame reply{};
+                reply.session = sid;
+                reply.kind = xudp::Kind::data;
+                reply.has_data = true;
+                reply.address = to_xudp_addr(address);
+                reply.payload = payload;
+                auto wire = xudp::encode(reply);
+                if (!wire) co_return false;
+                co_return co_await lower.write(*wire);
+            }
+        };
     }
 
     template<class MuxStream>
@@ -192,7 +206,7 @@ namespace relay::vless_mux {
         UdpDomainResolver resolver{session, context};
         auto source = source_endpoint(session, session.ordered_tcp || policy.needs_source() || session.dns_requirements().source);
         auto router = ordered_datagram_router(session, context, source);
-        xudp_detail::XudpPacketStream<MuxStream> adapter{session, stream, {}, {}, 0, false};
+        xudp_detail::XudpPacketStream<MuxStream> adapter{session, stream};
         net::stream_datagrams::Server state(session, context, adapter, policy, resolver,
             net::DatagramFraming{}, net::ProxyAddress{}, source, std::move(router));
         struct Guard {

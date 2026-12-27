@@ -29,16 +29,21 @@ export namespace net::stream_datagrams {
               incoming(stream),resolver(std::move(resolve)) {}
     };
 
-    template<class State>
-    auto upload(State& state,std::span<std::uint8_t const> initial) -> capy::task<capy::results<>> {
+    // Keep each transport's exact awaiter (including buffered reads that
+    // complete synchronously), sharing the decoder by read result type.
+    template<class Session,class Read>
+    auto upload_stream(Association<Session>& state,std::span<std::uint8_t const> initial,void* owner,
+        Read (*read)(void*,std::span<std::uint8_t>,Clock::time_point),bool (*peer_closed)(void*))
+        -> capy::task<capy::results<>> {
+        using State=Association<Session>;
         using namespace std::chrono_literals;
         try {
             DatagramDecoder decoder(state.framing,state.destination);
-            std::array<std::uint8_t,16384> bytes{};
+            std::array<std::uint8_t,16384> bytes;
             while (!state.session.closed) {
                 auto input=initial; initial={};
                 if (input.empty()) {
-                    auto n=co_await state.incoming.read(bytes,Clock::now()+300s);
+                    auto n=co_await read(owner,bytes,Clock::now()+300s);
                     if (!n || !*n || *n>bytes.size()) break;
                     input=std::span(bytes).first(*n);
                 }
@@ -50,10 +55,7 @@ export namespace net::stream_datagrams {
                     auto received=Clock::now();
                     auto deadline=received+State::Packet::budget;
                     while (!state.session.closed && Clock::now()<deadline && (state.pending.size()>=64 || state.pending_bytes+packet.payload.size()>1024*1024)) {
-                        bool closed;
-                        if constexpr (requires { state.incoming.peer_closed(); }) closed=state.incoming.peer_closed();
-                        else closed=platform::stream_peer_closed(state.session.client.native_handle());
-                        if (closed) { state.session.close(); break; }
+                        if (peer_closed(owner)) { state.session.close(); break; }
                         state.space_wake.clear();
                         if (state.pending.size()<64 && state.pending_bytes+packet.payload.size()<=1024*1024) break;
                         (void)co_await io::timeout(state.space_wake.wait(),std::min(deadline,Clock::now()+250ms));
@@ -68,7 +70,21 @@ export namespace net::stream_datagrams {
         state.session.close(); state.cancel(); co_return capy::results<>{};
     }
     template<class State>
-    auto process(State& state) -> capy::task<capy::results<>> {
+    auto upload(State& state,std::span<std::uint8_t const> initial) -> capy::task<capy::results<>> {
+        return upload_stream(state.association(),initial,&state,
+            +[](void* owner,std::span<std::uint8_t> bytes,Clock::time_point deadline) {
+                return static_cast<State*>(owner)->incoming.read(bytes,deadline);
+            },
+            +[](void* owner) -> bool {
+                auto& server=*static_cast<State*>(owner);
+                if constexpr (requires { server.incoming.peer_closed(); }) return server.incoming.peer_closed();
+                else return platform::stream_peer_closed(server.session.client.native_handle());
+            });
+    }
+
+    template<bool Native,class Session,class Resolver,class Filter,class Replies>
+    auto process_packets(Association<Session>& state,Resolver& resolver,Filter filter,Replies replies)
+        -> capy::task<capy::results<>> {
         using namespace std::chrono_literals;
         try {
             while (!state.session.closed) {
@@ -78,13 +94,13 @@ export namespace net::stream_datagrams {
                 state.space_wake.set();
                 state.sending=true;
                 struct SendingGuard { bool& flag; ~SendingGuard() noexcept { flag=false; } } sending_guard{state.sending};
-                if constexpr (requires { state.incoming.native_packets; })
+                if constexpr (Native)
                     if (state.ordered) state.session.ingress=packet.ingress;
-                auto action=co_await route_packet(state.association(),packet,state.resolver,state.target_filter());
+                auto action=co_await route_packet(state,packet,resolver,filter);
                 if (action==PacketAction::reply) {
-                    auto sr=try_send_reply_sync(state,packet.destination,packet.payload,false);
+                    auto sr=try_send_reply_sync(state,replies,packet.destination,packet.payload,false);
                     if (sr==SyncReplyResult::failed || (sr==SyncReplyResult::need_async &&
-                        !co_await send_reply(state,packet.destination,packet.payload,packet.deadline,false))) state.session.close();
+                        !co_await send_reply(state,replies,packet.destination,packet.payload,packet.deadline,false))) state.session.close();
                 }
             }
         } catch (...) { state.session.close(); state.cancel(); throw; }
@@ -92,7 +108,13 @@ export namespace net::stream_datagrams {
     }
 
     template<class State>
-    auto download(State& state) -> capy::task<capy::results<>> {
+    auto process(State& state) -> capy::task<capy::results<>> {
+        constexpr bool native=requires { state.incoming.native_packets; };
+        return process_packets<native>(state.association(),state.resolver,state.target_filter(),replies_for(state));
+    }
+
+    template<class Session,class Replies>
+    auto download(Association<Session>& state,Replies replies) -> capy::task<capy::results<>> {
         using namespace std::chrono_literals;
         try {
             auto [err]=co_await state.direct_wake.started();
@@ -106,8 +128,8 @@ export namespace net::stream_datagrams {
                 if (*result) {
                     auto const& reply=**result;
                     auto const addr=peer_address(reply.source); auto const data=bytes.first(reply.size);
-                    auto const sr=try_send_reply_sync(state,addr,data,false);
-                    if (sr==SyncReplyResult::failed || (sr==SyncReplyResult::need_async && !co_await send_reply(state,addr,data,Clock::now()+300s,false))) { state.session.close(); break; }
+                    auto const sr=try_send_reply_sync(state,replies,addr,data,false);
+                    if (sr==SyncReplyResult::failed || (sr==SyncReplyResult::need_async && !co_await send_reply(state,replies,addr,data,Clock::now()+300s,false))) { state.session.close(); break; }
                     continue;
                 }
                 // The possibly suspended reply above no longer borrows the packet.
@@ -117,8 +139,8 @@ export namespace net::stream_datagrams {
         } catch (...) { state.session.close(); state.cancel(); throw; }
         state.session.close(); state.cancel(); co_return capy::results<>{};
     }
-    template<class State>
-    auto tunnel_download(State& state,std::size_t index) -> capy::task<capy::results<>> {
+    template<class Session,class Replies>
+    auto tunnel_download(Association<Session>& state,std::size_t index,Replies replies) -> capy::task<capy::results<>> {
         using namespace std::chrono_literals;
         try {
             auto& slot=state.slot_at(index);
@@ -137,7 +159,11 @@ export namespace net::stream_datagrams {
                         ProxyAddress source; source.family=reply->source->family==xudp::Family::ipv4 ? ProxyAddressFamily::ipv4 : ProxyAddressFamily::ipv6;
                         source.length=reply->source->length; source.port=reply->source->port;
                         std::copy_n(reply->source->bytes.begin(),source.length,source.bytes.begin());
-                        if (auto sr=try_send_reply_sync(state,source,reply->payload,true,slot.outbound); sr==SyncReplyResult::failed || (sr==SyncReplyResult::need_async && !co_await send_reply(state,source,reply->payload,Clock::now()+300s,true,slot.outbound))) { state.session.close(); break; }
+                        auto sr=try_send_reply_sync(state,replies,source,reply->payload,true,slot.outbound);
+                        if (sr==SyncReplyResult::failed || (sr==SyncReplyResult::need_async &&
+                            !co_await send_reply(state,replies,source,reply->payload,Clock::now()+300s,true,slot.outbound))) {
+                            state.session.close(); break;
+                        }
                     }
                 } else {
                     auto peer=index<state.routed.soft_cap() ? ProxyAddress{} : peer_address(state.fixed.peer(index-state.routed.soft_cap()));
@@ -162,7 +188,11 @@ export namespace net::stream_datagrams {
                                 if (error && state.session.closed) break;
                             }
                             if (!state.session.closed && !slot.rotating && slot.authorization.accepts(source)) {
-                                if (auto sr=try_send_reply_sync(state,packet.destination,packet.payload,true,slot.outbound); sr==SyncReplyResult::failed || (sr==SyncReplyResult::need_async && !co_await send_reply(state,packet.destination,packet.payload,Clock::now()+300s,true,slot.outbound))) { state.session.close(); break; }
+                                auto sr=try_send_reply_sync(state,replies,packet.destination,packet.payload,true,slot.outbound);
+                                if (sr==SyncReplyResult::failed || (sr==SyncReplyResult::need_async &&
+                                    !co_await send_reply(state,replies,packet.destination,packet.payload,Clock::now()+300s,true,slot.outbound))) {
+                                    state.session.close(); break;
+                                }
                             }
                         }
                     }
@@ -173,6 +203,11 @@ export namespace net::stream_datagrams {
         } catch (...) { state.session.close(); state.cancel(); throw; }
         state.cancel(); co_return capy::results<>{};
     }
+    template<class State>
+    auto tunnel_download(State& state,std::size_t index) -> capy::task<capy::results<>> {
+        return tunnel_download(state.association(),index,replies_for(state));
+    }
+
     template<class State>
     auto timeout(State& state) -> capy::task<capy::results<>> {
         auto hook = [&]() noexcept { if constexpr (requires { state.wake_all(); }) state.wake_all(); };
@@ -209,7 +244,7 @@ export namespace net::stream_datagrams {
         TaskGroup tasks;
         if constexpr (!requires {state.incoming.native_packets;}) tasks.push_back(upload(state,initial));
         tasks.push_back(process(state));
-        tasks.push_back(download(state));
+        tasks.push_back(download(state.association(),replies_for(state)));
         tasks.push_back(timeout(state.association()));
         if (state.session.tunnel_factories && !state.session.tunnel_factories->empty())
             tasks.push_back(state.readers.run([&state](std::size_t index) {return tunnel_download(state,index);}));

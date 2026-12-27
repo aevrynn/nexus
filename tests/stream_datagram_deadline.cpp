@@ -1,5 +1,6 @@
 import std;
 import net.stream_datagrams;
+import net.datagram_frame;
 import net.udp_direct;
 import net.udp_domain_cache;
 import rules;
@@ -199,7 +200,99 @@ auto domain_cache_views() -> bool {
     return true;
 }
 
+namespace {
+    struct ReplyAccounting {
+        struct Credit {
+            ReplyAccounting* owner;
+            auto submit() noexcept -> void { ++owner->submitted; }
+            auto complete(std::size_t bytes) noexcept -> void { owner->completed+=bytes; }
+        };
+        bool closed=false;
+        unsigned submitted=0;
+        std::size_t completed=0,download=0,outbound=0;
+        bool proxy=false;
+        d::Clock::time_point touched{};
+        auto reserve_principal_datagram(bool,std::size_t) -> std::optional<Credit> { return Credit{this}; }
+        auto count_traffic(bool,std::size_t size,bool routed,std::size_t index) -> void {
+            download+=size;
+            proxy=routed;
+            outbound=index;
+        }
+    };
+    struct SyncTransport {
+        d::ReplySendStatus status=d::ReplySendStatus::sent;
+        auto send_packet(n::ProxyAddress const&,std::span<std::uint8_t const>) -> d::ReplySendStatus {
+            return status;
+        }
+    };
+    struct PacketTransport {
+        d::ReplySendStatus status=d::ReplySendStatus::sent;
+        auto send_packet(n::ProxyAddress const&,std::span<std::uint8_t const> payload) -> capy::task<d::ReplySendStatus> {
+            co_await capy::yield_to_executor();
+            co_return payload.size()==3 && payload.front()==42 ? status : d::ReplySendStatus::failed;
+        }
+    };
+    struct MeteredTransport {
+        static constexpr bool accounts_download=true;
+        bool proxy=false;
+        auto send_packet(n::ProxyAddress const&,std::span<std::uint8_t const>,bool routed) -> capy::task<bool> {
+            proxy=routed;
+            co_return true;
+        }
+    };
+    struct FramedTransport {
+        std::vector<std::uint8_t> expected;
+        d::Clock::time_point deadline{};
+        auto send(std::span<std::uint8_t const> frame,d::Clock::time_point until) -> capy::task<bool> {
+            co_await capy::yield_to_executor();
+            co_return until==deadline && std::ranges::equal(frame,expected);
+        }
+    };
+    template<class Stream>
+    struct ReplyOwner {
+        ReplyAccounting session;
+        Stream incoming;
+        n::DatagramFraming framing{};
+    };
+
+    auto reply_paths() -> capy::task<bool> {
+        n::ProxyAddress target{n::ProxyAddressFamily::ipv4,{192,0,2,9},4,53};
+        std::array<std::uint8_t,3> data{42,7,8};
+        auto until=d::Clock::now()+1s;
+        ReplyOwner<SyncTransport> sync;
+        static_assert(std::same_as<decltype(d::replies_for(sync)),d::SyncReplies<SyncTransport>>);
+        if (d::try_send_reply_sync(sync,d::replies_for(sync),target,data,true,7)!=d::SyncReplyResult::sent ||
+            sync.session.download!=3 || sync.session.outbound!=7 || !sync.session.proxy) co_return false;
+        sync.incoming.status=d::ReplySendStatus::dropped;
+        if (d::try_send_reply_sync(sync,d::replies_for(sync),target,data)!=d::SyncReplyResult::sent ||
+            sync.session.download!=3 || sync.session.completed!=3) co_return false;
+        ReplyOwner<PacketTransport> packet;
+        ReplyOwner<FramedTransport> framed;
+        static_assert(std::same_as<decltype(d::replies_for(packet)),decltype(d::replies_for(framed))>);
+        if (!co_await d::send_reply(packet,d::replies_for(packet),target,data,until,true,11) ||
+            packet.session.completed!=3 || packet.session.download!=3 || packet.session.outbound!=11) co_return false;
+        packet.incoming.status=d::ReplySendStatus::dropped;
+        if (!co_await d::send_reply(packet,d::replies_for(packet),target,data,until) ||
+            packet.session.completed!=3 || packet.session.download!=3) co_return false;
+        packet.incoming.status=d::ReplySendStatus::failed;
+        if (co_await d::send_reply(packet,d::replies_for(packet),target,data,until)) co_return false;
+        if (packet.session.submitted!=3 || packet.session.download!=3) co_return false;
+        ReplyOwner<MeteredTransport> metered;
+        if (!co_await d::send_reply(metered,d::replies_for(metered),target,data,until,true,3) ||
+            !metered.incoming.proxy || metered.session.submitted || metered.session.download) co_return false;
+        framed.incoming.expected=*n::encode_datagram(framed.framing,target,data);
+        framed.incoming.deadline=until;
+        if (!co_await d::send_reply(framed,d::replies_for(framed),target,data,until)) co_return false;
+        co_return framed.session.download==3 && framed.session.completed==3 && !framed.session.proxy;
+    }
+}
+
 auto main() -> int {
+    auto ctx=io::make_io_context(false);
+    bool replies=false;
+    capy::run_async(ctx.get_executor(),[&](bool ok){ replies=ok; },[](std::exception_ptr) noexcept {})(reply_paths());
+    ctx.run_for(1s);
+    if (!replies) return 6;
     if(!expired_direct())return 1;
     if(!timeout_and_drain(false))return 2;
     if(io::has_uring && !timeout_and_drain(true))return 3;
