@@ -5,6 +5,11 @@ import platform.ip_address;
 import relay;
 
 export namespace cli::run_detail {
+    template<class... Args>
+    inline auto append_control(std::string& out, std::format_string<Args...> fmt, Args&&... args) -> void {
+        std::format_to(std::back_inserter(out), fmt, std::forward<Args>(args)...);
+    }
+
     inline auto control_path(relay::ConnectPath path) noexcept -> std::string_view {
         switch (path) {
         case relay::ConnectPath::dialing: return "dialing"; case relay::ConnectPath::direct: return "direct";

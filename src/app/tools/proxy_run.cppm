@@ -405,24 +405,24 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
         };
         std::optional<CoreComponentHealthState> cur_health;
         if (command.front() == "status") { (void)sync_health(); cur_health = read_runtime_health(); }
+        auto reset = [&] {
+            if (!snapshot) snapshot = std::make_shared<platform::network::Snapshot>();
+            notify_manual_network_change(listeners, listener_reload.retired_tcp, host.endpoint_server.get(), snapshot);
+            tun.request_network_change({}, snapshot); dns_messages.reset_network();
+        };
         return control_request(listeners,reload_config,workers,route_outbound_names,command,select,generation,snapshot.get(),
             group_health ? &*group_health : nullptr,role,control_operations,control,reverse_cache.get(),&route_mode,&outbound_prober,
             bool(route_snapshots || listener_reload.tcp_admission),listener_reload.retired_tcp,host.reclaimed_traffic(),
-            http_mode ? std::optional<functional::function_ref<ReloadOutcome()>>{preflight} : std::nullopt, http_mode, cur_health ? &*cur_health : nullptr, host.endpoint_server.get());
+            http_mode ? std::optional<functional::function_ref<ReloadOutcome()>>{preflight} : std::nullopt, http_mode, cur_health ? &*cur_health : nullptr, host.endpoint_server.get(), functional::function_ref<void()>{reset});
     };
     WinStopEventGuard win_stop; std::vector<relay::GroupDialFailure> dial_failures;
     if (ready && host.healthy()) ready(ctx);
     while (!stopped.load(std::memory_order_relaxed) && !win_stop.signaled() && host.healthy()) {
         refresh_network();
-        handle_network_generation_change(listeners, dns_messages, reverse_cache, group_health, outbound_prober, control_operations, network, network_reset, reload_config);
-        if (network_change_requested.exchange(false, std::memory_order_relaxed)) {
-            auto snap = network ? network->get() : nullptr;
-            outbound_prober.invalidate_network();
-            if (group_health) group_health->invalidate_network();
-            if (reverse_cache) (void)reverse_cache->clear();
-            notify_manual_network_change(listeners, listener_reload.retired_tcp, host.endpoint_server.get(), snap.get());
-            control_operations.published(); control_operations.record(cli::run_detail::ControlOperations::EventKind::network_changed);
-        }
+        handle_network_generation_change(listeners, dns_messages, tun, reverse_cache, group_health, outbound_prober, control_operations, network, network_reset, reload_config);
+        constexpr std::array<std::string_view, 1> change{"network-change"};
+        if (network_change_requested.exchange(false, std::memory_order_relaxed))
+            (void)manage(cli::ControlRole::administrator, change);
         control.poll([&](cli::ControlRole r, std::span<std::string_view const> a) { return manage(r, a, false); });
         if (http_control.active()) {
             http_control.poll(

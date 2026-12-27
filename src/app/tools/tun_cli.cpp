@@ -1,5 +1,6 @@
 module cli.tun_enabled;
 import std;
+import platform.network_state;
 import config;
 import relay;
 import relay.dns_routing;
@@ -251,6 +252,15 @@ namespace cli::tun_enabled {
         return std::ranges::all_of(entries_, [](auto const& e) {
             return !e || !e->host || e->host->drained();
         });
+    }
+
+    auto Runtime::request_memory_reclaim(std::uint8_t level) noexcept -> void {
+        for (auto& e : entries_) if (e && e->host) e->host->request_memory_reclaim(level);
+    }
+
+    auto Runtime::request_network_change(std::shared_ptr<platform::network::Snapshot const> const& previous,
+        std::shared_ptr<platform::network::Snapshot const> const& current) noexcept -> void {
+        for (auto& e : entries_) if (e && e->host) e->host->request_network_change(previous, current);
     }
 
     auto Runtime::queue_outbound_probe(std::size_t index,std::shared_ptr<relay::OutboundProbe> probe) -> bool {

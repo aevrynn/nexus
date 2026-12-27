@@ -19,6 +19,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from reverse_dns_ruleset_cache_e2e import build_dns_query, dns_udp_exchange
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 TOKEN = "core-control-e2e-secret-token-2026"
@@ -371,6 +372,12 @@ routing {{
             print("  [PASS] embedded Web Dashboard (GET /, gzipped JS, 406 identity)")
 
             # 2. Control REST API
+            query = build_dns_query(0x4567, "switch.test", 1)
+            assert dns_udp_exchange(dns_port, query).endswith(socket.inet_aton("198.51.100.77"))
+            dns_mock.answers["switch.test"] = "198.51.100.78"
+            assert dns_udp_exchange(dns_port, query).endswith(socket.inet_aton("198.51.100.77"))
+            assert http_req(http_port, "POST", "/v1/network-change", auth, b"{}")[0] == 200
+            assert dns_udp_exchange(dns_port, query).endswith(socket.inet_aton("198.51.100.78"))
             assert http_req(http_port, "GET", "/v1/status")[0] == 401
             st, _, body = http_req(http_port, "GET", "/v1/status", auth)
             status1 = json.loads(body)

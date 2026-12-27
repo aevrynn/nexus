@@ -136,6 +136,7 @@ export namespace cli::run_detail {
             return {
                 .watchdog = {std::move(shed), [this](std::uint8_t lvl) noexcept {
                     for (auto& listener : listeners) listener.server->request_memory_reclaim(lvl);
+                    tun.request_memory_reclaim(lvl);
                     dns.reclaim_memory(lvl >= 2);
                 }},
                 .acme = {{}, std::move(acme_credential)},

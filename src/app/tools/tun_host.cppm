@@ -1,5 +1,6 @@
 export module cli.tun_host;
 import std;
+import platform.network_state;
 import capy;
 import corosio;
 import config;
@@ -237,6 +238,9 @@ export namespace cli::tun_enabled {
         [[nodiscard]] auto start(std::shared_ptr<platform::ExternalTunBridge> bridge)
             -> std::expected<std::string, std::string>;
         [[nodiscard]] auto healthy() const noexcept -> bool;
+        auto request_memory_reclaim(std::uint8_t level) noexcept -> void;
+        auto request_network_change(std::shared_ptr<platform::network::Snapshot const> const& previous,
+            std::shared_ptr<platform::network::Snapshot const> const& current) noexcept -> void;
         [[nodiscard]] auto queue_outbound_probe(std::shared_ptr<relay::OutboundProbe>) -> bool;
         [[nodiscard]] auto failure() const -> std::optional<std::string>;
         [[nodiscard]] auto update_route_sets(config::TunInbound const& next_tun) -> std::expected<void, std::string>;

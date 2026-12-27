@@ -1,5 +1,6 @@
 module cli.tun_host;
 import std;
+import platform.network_state;
 import containers.cache_index;
 import containers.flat_hash_map;
 import containers.inplace_vector;
@@ -406,6 +407,18 @@ namespace cli::tun_enabled {
         return r;
     }
     auto TunHost::healthy() const noexcept -> bool { return !failed_flag.load(std::memory_order_acquire); }
+    // The TUN pump, not the listener template, owns the live routing executor.
+    auto TunHost::request_memory_reclaim(std::uint8_t level) noexcept -> void {
+        if (!level || stop_flag.load(std::memory_order_acquire)) return;
+        routing.request_memory_reclaim(level);
+        events.notify_async();
+    }
+    auto TunHost::request_network_change(std::shared_ptr<platform::network::Snapshot const> const& previous,
+        std::shared_ptr<platform::network::Snapshot const> const& current) noexcept -> void {
+        if (!current || stop_flag.load(std::memory_order_acquire)) return;
+        routing.request_network_change(previous, current);
+        events.notify_async();
+    }
     auto TunHost::queue_outbound_probe(std::shared_ptr<relay::OutboundProbe> probe) -> bool { return routing.queue_outbound_probe(std::move(probe)); }
     auto TunHost::failure() const -> std::optional<std::string> { std::lock_guard lock(failure_mutex); return failure_msg; }
     auto TunHost::update_route_sets(config::TunInbound const& next_tun) -> std::expected<void, std::string> {

@@ -56,7 +56,7 @@ export namespace cli::run_detail {
         std::optional<functional::function_ref<ReloadOutcome()>> reload_preflight = std::nullopt,
         bool include_reload_restart = false,
         CoreComponentHealthState const* component_health = nullptr,
-        relay::Server* endpoint_server = nullptr)
+        relay::Server* endpoint_server = nullptr, std::optional<functional::function_ref<void()>> reset_network = {})
         -> std::expected<std::string, std::string> {
         auto command = args.front();
         if (role == ControlRole::reader && command != "status" && command != "operation" &&
@@ -89,18 +89,19 @@ export namespace cli::run_detail {
                     row.id, idx, relay::traffic_protocol_name(row.protocol), control_path(row.path),
                     row.destination_port, dur, row.can_close ? 1 : 0, row.bytes.upload(), row.bytes.download(),
                     row.bytes.direct_upload, row.bytes.direct_download, row.bytes.proxy_upload, row.bytes.proxy_download);
-                if (!row.inbound_name.empty()) out += std::format(" inbound={}", control_name(row.inbound_name));
-                if (row.source) out += std::format(" source={}", control_endpoint(*row.source));
-                if (!row.process_path.empty()) out += std::format(" process-path={:?}", row.process_path);
-                if (row.source_uid) out += std::format(" source-uid={}", *row.source_uid);
+                if (!row.inbound_name.empty()) append_control(out, " inbound={}", control_name(row.inbound_name));
+                if (row.source) append_control(out, " source={}", control_endpoint(*row.source));
+                if (!row.process_path.empty()) append_control(out, " process-path={:?}", row.process_path);
+                if (row.source_uid) append_control(out, " source-uid={}", *row.source_uid);
                 if (row.route) {
-                    out += std::format(" target={} route-mode={} route-rule={}", control_endpoint(row.route->target),
+                    append_control(out, " target={} route-mode={} route-rule={}", control_endpoint(row.route->target),
                         row.route->mode == relay::TrafficRouteMode::ordered ? "ordered" : "indexed",
                         row.route->rule ? std::to_string(*row.route->rule + 1) : "default");
                     if (row.route->outbound < outbound_names.size())
-                        out += std::format(" outbound={}", control_name(outbound_names[row.route->outbound]));
+                        append_control(out, " outbound={}", control_name(outbound_names[row.route->outbound]));
                 }
-                return out + "\n";
+                out.push_back('\n');
+                return out;
             };
             if (auto hit = find_control_connection(*id, listeners, retired_tcp, endpoint_server))
                 return format_row(hit->first, hit->second);
@@ -170,9 +171,10 @@ export namespace cli::run_detail {
             return std::format("cleared={}\n", target == "all" ? "dns,rulesets" : target);
         }
         if (command == "network-change" && (args.size() == 1 || args.size() == 2)) {
+            if (!reset_network) return std::unexpected("network-change-unavailable");
             if (health) health->invalidate_network();
             if (prober) prober->invalidate_network();
-            notify_manual_network_change(listeners, retired_tcp, endpoint_server, network);
+            (*reset_network)();
             if (reverse_cache) (void)reverse_cache->clear();
             operations.published();
             operations.record(ControlOperations::EventKind::network_changed);
@@ -254,14 +256,14 @@ export namespace cli::run_detail {
             for (auto const& [member, name] : std::views::enumerate(group->members)) {
                 auto row = health ? health->observe(*running, index, member, generation) :
                     OutboundGroupHealth::Observation{.outbound = config::configured_outbound_index(*running, name), .state = "not-probed"};
-                result += std::format("member={} state={} probing={}", control_name(name), row.state, row.probing ? 1 : 0);
+                append_control(result, "member={} state={} probing={}", control_name(name), row.state, row.probing ? 1 : 0);
                 if (row.outbound && *row.outbound < outbound_names.size())
-                    result += std::format(" outbound={}", control_name(outbound_names[*row.outbound]));
-                if (row.latency_ms) result += std::format(" latency-ms={}", *row.latency_ms);
-                if (row.ewma_ms) result += std::format(" ewma-ms={}", *row.ewma_ms);
-                if (row.last_status) result += std::format(" last-status={}", *row.last_status);
+                    append_control(result, " outbound={}", control_name(outbound_names[*row.outbound]));
+                if (row.latency_ms) append_control(result, " latency-ms={}", *row.latency_ms);
+                if (row.ewma_ms) append_control(result, " ewma-ms={}", *row.ewma_ms);
+                if (row.last_status) append_control(result, " last-status={}", *row.last_status);
                 if (row.breaker_open) result += " breaker=1";
-                if (row.age) result += std::format(" sample-age-ms={}", row.age->count());
+                if (row.age) append_control(result, " sample-age-ms={}", row.age->count());
                 result += '\n';
             }
             return result;
@@ -274,11 +276,11 @@ export namespace cli::run_detail {
             std::string result;
             for (auto const& budget : principals->entries()) {
                 auto usage = budget.usage();
-                result += std::format("user={} connections={} streams={} rejected-connections={} rejected-streams={}",
+                append_control(result, "user={} connections={} streams={} rejected-connections={} rejected-streams={}",
                     control_name(budget.limits().name), usage.connections, usage.streams, usage.rejected_connections, usage.rejected_streams);
                 if (budget.bytes().metered()) {
                     auto bytes = budget.bytes().usage();
-                    result += std::format(" upload={} download={} unconfirmed={} byte-limit-denials={}",
+                    append_control(result, " upload={} download={} unconfirmed={} byte-limit-denials={}",
                         bytes.uploaded, bytes.downloaded, bytes.unconfirmed, bytes.denied);
                 }
                 result += '\n';
@@ -287,8 +289,8 @@ export namespace cli::run_detail {
         }
         if (command == "status" && args.size() == 1) {
             std::string result = std::format("state=running workers={} listeners={}\n", workers, listeners.size());
-            result += std::format("control-generation={}\ninstance={}\n", operations.generation(), operations.resolve_instance(control.instance()));
-            if (listener_generation) result += std::format("listener-generation={}\n", *listener_generation);
+            append_control(result, "control-generation={}\ninstance={}\n", operations.generation(), operations.resolve_instance(control.instance()));
+            if (listener_generation) append_control(result, "listener-generation={}\n", *listener_generation);
             if (network) {
                 std::size_t ipv4_defaults = 0, ipv6_defaults = 0;
                 for (auto const& route : network->routes) {
@@ -296,7 +298,7 @@ export namespace cli::run_detail {
                     if (route.family == platform::network::constants::af_inet) ++ipv4_defaults;
                     else if (route.family == platform::network::constants::af_inet6) ++ipv6_defaults;
                 }
-                result += std::format("network-generation={} links={} addresses={} default-ipv4-routes={} default-ipv6-routes={}\n",
+                append_control(result, "network-generation={} links={} addresses={} default-ipv4-routes={} default-ipv6-routes={}\n",
                     network->generation, network->links.size(), network->addresses.size(), ipv4_defaults, ipv6_defaults);
             } else result += "network-generation=unknown\n";
             struct ListenerTotals { std::uint16_t port; std::size_t active; relay::TrafficBytes bytes; };
@@ -324,25 +326,25 @@ export namespace cli::run_detail {
             }
             for (std::size_t index = 0; index < totals.size(); ++index) {
                 auto const& t = totals[index];
-                result += std::format("listener={} port={} active={} upload={} download={} direct-upload={} direct-download={} proxy-upload={} proxy-download={}\n",
+                append_control(result, "listener={} port={} active={} upload={} download={} direct-upload={} direct-download={} proxy-upload={} proxy-download={}\n",
                     index, t.port, t.active, t.bytes.upload(), t.bytes.download(),
                     t.bytes.direct_upload, t.bytes.direct_download, t.bytes.proxy_upload, t.bytes.proxy_download);
             }
             if (component_health) {
-                result += std::format("component=listeners state={} healthy={} count={}\n"
+                append_control(result, "component=listeners state={} healthy={} count={}\n"
                     "component=dns state={} healthy={}\ncomponent=tun state={} healthy={}\n",
                     component_health->listeners_state, component_health->listeners_healthy ? 1 : 0, component_health->listeners_count,
                     component_health->dns_state, component_health->dns_healthy ? 1 : 0,
                     component_health->tun_state, component_health->tun_healthy ? 1 : 0);
             }
             if (auto rs = operations.reload_status(); rs.restart_required) {
-                result += std::format("restart-required=1 restart-reasons={}\n", join_restart_reasons(rs.restart_reasons));
+                append_control(result, "restart-required=1 restart-reasons={}\n", join_restart_reasons(rs.restart_reasons));
             }
             if (running && role == ControlRole::administrator)
                 for (std::size_t idx = 0; idx < running->selectors.size(); ++idx) {
                     auto const& group = running->selectors[idx];
                     auto overridden = health && health->override_member(idx).has_value();
-                    result += std::format("group={} selected={}{}\n", control_name(group.name),
+                    append_control(result, "group={} selected={}{}\n", control_name(group.name),
                         control_name(group.selected), overridden ? " override=1" : "");
                 }
             return result;
@@ -403,32 +405,38 @@ export namespace cli::run_detail {
             std::string result;
             for (std::size_t count = 0; next != rows.end() && count < 96; ++count, ++next) {
                 auto const& row = *next;
-                auto line = std::format("id={} protocol={} path={} source-port={} destination-port={} can-close={} upload={} download={} direct-upload={} direct-download={} proxy-upload={} proxy-download={}",
+                auto const start = result.size();
+                append_control(result, "id={} protocol={} path={} source-port={} destination-port={} can-close={} upload={} download={} direct-upload={} direct-download={} proxy-upload={} proxy-download={}",
                     row.id, relay::traffic_protocol_name(row.protocol), control_path(row.path),
                     row.source ? row.source->port : 0, row.destination_port, row.can_close ? 1 : 0,
                     row.bytes.upload(), row.bytes.download(),
                     row.bytes.direct_upload, row.bytes.direct_download, row.bytes.proxy_upload, row.bytes.proxy_download);
-                if (!row.process_path.empty()) line += std::format(" process-path={:?}", row.process_path);
-                if (row.source_uid) line += std::format(" source-uid={}", *row.source_uid);
+                if (!row.process_path.empty()) append_control(result, " process-path={:?}", row.process_path);
+                if (row.source_uid) append_control(result, " source-uid={}", *row.source_uid);
                 if (row.transparent_datagram) {
                     auto const& incoming = *row.transparent_datagram;
-                    if (row.source) line += std::format(" transport-source={}", control_endpoint(*row.source));
-                    line += std::format(" original-destination={}", control_endpoint(incoming.original_destination));
-                    if (incoming.ingress_ifindex) line += std::format(" ingress-ifindex={}", incoming.ingress_ifindex);
+                    if (row.source) append_control(result, " transport-source={}", control_endpoint(*row.source));
+                    append_control(result, " original-destination={}", control_endpoint(incoming.original_destination));
+                    if (incoming.ingress_ifindex) append_control(result, " ingress-ifindex={}", incoming.ingress_ifindex);
                 }
-                if (row.route_generation) line += std::format(" route-generation={}", row.route_generation);
+                if (row.route_generation) append_control(result, " route-generation={}", row.route_generation);
                 if (row.route) {
                     auto const& r = *row.route;
-                    line += std::format(" route-mode={} route-target={}", r.mode == relay::TrafficRouteMode::ordered ? "ordered" : "indexed", control_endpoint(r.target));
-                    line += r.rule ? std::format(" route-rule={}", *r.rule + 1) : std::string(" route-rule=default");
-                    if (r.predicate) line += std::format(" route-predicate={}", *r.predicate + 1);
-                    if (r.outbound < outbound_names.size()) line += std::format(" outbound={}", control_name(outbound_names[r.outbound]));
-                    line += std::format(" outbound-index={}", r.outbound);
+                    append_control(result, " route-mode={} route-target={}", r.mode == relay::TrafficRouteMode::ordered ? "ordered" : "indexed", control_endpoint(r.target));
+                    if (r.rule) append_control(result, " route-rule={}", *r.rule + 1);
+                    else result += " route-rule=default";
+                    if (r.predicate) append_control(result, " route-predicate={}", *r.predicate + 1);
+                    if (r.outbound < outbound_names.size()) append_control(result, " outbound={}", control_name(outbound_names[r.outbound]));
+                    append_control(result, " outbound-index={}", r.outbound);
                 }
-                if (result.size() + line.size() >= 60 * 1024) break;
-                result += line; result += '\n';
+                if (result.size() >= 60 * 1024) {
+                    if (!start) return std::unexpected("reply-too-large");
+                    result.resize(start);
+                    break;
+                }
+                result.push_back('\n');
             }
-            if (next != rows.end()) result += std::format("next={}\n", std::prev(next)->id);
+            if (next != rows.end()) append_control(result, "next={}\n", std::prev(next)->id);
             return result;
         }
         if (command == "select" && args.size() >= 3 && args.size() <= 5) {

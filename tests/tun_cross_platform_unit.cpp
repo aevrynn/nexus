@@ -12,6 +12,7 @@ import config;
 import relay;
 import rules;
 import platform.socket_options;
+import platform.network_state;
 import platform.tun_bridge;
 import platform.nftables;
 import packet;
@@ -297,6 +298,19 @@ routing { final "direct"; }
         auto started_name = rt.start(0, **r_srv);
         require(started_name.has_value() && *started_name == "tun-android",
             "Runtime::start receives TUN FD over NEXUS_TUN_FD_SOCK");
+        // With no packets in flight, processing the request must release
+        // the pending snapshot without waiting for another packet or stop.
+        std::binary_semaphore consumed{0};
+        auto snapshot = std::shared_ptr<platform::network::Snapshot const>(
+            new platform::network::Snapshot{}, [&](auto* p) {
+                delete p;
+                consumed.release();
+            });
+        rt.request_memory_reclaim(2);
+        rt.request_network_change({}, snapshot);
+        snapshot.reset();
+        require(consumed.try_acquire_for(std::chrono::seconds(2)), "idle TUN pump consumed network change");
+        require(rt.healthy(), "reclaim and network change preserve TUN");
         rt.stop();
         sender.join();
         ::unsetenv("NEXUS_TUN_FD_SOCK");
