@@ -185,6 +185,25 @@ auto main() -> int {
            !assembly.consume() || !assembly.consume() || budget.used())return 52;
     }
     if(live!=before)return 53;
+    {
+        h::UdpMemoryBudget budget(16);h::UdpSessions<1> sessions;
+        auto now=h::UdpClock::time_point{}+1s;auto owner=sessions.acquire(1,now);if(!owner)return 54;
+        h::UdpReassembler<h::UdpSessions<1>,1,4> assembly(sessions,1024,1024,5s,&budget);
+        std::array<std::uint8_t,3> body{1,2,3};
+        auto push=[&](std::span<std::uint8_t const> bytes) {
+            return assembly.feed(owner->handle,{1,1,0,1,"x:1",bytes},now)==h::ReassemblyStatus::accepted;
+        };
+        // Slot 1 initially has no allocation. Fill it after wrapping to
+        // ensure the retained higher slots are also released on drain.
+        if(!push(body) || !push({}) || !push(body) || !push(body) || budget.used()!=6)return 55;
+        if(!assembly.consume() || !assembly.consume() || !push(body) || !push(body) || budget.used()!=9)return 56;
+        for(int i=0;i<3;++i)if(!assembly.consume() || budget.used()!=9)return 57;
+        if(!assembly.consume() || budget.used() || live!=before)return 58;
+        if(!push(body) || !assembly.consume() || budget.used() || live!=before)return 59;
+        if(!push(body) || !push(body) || budget.used()!=3)return 60;
+        assembly.close();assembly.close();
+        if(budget.used() || live!=before)return 61;
+    }
     std::println("Hy2 fragment and lazy ready-buffer allocation failures preserve queued packets, prior fragments and all owned storage");
 }
 

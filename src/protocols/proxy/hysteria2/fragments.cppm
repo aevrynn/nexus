@@ -82,6 +82,9 @@ export namespace hysteria2 {
         std::chrono::milliseconds lifetime_;
         std::optional<UdpClock::time_point> observed_;
         bool closed_=false;
+        // The ring starts at the inline slot after every drain. Track the
+        // allocated prefix across wraparound, including empty datagram holes.
+        std::uint8_t extra_extent_=0;
         auto next_ready() noexcept -> Ready& {return ready_[ready_slots_.tail()];}
         auto ensure_ready(std::size_t size) noexcept -> ReassemblyStatus {
             auto index=ready_slots_.tail();if (!index || extra_ready_[index-1].capacity>=size) return ReassemblyStatus::accepted;
@@ -89,14 +92,22 @@ export namespace hysteria2 {
             if (budget_ && !budget_->acquire(size)) return ReassemblyStatus::full;
             try {extra.bytes=std::make_unique_for_overwrite<std::uint8_t[]>(size);}
             catch (std::bad_alloc const&) {if (budget_) budget_->release(size);return ReassemblyStatus::allocation_failed;}
-            if (budget_) budget_->release(extra.capacity);
+            if (budget_ && extra.capacity) budget_->release(extra.capacity);
             extra.capacity=size;
+            if (index>extra_extent_) extra_extent_=static_cast<std::uint8_t>(index);
             return ReassemblyStatus::accepted;
         }
         auto ready_bytes(std::size_t index) noexcept -> std::uint8_t* {return index ? extra_ready_[index-1].bytes.get() : first_ready_.data();}
         auto ready_bytes(std::size_t index) const noexcept -> std::uint8_t const* {return index ? extra_ready_[index-1].bytes.get() : first_ready_.data();}
         auto release_extra() noexcept -> void {
-            for (auto& extra:extra_ready_) {extra.bytes.reset();if (budget_) budget_->release(extra.capacity);extra.capacity=0;}
+            if (!extra_extent_) return;
+            std::size_t released=0;
+            while (extra_extent_) {
+                auto& extra=extra_ready_[--extra_extent_];
+                extra.bytes.reset();
+                released+=std::exchange(extra.capacity,0);
+            }
+            if (budget_) budget_->release(released);
         }
         auto discard_ready() noexcept -> void {
             if (!ready_slots_.empty()) ready_slots_.consume();

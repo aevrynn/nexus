@@ -144,7 +144,7 @@ export namespace tuic {
             std::uint16_t assoc_id = 0;
             std::uint16_t packet_id = 0;
             std::uint64_t stamp = 0;
-            std::uint64_t created_ns = 0;
+            std::uint64_t expires_ns = 0;
             std::uint8_t frag_total = 0;
             std::uint8_t received_count = 0;
             std::uint64_t received_mask = 0;
@@ -152,8 +152,16 @@ export namespace tuic {
             std::vector<std::vector<std::uint8_t>> fragments;
             std::size_t total_bytes = 0;
         };
+        // Only the occupied prefix is searched. Fragment buffers never escape
+        // this table, so removing an entry can move the last one into its slot.
         std::array<std::optional<Entry>, max_defrag_entries> slots_{};
-        std::uint64_t clock_ = 0;
+        std::size_t size_ = 0;
+        std::uint64_t clock_ = 0, next_expiry_ns_ = 0;
+        auto note_expiry(std::uint64_t deadline) noexcept -> void {
+            if (deadline && (!next_expiry_ns_ || deadline < next_expiry_ns_)) next_expiry_ns_ = deadline;
+        }
+        auto erase_at(std::size_t index) noexcept -> void;
+        auto prune(std::uint64_t now_ns, std::optional<std::uint16_t> assoc_id) noexcept -> void;
     public:
         struct Completed {
             std::uint16_t assoc_id = 0;
@@ -162,7 +170,17 @@ export namespace tuic {
             std::vector<std::uint8_t> payload;
         };
         [[nodiscard]] auto feed(PacketView const& packet, std::uint64_t now_ns = 0) -> std::expected<std::optional<Completed>, WireError>;
-        [[nodiscard]] auto active_entries() const noexcept -> std::size_t;
-        auto clear_association(std::uint16_t assoc_id) noexcept -> void;
+        [[nodiscard]] auto active_entries() const noexcept -> std::size_t { return size_; }
+        [[nodiscard]] auto next_expiry_ns() const noexcept -> std::uint64_t { return next_expiry_ns_; }
+        auto expire(std::uint64_t now_ns) noexcept -> void {
+            if (next_expiry_ns_ && now_ns >= next_expiry_ns_) prune(now_ns, {});
+        }
+        auto clear_association(std::uint16_t assoc_id) noexcept -> void {
+            if (size_) prune(0, assoc_id);
+        }
+        auto clear() noexcept -> void {
+            while (size_) slots_[--size_].reset();
+            next_expiry_ns_ = 0;
+        }
     };
 }

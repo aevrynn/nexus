@@ -312,51 +312,71 @@ namespace tuic {
         return result;
     }
 
+    auto UdpDefragmenter::erase_at(std::size_t index) noexcept -> void {
+        auto const deadline = slots_[index]->expires_ns;
+        if (index != --size_) slots_[index] = std::move(slots_[size_]);
+        slots_[size_].reset();
+        if (deadline && deadline == next_expiry_ns_) {
+            next_expiry_ns_ = 0;
+            for (std::size_t i = 0; i < size_; ++i) note_expiry(slots_[i]->expires_ns);
+        }
+    }
+
+    auto UdpDefragmenter::prune(std::uint64_t now_ns, std::optional<std::uint16_t> assoc_id) noexcept -> void {
+        // Recompute the next timer just once when a batch of entries expires.
+        next_expiry_ns_ = 0;
+        for (std::size_t i = 0; i < size_;) {
+            auto const& slot = *slots_[i];
+            if ((slot.expires_ns && now_ns >= slot.expires_ns) || slot.assoc_id == assoc_id) erase_at(i);
+            else ++i;
+        }
+        for (std::size_t i = 0; i < size_; ++i) note_expiry(slots_[i]->expires_ns);
+    }
+
     auto UdpDefragmenter::feed(PacketView const& packet, std::uint64_t now_ns) -> std::expected<std::optional<Completed>, WireError> {
         auto const& h = packet.header;
         if (!h.frag_total || h.frag_total > max_defrag_fragments || h.frag_id >= h.frag_total)
             return std::unexpected(WireError::invalid);
+        expire(now_ns);
         if (h.frag_total == 1) {
             return Completed{h.assoc_id, h.packet_id, h.destination,
                              std::vector<std::uint8_t>(packet.payload.begin(), packet.payload.end())};
         }
-        std::optional<Entry>* target = nullptr;
-        std::optional<Entry>* empty = nullptr;
-        std::optional<Entry>* oldest = &slots_[0];
-        for (auto& slot : slots_) {
-            if (slot && now_ns && slot->created_ns && now_ns >= slot->created_ns &&
-                now_ns - slot->created_ns >= defrag_entry_ttl_ns) {
-                slot.reset();
-            }
-            if (slot) {
-                if (!target && slot->assoc_id == h.assoc_id && slot->packet_id == h.packet_id) target = &slot;
-                if (!oldest || !*oldest || slot->stamp < (*oldest)->stamp) oldest = &slot;
-            } else if (!empty) {
-                empty = &slot;
-            }
+        std::size_t index = 0, oldest = 0;
+        for (; index < size_; ++index) {
+            auto const& slot = *slots_[index];
+            if (slot.assoc_id == h.assoc_id && slot.packet_id == h.packet_id) break;
+            if (slot.stamp < slots_[oldest]->stamp) oldest = index;
         }
-        if (!target) {
+        if (index == size_) {
             // Allocate before evicting an older packet or publishing a new slot.
+            if (packet.payload.size() > max_defrag_packet_bytes) return std::unexpected(WireError::too_large);
             Entry fresh;
             fresh.assoc_id = h.assoc_id;
             fresh.packet_id = h.packet_id;
-            fresh.created_ns = now_ns;
+            if (now_ns) fresh.expires_ns = std::min(now_ns, std::numeric_limits<std::uint64_t>::max() - defrag_entry_ttl_ns) + defrag_entry_ttl_ns;
             fresh.frag_total = h.frag_total;
             fresh.destination = h.destination;
             fresh.fragments.resize(h.frag_total);
-            target = empty ? empty : oldest;
-            target->emplace(std::move(fresh));
-        } else {
-            if ((*target)->frag_total != h.frag_total) { target->reset(); return std::unexpected(WireError::conflict); }
-            if (h.destination.type != AddressType::none) {
-                if ((*target)->destination.type == AddressType::none) (*target)->destination = h.destination;
-                else if ((*target)->destination != h.destination) { target->reset(); return std::unexpected(WireError::conflict); }
-            }
-            if (((*target)->received_mask >> h.frag_id) & 1u) return std::unexpected(WireError::duplicate);
+            fresh.fragments[h.frag_id].assign(packet.payload.begin(), packet.payload.end());
+            fresh.stamp = ++clock_;
+            fresh.received_mask = std::uint64_t{1} << h.frag_id;
+            fresh.total_bytes = packet.payload.size();
+            fresh.received_count = 1;
+            if (size_ == slots_.size()) erase_at(oldest);
+            note_expiry(fresh.expires_ns);
+            slots_[size_++].emplace(std::move(fresh));
+            return std::optional<Completed>{};
         }
-        auto& entry = **target;
+        auto& entry = *slots_[index];
+        if (entry.frag_total != h.frag_total) { erase_at(index); return std::unexpected(WireError::conflict); }
+        if (h.destination.type != AddressType::none) {
+            if (entry.destination.type == AddressType::none) entry.destination = h.destination;
+            else if (entry.destination != h.destination) { erase_at(index); return std::unexpected(WireError::conflict); }
+        }
+        if ((entry.received_mask >> h.frag_id) & 1u) return std::unexpected(WireError::duplicate);
         if (packet.payload.size() > max_defrag_packet_bytes - entry.total_bytes) {
-            target->reset();
+            erase_at(index);
             return std::unexpected(WireError::too_large);
         }
         if (entry.received_count + 1 < entry.frag_total) {
@@ -377,17 +397,7 @@ namespace tuic {
             if (!part.empty()) completed.payload.insert(completed.payload.end(), part.begin(), part.end());
         }
         completed.destination = std::move(entry.destination);
-        target->reset();
+        erase_at(index);
         return std::optional<Completed>{std::move(completed)};
-    }
-
-    auto UdpDefragmenter::active_entries() const noexcept -> std::size_t {
-        std::size_t count = 0;
-        for (auto const& slot : slots_) if (slot) ++count;
-        return count;
-    }
-
-    auto UdpDefragmenter::clear_association(std::uint16_t assoc_id) noexcept -> void {
-        for (auto& slot : slots_) if (slot && slot->assoc_id == assoc_id) slot.reset();
     }
 }

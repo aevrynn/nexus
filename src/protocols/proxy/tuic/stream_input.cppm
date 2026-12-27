@@ -1,4 +1,4 @@
-// TUIC unidirectional control/packet stream handler module.
+// TUIC stream input, control commands and flow control.
 export module tuic.stream_input;
 import std;
 import crypto;
@@ -187,6 +187,97 @@ export namespace tuic::detail {
                 if (blocked || !opt->needs_output()) app.tx_ready_.remove(app.streams_, idx);
                 if (*res) return res;
             }
+            return 0;
+        }
+
+        template<class App, class StreamState>
+        static auto handle_uni_complete(App& app, StreamState& stream) -> int {
+            bool const was_auth = app.authenticated_;
+            auto err = handle_complete(app, stream);
+            if (!err && !was_auth && app.authenticated_ && app.transport_ && app.transport_->active()) {
+                auto& resets = app.dataless_peer_resets_;
+                for (std::size_t i = resets.size(); i > 0; ) {
+                    auto sid = resets[--i];
+                    if ((sid & 2) == 0)
+                        (void)ngtcp2::ngtcp2_conn_shutdown_stream(app.transport_->native(), 0, sid, 0);
+                    if (i > resets.size()) i = resets.size();
+                }
+            }
+            return err;
+        }
+
+        template<class App, class StreamState>
+        static auto receive_uni(App& app, StreamState& stream, std::span<std::uint8_t const> bytes, bool fin) -> int {
+            auto const slot = stream.slot;
+            if (stream.uni_done) {
+                if (!bytes.empty()) return ngtcp2::err_callback_failure;
+                if (fin) app.free_slot(app.streams_[slot]);
+                return 0;
+            }
+            // Other TUIC senders can put a full 16-bit payload and its
+            // address in one stream. Grow only that stream on demand.
+            if (!stream.rx.template append<App::max_udp_stream_wire>(bytes)) return ngtcp2::err_callback_failure;
+            if (auto err = app.credit(stream.id, bytes.size(), &stream)) return err;
+            bool const fixed_ready = stream.rx.size() >= 2 && stream.rx[0] == version &&
+                ((stream.rx[1] == static_cast<std::uint8_t>(Command::authenticate) && stream.rx.size() >= authenticate_size) ||
+                 (stream.rx[1] == static_cast<std::uint8_t>(Command::dissociate) && stream.rx.size() >= dissociate_size));
+            if (!fixed_ready && !fin) return 0;
+            auto* current = &stream;
+            auto err = handle_uni_complete(app, stream);
+            if (app.streams_[slot].get() == current) {
+                current->uni_done = true;
+                if (fin) app.free_slot(app.streams_[slot]);
+            }
+            return err;
+        }
+
+        template<class App>
+        static auto receive(App& app, std::uint32_t flags, std::int64_t id, std::uint64_t off,
+                            std::span<std::uint8_t const> bytes, void* owner, bool is_early) -> int {
+            if (app.stopping_ || (!app.handshake_ && !is_early) || app.auth_failed_ || app.fail_auth_if_expired())
+                return ngtcp2::err_callback_failure;
+            auto* s = app.resolve(id, owner);
+            if (!charge_pre_auth_offset(app, s, off, bytes.size())) return ngtcp2::err_callback_failure;
+            bool const fin = (flags & ngtcp2::stream_data_flag_fin) != 0;
+            bool const uni = (id & 2) != 0;
+            if (!s) {
+                if (!app.is_peer_initiated(id)) return ngtcp2::err_callback_failure;
+                auto h = app.allocate_slot(id, uni, false, uni ? App::Phase::ready : App::Phase::header);
+                if (!h) return ngtcp2::err_callback_failure;
+                s = app.get(*h);
+                if (ngtcp2::ngtcp2_conn_set_stream_user_data(app.transport_->native(), id, s)) {
+                    app.release_raw_slot(h->slot);
+                    return ngtcp2::err_callback_failure;
+                }
+                if (app.server_ && app.authenticated_) expand_peer_stream_window(app, *s);
+            }
+            if (app.server_ && !app.authenticated_)
+                s->pre_auth_max_offset = std::max(s->pre_auth_max_offset, off + bytes.size());
+            if (uni) return receive_uni(app, *s, bytes, fin);
+
+            if (!s->rx.template append<App::rx_buffer_capacity>(bytes)) return ngtcp2::err_callback_failure;
+            if (s->phase == App::Phase::header) {
+                auto parsed = decode_connect(s->rx.span());
+                if (!parsed)
+                    return (parsed.error() == WireError::incomplete && !fin) ? 0 : ngtcp2::err_callback_failure;
+                if (auto err = app.credit(id, parsed->second, s)) return err;
+                s->target = std::move(parsed->first);
+                s->rx.consume(parsed->second);
+                s->phase = App::Phase::ready;
+                if (fin) {
+                    s->peer_fin = true;
+                    s->rx.release_if_drained();
+                }
+                if (!app.authenticated_) s->pending_connect = true;
+                else if (!s->accepted_connect) {
+                    s->accepted_connect = true;
+                    app.hooks_.connect_stream({s->slot, s->generation}, s->target);
+                }
+            } else if (fin) {
+                s->peer_fin = true;
+                s->rx.release_if_drained();
+            }
+            app.signal();
             return 0;
         }
 

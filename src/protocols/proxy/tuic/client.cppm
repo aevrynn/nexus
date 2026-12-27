@@ -117,7 +117,9 @@ export namespace tuic {
             }
             auto authenticated(std::size_t) noexcept -> void {}
             auto connect_stream(StreamHandle, TargetAddress const&) noexcept -> void {}
-            auto udp_packet(IncomingUdpPacket pkt) -> void { inbox.push(std::move(pkt)); }
+            auto receive_udp(PacketView const& packet, bool over_stream, UdpDefragmenter& fragments, std::uint64_t now_ns) {
+                return inbox.receive(packet, over_stream, fragments, now_ns);
+            }
             auto udp_dissociate(std::uint16_t) noexcept -> void {}
             auto transport_closed() noexcept -> void {}
             auto add_connection_id(ngtcp2::ngtcp2_cid const& id, ngtcp2::ngtcp2_stateless_reset_token const&) noexcept -> int {
@@ -348,10 +350,12 @@ export namespace tuic {
             co_return std::unexpected("TUIC client not ready");
         }
 
+        [[nodiscard]] auto udp_ids_exhausted() const noexcept -> bool {
+            return factory_.bundle && factory_.bundle->hooks.next_association > std::numeric_limits<std::uint16_t>::max();
+        }
         auto open_udp() noexcept -> std::optional<std::uint16_t> {
-            if (!active()) return {};
+            if (!active() || udp_ids_exhausted()) return {};
             auto& hooks=factory_.bundle->hooks;
-            if (hooks.next_association>65535) return {};
             auto id=static_cast<std::uint16_t>(hooks.next_association);
             try { hooks.inbox.open(id); } catch (...) { return {}; }
             ++hooks.next_association;
@@ -424,6 +428,7 @@ export namespace tuic {
 
         auto clear_udp_sessions() noexcept -> void {
             if (!factory_.bundle) return;
+            factory_.bundle->app.clear_udp_fragments();
             factory_.bundle->hooks.inbox.clear();
             factory_.bundle->hooks.changed();
         }

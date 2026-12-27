@@ -35,11 +35,14 @@ export namespace tuic::detail {
         [[nodiscard]] auto operator[](std::size_t i) const noexcept -> std::uint8_t {
             return data_[index_of(i)];
         }
+        template<std::size_t Limit = Capacity>
         auto append(std::span<std::uint8_t const> bytes) noexcept -> bool {
-            if (bytes.size() > Capacity - size_) return false;
+            static_assert(Limit <= Capacity);
+            if (size_ > Limit || bytes.size() > Limit - size_) return false;
             if (bytes.empty()) return true;
             if (size_ + bytes.size() > cap_) {
-                auto const target = StreamOutput<Capacity>::next_capacity(size_ + bytes.size());
+                auto const required = size_ + bytes.size();
+                auto const target = StreamOutput<Limit>::next_capacity(required);
                 auto* raw = new (std::nothrow) std::uint8_t[target];
                 if (!raw) return false;
                 linearize_into(raw);

@@ -2,6 +2,7 @@ export module tuic.udp_inbox;
 import std;
 import containers.flat_id_map;
 import tuic.application;
+import tuic.wire;
 
 export namespace tuic::detail {
     // A single packet belongs to two FIFOs. A read always consumes the oldest
@@ -40,16 +41,9 @@ export namespace tuic::detail {
             return std::move(slot.packet);
         }
 
-    public:
-        auto open(std::uint16_t id) -> void { queues_.emplace(id); }
-        auto contains(std::uint16_t id) const noexcept -> bool { return queues_.contains(id); }
-
-        auto push(IncomingUdpPacket packet) -> bool {
+        auto enqueue(Queue& queue, IncomingUdpPacket packet) -> bool {
             auto const length = packet.payload.size();
             if (count_ >= max_packets || length > max_bytes - bytes_) return false;
-            auto it = queues_.find(packet.assoc_id);
-            if (it == queues_.end()) return false;
-            auto& queue = it->second;
             if (queues_.size() > 1 && queue.count >= max_per_assoc) return false;
             Index index = free_;
             if (index == none) {
@@ -72,6 +66,27 @@ export namespace tuic::detail {
             ++count_;
             bytes_ += length;
             return true;
+        }
+
+    public:
+        auto open(std::uint16_t id) -> void { queues_.emplace(id); }
+        auto contains(std::uint16_t id) const noexcept -> bool { return queues_.contains(id); }
+        auto push(IncomingUdpPacket packet) -> bool {
+            auto it = queues_.find(packet.assoc_id);
+            return it != queues_.end() && enqueue(it->second, std::move(packet));
+        }
+
+        auto receive(PacketView const& packet, bool over_stream, UdpDefragmenter& fragments, std::uint64_t now_ns)
+            -> std::expected<bool, WireError> {
+            // Late replies must neither allocate a payload nor evict a live
+            // association's partial packet. Reuse this lookup on completion.
+            auto it = queues_.find(packet.header.assoc_id);
+            if (it == queues_.end()) return false;
+            auto ready = fragments.feed(packet, now_ns);
+            if (!ready) return std::unexpected(ready.error());
+            if (!*ready) return false;
+            auto& p = **ready;
+            return enqueue(it->second, {p.assoc_id, std::move(p.destination), std::move(p.payload), over_stream});
         }
 
         auto peek(std::optional<std::uint16_t> id = {}) const noexcept -> IncomingUdpPacket const* {

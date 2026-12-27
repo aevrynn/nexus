@@ -11,59 +11,31 @@ import tuic.client;
 import quic.ech_config;
 import tls.fingerprint;
 import net.datagram_frame;
-import net.packet_stream_socket;
+import net.udp_socket;
 import net.unified_datagram;
 import net.stream_relay;
 import platform.socket_options;
 import capy;
 import corosio;
 import :quic_ech;
+import :lower_packet_stream;
 
 namespace relay {
     namespace {
-        struct LowerPacketStream {
-            Session session;
-            pro::proxy<TunnelFacade> tunnel;
-            net::UdpEndpoint physical_peer{};
-            explicit LowerPacketStream(Session const& parent, io::io_context& ctx) : session(ctx) {
-                session.dns = parent.dns; session.local_dns = parent.local_dns;
-                session.tunnel_factories = parent.tunnel_factories; session.direct_tcp_options = parent.direct_tcp_options;
-                session.started = parent.started; session.handshake_deadline = parent.handshake_deadline;
-                session.physical_peer = &physical_peer;
-            }
-            ~LowerPacketStream() { cancel(); }
-            auto send(std::span<std::uint8_t const> bytes) { return tunnel->send(bytes); }
-            auto read(std::span<std::uint8_t> bytes) { return tunnel->read(bytes); }
-            auto cancel() noexcept -> void { if (tunnel) tunnel->cancel(); session.close(); }
-            auto connect(TunnelFactory const& factory, io::io_context& ctx, net::UnifiedDatagramSocket& socket,
-                         io::endpoint peer, Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
-                if (session.closed || tunnel) co_return TunnelConnectResult::failed;
-                if (Clock::now() >= deadline) co_return TunnelConnectResult::timeout;
-                auto stop = co_await capy::this_coro::stop_token;
-                std::stop_callback canceled(stop, [this]() noexcept { cancel(); });
-                if (session.closed) co_return TunnelConnectResult::failed;
-                tunnel = factory(session, ctx, false);
-                if (!tunnel) co_return TunnelConnectResult::failed;
-                auto transport = tunnel->packet_transport();
-                if (transport.kind == net::PacketTransportKind::none) co_return TunnelConnectResult::failed;
-                auto connected = co_await tunnel->connect_packets(net::packet_peer_address(peer), deadline);
-                if (connected != TunnelConnectResult::connected) co_return connected;
-                if (session.closed || !socket.attach_detour(*this, transport, peer)) co_return TunnelConnectResult::failed;
-                if (co_await socket.prepare_detour(deadline) && !session.closed) co_return TunnelConnectResult::connected;
-                co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
-            }
-        };
-
         struct TuicWorker {
             using Client=tuic::Client<net::UnifiedDatagramSocket>;
             struct Attempt {
+                net::UdpEndpoint recorded_peer{};
                 std::optional<LowerPacketStream> lower;
                 Client client;
-                io::endpoint key_peer{}; net::UdpEndpoint recorded_peer{}; std::vector<std::uint8_t> key_ech;
+                io::endpoint key_peer{};
+                std::vector<std::uint8_t> key_ech;
                 std::shared_ptr<std::atomic<std::size_t>> active_drivers;
                 Attempt(Session& session, io::io_context& context, tuic::ClientProfile const& profile, bool layered,
-                        std::shared_ptr<std::atomic<std::size_t>> drivers = {})
-                    : client(context, profile), active_drivers(std::move(drivers)) { if (layered) lower.emplace(session, context); }
+                        std::shared_ptr<std::atomic<std::size_t>> drivers)
+                    : client(context, profile), active_drivers(std::move(drivers)) {
+                    if (layered) lower.emplace(session, context, &recorded_peer);
+                }
                 ~Attempt() { client.finish(); }
                 auto stop() noexcept -> void { client.begin_shutdown(); if (lower) lower->cancel(); }
                 auto matches(io::endpoint const& peer, quic::EchConfig const* ech) const noexcept -> bool {
@@ -75,7 +47,7 @@ namespace relay {
             std::shared_ptr<Attempt> current; capy::async_event changed;
             std::size_t active_tunnels = 0; bool starting=false,started=false,stopping=false,retire_when_idle=false;
             TuicWorker(io::io_context& ctx, tuic::ClientProfile const& config, platform::SocketBinding selected,
-                       TunnelFactory const* via = nullptr, std::shared_ptr<std::atomic<std::size_t>> drivers = {})
+                       TunnelFactory const* via, std::shared_ptr<std::atomic<std::size_t>> drivers)
                 : context(ctx), profile(config), binding(std::move(selected)), lower(via), active_drivers(std::move(drivers)) {}
             auto client() noexcept -> Client& { return current->client; }
             auto retired() const noexcept -> bool { return stopping || retire_when_idle || (!starting && current && current->client.retired()); }
@@ -108,7 +80,6 @@ namespace relay {
                         if (lower) {
                             auto prepared=co_await candidate->lower->connect(*lower,context,client.socket(),peer,until);
                             if (prepared!=TunnelConnectResult::connected) {discard();co_return prepared;}
-                            candidate->recorded_peer = candidate->lower->physical_peer;
                         }
                         if (stopping || canceled || session.closed) {discard();co_return TunnelConnectResult::failed;}
                         std::error_code socket_error;
@@ -227,7 +198,19 @@ namespace relay {
             tuic::TargetAddress udp_tx_target_{}; std::vector<std::uint8_t> udp_reply_; std::size_t udp_reply_off_ = 0;
             bool ready_ = false, canceled_ = false, pooled_ = true, counted_ = false;
             auto release_worker() noexcept -> void { if (std::exchange(counted_, false) && worker_) worker_->release_ref(); }
-            auto ensure_connected(Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
+            auto connected(bool udp) noexcept -> TunnelConnectResult {
+                if (udp) {
+                    assoc_ = worker_->client().open_udp();
+                    if (!assoc_) return TunnelConnectResult::failed;
+                    // Never reuse a wire ID on the same connection. Keep the
+                    // last association and existing channels alive until close.
+                    if (pooled_ && worker_->client().udp_ids_exhausted()) worker_->retire_when_idle = true;
+                }
+                if (session_.physical_peer && worker_->current->recorded_peer.port != 0)
+                    *session_.physical_peer = worker_->current->recorded_peer;
+                return TunnelConnectResult::connected;
+            }
+            auto ensure_connected(Clock::time_point deadline, bool udp = false) -> capy::task<TunnelConnectResult> {
                 auto endpoints = profile_.bootstrap ?
                     co_await resolve_bootstrap_owned(session_, worker_->context, dns_, *profile_.bootstrap, profile_.host, profile_.port, deadline) :
                     co_await resolve_local_owned(session_, worker_->context, dns_, profile_.host, profile_.port, deadline);
@@ -237,26 +220,36 @@ namespace relay {
                 auto ech = co_await profile_.ech.resolve(session_, worker_->context, dns_, profile_.bootstrap, profile_.port, deadline);
                 if (canceled_ || session_.closed || !ech) co_return TunnelConnectResult::failed;
                 auto const* ech_ptr = *ech ? &**ech : nullptr;
-                while (worker_->starting && !canceled_ && !session_.closed && !worker_->stopping) {
-                    worker_->changed.clear();
-                    auto [error] = co_await io::timeout(worker_->changed.wait(), deadline);
-                    if (error) co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
+                for (;;) {
+                    if (canceled_ || session_.closed || worker_->stopping) co_return TunnelConnectResult::failed;
+                    if (Clock::now() >= deadline) co_return TunnelConnectResult::timeout;
+                    if (worker_->starting) {
+                        worker_->changed.clear();
+                        auto [error] = co_await io::timeout(worker_->changed.wait(), deadline);
+                        if (error) co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
+                        continue;
+                    }
+                    // A concurrent waiter may have taken the last UDP ID while
+                    // this tunnel was resolving or waiting for the shared dial.
+                    if (!pooled_ || !worker_->retire_when_idle || !worker_->current || !worker_->client().udp_ids_exhausted()) break;
+                    auto next = acquire_worker(profile_, worker_->context);
+                    if (!next || next == worker_) co_return TunnelConnectResult::failed;
+                    release_worker();
+                    worker_ = std::move(next);
+                    worker_->add_ref();
+                    counted_ = true;
                 }
-                if (canceled_ || session_.closed || worker_->stopping) co_return TunnelConnectResult::failed;
-                if (Clock::now() >= deadline) co_return TunnelConnectResult::timeout;
                 if (worker_->started || worker_->retire_when_idle) {
                     if (!worker_->retire_when_idle && worker_->current && worker_->client().active() &&
                         std::ranges::any_of(*endpoints, [&](auto const& ep) { return worker_->current->matches(ep, ech_ptr); })) {
-                        if (session_.physical_peer && worker_->current->recorded_peer.port != 0)
-                            *session_.physical_peer = worker_->current->recorded_peer;
-                        co_return TunnelConnectResult::connected;
+                        co_return connected(udp);
                     }
                     if (!pooled_) co_return TunnelConnectResult::retryable;
                     auto& ctx = worker_->context;
                     auto binding = worker_->binding;
                     worker_->retire_when_idle = true;
                     release_worker();
-                    worker_ = std::make_shared<Worker>(ctx, *profile_.client, std::move(binding));
+                    worker_ = std::make_shared<Worker>(ctx, *profile_.client, std::move(binding), nullptr, worker_->active_drivers);
                     pooled_ = false;
                 }
                 worker_->starting = true;
@@ -273,7 +266,7 @@ namespace relay {
                     if (canceled_ || session_.closed || worker_->stopping) co_return TunnelConnectResult::failed;
                     if (Clock::now() >= deadline) co_return TunnelConnectResult::timeout;
                     last = co_await worker_->authenticate(session_, peer, deadline, ech_ptr, profile_.ech, profile_.port, canceled_);
-                    if (last == TunnelConnectResult::connected) co_return last;
+                    if (last == TunnelConnectResult::connected) co_return connected(udp);
                 }
                 co_return last;
             }
@@ -317,9 +310,7 @@ namespace relay {
             auto connect_packets(Clock::time_point deadline) -> capy::task<TunnelConnectResult> {
                 if (canceled_ || session_.closed || Clock::now() >= deadline)
                     co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
-                if (auto st = co_await ensure_connected(deadline); st != TunnelConnectResult::connected) co_return st;
-                assoc_ = worker_->client().open_udp();
-                if (!assoc_) co_return TunnelConnectResult::failed;
+                if (auto st = co_await ensure_connected(deadline, true); st != TunnelConnectResult::connected) co_return st;
                 ready_ = true; co_return TunnelConnectResult::connected;
             }
 
@@ -437,8 +428,7 @@ namespace relay {
                 if (!worker) return {};
                 bool pooled = true;
                 if (inherited && inherited->binding != worker->binding) {
-                    std::shared_ptr<std::atomic<std::size_t>> drv; { std::lock_guard lk(profile->mutex); drv = profile->drivers_for(ctx); }
-                    worker = std::make_shared<TuicWorker>(ctx, *profile->client, inherited->binding, nullptr, std::move(drv)); pooled = false;
+                    worker = std::make_shared<TuicWorker>(ctx, *profile->client, inherited->binding, nullptr, worker->active_drivers); pooled = false;
                 }
                 return pro::make_proxy<TunnelFacade, TuicTunnel>(s, std::move(worker), *profile, local, pooled);
             }, timeout_ms, {}, std::nullopt, options.configured()};

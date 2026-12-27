@@ -392,6 +392,10 @@ namespace {
                     if (!co_await cli.ready(dl)) { u_rc = 305; co_return capy::results<>{}; }
                     if (!cli.early_offered() || cli.authenticated()) { u_rc = 306; co_return capy::results<>{}; }
                     tuic::TargetAddress tgt{tuic::AddressType::domain, "echo.local", {}, 9001};
+                    // Before Authenticate, this needs more than seven of the
+                    // original 1200-byte streams. Reject it without queuing a prefix.
+                    std::vector<std::uint8_t> too_many_early(9600, 0x5a);
+                    if (cli.send_udp(5, tgt, too_many_early)) { u_rc = 313; co_return capy::results<>{}; }
                     int sent_early = 0;
                     for (int i = 0; i < 10; ++i) {
                         std::string m = "uos0-" + std::to_string(i);

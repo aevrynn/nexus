@@ -131,5 +131,32 @@ int main() {
     if (!done || !*done || (*done)->destination != dom || defrag.active_entries() ||
         (*done)->payload != std::vector<std::uint8_t>{1, 2, 3, 4}) return 22;
 
+    // A deadline belongs to the first fragment, independently of later
+    // fragments, unrelated single packets, and arrival order.
+    constexpr auto ttl = t::defrag_entry_ttl_ns;
+    if (!defrag.feed({{7, 44, 3, 0, 2, dom}, middle}, 10) ||
+        !defrag.feed({{8, 44, 2, 1, 2, {}}, tail}, 20) ||
+        !defrag.feed({{7, 44, 3, 1, 2, {}}, middle}, 30) ||
+        defrag.next_expiry_ns() != 10 + ttl) return 23;
+    defrag.expire(10 + ttl - 1);
+    if (defrag.active_entries() != 2) return 24;
+    defrag.expire(10 + ttl);
+    if (defrag.active_entries() != 1 || defrag.next_expiry_ns() != 20 + ttl) return 25;
+    done = defrag.feed({{8, 44, 2, 0, 2, dom}, middle}, 11 + ttl);
+    if (!done || !*done || (*done)->payload != std::vector<std::uint8_t>{1, 2, 3, 4} ||
+        defrag.active_entries() || defrag.next_expiry_ns()) return 26;
+    if (!defrag.feed({{9, 44, 2, 0, 2, dom}, middle}, 12 + ttl) ||
+        !defrag.feed({{9, 45, 1, 0, 2, dom}, middle}, 12 + ttl * 2) ||
+        defrag.active_entries() || defrag.next_expiry_ns()) return 27;
+    for (std::uint16_t id = 0; id < t::max_defrag_entries; ++id) {
+        if (!defrag.feed({{id, 50, 2, 1, 2, {}}, tail}, 100 + id)) return 28;
+    }
+    if (!defrag.feed({{1000, 50, 2, 1, 2, {}}, tail}, 200) ||
+        defrag.active_entries() != t::max_defrag_entries || defrag.next_expiry_ns() != 101 + ttl) return 29;
+    defrag.clear_association(1);
+    if (defrag.active_entries() != t::max_defrag_entries - 1 || defrag.next_expiry_ns() != 102 + ttl) return 31;
+    defrag.expire(200 + ttl);
+    if (defrag.active_entries() || defrag.next_expiry_ns()) return 32;
+
     std::println("TUIC v5 TLS exporter token, commands, address encoding and UDP defragmentation passed");
 }
