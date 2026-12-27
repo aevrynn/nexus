@@ -138,11 +138,16 @@ namespace {
         };
         auto fresh=mcache.lookup(view,q0,now+std::chrono::seconds(7));
         if (!fresh || !check_reply(*fresh,53)) return 152;
-        mcache.prune(now+std::chrono::seconds(110));
+        auto snapshot=[&](int elapsed) {
+            int rows=0;
+            mcache.checkpoint(now+std::chrono::seconds(elapsed),4096,31,[](auto const&){return true;},
+                [&](auto const&...){++rows;});
+            return rows;
+        };
+        if (snapshot(110) || mcache.entry_count()!=1) return 154;
         auto stale=mcache.lookup_stale(view,q0,now+std::chrono::seconds(110));
         if (!stale || !check_reply(stale->wire,10)) return 153;
-        mcache.prune(now+std::chrono::seconds(120));
-        if (mcache.entry_count()!=0) return 154;
+        if (snapshot(120) || mcache.entry_count()) return 155;
         d::AddressCache big_ac(2'000'000);
         if (big_ac.capacity()!=2'000'000 || big_ac.size()!=0) return 135;
         d::ResponseCache big_rc(100'000);

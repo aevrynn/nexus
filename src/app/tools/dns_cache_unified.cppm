@@ -159,7 +159,7 @@ export namespace cli {
             ::state::Fingerprint content_hash{};
         };
 
-        auto prepare_save(dns::MessageCache const& cache, std::uint64_t view) const -> std::optional<PendingSave> {
+        auto prepare_save(dns::MessageCache& cache, std::uint64_t view) const -> std::optional<PendingSave> {
             std::optional<std::uint64_t> captured_epoch;
             {
                 std::lock_guard lock(save_mutex_);
@@ -208,7 +208,7 @@ export namespace cli {
             return {};
         }
 
-        auto save(dns::MessageCache const& cache, std::uint64_t view) -> std::expected<void, std::string> {
+        auto save(dns::MessageCache& cache, std::uint64_t view) -> std::expected<void, std::string> {
             auto pending = prepare_save(cache, view);
             if (!pending) return {};
             return commit_save(*pending);

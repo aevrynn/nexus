@@ -113,7 +113,7 @@ export namespace dns {
         containers::IntrusiveLruTable<Entry> entries_;
         detail::PendingIndex<Pending> pending_;
         std::vector<std::weak_ptr<QueryFlight>> flights_;
-        std::size_t sweep_after_=0, expiry_cursor_=0;
+        std::size_t sweep_after_=0;
         std::uint64_t sequence_=0;
         std::size_t bytes_ = 0;
         std::size_t capacity_ = default_capacity;
@@ -256,38 +256,35 @@ export namespace dns {
         [[nodiscard]] auto max_pending() const noexcept -> std::size_t { return max_pending_; }
         auto optimistic() const noexcept -> bool {return stale_window_.count()>0 && !refresh_stop_.stop_requested();}
         [[nodiscard]] auto entry_count() const noexcept -> std::size_t { return entries_.size(); }
-        auto clear_entries() noexcept -> void {
-            entries_={};
-            expiry_cursor_=bytes_=0;
-        }
-        auto prune(Clock::time_point now) noexcept -> void {
-            entries_.sweep(expiry_cursor_,256,[&](Entry const& entry) noexcept {
-                auto const& view=entry.key.view;
-                if ((!view.local || !view.snapshot.expired()) &&
-                    (now<entry.expires || (entry.response.stale_allowed && now<stale_until(entry)))) return false;
-                bytes_-=entry.cost;
-                return true;
-            });
-            if (entries_.empty() && expiry_cursor_) clear_entries();
-        }
+        auto clear_entries() noexcept -> void { entries_={}; bytes_=0; }
         auto refresh_token() const noexcept -> std::stop_token {return refresh_stop_.get_token();}
         auto stop_refreshes() noexcept -> void {refresh_stop_.request_stop();}
         template<class Include,class Emit>
         auto checkpoint(Clock::time_point now,std::size_t bytes_left,std::size_t overhead,
-            Include include,Emit emit) const -> void {
+            Include include,Emit emit) -> void {
             Bytes scratch;
-            entries_.for_each([&](Entry const& entry) {
-                if (now>=entry.expires || !include(entry.key.view)) return;
+            // Reclaim dead entries during the existing snapshot walk. Stale
+            // answers stay available for refresh but never go back on disk.
+            entries_.erase_if([&](Entry const& entry) {
+                auto const& view=entry.key.view;
+                if ((view.local && view.snapshot.expired()) ||
+                    (now>=entry.expires && (!entry.response.stale_allowed || now>=stale_until(entry)))) {
+                    bytes_-=entry.cost;
+                    return true;
+                }
+                if (now>=entry.expires || !include(view)) return false;
                 auto cost=overhead+entry.key.query.size()+entry.response.wire.size();
-                if (cost>bytes_left || entry.key.query.size()>65535) return;
+                if (cost>bytes_left || entry.key.query.size()>65535) return false;
                 auto remaining=std::chrono::duration_cast<std::chrono::seconds>(entry.expires-now).count();
-                if (remaining<=0) return;
+                if (remaining<=0) return false;
                 auto elapsed=std::chrono::ceil<std::chrono::seconds>(now-entry.stored).count();
                 auto ttl=static_cast<std::uint32_t>(remaining);
                 entry.response.reply(scratch,static_cast<std::uint64_t>(std::max<std::int64_t>(elapsed,0)),0,ttl);
                 emit(entry.key.view,entry.key.query,scratch,ttl);
                 bytes_left-=cost;
+                return false;
             });
+            if (entries_.empty()) clear_entries();
         }
 
         auto restore(this MessageCache& self,View const& view,std::span<std::uint8_t const> question,
@@ -329,7 +326,7 @@ export namespace dns {
             auto idx=entries_.find(hash_key(view,*qwire),[&](Entry const& entry){return same(entry.key,view,*qwire);});
             if(!idx)return {};
             if(now>=entries_.at(*idx).expires) {
-                if (now>=stale_until(entries_.at(*idx))) erase_idx(*idx);
+                if (!entries_.at(*idx).response.stale_allowed || now>=stale_until(entries_.at(*idx))) erase_idx(*idx);
                 return {};
             }
             entries_.promote(*idx);
@@ -388,7 +385,8 @@ export namespace dns {
             auto flight=std::make_shared<QueryFlight>(deadline);
             // Replaced flights can remain live until their callers drain. Avoid
             // scanning all live waiters on every new query during that interval.
-            if (flights_.size()>=std::max(std::min<std::size_t>(max_pending_,128),sweep_after_)) {
+            while (!flights_.empty() && flights_.back().expired()) flights_.pop_back();
+            if (flights_.size()>pending_.size() && flights_.size()>=sweep_after_) {
                 std::erase_if(flights_,[](auto const& w){return w.expired();});
                 sweep_after_=flights_.size()+flights_.size()/2+1;
             }

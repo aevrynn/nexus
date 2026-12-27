@@ -125,11 +125,7 @@ namespace cli {
                     if (rl >= 2 && program && program->cache) program->cache->clear_entries();
                 }
                 drain_live_queries(io);
-                if (now >= next_maintenance) {
-                    if (program && program->cache) program->cache->prune(now);
-                    dns_tls_maintenance.poll(io, now);
-                    next_maintenance = now + std::chrono::seconds(1);
-                }
+                if (now >= next_maintenance) { dns_tls_maintenance.poll(io, now); next_maintenance = now + std::chrono::seconds(1); }
                 if (now >= next_flush) {
                     save_checkpoint();
                     next_flush = now + std::chrono::milliseconds(program ? program->routing.cache_flush_interval_ms : 60000u);

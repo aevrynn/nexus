@@ -325,16 +325,12 @@ export namespace containers {
             --size_;
         }
 
-        // Physical slots remain stable across promotions and vector growth.
-        // Limit work even when many free slots separate live entries.
         template<class Pred>
-        auto sweep(std::size_t& cursor, std::size_t budget, Pred&& expired) noexcept -> void {
-            auto left = std::min(budget, nodes_.size());
-            while (size_ && left) {
-                --left;
-                if (cursor >= nodes_.size()) cursor = 0;
-                auto idx = static_cast<std::uint32_t>(cursor++);
-                if (nodes_[idx].value && expired(*nodes_[idx].value)) erase(idx);
+        auto erase_if(Pred&& pred) -> void {
+            for (auto cur = head_; cur != kNull;) {
+                auto next = nodes_[cur].next;
+                if (pred(*nodes_[cur].value)) erase(cur);
+                cur = next;
             }
         }
 
