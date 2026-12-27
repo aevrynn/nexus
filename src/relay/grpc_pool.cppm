@@ -21,6 +21,7 @@ import :route_interface;
 import :session_interface;
 import :internal_decls;
 import :quic_ech;
+import :tls_dial;
 
 namespace relay::grpc_pool {
     namespace g = grpc;
@@ -63,46 +64,8 @@ namespace relay::grpc_pool {
         }
     };
 
-    struct Resolver {
-        Session& session;
-        corosio::io_context& context;
-        std::string_view host;
-        std::uint16_t port;
-        std::optional<std::size_t> bootstrap;
-        DnsSlot slot;
-        auto operator()(Clock::time_point deadline) -> capy::task<std::optional<std::vector<corosio::endpoint>>> {
-            if (bootstrap)
-                return resolve_bootstrap_owned(session, context, slot, *bootstrap, std::string(host), port, deadline);
-            return resolve_local_owned(session, context, slot, std::string(host), port, deadline);
-        }
-        inline auto connected(corosio::endpoint const& endpoint) noexcept -> void { session.record_physical_peer(endpoint); }
-        inline auto cancel() noexcept -> void { slot.cancel(); }
-    };
-
-    struct Lower {
-        using Candidates = LowerConnector::Candidates;
-        Session& session;
-        LowerConnector connector;
-        inline Lower(Session& state, OutboundContext const& environment, TunnelFactory const& detour,
-              std::string_view host, std::uint16_t port, std::optional<std::size_t> bootstrap)
-            : session(state), connector{{}, &environment.context, &detour, host, port, bootstrap} {}
-        auto connect(Clock::time_point deadline, Candidates& candidates) -> capy::task<Connected> {
-            switch (co_await connector.connect(session, deadline, candidates)) {
-            case TunnelConnectResult::connected: co_return Connected::connected;
-            case TunnelConnectResult::retryable: co_return Connected::retryable;
-            case TunnelConnectResult::timeout: co_return Connected::timeout;
-            default: co_return Connected::failed;
-            }
-        }
-        inline auto retry() noexcept -> bool { return connector.retry(); }
-        inline auto read(std::span<std::uint8_t> bytes) { return connector.tunnel->read(bytes); }
-        inline auto send(std::span<std::uint8_t const> bytes) { return connector.tunnel->send(bytes); }
-        inline auto close_output() { return connector.tunnel->close_output(); }
-        inline auto cancel() noexcept -> void { connector.cancel(); }
-    };
-
     class Node {
-        using Connector = tls::detail::UnifiedConnector<Resolver, Lower, HandshakeProfileAdapter>;
+        using Connector = tls::detail::UnifiedConnector<tls_dial::Resolver, tls_dial::Lower, HandshakeProfileAdapter>;
         corosio::io_context& context_;
         std::uint16_t port_;
         std::optional<std::size_t> bootstrap_;
@@ -125,11 +88,11 @@ namespace relay::grpc_pool {
             state_.tunnel_factories = environment.factories;
             state_.direct_tcp_options = environment.direct_options;
             if (mode == Mode::layered)
-                connector_.emplace(environment.context, adapter_, std::in_place, state_, environment, *detour,
+                connector_.emplace(environment.context, adapter_, std::in_place, state_, environment.context, *detour,
                                    spec.host, spec.port, spec.bootstrap);
             else
                 connector_.emplace(mode, environment.context,
-                                   Resolver{state_, environment.context, spec.host, spec.port, spec.bootstrap, {}},
+                                   tls_dial::Resolver{state_, environment.context, spec.host, spec.port, spec.bootstrap},
                                    adapter_, options);
         }
         inline ~Node() { state_.close(); }

@@ -26,6 +26,7 @@ import corosio;
 import :transport_helpers;
 import :grpc_pool;
 import :quic_ech;
+import :tls_dial;
 import :trojan_grpc;
 
 namespace relay {
@@ -53,42 +54,7 @@ namespace relay {
             std::optional<corosio::endpoint> static_endpoint;
             quic_ech::Profile ech;
         };
-        struct Resolver {
-            Session& session; corosio::io_context& context; Profile const& profile; DnsSlot slot;
-            auto static_endpoint() const noexcept -> std::optional<corosio::endpoint> { return profile.static_endpoint; }
-            auto operator()(Clock::time_point deadline) -> capy::task<std::optional<std::vector<corosio::endpoint>>> {
-                if (profile.static_endpoint && !profile.bootstrap) {
-                    co_return std::vector<corosio::endpoint>{*profile.static_endpoint};
-                }
-                if (profile.bootstrap) co_return co_await resolve_bootstrap_owned(session,context,slot,*profile.bootstrap,profile.host,profile.port,deadline);
-                co_return co_await resolve_local_owned(session,context,slot,profile.host,profile.port,deadline);
-            }
-            auto connected(corosio::endpoint const& endpoint) noexcept -> void { session.record_physical_peer(endpoint); }
-            auto cancel() noexcept -> void { slot.cancel(); }
-        };
-        struct Lower {
-            using Candidates=LowerConnector::Candidates;
-            Session& session;
-            LowerConnector connector;
-            Lower(Session& value,corosio::io_context& context,TunnelFactory const& factory,Profile const& profile)
-                : session(value),connector{{},&context,&factory,profile.host,profile.port,profile.bootstrap} {}
-            auto connect(Clock::time_point deadline,Candidates& candidates) -> capy::task<Connected> {
-                auto value=co_await connector.connect(session,deadline,candidates);
-                switch (value) {
-                case TunnelConnectResult::connected: co_return Connected::connected;
-                case TunnelConnectResult::retryable: co_return Connected::retryable;
-                case TunnelConnectResult::failed: co_return Connected::failed;
-                case TunnelConnectResult::timeout: co_return Connected::timeout;
-                }
-                std::terminate();
-            }
-            auto retry() noexcept -> bool { return connector.retry(); }
-            auto read(std::span<std::uint8_t> bytes) { return connector.tunnel->read(bytes); }
-            auto send(std::span<std::uint8_t const> bytes) { return connector.tunnel->send(bytes); }
-            auto close_output() { return connector.tunnel->close_output(); }
-            auto cancel() noexcept -> void { connector.cancel(); }
-        };
-        using Connector=tls::detail::UnifiedConnector<Resolver,Lower,tls::ShapedClientProfile>;
+        using Connector=tls_dial::Connector;
         class Tunnel {
             using Socket=typename Connector::Socket;
             using WsStream=websocket::VlessByteStream<Socket>;
@@ -256,9 +222,12 @@ namespace relay {
         TunnelFactory factory{[profile=std::move(profile)](Session& session,corosio::io_context& context,bool relay_local,TcpSocketOptions const* inherited) -> pro::proxy<TunnelFacade> {
             auto mode=(inherited ? inherited->tcp_fast_open.value_or(false) : profile->fast_open) ?
                 tls::detail::TransportMode::fast_open : tls::detail::TransportMode::physical;
-            return pro::make_proxy<TunnelFacade,Tunnel>(session,context,*profile,relay_local,mode,context,Resolver{session,context,*profile},profile->tls,inherited ? *inherited : profile->options);
+            return pro::make_proxy<TunnelFacade,Tunnel>(session,context,*profile,relay_local,mode,context,tls_dial::Resolver{
+                session,context,profile->host,profile->port,profile->bootstrap,
+                profile->static_endpoint ? &*profile->static_endpoint : nullptr},profile->tls,inherited ? *inherited : profile->options);
         },timeout_ms,[layered](Session& session,corosio::io_context& context,TunnelFactory const& detour,bool relay_local) {
-            return pro::make_proxy<TunnelFacade,Tunnel>(session,context,*layered,relay_local,context,layered->tls,std::in_place,session,context,detour,*layered);
+            return pro::make_proxy<TunnelFacade,Tunnel>(session,context,*layered,relay_local,context,layered->tls,std::in_place,session,context,detour,
+                layered->host,layered->port,layered->bootstrap);
         },std::nullopt,options.configured() || fast_open};
         factory.pinned_egress = PinnedEgress::from(options.binding);
         return factory;

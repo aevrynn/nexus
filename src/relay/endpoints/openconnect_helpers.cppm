@@ -20,6 +20,7 @@ import :tunnel_facade;
 import :route_interface;
 import :session_interface;
 import :internal_decls;
+import :tls_dial;
 import :openconnect_dtls;
 
 export namespace relay::oc_detail {
@@ -33,53 +34,7 @@ export namespace relay::oc_detail {
         }
     };
 
-    struct OcResolver {
-        Session& session;
-        io::io_context& context;
-        std::string_view host;
-        std::uint16_t port;
-        std::optional<std::size_t> bootstrap;
-        DnsSlot slot;
-
-        auto operator()(Clock::time_point deadline)
-            -> capy::task<std::optional<std::vector<corosio::endpoint>>> {
-            if (bootstrap) {
-                return resolve_bootstrap_owned(
-                    session, context, slot, *bootstrap, std::string(host), port, deadline);
-            }
-            return resolve_local_owned(session, context, slot, std::string(host), port, deadline);
-        }
-        auto connected(corosio::endpoint const& ep) noexcept -> void { session.record_physical_peer(ep); }
-        auto cancel() noexcept -> void { slot.cancel(); }
-    };
-
-    struct OcLower {
-        using Candidates = LowerConnector::Candidates;
-        Session& session;
-        LowerConnector connector;
-
-        OcLower(Session& v, io::io_context& c, TunnelFactory const& f, std::string_view h,
-                std::uint16_t p, std::optional<std::size_t> b)
-            : session(v), connector{{}, &c, &f, h, p, b} {}
-
-        auto connect(Clock::time_point dl, Candidates& cands)
-            -> capy::task<tls::detail::ConnectResult> {
-            switch (co_await connector.connect(session, dl, cands)) {
-            case TunnelConnectResult::connected: co_return tls::detail::ConnectResult::connected;
-            case TunnelConnectResult::retryable: co_return tls::detail::ConnectResult::retryable;
-            case TunnelConnectResult::failed: co_return tls::detail::ConnectResult::failed;
-            case TunnelConnectResult::timeout: co_return tls::detail::ConnectResult::timeout;
-            }
-            std::terminate();
-        }
-        auto retry() noexcept -> bool { return connector.retry(); }
-        auto read(std::span<std::uint8_t> b) { return connector.tunnel->read(b); }
-        auto send(std::span<std::uint8_t const> b) { return connector.tunnel->send(b); }
-        auto close_output() { return connector.tunnel->close_output(); }
-        auto cancel() noexcept -> void { connector.cancel(); }
-    };
-
-    using OcConnector = tls::detail::UnifiedConnector<OcResolver, OcLower, tls::ShapedClientProfile>;
+    using OcConnector = tls_dial::Connector;
     using OcTlsStream = tls::detail::ByteStream<typename OcConnector::Socket>;
 
     struct AuthStepOutput {
@@ -198,7 +153,7 @@ export namespace relay::oc_detail {
             ? std::make_unique<OcConnector>(context, tls_profile, std::in_place, *sess, context, *via,
                   cfg.host, cfg.port, cfg.bootstrap_index)
             : std::make_unique<OcConnector>(tls::detail::TransportMode::physical, context,
-                  OcResolver{*sess, context, cfg.host, cfg.port, cfg.bootstrap_index},
+                  tls_dial::Resolver{*sess, context, cfg.host, cfg.port, cfg.bootstrap_index},
                   tls_profile, options);
         if (co_await c->start(dl) != tls::detail::ConnectResult::connected || !c->application()) co_return false;
         stream = std::make_unique<OcTlsStream>(*c->application());

@@ -21,48 +21,12 @@ import :route_interface;
 import :session_interface;
 import :internal_decls;
 import :quic_ech;
+import :tls_dial;
 import :naive_outbound_common;
 
 namespace relay::naive_out_detail {
-    struct H2Resolver {
-        Session& session;
-        corosio::io_context& context;
-        std::string const& host;
-        std::uint16_t port;
-        std::optional<std::size_t> bootstrap;
-        DnsSlot slot;
-
-        auto operator()(Clock::time_point deadline) -> capy::task<std::optional<std::vector<corosio::endpoint>>> {
-            if (bootstrap) co_return co_await resolve_bootstrap_owned(session, context, slot, *bootstrap, host, port, deadline);
-            co_return co_await resolve_local_owned(session, context, slot, host, port, deadline);
-        }
-        auto cancel() noexcept -> void { slot.cancel(); }
-    };
-
-    struct H2Lower {
-        using Candidates = LowerConnector::Candidates;
-        Session& session;
-        LowerConnector connector;
-        H2Lower(Session& s, OutboundContext const& env, TunnelFactory const& detour,
-                std::string const& host, std::uint16_t port, std::optional<std::size_t> bs)
-            : session(s), connector{{}, &env.context, &detour, host, port, bs} {}
-        auto connect(Clock::time_point dl, Candidates& c) -> capy::task<tls::detail::ConnectResult> {
-            switch (co_await connector.connect(session, dl, c)) {
-            case TunnelConnectResult::connected: co_return tls::detail::ConnectResult::connected;
-            case TunnelConnectResult::retryable: co_return tls::detail::ConnectResult::retryable;
-            case TunnelConnectResult::timeout: co_return tls::detail::ConnectResult::timeout;
-            default: co_return tls::detail::ConnectResult::failed;
-            }
-        }
-        auto retry() noexcept -> bool { return connector.retry(); }
-        auto read(std::span<std::uint8_t> bytes) { return connector.tunnel->read(bytes); }
-        auto send(std::span<std::uint8_t const> bytes) { return connector.tunnel->send(bytes); }
-        auto close_output() { return connector.tunnel->close_output(); }
-        auto cancel() noexcept -> void { connector.cancel(); }
-    };
-
     class H2TlsConnector {
-        using Inner = tls::detail::UnifiedConnector<H2Resolver, H2Lower, tls::ShapedClientProfile>;
+        using Inner = tls_dial::Connector;
 
         corosio::io_context& context_;
         std::uint16_t port_;
@@ -86,9 +50,9 @@ namespace relay::naive_out_detail {
             state_.tunnel_factories = env.factories;
             state_.direct_tcp_options = env.direct_options;
             if (mode == tls::detail::TransportMode::layered)
-                inner_.emplace(env.context, tls_profile, std::in_place, state_, env, *detour, host, port, bootstrap);
+                inner_.emplace(env.context, tls_profile, std::in_place, state_, env.context, *detour, host, port, bootstrap);
             else
-                inner_.emplace(mode, env.context, H2Resolver{state_, env.context, host, port, bootstrap, {}}, tls_profile, options);
+                inner_.emplace(mode, env.context, tls_dial::Resolver{state_, env.context, host, port, bootstrap}, tls_profile, options);
         }
         ~H2TlsConnector() { cancel(); }
         auto connect(Clock::time_point dl) -> capy::task<bool> {

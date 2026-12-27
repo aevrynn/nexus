@@ -34,6 +34,7 @@ import corosio;
 import :transport_helpers;
 import :grpc_pool;
 import :quic_ech;
+import :tls_dial;
 import :anytls_grpc;
 
 namespace relay {
@@ -61,35 +62,7 @@ namespace relay {
             std::vector<std::unique_ptr<Worker>> fast;
             ~Profile();
         };
-        struct Resolver {
-            Session& session; corosio::io_context& context; Profile const& profile; DnsSlot slot;
-            auto operator()(Clock::time_point deadline) -> capy::task<std::optional<std::vector<corosio::endpoint>>> {
-                if (profile.bootstrap) return resolve_bootstrap_owned(session,context,slot,*profile.bootstrap,profile.host,profile.port,deadline);
-                return resolve_local_owned(session,context,slot,profile.host,profile.port,deadline);
-            }
-            auto cancel() noexcept -> void { slot.cancel(); }
-        };
-        struct Lower {
-            using Candidates=LowerConnector::Candidates;
-            Session& session;
-            LowerConnector connector;
-            Lower(Session& owner,OutboundContext const& environment,TunnelFactory const& factory,Profile const& profile)
-                : session(owner),connector{{},&environment.context,&factory,profile.host,profile.port,profile.bootstrap} {}
-            auto connect(Clock::time_point deadline,Candidates& candidates) -> capy::task<Connected> {
-                switch (co_await connector.connect(session,deadline,candidates)) {
-                case TunnelConnectResult::connected: co_return Connected::connected;
-                case TunnelConnectResult::retryable: co_return Connected::retryable;
-                case TunnelConnectResult::timeout: co_return Connected::timeout;
-                default: co_return Connected::failed;
-                }
-            }
-            auto retry() noexcept -> bool { return connector.retry(); }
-            auto read(std::span<std::uint8_t> bytes) { return connector.tunnel->read(bytes); }
-            auto send(std::span<std::uint8_t const> bytes) { return connector.tunnel->send(bytes); }
-            auto close_output() { return connector.tunnel->close_output(); }
-            auto cancel() noexcept -> void { connector.cancel(); }
-        };
-        using Connector=tls::detail::UnifiedConnector<Resolver,Lower,tls::ShapedClientProfile>;
+        using Connector=tls_dial::Connector;
         // Each cached TLS connection owns its complete lower proxy state.
         // No member borrows the business Session that happened to request it.
         class Node {
@@ -106,8 +79,10 @@ namespace relay {
                 state_.dns=environment.resolve_dns(); state_.local_dns=environment.resolve_local_dns();
                 state_.route_snapshot=environment.resolve_route_snapshot();
                 state_.tunnel_factories=environment.factories; state_.direct_tcp_options=environment.direct_options;
-                if (mode==Mode::layered) connector_.emplace(environment.context,profile.tls,std::in_place,state_,environment,*detour,profile);
-                else connector_.emplace(mode,environment.context,Resolver{state_,environment.context,profile},profile.tls,options);
+                if (mode==Mode::layered) connector_.emplace(environment.context,profile.tls,std::in_place,state_,environment.context,*detour,
+                    profile.host,profile.port,profile.bootstrap);
+                else connector_.emplace(mode,environment.context,tls_dial::Resolver{state_,environment.context,
+                    profile.host,profile.port,profile.bootstrap},profile.tls,options);
             }
             ~Node() { state_.close(); }
             auto start(Clock::time_point deadline) -> capy::task<Connected> {
