@@ -1,6 +1,7 @@
 export module rules;
 import std;
 import functional;
+import platform.ip_intervals;
 import rules.regex;
 export import :mmap;
 export import :types;
@@ -77,11 +78,9 @@ export namespace rules {
         struct IndexedIp { std::array<std::uint8_t, 16> address; std::size_t rule; };
         struct IpGroup { unsigned prefix; std::vector<IndexedIp> entries; };
         using IpIndex = std::vector<IpGroup>;
-        struct Ipv4Interval { std::uint32_t first, last; };
-        struct Ipv6Interval { std::array<std::uint8_t, 16> first, last; };
         struct IpIntervals {
-            std::vector<Ipv4Interval> ipv4;
-            std::vector<Ipv6Interval> ipv6;
+            std::vector<platform::ip::V4Interval> ipv4;
+            std::vector<platform::ip::V6Interval> ipv6;
             [[nodiscard]] auto empty() const noexcept -> bool { return ipv4.empty() && ipv6.empty(); }
         };
         struct AnyIndex {

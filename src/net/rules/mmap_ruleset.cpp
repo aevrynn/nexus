@@ -2,6 +2,7 @@ module rules;
 import std;
 import rulefile;
 import platform.ip_address;
+import platform.ip_intervals;
 import rules.any_index;
 
 namespace rules {
@@ -315,10 +316,8 @@ namespace rules {
 
         // The normalized tree stays in place until all borrowed names have been written.
         std::vector<std::string_view> exact, suffix;
-        struct V4I { std::uint32_t first, last; };
-        struct V6I { V6Bytes first, last; };
-        std::vector<V4I> v4;
-        std::vector<V6I> v6;
+        std::vector<platform::ip::V4Interval> v4;
+        std::vector<platform::ip::V6Interval> v6;
         std::vector<Rule> tail_rules;
 
         auto collect = [&](auto&& self, Rule& r) -> void {
@@ -334,13 +333,8 @@ namespace rules {
                 unsigned bits = 0;
                 auto psv = std::string_view(r.value).substr(slash + 1);
                 (void)std::from_chars(psv.data(), psv.data() + psv.size(), bits);
-                if (parsed->size == 4) {
-                    auto [lo, hi] = any_detail::ipv4_range(parsed->bytes, bits);
-                    v4.push_back({lo, hi});
-                } else {
-                    auto [lo, hi] = any_detail::ipv6_range(parsed->bytes, bits);
-                    v6.push_back({lo, hi});
-                }
+                if (parsed->size == 4) v4.push_back(platform::ip::ipv4_range(parsed->bytes,bits));
+                else v6.push_back(platform::ip::ipv6_range(parsed->bytes,bits));
                 return;
             }
             tail_rules.push_back(std::move(r));
@@ -351,8 +345,8 @@ namespace rules {
         exact.erase(std::unique(exact.begin(), exact.end()), exact.end());
         std::ranges::sort(suffix);
         suffix.erase(std::unique(suffix.begin(), suffix.end()), suffix.end());
-        any_detail::merge_v4(v4);
-        any_detail::merge_v6(v6);
+        platform::ip::merge(v4);
+        platform::ip::merge(v6);
 
         std::string tail_beve;
         if (!tail_rules.empty()) {

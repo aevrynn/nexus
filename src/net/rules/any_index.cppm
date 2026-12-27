@@ -2,78 +2,11 @@
 export module rules.any_index;
 import std;
 import encoding.endian;
+import platform.ip_intervals;
 
 export namespace rules::any_detail {
     inline auto read_be32(std::array<std::uint8_t, 16> const& bytes, std::size_t off = 0) noexcept -> std::uint32_t {
         return encoding::read_be32(std::span<std::uint8_t const, 4>(bytes.data() + off, 4));
-    }
-
-    inline auto ipv4_range(std::array<std::uint8_t, 16> const& addr, unsigned prefix) noexcept
-        -> std::pair<std::uint32_t, std::uint32_t> {
-        if (prefix == 0) return {0u, 0xffffffffu};
-        std::uint32_t mask = prefix == 32 ? 0xffffffffu : (0xffffffffu << (32u - prefix));
-        std::uint32_t lo = read_be32(addr) & mask;
-        return {lo, lo | ~mask};
-    }
-
-    inline auto ipv6_range(std::array<std::uint8_t, 16> addr, unsigned prefix) noexcept
-        -> std::pair<std::array<std::uint8_t, 16>, std::array<std::uint8_t, 16>> {
-        auto lo = addr;
-        auto hi = addr;
-        auto bytes = prefix / 8;
-        auto rem = prefix % 8;
-        if (rem) {
-            auto mask = static_cast<std::uint8_t>(0xffu << (8u - rem));
-            lo[bytes] &= mask;
-            hi[bytes] |= static_cast<std::uint8_t>(~mask);
-            ++bytes;
-        }
-        for (std::size_t i = bytes; i < 16; ++i) { lo[i] = 0; hi[i] = 0xff; }
-        return {lo, hi};
-    }
-
-    inline auto add_one_v6(std::array<std::uint8_t, 16> v) noexcept -> std::optional<std::array<std::uint8_t, 16>> {
-        for (int i = 15; i >= 0; --i) {
-            if (v[static_cast<std::size_t>(i)] != 0xff) { ++v[static_cast<std::size_t>(i)]; return v; }
-            v[static_cast<std::size_t>(i)] = 0;
-        }
-        return std::nullopt;
-    }
-
-    template<class Interval>
-    auto merge_v4(std::vector<Interval>& ranges) -> void {
-        if (ranges.empty()) return;
-        std::ranges::sort(ranges, [](auto const& a, auto const& b) {
-            return std::tie(a.first, a.last) < std::tie(b.first, b.last);
-        });
-        std::size_t out = 0;
-        for (std::size_t i = 1; i < ranges.size(); ++i) {
-            if (ranges[i].first <= ranges[out].last ||
-                (ranges[out].last < 0xffffffffu && ranges[i].first == ranges[out].last + 1u)) {
-                ranges[out].last = std::max(ranges[out].last, ranges[i].last);
-            } else {
-                ranges[++out] = ranges[i];
-            }
-        }
-        ranges.resize(out + 1);
-    }
-
-    template<class Interval>
-    auto merge_v6(std::vector<Interval>& ranges) -> void {
-        if (ranges.empty()) return;
-        std::ranges::sort(ranges, [](auto const& a, auto const& b) {
-            return std::tie(a.first, a.last) < std::tie(b.first, b.last);
-        });
-        std::size_t out = 0;
-        for (std::size_t i = 1; i < ranges.size(); ++i) {
-            auto next = add_one_v6(ranges[out].last);
-            if (ranges[i].first <= ranges[out].last || (next && ranges[i].first <= *next)) {
-                if (ranges[i].last > ranges[out].last) ranges[out].last = ranges[i].last;
-            } else {
-                ranges[++out] = ranges[i];
-            }
-        }
-        ranges.resize(out + 1);
     }
 
     template<class Interval>
@@ -148,13 +81,10 @@ export namespace rules::any_detail {
                 if (ce.kind == source_ip_kind && !source)
                     source = std::make_shared<decltype(compiled.destination)>();
                 auto& ranges = ce.kind == ip_kind ? compiled.destination : *source;
-                if (ce.ip.family == 4) {
-                    auto [lo, hi] = ipv4_range(ce.ip.address, ce.ip.prefix);
-                    ranges.ipv4.push_back({lo, hi});
-                } else {
-                    auto [lo, hi] = ipv6_range(ce.ip.address, ce.ip.prefix);
-                    ranges.ipv6.push_back({lo, hi});
-                }
+                if (ce.ip.family == 4)
+                    ranges.ipv4.push_back(platform::ip::ipv4_range(ce.ip.address, ce.ip.prefix));
+                else
+                    ranges.ipv6.push_back(platform::ip::ipv6_range(ce.ip.address, ce.ip.prefix));
             } else if (ce.kind == domain_kind) {
                 compiled.domains.push_back(cid);
             } else if (ce.kind == suffix_kind) {
@@ -166,8 +96,8 @@ export namespace rules::any_detail {
         if (compiled.remainder.size() == count) return std::nullopt;
         auto merge = [](auto& ranges) {
             auto v4 = ranges.ipv4.size(), v6 = ranges.ipv6.size();
-            merge_v4(ranges.ipv4);
-            merge_v6(ranges.ipv6);
+            platform::ip::merge(ranges.ipv4);
+            platform::ip::merge(ranges.ipv6);
             // The index is immutable. Release space for collapsed prefixes.
             if (ranges.ipv4.size() < v4) ranges.ipv4.shrink_to_fit();
             if (ranges.ipv6.size() < v6) ranges.ipv6.shrink_to_fit();

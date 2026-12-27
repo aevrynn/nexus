@@ -126,17 +126,17 @@ namespace tailscale::packet_filter {
             if(ranges.size()<2)return;
             std::ranges::sort(ranges,[](Range const& a,Range const& b) noexcept {
                 if(a.first.family!=b.first.family)return a.first.family<b.first.family;
-                int c=order(a.first,b.first);
-                return c!=0 ? c<0 : order(a.last,b.last)<0;
+                return order(a.first,b.first)<0;
             });
-            std::vector<Range> merged;
-            merged.reserve(ranges.size());
-            for(auto const& r:ranges) {
-                if(!merged.empty() && merged.back().first.family==r.first.family && order(r.first,merged.back().last)<=0) {
-                    if(order(merged.back().last,r.last)<0)merged.back().last=r.last;
-                } else merged.push_back(r);
+            std::size_t out=0;
+            for(std::size_t i=1;i<ranges.size();++i) {
+                auto& last=ranges[out].last;
+                auto const& next=ranges[i];
+                if(last.family==next.first.family && order(next.first,last)<=0) {
+                    if(order(last,next.last)<0)last=next.last;
+                } else ranges[++out]=next;
             }
-            ranges=std::move(merged);
+            ranges.resize(out+1);
         }
         auto rules(std::string_view json) -> std::expected<std::vector<Rule>,Error> {
             if(!array(json))return fail(Error::schema);

@@ -1,5 +1,6 @@
 #include <zlib.h>
 import std;
+import platform.ip_intervals;
 import rules;
 import rules.rule_input;
 import rules.srs_file;
@@ -77,6 +78,39 @@ namespace {
     }
 
     // 1. Scale > 300,000 rules compiled to NXMM and opened via zero-copy MmapMatcher::open_file.
+    auto test_interval_merge() -> void {
+        using namespace platform::ip;
+        Bytes zero{},last{};
+        last.fill(255);
+        auto all4=ipv4_range(last,0);
+        auto all6=ipv6_range(last,0);
+        check(!all4.first && all4.last==0xffffffffu && all6.first==zero && all6.last==last,
+              "default prefixes cover the entire address family");
+        check(!successor(last), "all-ones IPv6 address has no successor");
+        auto ip=[](unsigned n) {
+            Bytes bytes{};
+            bytes[14]=static_cast<std::uint8_t>(n>>8);
+            bytes[15]=static_cast<std::uint8_t>(n);
+            return bytes;
+        };
+        std::vector<V4Interval> v4{{15,19},{10,12},{10,14},{0,0},{0xfffffffeu,0xffffffffu},
+                                   ipv4_range(last,32),{1,1},{13,17}};
+        std::vector<V6Interval> v6{ipv6_range(ip(256),128),ipv6_range(ip(255),121),
+                                   ipv6_range(last,128),ipv6_range(ip(129),128),
+                                   ipv6_range(ip(128),127),ipv6_range(ip(258),128)};
+        {
+            ZeroAllocScope no_alloc("interval union uses the input storage");
+            merge(v4);
+            merge(v6);
+        }
+        check(v4.size()==3 && v4[0].first==0 && v4[0].last==1 && v4[1].first==10 &&
+              v4[1].last==19 && v4[2].first==0xfffffffeu && v4[2].last==0xffffffffu,
+              "merge nested, adjacent and duplicate intervals at the IPv4 boundary");
+        check(v6.size()==3 && v6[0].first==ip(128) && v6[0].last==ip(256) &&
+              v6[1].first==ip(258) && v6[1].last==ip(258) && v6[2].first==last,
+              "merge IPv6 intervals across octets without closing gaps");
+    }
+
     auto test_nxmm_300k_zero_copy(TempDir const& tmp) -> void {
         using namespace rules;
         static_assert(max_rules == 4000000u);
@@ -369,6 +403,7 @@ namespace {
 
 int main() {
     TempDir tmp("nexus-scale-rules-nxmm");
+    test_interval_merge();
     test_nxmm_ownership_and_budget();
     test_nxmm_300k_zero_copy(tmp);
     test_unbounded_query_context();

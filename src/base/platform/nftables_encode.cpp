@@ -8,48 +8,23 @@ module;
 module platform.nftables;
 import std;
 import platform.socket_options;
+import platform.ip_intervals;
 namespace platform::nftables {
     namespace {
         constexpr auto reg=NFT_REG_1;
         constexpr std::size_t kMaxCidrs=65536, kInlineExcludeLimit=64, kSetElemChunk=192, kMaxBatchBytes=16384;
 
-        struct V4Interval { std::uint32_t start=0, end=0; };
-        struct V6Interval { std::array<std::uint8_t,16> start{}, end{}; };
-
-        auto load_be32(std::array<std::uint8_t,16> const& a) noexcept -> std::uint32_t { return (std::uint32_t(a[0])<<24)|(std::uint32_t(a[1])<<16)|(std::uint32_t(a[2])<<8)|a[3]; }
+        using ip::V4Interval;
+        using ip::V6Interval;
         auto store_be32(std::uint32_t v) noexcept -> std::array<std::uint8_t,4> { return {static_cast<std::uint8_t>(v>>24),static_cast<std::uint8_t>(v>>16),static_cast<std::uint8_t>(v>>8),static_cast<std::uint8_t>(v&0xffu)}; }
-        auto inc_v6(std::array<std::uint8_t,16> a) noexcept -> std::optional<std::array<std::uint8_t,16>> { for (int i=15;i>=0;--i) if (++a[static_cast<std::size_t>(i)]!=0) return a; return std::nullopt; }
-        auto merge_v4(std::span<Prefix const> prefixes) -> std::vector<V4Interval> {
-            std::vector<V4Interval> raw, merged;
-            for (auto const& p : prefixes) if (p.family==4) {
-                std::uint32_t mask = p.length==0 ? 0u : p.length==32 ? 0xffffffffu : (~0u<<(32u-p.length));
-                std::uint32_t start = load_be32(p.address) & mask;
-                raw.push_back({start, start | ~mask});
+        auto build_intervals(Redirect const& r,std::span<Prefix const> prefixes,
+                             std::vector<V4Interval>& v4,std::vector<V6Interval>& v6) -> void {
+            for (auto const& p : prefixes) {
+                if (p.family==4 && r.ipv4) v4.push_back(ip::ipv4_range(p.address,p.length));
+                if (p.family==6 && r.ipv6) v6.push_back(ip::ipv6_range(p.address,p.length));
             }
-            if (raw.empty()) return merged;
-            std::ranges::sort(raw,[](auto const& a,auto const& b){return a.start<b.start||(a.start==b.start&&a.end<b.end);});
-            merged.push_back(raw.front());
-            for (std::size_t i=1;i<raw.size();++i) {
-                auto& b=merged.back();
-                if (b.end==0xffffffffu || raw[i].start<=b.end+1u) b.end=std::max(b.end,raw[i].end); else merged.push_back(raw[i]);
-            }
-            return merged;
-        }
-        auto merge_v6(std::span<Prefix const> prefixes) -> std::vector<V6Interval> {
-            std::vector<V6Interval> raw, merged;
-            for (auto const& p : prefixes) if (p.family==6) {
-                auto start=p.address, end=p.address;
-                for (unsigned bit=p.length;bit<128;++bit) { start[bit/8]&=static_cast<std::uint8_t>(~(128u>>(bit%8))); end[bit/8]|=static_cast<std::uint8_t>(128u>>(bit%8)); }
-                raw.push_back({start,end});
-            }
-            if (raw.empty()) return merged;
-            std::ranges::sort(raw,[](auto const& a,auto const& b){return a.start<b.start||(a.start==b.start&&a.end<b.end);});
-            merged.push_back(raw.front());
-            for (std::size_t i=1;i<raw.size();++i) {
-                auto& b=merged.back();
-                if (auto next=inc_v6(b.end); !next || raw[i].start<=*next) { if (raw[i].end>b.end) b.end=raw[i].end; } else merged.push_back(raw[i]);
-            }
-            return merged;
+            ip::merge(v4);
+            ip::merge(v6);
         }
         auto u16_bytes(std::uint16_t const& value) noexcept -> std::span<std::uint8_t const> { return {reinterpret_cast<std::uint8_t const*>(&value), sizeof value}; }
         auto u32_bytes(std::uint32_t const& value) noexcept -> std::span<std::uint8_t const> { return {reinterpret_cast<std::uint8_t const*>(&value), sizeof value}; }
@@ -194,12 +169,12 @@ namespace platform::nftables {
                 nest(NFTA_SET_ELEM_LIST_ELEMENTS,[&]{
                     for (std::size_t i=off;i<std::min(off+kSetElemChunk,intervals.size());++i) {
                         if constexpr (std::same_as<Interval,V4Interval>) {
-                            auto lo=store_be32(intervals[i].start);
+                            auto lo=store_be32(intervals[i].first);
                             nest(NFTA_LIST_ELEM,[&]{nest(NFTA_SET_ELEM_KEY,[&]{raw(NFTA_DATA_VALUE,lo);});});
-                            if (intervals[i].end!=0xffffffffu) { auto hi=store_be32(intervals[i].end+1u); nest(NFTA_LIST_ELEM,[&]{nest(NFTA_SET_ELEM_KEY,[&]{raw(NFTA_DATA_VALUE,hi);});u32(NFTA_SET_ELEM_FLAGS,NFT_SET_ELEM_INTERVAL_END);}); }
+                            if (intervals[i].last!=0xffffffffu) { auto hi=store_be32(intervals[i].last+1u); nest(NFTA_LIST_ELEM,[&]{nest(NFTA_SET_ELEM_KEY,[&]{raw(NFTA_DATA_VALUE,hi);});u32(NFTA_SET_ELEM_FLAGS,NFT_SET_ELEM_INTERVAL_END);}); }
                         } else {
-                            nest(NFTA_LIST_ELEM,[&]{nest(NFTA_SET_ELEM_KEY,[&]{raw(NFTA_DATA_VALUE,intervals[i].start);});});
-                            if (auto hi=inc_v6(intervals[i].end)) nest(NFTA_LIST_ELEM,[&]{nest(NFTA_SET_ELEM_KEY,[&]{raw(NFTA_DATA_VALUE,*hi);});u32(NFTA_SET_ELEM_FLAGS,NFT_SET_ELEM_INTERVAL_END);});
+                            nest(NFTA_LIST_ELEM,[&]{nest(NFTA_SET_ELEM_KEY,[&]{raw(NFTA_DATA_VALUE,intervals[i].first);});});
+                            if (auto hi=ip::successor(intervals[i].last)) nest(NFTA_LIST_ELEM,[&]{nest(NFTA_SET_ELEM_KEY,[&]{raw(NFTA_DATA_VALUE,*hi);});u32(NFTA_SET_ELEM_FLAGS,NFT_SET_ELEM_INTERVAL_END);});
                         }
                     }
                 }); end();
@@ -389,9 +364,9 @@ namespace platform::nftables {
         struct SetData { std::vector<V4Interval> ev4, iv4, lv4; std::vector<V6Interval> ev6, iv6, lv6; };
         auto build_sets(Redirect const& r,std::string_view sfx,bool force_excl,bool force_local,SetFlags& sets,std::vector<std::string>* names,SetData& d) -> void {
             sets.use_excl_sets=force_excl || r.excludes.size()>kInlineExcludeLimit; sets.use_local_sets=force_local;
-            if (sets.use_excl_sets) { if (r.ipv4) d.ev4=merge_v4(r.excludes); if (r.ipv6) d.ev6=merge_v6(r.excludes); }
-            if (!r.includes.empty()) { if (r.ipv4) d.iv4=merge_v4(r.includes); if (r.ipv6) d.iv6=merge_v6(r.includes); }
-            if (sets.use_local_sets) { if (r.ipv4) d.lv4=merge_v4(r.local_destinations); if (r.ipv6) d.lv6=merge_v6(r.local_destinations); }
+            if (sets.use_excl_sets) build_intervals(r,r.excludes,d.ev4,d.ev6);
+            if (!r.includes.empty()) build_intervals(r,r.includes,d.iv4,d.iv6);
+            if (sets.use_local_sets) build_intervals(r,r.local_destinations,d.lv4,d.lv6);
             auto reg=[&](std::string& slot,std::string_view base,bool present){ if (present) { slot=std::string(base)+std::string(sfx); if (names) names->push_back(slot); } };
             reg(sets.excl_v4,"excl_v4",!d.ev4.empty()); reg(sets.excl_v6,"excl_v6",!d.ev6.empty());
             reg(sets.incl_v4,"incl_v4",!d.iv4.empty()); reg(sets.incl_v6,"incl_v6",!d.iv6.empty());
