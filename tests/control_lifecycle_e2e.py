@@ -9,9 +9,10 @@ from reverse_dns_ruleset_cache_e2e import build_dns_query, dns_udp_exchange
 from contextlib import closing
 from pathlib import Path
 
+from e2e_harness import listener_ports
 from control_sse_probe_e2e import handle_tcp_echo, recv_exact, socks5_connect, start_tcp_server, wait_operation
 from core_control_e2e import (
-    TOKEN, MockDnsServer, find_nexus_bin, free_port, http_req, start_nexus, stop_nexus, ws_connect, ws_frame, ws_recv,
+    TOKEN, MockDnsServer, find_nexus_bin, http_req, start_nexus, stop_nexus, ws_connect, ws_frame, ws_recv,
 )
 
 AUTH = {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}
@@ -143,13 +144,8 @@ async def main():
         token.write_text(TOKEN)
         token.chmod(0o600)
         cfg = root / "config.kdl"
-        port, socks = free_port(), free_port()
-        while port == socks:
-            socks = free_port()
         upstream = MockDnsServer({"switch.test": "198.51.100.77"})
-        dns_port = free_port(socket.SOCK_DGRAM)
-        while dns_port in (port, socks):
-            dns_port = free_port(socket.SOCK_DGRAM)
+        port, socks, dns_port = listener_ports(2, tcp_udp=True)
         cfg.write_text(f'''schema-version 1
 role "client"
 workers 1

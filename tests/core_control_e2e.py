@@ -20,14 +20,10 @@ import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
+from e2e_harness import listener_ports
+
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 TOKEN = "core-control-e2e-secret-token-2026"
-
-
-def free_port(kind: int = socket.SOCK_STREAM) -> int:
-    with socket.socket(socket.AF_INET, kind) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def find_nexus_bin() -> Path:
@@ -324,7 +320,7 @@ async def main() -> None:
         probe_srv.start()
         udp_echo = UdpEchoServer()
         udp_echo.start()
-        socks_port, http_port, dns_port = free_port(), free_port(), free_port(socket.SOCK_DGRAM)
+        socks_port, http_port, dns_port = listener_ports(2, tcp_udp=True)
 
         cfg = root / "config.kdl"
         cfg.write_text(f'''schema-version 1
