@@ -40,6 +40,25 @@ auto execute(Client& client,Stream& stream,x::Address a,bool& ok) -> capy::task<
     }
     ok=pos==stream.output.size();
 }
+auto borrowed(Client& client,Stream& stream,x::Address address,bool& ok) -> capy::task<> {
+    if (!co_await client.open(address,{})) co_return;
+    Bytes short_body{7,8,9},long_body(20000,91);
+    for (auto const* body:{&short_body,&long_body,&short_body,&long_body}) {
+        auto frame=x::encode(x::Frame{1,x::Kind::data,true,false,{}, {},*body});
+        if (!frame) co_return;
+        stream.input.insert(stream.input.end(),frame->begin(),frame->end());
+    }
+    auto owned=co_await client.read();
+    if (!owned || owned->payload!=short_body) co_return;
+    for (auto const* body:{&long_body,&short_body}) {
+        auto frame=co_await client.read_borrowed();
+        if (!frame || frame->address!=address || !std::ranges::equal(frame->payload,*body)) co_return;
+    }
+    auto final_frame=co_await client.read_borrowed();
+    if (!final_frame) co_return;
+    client.cancel();
+    ok=stream.canceled && owned->payload==short_body && std::ranges::equal(final_frame->payload,long_body);
+}
 auto failure(Client& client,Stream& stream,x::Address a,bool& ok) -> capy::task<> {
     stream.fail_write=true; auto result=co_await client.open(a,{}); if (result || result.error()!=x::ClientIoError::transport || !stream.canceled) co_return;
     auto again=co_await client.open(a,{}); ok=!again && again.error()==x::ClientIoError::closed;
@@ -115,6 +134,11 @@ template<class Backend> auto run(Backend backend) -> bool {
     for (auto chunk:{std::size_t{1},std::size_t{65535}}) {
         Stream stream; stream.input=input; stream.chunk=chunk; Client client(stream,2); bool ok=false;
         capy::run_async(context.get_executor())(execute(client,stream,a,ok)); context.restart(); (void)context.run_for(2s);
+        if (!context.stopped() || !ok) return false;
+    }
+    for (std::size_t chunk:{127u,65535u}) {
+        Stream stream; stream.chunk=chunk; Client client(stream,1); bool ok=false;
+        capy::run_async(context.get_executor())(borrowed(client,stream,a,ok)); context.restart(); (void)context.run_for(2s);
         if (!context.stopped() || !ok) return false;
     }
     Stream broken; Client client(broken,1); bool ok=false;

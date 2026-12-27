@@ -24,7 +24,7 @@ export namespace xudp {
         ClientSessions sessions_;
         Decoder decoder_;
         capy::async_mutex mutex_;
-        std::array<std::uint8_t,16384> input_{};
+        std::array<std::uint8_t,16384> input_;
         std::size_t begin_=0,end_=0;
         bool closed_=false,reading_=false;
         auto fail(ClientIoError error) noexcept -> std::unexpected<ClientIoError> { cancel(); return std::unexpected(error); }
@@ -53,7 +53,9 @@ export namespace xudp {
         auto operator=(ClientIo const&) -> ClientIo& = delete;
         auto cancel() noexcept -> void {
             if (closed_) return;
-            closed_=true; sessions_.close(); decoder_.close(); stream_.cancel();
+            // A downstream write may still be using a split frame. The owner
+            // drains that reader before destruction, even after cancellation.
+            closed_=true; sessions_.close(); stream_.cancel();
         }
         [[nodiscard]] auto open(Address target,std::span<std::uint8_t const> payload,std::optional<GlobalId> global_id={})
             -> capy::task<std::expected<std::uint16_t,ClientIoError>> {
@@ -88,12 +90,13 @@ export namespace xudp {
             if (!co_await std::move(task)) co_return std::unexpected(ClientIoError::transport);
             co_return std::expected<void,ClientIoError>{};
         }
-        // One event per call; frame bytes after it remain buffered. Payload is
-        // copied so the decoder can accept the next frame immediately.
-        [[nodiscard]] auto read() -> capy::task<std::expected<ClientEvent,ClientIoError>> {
+        // The single reader can deliver a frame directly, including across
+        // a suspended write. The view lasts until the next read or destruction.
+        [[nodiscard]] auto read_borrowed() -> capy::task<std::expected<IncomingFrame,ClientIoError>> {
             if (closed_) co_return std::unexpected(ClientIoError::closed);
             if (reading_) co_return std::unexpected(ClientIoError::state);
             reading_=true; ReadGuard rg{*this};
+            if (!decoder_.at_boundary() && !decoder_.consume()) co_return fail(ClientIoError::protocol);
             for (;;) {
                 if (begin_==end_) {
                     auto result=co_await stream_.read(input_);
@@ -111,12 +114,21 @@ export namespace xudp {
                     auto close_frame=encode(Frame{frame.session,Kind::end});
                     if (!close_frame || !co_await stream_.write(*close_frame)) co_return fail(ClientIoError::transport);
                 }
-                ClientEvent out{event.action,event.session,event.address,{},event.error};
-                if (event.action==Incoming::datagram) out.payload.assign(event.payload.begin(),event.payload.end());
-                if (!decoder_.at_boundary() && !decoder_.consume()) co_return fail(ClientIoError::protocol);
                 if (event.action==Incoming::invalid) co_return fail(ClientIoError::protocol);
-                if (event.action==Incoming::datagram || event.action==Incoming::ended) { rg.done=true; co_return out; }
+                if (event.action==Incoming::datagram || event.action==Incoming::ended) { rg.done=true; co_return event; }
+                if (!decoder_.at_boundary() && !decoder_.consume()) co_return fail(ClientIoError::protocol);
             }
+        }
+        // Callers retaining a reply across reads need an owning copy.
+        [[nodiscard]] auto read() -> capy::task<std::expected<ClientEvent,ClientIoError>> {
+            auto event=co_await read_borrowed();
+            if (!event) co_return std::unexpected(event.error());
+            ClientEvent out{event->action,event->session,event->address,{},event->error};
+            if (event->action==Incoming::datagram) {
+                try { out.payload.assign(event->payload.begin(),event->payload.end()); }
+                catch (...) { cancel(); throw; }
+            }
+            co_return out;
         }
     };
 }

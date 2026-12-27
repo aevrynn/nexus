@@ -47,9 +47,16 @@ int main() {
     if (sessions.receive(x::Frame{2,x::Kind::end,true,true}).action!=x::Incoming::ended || sessions.size()!=1) return 9;
     auto failing=sessions.send(3,{},bytes); if (!failing || !sessions.finish(failing->token,false) || !sessions.is_closed() || sessions.size() || sessions.open(a,bytes).error()!=x::SessionError::closed) return 10;
     x::ClientSessions bounded(1); auto initial=bounded.open(a,bytes); if (!initial || !bounded.finish(initial->token,true)) return 17;
+    if (bounded.receive(x::Frame{1,x::Kind::data,true,false,b,{},bytes}).action!=x::Incoming::unauthorized) return 24;
+    for (auto target:{std::optional<x::Address>{},std::optional<x::Address>{a}}) {
+        auto same=bounded.send(1,target,bytes);
+        if (!same || !bounded.finish(same->token,true)) return 25;
+        if (bounded.receive(x::Frame{1,x::Kind::data,true,false,{}, {},bytes}).action!=x::Incoming::datagram) return 26;
+    }
     for (std::uint16_t port=100;port<164;++port) {
         auto target=a; target.port=port; auto sent=bounded.send(1,target,bytes);
         if (!sent || !bounded.finish(sent->token,true)) return 18;
+        if (port==100 && bounded.receive(x::Frame{1,x::Kind::data,true,false,a,{},bytes}).action!=x::Incoming::datagram) return 27;
     }
     if (bounded.receive(x::Frame{1,x::Kind::data,true,false,a,{},bytes}).action!=x::Incoming::unauthorized) return 19;
     auto newest=a; newest.port=163;

@@ -176,7 +176,7 @@ namespace relay {
         return connect_until(peer,connection_deadline(deadline));
     }
     auto PacketTunnel::connect_until(Clock::time_point deadline) -> capy::task<PacketConnectResult> {
-        co_return co_await connect_until(net::ProxyAddress{},deadline);
+        return connect_until(net::ProxyAddress{},deadline);
     }
     auto PacketTunnel::connect_until(net::ProxyAddress peer,Clock::time_point deadline) -> capy::task<PacketConnectResult> {
         if (!tunnel_) co_return PacketConnectResult::failed;
@@ -190,13 +190,16 @@ namespace relay {
         }
         co_return PacketConnectResult::failed;
     }
+    namespace {
+        auto closed_packet_read() -> capy::task<std::expected<std::size_t,std::string>> {
+            co_return std::unexpected("packet tunnel closed");
+        }
+    }
     auto PacketTunnel::send(std::span<std::uint8_t const> bytes) -> capy::task<bool> {
-        if (!tunnel_) co_return false;
-        co_return co_await tunnel_->send(bytes);
+        return tunnel_ ? tunnel_->send(bytes) : Session::unavailable_transfer();
     }
     auto PacketTunnel::read(std::span<std::uint8_t> bytes) -> capy::task<std::expected<std::size_t,std::string>> {
-        if (!tunnel_) co_return std::unexpected("packet tunnel closed");
-        co_return co_await tunnel_->read(bytes);
+        return tunnel_ ? tunnel_->read(bytes) : closed_packet_read();
     }
     auto PacketTunnel::cancel() noexcept -> void {if(tunnel_)tunnel_->cancel();}
     auto Server::share_outbounds() -> std::expected<SharedOutboundsHandle, std::string> {

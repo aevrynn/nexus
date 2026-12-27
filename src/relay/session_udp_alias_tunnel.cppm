@@ -246,7 +246,7 @@ namespace relay::session_udp_detail {
         static auto read_xudp(Session& session, socks5::UdpIngress& ingress, Relay& relay) -> capy::task<> {
             using namespace std::chrono_literals;
             while (!session.closed && !relay.closing) {
-                auto event = co_await relay.xudp_client->read();
+                auto event = co_await relay.xudp_client->read_borrowed();
                 if (!event) co_return;
                 if (event->action == xudp::Incoming::ended) {
                     relay.ended_session = event->session;

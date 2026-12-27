@@ -152,13 +152,13 @@ export namespace net::stream_datagrams {
                 slot.reader_active=true;
                 if (slot.client) {
                     while (!state.session.closed && !slot.rotating) {
-                        auto reply=co_await slot.client->read();
+                        auto reply=co_await slot.client->read_borrowed();
                         if (!reply) { if (!slot.rotating) state.session.close(); break; }
                         if (reply->action==xudp::Incoming::ended) { if (reply->session==slot.id) slot.id=0; continue; }
-                        if (!reply->source || (reply->source->family!=xudp::Family::ipv4 && reply->source->family!=xudp::Family::ipv6)) { state.session.close(); break; }
-                        ProxyAddress source; source.family=reply->source->family==xudp::Family::ipv4 ? ProxyAddressFamily::ipv4 : ProxyAddressFamily::ipv6;
-                        source.length=reply->source->length; source.port=reply->source->port;
-                        std::copy_n(reply->source->bytes.begin(),source.length,source.bytes.begin());
+                        if (!reply->address || (reply->address->family!=xudp::Family::ipv4 && reply->address->family!=xudp::Family::ipv6)) { state.session.close(); break; }
+                        ProxyAddress source; source.family=reply->address->family==xudp::Family::ipv4 ? ProxyAddressFamily::ipv4 : ProxyAddressFamily::ipv6;
+                        source.length=reply->address->length; source.port=reply->address->port;
+                        std::copy_n(reply->address->bytes.begin(),source.length,source.bytes.begin());
                         auto sr=try_send_reply_sync(state,replies,source,reply->payload,true,slot.outbound);
                         if (sr==SyncReplyResult::failed || (sr==SyncReplyResult::need_async &&
                             !co_await send_reply(state,replies,source,reply->payload,Clock::now()+300s,true,slot.outbound))) {

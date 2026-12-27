@@ -26,8 +26,8 @@ namespace relay::udp_runtime {
         struct Job { std::uint64_t token; Peer target; Clock::time_point deadline; Sink sink; };
         struct Stream {
             PacketTunnel* tunnel=nullptr;
-            auto write(std::span<std::uint8_t const> data) -> capy::task<bool> {co_return co_await tunnel->send(data);}
-            auto read(std::span<std::uint8_t> data) -> capy::task<std::expected<std::size_t,std::string>> {co_return co_await tunnel->read(data);}
+            auto write(std::span<std::uint8_t const> data) -> capy::task<bool> {return tunnel->send(data);}
+            auto read(std::span<std::uint8_t> data) -> capy::task<std::expected<std::size_t,std::string>> {return tunnel->read(data);}
             auto cancel() noexcept -> void {if(tunnel)tunnel->cancel();}
         };
         struct Slot {
@@ -282,10 +282,10 @@ namespace relay::udp_runtime {
             using namespace std::chrono_literals;
             if(slot.xudp) {
                 while(!stopped_ && !slot.closed) {
-                    auto result=co_await slot.xudp->read();if(!result)break;
+                    auto result=co_await slot.xudp->read_borrowed();if(!result)break;
                     if(result->action==xudp::Incoming::ended) {if(result->session==slot.xudp_id)slot.xudp_id=0;continue;}
                     if(result->action!=xudp::Incoming::datagram)continue;
-                    if(!result->source)break;auto source=peer(*result->source);if(!source)break;
+                    if(!result->address)break;auto source=peer(*result->address);if(!source)break;
                     if(!co_await deliver(slot,*source,result->payload))break;
                 }
             } else {

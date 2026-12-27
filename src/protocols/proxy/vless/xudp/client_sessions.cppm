@@ -15,7 +15,10 @@ export namespace xudp {
         struct Entry { std::uint16_t id=0; Address target{}; };
         struct Authorized { std::uint16_t id=0; Address target{}; std::uint64_t last=0; };
         std::vector<Entry> entries_;
-        std::array<Authorized,64> authorized_{};
+        // Until a second destination is used, the only permissible reply
+        // source is already in the session entry. Expand before writing so
+        // finish() never allocates or changes the 64-pair eviction policy.
+        std::vector<Authorized> authorized_;
         std::size_t authorized_count_=0;
         std::size_t limit_;
         std::uint32_t next_id_=1;
@@ -23,7 +26,14 @@ export namespace xudp {
         PendingFrame pending_{};
         bool closed_=false;
         auto find(std::uint16_t id) noexcept { return std::ranges::find(entries_,id,[](auto const& x) noexcept { return x.id; }); }
+        auto track_destinations() -> void {
+            authorized_.resize(64);
+            auto const& first=entries_.front();
+            authorized_[0]={first.id,first.target,serial_};
+            authorized_count_=1;
+        }
         auto authorize(std::uint16_t id,Address const& target,std::uint64_t serial) noexcept -> void {
+            if (authorized_.empty()) return;
             auto end=authorized_.begin()+authorized_count_;
             auto found=std::find_if(authorized_.begin(),end,[&](auto const& entry){return entry.id==id && entry.target==target;});
             if (found==end && authorized_count_==authorized_.size()) found=std::min_element(authorized_.begin(),end,[](auto const& a,auto const& b){return a.last<b.last;});
@@ -31,6 +41,7 @@ export namespace xudp {
             *found={id,target,serial}; if (index==authorized_count_) ++authorized_count_;
         }
         auto forget(std::uint16_t id) noexcept -> void {
+            if (authorized_.empty()) return;
             auto end=std::remove_if(authorized_.begin(),authorized_.begin()+authorized_count_,[&](auto const& entry){return entry.id==id;});
             authorized_count_=static_cast<std::size_t>(end-authorized_.begin());
         }
@@ -55,15 +66,18 @@ export namespace xudp {
             if (next_id_>65535) return std::unexpected(SessionError::exhausted);
             Frame frame{static_cast<std::uint16_t>(next_id_),Kind::open,true,false,target,global_id,payload};
             if (!valid_frame(frame)) return std::unexpected(SessionError::invalid_frame);
+            if (authorized_.empty() && !entries_.empty()) track_destinations();
             auto token=reserve_token(); if (!token) return std::unexpected(token.error());
             pending_={*token,frame}; return pending_;
         }
         [[nodiscard]] auto send(std::uint16_t id,std::optional<Address> target,std::span<std::uint8_t const> payload) -> std::expected<PendingFrame,SessionError> {
             if (closed_) return std::unexpected(SessionError::closed);
             if (pending_.token) return std::unexpected(SessionError::busy);
-            if (find(id)==entries_.end()) return std::unexpected(SessionError::unknown);
+            auto entry=find(id);
+            if (entry==entries_.end()) return std::unexpected(SessionError::unknown);
             Frame frame{id,Kind::data,true,false,target,{},payload};
             if (!valid_frame(frame)) return std::unexpected(SessionError::invalid_frame);
+            if (authorized_.empty() && target && *target!=entry->target) track_destinations();
             auto token=reserve_token(); if (!token) return std::unexpected(token.error());
             pending_={*token,frame}; return pending_;
         }
@@ -103,9 +117,13 @@ export namespace xudp {
             if (frame.kind!=Kind::data) return result;
             if (!frame.has_data) { result.action=Incoming::ignored; return result; }
             result.address=frame.address ? frame.address : std::optional<Address>(entry->target);
-            auto end=authorized_.begin()+authorized_count_;
-            if (std::find_if(authorized_.begin(),end,[&](auto const& item){return item.id==frame.session && item.target==*result.address;})==end) {
-                result.action=Incoming::unauthorized; return result;
+            if (authorized_.empty()) {
+                if (frame.address && *frame.address!=entry->target) { result.action=Incoming::unauthorized; return result; }
+            } else {
+                auto end=authorized_.begin()+authorized_count_;
+                if (std::find_if(authorized_.begin(),end,[&](auto const& item){return item.id==frame.session && item.target==*result.address;})==end) {
+                    result.action=Incoming::unauthorized; return result;
+                }
             }
             result.action=Incoming::datagram; result.payload=frame.payload; return result;
         }

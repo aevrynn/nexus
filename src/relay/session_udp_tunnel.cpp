@@ -15,6 +15,7 @@ import uot;
 import xudp;
 import crypto;
 import xudp.client_io;
+import xudp.client_sessions;
 
 namespace relay::session_udp_detail {
     auto uot_sender(Session& session, io::io_context& context, socks5::UdpIngress& ingress, UotState& state)
@@ -205,15 +206,15 @@ namespace relay::session_udp_detail {
 #ifdef NEXUS_ENABLE_VLESS
                 if (slot.xudp_client) {
                     while (!session.closed && !slot.rotating) {
-                        auto reply = co_await slot.xudp_client->read();
+                        auto reply = co_await slot.xudp_client->read_borrowed();
                         if (!reply) { if (!slot.rotating) session.close(); break; }
                         if (reply->action == xudp::Incoming::ended) {
                             if (reply->session == slot.xudp_session) slot.xudp_session = 0;
                             continue;
                         }
-                        if (!reply->source || (reply->source->family != xudp::Family::ipv4 && reply->source->family != xudp::Family::ipv6)) { session.close(); break; }
-                        socks5::UdpPeer source{reply->source->family == xudp::Family::ipv4 ? std::uint8_t{1} : std::uint8_t{4}, {}, reply->source->port};
-                        std::copy_n(reply->source->bytes.begin(), reply->source->length, source.address.begin());
+                        if (!reply->address || (reply->address->family != xudp::Family::ipv4 && reply->address->family != xudp::Family::ipv6)) { session.close(); break; }
+                        socks5::UdpPeer source{reply->address->family == xudp::Family::ipv4 ? std::uint8_t{1} : std::uint8_t{4}, {}, reply->address->port};
+                        std::copy_n(reply->address->bytes.begin(), reply->address->length, source.address.begin());
                         for (;;) {
                             auto queued = ingress.queue_tunnel_reply(source, reply->payload, slot.outbound);
                             if (!queued) { session.close(); break; }
