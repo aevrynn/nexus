@@ -1,4 +1,11 @@
 import std;
+import capy;
+import corosio;
+import config.listen_types;
+import net.datagram_frame;
+import net.ordered_datagram;
+import net.udp_socket;
+import rules;
 import relay;
 import relay.session_quota;
 
@@ -94,6 +101,110 @@ auto reentrant_close(bool stopping) -> bool {
     auto port=server.start(0); if (!port) return false;
     server.stop();
     return true;
+}
+
+auto udp_idle_expiry() -> bool {
+    p::Server server;
+    Owners owners;
+    if (!attach(server,owners,3)) return false;
+    auto now=std::chrono::steady_clock::now();
+    for (auto& owner:owners) { owner->relaying=true; owner->touched=now; }
+    owners[0]->relay_idle_timeout_ms=600000;
+    owners[1]->relay_idle_timeout_ms=1000;
+    server.finish_poll(now+999ms,false);
+    if (owners[1]->closed) return false;
+    server.finish_poll(now+1s,false);
+    if (!owners[1]->closed) return false;
+    server.finish_poll(now+300s,false);
+    if (!owners[2]->closed || owners[0]->closed) return false;
+    server.finish_poll(now+600s,false);
+    return owners[0]->closed;
+}
+
+auto ordered_udp_timeout() -> bool {
+    p::Server server;
+    std::array<rules::ProgramRule,2> ruleset{{
+        {.predicates={.rules={{"network","udp",{}}},.version=2},
+         .action={.kind=rules::ProgramActionKind::route_options,.udp_adaptive_timeout=true}},
+        {.predicates={.rules={{"port","53",{}}},.version=2},
+         .action={.kind=rules::ProgramActionKind::route,.outbound=0,.udp_timeout_ms=45000}}
+    }};
+    if (!server.set_indexed_routes({},0) || !server.set_ordered_tcp(ruleset,0,200,true,true)) return false;
+    Owners owners;
+    if (!attach(server,owners,1)) return false;
+    auto& ctx=server.executor_context();
+    auto route=p::ordered_datagram_router(*owners.front(),ctx,net::UdpEndpoint{4,{127,0,0,1},40123});
+    auto run=[&]() -> capy::task<bool> {
+        std::array<std::uint8_t,1> payload{42};
+        net::stream_datagrams::OrderedSniffer sniffer;
+        for (auto [port,expected]:{std::pair{53,45000u},std::pair{443,30000u},std::pair{5353,0u}}) {
+            net::ProxyAddress target{net::ProxyAddressFamily::ipv4,{127,0,0,1},4,static_cast<std::uint16_t>(port)};
+            auto now=std::chrono::steady_clock::now();
+            auto deadline=now+5s;
+            auto selection=co_await route(target,payload,now,deadline,sniffer);
+            if (!selection || selection->idle_timeout_ms!=expected || deadline!=now+5s) co_return false;
+        }
+        // Resolving a route must not change a shared or failed association.
+        co_return owners.front()->relay_idle_timeout_ms==300000;
+    };
+    bool passed=false;
+    capy::run_async(ctx.get_executor(),[&](bool ok){passed=ok;},[](std::exception_ptr) noexcept {})(run());
+    ctx.poll();
+    return passed;
+}
+
+auto fixed_udp_activity(std::optional<std::uint32_t> fixed_ms, std::uint32_t route_ms, std::uint32_t expected) -> bool {
+    p::Server server;
+    auto& ctx=server.executor_context();
+    corosio::udp_socket origin(ctx),client(ctx);
+    auto loopback=corosio::endpoint(corosio::ipv4_address::loopback(),0);
+    if (origin.open() || origin.bind(loopback) || client.open() || client.bind(loopback)) return false;
+    if (!server.set_listen_options(config::ListenOptions{.udp_timeout_ms=15000}) ||
+        !server.set_fixed_udp_target("127.0.0.1",origin.local_endpoint().port(),fixed_ms) ||
+        !server.set_indexed_routes({},0)) return false;
+    if (route_ms) {
+        rules::ProgramRule rule{.predicates={.rules={{"network","udp",{}}},.version=2},
+            .action={.kind=rules::ProgramActionKind::route,.outbound=0,.udp_timeout_ms=route_ms}};
+        if (!server.set_ordered_tcp(std::span{&rule,1},0,200,true,true)) return false;
+    }
+    auto port=server.start(0,p::Inbound::fixed_udp,1);
+    if (!port) return false;
+    Owners anchor;
+    if (!attach(server,anchor,1)) return false;
+    auto& registry=*anchor.front()->registry;
+    auto exchange=[&]() -> capy::task<bool> {
+        auto dest=corosio::endpoint(corosio::ipv4_address::loopback(),*port);
+        char byte=42;
+        auto [ec,sent]=co_await client.send_to(capy::const_buffer(&byte,1),dest);
+        if (ec || sent!=1) co_return false;
+        corosio::endpoint sender;
+        auto [err,count]=co_await origin.recv_from(capy::mutable_buffer(&byte,1),sender);
+        if (err || count!=1 || registry.size()!=2) co_return false;
+        auto* flow=registry.back();
+        if (flow->relay_idle_timeout_ms!=expected) co_return false;
+        auto idle=std::chrono::milliseconds(expected);
+        flow->touched=std::chrono::steady_clock::now()-idle;
+        auto [send_error,n]=co_await origin.send_to(capy::const_buffer(&byte,1),sender);
+        if (send_error || n!=1) co_return false;
+        auto [recv_error,m]=co_await client.recv_from(capy::mutable_buffer(&byte,1),sender);
+        if (recv_error || m!=1 || registry.size()!=2 || registry.back()!=flow) co_return false;
+        auto now=std::chrono::steady_clock::now();
+        if (now-flow->touched>=idle) co_return false;
+        server.finish_poll(flow->touched+idle-1ms,false);
+        if (registry.size()!=2 || registry.back()!=flow || flow->closed) co_return false;
+        server.finish_poll(flow->touched+idle,false);
+        co_return registry.size()==1 || flow->closed;
+    };
+    std::optional<bool> result;
+    capy::run_async(ctx.get_executor(),[&](bool ok){result=ok;},[&](std::exception_ptr) noexcept {result=false;})(exchange());
+    auto until=std::chrono::steady_clock::now()+2s;
+    ctx.restart();
+    while (!result && std::chrono::steady_clock::now()<until && ctx.run_one_until(until)) {}
+    client.close();
+    origin.close();
+    anchor.clear();
+    server.stop();
+    return result.value_or(false);
 }
 
 auto test_traffic_registry_children_and_ids() -> bool {
@@ -275,6 +386,11 @@ auto test_concurrent_detach_child_snapshot_monotonic() -> bool {
 }
 
 auto main() -> int {
+    if (!udp_idle_expiry()) return 6;
+    if (!ordered_udp_timeout()) return 7;
+    if (!fixed_udp_activity({},0,15000)) return 8;
+    if (!fixed_udp_activity(60000,0,60000)) return 9;
+    if (!fixed_udp_activity(60000,420000,420000)) return 10;
     if (!removals()) return 1;
     if (!reentrant_close(false)) return 2;
     if (!reentrant_close(true)) return 3;

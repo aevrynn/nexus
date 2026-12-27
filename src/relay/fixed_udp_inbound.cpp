@@ -8,6 +8,7 @@ import rules;
 import http.connect;
 import uot;
 import net.datagram_frame;
+import net.ordered_datagram;
 import net.udp_connect;
 import net.udp_socket;
 import platform.ip_address;
@@ -88,29 +89,28 @@ namespace relay {
         struct Flow {
             Session session;
             io::endpoint client;
-            Clock::time_point last_active;
-            std::chrono::milliseconds idle_timeout;
             std::optional<io::udp_socket> upstream;
             io::endpoint resolved_target;
             pro::proxy<TunnelFacade> tunnel;
             net::DatagramFraming framing{};
-            bool needs_uot = false, connected = false, active = true;
+            bool active = true, trim_pending = false;
             containers::BoundedRing<std::vector<std::uint8_t>, 64> tx_queue;
             capy::async_event work;
-            explicit Flow(io::io_context& ctx, io::endpoint c, std::chrono::milliseconds idle)
-                : session(ctx), client(c), last_active(Clock::now()), idle_timeout(idle) {}
+            explicit Flow(io::io_context& ctx, io::endpoint c) : session(ctx), client(c) {}
             auto cancel() noexcept -> void {
-                active = false; work.set();
+                if (!std::exchange(active, false)) return;
+                work.set();
                 if (upstream) upstream->close();
                 if (tunnel) tunnel->cancel();
-                session.close();
+                if (!session.closed) session.close();
             }
         };
         struct DownPacket { io::endpoint to; std::vector<std::uint8_t> data; };
         static constexpr std::size_t kMaxDownQueue = 512;
         Server& server_; io::udp_socket socket_; std::string target_host_;
         std::uint16_t target_port_; net::ProxyAddress target_addr_{};
-        std::chrono::milliseconds idle_timeout_;
+        std::optional<std::uint32_t> idle_timeout_ms_;
+        Clock::time_point next_trim_ = Clock::time_point::max();
         containers::FlatHashMap<EndpointKey, std::shared_ptr<Flow>, EndpointKeyHash> flows_;
         containers::BoundedRing<DownPacket, kMaxDownQueue> tx_down_; PacketBufPool buf_pool_; capy::async_event tx_down_ev_;
         bool stopping_ = false, draining_ = false, down_writer_active_ = false;
@@ -155,7 +155,18 @@ namespace relay {
             if (auto ov = flow.session.mode_override_outbound(target_host_, true)) return pick(*ov);
             if (flow.session.ordered_tcp && flow.session.ordered_tcp->udp) {
                 auto const& ord = *flow.session.ordered_tcp;
-                auto proto = detect_udp_protocol(payload);
+                net::stream_datagrams::RouteIdleTimeout idle;
+                std::optional<rules::Protocol> proto;
+                bool inspected = false;
+                auto inspect = [&]() -> bool {
+                    if (!inspected) { proto = detect_udp_protocol(payload); inspected = true; }
+                    return proto.has_value();
+                };
+                auto finish = [&](std::size_t outbound) {
+                    if (idle.adaptive && !idle.milliseconds) inspect();
+                    if (auto ms = idle.resolve(proto, target_port_)) flow.session.relay_idle_timeout_ms = ms;
+                    return pick(outbound);
+                };
                 rules::ProgramInput input{.port = target_port_, .network = rules::Network::udp, .source_port = flow.client.port(), .route_mode = flow.session.active_route_mode()};
                 if (target_addr_.family == net::ProxyAddressFamily::domain) input.explicit_domain = target_host_; else input.ip = target_host_;
                 if (flow.session.inbound) input.inbound = *flow.session.inbound;
@@ -168,16 +179,14 @@ namespace relay {
                         if (ord.unknown_policy != sniff::UnknownRoutePolicy::skip || !cursor.skip_unknown(next->rule_index)) return std::nullopt;
                         continue;
                     }
-                    if (next->kind == rules::ProgramPreflightKind::exhausted) return pick(ord.fallback);
+                    if (next->kind == rules::ProgramPreflightKind::exhausted) return finish(ord.fallback);
                     auto step = *next->step;
-                    if (step.action.kind == rules::ProgramActionKind::sniff && proto &&
+                    if (step.action.kind == rules::ProgramActionKind::sniff && inspect() &&
                         sniff::UdpSniffer{step.action.sniff_protocols}.allows(*proto))
                         sniff::apply_udp_protocol(input, *proto);
-                    if (step.action.udp_timeout_ms) flow.idle_timeout = std::chrono::milliseconds(step.action.udp_timeout_ms);
-                    else if (step.action.udp_adaptive_timeout)
-                        flow.idle_timeout = std::chrono::milliseconds(rules::adaptive_udp_timeout_ms(proto, target_port_, static_cast<std::uint32_t>(idle_timeout_.count())));
+                    idle.apply(step.action);
                     if (step.action.kind == rules::ProgramActionKind::reject) return std::nullopt;
-                    if (step.action.kind == rules::ProgramActionKind::route || step.action.kind == rules::ProgramActionKind::bypass) return pick(step.action.outbound);
+                    if (step.action.kind == rules::ProgramActionKind::route || step.action.kind == rules::ProgramActionKind::bypass) return finish(step.action.outbound);
                     if (!cursor.complete(step)) return std::nullopt;
                 }
             }
@@ -198,6 +207,7 @@ namespace relay {
                 }
             } guard{*this, flow, key};
             std::stop_callback stop_flow(flow->session.stop.get_token(), [f = flow.get()]() noexcept { f->cancel(); });
+            if (!flow->active) co_return;
             auto& ctx = server_.executor_context();
             auto deadline = Clock::now() + std::chrono::milliseconds(flow->session.direct_connect_timeout_ms);
             if (outbound == 0) {
@@ -217,7 +227,6 @@ namespace relay {
                 flow->resolved_target = dst; flow->upstream.emplace(ctx);
                 if (net::prepare_udp_socket(*flow->upstream, dst, flow->session.direct_tcp_options ? &flow->session.direct_tcp_options->binding : nullptr, deadline, flow->client.port())) co_return;
                 flow->session.select_traffic_path(ConnectPath::direct);
-                flow->connected = true;
                 auto writer = [&]() -> capy::task<capy::results<>> {
                     while (!stopping_ && flow->active) {
                         if (flow->tx_queue.empty()) { flow->work.clear(); if (auto [ec] = co_await flow->work.wait(); ec) break; continue; }
@@ -233,7 +242,7 @@ namespace relay {
                                 for (std::size_t i = 0; i < *sent; ++i) {
                                     total += flow->tx_queue.front().size(); buf_pool_.release(std::move(flow->tx_queue.front())); flow->tx_queue.pop_front();
                                 }
-                                flow->session.touched = flow->last_active = Clock::now(); if (total) flow->session.count_traffic(true, total, false); continue;
+                                flow->session.touched = Clock::now(); if (total) flow->session.count_traffic(true, total, false); continue;
                             }
                             if (!sent) {
                                 if (sent.error() != std::errc::message_size) break;
@@ -244,7 +253,7 @@ namespace relay {
                         auto [ec, n] = co_await flow->upstream->send_to(capy::const_buffer(pkt.data(), pkt.size()), flow->resolved_target);
                         buf_pool_.release(std::move(pkt));
                         if (ec) { if (ec == std::errc::message_size) continue; break; }
-                        flow->session.touched = flow->last_active = Clock::now(); if (n) flow->session.count_traffic(true, n, false);
+                        flow->session.touched = Clock::now(); if (n) flow->session.count_traffic(true, n, false);
                     }
                     flow->cancel(); co_return capy::results<>{};
                 };
@@ -260,7 +269,7 @@ namespace relay {
                         };
                         on_reply(peer, std::span(buf.data(), n));
                         drain_udp_recv_batch(platform::to_socket_handle(flow->upstream->native_handle()), 1, [&] { return !stopping_ && flow->active; }, on_reply);
-                        if (saw_reply) { flow->session.touched = flow->last_active = now; if (batch_bytes) flow->session.count_traffic(false, batch_bytes, false); }
+                        if (saw_reply) { flow->session.touched = now; if (batch_bytes) flow->session.count_traffic(false, batch_bytes, false); }
                     }
                     flow->cancel();
                     co_return capy::results<>{};
@@ -281,7 +290,6 @@ namespace relay {
                 if (!req || !co_await flow->tunnel->send(*req)) co_return;
             }
             flow->session.select_traffic_path(ConnectPath::tunnel);
-            flow->connected = true;
             auto writer = [&]() -> capy::task<capy::results<>> {
                 std::vector<std::uint8_t> wire;
                 while (!stopping_ && flow->active) {
@@ -291,7 +299,7 @@ namespace relay {
                     auto const pkt_len = pkt.size();
                     buf_pool_.release(std::move(pkt));
                     if (!ok || !co_await flow->tunnel->send(wire)) break;
-                    flow->session.touched = flow->last_active = Clock::now(); flow->session.count_traffic(true, pkt_len, true, outbound);
+                    flow->session.touched = Clock::now(); flow->session.count_traffic(true, pkt_len, true, outbound);
                 }
                 flow->cancel();
                 co_return capy::results<>{};
@@ -307,7 +315,7 @@ namespace relay {
                         auto step = dec.next(span);
                         span = span.subspan(step.consumed);
                         if (step.status == net::DatagramStatus::accepted) {
-                            flow->session.touched = flow->last_active = Clock::now();
+                            flow->session.touched = Clock::now();
                             flow->session.count_traffic(false, step.payload.size(), true, outbound);
                             enqueue_reply(flow->client, step.payload);
                         } else if (step.status != net::DatagramStatus::incomplete) {
@@ -326,13 +334,14 @@ namespace relay {
             if (!client.port()) return;
             auto const key = make_endpoint_key(client);
             std::shared_ptr<Flow> flow;
-            if (auto it = flows_.find(key); it != flows_.end() && it->second->active) flow = it->second;
+            if (auto it = flows_.find(key); it != flows_.end() && !it->second->session.closed) flow = it->second;
             if (!flow) {
                 if (server_.shedding_memory()) return;
                 auto lease = server_.acquire_session();
                 if (!lease) return;
-                flow = std::make_shared<Flow>(server_.executor_context(), client, idle_timeout_);
+                flow = std::make_shared<Flow>(server_.executor_context(), client);
                 server_.attach_session(flow->session, std::move(*lease));
+                flow->session.relay_idle_timeout_ms = *idle_timeout_ms_;
                 flow->session.datagram_source = endpoint_to_udp(client);
                 flow->session.relaying = true;
                 flow->session.begin_traffic(TrafficProtocol::socks_udp, target_port_);
@@ -349,7 +358,11 @@ namespace relay {
             }
             if (!flow->tx_queue.full()) {
                 flow->tx_queue.push_back(buf_pool_.acquire(payload));
-                flow->session.touched = flow->last_active = now;
+                flow->session.touched = now;
+                if (flow->tx_queue.size() > 1 && !flow->trim_pending) {
+                    flow->trim_pending = true;
+                    next_trim_ = std::min(next_trim_, now + std::chrono::seconds(1));
+                }
                 flow->work.set();
             }
         }
@@ -368,13 +381,13 @@ namespace relay {
         }
 
     public:
-        FixedUdpInbound(Server& server, std::string host, std::uint16_t port, net::ProxyAddress addr, std::uint32_t idle_ms)
+        FixedUdpInbound(Server& server, std::string host, std::uint16_t port, net::ProxyAddress addr, std::optional<std::uint32_t> idle_ms)
             : server_(server), socket_(server.executor_context()), target_host_(std::move(host)),
-              target_port_(port), target_addr_(addr), idle_timeout_(idle_ms) { flows_.reserve(64); }
+              target_port_(port), target_addr_(addr), idle_timeout_ms_(idle_ms) { flows_.reserve(64); }
 
         auto start(io::endpoint ep, bool& active_flag, config::ListenOptions const& listen_opts) -> std::expected<std::uint16_t, std::error_code> {
             server_active_flag_ = &active_flag;
-            if (listen_opts.udp_timeout_ms) idle_timeout_ = std::chrono::milliseconds(*listen_opts.udp_timeout_ms);
+            if (!idle_timeout_ms_) idle_timeout_ms_ = effective_udp_timeout_ms(listen_opts, 60000);
             if (auto ec = open_and_bind_udp_listener(socket_, ep, listen_opts)) { socket_.close(); return std::unexpected(ec); }
             auto bound = socket_.local_endpoint().port();
             struct WriterGuard { FixedUdpInbound& s; bool armed = true; ~WriterGuard() { if (armed) { s.down_writer_active_ = false; s.socket_.close(); s.sync_active_flag(); } } };
@@ -391,20 +404,25 @@ namespace relay {
         }
         [[nodiscard]] auto target_addr() const noexcept -> net::ProxyAddress const& { return target_addr_; }
         auto poll(Clock::time_point now) -> void {
+            // A single packet uses the inline slot. Reclaim burst pages only
+            // after a quiet second. Session expiry is handled by finish_poll.
+            if (now < next_trim_) return;
+            next_trim_ = Clock::time_point::max();
             for (auto& [k, f] : flows_) {
-                if (!f->active) continue;
-                auto idle = now - f->last_active;
-                if (idle >= f->idle_timeout) f->cancel();
-                else if (idle >= std::chrono::seconds(1) && f->tx_queue.empty()) f->tx_queue.clear();
+                if (!f->trim_pending || !f->active) continue;
+                if (f->tx_queue.empty() && now - f->session.touched >= std::chrono::seconds(1)) {
+                    f->tx_queue.clear();
+                    f->trim_pending = false;
+                } else next_trim_ = now + std::chrono::seconds(1);
             }
         }
         auto drain() noexcept -> void { draining_ = true; tx_down_ev_.set(); if (!down_writer_active_ || (flows_.empty() && tx_down_.empty())) socket_.close(); }
         auto stop() noexcept -> void { stopping_ = true; draining_ = true; tx_down_.clear(); tx_down_ev_.set(); socket_.close(); for (auto& [k, f] : flows_) f->cancel(); sync_active_flag(); }
     };
 
-    auto Server::set_fixed_udp_target(std::string_view host, std::uint16_t port, std::uint32_t idle_ms) -> bool {
+    auto Server::set_fixed_udp_target(std::string_view host, std::uint16_t port, std::optional<std::uint32_t> idle_ms) -> bool {
         if (running || (listener && listener->is_open()) || !sessions.empty() || !workers.empty() ||
-            host.empty() || host.size() > 253 || !port || idle_ms < 1000 || idle_ms > 3600000) return false;
+            host.empty() || host.size() > 253 || !port || (idle_ms && (*idle_ms < 1000 || *idle_ms > 3600000))) return false;
         auto auth = host.contains(':') ? "[" + std::string(host) + "]:" + std::to_string(port) : std::string(host) + ":" + std::to_string(port);
         auto parsed = http::parse_destination_authority(auth);
         if (parsed.status != http::ConnectStatus::accepted) return false;

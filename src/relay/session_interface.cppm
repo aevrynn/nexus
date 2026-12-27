@@ -315,6 +315,7 @@ namespace relay {
         Clock::time_point handshake_deadline = started + std::chrono::seconds(10);
         Clock::time_point lifetime_deadline = Clock::time_point::max();
         std::uint32_t direct_connect_timeout_ms = 10000;
+        std::uint32_t relay_idle_timeout_ms = 300000;
         TcpSocketOptions const* direct_tcp_options = nullptr;
         std::stop_source stop;
         // The server registry only borrows this session and outlives its task.

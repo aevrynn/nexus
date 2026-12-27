@@ -15,6 +15,7 @@ import net.udp_socket;
 import net.stream_datagrams;
 import :stream_datagrams;
 import relay.request_backend;
+import relay.listener_options;
 import capy;
 import corosio;
 import :tproxy_reply_cache;
@@ -52,14 +53,22 @@ namespace relay {
             TproxyReplySocketCache* reply_cache=nullptr;
             std::optional<std::uint32_t> mark;
             net::UdpEndpoint client,target;
+            std::uint32_t listener_idle_ms = 0;
 #ifdef NEXUS_ENABLE_FAKEIP
             dns::FakeIpShared* fakeip=nullptr;
             bool alias=false;
-            auto allows_target(net::UdpEndpoint const& endpoint) const -> bool {
+#endif
+            auto allows_target([[maybe_unused]] net::UdpEndpoint const& endpoint) const -> bool {
+#ifdef NEXUS_ENABLE_FAKEIP
                 return !fakeip || bool(dns::validate_fakeip_resolution(*fakeip,
                     std::span(endpoint.address).first(endpoint.family==4 ? 4 : 16)));
-            }
+#else
+                return true;
 #endif
+            }
+            auto routed(Session& session, std::uint32_t idle_ms) const noexcept -> void {
+                session.relay_idle_timeout_ms = idle_ms ? idle_ms : listener_idle_ms;
+            }
             auto send_packet(net::ProxyAddress const& source,std::span<std::uint8_t const> data,
                 Clock::time_point now = Clock::now()) -> net::stream_datagrams::ReplySendStatus {
                 using Status = net::stream_datagrams::ReplySendStatus;
@@ -119,6 +128,7 @@ namespace relay {
         TproxyReplySocketCache reply_cache_;
         net::UdpEndpoint listen_;
         bool listen_any_=false;
+        std::uint32_t listener_idle_ms_=0;
         std::optional<std::uint32_t> mark_;
         containers::LruSlab<FlowKey,std::shared_ptr<Flow>,FlowKeyHash> flows_;
         containers::FlatHashMap<std::uint32_t,std::array<char,IF_NAMESIZE>> ifname_cache_;
@@ -179,6 +189,8 @@ namespace relay {
             flow->ingress_ifindex=incoming.ingress_ifindex;
             if (flow->ingress_ifindex && resolve_ifname(flow->ingress_ifindex,flow->ingress_name))
                 flow->session.source_interface=flow->ingress_name.data();
+            flow->incoming.listener_idle_ms=listener_idle_ms_;
+            flow->session.relay_idle_timeout_ms=listener_idle_ms_;
             // UDP carries no sender credentials.
             flow->session.datagram_source=client;
             flow->session.relaying=true;
@@ -260,14 +272,15 @@ namespace relay {
     public:
         TransparentUdp(Server& server,std::optional<std::uint32_t> mark,std::size_t flow_limit=default_flow_limit)
             : server_(server),mark_(mark),flows_(flow_limit) {}
-        auto start(corosio::endpoint endpoint,bool reuse,config::ListenOptions const* listen = nullptr) -> std::error_code {
+        auto start(corosio::endpoint endpoint,bool reuse,config::ListenOptions const& listen) -> std::error_code {
+            listener_idle_ms_=effective_udp_timeout_ms(listen);
             listen_.family=endpoint.is_v6() ? 6 : 4;
             listen_.port=endpoint.port();
             if (endpoint.is_v6()) std::ranges::copy(endpoint.address().to_v6().to_bytes(),listen_.address.begin());
             else std::ranges::copy(endpoint.address().to_v4().to_bytes(),listen_.address.begin());
             listen_any_=std::ranges::all_of(listen_.address,[](auto byte) {return byte==0;});
             reply_cache_.refresh_netns();
-            return socket_.bind(listen_,true,reuse,mark_,listen);
+            return socket_.bind(listen_,true,reuse,mark_,&listen);
         }
         auto poll() -> std::error_code {
             auto now=Clock::now();
@@ -316,7 +329,7 @@ namespace relay {
     auto Server::start_transparent_udp(corosio::endpoint listen,bool reuse) -> std::error_code {
         auto mark=listen_options.routing_mark ? listen_options.routing_mark : direct_tcp_options.binding.routing_mark;
         auto owner=std::make_shared<TransparentUdp>(*this,mark);
-        if(auto error=owner->start(listen,reuse,&listen_options)) return error;
+        if(auto error=owner->start(listen,reuse,listen_options)) return error;
         transparent_udp=std::move(owner);
         return {};
     }

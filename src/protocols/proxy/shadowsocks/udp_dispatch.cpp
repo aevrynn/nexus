@@ -56,7 +56,6 @@ namespace shadowsocks {
         auto entry=std::move(it->second); pending_.erase(it); bytes_-=entry.bytes;
         if (now>=entry.deadline) return std::unexpected(UdpDispatchError::timeout);
         if (entry.selected) return std::unexpected(UdpDispatchError::route);
-        if (candidates.size()>64) return std::unexpected(UdpDispatchError::limit);
         for (auto const& candidate:candidates) {
             auto result=server_.forward(entry.packet,candidate,entry.policy);
             if (result) {
@@ -83,7 +82,6 @@ namespace shadowsocks {
         auto entry=std::move(it->second);pending_.erase(it);bytes_-=entry.bytes;
         if(now>=entry.deadline)return std::unexpected(UdpDispatchError::timeout);
         if(!entry.selected)return std::unexpected(UdpDispatchError::route);
-        if(candidates.size()>64)return std::unexpected(UdpDispatchError::limit);
         for(auto const& candidate:candidates) {
             auto result=server_.forward_selected(entry.packet,candidate);
             if (result) {

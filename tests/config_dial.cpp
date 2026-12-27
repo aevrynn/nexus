@@ -300,6 +300,12 @@ inbounds {
         routing-mark 0x202
         udp-fragment #false
     }
+    inbound "fixed-explicit" type="fixed-udp" {
+        listen host="127.0.0.1" port=5355
+        target host="127.0.0.1" port=5354
+        udp-timeout-ms 90000
+        idle-timeout-ms 60000
+    }
 }
 outbounds { outbound "direct" type="direct"; }
 routing { final "direct"; }
@@ -320,6 +326,8 @@ routing { final "direct"; }
         if (!multi->inbounds[4].fixed_udp || multi->inbounds[4].fixed_udp->idle_timeout_ms != 15000u ||
             multi->inbounds[4].fixed_udp->listen.udp_fragment != true) return 65;
         if (multi->inbounds[5].listen.routing_mark != 0x202u || multi->inbounds[5].listen.udp_fragment != false) return 66;
+        if (!multi->inbounds[6].fixed_udp || multi->inbounds[6].fixed_udp->idle_timeout_ms != 60000u ||
+            multi->inbounds[6].fixed_udp->listen.udp_timeout_ms != 90000u) return 68;
 
         for (auto bad_in : {
             R"(inbounds { inbound "a" type="socks5" { listen host="127.0.0.1" port=1080; authentication "none"; detour "missing"; }; })",

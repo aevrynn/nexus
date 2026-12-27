@@ -65,7 +65,10 @@ export namespace shadowsocks::detail {
         // The serialized listener can reuse completed synchronous sends.
         // Queueing transfers the entire vector to the per-socket FIFO.
         UdpResponse reply_;
-        udp_capy::async_event send_space_;
+        UdpTunnelReplySink replies_{[this](UdpSessionHandle const& session, UdpPeer source,
+            std::span<std::uint8_t const> payload, std::size_t outbound) {
+            return queue_tunnel_reply(session,source,payload,outbound);
+        }};
         std::chrono::milliseconds tick_interval_;
         // A Corosio UDP socket permits one send and one receive in flight,
         // not multiple sends. Keep an independent bounded FIFO per socket.
@@ -200,7 +203,7 @@ export namespace shadowsocks::detail {
             auto& sender=senders_[index];
             while (!stopped_ && !sender.slots.empty()) {
                 auto response=sender.pop();
-                struct PendingGuard { std::size_t& count; udp_capy::async_event& space; ~PendingGuard() { if (--count<16) space.set(); } } guard{send_pending_,send_space_};
+                struct PendingGuard { std::size_t& count; udp_capy::async_event& space; ~PendingGuard() { if (--count<16) space.set(); } } guard{send_pending_,replies_.space};
                 auto credit=state_.dispatcher().reserve_bytes(response.session,false,response.payload_size,Clock::now());
                 if (!credit) continue;
                 auto target=endpoint(response.peer);
@@ -396,10 +399,10 @@ export namespace shadowsocks::detail {
             std::array<std::uint64_t,32> ready{};
             while (!stopped_) {
                 if (send_pending_>=16) {
-                    send_space_.clear();
+                    replies_.space.clear();
                     if (stopped_) break;
                     if (send_pending_>=16) {
-                        auto [ec]=co_await send_space_.wait();
+                        auto [ec]=co_await replies_.space.wait();
                         if (ec || stopped_) break;
                         continue;
                     }
@@ -430,7 +433,7 @@ export namespace shadowsocks::detail {
             timer_stop_.request_stop();
             relay_stop_.request_stop();
             relay_waiter_.stop();
-            send_space_.set();
+            replies_.stop();
             resolver_.stop();
             if (sniff_owner_) sniff_owner_->stop();
             if (ordered_ && stop_ordered_) { try { ordered_->stop(); } catch (...) { std::terminate(); } }
@@ -446,7 +449,7 @@ export namespace shadowsocks::detail {
         }
         [[nodiscard]] auto drained() const noexcept -> bool {
             if (ordered_ && stop_ordered_) { try { if (!ordered_->drained()) return false; } catch (...) { std::terminate(); } }
-            return !receive_active_ && !timer_active_ && !relay_active_ && !send_active_ && !send_pending_ && resolver_.drained() &&
+            return !receive_active_ && !timer_active_ && !relay_active_ && !send_active_ && !send_pending_ && replies_.drained() && resolver_.drained() &&
                 (!sniff_owner_ || sniff_owner_->empty());
         }
     };

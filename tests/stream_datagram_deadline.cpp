@@ -262,10 +262,12 @@ namespace {
         ReplyOwner<SyncTransport> sync;
         static_assert(std::same_as<decltype(d::replies_for(sync)),d::SyncReplies<SyncTransport>>);
         if (d::try_send_reply_sync(sync,d::replies_for(sync),target,data,true,7)!=d::SyncReplyResult::sent ||
-            sync.session.download!=3 || sync.session.outbound!=7 || !sync.session.proxy) co_return false;
+            sync.session.download!=3 || sync.session.outbound!=7 || !sync.session.proxy ||
+            sync.session.touched==d::Clock::time_point{}) co_return false;
+        sync.session.touched={};
         sync.incoming.status=d::ReplySendStatus::dropped;
         if (d::try_send_reply_sync(sync,d::replies_for(sync),target,data)!=d::SyncReplyResult::sent ||
-            sync.session.download!=3 || sync.session.completed!=3) co_return false;
+            sync.session.download!=3 || sync.session.completed!=3 || sync.session.touched!=d::Clock::time_point{}) co_return false;
         ReplyOwner<PacketTransport> packet;
         ReplyOwner<FramedTransport> framed;
         static_assert(std::same_as<decltype(d::replies_for(packet)),decltype(d::replies_for(framed))>);

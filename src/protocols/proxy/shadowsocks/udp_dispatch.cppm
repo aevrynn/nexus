@@ -6,7 +6,7 @@ import platform.socket_options;
 import rules;
 export import shadowsocks.udp_route;
 export namespace shadowsocks {
-    enum class UdpDispatchError { session, route, full, stale, timeout, no_candidate, limit, time_reversed, exhausted };
+    enum class UdpDispatchError { session, route, full, stale, timeout, no_candidate, time_reversed, exhausted };
     struct UdpListenerAdmission {
         bool allow_new=true;
         UdpSessionError* rejected_session=nullptr;

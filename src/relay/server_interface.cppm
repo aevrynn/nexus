@@ -472,7 +472,7 @@ export namespace relay {
         auto set_fixed_unix_target(std::string_view path) -> bool;
         auto start_unix(std::string_view path, unsigned workers) -> std::expected<void, std::error_code>;
         [[nodiscard]] auto set_fixed_tcp_target(std::string_view host, std::uint16_t port) -> bool;
-        [[nodiscard]] auto set_fixed_udp_target(std::string_view host, std::uint16_t port, std::uint32_t idle_ms = 60000) -> bool;
+        [[nodiscard]] auto set_fixed_udp_target(std::string_view host, std::uint16_t port, std::optional<std::uint32_t> idle_ms = {}) -> bool;
         [[nodiscard]] auto start(std::uint16_t port, Inbound inbound = Inbound::socks5, unsigned workers = 1, bool ipv6 = false, std::optional<std::array<std::uint8_t, 16>> address = {}) -> std::expected<std::uint16_t, std::error_code>;
         // Staged listener queues connections until generation is published; previous reuses listen fds on unchanged bind.
         [[nodiscard]] auto stage_tcp(std::shared_ptr<TcpAdmission> admission, std::uint64_t generation,

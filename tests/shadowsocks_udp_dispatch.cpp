@@ -3,11 +3,13 @@
 #include <unistd.h>
 import std;
 import corosio;
+import capy;
 import rules;
 import shadowsocks.udp_dispatch;
 import shadowsocks.udp_packet;
 import shadowsocks.udp_sessions;
 import ss_udp.ordered_route;
+import ss_udp.listener_route;
 import ss_udp.listener_ingress;
 import ss_udp.receive_drain;
 namespace s=shadowsocks;
@@ -21,6 +23,72 @@ namespace {
             std::cerr << "SS UDP dispatch failure: " << message << '\n';
             std::exit(1);
         }
+    }
+
+    auto check_reply_retirement() -> void {
+        using Sink = s::detail::UdpTunnelReplySink;
+        using Result = s::detail::UdpTunnelReplyResult;
+        auto ctx = corosio::make_io_context(false);
+        s::UdpSessionHandle session{};
+        std::array<std::uint8_t, 1> payload{42};
+        Result status = Result::busy;
+        int attempts = 0;
+        auto queue = [&](auto const& handle, s::UdpPeer, std::span<std::uint8_t const> bytes, std::size_t outbound) {
+            require(&handle == &session && bytes.data() == payload.data() && outbound == 7, "reply metadata");
+            ++attempts;
+            return status;
+        };
+        Sink retiring(queue), surviving(queue);
+        Sink::Link reader, idle, other;
+        auto interrupt = [](Sink::Link& link) noexcept { link.interrupt(); };
+        reader.attach(retiring, interrupt);
+        idle.attach(retiring, [](Sink::Link& link) noexcept { link.detach(); });
+        other.attach(surviving, interrupt);
+        Clock::time_point touched{};
+        std::optional<bool> result;
+        auto send = [&](Sink::Link& link) -> capy::task<> {
+            result = co_await link.deliver(session, {}, payload, 7, touched);
+        };
+        auto start = [&](Sink::Link& link) {
+            result.reset();
+            ctx.restart();
+            capy::run_async(ctx.get_executor())(send(link));
+            ctx.poll();
+        };
+
+        start(reader);
+        require(!result && attempts == 1, "full reply queue waits");
+        retiring.space.set();
+        ctx.poll();
+        require(!result && attempts == 2, "another sender took the free slot");
+        status = Result::delivered;
+        retiring.space.set();
+        ctx.poll();
+        require(result == true && attempts == 3 && touched != Clock::time_point{}, "reply resumes on space");
+
+        status = Result::busy;
+        start(reader);
+        reader.interrupt();
+        ctx.poll();
+        require(result == false && attempts == 4, "rotation interrupts a blocked reader");
+        reader.resume_replies();
+        start(reader);
+        retiring.stop();
+        require(!retiring.drained(), "listener holds outstanding completions");
+        ctx.poll();
+        require(result == false && attempts == 5, "retired listener cannot retry");
+        reader.detach();
+        require(retiring.drained() && !surviving.drained(), "retire only the affected listener");
+
+        status = Result::dropped;
+        start(other);
+        require(result == true && attempts == 6, "unrelated listener keeps receiving");
+        status = Result::busy;
+        start(other);
+        status = Result::error;
+        surviving.space.set();
+        ctx.poll();
+        require(result == false && attempts == 8, "send error terminates without waiting");
     }
 
     auto check_routes() -> void {
@@ -231,6 +299,7 @@ namespace {
 }
 
 int main() {
+    check_reply_retirement();
     check_routes();
     check_ingress();
     std::vector<std::uint8_t> disco{'T', 'S', 0xf0, 0x9f, 0x92, 0xac};
@@ -300,7 +369,10 @@ int main() {
     if(dispatcher.complete_selected(ordered->token,wrong_candidate,t+3s).error()!=s::UdpDispatchError::no_candidate || dispatcher.pending_packet(ordered->token))return 27;
     ordered_wire=*s::encode_udp_packet(key,s::UdpDirection::client,packet,{});++packet.packet_id;
     ordered=dispatcher.begin_ordered(key,ordered_wire,peer,t+3s,1003,t+5s);
-    if(!ordered || !dispatcher.complete_selected(ordered->token,std::span(&target,1),t+3s) ||
+    std::array<s::UdpPeer,65> late_target;
+    late_target.fill(wrong);
+    late_target.back()=target;
+    if(!ordered || !dispatcher.complete_selected(ordered->token,late_target,t+3s) ||
         dispatcher.pending_packet(ordered->token) || recv(fd,buf.data(),buf.size(),MSG_DONTWAIT)!=3)return 28;
     packet.address={3,7,'o','k','.','t','e','s','t',static_cast<std::uint8_t>(port>>8),static_cast<std::uint8_t>(port)};
     op=begin(t+3s,1003,t+200s); if (!op) return 14;
@@ -309,8 +381,10 @@ int main() {
     if (dispatcher.complete(op->token,candidates,t+66s).error()!=s::UdpDispatchError::session || dispatcher.sockets()!=0) return 17;
     if (!dispatcher.complete(replacement->token,candidates,t+66s) || recv(fd,buf.data(),buf.size(),MSG_DONTWAIT)!=3) return 18;
     op=begin(t+66s,1066,t+70s); if (!op) return 19;
-    std::array<s::UdpPeer,65> too_many{};
-    if (dispatcher.complete(op->token,too_many,t+66s).error()!=s::UdpDispatchError::limit || dispatcher.pending()) return 20;
+    late_target.fill(blocked);
+    late_target.back()=target;
+    if (!dispatcher.complete(op->token,late_target,t+66s) || dispatcher.pending() ||
+        recv(fd,buf.data(),buf.size(),MSG_DONTWAIT)!=3) return 20;
     if (begin(t+65s,1065,t+70s).error()!=s::UdpDispatchError::time_reversed) return 21;
     auto empty=::rules::Matcher::compile({}); if (!empty) return 22;
     s::UdpDispatcher tiny(std::move(*empty),1,1,2,13);

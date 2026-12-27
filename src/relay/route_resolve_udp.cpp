@@ -88,7 +88,9 @@ namespace relay {
             std::optional<std::size_t> route_rule;
             std::optional<std::string> ov_addr;
             std::uint16_t ov_port = 0;
+            net::stream_datagrams::RouteIdleTimeout idle;
             auto capture_override = [&](rules::ProgramAction const& act) {
+                idle.apply(act);
                 if (act.override_address) ov_addr = act.override_address;
                 if (act.override_port) ov_port = act.override_port;
             };
@@ -115,7 +117,7 @@ namespace relay {
                     if (!reply) co_return std::nullopt;
                     session.count_traffic(true, payload.size());
                     co_return net::stream_datagrams::OrderedSelection{.outbound = 0, .rule = action.rule_index,
-                        .dns_reply = std::move(reply)};
+                        .dns_reply = std::move(reply), .idle_timeout_ms = idle.resolve(input.protocol, target.port)};
                 }
                 if (action.action.kind == rules::ProgramActionKind::reject ||
                     action.action.kind == rules::ProgramActionKind::route ||
@@ -185,20 +187,21 @@ namespace relay {
             } else if (session.route_snapshot)
                 selected = session.route_snapshot->matcher.choose_outbound(selected, domain.value_or(input.ip.value_or("")), true);
             if (selected == 1) co_return std::nullopt;
+            auto const idle_ms = idle.resolve(input.protocol, target.port);
             if (skip_proxy_resolve && selected >= 2) {
                 auto const port = ov_port ? ov_port : target.port;
                 if (ov_addr) {
                     if (auto literal = platform::parse_ip_address(*ov_addr)) {
-                        net::stream_datagrams::OrderedSelection result{selected, {}, route_rule, {}, std::nullopt, port};
+                        net::stream_datagrams::OrderedSelection result{selected, {}, route_rule, {}, std::nullopt, port, idle_ms};
                         net::UdpEndpoint peer{literal->size == 4 ? std::uint8_t{4} : std::uint8_t{6}, {}, port};
                         std::copy_n(literal->bytes.begin(), literal->size, peer.address.begin());
                         result.candidates.push_back(peer);
                         co_return result;
                     }
-                    co_return net::stream_datagrams::OrderedSelection{selected, {}, route_rule, {}, *ov_addr, port};
+                    co_return net::stream_datagrams::OrderedSelection{selected, {}, route_rule, {}, *ov_addr, port, idle_ms};
                 }
                 if (domain) {
-                    net::stream_datagrams::OrderedSelection result{selected, {}, route_rule, {}, std::string(*domain), port};
+                    net::stream_datagrams::OrderedSelection result{selected, {}, route_rule, {}, std::string(*domain), port, idle_ms};
                     for (auto const& endpoint : endpoints) {
                         if (endpoint.address().is_v6() && endpoint.address().to_v6().scope_id()) continue;
                         net::UdpEndpoint peer{endpoint.address().is_v4() ? std::uint8_t{4} : std::uint8_t{6}, {}, port};
@@ -230,7 +233,7 @@ namespace relay {
                 if (ov_port) {
                     if (endpoints.empty() && !domain &&
                         (target.family == net::ProxyAddressFamily::ipv4 || target.family == net::ProxyAddressFamily::ipv6)) {
-                        net::stream_datagrams::OrderedSelection result{selected, {}, route_rule};
+                        net::stream_datagrams::OrderedSelection result{.outbound = selected, .rule = route_rule, .idle_timeout_ms = idle_ms};
                         net::UdpEndpoint peer{target.family == net::ProxyAddressFamily::ipv4 ? std::uint8_t{4} : std::uint8_t{6}, {}, ov_port};
                         std::copy_n(target.bytes.begin(), peer.family == 4 ? 4 : 16, peer.address.begin());
                         result.candidates.push_back(peer);
@@ -239,7 +242,7 @@ namespace relay {
                     for (auto& ep : endpoints) ep = corosio::endpoint(ep.address(), ov_port);
                 }
             }
-            net::stream_datagrams::OrderedSelection result{selected, {}, route_rule};
+            net::stream_datagrams::OrderedSelection result{.outbound = selected, .rule = route_rule, .idle_timeout_ms = idle_ms};
             for (auto const& endpoint : endpoints) {
                 if (endpoint.address().is_v6() && endpoint.address().to_v6().scope_id()) continue;
                 net::UdpEndpoint peer{endpoint.address().is_v4() ? std::uint8_t{4} : std::uint8_t{6}, {}, endpoint.port()};

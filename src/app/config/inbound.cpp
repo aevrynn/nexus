@@ -70,6 +70,7 @@ namespace config {
             return error("fixed-udp inbound requires listen and target");
         std::uint16_t listen_port = 0;
         FixedUdpInbound cfg;
+        if (result.listen.udp_timeout_ms) cfg.idle_timeout_ms = *result.listen.udp_timeout_ms;
         bool listen_seen = false, target_seen = false, idle_seen = false;
         for (auto const& field : node.children) {
             if (field.name == "idle-timeout-ms") {
@@ -430,8 +431,6 @@ namespace config {
         apply(result.anytls); apply(result.snell); apply(result.hysteria2);
         apply(result.masque); apply(result.shadowtls); apply(result.tuic);
         apply(result.http); apply(result.naive); apply(result.fixed_udp);
-        if (result.fixed_udp && listen.udp_timeout_ms && result.fixed_udp->idle_timeout_ms == 60000)
-            result.fixed_udp->idle_timeout_ms = *listen.udp_timeout_ms;
         return port;
     }
 }

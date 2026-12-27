@@ -244,6 +244,8 @@ export namespace net::stream_datagrams {
             if (!choice || state.canceled || state.session.closed || Clock::now()>=deadline || choice->outbound==1)
                 co_return PacketAction::done;
             if (choice->dns_reply) {
+                if constexpr (requires { filter->routed(state.session,choice->idle_timeout_ms); })
+                    filter->routed(state.session,choice->idle_timeout_ms);
                 packet.payload=std::move(*choice->dns_reply);
                 packet.deadline=deadline;
                 co_return PacketAction::reply;
@@ -306,6 +308,11 @@ export namespace net::stream_datagrams {
                 }
             }
             credit->complete(payload.size());
+            // Only a single-destination inbound may change the owner's idle
+            // budget. Failed candidates leave the last successful route intact.
+            if constexpr (requires { filter->routed(state.session,choice->idle_timeout_ms); }) {
+                if (choice) filter->routed(state.session,choice->idle_timeout_ms);
+            }
             state.session.record_datagram_route(choice.has_value(),*selected);
             state.session.count_traffic(true,payload.size(),proxy,selected->outbound);
             state.session.touched=Clock::now();

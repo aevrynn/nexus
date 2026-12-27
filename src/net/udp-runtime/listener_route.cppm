@@ -2,6 +2,7 @@
 export module ss_udp.listener_route;
 import std;
 import functional;
+import capy;
 import corosio;
 import dns.corosio_local;
 import dns.policy;
@@ -11,7 +12,81 @@ export import ss_udp.resolve;
 
 export namespace shadowsocks::detail {
     enum class UdpTunnelReplyResult { delivered, dropped, busy, error };
-    using UdpTunnelReplySink = functional::move_only_function<UdpTunnelReplyResult(UdpSessionHandle const&, UdpPeer, std::span<std::uint8_t const>)>;
+    // A listener can retire independently of the shared sender. Keep its slots
+    // linked until both I/O completions have released their listener references.
+    // All operations, including cancellation, run on the same executor.
+    class UdpTunnelReplySink {
+        using Queue = functional::move_only_function<UdpTunnelReplyResult(UdpSessionHandle const&, UdpPeer,
+            std::span<std::uint8_t const>, std::size_t)>;
+    public:
+        class Link {
+            friend class UdpTunnelReplySink;
+            UdpTunnelReplySink* sink_ = nullptr;
+            Link *prev_ = nullptr, *next_ = nullptr;
+            void (*cancel_)(Link&) noexcept = nullptr;
+            bool waiting_ = false, interrupted_ = false;
+        public:
+            Link() = default;
+            Link(Link const&) = delete;
+            auto operator=(Link const&) -> Link& = delete;
+            ~Link() { detach(); }
+
+            auto attach(UdpTunnelReplySink& sink, void (*cancel)(Link&) noexcept) noexcept -> void {
+                sink_ = &sink;
+                cancel_ = cancel;
+                next_ = sink.head_;
+                if (next_) next_->prev_ = this;
+                sink.head_ = this;
+            }
+            auto detach() noexcept -> void {
+                if (!sink_) return;
+                if (prev_) prev_->next_ = next_;
+                else sink_->head_ = next_;
+                if (next_) next_->prev_ = prev_;
+                sink_ = nullptr;
+                prev_ = next_ = nullptr;
+            }
+            auto interrupt() noexcept -> void {
+                interrupted_ = true;
+                if (waiting_) sink_->space.set();
+            }
+            auto resume_replies() noexcept -> void { interrupted_ = false; }
+
+            auto deliver(UdpSessionHandle const& session, UdpPeer source, std::span<std::uint8_t const> payload,
+                         std::size_t outbound, std::chrono::steady_clock::time_point& touched) -> capy::task<bool> {
+                while (!interrupted_) {
+                    auto result = sink_->queue_(session, source, payload, outbound);
+                    if (result == UdpTunnelReplyResult::error) break;
+                    if (result != UdpTunnelReplyResult::busy) {
+                        touched = std::chrono::steady_clock::now();
+                        co_return true;
+                    }
+                    // A busy enqueue never suspends. Only a completion or an
+                    // interrupt can change readiness after this point.
+                    sink_->space.clear();
+                    waiting_ = true;
+                    auto [error] = co_await sink_->space.wait();
+                    waiting_ = false;
+                    if (error) break;
+                }
+                co_return false;
+            }
+        };
+        capy::async_event space;
+        explicit UdpTunnelReplySink(Queue queue) : queue_(std::move(queue)) {}
+        [[nodiscard]] auto drained() const noexcept -> bool { return !head_; }
+        auto stop() noexcept -> void {
+            for (auto* link = head_; link;) {
+                auto* next = link->next_; // An idle slot may detach during cancel.
+                link->cancel_(*link);
+                link = next;
+            }
+            space.set();
+        }
+    private:
+        Queue queue_;
+        Link* head_ = nullptr;
+    };
 
     struct UdpOrderedRouting {
         std::shared_ptr<rules::RouteProgram const> program;
@@ -20,7 +95,7 @@ export namespace shadowsocks::detail {
         std::chrono::milliseconds sniff_timeout{300};
         functional::move_only_function<bool(std::size_t) const> allows;
         functional::move_only_function<std::expected<void, UdpResolveError>(udp_io::io_context&, UdpDispatcher&, std::uint64_t, std::size_t,
-            std::span<UdpPeer const>, std::optional<std::string_view>, std::chrono::steady_clock::time_point, UdpTunnelReplySink) const> send;
+            std::span<UdpPeer const>, std::optional<std::string_view>, std::chrono::steady_clock::time_point, UdpTunnelReplySink&) const> send;
         functional::move_only_function<void() const> stop;
         functional::move_only_function<bool() const> drained;
         functional::move_only_function<void() const> finish;
@@ -56,11 +131,8 @@ export namespace shadowsocks::detail {
                 if (!decision.resolve_selected()) return fail(UdpResolveError::state);
                 return UdpResolvedAction::resolve_again;
             }
-            UdpTunnelReplySink sink = [&owner, outbound = step.outbound](UdpSessionHandle const& session, UdpPeer source, std::span<std::uint8_t const> payload) {
-                return owner.queue_tunnel_reply(session, source, payload, outbound);
-            };
             auto sent = owner.ordered_->send(owner.context_, owner.state_.dispatcher(), token, step.outbound,
-                decision.candidates(), decision.inbound(), deadline, std::move(sink));
+                decision.candidates(), decision.inbound(), deadline, owner.replies_);
             (void)owner.sniff_owner_->complete(token);
             if (!sent) return std::unexpected(sent.error());
             return UdpResolvedAction::complete;
