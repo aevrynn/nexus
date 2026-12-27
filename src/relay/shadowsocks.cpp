@@ -222,7 +222,7 @@ namespace relay {
                     candidates = resolved_endpoints;
                 }
                 if (stop_.stop_requested() || session_.closed) co_return TunnelConnectResult::failed;
-                if (candidates.empty() || candidates.size()>64) co_return TunnelConnectResult::retryable;
+                if (candidates.empty()) co_return TunnelConnectResult::retryable;
                 if constexpr (Fast) {
                     fast_=std::make_unique<net::FastOpenStream>(context_,std::move(resolved_endpoints),deadline,tcp_options_);
                     remote_.emplace(*fast_);

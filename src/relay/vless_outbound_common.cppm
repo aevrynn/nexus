@@ -187,7 +187,7 @@ namespace relay::vless_out_detail {
                 ? co_await resolve_bootstrap_owned(self.session_, self.context_, self.local_dns_, *self.bootstrap_, self.profile_.host, self.profile_.port, deadline)
                 : co_await resolve_local_owned(self.session_, self.context_, self.local_dns_, self.profile_.host, self.profile_.port, deadline);
             if (self.stop_.stop_requested() || self.session_.closed) co_return TunnelConnectResult::failed;
-            if (!resolved || resolved->empty() || resolved->size() > 64)
+            if (!resolved || resolved->empty())
                 co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::retryable;
             candidates = *resolved;
         }

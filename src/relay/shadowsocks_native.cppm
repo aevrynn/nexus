@@ -170,7 +170,7 @@ namespace relay::ss_detail {
             }
             if (canceled_ || session_.closed) co_return TunnelConnectResult::failed;
             if (Clock::now() >= deadline) co_return TunnelConnectResult::timeout;
-            if (!endpoints || endpoints->size() > 64) co_return TunnelConnectResult::retryable;
+            if (!endpoints) co_return TunnelConnectResult::retryable;
             for (auto const& endpoint : *endpoints) {
                 if (!valid_destination(endpoint)) continue;
                 if (detour_) {

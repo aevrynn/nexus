@@ -187,24 +187,32 @@ export namespace net {
             }
             if (plan.allow_unbound_fallback && saw_bound_attempt && all_bound_eperm) {
                 PlannedInterface unbound{};
-                containers::inplace_vector<std::pair<PlannedInterface,Endpoint>,batch_size> unbound_batch;
-                for (std::size_t ep_idx = 0; ep_idx < ordered.size(); ++ep_idx)
-                    if (admit(ep_idx) && unbound_batch.size()<batch_size) unbound_batch.emplace_back(unbound, ordered[ep_idx]);
+                // Reuse the admission decisions and scratch indices. A failed
+                // race has already tried its batch; never redial it serially.
+                std::size_t count = 0;
+                for (std::size_t i = 0; i < ordered.size(); ++i)
+                    if (admit(i)) indices[count++] = i;
+                std::size_t next = 0;
                 if constexpr (requires { Socket(socket.context()); }) {
-                    if (unbound_batch.size() >= 2) {
-                        RaceFailureSummary unbound_summary{};
-                        auto const span = std::span<std::pair<PlannedInterface, Endpoint> const>(
-                            unbound_batch.data(), unbound_batch.size());
-                        if (auto done = co_await attempts.race(span,
-                                kHappyEyeballsFallbackDelay, deadline, true, unbound_summary))
-                            co_return std::move(*done);
+                    while (count - next > 1) {
+                        containers::inplace_vector<std::pair<PlannedInterface, Endpoint>, batch_size> batch;
+                        auto const end = std::min(count, next + batch_size);
+                        for (; next < end; ++next) batch.emplace_back(unbound, ordered[indices[next]]);
+                        auto const stop = next == count ? deadline : std::min(deadline,
+                            std::chrono::steady_clock::now() + kHappyEyeballsFallbackDelay * static_cast<long long>(batch.size()));
+                        RaceFailureSummary summary{};
+                        if (auto done = co_await attempts.race({batch.data(), batch.size()},
+                                kHappyEyeballsFallbackDelay, stop, true, summary)) {
+                            if (std::get<0>(*done) != std::errc::timed_out || stop == deadline)
+                                co_return std::move(*done);
+                            last = std::get<0>(*done);
+                        }
                     }
                 }
-                for (std::size_t ep_idx = 0; ep_idx < ordered.size(); ++ep_idx) {
-                    if (!admit(ep_idx)) continue;
-                    auto stop = (dual_stack && ep_idx + 1 < ordered.size())
+                for (; next < count; ++next) {
+                    auto stop = (dual_stack && next + 1 < count)
                         ? std::min(deadline, std::chrono::steady_clock::now() + kHappyEyeballsFallbackDelay) : deadline;
-                    if (auto done = co_await attempts.single(unbound, ordered[ep_idx], stop, true)) co_return std::move(*done);
+                    if (auto done = co_await attempts.single(unbound, ordered[indices[next]], stop, true)) co_return std::move(*done);
                 }
             }
             if (!last) {

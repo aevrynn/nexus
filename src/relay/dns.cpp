@@ -480,7 +480,7 @@ namespace relay {
         policy::DnsContext input{.network=rules::Network::udp};
         if (source) { input.source_port=source->port; input.source_ip_bytes=std::span(source->address).first(source->family==4 ? 4 : 16); }
         auto resolved=co_await resolve_destination(session,context,std::move(name),port,deadline,input);
-        if (!resolved || resolved->empty() || resolved->size()>64 || session.closed || Clock::now()>=deadline) co_return std::nullopt;
+        if (!resolved || resolved->empty() || session.closed || Clock::now()>=deadline) co_return std::nullopt;
         co_return std::move(*resolved);
     }
 

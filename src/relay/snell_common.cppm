@@ -231,7 +231,7 @@ namespace relay::snell_detail {
             ? co_await resolve_bootstrap_owned(state, ctx, dns, *target.bootstrap, target.host, target.port, deadline)
             : co_await resolve_local_owned(state, ctx, dns, target.host, target.port, deadline);
         if (state.closed) co_return TunnelConnectResult::failed;
-        if (!resolved || resolved->empty() || resolved->size() > 64)
+        if (!resolved || resolved->empty())
             co_return Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::retryable;
         if (mode == SnellMode::fast_open) {
             fast = std::make_unique<net::FastOpenStream>(ctx, std::move(*resolved), deadline, options);

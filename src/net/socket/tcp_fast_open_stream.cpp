@@ -8,6 +8,7 @@ import corosio;
 
 namespace net {
 auto FastOpenStream::fail(std::error_code error) noexcept -> void {
+    if(state_==State::idle) destination_.emplace<corosio::endpoint>();
     if(state_!=State::failed) {error_=error ? error : std::make_error_code(std::errc::io_error);state_=State::failed;}
     socket_.cancel();connected_.set();
 }
@@ -31,28 +32,37 @@ auto FastOpenStream::connect(std::span<std::uint8_t const> first,StreamDeadline 
         co_return std::size_t{};
     }
     state_=State::connecting;
-    struct Guard {FastOpenStream& owner;bool done=false;~Guard(){if(!done)owner.fail(std::make_error_code(std::errc::operation_canceled));}} guard{*this};
-    auto result=co_await tcp_fast_open_candidates(socket_,std::span(endpoints_),
+    struct Guard {
+        FastOpenStream& owner;
+        bool done=false;
+        ~Guard() {
+            if (!done) {
+                owner.destination_.emplace<corosio::endpoint>();
+                owner.fail(std::make_error_code(std::errc::operation_canceled));
+            }
+        }
+    } guard{*this};
+    auto& dial=std::get<Dial>(destination_);
+    auto result=co_await tcp_fast_open_candidates(socket_,std::span(dial.candidates),
         [](auto const&,auto const& endpoint){
             auto address=endpoint.address();if(!endpoint.port() || address.is_unspecified())return false;
             if(!address.is_v6())return true;
             auto bytes=address.to_v6().to_bytes();
             bool mapped=std::ranges::all_of(std::span(bytes).first(10),[](auto byte){return byte==0;}) && bytes[10]==255 && bytes[11]==255;
             return !mapped || std::ranges::any_of(std::span(bytes).last(4),[](auto byte){return byte!=0;});
-        },first,until,options_);
+        },first,until,dial.options);
+    // Wait for every candidate operation to drain before releasing its spans,
+    // even if another reader or writer canceled us while awaiting the dial.
+    destination_.emplace<corosio::endpoint>(result.endpoint);
     if(state_==State::failed) {guard.done=true;co_return std::unexpected(error_);}
     if(result.result.error) {fail(result.result.error);guard.done=true;co_return std::unexpected(error_);}
-    // A native Fast Open send can bypass Corosio's connect bookkeeping.
-    // Retain the selected destination in the now-unused candidate list.
-    endpoints_.resize(1);
-    endpoints_.front()=result.endpoint;
     interface_index_=result.interface_index;
     state_=State::ready;connected_.set();guard.done=true;co_return result.result.accepted;
 }
 
 FastOpenStream::FastOpenStream(corosio::io_context& context,std::vector<corosio::endpoint> endpoints,
     Clock::time_point deadline,platform::TcpSocketOptions options)
-    :socket_(context),endpoints_(std::move(endpoints)),options_(std::move(options)),connect_deadline_(deadline) {}
+    :socket_(context),destination_(std::in_place_type<Dial>,std::move(endpoints),std::move(options)),connect_deadline_(deadline) {}
 
 auto FastOpenStream::cancel() noexcept -> void {fail(std::make_error_code(std::errc::operation_canceled));}
 

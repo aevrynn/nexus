@@ -44,7 +44,7 @@ namespace relay {
                     if (!resolved) co_return false;
                     endpoints = std::move(*resolved);
                 }
-                if (session.closed || endpoints.empty() || endpoints.size() > 64) co_return false;
+                if (session.closed || endpoints.empty()) co_return false;
                 std::erase_if(endpoints, [](auto const& endpoint) { return !valid_destination(endpoint); });
                 if (endpoints.empty()) co_return false;
                 auto [error, connected] = co_await corosio::timeout(corosio::connect(session.target, std::move(endpoints)), limit);

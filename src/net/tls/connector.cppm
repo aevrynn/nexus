@@ -94,7 +94,7 @@ export namespace tls::detail {
             if (candidates.empty()) {
                 resolved.emplace(co_await resolver_(deadline));
                 if (canceled_) co_return ConnectResult::failed;
-                if (!*resolved || (**resolved).empty() || (**resolved).size()>64)
+                if (!*resolved || (**resolved).empty())
                     co_return ConnectClock::now()>=deadline ? ConnectResult::timeout : ConnectResult::retryable;
                 candidates=**resolved;
             }
@@ -163,7 +163,7 @@ export namespace tls::detail {
             struct Guard {FastOpenPhysicalConnector& owner;bool done=false;~Guard(){owner.starting_=false;if(!done)owner.cancel();}} guard{*this};
             auto endpoints=co_await resolver_(deadline);
             if(canceled_)co_return ConnectResult::failed;
-            if(!endpoints || endpoints->empty() || endpoints->size()>64)
+            if(!endpoints || endpoints->empty())
                 co_return ConnectClock::now()>=deadline ? ConnectResult::timeout : ConnectResult::retryable;
             auto now=std::chrono::duration_cast<std::chrono::milliseconds>(ConnectClock::now().time_since_epoch()).count();
             auto end=std::chrono::duration_cast<std::chrono::milliseconds>(deadline.time_since_epoch()).count();
@@ -346,7 +346,7 @@ export namespace tls::detail {
             if (candidates.empty()) {
                 resolved.emplace(co_await (*resolver_)(deadline));
                 if (canceled_) co_return ConnectResult::failed;
-                if (!*resolved || (**resolved).empty() || (**resolved).size()>64)
+                if (!*resolved || (**resolved).empty())
                     co_return ConnectClock::now()>=deadline ? ConnectResult::timeout : ConnectResult::retryable;
                 candidates=**resolved;
             }

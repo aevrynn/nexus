@@ -24,7 +24,7 @@ namespace relay {
             auto answer=bootstrap ? co_await resolve_bootstrap_owned(session,*context,dns,*bootstrap,std::string(host),port,deadline)
                                   : co_await resolve_local_owned(session,*context,dns,std::string(host),port,deadline);
             if (session.closed || dns.canceled) co_return TunnelConnectResult::failed;
-            if (!answer || answer->empty() || answer->size()>64)
+            if (!answer || answer->empty())
                 co_return Clock::now()>=deadline ? TunnelConnectResult::timeout : TunnelConnectResult::retryable;
             candidates.endpoints=std::move(*answer);
         }
