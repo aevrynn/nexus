@@ -46,7 +46,7 @@ module :private;
 namespace platform::ip {
     auto merge(std::vector<V4Interval>& ranges) -> void {
         if (ranges.size()<2) return;
-        std::ranges::sort(ranges,{},&V4Interval::first);
+        std::ranges::sort(ranges,[](V4Interval a,V4Interval b) { return a.first<b.first; });
         std::size_t out=0;
         for (std::size_t i=1;i<ranges.size();++i) {
             auto& last=ranges[out].last;
@@ -60,7 +60,7 @@ namespace platform::ip {
     auto merge(std::vector<V6Interval>& ranges) -> void {
         if (ranges.size()<2) return;
         // Equal starts collapse to their maximum end regardless of tie order.
-        std::ranges::sort(ranges,{},&V6Interval::first);
+        std::ranges::sort(ranges,[](V6Interval const& a,V6Interval const& b) { return a.first<b.first; });
         std::size_t out=0;
         for (std::size_t i=1;i<ranges.size();++i) {
             auto& last=ranges[out].last;
