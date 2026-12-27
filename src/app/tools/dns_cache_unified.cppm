@@ -22,7 +22,7 @@ export namespace cli {
         std::uint64_t view_ = 0;
         mutable std::mutex save_mutex_;
         mutable std::optional<std::pair<std::uint64_t, ::state::Fingerprint>> last_saved_;
-        static constexpr std::size_t prefix_bytes = 12, row_bytes = 31;
+        static constexpr std::size_t prefix_bytes = ::state::dns_shard_prefix_bytes, row_bytes = 31;
 
         static auto wall_seconds() noexcept -> std::uint64_t {
             return std::chrono::duration_cast<std::chrono::seconds>(
@@ -35,19 +35,18 @@ export namespace cli {
             auto rows = input.number(4), saved = input.number(8), now = wall_seconds();
             if (input.invalid || bytes.size() < prefix_bytes || rows > ::state::dns_shard_max_rows_for(bytes.size()) || saved > now)
                 return std::unexpected("invalid DNS cache shard");
-            auto elapsed = static_cast<std::uint32_t>(std::min<std::uint64_t>(now - saved, 600) + 1);
+            auto elapsed = static_cast<std::uint32_t>(std::min<std::uint64_t>(now - saved, std::numeric_limits<std::uint32_t>::max() - 1u) + 1);
             auto clock = std::chrono::steady_clock::now();
             for (std::uint64_t index = 0; index < rows; ++index) {
-                auto upstream = input.number(2);
+                auto upstream = input.number(4);
                 auto flags = input.number(1);
                 auto port = static_cast<std::uint16_t>(input.number(2));
                 auto address = input.take(16);
-                auto scope = static_cast<std::uint32_t>(input.number(4));
-                auto ttl = input.number(2);
+                auto ttl = input.number(4);
                 auto query_size = input.number(2), answer_size = input.number(2);
                 auto question = input.take(query_size), answer = input.take(answer_size);
                 if (input.invalid || upstream >= persistent_.size() || !persistent_[upstream] || flags > 3 ||
-                    !port || scope != 0 || !ttl || ttl > 600 || question.empty() || answer.empty()) break;
+                    !port || !ttl || question.empty() || answer.empty()) break;
                 std::array<std::uint8_t, 16> raw;
                 std::memcpy(raw.data(), address.data(), raw.size());
                 corosio::endpoint endpoint;
@@ -59,7 +58,7 @@ export namespace cli {
                 }
                 auto query = std::span(reinterpret_cast<std::uint8_t const*>(question.data()), question.size());
                 auto response = reinterpret_cast<std::uint8_t const*>(answer.data());
-                if (!cache.restore({static_cast<std::size_t>(upstream), endpoint, bool(flags & 2), nullptr, view_, scope}, query,
+                if (!cache.restore({static_cast<std::size_t>(upstream), endpoint, bool(flags & 2), nullptr, view_, 0}, query,
                     {response, response + answer.size()}, static_cast<std::uint32_t>(ttl), elapsed, clock)) break;
                 if (index + 1 == rows && input.complete()) return {};
             }
@@ -78,7 +77,9 @@ export namespace cli {
               limit_(routing.unified_cache_bytes > ::state::header_bytes
                   ? std::min(routing.unified_cache_bytes - ::state::header_bytes, ::state::dns_shard_payload)
                   : 0) {
-            std::string identity("NXDN04-S1");
+            // S2 uses the former zero scope field to widen both upstream and TTL.
+            // A different fingerprint prevents old rows from being misinterpreted.
+            std::string identity("NXDN04-S2");
             append_be32(identity, routing.message_cache_policy.size());
             identity += routing.message_cache_policy;
             if (!routing.cache_rule_fingerprints.empty()) {
@@ -165,28 +166,28 @@ export namespace cli {
                 captured_epoch = epoch_;
             }
             if (!captured_epoch || view != view_ || limit_ <= prefix_bytes) return {};
-            auto rows = cache.checkpoint(std::chrono::steady_clock::now(), limit_ - prefix_bytes, row_bytes,
-                [&](dns::MessageCache::View const& key) {
-                    return key.policy_view == view && !key.local && key.upstream < persistent_.size() &&
-                        persistent_[key.upstream];
-                });
-            constexpr auto max_rows = std::size_t{std::numeric_limits<std::uint32_t>::max()};
-            if (rows.size() > max_rows) rows.erase(rows.begin() + max_rows, rows.end());
             ::state::Bytes body;
-            ::state::append_le(body, rows.size(), 4);
+            body.reserve(std::min<std::size_t>(limit_, 4096));
+            ::state::append_le(body, 0, 4);
             ::state::append_le(body, wall_seconds(), 8);
-            for (auto const& [key, query, answer, ttl] : rows) {
-                ::state::append_le(body, key.upstream, 2);
-                ::state::append_le(body, key.ipv6 | (key.tcp << 1), 1);
-                ::state::append_le(body, key.port, 2);
-                body.append_range(std::as_bytes(std::span(key.address)));
-                ::state::append_le(body, key.scope, 4);
-                ::state::append_le(body, ttl, 2);
-                ::state::append_le(body, query.size(), 2);
-                ::state::append_le(body, answer.size(), 2);
-                body.append_range(std::as_bytes(std::span(query)));
-                body.append_range(std::as_bytes(std::span(answer)));
-            }
+            std::uint32_t count = 0;
+            cache.checkpoint(std::chrono::steady_clock::now(), limit_ - prefix_bytes, row_bytes,
+                [&](dns::MessageCache::View const& key) {
+                    return key.policy_view == view && !key.local && !key.scope && key.port &&
+                        std::in_range<std::uint32_t>(key.upstream) && key.upstream < persistent_.size() && persistent_[key.upstream];
+                }, [&](auto const& key, auto const& query, auto const& answer, std::uint32_t ttl) {
+                    ++count;
+                    ::state::append_le(body, key.upstream, 4);
+                    ::state::append_le(body, key.ipv6 | (key.tcp << 1), 1);
+                    ::state::append_le(body, key.port, 2);
+                    body.append_range(std::as_bytes(std::span(key.address)));
+                    ::state::append_le(body, ttl, 4);
+                    ::state::append_le(body, query.size(), 2);
+                    ::state::append_le(body, answer.size(), 2);
+                    body.append_range(std::as_bytes(std::span(query)));
+                    body.append_range(std::as_bytes(std::span(answer)));
+                });
+            for (unsigned i = 0; i < 4; ++i) body[i] = static_cast<std::byte>((count >> (8 * i)) & 255);
             auto content_hash = ::state::fingerprint(std::span(body).subspan(prefix_bytes));
             {
                 std::lock_guard lock(save_mutex_);

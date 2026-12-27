@@ -1,6 +1,5 @@
 export module dns.message_cache;
 import std;
-import functional;
 import utility;
 import containers.cache_index;
 import containers.swiss_group;
@@ -72,7 +71,44 @@ export namespace dns {
 
     private:
         struct Key { View view;Bytes query; };
-        struct Entry { Key key;Response response;Clock::time_point stored,expires,refresh_after{};std::size_t cost=0; };
+        // A hit only needs the validated wire and the offsets of real TTL fields.
+        // Keep small answers inline without limiting the number of records.
+        struct CachedWire {
+            Bytes wire;
+            std::array<std::uint16_t,4> small{};
+            std::unique_ptr<std::uint16_t[]> extra;
+            std::uint16_t count=0;
+            bool stale_allowed=false;
+
+            auto assign(Response& r,Question const& question) -> bool {
+                if (r.wire.size()>65535 || !valid_record_headers(r,r.wire)) return false;
+                if (r.records.size()>small.size())
+                    extra=std::make_unique_for_overwrite<std::uint16_t[]>(r.records.size());
+                auto offsets=extra ? extra.get() : small.data();
+                for (auto const& record:r.records) {
+                    if (record.type==41) continue;
+                    offsets[count++]=static_cast<std::uint16_t>(record.data_offset-6);
+                    if (!r.rcode && record.section==Section::answer && record.type==question.type &&
+                        record.klass==question.klass) stale_allowed=true;
+                }
+                if (r.wire.capacity()>2*r.wire.size()+512) wire.assign(r.wire.begin(),r.wire.end());
+                else wire=std::move(r.wire);
+                return true;
+            }
+            auto reply(Bytes& out,std::uint64_t elapsed,std::uint16_t id,std::uint32_t limit,bool stale=false) const -> void {
+                out.assign(wire.begin(),wire.end());
+                out[0]=static_cast<std::uint8_t>(id>>8);out[1]=static_cast<std::uint8_t>(id);
+                auto offsets=extra ? extra.get() : small.data();
+                for (std::size_t i=0;i<count;++i) {
+                    auto pos=offsets[i];
+                    auto original=message_wire::get32(wire,pos);
+                    auto ttl=elapsed>=original ? (stale && original ? limit : 0u)
+                        : std::min(limit,original-static_cast<std::uint32_t>(elapsed));
+                    for (unsigned j=0;j<4;++j) out[pos+j]=static_cast<std::uint8_t>(ttl>>(24-8*j));
+                }
+            }
+        };
+        struct Entry { Key key;CachedWire response;Clock::time_point stored,expires,refresh_after{};std::size_t cost=0; };
         struct Pending { Key key;std::uint64_t sequence;std::weak_ptr<QueryFlight> flight; };
         containers::IntrusiveLruTable<Entry> entries_;
         detail::PendingIndex<Pending> pending_;
@@ -133,12 +169,6 @@ export namespace dns {
         }
         auto hash_key(Key const& k) const noexcept -> std::size_t {
             return hash_key(k.view,k.query);
-        }
-        static auto size(Entry const& entry) noexcept -> std::size_t {
-            auto const& r=entry.response;
-            auto result=sizeof(Entry)+entry.key.query.capacity()+r.wire.capacity()+r.records.capacity()*sizeof(Record);
-            for(auto const& record:r.records) {result+=record.name.capacity();if(record.cname)result+=record.cname->capacity();}
-            return result;
         }
         static auto cacheable_query(QueryMessage const& query) -> bool {
             // ECS is keyed by its exact source prefix; transaction-specific
@@ -229,38 +259,22 @@ export namespace dns {
         auto clear_entries() noexcept -> void { entries_.clear(); bytes_=0; }
         auto refresh_token() const noexcept -> std::stop_token {return refresh_stop_.get_token();}
         auto stop_refreshes() noexcept -> void {refresh_stop_.request_stop();}
-        struct SavedAnswer {
-            View view;
-            Bytes query;
-            Bytes response;
-            std::uint32_t remaining;
-        };
-
-        auto checkpoint(this MessageCache const& self,std::span<View const> views,Clock::time_point now,
-            std::size_t bytes_left) -> std::vector<SavedAnswer> {
-            return self.checkpoint(now,bytes_left,8,[&](View const& view) {
-                return view.upstream<views.size() && view.matches(views[view.upstream]);
-            });
-        }
-
-        auto checkpoint(this MessageCache const& self,Clock::time_point now,std::size_t bytes_left,
-            std::size_t overhead,functional::function_ref<bool(View const&)> include) -> std::vector<SavedAnswer> {
-            std::vector<SavedAnswer> result;
-            self.entries_.for_each([&](Entry const& entry) {
-                if (!include(entry.key.view) || now>=entry.expires) return;
+        template<class Include,class Emit>
+        auto checkpoint(Clock::time_point now,std::size_t bytes_left,std::size_t overhead,
+            Include include,Emit emit) const -> void {
+            Bytes scratch;
+            entries_.for_each([&](Entry const& entry) {
+                if (now>=entry.expires || !include(entry.key.view)) return;
                 auto cost=overhead+entry.key.query.size()+entry.response.wire.size();
-                if (cost>bytes_left) return;
-                auto remaining=std::chrono::duration_cast<std::chrono::seconds>(entry.expires-now);
-                if (remaining.count()<=0) return;
-                auto elapsed=std::chrono::ceil<std::chrono::seconds>(now-entry.stored);
-                auto wire=entry.response.wire;
-                auto ttl=static_cast<std::uint32_t>(remaining.count());
-                if (age_response_wire(entry.response,wire,static_cast<std::uint64_t>(elapsed.count()),0,ttl)) {
-                    result.push_back({entry.key.view,entry.key.query,std::move(wire),ttl});
-                    bytes_left-=cost;
-                }
+                if (cost>bytes_left || entry.key.query.size()>65535) return;
+                auto remaining=std::chrono::duration_cast<std::chrono::seconds>(entry.expires-now).count();
+                if (remaining<=0) return;
+                auto elapsed=std::chrono::ceil<std::chrono::seconds>(now-entry.stored).count();
+                auto ttl=static_cast<std::uint32_t>(remaining);
+                entry.response.reply(scratch,static_cast<std::uint64_t>(std::max<std::int64_t>(elapsed,0)),0,ttl);
+                emit(entry.key.view,entry.key.query,scratch,ttl);
+                bytes_left-=cost;
             });
-            return result;
         }
 
         auto restore(this MessageCache& self,View const& view,std::span<std::uint8_t const> question,
@@ -270,10 +284,7 @@ export namespace dns {
             auto parsed=parse_owned_response(std::move(answer),0,query->question);
             if (!parsed || !validate_response_ecs(*query,*parsed)) return false;
             if (elapsed>=remaining) return true;
-            auto wire=parsed->wire;
-            if (!age_response_wire(*parsed,wire,elapsed,0,remaining-elapsed)) return false;
-            parsed=parse_owned_response(std::move(wire),0,query->question);
-            if (!parsed) return false;
+            if (!age_response(*parsed,elapsed,0,remaining-elapsed)) return false;
             auto ticket=self.begin(view,*query);
             if (!ticket) return false;
             self.publish(*ticket,*query,std::move(*parsed),now);
@@ -310,11 +321,11 @@ export namespace dns {
             }
             entries_.promote(*idx);
             auto const& entry=entries_.at(*idx);
-            auto wire=entry.response.wire;
             auto elapsed=std::chrono::ceil<std::chrono::seconds>(now-entry.stored).count();
             auto remaining=std::chrono::duration_cast<std::chrono::seconds>(entry.expires-now).count();
-            if(!age_response_wire(entry.response,wire,static_cast<std::uint64_t>(std::max<std::int64_t>(elapsed,0)),query.id,
-                static_cast<std::uint32_t>(std::max<std::int64_t>(remaining,0))))return {};
+            Bytes wire;
+            entry.response.reply(wire,static_cast<std::uint64_t>(std::max<std::int64_t>(elapsed,0)),query.id,
+                static_cast<std::uint32_t>(std::max<std::int64_t>(remaining,0)));
             return wire;
         }
         [[nodiscard]] auto lookup_stale(View const& view,QueryMessage const& query,Clock::time_point now)
@@ -328,20 +339,14 @@ export namespace dns {
             auto idx=entries_.find(h,[&](Entry const& item) {return same(item.key,view,*qwire);});
             if (!idx) return {};
             auto& entry=entries_.at(*idx);
-            if (now<entry.expires || entry.response.rcode) return {};
+            if (now<entry.expires || !entry.response.stale_allowed) return {};
             auto remaining=std::chrono::duration_cast<std::chrono::seconds>(stale_until(entry)-now).count();
-            if (remaining<1 || !std::ranges::any_of(entry.response.records,[&](auto const& record) {
-                return record.section==Section::answer && record.type==query.question.type && record.klass==query.question.klass;
-            })) return {};
+            if (remaining<1) return {};
             auto ttl=static_cast<std::uint32_t>(std::min<std::int64_t>(remaining,30));
-            auto elapsed=static_cast<std::uint64_t>(std::chrono::ceil<std::chrono::seconds>(now-entry.stored).count());
-            auto wire=entry.response.wire;
-            if (!age_response_wire(entry.response,wire,elapsed,query.id,ttl)) return {};
+            auto elapsed=std::chrono::ceil<std::chrono::seconds>(now-entry.stored).count();
+            Bytes wire;
+            entry.response.reply(wire,static_cast<std::uint64_t>(elapsed),query.id,ttl,true);
             wire[3]&=static_cast<std::uint8_t>(~authenticated_data_flag);
-            for (auto const& record : entry.response.records) {
-                if (record.type!=41 && record.ttl && record.ttl<=elapsed)
-                    wire[record.data_offset-3]=static_cast<std::uint8_t>(ttl);
-            }
             std::optional<Ticket> refresh;
             if (now>=entry.refresh_after && !pending_.has_key(h,[&](Pending const& item) {return same(item.key,view,*qwire);})) {
                 refresh=begin(view,query);
@@ -370,7 +375,7 @@ export namespace dns {
             auto flight=std::make_shared<QueryFlight>(deadline);
             // Replaced flights can remain live until their callers drain. Avoid
             // scanning all live waiters on every new query during that interval.
-            if (flights_.size()>=std::max(max_pending_,sweep_after_)) {
+            if (flights_.size()>=std::max(std::min<std::size_t>(max_pending_,128),sweep_after_)) {
                 std::erase_if(flights_,[](auto const& w){return w.expired();});
                 sweep_after_=flights_.size()+flights_.size()/2+1;
             }
@@ -418,8 +423,10 @@ export namespace dns {
             auto h=hash_key(k);
             if(auto old=entries_.find(h,[&](Entry const& value){return same(value.key,k);})) erase_idx(*old);
             if(!ttl)return;
-            Entry entry{std::move(k),std::move(response),now,now+std::chrono::seconds(*ttl)};
-            entry.cost=size(entry);
+            Entry entry{std::move(k),{},now,now+std::chrono::seconds(*ttl)};
+            if (!entry.response.assign(response,query.question)) return;
+            entry.cost=sizeof(Entry)+entry.key.query.capacity()+entry.response.wire.capacity();
+            if (entry.response.extra) entry.cost+=response.records.size()*sizeof(std::uint16_t);
             if(entry.cost>byte_capacity_)return;
             while(!entries_.empty() && (entries_.size()>=capacity_ || bytes_>byte_capacity_-entry.cost)) {
                 erase_idx(*entries_.lru());

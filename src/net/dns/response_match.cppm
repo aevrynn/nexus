@@ -128,10 +128,7 @@ export namespace dns {
 }
 
 export namespace dns {
-    // Age a wire copy using the immutable parsed records. Validate all record
-    // headers before writing; OPT's TTL contains flags and is never aged.
-    [[nodiscard]] inline auto age_response_wire(Response const& response,Bytes& wire,std::uint64_t elapsed_seconds,std::uint16_t new_id,
-        std::optional<std::uint32_t> maximum_ttl={}) noexcept -> bool {
+    [[nodiscard]] inline auto valid_record_headers(Response const& response,std::span<std::uint8_t const> wire) noexcept -> bool {
         if (wire.size()<12) return false;
         auto read16=[&](std::size_t pos) { return std::uint16_t((std::uint16_t(wire[pos])<<8)|wire[pos+1]); };
         auto read32=[&](std::size_t pos) { return (std::uint32_t(wire[pos])<<24)|(std::uint32_t(wire[pos+1])<<16)|
@@ -143,6 +140,13 @@ export namespace dns {
             if (read16(header)!=record.type || read16(header+2)!=record.klass ||
                 read32(header+4)!=record.ttl || read16(header+8)!=record.data_length) return false;
         }
+        return true;
+    }
+    // Age a wire copy using the immutable parsed records. Validate all record
+    // headers before writing; OPT's TTL contains flags and is never aged.
+    [[nodiscard]] inline auto age_response_wire(Response const& response,Bytes& wire,std::uint64_t elapsed_seconds,std::uint16_t new_id,
+        std::optional<std::uint32_t> maximum_ttl={}) noexcept -> bool {
+        if (!valid_record_headers(response,wire)) return false;
         wire[0]=static_cast<std::uint8_t>(new_id>>8);wire[1]=static_cast<std::uint8_t>(new_id);
         for (auto const& record:response.records) {
             if (record.type==41) continue;

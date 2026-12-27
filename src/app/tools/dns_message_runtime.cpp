@@ -165,7 +165,7 @@ namespace cli {
             auto view = snap.view.value_or(0); prog->observed_view = view;
             if (!std::exchange(prog->restored, true)) {
                 auto restored = prog->unified_cache->restore(*prog->cache, view);
-                if (!restored) logs.emit(logging::Level::warn, logging::Domain::dns, 120, {}, "DNS message cache restore failed: {}", logs.private_text(restored.error()));
+                if (!restored) logs.emit(logging::Level::warn, logging::Domain::dns, 120, {}, "DNS message cache restore failed: {}", restored.error());
             }
         }
         if (snap.rules && policy::dns_context_requirements(*snap.rules).dns_context) {
@@ -221,7 +221,7 @@ namespace cli {
         if (!program || !program->observed_view) return;
         try {
             auto log_err = [this](std::string const& e) {
-                logs.emit(logging::Level::warn, logging::Domain::dns, 121, {}, "DNS message cache checkpoint failed: {}", logs.private_text(e));
+                logs.emit(logging::Level::warn, logging::Domain::dns, 121, {}, "DNS message cache checkpoint failed: {}", e);
             };
             if (program->unified_cache) {
                 if (auto p = program->unified_cache->prepare_save(*program->cache, *program->observed_view))
@@ -280,7 +280,7 @@ namespace cli {
                 if (program && program->cache) { if (network_reset) program->cache->cancel_and_clear(); else program->cache->clear(); }
                 if (program && program->unified_cache)
                     if (auto r = program->unified_cache->refresh_epoch(); !r)
-                        logs.emit(logging::Level::warn, logging::Domain::dns, 121, {}, "DNS message cache epoch refresh failed: {}", logs.private_text(r.error()));
+                        logs.emit(logging::Level::warn, logging::Domain::dns, 121, {}, "DNS message cache epoch refresh failed: {}", r.error());
             } catch (...) {}
         };
         if (worker.joinable() && std::this_thread::get_id() != worker.get_id()) synchronize(run_clear); else run_clear();
@@ -474,7 +474,7 @@ namespace cli {
             if (staged_program_ && staged_program_->cache) staged_program_->cache->clear();
             if (staged_program_ && staged_program_->unified_cache)
                 if (auto r = staged_program_->unified_cache->refresh_epoch(); !r)
-                    logs_->emit(logging::Level::warn, logging::Domain::dns, 121, {}, "DNS message cache epoch refresh failed: {}", logs_->private_text(r.error()));
+                    logs_->emit(logging::Level::warn, logging::Domain::dns, 121, {}, "DNS message cache epoch refresh failed: {}", r.error());
         } catch (...) {}
     }
     auto DnsMessageRuntime::reset_network() noexcept -> void {

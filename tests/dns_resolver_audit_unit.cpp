@@ -292,8 +292,9 @@ dns {{ servers {{ udp "up" host="127.0.0.1" port={}; }}; final "up"; }})kdl", dn
     auto seed_msg_cache(dns::MessageCache& cache, io::endpoint ep, std::uint64_t view, std::uint32_t scope,
                         std::string_view name, std::array<std::uint8_t, 4> ip) -> void {
         auto q = dns::make_query(0, dns::Question{std::string(name), 1, 1});
-        auto r = make_dns_reply(*q, ip, 300);
-        check(cache.restore(dns::MessageCache::View{0, ep, false, nullptr, view, scope}, *q, std::move(r), 300, 0, Clock::now()), "seed");
+        auto ttl = name == "h0.test" ? 86400u : name == "h259.test" ? 3600u : 300u;
+        auto r = make_dns_reply(*q, ip, ttl);
+        check(cache.restore(dns::MessageCache::View{0, ep, false, nullptr, view, scope}, *q, std::move(r), ttl, 0, Clock::now()), "seed");
     }
 
     // DNS-3 [P2] & DNS-4 [P2]: >256 rows snapshot save/inspect/restore AND independent-cache scope persistence.
@@ -311,6 +312,7 @@ dns {{ servers {{ udp "up" host="127.0.0.1" port={}; }}; final "up"; }})kdl", dn
         check(bool(u3.restore(mem3, 1)), "DNS-3: initial restore");
         for (int i = 0; i < 260; ++i)
             seed_msg_cache(mem3, ep, 1, 0, std::format("h{}.test", i), {198, 51, 100, static_cast<std::uint8_t>(i & 255)});
+        seed_msg_cache(mem3, ep, 1, 1, "scoped.test", {198, 51, 100, 1});
         check(bool(u3.save(mem3, 1)), "DNS-3: save 260 rows");
         auto inv = ::state::inspect_dns(root3.path);
         check(inv.health == "ok" && inv.entries == 260, std::format("DNS-3: inspect ok & 260 ({} {})", inv.health, inv.entries));
@@ -319,6 +321,10 @@ dns {{ servers {{ udp "up" host="127.0.0.1" port={}; }}; final "up"; }})kdl", dn
         auto q259 = dns::parse_query(*dns::make_query(0, dns::Question{"h259.test", 1, 1}));
         dns::MessageCache::View v0{0, ep, false, nullptr, 1, 0};
         check(rel3.lookup(v0, *q0, Clock::now()).has_value() && rel3.lookup(v0, *q259, Clock::now()).has_value(), "DNS-3: h0 & h259 hit");
+        auto later = Clock::now() + std::chrono::seconds(7200);
+        check(rel3.lookup(v0, *q0, later).has_value() && !rel3.lookup(v0, *q259, later),
+              "DNS-3: 32-bit TTL survives persistence and expires independently");
+        check(!rel3.lookup(v0, *q0, later + std::chrono::seconds(86400)), "DNS-3: long TTL expires");
         config::DnsRouting r4 = r3; r4.unified_cache_root = root4.path.string(); r4.message_cache_policy = "w38-rows-alt"; r3.unified_cache_root = root4.path.string();
         cli::UnifiedDnsCache u4(r4, ups), u4_off(r3, ups);
         check(u4.identity_fingerprint() != u4_off.identity_fingerprint(), "DNS-4: policy change toggles fingerprint");

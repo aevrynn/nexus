@@ -119,6 +119,27 @@ namespace {
         if (!mcache.lookup(view,q0,now).has_value()) return 133;
         for (std::size_t i=1;i<tickets.size();++i) mcache.cancel(tickets[i]);
         if (!mcache.begin(view,overflow_q).has_value()) return 134;
+        // Multiple TTL offsets, EDNS flags, cache hit IDs and stale replies.
+        auto many = make_a_response("m0.test",1,21).wire;
+        d::Bytes rr(many.end()-16,many.end());
+        for (int i=1;i<6;++i) many.insert(many.end(),rr.begin(),rr.end());
+        many[7]=6; many[11]=1;
+        many.insert(many.end(),{0,0,41,4,208,0,0,128,0,0,0});
+        auto response=d::parse_response(many,1,q0.question);
+        auto ticket=mcache.begin(view,q0);
+        if (!response || !ticket) return 151;
+        response->wire.reserve(65535);
+        mcache.publish(*ticket,q0,std::move(*response),now);
+        q0.id=0x2345;
+        auto check_reply=[&](d::Bytes const& wire,std::uint32_t ttl) {
+            auto parsed=d::parse_response(wire,q0.id,q0.question);
+            return parsed && parsed->records.size()>=6 && parsed->edns && parsed->edns->flags==0x8000 &&
+                std::ranges::all_of(parsed->records,[&](auto const& r){return r.type==41 || r.ttl==ttl;});
+        };
+        auto fresh=mcache.lookup(view,q0,now+std::chrono::seconds(7));
+        if (!fresh || !check_reply(*fresh,53)) return 152;
+        auto stale=mcache.lookup_stale(view,q0,now+std::chrono::seconds(110));
+        if (!stale || !check_reply(stale->wire,10)) return 153;
         d::AddressCache big_ac(2'000'000);
         if (big_ac.capacity()!=2'000'000 || big_ac.size()!=0) return 135;
         d::ResponseCache big_rc(100'000);
