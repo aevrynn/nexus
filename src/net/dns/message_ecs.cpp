@@ -116,7 +116,7 @@ namespace dns {
         auto extra=std::size_t{4}+original->data.size();
         if(output->size()+extra+(opt==response.records.end() ? 11 : 0)>65535)return std::unexpected(MessageError::limit);
         if(opt==response.records.end()) {
-            auto count=get16(*output,10);if(count==65535 || response.records.size()>=128)return std::unexpected(MessageError::limit);
+            auto count=get16(*output,10);if(count==65535 || response.records.size()>=max_wire_records)return std::unexpected(MessageError::limit);
             (*output)[10]=static_cast<std::uint8_t>((count+1)>>8);(*output)[11]=static_cast<std::uint8_t>(count+1);
             auto payload=std::clamp<std::uint16_t>(query.edns->udp_payload_size,512,4096);
             output->insert(output->end(),{0,0,41,static_cast<std::uint8_t>(payload>>8),static_cast<std::uint8_t>(payload),0,0,static_cast<std::uint8_t>(query.edns->dnssec_ok ? 0x80 : 0),0,0,0});
@@ -207,8 +207,9 @@ namespace dns {
         }
         return std::unexpected(MessageError::malformed);
     }
-    auto strip_response_tcp_keepalive(Response& response,std::uint16_t id,
-        Question const& expected,bool remove_synthesized_opt,bool strip_option) -> std::expected<TcpKeepalive,MessageError> {
+    namespace {
+    auto strip_hop_options(Response& response,std::uint16_t id,
+        Question const& expected,bool remove_synthesized_opt,bool strip_keepalive,bool strip_padding) -> std::expected<TcpKeepalive,MessageError> {
         auto opt=std::ranges::find(response.records,std::uint16_t{41},&Record::type);
         if(opt==response.records.end()) return TcpKeepalive{};
         if(opt->data_offset<11 || opt->data_offset>response.wire.size() ||
@@ -217,14 +218,17 @@ namespace dns {
         bool const edns0_ok=response.edns && response.edns->version==0 && response.rcode!=16;
         auto options=std::span(response.wire).subspan(opt->data_offset,opt->data_length);
         TcpKeepalive keepalive{};
-        Bytes kept;
-        kept.reserve(options.size());
+        std::size_t removed=0;
+        auto should_strip=[&](std::uint16_t code) {
+            return (strip_keepalive && code==edns_option_tcp_keepalive) || (strip_padding && code==12);
+        };
         for(std::size_t pos=0;pos<options.size();) {
             if(options.size()-pos<4) return std::unexpected(MessageError::malformed);
             auto code=get16(options,pos),length=get16(options,pos+2);
             if(length>options.size()-(pos+4)) return std::unexpected(MessageError::malformed);
             if(remove_synthesized_opt && code==8) return std::unexpected(MessageError::mismatch);
-            if(strip_option && code==edns_option_tcp_keepalive) {
+            if(should_strip(code)) removed+=4+length;
+            if(strip_keepalive && code==edns_option_tcp_keepalive) {
                 if(edns0_ok) {
                     keepalive.present=true;
                     if(length==2) {
@@ -232,15 +236,13 @@ namespace dns {
                         keepalive.timeout=keepalive.timeout ? std::min(*keepalive.timeout,ms) : ms;
                     }
                 }
-            } else {
-                kept.insert(kept.end(),options.begin()+static_cast<std::ptrdiff_t>(pos),
-                    options.begin()+static_cast<std::ptrdiff_t>(pos+4+length));
             }
             pos+=4+length;
         }
         bool const drop_opt=remove_synthesized_opt && response.rcode<=15;
-        bool const changed=drop_opt || (strip_option && kept.size()!=options.size());
-        if(!changed) return keepalive;
+        if(!drop_opt && !removed) return keepalive;
+        if(strip_padding && std::ranges::any_of(response.records,[](auto const& rr){return rr.type==24 || rr.type==250;}))
+            return keepalive;
         auto output=copy_response_wire(response,id,{});
         if(!output) return std::unexpected(output.error());
         if(drop_opt) {
@@ -254,18 +256,35 @@ namespace dns {
             output->erase(output->begin()+static_cast<std::ptrdiff_t>(start),
                 output->begin()+static_cast<std::ptrdiff_t>(start+size));
         } else {
-            if(auto rebased=rebase_ecs_edit(response,*output,opt->data_offset,opt->data_length,kept.size());!rebased)
+            auto kept=options.size()-removed;
+            if(auto rebased=rebase_ecs_edit(response,*output,opt->data_offset,opt->data_length,kept);!rebased)
                 return std::unexpected(rebased.error());
-            (*output)[opt->data_offset-2]=static_cast<std::uint8_t>(kept.size()>>8);
-            (*output)[opt->data_offset-1]=static_cast<std::uint8_t>(kept.size());
-            auto begin=output->begin()+static_cast<std::ptrdiff_t>(opt->data_offset);
-            output->erase(begin,begin+static_cast<std::ptrdiff_t>(opt->data_length));
-            output->insert(output->begin()+static_cast<std::ptrdiff_t>(opt->data_offset),kept.begin(),kept.end());
+            (*output)[opt->data_offset-2]=static_cast<std::uint8_t>(kept>>8);
+            (*output)[opt->data_offset-1]=static_cast<std::uint8_t>(kept);
+            auto write=output->begin()+static_cast<std::ptrdiff_t>(opt->data_offset);
+            for(std::size_t pos=0;pos<options.size();) {
+                auto size=std::size_t{4}+get16(options,pos+2);
+                if(!should_strip(get16(options,pos))) write=std::ranges::copy(options.subspan(pos,size),write).out;
+                pos+=size;
+            }
+            output->erase(write,write+static_cast<std::ptrdiff_t>(removed));
         }
         auto reparsed=parse_owned_response(std::move(*output),id,expected);
         if(!reparsed) return std::unexpected(reparsed.error());
         response=std::move(*reparsed);
         return keepalive;
+    }
+    }
+    auto strip_response_tcp_keepalive(Response& response,std::uint16_t id,
+        Question const& expected,bool remove_synthesized_opt,bool strip_option) -> std::expected<TcpKeepalive,MessageError> {
+        return strip_hop_options(response,id,expected,remove_synthesized_opt,strip_option,false);
+    }
+    auto strip_response_padding(Response& response,std::uint16_t id,Question const& expected)
+        -> std::expected<void,MessageError> {
+        if (!response.edns || !response.edns->option_count || response.edns->version) return {};
+        auto result=strip_hop_options(response,id,expected,false,false,true);
+        if (!result) return std::unexpected(result.error());
+        return {};
     }
 
     auto edns_options_allowed(Response const& response, bool allow_ecs, bool require_ecs) noexcept -> bool {

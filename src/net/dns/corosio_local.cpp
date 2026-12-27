@@ -9,22 +9,12 @@ namespace dns::detail {
         std::chrono::steady_clock::time_point deadline)
         -> dns_capy::task<std::expected<AddressResult<Full>,ResolveError>> {
         if (canceled_) co_return std::unexpected(ResolveError::canceled);
-        AddressAnswers<Full> answers;
-        auto types=address_types(strategy);
-        auto count=address_type_count(strategy);
         if (binding_.configured()) bound_.emplace(make_bound_query(binding_,tcp));
         else bound_.reset();
-        for (unsigned i=0;i<count;++i) {
-            if (canceled_) co_return std::unexpected(ResolveError::canceled);
-            if (std::chrono::steady_clock::now()>=deadline) co_return std::unexpected(ResolveError::timeout);
-            active_.emplace(context_,tcp,false,subnet_,bound_ ? &*bound_ : nullptr);
-            auto result=co_await active_->resolve_random(endpoint,{name,types[i]},deadline);
-            active_.reset();
-            if (canceled_) co_return std::unexpected(ResolveError::canceled);
-            auto added=answers.add(std::move(result));
-            if (!added) co_return std::unexpected(added.error());
-        }
-        co_return answers.finish();
+        co_return co_await resolve_families<Full>(strategy,canceled_,[&](unsigned index,std::uint16_t type) {
+            auto& slot=active_[index].emplace(context_,tcp,false,subnet_,bound_ ? &*bound_ : nullptr);
+            return slot.resolve_random(endpoint,{name,type},deadline);
+        });
     }
     auto DirectLocalLookup::resolve(dns_io::endpoint endpoint,bool tcp,AddressStrategy strategy,std::string const& name,
         std::chrono::steady_clock::time_point deadline)

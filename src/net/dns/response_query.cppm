@@ -11,8 +11,7 @@ import capy;
 import corosio;
 
 export namespace dns::detail {
-    // A complete client query has option-dependent semantics. Until a
-    // message-aware cache/coalescer exists, each exchange is independent.
+    // Transport for one exchange. MessageExchange owns caching and coalescing.
     class MessageQuery {
         using Clock=std::chrono::steady_clock;
         dns_io::io_context& context_;
@@ -61,6 +60,7 @@ export namespace dns::detail {
                     response.error()==UdpError::transport ? ResolveError::transport : ResolveError::protocol);
                 if(!validate_response_ecs(retry_query,*response))co_return std::unexpected(ResolveError::protocol);
             }
+            if(!strip_response_padding(*response,query.id,query.question))co_return std::unexpected(ResolveError::protocol);
             auto wire=complete_response_ecs(query,*response);
             if(!wire) co_return std::unexpected(ResolveError::protocol);
             co_return std::move(*wire);
@@ -74,20 +74,27 @@ export namespace dns::detail {
     inline auto local_hosts_response(LocalSnapshot const& snapshot,std::string_view name,std::uint16_t type)
         -> std::expected<LocalResponseHosts,ResolveError> {
         auto normalized=normalize_local_name(name);if (!normalized || (type!=1 && type!=28)) return std::unexpected(ResolveError::protocol);
-        bool known=false;std::vector<LocalServer> hosts;
-        for (auto const& host:snapshot.hosts) if (host.name==*normalized) {
-            known=true;if (host.address.ipv6==(type==28)) hosts.push_back(host.address);
+        std::optional<Bytes> wire;
+        std::uint16_t count=0,id=0;
+        auto size=type==1 ? 4u : 16u;
+        for (auto const& host:snapshot.hosts) {
+            if (host.name!=*normalized) continue;
+            if (!wire) {
+                auto txid=random_id();if (!txid) return std::unexpected(txid.error());
+                id=*txid;
+                auto query=make_query(id,{*normalized,type});if(!query)return std::unexpected(ResolveError::protocol);
+                wire.emplace(std::move(*query));
+            }
+            if (host.address.ipv6!=(type==28)) continue;
+            if (wire->size()+12+size>max_wire_bytes) return std::unexpected(ResolveError::limit);
+            ++count;
+            wire->insert(wire->end(),{0xc0,0x0c,static_cast<std::uint8_t>(type>>8),static_cast<std::uint8_t>(type),0,1,0,0,0,0,0,static_cast<std::uint8_t>(size)});
+            auto const& bytes=host.address.address;
+            wire->insert(wire->end(),bytes.begin(),bytes.begin()+size);
         }
-        if (!known) return LocalResponseHosts{std::move(*normalized),{}};
-        if (hosts.size()>64) return std::unexpected(ResolveError::limit);
-        auto id=random_id();if (!id) return std::unexpected(id.error());
-        auto wire=make_query(*id,{*normalized,type});if (!wire) return std::unexpected(ResolveError::protocol);
-        (*wire)[2]=0x81;(*wire)[3]=0x80;(*wire)[6]=static_cast<std::uint8_t>(hosts.size()>>8);(*wire)[7]=static_cast<std::uint8_t>(hosts.size());
-        for (auto const& host:hosts) {
-            wire->insert(wire->end(),{0xc0,0x0c,static_cast<std::uint8_t>(type>>8),static_cast<std::uint8_t>(type),0,1,0,0,0,0,0,static_cast<std::uint8_t>(type==1 ? 4 : 16)});
-            wire->insert(wire->end(),host.address.begin(),host.address.begin()+(type==1 ? 4 : 16));
-        }
-        auto response=parse_owned_response(std::move(*wire),*id,{*normalized,type});if (!response) return std::unexpected(ResolveError::protocol);
+        if (!wire) return LocalResponseHosts{std::move(*normalized),{}};
+        (*wire)[2]=0x81;(*wire)[3]=0x80;(*wire)[6]=static_cast<std::uint8_t>(count>>8);(*wire)[7]=static_cast<std::uint8_t>(count);
+        auto response=parse_owned_response(std::move(*wire),id,{*normalized,type});if (!response) return std::unexpected(ResolveError::protocol);
         return LocalResponseHosts{std::move(*normalized),std::move(*response)};
     }
     inline auto local_response_candidates(LocalConfig const& config,std::string_view input,std::string const& normalized)
@@ -160,6 +167,7 @@ export namespace dns::detail {
                 if(subnet) {
                     if(!validate_response_ecs(query,*response))co_return std::unexpected(ResolveError::protocol);
                 }
+                if(!strip_response_padding(*response,*id,question))co_return std::unexpected(ResolveError::protocol);
                 auto now=Clock::now();auto elapsed=std::chrono::ceil<std::chrono::seconds>(now-start).count();
                 if (!age_response(*response,elapsed<0 ? 0 : static_cast<std::uint64_t>(elapsed),*id))
                     co_return std::unexpected(ResolveError::protocol);

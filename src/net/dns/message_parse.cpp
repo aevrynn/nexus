@@ -7,7 +7,7 @@ namespace dns {
     namespace {
     auto parse_response_impl(std::span<std::uint8_t const> data, std::uint16_t id, Question const& expected,Bytes* owned)
         -> std::expected<Response, MessageError> {
-        if (data.size() > 65535) return std::unexpected(MessageError::limit);
+        if (data.size() > max_wire_bytes) return std::unexpected(MessageError::limit);
         if (data.size() < 12) return std::unexpected(MessageError::malformed);
         auto flags = get16(data, 2);
         if (get16(data, 0) != id || !(flags & 0x8000) || (flags & 0x7800) || get16(data, 4) != 1)
@@ -31,7 +31,7 @@ namespace dns {
         if (flags & 0x0200) return std::unexpected(MessageError::truncated);
         std::array counts{get16(data, 6),get16(data, 8),get16(data, 10)};
         auto const total_records = std::size_t(counts[0]) + counts[1] + counts[2];
-        if (total_records > 128) return std::unexpected(MessageError::limit);
+        if (total_records > (data.size()-pos)/min_wire_record_bytes) return std::unexpected(MessageError::limit);
         Response result{flags, static_cast<std::uint16_t>(flags & 15), {}, {}, {}};
         result.records.reserve(total_records);
         for (std::size_t section = 0; section < counts.size(); ++section) {

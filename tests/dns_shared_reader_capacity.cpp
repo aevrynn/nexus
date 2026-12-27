@@ -44,11 +44,11 @@ auto main() -> int {
         dns::Address address{};address.size=4;address.bytes[0]=127;address.bytes[3]=1;
         auto token=cache.begin_query(listeners,key);
         require(token.has_value(),"UDP cache query registration failed");
-        dns::AddressAnswer answer{key.name,{key.name},{address},60};
+        dns::AddressAnswer answer{key.name,{key.name},std::vector<dns::Address>(129,address),60};
         require(cache.publish(listeners,key,std::move(answer),1000,*token).has_value(),"UDP cache publication failed");
         for(auto index:{workers,workers+1}) {
             auto found=cache.lookup(listeners,key,1000,claimed[index]);
-            require(found && *found && (**found).addresses.size()==1 && (**found).addresses[0].bytes==address.bytes,
+            require(found && *found && (**found).addresses.size()==129 && (**found).addresses.back().bytes==address.bytes,
                     "last UDP reader could not read published answer");
         }
         claimed.pop_back();claimed.push_back(cache.reader(readers-1));

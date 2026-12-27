@@ -16,7 +16,7 @@ namespace dns {
             return a.view==b.view && a.type==b.type && a.name==b.name;
         }
         auto valid_answer(AddressAnswer const& answer, std::uint16_t type) -> bool {
-            if (answer.addresses.empty() || answer.addresses.size()>128 || answer.chain.size()>16 ||
+            if (answer.addresses.empty() || answer.chain.size()>16 ||
                 answer.canonical_name.size()>254 || !answer.ttl) return false;
             for (auto const& name : answer.chain) if (name.size()>254) return false;
             for (auto const& address : answer.addresses) if (address.size!=(type==1 ? 4 : 16)) return false;

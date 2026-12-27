@@ -24,6 +24,12 @@ export namespace dns {
         std::optional<std::string_view> response_tag;
         std::optional<rules::DnsRuleStrategy> strategy{};
         std::optional<std::uint8_t> reject_rcode{};
+
+        [[nodiscard]] auto suppresses_family(Question const& question) const noexcept -> bool {
+            return action==ResponseAction::route && question.klass==1 &&
+                ((strategy==rules::DnsRuleStrategy::ipv4_only && question.type==28) ||
+                 (strategy==rules::DnsRuleStrategy::ipv6_only && question.type==1));
+        }
     };
     [[nodiscard]] inline auto normalize_response_rule(ResponseRule& rule,std::size_t servers) -> bool {
         return policy::normalize_dns_rule(rule,servers);
@@ -219,7 +225,7 @@ export namespace dns {
         }
         auto evaluated(Response response) noexcept -> std::expected<void,ResponseProgramError> {
             if (!waiting_) return std::unexpected(ResponseProgramError::invalid_state);
-            if(response.wire.size()>65535 || response.records.size()>128)return std::unexpected(ResponseProgramError::invalid_response);
+            if(response.wire.size()>max_wire_bytes || response.records.size()>max_wire_records)return std::unexpected(ResponseProgramError::invalid_response);
             auto bytes=cost(response);if(!bytes)return std::unexpected(ResponseProgramError::resource_limit);
             auto lease=response_budget_.acquire(*bytes);if(!lease)return std::unexpected(ResponseProgramError::resource_limit);
             if(pending_tag_) {

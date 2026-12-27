@@ -22,5 +22,10 @@ int main() {
     auto stale=cache.begin_query(key);
     if (!stale || !cache.clear(2000) || cache.publish(key,answer,1000,*stale)) return 3;
     if (auto hit=cache.lookup(key,1000); !hit || *hit) return 4;
+    answer.addresses.resize(129,address);
+    auto wide=cache.begin_query(key);
+    if (!wide || !cache.publish(key,std::move(answer),3000,*wide)) return 5;
+    auto hit=cache.lookup(key,3000);
+    if (!hit || !*hit || (**hit).addresses.size()!=129) return 6;
     std::puts("shared DNS cache concurrent hits, query order and clear barrier passed");
 }

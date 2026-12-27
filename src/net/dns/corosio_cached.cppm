@@ -245,15 +245,14 @@ export namespace dns::detail {
 
 export namespace dns::detail {
     // A single owner/executor retains this object and its cache until completion.
-    // Selected address families share one deadline; a transport or protocol
-    // failure fails the operation instead of returning incomplete addresses.
+    // Selected address families share one deadline and independent cancellation slots.
     template<class Cache>
     class BasicDualAddressResolver {
         dns_io::io_context& context_;
         Cache& cache_;
         CacheReader<Cache>* reader_;
         BasicRefreshOwner<Cache>* refresh_;
-        std::optional<BasicCachedAddressResolver<Cache>> active_;
+        std::array<std::optional<BasicCachedAddressResolver<Cache>>,2> active_;
         bool started_=false, canceled_=false, tcp_only_=false, edns_=false;
         FamilyCachePolicy disable_cache_;
         AddressStrategy strategy_;
@@ -267,7 +266,7 @@ export namespace dns::detail {
                                  ProtectedQuery const* protection=nullptr)
             : context_(context), cache_(cache), reader_(reader), refresh_(refresh), tcp_only_(tcp_only), edns_(edns),
               disable_cache_(cache_policy.value_or(FamilyCachePolicy{disable_cache,disable_cache})),strategy_(strategy),subnet_(subnet),protection_(protection) {}
-        auto cancel() noexcept -> void { canceled_=true; if (active_) active_->cancel(); }
+        auto cancel() noexcept -> void { canceled_=true; for (auto& slot:active_) if (slot) slot->cancel(); }
         template<bool Full>
         auto resolve_impl(dns_io::endpoint upstream, std::uint64_t view, std::string name,
                      std::chrono::steady_clock::time_point deadline)
@@ -275,19 +274,13 @@ export namespace dns::detail {
             if (started_) co_return std::unexpected(ResolveError::state);
             started_=true;
             if (canceled_) co_return std::unexpected(ResolveError::canceled);
-            AddressAnswers<Full> answers;
-            auto types=address_types(strategy_);
-            auto count=address_type_count(strategy_);
-            for (unsigned i=0;i<count;++i) {
-                auto type=types[i];
-                active_.emplace(context_,cache_,tcp_only_,disable_cache_[type==1 ? 0 : 1],edns_,refresh_,reader_,subnet_,protection_);
-                auto result=co_await active_->resolve(upstream,view,{name,type},deadline);
-                active_.reset();
-                if (canceled_) co_return std::unexpected(ResolveError::canceled);
-                auto added=answers.add(std::move(result));
-                if (!added) co_return std::unexpected(added.error());
-            }
-            co_return answers.finish();
+            auto result=co_await resolve_families<Full>(strategy_,canceled_,[&](unsigned index,std::uint16_t type) {
+                auto& slot=active_[index].emplace(context_,cache_,tcp_only_,disable_cache_[type==1 ? 0 : 1],
+                    edns_,refresh_,reader_,subnet_,protection_);
+                return slot.resolve(upstream,view,{name,type},deadline);
+            });
+            for (auto& slot:active_) slot.reset();
+            co_return result;
         }
         auto resolve(dns_io::endpoint upstream,std::uint64_t view,std::string name,
                      std::chrono::steady_clock::time_point deadline)

@@ -4,6 +4,8 @@ import corosio;
 import proxy.v4;
 import config;
 import cli.dns_transports;
+import cli.dns_message_runtime;
+import logging.cli;
 import dns.corosio_query;
 import dns.corosio_resolver;
 import dns.dhcp_upstream;
@@ -136,16 +138,18 @@ routing {{
         auto elapsed = std::chrono::steady_clock::now() - t0;
         require(q_done && t_done && elapsed < std::chrono::milliseconds(500), "DoQ & DoT abort cleanly under 500ms");
     }
-
     {
-        auto s1 = dns::system_local_snapshots().acquire();
-        require(static_cast<bool>(s1), "initial local snapshot");
+        auto& source = dns::system_local_snapshots();
+        logging::Runtime logs;
         dns::stop_system_local_snapshots();
-        auto s2 = dns::system_local_snapshots().acquire();
-        require(static_cast<bool>(s2), "local snapshot restarts cleanly after stop");
+        auto frozen = source.acquire();
+        require(frozen && !source.running() && source.acquire() == frozen, "stopped DNS snapshot remains read-only");
+        cli::DnsMessageRuntime runtime(logs);
+        auto current = source.acquire();
+        require(source.running() && current && current != frozen, "new run refreshes DNS and restarts watcher");
         dns::stop_system_local_snapshots();
+        require(!source.running(), "DNS watcher joined after final stop");
     }
-
     // DoT dead reused connection 2s liveness timeout + 1-shot retry & DNS exchange failure classification.
     {
         require(!dns::should_warn_resolve_error(dns::detail::ResolveError::canceled) && !dns::should_warn_resolve_error(dns::detail::ResolveError::policy_rejected) &&

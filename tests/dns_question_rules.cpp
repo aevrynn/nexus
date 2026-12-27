@@ -254,9 +254,9 @@ rule rule-set="q" ip-cidr-match-source=#true server="b";)",R"(rulesets { q path=
         files[0].rules!=std::vector<std::size_t>{0,2} || files[1].rules!=std::vector<std::size_t>{1}) return 79;
 
     dns::detail::AddressAnswers<true> combined;
-    if (!combined.add(answer("canonical.test",32,60)) || !combined.add(answer("canonical.test",32,12))) return 6;
+    if (!combined.add(answer("canonical.test",65,60)) || !combined.add(answer("canonical.test",64,12))) return 6;
     auto full=combined.finish();
-    if (!full || full->addresses.size()!=64 || full->canonical_name!="canonical.test" ||
+    if (!full || full->addresses.size()!=129 || full->canonical_name!="canonical.test" ||
         full->chain!=std::vector<std::string>{"canonical.test"} || full->ttl!=12) return 7;
     auto conflict=[](auto first,auto second,Error error) {
         dns::detail::AddressAnswers<false> sequence;
@@ -266,10 +266,18 @@ rule rule-set="q" ip-cidr-match-source=#true server="b";)",R"(rulesets { q path=
     };
     using Result=std::expected<dns::AddressAnswer,Error>;
     if (!conflict(Result(answer("a.test")),Result(answer("b.test")),Error::protocol) ||
-        !conflict(Result(answer("a.test",40)),Result(answer("a.test",25)),Error::limit) ||
         !conflict(Result(answer("a.test")),Result(std::unexpected(Error::name_not_found)),Error::protocol) ||
         !conflict(Result(std::unexpected(Error::no_data)),Result(std::unexpected(Error::name_not_found)),Error::protocol) ||
-        !conflict(Result(answer("a.test")),Result(std::unexpected(Error::timeout)),Error::timeout)) return 8;
+        !conflict(Result(answer("a.test")),Result(std::unexpected(Error::policy_rejected)),Error::policy_rejected) ||
+        !conflict(Result(answer("a.test")),Result(std::unexpected(Error::canceled)),Error::canceled)) return 8;
+    for (auto error:{Error::timeout,Error::transport,Error::server_failure,Error::refused}) {
+        dns::detail::AddressAnswers<false> first,last,both;
+        if (!first.add(std::unexpected(error)) || !first.add(answer("a.test")) || !first.finish() ||
+            !last.add(answer("a.test")) || !last.add(std::unexpected(error)) || !last.finish()) return 80;
+        if (!both.add(std::unexpected(error)) || !both.add(std::unexpected(Error::timeout))) return 81;
+        auto result=both.finish();
+        if (result || result.error()!=error) return 82;
+    }
     dns::detail::AddressAnswers<false> partial,empty,missing;
     if (!partial.add(std::unexpected(Error::no_data)) || !partial.add(answer("a.test")) || !partial.finish() ||
         !empty.add(std::unexpected(Error::no_data)) || empty.finish() || empty.finish().error()!=Error::no_data) return 9;

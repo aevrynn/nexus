@@ -132,7 +132,7 @@ export namespace dns {
             auto* item=slot(ticket);if(!item || item->ready || terminal_)return std::unexpected(ResponseProgramError::invalid_state);
             if(response) {
                 auto cost=response_cost(*response);
-                if(response->wire.size()>65535 || response->records.size()>128 || !cost || *cost>max_response_bytes-bytes_)
+                if(response->wire.size()>max_wire_bytes || response->records.size()>max_wire_records || !cost || *cost>max_response_bytes-bytes_)
                     return std::unexpected(ResponseProgramError::resource_limit);
                 bytes_+=*cost;item->response=std::move(response);
             }

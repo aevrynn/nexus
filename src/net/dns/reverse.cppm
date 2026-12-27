@@ -184,7 +184,7 @@ export namespace dns {
         }
         [[nodiscard]] auto record(std::uint64_t view,std::string_view name,std::span<Address const> addresses,
                                   std::uint32_t ttl,std::uint64_t now,ReverseToken token) -> ReverseRecord {
-            if (!name_valid(name) || addresses.empty() || addresses.size()>128) return ReverseRecord::invalid;
+            if (!name_valid(name) || addresses.empty()) return ReverseRecord::invalid;
             for (auto address:addresses) if (!canonical(address)) return ReverseRecord::invalid;
             std::lock_guard lock(mutex_);
             if (disabled_) return ReverseRecord::unavailable;
@@ -254,13 +254,21 @@ export namespace dns {
     // lifetime while a network query or coalesced waiter is suspended.
     enum class ReverseCommit { published, empty, invalid, stale, unavailable };
     class ReverseTransaction {
-        struct Batch { std::array<Address,64> addresses{}; std::size_t count=0; std::uint64_t started=0,expires=0; };
+        struct Batch {
+            std::array<Address,8> small{};
+            std::unique_ptr<Address[]> large;
+            std::size_t count=0;
+            std::uint64_t started=0,expires=0;
+            auto addresses() const noexcept -> std::span<Address const> {
+                return {large ? large.get() : small.data(),count};
+            }
+        };
         ReverseCache& cache_;
         ReverseToken token_;
         std::uint64_t view_;
         ReverseName query_{},canonical_{};
         std::array<Batch,2> batches_{};
-        std::size_t stages_=0,total_=0;
+        std::size_t stages_=0;
         bool valid_=true,finished_=false,canonical_set_=false;
         static auto equal_name(std::string_view a,std::string_view b) noexcept -> bool {
             return a.size()==b.size() && std::equal(a.begin(),a.end(),b.begin(),[](char x,char y) {
@@ -288,25 +296,28 @@ export namespace dns {
             auto& batch=batches_[stages_++];
             if (answer.chain.empty() || !equal_name(answer.chain.front(),query_.view()) ||
                 !equal_name(answer.chain.back(),answer.canonical_name) ||
-                !ReverseCache::name_valid(answer.canonical_name) || answer.addresses.size()>64-total_) {
+                !ReverseCache::name_valid(answer.canonical_name)) {
                 valid_=false; return false;
             }
             if (canonical_set_ && !equal_name(canonical_.view(),answer.canonical_name)) { valid_=false; return false; }
             if (!canonical_set_) { (void)assign(canonical_,answer.canonical_name); canonical_set_=true; }
             for (auto address:answer.addresses)
                 if (!ReverseCache::canonical(address)) { valid_=false; return false; }
-            total_+=answer.addresses.size();
             if (!fresh || !answer.ttl || !*answer.ttl || answer.addresses.empty()) return true;
             auto duration=std::uint64_t(*answer.ttl)*1000;
             batch.started=started_ms;
             batch.expires=started_ms>std::numeric_limits<std::uint64_t>::max()-duration ?
                 std::numeric_limits<std::uint64_t>::max() : started_ms+duration;
             batch.count=answer.addresses.size();
-            std::copy(answer.addresses.begin(),answer.addresses.end(),batch.addresses.begin());
+            if (batch.count>batch.small.size()) {
+                try { batch.large=std::make_unique_for_overwrite<Address[]>(batch.count); }
+                catch (std::bad_alloc const&) { valid_=false; return false; }
+            }
+            std::ranges::copy(answer.addresses,batch.large ? batch.large.get() : batch.small.data());
             return true;
         }
         // `accepted` is true only after all family consistency, cancellation,
-        // and address-count checks have succeeded. It is one-shot.
+        // and validation checks have succeeded. It is one-shot.
         [[nodiscard]] auto finish(bool accepted,std::uint64_t now_ms) -> ReverseCommit {
             if (finished_) return ReverseCommit::invalid;
             finished_=true;
@@ -318,7 +329,7 @@ export namespace dns {
                 if (!batch.count || batch.expires<=now_ms) continue;
                 auto remaining=(batch.expires-now_ms)/1000;
                 if (!remaining) continue;
-                auto status=cache_.record(view_,query_.view(),std::span(batch.addresses.data(),batch.count),
+                auto status=cache_.record(view_,query_.view(),batch.addresses(),
                                           static_cast<std::uint32_t>(remaining),now_ms,token_);
                 if (status==ReverseRecord::stale) return ReverseCommit::stale;
                 if (status==ReverseRecord::unavailable) return ReverseCommit::unavailable;

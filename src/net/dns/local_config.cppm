@@ -37,20 +37,25 @@ export namespace dns {
         mutable utility::atomic_shared_ptr<LocalSnapshot const> current_;
         mutable std::mutex mutex_;
         mutable coro::AsyncLoop loop_;
-        mutable std::atomic<bool> started_{false}, stopped_{false};
-        mutable bool active_ = false;
+        enum class State { idle, running, stopped };
+        mutable std::atomic<State> state_{State::idle};
         bool eager_ = true;
-        auto refresh() const noexcept -> void;
+        auto start(bool resume) const noexcept -> void;
+        auto refresh(bool new_run=false) const noexcept -> void;
     public:
         LocalSnapshotSource(std::string resolv_path,std::string hosts_path,std::chrono::milliseconds interval=std::chrono::seconds(1),bool eager=true);
         LocalSnapshotSource(LocalSnapshotSource const&)=delete;
         auto operator=(LocalSnapshotSource const&) -> LocalSnapshotSource& = delete;
         ~LocalSnapshotSource();
+        // Only a new run may resume a stopped source. Readers can still hold
+        // and acquire the last immutable snapshot after shutdown.
         auto ensure_started() const noexcept -> void;
+        [[nodiscard]] auto running() const noexcept -> bool;
         [[nodiscard]] auto acquire() const noexcept -> std::shared_ptr<LocalSnapshot const>;
         auto stop() noexcept -> void;
     };
     [[nodiscard]] auto system_local_snapshots() -> LocalSnapshotSource&;
+    auto resume_system_local_snapshots() noexcept -> void;
     auto stop_system_local_snapshots() noexcept -> void;
 }
 

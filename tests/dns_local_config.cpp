@@ -1,5 +1,7 @@
 import std;
 import dns.local_config;
+import dns.corosio_resolver;
+import dns.response_query;
 namespace d=dns;
 int main(int argc, char** argv) {
     if (argc==4 && std::string_view(argv[1])=="--watch") {
@@ -30,6 +32,17 @@ int main(int argc, char** argv) {
         return loaded && loaded->config.servers.size()==1 && loaded->hosts.size()==1 && loaded->hosts[0].name=="example.test" ? 0 : 8;
     }
     if (argc!=1) return 9;
+    {
+        d::LocalSnapshot snapshot{};
+        snapshot.hosts.resize(129,d::LocalHost{"wide.test",{{192,0,2,1},false,53}});
+        auto many=d::detail::local_hosts_response(snapshot,"wide.test",1);
+        auto other=d::detail::local_hosts_response(snapshot,"wide.test",28);
+        if (!many || !many->response || many->response->records.size()!=129 ||
+            !other || !other->response || !other->response->records.empty()) return 20;
+        snapshot.hosts.resize(4096,snapshot.hosts.front());
+        auto oversized=d::detail::local_hosts_response(snapshot,"wide.test",1);
+        if (oversized || oversized.error()!=d::detail::ResolveError::limit) return 21;
+    }
     auto config=d::parse_local_resolv("# comment\nnameserver 127.0.0.53\nnameserver 2001:db8::1\nsearch Example.Test. local.test\noptions timeout:3 attempts:2 ndots:3 rotate use-vc\n");
     if (!config || config->servers.size()!=2 || config->servers[0].ipv6 || !config->servers[1].ipv6 ||
         config->servers[0].address[3]!=53 || config->search!=std::vector<std::string>{"example.test","local.test"} ||

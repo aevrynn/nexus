@@ -61,5 +61,11 @@ int main() {
         std::cerr << "reverse operations allocated or failed: " << before << " -> " << after << '\n';
         return 2;
     }
+    answer.addresses.resize(129,a);
+    ReverseTransaction spill(cache,token,1,"example.test");
+    fail.store(true);
+    auto staged=spill.stage(answer,true,4'000'501);
+    fail.store(false);
+    if (staged || spill.finish(true,4'000'501)!=ReverseCommit::invalid) return 3;
     std::cout << "reverse construction failure and allocation-free operations passed\n";
 }

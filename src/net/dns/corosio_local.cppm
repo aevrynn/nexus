@@ -53,7 +53,6 @@ export namespace dns::detail {
                 if (host.name!=*normalized) continue;
                 host_known=true;
                 if (!allowed(host.address,strategy_)) continue;
-                if (result.size()==64) co_return std::unexpected(ResolveError::limit);
                 result.push_back(convert(host.address));
             }
             if (host_known) {
@@ -108,7 +107,7 @@ export namespace dns::detail {
     class DirectLocalLookup {
         dns_io::io_context& context_;
         std::optional<ProtectedQuery> bound_;
-        std::optional<AddressResolver> active_;
+        std::array<std::optional<AddressResolver>,2> active_;
         std::optional<ClientSubnet> subnet_;
         platform::SocketBinding binding_{};
         bool canceled_=false;
@@ -120,14 +119,14 @@ export namespace dns::detail {
         explicit DirectLocalLookup(dns_io::io_context& context,std::optional<ClientSubnet> subnet={},
             platform::SocketBinding binding={})
             : context_(context),subnet_(subnet),binding_(std::move(binding)) {}
-        auto cancel() noexcept -> void { canceled_=true; if (active_) active_->cancel(); }
+        auto cancel() noexcept -> void { canceled_=true; for (auto& slot:active_) if (slot) slot->cancel(); }
         auto resolve(dns_io::endpoint endpoint,bool tcp,AddressStrategy strategy,std::string const& name,
                      std::chrono::steady_clock::time_point deadline)
             -> dns_capy::task<std::expected<std::vector<Address>,ResolveError>>;
         auto resolve_answer(dns_io::endpoint endpoint,bool tcp,AddressStrategy strategy,std::string const& name,
                             std::chrono::steady_clock::time_point deadline)
             -> dns_capy::task<std::expected<AddressAnswer,ResolveError>>;
-        auto finish() noexcept -> void { active_.reset(); bound_.reset(); }
+        auto finish() noexcept -> void { for (auto& slot:active_) slot.reset(); bound_.reset(); }
     };
 
     // Standalone uncached local resolver for callers without a shared generation.

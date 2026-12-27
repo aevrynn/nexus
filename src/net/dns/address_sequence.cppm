@@ -14,16 +14,26 @@ export namespace dns::detail {
     }
     template<bool Full> using AddressResult=std::conditional_t<Full,AddressAnswer,std::vector<Address>>;
 
+    [[nodiscard]] inline auto temporary_family_error(ResolveError error) noexcept -> bool {
+        return error==ResolveError::timeout || error==ResolveError::transport ||
+               error==ResolveError::server_failure || error==ResolveError::refused;
+    }
+
     // Every selected question belongs to one lookup and one absolute deadline.
     // Preserve the distinction between NODATA and contradictory NXDOMAIN, and
     // never combine address families with different terminal names.
     template<bool Full>
     class AddressAnswers {
         AddressAnswer answer_;
+        std::optional<ResolveError> temporary_;
         bool no_data_=false;
     public:
         auto add(std::expected<AddressAnswer,ResolveError> result) -> std::expected<void,ResolveError> {
             if (!result) {
+                if (temporary_family_error(result.error())) {
+                    if (!temporary_) temporary_=result.error();
+                    return {};
+                }
                 if (result.error()==ResolveError::no_data || result.error()==ResolveError::indeterminate) { no_data_=true; return {}; }
                 if (result.error()==ResolveError::name_not_found && (!answer_.addresses.empty() || no_data_))
                     return std::unexpected(ResolveError::protocol);
@@ -31,7 +41,6 @@ export namespace dns::detail {
             }
             if (!answer_.canonical_name.empty() && answer_.canonical_name!=result->canonical_name)
                 return std::unexpected(ResolveError::protocol);
-            if (result->addresses.size()>64-answer_.addresses.size()) return std::unexpected(ResolveError::limit);
             if (answer_.canonical_name.empty()) {
                 answer_.canonical_name=std::move(result->canonical_name);
                 answer_.addresses=std::move(result->addresses);
@@ -44,9 +53,39 @@ export namespace dns::detail {
             return {};
         }
         auto finish() -> std::expected<AddressResult<Full>,ResolveError> {
-            if (answer_.addresses.empty()) return std::unexpected(ResolveError::no_data);
+            if (answer_.addresses.empty()) return std::unexpected(temporary_.value_or(ResolveError::no_data));
             if constexpr (Full) return std::move(answer_);
             else return std::move(answer_.addresses);
         }
     };
+
+    // Both operations run on the caller's executor. Keep cancellation and
+    // policy errors separate from a temporary failure on one address family.
+    template<bool Full,class Lookup>
+    auto resolve_families(AddressStrategy strategy,bool const& canceled,Lookup lookup)
+        -> dns_capy::task<std::expected<AddressResult<Full>,ResolveError>> {
+        using Result=std::expected<AddressAnswer,ResolveError>;
+        if (canceled) co_return std::unexpected(ResolveError::canceled);
+        auto types=address_types(strategy);
+        AddressAnswers<Full> answers;
+        if (address_type_count(strategy)==1) {
+            auto result=co_await lookup(0,types[0]);
+            if (canceled) co_return std::unexpected(ResolveError::canceled);
+            if (auto added=answers.add(std::move(result));!added) co_return std::unexpected(added.error());
+        } else {
+            auto run=[&](unsigned i) -> dns_capy::task<dns_capy::results<Result>> {
+                if (canceled) co_return dns_capy::results<Result>{std::error_code{},Result(std::unexpected(ResolveError::canceled))};
+                auto result=co_await lookup(i,types[i]);
+                co_return dns_capy::results<Result>{std::error_code{},std::move(result)};
+            };
+            auto [error,first,second]=co_await dns_capy::when_all(run(0),run(1));
+            if (canceled || error) co_return std::unexpected(ResolveError::canceled);
+            if (!first && first.error()==ResolveError::name_not_found && (second ||
+                second.error()==ResolveError::no_data || second.error()==ResolveError::indeterminate))
+                co_return std::unexpected(ResolveError::protocol);
+            if (auto added=answers.add(std::move(first));!added) co_return std::unexpected(added.error());
+            if (auto added=answers.add(std::move(second));!added) co_return std::unexpected(added.error());
+        }
+        co_return answers.finish();
+    }
 }

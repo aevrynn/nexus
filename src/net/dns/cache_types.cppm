@@ -44,9 +44,8 @@ export namespace dns::detail {
             answer.chain = std::move(compact);
         }
         for (auto& name : answer.chain) if (!compact_name_storage(name)) return false;
-        if (answer.addresses.capacity() > 128) {
+        if (answer.addresses.capacity() - answer.addresses.size() > answer.addresses.size()) {
             std::vector<Address> compact(answer.addresses.begin(), answer.addresses.end());
-            if (compact.capacity() > 128) return false;
             answer.addresses = std::move(compact);
         }
         return true;

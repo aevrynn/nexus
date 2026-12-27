@@ -239,7 +239,7 @@ namespace policy {
             (rule.response->record_type && !*rule.response->record_type) ||
             (rule.response->record_class && !*rule.response->record_class) ||
             (rule.response->record_ttl_min && rule.response->record_ttl_max && *rule.response->record_ttl_min>*rule.response->record_ttl_max) ||
-            (rule.response->record_data && rule.response->record_data->size()>4096) ||
+            (rule.response->record_data && rule.response->record_data->size()>std::numeric_limits<std::uint16_t>::max()) ||
             (rule.response->address && ((rule.response->address->size!=4 && rule.response->address->size!=16) || rule.response->address->bits>rule.response->address->size*8)) ||
             (rule.response->section && *rule.response->section!=ResponseSection::answer &&
              *rule.response->section!=ResponseSection::authority && *rule.response->section!=ResponseSection::additional)))
@@ -278,11 +278,18 @@ namespace policy {
             }
         }
         if (rule.predefined) {
-            if (rule.predefined->rcode>15 || rule.predefined->records.size()>128) return false;
+            if (rule.predefined->rcode>15) return false;
+            // Reserve the header and the smallest possible question. The
+            // encoder also checks the actual question length at lookup time.
+            std::size_t remaining=std::numeric_limits<std::uint16_t>::max()-17;
             for (auto& record:rule.predefined->records) {
-                if (!record.type || record.type==41 || !record.klass || record.data.size()>4096 ||
+                if (!record.type || record.type==41 || !record.klass ||
                     (record.section!=ResponseSection::answer && record.section!=ResponseSection::authority && record.section!=ResponseSection::additional)) return false;
                 if (record.name!="@" && !normalize_dns_owner(record.name)) return false;
+                auto owner=record.name=="@" ? 2u : record.name=="." ? 1u : record.name.size()+2;
+                auto overhead=owner+10;
+                if (remaining<overhead || record.data.size()>remaining-overhead) return false;
+                remaining-=overhead+record.data.size();
             }
         }
 #endif

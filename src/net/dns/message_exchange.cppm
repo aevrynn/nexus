@@ -36,7 +36,7 @@ export namespace dns {
         Clock::time_point until_;
         std::uint64_t policy_view_;
         std::optional<detail::MessageQuery> active_;
-        std::optional<detail::AddressResolver> bootstrap_;
+        std::array<std::optional<detail::AddressResolver>,2> bootstrap_;
         MessageCache::QueryFlight* flight_=nullptr;
         bool started_=false,canceled_=false,local_synthetic_=false,stale_cache_=false;
         // A refresh owns its cache generation and transport. Retiring the
@@ -76,7 +76,7 @@ export namespace dns {
         auto cancel() noexcept -> void {
             canceled_=true;
             if (active_) active_->cancel();
-            if (bootstrap_) bootstrap_->cancel();
+            for (auto& slot:bootstrap_) if (slot) slot->cancel();
             if (flight_) flight_->changed.set();
         }
         [[nodiscard]] auto upstream_query() const noexcept -> QueryMessage const& {return upstream_query_ ? *upstream_query_ : query_;}

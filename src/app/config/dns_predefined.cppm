@@ -13,7 +13,7 @@ export namespace config::dns_detail {
 
 #ifdef NEXUS_DNS_RESPONSE
     inline auto hex_bytes(std::string_view text) -> std::optional<std::vector<std::uint8_t>> {
-        if (text.size() % 2 || text.size() > 8192) return {};
+        if (text.size() % 2 || text.size() / 2 > std::numeric_limits<std::uint16_t>::max()) return {};
         std::vector<std::uint8_t> bytes(text.size() / 2);
         if (!encoding::hex_decode(text, bytes)) return {};
         return bytes;

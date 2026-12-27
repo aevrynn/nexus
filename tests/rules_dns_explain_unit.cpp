@@ -330,6 +330,13 @@ routing { final "direct" }
             policy::PredefinedResponse p_resp{.rcode = 0};
             p_resp.records.push_back({policy::ResponseSection::answer, "@", 1, 1, 60, {198, 51, 100, 77}});
             predef.predefined = std::move(p_resp); require(policy::normalize_dns_rule(predef, 1), "norm predef");
+            auto many=predef;
+            many.predefined->records.resize(300,predef.predefined->records.front());
+            require(policy::normalize_dns_rule(many,1),"valid large record set");
+            auto reply=dns::predefined_response(*many.predefined,{"predef.test",1});
+            require(reply && reply->records.size()==300 && reply->wire.size()>4096,"large response round trip");
+            many.predefined->records.front().data.resize(65535);
+            require(!policy::normalize_dns_rule(many,1),"oversized wire response rejected");
             std::vector<policy::DnsRule> rev_rules; rev_rules.push_back(std::move(predef));
             auto opt_cache = std::make_shared<dns::MessageCache>(std::chrono::seconds(600), 64);
             require(sync_run(io, run_msg_program(io, rev_rules, upstreams, 0, opt_cache.get(), "predef.test", 1, {}, &reverse)).has_value(), "predef answer");

@@ -267,9 +267,7 @@ export namespace dns {
                 }
                 if(step->action!=policy::DnsAction::route && step->action!=policy::DnsAction::evaluate) co_return std::unexpected(Error::state);
                 if(step->server>=upstreams_.size()) co_return std::unexpected(Error::state);
-                if(step->action==policy::DnsAction::route && query.question.klass==1 &&
-                   ((step->strategy==rules::DnsRuleStrategy::ipv4_only && query.question.type==28) ||
-                    (step->strategy==rules::DnsRuleStrategy::ipv6_only && query.question.type==1))) {
+                if(step->suppresses_family(query.question)) {
                     policy::PredefinedResponse empty{.rcode=0};
                     auto wire=synthetic_message(query,empty);
                     if(!wire)co_return std::unexpected(Error::protocol);

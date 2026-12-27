@@ -10,7 +10,7 @@ export namespace dns {
         -> std::expected<std::size_t,MessageError> {
         if(response.rcode!=0)return std::size_t{};
         auto wire=std::span(response.wire);
-        if(wire.size()>65535 || response.records.size()>128)return std::unexpected(MessageError::limit);
+        if(wire.size()>max_wire_bytes || response.records.size()>max_wire_records)return std::unexpected(MessageError::limit);
         std::size_t count=0;
         auto append=[&](std::size_t pos,std::size_t size) -> bool {
             if(count>=16384 || pos>wire.size() || size>wire.size()-pos)return false;

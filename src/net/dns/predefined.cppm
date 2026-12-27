@@ -9,7 +9,7 @@ export namespace dns {
     // The resulting message is parsed by the same decoder as upstream replies.
     inline auto predefined_response(policy::PredefinedResponse const& definition,Question const& question)
         -> std::expected<Response,MessageError> {
-        if (definition.rcode>15 || definition.records.size()>128) return std::unexpected(MessageError::limit);
+        if (definition.rcode>15 || definition.records.size()>max_wire_records) return std::unexpected(MessageError::limit);
         auto wire=make_query(0,question);
         if (!wire) return std::unexpected(wire.error());
         (*wire)[2]=0x81;(*wire)[3]=static_cast<std::uint8_t>(0x80|definition.rcode);
@@ -27,7 +27,7 @@ export namespace dns {
                     wire->insert(wire->end(),name->begin()+12,name->end()-4);
                 }
                 if (record.type==41) return std::unexpected(MessageError::unsupported);
-                if (record.data.size()>65535 || wire->size()+10+record.data.size()>4096)
+                if (record.data.size()>max_wire_bytes || wire->size()+10+record.data.size()>max_wire_bytes)
                     return std::unexpected(MessageError::limit);
                 put16(record.type);put16(record.klass);put32(record.ttl);put16(record.data.size());
                 wire->insert(wire->end(),record.data.begin(),record.data.end());

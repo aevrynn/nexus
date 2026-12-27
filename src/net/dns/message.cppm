@@ -3,6 +3,10 @@ import std;
 
 export namespace dns {
     using Bytes = std::vector<std::uint8_t>;
+    inline constexpr std::size_t max_wire_bytes=std::numeric_limits<std::uint16_t>::max();
+    // One header and one root question leave at most this many minimum-size RRs.
+    inline constexpr std::size_t min_wire_record_bytes=11;
+    inline constexpr std::size_t max_wire_records=(max_wire_bytes-17)/min_wire_record_bytes;
     enum class MessageError { invalid_name, malformed, mismatch, truncated, limit, unsupported, alias_loop };
     enum class Section { answer, authority, additional };
     struct Question {
@@ -88,6 +92,9 @@ export namespace dns {
     // removing a transport-synthesized OPT record when rcode fits in 4 bits.
     [[nodiscard]] auto strip_response_tcp_keepalive(Response& response,std::uint16_t id,
         Question const& expected,bool remove_synthesized_opt,bool strip_option=true) -> std::expected<TcpKeepalive,MessageError>;
+    // Padding is specific to the upstream hop, not to a cached reply or a downstream UDP budget.
+    [[nodiscard]] auto strip_response_padding(Response& response,std::uint16_t id,Question const& expected)
+        -> std::expected<void,MessageError>;
     [[nodiscard]] auto encode_response(Response const& response,std::uint16_t id,std::optional<std::uint32_t> ttl) -> std::expected<Bytes,MessageError>;
     // Validate every record before modifying either the wire or parsed TTLs.
     [[nodiscard]] auto rewrite_response(Response& response,std::uint16_t id,std::optional<std::uint32_t> ttl) -> std::expected<void,MessageError>;

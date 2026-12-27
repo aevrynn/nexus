@@ -135,6 +135,22 @@ auto main() -> int {
     if (!d::parse_addresses(ede_opt, 0x1234, question, true)) return 65;
     auto pad_opt = options; pad_opt[opt_offset + 12] = 12;
     if (!d::parse_addresses(pad_opt, 0x1234, question, true)) return 66;
+    {
+        auto padded = ede_opt;
+        padded[11] = 3;
+        padded[opt_offset+10] += 11;
+        padded.insert(padded.end(), {0,12,0,3,0,0,0, 0,12,0,0});
+        auto location = static_cast<std::uint8_t>(padded.size());
+        padded.insert(padded.end(), {1,'a',0xc0,0x10,0,1,0,1,0,0,0,60,0,4,192,0,2,1});
+        padded.insert(padded.end(), {0xc0,location,0,1,0,1,0,0,0,60,0,4,192,0,2,2});
+        auto parsed = d::parse_owned_response(std::move(padded),0x1234,question);
+        if (!parsed || !d::strip_response_padding(*parsed,0x1234,question) ||
+            !parsed->edns || parsed->edns->option_count!=1 || parsed->edns->flags!=0x8000 ||
+            parsed->records.size()!=4 || parsed->records.back().name!="a.example.com" ||
+            parsed->wire[opt_offset+12]!=15 || parsed->wire[opt_offset+10]!=7) return 68;
+        auto storage = parsed->wire.data();
+        if (!d::strip_response_padding(*parsed,0x1234,question) || parsed->wire.data()!=storage) return 69;
+    }
     auto cookie_opt = options; cookie_opt[opt_offset + 12] = 10;
     if (!d::parse_addresses(cookie_opt, 0x1234, question, true)) return 67;
     for (std::size_t i = opt_offset; i < options.size(); ++i)
@@ -156,6 +172,10 @@ auto main() -> int {
     rrset.insert(rrset.end(), second.begin(), second.end());
     auto rrset_result = d::parse_addresses(rrset, 0x1234, question);
     if (!rrset_result || rrset_result->addresses.size() != 2 || rrset_result->ttl != 10) return 32;
+    auto wide = response; wide[7] = 129;
+    for (unsigned i=1;i<129;++i) wide.insert(wide.end(),answer.begin(),answer.end());
+    auto large_rrset = d::parse_addresses(wide,0x1234,question);
+    if (!large_rrset || large_rrset->addresses.size()!=129 || large_rrset->ttl!=60) return 70;
     auto alias_only = bad; alias_only.resize(query->size() + alias.size()); alias_only[7] = 1;
     auto pending = d::parse_addresses(alias_only, 0x1234, question);
     if (!pending || !pending->addresses.empty() || pending->canonical_name != "example.com" || pending->ttl != 30) return 33;

@@ -45,6 +45,23 @@ export namespace dns::detail {
     };
     using TransportSnapshotRef=std::optional<std::weak_ptr<TransportSnapshot const>>;
 
+    // Scoped to the network path of a serialized I/O context. Detoured
+    // exchanges use a separate token so canceling one DNS request never
+    // cancels the other requests sharing a transport.
+    class RoutedQueries final : public dns_capy::execution_context::service {
+        std::stop_source network_;
+        auto shutdown() noexcept -> void override { network_.request_stop(); }
+    public:
+        explicit RoutedQueries(dns_capy::execution_context&) {}
+        auto token() -> std::stop_token {
+            if (network_.stop_requested()) network_ = std::stop_source{};
+            return network_.get_token();
+        }
+        static auto reset(dns_io::io_context& io) noexcept -> void {
+            if (auto* active = io.find_service<RoutedQueries>()) active->network_.request_stop();
+        }
+    };
+
     // Single use, single executor. The owner must retain this object until query
     // returns, including after cancel(), and must use an unpredictable transaction ID.
     class UdpQuery {

@@ -11,6 +11,7 @@ import dns.response_query;
 import rules;
 import dns.local_config;
 import dns.corosio_resolver;
+import dns.address_sequence;
 import capy;
 import corosio;
 
@@ -175,9 +176,7 @@ namespace dns {
         using Error=detail::ResolveError;
         if(std::exchange(started_,true) || step_.server>=upstreams_.size())co_return std::unexpected(Error::state);
         if(canceled_)co_return std::unexpected(Error::canceled);
-        if(step_.action==policy::DnsAction::route && query_.question.klass==1 &&
-            ((step_.strategy==rules::DnsRuleStrategy::ipv4_only && query_.question.type==28) ||
-             (step_.strategy==rules::DnsRuleStrategy::ipv6_only && query_.question.type==1))) {
+        if(step_.suppresses_family(query_.question)) {
             policy::PredefinedResponse empty{.rcode=0};
             auto reply=synthetic_message(query_,empty);
             if(!reply)co_return std::unexpected(Error::protocol);
@@ -212,6 +211,7 @@ namespace dns {
                     (*encoded)[2]=static_cast<std::uint8_t>(((*encoded)[2]&~0x01u)|((query.flags>>8)&0x01u));
                     (*encoded)[3]=static_cast<std::uint8_t>(((*encoded)[3]&~0x10u)|(query.flags&0x10u));
                     if(query.edns) {
+                        if(encoded->size()+min_wire_record_bytes>max_wire_bytes)co_return std::unexpected(Error::limit);
                         auto payload=std::clamp<std::uint16_t>(query.edns->udp_payload_size,512,4096);
                         (*encoded)[10]=0;(*encoded)[11]=1;
                         encoded->insert(encoded->end(),{0,0,41,static_cast<std::uint8_t>(payload>>8),static_cast<std::uint8_t>(payload),0,0,static_cast<std::uint8_t>(query.edns->dnssec_ok ? 0x80 : 0),0,0,0});
@@ -284,7 +284,6 @@ namespace dns {
                         hosts_known=true;
                         if(host.address.ipv6)resolved.emplace_back(corosio::ipv6_address(host.address.address),next.port);
                         else {corosio::ipv4_address::bytes_type bytes{};std::copy_n(host.address.address.begin(),4,bytes.begin());resolved.emplace_back(corosio::ipv4_address(bytes),next.port);}
-                        if(resolved.size()>64)co_return std::unexpected(Error::limit);
                     }
                 }
                 auto attempts=bootstrap_local ? bootstrap_local->config.attempts : 1u;
@@ -300,32 +299,28 @@ namespace dns {
                     if(hosts_known || !resolved.empty())break;
                     for(std::uint32_t attempt=0;attempt<attempts && resolved.empty();++attempt) {
                         for(auto const& endpoint:endpoints) {
-                            std::optional<std::string> canonical;std::vector<corosio::endpoint> candidate;bool no_data=false;
-                            for(auto type:{std::uint16_t{1},std::uint16_t{28}}) {
-                                if(canceled_)co_return std::unexpected(Error::canceled);
-                                auto now=Clock::now();if(now>=until)co_return std::unexpected(Error::timeout);
-                                auto attempt_deadline=bootstrap_local ? std::min(until,now+std::chrono::seconds(bootstrap_local->config.timeout_seconds)) : until;
-                                bootstrap_.emplace(context_,bootstrap_local ? bootstrap_local->config.use_tcp : upstreams_[current].tcp,false,
-                                    std::nullopt,upstreams_[current].protection.get());
-                                auto answer=co_await bootstrap_->resolve_random(endpoint,{name,type},attempt_deadline);bootstrap_.reset();
-                                if(!answer) {
-                                    last=answer.error();if(last==Error::canceled)co_return std::unexpected(last);
-                                    if(last==Error::timeout && Clock::now()>=until)co_return std::unexpected(last);
-                                    if(last==Error::no_data){no_data=true;continue;}
-                                    if(last==Error::name_not_found && (!candidate.empty() || no_data))co_return std::unexpected(Error::protocol);
-                                    if(last==Error::name_not_found || last==Error::transport || last==Error::timeout || last==Error::server_failure || last==Error::refused) {candidate.clear();break;}
-                                    co_return std::unexpected(last);
-                                }
-                                if(canonical && *canonical!=answer->canonical_name)co_return std::unexpected(Error::protocol);
-                                canonical=answer->canonical_name;
-                                for(auto const& address:answer->addresses) {
-                                    if(candidate.size()>=64)co_return std::unexpected(Error::limit);
-                                    if(address.size==4){corosio::ipv4_address::bytes_type bytes{};std::copy_n(address.bytes.begin(),4,bytes.begin());candidate.emplace_back(corosio::ipv4_address(bytes),next.port);}
-                                    else if(address.size==16)candidate.emplace_back(corosio::ipv6_address(address.bytes),next.port);
-                                }
+                            if(canceled_)co_return std::unexpected(Error::canceled);
+                            auto now=Clock::now();if(now>=until)co_return std::unexpected(Error::timeout);
+                            auto attempt_deadline=bootstrap_local ? std::min(until,now+std::chrono::seconds(bootstrap_local->config.timeout_seconds)) : until;
+                            auto answer=co_await detail::resolve_families<false>(detail::AddressStrategy::prefer_ipv4,canceled_,
+                                [&](unsigned index,std::uint16_t type) {
+                                    auto& slot=bootstrap_[index].emplace(context_,bootstrap_local ? bootstrap_local->config.use_tcp : upstreams_[current].tcp,
+                                        false,std::nullopt,upstreams_[current].protection.get());
+                                    return slot.resolve_random(endpoint,{name,type},attempt_deadline);
+                                });
+                            for(auto& slot:bootstrap_)slot.reset();
+                            if(!answer) {
+                                last=answer.error();
+                                if(last==Error::name_not_found || last==Error::no_data)break;
+                                if(!detail::temporary_family_error(last) || Clock::now()>=until)co_return std::unexpected(last);
+                                continue;
                             }
-                            if(!candidate.empty()){resolved=std::move(candidate);break;}
-                            if(last==Error::name_not_found || last==Error::no_data)break;
+                            resolved.reserve(answer->size());
+                            for(auto const& address:*answer) {
+                                if(address.size==4){corosio::ipv4_address::bytes_type bytes{};std::copy_n(address.bytes.begin(),4,bytes.begin());resolved.emplace_back(corosio::ipv4_address(bytes),next.port);}
+                                else if(address.size==16)resolved.emplace_back(corosio::ipv6_address(address.bytes),next.port);
+                            }
+                            break;
                         }
                         if(last==Error::name_not_found || last==Error::no_data)break;
                     }

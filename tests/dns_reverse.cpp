@@ -102,6 +102,13 @@ int main() {
     ReverseTransaction bad_query(staged_cache,21,"other.example");
     check(!bad_query.stage(first,true,26000) && bad_query.finish(true,26000)==ReverseCommit::invalid,
           "answer must belong to query");
+    ReverseCache wide(256,22,{11,12});
+    ReverseTransaction many(wide,21,"query.example");
+    auto wide_answer=first;
+    for (unsigned i=2;i<=129;++i) wide_answer.addresses.push_back(v4(static_cast<std::uint8_t>(i)));
+    check(many.stage(wide_answer,true,27000) && many.stage(second,true,27000) &&
+          many.finish(true,27000)==ReverseCommit::published && wide.lookup(21,v4(129),27001) &&
+          wide.lookup(21,v6,27001),"large dual-family response keeps every reverse mapping");
     // Independent ordered-map model stresses expiration, late observations,
     // ambiguous names, capacity suspension and generation barriers.
     struct ModelValue { std::string name; std::uint64_t expires; };

@@ -165,44 +165,49 @@ namespace dns {
     }
     LocalSnapshotSource::~LocalSnapshotSource() { stop(); }
     auto LocalSnapshotSource::ensure_started() const noexcept -> void {
-        if (started_.load(std::memory_order_acquire) || stopped_.load(std::memory_order_acquire)) return;
+        start(true);
+    }
+    auto LocalSnapshotSource::running() const noexcept -> bool {
         std::lock_guard lock(mutex_);
-        if (active_ || stopped_.load(std::memory_order_acquire)) return;
-        active_ = true;
-        if (eager_) refresh();
+        return loop_.running();
+    }
+    auto LocalSnapshotSource::start(bool resume) const noexcept -> void {
+        std::lock_guard lock(mutex_);
+        auto state=state_.load(std::memory_order_relaxed);
+        if (state==State::running || (state==State::stopped && !resume)) return;
+        bool const prime=eager_ || state==State::stopped;
+        if (prime) refresh(state==State::stopped);
         try {
-            loop_.start([this, skip_first = eager_](std::stop_token token) mutable
+            loop_.start([this, skip_first = prime](std::stop_token token) mutable
                 -> std::optional<coro::SchedulerClock::time_point> {
                 if (token.stop_requested()) return std::nullopt;
                 if (skip_first) skip_first = false;
                 else refresh();
                 return coro::SchedulerClock::now() + interval_;
             });
-            started_.store(true, std::memory_order_release);
+            state_.store(State::running,std::memory_order_release);
         } catch (...) {
-            active_ = false;
+            state_.store(State::idle,std::memory_order_release);
         }
     }
     auto LocalSnapshotSource::stop() noexcept -> void {
         std::lock_guard lock(mutex_);
-        stopped_.store(true, std::memory_order_release);
-        active_ = false;
+        state_.store(State::stopped,std::memory_order_release);
         loop_.stop();
     }
-    auto LocalSnapshotSource::refresh() const noexcept -> void {
+    auto LocalSnapshotSource::refresh(bool new_run) const noexcept -> void {
         try {
             auto loaded=load_local_snapshot(resolv_path_,hosts_path_);
             LocalSnapshot next=loaded ? std::move(*loaded) : LocalSnapshot{};
             auto current=current_.load(std::memory_order_acquire);
-            if (!current || *current!=next) current_.store(std::make_shared<LocalSnapshot const>(std::move(next)),std::memory_order_release);
+            if (new_run || !current || *current!=next) current_.store(std::make_shared<LocalSnapshot const>(std::move(next)),std::memory_order_release);
         } catch (...) {
             // A read or allocation failure must not silently preserve stale DNS.
             current_.store({},std::memory_order_release);
         }
     }
     auto LocalSnapshotSource::acquire() const noexcept -> std::shared_ptr<LocalSnapshot const> {
-        if (!started_.load(std::memory_order_acquire) && !stopped_.load(std::memory_order_acquire))
-            ensure_started();
+        if (state_.load(std::memory_order_acquire)==State::idle) start(false);
         return current_.load(std::memory_order_acquire);
     }
     namespace {
@@ -216,6 +221,9 @@ namespace dns {
     }
     auto system_local_snapshots() -> LocalSnapshotSource& {
         return *snapshot_slot(true);
+    }
+    auto resume_system_local_snapshots() noexcept -> void {
+        if (auto* source = snapshot_slot(false)) source->ensure_started();
     }
     auto stop_system_local_snapshots() noexcept -> void {
         if (auto* source = snapshot_slot(false)) source->stop();

@@ -117,7 +117,7 @@ namespace dns_shared {
     }
 
     auto GroupSnapshot::valid(Answer const& answer, std::uint16_t type) -> bool {
-        if (answer.addresses.empty() || answer.addresses.size() > 128 || answer.chain.size() > 16 ||
+        if (answer.addresses.empty() || answer.chain.size() > 16 ||
             answer.canonical_name.size() > 254 || !answer.ttl)
             return false;
         for (auto const& name : answer.chain) if (name.size() > 254) return false;
