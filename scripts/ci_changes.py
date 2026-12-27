@@ -19,7 +19,7 @@ WINDOWS_GUI_INPUTS = (
 # The live job uses the same static binary as the ordinary Linux checks.
 LIVE_TESTS = {
     "tests/tun_inbound_e2e.py", "tests/tun_dns_support.py", "tests/tun_udp_policy_support.py",
-    "tests/e2e_harness.py", "tests/quic_loopback.py",
+    "tests/e2e_harness.py", "tests/quic_loopback.py", "tests/dns_detour_support.py",
     "tests/workspace_compose_cli_e2e.py", "tests/workspace_share_sync_cli_e2e.py",
     "tests/reverse_dns_ruleset_cache_e2e.py", "tests/protocols_e2e.py", "tests/tcp_tls_ech_e2e.py",
     "tests/naive_h2_h3_connect_udp_e2e.py", "tests/log_ring_drain_tls_fragment_e2e.py",

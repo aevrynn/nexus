@@ -388,6 +388,7 @@ curl -sS -X PUT http://127.0.0.1:9090/v1/mode \
 ### `GET /v1/diagnostics` 与 `GET /v1/events`
 
 - `GET /v1/diagnostics` 返回 `instance`、`control_generation`、`authorized_requests`、`unauthorized_requests`、`expired_requests`、`reply_failed`、`listeners`、`active_connections` 和 `quic_excessive_load`。
+- `dns_detour_timeouts` 返回经代理出站的普通 DNS 查询在各阶段的累计超时次数。`connect` 包括隧道准备，`send` 包括排队，`receive` 表示已发出查询但未及时收到有效回复。计数随进程重启清零。
 - `quic_excessive_load` 统计当前进程中因 ngtcp2 返回 `NGTCP2_ERR_EXCESSIVE_LOAD` 而终止的 QUIC 连接数。每条连接最多计一次，重载时保留，进程重启后清零。该错误可能由本地应用或对端行为触发。
 - `GET /v1/events?cursor=0` 返回最近 128 条操作与策略组选择事件（单次最多 32 条）：
 

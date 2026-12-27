@@ -50,6 +50,8 @@
 | `tls` / `quic` | 同 `udp`/`tcp`（默认端口 `853`），另**必填 `server-name="<host>"`**，可选 `ca-file="<abs>"`；`quic` 专属 `early-data=#bool`（默认 `#false`），经 `detour` 须数据报能力目标。 | `dns-tls` / `dns-quic` |
 | `https` / `https3` | 同 `tls`（默认端口 `443`），另可选 `path="<1..2048B>"`（默认 `"/dns-query"`）；`https3` 经 `detour` 须数据报能力目标。 | `dns-https` / `dns-https3` |
 
+同一工作线程通过同一代理出站向同一 UDP 服务器并发查询时，可共用在途隧道。每个查询独立校验事务 ID 和问题，单独取消或超时。最后一笔查询结束后关闭隧道。收到带截断标志的有效应答时，Nexus 在剩余时限内通过同一代理重试 TCP。出站不支持 TCP 时查询失败，不会切换到直连。
+
 ### 1.4 `dns { rules { - ... } }` 规则匹配与 6 种动作
 
 #### 匹配条件
@@ -60,7 +62,7 @@
 - **上下文属性**（单规则最多 `24` 个，全 AND）：`network`、`source-ip-cidr`、`source-ip-is-private`（仅 `#true`）、`source-ip-is-cgnat`（仅 `#true`）、`source-ip-accept-any`（仅 `#true`）、`source-port`、`source-port-range`、`source-interface`、`inbound`、`auth-user`、`network-type`、`network-is-expensive`、`network-is-constrained`、`wifi-ssid`、`wifi-bssid`、`gateway-mac`、`default-interface-address`、`source-uid`、`source-gid`、`source-user`、`process-name`、`process-path`、`process-path-regex`、`package-name`、`route-mode`、`client`、`dns-server-address`、`dns-search-domain`（子谓词/简写还额外支持 `network-interface-address` 与 `package-name-regex`）。
 - **查询标志与响应匹配属性（需 `dns-response` 特性）**：
   - 查询标志：`query-dnssec=#bool`、`query-checking-disabled=#bool`、`query-authenticated-data=#bool`、`query-client-subnet="<ip/bits>"`。
-  - 响应匹配：先声明 `match-response=#true` 或 `match-response="<evaluate-tag>"`（引用前序 `action="evaluate" tag="..."` 的结果，最多 `16` 个具名 tag），随后可用：`response-rcode`（`0..4095`）、`response-authenticated-data=#bool`、`response-record-type`、`response-section`（`"answer"`\|`"authority"`\|`"additional"`）、`response-ip-cidr`、`response-ip-is-private=#bool`、`response-ip-accept-any=#bool`、`response-record-name`、`response-record-class`、`response-record-data-hex`（`<= 8192` Hex 字符）、`response-record-ttl-min`/`response-record-ttl-max`、`response-cname-domain` / `-suffix` / `-keyword` / `-regex`。
+  - 响应匹配：先声明 `match-response=#true` 或 `match-response="<evaluate-tag>"`（引用前序 `action="evaluate" tag="..."` 的结果，最多 `16` 个具名 tag），随后可用：`response-rcode`（`0..4095`）、`response-authenticated-data=#bool`、`response-record-type`、`response-section`（`"answer"`\|`"authority"`\|`"additional"`）、`response-ip-cidr`、`response-ip-is-private=#bool`、`response-ip-accept-any=#bool`、`response-record-name`、`response-record-class`、`response-record-data-hex`（十六进制编码，解码后最多 65535 字节）、`response-record-ttl-min`/`response-record-ttl-max`、`response-cname-domain` / `-suffix` / `-keyword` / `-regex`。
 
 #### 6 种 DNS 动作
 
@@ -71,7 +73,7 @@
 | `"reject"` | 禁 `server`/`disable-cache`/`timeout-ms`。可选：`reject-method="reply"|"drop"`（默认 `"reply"`）、`reject-rcode`（别名 `rcode`，`0..15` 或 `NOERROR`/`FORMERR`/`SERVFAIL`/`NXDOMAIN`/`NOTIMP`/`REFUSED`；`drop` 下禁止）、`race=#bool`*。 |
 | `"evaluate"`* | 必填 `server`/`to`。可选 `tag="<name>"`（唯一，最多 `16` 个）及全部 `route` 选项与 `speculative=#bool`（运行期上限：并发 evaluate/speculative `<= 32`，race 规则 `<= 64`）。 |
 | `"respond"`* | 禁 `server`/`disable-cache`/`timeout-ms`。直接返回当前已评估响应，可选 `race=#bool`。 |
-| `"predefined"`* | 禁 `server`/`disable-cache`/`timeout-ms`。可选 `predefined-rcode`（别名 `rcode`，默认 `0`）、`race=#bool`，并包含最多 `128` 条 `record` 子节点：`record section="answer"\|"authority"\|"additional" name="<owner\|@>" type=<rrtype!=41> [class=<1..65535, def 1>] [ttl=<u32, def 60>] (data-hex="<hex>" \| address="<ip>" \| target="<name>")`。 |
+| `"predefined"`* | 禁 `server`/`disable-cache`/`timeout-ms`。可选 `predefined-rcode`（别名 `rcode`，默认 `0`）、`race=#bool`，可添加多个 `record` 子节点。编码后的完整 DNS 回复最多 65535 字节，发送时还会检查客户端的 UDP 容量。记录格式为 `record section="answer"\|"authority"\|"additional" name="<owner\|@>" type=<rrtype!=41> [class=<1..65535, def 1>] [ttl=<u32, def 60>] (data-hex="<hex>" \| address="<ip>" \| target="<name>")`。 |
 
 ---
 
@@ -119,6 +121,8 @@
 UDP 的 `wireguard` 识别握手和 Cookie 回复，仅在有效的 Tailscale 中继封装内识别传输数据包。`tailscale-disco` 同时设置 `client "tailscale"`，支持直连与中继报文。两种协议均不提供嗅探域名。
 
 TLS 和 QUIC 路由使用可见的 SNI。启用 ECH 时，该值可能是外层名称，不能据此推断加密的内层域名。TCP 的 `tls-ech` 谓词仍可独立判断 ECH 扩展是否存在。
+
+TUN 在 QUIC 握手中识别出域名后，同一条流的后续数据包仍可匹配 `domain-source="sniffed"`。共用一个源端口的不同目标分别记录，路由规则仍逐包求值。新握手、空闲过期、路由配置换代或物理网络切换会让旧信息失效。
 
 ### 2.4 综合示例（DNS 响应分流 + Predefined + Sub-Rule + 路由选项）
 

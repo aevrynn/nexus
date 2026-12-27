@@ -149,6 +149,7 @@ export namespace control_api {
         std::uint64_t expired_requests = 0;
         std::uint64_t reply_failed = 0;
         std::uint64_t quic_excessive_load = 0;
+        std::array<std::uint64_t, 3> dns_detour_timeouts{};
         std::vector<ListenerMetric> listeners;
         std::vector<OutboundTrafficMetric> outbound_traffic;
         std::optional<ListenerMetric> endpoint_traffic;

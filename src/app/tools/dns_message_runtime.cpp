@@ -274,7 +274,10 @@ namespace cli {
             try {
                 if (tcp || udp) {
                     auto& io = executor();
-                    if (network_reset) { dns::reset_tls_queries(io); dns::reset_https_queries(io); dns::reset_quic_queries(io); }
+                    if (network_reset) {
+                        dns::detail::RoutedQueries::reset(io);
+                        dns::reset_tls_queries(io); dns::reset_https_queries(io); dns::reset_quic_queries(io);
+                    }
                     else { dns::reap_idle_tls_queries(io, std::chrono::steady_clock::time_point::max()); dns::reap_idle_https_queries(io, std::chrono::steady_clock::time_point::max()); }
                 }
                 if (program && program->cache) { if (network_reset) program->cache->cancel_and_clear(); else program->cache->clear(); }
@@ -328,6 +331,7 @@ namespace cli {
 
     DnsMessageRuntime::DnsMessageRuntime(logging::Runtime const& logs)
         : logs_(&logs), hook_owner_(reinterpret_cast<void const*>(g_next_dns_hook_owner.fetch_add(1, std::memory_order_relaxed))) {
+        dns::resume_system_local_snapshots();
         relay::set_dns_exchange_failure_hook(hook_owner_, [&logs](std::string_view qname, std::uint16_t qtype, std::size_t server, dns::detail::ResolveError error) {
             logs.emit(logging::Level::warn, logging::Domain::dns, 122, {}, "DNS exchange failed: server=#{} qname={} qtype={} error={}", server, logs.private_text(qname), qtype, dns::describe_resolve_error(error));
         });

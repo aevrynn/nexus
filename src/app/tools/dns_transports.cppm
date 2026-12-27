@@ -86,6 +86,18 @@ namespace cli {
 export namespace cli {
     using DnsProtection=dns::detail::Protection;
 
+    enum class DetourTimeout { connect, send, receive };
+    inline auto detour_timeout_counts() noexcept -> std::array<std::atomic<std::uint64_t>, 3>& {
+        static std::array<std::atomic<std::uint64_t>, 3> counters{};
+        return counters;
+    }
+    inline auto detour_timeouts() noexcept -> std::array<std::uint64_t, 3> {
+        std::array<std::uint64_t, 3> totals{};
+        for (std::size_t i = 0; i < totals.size(); ++i)
+            totals[i] = detour_timeout_counts()[i].load(std::memory_order_relaxed);
+        return totals;
+    }
+
     [[nodiscard]] auto convert_mdns_response(dns::Question const& question, std::uint16_t id,
         std::span<std::uint8_t const> mdns_wire) -> std::expected<std::optional<dns::Response>, dns::detail::UdpError>;
     [[nodiscard]] auto resolve_dhcp_endpoint(platform::IpAddress const& ip, std::string_view scope,

@@ -5,6 +5,7 @@
 3. Managed remote rule-set + ETag 304 + atomic background hot-swap + offline cache
 4. -D working root + -C config dir (.bak ignored, duplicate tag reports both files)
 5. FakeIP exclusion for bootstrap DNS, resolver chains, policy views and cached answers
+6. Truncated UDP answers retry over TCP through the same VLESS detour
 """
 import argparse
 import http.server
@@ -16,8 +17,9 @@ import tempfile
 import threading
 from pathlib import Path
 
-from e2e_harness import (DnsPeer, SocksRejected, exact, free_port, http_peer, listener_ports, make_cert, nexus_process,
-                         socks5_connect, tcp_echo, tcp_responder, wire_name)
+from dns_detour_support import test_detour_tcp_retry
+from e2e_harness import (DnsPeer, SocksRejected, dns_request, exact, free_port, http_peer, listener_ports, make_cert,
+                         nexus_process, socks5_connect, tcp_echo, tcp_responder, wire_name)
 
 
 def build_dns_query(txid: int, domain: str, qtype: int) -> bytes:
@@ -42,6 +44,20 @@ def expect_blocked(port, host, dst_port):
 def test_bootstrap_fakeip(nexus_bin: Path, root: Path):
     contacts = []
 
+    class BootstrapPeer(DnsPeer):
+        def reply(self, packet):
+            response = super().reply(packet)
+            name, kind = self.queries[-1]
+            if name == "bootstrap.test" and kind == 28:
+                # AAAA SERVFAIL must not discard a valid IPv4 bootstrap endpoint.
+                return response[:2] + b"\x81\x82" + response[4:]
+            if name != "padding.test":
+                return response
+            # The payload fits the client's UDP limit once transport padding is removed.
+            options = struct.pack("!HHH", 15, 2, 0) + struct.pack("!HH", 12, 600) + bytes(600)
+            opt = struct.pack("!BHHIH", 0, 41, 1232, 0x8000, len(options)) + options
+            return response[:10] + b"\0\1" + response[12:] + opt
+
     def proxy(conn):
         request = bytearray()
         while b"\r\n\r\n" not in request:
@@ -51,7 +67,7 @@ def test_bootstrap_fakeip(nexus_bin: Path, root: Path):
         contacts.append(request.split()[1])
         conn.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\nok")
 
-    with (tcp_responder(proxy) as port, DnsPeer(a_names={"proxy.test", "dns.test", "mixed.test"}) as resolver,
+    with (tcp_responder(proxy) as port, BootstrapPeer(a_names={"proxy.test", "dns.test", "mixed.test", "bootstrap.test", "padding.test"}) as resolver,
           DnsPeer(a_names={"chained.test"}) as nested):
         for protected in (False, True):
             # A reachable loopback address must still be rejected if it belongs to our pool.
@@ -78,10 +94,17 @@ dns {{
         udp "spy" host="127.0.0.1" port={resolver.port}
         udp "chain" host="dns.test" port={nested.port} domain-resolver="spy"
         udp "synth" host="127.0.0.1" port={resolver.port}
+        server "padded" type="tcp" host="127.0.0.1" port={resolver.port}
+        udp "partial" host="bootstrap.test" port={nested.port} domain-resolver="spy"
     }}
-    fake-ip server="synth" ipv4-pool="{pool}"
+    fake-ip server="synth" ipv4-pool="{pool}" ipv6-pool="fd15:4231::/96"
     view "dial" final="spy"
     rules {{
+        - domain="four.test" action="route-options" strategy="ipv4-only"
+        - domain="four.test" server="synth" speculative=#true
+        - domain="six.test" server="synth" strategy="ipv6-only"
+        - domain="padding.test" server="padded"
+        - domain="chained.test" server="partial"
         - domain "mixed.test" query-type="A" action="predefined" rcode="NOERROR" {{
             record section="answer" name="@" type="A" ttl=60 address="{reserved}"
             record section="answer" name="@" type="A" ttl=60 address="127.0.0.1"
@@ -95,6 +118,24 @@ routing {{ rules {{ - port 445 to="via-view"; - port 444 to="via-dns"; - port 44
             nested.queries.clear()
             contacts.clear()
             with nexus_process(nexus_bin, cfg):
+                for name, blocked in (("four.test", 28), ("six.test", 1)):
+                    reply = dns_udp_exchange(dns, build_dns_query(0x4000 + blocked, name, blocked))
+                    _, flags, _, answers, _, _ = struct.unpack_from("!6H", reply)
+                    assert flags & 15 == 0 and answers == 0, (name, flags, answers)
+                assert not any(name in ("four.test", "six.test") for name, _ in resolver.queries)
+                for txid in (0x4100, 0x4101):
+                    query = build_dns_query(txid, "padding.test", 1)
+                    query = query[:10] + b"\0\1" + query[12:] + struct.pack("!BHHIH", 0, 41, 512, 0x8000, 0)
+                    reply = dns_udp_exchange(dns, query)
+                    rid, flags, _, answers, _, extra = struct.unpack_from("!6H", reply)
+                    assert rid == txid and not flags & 0x020f and answers == extra == 1
+                    assert reply.endswith(struct.pack("!BHHIHHHH", 0, 41, 1232, 0x8000, 6, 15, 2, 0))
+                assert resolver.queries.count(("padding.test", 1)) == 1, resolver.queries
+                if not protected:
+                    reply = dns_udp_exchange(dns, build_dns_query(0x4102, "chained.test", 1))
+                    assert struct.unpack_from("!H", reply, 6)[0] == 1
+                    assert ("bootstrap.test", 1) in resolver.queries and ("bootstrap.test", 28) in resolver.queries
+                    nested.queries.clear()
                 for target in (445, 444, 443, 443):
                     if protected:
                         expect_blocked(socks, "127.0.0.42", target)
@@ -333,6 +374,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="nexus-reverse-ruleset-e2e-") as d:
         root = Path(d)
         test_zero_implicit_dns_and_reverse_mapping(binary, root)
+        test_detour_tcp_retry(binary, root, build_dns_query)
         test_bootstrap_fakeip(binary, root)
         test_remote_ruleset_etag_hotswap_and_offline_cache(binary, root)
         test_working_dir_and_config_dir_cli(binary, root)

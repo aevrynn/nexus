@@ -68,7 +68,7 @@ class JobSelection(unittest.TestCase):
         inputs = set(re.findall(r"(?:tests|scripts)/[\w-]+\.(?:py|sh)\b", live))
         # The short soak already runs on ordinary Linux changes.
         inputs.remove("tests/soak_handover_stability_e2e.py")
-        inputs.update({"tests/e2e_harness.py", "tests/quic_loopback.py",
+        inputs.update({"tests/e2e_harness.py", "tests/quic_loopback.py", "tests/dns_detour_support.py",
                        "tests/tun_dns_support.py", "tests/tun_udp_policy_support.py"})
         self.assertEqual(LIVE_TESTS, inputs)
         for path in sorted(inputs):

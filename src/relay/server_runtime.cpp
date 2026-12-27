@@ -1,6 +1,7 @@
 module relay;
 import std;
 import capy;
+import dns.corosio_query;
 import dns.tls_query;
 import dns.https_query;
 import dns.quic_query;
@@ -243,7 +244,10 @@ namespace relay {
         if (level>=1) {
             direct_buffers.clear();
             splice_pipe_pool.clear();
-            if (curr != nullptr) { dns::reset_tls_queries(context); dns::reset_https_queries(context); dns::reset_quic_queries(context); }
+            if (curr != nullptr) {
+                dns::detail::RoutedQueries::reset(context);
+                dns::reset_tls_queries(context); dns::reset_https_queries(context); dns::reset_quic_queries(context);
+            }
             else { dns::reap_idle_tls_queries(context,Clock::time_point::max()); dns::reap_idle_https_queries(context,Clock::time_point::max()); }
             ScopedNetworkChangeReap net_reap(curr != nullptr);
             reap_outbound_contexts(prev,curr);
@@ -295,11 +299,12 @@ namespace relay {
         }
         bool any_recent = false;
         visit_sessions(sessions, [now, &any_recent](Session& session) {
-            if (now - session.touched < 250ms) any_recent = true;
+            auto const idle = now - session.touched;
+            if (idle < 250ms) any_recent = true;
             auto const half_close_idle = session.half_closed &&
                 now - std::max(session.touched, session.half_close_started) >= session.half_close_timeout;
             auto const expired = session.http_draining ? now - session.http_drain_started >= 5s :
-                                 session.relaying ? (half_close_idle || now - session.touched >= 300s) :
+                                 session.relaying ? (half_close_idle || idle >= std::chrono::milliseconds(session.relay_idle_timeout_ms)) :
                                  now >= session.handshake_deadline;
             if (!session.done && !session.closed && ((!session.transport_owner && (expired || now >= session.lifetime_deadline)) ||
                 session.traffic.close_requested())) session.close();
@@ -386,6 +391,7 @@ namespace relay {
         std::size_t remaining_servers = was_registered ? unregister_context_server(state.context, &state) : 1;
         bool full_io_shutdown = !state.shared_context || (was_registered && remaining_servers == 0);
         if (full_io_shutdown) {
+            dns::detail::RoutedQueries::reset(state.context);
             dns::stop_tls_queries(state.context);
             dns::stop_https_queries(state.context);
             dns::stop_quic_queries(state.context);

@@ -1,10 +1,19 @@
 export module cli.proxy_control:format;
 import std;
 import config;
+import cli.dns_transports;
+import cli.control_types;
 import platform.ip_address;
 import relay;
 
 export namespace cli::run_detail {
+    inline auto control_diagnostics(ControlDiagnostics const& info) -> std::string {
+        auto [connect, send, receive] = detour_timeouts();
+        return std::format("authorized={} unauthorized={} expired={} reply-failed={} "
+                           "dns-detour-connect-timeouts={} dns-detour-send-timeouts={} dns-detour-receive-timeouts={}\n",
+                           info.authorized, info.unauthorized, info.expired, info.reply_failed, connect, send, receive);
+    }
+
     template<class... Args>
     inline auto append_control(std::string& out, std::format_string<Args...> fmt, Args&&... args) -> void {
         std::format_to(std::back_inserter(out), fmt, std::forward<Args>(args)...);

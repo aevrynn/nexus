@@ -49,7 +49,9 @@ async def exercise(proc, port, socks, echo):
     def live_ids():
         return {str(row["id"]) for row in request("connections")["connections"] if row["can_close"]}
 
-    assert request("diagnostics")["quic_excessive_load"] == 0
+    diagnostics = request("diagnostics")
+    assert diagnostics["quic_excessive_load"] == 0
+    assert diagnostics["dns_detour_timeouts"] == {"connect": 0, "send": 0, "receive": 0}
 
     # Hold a local request until the worker actually tears it down. No timer
     # drives the switch, and a late response must not be cached as a failure.

@@ -34,6 +34,11 @@ export namespace metrics {
         out += "# HELP nexus_quic_excessive_load QUIC connections terminated by ngtcp2 excessive load limits.\n";
         out += "# TYPE nexus_quic_excessive_load counter\n";
         out += std::format("nexus_quic_excessive_load_total {}\n", snap.quic_excessive_load);
+        out += "# HELP nexus_dns_detour_timeouts Plain DNS queries that timed out on a proxy detour.\n";
+        out += "# TYPE nexus_dns_detour_timeouts counter\n";
+        constexpr std::array<std::string_view, 3> stages{"connect", "send", "receive"};
+        for (std::size_t i = 0; i < stages.size(); ++i)
+            out += std::format("nexus_dns_detour_timeouts_total{{stage=\"{}\"}} {}\n", stages[i], snap.dns_detour_timeouts[i]);
 
         auto emit_listener = [&](auto fn) {
             for (auto const& l : snap.listeners) out += fn(std::to_string(l.index), l);
