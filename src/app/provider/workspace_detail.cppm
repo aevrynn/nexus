@@ -369,7 +369,7 @@ namespace provider::ws_detail {
                              std::vector<std::string> const& member_tags,
                              std::string_view selected_tag) -> std::string;
     auto emit_host_header(ComposeContext const& ctx, kdl_emit::Writer& out) -> void;
-    auto emit_host_inbounds(ComposeContext& ctx, kdl_emit::Writer& out) -> std::expected<void, std::string>;
+    [[gnu::cold]] auto emit_host_inbounds(ComposeContext& ctx, kdl_emit::Writer& out) -> std::expected<void, std::string>;
 
     // Implemented in workspace_raw_kdl.cpp
     auto validate_untrusted_raw_kdl(std::string_view raw_kdl) -> std::expected<void, std::string>;
@@ -439,10 +439,10 @@ namespace provider::ws_detail {
     }
 
     // Implemented in workspace_dns.cpp & workspace_route_dns.cpp
-    auto emit_dns_block(ComposeContext& ctx, WorkspaceRoutingScheme const& scheme,
+    [[gnu::cold]] auto emit_dns_block(ComposeContext& ctx, WorkspaceRoutingScheme const& scheme,
                         std::string_view resolved_default_tag,
                         kdl_emit::Writer& dns_out, bool& dns_has_remote) -> std::expected<void, std::string>;
-    auto emit_routing_and_dns(ComposeContext& ctx, WorkspaceRoutingScheme const& scheme,
+    [[gnu::cold]] auto emit_routing_and_dns(ComposeContext& ctx, WorkspaceRoutingScheme const& scheme,
                               kdl_emit::Writer& routing_out, kdl_emit::Writer& dns_out,
                               kdl_emit::Writer& http_clients_out) -> std::expected<void, std::string>;
 }

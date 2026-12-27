@@ -265,7 +265,7 @@ export namespace cli::run_detail {
 #endif
     }
 
-    inline auto configure_listener(relay::Server& server, config::Config const& config, config::InboundConfig const& entry,
+    [[gnu::cold]] inline auto configure_listener(relay::Server& server, config::Config const& config, config::InboundConfig const& entry,
         std::vector<DnsProtection> const& dns_transports, RouteFiles const& route_files,
         std::shared_ptr<relay::SnellReplayRegistry>& snell_replay,
         functional::function_ref<void(std::span<std::uint8_t const>, std::span<relay::ShadowsocksUserKey const>)> remember_ss,

@@ -130,7 +130,7 @@ export namespace cli {
         OptionalServicesRuntime(OptionalServicesRuntime&&) noexcept = default;
         auto operator=(OptionalServicesRuntime&&) noexcept -> OptionalServicesRuntime& = default;
 
-        [[nodiscard]] auto start(config::ServicesConfig const&, logging::Runtime&, ServiceHooks hooks = {})
+        [[nodiscard, gnu::cold]] auto start(config::ServicesConfig const&, logging::Runtime&, ServiceHooks hooks = {})
             -> std::expected<void, std::string>;
         [[nodiscard]] auto start_certificate_providers(
             std::span<config::CertificateProviderConfig const> providers,

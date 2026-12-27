@@ -9,20 +9,20 @@ export namespace provider {
     [[nodiscard]] auto parsed_proxy_to_workspace_node(ParsedProxy const& proxy) -> WorkspaceNode;
 
     /// Compiles canonical Workspace v2 JSON + HostConfig v2 JSON into validated KDL 2.0 via a single O(N) pass.
-    [[nodiscard]] auto compose_workspace(
+    [[nodiscard, gnu::cold]] auto compose_workspace(
         std::string_view workspace_json,
         std::string_view host_json,
         WorkspaceComposeOptions const& opts = {}) -> WorkspaceComposeResult;
 
     /// Sandboxed raw_kdl --host-override AST merge (injecting host inbounds/control/state/log/certificate/optional dns).
-    [[nodiscard]] auto compose_raw_kdl_override(
+    [[nodiscard, gnu::cold]] auto compose_raw_kdl_override(
         std::string_view raw_kdl,
         std::string_view host_json,
         WorkspaceComposeOptions const& opts = {},
         std::string_view dns_workspace_json = {}) -> WorkspaceComposeResult;
 
     /// Canonical Core 5-tier identity-preserving subscription refresh + full_config group matching + single-TX dangling-ref reconciliation.
-    [[nodiscard]] auto refresh_workspace_subscription(
+    [[nodiscard, gnu::cold]] auto refresh_workspace_subscription(
         std::string_view workspace_json,
         std::string_view subscription_payload,
         WorkspaceRefreshOptions const& opts) -> WorkspaceRefreshResult;
@@ -32,19 +32,19 @@ export namespace provider {
                                         std::vector<std::string>& warnings) -> void;
 
     /// Prev-gen-safe orphan secret GC (deletes managed .secret/.pem/.ech files absent from active ∪ previous_generation).
-    [[nodiscard]] auto gc_orphan_secrets(
+    [[nodiscard, gnu::cold]] auto gc_orphan_secrets(
         std::string_view secrets_dir,
         std::vector<std::string> const& active_secrets,
         std::vector<std::string> const& previous_generation_secrets = {},
         std::vector<std::string> const& extra_protected_kdl = {}) -> SecretGcResult;
 
     /// Exports selected outbounds/groups (transitively, rejecting raw_configs) as nexus://share/v1/...
-    [[nodiscard]] auto export_workspace_share(
+    [[nodiscard, gnu::cold]] auto export_workspace_share(
         std::string_view workspace_json,
         std::vector<std::string> const& target_ids) -> WorkspaceShareExportResult;
 
     /// Imports a nexus://share/v1/... v2 DAG bundle (forbidding raw_configs) into workspace_json (outputs v2).
-    [[nodiscard]] auto import_workspace_share(
+    [[nodiscard, gnu::cold]] auto import_workspace_share(
         std::string_view workspace_json,
         std::string_view share_uri,
         std::string_view target_subscription_id = {}) -> WorkspaceShareImportResult;
@@ -52,7 +52,7 @@ export namespace provider {
     /// Encrypts canonical Workspace v2 JSON into a nexus-sync-v1 E2EE envelope for nexus-workspace-v2.enc.
     /// When secrets_dir is provided, managed secret files referenced by custom_kdl outbounds are bundled
     /// inside the encrypted payload and rewritten to portable sync-secret references.
-    [[nodiscard]] auto seal_workspace_sync(
+    [[nodiscard, gnu::cold]] auto seal_workspace_sync(
         std::string_view workspace_json,
         std::string_view passphrase,
         std::string_view device_label = {},
@@ -75,7 +75,7 @@ export namespace provider {
         [[nodiscard]] auto commit_secrets() -> std::expected<void, std::string>;
     };
 
-    [[nodiscard]] auto open_workspace_sync_staged(
+    [[nodiscard, gnu::cold]] auto open_workspace_sync_staged(
         std::string_view envelope_json,
         std::string_view passphrase,
         std::string_view secrets_dir = {}) -> StagedWorkspaceSyncOpen;

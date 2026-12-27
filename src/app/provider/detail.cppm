@@ -398,9 +398,9 @@ namespace provider::detail {
     [[nodiscard]] auto parse_singbox_endpoint(JsonVal const& ep, SingboxTargetRegistry const& targets,
         bool allow_external_files = false, std::vector<std::string>* warnings = nullptr)
         -> std::expected<ParsedProxy, std::string>;
-    [[nodiscard]] auto parse_singbox_dns_and_http(JsonVal const& root, ParsedDocument& doc,
+    [[nodiscard, gnu::cold]] auto parse_singbox_dns_and_http(JsonVal const& root, ParsedDocument& doc,
         SingboxTargetRegistry const& targets, bool allow_external_files = false) -> std::expected<void, std::string>;
-    [[nodiscard]] auto parse_singbox_route(JsonVal const& route, ParsedDocument& doc,
+    [[nodiscard, gnu::cold]] auto parse_singbox_route(JsonVal const& route, ParsedDocument& doc,
         SingboxTargetRegistry const& targets) -> std::expected<void, std::string>;
     auto emit_converted_routing_kdl(kdl_emit::Writer& out, ParsedDocument& doc,
         std::set<std::string> const& valid_tags,
@@ -413,12 +413,12 @@ namespace provider::detail {
     [[nodiscard]] auto parse_yaml_dom(std::string_view body) -> std::expected<YamlVal, std::string>;
     [[nodiscard]] auto parse_uri_list(std::string_view body, bool was_base64)
         -> std::expected<ParsedDocument, std::string>;
-    [[nodiscard]] auto parse_clash_yaml(std::string_view body, bool allow_external_files = false)
+    [[nodiscard, gnu::cold]] auto parse_clash_yaml(std::string_view body, bool allow_external_files = false)
         -> std::expected<ParsedDocument, std::string>;
-    [[nodiscard]] auto parse_singbox_or_sip008(std::string_view body, ProviderFormat hint,
+    [[nodiscard, gnu::cold]] auto parse_singbox_or_sip008(std::string_view body, ProviderFormat hint,
         bool allow_external_files = false) -> std::expected<ParsedDocument, std::string>;
     [[nodiscard]] auto looks_like_ovpn(std::string_view body) noexcept -> bool;
-    [[nodiscard]] auto parse_ovpn_document(std::string_view body, bool allow_external_files = false)
+    [[nodiscard, gnu::cold]] auto parse_ovpn_document(std::string_view body, bool allow_external_files = false)
         -> std::expected<ParsedDocument, std::string>;
     [[nodiscard]] auto emit_endpoint_kdl(ParsedProxy const& p, DetailSecretWriter& write_secret,
         std::string_view fallback_ca, std::string_view resolved_domain_resolver = {})

@@ -231,7 +231,7 @@ export namespace cli::run_detail {
             });
         }
 
-        auto start_listeners(unsigned workers, bool traffic_stats, std::shared_ptr<relay::TcpAdmission> const& admission)
+        [[gnu::cold]] auto start_listeners(unsigned workers, bool traffic_stats, std::shared_ptr<relay::TcpAdmission> const& admission)
             -> std::expected<void, std::string> {
             for (std::size_t index = 0; index < listeners.size(); ++index) {
                 if (stopped.load(std::memory_order_relaxed)) return std::unexpected("startup canceled");
