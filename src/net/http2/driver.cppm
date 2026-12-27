@@ -7,6 +7,28 @@ import corosio;
 export namespace http2::detail {
     using DriverClock=std::chrono::steady_clock;
     using DriverDeadline=net::StreamDeadline;
+    // Store the event operation in the calling coroutine. Both the untimed
+    // path and the deadline race use the caller's executor and stop token.
+    class DriverWait {
+        using Plain=capy::async_event::wait_awaiter;
+        using Timed=decltype(corosio::timeout(std::declval<Plain>(),DriverClock::time_point{}));
+        capy::async_event& event_;
+        bool const& canceled_;
+        bool const& finished_;
+        DriverDeadline deadline_;
+        bool clear_;
+        std::variant<std::monostate,Plain,Timed> operation_;
+    public:
+        DriverWait(capy::async_event& event,bool const& canceled,bool const& finished,
+            DriverDeadline deadline,bool clear);
+        DriverWait(DriverWait&&) noexcept;
+        ~DriverWait();
+        auto await_ready() -> bool;
+        auto await_suspend(std::coroutine_handle<> h,capy::await_context const* ctx) -> std::coroutine_handle<>;
+        auto await_resume() -> bool;
+        auto timed_out() const noexcept -> bool {return deadline_ && DriverClock::now()>=*deadline_;}
+    };
+
     // One concrete protocol owner and one lower reader/writer. Policy is direct
     // compile-time state; existing application locks stay in their host.
     template<class Lower,class Protocol,class Policy>
@@ -31,29 +53,50 @@ export namespace http2::detail {
             ~RunGuard(){owner.running_=false;if(!owner.finished_)owner.cancel();}
         };
         auto input_complete() const noexcept -> bool{return policy_.input_complete(*protocol_);}
+        auto finish() noexcept -> void {finished_=true;changed_.set();work_.set();}
         auto reader() -> capy::task<capy::results<>> {
-            ReaderGuard guard{*this};std::array<std::uint8_t,input_bytes> input{};std::size_t discarded=0;bool peer_eof=false;
+            ReaderGuard guard{*this};
+            std::array<std::uint8_t,input_bytes> input;
+            std::size_t discarded=0;
+            bool peer_eof=false;
             while(!canceled_&&!finished_){
-                if(input_complete())break;
+                // After the protocol completes, wait for FIN/close_notify before
+                // draining trailing transport bytes with the same reader.
+                bool const draining=input_complete();
+                if(draining){
+                    while(!output_closed_&&!canceled_){changed_.clear();if(!co_await wait(changed_,{}))break;}
+                    if(canceled_)break;
+                    if(peer_eof){finish();break;}
+                }
                 auto received=co_await lower_.read(input,deadline_);
                 if(finished_||canceled_)break;
-                if(input_complete()){
+                if(!draining&&input_complete()){
+                    // A read already in flight when the protocol finished
+                    // belongs to the same discard budget as the final drain.
                     if(received){
                         if(*received>input.size()){stop(policy_.protocol_failure());break;}
                         discarded=*received;peer_eof=!*received;
                     }
-                    break;
+                    continue;
                 }
-                if(!received||*received>input.size()||expired(deadline_)){
-                    if constexpr(requires{policy_.read_failure(received.error(),expired(deadline_));}){
-                        if(!received)stop(policy_.read_failure(received.error(),expired(deadline_)));else stop(policy_.transport_failure(expired(deadline_)));
-                    }else stop(policy_.transport_failure(expired(deadline_)));break;
+                auto const timed_out=expired(deadline_);
+                if(!received||*received>input.size()||timed_out){
+                    if constexpr(requires{policy_.read_failure(received.error(),timed_out);}){
+                        if(!received){stop(policy_.read_failure(received.error(),timed_out));break;}
+                    }
+                    stop(policy_.transport_failure(timed_out));break;
+                }
+                if(draining){
+                    if(!*received){finish();break;}
+                    if(*received>65536-discarded){stop(policy_.protocol_failure());break;}
+                    discarded+=*received;
+                    continue;
                 }
                 if(!*received){
                     auto ended=protocol_->finish_input();if(!ended){stop(ended.error());break;}
                     peer_eof=true;changed_.set();wake();
                     while(!input_complete()&&!canceled_){changed_.clear();if(!co_await wait(changed_,{}))break;}
-                    break;
+                    continue;
                 }
                 std::span<std::uint8_t const> pending=std::span(input).first(*received);
                 while(!pending.empty()){
@@ -65,28 +108,11 @@ export namespace http2::detail {
                 }
                 if(!canceled_&&!finished_){policy_.after_receive(*this);changed_.set();wake();}
             }
-            // Keep the original reader and its array. An already-pending read
-            // that completes after terminal state belongs to this same cap.
-            if(!canceled_&&!finished_&&input_complete()){
-                while(!output_closed_&&!canceled_){changed_.clear();if(!co_await wait(changed_,{}))break;}
-                if(peer_eof&&!canceled_){finished_=true;changed_.set();work_.set();}
-                while(!canceled_&&!finished_){
-                    auto received=co_await lower_.read(input,deadline_);
-                    if(!received||*received>input.size()||expired(deadline_)){
-                        if constexpr(requires{policy_.read_failure(received.error(),expired(deadline_));}){
-                            if(!received)stop(policy_.read_failure(received.error(),expired(deadline_)));else stop(policy_.transport_failure(expired(deadline_)));
-                        }else stop(policy_.transport_failure(expired(deadline_)));break;
-                    }
-                    if(!*received){finished_=true;changed_.set();work_.set();break;}
-                    if(*received>65536-discarded){stop(policy_.protocol_failure());break;}
-                    discarded+=*received;
-                }
-            }
             guard.released=true;
             co_return capy::results<>{canceled_?std::make_error_code(std::errc::io_error):std::error_code{}};
         }
         auto flush() -> capy::task<capy::results<>> {
-            ReaderGuard guard{*this};std::array<std::uint8_t,output_bytes> output{};
+            ReaderGuard guard{*this};std::array<std::uint8_t,output_bytes> output;
             while(!canceled_&&!finished_){
                 if(expired(deadline_)){stop(policy_.transport_failure(true));break;}
                 if constexpr(requires{protocol_->check_keepalive(DriverClock::now());}){
@@ -103,9 +129,10 @@ export namespace http2::detail {
                     auto send_dl=deadline_;
                     if constexpr(requires{protocol_->ping_in_flight_deadline();})
                         if(auto pd=protocol_->ping_in_flight_deadline())send_dl=limit(pd);
-                    if(!co_await lower_.send(std::span(output).first(*size),send_dl)||expired(send_dl)){
-                        stop(policy_.transport_failure(expired(send_dl)));break;
-                    }
+                    if(*size>output.size()){stop(policy_.protocol_failure());break;}
+                    auto sent=co_await lower_.send(std::span(output).first(*size),send_dl);
+                    auto const timed_out=expired(send_dl);
+                    if(!sent||timed_out){stop(policy_.transport_failure(timed_out));break;}
                     if constexpr(requires{policy_.after_write(*this);})policy_.after_write(*this);
                     changed_.set();continue;
                 }
@@ -115,9 +142,9 @@ export namespace http2::detail {
                     // Kernel write completion is not peer delivery. Preserve
                     // the receiving half while FIN/close_notify and queued
                     // application records reach the peer, using one budget.
-                    if(!co_await lower_.close_output(deadline_)||expired(deadline_)){
-                        stop(policy_.transport_failure(expired(deadline_)));break;
-                    }
+                    auto closed=co_await lower_.close_output(deadline_);
+                    auto const timed_out=expired(deadline_);
+                    if(!closed||timed_out){stop(policy_.transport_failure(timed_out));break;}
                     output_closed_=true;changed_.set();
                     while(!finished_&&!canceled_){changed_.clear();if(!co_await wait(changed_,{}))break;}
                     break;
@@ -155,11 +182,12 @@ export namespace http2::detail {
         auto shorten(DriverDeadline value) noexcept -> void{deadline_=limit(value);}
         static auto expired(DriverDeadline deadline) noexcept -> bool{return deadline&&DriverClock::now()>=*deadline;}
         auto stop(Failure error) noexcept -> void {
-            if(!failure_)failure_=protocol_->failure().value_or(error);
+            if(canceled_)return;
+            failure_=protocol_->failure().value_or(error);
             canceled_=true;lower_.cancel();changed_.set();work_.set();
             if constexpr(requires{policy_.on_stop(*protocol_,*failure_);})policy_.on_stop(*protocol_,*failure_);
         }
-        auto failed() const noexcept -> Failure{return failure_.value_or(protocol_->failure().value_or(policy_.canceled_failure()));}
+        auto failed() const noexcept -> Failure{return failure().value_or(policy_.canceled_failure());}
         auto canceled() const noexcept -> bool{return canceled_;}
         auto finished() const noexcept -> bool{return finished_;}
         auto drained() const noexcept -> bool{return !running_;}
@@ -169,19 +197,29 @@ export namespace http2::detail {
         auto cancel() noexcept -> void{
             if(!finished_&&!canceled_)stop(policy_.canceled_failure());
         }
-        template<bool Clear=false,bool Local=false>
-        auto wait(capy::async_event& event,DriverDeadline requested) -> capy::task<bool> {
-            if constexpr(Local)if(canceled_||finished_)co_return false;
-            if constexpr(Clear)event.clear();
-            auto deadline=limit(requested);auto operation=event.wait();
-            auto [error]=deadline?co_await corosio::timeout(std::move(operation),*deadline):co_await std::move(operation);
-            if(error||expired(deadline)){
-                if constexpr(!Local)stop(expired(deadline)?policy_.transport_failure(true):policy_.canceled_failure());co_return false;
-            }co_return !canceled_;
+    private:
+        // Only connection-owned waits propagate failure to the driver.
+        class ConnectionWait : public DriverWait {
+            Driver& owner_;
+        public:
+            ConnectionWait(Driver& owner,capy::async_event& event,DriverDeadline deadline)
+                :DriverWait(event,owner.canceled_,owner.finished_,deadline,false),owner_(owner){}
+            auto await_resume() -> bool {
+                if(DriverWait::await_resume())return true;
+                if(!owner_.finished_&&!owner_.canceled_)
+                    owner_.stop(timed_out()?owner_.policy_.transport_failure(true):owner_.policy_.canceled_failure());
+                return false;
+            }
+        };
+    public:
+        auto wait(capy::async_event& event,DriverDeadline requested) {
+            return ConnectionWait(*this,event,limit(requested));
         }
-        // A notification waiter owns no stream. Its timeout/stop only ends
-        // this wait; its caller resets/releases its own ticket if appropriate.
-        auto wait_change(DriverDeadline deadline={}) {return wait<true,true>(changed_,deadline);}
+        // An application waiter owns no connection. A timeout/stop is local
+        // to its ticket; a final notification still exposes the last response.
+        auto wait_change(DriverDeadline deadline={}) {
+            return DriverWait(changed_,canceled_,finished_,limit(deadline),true);
+        }
         auto run() -> capy::task<capy::results<>> {
             if(started_||canceled_)co_return capy::results<>{std::make_error_code(std::errc::operation_canceled)};
             started_=running_=true;RunGuard guard{*this};
@@ -189,4 +227,40 @@ export namespace http2::detail {
             co_return capy::results<>{canceled_&&!error?std::make_error_code(std::errc::io_error):error};
         }
     };
+}
+
+module :private;
+
+namespace http2::detail {
+    DriverWait::DriverWait(capy::async_event& event,bool const& canceled,bool const& finished,
+        DriverDeadline deadline,bool clear)
+        :event_(event),canceled_(canceled),finished_(finished),deadline_(deadline),clear_(clear) {
+        // Construct the timer's stop source before Capy's noexcept await_ready.
+        // The timer itself is armed only on suspension.
+        if(canceled_||finished_)return;
+        if(deadline_)operation_.emplace<Timed>(corosio::timeout(event_.wait(),*deadline_));
+        else operation_.emplace<Plain>(event_.wait());
+    }
+    DriverWait::DriverWait(DriverWait&&) noexcept=default;
+    DriverWait::~DriverWait()=default;
+
+    auto DriverWait::await_ready() -> bool {
+        if(canceled_||finished_||timed_out()){
+            operation_.emplace<std::monostate>();
+            return true;
+        }
+        if(clear_)event_.clear();
+        return deadline_?std::get<Timed>(operation_).await_ready():std::get<Plain>(operation_).await_ready();
+    }
+
+    auto DriverWait::await_suspend(std::coroutine_handle<> h,capy::await_context const* ctx) -> std::coroutine_handle<> {
+        if(deadline_)return std::get<Timed>(operation_).await_suspend(h,ctx);
+        return std::get<Plain>(operation_).await_suspend(h,ctx);
+    }
+
+    auto DriverWait::await_resume() -> bool {
+        if(operation_.index()==0)return false;
+        auto [error]=deadline_?std::get<Timed>(operation_).await_resume():std::get<Plain>(operation_).await_resume();
+        return !error&&!canceled_&&!timed_out();
+    }
 }

@@ -5,6 +5,10 @@ import http2.headers;
 import http2.client;
 import http2.client_types;
 import http2.server_streams;
+import http2.driver;
+import http2.client_channel;
+import capy;
+import corosio;
 
 namespace h2 = ::nghttp2;
 
@@ -250,7 +254,61 @@ auto deferred_ring() -> bool {
     return !late_end.input.allocated() && late_end.charge()==5;
 }
 
+namespace {
+    struct WaitLower {
+        unsigned cancellations=0;
+        auto cancel() noexcept -> void { ++cancellations; }
+    };
+    using WaitDriver=http2::detail::Driver<WaitLower,http2::Client,http2::detail::ClientDriverPolicy>;
+    using Deadline=http2::detail::DriverDeadline;
+    using Clock=http2::detail::DriverClock;
+
+    auto listen(WaitDriver& driver, Deadline until, std::optional<bool>& result) -> capy::task<> {
+        result=co_await driver.wait_change(until);
+    }
+
+    auto wait_lifecycle() -> bool {
+        auto client=http2::Client::create();
+        if (!client) return false;
+        WaitLower lower;
+        WaitDriver driver(lower,std::move(*client));
+        auto io=corosio::make_io_context(false);
+        std::optional<bool> plain,timed,expired,canceled;
+        std::stop_source stop;
+        auto const later=Clock::now()+std::chrono::minutes(1);
+        // An already published edge must not wake a newly registered waiter.
+        driver.changed().set();
+        capy::run_async(io.get_executor())(listen(driver,{},plain));
+        capy::run_async(io.get_executor())(listen(driver,later,timed));
+        capy::run_async(io.get_executor())(listen(driver,Clock::now(),expired));
+        capy::run_async(io.get_executor(),stop.get_token())(listen(driver,later,canceled));
+        io.poll();
+        if (plain || timed || expired!=false || canceled || driver.failure()) return false;
+        stop.request_stop();
+        io.poll();
+        if (plain || timed || canceled!=false || driver.failure() || lower.cancellations) return false;
+        driver.changed().set();
+        io.poll();
+        if (plain!=true || timed!=true || driver.failure()) return false;
+        // A connection-owned deadline fails the transport exactly once, even
+        // if another direction observes the same failure during teardown.
+        bool done=false;
+        auto timeout=[&]() -> capy::task<> {
+            if (co_await driver.wait(driver.changed(),Clock::now())) co_return;
+            if (co_await driver.wait_change()) co_return;
+            done=true;
+        };
+        io.restart();
+        capy::run_async(io.get_executor())(timeout());
+        io.poll();
+        driver.stop({http2::ClientError::transport});
+        return done && lower.cancellations==1 && driver.failure() &&
+            driver.failure()->error==http2::ClientError::timeout;
+    }
+}
+
 int main() {
+    if (!wait_lifecycle()) return 11;
     if (!deferred_ring()) return 10;
     if (!advertised_limits()) return 8;
     if (!header_budget()) return 9;
