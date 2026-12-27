@@ -151,14 +151,18 @@ namespace dns {
             }
             auto joined=cache_->join(view,query,until);
             if (!joined) co_return std::unexpected(joined.error());
-            if (*joined) {
-                bool may_retry=!(*joined)->launch && (*joined)->flight->deadline<until;
+            while (*joined) {
+                auto epoch=cache_->network_epoch();
+                bool shorter=!(*joined)->launch && (*joined)->flight->deadline<until;
                 auto response=co_await coalesced(std::move(**joined),endpoint,query,until,server,tcp);
-                if (response || !may_retry || response.error()!=Error::timeout || Clock::now()>=until)
+                if (canceled_) co_return std::unexpected(Error::canceled);
+                // A network reset cancels the old transport, not the client's request.
+                // Rejoin on the new epoch without extending the original deadline.
+                if (epoch==cache_->network_epoch() && (response || !shorter || response.error()!=Error::timeout))
                     co_return response;
-                auto retry=cache_->join(view,query,until);
-                if (!retry) co_return std::unexpected(retry.error());
-                if (*retry) co_return co_await coalesced(std::move(**retry),endpoint,query,until,server,tcp);
+                if (Clock::now()>=until) co_return std::unexpected(Error::timeout);
+                joined=cache_->join(view,query,until);
+                if (!joined) co_return std::unexpected(joined.error());
             }
         }
         active_.emplace(context_,tcp,upstreams_[server].protection.get());

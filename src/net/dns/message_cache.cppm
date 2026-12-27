@@ -114,7 +114,7 @@ export namespace dns {
         detail::PendingIndex<Pending> pending_;
         std::vector<std::weak_ptr<QueryFlight>> flights_;
         std::size_t sweep_after_=0;
-        std::uint64_t sequence_=0;
+        std::uint64_t sequence_=0, network_epoch_=0;
         std::size_t bytes_ = 0;
         std::size_t capacity_ = default_capacity;
         std::size_t byte_capacity_ = default_byte_capacity;
@@ -301,7 +301,9 @@ export namespace dns {
             return true;
         }
         auto clear() noexcept -> void {clear_entries();pending_.clear();flights_.clear();sweep_after_=0;}
+        [[nodiscard]] auto network_epoch() const noexcept -> std::uint64_t { return network_epoch_; }
         auto cancel_and_clear() noexcept -> void {
+            ++network_epoch_;
             auto live=std::move(flights_);
             flights_.clear();sweep_after_=0;
             clear_entries();

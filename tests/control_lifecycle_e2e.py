@@ -3,12 +3,15 @@
 import asyncio
 import json
 import tempfile
+import threading
+import socket
+from reverse_dns_ruleset_cache_e2e import build_dns_query, dns_udp_exchange
 from contextlib import closing
 from pathlib import Path
 
 from control_sse_probe_e2e import handle_tcp_echo, recv_exact, socks5_connect, start_tcp_server, wait_operation
 from core_control_e2e import (
-    TOKEN, find_nexus_bin, free_port, http_req, start_nexus, stop_nexus, ws_connect, ws_frame, ws_recv,
+    TOKEN, MockDnsServer, find_nexus_bin, free_port, http_req, start_nexus, stop_nexus, ws_connect, ws_frame, ws_recv,
 )
 
 AUTH = {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}
@@ -143,6 +146,10 @@ async def main():
         port, socks = free_port(), free_port()
         while port == socks:
             socks = free_port()
+        upstream = MockDnsServer({"switch.test": "198.51.100.77"})
+        dns_port = free_port(socket.SOCK_DGRAM)
+        while dns_port in (port, socks):
+            dns_port = free_port(socket.SOCK_DGRAM)
         cfg.write_text(f'''schema-version 1
 role "client"
 workers 1
@@ -153,10 +160,29 @@ outbounds {{
     direct "local"
     url-test "auto" {{ member "local"; probe-url "http://127.0.0.1:{port}/v1/health"; probe-interval-ms 60000; }}
 }}
+dns {{
+    listen host="127.0.0.1" port={dns_port}
+    servers {{ udp "upstream" host="127.0.0.1" port={upstream.port}; }}
+    final "upstream"
+}}
 routing {{ final "local"; }}
 ''')
         proc = await start_nexus(find_nexus_bin(), cfg, port, AUTH)
         try:
+            upstream.start()
+            query = build_dns_query(0x4567, "switch.test", 1)
+            assert dns_udp_exchange(dns_port, query).endswith(socket.inet_aton("198.51.100.77"))
+            upstream.answers["switch.test"] = "198.51.100.78"
+            assert dns_udp_exchange(dns_port, query).endswith(socket.inet_aton("198.51.100.77"))
+            # Pause one upstream reply so the network change races an actual live query.
+            held = threading.Event()
+            upstream.hold_first["held.test"] = held
+            pending = asyncio.create_task(asyncio.to_thread(dns_udp_exchange, dns_port, build_dns_query(0x4321, "held.test", 1)))
+            assert await asyncio.to_thread(held.wait, 2)
+            assert http_req(port, "POST", "/v1/network-change", AUTH, b"{}")[0] == 200
+            assert (await pending).endswith(socket.inet_aton("198.51.100.77"))
+            assert dns_udp_exchange(dns_port, query).endswith(socket.inet_aton("198.51.100.78"))
+            print("PASS handover invalidated cached answers and resumed in-flight DNS")
             server, echo, stop = start_tcp_server(handle_tcp_echo)
             try:
                 await exercise(proc, port, socks, echo)
@@ -164,6 +190,7 @@ routing {{ final "local"; }}
                 stop.set()
                 server.close()
         finally:
+            upstream.stop()
             stop_nexus(proc)
 
 
