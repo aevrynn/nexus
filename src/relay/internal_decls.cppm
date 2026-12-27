@@ -201,6 +201,9 @@ namespace relay {
     auto watch_client_error(Session& session) -> capy::task<capy::results<>>;
     export auto resolve_udp_domain(Session& session, io::io_context& context, std::string name,
         std::uint16_t port, Clock::time_point deadline, net::UdpEndpoint const* source = nullptr) -> capy::task<std::optional<std::vector<io::endpoint>>>;
+    auto connect_valid_destinations(io::tcp_socket&, std::span<io::endpoint const>, TcpSocketOptions const&,
+        bool& preparation_failed, Clock::time_point deadline, std::uint32_t* connected_interface = nullptr)
+        -> capy::task<capy::results<io::endpoint>>;
     // Endpoints and session must outlive the operation; action uses RouteAction's
     // direct/block values or the existing tunnel factory index encoding.
     auto dial_route_candidates(Session&, io::io_context&, std::span<io::endpoint const>, std::size_t, Clock::time_point,

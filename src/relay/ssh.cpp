@@ -10,7 +10,6 @@ import ssh.connection;
 import net.connection_pool;
 import net.operation_token;
 import net.stream_relay;
-import net.tcp_connect;
 import net.tcp_fast_open_stream;
 import platform.ip_address;
 import capy;
@@ -90,8 +89,7 @@ namespace relay {
                     } else {
                         socket_.emplace(environment_.context);
                         bool preparation_failed = false;
-                        auto op = net::connect_tcp_candidates(*socket_, std::span(*endpoints),
-                            [](auto const&, auto const& ep) { return valid_destination(ep); },
+                        auto op = connect_valid_destinations(*socket_, *endpoints,
                             options_, preparation_failed, dl);
                         auto [error, selected] = co_await corosio::timeout(std::move(op), dl);
                         if (error || canceled_) co_return false;

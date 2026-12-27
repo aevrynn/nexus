@@ -140,7 +140,7 @@ export namespace tls::detail {
         platform::TcpSocketOptions const& options_;
         std::unique_ptr<net::FastOpenStream> lower_;
     public:
-        using Socket=net::ByteStreamAdapter<net::FastOpenStream>;
+        using Socket=FastOpenSocket;
     private:
         std::unique_ptr<Socket> socket_;
         std::unique_ptr<ClientConnection<Socket>> owner_;
@@ -390,7 +390,7 @@ export namespace tls::detail {
                     bool prep_failed=false;
                     std::error_code error;
                     if (options_.binding.network) {
-                        auto cand=net::connect_tcp_candidates(*tcp_,std::array{endpoint},[](auto const&,auto const&){return true;},options_,prep_failed,until);
+                        auto cand=net::connect_tcp_endpoint(*tcp_, endpoint, options_,prep_failed,until);
                         auto [res,sel]=co_await corosio::timeout(std::move(cand),until);
                         (void)sel; error=res;
                     } else {

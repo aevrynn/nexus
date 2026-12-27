@@ -173,6 +173,33 @@ namespace {
         return true;
     }
 
+    auto test_attempt_dispatch() -> bool {
+        auto ctx = io::make_io_context(false);
+        bool passed = false;
+        auto exercise = [&]() -> capy::task<> {
+            io::tcp_socket socket(ctx);
+            auto ep = io::endpoint(io::ipv4_address::loopback(), 443);
+            std::array<io::endpoint, 33> candidates;
+            candidates.fill(ep);
+            platform::TcpSocketOptions invalid;
+            invalid.keepalive_idle_seconds = 0; // Fail preparation before opening a socket.
+            for (unsigned count : {2u, 8u, 9u, 33u}) for (unsigned limit : {1u, count}) {
+                bool prep_failed = false;
+                unsigned admitted = 0;
+                auto condition = [&](std::error_code const&, io::endpoint const&) { return ++admitted <= limit; };
+                std::uint32_t selected = 42;
+                auto [ec, endpoint] = co_await net::connect_tcp_candidates(socket, std::span(candidates).first(count), condition,
+                    invalid, prep_failed, platform::SocketDeadline::max(), &selected);
+                if (ec != std::errc::invalid_argument || !prep_failed || admitted != count || selected || socket.is_open())
+                    co_return;
+            }
+            passed = true;
+        };
+        capy::run_async(ctx.get_executor(), [] {}, [](std::exception_ptr) noexcept {})(exercise());
+        (void)ctx.run();
+        return passed;
+    }
+
     auto test_loopback_connections(bool uring) -> bool {
         using namespace platform::network;
 
@@ -406,6 +433,10 @@ auto main() -> int {
     if (!test_source_prefix_selection()) {
         std::println("socket-binding deterministic test failed: source prefix selection");
         return 4;
+    }
+    if (!test_attempt_dispatch()) {
+        std::println("socket-binding deterministic test failed: single and parallel dispatch");
+        return 7;
     }
     auto const live = std::getenv("NEXUS_SOCKET_BINDING_LIVE");
     if (!live || std::string_view(live) != "1") {

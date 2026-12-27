@@ -9,7 +9,6 @@ import shadowtls.stream;
 import tls.profiles;
 import tls.fingerprint;
 import net.stream_relay;
-import net.tcp_connect;
 import net.tcp_fast_open_stream;
 import capy;
 import corosio;
@@ -93,8 +92,7 @@ namespace relay {
                     } else {
                         socket_.emplace(context_);
                         bool preparation_failed=false;
-                        auto connect=net::connect_tcp_candidates(*socket_,std::span(*eps),
-                            [](auto const&,auto const& endpoint) {return valid_destination(endpoint);},
+                        auto connect=connect_valid_destinations(*socket_, *eps,
                             physical_options_,preparation_failed,deadline);
                         auto [error,selected]=co_await io::timeout(std::move(connect),deadline);
                         (void)selected;

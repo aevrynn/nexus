@@ -291,9 +291,12 @@ namespace relay {
         std::uint8_t code = 4;
         if (route_fallback_delay_ms && endpoints.size() > 1) {
             auto is_v6 = [](corosio::endpoint const& ep) noexcept { return ep.is_v6(); };
-            auto ep_span = std::span<corosio::endpoint const>(endpoints);
-            auto ordered = net::has_dual_stack_families(ep_span, is_v6)
-                ? net::interleave_happy_eyeballs(ep_span, is_v6, endpoints.front().is_v6()) : endpoints;
+            std::span<corosio::endpoint const> ordered=endpoints;
+            std::vector<corosio::endpoint> interleaved;
+            if (net::address_family_order(ordered,is_v6).needs_interleave) {
+                interleaved=net::interleave_happy_eyeballs(ordered,is_v6,endpoints.front().is_v6());
+                ordered=interleaved;
+            }
             std::vector<corosio::endpoint> timed_out;
             auto const fb_step = std::chrono::milliseconds(route_fallback_delay_ms);
             for (std::size_t i = 0; i < ordered.size() && !session.closed && Clock::now() < deadline; ++i) {

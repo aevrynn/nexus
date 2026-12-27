@@ -29,8 +29,7 @@ namespace tls::detail {
             std::error_code error;
             bool preparation_failed=false;
             if (interfaces) {
-                auto candidates=net::connect_tcp_candidates(socket_,std::array{endpoint},
-                    [](auto const&,auto const&) {return true;},*interfaces,preparation_failed,deadline);
+                auto candidates=net::connect_tcp_endpoint(socket_, endpoint, *interfaces,preparation_failed,deadline);
                 auto [result,selected]=co_await corosio::timeout(std::move(candidates),deadline);
                 (void)selected;
                 error=result;

@@ -12,6 +12,14 @@ import net.tcp_fast_open;
 
 
 namespace relay {
+    auto connect_valid_destinations(io::tcp_socket& socket, std::span<io::endpoint const> endpoints,
+        TcpSocketOptions const& options, bool& preparation_failed, Clock::time_point deadline,
+        std::uint32_t* connected_interface) -> capy::task<capy::results<io::endpoint>> {
+        return net::connect_tcp_candidates(socket, endpoints,
+            [](std::error_code const&, io::endpoint const& endpoint) { return valid_destination(endpoint); },
+            options, preparation_failed, deadline, connected_interface);
+    }
+
     namespace {
         auto failure_code(std::error_code error) noexcept -> std::uint8_t {
             if (error == std::errc::network_unreachable) return 3;
@@ -106,10 +114,9 @@ namespace relay {
             if (session.closed) co_return 1;
             if (Clock::now()>=limit) co_return 6;
             std::vector<io::endpoint> interleaved;
-            if (!destinations.empty() &&
-                net::has_dual_stack_families(destinations,[](io::endpoint const& ep) noexcept { return ep.is_v6(); })) {
-                interleaved=net::interleave_happy_eyeballs(
-                    destinations,[](io::endpoint const& ep) noexcept { return ep.is_v6(); },destinations.front().is_v6());
+            auto is_v6=[](io::endpoint const& ep) noexcept { return ep.is_v6(); };
+            if (net::address_family_order(destinations,is_v6).needs_interleave) {
+                interleaved=net::interleave_happy_eyeballs(destinations,is_v6,destinations.front().is_v6());
                 destinations=interleaved;
             }
             std::error_code error;

@@ -9,7 +9,6 @@ import http.header;
 import net.datagram_frame;
 import net.socket_stream;
 import net.stream_relay;
-import net.tcp_connect;
 import net.tcp_fast_open_stream;
 import net.udp_connect;
 import platform.socket_options;
@@ -81,8 +80,7 @@ namespace relay::tcp_proxy_detail {
                 } else {
                     transport_->socket.emplace(context_);
                     bool preparation_failed = false;
-                    auto operation = net::connect_tcp_candidates(*transport_->socket, std::span(*endpoints),
-                        [](auto const&, auto const& endpoint) { return valid_destination(endpoint); },
+                    auto operation = connect_valid_destinations(*transport_->socket, *endpoints,
                         options_, preparation_failed, deadline, &interface_index_);
                     auto [error, selected] = co_await corosio::timeout(std::move(operation), deadline);
                     if (error) {

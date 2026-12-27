@@ -1,7 +1,6 @@
 module relay:xhttp_http1_dial;
 import std;
 import config;
-import net.tcp_connect;
 import platform.ip_address;
 import platform.socket_options;
 import tls.certificate_trust;
@@ -152,9 +151,8 @@ namespace relay::vless_xhttp {
             auto endpoints = co_await resolver_(deadline);
             if (!endpoints || endpoints->empty()) co_return false;
             bool preparation_failed = false;
-            auto condition = [](std::error_code const&, corosio::endpoint const& endpoint) { return valid_destination(endpoint); };
             auto [error, endpoint] = co_await corosio::timeout(
-                net::connect_tcp_candidates(socket_, std::move(*endpoints), condition, options_, preparation_failed, deadline), deadline);
+                connect_valid_destinations(socket_, *endpoints, options_, preparation_failed, deadline), deadline);
             if (!error) {
                 connected_peer = endpoint;
                 resolver_.connected(endpoint);

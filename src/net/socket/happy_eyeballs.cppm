@@ -5,42 +5,49 @@ export namespace net {
     // RFC 8305 Section 5: Connection Attempt Delay (300 ms recommended).
     inline constexpr std::chrono::milliseconds kHappyEyeballsFallbackDelay{300};
 
+    struct AddressFamilyOrder {
+        bool has_v4 = false, has_v6 = false;
+        bool needs_interleave = false;
+    };
+
+    // In an already interleaved list, any run of equal families is a suffix.
+    // A switch after such a run means a candidate can be brought forward.
     template<class T, class IsV6>
-    [[nodiscard]] auto has_dual_stack_families(std::span<T const> candidates, IsV6&& is_v6) noexcept -> bool {
-        bool seen_v4 = false;
-        bool seen_v6 = false;
-        for (auto const& item : candidates) {
-            if (is_v6(item)) seen_v6 = true;
-            else seen_v4 = true;
-            if (seen_v4 && seen_v6) return true;
+    [[nodiscard]] auto address_family_order(std::span<T const> candidates, IsV6&& is_v6) -> AddressFamilyOrder {
+        AddressFamilyOrder order;
+        if (candidates.empty()) return order;
+        bool previous = is_v6(candidates.front());
+        (previous ? order.has_v6 : order.has_v4) = true;
+        bool repeated = false;
+        for (auto const& item : candidates.subspan(1)) {
+            bool v6 = is_v6(item);
+            (v6 ? order.has_v6 : order.has_v4) = true;
+            if (previous == v6) repeated = true;
+            else if (repeated) { order.needs_interleave = true; break; }
+            previous = v6;
         }
-        return false;
+        return order;
     }
 
-    // RFC 8305 Section 4: Interleave IPv6 and IPv4 address candidates (First Address Family Count = 1)
-    // preserving relative order within each address family. Single-stack inputs are returned unchanged.
+    // RFC 8305 section 4. Two monotonic cursors preserve family order while
+    // copying each endpoint only once, directly into the result.
     template<class T, class IsV6>
     [[nodiscard]] auto interleave_happy_eyeballs(std::span<T const> candidates, IsV6&& is_v6, bool prefer_ipv6 = true) -> std::vector<T> {
-        std::vector<T> v6;
-        std::vector<T> v4;
-        v6.reserve(candidates.size());
-        v4.reserve(candidates.size());
-        for (auto const& item : candidates) {
-            if (is_v6(item)) v6.push_back(item);
-            else v4.push_back(item);
-        }
-        if (v6.empty() || v4.empty()) {
-            return std::vector<T>(candidates.begin(), candidates.end());
-        }
-        auto const& primary = prefer_ipv6 ? v6 : v4;
-        auto const& secondary = prefer_ipv6 ? v4 : v6;
         std::vector<T> out;
         out.reserve(candidates.size());
-        std::size_t i = 0;
-        std::size_t j = 0;
-        while (i < primary.size() || j < secondary.size()) {
-            if (i < primary.size()) out.push_back(primary[i++]);
-            if (j < secondary.size()) out.push_back(secondary[j++]);
+        auto append = [&](std::size_t& cursor, bool family) {
+            while (cursor < candidates.size()) {
+                auto const& item = candidates[cursor++];
+                if (is_v6(item) == family) {
+                    out.push_back(item);
+                    return;
+                }
+            }
+        };
+        std::size_t primary = 0, secondary = 0;
+        while (primary < candidates.size() || secondary < candidates.size()) {
+            append(primary, prefer_ipv6);
+            append(secondary, !prefer_ipv6);
         }
         return out;
     }

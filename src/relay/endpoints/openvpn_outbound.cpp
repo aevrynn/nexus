@@ -127,7 +127,7 @@ namespace relay {
                 } else {
                     tcp.emplace(context); bool prep_failed = false;
                     platform::TcpSocketOptions opts = cfg.tcp_options; opts.binding = binding;
-                    auto [ec, selected] = co_await net::connect_tcp_candidates(*tcp, *eps, [](auto const&, auto const&) { return true; }, opts, prep_failed, deadline);
+                    auto [ec, selected] = co_await net::connect_tcp_candidates(*tcp, std::span(*eps), [](auto const&, auto const&) { return true; }, opts, prep_failed, deadline);
                     if (ec || prep_failed) co_return false;
                     resolved_outer_cidr = raw_l3_detail::corosio_host_cidr(selected); record_peer(traffic_endpoint(selected));
                 }

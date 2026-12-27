@@ -205,8 +205,7 @@ namespace relay::vless_out_detail {
             bool prep_failed = false;
             std::error_code error;
             if (self.tcp_options_.binding.network) {
-                auto cand = net::connect_tcp_candidates(*self.tcp_, std::array{endpoint},
-                    [](auto const&, auto const&) { return true; }, self.tcp_options_, prep_failed, deadline);
+                auto cand = net::connect_tcp_endpoint(*self.tcp_, endpoint, self.tcp_options_, prep_failed, deadline);
                 auto [res, sel] = co_await corosio::timeout(std::move(cand), deadline);
                 (void)sel;
                 error = res;

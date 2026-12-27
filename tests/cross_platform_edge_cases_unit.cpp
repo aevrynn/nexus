@@ -182,7 +182,8 @@ namespace {
         auto is_v6 = [](Ep const& e) noexcept { return e.v6; };
 
         std::array<Ep, 5> dual{{{true, 1}, {true, 2}, {true, 3}, {false, 10}, {false, 20}}};
-        if (!net::has_dual_stack_families(std::span<Ep const>(dual), is_v6)) return 40;
+        auto order = net::address_family_order(std::span<Ep const>(dual), is_v6);
+        if (!order.has_v6 || !order.has_v4 || !order.needs_interleave) return 40;
         auto interleaved = net::interleave_happy_eyeballs(std::span<Ep const>(dual), is_v6, true);
         std::vector<Ep> expect_v6_first{{true, 1}, {false, 10}, {true, 2}, {false, 20}, {true, 3}};
         if (interleaved != expect_v6_first) return 41;
@@ -192,10 +193,33 @@ namespace {
         if (v4_first != expect_v4_first) return 42;
 
         std::array<Ep, 2> single_v4{{{false, 1}, {false, 2}}};
-        if (net::has_dual_stack_families(std::span<Ep const>(single_v4), is_v6)) return 43;
+        order = net::address_family_order(std::span<Ep const>(single_v4), is_v6);
+        if (order.has_v6 || !order.has_v4 || order.needs_interleave) return 43;
         auto keep = net::interleave_happy_eyeballs(std::span<Ep const>(single_v4), is_v6);
         if (keep.size() != 2 || keep[0] != single_v4[0] || keep[1] != single_v4[1]) return 44;
         if (net::kHappyEyeballsFallbackDelay != std::chrono::milliseconds{300}) return 45;
+
+        // Check every short order, including a long tail after one family runs out.
+        for (unsigned n=0; n<=10; ++n) for (unsigned mask=0; mask<(1u<<n); ++mask) {
+            std::vector<Ep> input, v4, v6, expected;
+            for (unsigned i=0; i<n; ++i) {
+                auto ep=Ep{bool(mask & (1u<<i)), static_cast<int>(i)};
+                input.push_back(ep);
+                (ep.v6 ? v6 : v4).push_back(ep);
+            }
+            auto view=std::span<Ep const>(input);
+            auto sequence=net::address_family_order(view,is_v6);
+            if (sequence.has_v4!=!v4.empty() || sequence.has_v6!=!v6.empty()) return 46;
+            bool prefer_v6=!input.empty() && input.front().v6;
+            auto const& first=prefer_v6 ? v6 : v4;
+            auto const& second=prefer_v6 ? v4 : v6;
+            for (std::size_t i=0; i<std::max(first.size(),second.size()); ++i) {
+                if (i<first.size()) expected.push_back(first[i]);
+                if (i<second.size()) expected.push_back(second[i]);
+            }
+            if (sequence.needs_interleave!=(input!=expected)) return 47;
+            if (net::interleave_happy_eyeballs(view,is_v6,prefer_v6)!=expected) return 48;
+        }
         return 0;
     }
 
