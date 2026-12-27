@@ -3,7 +3,7 @@ import std;
 import cli.rule_fetch_response;
 import http.header;
 import quic.http3_client;
-import net.packet_stream_socket;
+import cli.routed_packet_socket;
 import relay;
 import quic.ech_config;
 import platform.socket_options;
@@ -33,7 +33,7 @@ namespace cli::rule_fetch {
                  client(dial.context,profile) {}
         };
         using Direct=Carrier<corosio::udp_socket>;
-        using Routed=Carrier<net::PacketStreamSocket<relay::PacketTunnel>>;
+        using Routed=Carrier<RoutedPacketSocket>;
     }
 
     class Http3Connection {

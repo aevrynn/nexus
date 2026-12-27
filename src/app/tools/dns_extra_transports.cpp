@@ -7,7 +7,7 @@ import config;
 import dns.corosio_query;
 import dns.input_budget;
 import dns.message;
-import net.packet_stream_socket;
+import cli.routed_packet_socket;
 import platform.ip_address;
 import relay;
 import relay.session_quota;
@@ -337,7 +337,7 @@ namespace cli {
                 if (stop.stop_requested()) co_return std::unexpected(Error::canceled);
                 if (conn != relay::PacketConnectResult::connected)
                     co_return std::unexpected(conn == relay::PacketConnectResult::timeout ? Error::timeout : Error::transport);
-                net::PacketStreamSocket<relay::PacketTunnel> socket(context);
+                RoutedPacketSocket socket(context);
                 if (!socket.attach(*tunnel, tunnel->transport(), endpoint) || !co_await socket.prepare(connect_by)) {
                     if (stop.stop_requested()) co_return std::unexpected(Error::canceled);
                     co_return std::unexpected(std::chrono::steady_clock::now() >= connect_by ? Error::timeout : Error::transport);

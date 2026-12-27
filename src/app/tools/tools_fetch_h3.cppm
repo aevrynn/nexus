@@ -7,7 +7,7 @@ import cli.tools_fetch;
 import http.header;
 import http.rule_fetch_connection;
 import quic.http3_client;
-import net.packet_stream_socket;
+import cli.routed_packet_socket;
 import platform.ip_address;
 import platform.socket_options;
 import relay;
@@ -142,7 +142,7 @@ export namespace cli::fetch {
             auto conn_res = co_await tunnel->connect_until(net::packet_peer_address(peer), conn_dl);
             if (conn_res != relay::PacketConnectResult::connected)
                 co_return std::unexpected("HTTP/3 outbound datagram tunnel connection failed");
-            quic::Http3Client<net::PacketStreamSocket<relay::PacketTunnel>> client(io, profile);
+            quic::Http3Client<RoutedPacketSocket> client(io, profile);
             if (!client.socket().attach(*tunnel, tunnel->transport(), peer))
                 co_return std::unexpected("HTTP/3 outbound packet peer is invalid");
             if (!co_await client.socket().prepare(conn_dl))

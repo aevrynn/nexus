@@ -3,7 +3,7 @@ import std;
 import proxy.v4;
 import dns.corosio_query;
 import dns.quic_query;
-import net.packet_stream_socket;
+import cli.routed_packet_socket;
 import relay;
 import relay.session_quota;
 
@@ -17,7 +17,7 @@ namespace cli {
             using Clock=std::chrono::steady_clock;
             relay::Session session_;
             std::unique_ptr<relay::PacketTunnel> tunnel_;
-            net::PacketStreamSocket<relay::PacketTunnel> socket_;
+            RoutedPacketSocket socket_;
             struct CloseOnStop {
                 ProxyDatagram& owner;
                 auto operator()() const noexcept -> void { owner.close(); }

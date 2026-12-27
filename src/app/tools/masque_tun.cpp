@@ -8,7 +8,7 @@ import masque.client_session;
 import masque.connect_ip;
 import masque.ip_control;
 import masque.ip_packet;
-import net.packet_stream_socket;
+import cli.routed_packet_socket;
 import net.udp_socket;
 import relay;
 import quic.ech_config;
@@ -330,7 +330,7 @@ namespace cli::tun_enabled {
         }
         outer_hosts_[1] = outer;
         outer_count_ = 2;
-        masque::Client<net::PacketStreamSocket<relay::PacketTunnel>> client(context, *profile_);
+        masque::Client<RoutedPacketSocket> client(context, *profile_);
         if (!client.socket().attach(*tunnel, tunnel->transport(), peer_)) co_return;
         auto prepared = co_await client.socket().prepare(deadline);
         if (!prepared || stop.stop_requested()) co_return;

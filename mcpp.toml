@@ -139,7 +139,7 @@ quic-tls = ["quic-tls-client", "net-core/quic-tls"]
 quic-resumption-client = ["quic-tls-client", "tls-resumption-client", "net-core/quic-resumption-client"]
 quic-resumption = ["quic-resumption-client", "quic-tls", "tls-resumption", "net-core/quic-resumption"]
 datagram-driver = ["net-core/datagram-driver"]
-packet-stream-socket = ["protocols/packet-stream-socket"]
+packet-stream-socket = { implies = ["protocols/packet-stream-socket"], sources = ["src/app/tools/routed_packet_socket.cppm"] }
 http3-core = ["net-core/http3-core"]
 masque-core = ["protocols/masque-core"]
 masque-session = ["masque-core", "http3-core", "quic-transport", "protocols/masque-session"]

@@ -131,7 +131,7 @@ export namespace cli::tailscale_endpoint::bootstrap_detail {
         }
     };
 
-    inline auto resolve_host_endpoints(
+    auto resolve_host_endpoints(
         io::io_context& context,
         std::string_view host,
         std::uint16_t port,
@@ -327,7 +327,7 @@ export namespace cli::tailscale_endpoint::bootstrap_detail {
         return r;
     }
 
-    inline auto probe_derp_stun(
+    auto probe_derp_stun(
         io::io_context& context,
         tailscale::derp_selector::DerpMapSelector& selector,
         std::span<tailscale::derp_selector::StunProbeTarget const> targets,
