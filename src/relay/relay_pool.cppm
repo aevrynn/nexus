@@ -1,4 +1,4 @@
-// Per-worker direct TCP buffer pool, splice pipe pool, and zero-timer yield.
+// Worker-owned child tasks, connection reaping and direct TCP buffers.
 export module relay:relay_pool;
 import std;
 import capy;
@@ -6,32 +6,73 @@ import corosio;
 import :types;
 
 namespace relay {
+    // A session stops accepting and cancels its children before joining.
+    // Drain independently of the parent's already-canceled stop token.
+    class StreamTasks {
+        std::size_t active_=0;
+        capy::async_event idle_;
+        auto finish() noexcept -> void {
+            if (--active_==0) idle_.set();
+        }
+        auto wait_idle() -> capy::task<> {
+            idle_.clear();
+            if (active_) (void)co_await idle_.wait();
+        }
+    public:
+        auto start(corosio::io_context& context,capy::task<> child) -> void {
+            ++active_;
+            try {
+                capy::run_async(context.get_executor(),
+                    [this]() noexcept { finish(); },
+                    [this](std::exception_ptr) noexcept { finish(); })(std::move(child));
+            } catch (...) {
+                finish();
+                throw;
+            }
+        }
+        [[nodiscard]] auto active() const noexcept -> bool { return active_!=0; }
+        auto drain() { return capy::run(std::stop_token{})(wait_idle()); }
+    };
+
     // All methods run on the pool executor. Only populated pools need a timer.
     class PoolReaper {
         capy::async_event wake_;
         bool active_=false, stopped_=false;
-        template<class Pool>
-        auto run(Pool& pool) -> capy::task<> {
+        // One state machine for every pool. Inspect the concrete pool only
+        // at startup, when the first connection arrives or when idle time expires.
+        using Inspect=bool (*)(void*,bool);
+        auto run(void* owner,Inspect inspect) -> capy::task<> {
             struct Done { bool& flag; ~Done() { flag=false; } } done{active_};
+            bool expired=false;
             while (!stopped_) {
                 wake_.clear();
-                if (!pool.size()) {
+                if (!inspect(owner,std::exchange(expired,false))) {
                     if (auto [ec]=co_await wake_.wait(); ec) break;
                     continue;
                 }
                 auto [ec]=co_await corosio::timeout(wake_.wait(),Clock::now()+std::chrono::seconds(10));
                 if (stopped_ || (ec && ec!=capy::cond::timeout)) break;
-                if (ec==capy::cond::timeout) pool.reap(Clock::now());
+                expired=ec==capy::cond::timeout;
             }
         }
     public:
         template<class Pool>
         auto start(corosio::io_context& context,Pool& pool) -> void {
             if (active_ || stopped_) return;
+            auto task=run(&pool,[](void* owner,bool expired) {
+                auto& value=*static_cast<Pool*>(owner);
+                if (expired) value.reap(Clock::now());
+                return value.size()!=0;
+            });
             active_=true;
-            capy::run_async(context.get_executor(), [] {}, [this](std::exception_ptr) noexcept {
+            try {
+                capy::run_async(context.get_executor(), [] {}, [this](std::exception_ptr) noexcept {
+                    active_=false;
+                })(std::move(task));
+            } catch (...) {
                 active_=false;
-            })(run(pool));
+                throw;
+            }
         }
         auto added(std::size_t count) noexcept -> void { if (count==1) wake_.set(); }
         auto stop() noexcept -> void { stopped_=true; wake_.set(); }

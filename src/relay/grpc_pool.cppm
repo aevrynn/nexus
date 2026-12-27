@@ -70,7 +70,7 @@ namespace relay::grpc_pool {
         std::uint16_t port;
         std::optional<std::size_t> bootstrap;
         DnsSlot slot;
-        inline auto operator()(Clock::time_point deadline) -> capy::task<std::optional<std::vector<corosio::endpoint>>> {
+        auto operator()(Clock::time_point deadline) -> capy::task<std::optional<std::vector<corosio::endpoint>>> {
             if (bootstrap)
                 return resolve_bootstrap_owned(session, context, slot, *bootstrap, std::string(host), port, deadline);
             return resolve_local_owned(session, context, slot, std::string(host), port, deadline);
@@ -86,7 +86,7 @@ namespace relay::grpc_pool {
         inline Lower(Session& state, OutboundContext const& environment, TunnelFactory const& detour,
               std::string_view host, std::uint16_t port, std::optional<std::size_t> bootstrap)
             : session(state), connector{{}, &environment.context, &detour, host, port, bootstrap} {}
-        inline auto connect(Clock::time_point deadline, Candidates& candidates) -> capy::task<Connected> {
+        auto connect(Clock::time_point deadline, Candidates& candidates) -> capy::task<Connected> {
             switch (co_await connector.connect(session, deadline, candidates)) {
             case TunnelConnectResult::connected: co_return Connected::connected;
             case TunnelConnectResult::retryable: co_return Connected::retryable;
@@ -133,7 +133,7 @@ namespace relay::grpc_pool {
                                    adapter_, options);
         }
         inline ~Node() { state_.close(); }
-        inline auto start(Clock::time_point deadline) -> capy::task<Connected> {
+        auto start(Clock::time_point deadline) -> capy::task<Connected> {
             std::optional<quic::EchConfig> resolved_ech;
             if (ech_ && !custom_tls_.build) {
                 auto loaded = co_await ech_->resolve(state_, context_, ech_dns_, bootstrap_, port_, deadline, quic_ech::Transport::tcp);
@@ -168,12 +168,7 @@ namespace relay::grpc_pool {
     auto drive_server_channel(Session& parent, corosio::io_context& context, Channel& channel, Spawn&& spawn) -> capy::task<> {
         std::stop_callback stop_parent(parent.stop.get_token(), [&]() noexcept { channel.cancel(); });
         if (parent.closed) co_return;
-        std::size_t active = 0;
-        capy::async_event done;
-        auto finish = [&]() noexcept {
-            if (active > 0) --active;
-            if (active == 0) done.set();
-        };
+        StreamTasks tasks;
         auto run_proto = [&]() -> capy::task<capy::results<>> {
             struct Close {
                 Session& parent;
@@ -191,14 +186,9 @@ namespace relay::grpc_pool {
                     auto ticket = channel.accept();
                     if (!ticket) break;
                     dispatched = true;
-                    ++active;
                     try {
-                        capy::run_async(context.get_executor(),
-                            [finish]() noexcept { finish(); },
-                            [finish](std::exception_ptr) noexcept { finish(); })(
-                            spawn(*ticket));
+                        tasks.start(context,spawn(*ticket));
                     } catch (...) {
-                        finish();
                         typename Channel::Stream dropped(channel, *ticket);
                         dropped.cancel({grpc::Error::allocation});
                     }
@@ -215,12 +205,7 @@ namespace relay::grpc_pool {
         }
         parent.close();
         channel.cancel();
-        while (active > 0) {
-            done.clear();
-            if (active == 0) break;
-            auto [ec] = co_await done.wait();
-            if (ec && active > 0) co_await capy::yield_to_executor();
-        }
+        if (tasks.active()) co_await tasks.drain();
     }
 
     struct PoolWorker {
@@ -253,7 +238,7 @@ namespace relay::grpc_pool {
         inline auto drained() const noexcept -> bool { return !reaper_.active() && !starting_connection && pool.drained(); }
         inline ~PoolWorker() { stop(); if (!drained()) std::terminate(); }
 
-        inline auto acquire(std::stop_source& caller_stop, Clock::time_point deadline,
+        auto acquire(std::stop_source& caller_stop, Clock::time_point deadline,
                             std::uint64_t exclude_seq = 0, bool* was_reused = nullptr)
             -> capy::task<std::expected<typename Pool::Lease, TunnelConnectResult>> {
             if (was_reused) *was_reused = false;

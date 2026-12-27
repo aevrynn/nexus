@@ -19,10 +19,12 @@ import mux.smux_streams;
 import mux.smux_session;
 import mux.h2mux_session;
 import relay.stream_relay;
+import net.stream_relay;
 import :types;
 import :route_interface;
 import :traffic_interface;
 import :session_interface;
+import :relay_pool;
 import :internal_decls;
 
 namespace relay::mux_in {
@@ -234,12 +236,7 @@ namespace relay::mux_in {
         Session& parent;
         corosio::io_context& context;
         rules::RouteProgram const& policy;
-        std::size_t active = 0;
-        capy::async_event idle{};
-
-        auto child_done() noexcept -> void {
-            if (--active == 0) idle.set();
-        }
+        StreamTasks tasks{};
 
         using Loop = capy::task<capy::results<>>;
         template<class Streams>
@@ -249,24 +246,13 @@ namespace relay::mux_in {
                 if (!sid) break;
                 // Own the accepted ID before any operation that can throw.
                 typename Streams::StreamHandle stream(mux, *sid);
-                ++active;
                 try {
-                    capy::run_async(context.get_executor(),
-                        [this]() noexcept { child_done(); },
-                        [this](std::exception_ptr) noexcept { child_done(); })(
-                        serve_mux_child(parent, context, policy, std::move(stream)));
+                    tasks.start(context,serve_mux_child(parent,context,policy,std::move(stream)));
                 } catch (...) {
-                    child_done();
+                    // The failed launch destroys the task and releases its ID.
                 }
             }
             co_return capy::results<>{};
-        }
-
-        auto drain() -> capy::task<> {
-            // No further accepts. The last child signals once, even when the
-            // parent has already canceled the token inherited by this task.
-            idle.clear();
-            if (active) (void)co_await idle.wait();
         }
 
         auto drive(Loop protocol, Loop accepting) -> capy::task<> {
@@ -277,9 +263,14 @@ namespace relay::mux_in {
                 parent.close();
             }
             if (!parent.closed) parent.close();
-            if (active) co_await capy::run(std::stop_token{})(drain());
+            if (tasks.active()) co_await tasks.drain();
         }
     };
+
+    // Every SMUX lower has the same reader. Materialize the handshake
+    // and transfer state machines once, leaving the write side concrete.
+    using SmuxInput = SingMuxReader<mux::StreamReader<mux::smux::Streams>>;
+    template auto read_stream_request(SmuxInput&,Clock::time_point) -> capy::task<std::optional<mux::sing::StreamRequest>>;
 
     template<class Lower>
     auto run_mux_server(Session& parent, corosio::io_context& context, rules::RouteProgram const& policy,
@@ -314,3 +305,8 @@ namespace relay {
         }
     }
 }
+
+template auto net::stream_relay::transfer<capy::quitter>(
+    relay::stream_relay::InboundAdapter<relay::Session,relay::mux_in::SmuxInput,true,false>) -> capy::quitter<bool>;
+template auto net::stream_relay::transfer<capy::quitter>(
+    relay::stream_relay::InboundAdapter<relay::Session,relay::mux_in::SmuxInput,true,true>) -> capy::quitter<bool>;

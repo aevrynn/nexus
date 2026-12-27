@@ -30,7 +30,7 @@ namespace relay {
     };
 
     namespace reality_tcp {
-        inline auto fallback_connect(Session& session, corosio::io_context& context, RealityTcpProfile const& owned,
+        auto fallback_connect(Session& session, corosio::io_context& context, RealityTcpProfile const& owned,
                               Clock::time_point limit) -> capy::task<capy::results<bool>> {
             auto connect = [&]() -> capy::task<bool> {
                 if (Clock::now() >= limit) co_return false;
@@ -57,7 +57,7 @@ namespace relay {
             co_return capy::results<bool>{std::make_error_code(std::errc::operation_canceled), connected};
         }
 
-        inline auto establish(Session& session, corosio::io_context& context, RealityTcpProfile const& owned,
+        auto establish(Session& session, corosio::io_context& context, RealityTcpProfile const& owned,
             std::shared_ptr<memory::Budget> budget, std::uint64_t start, std::uint64_t deadline, std::string_view protocol = {})
             -> capy::task<std::optional<tls::detail::ServerAsyncResult>> {
             auto probe = reality::ServerProbe::create(131072, budget); if (!probe) co_return std::nullopt;

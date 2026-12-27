@@ -4,6 +4,7 @@ import capy;
 import corosio;
 import net.udp_socket;
 import net.stream_datagrams;
+import net.stream_datagram_reply;
 import xudp.client_io;
 import :types;
 import :session_interface;
@@ -30,3 +31,12 @@ template auto net::stream_datagrams::forward(relay::DatagramAssociation&, std::s
 template auto net::stream_datagrams::timeout(relay::DatagramAssociation&) -> capy::task<capy::results<>>;
 template auto net::stream_datagrams::route_packet(relay::DatagramAssociation&, relay::DatagramAssociation::Packet&,
     relay::UdpDomainResolver&, std::nullptr_t) -> capy::task<net::stream_datagrams::PacketAction>;
+
+template auto net::stream_datagrams::download(relay::DatagramAssociation&,net::stream_datagrams::AsyncReplies)
+    -> capy::task<capy::results<>>;
+template auto net::stream_datagrams::tunnel_download(relay::DatagramAssociation&,std::size_t,net::stream_datagrams::AsyncReplies)
+    -> capy::task<capy::results<>>;
+template auto net::stream_datagrams::process_packets<false>(relay::DatagramAssociation&,relay::UdpDomainResolver&,
+    std::nullptr_t,net::stream_datagrams::AsyncReplies) -> capy::task<capy::results<>>;
+template auto net::stream_datagrams::process_packets<true>(relay::DatagramAssociation&,relay::UdpDomainResolver&,
+    std::nullptr_t,net::stream_datagrams::AsyncReplies) -> capy::task<capy::results<>>;
