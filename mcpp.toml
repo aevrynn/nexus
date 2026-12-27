@@ -254,7 +254,13 @@ sources = ["src/app/tools/posix_pipe.cppm", "src/app/tools/local_control_posix.c
 [target.'cfg(os = "linux")'.build]
 sources = ["src/app/tools/host_platform_linux.cpp", "src/app/tools/dir_watcher_linux.cpp", "src/app/tools/posix_pipe_linux.cpp", "src/app/tools/control_linux.cpp", "!src/app/tools/tun_device_runtime_darwin.cppm", "!src/app/tools/tun_device_runtime_windows.cppm", "!src/app/tools/tun_device_runtime_other.cppm", "!src/app/tools/tun_strict_network_stub.cppm", "!src/app/tools/tun_event_wait_other.cpp", "!src/app/tools/tun_env_fd_other.cpp", "!src/app/tools/tailscale_pkt_wait_posix.cppm", "!src/app/tools/tailscale_pkt_wait_posix.cpp", "!src/app/tools/svc_bridge_posix.cpp", "!src/app/tools/dns_mdns_if_darwin.cpp", "!src/app/tools/dns_mdns_if_other.cpp"]
 cxxflags = ["-fmerge-all-constants"]
-ldflags = ["-Wl,-z,noexecstack", "-Wl,-z,relro,-z,now", "-Wl,--as-needed", "-Wl,--gc-sections", "-Wl,--icf=safe"]
+# The static musl wrapper inherits these flags from nexus. LLVM can merge
+# equivalent coroutine bodies before code generation while preserving distinct
+# entry points where function pointer identity matters.
+ldflags = [
+    "-Wl,-z,noexecstack", "-Wl,-z,relro,-z,now", "-Wl,--as-needed",
+    "-Wl,--gc-sections", "-Wl,--icf=safe", "-Wl,-mllvm,-enable-merge-functions",
+]
 
 [target.'cfg(not(os = "linux"))'.build]
 sources = ["src/app/tools/dir_watcher_other.cpp", "!src/app/tools/tun_device_runtime.cppm", "!src/app/tools/tun_strict_network.cppm", "!src/app/tools/tun_strict_network_linux.cpp", "!src/app/tools/tun_recovery_linux.cpp", "!src/app/tools/tun_resolved*", "!src/app/tools/tun_event_wait_linux.cpp", "!src/app/tools/tun_env_fd_linux.cpp", "!src/app/tools/tailscale_pkt_wait_linux.cppm", "!src/app/tools/tailscale_pkt_wait_linux.cpp", "!src/app/tools/svc_bridge_linux.cpp"]

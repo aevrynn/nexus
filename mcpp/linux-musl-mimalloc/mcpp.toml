@@ -41,10 +41,6 @@ ldflags = [
     "-Wl,-u,nexus_mimalloc_version_anchor",
     "-Wl,-u,nexus_mimalloc_collect",
     "-Wl,-z,stack-size=2097152",
-    "-Wl,-z,noexecstack",
-    "-Wl,-z,relro,-z,now",
-    "-Wl,--gc-sections",
-    "-Wl,--icf=safe",
 ]
 
 [profile.release]

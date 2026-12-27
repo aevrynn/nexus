@@ -21,6 +21,8 @@ Nexus 使用 `mcpp`（`>= 2026.12.20.1`）多包工作区统一组织全部 C++2
 | `asan` | `-O1`、ASan、UBSan | 检查内存错误和未定义行为 |
 | `fuzz`、`fuzz-ci` | libFuzzer、ASan、UBSan | 前者使用 `-O1` 和完整调试信息，后者使用 `-O0` 和行号 |
 
+Linux 的 LTO 链接还启用 LLVM `MergeFunctions`。LLVM 在生成机器码前合并等价函数，保留需要独立地址的入口，链接器随后执行 `--icf=safe`。静态 musl 包从根清单继承这些选项。对比体积时，保持目标架构、功能集、优化档位、剥离方式和 PGO 状态一致，核对实际链接命令和最终 ELF。
+
 [Unix 构建脚本](../../scripts/build-core-pgo.sh)和 [Windows 构建脚本](../../scripts/build-core-pgo.ps1)将 PGO 分成两步。
 
 1. 插桩采样时设置 `NEXUS_PGO_GENERATE`。`release` 和 `size` 临时切换到 `pgo-gen`，`speed` 保持原档位。回环训练生成 `.profraw`，由 `llvm-profdata` 合并为 `.profdata`。
