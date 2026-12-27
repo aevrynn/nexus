@@ -1,5 +1,6 @@
 import std;
 import net.packet_stream_socket;
+import net.unified_datagram;
 import net.datagram_frame;
 import xudp;
 import uot;
@@ -88,6 +89,65 @@ auto exercise(io::io_context& context,bool ipv6,unsigned mode,bool& ok) -> capy:
     ok=!join && closed && stream.canceled;
 }
 
+auto roaming(io::io_context& context,bool multiplexed,bool& ok) -> capy::task<> {
+    Stream stream;
+    net::PacketStreamSocket<Stream,true> socket(context);
+    io::endpoint first(io::ipv4_address::loopback(),51820),second(io::ipv6_address::loopback(),51821);
+    net::PacketTransport transport{multiplexed ? net::PacketTransportKind::xudp : net::PacketTransportKind::framed};
+    if(!socket.attach(stream,transport,first,false) || !co_await socket.prepare(Clock::now()+1s))co_return;
+    std::array<std::uint8_t,3> payload{4,5,6},reply{};
+    for(auto peer:{first,second,first}) {
+        stream.output.clear();
+        auto [err,size]=co_await socket.send_to(capy::const_buffer(payload.data(),payload.size()),peer);
+        if(err || size!=payload.size())co_return;
+        if(multiplexed) {
+            auto parsed=x::parse(stream.output);
+            if(parsed.status!=x::Status::ready || !std::ranges::equal(parsed.frame.payload,payload))co_return;
+            if(peer==second && (!parsed.frame.address || parsed.frame.address->family!=x::Family::ipv6 ||
+                parsed.frame.address->port!=peer.port()))co_return;
+            auto packet=x::encode(x::Frame{1,x::Kind::data,true,false,parsed.frame.address,{},payload});
+            if(!packet)co_return;
+            stream.push(*packet);
+        } else {
+            auto parsed=net::parse_datagram(transport.framing,peer_address(first),stream.output);
+            if(parsed.status!=net::DatagramStatus::accepted || parsed.destination!=peer_address(peer))co_return;
+            stream.push(stream.output);
+        }
+        io::endpoint source;
+        auto [error,n]=co_await socket.recv_from(capy::mutable_buffer(reply.data(),reply.size()),source);
+        if(error || n!=payload.size() || reply!=payload || source!=peer)co_return;
+    }
+    Stream pinned;
+    net::PacketStreamSocket<Stream,true> connected(context);
+    transport.framing.connected=true;
+    if(!connected.attach(pinned,transport,first,multiplexed) || !co_await connected.prepare(Clock::now()+1s))co_return;
+    auto [wrong,sent]=co_await connected.send_to(capy::const_buffer(payload.data(),payload.size()),second);
+    ok=wrong==std::errc::invalid_argument && !sent && pinned.output.empty();
+}
+
+auto layered(io::io_context& context,bool multiplexed,bool& ok) -> capy::task<> {
+    Stream stream;
+    net::UnifiedDatagramSocket socket(context);
+    io::endpoint peer(io::ipv4_address::loopback(),443),source;
+    net::PacketTransport transport{multiplexed ? net::PacketTransportKind::xudp : net::PacketTransportKind::framed};
+    if(socket.is_layered() || socket.attach_detour(stream,transport,{}) || socket.is_layered() || stream.canceled)co_return;
+    if(!socket.attach_detour(stream,transport,peer) || !socket.is_layered() || socket.native_handle()!=-1 ||
+        !co_await socket.prepare_detour(Clock::now()+1s))co_return;
+    std::array<std::uint8_t,3> bytes{5,6,7},reply{};
+    auto [ec,n]=co_await socket.send_to(capy::const_buffer(bytes.data(),bytes.size()),peer);
+    if(ec || n!=bytes.size())co_return;
+    if(multiplexed) {
+        auto packet=x::encode(x::Frame{1,x::Kind::data,true,false,{}, {},bytes});
+        if(!packet)co_return;
+        stream.push(*packet);
+    } else stream.push(stream.output);
+    auto [err,count]=co_await socket.recv_from(capy::mutable_buffer(reply.data(),reply.size()),source);
+    if(err || count!=reply.size() || source!=peer || bytes!=reply)co_return;
+    socket.close();
+    socket.close();
+    ok=stream.canceled;
+}
+
 auto concurrent(io::io_context& context,bool& ok) -> capy::task<> {
     Stream stream;stream.hold=true;Socket socket(context);io::endpoint peer(io::ipv4_address::loopback(),443);
     if(!socket.attach(stream,{net::PacketTransportKind::xudp},peer) || !co_await socket.prepare(Clock::now()+1s))co_return;
@@ -148,6 +208,12 @@ auto main() -> int {
         capy::run_async(context.get_executor(),[&]() noexcept {done=true;},[&](std::exception_ptr) noexcept {done=true;})(concurrent(context,ok));
         context.run_for(1s);if(!done || !ok){std::println("packet socket concurrent backend={} failed",uring);return 3;}
         for(bool xudp:{false,true}) {
+            context.restart();done=ok=false;
+            capy::run_async(context.get_executor(),[&]() noexcept {done=true;},[&](std::exception_ptr) noexcept {done=true;})(layered(context,xudp,ok));
+            context.run_for(1s);if(!done || !ok){std::println("layered packet socket backend={} xudp={} failed",uring,xudp);return 6;}
+            context.restart();done=ok=false;
+            capy::run_async(context.get_executor(),[&]() noexcept {done=true;},[&](std::exception_ptr) noexcept {done=true;})(roaming(context,xudp,ok));
+            context.run_for(1s);if(!done || !ok){std::println("packet socket roaming backend={} xudp={} failed",uring,xudp);return 5;}
             context.restart();done=ok=false;
             capy::run_async(context.get_executor(),[&]() noexcept {done=true;},[&](std::exception_ptr) noexcept {done=true;})(cancel_backpressure(context,xudp,ok));
             context.run_for(1s);if(!done || !ok){std::println("packet socket backpressure cancellation backend={} xudp={} failed",uring,xudp);return 4;}

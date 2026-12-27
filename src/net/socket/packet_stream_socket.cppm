@@ -9,9 +9,6 @@ import capy;
 import corosio;
 
 export namespace net {
-    // A single peer over an already-connected packet-capable proxy stream.
-    // One reader and one writer may run concurrently on the same executor;
-    // the owner cancels and joins both before destroying this socket or stream.
     inline auto packet_peer_address(corosio::endpoint const& peer) -> ProxyAddress {
         ProxyAddress result;result.port=peer.port();
         if(peer.is_v6()) {
@@ -24,43 +21,81 @@ export namespace net {
         return result;
     }
 
-    template<class Stream>
+    // Ordinary packet streams pin one peer. WireGuard can additionally
+    // roam when the carrier supports unconnected datagrams. One reader and
+    // one writer may run concurrently on the owning executor. Cancel and
+    // join both before destroying this socket or its stream.
+    template<class Stream, bool Roaming=false>
     class PacketStreamSocket {
         using Clock=std::chrono::steady_clock;
         using Io=corosio::io_context;
         using Endpoint=corosio::endpoint;
         struct Adapter {
-            PacketStreamSocket& owner;
-            auto write(std::span<std::uint8_t const> bytes) {return owner.stream_->send(bytes);}
-            auto read(std::span<std::uint8_t> bytes) {return owner.stream_->read(bytes);}
-            auto cancel() noexcept -> void {if(owner.stream_)owner.stream_->cancel();}
+            Stream& stream;
+            auto write(std::span<std::uint8_t const> bytes) {return stream.send(bytes);}
+            auto read(std::span<std::uint8_t> bytes) {return stream.read(bytes);}
+            auto cancel() noexcept -> void {stream.cancel();}
         };
         struct Guard {
             PacketStreamSocket& owner;bool completed=false;
             ~Guard(){if(!completed)owner.close();}
         };
+        struct Framed {
+            DatagramDecoder decoder;
+            std::array<std::uint8_t,16384> input;
+            std::vector<std::uint8_t> output;
+            std::size_t begin=0,end=0;
+            Framed(DatagramFraming framing,ProxyAddress const& target):decoder(framing,target) {}
+        };
+        struct Multiplexed {
+            Adapter adapter;
+            xudp::ClientIo<Adapter> client;
+            capy::async_event ready;
+            xudp::Address target;
+            std::uint16_t session=0;
+            explicit Multiplexed(Stream& stream):adapter{stream},client(adapter,1) {}
+        };
+        // The two codecs are mutually exclusive. Each uses its own input
+        // buffer and keeps incomplete frames until the following receive.
+        std::variant<std::monostate,Framed,Multiplexed> channel_;
         Io& context_;
         Stream* stream_=nullptr;
         Endpoint peer_,local_;
         PacketTransport transport_;
         ProxyAddress target_;
-        std::optional<DatagramDecoder> decoder_;
-        Adapter adapter_{*this};
-        std::optional<xudp::ClientIo<Adapter>> xudp_;
-        std::uint16_t session_=0;
-        capy::async_event session_ready_;
-        std::array<std::uint8_t,16384> input_{};
-        std::vector<std::uint8_t> tx_frame_;
-        std::size_t begin_=0,end_=0;
-        bool closed_=false,prepared_=false,reading_=false,writing_=false;
+        bool fixed_=true,closed_=false,prepared_=false,reading_=false,writing_=false;
+        auto fixed_peer() const noexcept -> bool {return !Roaming || fixed_;}
         static auto failure(std::errc code) noexcept -> std::error_code {return std::make_error_code(code);}
         auto send_request(std::span<std::uint8_t const> bytes) -> capy::task<capy::results<>> {
             auto sent=co_await stream_->send(bytes);
             co_return capy::results<>{sent ? std::error_code{} : failure(std::errc::io_error)};
         }
-        auto xaddress() const noexcept -> xudp::Address {
-            xudp::Address result;result.family=peer_.is_v6() ? xudp::Family::ipv6 : xudp::Family::ipv4;
-            result.length=target_.length;result.port=target_.port;std::copy_n(target_.bytes.begin(),target_.length,result.bytes.begin());return result;
+        static auto xaddress(Endpoint const& peer) noexcept -> xudp::Address {
+            xudp::Address result;result.port=peer.port();
+            if(peer.is_v6()) {
+                result.family=xudp::Family::ipv6;result.length=16;
+                std::ranges::copy(peer.address().to_v6().to_bytes(),result.bytes.begin());
+            } else {
+                result.family=xudp::Family::ipv4;result.length=4;
+                std::ranges::copy(peer.address().to_v4().to_bytes(),result.bytes.begin());
+            }
+            return result;
+        }
+        template<class Address>
+        static auto endpoint(Address const& address) noexcept -> std::optional<Endpoint> {
+            using Family=decltype(address.family);
+            if(!address.port) return {};
+            if(address.family==Family::ipv4 && address.length==4) {
+                corosio::ipv4_address::bytes_type bytes{};
+                std::copy_n(address.bytes.begin(),4,bytes.begin());
+                return Endpoint(corosio::ipv4_address(bytes),address.port);
+            }
+            if(address.family==Family::ipv6 && address.length==16) {
+                corosio::ipv6_address::bytes_type bytes{};
+                std::copy_n(address.bytes.begin(),16,bytes.begin());
+                return Endpoint(corosio::ipv6_address(bytes),address.port);
+            }
+            return {};
         }
     public:
         explicit PacketStreamSocket(Io& context) noexcept:context_(context) {}
@@ -70,12 +105,13 @@ export namespace net {
         auto context() noexcept -> Io& {return context_;}
         // A lower packet transport is connected before this call. The peer is
         // resolved once by the caller, not through the business route again.
-        auto attach(Stream& stream,PacketTransport transport,Endpoint peer) -> bool {
+        auto attach(Stream& stream,PacketTransport transport,Endpoint peer,bool fixed_peer=true) -> bool {
             if(stream_ || closed_ || !peer.port() || transport.kind==PacketTransportKind::none)return false;
             stream_=&stream;peer_=peer;transport_=transport;target_=packet_peer_address(peer);
             local_=peer.is_v6() ? Endpoint(corosio::ipv6_address{},0) : Endpoint(corosio::ipv4_address{},0);
-            if(transport.kind==PacketTransportKind::framed)decoder_.emplace(transport.framing,target_);
-            else if(transport.kind==PacketTransportKind::xudp)xudp_.emplace(adapter_,1);
+            if constexpr (Roaming) fixed_=fixed_peer || (transport.kind==PacketTransportKind::framed && transport.framing.connected);
+            if(transport.kind==PacketTransportKind::framed)channel_.template emplace<Framed>(transport.framing,target_);
+            else if(transport.kind==PacketTransportKind::xudp)channel_.template emplace<Multiplexed>(stream);
             else {stream_=nullptr;return false;}
             return true;
         }
@@ -96,26 +132,42 @@ export namespace net {
         }
         auto close() noexcept -> void {
             if(std::exchange(closed_,true))return;
-            session_ready_.set();if(decoder_)decoder_->close();
-            if(xudp_)xudp_->cancel();else if(stream_)stream_->cancel();
+            if(auto* mux=std::get_if<Multiplexed>(&channel_)) {
+                mux->ready.set();
+                mux->client.cancel();
+            } else {
+                if(auto* framed=std::get_if<Framed>(&channel_))framed->decoder.close();
+                if(stream_)stream_->cancel();
+            }
         }
         auto local_endpoint() const noexcept -> Endpoint {return local_;}
         auto send_to(capy::const_buffer buffer,Endpoint destination) -> capy::task<capy::results<std::size_t>> {
-            if(!prepared_ || closed_ || writing_ || destination!=peer_)co_return capy::results<std::size_t>{failure(std::errc::invalid_argument),0};
+            if(!prepared_ || closed_ || writing_ || (fixed_peer() ? destination!=peer_ : !destination.port()))
+                co_return capy::results<std::size_t>{failure(std::errc::invalid_argument),0};
             if(buffer.size()>65535)co_return capy::results<std::size_t>{failure(std::errc::message_size),0};
             writing_=true;struct Active{bool& value;~Active(){value=false;}} active{writing_};Guard guard{*this};
             auto bytes=std::span(static_cast<std::uint8_t const*>(buffer.data()),buffer.size());
-            if(xudp_) {
-                if(!session_) {
-                    auto opened=co_await xudp_->open(xaddress(),bytes);
+            if(auto* mux=std::get_if<Multiplexed>(&channel_)) {
+                if(!mux->session) {
+                    mux->target=xaddress(destination);
+                    auto opened=co_await mux->client.open(mux->target,bytes);
                     if(!opened || closed_)co_return capy::results<std::size_t>{failure(std::errc::io_error),0};
-                    session_=*opened;session_ready_.set();
+                    mux->session=*opened;mux->ready.set();
                 } else {
-                    auto sent=co_await xudp_->send(session_,{},bytes);
+                    std::optional<xudp::Address> target;
+                    if(!fixed_peer()) {
+                        auto addr=xaddress(destination);
+                        if(addr!=mux->target) target=addr;
+                    }
+                    auto sent=co_await mux->client.send(mux->session,target,bytes);
                     if(!sent || closed_)co_return capy::results<std::size_t>{failure(std::errc::io_error),0};
                 }
             } else {
-                if(!encode_datagram_into(tx_frame_,transport_.framing,target_,bytes) || !co_await stream_->send(tx_frame_) || closed_)
+                auto& output=std::get<Framed>(channel_).output;
+                auto encoded=fixed_peer()
+                    ? encode_datagram_into(output,transport_.framing,target_,bytes)
+                    : encode_datagram_into(output,transport_.framing,packet_peer_address(destination),bytes);
+                if(!encoded || !co_await stream_->send(output) || closed_)
                     co_return capy::results<std::size_t>{failure(std::errc::io_error),0};
             }
             guard.completed=true;co_return capy::results<std::size_t>{std::error_code{},buffer.size()};
@@ -123,8 +175,8 @@ export namespace net {
         auto recv_from(capy::mutable_buffer buffer,Endpoint& source) -> capy::task<capy::results<std::size_t>> {
             return receive(buffer,source,nullptr);
         }
-        // DNS owns a complete wire response. Transfer the XUDP payload without
-        // allocating a maximum-size intermediate receive buffer.
+        // DNS keeps a complete response. Copy it directly into the caller's
+        // reusable storage without a maximum-size intermediate buffer.
         auto recv_owned(std::vector<std::uint8_t>& bytes,Endpoint& source) -> capy::task<capy::results<std::size_t>> {
             return receive({},source,&bytes);
         }
@@ -134,44 +186,46 @@ export namespace net {
             if(!prepared_ || closed_ || reading_)co_return capy::results<std::size_t>{failure(std::errc::invalid_argument),0};
             reading_=true;struct Active{bool& value;~Active(){value=false;}} active{reading_};Guard guard{*this};
             auto output=std::span(static_cast<std::uint8_t*>(buffer.data()),buffer.size());
-            if(xudp_) {
-                while(!closed_ && !session_) {
-                    session_ready_.clear();auto [error]=co_await session_ready_.wait();
+            auto deliver=[&](Endpoint peer,std::span<std::uint8_t const> bytes) -> capy::results<std::size_t> {
+                // A short receive consumes one datagram and leaves the next frame intact.
+                guard.completed=true;
+                if(owned) owned->assign(bytes.begin(),bytes.end());
+                else {
+                    if(bytes.size()>output.size())return capy::results<std::size_t>{failure(std::errc::message_size),0};
+                    std::ranges::copy(bytes,output.begin());
+                }
+                source=peer;
+                return capy::results<std::size_t>{std::error_code{},bytes.size()};
+            };
+            if(auto* mux=std::get_if<Multiplexed>(&channel_)) {
+                while(!closed_ && !mux->session) {
+                    mux->ready.clear();auto [error]=co_await mux->ready.wait();
                     if(error)co_return capy::results<std::size_t>{error,0};
                 }
                 while(!closed_) {
-                    auto event=co_await xudp_->read();
+                    auto event=co_await mux->client.read_borrowed();
                     if(!event || closed_ || event->action==xudp::Incoming::ended)break;
-                    if(event->action!=xudp::Incoming::datagram || event->session!=session_ || !event->source || *event->source!=xaddress())continue;
-                    // The complete datagram was consumed even if the caller's buffer is short.
-                    guard.completed=true;
-                    auto size=event->payload.size();
-                    if(owned) *owned=std::move(event->payload);
-                    else {
-                        if(size>output.size())co_return capy::results<std::size_t>{failure(std::errc::message_size),0};
-                        std::ranges::copy(event->payload,output.begin());
+                    if(event->action!=xudp::Incoming::datagram || event->session!=mux->session || !event->address)continue;
+                    if(fixed_peer()) {
+                        if(*event->address==mux->target)co_return deliver(peer_,event->payload);
+                    } else if(auto peer=endpoint(*event->address)) co_return deliver(*peer,event->payload);
+                }
+            } else {
+                auto& framed=std::get<Framed>(channel_);
+                while(!closed_) {
+                    if(framed.begin==framed.end) {
+                        auto result=co_await stream_->read(framed.input);
+                        if(!result || !*result || *result>framed.input.size() || closed_)break;
+                        framed.begin=0;framed.end=*result;
                     }
-                    source=peer_;
-                    co_return capy::results<std::size_t>{std::error_code{},size};
+                    auto packet=framed.decoder.next(std::span(framed.input).subspan(framed.begin,framed.end-framed.begin));
+                    framed.begin+=packet.consumed;
+                    if(packet.status==DatagramStatus::incomplete && packet.consumed)continue;
+                    if(packet.status!=DatagramStatus::accepted)break;
+                    if(fixed_peer()) {
+                        if(packet.destination==target_)co_return deliver(peer_,packet.payload);
+                    } else if(auto peer=endpoint(packet.destination)) co_return deliver(*peer,packet.payload);
                 }
-            } else while(!closed_) {
-                if(begin_==end_) {
-                    auto result=co_await stream_->read(input_);
-                    if(!result || !*result || *result>input_.size() || closed_)break;
-                    begin_=0;end_=*result;
-                }
-                auto packet=decoder_->next(std::span(input_).subspan(begin_,end_-begin_));begin_+=packet.consumed;
-                if(packet.status==DatagramStatus::incomplete && packet.consumed)continue;
-                if(packet.status!=DatagramStatus::accepted)break;
-                if(packet.destination!=target_) continue;
-                auto size=packet.payload.size();guard.completed=true;
-                if(owned) owned->assign(packet.payload.begin(),packet.payload.end());
-                else {
-                    if(size>output.size())co_return capy::results<std::size_t>{failure(std::errc::message_size),0};
-                    std::ranges::copy(packet.payload,output.begin());
-                }
-                source=peer_;
-                co_return capy::results<std::size_t>{std::error_code{},size};
             }
             co_return capy::results<std::size_t>{failure(closed_ ? std::errc::operation_canceled : std::errc::io_error),0};
         }

@@ -38,12 +38,17 @@ export namespace net {
     };
 
     // Unified datagram socket supporting physical UDP sockets and packet-tunnel detours.
-    // The 16 KiB PacketStreamSocket input buffer stays unallocated unless attach_detour is called.
+    // A physical socket only stores a pointer. The view and packet codec
+    // share one allocation for the lifetime of an attached detour.
     class UnifiedDatagramSocket {
         corosio::io_context& context_;
         corosio::udp_socket udp_;
-        ErasedPacketLower erased_{};
-        std::optional<PacketStreamSocket<ErasedPacketLower>> layered_;
+        struct Detour {
+            ErasedPacketLower lower{};
+            PacketStreamSocket<ErasedPacketLower> socket;
+            explicit Detour(corosio::io_context& ctx) noexcept : socket(ctx) {}
+        };
+        std::unique_ptr<Detour> layered_;
 
     public:
         explicit UnifiedDatagramSocket(corosio::io_context& ctx) : context_(ctx), udp_(ctx) {}
@@ -52,7 +57,7 @@ export namespace net {
         UnifiedDatagramSocket(UnifiedDatagramSocket&&) = delete;
         auto operator=(UnifiedDatagramSocket&&) -> UnifiedDatagramSocket& = delete;
 
-        [[nodiscard]] auto is_layered() const noexcept -> bool { return layered_.has_value(); }
+        [[nodiscard]] auto is_layered() const noexcept -> bool { return layered_ != nullptr; }
         [[nodiscard]] auto native_handle() const noexcept -> int { return layered_ ? -1 : static_cast<int>(udp_.native_handle()); }
 
         auto prepare_physical(corosio::endpoint peer, platform::SocketBinding const* binding,
@@ -76,28 +81,28 @@ export namespace net {
 
         template<class Lower>
         auto attach_detour(Lower& lower, PacketTransport transport, corosio::endpoint peer) -> bool {
-            erased_.view = pro::make_proxy_view<PacketLowerFacade>(lower);
-            layered_.emplace(context_);
-            if (!layered_->attach(erased_, transport, peer)) {
-                layered_.reset();
-                erased_.view = {};
-                return false;
-            }
+            std::unique_ptr<Detour> layer(new (std::nothrow) Detour(context_));
+            if (!layer) return false;
+            layer->lower.view = pro::make_proxy_view<PacketLowerFacade>(lower);
+            if (!layer->socket.attach(layer->lower, transport, peer)) return false;
+            layered_ = std::move(layer);
             return true;
         }
 
         auto prepare_detour(std::chrono::steady_clock::time_point deadline) -> capy::task<bool> {
             if (!layered_) co_return false;
-            co_return co_await layered_->prepare(deadline);
+            co_return co_await layered_->socket.prepare(deadline);
         }
 
         [[nodiscard]] auto local_endpoint() const -> corosio::endpoint {
-            return layered_ ? layered_->local_endpoint() : udp_.local_endpoint();
+            return layered_ ? layered_->socket.local_endpoint() : udp_.local_endpoint();
         }
 
         auto close() noexcept -> void {
-            if (layered_) layered_->close();
-            erased_.view = {};
+            if (layered_) {
+                layered_->socket.close();
+                layered_->lower.view = {};
+            }
             udp_.close();
         }
 
@@ -109,12 +114,19 @@ export namespace net {
         }
 
         auto recv_from(capy::mutable_buffer buf, corosio::endpoint& from) -> capy::task<capy::results<std::size_t>> {
-            if (layered_) co_return co_await layered_->recv_from(buf, from);
-            co_return co_await udp_.recv_from(buf, from);
+            return layered_ ? layered_->socket.recv_from(buf, from) : recv_physical(buf, from);
         }
 
         auto send_to(capy::const_buffer buf, corosio::endpoint to) -> capy::task<capy::results<std::size_t>> {
-            if (layered_) co_return co_await layered_->send_to(buf, to);
+            return layered_ ? layered_->socket.send_to(buf, to) : send_physical(buf, to);
+        }
+
+    private:
+        auto recv_physical(capy::mutable_buffer buf, corosio::endpoint& from) -> capy::task<capy::results<std::size_t>> {
+            co_return co_await udp_.recv_from(buf, from);
+        }
+
+        auto send_physical(capy::const_buffer buf, corosio::endpoint to) -> capy::task<capy::results<std::size_t>> {
             if (platform::has_nonblock_udp_sendto() && udp_.is_open()) {
                 platform::SocketPeer dst{};
                 dst.port = to.port();
