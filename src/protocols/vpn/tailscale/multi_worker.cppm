@@ -69,7 +69,7 @@ export namespace tailscale {
                 for (std::size_t i = 0; i < count_; ++i) slots_[(head_ + i) & mask_].clear();
                 head_ = count_ = 0;
             }
-            auto push(std::span<std::uint8_t const> pkt) -> bool {
+            auto push(auto&& pkt) -> bool {
                 if (count_ >= limit_) return false;
                 if (slots_.empty()) {
                     auto sz = std::bit_ceil(std::max<std::size_t>(limit_, 2));
@@ -77,7 +77,10 @@ export namespace tailscale {
                     mask_ = sz - 1;
                 }
                 auto& dst = slots_[(head_ + count_) & mask_];
-                dst.assign(pkt.begin(), pkt.end());
+                if constexpr (std::same_as<decltype(pkt), std::vector<std::uint8_t>&&>)
+                    dst = std::move(pkt);
+                else
+                    dst.assign(pkt.begin(), pkt.end());
                 ++count_;
                 return true;
             }
@@ -235,6 +238,7 @@ export namespace tailscale {
             std::lock_guard lock(mutex_);
             tx_wake_fn_ = fn;
             tx_wake_ctx_ = ctx;
+            if (fn && !outbound_.empty()) fn(ctx);
         }
         auto set_port_owner_lookup(std::optional<std::size_t> (*fn)(void*, std::uint8_t, std::uint16_t) noexcept,
                                    void* ctx) noexcept -> void {
@@ -294,9 +298,10 @@ export namespace tailscale {
             std::lock_guard lock(mutex_);
             if (worker_id >= workers_.size() || !network_ || network_->revision != revision)
                 return false;
+            bool const notify = outbound_.empty();
             if (!outbound_.push(packet)) return false;
             if (auto flow = parse_flow(packet, true)) record_flow_locked(*flow, worker_id);
-            if (tx_wake_fn_) tx_wake_fn_(tx_wake_ctx_);
+            if (notify && tx_wake_fn_) tx_wake_fn_(tx_wake_ctx_);
             return true;
         }
 
@@ -309,6 +314,14 @@ export namespace tailscale {
         // Called by the Tailscale device I/O thread to route an inbound decrypted IP packet
         // to the exact owning worker's RX queue.
         auto dispatch_inbound(std::span<std::uint8_t const> packet) -> bool {
+            return dispatch_packet(packet);
+        }
+        auto dispatch_inbound(std::vector<std::uint8_t>&& packet) -> bool {
+            return dispatch_packet(std::move(packet));
+        }
+
+    private:
+        auto dispatch_packet(auto&& packet) -> bool {
             std::lock_guard lock(mutex_);
             if (!network_) return false;
             std::optional<std::size_t> target;
@@ -323,11 +336,13 @@ export namespace tailscale {
             if (!target && worker_count_ == 1) target = 0;
             if (!target || *target >= workers_.size()) return false;
             auto& q = workers_[*target];
-            if (!q.inbound.push(packet)) return false;
-            if (q.wake_fn) q.wake_fn(q.wake_ctx);
+            bool const notify = q.inbound.empty();
+            if (!q.inbound.push(std::forward<decltype(packet)>(packet))) return false;
+            if (notify && q.wake_fn) q.wake_fn(q.wake_ctx);
             return true;
         }
 
+    public:
         // Called concurrently by each worker thread to consume ONLY its own packets.
         [[nodiscard]] auto receive_for_worker(std::size_t worker_id, std::uint64_t revision)
             -> std::optional<std::vector<std::uint8_t>> {

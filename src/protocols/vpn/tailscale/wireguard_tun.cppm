@@ -104,6 +104,11 @@ export namespace tailscale::wireguard_tun {
     // A failed update withdraws the device, peer permissions, and MagicDNS records.
     class Device {
     public:
+        enum class SendResult { accepted, blocked, dropped };
+        struct PacketProgress {
+            bool repoll = false;
+            bool blocked = false;
+        };
         struct RelayPacket {
             wireguard::Key peer;
             std::vector<std::uint8_t> bytes;
@@ -159,6 +164,9 @@ export namespace tailscale::wireguard_tun {
         std::deque<RelayPacket> relay_packets_;
         void (*relay_wake_fn_)(void*) noexcept = nullptr;
         void* relay_wake_ctx_ = nullptr;
+        void (*packet_wake_fn_)(void*) noexcept = nullptr;
+        void* packet_wake_ctx_ = nullptr;
+        bool relay_input_pending_ = false;
 
         static auto tuple(Bytes wire) noexcept -> std::optional<Flow>;
         static auto same(wireguard_routes::Peer const& a, wireguard_routes::Peer const& b) noexcept -> bool;
@@ -172,13 +180,13 @@ export namespace tailscale::wireguard_tun {
         auto in_advertised_route(packet_filter::Address const& address) const noexcept -> bool;
         auto has_more_specific_peer_route(packet_filter::Address const& address, std::uint8_t min_bits) const noexcept -> bool;
         auto permits(Flow const& flow, bool inbound, Clock::time_point now) const noexcept -> bool;
-        auto tun_send(Bytes wire) -> std::expected<void, wireguard::PortFailure>;
+        auto tun_send(Bytes wire) -> SendResult;
         auto tun_receive_packet() noexcept -> std::expected<std::optional<Port::Packet>, wireguard::PortFailure>;
         auto tun_valid_output(Port::Packet const& packet) const noexcept -> bool;
         auto fail_locked() noexcept -> bool;
         auto attach_locked(wireguard_routes::Plan const& plan, bool paths_only = false) -> bool;
         auto sync_netlink_locked() -> bool;
-        auto pump_tun_locked() -> bool;
+        auto pump_tun_locked(PacketProgress& progress) -> bool;
         auto install_locked(map_session::State const& state, bool paths_only = false) -> bool;
         auto revoke_locked() noexcept -> void;
         auto exit_node_relay_region_locked(map_session::State const* next_state) const noexcept -> std::uint16_t;
@@ -195,11 +203,13 @@ export namespace tailscale::wireguard_tun {
         auto healthy() const noexcept -> bool;
         [[nodiscard]] auto drained() const noexcept -> bool;
         auto shutdown_tun() noexcept -> bool;
-        auto install(map_session::State const&) -> bool;
+        auto install(map_session::State const&, std::uint64_t installed_revision = 0) -> bool;
         auto revoke() noexcept -> void;
-        auto poll() -> bool;
+        auto poll(PacketProgress& progress) -> bool;
+        auto poll() -> bool { PacketProgress progress; return poll(progress); }
         auto userspace_network() const noexcept -> std::optional<UserspaceNetwork>;
-        auto send_ip(std::span<const std::uint8_t>) -> bool;
+        auto submit_ip(std::span<const std::uint8_t>) -> SendResult;
+        auto send_ip(std::span<const std::uint8_t> b) -> bool { return submit_ip(b) == SendResult::accepted; }
         auto receive_ip() -> std::optional<std::vector<std::uint8_t>>;
         auto select_relay(std::uint16_t region) noexcept -> void;
         auto relay_ready(bool) noexcept -> void;
@@ -213,7 +223,7 @@ export namespace tailscale::wireguard_tun {
         [[nodiscard]] auto applied_tun_snapshot() const -> std::pair<std::uint64_t, std::optional<packet::EndpointTunConfig>>;
         [[nodiscard]] auto applied_tun_excludes() const -> std::optional<std::vector<packet::TunCidr>>;
         [[nodiscard]] auto exit_node_relay_region(map_session::State const* next_state = nullptr) const noexcept -> std::uint16_t;
-        [[nodiscard]] auto watch_fds_with_gen() const noexcept -> std::pair<std::array<int, 2>, std::uint64_t>;
+        [[nodiscard]] auto watch_fds_with_gen(bool blocked = false) const noexcept -> std::pair<std::array<int, 2>, std::uint64_t>;
         [[nodiscard]] auto device_name() const -> std::string;
         [[nodiscard]] auto has_active_peers() const noexcept -> bool;
         [[nodiscard]] auto lan_bypass_routes() const -> std::vector<control_messages::Prefix>;

@@ -23,7 +23,7 @@ export namespace tailscale::map_session {
         std::optional<ds::DerpMap> derp_map_;
         std::optional<md::DnsConfig> dns_;
         std::vector<std::string> cert_domains_;
-        std::uint64_t revision_=0;
+        std::uint64_t revision_=0,last_non_dns_=0;
         friend class Session;
         auto rebuild_cert_domains() -> void {
             cert_domains_.clear();
@@ -36,9 +36,9 @@ export namespace tailscale::map_session {
         }
         auto begin(cm::DecodeOrigin const& origin) noexcept -> bool {
             if(!snapshot_.begin(origin))return false;
-            filter_.clear();derp_map_.reset();dns_.reset();cert_domains_.clear();revision_=0;return true;
+            filter_.clear();derp_map_.reset();dns_.reset();cert_domains_.clear();revision_=last_non_dns_=0;return true;
         }
-        auto revoke() noexcept -> void {snapshot_.stop();filter_.clear();derp_map_.reset();dns_.reset();cert_domains_.clear();revision_=0;}
+        auto revoke() noexcept -> void {snapshot_.stop();filter_.clear();derp_map_.reset();dns_.reset();cert_domains_.clear();revision_=last_non_dns_=0;}
     public:
         State()=default;
         State(State const&)=delete;
@@ -47,6 +47,10 @@ export namespace tailscale::map_session {
         auto peers() const noexcept -> std::span<sn::Peer const> {return ready() ? snapshot_.peers() : std::span<sn::Peer const>{};}
         auto self() const noexcept -> sn::Peer const* {return ready() ? snapshot_.self() : nullptr;}
         auto revision() const noexcept -> std::uint64_t {return ready() ? revision_ : 0;}
+        // One feed can commit several frames before the sink sees the new state.
+        auto dns_only_since(std::uint64_t installed) const noexcept -> bool {
+            return installed && installed >= last_non_dns_ && installed < revision();
+        }
         auto derp_map() const noexcept -> ds::DerpMap const* {
             return ready() && derp_map_ ? &*derp_map_ : nullptr;
         }
@@ -125,7 +129,10 @@ export namespace tailscale::map_session {
                     }
                     if(!md::apply_dns_delta(state_.dns_,view->dns_config,view->domain))return fail(Error::parse,total);
                     state_.rebuild_cert_domains();
-                    if (!view->keep_alive) state_.revision_=ordinal_;
+                    if (!view->keep_alive) {
+                        state_.revision_=ordinal_;
+                        if (!view->dns_only) state_.last_non_dns_=ordinal_;
+                    }
                     candidate_.clear();if(!decoder_.consume())return fail(Error::frame,total);
                 } else if(!part.consumed)return fail(Error::frame,total);
             }

@@ -106,6 +106,7 @@ export namespace cli::tailscale_endpoint::runner_detail {
         RelayState& relay; std::uint16_t port; UserspaceLink* userspace;
         std::stop_token stop{}; bool (*stop_fn)(void const*) noexcept = nullptr; void const* stop_ctx = nullptr;
         bool ready = false;
+        std::uint64_t installed_revision = 0;
         auto is_stopping() const noexcept -> bool { return stop.stop_requested() || (stop_fn && stop_fn(stop_ctx)); }
         auto is_authorized_static(tailscale::map_session::State const& state, PreparedRelay const& entry) const -> bool {
             if (relay.config.relay) return true;
@@ -178,7 +179,7 @@ export namespace cli::tailscale_endpoint::runner_detail {
             }
             if (is_stopping()) return false;
             relay.device.select_relay(next_region);
-            if (!relay.device.install(state)) {
+            if (!relay.device.install(state, installed_revision)) {
                 if (!is_stopping()) std::cerr << "Tailscale endpoint: could not install authorized WireGuard routes\n";
                 return false;
             }
@@ -192,6 +193,7 @@ export namespace cli::tailscale_endpoint::runner_detail {
             }
             if (is_stopping()) return false;
             if (relay.services) relay.services->sync_state(state);
+            installed_revision = state.revision();
             if (!relay.relays.empty()) set_static_relay(next_static);
             else { set_dynamic_relay(std::move(next_dynamic)); if (map_changed) { relay.probe_wake.set(); relay.sel_wake.set(); } }
             if (userspace) userspace->synchronize(relay.device);
@@ -206,6 +208,7 @@ export namespace cli::tailscale_endpoint::runner_detail {
             if (relay.services) relay.services->revoke_state();
             if (userspace) userspace->withdraw();
             ready = false;
+            installed_revision = 0;
         }
     };
 

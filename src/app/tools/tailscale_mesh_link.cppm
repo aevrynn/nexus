@@ -14,6 +14,10 @@ export namespace cli::tailscale_endpoint {
         static constexpr std::size_t port_buckets = 512;
 
         Hub hub_{port_buckets};
+        // Only the device executor accesses this packet. A full port retains
+        // ownership here until it can accept the head of this generation.
+        std::optional<std::vector<std::uint8_t>> pending_tx_;
+        std::optional<std::uint64_t> device_revision_;
         std::shared_ptr<relay::L3PortPool> port_pool_ = std::make_shared<relay::L3PortPool>();
         std::mutex slot_mutex_;
         std::vector<bool> slot_used_;
@@ -34,7 +38,11 @@ export namespace cli::tailscale_endpoint {
         }
         auto failed() const noexcept -> bool { return hub_.failed(); }
         auto failure() noexcept -> void { hub_.mark_failed(); }
-        auto withdraw() noexcept -> void { hub_.withdraw(); }
+        auto withdraw() noexcept -> void {
+            pending_tx_.reset();
+            device_revision_.reset();
+            hub_.withdraw();
+        }
 
         auto bind_worker(void (*wake_fn)(void*) noexcept = nullptr, void* wake_ctx = nullptr)
             -> std::optional<relay::MeshWorkerBinding> {
@@ -64,22 +72,35 @@ export namespace cli::tailscale_endpoint {
             if (worker_id < slot_used_.size()) slot_used_[worker_id] = false;
         }
 
-        auto synchronize(Device& device) -> void {
+        auto synchronize(auto& device) -> void {
             if (auto next = device.userspace_network()) {
+                if (device_revision_ == next->revision) return;
+                pending_tx_.reset();
+                device_revision_ = next->revision;
                 hub_.update_network(Hub::Network{next->ipv4, next->ipv6, next->revision});
-            } else {
+            } else if (device_revision_) {
+                pending_tx_.reset();
+                device_revision_.reset();
                 hub_.update_network(std::nullopt);
             }
-            if (!hub_.network()) return;
-            for (unsigned count = 0; count < 32; ++count) {
-                auto pkt = hub_.pop_outbound();
-                if (!pkt) break;
-                (void)device.send_ip(*pkt);
+        }
+        auto pump(auto& device, Device::PacketProgress& progress) -> void {
+            synchronize(device);
+            if (!device_revision_) return;
+            for (unsigned count = 0; !progress.blocked && count < 32; ++count) {
+                if (!pending_tx_) pending_tx_ = hub_.pop_outbound();
+                if (!pending_tx_) break;
+                auto result = device.submit_ip(*pending_tx_);
+                if (result == Device::SendResult::blocked) break;
+                pending_tx_.reset();
+                // A complete batch of rejected packets may have a valid tail.
+                if (result == Device::SendResult::accepted || count + 1 == 32) progress.repoll = true;
             }
             for (unsigned count = 0; count < 32; ++count) {
                 auto packet = device.receive_ip();
                 if (!packet) break;
-                (void)hub_.dispatch_inbound(*packet);
+                (void)hub_.dispatch_inbound(std::move(*packet));
+                if (count + 1 == 32) progress.repoll = true;
             }
         }
         auto send(std::size_t worker_id, std::uint64_t revision, std::span<std::uint8_t const> packet) -> bool {

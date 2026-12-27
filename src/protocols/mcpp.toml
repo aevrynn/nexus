@@ -103,6 +103,7 @@ tailscale-wireguard-tun = { implies = ["tailscale-map-projection", "wireguard"],
     "vpn/tailscale/discovery.cppm", "vpn/tailscale/wireguard_routes.cppm",
     "vpn/tailscale/netlink_worker.cppm", "vpn/tailscale/netlink_worker_linux.cpp", "vpn/tailscale/netlink_worker_other.cpp",
     "vpn/tailscale/multi_worker.cppm", "vpn/tailscale/wireguard_tun.cppm", "vpn/tailscale/wireguard_tun.cpp",
+    "vpn/tailscale/wireguard_tun_routes.cpp",
     "vpn/tailscale/derp_connection.cppm",
 ] }
 derp-server = { implies = ["tailscale"], sources = ["vpn/tailscale/derp_server.cppm", "vpn/tailscale/derp_server.cpp"] }

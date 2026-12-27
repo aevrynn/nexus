@@ -84,6 +84,7 @@ export namespace tailscale::control_messages {
         PeerCandidate const* self=nullptr;
         std::span<PeerCandidate const> peers,changed;
         std::span<std::int64_t const> removed;
+        bool dns_only=false;
     };
     // Borrowed untrusted JSON; valid only until the Map frame is reused.
     // This is not an authorization or an installable policy.
@@ -95,7 +96,7 @@ export namespace tailscale::control_messages {
     class MapCandidate {
         DecodeOrigin origin_;
         MapMode mode_=MapMode::unchanged;
-        bool ready_=false,keep_alive_=false;
+        bool ready_=false,keep_alive_=false,dns_only_=false;
         JsonField original_map_,session_handle_,sequence_,derp_map_,dns_config_,domain_,control_time_;
         Presence self_presence_=Presence::missing,peers_presence_=Presence::missing,changed_presence_=Presence::missing,removed_presence_=Presence::missing;
         std::optional<PeerCandidate> self_;

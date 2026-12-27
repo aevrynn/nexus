@@ -180,10 +180,12 @@ namespace cli::tailscale_endpoint {
                     userspace->synchronize(device);
                     userspace->set_wake([](void* c) noexcept { static_cast<Runtime*>(c)->notify_pkt(); }, this);
                 }
+                unsigned turns = 0;
                 while (!finished && !stopping()) {
-                    if (!device.poll() || (!userspace && !runner_detail::sync_system_dns_tun_state(relay_state))) { if (!stopping()) fatal = true; connection.cancel(); break; }
+                    Device::PacketProgress progress;
+                    if (!device.poll(progress) || (!userspace && !runner_detail::sync_system_dns_tun_state(relay_state))) { if (!stopping()) fatal = true; connection.cancel(); break; }
                     runner_detail::sync_exit_node_relay_pin(relay_state);
-                    if (userspace) userspace->synchronize(device);
+                    if (userspace) userspace->pump(device, progress);
                     if (auto mapping = device.mapping(); mapping != published) {
                         auto* ch = connection.channel();
                         if (!ch) break;
@@ -194,8 +196,13 @@ namespace cli::tailscale_endpoint {
                         }
                         published = mapping;
                     }
+                    if (progress.repoll) {
+                        if (++turns == 32) { turns = 0; co_await capy::yield_to_executor(); }
+                        continue;
+                    }
+                    turns = 0;
                     auto wait_for = device.has_active_peers() ? std::chrono::milliseconds(50) : std::chrono::milliseconds(250);
-                    auto [wfds, tgen] = device.watch_fds_with_gen();
+                    auto [wfds, tgen] = device.watch_fds_with_gen(progress.blocked);
                     if (!co_await pkt_wait_.wait(context, wfds, Clock::now() + wait_for, tgen)) break;
                 }
                 co_return capy::results<>{};

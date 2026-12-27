@@ -325,14 +325,14 @@ namespace tailscale::control_messages {
         } catch (...) {return failure(Error::limit);}
     }
     auto MapCandidate::clear() noexcept -> void {
-        ready_=keep_alive_=false;origin_={};mode_=MapMode::unchanged;self_.reset();peers_.clear();changed_.clear();removed_.clear();
+        ready_=keep_alive_=dns_only_=false;origin_={};mode_=MapMode::unchanged;self_.reset();peers_.clear();changed_.clear();removed_.clear();
         original_map_=session_handle_=sequence_=derp_map_=dns_config_=domain_=control_time_={};
         self_presence_=peers_presence_=changed_presence_=removed_presence_=Presence::missing;
     }
     auto MapCandidate::view() const noexcept -> std::expected<MapView,Failure> {
         if (!ready_) return failure(Error::state);
         return MapView{origin_,mode_,keep_alive_,original_map_,session_handle_,sequence_,derp_map_,dns_config_,domain_,control_time_,peers_presence_,changed_presence_,removed_presence_,
-            self_ ? &*self_ : nullptr,{peers_.data(),peers_.size()},{changed_.data(),changed_.size()},{removed_.data(),removed_.size()}};
+            self_ ? &*self_ : nullptr,{peers_.data(),peers_.size()},{changed_.data(),changed_.size()},{removed_.data(),removed_.size()},dns_only_};
     }
     auto MapCandidate::parse(std::span<std::uint8_t const> input,DecodeOrigin const& origin,FilterFields* filters) noexcept -> std::expected<void,Failure> {
         auto& output=*this;if(filters)*filters={};
@@ -382,6 +382,14 @@ namespace tailscale::control_messages {
                 output.self_presence_=output.peers_presence_=output.changed_presence_=output.removed_presence_=Presence::missing;
             }
             if(filters) {*filters={field(wire.PacketFilter),field(wire.PacketFilters)};}
+            // Count explicit nulls and empty collections as present, even for fields
+            // that do not produce a change in the projected peer table.
+            if (!wire.DNSConfig.str.empty() || !wire.Domain.str.empty()) {
+                output.dns_only_=true;
+                glaze::for_each_field(wire, [&](Raw& raw) {
+                    if (&raw!=&wire.DNSConfig && &raw!=&wire.Domain && !raw.str.empty()) output.dns_only_=false;
+                });
+            }
             output.ready_=true;attempt.complete=true;return {};
         } catch (...) {return failure(Error::limit);}
     }

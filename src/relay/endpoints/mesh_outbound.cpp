@@ -94,11 +94,15 @@ namespace relay {
                         for(; drained<32; ++drained) {
                             auto packet=self->link->receive(self->binding->worker_id,*self->revision);
                             if(!packet)break;
-                            self->mux.on_ip_packet(*packet,now);
+                            self->mux.on_ip_packet(*packet, now, L3Mux::ReceiveMode::batched);
                         }
                         self->mux.tick(now);
                     }
-                    if (drained == 32) { self->in_drive = false; continue; }
+                    if (drained == 32) {
+                        self->in_drive = false;
+                        co_await capy::yield_to_executor();
+                        continue;
+                    }
                     auto next_ms = self->mux.next_tick_ms(now);
                     self->armed_ms = next_ms;
                     self->in_drive = false;

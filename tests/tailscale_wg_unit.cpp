@@ -1,6 +1,7 @@
 import std;
 import config;
 import cli.tailscale_endpoint;
+import cli.tailscale_mesh_link;
 import crypto;
 import net.udp_socket;
 import tailscale.control;
@@ -210,6 +211,21 @@ namespace {
 
         // P2-2: Delta MapResponse with Domain and omitted DNSConfig must preserve split-DNS/resolvers/proxied!
         {
+            namespace wt = tailscale::wireguard_tun;
+            std::array<std::uint8_t, 32> local_seed{42};
+            auto device = std::make_unique<wt::Device>(local_seed,
+                wt::Options{.local_endpoint = {4, {127, 0, 0, 1}, 0}, .magic_dns = resolver});
+            require(device->open() && device->install(*state), "install userspace device");
+            auto installed = state->revision();
+            auto original = device->userspace_network();
+            require(original.has_value(), "initial userspace network");
+            auto publish_dns = [&] {
+                require(state->dns_only_since(installed) && device->install(*state, installed),
+                        "publish DNS-only update");
+                auto current = device->userspace_network();
+                require(current && current->revision == original->revision, "DNS preserves active mesh generation");
+                installed = state->revision();
+            };
             auto d1 = frame_map_json(R"({"Domain":"renamed.ts.net"})");
             auto f1 = session.feed(d1);
             auto const* cfg1 = state->dns_config();
@@ -218,7 +234,7 @@ namespace {
                     cfg1->fallback_resolvers.size() == 1 && cfg1->fallback_resolvers[0].addr == "9.9.9.9" &&
                     cfg1->search_domains.size() == 1 && cfg1->split_routes.size() == 2,
                     "P2-2 delta Domain preserves existing DNSConfig");
-            state->sync_magic_dns(*resolver);
+            publish_dns();
             auto sp = resolver->select_upstreams("api.eng.corp.internal");
             auto rn = resolver->resolve("ghost.renamed.ts.net", md::QueryType::a);
             auto rs = resolver->resolve("exit-us", md::QueryType::a);
@@ -229,67 +245,26 @@ namespace {
             // Delta DNSConfig object without Domain preserves renamed.ts.net; explicit DNSConfig: null clears it!
             auto d2 = frame_map_json(R"({"DNSConfig":{"Proxied":true,"Domains":["corp.local"],"Resolvers":[{"Addr":"8.8.8.8:53"}]}})");
             auto f2 = session.feed(d2);
+            publish_dns();
             auto const* cfg2 = state->dns_config();
             require(!f2.error && cfg2 && cfg2->magic_dns_suffix == "renamed.ts.net" &&
                     cfg2->resolvers.size() == 1 && cfg2->resolvers[0].addr == "8.8.8.8", "P2-2 delta DNSConfig keeps prior Domain");
             auto d3 = frame_map_json(R"({"DNSConfig":null})");
             auto f3 = session.feed(d3);
             require(!f3.error && state->dns_config() == nullptr, "P2-2 explicit DNSConfig null clears snapshot");
-        }
-    }
-
-    auto test_tailscale_multi_worker_hub() -> void {
-        tailscale::MultiWorkerMeshHub hub(4);
-        hub.update_network(tailscale::MultiWorkerMeshHub::Network{
-            std::array<std::uint8_t, 4>{100, 64, 0, 1}, std::nullopt, 7});
-        auto net = hub.network();
-        require(net && net->revision == 1, "MultiWorkerMeshHub initial revision");
-
-        // Verify port ranges are disjoint across all 4 workers.
-        std::array<tailscale::MultiWorkerMeshHub::PortRange, 4> ranges{};
-        for (std::size_t w = 0; w < 4; ++w) {
-            ranges[w] = tailscale::MultiWorkerMeshHub::port_range_for(w, 4);
-            require(ranges[w].begin < ranges[w].end, "valid worker port range");
-            if (w > 0) require(ranges[w].begin > ranges[w - 1].end, "disjoint worker port ranges");
-            require(hub.register_worker(w), "register worker");
-        }
-
-        // Concurrently submit packets from 4 workers, then inject replies in reverse order
-        // and verify ZERO cross-worker packet theft!
-        std::array<std::uint8_t, 4> local_ip{100, 64, 0, 1};
-        std::array<std::uint8_t, 4> remote_ip{100, 64, 0, 9};
-        std::vector<std::thread> senders;
-        for (std::size_t w = 0; w < 4; ++w) {
-            senders.emplace_back([&, w] {
-                for (std::uint16_t k = 0; k < 8; ++k) {
-                    auto sport = static_cast<std::uint16_t>(ranges[w].begin + k);
-                    auto pkt = make_ipv4_udp(local_ip, remote_ip, sport, 8080, std::format("w{}-{}", w, k));
-                    require(hub.send_from_worker(w, net->revision, pkt), "worker send_from_worker");
-                }
-            });
-        }
-        for (auto& th : senders) th.join();
-
-        std::size_t popped = 0;
-        while (auto out = hub.pop_outbound()) ++popped;
-        require(popped == 32, "all 32 outbound packets drained from hub");
-
-        // Dispatch replies for all 4 workers (reversed order) and check each worker receives ONLY its own!
-        for (int w = 3; w >= 0; --w) {
-            for (std::uint16_t k = 0; k < 8; ++k) {
-                auto dport = static_cast<std::uint16_t>(ranges[static_cast<std::size_t>(w)].begin + k);
-                auto reply = make_ipv4_udp(remote_ip, local_ip, 8080, dport, std::format("r{}-{}", w, k));
-                require(hub.dispatch_inbound(reply), "dispatch_inbound");
-            }
-        }
-        for (std::size_t w = 0; w < 4; ++w) {
-            std::size_t got = 0;
-            while (auto pkt = hub.receive_for_worker(w, net->revision)) {
-                auto dport = static_cast<std::uint16_t>((std::uint16_t((*pkt)[22]) << 8) | (*pkt)[23]);
-                require(dport >= ranges[w].begin && dport <= ranges[w].end, "reply delivered to exact owning worker");
-                ++got;
-            }
-            require(got == 8, "each worker received exactly its 8 replies");
+            publish_dns();
+            auto combined = frame_map_json(R"({"PacketFilter":[]})");
+            combined.append_range(d1);
+            require(!session.feed(combined).error && !state->dns_only_since(installed),
+                    "DNS tail cannot hide an earlier policy change");
+            require(device->install(*state, installed), "apply policy and DNS together");
+            auto updated = device->userspace_network();
+            require(updated && updated->revision != original->revision, "policy invalidates active mesh generation");
+            installed = state->revision();
+            require(!session.feed(frame_map_json(R"({"DNSConfig":null,"PeersChanged":[]})")).error &&
+                    !state->dns_only_since(installed), "explicit peer fields require full installation");
+            device->revoke();
+            require(!device->userspace_network(), "revoke withdraws network");
         }
     }
 
@@ -482,6 +457,7 @@ namespace {
     }
 }
 
+#include "support/tailscale_mesh.hpp"
 #include "support/tailscale_reply_table.hpp"
 
 int main() {
@@ -489,6 +465,7 @@ int main() {
     test_discovery_reset();
     test_tailscale_advertise_exit_and_magic_dns();
     test_tailscale_multi_worker_hub();
+    test_tailscale_mesh_pump();
     test_wireguard_multi_peer_and_on_demand();
     test_kdl_tailscale_and_wireguard_config();
     std::cout << "tailscale_wg_unit: ALL PASSED\n";
