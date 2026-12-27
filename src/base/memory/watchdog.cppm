@@ -44,7 +44,7 @@ export namespace memory {
         WatchdogPolicy policy_;
         WatchdogStats stats_{};
         std::uint64_t last_action_ms_ = 0;
-        bool has_acted_ = false;
+        PressureLevel last_action_level_ = PressureLevel::normal;
     public:
         explicit MemoryWatchdog(WatchdogPolicy policy = WatchdogPolicy::ios_ne_50mib()) noexcept : policy_(policy) {}
         auto evaluate(MemorySample const& sample, std::uint64_t now_ms,

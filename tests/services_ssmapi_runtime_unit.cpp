@@ -177,9 +177,14 @@ namespace {
         require(!wd.should_admit_new_session(), "emergency rejects new sessions");
         require(wd.evaluate(20 * MiB, 2600, [&](auto l) { seen.push_back(l); }) == memory::PressureLevel::normal, "recover normal");
         require(wd.should_admit_new_session(), "recovered admits sessions");
-        // Cooldown was reset on normal, so soft immediately triggers again at t=2700 (< cooldown).
-        require(wd.evaluate(38 * MiB, 2700, [&](auto l) { seen.push_back(l); }) == memory::PressureLevel::soft, "re-escalate");
-        require(seen.size() == 4 && seen[2] == memory::PressureLevel::normal && seen[3] == memory::PressureLevel::soft, "normal callback & re-arm");
+        auto record = [&](auto l) { seen.push_back(l); };
+        require(wd.evaluate(38 * MiB, 2700, record) == memory::PressureLevel::soft, "soft after recovery");
+        require(seen.size() == 3 && seen[2] == memory::PressureLevel::normal, "recovery preserves reclaim cooldown");
+        require(wd.evaluate(49 * MiB, 2800, record) == memory::PressureLevel::emergency &&
+                !wd.should_admit_new_session() && seen.size() == 4, "renewed emergency sheds immediately");
+        require(wd.evaluate(38 * MiB, 4799, record) == memory::PressureLevel::soft &&
+                wd.should_admit_new_session() && seen.size() == 4, "admission recovers during cooldown");
+        require(wd.evaluate(38 * MiB, 4800, record) == memory::PressureLevel::soft && seen.size() == 5, "cooldown elapsed");
 
         // Cache reclaim helpers.
         dns::MessageCache mc(std::chrono::seconds(0), 64);

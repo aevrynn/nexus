@@ -11,6 +11,8 @@ import cli.route_files;
 import config;
 import control_api;
 import control_api.types;
+import logging;
+import logging.cli;
 import platform.system_proxy;
 import platform.tun_bridge;
 
@@ -366,7 +368,7 @@ routing { final "direct"; }
             ++cmd_calls;
             last_args.clear();
             for (auto a : args) last_args.emplace_back(a);
-            return "latest=1 evicted=0\n";
+            return R"({"latest_seq":1,"evicted":0,"entries":[]})";
         };
         auto send = [&](std::string_view method, std::string_view target, std::string_view body = {}) {
             return http.handle_direct_http_for_test(make_http_req(method, target, body), snap, cmd);
@@ -380,6 +382,8 @@ routing { final "direct"; }
 
         cmd_calls = 0;
         for (std::string_view bad_q : {
+            std::string_view("/v1/logs?tail=1&since=0"),
+            std::string_view("/v1/logs?tail=bad"),
             std::string_view("/v1/logs?search=%ZZ"),
             std::string_view("/v1/logs?search=%2"),
             std::string_view("/v1/logs?search=foo%00bar"),
@@ -388,6 +392,24 @@ routing { final "direct"; }
             require(r_bad.starts_with("HTTP/1.1 400"), "malformed percent encoding returns 400: " + std::string(bad_q));
         }
         require(cmd_calls == 0, "malformed log query invokes command 0 times");
+
+        TempDir temp("log-pages");
+        logging::Config config;
+        config.sinks = {{logging::SinkKind::file, (temp.path / "control.log").string()}};
+        logging::Runtime runtime;
+        require(runtime.start(config, (temp.path / "config.kdl").string()).has_value(), "start log writer");
+        auto payload = std::string(400, 'x');
+        for (int i = 1; i <= 300; ++i) {
+            runtime.emit(logging::Level::warn, logging::Domain::core, 1, {}, "row-{} \"\\\n{}", i, payload);
+            if (i % 100 == 0) require(runtime.reopen().has_value(), "flush log batch");
+        }
+        std::array<std::string_view, 2> tail{"tail=1", "limit=250"};
+        auto json = runtime.control_logs(tail, true);
+        require(json && json->size() > 60 * 1024 && !json->contains(R"("seq":50,)") &&
+                json->contains(R"("seq":51,)") && json->contains(R"(row-300 \"\\\n)"), "HTTP tail escapes exactly once");
+        auto cli = runtime.control_logs({});
+        require(cli && cli->size() < 60 * 1024 && cli->starts_with(std::format("latest=300 evicted=0 count={}\n",
+            std::ranges::count(*cli, '\n') - 1)), "CLI count equals emitted records");
 
         // Path segment decoding must still reject %2F
         auto r_path_slash = send("PUT", "/v1/groups/a%2Fb", R"({"member":"direct"})");

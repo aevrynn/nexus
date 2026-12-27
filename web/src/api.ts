@@ -137,16 +137,16 @@ export function buildDnsQueryUrl(params: { name: string; type?: string; server?:
   return `/v1/dns/query?${encodeQuery(pairs)}`;
 }
 
-export function buildLogsQuery(
-  params: { level?: string; domain?: string; search?: string; since?: number; limit?: number },
-  stream = false,
-): string {
+type LogQuery = { level?: string; domain?: string; search?: string; since?: number; limit?: number; tail?: boolean };
+
+export function buildLogsQuery(params: LogQuery, stream = false): string {
   const pairs: Array<[string, string]> = [];
   if (stream) pairs.push(['stream', '1']);
   if (params.level && params.level !== 'all') pairs.push(['level', params.level]);
   if (params.domain && params.domain !== 'all') pairs.push(['domain', params.domain]);
   if (params.search?.trim()) pairs.push(['search', params.search.trim()]);
   if (params.since !== undefined && params.since > 0) pairs.push(['since', String(params.since)]);
+  else if (!stream && params.tail) pairs.push(['tail', '1']);
   if (!stream) pairs.push(['limit', String(params.limit ?? 250)]);
   return `/v1/logs?${encodeQuery(pairs)}`;
 }
@@ -313,7 +313,7 @@ export const nexusApi = {
     }),
   closeAllConnections: (signal?: AbortSignal) =>
     requestJson<{ closed: number }>('/v1/connections', { method: 'DELETE', signal }),
-  logs: (params: { level?: string; domain?: string; search?: string; since?: number; limit?: number }, signal?: AbortSignal) =>
+  logs: (params: LogQuery, signal?: AbortSignal) =>
     requestJson<LogsResponse>(buildLogsQuery(params, false), { signal }),
   setLogLevel: (level: string, domain = 'global', signal?: AbortSignal) =>
     requestJson<{ domain: string; level: string }>('/v1/log-level', {

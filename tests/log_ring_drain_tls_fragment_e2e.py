@@ -230,6 +230,12 @@ routing {{
             assert any("proxy started" in m for m in msgs), f"missing startup info log in ring: {msgs}"
             assert ntp_requests >= 1, "mock SNTP server was not queried"
             assert any("ntp synced" in m and "stratum=2" in m for m in msgs), f"missing ntp synced log: {msgs}"
+            code, body = http_get(http_port, "/v1/logs?tail=1&limit=1", token)
+            tail = json.loads(body)
+            assert code == 200 and len(tail["entries"]) == 1
+            assert tail["entries"][0]["seq"] == tail["latest_seq"] >= logs_obj["latest_seq"]
+            code, body = http_get(http_port, "/v1/logs?since=0&limit=1", token)
+            assert code == 200 and json.loads(body)["entries"] == logs_obj["entries"][:1]
             print("[PASS] log-ring captures info/trace while stderr=warn + live SNTPv4 sync")
 
             # CLI control logs check

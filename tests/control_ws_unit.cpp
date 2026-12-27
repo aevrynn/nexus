@@ -183,9 +183,8 @@ namespace {
             if (!args.empty() && args[0] == "logs") {
                 ++log_calls;
                 if (args.size() >= 2 && args[1] == "since=0")
-                    return "latest=2 evicted=0\nseq=1 ts=100 level=info domain=core event=101 session=0 msg=\"boot\"\n"
-                           "seq=2 ts=200 level=warn domain=route event=102 session=7 msg=\"matched\"\n";
-                return "latest=2 evicted=0\n";
+                    return "2\n{\"seq\":1,\"message\":\"boot\"}\n{\"seq\":2,\"message\":\"matched\"}";
+                return "2";
             }
             return std::unexpected("unused");
         };
@@ -302,7 +301,7 @@ namespace {
             ControlSnapshot s{}; s.instance = "live-ws"; s.workers = 1; return s;
         };
         auto cmd_fn = [](std::span<std::string_view const>) -> std::expected<std::string, std::string> {
-            return "latest=1 evicted=0\nseq=1 ts=1 level=info domain=core event=100 session=0 msg=\"live\"\n";
+            return "1\n{\"seq\":1,\"message\":\"live\"}";
         };
 
         int fd = ::socket(AF_INET, SOCK_STREAM, 0);
@@ -365,8 +364,8 @@ namespace {
         {
             std::array<std::string, 3> filters{"level=warn", "domain=test", "search=long term"};
             auto check_args = [&](std::span<std::string_view const> args) -> std::expected<std::string, std::string> {
-                require(args.size() == 6 && args[0] == "logs" && args[2] == "limit=64" &&
-                        std::ranges::equal(args.subspan(3), filters), "SSE log filter order");
+                require(args.size() == 7 && args[0] == "logs" && args[2] == "limit=64" && args.back() == "stream" &&
+                        std::ranges::equal(args.subspan(3, 3), filters), "SSE log filter order");
                 return std::string(args[1]);
             };
             for (std::string_view cursor : {"0", "18446744073709551615", "184467440737095516150"})
@@ -377,11 +376,9 @@ namespace {
             auto limit = parse_kv(args, "limit=");
             if (!limit) limit = 64;
             constexpr std::uint64_t kTotal = 100;
-            std::vector<std::uint64_t> seqs;
-            for (std::uint64_t seq = since + 1; seq <= kTotal && seqs.size() < limit; ++seq) seqs.push_back(seq);
-            std::string out = std::format("latest={} evicted=0 count={}\n", kTotal, seqs.size());
-            for (auto seq : seqs)
-                out += std::format("seq={} ts={} level=info domain=core event=100 session=0 msg=\"entry-{}\"\n", seq, seq, seq);
+            std::string out = std::to_string(kTotal);
+            for (auto seq = since + 1; seq <= kTotal && seq - since <= limit; ++seq)
+                std::format_to(std::back_inserter(out), "\n{{\"seq\":{},\"message\":\"entry-{}\"}}", seq, seq);
             return out;
         };
 
@@ -417,17 +414,26 @@ namespace {
             require(ws.log_cursor == "100" && ws.out.empty(), "WS page 3 caught up");
         }
 
-        // 3. Empty evicted/filtered batch advances to latest_seq; future cursor never regresses; partial 60 KiB batch uses last entry seq.
+        // 3. Empty evicted/filtered batch advances to latest_seq; future cursor never regresses; partial batches use the last queued entry.
         {
             std::string c1 = "0";
-            auto out1 = format_sse_logs("latest=150 evicted=50 count=0\n", c1);
+            auto out1 = format_sse_logs("150", c1);
             require(out1.empty() && c1 == "150", "empty evicted batch advances cursor to latest_seq");
             std::string c2 = "500";
-            (void)format_sse_logs("latest=150 evicted=0 count=0\n", c2);
+            (void)format_sse_logs("150", c2);
             require(c2 == "500", "future cursor never regresses on smaller latest_seq");
             std::string c3 = "0";
-            (void)format_sse_logs("latest=100 evicted=0 count=64\nseq=1 ts=1 level=info domain=core event=1 session=0 msg=\"a\"\nseq=30 ts=2 level=info domain=core event=1 session=0 msg=\"b\"\n", c3);
-            require(c3 == "30", "truncated wire batch advances cursor to last parsed entry seq 30");
+            auto wire = "100\n{\"seq\":1,\"message\":\"a\"}\n{\"seq\":30,\"message\":\"b\"}";
+            auto partial = format_sse_logs(wire, c3, 50);
+            require(c3 == "1" && !partial.contains(R"("seq":30)"), "SSE only advances past queued frames");
+            (void)format_sse_logs(wire, c3);
+            require(c3 == "30", "partial batch advances to last entry, not ring head");
+            WsPeer slow{}; slow.max_out_bytes = 80;
+            push_ws_logs(slow, backlog_cmd);
+            require(slow.log_cursor == "1" && !slow.closing, "WS leaves undelivered logs for the next batch");
+            slow.out.clear();
+            push_ws_logs(slow, backlog_cmd);
+            require(slow.log_cursor == "2" && !slow.closing, "WS resumes at the next entry");
         }
     }
 

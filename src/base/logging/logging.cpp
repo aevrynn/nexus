@@ -304,6 +304,7 @@ namespace logging {
         std::lock_guard lock(self.ring_mutex_);
         out.latest_seq = self.next_seq_;
         out.evicted = self.evicted_;
+        if (self.ring_.empty() || query.since_seq >= out.latest_seq) return out;
         auto cap = std::min<std::size_t>(query.limit ? query.limit : 256, 2048);
         auto contains_ci = [](std::string_view haystack, std::string_view needle) {
             if (needle.empty()) return true;
@@ -312,15 +313,26 @@ namespace logging {
             });
             return !it.empty();
         };
-        for (auto const& entry : self.ring_) {
-            if (entry.seq <= query.since_seq) continue;
+        auto first = self.ring_.begin();
+        if (query.since_seq >= first->seq)
+            first = std::ranges::upper_bound(self.ring_, query.since_seq, {}, &LogRingEntry::seq);
+        auto last = self.ring_.end();
+        if (!query.min_level && !query.domain && query.search.empty()) {
+            auto n = std::min(last - first, static_cast<std::ptrdiff_t>(cap));
+            if (query.tail) first = last - n;
+            else last = first + n;
+            out.entries.assign(first, last);
+            return out;
+        }
+        while (first != last && out.entries.size() < cap) {
+            auto const& entry = query.tail ? *--last : *first++;
             if (query.min_level && entry.level < *query.min_level) continue;
             if (query.domain && entry.domain != *query.domain) continue;
             if (!query.search.empty() && !contains_ci(entry.message, query.search) &&
                 !contains_ci(name(entry.domain), query.search)) continue;
             out.entries.push_back(entry);
-            if (out.entries.size() >= cap) break;
         }
+        if (query.tail) std::ranges::reverse(out.entries);
         return out;
     }
 

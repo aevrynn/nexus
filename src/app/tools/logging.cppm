@@ -26,7 +26,7 @@ export namespace logging {
         auto apply_levels(this Runtime& self, Config const& config) noexcept -> void;
         [[nodiscard]] auto control(this Runtime& self, bool administrator, std::span<std::string_view const> args)
             -> std::expected<std::string, std::string>;
-        [[nodiscard]] auto control_logs(this Runtime const& self, std::span<std::string_view const> args)
+        [[nodiscard]] auto control_logs(this Runtime const& self, std::span<std::string_view const> args, bool http_mode = false)
             -> std::expected<std::string, std::string>;
         [[nodiscard]] auto query_logs(this Runtime const& self, LogRingQuery const& query = {}) -> LogRingSnapshot;
         auto clear_ring(this Runtime& self) -> void;

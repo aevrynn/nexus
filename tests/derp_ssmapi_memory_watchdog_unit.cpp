@@ -113,8 +113,14 @@ int main() {
     require(wd.evaluate(38ull * 1024 * 1024, 2000, [&](auto lvl) { events.push_back(lvl); }) == memory::PressureLevel::soft);
     require(wd.evaluate(39ull * 1024 * 1024, 2500, [&](auto lvl) { events.push_back(lvl); }) == memory::PressureLevel::soft);
     require(events.size() == 1); // cooldown prevents spam
+    auto record = [&](auto l) { events.push_back(l); };
+    require(wd.evaluate(35ull * 1024 * 1024, 2510, record) == memory::PressureLevel::normal);
+    require(wd.evaluate(38ull * 1024 * 1024, 2520, record) == memory::PressureLevel::soft);
+    require(events.size() == 2 && events.back() == memory::PressureLevel::normal && wd.stats().soft_reclaims == 1);
+    require(wd.evaluate(45ull * 1024 * 1024, 2530, record) == memory::PressureLevel::hard);
+    require(events.size() == 3 && wd.stats().hard_reclaims == 1);
     require(wd.evaluate(49ull * 1024 * 1024, 2600, [&](auto lvl) { events.push_back(lvl); }) == memory::PressureLevel::emergency);
-    require(!wd.should_admit_new_session() && events.size() == 2 && wd.stats().emergency_sheds == 1);
+    require(!wd.should_admit_new_session() && events.size() == 4 && wd.stats().emergency_sheds == 1);
     require(memory::sample_process_rss_bytes() > 0);
 
     // 4. SSMAPI O(1) index & swap-pop > 1024 users

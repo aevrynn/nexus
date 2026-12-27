@@ -38,7 +38,7 @@ export namespace cli::run_detail {
                     return std::pair{std::min(idx, lim - 1), std::move(*row)};
         }
         if (endpoint_server) {
-            if (auto row = endpoint_server->find_connection(id)) return std::pair{std::size_t{0}, std::move(*row)};
+            if (auto row = endpoint_server->find_connection(id)) return std::pair{listeners.size(), std::move(*row)};
         }
         return std::nullopt;
     }
@@ -110,9 +110,7 @@ export namespace cli::run_detail {
         if (command == "events" && args.size() <= 3)
             return operations.events(args, operations.resolve_instance(control.instance()));
         if (command == "diagnostics" && args.size() == 1) {
-            auto info = control.diagnostics();
-            return std::format("authorized={} unauthorized={} expired={} reply-failed={}\n",
-                info.authorized, info.unauthorized, info.expired, info.reply_failed);
+            return control_diagnostics(control.diagnostics());
         }
         if (command == "reload" && args.size() == 1) {
             if (!running || !reload_supported) return std::unexpected("reload-unavailable");
@@ -303,13 +301,12 @@ export namespace cli::run_detail {
             } else result += "network-generation=unknown\n";
             struct ListenerTotals { std::uint16_t port; std::size_t active; relay::TrafficBytes bytes; };
             std::vector<ListenerTotals> totals;
-            totals.reserve(listeners.size());
+            totals.reserve(listeners.size() + (endpoint_server ? 1u : 0u));
             for (auto const& listener : listeners) {
                 auto t = listener.server->traffic_totals();
                 totals.push_back({listener.port, t.active_sessions, t.bytes});
             }
-            bool has_recl = std::ranges::any_of(reclaimed_bytes, [](auto const& b) { return b.upload() || b.download(); });
-            if (totals.empty() && (endpoint_server || has_recl ||
+            if (totals.empty() && (std::ranges::any_of(reclaimed_bytes, [](auto const& b) { return b.upload() || b.download(); }) ||
                 std::ranges::any_of(retired_tcp, [](auto const& g) { return g && !g->listeners.empty(); })))
                 totals.push_back({0, 0, {}});
             if (!totals.empty()) {
@@ -321,8 +318,12 @@ export namespace cli::run_detail {
                         auto& slot = totals[std::min(r, lim - 1)]; slot.active += rt.active_sessions; slot.bytes += rt.bytes;
                     }
                 }
-                if (endpoint_server) { auto et = endpoint_server->traffic_totals(); totals.front().active += et.active_sessions; totals.front().bytes += et.bytes; }
                 for (std::size_t i = 0; i < reclaimed_bytes.size(); ++i) totals[std::min(i, totals.size() - 1)].bytes += reclaimed_bytes[i];
+            }
+            if (endpoint_server) {
+                auto et = endpoint_server->traffic_totals();
+                if (totals.size() == listeners.size()) totals.push_back({0, 0, {}});
+                totals.back().active += et.active_sessions; totals.back().bytes += et.bytes;
             }
             for (std::size_t index = 0; index < totals.size(); ++index) {
                 auto const& t = totals[index];
@@ -359,13 +360,16 @@ export namespace cli::run_detail {
         if ((command == "connections" && (args.size() == 2 || args.size() == 3)) ||
             (command == "close" && args.size() >= 3 && args.size() <= 5)) {
             auto index = control_number(args[1]);
-            bool has_retired = std::ranges::any_of(retired_tcp, [](auto const& g) { return g && !g->listeners.empty(); });
-            bool has_recl = std::ranges::any_of(reclaimed_bytes, [](auto const& b) { return b.upload() || b.download(); });
-            bool virtual_zero = listeners.empty() && index && *index == 0 && (endpoint_server || has_retired || (command == "connections" && has_recl));
-            if (!index || (*index >= listeners.size() && !virtual_zero)) return std::unexpected("unknown-listener");
+            if (!index || *index > listeners.size()) return std::unexpected("unknown-listener");
+            bool endpoint = *index == listeners.size();
+            if (endpoint && !endpoint_server) {
+                bool draining = std::ranges::any_of(retired_tcp, [](auto const& g) { return g && !g->listeners.empty(); });
+                bool saved = command == "connections" && std::ranges::any_of(reclaimed_bytes, [](auto const& b) { return b.upload() || b.download(); });
+                if (!listeners.empty() || !(draining || saved)) return std::unexpected("unknown-listener");
+            }
             auto cursor = args.size() >= 3 ? control_number(args[2]) : std::optional<std::uint64_t>{0};
             if (!cursor) return std::unexpected("invalid-id");
-            relay::Server* primary = !listeners.empty() ? listeners[*index].server.get() : endpoint_server;
+            relay::Server* primary = endpoint ? endpoint_server : listeners[*index].server.get();
             if (command == "close") {
                 bool unavailable = false;
                 auto try_close_one = [&](auto& srv) -> std::optional<std::string> {
@@ -376,23 +380,20 @@ export namespace cli::run_detail {
                 };
                 if (primary) if (auto r = try_close_one(*primary)) return *r;
                 for (auto const& gen : retired_tcp) {
-                    if (!gen || (listeners.empty() && *index != 0)) continue;
+                    if (!gen || (endpoint && !listeners.empty())) continue;
                     auto const lim = listeners.empty() ? std::size_t{1} : std::min(gen->bucket_cap, listeners.size());
                     for (std::size_t r = 0; r < gen->listeners.size(); ++r)
                         if (listeners.empty() || std::min(r, lim - 1) == *index)
                             if (auto res = try_close_one(*gen->listeners[r].server)) return *res;
                 }
-                if (*index == 0 && endpoint_server && !listeners.empty()) if (auto r = try_close_one(*endpoint_server)) return *r;
+                // Older clients may have cached endpoint connections under listener zero.
+                if (*index == 0 && endpoint_server && !endpoint) if (auto r = try_close_one(*endpoint_server)) return *r;
                 return std::unexpected(unavailable ? "close-unavailable" : "unknown-connection");
             }
             std::vector<relay::ActiveConnection> rows;
             if (primary) rows = primary->traffic_snapshot().active;
-            if (*index == 0 && endpoint_server && !listeners.empty()) {
-                auto es = endpoint_server->traffic_snapshot();
-                rows.insert(rows.end(), std::make_move_iterator(es.active.begin()), std::make_move_iterator(es.active.end()));
-            }
             for (auto const& gen : retired_tcp) {
-                if (!gen || (listeners.empty() && *index != 0)) continue;
+                if (!gen || (endpoint && !listeners.empty())) continue;
                 auto const lim = listeners.empty() ? std::size_t{1} : std::min(gen->bucket_cap, listeners.size());
                 for (std::size_t r = 0; r < gen->listeners.size(); ++r) {
                     if (!listeners.empty() && std::min(r, lim - 1) != *index) continue;

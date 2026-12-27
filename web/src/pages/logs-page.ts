@@ -149,7 +149,7 @@ export class NexusLogsPage extends LitElement {
         level: this.level === 'all' ? undefined : this.level,
         domain: this.domain === 'all' ? undefined : this.domain,
         search: this.search.trim() || undefined,
-        limit: 250,
+        tail: true, limit: 250,
       }, controller.signal);
       if (!this.isConnected || token !== this.reloadToken) return;
       // Keep push events delivered while the HTTP snapshot was in flight.
@@ -193,7 +193,7 @@ export class NexusLogsPage extends LitElement {
   }
 
   private applySnapshot(items: LogEntry[], latest: number): void {
-    this.latestSeq = Math.max(this.latestSeq, latest);
+    if (!items.length) this.latestSeq = Math.max(this.latestSeq, latest);
     const fresh: LogEntry[] = [];
     for (const item of items) {
       if (this.seenSeq.has(item.seq)) continue;

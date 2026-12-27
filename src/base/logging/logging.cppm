@@ -42,6 +42,7 @@ export namespace logging {
         std::optional<Domain> domain;
         std::string_view search;
         std::size_t limit = 256;
+        bool tail = false;
     };
 
     struct LogRingSnapshot {

@@ -79,7 +79,10 @@
   - `domain=<core|net|tls|quic|dns|route|tun|proxy|control|state>`：模块域过滤。
   - `search=<substr>`：消息子串过滤。
   - `limit=<1..2048>`：单次返回最大条数。
+  - `tail=1` 从匹配记录中选取最近的 `limit` 条，仍按序号递增返回，供日志页首次加载。只用于快照，不能和 `since` 或 `stream` 同用。
   - `stream=1`（或 `stream=true`）：切换为 SSE 实时流，逐条推送 `event: log\ndata: <单条 entry JSON>\n\n` 并自动推进服务端游标。
+
+`latest_seq` 是整个环形缓冲区的最新序号。增量分页时，下一次 `since` 使用本页最后一条记录的 `seq`，避免跳过本页之后的匹配项。返回空页时可以将游标推进到 `latest_seq`。
 
 **快照响应（`200 OK`）**：
 
@@ -154,6 +157,7 @@
 | 指标名称 | 类型 | 标签 | 说明 |
 | --- | --- | --- | --- |
 | `nexus_control_generation` | `gauge` | 无 | 当前控制面配置/选择发布代次 |
+| `nexus_dns_detour_timeouts_total` | `counter` | `stage` | 经代理出站的普通 DNS 查询在 `connect`、`send`、`receive` 各阶段的超时次数 |
 | `nexus_quic_excessive_load_total` | `counter` | 无 | 当前进程因 ngtcp2 过载限制而终止的 QUIC 连接总数，与 `/v1/diagnostics` 的 `quic_excessive_load` 一致 |
 | `nexus_active_sessions` | `gauge` | `listener` | 各监听器（`"0"`、`"1"`、…、`"endpoint"`）当前活动会话数 |
 | `nexus_traffic_upload_bytes_total` | `counter` | `listener` | 各监听器累计上行有效载荷字节数 |

@@ -16,7 +16,7 @@
 | `soft-mb` | `>= 1` | `64` | 软水位（MiB），须满足 `soft-mb <= hard-mb <= emergency-mb`。 |
 | `hard-mb` | `>= 1` | `88` | 硬水位（MiB），开始主动回收池化缓冲。 |
 | `emergency-mb` | `>= 1` | `104` | 紧急水位（MiB），触发新连接准入泄载。 |
-| `cooldown-ms` | `100..600000` | `5000` | 两次内存回收动作的最小冷却间隔。 |
+| `cooldown-ms` | `100..600000` | `5000` | 从实际回收时刻计算。压力短暂恢复后仍沿用冷却时间。超过上次回收级别或重新进入紧急状态时立即处理。 |
 
 ### 1.2 `ssmapi`（Shadowsocks Server Management API，仅属性）
 声明 `ssmapi` 节点即自动启用（`enabled` 默认 `#true`）：

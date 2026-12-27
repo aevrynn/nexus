@@ -63,7 +63,7 @@ export namespace cli::run_detail {
         }
         if (endpoint_server) {
             auto snapshot = endpoint_server->traffic_snapshot();
-            print_traffic(snapshot, 0, 0);
+            print_traffic(snapshot, listeners.size(), 0);
             active += snapshot.active.size();
             total += snapshot.bytes;
         }

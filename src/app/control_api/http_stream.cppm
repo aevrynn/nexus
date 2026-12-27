@@ -135,10 +135,11 @@ export namespace control_api::http_detail {
             std::ranges::copy(cursor, std::ranges::copy(prefix, storage.begin()).out);
             since = {storage.data(), prefix.size() + cursor.size()};
         } else since = overflow.assign(prefix).append(cursor);
-        std::array<std::string_view, 3 + log_filter_keys.size()> args{"logs", since, "limit=64"};
+        std::array<std::string_view, 4 + log_filter_keys.size()> args{"logs", since, "limit=64"};
         if (filters.size() > log_filter_keys.size()) return std::unexpected("too-many-log-filters");
         std::ranges::copy(filters, args.begin() + 3);
-        return command(std::span(args).first(3 + filters.size()));
+        args[3 + filters.size()] = "stream";
+        return command(std::span(args).first(4 + filters.size()));
     }
 
     inline auto setup_sse_peer(Peer& peer, StreamKind kind, std::string_view query,
@@ -181,8 +182,7 @@ export namespace control_api::http_detail {
         peer.next_stream_poll = now + peer.stream_interval;
         if (peer.stream == StreamKind::logs) {
             if (auto res = poll_logs(command, peer.stream_cursor, peer.stream_filters); res) {
-                peer.out = format_sse_logs(*res, peer.stream_cursor);
-                cap_sse_frame(peer.out, max_out);
+                peer.out = format_sse_logs(*res, peer.stream_cursor, max_out);
                 if (peer.out.empty() && now - peer.last_sse_write >= kSseKeepalive)
                     peer.out = ": keepalive\n\n";
                 peer.out_offset = 0;

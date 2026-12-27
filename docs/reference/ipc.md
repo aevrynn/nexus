@@ -118,6 +118,8 @@ NEXUS/1 ERROR\n<error-code>\n
 
 下表列出内核 `proxy_control.cppm` 与 `proxy_run.cppm` 实装的全部 24 条 `NEXUS/1` 命令。所有命令均可通过 `nexus control <socket|pipe> <cmd> [args...]` 直接调用（仅 `connection <id>` 在 CLI 层写作 `connection show <id>`）。
 
+`status` 的 `listeners=N` 只统计真实监听器。存在独立端点时，状态表另列 `listener=N port=0`，可用 `connections N` 查询它的连接。仅运行端点时该索引为 0。统计总流量时按实际返回的各行求和，每行只计一次。
+
 | 命令与线规参数 | 返回载荷摘要与说明 |
 | --- | --- |
 | `status` | 实例 ID（`instance`）、`control-generation`、可选 `listener-generation`、`network-generation`（Linux 链路/路由快照及双栈默认路由计数）、组件状态（`component=listeners\|dns\|tun`）、重启标记（`restart-required=1 restart-reasons=...`）、各监听器端口/活动数/累计字节（含 `direct-upload`/`direct-download`/`proxy-upload`/`proxy-download`）及策略组当前选择（含引号转义）。 |
@@ -136,7 +138,7 @@ NEXUS/1 ERROR\n<error-code>\n
 | `reload` | 将既有主配置热重载排入宿主主循环，返回 `id=<op_id> state=pending\n`（完成状态与 `restart-required` / `restart-reasons` 通过 `operation <id>` 或 `status` 查询）。 |
 | `operation <id>` | 按 ID 查询重载或策略组测速的 `action`、`state`、`control-generation`。重载还可附带 `restart-required`、`restart-reasons` 与 `reason`。两类操作各保留最近 64 条。 |
 | `events [after_id [instance]]` | 从最近 128 条操作与选择审计事件中读取最多 32 条；首行含 `instance`、`next`、`latest`、`gap=0\|1`。 |
-| `diagnostics` | 返回控制面鉴权通过数、拒绝数、请求超时数与回包失败数。 |
+| `diagnostics` | 返回控制面鉴权通过数、拒绝数、请求超时数与回包失败数。另有代理 DNS 的 `dns-detour-connect-timeouts`、`dns-detour-send-timeouts` 和 `dns-detour-receive-timeouts`，分别统计建立连接、发送和等待响应阶段的超时。 |
 | `log-level [global \| <domain> <level>]` | 无参数时返回全部 10 个日志域当前级别及队列统计（`dropped`/`sink-errors`/`queued`/`queue-high-water`）；带两参数时在线调整全局或单域级别。 |
 | `logs [since=<n>] [level=<lvl>] [domain=<dom>] [search=<txt>] [limit=<1..2048>]` | 读取内存环形日志缓冲；首行 `latest=<n> evicted=<n> count=<n>`，后续每行为 `seq=... ts=... level=... domain=... event=... session=... msg="..."`（总输出上限约 60 KiB）。 |
 | `clear-cache [all \| dns \| rulesets \| fakeip]` | 清理指定范围的运行期与持久化缓存（省略参数默认 `all`）。 |

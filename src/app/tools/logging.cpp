@@ -1,6 +1,9 @@
 module logging.cli;
 import std;
 import logging;
+#ifdef NEXUS_ENABLE_CONTROL_HTTP
+import encoding.json;
+#endif
 
 namespace logging {
     namespace {
@@ -153,11 +156,14 @@ namespace logging {
         if (self.logger_) self.logger_->clear_ring();
     }
 
-    auto Runtime::control_logs(this Runtime const& self, std::span<std::string_view const> args)
+    auto Runtime::control_logs(this Runtime const& self, std::span<std::string_view const> args, bool http_mode)
         -> std::expected<std::string, std::string> {
         if (!self.logger_) return std::unexpected("log-ring-unavailable");
         LogRingQuery query{};
-        std::string search_owned;
+#ifdef NEXUS_ENABLE_CONTROL_HTTP
+        bool stream = http_mode && !args.empty() && args.back() == "stream";
+        if (stream) args = args.first(args.size() - 1);
+#endif
         for (auto arg : args) {
             if (arg.starts_with("since=")) {
                 auto v = arg.substr(6);
@@ -180,19 +186,46 @@ namespace logging {
                 if (!dom) return std::unexpected("invalid-domain");
                 query.domain = *dom;
             } else if (arg.starts_with("search=")) {
-                search_owned.assign(arg.substr(7));
-                query.search = search_owned;
+                query.search = arg.substr(7);
+            } else if (http_mode && arg == "tail=1") {
+                query.tail = true;
             } else {
                 return std::unexpected("invalid-logs-argument");
             }
         }
         auto snap = self.logger_->snapshot_logs(query);
+#ifdef NEXUS_ENABLE_CONTROL_HTTP
+        if (http_mode) {
+            // Streams carry the high-water mark, then one JSON object per line. The
+            // REST snapshot shares the entry encoder and has no CLI line truncation.
+            std::string out = stream ? std::to_string(snap.latest_seq)
+                : std::format("{{\"latest_seq\":{},\"evicted\":{},\"entries\":[", snap.latest_seq, snap.evicted);
+            for (auto const& e : snap.entries) {
+                if (stream) out += '\n';
+                else if (&e != &snap.entries.front()) out += ',';
+                std::format_to(std::back_inserter(out),
+                    "{{\"seq\":{},\"timestamp_ns\":{},\"level\":\"{}\",\"domain\":\"{}\",\"event\":{},\"session\":{},\"message\":",
+                    e.seq, e.wall_epoch_ns, name(e.level), name(e.domain), e.event_code, e.context.session_id);
+                encoding::append_json_quote(out, e.message);
+                out += '}';
+            }
+            if (!stream) out += "]}\n";
+            return out;
+        }
+#endif
         std::string out = std::format("latest={} evicted={} count={}\n", snap.latest_seq, snap.evicted, snap.entries.size());
+        auto const header_end = out.size();
+        std::size_t written = 0;
         for (auto const& e : snap.entries) {
-            auto line = std::format("seq={} ts={} level={} domain={} event={} session={} msg={:?}\n",
+            auto const before = out.size();
+            std::format_to(std::back_inserter(out), "seq={} ts={} level={} domain={} event={} session={} msg={:?}\n",
                 e.seq, e.wall_epoch_ns, name(e.level), name(e.domain), e.event_code, e.context.session_id, e.message);
-            if (out.size() + line.size() >= 60 * 1024) break;
-            out += line;
+            if (out.size() >= 60 * 1024) {
+                out.resize(before);
+                out.replace(0, header_end, std::format("latest={} evicted={} count={}\n", snap.latest_seq, snap.evicted, written));
+                break;
+            }
+            ++written;
         }
         return out;
     }

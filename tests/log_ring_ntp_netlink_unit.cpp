@@ -49,12 +49,19 @@ namespace {
             auto st = prod->log(dom, lvl, 100 + static_cast<std::uint32_t>(i), {}, "ring-entry-{} tag=Alpha", i);
             expect(st == logging::Submit::accepted, "148A: log submit should be accepted");
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        expect((*logger)->drain(logging::Clock::now() + std::chrono::seconds(2)).completed, "148A: ring drained");
         auto snap = (*logger)->snapshot_logs({.since_seq = 0, .limit = 64});
         expect(snap.entries.size() == 16, "148A: ring must retain bounded 16 entries");
         expect(snap.evicted >= 2, "148A: ring must evict oldest entries");
         expect(snap.latest_seq >= 18, "148A: latest_seq must advance");
 
+        auto tail = (*logger)->snapshot_logs({.limit = 3, .tail = true});
+        expect(tail.entries.size() == 3 && tail.entries.front().seq == snap.latest_seq - 2 &&
+               tail.entries.back().seq == snap.latest_seq, "148A: tail in ascending order");
+        auto route = (*logger)->snapshot_logs({.domain = logging::Domain::route, .limit = 2, .tail = true});
+        expect(route.entries.size() == 2 && route.entries.front().seq == 15 && route.entries.back().seq == 17,
+               "148A: tail after filtering");
+        expect((*logger)->snapshot_logs({.since_seq = snap.latest_seq}).entries.empty(), "148A: caught up");
         auto filtered = (*logger)->snapshot_logs({
             .since_seq = snap.entries.front().seq,
             .min_level = logging::Level::warn,
@@ -70,7 +77,6 @@ namespace {
         }
         (*logger)->clear_ring();
         expect((*logger)->snapshot_logs().entries.empty(), "148A: clear_ring empties backlog");
-        (void)(*logger)->drain(logging::Clock::now() + std::chrono::seconds(2));
         logging::set_ring_level(logging::Level::off);
         std::ifstream in(tmp);
         std::size_t sink_count = 0;

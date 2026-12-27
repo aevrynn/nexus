@@ -333,64 +333,43 @@ export namespace control_api::http_detail {
         return raw ? url_decode_once(*raw, true) : std::nullopt;
     }
 
-    struct ParsedLogWire {
-        std::string latest_seq{"0"};
-        std::string evicted{"0"};
-        std::string last_entry_seq;
-        std::vector<std::string> entry_jsons;
-    };
-
-    inline auto parse_logs_wire(std::string_view wire) -> ParsedLogWire {
-        ParsedLogWire parsed;
-        auto nl = wire.find('\n');
-        auto head = nl == std::string_view::npos ? wire : wire.substr(0, nl);
-        auto rest = nl == std::string_view::npos ? std::string_view{} : wire.substr(nl + 1);
-        if (auto v = wire_kv(head, "latest"); !v.empty()) parsed.latest_seq = std::string(v);
-        if (auto v = wire_kv(head, "evicted"); !v.empty()) parsed.evicted = std::string(v);
-        while (!rest.empty()) {
-            auto end = rest.find('\n');
-            auto line = end == std::string_view::npos ? rest : rest.substr(0, end);
-            rest = end == std::string_view::npos ? std::string_view{} : rest.substr(end + 1);
-            if (line.empty()) continue;
-            auto seq = wire_kv(line, "seq"), ts = wire_kv(line, "ts"), lvl = wire_kv(line, "level");
-            auto dom = wire_kv(line, "domain"), ev = wire_kv(line, "event"), sess = wire_kv(line, "session");
-            std::string_view msg;
-            if (auto mp = line.find("msg="); mp != std::string_view::npos) {
-                msg = line.substr(mp + 4);
-                if (msg.size() >= 2 && msg.front() == '"' && msg.back() == '"')
-                    msg = msg.substr(1, msg.size() - 2);
-            }
-            if (!seq.empty()) parsed.last_entry_seq.assign(seq);
-            parsed.entry_jsons.push_back(std::format(
-                "{{\"seq\":{},\"timestamp_ns\":{},\"level\":{},\"domain\":{},\"event\":{},\"session\":{},\"message\":{}}}",
-                seq.empty() ? "0" : seq, ts.empty() ? "0" : ts, json_escape(lvl), json_escape(dom),
-                ev.empty() ? "0" : ev, sess.empty() ? "0" : sess, json_escape(msg)));
-        }
-        return parsed;
-    }
-
-    inline auto advance_log_cursor(std::string& cursor, ParsedLogWire const& parsed) -> void {
-        auto to_u64 = [](std::string_view s) noexcept -> std::optional<std::uint64_t> {
-            if (s.empty()) return std::nullopt;
-            std::uint64_t v = 0;
-            auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
-            return (ec == std::errc{} && end == s.data() + s.size()) ? std::optional(v) : std::nullopt;
+    // The producer escapes each message once. Never advance past a complete
+    // entry that did not fit the peer's current write budget.
+    inline auto consume_log_stream(std::string_view wire, std::string& cursor, auto emit) -> void {
+        auto end = wire.find('\n');
+        auto number = [](std::string_view s) -> std::uint64_t {
+            if (s.empty()) return 0;
+            std::uint64_t value = 0;
+            auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), value);
+            return ec == std::errc{} && ptr == s.data() + s.size() ? value : 0;
         };
-        auto cur = to_u64(cursor).value_or(0);
-        auto const& next_str = !parsed.entry_jsons.empty() ? parsed.last_entry_seq : parsed.latest_seq;
-        if (auto next = to_u64(next_str); next && *next > cur) cursor = next_str;
-    }
-
-    inline auto render_logs_json(std::string_view wire) -> std::string {
-        auto parsed = parse_logs_wire(wire);
-        std::string out = std::format("{{\"latest_seq\":{},\"evicted\":{},\"entries\":[", parsed.latest_seq, parsed.evicted);
-        for (std::size_t i = 0; i < parsed.entry_jsons.size(); ++i) { if (i) out.push_back(','); out += parsed.entry_jsons[i]; }
-        out += "]}\n";
-        return out;
+        auto next = number(wire.substr(0, end));
+        if (end != wire.npos) {
+            std::string_view last;
+            do {
+                wire.remove_prefix(end + 1);
+                end = wire.find('\n');
+                auto line = wire.substr(0, end);
+                if (!emit(line)) break;
+                last = line;
+            } while (end != wire.npos);
+            if (last.empty()) return;
+            next = extract_json_uint(last, "seq").value_or(0);
+        }
+        if (next > number(cursor)) cursor = std::to_string(next);
     }
 
     inline auto build_log_command_args(std::string_view query) -> std::expected<std::vector<std::string>, std::string> {
         std::vector<std::string> owned{"logs"};
+        if (auto tail = find_query_param_raw(query, "tail")) {
+            auto value = url_decode_once(*tail);
+            if (!value || (*value != "0" && *value != "1")) return std::unexpected("invalid-tail");
+            if (*value == "1") {
+                if (find_query_param_raw(query, "since") || find_query_param_raw(query, "stream"))
+                    return std::unexpected("invalid-tail");
+                owned.emplace_back("tail=1");
+            }
+        }
         for (std::string_view key : {"since", "level", "domain", "search", "limit"}) {
             auto raw = find_query_param_raw(query, key);
             if (!raw) continue;
@@ -401,11 +380,14 @@ export namespace control_api::http_detail {
         return owned;
     }
 
-    inline auto format_sse_logs(std::string_view wire, std::string& cursor) -> std::string {
-        auto parsed = parse_logs_wire(wire);
-        advance_log_cursor(cursor, parsed);
+    inline auto format_sse_logs(std::string_view wire, std::string& cursor, std::size_t max_out = 0) -> std::string {
         std::string out;
-        for (auto const& item : parsed.entry_jsons) { out += "event: log\ndata: "; out += item; out += "\n\n"; }
+        consume_log_stream(wire, cursor, [&](std::string_view entry) {
+            constexpr std::string_view prefix = "event: log\ndata: ";
+            if (max_out && out.size() + prefix.size() + entry.size() + 2 > max_out) return false;
+            out.append(prefix).append(entry).append("\n\n");
+            return true;
+        });
         return out;
     }
 
@@ -414,9 +396,11 @@ export namespace control_api::http_detail {
         for (auto const& l : snap.listeners) active += l.active_sessions;
         return std::format(
             "{{\"instance\":{},\"control_generation\":\"{}\",\"authorized_requests\":{},\"unauthorized_requests\":{},"
-            "\"expired_requests\":{},\"reply_failed\":{},\"quic_excessive_load\":{},\"listeners\":{},\"active_connections\":{}}}\n",
+            "\"expired_requests\":{},\"reply_failed\":{},\"quic_excessive_load\":{},\"listeners\":{},\"active_connections\":{},"
+            "\"dns_detour_timeouts\":{{\"connect\":{},\"send\":{},\"receive\":{}}}}}\n",
             json_escape(snap.instance), snap.control_generation, snap.authorized_requests, snap.unauthorized_requests,
-            snap.expired_requests, snap.reply_failed, snap.quic_excessive_load, snap.listeners.size(), active);
+            snap.expired_requests, snap.reply_failed, snap.quic_excessive_load, snap.listeners.size(), active,
+            snap.dns_detour_timeouts[0], snap.dns_detour_timeouts[1], snap.dns_detour_timeouts[2]);
     }
 
     inline auto render_events_json(std::string_view wire) -> std::string {

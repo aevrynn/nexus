@@ -35,6 +35,9 @@ test('buildDnsQueryUrl and buildLogsQuery encode query parameters cleanly withou
   assert.equal(logsUrl, '/v1/logs?stream=1&level=warn&domain=route&search=foo%20bar&since=42');
   assert.equal(logsUrl.includes('+'), false);
   assert.equal(logsUrl.includes('token='), false);
+  assert.equal(buildLogsQuery({ tail: true }), '/v1/logs?tail=1&limit=250');
+  assert.equal(buildLogsQuery({ tail: true, since: 10 }), '/v1/logs?since=10&limit=250');
+  assert.equal(buildLogsQuery({ tail: true }, true), '/v1/logs?stream=1');
 });
 
 test('formatters and 5-tier latency classification match design thresholds', () => {

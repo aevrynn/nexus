@@ -293,13 +293,15 @@ export namespace control_api::http_detail {
 
     inline auto push_ws_logs(WsPeer& peer, StreamCommandFn command) -> void {
         if (auto res = poll_logs(command, peer.log_cursor); res) {
-            auto parsed = parse_logs_wire(*res);
-            advance_log_cursor(peer.log_cursor, parsed);
-            for (auto const& entry : parsed.entry_jsons)
-                queue_ws_text(peer, R"({"type":"log","data":)", entry, "}");
+            consume_log_stream(*res, peer.log_cursor, [&](std::string_view entry) {
+                constexpr std::string_view prefix = R"({"type":"log","data":)";
+                auto bytes = prefix.size() + entry.size() + 1;
+                if (peer.max_out_bytes && peer.out.size() - peer.out_offset + bytes + 10 > peer.max_out_bytes) return false;
+                queue_ws_text(peer, prefix, entry, "}");
+                return true;
+            });
         }
     }
-
     inline auto push_ws_snapshots(WsPeer& peer, std::uint8_t mask, StreamSnapshotFn fetch_snap) -> void {
         auto fields = SnapshotFields::none;
         if (mask & kWsChanConnections) fields = SnapshotFields::connections;

@@ -73,22 +73,18 @@ namespace memory {
         stats_.last_cgroup_bytes = sample.cgroup_bytes;
         stats_.last_cgroup_limit_bytes = sample.cgroup_limit_bytes;
 
-        auto const prev = stats_.level;
         auto const next = classify_pressure(sample, policy_);
+        auto const prev = std::exchange(stats_.level, next);
 
         if (next == PressureLevel::normal) {
-            stats_.level = PressureLevel::normal;
-            has_acted_ = false;
             if (prev != PressureLevel::normal) on_pressure(PressureLevel::normal);
             return next;
         }
 
-        bool escalating = static_cast<std::uint8_t>(next) > static_cast<std::uint8_t>(prev);
-        bool cooldown_elapsed = !has_acted_ || now_ms >= last_action_ms_ + policy_.cooldown_ms;
-        stats_.level = next;
-
-        if (escalating || cooldown_elapsed) {
-            has_acted_ = true;
+        // A brief recovery restores admission without rearming the same reclaim.
+        bool emergency = next == PressureLevel::emergency && prev != next;
+        if (emergency || next > last_action_level_ || now_ms - last_action_ms_ >= policy_.cooldown_ms) {
+            last_action_level_ = next;
             last_action_ms_ = now_ms;
             if (next == PressureLevel::soft) ++stats_.soft_reclaims;
             else if (next == PressureLevel::hard) ++stats_.hard_reclaims;

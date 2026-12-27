@@ -158,7 +158,7 @@ namespace control_api {
             for (auto const& s : *owned) args.emplace_back(s);
             auto res = command(args);
             if (!res) return with_cors(json_error(400, "Bad Request", res.error(), res.error()));
-            return with_cors(build_http_response(200, "OK", "application/json", render_logs_json(*res)));
+            return with_cors(build_http_response(200, "OK", "application/json", *res));
         }
         if (method == "GET" && path == "/v1/diagnostics")
             return with_cors(build_http_response(200, "OK", "application/json",

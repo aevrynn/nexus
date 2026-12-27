@@ -349,6 +349,34 @@ routing {{ final "up"; }})kdl", pw_file.string());
         expect(http_snap.connections.size() == 2 && http_snap.listeners.size() == 1 && http_snap.listeners[0].active_sessions == 2,
             "R3 P2-1 HTTP snapshot includes all retired_tcp draining connections");
 
+        auto endpoint = relay::Server::create_routing_only();
+        expect(endpoint && (*endpoint)->enable_traffic_stats(0), "endpoint accounting");
+        auto flow = (*endpoint)->track_traffic(relay::TrafficProtocol::masque_ip, relay::ConnectPath::direct, std::nullopt, 53, true);
+        flow.count(true, 42, false);
+        auto endpoint_snap = (*endpoint)->traffic_snapshot();
+        expect(endpoint_snap.active.size() == 1, "endpoint tracks exactly one flow");
+        auto id = endpoint_snap.active.front().id;
+        auto id_text = std::to_string(id);
+        auto request = [&](std::span<std::string_view const> args) {
+            return cli::run_detail::control_request(active_listeners, running, 1, names, args, pub, std::nullopt, nullptr, nullptr,
+                cli::ControlRole::administrator, ops, ctrl, nullptr, nullptr, nullptr, true, retired_tcp, {}, {}, false, nullptr, endpoint->get());
+        };
+        auto status = request(cmd_status);
+        expect(status && status->contains("listener=0 port=1081 active=2 upload=0 ") &&
+            status->contains("listener=1 port=0 active=1 upload=42 "), "endpoint totals stay separate");
+        auto mixed = cli::run_detail::build_control_api_snapshot(active_listeners, running, 1, names, nullptr, nullptr, ops, ctrl,
+            nullptr, control_api::SnapshotFields::listeners | control_api::SnapshotFields::connections, {}, retired_tcp, {}, {}, nullptr, nullptr, endpoint->get());
+        expect(mixed.listeners.size() == 1 && mixed.listeners[0].active_sessions == 2 && mixed.listeners[0].upload_bytes == 0 &&
+            mixed.endpoint_traffic && mixed.endpoint_traffic->active_sessions == 1 && mixed.endpoint_traffic->upload_bytes == 42 &&
+            mixed.connections.size() == 3 && mixed.connections.back().listener == 1, "HTTP endpoint without double counting");
+        auto list = request(std::array<std::string_view, 2>{"connections", "1"});
+        auto detail = request(std::array<std::string_view, 2>{"connection", id_text});
+        expect(list && list->contains("id=" + id_text + " ") && detail && detail->contains("listener=1 "), "endpoint list and detail");
+        auto physical = request(cmd_list);
+        expect(physical && !physical->contains("id=" + id_text + " "), "no endpoint duplicate under listener zero");
+        expect(request(std::array<std::string_view, 3>{"close", "1", id_text}) == "queued\n", "close endpoint by exposed index");
+        expect(request(std::array<std::string_view, 3>{"close", "0", id_text}) == "queued\n", "legacy endpoint close index");
+
         // `close-any <id>` and `close-all` MUST queue close on retired_tcp!
         std::array<std::string_view, 2> cmd_close_any{"close-any", conn_id_str};
         auto ca_res = cli::run_detail::control_request(active_listeners, running, 1, names, cmd_close_any, pub, std::nullopt,
