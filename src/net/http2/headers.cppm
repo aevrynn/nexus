@@ -26,6 +26,8 @@ export namespace http2 {
         auto discard() noexcept -> void;
         auto stream() const noexcept -> std::int32_t { return stream_; }
         auto fields() const noexcept -> std::span<Header const> { return fields_; }
+        // Transfer the decoded block together with its existing logical charge.
+        [[nodiscard]] auto release_to(std::vector<Header>& destination) noexcept -> std::size_t;
         // Logical charge, not allocator consumption or vector/string capacity.
         auto memory_charge() const noexcept -> std::size_t;
         auto add(std::int32_t stream, std::string_view name, std::string_view value) noexcept -> HeaderResult;
@@ -39,6 +41,12 @@ namespace http2 {
         discard(); stream_ = stream;
     }
     auto HeaderBlock::discard() noexcept -> void { std::vector<Header>{}.swap(fields_); bytes_ = 0; stream_ = 0; }
+    auto HeaderBlock::release_to(std::vector<Header>& destination) noexcept -> std::size_t {
+        auto const charge = memory_charge();
+        destination.swap(fields_);
+        discard();
+        return charge;
+    }
     auto HeaderBlock::memory_charge() const noexcept -> std::size_t { return bytes_ + fields_.size() * sizeof(Header); }
     auto HeaderBlock::add(std::int32_t stream, std::string_view name, std::string_view value) noexcept -> HeaderResult {
         if (stream <= 0 || stream != stream_) return HeaderResult::invalid_state;

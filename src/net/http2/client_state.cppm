@@ -54,6 +54,12 @@ export namespace http2::detail {
             sub_charge(stream.body_reserved);
             stream.release_body();
         }
+        auto retain_headers(HeaderBlock& block,std::vector<Header>& fields,std::size_t& charge) noexcept -> void {
+            // SessionCore already admitted each field while decoding this block.
+            sub_charge(charge);
+            charge=block.release_to(fields);
+            add_charge(charge);
+        }
         auto memory_charge() const noexcept -> std::size_t { return pending_charge+streams_charge; }
         auto cleanup() noexcept -> void {
             slots.clear(); free_slots.clear(); id_to_slot.clear(); live_slots=0; streams_charge=0;
@@ -165,24 +171,8 @@ export namespace http2::detail {
             }
             if (stream.status && !end) return reject(core,stream,ClientError::headers);
             if (status==204 && length) return reject(core,stream,ClientError::headers);
-            auto charge=header_charge(fields);
-            if (charge>core.available()) return reject(core,stream,ClientError::limit,h2::NGHTTP2_INTERNAL_ERROR);
-            pending_charge=charge;
-            try {
-                std::vector<Header> owned(fields.begin(),fields.end());
-                if (stream.status) {
-                    sub_charge(stream.trailers_charge);
-                    stream.trailers=std::move(owned);
-                    stream.trailers_charge=charge;
-                    add_charge(charge);
-                } else {
-                    sub_charge(stream.headers_charge);
-                    stream.headers=std::move(owned);
-                    stream.headers_charge=charge;
-                    add_charge(charge);
-                }
-            } catch (...) { pending_charge=0; return reject(core,stream,ClientError::allocation,h2::NGHTTP2_INTERNAL_ERROR); }
-            pending_charge=0;
+            if (stream.status) retain_headers(core.headers(),stream.trailers,stream.trailers_charge);
+            else retain_headers(core.headers(),stream.headers,stream.headers_charge);
             if (status) { stream.status=status; stream.no_body=stream.head || status==204 || status==304; stream.response_length=length; }
             if (end) {
                 if (!stream.no_body && stream.response_length && stream.received!=*stream.response_length) return reject(core,stream,ClientError::headers);

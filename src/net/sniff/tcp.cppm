@@ -22,7 +22,8 @@ export namespace sniff {
         std::array<std::uint8_t,kInlineCapacity> scratch_inline_;
         std::vector<std::uint8_t> wire_dyn_,scratch_dyn_;
         std::size_t used_=0;
-        std::uint32_t allowed_protocols_=~std::uint32_t{0};
+        static constexpr std::uint32_t all_protocols=~std::uint32_t{0};
+        std::uint32_t allowed_protocols_=all_protocols;
         TcpProtocol protocol_=TcpProtocol::unknown;
         TcpStatus status_=TcpStatus::need_more;
         bool selected_=false,candidate_tls_=false;
@@ -49,7 +50,7 @@ export namespace sniff {
         explicit TcpSniffer(std::size_t max_bytes = kDefaultMaxBytes) noexcept : max_bytes_(max_bytes) {}
         TcpSniffer(TcpSniffer const&)=delete;
         auto operator=(TcpSniffer const&) -> TcpSniffer& = delete;
-        auto set_allowed_protocols(std::uint32_t mask) noexcept -> void;
+        auto set_allowed_protocols(std::uint32_t mask=all_protocols) noexcept -> void;
         [[nodiscard]] auto wire() const noexcept -> std::span<std::uint8_t const> {return {wire_data(),used_};}
         [[nodiscard]] auto remaining() const noexcept -> std::size_t {
             return max_bytes_==0 ? std::numeric_limits<std::size_t>::max() : (used_<max_bytes_ ? max_bytes_-used_ : 0);
@@ -135,6 +136,7 @@ namespace sniff {
     }
 
     auto TcpSniffer::set_allowed_protocols(std::uint32_t mask) noexcept -> void {
+        if (mask==allowed_protocols_) return;
         auto const prev = allowed_protocols_;
         allowed_protocols_=mask;
         if (status_==TcpStatus::matched && !allows(protocol_)) {

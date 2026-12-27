@@ -160,8 +160,10 @@ export namespace http2::detail {
         // has been copied and actually written by the transport owner.
         auto abort_native() noexcept -> void {
             if (auto session=std::exchange(session_,nullptr)) h2::nghttp2_session_del(session);
+            headers_.discard();
             output_=nullptr; output_left_=0;
         }
+        auto headers() noexcept -> HeaderBlock& { return headers_; }
         auto headers() const noexcept -> HeaderBlock const& { return headers_; }
         auto usable() const noexcept -> bool { return !active_ && !policy_.failure(); }
         auto active() const noexcept -> bool { return active_; }

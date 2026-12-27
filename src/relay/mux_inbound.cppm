@@ -126,7 +126,10 @@ namespace relay::mux_in {
             if (response_written) co_return false;
             response_written = true;
             auto wire = mux::sing::encode_stream_response({mux::sing::status_error, std::string(msg)});
-            co_return co_await stream.send(wire);
+            if (!co_await stream.send(wire)) co_return false;
+            // send() can just enqueue DATA. Keep the handle until the
+            // terminal response and END_STREAM reach the lower transport.
+            co_return co_await stream.close_output();
         }
         auto close_output() -> capy::task<bool> {
             if (!response_written) {

@@ -121,7 +121,8 @@ export namespace sniff {
     // The owner must replay sniffer.wire() and any unaccepted prefetched tail
     // exactly once after routing. Resolve remains an explicit pending action;
     // the owner supplies the result and acknowledges it before resuming.
-    // Repeated sniff actions reuse the first result and deadline.
+    // Each sniff action selects its own protocols. Reuse the retained prefix
+    // and the original absolute deadline if a wider selection needs more data.
     template<class Reader>
     auto run_tcp_route_with_reader(rules::RouteProgram const& program,rules::ProgramCursor& cursor,
         rules::ProgramInput& input,TcpSniffer& sniffer,Reader& reader,
@@ -174,13 +175,19 @@ export namespace sniff {
                     continue;
                 }
                 sniffer.set_allowed_protocols(mask);
+            } else {
+                sniffer.set_allowed_protocols();
             }
             if(step.action.sniff_override_destination) override_destination=true;
-            auto effective_deadline=sniff_deadline;
-            if(step.action.sniff_timeout_ms>0)
-                effective_deadline=std::min(sniff_deadline,
-                    std::chrono::steady_clock::now()+std::chrono::milliseconds(step.action.sniff_timeout_ms));
-            last_sniff=co_await reader(sniffer,effective_deadline);
+            if (auto state=sniffer.limit(); state.status!=TcpStatus::need_more) {
+                last_sniff=TcpReadResult{TcpReadStop::classified,state,{}};
+            } else {
+                auto effective_deadline=sniff_deadline;
+                if(step.action.sniff_timeout_ms>0)
+                    effective_deadline=std::min(sniff_deadline,
+                        std::chrono::steady_clock::now()+std::chrono::milliseconds(step.action.sniff_timeout_ms));
+                last_sniff=co_await reader(sniffer,effective_deadline);
+            }
             if(last_sniff->stop==TcpReadStop::canceled)co_return finish(RouteTcpStop::canceled,step,{},last_sniff->error);
             if(last_sniff->stop==TcpReadStop::io_error)co_return finish(RouteTcpStop::io_error,step,{},last_sniff->error);
             input.sniffed_domain=last_sniff->sniff.status==TcpStatus::matched

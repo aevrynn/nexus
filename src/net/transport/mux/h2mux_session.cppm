@@ -44,6 +44,12 @@ export namespace mux::h2mux {
             ~PartGuard() { owner.cancel(); }
         };
 
+        // A peer may keep the connection open after GOAWAY. The last
+        // stream handle owns its remaining reads and final write until release.
+        auto retired() const noexcept -> bool {
+            return client_ && core_.policy().draining && !core_.policy().active_user_streams();
+        }
+
         auto reclaim() noexcept -> void {
             if (core_.active()) return;
             auto& policy = core_.policy();
@@ -76,6 +82,7 @@ export namespace mux::h2mux {
                     pending = pending.subspan(*consumed);
                 }
                 reclaim();
+                if (retired()) break;
                 if (core_.write_pending()) write_ev_.set();
             }
             co_return capy::results<>{};
@@ -292,8 +299,13 @@ export namespace mux::h2mux {
             st->tx.clear();
             st->rx.clear();
             st->readable.set(); st->writable.set();
-            if (!st->closed && !closed_ && core_.usable() && core_.native()) {
-                (void)h2::nghttp2_submit_rst_stream(core_.native(), 0, id, h2::NGHTTP2_CANCEL);
+            if (retired()) {
+                cancel();
+            } else if (!st->closed && !closed_ && core_.usable() && core_.native()) {
+                // A complete early server response may leave the request
+                // open. Stop that upload without invalidating the response.
+                auto code = !client_ && st->local_end_flushed ? h2::NGHTTP2_NO_ERROR : h2::NGHTTP2_CANCEL;
+                (void)h2::nghttp2_submit_rst_stream(core_.native(), 0, id, code);
                 write_ev_.set();
             }
             reclaim();

@@ -65,9 +65,39 @@ auto route(io::local_stream_socket& reader,io::local_stream_socket& writer,bool&
     auto [error,size]=co_await writer.write_some(c::const_buffer(request.data(),request.size()));
     if(error || size!=request.size())co_return;
     auto result=co_await s::run_tcp_route(*program,cursor,input,reader,sniff,Clock::now()+1s,false);
-    passed=result.stop==s::RouteTcpStop::terminal && result.step && result.step->action.kind==r::ProgramActionKind::route &&
-        result.step->action.outbound==1 && input.sniffed_domain=="site.example" &&
-        std::ranges::equal(sniff.wire(),request.substr(0,sniff.wire().size()));
+    if(result.stop!=s::RouteTcpStop::terminal || !result.step || result.step->action.kind!=r::ProgramActionKind::route ||
+       result.step->action.outbound!=1 || input.sniffed_domain!="site.example" ||
+       !std::ranges::equal(sniff.wire(),request.substr(0,sniff.wire().size())))co_return;
+
+    // Narrow the first action, then let the default action reconsider the same prefix.
+    auto restricted=rules.front(), repeated_default=rules.front();
+    restricted.action.sniff_protocols=r::protocol_mask(r::Protocol::tls);
+    rules.front().action.sniff_override_destination=true;
+    rules.insert(rules.begin(),{restricted,repeated_default});
+    auto repeated=r::RouteProgram::compile(rules,2);if(!repeated)co_return;
+    auto bytes=std::span(reinterpret_cast<std::uint8_t const*>(request.data()),request.size());
+    auto const header_size=request.size()-4;
+    for (auto prefix_size : {request.size(),std::size_t{8}}) {
+        r::ProgramCursor next;
+        r::ProgramInput metadata{.port=80,.network=r::Network::tcp};
+        s::TcpSniffer target(header_size);
+        s::TcpPrefetch prefetch;
+        if(!prefetch.feed(target,bytes.first(prefix_size)))co_return;
+        unsigned calls=0;
+        auto const deadline=Clock::now()+1s;
+        auto read=[&](s::TcpSniffer& sn,Clock::time_point until) -> c::task<s::TcpReadResult> {
+            if(++calls!=1 || prefix_size==request.size() || until!=deadline)
+                co_return {s::TcpReadStop::io_error,sn.current(),{}};
+            co_return {s::TcpReadStop::classified,sn.feed(bytes.subspan(prefix_size,header_size-prefix_size)),{}};
+        };
+        auto outcome=co_await s::run_tcp_route_with_reader(*repeated,next,metadata,target,read,deadline,false);
+        auto tail=prefix_size>header_size ? bytes.subspan(header_size) : bytes.first(0);
+        if(outcome.stop!=s::RouteTcpStop::terminal || !outcome.step || outcome.step->action.outbound!=1 ||
+           !outcome.override_destination_with_sniff || metadata.protocol!=r::Protocol::http ||
+           metadata.sniffed_domain!="site.example" || calls!=(prefix_size==request.size()?0u:1u) ||
+           !std::ranges::equal(target.wire(),bytes.first(header_size)) || !std::ranges::equal(prefetch.tail(),tail))co_return;
+    }
+    passed=true;
 }
 
 auto candidates() -> bool {

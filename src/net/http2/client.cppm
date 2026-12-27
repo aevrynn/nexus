@@ -31,7 +31,7 @@ export namespace http2 {
             if(!state.connection_failure)state.connection_failure=reason;
             for(auto& slot:state.slots)if(slot.stream){
                 if(!slot.stream->closed&&!slot.stream->failure)slot.stream->failure=ClientFailure{reason.error,reason.code,slot.stream->id};
-                slot.stream->closed=true;slot.stream->release_body();
+                slot.stream->closed=true;state.release_stream_body(*slot.stream);
             }
             state.active_streams=0;
         }

@@ -1,14 +1,112 @@
 """Exercise concurrent VLESS+TLS streams on a single, initially cold carrier."""
 import argparse
 import asyncio
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import random
+import socket
+import ssl
+import struct
 import tempfile
 import uuid
 
 from e2e_harness import listener_ports
 from quic_loopback import echo, generate_self_signed, run_core, run_process, socks5_connect, wait_tcp
+
+
+H2_PREFACE = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+DATA, HEADERS, RST_STREAM, SETTINGS, GOAWAY = 0, 1, 3, 4, 7
+END_STREAM, ACK, END_HEADERS = 1, 1, 4
+
+
+def h2_frame(kind, stream=0, payload=b"", flags=0):
+    return len(payload).to_bytes(3, "big") + struct.pack("!BBI", kind, flags, stream) + payload
+
+
+async def read_h2_frame(reader, writer, wanted=DATA):
+    """Each fixture opens one CONNECT stream on each carrier."""
+    while True:
+        header = await reader.readexactly(9)
+        kind, flags, stream = struct.unpack("!BBI", header[3:])
+        payload = await reader.readexactly(int.from_bytes(header[:3], "big"))
+        if kind == SETTINGS and not flags & ACK:
+            writer.write(h2_frame(SETTINGS, flags=ACK))
+        if kind == wanted and stream == 1:
+            return flags, payload
+        if kind == RST_STREAM or kind == GOAWAY:
+            raise AssertionError(f"unexpected HTTP/2 frame {kind} on {stream}: {payload!r}")
+
+
+async def h2mux_error_reply(root, port):
+    # A bound, non-listening socket keeps the failed destination deterministic.
+    with socket.socket() as target, ExitStack() as streams:
+        target.bind(("127.0.0.1", 0))
+        tls = ssl.create_default_context(cafile=root / "server.crt")
+        reader, writer = await asyncio.open_connection("127.0.0.1", port, ssl=tls, server_hostname="localhost")
+        streams.callback(writer.close)
+        host = b"sp.mux.sing-box.arpa"
+        user = uuid.UUID((root / "uuid").read_text()).bytes
+        vless = b"\0" + user + struct.pack("!BBHBB", 0, 1, 444, 2, len(host)) + host
+        writer.write(vless + b"\x01\x02\x00" + H2_PREFACE + h2_frame(SETTINGS))
+        if await reader.readexactly(2) != b"\0\0":
+            raise AssertionError("VLESS carrier failed")
+        # Literal HPACK fields for :method CONNECT and :authority localhost.
+        writer.write(h2_frame(HEADERS, 1, b"\x02\x07CONNECT\x01\x09localhost", END_HEADERS))
+        request = b"\0\0\x01\x7f\0\0\x01" + struct.pack("!H", target.getsockname()[1])
+        writer.write(h2_frame(DATA, 1, request))
+        response = bytearray()
+        while True:
+            flags, payload = await read_h2_frame(reader, writer)
+            response.extend(payload)
+            if flags & END_STREAM:
+                break
+        if response not in (b"\x01\x0bdial failed", b"\x01\x14route or dial failed"):
+            raise AssertionError(f"missing sing-mux dial failure: {response!r}")
+        # The request side was left open. Only NO_ERROR preserves the reply.
+        if (await read_h2_frame(reader, writer, RST_STREAM))[1] != bytes(4):
+            raise AssertionError("h2mux canceled a completed response")
+
+
+async def h2mux_goaway(root, binary):
+    port, proxy = listener_ports(1, tcp_udp=True)
+    _, client = pair(root, binary, None, port, proxy, "h2mux", False)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(root / "server.crt", root / "server.key")
+    peers = asyncio.Queue()
+    server = await asyncio.start_server(lambda r, w: peers.put_nowait((r, w)), "127.0.0.1", port, ssl=tls)
+    async with server, client, asyncio.timeout(20):
+        await wait_tcp(proxy)
+        with ExitStack() as streams:
+            async def connect(retire):
+                local = await asyncio.open_connection("127.0.0.1", proxy)
+                streams.callback(local[1].close)
+                _, peer = await asyncio.gather(socks5_connect(*local, 9000), peers.get())
+                streams.callback(peer[1].close)
+                await peer[0].readuntil(H2_PREFACE)
+                peer[1].write(b"\0\0" + h2_frame(SETTINGS))
+                await read_h2_frame(*peer)  # sing-mux request
+                peer[1].write(h2_frame(HEADERS, 1, b"\x88", END_HEADERS))  # :status 200
+                if retire:
+                    peer[1].write(h2_frame(GOAWAY, payload=struct.pack("!II", 1, 0)))
+                # Seeing 'ok' proves the preceding GOAWAY has been consumed.
+                peer[1].write(h2_frame(DATA, 1, b"\0ok"))
+                if await local[0].readexactly(2) != b"ok":
+                    raise AssertionError("h2mux stream did not start")
+                return local, peer
+
+            old, retiring = await connect(True)
+            new, replacement = await connect(False)  # max-connections is one
+            old[1].write(b"x")
+            if (await read_h2_frame(*retiring))[1] != b"x":
+                raise AssertionError("retiring carrier lost the active upload")
+            old[1].write_eof()
+            if not (await read_h2_frame(*retiring))[0] & END_STREAM:
+                raise AssertionError("retiring stream lost its half-close")
+            for local, peer in ((old, retiring), (new, replacement)):
+                peer[1].write(h2_frame(DATA, 1, b"tail", END_STREAM))
+                if await local[0].read() != b"tail":
+                    raise AssertionError("missing h2mux response after carrier replacement")
 
 
 async def exchange(proxy, origin, seed, barrier=None):
@@ -106,6 +204,9 @@ async def run(root, binary, interop):
                         for stream in range(barrier.parties):
                             tasks.create_task(exchange(proxy, origin, stream, barrier))
                     await exchange(proxy, origin, 7)
+                    if protocol == "h2mux" and not padding and not sing:
+                        await h2mux_error_reply(root, port)
+    await h2mux_goaway(root, binary)
 
 
 if __name__ == "__main__":

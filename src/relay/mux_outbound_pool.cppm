@@ -132,9 +132,9 @@ namespace relay::mux_pool_detail {
         auto reap(Clock::time_point now) noexcept -> void {
             bool const force = (now == Clock::time_point::max()) || network_change_reap_active();
             for (auto& c : carriers) {
-                if (!c || c->starting || !c->running || !c->usable()) continue;
+                if (!c || c->starting || !c->running || c->canceled) continue;
                 if (c->proto.active_streams() > 0) c->idle_since = {};
-                else if (force) c->cancel();
+                else if (force || !c->usable()) c->cancel();
                 else if (c->idle_since == Clock::time_point{}) c->idle_since = now;
                 else if (now - c->idle_since >= std::chrono::seconds(120)) c->cancel();
             }
@@ -158,8 +158,13 @@ namespace relay::mux_pool_detail {
                 // Starting carriers hold starting_. A cold burst must wait for
                 // the handshake and recheck, even with max_connections == 1.
                 if (!c || c->canceled || !c->running) continue;
+                if (c.get() == exclude || !Traits::can_open_more(*c)) {
+                    // A full carrier still counts. A retiring one can only
+                    // finish its old streams, so allow its replacement now.
+                    if (c->usable()) ++active;
+                    continue;
+                }
                 ++active;
-                if (c.get() == exclude || !Traits::can_open_more(*c)) continue;
                 auto n = c->proto.active_streams();
                 if (cfg.max_streams > 0 && n >= cfg.max_streams) continue;
                 if (n < best_streams) { best_streams = n; best = c; }
@@ -276,28 +281,22 @@ namespace relay::mux_pool_detail {
                     co_return !acquired ? acquired.error() : TunnelConnectResult::failed;
                 carrier_ = std::move(*acquired);
                 std::optional<StreamId> sid;
-                auto [open_ec] = co_await corosio::timeout(timed_open(carrier_->proto, sid), deadline);
-                if (!open_ec && sid && !session_.closed && !stop_.stop_requested()) {
+                auto [ec] = co_await corosio::timeout(timed_open(carrier_->proto, sid), deadline);
+                if (!ec && sid && !session_.closed && !stop_.stop_requested()) {
                     stream_ = StreamT(carrier_->proto, *sid);
                     auto [send_ec, sent] = co_await corosio::timeout(timed_bool(stream_.send(*sreq)), deadline);
                     if (!send_ec && sent && !session_.closed && !stop_.stop_requested()) {
                         ready_ = true; co_return TunnelConnectResult::connected;
                     }
                     stream_.cancel(); stream_ = {};
-                    if (attempt == 0 && reused && !session_.closed && !stop_.stop_requested() && Clock::now() < deadline) {
-                        if (!carrier_->usable()) carrier_->cancel();
-                        exclude = carrier_.get(); carrier_.reset(); continue;
-                    }
-                    cancel();
-                    co_return capy::is_timeout(send_ec) || Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
-                }
-                if (sid) carrier_->proto.release_stream(*sid);
+                    ec = send_ec;
+                } else if (sid) carrier_->proto.release_stream(*sid);
                 if (attempt == 0 && reused && !session_.closed && !stop_.stop_requested() && Clock::now() < deadline) {
-                    if (!carrier_->usable()) carrier_->cancel();
+                    if (!carrier_->usable() && !carrier_->proto.active_streams()) carrier_->cancel();
                     exclude = carrier_.get(); carrier_.reset(); continue;
                 }
                 cancel();
-                co_return capy::is_timeout(open_ec) || Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
+                co_return capy::is_timeout(ec) || Clock::now() >= deadline ? TunnelConnectResult::timeout : TunnelConnectResult::failed;
             }
             co_return TunnelConnectResult::failed;
         }

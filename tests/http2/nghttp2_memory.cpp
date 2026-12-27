@@ -7,6 +7,7 @@ import http2.client_types;
 import http2.server_streams;
 import http2.driver;
 import http2.client_channel;
+import memory.budget;
 import capy;
 import corosio;
 
@@ -69,10 +70,11 @@ auto frame_bounded(h2::nghttp2_session*, h2::nghttp2_frame const* frame, void* d
     auto& observed = *static_cast<BoundedObserved*>(data);
     try {
         if (observed.block.stream() != frame->hd.stream_id) return h2::NGHTTP2_ERR_CALLBACK_FAILURE;
-        auto fields = observed.block.fields();
-        observed.last.assign(fields.begin(), fields.end());
+        auto const* fields = observed.block.fields().data();
+        auto const charge = observed.block.memory_charge();
+        if (observed.block.release_to(observed.last) != charge || observed.last.data() != fields ||
+            observed.block.memory_charge() || observed.block.stream()) return h2::NGHTTP2_ERR_CALLBACK_FAILURE;
         observed.completed.push_back(frame->hd.stream_id);
-        observed.block.discard();
         return 0;
     } catch (...) { return h2::NGHTTP2_ERR_CALLBACK_FAILURE; }
 }
@@ -179,17 +181,79 @@ auto header_budget() -> bool {
         auto ticket = (*client)->submit(request);
         if (!ticket || !transfer(**client, **server)) return false;
         auto incoming = (*server)->accept();
+        if (!incoming) return false;
+        auto received = (*server)->inspect(*incoming);
+        if (!received || received->headers.size()!=request.size() ||
+            received->headers.back()!=http2::Header{":path","/"}) return false;
         std::string value(length, 'a');
         std::array response{FieldView{":status","200"}, FieldView{"x",value}};
-        if (!incoming || !(*server)->respond(*incoming, response, true) ||
+        if (!(*server)->respond(*incoming, response, true) ||
             !transfer(**server, **client) || !transfer(**client, **server)) return false;
         auto result = (*client)->response(*ticket);
         if (!result || (*client)->failure() || (*server)->failure()) return false;
         if (length == 438) {
             if (!result->failure || result->failure->error != http2::ClientError::reset) return false;
-        } else if (result->failure || result->status != 200 || !result->remote_end) return false;
+        } else if (result->failure || result->status != 200 || !result->remote_end ||
+                   result->headers.size()!=2 || result->headers.back().value!=value) return false;
+        (*server)->release(*incoming);
+        if (!(*client)->release(*ticket).value_or(false)) return false;
     }
     return true;
+}
+
+auto header_lifetime(bool cancel) -> bool {
+    using http2::FieldView;
+    http2::ClientLimits limits;
+    auto budget = std::make_shared<memory::Budget>(limits.shared_bytes);
+    auto created = http2::Client::create(limits, budget);
+    if (!created) return false;
+    auto& client = **created;
+    auto logical = [&] { return client.memory_charge() - client.library_used(); };
+    auto const base = logical();
+    std::array request{FieldView{":method","POST"}, FieldView{":scheme","https"},
+                       FieldView{":authority","example.test"}, FieldView{":path","/"}};
+    auto ticket = client.submit(request, {{}, !cancel});
+    if (!ticket || ticket->id != 1) return false;
+    std::array<std::uint8_t, 256> out;
+    for (;;) {
+        auto n = client.output(out);
+        if (!n) return false;
+        if (!*n) break;
+    }
+    auto const admitted = logical();
+    auto receive = [&](std::span<std::uint8_t const> frame) { return client.receive(frame) == frame.size(); };
+    // SETTINGS, an informational 103, then an indexed :status 200 without END_HEADERS.
+    constexpr std::array<std::uint8_t, 9> settings{0,0,0,4,0,0,0,0,0};
+    constexpr std::array<std::uint8_t, 14> hints{0,0,5,1,4,0,0,0,1, 8,3,'1','0','3'};
+    constexpr std::array<std::uint8_t, 10> headers{0,0,1,1,0,0,0,0,1, 0x88};
+    if (!receive(settings) || !receive(hints) || logical()!=admitted || !receive(headers)) return false;
+    auto const with_headers = admitted + sizeof(http2::Header) + 10;
+    if (logical()!=with_headers) return false;
+    if (cancel) {
+        std::array<std::uint8_t, 23> borrowed{};
+        if (!client.provide(*ticket, {borrowed,false}).value_or(false) ||
+            logical()!=with_headers+borrowed.size()) return false;
+        client.cancel();
+        auto result = client.response(*ticket);
+        if (!result || !result->closed || !result->body_released || !result->failure ||
+            result->failure->error!=http2::ClientError::canceled || logical()!=admitted) return false;
+    } else {
+        // The last CONTINUATION has no fields. There is no room for a second copy.
+        constexpr std::array<std::uint8_t, 9> finish{0,0,0,9,4,0,0,0,1};
+        auto rest = memory::Budget::reserve(budget, budget->limit()-budget->used());
+        if (!rest || !receive(finish) || logical()!=with_headers) return false;
+        rest.reset();
+        auto result = client.response(*ticket);
+        if (!result || result->failure || result->status!=200 || result->headers.size()!=1) return false;
+        auto const* stored = result->headers.data();
+        constexpr std::array<std::uint8_t, 14> trailers{0,0,5,1,5,0,0,0,1, 0,1,'x',1,'v'};
+        if (!receive(trailers)) return false;
+        result = client.response(*ticket);
+        if (!result || result->failure || !result->remote_end || result->headers.data()!=stored ||
+            result->trailers.size()!=1 || result->trailers[0]!=http2::Header{"x","v"} ||
+            logical()!=with_headers+sizeof(http2::Header)+2) return false;
+    }
+    return client.release(*ticket).value_or(false) && logical()==base;
 }
 
 auto advertised_limits() -> bool {
@@ -308,6 +372,7 @@ namespace {
 }
 
 int main() {
+    if (!header_lifetime(false) || !header_lifetime(true)) return 12;
     if (!wait_lifecycle()) return 11;
     if (!deferred_ring()) return 10;
     if (!advertised_limits()) return 8;

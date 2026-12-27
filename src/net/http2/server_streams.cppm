@@ -92,8 +92,6 @@ export namespace http2 {
                         if (!end) return this->reject(core,*stream,ClientError::headers);
                     } else {
                         auto fields=core.headers().fields();
-                        auto const hcharge=header_charge(fields);
-                        if (hcharge>core.available()) return this->reject(core,*stream,ClientError::limit,h2::NGHTTP2_REFUSED_STREAM);
                         for (auto const& field:fields) if (field.name=="content-length") {
                             std::size_t length=0;
                             if (stream->response_length || !Parent::unsigned_field(field.value,length))
@@ -101,12 +99,9 @@ export namespace http2 {
                             stream->response_length=length;
                         }
                         try {
-                            stream->headers.assign(fields.begin(),fields.end());
-                            this->sub_charge(stream->headers_charge);
-                            stream->headers_charge=hcharge;
-                            this->add_charge(hcharge);
                             ready_accept.push_back(StreamTicket{*idx,slot.generation,stream->id});
                         } catch (...) {return this->reject(core,*stream,ClientError::allocation,h2::NGHTTP2_INTERNAL_ERROR);}
+                        this->retain_headers(core.headers(),stream->headers,stream->headers_charge);
                         stream->status=200;
                     }
                 }
