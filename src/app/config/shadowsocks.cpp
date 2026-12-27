@@ -9,8 +9,7 @@ namespace config {
     auto parse_tcp_dial_option(g::KdlNode const&, TcpSocketOptions&) -> std::expected<bool, std::string>;
     auto parse_outbound_multiplex(g::KdlNode const&) -> std::expected<MultiplexConfig, std::string>;
 
-    auto shadowsocks_outbound(Node const& node) -> std::expected<ShadowsocksOutbound, std::string> {
-        ShadowsocksOutbound result;
+    auto shadowsocks_outbound(Node const& node, ShadowsocksOutbound& result) -> std::expected<void, std::string> {
         bool server = false, method = false, key = false, uot = false, timeout_seen = false;
         for (auto const& child : node.children) {
             if (child.name == "server") {
@@ -84,6 +83,6 @@ namespace config {
         if (result.method == "2022-blake3-chacha20-poly1305" && !result.identity_key_files.empty())
             return error("shadowsocks identity keys require an AES method");
         if (result.detour && result.tcp_fast_open) return error("tcp-fast-open belongs to the physical outbound, not a layered node");
-        return result;
+        return {};
     }
 }

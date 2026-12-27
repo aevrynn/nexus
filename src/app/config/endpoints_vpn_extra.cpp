@@ -25,8 +25,7 @@ namespace config {
                        std::optional<std::string>&, OutboundTlsFragment&, std::vector<std::string>&,
                        std::string_view) -> std::expected<void, std::string>;
 
-    auto parse_openvpn_server_endpoint(Node const& node) -> std::expected<OpenVpnServerEndpoint, std::string> {
-        OpenVpnServerEndpoint out;
+    auto parse_openvpn_server_endpoint(Node const& node, OpenVpnServerEndpoint& out) -> std::expected<void, std::string> {
         std::uint16_t l3_seen = 0;
         bool ls = false, tr = false, mc = false, tls_s = false, skey = false, tmode = false;
         bool kdir = false, sha1 = false, dcip = false, push_s = false, rsec = false, mss = false;
@@ -204,11 +203,10 @@ namespace config {
         if (out.tls_auth_mode != OpenVpnTlsAuthMode::none && !out.static_key_file)
             return error("OpenVPN server tls-auth-mode requires static-key-file");
         if (out.l3.system && out.l3.interface_name.empty()) out.l3.interface_name = "ovpns0";
-        return out;
+        return {};
     }
 
-    auto parse_openconnect_endpoint(Node const& node) -> std::expected<OpenConnectEndpoint, std::string> {
-        OpenConnectEndpoint out;
+    auto parse_openconnect_endpoint(Node const& node, OpenConnectEndpoint& out) -> std::expected<void, std::string> {
         std::uint16_t l3_seen = 0;
         bool srv = false, tls_s = false, auth_s = false, dtls_s = false, fb_s = false;
         bool dpd_s = false, ka_s = false, ua_s = false, timeout = false, v4_set = false, v6_set = false;
@@ -335,6 +333,6 @@ namespace config {
         if (out.l3.system && out.l3.on_demand)
             return error("OpenConnect system #true TUN does not support on-demand");
         if (out.l3.system && out.l3.interface_name.empty()) out.l3.interface_name = "oc0";
-        return out;
+        return {};
     }
 }

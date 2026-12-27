@@ -89,8 +89,7 @@ namespace config {
         }
     }
 
-    auto parse_tailscale_endpoint(Node const& node) -> std::expected<TailscaleEndpoint, std::string> {
-        TailscaleEndpoint out;
+    auto parse_tailscale_endpoint(Node const& node, TailscaleEndpoint& out) -> std::expected<void, std::string> {
         std::uint16_t l3_seen = 0;
         bool url = false, caddr = false, csni = false, ckey = false, ca = false;
         bool ls = false, auth = false, sdir = false, host = false, eph = false;
@@ -213,6 +212,6 @@ namespace config {
             }
         }
         if (out.l3.system && out.l3.interface_name.empty()) out.l3.interface_name = "ts0";
-        return out;
+        return {};
     }
 }

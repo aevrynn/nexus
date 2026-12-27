@@ -132,8 +132,7 @@ namespace config {
         }
     }
 
-    auto parse_openvpn_client_endpoint(Node const& node) -> std::expected<OpenVpnClientEndpoint, std::string> {
-        OpenVpnClientEndpoint out;
+    auto parse_openvpn_client_endpoint(Node const& node, OpenVpnClientEndpoint& out) -> std::expected<void, std::string> {
         std::uint16_t l3_seen = 0;
         bool srv = false, tr = false, cip = false, dcip = false, tls_s = false, auth_s = false;
         bool skey = false, tmode = false, kdir = false, sha1 = false, rrand = false;
@@ -334,6 +333,6 @@ namespace config {
         if (out.l3.system && out.l3.on_demand)
             return error("OpenVPN system #true TUN does not support on-demand");
         if (out.l3.system && out.l3.interface_name.empty()) out.l3.interface_name = "ovpn0";
-        return out;
+        return {};
     }
 }

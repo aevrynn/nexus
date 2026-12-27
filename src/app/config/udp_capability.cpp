@@ -1,5 +1,6 @@
 module config;
 import std;
+import config.kdl_common;
 
 namespace config {
     auto find_selector(Config const&, std::string_view) noexcept -> OutboundSelector const*;
@@ -61,9 +62,9 @@ namespace config {
         if (it == config.physical_index.end()) return {};
         auto support = udp_support(config, it->second);
         if (support == UdpSupport::shadowsocks_disabled)
-            return std::unexpected("Hysteria2 detour requires a Shadowsocks datagram transport");
+            return kdl::error("Hysteria2 detour requires a Shadowsocks datagram transport");
         if (support == UdpSupport::hysteria2_disabled)
-            return std::unexpected("Hysteria2 detour requires UDP on the lower Hysteria2 outbound");
+            return kdl::error("Hysteria2 detour requires UDP on the lower Hysteria2 outbound");
         return {};
     }
 

@@ -9,8 +9,8 @@ namespace config {
     auto dns_ipv4(std::string_view) -> std::optional<std::array<std::uint8_t, 4>>;
     auto dns_ipv6(std::string_view) -> std::optional<std::array<std::uint8_t, 16>>;
     auto dns_hostname(std::string_view) -> bool;
-    auto parse_password_tls_outbound(glaze::KdlNode const&, std::string_view, std::string_view)
-        -> std::expected<PasswordTlsOutbound, std::string>;
+    auto parse_password_tls_outbound(glaze::KdlNode const&, std::string_view, std::string_view, PasswordTlsOutbound&)
+        -> std::expected<void, std::string>;
     auto parse_finalmask(glaze::KdlNode const&) -> std::expected<net::finalmask::Config, std::string>;
 
     namespace {
@@ -160,10 +160,8 @@ namespace config {
         return result.port;
     }
 
-    auto parse_shadowtls_outbound(Node const& node) -> std::expected<ShadowTlsOutbound, std::string> {
-        auto parsed = parse_password_tls_outbound(node, "Trojan", "strict-tls13");
-        if (!parsed) return std::unexpected(parsed.error());
-        ShadowTlsOutbound out{std::move(*parsed), true};
+    auto parse_shadowtls_outbound(Node const& node, ShadowTlsOutbound& out) -> std::expected<void, std::string> {
+        if (auto parsed = parse_password_tls_outbound(node, "Trojan", "strict-tls13", out.connection); !parsed) return parsed;
         bool strict_seen = false;
         for (auto const& child : node.children) {
             if (child.name != "strict-tls13") continue;
@@ -171,7 +169,7 @@ namespace config {
             if (strict_seen || !v) return error("invalid ShadowTLS strict-tls13");
             out.strict_tls13 = *v; strict_seen = true;
         }
-        return out;
+        return {};
     }
 
     auto parse_tuic_inbound(Node const& node, InboundConfig& result) -> std::expected<std::uint16_t, std::string> {

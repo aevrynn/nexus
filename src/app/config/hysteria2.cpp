@@ -5,7 +5,8 @@ import config.kdl_common;
 
 namespace config {
     auto parse_password_tls_inbound(glaze::KdlNode const&, Inbound, InboundConfig&) -> std::expected<std::uint16_t, std::string>;
-    auto parse_password_tls_outbound(glaze::KdlNode const&,std::string_view,std::string_view) -> std::expected<PasswordTlsOutbound,std::string>;
+    auto parse_password_tls_outbound(glaze::KdlNode const&, std::string_view, std::string_view, PasswordTlsOutbound&)
+        -> std::expected<void, std::string>;
     namespace {
         auto parse_quic_options(glaze::KdlNode const& node,bool inbound) -> std::expected<Hysteria2Transport,std::string> {
             Hysteria2Transport result;bool block=false;std::array<bool,14> fields{};
@@ -344,12 +345,13 @@ namespace config {
         result.hysteria2->masquerade = std::move(*masq);
         return port;
     }
-    auto parse_hysteria2_outbound(glaze::KdlNode const& node) -> std::expected<Hysteria2Outbound,std::string> {
-        auto parsed=parse_password_tls_outbound(node,"Hysteria2","quic");if(!parsed)return std::unexpected(parsed.error());
+    auto parse_hysteria2_outbound(glaze::KdlNode const& node, Hysteria2Outbound& out) -> std::expected<void, std::string> {
+        if (auto parsed=parse_password_tls_outbound(node,"Hysteria2","quic",out.connection); !parsed) return parsed;
         // Socket binding fields are shared with the existing dial schema.
         // TCP-only settings have no meaning on a physical QUIC UDP socket.
-        if(parsed->tcp_options.tcp_configured())return kdl::error("TCP-only dial options are not valid for Hysteria2");
-        auto options=parse_quic_options(node,false);if(!options)return std::unexpected(options.error());
-        return Hysteria2Outbound{std::move(*parsed),*options};
+        if(out.connection.tcp_options.tcp_configured())return kdl::error("TCP-only dial options are not valid for Hysteria2");
+        auto options=parse_quic_options(node,false);if(!options)return std::unexpected(std::move(options.error()));
+        out.transport=std::move(*options);
+        return {};
     }
 }

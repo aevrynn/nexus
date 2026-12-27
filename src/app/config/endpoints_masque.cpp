@@ -67,8 +67,7 @@ namespace config {
         }
     }
 
-    auto parse_masque_client_endpoint(Node const& node) -> std::expected<MasqueClientEndpoint, std::string> {
-        MasqueClientEndpoint out;
+    auto parse_masque_client_endpoint(Node const& node, MasqueClientEndpoint& out) -> std::expected<void, std::string> {
         std::uint16_t l3_seen = 0;
         bool srv = false, auth_h = false, cred = false, tls_s = false, ver = false, fb = false;
         bool path_s = false, proto_s = false, hs_to = false, idle_to = false, conn_to = false, nb = false;
@@ -179,11 +178,10 @@ namespace config {
         if (out.server_name.empty()) out.server_name = out.host;
         if (out.authority.empty()) out.authority = out.server_name;
         if (out.l3.system && out.l3.interface_name.empty()) out.l3.interface_name = "masque0";
-        return out;
+        return {};
     }
 
-    auto parse_masque_server_endpoint(Node const& node) -> std::expected<MasqueServerEndpoint, std::string> {
-        MasqueServerEndpoint out;
+    auto parse_masque_server_endpoint(Node const& node, MasqueServerEndpoint& out) -> std::expected<void, std::string> {
         std::uint16_t l3_seen = 0;
         bool ls = false, tls_s = false, ver_s = false, path_s = false, auth_h = false, cred = false, nb = false;
         for (auto const& c : node.children) {
@@ -276,6 +274,6 @@ namespace config {
         if (!ls || !tls_s) return error("MASQUE server endpoint requires listen and tls");
         if (out.l3.system) for (auto const& ca : out.client_addresses) if (!valid_ep_cidr(ca, false, true)) return error("invalid MASQUE server CIDR in client-address");
         if (out.l3.system && out.l3.interface_name.empty()) out.l3.interface_name = "masques0";
-        return out;
+        return {};
     }
 }

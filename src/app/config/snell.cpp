@@ -114,9 +114,8 @@ namespace config {
         return result.port;
     }
 
-    auto parse_snell_outbound(kdl::Node const& node) -> std::expected<SnellOutbound, std::string> {
+    auto parse_snell_outbound(kdl::Node const& node, SnellOutbound& out) -> std::expected<void, std::string> {
         using namespace config::kdl;
-        SnellOutbound out;
         bool server = false, version_seen = false, psk = false, timeout = false;
         bool obfs_seen = false, mode_seen = false, obfs_host = false, obfs_uri = false, reuse = false;
         for (auto const& c : node.children) {
@@ -202,6 +201,6 @@ namespace config {
         if (obfs_uri && out.obfs_mode != SnellObfsMode::http) return error("Snell obfs-uri requires HTTP obfs");
         if (obfs_host && out.obfs_mode == SnellObfsMode::none) return error("Snell obfs-host requires http or tls obfs-mode");
         if (out.detour && out.tcp_fast_open) return error("tcp-fast-open belongs to the physical outbound, not a layered node");
-        return out;
+        return {};
     }
 }

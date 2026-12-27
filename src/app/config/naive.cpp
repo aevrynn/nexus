@@ -79,8 +79,7 @@ namespace config {
         }
     }
 
-    auto parse_naive_outbound(Node const& node) -> std::expected<NaiveOutbound, std::string> {
-        NaiveOutbound cfg;
+    auto parse_naive_outbound(Node const& node, NaiveOutbound& cfg) -> std::expected<void, std::string> {
         bool proto_seen = false, server_seen = false, auth_seen = false, tls_seen = false;
         bool pad_seen = false, max_seen = false, ct_seen = false, hs_seen = false, idle_seen = false, mem_seen = false;
         for (auto const& child : node.children) {
@@ -197,7 +196,7 @@ namespace config {
             if (cfg.tcp_fast_open.value_or(false) || cfg.tcp_options.tcp_configured())
                 return error("TCP-only dial options are not valid for NaiveProxy H3/QUIC");
         }
-        return cfg;
+        return {};
     }
 
     auto extract_delegated_inbound_tls(glaze::KdlNode&, std::string&, std::string&, std::vector<std::string>&, bool&)

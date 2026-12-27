@@ -156,9 +156,9 @@ namespace config {
         if (!listen || !auth || !tls) return error(label+" inbound requires listen, authentication and TLS");
         return result.port;
     }
-    auto parse_password_tls_outbound(Node const& node,std::string_view kind,std::string_view extra) -> std::expected<PasswordTlsOutbound,std::string> {
+    auto parse_password_tls_outbound(Node const& node, std::string_view kind, std::string_view extra,
+                                     PasswordTlsOutbound& result) -> std::expected<void, std::string> {
         std::string label(kind);
-        PasswordTlsOutbound result;
         bool server=false,auth=false,tls=false,timeout=false,frag=false;
         for (auto const& child:node.children) {
             if (!extra.empty() && child.name==extra) continue;
@@ -278,9 +278,9 @@ namespace config {
         }
         if (!server || !auth || !tls) return error(label+" requires server, authentication and TLS");
         if (result.detour && result.tcp_fast_open) return error("tcp-fast-open belongs to the physical outbound, not a layered node");
-        return result;
+        return {};
     }
-    auto parse_trojan_outbound(Node const& node) -> std::expected<TrojanOutbound,std::string> {
-        return parse_password_tls_outbound(node,"Trojan",{});
+    auto parse_trojan_outbound(Node const& node, TrojanOutbound& result) -> std::expected<void, std::string> {
+        return parse_password_tls_outbound(node,"Trojan",{},result);
     }
 }

@@ -43,7 +43,7 @@ namespace config {
             auto value=scalar(node); auto text=value ? std::get_if<std::string>(&value->data) : nullptr;
             if (!text || text->empty() || text->size()>=options.binding.bind_interface.size() ||
                 text->find('\0')!=text->npos || options.binding.bind_interface.front())
-                return std::unexpected("bind-interface requires a nonempty interface name of at most 15 bytes and cannot repeat");
+                return kdl::error("bind-interface requires a nonempty interface name of at most 15 bytes and cannot repeat");
             std::ranges::copy(*text,options.binding.bind_interface.begin());
         } else if (node.name=="inet4-bind-address" || node.name=="inet6-bind-address") {
             auto value=scalar(node); auto text=value ? std::get_if<std::string>(&value->data) : nullptr;
@@ -61,24 +61,24 @@ namespace config {
             }
             if (ipv4) {
                 auto address=dns_ipv4(literal);
-                if (!address) return std::unexpected("inet4-bind-address requires a numeric IPv4 address without port");
+                if (!address) return kdl::error("inet4-bind-address requires a numeric IPv4 address without port");
                 options.binding.inet4_bind_address=*address;
             } else {
                 auto address=dns_ipv6(literal);
                 if (!address || (std::ranges::all_of(std::span(*address).first<10>(),[](auto c) { return c==0; }) &&
                     (*address)[10]==255 && (*address)[11]==255))
-                    return std::unexpected("inet6-bind-address requires a numeric unscoped IPv6 address without IPv4 mapping");
+                    return kdl::error("inet6-bind-address requires a numeric unscoped IPv6 address without IPv4 mapping");
                 options.binding.inet6_bind_address=*address;
             }
         } else if (node.name=="udp-bind-port") {
             auto value=integer(node);
             if (!value || *value>std::numeric_limits<std::uint16_t>::max() || options.binding.udp_bind_port)
-                return std::unexpected("udp-bind-port requires an unsigned 16-bit integer and cannot repeat");
+                return kdl::error("udp-bind-port requires an unsigned 16-bit integer and cannot repeat");
             options.binding.udp_bind_port=static_cast<std::uint16_t>(*value);
         } else if (node.name=="routing-mark") {
             auto value=integer(node);
             if (!value || *value>std::numeric_limits<std::uint32_t>::max() || options.binding.routing_mark)
-                return std::unexpected("routing-mark requires an unsigned 32-bit integer and cannot repeat");
+                return kdl::error("routing-mark requires an unsigned 32-bit integer and cannot repeat");
             options.binding.routing_mark=static_cast<std::uint32_t>(*value);
         } else if (node.name=="reuse-addr" || node.name=="bind-address-no-port" || node.name=="udp-fragment") {
             auto value=scalar(node); auto flag=value ? std::get_if<bool>(&value->data) : nullptr;
@@ -88,12 +88,12 @@ namespace config {
             target=*flag;
         } else if (node.name=="multipath-tcp") {
             auto value=scalar(node);auto flag=value ? std::get_if<bool>(&value->data) : nullptr;
-            if(!flag || options.multipath_tcp)return std::unexpected("multipath-tcp requires one boolean and cannot repeat");
+            if(!flag || options.multipath_tcp)return kdl::error("multipath-tcp requires one boolean and cannot repeat");
             options.multipath_tcp=*flag;
         } else if (node.name=="tcp-keepalive") {
             auto value=scalar(node);
             auto flag=value ? std::get_if<bool>(&value->data) : nullptr;
-            if (!flag || options.keepalive) return std::unexpected("tcp-keepalive requires one boolean and cannot repeat");
+            if (!flag || options.keepalive) return kdl::error("tcp-keepalive requires one boolean and cannot repeat");
             options.keepalive=*flag;
         } else {
             std::optional<std::uint32_t>* target=nullptr;
@@ -107,7 +107,7 @@ namespace config {
                 return std::unexpected("invalid or repeated " + node.name);
             *target=static_cast<std::uint32_t>(*value);
         }
-        if (!options.valid()) return std::unexpected("invalid physical socket settings or disabled tcp-keepalive conflicts with probe settings");
+        if (!options.valid()) return kdl::error("invalid physical socket settings or disabled tcp-keepalive conflicts with probe settings");
         return true;
     }
     namespace {
@@ -133,13 +133,13 @@ namespace config {
             auto is_hybrid=strategy && *strategy=="hybrid";
             auto delay_value=kdl::property(node,"fallback-delay-ms");
             auto delay=delay_value ? kdl::integer(*delay_value) : std::nullopt;
-            if (delay_value && (!delay || *delay>60000 || (!is_hybrid && !*delay))) return std::unexpected("invalid fallback-delay-ms");
+            if (delay_value && (!delay || *delay>60000 || (!is_hybrid && !*delay))) return kdl::error("invalid fallback-delay-ms");
             auto expected_props=(prefer ? 3U : ((is_fallback || is_hybrid) ? 2U+bool(fallback) : 2U))+bool(delay);
             if (node.tag || !node.arguments.empty() || (!prefer && !is_fallback && !is_hybrid && (!strategy || *strategy!="require")) ||
                 !preferred || node.properties.size()!=expected_props || (prefer && !fallback) ||
                 (!prefer && !is_fallback && !is_hybrid && fallback) || preferred==fallback ||
                 node.children.empty() || node.children.size()>16)
-                return std::unexpected("invalid direct network strategy, type, or fallback");
+                return kdl::error("invalid direct network strategy, type, or fallback");
             auto strat=prefer ? network::Strategy::prefer : is_fallback ? network::Strategy::fallback :
                 is_hybrid ? network::Strategy::hybrid : network::Strategy::require;
             network::Policy result{strat,*preferred,fallback,{}};
@@ -152,11 +152,11 @@ namespace config {
                     child.name!="interface" || child.properties.size()!=1 || !child.children.empty() ||
                     !type || (!is_fallback && !is_hybrid && *type!=*preferred && type!=fallback) ||
                     std::ranges::find(result.interfaces,*name,&network::Interface::name)!=result.interfaces.end())
-                    return std::unexpected("invalid or repeated direct network interface");
+                    return kdl::error("invalid or repeated direct network interface");
                 result.interfaces.push_back({std::string(*name),*type});
             }
             auto has=[&](network::Type type) { return std::ranges::find(result.interfaces,type,&network::Interface::type)!=result.interfaces.end(); };
-            if (!has(*preferred) || (fallback && !has(*fallback))) return std::unexpected("direct network types require configured interfaces");
+            if (!has(*preferred) || (fallback && !has(*fallback))) return kdl::error("direct network types require configured interfaces");
             return result;
         }
     }
@@ -167,14 +167,14 @@ namespace config {
         for (auto const& child:node.children) {
             if (child.name=="connect-timeout-ms") {
                 auto value=integer(child);
-                if (timeout_seen || !value || !*value || *value>3600000) return std::unexpected("invalid direct connect-timeout-ms");
+                if (timeout_seen || !value || !*value || *value>3600000) return kdl::error("invalid direct connect-timeout-ms");
                 result.direct_connect_timeout_ms=static_cast<std::uint32_t>(*value); timeout_seen=true;
             } else if(child.name=="tcp-fast-open") {
                 auto value=scalar(child);auto flag=value ? std::get_if<bool>(&value->data) : nullptr;
-                if(!flag || options.tcp_fast_open)return std::unexpected("tcp-fast-open requires one boolean and cannot repeat");
+                if(!flag || options.tcp_fast_open)return kdl::error("tcp-fast-open requires one boolean and cannot repeat");
                 options.tcp_fast_open=*flag;
             } else if (child.name=="network") {
-                if (result.direct_network) return std::unexpected("duplicate direct network policy");
+                if (result.direct_network) return kdl::error("duplicate direct network policy");
                 auto policy=network_policy(child);
                 if (!policy) return std::unexpected(std::move(policy.error()));
                 result.direct_network=std::move(*policy);
@@ -186,7 +186,7 @@ namespace config {
         }
         if (result.direct_network && (!options.binding.interface_name().empty() || !options.binding.network_namespace.empty() ||
             options.binding.inet4_bind_address || options.binding.inet6_bind_address))
-            return std::unexpected("direct network policy conflicts with bind-interface, netns, or bind-address");
+            return kdl::error("direct network policy conflicts with bind-interface, netns, or bind-address");
         return {};
     }
 
@@ -207,17 +207,17 @@ namespace config {
         if (node.name == "bind-interface") {
             auto v = scalar(node); auto text = v ? std::get_if<std::string>(&v->data) : nullptr;
             if (!text || !listen.bind_interface.empty() || !parse_iface_name(*text))
-                return std::unexpected("listen bind-interface requires a valid nonempty interface name and cannot repeat");
+                return kdl::error("listen bind-interface requires a valid nonempty interface name and cannot repeat");
             listen.bind_interface = *text;
         } else if (node.name == "routing-mark") {
             auto v = integer(node);
             if (!v || *v > std::numeric_limits<std::uint32_t>::max() || listen.routing_mark)
-                return std::unexpected("listen routing-mark requires an unsigned 32-bit integer and cannot repeat");
+                return kdl::error("listen routing-mark requires an unsigned 32-bit integer and cannot repeat");
             listen.routing_mark = static_cast<std::uint32_t>(*v);
         } else if (node.name == "netns") {
             auto v = scalar(node); auto path = v ? std::get_if<std::string>(&v->data) : nullptr;
             if (!path || path->empty() || !listen.netns.empty() || !kdl::absolute_path(*path) || path->size() >= 4096)
-                return std::unexpected("listen netns requires an absolute path and cannot repeat");
+                return kdl::error("listen netns requires an absolute path and cannot repeat");
             listen.netns = *path;
         } else if (node.name == "tcp-fast-open" || node.name == "multipath-tcp" ||
                    node.name == "reuse-addr" || node.name == "udp-fragment") {
@@ -230,25 +230,25 @@ namespace config {
         } else if (node.name == "udp-timeout-ms") {
             auto v = integer(node);
             if (!v || *v < 1000 || *v > 3600000 || listen.udp_timeout_ms)
-                return std::unexpected("listen udp-timeout-ms must be 1000..3600000 and cannot repeat");
+                return kdl::error("listen udp-timeout-ms must be 1000..3600000 and cannot repeat");
             listen.udp_timeout_ms = static_cast<std::uint32_t>(*v);
         } else if (node.name == "detour") {
             auto v = scalar(node); auto text = v ? std::get_if<std::string>(&v->data) : nullptr;
             if (!text || !kdl::valid_name(*text) || listen.detour)
-                return std::unexpected("listen detour requires a valid inbound name and cannot repeat");
+                return kdl::error("listen detour requires a valid inbound name and cannot repeat");
             listen.detour = *text;
         } else if (node.name == "tcp-keepalive") {
             if (node.tag || listen.tcp_keepalive)
-                return std::unexpected("invalid or repeated listen tcp-keepalive");
-            if (node.arguments.size() > 1) return std::unexpected("listen tcp-keepalive takes at most one boolean");
+                return kdl::error("invalid or repeated listen tcp-keepalive");
+            if (node.arguments.size() > 1) return kdl::error("listen tcp-keepalive takes at most one boolean");
             if (node.arguments.size() == 1) {
                 auto const& arg = node.arguments.front();
                 auto flag = arg.tag ? nullptr : std::get_if<bool>(&arg.data);
-                if (!flag) return std::unexpected("listen tcp-keepalive argument must be a boolean");
+                if (!flag) return kdl::error("listen tcp-keepalive argument must be a boolean");
                 listen.tcp_keepalive = *flag;
             } else {
                 if (node.properties.empty() && node.children.empty())
-                    return std::unexpected("listen tcp-keepalive requires a boolean or probe parameters");
+                    return kdl::error("listen tcp-keepalive requires a boolean or probe parameters");
                 listen.tcp_keepalive = true;
             }
             for (auto const& [k, val] : node.properties)
@@ -266,7 +266,7 @@ namespace config {
         } else {
             return false;
         }
-        if (!listen.valid()) return std::unexpected("invalid listen socket options or disabled tcp-keepalive conflict");
+        if (!listen.valid()) return kdl::error("invalid listen socket options or disabled tcp-keepalive conflict");
         return true;
     }
 
@@ -308,7 +308,7 @@ namespace config {
         auto& d = config.defaults;
         if (!d.configured()) return {};
         if (d.default_domain_resolver) {
-            if (!config.dns) return std::unexpected("dns default resolver requires a dns block");
+            if (!config.dns) return kdl::error("dns default resolver requires a dns block");
             auto idx = config.dns->resolver_index(*d.default_domain_resolver);
             if (!idx) return std::unexpected("dns default resolver not found: " + *d.default_domain_resolver);
             d.default_domain_resolver_index = *idx;

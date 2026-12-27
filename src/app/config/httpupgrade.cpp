@@ -76,38 +76,38 @@ namespace config {
         };
         if (node.tag || node.arguments.size()!=1 || !node.properties.empty() ||
             !text(node.arguments[0]))
-            return std::unexpected("transport requires httpupgrade or websocket");
+            return kdl::error("transport requires httpupgrade or websocket");
         auto const& type=*text(node.arguments[0]);
         if (type!="httpupgrade" && type!="websocket")
-            return std::unexpected("transport requires httpupgrade or websocket");
+            return kdl::error("transport requires httpupgrade or websocket");
         HttpUpgradeTransport result;
         result.websocket=type=="websocket";
         bool host_seen=false,path_seen=false,max_ed_seen=false,ed_hdr_seen=false;
         std::size_t bytes=0;
         for (auto const& field:node.children) {
-            if (field.tag || !field.properties.empty() || !field.children.empty()) return std::unexpected("invalid HTTPUpgrade field");
+            if (field.tag || !field.properties.empty() || !field.children.empty()) return kdl::error("invalid HTTPUpgrade field");
             if (field.name=="header") {
                 if (field.arguments.size()!=2 || !text(field.arguments[0]) || !text(field.arguments[1]) || result.headers.size()==64)
-                    return std::unexpected("HTTPUpgrade header requires a name and value");
+                    return kdl::error("HTTPUpgrade header requires a name and value");
                 auto const& name=*text(field.arguments[0]); auto const& value=*text(field.arguments[1]);
                 if (name.empty() || name.size()>4096 || value.size()>4096 || bytes+name.size()+value.size()+4>16384 ||
                     name.find_first_of("\r\n\0",0,3)!=name.npos || value.find_first_of("\r\n\0",0,3)!=value.npos)
-                    return std::unexpected("invalid HTTPUpgrade header");
+                    return kdl::error("invalid HTTPUpgrade header");
                 bytes+=name.size()+value.size()+4; result.headers.push_back({name,value});
                 continue;
             }
             if (field.name=="max-early-data") {
                 if (!result.websocket || max_ed_seen || field.arguments.size()!=1)
-                    return std::unexpected("invalid or duplicate WebSocket max-early-data");
+                    return kdl::error("invalid or duplicate WebSocket max-early-data");
                 auto v=kdl::integer(field.arguments[0]);
-                if (!v || *v>8192) return std::unexpected("WebSocket max-early-data must be 0..8192");
+                if (!v || *v>8192) return kdl::error("WebSocket max-early-data must be 0..8192");
                 result.max_early_data=static_cast<std::uint32_t>(*v);
                 max_ed_seen=true;
                 continue;
             }
-            if (field.arguments.size()!=1 || !text(field.arguments[0])) return std::unexpected("invalid HTTPUpgrade scalar field");
+            if (field.arguments.size()!=1 || !text(field.arguments[0])) return kdl::error("invalid HTTPUpgrade scalar field");
             auto const& value=*text(field.arguments[0]);
-            if (value.find_first_of("\r\n\0",0,3)!=value.npos) return std::unexpected("invalid HTTPUpgrade field value");
+            if (value.find_first_of("\r\n\0",0,3)!=value.npos) return kdl::error("invalid HTTPUpgrade field value");
             if (field.name=="host" && !host_seen && value.size()<=512) { result.host=value; host_seen=true; }
             else if (field.name=="path" && !path_seen && !value.empty() && value.front()=='/' && value.size()<=4096) {
                 result.path=value; path_seen=true;
@@ -118,7 +118,7 @@ namespace config {
         if (result.websocket) {
             std::optional<std::uint32_t> query_ed;
             if (!extract_ed_query(result.path, query_ed))
-                return std::unexpected("invalid WebSocket ?ed= query parameter");
+                return kdl::error("invalid WebSocket ?ed= query parameter");
             if (query_ed && !max_ed_seen) result.max_early_data=*query_ed;
         }
         return result;

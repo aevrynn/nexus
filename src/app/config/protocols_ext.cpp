@@ -126,8 +126,7 @@ namespace config {
         return {};
     }
 
-    auto parse_tuic_outbound(Node const& node) -> std::expected<TuicOutbound, std::string> {
-        TuicOutbound cfg;
+    auto parse_tuic_outbound(Node const& node, TuicOutbound& cfg) -> std::expected<void, std::string> {
         bool server = false, auth = false, tls = false, cc = false, uos = false, hb = false, hs_t = false, idle_t = false, mem = false, to = false, zrt = false;
         for (auto const& child : node.children) {
             if (child.name == "server") {
@@ -192,11 +191,10 @@ namespace config {
         }
         if (!server || !auth || !tls) return error("TUIC requires server, authentication and TLS");
         if (cfg.tcp_options.tcp_configured()) return error("TCP-only dial options are not valid for TUIC");
-        return cfg;
+        return {};
     }
 
-    auto parse_masque_outbound(Node const& node) -> std::expected<MasqueOutbound, std::string> {
-        MasqueOutbound cfg;
+    auto parse_masque_outbound(Node const& node, MasqueOutbound& cfg) -> std::expected<void, std::string> {
         bool server = false, authority = false, auth = false, tls = false, hs_t = false, idle_t = false, mem = false, to = false;
         bool protocol_seen=false, path_seen=false, mtu_seen=false, mode_seen=false;
         for (auto const& child : node.children) {
@@ -295,6 +293,6 @@ namespace config {
         if (cfg.protocol!="connect-ip" && !cfg.local_v4 && !cfg.local_v6)
             return error("alternate MASQUE protocol requires a static local-address");
         if (cfg.tcp_options.tcp_configured()) return error("TCP-only dial options are not valid for MASQUE");
-        return cfg;
+        return {};
     }
 }

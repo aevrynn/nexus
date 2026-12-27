@@ -20,7 +20,7 @@ namespace config {
     auto parse_physical_outbound(kdl::Node const&, std::string const&, std::string_view, Config&,
                                  std::optional<std::string>&, std::optional<std::string>&)
         -> std::expected<bool, std::string>;
-    auto parse_endpoint_node(kdl::Node const&) -> std::expected<NamedEndpoint, std::string>;
+    auto append_endpoint(kdl::Node const&, std::vector<NamedEndpoint>&) -> std::expected<void, std::string>;
     auto parse_certificate_providers_node(kdl::Node const&, std::vector<CertificateProviderConfig>&) -> std::expected<void, std::string>;
 
     namespace {
@@ -297,9 +297,7 @@ namespace config {
         if (parse_physical) {
             for (auto const* block_node : endpoint_blocks)
                 for (auto const& c : block_node->children) {
-                    auto ep = parse_endpoint_node(c);
-                    if (!ep) return std::unexpected(ep.error());
-                    out.endpoints.push_back(std::move(*ep));
+                    if (auto parsed = append_endpoint(c, out.endpoints); !parsed) return std::unexpected(std::move(parsed.error()));
                 }
         }
         out.direct_outbound_name = direct.value_or("direct");

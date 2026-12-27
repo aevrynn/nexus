@@ -105,13 +105,21 @@ outbound "block" type="block"
                 selector "static" { member "hop"; }
                 selector "remote" { use "feed"; }
                 outbound "future" type="unknown"
+                http-connect "offset" { server "127.0.0.1:1090"; }
+                socks5 "last" { server "127.0.0.1:1091"; }
             }
         )");
         if (!manifest || manifest->direct_outbound_name != "net" || manifest->selectors.size() != 1 ||
-            config::configured_outbound_index(*manifest, "static") != 2) return false;
+            config::configured_outbound_index(*manifest, "static") != 2 ||
+            manifest->tcp_proxy_outbounds.size() != 3 || manifest->tcp_proxy_outbounds[1].name != "offset" ||
+            manifest->tcp_proxy_outbounds.back().config.port != 1091) return false;
         auto malformed = config::parse_provider_manifest(R"(
             proxy-providers { file "feed" { path "/tmp/provider.txt"; }; }
-            outbounds { direct; socks5 "hop" { server host="127.0.0.1" port=0; }; }
+            outbounds {
+                direct
+                socks5 "first" { server "127.0.0.1:1089"; }
+                socks5 "hop" { server host="127.0.0.1" port=0; }
+            }
         )");
         return !malformed && !parse("outbound \"exit\" type=\"unknown\"\n");
     }

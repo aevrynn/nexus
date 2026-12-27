@@ -95,7 +95,7 @@ export namespace config::routing_detail {
         return {};
     }
 
-    inline auto routing(Node const& node) -> std::expected<Route, std::string> {
+    [[gnu::cold]] inline auto routing(Node const& node) -> std::expected<Route, std::string> {
         if (node.tag || !node.arguments.empty() || !node.properties.empty())
             return error("routing takes no arguments or properties");
         Route route;

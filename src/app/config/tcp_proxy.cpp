@@ -56,10 +56,8 @@ namespace config {
         }
     }
 
-    auto parse_tcp_proxy_outbound(kdl::Node const& node,TcpProxyProtocol protocol)
-        -> std::expected<TcpProxyOutbound,std::string> {
+    auto parse_tcp_proxy_outbound(kdl::Node const& node,TcpProxyProtocol protocol, TcpProxyOutbound& result) -> std::expected<void, std::string> {
         using namespace kdl;
-        TcpProxyOutbound result;
         result.protocol=protocol;
         bool timeout_seen=false,authentication_seen=false,udp_seen=false,ver_seen=false,max_seen=false,hs_seen=false,idle_seen=false,mem_seen=false;
         for (auto const& child:node.children) {
@@ -162,6 +160,6 @@ namespace config {
             if (result.tcp_options.tcp_fast_open.value_or(false) || result.tcp_options.tcp_configured())
                 return error("TCP-only dial options are not valid for HTTP/3");
         }
-        return result;
+        return {};
     }
 }

@@ -26,7 +26,7 @@ namespace config {
     auto parse_physical_outbound(kdl::Node const&, std::string const&, std::string_view, Config&,
                                  std::optional<std::string>&, std::optional<std::string>&)
         -> std::expected<bool, std::string>;
-    auto parse_endpoint_node(g::KdlNode const&) -> std::expected<NamedEndpoint,std::string>;
+    auto append_endpoint(g::KdlNode const&, std::vector<NamedEndpoint>&) -> std::expected<void, std::string>;
     auto validate_outbounds(Config&, std::span<std::uint8_t const>) -> std::expected<void, std::string>;
     auto bind_indexed_dependencies(Config&, std::string_view, std::optional<std::string> const&)
         -> std::expected<void, std::string>;
@@ -146,9 +146,7 @@ namespace config {
                     if (!*parsed) return error("unsupported or duplicate outbound type");
                 }
             } else if (node.name == "endpoint") {
-                auto parsed = parse_endpoint_node(node);
-                if (!parsed) return std::unexpected(parsed.error());
-                result.endpoints.push_back(std::move(*parsed));
+                if (auto parsed = append_endpoint(node, result.endpoints); !parsed) return std::unexpected(std::move(parsed.error()));
             } else if (node.name == "routing") {
                 if (route) return error("only one routing node is supported");
                 auto parsed = routing(node);

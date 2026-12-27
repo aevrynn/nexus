@@ -11,12 +11,12 @@ namespace config {
     auto dns_ipv4(std::string_view) -> std::optional<std::array<std::uint8_t, 4>>;
     auto dns_ipv6(std::string_view) -> std::optional<std::array<std::uint8_t, 16>>;
     auto parse_tcp_dial_option(g::KdlNode const&, TcpSocketOptions&) -> std::expected<bool, std::string>;
-    auto parse_tailscale_endpoint(Node const&) -> std::expected<TailscaleEndpoint, std::string>;
-    auto parse_openvpn_client_endpoint(Node const&) -> std::expected<OpenVpnClientEndpoint, std::string>;
-    auto parse_openvpn_server_endpoint(Node const&) -> std::expected<OpenVpnServerEndpoint, std::string>;
-    auto parse_openconnect_endpoint(Node const&) -> std::expected<OpenConnectEndpoint, std::string>;
-    auto parse_masque_client_endpoint(Node const&) -> std::expected<MasqueClientEndpoint, std::string>;
-    auto parse_masque_server_endpoint(Node const&) -> std::expected<MasqueServerEndpoint, std::string>;
+    auto parse_tailscale_endpoint(Node const&, TailscaleEndpoint&) -> std::expected<void, std::string>;
+    auto parse_openvpn_client_endpoint(Node const&, OpenVpnClientEndpoint&) -> std::expected<void, std::string>;
+    auto parse_openvpn_server_endpoint(Node const&, OpenVpnServerEndpoint&) -> std::expected<void, std::string>;
+    auto parse_openconnect_endpoint(Node const&, OpenConnectEndpoint&) -> std::expected<void, std::string>;
+    auto parse_masque_client_endpoint(Node const&, MasqueClientEndpoint&) -> std::expected<void, std::string>;
+    auto parse_masque_server_endpoint(Node const&, MasqueServerEndpoint&) -> std::expected<void, std::string>;
 
     auto parse_udp_nat_behavior(std::string_view text) noexcept -> std::optional<UdpNatBehavior> {
         if (text == "endpoint-independent") return UdpNatBehavior::endpoint_independent;
@@ -251,8 +251,7 @@ namespace config {
             return p;
         }
 
-        auto parse_wireguard_endpoint(Node const& node) -> std::expected<WireGuardEndpoint, std::string> {
-            WireGuardEndpoint out;
+        auto parse_wireguard_endpoint(Node const& node, WireGuardEndpoint& out) -> std::expected<void, std::string> {
             std::uint16_t l3_seen = 0;
             bool srv = false, priv = false, pub = false, psk = false, res = false, warp = false;
             bool ka = false, timeout = false, lp = false, v4_set = false, v6_set = false;
@@ -363,60 +362,39 @@ namespace config {
             if (out.l3.on_demand && out.detour)
                 return error("WireGuard on-demand cannot be combined with detour");
             if (out.l3.system && out.l3.interface_name.empty()) out.l3.interface_name = "wg0";
-            return out;
+            return {};
         }
     }
 
-    auto parse_endpoint_node(Node const& node) -> std::expected<NamedEndpoint, std::string> {
+    [[gnu::cold]] auto append_endpoint(Node const& node, std::vector<NamedEndpoint>& entries) -> std::expected<void, std::string> {
         auto name = argument(node);
         auto type = text_property(node, "type");
         if (!name || !valid_name(*name) || !type || node.properties.size() != 1)
             return error("endpoint requires a unique tag and type property");
         auto kind = parse_endpoint_kind(*type);
         if (!kind) return error("unsupported endpoint type: " + *type);
+        // Keep the variant in its final vector slot throughout parsing.
+        auto append = [&]<class T>(std::expected<void, std::string> (*parse)(Node const&, T&))
+            -> std::expected<void, std::string> {
+            auto& entry = entries.emplace_back();
+            auto& config = entry.config.emplace<T>();
+            if (auto parsed = parse(node, config); !parsed) {
+                entries.pop_back();
+                return parsed;
+            }
+            entry.kind = *kind;
+            entry.name = *name;
+            config.l3.tag = *name;
+            return {};
+        };
         switch (*kind) {
-        case EndpointKind::wireguard: {
-            auto r = parse_wireguard_endpoint(node);
-            if (!r) return std::unexpected(r.error());
-            r->l3.tag = *name;
-            return NamedEndpoint{*name, *kind, std::move(*r)};
-        }
-        case EndpointKind::tailscale: {
-            auto r = parse_tailscale_endpoint(node);
-            if (!r) return std::unexpected(r.error());
-            r->l3.tag = *name;
-            return NamedEndpoint{*name, *kind, std::move(*r)};
-        }
-        case EndpointKind::openvpn_client: {
-            auto r = parse_openvpn_client_endpoint(node);
-            if (!r) return std::unexpected(r.error());
-            r->l3.tag = *name;
-            return NamedEndpoint{*name, *kind, std::move(*r)};
-        }
-        case EndpointKind::openvpn_server: {
-            auto r = parse_openvpn_server_endpoint(node);
-            if (!r) return std::unexpected(r.error());
-            r->l3.tag = *name;
-            return NamedEndpoint{*name, *kind, std::move(*r)};
-        }
-        case EndpointKind::openconnect: {
-            auto r = parse_openconnect_endpoint(node);
-            if (!r) return std::unexpected(r.error());
-            r->l3.tag = *name;
-            return NamedEndpoint{*name, *kind, std::move(*r)};
-        }
-        case EndpointKind::masque_client: {
-            auto r = parse_masque_client_endpoint(node);
-            if (!r) return std::unexpected(r.error());
-            r->l3.tag = *name;
-            return NamedEndpoint{*name, *kind, std::move(*r)};
-        }
-        case EndpointKind::masque_server: {
-            auto r = parse_masque_server_endpoint(node);
-            if (!r) return std::unexpected(r.error());
-            r->l3.tag = *name;
-            return NamedEndpoint{*name, *kind, std::move(*r)};
-        }
+        case EndpointKind::wireguard: return append(parse_wireguard_endpoint);
+        case EndpointKind::tailscale: return append(parse_tailscale_endpoint);
+        case EndpointKind::openvpn_client: return append(parse_openvpn_client_endpoint);
+        case EndpointKind::openvpn_server: return append(parse_openvpn_server_endpoint);
+        case EndpointKind::openconnect: return append(parse_openconnect_endpoint);
+        case EndpointKind::masque_client: return append(parse_masque_client_endpoint);
+        case EndpointKind::masque_server: return append(parse_masque_server_endpoint);
         }
         return error("unsupported endpoint type");
     }

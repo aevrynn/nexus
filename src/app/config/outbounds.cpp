@@ -7,22 +7,22 @@ namespace config {
     using kdl::Node;
     using kdl::error;
     auto parse_direct_dial(Node const&, Config&) -> std::expected<void, std::string>;
-    auto parse_vless_outbound(Node const&) -> std::expected<VlessOutbound, std::string>;
-    auto shadowsocks_outbound(Node const&) -> std::expected<ShadowsocksOutbound, std::string>;
-    auto parse_trojan_outbound(Node const&) -> std::expected<TrojanOutbound, std::string>;
-    auto parse_anytls_outbound(Node const&) -> std::expected<AnyTlsOutbound, std::string>;
-    auto parse_hysteria2_outbound(Node const&) -> std::expected<Hysteria2Outbound, std::string>;
-    auto parse_snell_outbound(Node const&) -> std::expected<SnellOutbound, std::string>;
-    auto parse_shadowtls_outbound(Node const&) -> std::expected<ShadowTlsOutbound, std::string>;
-    auto parse_tuic_outbound(Node const&) -> std::expected<TuicOutbound, std::string>;
-    auto parse_masque_outbound(Node const&) -> std::expected<MasqueOutbound, std::string>;
-    auto parse_ssh_outbound(Node const&) -> std::expected<SshOutbound, std::string>;
-    auto parse_naive_outbound(Node const&) -> std::expected<NaiveOutbound, std::string>;
-    auto parse_tcp_proxy_outbound(Node const&, TcpProxyProtocol) -> std::expected<TcpProxyOutbound, std::string>;
+    auto parse_vless_outbound(Node const&, VlessOutbound&) -> std::expected<void, std::string>;
+    auto shadowsocks_outbound(Node const&, ShadowsocksOutbound&) -> std::expected<void, std::string>;
+    auto parse_trojan_outbound(Node const&, TrojanOutbound&) -> std::expected<void, std::string>;
+    auto parse_anytls_outbound(Node const&, AnyTlsOutbound&) -> std::expected<void, std::string>;
+    auto parse_hysteria2_outbound(Node const&, Hysteria2Outbound&) -> std::expected<void, std::string>;
+    auto parse_snell_outbound(Node const&, SnellOutbound&) -> std::expected<void, std::string>;
+    auto parse_shadowtls_outbound(Node const&, ShadowTlsOutbound&) -> std::expected<void, std::string>;
+    auto parse_tuic_outbound(Node const&, TuicOutbound&) -> std::expected<void, std::string>;
+    auto parse_masque_outbound(Node const&, MasqueOutbound&) -> std::expected<void, std::string>;
+    auto parse_ssh_outbound(Node const&, SshOutbound&) -> std::expected<void, std::string>;
+    auto parse_naive_outbound(Node const&, NaiveOutbound&) -> std::expected<void, std::string>;
+    auto parse_tcp_proxy_outbound(Node const&, TcpProxyProtocol, TcpProxyOutbound&) -> std::expected<void, std::string>;
 
     // A partial provider manifest skips unrecognized entries. Recognized protocols
     // use the same parser and propagate the same errors as a complete configuration.
-    auto parse_physical_outbound(Node const& node, std::string const& name, std::string_view type, Config& out,
+    [[gnu::cold]] auto parse_physical_outbound(Node const& node, std::string const& name, std::string_view type, Config& out,
                                  std::optional<std::string>& direct, std::optional<std::string>& block)
         -> std::expected<bool, std::string> {
         if (type == "direct" && !direct) {
@@ -34,25 +34,31 @@ namespace config {
             block = name;
             return true;
         }
-        auto append = [&](auto& entries, auto parsed) -> std::expected<bool, std::string> {
-            if (!parsed) return std::unexpected(std::move(parsed.error()));
-            entries.emplace_back(name, std::move(*parsed));
+        // Build the protocol state in its final slot. Both callers discard a
+        // failed parse, and an unrecognized type never creates a slot.
+        auto append = [&](auto& entries, auto parse, auto... args) -> std::expected<bool, std::string> {
+            auto& entry = entries.emplace_back();
+            if (auto result = parse(node, args..., entry.config); !result) {
+                entries.pop_back();
+                return std::unexpected(std::move(result.error()));
+            }
+            entry.name = name;
             return true;
         };
-        if (type == "vless") return append(out.vless_outbounds, parse_vless_outbound(node));
-        if (type == "shadowsocks") return append(out.shadowsocks_outbounds, shadowsocks_outbound(node));
-        if (type == "trojan") return append(out.trojan_outbounds, parse_trojan_outbound(node));
-        if (type == "anytls") return append(out.anytls_outbounds, parse_anytls_outbound(node));
-        if (type == "hysteria2") return append(out.hysteria2_outbounds, parse_hysteria2_outbound(node));
-        if (type == "snell") return append(out.snell_outbounds, parse_snell_outbound(node));
-        if (type == "shadowtls") return append(out.shadowtls_outbounds, parse_shadowtls_outbound(node));
-        if (type == "tuic") return append(out.tuic_outbounds, parse_tuic_outbound(node));
-        if (type == "masque") return append(out.masque_outbounds, parse_masque_outbound(node));
-        if (type == "ssh") return append(out.ssh_outbounds, parse_ssh_outbound(node));
-        if (type == "naive") return append(out.naive_outbounds, parse_naive_outbound(node));
+        if (type == "vless") return append(out.vless_outbounds, parse_vless_outbound);
+        if (type == "shadowsocks") return append(out.shadowsocks_outbounds, shadowsocks_outbound);
+        if (type == "trojan") return append(out.trojan_outbounds, parse_trojan_outbound);
+        if (type == "anytls") return append(out.anytls_outbounds, parse_anytls_outbound);
+        if (type == "hysteria2") return append(out.hysteria2_outbounds, parse_hysteria2_outbound);
+        if (type == "snell") return append(out.snell_outbounds, parse_snell_outbound);
+        if (type == "shadowtls") return append(out.shadowtls_outbounds, parse_shadowtls_outbound);
+        if (type == "tuic") return append(out.tuic_outbounds, parse_tuic_outbound);
+        if (type == "masque") return append(out.masque_outbounds, parse_masque_outbound);
+        if (type == "ssh") return append(out.ssh_outbounds, parse_ssh_outbound);
+        if (type == "naive") return append(out.naive_outbounds, parse_naive_outbound);
         if (type == "socks5" || type == "http-connect") {
             auto protocol = type == "socks5" ? TcpProxyProtocol::socks5 : TcpProxyProtocol::http_connect;
-            return append(out.tcp_proxy_outbounds, parse_tcp_proxy_outbound(node, protocol));
+            return append(out.tcp_proxy_outbounds, parse_tcp_proxy_outbound, protocol);
         }
         return false;
     }
@@ -77,7 +83,7 @@ namespace config {
 
     auto validate_hysteria2_detour(Config const&, std::string_view) -> std::expected<void, std::string>;
 
-    auto validate_outbounds(Config& config, std::span<std::uint8_t const> refs) -> std::expected<void, std::string> {
+    [[gnu::cold]] auto validate_outbounds(Config& config, std::span<std::uint8_t const> refs) -> std::expected<void, std::string> {
         std::size_t index = 2;
         std::string_view unused;
         config.visit_outbound_lists([&](auto const& entries, std::string_view kind) {

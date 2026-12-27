@@ -380,7 +380,7 @@ namespace config {
             auto& tun=*entry.tun;
             if (listener) tun.dns_listener_address=tun_dns_listener(tun,*listener);
             if (tun.host_dns_resolved && (!listener || listener->port!=53 || tun.dns_listener_address.empty()))
-                return std::unexpected("TUN host-dns requires a DNS listener on port 53 bound to a TUN address");
+                return kdl::error("TUN host-dns requires a DNS listener on port 53 bound to a TUN address");
         }
         auto found = std::ranges::find_if(config.inbounds, [](auto const& entry) {
             return entry.tun && entry.tun->strict_route;
@@ -399,12 +399,12 @@ namespace config {
         for (auto it = config.inbounds.begin(); it != config.inbounds.end(); ++it) {
             if (it == found) continue;
             if (!is_loopback_proxy(*it))
-                return std::unexpected("TUN strict-route permits only loopback mixed, socks5 or http coexisting inbounds");
+                return kdl::error("TUN strict-route permits only loopback mixed, socks5 or http coexisting inbounds");
         }
         auto& tun = *found->tun;
         constexpr std::uint32_t default_mark = 0x6e780001;
         auto mark = tun.socket_mark.value_or(default_mark);
-        if (!mark) return std::unexpected("TUN strict-route requires a nonzero socket-mark");
+        if (!mark) return kdl::error("TUN strict-route requires a nonzero socket-mark");
         auto apply_mark = [&](platform::SocketBinding& binding) {
             auto& binding_mark = binding.routing_mark;
             if (binding_mark && *binding_mark != mark) return false;
@@ -412,7 +412,7 @@ namespace config {
             return true;
         };
         if (!apply_mark(config.direct_tcp_options.binding))
-            return std::unexpected("TUN strict-route and direct outbound require the same routing mark");
+            return kdl::error("TUN strict-route and direct outbound require the same routing mark");
         if (config.dns)
             for (auto& server : config.dns->servers)
                 if (server.upstream && !apply_mark(server.upstream->binding))
@@ -475,7 +475,7 @@ namespace config {
                     return in.tun && (std::ranges::contains(in.tun->route_address_sets, name) ||
                         std::ranges::contains(in.tun->route_exclude_address_sets, name));
                 });
-            if (!used) return std::unexpected("unreferenced rule-set");
+            if (!used) return kdl::error("unreferenced rule-set");
         }
         return {};
     }

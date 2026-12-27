@@ -34,8 +34,7 @@ namespace config {
         }
     }
 
-    auto parse_ssh_outbound(Node const& node) -> std::expected<SshOutbound, std::string> {
-        SshOutbound cfg;
+    auto parse_ssh_outbound(Node const& node, SshOutbound& cfg) -> std::expected<void, std::string> {
         bool server = false, user = false, cipher = false, to = false, ka = false, maxs = false, tfo = false;
         for (auto const& child : node.children) {
             if (child.name == "server") {
@@ -129,6 +128,6 @@ namespace config {
         }
         if (!server || !user || cfg.host_key_sha256.empty() || (!cfg.password_file && !cfg.private_key_file))
             return error("SSH outbound requires server, user, host-key-sha256 and password-file or private-key-file");
-        return cfg;
+        return {};
     }
 }
