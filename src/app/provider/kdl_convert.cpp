@@ -130,7 +130,7 @@ namespace provider {
             // generating any implicit default client for omitted references.
             if ((doc.has_default_http_client || !doc.default_http_client.empty()) &&
                 !declared_hc_tags.contains(doc.default_http_client))
-                return std::unexpected("route.default_http_client references undefined http_client '" + doc.default_http_client + "'");
+                return provider_error("route.default_http_client references undefined http_client '", doc.default_http_client, "'");
             bool any_omitted_hc = false;
             if (any_remote_rs) {
                 for (auto const& rs : doc.rule_sets) {
@@ -155,7 +155,7 @@ namespace provider {
             }
             if (!clients.empty()) {
                 out << "http-clients {\n";
-                if (!def_hc_out.empty()) out << "  default " << kdl_emit::Quoted(def_hc_out) << '\n';
+                if (!def_hc_out.empty()) out.quoted_line("  default ", def_hc_out);
                 for (auto const& hc : clients) {
                     std::string ob = "direct";
                     if (hc.detour_is_direct) {
@@ -186,12 +186,12 @@ namespace provider {
                     std::string_view ca = fallback_ca;
                     if (!hc.ca_file.empty()) {
                         if (!allow_external_files)
-                            return std::unexpected("http-client '" + hc.tag + "' ca-file is not allowed in untrusted subscription");
+                            return provider_error("http-client '", hc.tag, "' ca-file is not allowed in untrusted subscription");
                         if (!is_host_absolute_path(hc.ca_file))
                             return std::unexpected("http-client '" + hc.tag + "' ca-file must be absolute: " + hc.ca_file);
                         ca = hc.ca_file;
                     }
-                    if (!ca.empty()) out << "    ca-file " << kdl_emit::Quoted(ca) << '\n';
+                    if (!ca.empty()) out.quoted_line("    ca-file ", ca);
                     out << "  }\n";
                 }
                 out << "}\n";
@@ -205,17 +205,17 @@ namespace provider {
         if (body.size() >= 3 && body.substr(0, 3) == "\xef\xbb\xbf") body.remove_prefix(3);
         std::string_view raw_body = body;
         if (fmt == ProviderFormat::singbox_json || fmt == ProviderFormat::sip008_json) {
-            if (raw_body.empty()) return std::unexpected("empty subscription input");
+            if (raw_body.empty()) return provider_error("empty subscription input");
             return detail::parse_singbox_or_sip008(raw_body, fmt, allow_external_files);
         }
         auto trimmed = detail::trim(raw_body);
-        if (trimmed.empty()) return std::unexpected("empty subscription input");
+        if (trimmed.empty()) return provider_error("empty subscription input");
         if (fmt == ProviderFormat::ovpn) return detail::parse_ovpn_document(trimmed, allow_external_files);
         if (fmt == ProviderFormat::uri_list) return detail::parse_uri_list(trimmed, false);
         if (fmt == ProviderFormat::clash_yaml) return detail::parse_clash_yaml(trimmed, allow_external_files);
         if (fmt == ProviderFormat::base64_uri) {
             auto dec = detail::base64_decode(trimmed);
-            if (!dec) return std::unexpected("invalid base64 subscription payload");
+            if (!dec) return provider_error("invalid base64 subscription payload");
             return detail::parse_uri_list(*dec, true);
         }
         // Pass raw_body (after optional BOM strip only) so JSON parser alone enforces RFC 8259 whitespace.
@@ -238,7 +238,7 @@ namespace provider {
             if (detail::looks_like_ovpn(dec_sv)) return detail::parse_ovpn_document(dec_sv, allow_external_files);
             if (dec_sv.contains("://")) return detail::parse_uri_list(dec_sv, true);
         }
-        return std::unexpected("unrecognized subscription or configuration format");
+        return provider_error("unrecognized subscription or configuration format");
     }
 
     auto convert_config_to_kdl(std::string_view input, ConvertOptions const& opts)
@@ -248,7 +248,7 @@ namespace provider {
         auto doc = std::move(*parsed);
         if (auto ok = apply_filter(doc.proxies, opts.filter); !ok) return std::unexpected(ok.error());
         if (doc.proxies.empty() && doc.groups.empty())
-            return std::unexpected("no matching proxies after filtering");
+            return provider_error("no matching proxies after filtering");
 
         std::set<std::string> known_dns_tags;
         for (auto const& ds : doc.dns_servers) {
@@ -292,7 +292,7 @@ namespace provider {
         }
         if (!doc.proxies.empty() && emitted.empty()) {
             std::string reason = doc.warnings.empty() ? "no valid proxies could be emitted" : doc.warnings.back();
-            return std::unexpected("failed to import any valid proxy: " + reason);
+            return provider_error("failed to import any valid proxy: ", reason);
         }
         if (any_insecure)
             doc.warnings.push_back("upstream skip-cert-verify/insecure was upgraded to verified TLS (specify --ca-file or trust system CAs)");
@@ -364,18 +364,18 @@ namespace provider {
             valid_tags.insert(g.name);
             kdl_emit::Writer go;
             go << "  outbound " << kdl_emit::Quoted(g.name) << " type=" << kdl_emit::Quoted(g.type) << " {\n";
-            if (!g.display_name.empty()) go << "    display-name " << kdl_emit::Quoted(g.display_name) << '\n';
+            if (!g.display_name.empty()) go.quoted_line("    display-name ", g.display_name);
             if (!rg.members.empty()) {
                 go << "    members";
                 for (auto const& m : rg.members) go << ' ' << kdl_emit::Quoted(m);
                 go << '\n';
             }
-            for (auto const& u : g.use_providers) go << "    use " << kdl_emit::Quoted(u) << '\n';
+            for (auto const& u : g.use_providers) go.quoted_line("    use ", u);
             if (g.type == "url-test" || g.type == "fallback" || g.type == "load-balance") {
-                if (!g.probe_url.empty()) go << "    probe-url " << kdl_emit::Quoted(g.probe_url) << '\n';
+                if (!g.probe_url.empty()) go.quoted_line("    probe-url ", g.probe_url);
                 go << "    probe-interval-ms " << g.interval_ms << '\n';
                 if (g.has_timeout) go << "    probe-timeout-ms " << g.timeout_ms << '\n';
-                if (!g.expected_status.empty()) go << "    probe-expected-status " << kdl_emit::Quoted(g.expected_status) << '\n';
+                if (!g.expected_status.empty()) go.quoted_line("    probe-expected-status ", g.expected_status);
                 if (g.type == "url-test") go << "    tolerance-ms " << g.tolerance_ms << '\n';
             }
             go << "  }\n";
@@ -406,7 +406,7 @@ namespace provider {
         });
         if (emitted.empty() && !has_provider_groups) {
             std::string reason = doc.warnings.empty() ? "no valid proxies could be emitted" : doc.warnings.back();
-            return std::unexpected("failed to import any valid proxy: " + reason);
+            return provider_error("failed to import any valid proxy: ", reason);
         }
         std::string resolved_default;
         if (doc.default_outbound_is_direct) {

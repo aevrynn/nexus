@@ -3,6 +3,18 @@ import std;
 import rules.regex;
 
 export namespace provider {
+    // Keep diagnostic string construction out of each import and KDL emission branch.
+    [[gnu::cold, gnu::noinline]] auto provider_error(std::string_view message) -> std::unexpected<std::string> {
+        return std::unexpected<std::string>(std::in_place, message);
+    }
+    [[gnu::cold, gnu::noinline]] auto provider_error(std::string_view prefix, std::string_view value,
+                                                     std::string_view suffix = {}) -> std::unexpected<std::string> {
+        std::string message;
+        message.reserve(prefix.size() + value.size() + suffix.size());
+        message.append(prefix).append(value).append(suffix);
+        return std::unexpected(std::move(message));
+    }
+
     struct SubscriptionUserinfo {
         std::optional<std::uint64_t> upload;
         std::optional<std::uint64_t> download;
@@ -157,7 +169,7 @@ export namespace provider {
     [[nodiscard]] inline auto compile_filter_regex(std::string_view pattern)
         -> std::expected<std::vector<rules::BoundedRegex>, std::string> {
         if (pattern.empty() || pattern.size() > 4096 || pattern.contains('\0'))
-            return std::unexpected("invalid regular expression");
+            return provider_error("invalid regular expression");
         if (pattern.size() <= 255) {
             if (auto r = rules::BoundedRegex::compile(pattern)) {
                 std::vector<rules::BoundedRegex> out;
@@ -209,22 +221,22 @@ export namespace provider {
                 if (in_class) { if (c == ']') in_class = false; continue; }
                 if (c == '[') { in_class = true; continue; }
                 if (c == '(') ++depth;
-                else if (c == ')') { if (--depth < 0) return std::unexpected("invalid regular expression"); }
+                else if (c == ')') { if (--depth < 0) return provider_error("invalid regular expression"); }
                 else if (c == '|' && depth == 0) {
                     branches.push_back(body.substr(start, i - start));
                     start = i + 1;
                 }
             }
-            if (in_class || depth != 0) return std::unexpected("invalid regular expression");
+            if (in_class || depth != 0) return provider_error("invalid regular expression");
             branches.push_back(body.substr(start));
         }
         if (branches.size() < 2)
-            return std::unexpected("regular expression exceeds bounded NFA limit");
+            return provider_error("regular expression exceeds bounded NFA limit");
         std::vector<rules::BoundedRegex> out;
         std::string cur_body;
         std::optional<rules::BoundedRegex> cur_re;
         for (auto b : branches) {
-            if (b.empty()) return std::unexpected("invalid empty regex alternation branch");
+            if (b.empty()) return provider_error("invalid empty regex alternation branch");
             std::string cand = prefix;
             if (!cur_body.empty()) { cand.append(cur_body); cand.push_back('|'); }
             cand.append(b);
@@ -238,7 +250,7 @@ export namespace provider {
                 }
             }
             if (cur_re) {
-                if (out.size() >= 64) return std::unexpected("regular expression exceeds chunk limit");
+                if (out.size() >= 64) return provider_error("regular expression exceeds chunk limit");
                 out.push_back(std::move(*cur_re));
                 cur_body.clear();
                 cur_re.reset();
@@ -252,7 +264,7 @@ export namespace provider {
             cur_re = std::move(*r);
         }
         if (cur_re) {
-            if (out.size() >= 64) return std::unexpected("regular expression exceeds chunk limit");
+            if (out.size() >= 64) return provider_error("regular expression exceeds chunk limit");
             out.push_back(std::move(*cur_re));
         }
         return out;

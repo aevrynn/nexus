@@ -43,7 +43,7 @@ namespace provider {
                               (f.subscription_id == "manual" && ob.subscription_id.empty()) ||
                               (ob.subscription_id == f.subscription_id);
                 if (!sub_ok) continue;
-                auto hay = !ob.name.empty() ? ob.name : ob.tag;
+                auto const& hay = !ob.name.empty() ? ob.name : ob.tag;
                 if (!f.inc.empty() && !std::ranges::any_of(f.inc, [&](auto const& re) { return re.search(hay) || re.search(ob.tag); }))
                     continue;
                 if (!f.exc.empty() && std::ranges::any_of(f.exc, [&](auto const& re) { return re.search(hay) || re.search(ob.tag); }))
@@ -52,20 +52,20 @@ namespace provider {
             }
             return false;
         }
+    }
 
-        auto parse_host_config(std::string_view host_json) -> std::expected<HostConfig, std::string> {
-            if (host_json.size() > kMaxWorkspaceJsonBytes) return std::unexpected("host.json exceeds 8 MiB limit");
-            HostConfig host{.schema_version = 0};
-            if (auto err = glaze::read<glaze::opts{.error_on_unknown_keys = false}>(host, host_json))
-                return std::unexpected("invalid host.json: " + format_json_error(
-                    static_cast<std::uint32_t>(err.ec), err.count, err.custom_error_message, host_json));
-            if (host.schema_version != 2)
-                return std::unexpected(std::format(
-                    "unsupported host schema_version {} (only schema_version 2 is supported)", host.schema_version));
-            if (!host.workers_spec.empty() && !config::validate_workers_spec(host.workers_spec))
-                return std::unexpected("invalid host workers_spec: " + host.workers_spec);
-            return host;
-        }
+    auto ws_detail::parse_host_config(std::string_view host_json) -> std::expected<HostConfig, std::string> {
+        if (host_json.size() > kMaxWorkspaceJsonBytes) return provider_error("host.json exceeds 8 MiB limit");
+        HostConfig host{.schema_version = 0};
+        if (auto err = glaze::read<glaze::opts{.error_on_unknown_keys = false}>(host, host_json))
+            return std::unexpected("invalid host.json: " + format_json_error(
+                static_cast<std::uint32_t>(err.ec), err.count, err.custom_error_message, host_json));
+        if (host.schema_version != 2)
+            return std::unexpected(std::format(
+                "unsupported host schema_version {} (only schema_version 2 is supported)", host.schema_version));
+        if (!host.workers_spec.empty() && !config::validate_workers_spec(host.workers_spec))
+            return provider_error("invalid host workers_spec: ", host.workers_spec);
+        return host;
     }
 
     auto compose_workspace(std::string_view workspace_json, std::string_view host_json,

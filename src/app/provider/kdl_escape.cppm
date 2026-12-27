@@ -56,6 +56,22 @@ export namespace provider {
         }
     }
 
+    // Display names and device labels omit invalid bytes and ASCII controls.
+    // Truncate only on complete UTF-8 scalar boundaries.
+    [[nodiscard]] auto clean_utf8_label(std::string_view s, std::size_t limit) -> std::string {
+        std::string out;
+        out.reserve(std::min(s.size(), limit));
+        for (std::size_t i = 0; i < s.size();) {
+            auto const start = i;
+            auto const cp = kdl_escape_detail::decode_utf8_scalar(s, i);
+            if (!cp || *cp < 0x20u || *cp == 0x7fu) continue;
+            auto const len = i - start;
+            if (out.size() + len > limit) break;
+            out.append(s.data() + start, len);
+        }
+        return out;
+    }
+
     // Replaces any invalid UTF-8 byte sequences with U+FFFD so output is strictly valid UTF-8.
     [[nodiscard]] inline auto sanitize_utf8_text(std::string_view s) -> std::string {
         std::string out;
@@ -151,11 +167,17 @@ export namespace provider::kdl_emit {
         std::string text_;
     public:
         [[nodiscard]] auto view() const noexcept -> std::string_view { return text_; }
-        auto operator<<(std::string_view s) -> Writer& { text_.append(s); return *this; }
+        [[gnu::noinline]] auto operator<<(std::string_view s) -> Writer& { text_.append(s); return *this; }
+        // Most KDL fields are a literal prefix, one escaped value and a newline.
+        [[gnu::noinline]] auto quoted_line(std::string_view prefix, std::string_view value) -> void {
+            text_.append(prefix);
+            append_kdl_quoted(text_, value);
+            text_.push_back('\n');
+        }
         auto operator<<(char c) -> Writer& { text_.push_back(c); return *this; }
         auto operator<<(Quoted s) -> Writer& { append_kdl_quoted(text_, s.text); return *this; }
         template<std::integral T>
-        auto operator<<(T value) -> Writer& {
+        [[gnu::noinline]] auto operator<<(T value) -> Writer& {
             char digits[std::numeric_limits<T>::digits10 + 3];
             auto const end = std::to_chars(digits, digits + sizeof(digits), value).ptr;
             text_.append(digits, static_cast<std::size_t>(end - digits));

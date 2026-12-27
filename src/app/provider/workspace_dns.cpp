@@ -192,12 +192,12 @@ namespace provider::ws_detail {
         std::unordered_set<std::string> seen_raw, used_kdl;
         for (auto const& hc : ctx.ws.http_clients) {
             if (trim(hc.tag).empty())
-                return std::unexpected("invalid empty workspace http_client tag");
+                return provider_error("invalid empty workspace http_client tag");
             auto san = sanitize_tag(hc.tag, {});
             if (san.empty())
-                return std::unexpected("invalid workspace http_client tag '" + hc.tag + "'");
+                return provider_error("invalid workspace http_client tag '", hc.tag, "'");
             if (!seen_raw.insert(hc.tag).second)
-                return std::unexpected("duplicate workspace http_client tag '" + hc.tag + "'");
+                return provider_error("duplicate workspace http_client tag '", hc.tag, "'");
             if (san == hc.tag) {
                 used_kdl.insert(san);
                 ctx.http_client_kdl_tag_by_raw.emplace(hc.tag, san);
@@ -274,7 +274,7 @@ namespace provider::ws_detail {
 
         if (lower_ascii(ctx.ws.dns.mode) == "raw_kdl" && !trim(ctx.ws.dns.raw_kdl).empty()) {
             auto doc = glaze::read_kdl_document(ctx.ws.dns.raw_kdl);
-            if (!doc) return std::unexpected("invalid dns.raw_kdl syntax");
+            if (!doc) return provider_error("invalid dns.raw_kdl syntax");
             if (doc->size() == 1 && doc->front().name == "dns")
                 dns_out << ctx.ws.dns.raw_kdl << (ctx.ws.dns.raw_kdl.ends_with('\n') ? "" : "\n");
             else dns_out << "dns {\n" << ctx.ws.dns.raw_kdl << "\n}\n";
@@ -471,8 +471,8 @@ namespace provider::ws_detail {
             dns_out << "  }\n";
         }
         if (dns_rule_count > 0) dns_out << "  rules {\n" << dns_rules_os.view() << "  }\n";
-        dns_out << "  final " << kdl_emit::Quoted(resolved_default_tag == "direct" ? ctx.direct_dns_primary : ctx.remote_dns_primary) << '\n';
-        dns_out << "  strategy " << kdl_emit::Quoted(normalize_dns_strategy(sd.strategy)) << '\n';
+        dns_out.quoted_line("  final ", resolved_default_tag == "direct" ? ctx.direct_dns_primary : ctx.remote_dns_primary);
+        dns_out.quoted_line("  strategy ", normalize_dns_strategy(sd.strategy));
         if (sd.serve_stale_seconds > 0) dns_out << "  optimistic-cache-seconds " << sd.serve_stale_seconds << '\n';
         dns_out << "}\n";
         ctx.dns_emitted = true;

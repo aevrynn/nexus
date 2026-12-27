@@ -14,12 +14,12 @@ namespace provider::detail {
             if (val->kind == YamlVal::Kind::arr_v) {
                 for (auto const& item : val->arr) {
                     if (item.kind != YamlVal::Kind::str_v || item.sval.empty())
-                        return std::unexpected("invalid " + std::string(field) + " entry");
+                        return provider_error("invalid ", field, " entry");
                     out.push_back(item.sval);
                 }
                 return {};
             }
-            return std::unexpected("invalid " + std::string(field) + " type");
+            return provider_error("invalid ", field, " type");
         }
 
         auto looks_like_utls_name(std::string_view s) noexcept -> bool {
@@ -47,16 +47,15 @@ namespace provider::detail {
 
         auto convert_clash_proxy(YamlVal const& item, bool allow_external_files) -> std::expected<ParsedProxy, std::string> {
             auto type_v = item.get("type");
-            if (!type_v) return std::unexpected("proxy missing type");
+            if (!type_v) return provider_error("proxy missing type");
             auto kind = lower_ascii(type_v->as_str());
-            auto srv = item.get("server");
-            auto port_v = item.get("port");
-            auto port = port_v ? port_v->as_int() : std::nullopt;
-            std::string host_s = srv ? srv->as_str() : std::string{};
-            std::uint16_t port_u = (port && *port > 0 && *port <= 65535) ? static_cast<std::uint16_t>(*port) : std::uint16_t{0};
-            if (port_u == 0 && (kind == "hysteria2" || kind == "hy2")) {
-                if (auto* pv = item.get("ports"); pv && !pv->as_str().empty()) {
-                    auto ps = trim(pv->as_str());
+            auto host_s = get_str(item, "server");
+            auto port_u = valid_port(item.get("port")).value_or(0);
+            std::string hy2_ports;
+            if (kind == "hysteria2" || kind == "hy2") {
+                hy2_ports = get_str(item, "ports");
+                if (port_u == 0 && !hy2_ports.empty()) {
+                    auto ps = trim(hy2_ports);
                     auto end = ps.find_first_of(",-/");
                     auto first = ps.substr(0, end);
                     unsigned v = 0;
@@ -69,16 +68,15 @@ namespace provider::detail {
                 if (auto* peers = item.get("peers"); peers && peers->kind == YamlVal::Kind::arr_v && !peers->arr.empty()) {
                     auto const& p0 = peers->arr.front();
                     if (host_s.empty()) if (auto* s = p0.get("server")) host_s = s->as_str();
-                    if (port_u == 0) if (auto* pv = p0.get("port"); pv && pv->as_int() && *pv->as_int() > 0 && *pv->as_int() <= 65535)
-                        port_u = static_cast<std::uint16_t>(*pv->as_int());
+                    if (port_u == 0) port_u = valid_port(p0.get("port")).value_or(0);
                 }
             }
             if (host_s.empty() || port_u == 0)
-                return std::unexpected("proxy missing server or port");
+                return provider_error("proxy missing server or port");
             ParsedProxy p{};
             p.host = std::move(host_s);
             p.port = port_u;
-            auto raw_name = item.get("name") ? clean_display_name(item.get("name")->as_str()) : std::string{};
+            auto raw_name = clean_display_name(get_str(item, "name"));
             p.tag = sanitize_tag(raw_name, kind + "-" + p.host);
             p.display_name = raw_name.empty() ? p.tag : raw_name;
             if (auto* v = item.get("udp")) p.udp = v->as_bool(true);
@@ -130,43 +128,43 @@ namespace provider::detail {
             }
             if (kind == "vless") {
                 p.protocol = ProxyProtocol::vless;
-                p.secret = item.get("uuid") ? item.get("uuid")->as_str() : std::string{};
-                p.flow = item.get("flow") ? item.get("flow")->as_str() : std::string{};
+                p.secret = get_str(item, "uuid");
+                p.flow = get_str(item, "flow");
                 if (auto* enc = item.get("encryption"); enc && !enc->as_str().empty() && lower_ascii(enc->as_str()) != "none")
                     p.vless_encryption = enc->as_str();
                 p.tls_enabled = item.get("tls") ? item.get("tls")->as_bool(true) : true;
             } else if (kind == "trojan") {
                 p.protocol = ProxyProtocol::trojan;
-                p.secret = item.get("password") ? item.get("password")->as_str() : std::string{};
+                p.secret = get_str(item, "password");
             } else if (kind == "ss" || kind == "shadowsocks") {
                 p.protocol = ProxyProtocol::shadowsocks;
                 p.tls_enabled = false;
-                p.method = item.get("cipher") ? item.get("cipher")->as_str() : std::string{};
-                p.secret = item.get("password") ? item.get("password")->as_str() : std::string{};
+                p.method = get_str(item, "cipher");
+                p.secret = get_str(item, "password");
                 return p;
             } else if (kind == "hysteria2" || kind == "hy2") {
                 p.protocol = ProxyProtocol::hysteria2;
-                p.secret = item.get("password") ? item.get("password")->as_str() : std::string{};
+                p.secret = get_str(item, "password");
                 if (auto* v = item.get("obfs")) p.obfs = v->as_str();
                 if (auto* v = item.get("obfs-password")) p.obfs_password = v->as_str();
-                if (auto* v = item.get("ports"); v && !v->as_str().empty()) p.hy2_ports = v->as_str();
+                p.hy2_ports = std::move(hy2_ports);
                 if (auto* v = item.get("hop-interval"); v && v->as_int() && *v->as_int() > 0)
                     p.hy2_hop_interval_ms = static_cast<std::uint32_t>(std::min<std::int64_t>(*v->as_int() * 1000, 86400000));
                 if (auto* v = item.get("up")) p.hy2_up_mbps = parse_bw_mbps(v->as_str());
                 if (auto* v = item.get("down")) p.hy2_down_mbps = parse_bw_mbps(v->as_str());
             } else if (kind == "tuic") {
                 p.protocol = ProxyProtocol::tuic;
-                p.username = item.get("uuid") ? item.get("uuid")->as_str() : std::string{};
-                p.secret = item.get("password") ? item.get("password")->as_str() : std::string{};
+                p.username = get_str(item, "uuid");
+                p.secret = get_str(item, "password");
                 if (auto* v = item.get("congestion-controller")) p.congestion_control = v->as_str();
                 if (auto* v = item.get("udp-relay-mode")) p.udp_relay_mode = v->as_str();
             } else if (kind == "anytls") {
                 p.protocol = ProxyProtocol::anytls;
-                p.secret = item.get("password") ? item.get("password")->as_str() : std::string{};
+                p.secret = get_str(item, "password");
             } else if (kind == "snell") {
                 p.protocol = ProxyProtocol::snell;
                 p.tls_enabled = false;
-                p.secret = item.get("psk") ? item.get("psk")->as_str() : std::string{};
+                p.secret = get_str(item, "psk");
                 if (auto* v = item.get("version"); v && v->as_int()) p.snell_version = static_cast<int>(*v->as_int());
                 if (auto* v = item.get("userkey")) p.snell_userkey = v->as_str();
                 if (auto* v = item.get("mode")) p.snell_mode = lower_ascii(v->as_str());
@@ -182,42 +180,42 @@ namespace provider::detail {
                 if (auto* v = item.get("protocol")) {
                     auto protocol = lower_ascii(v->as_str());
                     if (protocol == "quic") p.naive_protocol = "h3";
-                    else if (protocol != "https") return std::unexpected("unsupported Naive protocol for " + p.tag);
+                    else if (protocol != "https") return provider_error("unsupported Naive protocol for ", p.tag);
                 } else if (auto* net = item.get("network"); net && lower_ascii(net->as_str()) == "quic") p.naive_protocol = "h3";
             } else if (kind == "ssh") {
                 p.protocol = ProxyProtocol::ssh;
                 p.tls_enabled = false;
-                p.username = item.get("username") ? item.get("username")->as_str() :
-                    (item.get("user") ? item.get("user")->as_str() : std::string{});
-                p.secret = item.get("password") ? item.get("password")->as_str() : std::string{};
+                auto const* username = item.get("username");
+                p.username = username ? username->as_str() : get_str(item, "user");
+                p.secret = get_str(item, "password");
                 if (auto* pk = item.get("private-key")) {
                     auto key = pk->as_str();
                     if (!allow_external_files && !key.empty() && !key.contains("BEGIN ") &&
                         (is_host_absolute_path(key) || key.starts_with('~')))
-                        return std::unexpected("external ssh private-key path is not allowed in untrusted subscription: " + p.tag);
+                        return provider_error("external ssh private-key path is not allowed in untrusted subscription: ", p.tag);
                     p.path = std::move(key);
                 }
                 if (auto ok = append_yaml_pins(item.get("host-key-sha256"), p.certificate_sha256, "host-key-sha256"); !ok)
                     return std::unexpected(ok.error());
                 if (auto* ci = item.get("cipher")) p.method = ci->as_str();
                 if (auto* pp = item.get("private-key-passphrase")) p.ssh_private_key_passphrase = pp->as_str();
-                if (item.get("private-key-passphrase-file") && !allow_external_files) return std::unexpected("external ssh passphrase path rejected: " + p.tag);
+                if (item.get("private-key-passphrase-file") && !allow_external_files) return provider_error("external ssh passphrase path rejected: ", p.tag);
                 if (auto* cv = item.get("client-version")) p.ssh_client_version = cv->as_str();
                 return p;
             } else if (kind == "socks5") {
                 p.protocol = ProxyProtocol::socks5;
                 p.tls_enabled = item.get("tls") && (item.get("tls")->as_bool(false) || item.get("tls")->kind == YamlVal::Kind::map_v);
-                if (p.tls_enabled) return std::unexpected("TLS over SOCKS5 is not supported: " + p.tag);
+                if (p.tls_enabled) return provider_error("TLS over SOCKS5 is not supported: ", p.tag);
             } else if (kind == "http") {
                 p.protocol = ProxyProtocol::http_connect;
                 if (auto* tv = item.get("tls"); tv && tv->kind == YamlVal::Kind::map_v)
-                    return std::unexpected("unsupported nested tls map on HTTP proxy: " + p.tag);
+                    return provider_error("unsupported nested tls map on HTTP proxy: ", p.tag);
                 p.tls_enabled = item.get("tls") ? item.get("tls")->as_bool(false) : false;
             } else if (kind == "wireguard") {
                 p.protocol = ProxyProtocol::wireguard;
                 p.tls_enabled = false;
-                p.wg_private_key = item.get("private-key") ? item.get("private-key")->as_str() : std::string{};
-                p.wg_peer_public_key = item.get("public-key") ? item.get("public-key")->as_str() : std::string{};
+                p.wg_private_key = get_str(item, "private-key");
+                p.wg_peer_public_key = get_str(item, "public-key");
                 if (auto* v = item.get("pre-shared-key")) p.wg_preshared_key = v->as_str();
                 else if (auto* v2 = item.get("preshared-key")) p.wg_preshared_key = v2->as_str();
                 if (auto* v = item.get("ip")) p.wg_local_ipv4 = v->as_str();
@@ -234,7 +232,7 @@ namespace provider::detail {
                     for (auto const& pe : peers->arr) {
                         ParsedWireGuardPeer wp{};
                         if (auto* s = pe.get("server")) wp.host = s->as_str();
-                        if (auto* pv = pe.get("port"); pv && pv->as_int() && *pv->as_int() > 0 && *pv->as_int() <= 65535) wp.port = static_cast<std::uint16_t>(*pv->as_int());
+                        wp.port = valid_port(pe.get("port")).value_or(0);
                         if (auto* pk = pe.get("public-key")) wp.public_key = pk->as_str();
                         if (auto* psk = pe.get("pre-shared-key")) wp.preshared_key = psk->as_str();
                         else if (auto* psk2 = pe.get("preshared-key")) wp.preshared_key = psk2->as_str();
@@ -250,7 +248,7 @@ namespace provider::detail {
                 }
                 return p;
             } else {
-                return std::unexpected("unsupported Clash proxy type: " + kind);
+                return provider_error("unsupported Clash proxy type: ", kind);
             }
             for (auto key : {"certificate-sha256", "certificate_sha256",
                              "certificate-public-key-sha256", "certificate_public_key_sha256"}) {
@@ -259,7 +257,7 @@ namespace provider::detail {
             }
             if (p.protocol == ProxyProtocol::socks5) {
                 if (!p.certificate_sha256.empty())
-                    return std::unexpected("TLS certificate pin over SOCKS5 is not supported: " + p.tag);
+                    return provider_error("TLS certificate pin over SOCKS5 is not supported: ", p.tag);
                 return p;
             }
             if (p.sni.empty() && p.tls_enabled) p.sni = p.host;
@@ -301,17 +299,17 @@ namespace provider::detail {
     auto parse_clash_yaml(std::string_view body, bool allow_external_files) -> std::expected<ParsedDocument, std::string> {
         auto root = parse_yaml_dom(body);
         if (!root) return std::unexpected(root.error());
-        if (root->kind != YamlVal::Kind::map_v) return std::unexpected("Clash YAML root must be a mapping");
+        if (root->kind != YamlVal::Kind::map_v) return provider_error("Clash YAML root must be a mapping");
         ParsedDocument doc{};
         doc.detected_format = ProviderFormat::clash_yaml;
-        if (auto* mp = root->get("mixed-port"); mp && mp->as_int() && *mp->as_int() > 0 && *mp->as_int() <= 65535) {
-            doc.inbound_port = static_cast<std::uint16_t>(*mp->as_int());
+        if (auto mp = valid_port(root->get("mixed-port"))) {
+            doc.inbound_port = *mp;
             doc.inbound_type = "mixed";
-        } else if (auto* sp = root->get("socks-port"); sp && sp->as_int() && *sp->as_int() > 0 && *sp->as_int() <= 65535) {
-            doc.inbound_port = static_cast<std::uint16_t>(*sp->as_int());
+        } else if (auto sp = valid_port(root->get("socks-port"))) {
+            doc.inbound_port = *sp;
             doc.inbound_type = "socks5";
-        } else if (auto* hp = root->get("port"); hp && hp->as_int() && *hp->as_int() > 0 && *hp->as_int() <= 65535) {
-            doc.inbound_port = static_cast<std::uint16_t>(*hp->as_int());
+        } else if (auto hp = valid_port(root->get("port"))) {
+            doc.inbound_port = *hp;
             doc.inbound_type = "http";
         }
         if (auto* px = root->get("proxies"); px && px->kind == YamlVal::Kind::arr_v) {
@@ -348,8 +346,8 @@ namespace provider::detail {
                 }
                 auto const inc_all = (item.get("include-all") && item.get("include-all")->as_bool(false)) ||
                     (item.get("include-all-proxies") && item.get("include-all-proxies")->as_bool(false));
-                auto const filter_str = item.get("filter") ? item.get("filter")->as_str() : std::string{};
-                auto const ex_filter_str = item.get("exclude-filter") ? item.get("exclude-filter")->as_str() : std::string{};
+                auto const filter_str = get_str(item, "filter");
+                auto const ex_filter_str = get_str(item, "exclude-filter");
                 if (inc_all || !filter_str.empty() || !ex_filter_str.empty()) {
                     g.has_filter = !filter_str.empty() || !ex_filter_str.empty();
                     auto compile_opt = [](std::string_view pat) -> std::optional<std::vector<rules::BoundedRegex>> {

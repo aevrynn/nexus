@@ -259,7 +259,7 @@ namespace provider::ws_detail {
         rules_os << "    - \"sniff\"\n";
         if (ctx.dns_emitted && any_inbound_udp_capable(ctx.host))
             rules_os << "    - action=\"hijack-dns\" {\n      or {\n        protocol \"dns\"\n        port 53\n      }\n    }\n";
-        rules_os << "    - \"route-mode\" \"direct\" to=\"direct\"\n    - \"route-mode\" \"global\" to=" << kdl_emit::Quoted(global_target) << '\n';
+        rules_os.quoted_line("    - \"route-mode\" \"direct\" to=\"direct\"\n    - \"route-mode\" \"global\" to=", global_target);
         auto ds = lower_ascii(scheme.domain_strategy);
         bool resolve_emitted = false;
         if (ctx.dns_emitted && ds == "ip-on-demand") { rules_os << "    - \"resolve\"\n"; resolve_emitted = true; }
@@ -361,7 +361,7 @@ namespace provider::ws_detail {
             } else {
                 dr = ctx.direct_dns_primary;
                 if (dr.empty() || !ctx.dns_emitted)
-                    return std::unexpected("http-client '" + hc.tag + "' requires a DNS resolver");
+                    return provider_error("http-client '", hc.tag, "' requires a DNS resolver");
             }
             std::string ca;
             if (!hc.ca_file.empty()) {
@@ -380,7 +380,7 @@ namespace provider::ws_detail {
         if (!ctx.ws.default_http_client.empty()) {
             auto it = ctx.http_client_kdl_tag_by_raw.find(ctx.ws.default_http_client);
             if (it == ctx.http_client_kdl_tag_by_raw.end())
-                return std::unexpected("default_http_client references undefined http_client '" + ctx.ws.default_http_client + "'");
+                return provider_error("default_http_client references undefined http_client '", ctx.ws.default_http_client, "'");
             default_hc = it->second;
         }
         for (auto const& a : ctx.ws.rule_sets) {
@@ -395,7 +395,7 @@ namespace provider::ws_detail {
         // Pass 2: generate implicit default direct client ONLY when omitted references need one.
         if (need_implicit_default) {
             if (!ctx.dns_emitted || ctx.direct_dns_primary.empty())
-                return std::unexpected("remote rule-set requires a DNS resolver for implicit http-client");
+                return provider_error("remote rule-set requires a DNS resolver for implicit http-client");
             std::string impl_tag = configured_kdl_tags.contains("ruleset-http")
                 ? std::string("ruleset-http-default") : std::string("ruleset-http");
             for (unsigned n = 2; configured_kdl_tags.contains(impl_tag); ++n)
@@ -410,19 +410,19 @@ namespace provider::ws_detail {
         bool emit_http_clients = (ctx.any_workspace_remote_ruleset || route_has_remote || dns_has_remote || !resolved_clients.empty());
         if (emit_http_clients) {
             if (!ctx.dns_emitted)
-                return std::unexpected("http-clients require an active DNS configuration");
+                return provider_error("http-clients require an active DNS configuration");
             if (resolved_clients.empty()) {
                 if (ctx.direct_dns_primary.empty())
-                    return std::unexpected("remote rule-set requires a DNS resolver for implicit http-client");
+                    return provider_error("remote rule-set requires a DNS resolver for implicit http-client");
                 resolved_clients.push_back({"ruleset-http", "direct", ctx.direct_dns_primary, ctx.resolved_ca_file});
                 default_hc = "ruleset-http";
             }
             http_clients_out << "http-clients {\n";
-            if (!default_hc.empty()) http_clients_out << "  default " << kdl_emit::Quoted(default_hc) << '\n';
+            if (!default_hc.empty()) http_clients_out.quoted_line("  default ", default_hc);
             for (auto const& hc : resolved_clients) {
                 http_clients_out << "  " << kdl_emit::Quoted(hc.tag) << " {\n    outbound " << kdl_emit::Quoted(hc.outbound)
                                  << "\n    domain-resolver " << kdl_emit::Quoted(hc.domain_resolver) << '\n';
-                if (!hc.ca_file.empty()) http_clients_out << "    ca-file " << kdl_emit::Quoted(hc.ca_file) << '\n';
+                if (!hc.ca_file.empty()) http_clients_out.quoted_line("    ca-file ", hc.ca_file);
                 http_clients_out << "  }\n";
             }
             http_clients_out << "}\n";

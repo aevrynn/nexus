@@ -66,23 +66,23 @@ namespace provider::detail {
             auto const* v = obj.get("invert");
             if (!v) return false;
             if (v->kind != JsonVal::Kind::bool_v)
-                return std::unexpected("route.rules[]: 'invert' must be a boolean");
+                return provider_error("route.rules[]: 'invert' must be a boolean");
             return v->bval;
         }
 
         auto scalar_list_item(JsonVal const& el, std::string_view key) -> std::expected<std::string, std::string> {
             if (el.kind != JsonVal::Kind::str_v && el.kind != JsonVal::Kind::int_v)
-                return std::unexpected("route.rules[]: invalid value type for predicate '" + std::string(key) + "'");
+                return provider_error("route.rules[]: invalid value type for predicate '", key, "'");
             auto s = std::string(trim(el.as_str()));
             if (s.empty())
-                return std::unexpected("route.rules[]: empty value for predicate '" + std::string(key) + "'");
+                return provider_error("route.rules[]: empty value for predicate '", key, "'");
             return s;
         }
 
         auto collect_kv_ctx_predicate(JsonVal const& v, std::string_view kdl_key, char sep, bool lower_key,
                                       std::vector<ParsedRulePredicate>& preds) -> std::expected<void, std::string> {
             if (v.kind == JsonVal::Kind::null_v || v.kind == JsonVal::Kind::bool_v)
-                return std::unexpected("route.rules[]: invalid value for predicate '" + std::string(kdl_key) + "'");
+                return provider_error("route.rules[]: invalid value for predicate '", kdl_key, "'");
             std::vector<std::string> vals;
             auto push_v = [&](std::string s) {
                 s = std::string(trim(s));
@@ -99,7 +99,7 @@ namespace provider::detail {
                     };
                     if (entry.kind == JsonVal::Kind::arr_v) {
                         if (entry.arr.empty())
-                            return std::unexpected("route.rules[]: empty array for predicate '" + std::string(kdl_key) + "'");
+                            return provider_error("route.rules[]: empty array for predicate '", kdl_key, "'");
                         for (auto const& el : entry.arr) if (auto ok = add(el); !ok) return ok;
                     } else if (auto ok = add(entry); !ok) return ok;
                 }
@@ -115,7 +115,7 @@ namespace provider::detail {
                 push_v(std::move(*sv));
             }
             if (vals.empty())
-                return std::unexpected("route.rules[]: empty or invalid value for predicate '" + std::string(kdl_key) + "'");
+                return provider_error("route.rules[]: empty or invalid value for predicate '", kdl_key, "'");
             preds.push_back({std::string(kdl_key), std::move(vals)});
             return {};
         }
@@ -172,13 +172,13 @@ namespace provider::detail {
                 if (is_rule_meta_key(k, false, is_sub)) {
                     if (is_sub && k == "type") {
                         if (v.kind != JsonVal::Kind::str_v || lower_ascii(v.sval) != "default")
-                            return std::unexpected("route.rules[]: unsupported nested logical sub-rule type");
+                            return provider_error("route.rules[]: unsupported nested logical sub-rule type");
                     }
                     continue;
                 }
                 if (auto kk = map_list_predicate_key(k); !kk.empty()) {
                     if (v.kind == JsonVal::Kind::null_v || v.kind == JsonVal::Kind::bool_v || v.kind == JsonVal::Kind::obj_v)
-                        return std::unexpected("route.rules[]: invalid value for predicate '" + k + "'");
+                        return provider_error("route.rules[]: invalid value for predicate '", k, "'");
                     std::vector<std::string> vals;
                     auto push_val = [&](JsonVal const& el) -> std::expected<void, std::string> {
                         auto sv = scalar_list_item(el, k);
@@ -195,17 +195,17 @@ namespace provider::detail {
                             if (s.ends_with('-')) s += "65535";
                         }
                         if (s.empty())
-                            return std::unexpected("route.rules[]: invalid value for predicate '" + k + "'");
+                            return provider_error("route.rules[]: invalid value for predicate '", k, "'");
                         if (!std::ranges::contains(vals, s)) vals.push_back(std::move(s));
                         return {};
                     };
                     if (v.kind == JsonVal::Kind::arr_v) {
                         for (auto const& el : v.arr) if (auto ok = push_val(el); !ok) return ok;
                     } else if (auto ok = push_val(v); !ok) return ok;
-                    if (vals.empty()) return std::unexpected("route.rules[]: empty or invalid value for predicate '" + k + "'");
+                    if (vals.empty()) return provider_error("route.rules[]: empty or invalid value for predicate '", k, "'");
                     append_bucketed_predicate(preds, bucket_idx, kk, std::move(vals));
                 } else if (auto bk = map_bool_predicate_key(k); !bk.empty()) {
-                    if (v.kind != JsonVal::Kind::bool_v) return std::unexpected("route.rules[]: predicate '" + k + "' must be a boolean");
+                    if (v.kind != JsonVal::Kind::bool_v) return provider_error("route.rules[]: predicate '", k, "' must be a boolean");
                     if (v.bval) append_bucketed_predicate(preds, bucket_idx, bk, {"true"});
                 } else if (k == "dns_server_address" || k == "dns_search_domain" || k == "network_interface_address") {
                     auto kdl_k = (k == "dns_server_address") ? "dns-server-address"
@@ -213,7 +213,7 @@ namespace provider::detail {
                     bool net_if = (k == "network_interface_address");
                     if (auto ok = collect_kv_ctx_predicate(v, kdl_k, net_if ? ':' : '=', net_if, preds); !ok) return ok;
                 } else {
-                    return std::unexpected("route.rules[]: unsupported sing-box rule predicate '" + k + "'");
+                    return provider_error("route.rules[]: unsupported sing-box rule predicate '", k, "'");
                 }
             }
             return {};
@@ -229,8 +229,7 @@ namespace provider::detail {
             if (auto* ut = r.get("udp_timeout"); ut && !ut->as_str().empty())
                 pr.udp_timeout_ms = parse_interval_clamped(ut->as_str(), 1000, 3600000, 0);
             if (auto* ud = r.get("udp_disable_domain_unmapping")) pr.udp_disable_domain_unmapping = ud->as_bool(false);
-            if ((r.get("tls_fragment") && r.get("tls_fragment")->as_bool(false)) ||
-                (r.get("tls_record_fragment") && r.get("tls_record_fragment")->as_bool(false)))
+            if (get_bool(r, "tls_fragment") || get_bool(r, "tls_record_fragment"))
                 pr.tls_record_fragment = true;
             if (auto* fd = r.get("fallback_delay"); fd && fd->kind == JsonVal::Kind::str_v && !fd->sval.empty())
                 pr.fallback_delay = fd->sval;
@@ -276,7 +275,7 @@ namespace provider::detail {
         }
         if (auto* dhc = route.get("default_http_client")) {
             if (dhc->kind != JsonVal::Kind::str_v || trim(dhc->sval).empty())
-                return std::unexpected("route.default_http_client must be a non-empty string");
+                return provider_error("route.default_http_client must be a non-empty string");
             auto it = doc.http_client_raw_to_tag.find(dhc->sval);
             if (it == doc.http_client_raw_to_tag.end())
                 return std::unexpected("route.default_http_client references undefined http_client '" + dhc->sval + "'");
@@ -295,7 +294,7 @@ namespace provider::detail {
         if (auto* rsets = route.get("rule_set"); rsets && rsets->kind == JsonVal::Kind::arr_v) {
             for (auto const& item : rsets->arr) {
                 if (item.kind != JsonVal::Kind::obj_v) continue;
-                auto tag = sanitize_tag(item.get("tag") ? item.get("tag")->as_str() : std::string{}, {});
+                auto tag = sanitize_tag(get_str(item, "tag"), {});
                 if (tag.empty()) continue;
                 ParsedRuleSet rs{.tag = std::move(tag)};
                 auto t = lower_ascii(item.get("type") ? item.get("type")->as_str() : std::string("remote"));
@@ -306,7 +305,7 @@ namespace provider::detail {
                 if (auto* p = item.get("path")) rs.path = std::string(trim(p->as_str()));
                 if (auto* hc = item.get("http_client")) {
                     if (hc->kind != JsonVal::Kind::str_v || trim(hc->sval).empty())
-                        return std::unexpected("route.rule_set '" + rs.tag + "' http_client must be a non-empty string");
+                        return provider_error("route.rule_set '", rs.tag, "' http_client must be a non-empty string");
                     auto it = doc.http_client_raw_to_tag.find(hc->sval);
                     if (it == doc.http_client_raw_to_tag.end())
                         return std::unexpected("route.rule_set '" + rs.tag + "' references undefined http_client '" + hc->sval + "'");
@@ -328,33 +327,33 @@ namespace provider::detail {
         if (auto* rules = route.get("rules"); rules && rules->kind == JsonVal::Kind::arr_v) {
             for (auto const& r : rules->arr) {
                 if (r.kind != JsonVal::Kind::obj_v)
-                    return std::unexpected("route.rules[]: rule entry must be a JSON object");
+                    return provider_error("route.rules[]: rule entry must be a JSON object");
                 auto inv_r = parse_invert_bool(r);
                 if (!inv_r) return std::unexpected(inv_r.error());
                 bool inv = *inv_r;
                 std::string rtype;
                 if (auto const* tv = r.get("type")) {
                     if (tv->kind != JsonVal::Kind::str_v)
-                        return std::unexpected("route.rules[]: 'type' must be a string");
+                        return provider_error("route.rules[]: 'type' must be a string");
                     rtype = lower_ascii(tv->sval);
                 }
                 if (rtype == "logical") {
                     for (auto const& [k, _] : r.obj) {
                         if (!is_rule_meta_key(k, true, false))
-                            return std::unexpected("route.rules[]: unsupported key '" + k + "' on logical rule");
+                            return provider_error("route.rules[]: unsupported key '", k, "' on logical rule");
                     }
                 } else if (!rtype.empty() && rtype != "default") {
-                    return std::unexpected("route.rules[]: unsupported sing-box rule type '" + rtype + "'");
+                    return provider_error("route.rules[]: unsupported sing-box rule type '", rtype, "'");
                 }
                 std::string out, act;
                 if (auto const* ov = r.get("outbound")) {
                     if (ov->kind != JsonVal::Kind::str_v)
-                        return std::unexpected("route.rules[]: 'outbound' must be a string");
+                        return provider_error("route.rules[]: 'outbound' must be a string");
                     out = ov->sval;
                 }
                 if (auto const* av = r.get("action")) {
                     if (av->kind != JsonVal::Kind::str_v)
-                        return std::unexpected("route.rules[]: 'action' must be a string");
+                        return provider_error("route.rules[]: 'action' must be a string");
                     act = lower_ascii(av->sval);
                 }
                 if (act.empty()) act = out.empty() ? std::string{} : std::string("route");
@@ -405,41 +404,41 @@ namespace provider::detail {
                     std::string mode = "and";
                     if (auto const* mv = r.get("mode")) {
                         if (mv->kind != JsonVal::Kind::str_v)
-                            return std::unexpected("route.rules[]: logical 'mode' must be a string");
+                            return provider_error("route.rules[]: logical 'mode' must be a string");
                         mode = lower_ascii(mv->sval);
                     }
                     auto const* subs = r.get("rules");
                     if (mode == "and" && subs && subs->kind == JsonVal::Kind::arr_v && !subs->arr.empty()) {
                         for (auto const& sub : subs->arr) {
                             if (sub.kind != JsonVal::Kind::obj_v)
-                                return std::unexpected("route.rules[]: logical 'and' sub-rule must be an object");
+                                return provider_error("route.rules[]: logical 'and' sub-rule must be an object");
                             auto sub_inv = parse_invert_bool(sub);
                             if (!sub_inv) return std::unexpected(sub_inv.error());
                             if (*sub_inv)
-                                return std::unexpected("route.rules[]: unsupported inverted logical 'and' sub-rule");
+                                return provider_error("route.rules[]: unsupported inverted logical 'and' sub-rule");
                             if (auto ok = collect_rule_predicates(sub, preds, true); !ok) return std::unexpected(ok.error());
                         }
-                        if (preds.empty()) return std::unexpected("route.rules[]: logical 'and' rule has no predicates");
+                        if (preds.empty()) return provider_error("route.rules[]: logical 'and' rule has no predicates");
                     } else if (mode == "or" && subs && subs->kind == JsonVal::Kind::arr_v && !subs->arr.empty()) {
                         branches.reserve(subs->arr.size());
                         for (auto const& sub : subs->arr) {
                             if (sub.kind != JsonVal::Kind::obj_v)
-                                return std::unexpected("route.rules[]: logical 'or' sub-rule must be an object");
+                                return provider_error("route.rules[]: logical 'or' sub-rule must be an object");
                             auto sub_inv = parse_invert_bool(sub);
                             if (!sub_inv) return std::unexpected(sub_inv.error());
                             std::vector<ParsedRulePredicate> sp;
                             if (auto ok = collect_rule_predicates(sub, sp, true); !ok) return std::unexpected(ok.error());
-                            if (sp.empty()) return std::unexpected("route.rules[]: logical 'or' sub-rule has no predicates");
+                            if (sp.empty()) return provider_error("route.rules[]: logical 'or' sub-rule has no predicates");
                             branches.push_back(ParsedRuleBranch{.invert = *sub_inv, .predicates = std::move(sp)});
                         }
                     } else {
-                        return std::unexpected("route.rules[]: unsupported logical sing-box route rule (mode='" + mode + "')");
+                        return provider_error("route.rules[]: unsupported logical sing-box route rule (mode='", mode, "')");
                     }
                 } else {
                     if (auto ok = collect_rule_predicates(r, preds, false); !ok) return std::unexpected(ok.error());
                 }
                 if (inv && preds.empty() && branches.empty())
-                    return std::unexpected("route.rules[]: inverted rule requires at least one predicate");
+                    return provider_error("route.rules[]: inverted rule requires at least one predicate");
                 if (preds.empty() && branches.empty() && act == "route") continue;
                 doc.rules.push_back(make_rule(std::move(preds), std::move(branches), inv));
             }

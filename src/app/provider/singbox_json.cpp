@@ -18,50 +18,50 @@ namespace provider::detail {
             auto skip_ws() noexcept -> void { while (pos < src.size() && (src[pos] == ' ' || src[pos] == '\t' || src[pos] == '\n' || src[pos] == '\r')) ++pos; }
             auto take(char ch) noexcept -> bool { skip_ws(); if (pos >= src.size() || src[pos] != ch) return false; ++pos; return true; }
             auto read_string() -> std::expected<std::string, std::string> {
-                if (!take('"')) return std::unexpected("expected JSON string");
+                if (!take('"')) return provider_error("expected JSON string");
                 std::string out;
                 auto is_cont = [](unsigned char b) noexcept { return (b & 0xc0u) == 0x80u; };
                 while (pos < src.size()) {
                     auto uc = static_cast<unsigned char>(src[pos++]);
                     if (uc == '"') return out;
-                    if (uc < 0x20u) return std::unexpected("unescaped JSON control character");
+                    if (uc < 0x20u) return provider_error("unescaped JSON control character");
                     if (uc >= 0x80u) {
                         if (uc >= 0xc2u && uc <= 0xdfu) {
                             if (pos >= src.size() || !is_cont(static_cast<unsigned char>(src[pos])))
-                                return std::unexpected("invalid UTF-8 sequence in JSON string");
+                                return provider_error("invalid UTF-8 sequence in JSON string");
                             out.push_back(static_cast<char>(uc));
                             out.push_back(src[pos++]);
                         } else if (uc >= 0xe0u && uc <= 0xefu) {
-                            if (pos + 2u > src.size()) return std::unexpected("truncated UTF-8 sequence in JSON string");
+                            if (pos + 2u > src.size()) return provider_error("truncated UTF-8 sequence in JSON string");
                             auto b1 = static_cast<unsigned char>(src[pos]);
                             auto b2 = static_cast<unsigned char>(src[pos + 1u]);
                             if (!is_cont(b1) || !is_cont(b2) ||
                                 (uc == 0xe0u && b1 < 0xa0u) || (uc == 0xedu && b1 >= 0xa0u))
-                                return std::unexpected("invalid UTF-8 sequence in JSON string");
+                                return provider_error("invalid UTF-8 sequence in JSON string");
                             out.push_back(static_cast<char>(uc));
                             out.push_back(static_cast<char>(b1));
                             out.push_back(static_cast<char>(b2));
                             pos += 2u;
                         } else if (uc >= 0xf0u && uc <= 0xf4u) {
-                            if (pos + 3u > src.size()) return std::unexpected("truncated UTF-8 sequence in JSON string");
+                            if (pos + 3u > src.size()) return provider_error("truncated UTF-8 sequence in JSON string");
                             auto b1 = static_cast<unsigned char>(src[pos]);
                             auto b2 = static_cast<unsigned char>(src[pos + 1u]);
                             auto b3 = static_cast<unsigned char>(src[pos + 2u]);
                             if (!is_cont(b1) || !is_cont(b2) || !is_cont(b3) ||
                                 (uc == 0xf0u && b1 < 0x90u) || (uc == 0xf4u && b1 >= 0x90u))
-                                return std::unexpected("invalid UTF-8 sequence in JSON string");
+                                return provider_error("invalid UTF-8 sequence in JSON string");
                             out.push_back(static_cast<char>(uc));
                             out.push_back(static_cast<char>(b1));
                             out.push_back(static_cast<char>(b2));
                             out.push_back(static_cast<char>(b3));
                             pos += 3u;
                         } else {
-                            return std::unexpected("invalid UTF-8 lead byte in JSON string");
+                            return provider_error("invalid UTF-8 lead byte in JSON string");
                         }
                         continue;
                     }
                     if (uc != '\\') { out.push_back(static_cast<char>(uc)); continue; }
-                    if (pos >= src.size()) return std::unexpected("truncated JSON escape");
+                    if (pos >= src.size()) return provider_error("truncated JSON escape");
                     char e = src[pos++];
                     switch (e) {
                     case '"': case '\\': case '/': out.push_back(e); break;
@@ -71,35 +71,35 @@ namespace provider::detail {
                     case 'r': out.push_back('\r'); break;
                     case 't': out.push_back('\t'); break;
                     case 'u': {
-                        if (pos + 4 > src.size()) return std::unexpected("truncated JSON unicode escape");
+                        if (pos + 4 > src.size()) return provider_error("truncated JSON unicode escape");
                         unsigned cp = 0;
                         auto [end, ec] = std::from_chars(src.data() + pos, src.data() + pos + 4, cp, 16);
-                        if (ec != std::errc{} || end != src.data() + pos + 4) return std::unexpected("invalid JSON unicode escape");
+                        if (ec != std::errc{} || end != src.data() + pos + 4) return provider_error("invalid JSON unicode escape");
                         pos += 4;
                         if (cp >= 0xd800u && cp <= 0xdbffu) {
                             if (pos + 6 > src.size() || src[pos] != '\\' || src[pos + 1] != 'u')
-                                return std::unexpected("unpaired high surrogate in JSON unicode escape");
+                                return provider_error("unpaired high surrogate in JSON unicode escape");
                             unsigned lo = 0;
                             auto [e2, ec2] = std::from_chars(src.data() + pos + 2, src.data() + pos + 6, lo, 16);
                             if (ec2 != std::errc{} || e2 != src.data() + pos + 6 || lo < 0xdc00u || lo > 0xdfffu)
-                                return std::unexpected("invalid low surrogate in JSON unicode escape");
+                                return provider_error("invalid low surrogate in JSON unicode escape");
                             cp = 0x10000u + (((cp - 0xd800u) << 10) | (lo - 0xdc00u));
                             pos += 6;
                         } else if (cp >= 0xdc00u && cp <= 0xdfffu) {
-                            return std::unexpected("unpaired low surrogate in JSON unicode escape");
+                            return provider_error("unpaired low surrogate in JSON unicode escape");
                         }
                         append_utf8(out, cp);
                         break;
                     }
-                    default: return std::unexpected("invalid JSON escape");
+                    default: return provider_error("invalid JSON escape");
                     }
                 }
-                return std::unexpected("unterminated JSON string");
+                return provider_error("unterminated JSON string");
             }
             auto parse(unsigned depth = 0) -> std::expected<JsonVal, std::string> {
-                if (depth > 32) return std::unexpected("JSON nesting exceeds depth 32");
+                if (depth > 32) return provider_error("JSON nesting exceeds depth 32");
                 skip_ws();
-                if (pos >= src.size()) return std::unexpected("unexpected end of JSON");
+                if (pos >= src.size()) return provider_error("unexpected end of JSON");
                 char c = src[pos];
                 if (c == '"') { auto s = read_string(); return s ? std::expected<JsonVal, std::string>(JsonVal{JsonVal::Kind::str_v, false, 0, std::move(*s)}) : std::unexpected(s.error()); }
                 if (c == 't' && src.substr(pos).starts_with("true")) { pos += 4; return JsonVal{JsonVal::Kind::bool_v, true}; }
@@ -114,7 +114,7 @@ namespace provider::detail {
                         if (!item) return item;
                         arr.arr.push_back(std::move(*item));
                         if (take(']')) return arr;
-                        if (!take(',')) return std::unexpected("expected ',' or ']' in JSON array");
+                        if (!take(',')) return provider_error("expected ',' or ']' in JSON array");
                     }
                 }
                 if (c == '{') {
@@ -124,23 +124,23 @@ namespace provider::detail {
                     for (;;) {
                         auto k = read_string();
                         if (!k) return std::unexpected(k.error());
-                        if (!take(':')) return std::unexpected("expected ':' in JSON object");
+                        if (!take(':')) return provider_error("expected ':' in JSON object");
                         auto v = parse(depth + 1);
                         if (!v) return v;
                         obj.obj.emplace_back(std::move(*k), std::move(*v));
                         if (take('}')) return obj;
-                        if (!take(',')) return std::unexpected("expected ',' or '}' in JSON object");
+                        if (!take(',')) return provider_error("expected ',' or '}' in JSON object");
                     }
                 }
                 if (c == '-' || (c >= '0' && c <= '9')) {
                     auto start = pos;
                     if (src[pos] == '-') ++pos;
                     if (pos >= src.size() || src[pos] < '0' || src[pos] > '9')
-                        return std::unexpected("invalid JSON number");
+                        return provider_error("invalid JSON number");
                     if (src[pos] == '0') {
                         ++pos;
                         if (pos < src.size() && src[pos] >= '0' && src[pos] <= '9')
-                            return std::unexpected("invalid JSON number leading zero");
+                            return provider_error("invalid JSON number leading zero");
                     } else {
                         while (pos < src.size() && src[pos] >= '0' && src[pos] <= '9') ++pos;
                     }
@@ -149,7 +149,7 @@ namespace provider::detail {
                         is_flt = true;
                         ++pos;
                         if (pos >= src.size() || src[pos] < '0' || src[pos] > '9')
-                            return std::unexpected("invalid JSON number fraction");
+                            return provider_error("invalid JSON number fraction");
                         while (pos < src.size() && src[pos] >= '0' && src[pos] <= '9') ++pos;
                     }
                     if (pos < src.size() && (src[pos] == 'e' || src[pos] == 'E')) {
@@ -157,7 +157,7 @@ namespace provider::detail {
                         ++pos;
                         if (pos < src.size() && (src[pos] == '+' || src[pos] == '-')) ++pos;
                         if (pos >= src.size() || src[pos] < '0' || src[pos] > '9')
-                            return std::unexpected("invalid JSON number exponent");
+                            return provider_error("invalid JSON number exponent");
                         while (pos < src.size() && src[pos] >= '0' && src[pos] <= '9') ++pos;
                     }
                     if (!is_flt) {
@@ -167,19 +167,9 @@ namespace provider::detail {
                     }
                     return JsonVal{JsonVal::Kind::dbl_v, false, 0, std::string(src.substr(start, pos - start))};
                 }
-                return std::unexpected("unexpected JSON token");
+                return provider_error("unexpected JSON token");
             }
         };
-
-        auto get_str(JsonVal const& ob, std::string_view key) -> std::string {
-            auto const* v = ob.get(key);
-            return v ? v->as_str() : std::string{};
-        }
-
-        auto valid_port(JsonVal const* v) -> std::optional<std::uint16_t> {
-            auto iv = v ? v->as_int() : std::nullopt;
-            return (iv && *iv > 0 && *iv <= 65535) ? std::optional(static_cast<std::uint16_t>(*iv)) : std::nullopt;
-        }
 
         auto parse_dial_common(JsonVal const& ob, ParsedProxy& p, SingboxTargetRegistry const& targets,
                                std::unordered_map<std::string, std::string> const& dns_raw_to_tag) -> void {
@@ -279,7 +269,8 @@ namespace provider::detail {
 
             if (type == "tor") {
                 p.protocol = ProxyProtocol::tor; p.tls_enabled = false; p.udp = false;
-                p.host = !get_str(ob, "server").empty() ? get_str(ob, "server") : std::string("127.0.0.1");
+                p.host = get_str(ob, "server");
+                if (p.host.empty()) p.host = "127.0.0.1";
                 p.port = valid_port(ob.get("server_port")).value_or(9050);
                 if (auto* trc = ob.get("torrc"); trc && trc->kind == JsonVal::Kind::obj_v)
                     if (auto sp = valid_port(trc->get("SocksPort"))) p.port = *sp;
@@ -293,7 +284,7 @@ namespace provider::detail {
             auto* srv = ob.get("server");
             auto port = valid_port(ob.get("server_port"));
             if (!srv || srv->as_str().empty() || !port)
-                return std::unexpected("outbound '" + tag_raw + "' missing server/server_port");
+                return provider_error("outbound '", tag_raw, "' missing server/server_port");
             p.host = srv->as_str(); p.port = *port;
             p.tag = assigned_tag(type + "-" + p.host);
             p.display_name = tag_raw.empty() ? p.tag : tag_raw;
@@ -320,7 +311,7 @@ namespace provider::detail {
                 if (auto* dn = ob.get("down_mbps"); dn && dn->as_int() && *dn->as_int() > 0) p.hy2_down_mbps = static_cast<std::uint32_t>(*dn->as_int());
             } else if (type == "snell") {
                 p.protocol = ProxyProtocol::snell; p.tls_enabled = false;
-                p.secret = !get_str(ob, "psk").empty() ? get_str(ob, "psk") : get_str(ob, "password");
+                p.secret = first_str(ob, {"psk", "password"});
                 if (auto* v = ob.get("version"); v && v->as_int()) {
                     auto iv = *v->as_int();
                     if (iv < 4 || iv > 6) return std::unexpected("unsupported Snell version " + std::to_string(iv) + " on " + p.tag + " (supported: 4, 5, 6)");
@@ -335,8 +326,7 @@ namespace provider::detail {
                     if (p.obfs_uri.empty()) p.obfs_uri = get_str(*obfs, "uri");
                 }
                 if (auto* md = ob.get("mode")) p.snell_mode = lower_ascii(md->as_str());
-                p.snell_userkey = !get_str(ob, "userkey").empty() ? get_str(ob, "userkey") :
-                                  (!get_str(ob, "user_key").empty() ? get_str(ob, "user_key") : get_str(ob, "user"));
+                p.snell_userkey = first_str(ob, {"userkey", "user_key", "user"});
                 if (auto* re = ob.get("reuse")) p.snell_reuse = re->as_bool(true);
                 parse_multiplex(ob, p);
                 return p;
@@ -359,7 +349,7 @@ namespace provider::detail {
                 p.username = get_str(ob, "user"); p.secret = get_str(ob, "password");
                 auto pkp = get_str(ob, "private_key_path");
                 if (!pkp.empty() && !allow_external_files)
-                    return std::unexpected("external ssh private_key_path is not allowed in untrusted subscription: " + p.tag);
+                    return provider_error("external ssh private_key_path is not allowed in untrusted subscription: ", p.tag);
                 p.path = !pkp.empty() ? std::move(pkp) : get_str(ob, "private_key");
                 p.ssh_private_key_passphrase = get_str(ob, "private_key_passphrase");
                 p.ssh_client_version = get_str(ob, "client_version");
@@ -372,7 +362,7 @@ namespace provider::detail {
                 p.protocol = ProxyProtocol::http_connect; p.tls_enabled = false;
                 p.username = get_str(ob, "username"); p.secret = get_str(ob, "password");
             } else {
-                return std::unexpected("unsupported sing-box outbound type: " + type);
+                return provider_error("unsupported sing-box outbound type: ", type);
             }
             if (auto ok = parse_singbox_tls_block(ob, p, allow_external_files); !ok) return std::unexpected(ok.error());
             parse_transport_block(ob, p);
@@ -388,17 +378,17 @@ namespace provider::detail {
         if (!root) return std::unexpected(root.error());
         parser.skip_ws();
         if (parser.pos != parser.src.size())
-            return std::unexpected("unexpected trailing JSON token");
+            return provider_error("unexpected trailing JSON token");
         ParsedDocument doc{};
         if (hint == ProviderFormat::sip008_json || root->kind == JsonVal::Kind::arr_v || root->get("servers")) {
             auto const* arr = root->kind == JsonVal::Kind::arr_v ? &*root : root->get("servers");
             if (!arr || arr->kind != JsonVal::Kind::arr_v)
-                return std::unexpected("SIP008 JSON expects array or object.servers array");
+                return provider_error("SIP008 JSON expects array or object.servers array");
             convert_sip008_list(*arr, doc);
-            if (doc.proxies.empty()) return std::unexpected("SIP008 JSON contains no valid Shadowsocks servers");
+            if (doc.proxies.empty()) return provider_error("SIP008 JSON contains no valid Shadowsocks servers");
             return doc;
         }
-        if (root->kind != JsonVal::Kind::obj_v) return std::unexpected("sing-box JSON root must be an object");
+        if (root->kind != JsonVal::Kind::obj_v) return provider_error("sing-box JSON root must be an object");
         if (auto ok = validate_singbox_deprecated(*root); !ok) return std::unexpected(ok.error());
         doc.detected_format = ProviderFormat::singbox_json;
         if (auto* ins = root->get("inbounds"); ins && ins->kind == JsonVal::Kind::arr_v && !ins->arr.empty()) {

@@ -49,14 +49,14 @@ namespace provider {
             std::vector<std::string>* ob_order,
             std::vector<std::string>* grp_order) -> std::expected<void, std::string> {
             if (raw_ids.contains(id))
-                return std::unexpected("raw_configs are forbidden in nexus:// share bundles: " + id);
+                return provider_error("raw_configs are forbidden in nexus:// share bundles: ", id);
             if (visited.contains(id)) return {};
             if (!visiting.insert(id).second)
-                return std::unexpected("dependency cycle detected at: " + id);
+                return provider_error("dependency cycle detected at: ", id);
 
             if (auto oit = ob_by_id.find(id); oit != ob_by_id.end()) {
                 auto const& o = *oit->second;
-                if (o.detour_broken) return std::unexpected("cannot share outbound with broken detour: " + id);
+                if (o.detour_broken) return provider_error("cannot share outbound with broken detour: ", id);
                 auto k = lower_ascii(o.kind);
                 if (k != "protocol" && k != "custom_kdl")
                     return std::unexpected("unsupported outbound kind '" + o.kind + "' on " + id);
@@ -86,7 +86,7 @@ namespace provider {
                 if (grp_order) grp_order->push_back(id);
                 return {};
             }
-            return std::unexpected("referenced target not found: " + id);
+            return provider_error("referenced target not found: ", id);
         }
 
         auto merge_v2_entities_into_workspace(
@@ -255,7 +255,7 @@ namespace provider {
             if (seen_roots.insert(mapped).second) bundle.root_ids.push_back(mapped);
         }
 
-        auto encoded = glaze::write_json(bundle);
+        auto encoded = glaze::write_json(std::as_const(bundle));
         if (!encoded) { res.errors.push_back("failed to serialize share bundle JSON"); return res; }
         *encoded = sanitize_json_payload(*encoded);
         if (encoded->size() > kMaxBundleBytes) { res.errors.push_back("share bundle exceeds 256 KiB limit"); return res; }

@@ -130,7 +130,7 @@ namespace provider::detail {
         }
 
         auto parse_flow_impl(std::string_view& s, unsigned depth) -> std::expected<YamlVal, std::string> {
-            if (depth > 32) return std::unexpected("YAML flow nesting exceeds limit");
+            if (depth > 32) return provider_error("YAML flow nesting exceeds limit");
             while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
             if (s.empty()) return YamlVal{YamlVal::Kind::null_v};
             if (s.front() == '[') {
@@ -138,7 +138,7 @@ namespace provider::detail {
                 YamlVal arr{YamlVal::Kind::arr_v};
                 for (;;) {
                     while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
-                    if (s.empty()) return std::unexpected("unterminated YAML flow sequence");
+                    if (s.empty()) return provider_error("unterminated YAML flow sequence");
                     if (s.front() == ']') { s.remove_prefix(1); return arr; }
                     auto item = parse_flow_impl(s, depth + 1);
                     if (!item) return item;
@@ -146,7 +146,7 @@ namespace provider::detail {
                     while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
                     if (!s.empty() && s.front() == ',') { s.remove_prefix(1); continue; }
                     if (!s.empty() && s.front() == ']') { s.remove_prefix(1); return arr; }
-                    return std::unexpected("expected ',' or ']' in YAML flow sequence");
+                    return provider_error("expected ',' or ']' in YAML flow sequence");
                 }
             }
             if (s.front() == '{') {
@@ -154,13 +154,13 @@ namespace provider::detail {
                 YamlVal obj{YamlVal::Kind::map_v};
                 for (;;) {
                     while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
-                    if (s.empty()) return std::unexpected("unterminated YAML flow mapping");
+                    if (s.empty()) return provider_error("unterminated YAML flow mapping");
                     if (s.front() == '}') { s.remove_prefix(1); return obj; }
                     auto raw_key = parse_flow_token(s, ":},");
                     bool q = false;
                     std::string key = unquote_yaml(raw_key, q);
                     while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
-                    if (s.empty() || s.front() != ':') return std::unexpected("expected ':' in YAML flow mapping");
+                    if (s.empty() || s.front() != ':') return provider_error("expected ':' in YAML flow mapping");
                     s.remove_prefix(1);
                     while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
                     YamlVal val{YamlVal::Kind::null_v};
@@ -173,7 +173,7 @@ namespace provider::detail {
                     while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
                     if (!s.empty() && s.front() == ',') { s.remove_prefix(1); continue; }
                     if (!s.empty() && s.front() == '}') { s.remove_prefix(1); return obj; }
-                    return std::unexpected("expected ',' or '}' in YAML flow mapping");
+                    return provider_error("expected ',' or '}' in YAML flow mapping");
                 }
             }
             return scalar_val(parse_flow_token(s, ",]}"));
@@ -228,7 +228,7 @@ namespace provider::detail {
                 if (val_sv.front() == '{' || val_sv.front() == '[') {
                     constexpr std::size_t kMaxFlowBytes = 1024 * 1024;
                     if (val_sv.size() > kMaxFlowBytes)
-                        return std::unexpected("YAML flow collection exceeds size limit");
+                        return provider_error("YAML flow collection exceeds size limit");
                     std::string buf(val_sv);
                     int d = 0;
                     char q = 0;
@@ -250,7 +250,7 @@ namespace provider::detail {
                     while ((d > 0 || q != 0) && idx < lines.size()) {
                         auto const& next = lines[idx++].text;
                         if (buf.size() + 1 + next.size() > kMaxFlowBytes)
-                            return std::unexpected("YAML flow collection exceeds size limit");
+                            return provider_error("YAML flow collection exceeds size limit");
                         buf.push_back(' ');
                         buf.append(next);
                         scan(next);
@@ -268,7 +268,7 @@ namespace provider::detail {
 
         auto parse_block(std::vector<YamlLine> const& lines, std::size_t& idx, int min_indent, unsigned depth)
             -> std::expected<YamlVal, std::string> {
-            if (depth > 32) return std::unexpected("YAML block nesting exceeds limit");
+            if (depth > 32) return provider_error("YAML block nesting exceeds limit");
             if (idx >= lines.size()) return YamlVal{YamlVal::Kind::null_v};
             bool is_seq = lines[idx].text == "-" || lines[idx].text.starts_with("- ");
             int base = lines[idx].indent;

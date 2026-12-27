@@ -11,31 +11,45 @@ namespace provider {
     using namespace ws_detail;
 
     namespace {
-        auto tier1_key(WorkspaceOutbound const& o) -> std::string {
+        enum class Tier { exact, credentials, named_transport, endpoint, named_protocol };
+
+        // Preserve the original field order, ASCII folding and separators.
+        // Write all five keys into one reusable buffer, without format arguments
+        // or temporary lowercased copies of the node's strings.
+        auto identity_key(std::string& key, WorkspaceOutbound const& o, Tier tier) -> void {
             auto const& n = o.node;
-            return std::format("{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
-                lower_ascii(n.protocol), lower_ascii(n.server), n.port, n.username, n.password,
-                lower_ascii(n.method), n.flow, n.encryption, lower_ascii(n.tls.sni), n.tls.reality_public_key,
-                n.tls.reality_mldsa65_verify, lower_ascii(n.transport.type), n.transport.path, n.transport.service_name, o.name);
-        }
-        auto tier2_key(WorkspaceOutbound const& o) -> std::string {
-            auto const& n = o.node;
-            return std::format("{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
-                lower_ascii(n.protocol), lower_ascii(n.server), n.port, n.username, n.password,
-                lower_ascii(n.method), n.flow, n.encryption, lower_ascii(n.tls.sni), n.tls.reality_public_key,
-                n.tls.reality_mldsa65_verify, lower_ascii(n.transport.type), n.transport.path, n.transport.service_name);
-        }
-        auto tier3_key(WorkspaceOutbound const& o) -> std::string {
-            auto const& n = o.node;
-            return std::format("{}|{}|{}|{}|{}", lower_ascii(n.protocol), lower_ascii(n.server),
-                               n.port, lower_ascii(n.transport.type), o.name);
-        }
-        auto tier4_key(WorkspaceOutbound const& o) -> std::string {
-            return std::format("{}|{}|{}", lower_ascii(o.node.protocol), lower_ascii(o.node.server), o.node.port);
-        }
-        auto tier5_key(WorkspaceOutbound const& o) -> std::string {
-            auto nm = trim(o.name);
-            return nm.empty() ? std::string{} : std::format("{}|{}", lower_ascii(o.node.protocol), nm);
+            key.clear();
+            auto folded = [&](std::string_view s) {
+                auto const start = key.size();
+                key.resize_and_overwrite(start + s.size(), [&](char* out, std::size_t) noexcept {
+                    for (std::size_t i = 0; i < s.size(); ++i) {
+                        char const c = s[i];
+                        out[start + i] = c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
+                    }
+                    return start + s.size();
+                });
+            };
+            auto field = [&](std::string_view s) { key.push_back('|'); key.append(s); };
+            auto lower_field = [&](std::string_view s) { key.push_back('|'); folded(s); };
+            if (tier == Tier::named_protocol) {
+                auto name = trim(o.name);
+                if (!name.empty()) { folded(n.protocol); field(name); }
+                return;
+            }
+            folded(n.protocol);
+            lower_field(n.server);
+            char port[std::numeric_limits<decltype(n.port)>::digits10 + 1];
+            auto end = std::to_chars(port, port + sizeof(port), n.port).ptr;
+            field(std::string_view(port, static_cast<std::size_t>(end - port)));
+            if (tier == Tier::endpoint) return;
+            if (tier != Tier::named_transport) {
+                field(n.username); field(n.password); lower_field(n.method);
+                field(n.flow); field(n.encryption); lower_field(n.tls.sni);
+                field(n.tls.reality_public_key); field(n.tls.reality_mldsa65_verify);
+            }
+            lower_field(n.transport.type);
+            if (tier != Tier::named_transport) { field(n.transport.path); field(n.transport.service_name); }
+            if (tier != Tier::credentials) field(o.name);
         }
 
         auto resolve_ws_ref(std::string const& raw, std::string const& kdl_hint,
@@ -267,78 +281,98 @@ namespace provider {
             if (!r) { res.errors.push_back("invalid subscription exclude_regex: " + r.error()); return res; }
             exc_re = std::move(*r);
         }
-        std::vector<ParsedProxy> filtered;
+        std::vector<ParsedProxy const*> filtered;
         filtered.reserve(doc.proxies.size());
-        for (auto& p : doc.proxies) {
+        for (auto const& p : doc.proxies) {
             auto matches = [&](auto const& re) { return (!p.display_name.empty() && re.search(p.display_name)) || re.search(p.tag); };
             if (!inc_re.empty() && !std::ranges::any_of(inc_re, matches)) continue;
             if (!exc_re.empty() && std::ranges::any_of(exc_re, matches)) continue;
-            filtered.push_back(std::move(p));
+            filtered.push_back(&p);
         }
         if (filtered.empty()) {
             res.errors.push_back("fail-closed: subscription yielded 0 valid nodes; existing state preserved");
             return res;
         }
 
-        std::vector<WorkspaceOutbound> kept_obs, old_sub_obs;
+        std::vector<WorkspaceOutbound const*> old_sub_obs;
         std::unordered_set<std::string> used_ids, used_tags{"direct", "block", "proxy"};
         for (auto const& g : ws.groups) { used_ids.insert(g.id); used_tags.insert(g.tag); }
-        for (auto& ob : ws.outbounds) {
-            if (ob.subscription_id == sub.id && ob.kind == "protocol") old_sub_obs.push_back(std::move(ob));
-            else { used_ids.insert(ob.id); used_tags.insert(ob.tag); kept_obs.push_back(std::move(ob)); }
+        for (auto const& ob : ws.outbounds) {
+            if (ob.subscription_id == sub.id && ob.kind == "protocol") old_sub_obs.push_back(&ob);
+            else { used_ids.insert(ob.id); used_tags.insert(ob.tag); }
         }
 
-        std::vector<WorkspaceOutbound> incoming;
-        std::vector<std::string> incoming_detour_raw;
-        incoming.reserve(filtered.size());
-        incoming_detour_raw.reserve(filtered.size());
+        // Build the final storage once. Old subscription nodes stay in ws until
+        // matching finishes; only the retained nodes are moved into the result.
+        std::vector<WorkspaceOutbound> kept_obs;
+        kept_obs.reserve(ws.outbounds.size() - old_sub_obs.size() + filtered.size());
+        for (auto& ob : ws.outbounds)
+            if (ob.subscription_id != sub.id || ob.kind != "protocol") kept_obs.push_back(std::move(ob));
         for (std::size_t i = 0; i < filtered.size(); ++i) {
-            auto const& fp = filtered[i];
-            WorkspaceOutbound ob{};
+            auto const& fp = *filtered[i];
+            auto& ob = kept_obs.emplace_back();
             ob.name = !fp.display_name.empty() ? fp.display_name : fp.tag;
             ob.subscription_id = sub.id;
-            ob.kind = "protocol";
             ob.node = parsed_proxy_to_workspace_node(fp);
             ob.sort_order = static_cast<std::int32_t>(i);
-            incoming.push_back(std::move(ob));
-            incoming_detour_raw.push_back(!fp.detour_raw.empty() ? fp.detour_raw : fp.detour);
         }
+        auto incoming = std::span(kept_obs).last(filtered.size());
 
-        // Canonical 5-tier multi-pass identity matcher (Tiers 1-3 greedy, Tiers 4-5 strict 1:1 uniqueness)
+        // Each bucket chains old indices in their original order. Greedy
+        // matching pops in O(1). The last two tiers require uniqueness on
+        // both sides, so defer their matches until every incoming key is seen.
+        constexpr auto none = std::numeric_limits<std::size_t>::max();
+        struct Bucket { std::size_t first = none, candidate = none; bool ambiguous = false; };
         std::vector<bool> old_used(old_sub_obs.size(), false);
+        std::vector<std::size_t> next(old_sub_obs.size(), none);
         std::vector<std::optional<std::size_t>> in_match(incoming.size());
-        auto run_tier = [&](auto key_fn, bool unique_only) {
-            std::unordered_map<std::string, std::vector<std::size_t>> old_buckets;
-            std::unordered_map<std::string, std::size_t> in_counts;
-            for (std::size_t oi = 0; oi < old_sub_obs.size(); ++oi)
-                if (!old_used[oi]) if (auto k = key_fn(old_sub_obs[oi]); !k.empty()) old_buckets[std::move(k)].push_back(oi);
-            if (unique_only)
-                for (std::size_t ii = 0; ii < incoming.size(); ++ii)
-                    if (!in_match[ii]) if (auto k = key_fn(incoming[ii]); !k.empty()) ++in_counts[std::move(k)];
+        std::string key;
+        auto match = [&](std::size_t ii, std::size_t oi) {
+            old_used[oi] = true;
+            in_match[ii] = oi;
+            ++res.matched_nodes;
+        };
+        for (auto tier : {Tier::exact, Tier::credentials, Tier::named_transport, Tier::endpoint, Tier::named_protocol}) {
+            if (res.matched_nodes == incoming.size() || res.matched_nodes == old_sub_obs.size()) break;
+            bool const unique = tier == Tier::endpoint || tier == Tier::named_protocol;
+            std::unordered_map<std::string, Bucket> buckets;
+            buckets.reserve(old_sub_obs.size() - res.matched_nodes);
+            for (std::size_t oi = old_sub_obs.size(); oi-- > 0;) {
+                if (old_used[oi]) continue;
+                identity_key(key, *old_sub_obs[oi], tier);
+                if (key.empty()) continue;
+                auto& bucket = buckets[key];
+                next[oi] = std::exchange(bucket.first, oi);
+            }
             for (std::size_t ii = 0; ii < incoming.size(); ++ii) {
                 if (in_match[ii]) continue;
-                auto k = key_fn(incoming[ii]);
-                if (k.empty() || (unique_only && in_counts[k] != 1)) continue;
-                auto it = old_buckets.find(k);
-                if (it == old_buckets.end()) continue;
-                std::size_t avail = 0, first_oi = 0;
-                for (std::size_t oi : it->second) if (!old_used[oi]) { if (avail == 0) first_oi = oi; ++avail; }
-                if (avail == 0 || (unique_only && avail != 1)) continue;
-                old_used[first_oi] = true;
-                in_match[ii] = first_oi;
-                ++res.matched_nodes;
+                identity_key(key, incoming[ii], tier);
+                auto it = buckets.find(key);
+                if (it == buckets.end()) continue;
+                auto& bucket = it->second;
+                if (unique) {
+                    if (bucket.candidate != none) bucket.ambiguous = true;
+                    bucket.candidate = ii;
+                } else if (bucket.first != none) {
+                    match(ii, bucket.first);
+                    bucket.first = next[bucket.first];
+                }
             }
-        };
-        run_tier(tier1_key, false); run_tier(tier2_key, false); run_tier(tier3_key, false);
-        run_tier(tier4_key, true);  run_tier(tier5_key, true);
+            if (unique) {
+                for (auto const& [_, bucket] : buckets)
+                    if (!bucket.ambiguous && bucket.candidate != none && next[bucket.first] == none)
+                        match(bucket.candidate, bucket.first);
+            }
+        }
 
         bool const is_sb_doc = (doc.detected_format == ProviderFormat::singbox_json);
         std::unordered_map<std::string, std::string> raw_name_to_id;
         for (auto const& alias : doc.direct_aliases) raw_name_to_id.try_emplace(alias, "direct");
         for (std::size_t ii = 0; ii < incoming.size(); ++ii) {
-            bool has_explicit_detour = filtered[ii].detour_is_direct || !incoming_detour_raw[ii].empty();
+            auto const& fp = *filtered[ii];
+            bool const has_explicit_detour = fp.detour_is_direct || !fp.detour_raw.empty() || !fp.detour.empty();
             if (in_match[ii]) {
-                auto const& old_ob = old_sub_obs[*in_match[ii]];
+                auto const& old_ob = *old_sub_obs[*in_match[ii]];
                 incoming[ii].id = old_ob.id;
                 incoming[ii].tag = old_ob.tag;
                 incoming[ii].pinned = old_ob.pinned;
@@ -357,19 +391,19 @@ namespace provider {
                 incoming[ii].detour_target = sub.default_detour_target;
             if (!is_sb_doc || (incoming[ii].name != "direct" && incoming[ii].name != "block"))
                 raw_name_to_id.try_emplace(incoming[ii].name, incoming[ii].id);
-            if (!is_sb_doc || (filtered[ii].tag != "direct" && filtered[ii].tag != "block"))
-                raw_name_to_id.try_emplace(filtered[ii].tag, incoming[ii].id);
+            if (!is_sb_doc || (fp.tag != "direct" && fp.tag != "block"))
+                raw_name_to_id.try_emplace(fp.tag, incoming[ii].id);
         }
         for (std::size_t oi = 0; oi < old_sub_obs.size(); ++oi)
-            if (!old_used[oi]) { ++res.removed_nodes; res.removed_outbound_ids.push_back(old_sub_obs[oi].id); }
+            if (!old_used[oi]) { ++res.removed_nodes; res.removed_outbound_ids.push_back(old_sub_obs[oi]->id); }
         for (std::size_t ii = 0; ii < incoming.size(); ++ii) {
-            if (filtered[ii].detour_is_direct) {
+            auto const& fp = *filtered[ii];
+            if (fp.detour_is_direct) {
                 incoming[ii].detour_target = "direct";
-            } else if (!incoming_detour_raw[ii].empty()) {
+            } else if (!fp.detour_raw.empty() || !fp.detour.empty()) {
                 incoming[ii].detour_target = resolve_ws_ref(
-                    incoming_detour_raw[ii], filtered[ii].detour, false, false, is_sb_doc, raw_name_to_id);
+                    fp.detour_raw.empty() ? fp.detour : fp.detour_raw, fp.detour, false, false, is_sb_doc, raw_name_to_id);
             }
-            kept_obs.push_back(std::move(incoming[ii]));
         }
         ws.outbounds = std::move(kept_obs);
 

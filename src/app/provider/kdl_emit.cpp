@@ -22,7 +22,7 @@ namespace provider::detail {
                             bool allow_ech, bool allow_frag) -> std::expected<void, std::string> {
             bool const using_reality = allow_reality && !p.reality_public_key.empty();
             if (using_reality && !p.certificate_sha256.empty())
-                return std::unexpected("cannot combine Reality with certificate-sha256 on " + p.tag);
+                return provider_error("cannot combine Reality with certificate-sha256 on ", p.tag);
             std::vector<std::string> pins;
             if (!using_reality && !p.certificate_sha256.empty()) {
                 auto norm = normalize_sha256_pins(p.certificate_sha256, p.tag, "certificate-sha256");
@@ -101,7 +101,7 @@ namespace provider::detail {
             if (host.empty()) host = "127.0.0.1";
             if (port == 0) port = 9050;
         }
-        if (host.empty() || port == 0) return std::unexpected("outbound missing server host or port: " + p.tag);
+        if (host.empty() || port == 0) return provider_error("outbound missing server host or port: ", p.tag);
         auto proto_str = (p.protocol == ProxyProtocol::tor) ? std::string_view("socks5") : protocol_kdl_name(p.protocol);
         if ((p.protocol == ProxyProtocol::shadowsocks || p.protocol == ProxyProtocol::snell ||
              p.protocol == ProxyProtocol::tor) && !p.certificate_sha256.empty())
@@ -109,11 +109,11 @@ namespace provider::detail {
         kdl_emit::Writer os;
         os << "  outbound " << kdl_emit::Quoted(p.tag) << " type=" << kdl_emit::Quoted(proto_str) << " {\n";
         if (!p.display_name.empty() && p.display_name != p.tag)
-            os << "    display-name " << kdl_emit::Quoted(p.display_name) << '\n';
+            os.quoted_line("    display-name ", p.display_name);
         os << "    server host=" << kdl_emit::Quoted(host) << " port=" << port << '\n';
 
         if (p.protocol == ProxyProtocol::vless) {
-            if (p.secret.empty()) return std::unexpected("VLESS missing uuid: " + p.tag);
+            if (p.secret.empty()) return provider_error("VLESS missing uuid: ", p.tag);
             auto uf = write_secret(p.tag + "-uuid", p.secret);
             if (!uf) return std::unexpected(uf.error());
             os << "    authentication {\n      uuid-file " << kdl_emit::Quoted(*uf) << "\n    }\n";
@@ -121,21 +121,21 @@ namespace provider::detail {
             bool is_xhttp = (p.transport == "xhttp");
             bool has_enc = !p.vless_encryption.empty() && lower_ascii(p.vless_encryption) != "none";
             if (is_vision) os << "    flow \"xtls-rprx-vision\"\n";
-            if (has_enc) os << "    encryption " << kdl_emit::Quoted(p.vless_encryption) << '\n';
+            if (has_enc) os.quoted_line("    encryption ", p.vless_encryption);
             if (p.tls_enabled || (!is_xhttp && !has_enc) || !p.reality_public_key.empty()) {
                 if (auto ok = emit_tls_block(os, p, write_secret, fallback_ca,
                         true,
                         !is_vision && p.reality_public_key.empty() && !is_xhttp, true, true); !ok)
                     return std::unexpected(ok.error());
             } else if (!p.certificate_sha256.empty()) {
-                return std::unexpected("certificate-sha256 requires TLS on " + p.tag);
+                return provider_error("certificate-sha256 requires TLS on ", p.tag);
             }
             emit_transport_block(os, p, !is_vision);
             if (!is_vision && !is_xhttp) {
                 if (auto ok = emit_multiplex_block(os, p); !ok) return std::unexpected(ok.error());
             }
         } else if (p.protocol == ProxyProtocol::trojan || p.protocol == ProxyProtocol::anytls) {
-            if (p.secret.empty()) return std::unexpected("missing password on " + p.tag);
+            if (p.secret.empty()) return provider_error("missing password on ", p.tag);
             auto pf = write_secret(p.tag + "-pass", p.secret);
             if (!pf) return std::unexpected(pf.error());
             os << "    authentication {\n      password-file " << kdl_emit::Quoted(*pf) << "\n    }\n";
@@ -146,7 +146,7 @@ namespace provider::detail {
                 if (auto ok = emit_multiplex_block(os, p); !ok) return std::unexpected(ok.error());
             }
         } else if (p.protocol == ProxyProtocol::shadowtls) {
-            if (p.secret.empty()) return std::unexpected("ShadowTLS missing password: " + p.tag);
+            if (p.secret.empty()) return provider_error("ShadowTLS missing password: ", p.tag);
             auto pf = write_secret(p.tag + "-pass", p.secret);
             if (!pf) return std::unexpected(pf.error());
             os << "    authentication {\n      password-file " << kdl_emit::Quoted(*pf) << "\n    }\n";
@@ -158,12 +158,12 @@ namespace provider::detail {
                 return std::unexpected("skipped legacy Shadowsocks cipher '" + p.method + "' on " + p.tag + " (Nexus supports SS-2022 only)");
             auto kf = write_secret(p.tag + "-sskey", p.secret);
             if (!kf) return std::unexpected(kf.error());
-            os << "    method " << kdl_emit::Quoted(p.method) << '\n';
-            os << "    key-file " << kdl_emit::Quoted(*kf) << '\n';
+            os.quoted_line("    method ", p.method);
+            os.quoted_line("    key-file ", *kf);
             if (p.uot) os << "    udp-over-tcp \"v2\"\n";
             if (auto ok = emit_multiplex_block(os, p); !ok) return std::unexpected(ok.error());
         } else if (p.protocol == ProxyProtocol::hysteria2) {
-            if (p.secret.empty()) return std::unexpected("Hysteria2 missing password: " + p.tag);
+            if (p.secret.empty()) return provider_error("Hysteria2 missing password: ", p.tag);
             auto pf = write_secret(p.tag + "-pass", p.secret);
             if (!pf) return std::unexpected(pf.error());
             os << "    authentication {\n      password-file " << kdl_emit::Quoted(*pf) << "\n    }\n";
@@ -175,10 +175,10 @@ namespace provider::detail {
                 if (has_sal) {
                     auto sf = write_secret(p.tag + "-salamander", p.obfs_password);
                     if (!sf) return std::unexpected(sf.error());
-                    os << "      salamander-password-file " << kdl_emit::Quoted(*sf) << '\n';
+                    os.quoted_line("      salamander-password-file ", *sf);
                 }
                 if (!p.hy2_ports.empty()) {
-                    os << "      ports " << kdl_emit::Quoted(p.hy2_ports) << '\n';
+                    os.quoted_line("      ports ", p.hy2_ports);
                     if (p.hy2_hop_interval_ms >= 500 && p.hy2_hop_interval_ms <= 86400000)
                         os << "      hop-interval-ms " << p.hy2_hop_interval_ms << '\n';
                 }
@@ -190,7 +190,7 @@ namespace provider::detail {
             }
         } else if (p.protocol == ProxyProtocol::tuic) {
             if (p.username.empty() || p.secret.empty())
-                return std::unexpected("TUIC requires both UUID and password: " + p.tag);
+                return provider_error("TUIC requires both UUID and password: ", p.tag);
             auto uf = write_secret(p.tag + "-uuid", p.username);
             if (!uf) return std::unexpected(uf.error());
             auto pf = write_secret(p.tag + "-pass", p.secret);
@@ -201,87 +201,87 @@ namespace provider::detail {
                 return std::unexpected(ok.error());
             auto cc = lower_ascii(p.congestion_control);
             if (cc == "bbr" || cc == "cubic" || cc == "reno")
-                os << "    congestion-control " << kdl_emit::Quoted(cc) << '\n';
+                os.quoted_line("    congestion-control ", cc);
             auto urm = lower_ascii(p.udp_relay_mode);
             if (urm == "quic") os << "    udp-over-stream #true\n";
             else if (urm == "native") os << "    udp-over-stream #false\n";
         } else if (p.protocol == ProxyProtocol::snell) {
-            if (p.secret.empty()) return std::unexpected("Snell missing PSK: " + p.tag);
+            if (p.secret.empty()) return provider_error("Snell missing PSK: ", p.tag);
             auto kf = write_secret(p.tag + "-psk", p.secret);
             if (!kf) return std::unexpected(kf.error());
             int ver = (p.snell_version == 6) ? 6 : 4;
             os << "    version " << ver << '\n';
-            os << "    psk-file " << kdl_emit::Quoted(*kf) << '\n';
+            os.quoted_line("    psk-file ", *kf);
             if (ver == 6) {
                 if (!p.snell_userkey.empty()) {
                     auto ukf = write_secret(p.tag + "-userkey", p.snell_userkey);
                     if (!ukf) return std::unexpected(ukf.error());
-                    os << "    user-file " << kdl_emit::Quoted(*ukf) << '\n';
+                    os.quoted_line("    user-file ", *ukf);
                 }
                 auto mode = lower_ascii(p.snell_mode);
                 if (mode == "default" || mode == "unshaped" || mode == "unsafe-raw")
-                    os << "    mode " << kdl_emit::Quoted(mode) << '\n';
+                    os.quoted_line("    mode ", mode);
             } else {
                 auto obfs = lower_ascii(p.obfs);
                 if (obfs == "none" || obfs == "http" || obfs == "tls") {
-                    os << "    obfs-mode " << kdl_emit::Quoted(obfs) << '\n';
+                    os.quoted_line("    obfs-mode ", obfs);
                     if ((obfs == "http" || obfs == "tls") && !p.host_header.empty())
-                        os << "    obfs-host " << kdl_emit::Quoted(p.host_header) << '\n';
+                        os.quoted_line("    obfs-host ", p.host_header);
                     if (obfs == "http" && !p.obfs_uri.empty())
-                        os << "    obfs-uri " << kdl_emit::Quoted(kdl_emit::leading_slash_opt(p.obfs_uri)) << '\n';
+                        os.quoted_line("    obfs-uri ", kdl_emit::leading_slash_opt(p.obfs_uri));
                 }
             }
             if (p.snell_reuse) os << "    reuse " << (*p.snell_reuse ? "#true" : "#false") << '\n';
             if (auto ok = emit_multiplex_block(os, p); !ok) return std::unexpected(ok.error());
         } else if (p.protocol == ProxyProtocol::naive) {
             if (p.username.empty() || p.secret.empty())
-                return std::unexpected("NaiveProxy requires username and password: " + p.tag);
+                return provider_error("NaiveProxy requires username and password: ", p.tag);
             auto pf = write_secret(p.tag + "-pass", p.secret);
             if (!pf) return std::unexpected(pf.error());
             bool h3 = (p.naive_protocol == "h3");
-            os << "    protocol " << kdl_emit::Quoted(h3 ? "h3" : "h2") << '\n';
+            os.quoted_line("    protocol ", h3 ? "h3" : "h2");
             os << "    authentication username=" << kdl_emit::Quoted(p.username) << " password-file=" << kdl_emit::Quoted(*pf) << '\n';
             if (auto ok = emit_tls_block(os, p, write_secret, fallback_ca, false, !h3, true, !h3); !ok)
                 return std::unexpected(ok.error());
             os << "    padding " << (p.padding ? "#true" : "#false") << '\n';
         } else if (p.protocol == ProxyProtocol::ssh) {
             if (p.certificate_sha256.empty())
-                return std::unexpected("SSH requires host-key-sha256 pin (skipped " + p.tag + ")");
+                return provider_error("SSH requires host-key-sha256 pin (skipped ", p.tag, ")");
             auto fps = normalize_sha256_pins(p.certificate_sha256, p.tag, "host-key-sha256");
             if (!fps) return std::unexpected(fps.error());
             if (p.username.empty() || (p.secret.empty() && p.path.empty()))
-                return std::unexpected("SSH missing user or credential: " + p.tag);
-            os << "    user " << kdl_emit::Quoted(p.username) << '\n';
+                return provider_error("SSH missing user or credential: ", p.tag);
+            os.quoted_line("    user ", p.username);
             os << "    host-key-sha256";
             for (auto const& fp : *fps) os << ' ' << kdl_emit::Quoted(fp);
             os << '\n';
             if (!p.path.empty()) {
                 if (!p.path.contains("-----BEGIN ") || !p.path.contains('\n'))
-                    return std::unexpected("rejected local private-key-file path from subscription on " + p.tag);
+                    return provider_error("rejected local private-key-file path from subscription on ", p.tag);
                 auto kf = write_secret(p.tag + "-sshkey", p.path);
                 if (!kf) return std::unexpected(kf.error());
-                os << "    private-key-file " << kdl_emit::Quoted(*kf) << '\n';
+                os.quoted_line("    private-key-file ", *kf);
                 if (!p.ssh_private_key_passphrase.empty()) {
                     auto ppf = write_secret(p.tag + "-sshpass", p.ssh_private_key_passphrase);
                     if (!ppf) return std::unexpected(ppf.error());
-                    os << "    private-key-passphrase-file " << kdl_emit::Quoted(*ppf) << '\n';
+                    os.quoted_line("    private-key-passphrase-file ", *ppf);
                 }
             } else {
                 auto pf = write_secret(p.tag + "-pass", p.secret);
                 if (!pf) return std::unexpected(pf.error());
-                os << "    password-file " << kdl_emit::Quoted(*pf) << '\n';
+                os.quoted_line("    password-file ", *pf);
             }
             if (!p.ssh_client_version.empty() && p.ssh_client_version.starts_with("SSH-2.0-") &&
                 p.ssh_client_version.size() <= 128 &&
                 std::ranges::all_of(p.ssh_client_version, [](unsigned char c) { return c >= 0x20 && c <= 0x7e; }))
-                os << "    client-version " << kdl_emit::Quoted(p.ssh_client_version) << '\n';
+                os.quoted_line("    client-version ", p.ssh_client_version);
             if (p.method == "chacha20-poly1305@openssh.com" || p.method == "aes256-gcm@openssh.com" ||
                 p.method == "aes128-gcm@openssh.com")
-                os << "    cipher " << kdl_emit::Quoted(p.method) << '\n';
+                os.quoted_line("    cipher ", p.method);
         } else if (p.protocol == ProxyProtocol::socks5 || p.protocol == ProxyProtocol::http_connect ||
                    p.protocol == ProxyProtocol::tor) {
             if (p.protocol == ProxyProtocol::socks5 && p.tls_enabled)
-                return std::unexpected("TLS over SOCKS5 is not supported on " + p.tag);
+                return provider_error("TLS over SOCKS5 is not supported on ", p.tag);
             if (!p.username.empty() && !p.secret.empty()) {
                 auto pf = write_secret(p.tag + "-pass", p.secret);
                 if (!pf) return std::unexpected(pf.error());
@@ -292,12 +292,12 @@ namespace provider::detail {
                 if (auto ok = emit_tls_block(os, p, write_secret, fallback_ca, false, true, true, true); !ok)
                     return std::unexpected(ok.error());
             } else if (p.protocol != ProxyProtocol::tor && !p.certificate_sha256.empty()) {
-                return std::unexpected("certificate-sha256 requires TLS on " + p.tag);
+                return provider_error("certificate-sha256 requires TLS on ", p.tag);
             }
         }
-        if (!p.detour.empty() && p.detour != p.tag) os << "    detour " << kdl_emit::Quoted(p.detour) << '\n';
+        if (!p.detour.empty() && p.detour != p.tag) os.quoted_line("    detour ", p.detour);
         if (!resolved_domain_resolver.empty())
-            os << "    domain-resolver " << kdl_emit::Quoted(resolved_domain_resolver) << '\n';
+            os.quoted_line("    domain-resolver ", resolved_domain_resolver);
         os << "  }\n";
         return std::move(os).finish();
     }

@@ -54,37 +54,12 @@ namespace provider::detail {
 
     inline auto split_host_port(std::string_view hp) -> std::expected<std::pair<std::string, std::uint16_t>, std::string> {
         auto parsed = platform::split_host_port(hp);
-        if (!parsed) return std::unexpected("invalid host:port");
+        if (!parsed) return provider_error("invalid host:port");
         return std::pair{std::string(parsed->host), parsed->port};
     }
 
     inline auto clean_display_name(std::string_view raw) -> std::string {
-        auto s = trim(raw);
-        std::string out;
-        out.reserve(std::min<std::size_t>(s.size(), 255u));
-        auto cont = [](unsigned char b) noexcept { return (b & 0xC0u) == 0x80u; };
-        for (std::size_t i = 0; i < s.size();) {
-            auto c = static_cast<unsigned char>(s[i]);
-            std::size_t len = 0;
-            if (c < 0x80u) {
-                if (c < 0x20u || c == 0x7fu) { ++i; continue; }
-                len = 1u;
-            } else if (c >= 0xC2u && c <= 0xDFu && i + 1u < s.size() && cont(static_cast<unsigned char>(s[i + 1u]))) {
-                len = 2u;
-            } else if (c >= 0xE0u && c <= 0xEFu && i + 2u < s.size()) {
-                auto b1 = static_cast<unsigned char>(s[i + 1u]), b2 = static_cast<unsigned char>(s[i + 2u]);
-                if (cont(b1) && cont(b2) && !(c == 0xE0u && b1 < 0xA0u) && !(c == 0xEDu && b1 >= 0xA0u)) len = 3u;
-            } else if (c >= 0xF0u && c <= 0xF4u && i + 3u < s.size()) {
-                auto b1 = static_cast<unsigned char>(s[i + 1u]), b2 = static_cast<unsigned char>(s[i + 2u]),
-                     b3 = static_cast<unsigned char>(s[i + 3u]);
-                if (cont(b1) && cont(b2) && cont(b3) && !(c == 0xF0u && b1 < 0x90u) && !(c == 0xF4u && b1 >= 0x90u)) len = 4u;
-            }
-            if (len == 0u) { ++i; continue; }
-            if (out.size() + len > 255u) break;
-            out.append(s.data() + i, len);
-            i += len;
-        }
-        return out;
+        return clean_utf8_label(trim(raw), 255u);
     }
 
     inline auto sanitize_tag(std::string_view raw, std::string_view fallback) -> std::string {
@@ -302,6 +277,31 @@ namespace provider::detail {
         }
     };
 
+    // Use the same scalar conversion and alias order for endpoint and proxy imports.
+    template<class Scalar>
+    [[gnu::noinline]] auto get_str(Scalar const& object, std::string_view key) -> std::string {
+        auto const* value = object.get(key);
+        return value ? value->as_str() : std::string{};
+    }
+
+    auto first_str(JsonVal const& object, std::initializer_list<std::string_view> keys) -> std::string {
+        for (auto key : keys)
+            if (auto value = get_str(object, key); !value.empty()) return value;
+        return {};
+    }
+
+    auto get_bool(JsonVal const& object, std::string_view key) noexcept -> bool {
+        auto const* value = object.get(key);
+        return value && value->as_bool(false);
+    }
+
+    template<class Scalar>
+    auto valid_port(Scalar const* value) -> std::optional<std::uint16_t> {
+        auto port = value ? value->as_int() : std::nullopt;
+        if (port && *port > 0 && *port <= 65535) return static_cast<std::uint16_t>(*port);
+        return std::nullopt;
+    }
+
     using DetailSecretWriter = functional::copyable_function<std::expected<std::string, std::string>(
         std::string_view key_hint, std::string_view content)>;
 
@@ -350,10 +350,6 @@ namespace provider::detail {
         SingboxTargetRegistry reg{};
         std::set<std::string> used_tags{"direct", "block"};
         std::vector<std::pair<std::string, std::string>> deferred;
-        auto get_s = [](JsonVal const& ob, std::string_view k) -> std::string {
-            auto const* v = ob.get(k);
-            return v ? v->as_str() : std::string{};
-        };
         auto register_non_direct = [&](std::string const& raw, std::string base) {
             if (raw.empty() || !reg.declared_non_direct.insert(raw).second || base.empty()) return;
             if (base == raw && used_tags.insert(base).second)
@@ -364,7 +360,7 @@ namespace provider::detail {
         if (auto* obs = root.get("outbounds"); obs && obs->kind == JsonVal::Kind::arr_v) {
             for (auto const& ob : obs->arr) {
                 if (ob.kind != JsonVal::Kind::obj_v) continue;
-                auto type = lower_ascii(get_s(ob, "type"));
+                auto type = lower_ascii(get_str(ob, "type"));
                 auto* tv = ob.get("tag");
                 if (!tv || tv->kind != JsonVal::Kind::str_v || tv->sval.empty()) continue;
                 if (type == "direct") {

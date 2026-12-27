@@ -64,7 +64,7 @@ namespace provider::detail {
         if (!parsed) return std::unexpected(parsed.error());
         auto const& cfg = *parsed;
         if (cfg.remotes.empty())
-            return std::unexpected(".ovpn profile requires at least one 'remote' directive");
+            return provider_error(".ovpn profile requires at least one 'remote' directive");
 
         auto check_ext = [&](std::string_view directive, std::string_view block_name,
                              std::string_view ext_path, std::string_view inline_pem) -> std::expected<void, std::string> {
@@ -170,7 +170,7 @@ namespace provider::detail {
 
         if (!cfg.inline_username.empty() || !cfg.inline_password.empty()) {
             if (cfg.inline_username.empty() || cfg.inline_password.empty())
-                return std::unexpected(".ovpn inline <auth-user-pass> requires both non-empty username and password");
+                return provider_error(".ovpn inline <auth-user-pass> requires both non-empty username and password");
             p.username = cfg.inline_username;
             p.secret = cfg.inline_password;
         } else if (cfg.auth_user_pass) {
@@ -193,7 +193,7 @@ namespace provider::detail {
         p.ovpn_route_no_pull = cfg.route_nopull;
         for (auto const& pf : cfg.pull_filters) {
             if (pf.prefix.empty())
-                return std::unexpected(".ovpn pull-filter requires non-empty prefix");
+                return provider_error(".ovpn pull-filter requires non-empty prefix");
             p.ovpn_pull_filters.push_back({std::string(ovpn_pull_action_kdl(pf.action)), pf.prefix});
         }
 

@@ -47,6 +47,14 @@ namespace provider {
             std::map<std::string, std::string> bundled_secrets;
         };
 
+        struct BundleCleaner {
+            SyncPlaintextBundle& bundle;
+            ~BundleCleaner() {
+                for (auto& [_, v] : bundle.bundled_secrets)
+                    if (!v.empty()) crypto::cleanse({reinterpret_cast<std::uint8_t*>(v.data()), v.size()});
+            }
+        };
+
         struct BytesCleaner {
             crypto::Bytes& buf;
             ~BytesCleaner() { crypto::cleanse(buf); }
@@ -66,37 +74,14 @@ namespace provider {
         }
 
         auto sanitize_device_label(std::string_view raw) -> std::string {
-            auto s = trim(raw);
-            std::string out;
-            auto cont = [](unsigned char b) noexcept { return (b & 0xC0u) == 0x80u; };
-            for (std::size_t i = 0; i < s.size();) {
-                auto c = static_cast<unsigned char>(s[i]);
-                std::size_t cp_len = 0;
-                if (c < 0x80u) {
-                    if (c < 0x20u || c == 0x7fu) { ++i; continue; }
-                    cp_len = 1u;
-                } else if (c >= 0xC2u && c <= 0xDFu && i + 1u < s.size() && cont(static_cast<unsigned char>(s[i + 1u]))) {
-                    cp_len = 2u;
-                } else if (c >= 0xE0u && c <= 0xEFu && i + 2u < s.size()) {
-                    auto b1 = static_cast<unsigned char>(s[i + 1u]), b2 = static_cast<unsigned char>(s[i + 2u]);
-                    if (cont(b1) && cont(b2) && !(c == 0xE0u && b1 < 0xA0u) && !(c == 0xEDu && b1 >= 0xA0u)) cp_len = 3u;
-                } else if (c >= 0xF0u && c <= 0xF4u && i + 3u < s.size()) {
-                    auto b1 = static_cast<unsigned char>(s[i + 1u]), b2 = static_cast<unsigned char>(s[i + 2u]), b3 = static_cast<unsigned char>(s[i + 3u]);
-                    if (cont(b1) && cont(b2) && cont(b3) && !(c == 0xF0u && b1 < 0x90u) && !(c == 0xF4u && b1 >= 0x90u)) cp_len = 4u;
-                }
-                if (cp_len == 0u) { ++i; continue; }
-                if (out.size() + cp_len > 128u) break;
-                out.append(s.data() + i, cp_len);
-                i += cp_len;
-            }
-            return out;
+            return clean_utf8_label(trim(raw), 128u);
         }
 
         auto sha256_bytes(std::string_view data) -> std::expected<crypto::Bytes, std::string> {
             auto span = std::span<std::uint8_t const>(
                 reinterpret_cast<std::uint8_t const*>(data.data()), data.size());
             auto d = crypto::digest(crypto::Hash::sha256, span);
-            if (!d || d->size() != 32u) return std::unexpected("SHA-256 digest failed");
+            if (!d || d->size() != 32u) return provider_error("SHA-256 digest failed");
             return std::move(*d);
         }
 
@@ -123,26 +108,19 @@ namespace provider {
             res.errors.push_back(loaded.error());
             return res;
         }
-        auto& ws = *loaded;
-        ws.schema_version = 2;
-
-        std::map<std::string, std::string> bundled_secrets;
-        struct MapCleaner {
-            std::map<std::string, std::string>& m;
-            ~MapCleaner() {
-                for (auto& [_, v] : m)
-                    if (!v.empty()) crypto::cleanse({reinterpret_cast<std::uint8_t*>(v.data()), v.size()});
-            }
-        } clean_map{bundled_secrets};
-        if (auto ok = bundle_custom_kdl_secrets(ws, secrets_dir, bundled_secrets, res.warnings); !ok) {
+        // Serialize a const view in both cases. A single owner keeps the
+        // bundled credentials covered by the same cleanup guard on all exits.
+        SyncPlaintextBundle bundle{1, std::move(*loaded), {}};
+        auto const& ws = bundle.workspace;
+        BundleCleaner clean_bundle{bundle};
+        if (auto ok = bundle_custom_kdl_secrets(bundle.workspace, secrets_dir, bundle.bundled_secrets, res.warnings); !ok) {
             res.errors.push_back(ok.error());
             return res;
         }
 
-        // Re-serialize strictly through canonical Layer 1 v2 schema (with encrypted bundle when secrets exist).
-        auto canonical_pt = bundled_secrets.empty()
+        auto canonical_pt = bundle.bundled_secrets.empty()
             ? encode_workspace(ws)
-            : glaze::write_json(SyncPlaintextBundle{1, ws, bundled_secrets});
+            : glaze::write_json(std::as_const(bundle));
         if (!canonical_pt) {
             res.errors.push_back("failed to canonicalize workspace.json");
             return res;
@@ -292,13 +270,7 @@ namespace provider {
                 }
             } else if (probe.sync_bundle_version == 1) {
                 SyncPlaintextBundle bundle{};
-                struct BundleCleaner {
-                    SyncPlaintextBundle& b;
-                    ~BundleCleaner() {
-                        for (auto& [_, v] : b.bundled_secrets)
-                            if (!v.empty()) crypto::cleanse({reinterpret_cast<std::uint8_t*>(v.data()), v.size()});
-                    }
-                } clean_bundle{bundle};
+                BundleCleaner clean_bundle{bundle};
                 if (auto err = glaze::read<glaze::opts{.error_on_unknown_keys = false}>(bundle, pt_view)) {
                     res.errors.push_back("decrypted sync bundle JSON is invalid: " + format_json_error(
                         static_cast<std::uint32_t>(err.ec), err.count, err.custom_error_message, pt_view));
@@ -306,10 +278,7 @@ namespace provider {
                 }
                 auto ws_tmp = encode_workspace(bundle.workspace);
                 if (!ws_tmp) { res.errors.push_back("failed to validate bundled workspace.json"); return res; }
-                struct StrCleaner {
-                    std::string& s;
-                    ~StrCleaner() { if (!s.empty()) crypto::cleanse({reinterpret_cast<std::uint8_t*>(s.data()), s.size()}); }
-                } clean_ws_tmp{*ws_tmp};
+                StringCleaner clean_ws_tmp{*ws_tmp};
                 auto loaded = load_workspace_v2(*ws_tmp);
                 if (!loaded) {
                     res.errors.push_back("decrypted bundle workspace is not valid Workspace v2 JSON: " + loaded.error());

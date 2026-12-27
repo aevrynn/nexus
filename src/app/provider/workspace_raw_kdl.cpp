@@ -33,12 +33,12 @@ namespace provider::ws_detail {
             -> std::expected<void, std::string> {
             auto const& nm = node.name;
             if (nm == "services" || nm == "certificate-providers" || nm == "proxy-providers")
-                return std::unexpected("sandbox rejected untrusted privileged block: " + nm);
+                return provider_error("sandbox rejected untrusted privileged block: ", nm);
             if (is_forbidden_local_file_key(nm))
-                return std::unexpected("sandbox rejected untrusted local host path directive: " + nm);
+                return provider_error("sandbox rejected untrusted local host path directive: ", nm);
             for (auto const& [k, _] : node.properties) {
                 if (is_forbidden_local_file_key(k))
-                    return std::unexpected("sandbox rejected untrusted local host path property: " + k);
+                    return provider_error("sandbox rejected untrusted local host path property: ", k);
             }
 
             UntrustedCtx next = ctx;
@@ -53,31 +53,31 @@ namespace provider::ws_detail {
 
             if (next.in_ruleset) {
                 if (nm == "path")
-                    return std::unexpected("sandbox rejected untrusted rule-set path directive");
+                    return provider_error("sandbox rejected untrusted rule-set path directive");
                 for (auto const& [k, v] : node.properties) {
                     if (k == "path")
-                        return std::unexpected("sandbox rejected untrusted rule-set path= directive");
+                        return provider_error("sandbox rejected untrusted rule-set path= directive");
                     if (k == "type") {
                         if (auto* s = std::get_if<std::string>(&v.data); s && lower_ascii(*s) == "local")
-                            return std::unexpected("sandbox rejected untrusted local rule-set type=\"local\"");
+                            return provider_error("sandbox rejected untrusted local rule-set type=\"local\"");
                     }
                 }
                 if (nm == "type" && !node.arguments.empty()) {
                     if (auto* s = std::get_if<std::string>(&node.arguments.front().data); s && lower_ascii(*s) == "local")
-                        return std::unexpected("sandbox rejected untrusted local rule-set type \"local\"");
+                        return provider_error("sandbox rejected untrusted local rule-set type \"local\"");
                 }
             }
 
             if (next.in_log) {
                 if (nm == "file" || nm == "path")
-                    return std::unexpected("sandbox rejected untrusted log " + nm + " directive");
+                    return provider_error("sandbox rejected untrusted log ", nm, " directive");
                 for (auto const& [k, _] : node.properties) {
                     if (k == "file" || k == "path")
-                        return std::unexpected("sandbox rejected untrusted log " + k + "= directive");
+                        return provider_error("sandbox rejected untrusted log ", k, "= directive");
                 }
                 if (nm == "sink" && !node.arguments.empty()) {
                     if (auto* s = std::get_if<std::string>(&node.arguments.front().data); s && lower_ascii(*s) == "file")
-                        return std::unexpected("sandbox rejected untrusted log sink \"file\" directive");
+                        return provider_error("sandbox rejected untrusted log sink \"file\" directive");
                 }
             }
 
@@ -86,37 +86,37 @@ namespace provider::ws_detail {
                     "socket", "http-listen", "dashboard-root", "selector-state-directory", "cors-allow-origin"
                 };
                 if (std::ranges::contains(kBadCtrl, nm))
-                    return std::unexpected("sandbox rejected untrusted control " + nm + " directive");
+                    return provider_error("sandbox rejected untrusted control ", nm, " directive");
                 for (auto const& [k, _] : node.properties) {
                     if (std::ranges::contains(kBadCtrl, k))
-                        return std::unexpected("sandbox rejected untrusted control " + k + "= directive");
+                        return provider_error("sandbox rejected untrusted control ", k, "= directive");
                 }
             }
 
             if (next.in_state) {
                 if (nm == "directory" || nm == "cache-directory")
-                    return std::unexpected("sandbox rejected untrusted state " + nm + " directive");
+                    return provider_error("sandbox rejected untrusted state ", nm, " directive");
                 for (auto const& [k, _] : node.properties) {
                     if (k == "directory" || k == "cache-directory")
-                        return std::unexpected("sandbox rejected untrusted state " + k + "= directive");
+                        return provider_error("sandbox rejected untrusted state ", k, "= directive");
                 }
             }
 
             if (next.in_servers || nm == "server" || nm == "hosts") {
                 if (nm == "file")
-                    return std::unexpected("sandbox rejected untrusted hosts file directive");
+                    return provider_error("sandbox rejected untrusted hosts file directive");
                 for (auto const& [k, _] : node.properties) {
                     if (k == "file")
-                        return std::unexpected("sandbox rejected untrusted hosts file= directive");
+                        return provider_error("sandbox rejected untrusted hosts file= directive");
                 }
             }
 
             if (next.in_endpoints) {
                 if (nm == "system")
-                    return std::unexpected("sandbox rejected untrusted endpoints system directive");
+                    return provider_error("sandbox rejected untrusted endpoints system directive");
                 for (auto const& [k, _] : node.properties) {
                     if (k == "system")
-                        return std::unexpected("sandbox rejected untrusted endpoints system= directive");
+                        return provider_error("sandbox rejected untrusted endpoints system= directive");
                 }
             }
 
@@ -129,9 +129,9 @@ namespace provider::ws_detail {
 
     auto validate_untrusted_raw_kdl(std::string_view raw_kdl) -> std::expected<void, std::string> {
         if (raw_kdl.size() > kMaxWorkspaceJsonBytes)
-            return std::unexpected("raw_kdl exceeds 8 MiB limit");
+            return provider_error("raw_kdl exceeds 8 MiB limit");
         auto doc = glaze::read_kdl_document(raw_kdl);
-        if (!doc) return std::unexpected("raw_kdl has invalid KDL syntax");
+        if (!doc) return provider_error("raw_kdl has invalid KDL syntax");
         for (auto const& node : *doc) {
             if (auto ok = check_untrusted_node(node, {}); !ok) return ok;
         }
@@ -142,9 +142,9 @@ namespace provider::ws_detail {
                                             bool untrusted, bool override_dns)
         -> std::expected<std::string, std::string> {
         if (raw_kdl.size() > kMaxWorkspaceJsonBytes)
-            return std::unexpected("raw_kdl exceeds 8 MiB limit");
+            return provider_error("raw_kdl exceeds 8 MiB limit");
         auto base_doc = glaze::read_kdl_document(raw_kdl);
-        if (!base_doc) return std::unexpected("raw_kdl has invalid KDL syntax");
+        if (!base_doc) return provider_error("raw_kdl has invalid KDL syntax");
 
         if (untrusted) {
             for (auto const& node : *base_doc) {
@@ -223,7 +223,7 @@ namespace provider::ws_detail {
         upsert(in_os.view(), "inbounds");
 
         auto written = glaze::write_kdl_document(*base_doc);
-        if (!written) return std::unexpected("failed to serialize host-overridden raw_kdl");
+        if (!written) return provider_error("failed to serialize host-overridden raw_kdl");
         return std::move(*written);
     }
 }
@@ -235,22 +235,9 @@ namespace provider {
                                   WorkspaceComposeOptions const& opts, std::string_view dns_workspace_json)
         -> WorkspaceComposeResult {
         WorkspaceComposeResult res{};
-        if (host_json.size() > kMaxWorkspaceJsonBytes) { res.errors.push_back("host.json exceeds 8 MiB limit"); return res; }
-        HostConfig host{.schema_version = 0};
-        if (auto err = glaze::read<glaze::opts{.error_on_unknown_keys = false}>(host, host_json)) {
-            res.errors.push_back("invalid host.json: " + format_json_error(
-                static_cast<std::uint32_t>(err.ec), err.count, err.custom_error_message, host_json));
-            return res;
-        }
-        if (host.schema_version != 2) {
-            res.errors.push_back(std::format(
-                "unsupported host schema_version {} (only schema_version 2 is supported)", host.schema_version));
-            return res;
-        }
-        if (!host.workers_spec.empty() && !config::validate_workers_spec(host.workers_spec)) {
-            res.errors.push_back("invalid host workers_spec: " + host.workers_spec);
-            return res;
-        }
+        auto parsed_host = parse_host_config(host_json);
+        if (!parsed_host) { res.errors.push_back(std::move(parsed_host.error())); return res; }
+        auto& host = *parsed_host;
         Workspace ws{};
         if (!dns_workspace_json.empty()) {
             auto loaded = load_workspace_v2(dns_workspace_json);
@@ -351,7 +338,7 @@ namespace provider::ws_detail {
             bool changed = false;
             auto visit = [&](std::string& ref) -> std::expected<bool, std::string> {
                 if (ref.starts_with(kSyncSecretPrefix))
-                    return std::unexpected("unexpected unresolved sync-secret token in custom_kdl on '" + ob.id + "'");
+                    return provider_error("unexpected unresolved sync-secret token in custom_kdl on '", ob.id, "'");
                 if (!is_host_absolute_path(ref)) return false;
                 std::filesystem::path target_p(ref);
                 auto ext = managed_secret_ext(target_p.filename().string());
@@ -369,11 +356,11 @@ namespace provider::ws_detail {
                 struct Wipe { std::string& s; ~Wipe() { if (!s.empty()) crypto::cleanse({reinterpret_cast<std::uint8_t*>(s.data()), s.size()}); } } w{*content};
                 auto d = crypto::digest(crypto::Hash::sha256, std::span<std::uint8_t const>(
                     reinterpret_cast<std::uint8_t const*>(content->data()), content->size()));
-                if (!d || d->size() < 16u) return std::unexpected("SHA-256 digest failed");
+                if (!d || d->size() < 16u) return provider_error("SHA-256 digest failed");
                 std::string key = "sec-" + encoding::hex_encode(std::span<std::uint8_t const>(d->data(), 16u)) + std::string(ext);
                 if (!bundled_secrets.contains(key)) {
                     if (bundled_secrets.size() >= kMaxSyncSecretCount || total_bytes + content->size() > kMaxTotalSyncSecretBytes)
-                        return std::unexpected("bundled custom_kdl secrets exceed sync size or count limit");
+                        return provider_error("bundled custom_kdl secrets exceed sync size or count limit");
                     total_bytes += content->size();
                     bundled_secrets.emplace(key, encoding::encode_base64(
                         std::span<std::uint8_t const>(reinterpret_cast<std::uint8_t const*>(content->data()), content->size()),
@@ -389,7 +376,7 @@ namespace provider::ws_detail {
             }
             if (changed) {
                 auto rewritten = glaze::write_kdl_document(*doc);
-                if (!rewritten) return std::unexpected("failed to rewrite custom_kdl on '" + ob.id + "'");
+                if (!rewritten) return provider_error("failed to rewrite custom_kdl on '", ob.id, "'");
                 ob.custom_kdl = std::move(*rewritten);
             }
         }
@@ -405,9 +392,9 @@ namespace provider::ws_detail {
         });
         if (bundled_secrets.empty() && !any_token) return {};
         if (bundled_secrets.size() > kMaxSyncSecretCount)
-            return std::unexpected("sync envelope exceeds maximum bundled secret count");
+            return provider_error("sync envelope exceeds maximum bundled secret count");
         if (secrets_dir.empty())
-            return std::unexpected("sync envelope contains bundled custom_kdl secrets; destination secrets_dir is required");
+            return provider_error("sync envelope contains bundled custom_kdl secrets; destination secrets_dir is required");
         auto abs_dest_r = resolve_secrets_dir_lexical(secrets_dir);
         if (!abs_dest_r) return std::unexpected(abs_dest_r.error());
         auto const& abs_dest = *abs_dest_r;
@@ -424,17 +411,17 @@ namespace provider::ws_detail {
         std::unordered_map<std::string, std::string> key_to_dest;
         for (auto const& [key, b64] : bundled_secrets) {
             if (!valid_bundled_secret_key(key))
-                return std::unexpected("invalid bundled secret key in sync envelope: " + key);
+                return provider_error("invalid bundled secret key in sync envelope: ", key);
             std::vector<std::uint8_t> raw_bytes;
             struct WipeB { std::vector<std::uint8_t>& b; ~WipeB() { crypto::cleanse(b); } } wb{raw_bytes};
             if (!encoding::decode_base64_strict(b64, raw_bytes))
-                return std::unexpected("invalid base64 payload for bundled secret: " + key);
+                return provider_error("invalid base64 payload for bundled secret: ", key);
             if (raw_bytes.size() > kMaxSingleSyncSecretBytes || total_bytes + raw_bytes.size() > kMaxTotalSyncSecretBytes)
-                return std::unexpected("bundled secret payload exceeds sync size limit");
+                return provider_error("bundled secret payload exceeds sync size limit");
             total_bytes += raw_bytes.size();
             auto dest = (abs_dest / key).string();
             if (!is_host_absolute_path(dest))
-                return std::unexpected("destination secret path is not host-absolute: " + dest);
+                return provider_error("destination secret path is not host-absolute: ", dest);
             key_to_dest.emplace(key, dest);
             decoded.push_back({key, std::move(dest), std::string(reinterpret_cast<char const*>(raw_bytes.data()), raw_bytes.size())});
         }
@@ -444,7 +431,7 @@ namespace provider::ws_detail {
             auto const& ob = ws.outbounds[i];
             if (ob.kind != "custom_kdl" || !ob.custom_kdl.contains(kSyncSecretPrefix)) continue;
             auto doc = glaze::read_kdl_document(ob.custom_kdl);
-            if (!doc) return std::unexpected("invalid custom_kdl in sync envelope on '" + ob.id + "'");
+            if (!doc) return provider_error("invalid custom_kdl in sync envelope on '", ob.id, "'");
             bool changed = false;
             auto visit = [&](std::string& ref) -> std::expected<bool, std::string> {
                 if (!ref.starts_with(kSyncSecretPrefix)) return false;
@@ -461,11 +448,11 @@ namespace provider::ws_detail {
                 changed = changed || *r;
             }
             if (!changed)
-                return std::unexpected("custom_kdl on '" + ob.id + "' contains unresolved sync-secret reference");
+                return provider_error("custom_kdl on '", ob.id, "' contains unresolved sync-secret reference");
             auto out_kdl = glaze::write_kdl_document(*doc);
-            if (!out_kdl) return std::unexpected("failed to serialize restored custom_kdl on '" + ob.id + "'");
+            if (!out_kdl) return provider_error("failed to serialize restored custom_kdl on '", ob.id, "'");
             if (out_kdl->contains(kSyncSecretPrefix))
-                return std::unexpected("custom_kdl on '" + ob.id + "' retains unresolved sync-secret token");
+                return provider_error("custom_kdl on '", ob.id, "' retains unresolved sync-secret token");
             rewritten_kdl.emplace_back(i, std::move(*out_kdl));
         }
         restored_paths.reserve(restored_paths.size() + decoded.size());

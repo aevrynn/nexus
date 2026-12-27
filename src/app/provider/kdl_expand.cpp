@@ -28,18 +28,18 @@ namespace provider {
             auto digest = crypto::digest(crypto::Hash::sha256, std::span<std::uint8_t const>(
                 reinterpret_cast<std::uint8_t const*>(content.data()), content.size()));
             if (!digest || digest->size() < 16u)
-                return std::unexpected("SHA-256 digest failed for provider secret");
+                return provider_error("SHA-256 digest failed for provider secret");
             std::string unique = clean + "-" + encoding::hex_encode(std::span<std::uint8_t const>(digest->data(), 16u));
 
             auto dir_r = resolve_secrets_dir_lexical(opts.secrets_dir);
             if (!dir_r) return std::unexpected(dir_r.error());
             auto path = (*dir_r / (unique + ".secret")).string();
             if (!is_host_absolute_path(path))
-                return std::unexpected("resolved secret path is not absolute: " + path);
+                return provider_error("resolved secret path is not absolute: ", path);
             for (auto const& existing : staged) {
                 if (existing.unique == unique) {
                     if (existing.content != content)
-                        return std::unexpected("content-addressed secret collision for: " + path);
+                        return provider_error("content-addressed secret collision for: ", path);
                     return existing.path;
                 }
             }
@@ -77,7 +77,7 @@ namespace provider {
         if (!parsed) return std::unexpected(parsed.error());
         auto doc = std::move(*parsed);
         if (auto ok = apply_filter(doc.proxies, opts.filter); !ok) return std::unexpected(ok.error());
-        if (doc.proxies.empty()) return std::unexpected("no matching proxies after filtering");
+        if (doc.proxies.empty()) return provider_error("no matching proxies after filtering");
 
         auto dedent_two = [](std::string_view src) -> std::string {
             std::string out;
@@ -149,7 +149,7 @@ namespace provider {
             json += "],\"kdl\":";
             json += detail::json_escape(standalone);
             if (structured) {
-                auto ws_node = convert_parsed_proxy_to_workspace_node(p);
+                auto const ws_node = convert_parsed_proxy_to_workspace_node(p);
                 if (auto node_json = glaze::write_json(ws_node); node_json) {
                     json += ",\"node\":";
                     json += sanitize_json_payload(*node_json);
@@ -157,7 +157,7 @@ namespace provider {
             }
             json.push_back('}');
         }
-        if (emitted == 0) return std::unexpected("no valid proxies could be emitted");
+        if (emitted == 0) return provider_error("no valid proxies could be emitted");
         if (any_insecure)
             doc.warnings.push_back("upstream skip-cert-verify/insecure was upgraded to verified TLS (specify --ca-file or trust system CAs)");
         json += "]}\n";
@@ -248,7 +248,7 @@ namespace provider {
                 auto const& [orig_tag, kdl] = items[i];
                 auto const& eff_tag = eff_tags[i];
                 auto sub = glaze::read_kdl_document(kdl);
-                if (!sub || sub->empty()) return std::unexpected("internal error parsing provider outbound " + orig_tag);
+                if (!sub || sub->empty()) return provider_error("internal error parsing provider outbound ", orig_tag);
                 for (auto& ob : *sub) {
                     if (eff_tag != orig_tag && (ob.name == "outbound" || ob.name == "endpoint") && !ob.arguments.empty())
                         ob.arguments.front().data = eff_tag;
@@ -321,11 +321,11 @@ namespace provider {
                     next_children.push_back(std::move(c));
                 } else if (c.name == "use") {
                     if (c.tag || !c.properties.empty() || !c.children.empty() || c.arguments.empty())
-                        return std::unexpected("outbound group '" + group_name + "' has invalid use directive");
+                        return provider_error("outbound group '", group_name, "' has invalid use directive");
                     for (auto const& a : c.arguments) {
                         auto* pn = node_str(a);
                         if (!pn || pn->empty())
-                            return std::unexpected("outbound group '" + group_name + "' has invalid use provider name");
+                            return provider_error("outbound group '", group_name, "' has invalid use provider name");
                         auto it = provider_effective_tags.find(*pn);
                         if (it == provider_effective_tags.end())
                             return std::unexpected("outbound group '" + group_name + "' references unknown proxy-provider: " + *pn);
@@ -353,7 +353,7 @@ namespace provider {
             }
         }
         auto written = glaze::write_kdl_document(*doc);
-        if (!written) return std::unexpected("cannot serialize expanded KDL configuration");
+        if (!written) return provider_error("cannot serialize expanded KDL configuration");
         return *written;
     }
 }

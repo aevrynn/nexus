@@ -67,7 +67,7 @@ namespace provider {
     auto parse_share_uri(std::string_view uri) -> std::expected<ParsedProxy, std::string> {
         uri = trim(uri);
         auto sep = uri.find("://");
-        if (sep == std::string_view::npos) return std::unexpected("missing URI scheme");
+        if (sep == std::string_view::npos) return provider_error("missing URI scheme");
         auto scheme = lower_ascii(uri.substr(0, sep));
         auto rest = uri.substr(sep + 3);
         ParsedProxy out{};
@@ -84,7 +84,7 @@ namespace provider {
         else if (scheme == "socks5" || scheme == "socks5h" || scheme == "socks") { out.protocol = ProxyProtocol::socks5; out.tls_enabled = false; }
         else if (scheme == "https" || scheme == "http") { out.protocol = ProxyProtocol::http_connect; out.tls_enabled = (scheme == "https"); }
         else if (scheme == "wg" || scheme == "wireguard") { out.protocol = ProxyProtocol::wireguard; out.tls_enabled = false; }
-        else return std::unexpected("unsupported URI scheme: " + scheme);
+        else return provider_error("unsupported URI scheme: ", scheme);
 
         std::string fragment;
         if (auto hash = rest.find('#'); hash != std::string_view::npos) {
@@ -104,9 +104,9 @@ namespace provider {
             rest = rest.substr(at + 1);
         } else if (out.protocol == ProxyProtocol::shadowsocks) {
             auto dec = base64_decode(rest);
-            if (!dec) return std::unexpected("invalid ss:// legacy URI");
+            if (!dec) return provider_error("invalid ss:// legacy URI");
             auto dec_at = dec->rfind('@');
-            if (dec_at == std::string::npos) return std::unexpected("missing @ in ss:// URI");
+            if (dec_at == std::string::npos) return provider_error("missing @ in ss:// URI");
             rest = {};
             auto hp = split_host_port(std::string_view(*dec).substr(dec_at + 1));
             if (!hp) return std::unexpected(hp.error());
@@ -132,7 +132,7 @@ namespace provider {
                         unsigned pv = 0;
                         auto [pe, pec] = std::from_chars(first_tok.data(), first_tok.data() + first_tok.size(), pv);
                         if (host_part.empty() || pec != std::errc{} || pe != first_tok.data() + first_tok.size() || pv == 0 || pv > 65535)
-                            return std::unexpected("invalid Hysteria2 host:ports");
+                            return provider_error("invalid Hysteria2 host:ports");
                         out.host = percent_decode(host_part);
                         out.port = static_cast<std::uint16_t>(pv);
                         authority_hy2_ports = std::string(port_part);
@@ -170,11 +170,11 @@ namespace provider {
         if (out.protocol == ProxyProtocol::shadowsocks) {
             if (!userinfo.contains(':')) {
                 auto decoded = base64_decode(userinfo);
-                if (!decoded) return std::unexpected("invalid ss:// userinfo");
+                if (!decoded) return provider_error("invalid ss:// userinfo");
                 userinfo = std::move(*decoded);
             }
             auto colon = userinfo.find(':');
-            if (colon == std::string::npos || colon == 0) return std::unexpected("invalid ss:// method:password");
+            if (colon == std::string::npos || colon == 0) return provider_error("invalid ss:// method:password");
             out.method = userinfo.substr(0, colon);
             out.secret = std::move(userinfo).substr(colon + 1);
             if (is_truthy(qget({"uot", "udp-over-tcp", "udp_over_tcp"}))) out.uot = true;
@@ -198,7 +198,7 @@ namespace provider {
                 unsigned mv = 0;
                 auto [e, ec] = std::from_chars(m.data(), m.data() + m.size(), mv);
                 if (ec != std::errc{} || e != m.data() + m.size() || mv < 68 || mv > 1500)
-                    return std::unexpected("invalid WireGuard mtu in wg:// URI");
+                    return provider_error("invalid WireGuard mtu in wg:// URI");
                 out.wg_mtu = static_cast<std::uint16_t>(mv);
             }
             if (auto r = qget({"reserved"}); !r.empty()) {
@@ -226,7 +226,7 @@ namespace provider {
                 }
             }
             if (out.wg_private_key.empty() || out.wg_peer_public_key.empty())
-                return std::unexpected("wg:// requires private key and publickey");
+                return provider_error("wg:// requires private key and publickey");
             return out;
         }
         if (out.protocol == ProxyProtocol::tuic || out.protocol == ProxyProtocol::naive ||
@@ -246,7 +246,7 @@ namespace provider {
                 }
             }
         } else {
-            if (userinfo.empty()) return std::unexpected("empty credential in " + scheme + " URI");
+            if (userinfo.empty()) return provider_error("empty credential in ", scheme, " URI");
             if (out.protocol == ProxyProtocol::anytls) {
                 if (auto colon = userinfo.find(':'); colon != std::string::npos) userinfo = userinfo.substr(colon + 1);
             }
@@ -294,7 +294,7 @@ namespace provider {
         if (sec == "none") out.tls_enabled = false;
         else if (sec == "tls" || sec == "reality" || is_truthy(qget({"tls"}))) out.tls_enabled = true;
         if (out.protocol == ProxyProtocol::socks5 && out.tls_enabled)
-            return std::unexpected("TLS over SOCKS5 is not supported: " + out.tag);
+            return provider_error("TLS over SOCKS5 is not supported: ", out.tag);
 
         auto rt = lower_ascii(qget({"type"}));
         out.transport = rt == "ws" ? "websocket" : (rt == "splithttp" ? "xhttp" : rt);
@@ -373,7 +373,7 @@ namespace provider {
             for (auto const& pat : many) {
                 if (pat.empty()) continue;
                 auto compiled = compile_filter_regex(pat);
-                if (!compiled) return std::unexpected("invalid provider " + std::string(label) + " filter regex");
+                if (!compiled) return provider_error("invalid provider ", label, " filter regex");
                 for (auto& re : *compiled) dst.push_back(std::move(re));
             }
             return {};
@@ -418,7 +418,7 @@ namespace provider::detail {
             else doc.proxies.push_back(std::move(*p));
         }
         if (doc.proxies.empty() && doc.warnings.empty())
-            return std::unexpected("subscription contains no proxy URIs");
+            return provider_error("subscription contains no proxy URIs");
         if (doc.proxies.empty())
             return std::unexpected("no supported proxies found (" + doc.warnings.front() + ")");
         return doc;

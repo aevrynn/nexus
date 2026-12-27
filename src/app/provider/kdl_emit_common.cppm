@@ -6,6 +6,7 @@ import encoding.base64;
 import encoding.hex;
 import platform.ip_address;
 import provider.kdl_escape;
+import provider.types;
 import provider.secret_file;
 import utility.tls_fingerprint;
 
@@ -179,34 +180,34 @@ export namespace provider::kdl_emit {
         -> std::expected<void, std::string> {
         os << "    tls {\n";
         if (!p.omit_empty_sni || !p.sni.empty())
-            os << "      server-name " << Quoted(p.sni) << '\n';
+            os.quoted_line("      server-name ", p.sni);
         bool const using_reality = p.allow_reality && !p.reality_public_key.empty();
         bool const using_rpk = !using_reality && p.allow_rpk && !p.remote_public_key.empty();
         if (using_reality) {
             if (p.reject_reality_with_pins && !p.normalized_pins.empty())
-                return std::unexpected("cannot combine Reality with certificate-sha256 on " + std::string(p.tag));
+                return provider_error("cannot combine Reality with certificate-sha256 on ", p.tag);
             auto pbk = detail::normalize_reality_pbk(p.reality_public_key);
-            if (!pbk) return std::unexpected("invalid Reality public-key on " + std::string(p.tag));
-            os << "      reality {\n        public-key " << Quoted(*pbk) << '\n';
+            if (!pbk) return provider_error("invalid Reality public-key on ", p.tag);
+            os.quoted_line("      reality {\n        public-key ", *pbk);
             if (!p.reality_short_id.empty()) {
                 auto sid = detail::lower_ascii(p.reality_short_id);
                 if (sid.size() > 16 || sid.size() % 2 != 0 ||
                     !std::ranges::all_of(sid, [](char c) { return encoding::hex_value(c) >= 0; }))
-                    return std::unexpected("invalid Reality short-id on " + std::string(p.tag));
-                os << "        short-id " << Quoted(sid) << '\n';
+                    return provider_error("invalid Reality short-id on ", p.tag);
+                os.quoted_line("        short-id ", sid);
             }
             if (!p.reality_mldsa65_verify.empty())
-                os << "        mldsa65-verify " << Quoted(p.reality_mldsa65_verify) << '\n';
+                os.quoted_line("        mldsa65-verify ", p.reality_mldsa65_verify);
             os << "      }\n";
         } else if (using_rpk) {
             os << "      verify #true\n";
-            os << "      remote-public-key " << Quoted(p.remote_public_key) << '\n';
+            os.quoted_line("      remote-public-key ", p.remote_public_key);
         } else {
             os << "      verify #true\n";
             auto ca = detail::resolve_pem_or_abs(sink, p.ca_hint, ".pem", p.ca_pem, p.ca_file, "ca-file", p.tag);
             if (!ca) return std::unexpected(ca.error());
-            if (!ca->empty()) os << "      ca-file " << Quoted(*ca) << '\n';
-            else if (!p.fallback_ca.empty()) os << "      ca-file " << Quoted(p.fallback_ca) << '\n';
+            if (!ca->empty()) os.quoted_line("      ca-file ", *ca);
+            else if (!p.fallback_ca.empty()) os.quoted_line("      ca-file ", p.fallback_ca);
             if (!p.normalized_pins.empty()) {
                 os << "      certificate-sha256";
                 for (auto const& pin : p.normalized_pins) os << ' ' << Quoted(pin);
@@ -221,21 +222,21 @@ export namespace provider::kdl_emit {
                 sink, p.key_hint, ".pem", p.client_key_pem, p.client_key_file, "client-key-file", p.tag);
             if (!key) return std::unexpected(key.error());
             if (cert->empty() != key->empty())
-                return std::unexpected("client-cert-file and client-key-file must be set together on " + std::string(p.tag));
+                return provider_error("client-cert-file and client-key-file must be set together on ", p.tag);
             if (!cert->empty()) {
-                os << "      client-cert-file " << Quoted(*cert) << '\n';
-                os << "      client-key-file " << Quoted(*key) << '\n';
+                os.quoted_line("      client-cert-file ", *cert);
+                os.quoted_line("      client-key-file ", *key);
             }
         }
         if (p.allow_kx && !p.key_exchange.empty()) {
             if (auto kx = detail::normalize_kx(p.key_exchange); !kx.empty())
-                os << "      key-exchange " << Quoted(kx) << '\n';
+                os.quoted_line("      key-exchange ", kx);
         }
         bool using_tls12 = false;
         if (!p.fingerprint.empty()) {
             auto norm = utility::normalize_external_tls_fingerprint(p.fingerprint);
             if (!norm.empty() && (p.allow_tls12 || norm != "tls12")) {
-                os << "      fingerprint " << Quoted(norm) << '\n';
+                os.quoted_line("      fingerprint ", norm);
                 using_tls12 = (norm == "tls12");
             }
         }
@@ -253,7 +254,7 @@ export namespace provider::kdl_emit {
                 os << "      ech-dns #true\n";
                 if (auto qsn = detail::trim(p.ech_query_server_name); !qsn.empty()) {
                     if (detail::is_domain_hostname(qsn))
-                        os << "      ech-query-server-name " << Quoted(qsn) << '\n';
+                        os.quoted_line("      ech-query-server-name ", qsn);
                     else if (warnings)
                         warnings->push_back("ignored invalid ech_query_server_name on " + std::string(p.tag));
                 }
@@ -261,7 +262,7 @@ export namespace provider::kdl_emit {
                 auto ech = detail::resolve_pem_or_abs(
                     sink, p.ech_hint, p.ech_ext, p.ech_config_pem, p.ech_config_file, "ech-config-file", p.tag);
                 if (!ech) return std::unexpected(ech.error());
-                if (!ech->empty()) os << "      ech-config-file " << Quoted(*ech) << '\n';
+                if (!ech->empty()) os.quoted_line("      ech-config-file ", *ech);
             }
         }
         os << "    }\n";
@@ -292,15 +293,15 @@ export namespace provider::kdl_emit {
         if (kind == "splithttp") kind = "xhttp";
         if (kind == "websocket" || kind == "httpupgrade") {
             os << "    transport " << Quoted(kind) << " {\n";
-            if (!p.host.empty()) os << "      host " << Quoted(p.host) << '\n';
-            if (!p.path.empty()) os << "      path " << Quoted(leading_slash_opt(p.path)) << '\n';
+            if (!p.host.empty()) os.quoted_line("      host ", p.host);
+            if (!p.path.empty()) os.quoted_line("      path ", leading_slash_opt(p.path));
             if (kind == "websocket") {
                 if (p.max_early_data > 0)
                     os << "      max-early-data " << std::min<std::uint32_t>(p.max_early_data, 8192u) << '\n';
                 if (auto hdr = p.validate_early_header ? detail::trim(p.early_data_header_name) : p.early_data_header_name;
                     !hdr.empty()) {
                     if (!p.validate_early_header || detail::valid_ws_early_header(hdr))
-                        os << "      early-data-header-name " << Quoted(hdr) << '\n';
+                        os.quoted_line("      early-data-header-name ", hdr);
                     else if (warnings)
                         warnings->push_back("ignored invalid early_data_header_name on " + std::string(tag));
                 }
@@ -313,9 +314,9 @@ export namespace provider::kdl_emit {
             os << "    transport \"grpc\" {\n";
             auto sn = std::string(!p.service_name.empty() ? p.service_name : p.path);
             if (!sn.empty() && sn.front() == '/') sn.erase(sn.begin());
-            if (!sn.empty()) os << "      service-name " << Quoted(sn) << '\n';
+            if (!sn.empty()) os.quoted_line("      service-name ", sn);
             auto auth = !p.authority.empty() ? p.authority : p.host;
-            if (!auth.empty()) os << "      authority " << Quoted(auth) << '\n';
+            if (!auth.empty()) os.quoted_line("      authority ", auth);
             if (p.grpc_idle_timeout_ms > 0)
                 os << "      idle-timeout-ms " << std::min<std::uint32_t>(p.grpc_idle_timeout_ms, 3600000u) << '\n';
             if (p.grpc_ping_timeout_ms > 0)
@@ -324,14 +325,14 @@ export namespace provider::kdl_emit {
             os << "    }\n";
         } else if (kind == "xhttp" && allow_xhttp) {
             os << "    transport \"xhttp\" {\n";
-            if (!p.host.empty()) os << "      host " << Quoted(p.host) << '\n';
-            if (!p.path.empty()) os << "      path " << Quoted(leading_slash_opt(p.path)) << '\n';
+            if (!p.host.empty()) os.quoted_line("      host ", p.host);
+            if (!p.path.empty()) os.quoted_line("      path ", leading_slash_opt(p.path));
             auto xm = detail::lower_ascii(p.xhttp_mode);
             if (xm == "auto" || xm == "stream-one" || xm == "packet-up" || xm == "stream-up")
-                os << "      mode " << Quoted(xm) << '\n';
+                os.quoted_line("      mode ", xm);
             auto xp = detail::lower_ascii(p.xhttp_protocol);
             if (xp == "h1" || xp == "h2" || xp == "h3")
-                os << "      protocol " << Quoted(xp) << '\n';
+                os.quoted_line("      protocol ", xp);
             if (p.headers)
                 for (auto const& [k, v] : *p.headers) {
                     auto lk = detail::lower_ascii(k);
@@ -360,7 +361,7 @@ export namespace provider::kdl_emit {
         if (mp.empty() || mp == "smux" || mp == "smux-v2") proto = "smux-v2";
         else if (mp == "h2mux") proto = "h2mux";
         else return std::unexpected("unsupported multiplex protocol '" + mp + "' on " + std::string(tag));
-        os << "    multiplex {\n      enabled #true\n      protocol " << Quoted(proto) << '\n';
+        os.quoted_line("    multiplex {\n      enabled #true\n      protocol ", proto);
         if (p.max_connections >= 1)
             os << "      max-connections " << p.max_connections << '\n';
         if (p.min_streams >= 1)
@@ -389,18 +390,18 @@ export namespace provider::kdl_emit {
         -> std::expected<void, std::string> {
         if (p.system) os << "    system #true\n";
         if (!p.interface_name.empty())
-            os << "    interface-name " << Quoted(p.interface_name) << '\n';
+            os.quoted_line("    interface-name ", p.interface_name);
         if (p.mtu >= p.min_mtu && p.mtu <= p.max_mtu) os << "    mtu " << p.mtu << '\n';
         if (p.on_demand && p.allow_on_demand) os << "    on-demand #true\n";
         if (!p.udp_mapping.empty()) {
             auto um = detail::lower_ascii(detail::trim(p.udp_mapping));
             if (um != "endpoint-independent" && um != "address-dependent" && um != "address-port-dependent")
                 return std::unexpected("invalid l3_udp_mapping '" + std::string(p.udp_mapping) + "' on " + std::string(tag));
-            os << "    udp-mapping " << Quoted(um) << '\n';
+            os.quoted_line("    udp-mapping ", um);
         }
         if (p.idle_timeout_s > 0) {
             if (p.idle_timeout_s < 10 || p.idle_timeout_s > 86400)
-                return std::unexpected("l3_idle_timeout_s must be in 10..86400 on " + std::string(tag));
+                return provider_error("l3_idle_timeout_s must be in 10..86400 on ", tag);
             os << "    idle-timeout-s " << p.idle_timeout_s << '\n';
         }
         return {};

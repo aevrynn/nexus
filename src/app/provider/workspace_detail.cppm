@@ -181,11 +181,11 @@ namespace provider::ws_detail {
         -> std::expected<std::string, std::string> {
         for (int tries = 0; tries < 64; ++tries) {
             std::array<std::uint8_t, 6> rnd{};
-            if (!crypto::random_bytes(rnd)) return std::unexpected("random_bytes failed");
+            if (!crypto::random_bytes(rnd)) return provider_error("random_bytes failed");
             auto id = std::string(prefix) + encoding::hex_encode(rnd);
             if (used.insert(id).second) return id;
         }
-        return std::unexpected("failed to allocate unique v2 id");
+        return provider_error("failed to allocate unique v2 id");
     }
 
     inline auto normalize_reality_pbk(std::string_view pbk) -> std::optional<std::string> {
@@ -337,6 +337,8 @@ namespace provider::ws_detail {
         }
     };
 
+    auto parse_host_config(std::string_view host_json) -> std::expected<HostConfig, std::string>;
+
     // Implemented in workspace_reconcile.cpp
     [[nodiscard]] auto encode_workspace(Workspace const& ws) -> glaze::WriteResult;
     auto load_workspace_v2(std::string_view workspace_json)
@@ -425,14 +427,14 @@ namespace provider::ws_detail {
         if (!detour.empty() || (!server.empty() && is_loopback_host(server))) return;
         if (ctx.host.platform == "android") {
             if (!ctx.host.android.protect_socket_path.empty())
-                os << "    protect-path " << kdl_emit::Quoted(ctx.host.android.protect_socket_path) << '\n';
+                os.quoted_line("    protect-path ", ctx.host.android.protect_socket_path);
         } else if (ctx.host.platform.starts_with("desktop-")) {
             if (!ctx.host.desktop.bind_interface.empty())
-                os << "    bind-interface " << kdl_emit::Quoted(ctx.host.desktop.bind_interface) << '\n';
+                os.quoted_line("    bind-interface ", ctx.host.desktop.bind_interface);
             if (!ctx.host.desktop.inet4_bind_address.empty())
-                os << "    inet4-bind-address " << kdl_emit::Quoted(ctx.host.desktop.inet4_bind_address) << '\n';
+                os.quoted_line("    inet4-bind-address ", ctx.host.desktop.inet4_bind_address);
             if (!ctx.host.desktop.inet6_bind_address.empty())
-                os << "    inet6-bind-address " << kdl_emit::Quoted(ctx.host.desktop.inet6_bind_address) << '\n';
+                os.quoted_line("    inet6-bind-address ", ctx.host.desktop.inet6_bind_address);
         }
     }
 

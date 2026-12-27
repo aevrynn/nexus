@@ -234,6 +234,15 @@ rules:
         check(sip.has_value() && sip->proxies.size() == 1 && sip->proxies[0].display_name == "🇹🇼 台湾节点",
               "SIP008 preserves raw UTF-8 remarks as display_name");
 
+        constexpr std::string_view hy2 = R"yaml(
+proxies:
+  - {name: "Hopping", type: hysteria2, server: hop.test, ports: "443,10000-20000,30000-40000,50000-60000", password: "pw"}
+)yaml";
+        auto hopping = provider::parse_subscription(hy2, provider::ProviderFormat::clash_yaml);
+        check(hopping && hopping->proxies.size() == 1 && hopping->proxies[0].port == 443 &&
+              hopping->proxies[0].hy2_ports == "443,10000-20000,30000-40000,50000-60000",
+              "Clash Hysteria2 derives the initial port while preserving the full hopping list");
+
         // URI percent-decoded UTF-8 fragment
         auto u = provider::parse_share_uri(
             "vless://11111111-2222-3333-4444-555555555555@hk.example.test:443?security=tls&sni=hk.example.test#%F0%9F%87%AD%F0%9F%87%B0%20%E9%A6%99%E6%B8%AF");
@@ -315,6 +324,34 @@ proxies:
         check(!find_ob(ws2, "ob_dupA") && !find_ob(ws2, "ob_dupB"),
               "Ambiguous DupName must NOT match ob_dupA or ob_dupB on Tier 4/5");
         check(ws2.subscriptions[0].updated_at_ms == 123456, "subscription updated_at_ms recorded");
+
+        // Duplicate credential keys consume the old IDs in order. A unique old
+        // endpoint with two new candidates must not be assigned to either one.
+        ws.outbounds.clear();
+        add_node("ob_a", "tag_a", "First", "trojan", "SAME.test", 65535, "pw", "SNI.test");
+        add_node("ob_b", "tag_b", "Second", "trojan", "same.test", 65535, "pw", "sni.test");
+        add_node("ob_c", "tag_c", "Unique", "trojan", "many.test", 443, "old", "many.test");
+        constexpr std::string_view duplicates = R"yaml(
+proxies:
+  - {name: "Renamed A", type: trojan, server: same.test, port: 65535, password: "pw", sni: sni.test}
+  - {name: "Renamed B", type: trojan, server: same.test, port: 65535, password: "pw", sni: sni.test}
+  - {name: "Candidate A", type: trojan, server: many.test, port: 443, password: "new-a", sni: many.test}
+  - {name: "Candidate B", type: trojan, server: many.test, port: 443, password: "new-b", sni: many.test}
+)yaml";
+        auto duplicate_seed = glaze::write_json(ws);
+        check(duplicate_seed.has_value(), "duplicate credential workspace serialized");
+        if (!duplicate_seed) return;
+        auto dup = provider::refresh_workspace_subscription(*duplicate_seed, duplicates,
+            {.subscription_id = "sub1", .format = provider::ProviderFormat::clash_yaml});
+        check(dup.ok && dup.matched_nodes == 2 && dup.added_nodes == 2 && dup.removed_nodes == 1,
+              "duplicate credential match and ambiguous endpoint counts");
+        if (!dup.ok) return;
+        auto updated = parse_ws(dup.workspace_json);
+        auto const* a = find_ob(updated, "ob_a");
+        auto const* b = find_ob(updated, "ob_b");
+        check(a && b && a->name == "Renamed A" && b->name == "Renamed B",
+              "Tier 2 consumes duplicate credentials in order after ASCII case folding");
+        check(!find_ob(updated, "ob_c"), "Tier 4 requires uniqueness on the incoming side");
     }
 
     auto test_full_config_group_match_and_dangling_ref_policy() -> void {

@@ -67,7 +67,7 @@ namespace provider::ws_detail {
 
     auto load_workspace_v2(std::string_view workspace_json) -> std::expected<Workspace, std::string> {
         if (workspace_json.size() > kMaxWorkspaceJsonBytes)
-            return std::unexpected("workspace.json exceeds 8 MiB limit");
+            return provider_error("workspace.json exceeds 8 MiB limit");
         SchemaProbe probe{};
         if (auto err = glaze::read<glaze::opts{.error_on_unknown_keys = false}>(probe, workspace_json))
             return std::unexpected("invalid workspace.json: " + format_json_error(
@@ -218,7 +218,7 @@ namespace provider::ws_detail {
             out.or_branches.reserve(r.or_branches.size());
             for (auto const& br : r.or_branches) {
                 if (br.predicates.empty())
-                    return std::unexpected("routing rule '" + rid + "': logical 'or' branch has no predicates");
+                    return provider_error("routing rule '", rid, "': logical 'or' branch has no predicates");
                 WorkspaceRuleBranch wbr{.invert = br.invert};
                 std::array<std::size_t, 11> bc{};
                 if (auto ok = convert_preds(br.predicates, wbr.predicate_groups, bc); !ok)
@@ -232,7 +232,7 @@ namespace provider::ws_detail {
         std::vector<ParsedRulePredicate> src_preds = r.predicates;
         if (src_preds.empty() && !r.kind.empty()) src_preds.push_back({r.kind, {r.value}});
         if (src_preds.empty())
-            return std::unexpected("routing rule '" + rid + "': rule has no representable predicates");
+            return provider_error("routing rule '", rid, "': rule has no representable predicates");
 
         std::array<std::size_t, 11> bucket_counts{};
         std::vector<WorkspaceRulePredicateGroup> groups;
