@@ -99,15 +99,22 @@ export namespace socks5 {
         bool parked_=false,replaying_=false,collecting_=false;
         auto poll_aliases(UdpIngressStep&) -> void;
         auto step_replies(UdpIngressStep&) -> void;
-        auto queue_reply(UdpDatagram,std::size_t outbound=0) -> std::expected<UdpReplyStatus,UdpDirectError>;
+        auto queue_reply(UdpDatagram const&,std::size_t outbound=0) -> std::expected<UdpReplyStatus,UdpDirectError>;
         auto promote_parked() -> void;
         auto read_lookahead(UdpIngressStep&) -> std::expected<void,UdpDirectError>;
         std::optional<UdpSelection> tunnel_;
         std::optional<UdpTunnelAlias> tunnel_alias_;
-        std::optional<UdpDirectReply> pending_;
+        // Wire length is always nonzero, including a header-only datagram.
+        // Retain capacity between deliveries, and release it on close.
+        UdpDirectReply reply_{};
+        auto pending_reply() const noexcept -> bool { return !reply_.wire.empty(); }
+        auto release_reply() noexcept -> void {
+            reply_.wire.clear();
+            reply_ready_.set();
+        }
         struct Watch { int fd; corosio::udp_socket socket; };
         std::vector<Watch> watches_;
-        capy::async_event changed_,work_;
+        capy::async_event changed_,work_,reply_ready_;
     public:
         // auth_user is borrowed until this driver and its pending work are destroyed.
         UdpIngress(UdpAssociation& association, rules::RouteProgram const& policy, bool allow_domains=false, bool allow_tunnels=false,
@@ -137,7 +144,16 @@ export namespace socks5 {
         // This is the only idle wait used by the SOCKS UDP driver.
         auto wait(corosio::io_context&,UdpIngressStep const&,std::chrono::steady_clock::time_point)
             -> capy::task<bool>;
+        [[nodiscard]] auto closed() const noexcept -> bool { return closed_; }
         auto changed() noexcept -> capy::async_event& { return changed_; }
+        // A busy producer checks its own lifetime again after waking. A slot
+        // can be reclaimed while a different producer is still backpressured.
+        auto wait_reply_space() noexcept {
+            if (!closed_ && pending_reply()) reply_ready_.clear();
+            else reply_ready_.set();
+            return reply_ready_.wait();
+        }
+        auto interrupt_replies() noexcept -> void { reply_ready_.set(); changed_.set(); }
         auto wake() noexcept -> void { work_.set(); changed_.set(); }
         // External routing owns the one admitted datagram until selection or
         // discard. This preserves both packet and authenticated source views.

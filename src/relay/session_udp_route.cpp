@@ -265,8 +265,11 @@ namespace relay {
                                 while (response && !session.closed && !resolution.canceled && Clock::now() < resolution.deadline) {
                                     auto queued = ingress.reply_route(*response);
                                     if (!queued || *queued != socks5::UdpReplyStatus::busy) break;
-                                    auto [error] = co_await io::delay(5ms);
-                                    if (error) { session.close(); break; }
+                                    auto [error] = co_await io::timeout(ingress.wait_reply_space(),resolution.deadline);
+                                    if (error) {
+                                        if (!capy::is_timeout(error)) session.close();
+                                        break;
+                                    }
                                 }
                                 valid = false; break;
                             }
@@ -451,8 +454,13 @@ namespace relay {
                 ingress.close(); session.close(); session.done = true; co_return;
             }
             session.relaying = true;
+            std::stop_callback stop(session.stop.get_token(),[&]() noexcept {
+                ingress.wake();
+                ingress.interrupt_replies();
+            });
             try {
                 std::vector<capy::task<capy::results<>>> tasks;
+                tasks.reserve(5);
                 tasks.push_back(udp_control(session, ingress));
                 tasks.push_back(udp_drive(session, context, ingress, resolution, uot_state));
                 tasks.push_back(udp_ordered(session, context, ingress, resolution, policy));

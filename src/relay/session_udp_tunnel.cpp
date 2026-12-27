@@ -20,7 +20,6 @@ import xudp.client_sessions;
 namespace relay::session_udp_detail {
     auto uot_sender(Session& session, io::io_context& context, socks5::UdpIngress& ingress, UotState& state)
         -> capy::task<capy::results<>> {
-        using namespace std::chrono_literals;
         try {
             std::optional<Clock::time_point> retry_deadline;
             std::vector<std::uint8_t> tx_frame;
@@ -34,13 +33,14 @@ namespace relay::session_udp_detail {
                     auto outbound = packet->outbound - 2;
                     auto sent = UotAliasTunnels::Send::dropped;
                     if (session.tunnel_factories && outbound < session.tunnel_factories->size()) {
-                        if (!state.aliases) state.aliases = std::make_unique<UotAliasTunnels>(state.alias_cap, state.ordinary_limit());
+                        if (!state.aliases) state.aliases = std::make_unique<UotAliasTunnels>(ingress, state.alias_cap, state.ordinary_limit());
                         sent = co_await state.aliases->send(session, context, state.readers, *packet,
                             (*session.tunnel_factories)[outbound]);
                     }
                     if (sent == UotAliasTunnels::Send::retry) {
-                        auto [error] = co_await io::delay(1ms);
-                        if (error) session.close();
+                        // The exhausted alias is closed and detached by send().
+                        // Let its canceled reader drain before retrying the same packet.
+                        co_await capy::yield_to_executor();
                         continue;
                     }
                     ingress.complete_tunnel(sent == UotAliasTunnels::Send::forwarded);
@@ -58,8 +58,9 @@ namespace relay::session_udp_detail {
                 }
                 auto const& factory = (*session.tunnel_factories)[outbound];
                 auto target = packet->target;
-                auto cancel_victim = [](UotSlot& v) noexcept {
+                auto cancel_victim = [&](UotSlot& v) noexcept {
                     v.rotating = true; v.ready = false; v.readiness.clear();
+                    ingress.interrupt_replies();
 #ifdef NEXUS_ENABLE_VLESS
                     if (v.xudp_client) v.xudp_client->cancel();
                     else
@@ -143,7 +144,7 @@ namespace relay::session_udp_detail {
                         if (!id && id.error() == xudp::ClientIoError::exhausted) {
                             // The reader may be suspended inside the old client. Cancel it,
                             // wait until it has left, then destroy the client before its tunnel.
-                            slot.rotating = true; slot.ready = false; slot.readiness.clear(); slot.xudp_client->cancel();
+                            cancel_victim(slot);
                             while (!session.closed && slot.reader_active && Clock::now() < *state.active_deadline) {
                                 slot.reader_done.clear();
                                 if (!slot.reader_active) break;
@@ -190,7 +191,6 @@ namespace relay::session_udp_detail {
 
     auto uot_reader(Session& session, socks5::UdpIngress& ingress, UotState& state, std::size_t index)
         -> capy::task<capy::results<>> {
-        using namespace std::chrono_literals;
         try {
 #ifdef NEXUS_ENABLE_FAKEIP
             if (index >= state.ordinary_limit())
@@ -215,11 +215,12 @@ namespace relay::session_udp_detail {
                         if (!reply->address || (reply->address->family != xudp::Family::ipv4 && reply->address->family != xudp::Family::ipv6)) { session.close(); break; }
                         socks5::UdpPeer source{reply->address->family == xudp::Family::ipv4 ? std::uint8_t{1} : std::uint8_t{4}, {}, reply->address->port};
                         std::copy_n(reply->address->bytes.begin(), reply->address->length, source.address.begin());
-                        for (;;) {
+                        while (!slot.rotating && !session.closed) {
                             auto queued = ingress.queue_tunnel_reply(source, reply->payload, slot.outbound);
                             if (!queued) { session.close(); break; }
                             if (*queued != socks5::UdpReplyStatus::busy) break;
-                            auto [error] = co_await io::delay(1ms); if (error || session.closed) { session.close(); break; }
+                            auto [error] = co_await ingress.wait_reply_space();
+                            if (error) { session.close(); break; }
                         }
                     }
                 } else

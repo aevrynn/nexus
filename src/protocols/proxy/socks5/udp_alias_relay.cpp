@@ -103,13 +103,11 @@ namespace socks5 {
         for (std::size_t checked=0; checked<aliases_.size(); ++checked) {
             next_alias_%=aliases_.size();
             auto& relay=aliases_[next_alias_++];
-            auto result=relay.socket->peek(bytes);
+            auto result=relay.socket->receive(bytes);
             if (!result) {report.output_error=UdpDirectError{result.error()};return;}
             if (!*result) continue;
             auto packet=**result;
-            auto consumed=relay.socket->consume();
-            if (!consumed) {report.output_error=UdpDirectError{consumed.error()};return;}
-            if (!*consumed || **consumed!=packet.size || !packet.valid || packet.source!=relay.target) {
+            if (!packet.valid || packet.size>bytes.size() || packet.source!=relay.target) {
                 report.output_dropped=true;
                 continue;
             }
@@ -122,32 +120,37 @@ namespace socks5 {
     }
 
     auto UdpIngress::step_replies(UdpIngressStep& report) -> void {
-        bool const had_pending=pending_.has_value();
+        bool const had_pending=pending_reply();
         alias_turn_=!alias_turn_;
-        if (!pending_ && alias_turn_ && !aliases_.empty()) poll_aliases(report);
+        if (!pending_reply() && alias_turn_ && !aliases_.empty()) poll_aliases(report);
         auto send_reply=[&](UdpPeer const& client,std::span<std::uint8_t const> wire,std::size_t payload_size,bool from_pending,std::size_t outbound) -> bool {
             auto credit=reserve_bytes(false,payload_size);
-            if (!credit) { report.output_dropped=true; if (from_pending) pending_.reset(); return false; }
+            if (!credit) { report.output_dropped=true; if (from_pending) release_reply(); return false; }
             auto const res=platform::send_raw_datagram(platform::to_socket_handle(fd_),reply_peer(client),std::as_bytes(wire));
             auto const droppable = res.status==platform::FastIoStatus::error &&
                 (res.error==std::errc::message_size || res.error==std::errc::network_unreachable ||
                  res.error==std::errc::host_unreachable || res.error==std::errc::connection_refused);
             if (res.status==platform::FastIoStatus::would_block) {
-                if (!from_pending) pending_=UdpDirectReply{client,{wire.begin(),wire.end()},payload_size,outbound};
+                if (!from_pending) {
+                    reply_.wire.assign(wire.begin(),wire.end());
+                    reply_.client=client;
+                    reply_.payload_size=payload_size;
+                    reply_.outbound=outbound;
+                }
                 report.backpressured=true;
             } else if (droppable) {
-                report.output_dropped=true; if (from_pending) pending_.reset();
+                report.output_dropped=true; if (from_pending) release_reply();
             } else if (res.status!=platform::FastIoStatus::ok || res.bytes!=wire.size()) {
                 report.output_error=UdpDirectError{res.status==platform::FastIoStatus::error
                     ? res.error : std::make_error_code(std::errc::io_error)};
-                if (from_pending) pending_.reset();
+                if (from_pending) release_reply();
             } else {
                 credit->complete(payload_size); delivery_(false,payload_size,outbound); report.delivered=true;
-                if (from_pending) pending_.reset();
+                if (from_pending) release_reply();
             }
             return true;
         };
-        if (!pending_) {
+        if (!pending_reply()) {
             bool consumed=false;
             auto scratch = acquire_reply_scratch();
             if (scratch) {
@@ -162,14 +165,14 @@ namespace socks5 {
             } else {
                 auto reply=direct_.poll(&consumed);
                 if (!reply) report.output_error=reply.error();
-                else if (*reply) pending_=std::move(**reply);
+                else if (*reply) reply_=std::move(**reply);
                 else if (consumed) report.output_dropped=true;
             }
         }
-        if (!pending_ && !report.delivered && !report.output_dropped && !report.output_error &&
+        if (!pending_reply() && !report.delivered && !report.output_dropped && !report.output_error &&
             !alias_turn_ && !aliases_.empty()) poll_aliases(report);
-        if (pending_ && !report.backpressured) {
-            if (!send_reply(pending_->client,pending_->wire,pending_->payload_size,true,pending_->outbound)) {
+        if (pending_reply() && !report.backpressured) {
+            if (!send_reply(reply_.client,reply_.wire,reply_.payload_size,true,reply_.outbound)) {
                 changed_.set();
                 return;
             }

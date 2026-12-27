@@ -23,7 +23,7 @@ namespace socks5 {
     }
     UdpIngress::~UdpIngress() { close(); }
     auto UdpIngress::close() noexcept -> void {
-        closed_=true; backpressured_family_=0; wake(); pending_.reset(); tunnel_.reset(); input_pending_=false; route_pending_=false; input_size_=0; direct_.close();
+        closed_=true; backpressured_family_=0; wake(); reply_={}; reply_ready_.set(); tunnel_.reset(); input_pending_=false; route_pending_=false; input_size_=0; direct_.close();
         tunnel_alias_.reset();
         deferred_.clear(); deferred_bytes_=0;parked_=replaying_=collecting_=false;input_metadata_={};parked_metadata_={};std::vector<std::uint8_t>{}.swap(parked_bytes_);
         aliases_.clear();
@@ -160,11 +160,11 @@ namespace socks5 {
 
         auto direct=direct_.native_handles();
         std::size_t blocked_idx=(direct[1]>=0 && backpressured_family_==4) ? 1u : 0u;
-        for (std::size_t i=0;i<direct.size();++i) if (direct[i]>=0 && (!pending_ || (report.input_backpressured && i==blocked_idx)))
+        for (std::size_t i=0;i<direct.size();++i) if (direct[i]>=0 && (!pending_reply() || (report.input_backpressured && i==blocked_idx)))
             ready.emplace_back(direct[i],(report.input_backpressured && i==blocked_idx) ? Direction::write : Direction::read);
         for (auto const& relay:aliases_) {
             deadline=std::min(deadline,relay.touched+std::chrono::seconds(60));
-            if (!pending_) for (int fd:relay.socket->native_handles())
+            if (!pending_reply()) for (int fd:relay.socket->native_handles())
                 if (fd>=0) ready.emplace_back(fd,Direction::read);
         }
 
@@ -354,16 +354,20 @@ namespace socks5 {
         packet.port=source.port; std::copy_n(source.address.begin(),packet.address_length,packet.address.begin()); packet.data=payload;
         return queue_reply(packet,outbound);
     }
-    auto UdpIngress::queue_reply(UdpDatagram packet, std::size_t outbound) -> std::expected<UdpReplyStatus,UdpDirectError> {
+    auto UdpIngress::queue_reply(UdpDatagram const& packet, std::size_t outbound) -> std::expected<UdpReplyStatus,UdpDirectError> {
         if (closed_ || association_.closed()) { close(); return std::unexpected(UdpDirectError{Status::association_closed}); }
         if (fd_<0) return std::unexpected(UdpDirectError{std::make_error_code(std::errc::bad_file_descriptor)});
-        if (pending_) return UdpReplyStatus::busy;
+        if (pending_reply()) return UdpReplyStatus::busy;
         auto client=association_.client_peer();
         if (!client) return std::unexpected(UdpDirectError{Status::unauthorized_source});
         auto limit=client->address_type==1 ? std::size_t{65507} : std::size_t{65527};
-        if (packet.data.size()+6+packet.address_length+(packet.address_type==3)>limit) return UdpReplyStatus::dropped;
-        auto wire=encode_udp_datagram(packet);
-        if (!wire) return std::unexpected(UdpDirectError{wire.error()});
-        pending_=UdpDirectReply{*client,std::move(*wire),packet.data.size(),outbound}; work_.set(); return UdpReplyStatus::queued;
+        if (packet.data.size()>limit-6-packet.address_length-(packet.address_type==3)) return UdpReplyStatus::dropped;
+        auto encoded=encode_udp_datagram_into(reply_.wire,packet);
+        if (!encoded) return std::unexpected(UdpDirectError{encoded.error()});
+        reply_.client=*client;
+        reply_.payload_size=packet.data.size();
+        reply_.outbound=outbound;
+        work_.set();
+        return UdpReplyStatus::queued;
     }
 }

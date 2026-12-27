@@ -88,7 +88,8 @@ namespace socks5 {
         return result;
     }
 
-    auto encode_udp_datagram(UdpDatagram const& packet) -> std::expected<std::vector<std::uint8_t>, Status> {
+    auto encode_udp_datagram_into(std::vector<std::uint8_t>& wire,UdpDatagram const& packet)
+        -> std::expected<void,Status> {
         switch (packet.address_type) {
         case 1: if (packet.address_length!=4) return std::unexpected(Status::invalid_address); break;
         case 4: if (packet.address_length!=16) return std::unexpected(Status::invalid_address); break;
@@ -96,25 +97,23 @@ namespace socks5 {
         default: return std::unexpected(Status::unsupported_address);
         }
         auto header=std::size_t{6}+packet.address_length+(packet.address_type==3 ? 1 : 0);
-        if (packet.data.size()>std::vector<std::uint8_t>{}.max_size()-header) return std::unexpected(Status::too_large);
-        auto const total=header+packet.data.size();
-        auto write=[&](std::uint8_t* out) noexcept {
-            std::size_t pos=0;
-            out[pos++]=0; out[pos++]=0; out[pos++]=0; out[pos++]=packet.address_type;
-            if (packet.address_type==3) out[pos++]=packet.address_length;
-            std::memcpy(out+pos,packet.address.data(),packet.address_length); pos+=packet.address_length;
-            out[pos++]=static_cast<std::uint8_t>(packet.port>>8);
-            out[pos++]=static_cast<std::uint8_t>(packet.port);
-            if (!packet.data.empty()) std::memcpy(out+pos,packet.data.data(),packet.data.size());
-        };
-        if (total<=2048) {
-            std::array<std::uint8_t,2048> stack_buf;
-            write(stack_buf.data());
-            return std::vector<std::uint8_t>(stack_buf.data(),stack_buf.data()+total);
-        }
-        std::vector<std::uint8_t> result(total);
-        write(result.data());
-        return result;
+        if (packet.data.size()>wire.max_size()-header) return std::unexpected(Status::too_large);
+        wire.clear();
+        wire.reserve(header+packet.data.size());
+        wire.resize(header);
+        wire[3]=packet.address_type;
+        if (packet.address_type==3) wire[4]=packet.address_length;
+        std::memcpy(wire.data()+4+(packet.address_type==3),packet.address.data(),packet.address_length);
+        wire[header-2]=static_cast<std::uint8_t>(packet.port>>8);
+        wire[header-1]=static_cast<std::uint8_t>(packet.port);
+        wire.insert(wire.end(),packet.data.begin(),packet.data.end());
+        return {};
+    }
+
+    auto encode_udp_datagram(UdpDatagram const& packet) -> std::expected<std::vector<std::uint8_t>, Status> {
+        std::vector<std::uint8_t> wire;
+        if (auto result=encode_udp_datagram_into(wire,packet); !result) return std::unexpected(result.error());
+        return wire;
     }
 
     namespace {

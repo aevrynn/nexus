@@ -48,6 +48,7 @@ namespace relay::session_udp_detail {
         };
 
         struct Relay {
+            socks5::UdpIngress& ingress;
             socks5::UdpPeer alias, target;
             std::size_t outbound;
             std::shared_ptr<void> lease;
@@ -64,9 +65,14 @@ namespace relay::session_udp_detail {
             std::vector<std::uint8_t> tx_frame;
             bool reader_requested = false, reader_finished = false, closing = false;
 
+            Relay(socks5::UdpIngress& owner, socks5::UdpTunnelPacket const& packet)
+                : ingress(owner), alias(packet.alias->endpoint), target(packet.target),
+                  outbound(packet.outbound), lease(packet.alias->lease) {}
+
             auto cancel() noexcept -> void {
                 if (closing) return;
                 closing = true;
+                ingress.interrupt_replies();
 #ifdef NEXUS_ENABLE_VLESS
                 if (xudp_client) {
                     xudp_client->cancel();
@@ -82,11 +88,13 @@ namespace relay::session_udp_detail {
             capy::async_event ready;
         };
 
+        socks5::UdpIngress& ingress_;
         containers::LruSlab<AliasKey, Entry, AliasKeyHash> slab_;
         std::size_t reader_base_ = ordinary_udp_slots;
 
-        explicit UotAliasTunnels(std::size_t soft_cap = limit, std::size_t reader_base = ordinary_udp_slots) noexcept
-            : slab_(soft_cap), reader_base_(reader_base) {}
+        explicit UotAliasTunnels(socks5::UdpIngress& ingress, std::size_t soft_cap = limit,
+                                 std::size_t reader_base = ordinary_udp_slots) noexcept
+            : ingress_(ingress), slab_(soft_cap), reader_base_(reader_base) {}
 
         [[nodiscard]] auto size() const noexcept -> std::size_t { return slab_.size(); }
         [[nodiscard]] auto soft_cap() const noexcept -> std::size_t { return slab_.soft_cap(); }
@@ -115,22 +123,8 @@ namespace relay::session_udp_detail {
             std::uint32_t slot_idx = 0;
             if (auto hit = slab_.find_index_and_touch(key)) {
                 slot_idx = *hit;
-                auto& entry = slab_.slot_value(slot_idx);
-                if (!entry.relay || entry.relay->closing) {
-                    if (entry.relay && !entry.relay->deadline) entry.relay.reset();
-                    if (!entry.relay) {
-                        auto r = std::make_shared<Relay>();
-                        r->alias = alias.endpoint; r->target = packet.target;
-                        r->outbound = packet.outbound; r->lease = alias.lease;
-                        entry.relay = std::move(r);
-                    }
-                }
             } else if (auto fresh = slab_.emplace(key)) {
                 slot_idx = *fresh;
-                auto r = std::make_shared<Relay>();
-                r->alias = alias.endpoint; r->target = packet.target;
-                r->outbound = packet.outbound; r->lease = alias.lease;
-                slab_.slot_value(slot_idx).relay = std::move(r);
             } else {
                 auto recycled = slab_.rekey_lru(key, [](std::uint32_t, AliasKey const&, Entry& victim) noexcept {
                     if (victim.relay) victim.relay->cancel();
@@ -139,14 +133,12 @@ namespace relay::session_udp_detail {
                 });
                 if (!recycled) co_return Send::dropped;
                 slot_idx = *recycled;
-                auto r = std::make_shared<Relay>();
-                r->alias = alias.endpoint; r->target = packet.target;
-                r->outbound = packet.outbound; r->lease = alias.lease;
-                slab_.slot_value(slot_idx).relay = std::move(r);
             }
             auto& entry = slab_.slot_value(slot_idx);
+            if (!entry.relay || (entry.relay->closing && !entry.relay->deadline))
+                entry.relay = std::make_shared<Relay>(ingress_,packet);
             auto relay_ptr = entry.relay;
-            if (!relay_ptr) co_return Send::dropped;
+            if (relay_ptr->closing) co_return Send::dropped;
             auto& relay = *relay_ptr;
             auto until = packet.deadline;
             if (!relay.tunnel)
@@ -244,7 +236,6 @@ namespace relay::session_udp_detail {
         }
 
         static auto read_xudp(Session& session, socks5::UdpIngress& ingress, Relay& relay) -> capy::task<> {
-            using namespace std::chrono_literals;
             while (!session.closed && !relay.closing) {
                 auto event = co_await relay.xudp_client->read_borrowed();
                 if (!event) co_return;
@@ -260,7 +251,7 @@ namespace relay::session_udp_detail {
                         if (*queued == socks5::UdpReplyStatus::queued) relay.touched = Clock::now();
                         break;
                     }
-                    auto [error] = co_await io::delay(1ms);
+                    auto [error] = co_await ingress.wait_reply_space();
                     if (error) co_return;
                 }
             }

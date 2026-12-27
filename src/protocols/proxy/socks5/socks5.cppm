@@ -39,6 +39,9 @@ export namespace socks5 {
     };
     [[nodiscard]] auto parse_udp_datagram(std::span<std::uint8_t const> input) noexcept -> std::expected<UdpDatagram, Status>;
     // Caller owns the encoded datagram and applies transport-specific size limits.
+    // The wire buffer is reused. Payload storage must not overlap it.
+    [[nodiscard]] auto encode_udp_datagram_into(std::vector<std::uint8_t>& wire,UdpDatagram const& packet)
+        -> std::expected<void,Status>;
     [[nodiscard]] auto encode_udp_datagram(UdpDatagram const& packet) -> std::expected<std::vector<std::uint8_t>, Status>;
 
     struct UdpPeer {
