@@ -1,6 +1,7 @@
 // Private DNS rule file loading, reverse cache creation and remote rule-set lifecycle.
 export module cli.proxy_dns_reload;
 import std;
+import cli.proxy_run_state;
 import cli.route_files;
 import config;
 import coro.async_scheduler;
@@ -46,7 +47,8 @@ export namespace cli::run_detail {
         struct Entry {
             config::BlockRules spec;
             std::shared_ptr<std::string const> body;
-            std::string etag, client_sig;
+            cli::RulesetValidator validator;
+            std::string client_sig;
             std::uint64_t fetched_at = 0;
             std::chrono::steady_clock::time_point fetched_steady{};
             std::chrono::steady_clock::time_point next_refresh{};
@@ -116,13 +118,15 @@ export namespace cli::run_detail {
         }
         [[nodiscard]] auto consume_updated() noexcept -> bool { return updated_.exchange(false, std::memory_order_acq_rel); }
 
-        auto fetch_initial(config::Config const& config, std::string_view source, RuleFileInput& input)
-            -> std::expected<void, std::string> {
+        auto fetch_initial(config::Config const& config, std::string_view source, RuleFileInput& input,
+            ConfigFetchStop stop = {}) -> std::expected<void, std::string> {
+            if (stop.stop_requested()) return std::unexpected("remote rule-set load canceled");
             auto specs_exp = collect(config);
             if (!specs_exp) return std::unexpected(std::move(specs_exp.error()));
             auto const& specs = *specs_exp;
             if (specs.empty()) {
                 std::lock_guard lock(mutex_);
+                if (stop.stop_requested()) return std::unexpected("remote rule-set load canceled");
                 entries_.clear();
                 ++generation_;
                 return {};
@@ -132,17 +136,21 @@ export namespace cli::run_detail {
             std::vector<Entry> loaded;
             loaded.reserve(specs.size());
             for (auto const& spec : specs) {
+                if (stop.stop_requested()) return std::unexpected("remote rule-set load canceled");
                 auto csig = cli::http_client_signature(config, spec.http_client);
                 if (auto fresh = cli::probe_fresh_managed_ruleset_cache(config, source, spec, now_unix)) {
                     auto body = std::make_shared<std::string const>(std::move(fresh->body));
                     input.seed_shared(spec.url, body);
                     auto elapsed_ms = static_cast<std::uint64_t>(spec.update_interval_ms) - fresh->remaining_ms;
-                    loaded.push_back({spec, std::move(body), std::move(fresh->etag), std::move(csig),
+                    loaded.push_back({spec, std::move(body), std::move(fresh->validator), std::move(csig),
                         fresh->fetched_at, now - std::chrono::milliseconds(elapsed_ms),
                         now + std::chrono::milliseconds(fresh->remaining_ms)});
                     continue;
                 }
-                auto fetched = cli::fetch_managed_ruleset(config, source, spec, {}, true);
+                if (!stop.arm()) return std::unexpected("cannot register remote rule-set cancellation");
+                if (stop.stop_requested()) return std::unexpected("remote rule-set load canceled");
+                auto fetched = cli::fetch_managed_ruleset(config, source, spec, {}, true, stop.token);
+                if (stop.stop_requested()) return std::unexpected("remote rule-set load canceled");
                 if (!fetched) return std::unexpected("remote rule-set " + spec.url + ": " + fetched.error());
                 if (auto ok = cli::verify_remote_ruleset_sha256(spec, fetched->body); !ok)
                     return std::unexpected(std::move(ok.error()));
@@ -150,10 +158,11 @@ export namespace cli::run_detail {
                 auto fetched_at = fetched->fetched_at ? fetched->fetched_at : cli::current_unix_seconds();
                 auto body = std::make_shared<std::string const>(std::move(fetched->body));
                 input.seed_shared(spec.url, body);
-                loaded.push_back({spec, std::move(body), std::move(fetched->etag), std::move(csig),
+                loaded.push_back({spec, std::move(body), std::move(fetched->validator), std::move(csig),
                     fetched_at, done_steady, done_steady + std::chrono::milliseconds(spec.update_interval_ms)});
             }
             std::lock_guard lock(mutex_);
+            if (stop.stop_requested()) return std::unexpected("remote rule-set load canceled");
             entries_ = std::move(loaded);
             ++generation_;
             return {};
@@ -164,8 +173,9 @@ export namespace cli::run_detail {
             for (auto const& entry : entries_) input.seed_shared(entry.spec.url, entry.body);
         }
 
-        auto prepare_reload(config::Config const& config, std::string_view source, RuleFileInput& input)
-            -> std::expected<StagedReload, std::string> {
+        auto prepare_reload(config::Config const& config, std::string_view source, RuleFileInput& input,
+            ConfigFetchStop stop = {}) -> std::expected<StagedReload, std::string> {
+            if (stop.stop_requested()) return std::unexpected("remote rule-set load canceled");
             auto specs_exp = collect(config);
             if (!specs_exp) return std::unexpected(std::move(specs_exp.error()));
             auto const& specs = *specs_exp;
@@ -182,6 +192,7 @@ export namespace cli::run_detail {
             auto now = std::chrono::steady_clock::now();
             auto now_unix = cli::current_unix_seconds();
             for (auto const& spec : specs) {
+                if (stop.stop_requested()) return std::unexpected("remote rule-set load canceled");
                 auto csig = cli::http_client_signature(config, spec.http_client);
                 auto found = by_url.find(spec.url);
                 auto const* it = found == by_url.end() ? nullptr : found->second;
@@ -199,12 +210,15 @@ export namespace cli::run_detail {
                             next_refresh = now + std::chrono::milliseconds(rem_ms);
                         }
                         input.seed_shared(spec.url, it->body);
-                        staged.entries_.push_back({spec, it->body, it->etag, std::move(csig),
+                        staged.entries_.push_back({spec, it->body, it->validator, std::move(csig),
                             it->fetched_at, it->fetched_steady, next_refresh});
                         continue;
                     }
                 }
-                auto fetched = cli::fetch_managed_ruleset(config, source, spec, {}, true);
+                if (!stop.arm()) return std::unexpected("cannot register remote rule-set cancellation");
+                if (stop.stop_requested()) return std::unexpected("remote rule-set load canceled");
+                auto fetched = cli::fetch_managed_ruleset(config, source, spec, {}, true, stop.token);
+                if (stop.stop_requested()) return std::unexpected("remote rule-set load canceled");
                 if (!fetched) return std::unexpected("remote rule-set " + spec.url + ": " + fetched.error());
                 if (auto ok = cli::verify_remote_ruleset_sha256(spec, fetched->body); !ok)
                     return std::unexpected(std::move(ok.error()));
@@ -212,9 +226,10 @@ export namespace cli::run_detail {
                 auto fetched_at = fetched->fetched_at ? fetched->fetched_at : cli::current_unix_seconds();
                 auto body = std::make_shared<std::string const>(std::move(fetched->body));
                 input.seed_shared(spec.url, body);
-                staged.entries_.push_back({spec, std::move(body), std::move(fetched->etag), std::move(csig),
+                staged.entries_.push_back({spec, std::move(body), std::move(fetched->validator), std::move(csig),
                     fetched_at, done_steady, done_steady + std::chrono::milliseconds(spec.update_interval_ms)});
             }
+            if (stop.stop_requested()) return std::unexpected("remote rule-set load canceled");
             return staged;
         }
 
@@ -260,7 +275,7 @@ export namespace cli::run_detail {
                         auto found = by_url.find(spec.url);
                         if (found != by_url.end() && same_identity(*found->second, spec, csig)) {
                             auto const& prior = *found->second;
-                            next.push_back({spec, prior.body, prior.etag, std::move(csig),
+                            next.push_back({spec, prior.body, prior.validator, std::move(csig),
                                 prior.fetched_at, prior.fetched_steady, prior.next_refresh});
                         } else next.push_back({spec, {}, {}, std::move(csig), 0, {}, now});
                     }
@@ -283,7 +298,7 @@ export namespace cli::run_detail {
             loop_.start([this, cfg = std::move(config), src = std::move(source), &logs](std::stop_token token)
                 -> std::optional<coro::SchedulerClock::time_point> {
                 auto now = coro::SchedulerClock::now();
-                std::vector<std::tuple<std::size_t, config::BlockRules, std::string>> due;
+                std::vector<std::tuple<std::size_t, config::BlockRules, cli::RulesetValidator>> due;
                 auto earliest = coro::SchedulerClock::time_point::max();
                 std::uint64_t gen_snap = 0;
                 {
@@ -291,15 +306,15 @@ export namespace cli::run_detail {
                     gen_snap = generation_;
                     for (std::size_t i = 0; i < entries_.size(); ++i) {
                         if (now >= entries_[i].next_refresh)
-                            due.emplace_back(i, entries_[i].spec, entries_[i].etag);
+                            due.emplace_back(i, entries_[i].spec, entries_[i].validator);
                         else if (entries_[i].next_refresh < earliest)
                             earliest = entries_[i].next_refresh;
                     }
                 }
                 bool any_changed = false;
-                for (auto const& [idx, spec, etag] : due) {
+                for (auto const& [idx, spec, validator] : due) {
                     if (token.stop_requested()) return std::nullopt;
-                    auto res = cli::fetch_managed_ruleset(cfg, src, spec, etag, false, token, http_pool_.get());
+                    auto res = cli::fetch_managed_ruleset(cfg, src, spec, validator, false, token, http_pool_.get());
                     if (token.stop_requested()) return std::nullopt;
                     auto done_steady = coro::SchedulerClock::now();
                     auto next_at = done_steady + std::chrono::milliseconds(spec.update_interval_ms);
@@ -313,9 +328,6 @@ export namespace cli::run_detail {
                             "remote rule-set refresh failed: {}", logs.private_text(res.error()));
                         continue;
                     }
-                    entries_[idx].fetched_at = res->fetched_at ? res->fetched_at : cli::current_unix_seconds();
-                    entries_[idx].fetched_steady = done_steady;
-                    if (!res->etag.empty()) entries_[idx].etag = res->etag;
                     if (!res->unchanged && !res->body.empty() && (!entries_[idx].body || res->body != *entries_[idx].body)) {
                         if (auto ok = cli::verify_remote_ruleset_sha256(spec, res->body); !ok) {
                             logs.emit(logging::Level::warn, logging::Domain::route, 103, {},
@@ -325,6 +337,9 @@ export namespace cli::run_detail {
                         entries_[idx].body = std::make_shared<std::string const>(std::move(res->body));
                         any_changed = true;
                     }
+                    entries_[idx].fetched_at = res->fetched_at ? res->fetched_at : cli::current_unix_seconds();
+                    entries_[idx].fetched_steady = done_steady;
+                    entries_[idx].validator = std::move(res->validator);
                 }
                 if (any_changed) updated_.store(true, std::memory_order_release);
                 return earliest;

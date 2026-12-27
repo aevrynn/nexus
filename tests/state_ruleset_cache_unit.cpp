@@ -100,6 +100,33 @@ namespace {
                 "in-flight pre-clear downloads cannot resurrect cache");
     }
 
+    auto revalidate() -> void {
+        Temp directory;
+        RulesetCache cache(directory.path);
+        auto key=RulesetKey{"https://test/rules",RuleFormat::kdl,1};
+        auto epoch=cache.epoch();
+        require(epoch.has_value(),"read epoch without loading a body");
+        auto first=cache.store(key,*epoch,metadata(),"first");
+        require(first.has_value(),"capture active digest on initial store");
+        auto path=blobs(directory.path/"rulesets").front();
+        auto written=fs::last_write_time(path);
+        auto ok=cache.revalidate(key,*epoch,*first,metadata().etag,42,142,"new");
+        auto fresh=cache.lookup(key);
+        require(ok && fresh && fresh->hit && fresh->hit->metadata.fetched_at==42 &&
+                fresh->hit->metadata.expires_at==142 && fresh->hit->metadata.last_modified=="new" &&
+                fresh->hit->body=="first" && fs::last_write_time(path)==written,"304 only updates validators and time");
+        require(!cache.revalidate(key,*epoch,*first,metadata().etag,3,103),"late 304 cannot rewind a newer timestamp");
+        require(!cache.revalidate(key,*epoch,*first,"\"changed\"",43,143),"304 requires the recorded ETag");
+        auto second=cache.store(key,*epoch,metadata(),"second");
+        require(second && *first!=*second && !cache.revalidate(key,*epoch,*first,metadata().etag,44,144),
+                "304 cannot refresh a different blob even under the same ETag");
+        auto intact=cache.lookup(key);
+        require(intact && intact->hit && intact->hit->body=="second" && intact->hit->metadata.fetched_at==1,
+                "concurrent replacement keeps original timestamp and content");
+        require(cache.clear() && !cache.revalidate(key,*epoch,*second,metadata().etag,45,145) && !body(cache,key),
+                "304 cannot resurrect a cleared entry");
+    }
+
     auto recovery() -> void {
         Temp directory;
         RulesetCache cache(directory.path);
@@ -143,6 +170,7 @@ namespace {
 auto main() -> int {
     require(::geteuid()!=0, "permission fixture requires a non-root UID");
     formats_and_budget();
+    revalidate();
     std::println("PASS format/version isolation, dedup, byte/count eviction, orphan cleanup and clear epoch");
     recovery();
     std::println("PASS corruption recovery, real EACCES on blob/index unlink, authority isolation");

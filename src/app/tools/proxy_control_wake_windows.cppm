@@ -2,8 +2,22 @@
 export module cli.proxy_control_wake;
 import std;
 import corosio;
+import platform.os_fs;
 
 export namespace cli::run_detail {
+    class SignalStopBridge {
+        std::optional<platform::ProcessStopEvent> event_;
+        void* wait_ = nullptr;
+        bool console_handler_ = false;
+    public:
+        SignalStopBridge() = default;
+        SignalStopBridge(SignalStopBridge const&) = delete;
+        auto operator=(SignalStopBridge const&) -> SignalStopBridge& = delete;
+        ~SignalStopBridge();
+        [[nodiscard]] auto arm() noexcept -> bool;
+    };
+    inline auto notify_fetch_stop_signal_safe() noexcept -> void {}
+
     class ControlEventBridge {
     public:
         ControlEventBridge() noexcept = default;

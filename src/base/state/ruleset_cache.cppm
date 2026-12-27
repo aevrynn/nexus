@@ -47,8 +47,15 @@ export namespace state {
 
         [[nodiscard]] auto lookup(this RulesetCache const& self, RulesetKey const& key)
             -> std::expected<RulesetLookup, StateError>;
+        // The active snapshot already owns validated bytes. Only the cache
+        // epoch is needed before starting a background request.
+        [[nodiscard]] auto epoch(this RulesetCache const& self) -> std::expected<std::uint64_t, StateError>;
         [[nodiscard]] auto store(this RulesetCache const& self, RulesetKey const& key,
                                  std::uint64_t epoch, RulesetMetadata metadata, std::string_view body)
+            -> std::expected<Fingerprint, StateError>;
+        [[nodiscard]] auto revalidate(this RulesetCache const& self, RulesetKey const& key, std::uint64_t epoch,
+                                      Fingerprint const& content, std::string_view etag, std::uint64_t fetched_at,
+                                      std::uint64_t expires_at, std::string_view last_modified = {})
             -> std::expected<void, StateError>;
         [[nodiscard]] auto discard(this RulesetCache const& self, RulesetKey const& key, std::uint64_t epoch,
                                    Fingerprint const& content)

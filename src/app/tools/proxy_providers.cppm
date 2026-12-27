@@ -1,5 +1,6 @@
 export module cli.proxy_providers;
 import std;
+import cli.proxy_run_state;
 import config;
 import config.rule_set_parse;
 import coro.async_scheduler;
@@ -110,20 +111,28 @@ export namespace cli {
             std::filesystem::path dir, path;
             std::string content;
         };
+        // The document and generated outbounds are immutable. A refresh
+        // shares both with the running generation until the body changes.
+        struct Content {
+            std::string body;
+            std::vector<std::pair<std::string, std::string>> outbounds;
+            std::vector<std::string> warnings;
+        };
         struct Entry {
             config::ProxyProviderConfig spec;
             std::filesystem::file_time_type file_mtime{};
-            std::string body, etag, client_sig, materialized_ca;
+            std::shared_ptr<Content const> content;
+            std::string etag, client_sig, materialized_ca;
             std::filesystem::path materialized_sec_dir;
             std::optional<provider::SubscriptionUserinfo> userinfo;
-            std::vector<std::pair<std::string, std::string>> outbounds_kdl;
-            std::vector<std::string> warnings;
             std::uint64_t fetched_at = 0;
-            std::chrono::steady_clock::time_point fetched_steady{};
-            std::chrono::steady_clock::time_point next_refresh{};
+            std::chrono::steady_clock::time_point fetched_steady{}, next_refresh{};
+            bool needs_apply = false;
+            bool cache_dirty = false;
         };
+        using Manifest = std::shared_ptr<config::Config const>;
         mutable std::mutex mutex_;
-        config::Config manifest_;
+        Manifest manifest_;
         std::filesystem::path base_dir_;
         std::vector<Entry> entries_;
         std::uint64_t generation_ = 0;
@@ -131,15 +140,20 @@ export namespace cli {
         std::shared_ptr<void> http_pool_;
         coro::AsyncLoop loop_;
 
-        struct PendingCacheWrite {
-            std::filesystem::path root;
-            std::string name, url;
-            ManagedProviderFetchResult result;
-        };
-        static auto flush_cache_writes(std::vector<PendingCacheWrite>& writes) -> void {
-            for (auto const& cw : writes) (void)write_provider_cache(cw.root, cw.name, cw.url, cw.result);
-            writes.clear();
+        static auto expand(std::string_view raw, std::span<Entry const> entries) -> std::expected<std::string,std::string> {
+            if (entries.empty()) return std::string(raw);
+            provider::ProviderKdlViews views;
+            for (auto const& e : entries) views.emplace(e.spec.name,e.content->outbounds);
+            return provider::expand_provider_views(raw, views);
         }
+        static auto summarize(std::span<Entry const> entries) -> std::vector<ProviderSummary> {
+            std::vector<ProviderSummary> out;
+            out.reserve(entries.size());
+            for (auto const& e : entries)
+                out.push_back({e.spec.name, e.spec.type, e.content->outbounds.size(), e.etag, e.userinfo, e.content->warnings});
+            return out;
+        }
+        static auto flush_cache_writes(std::span<Entry> entries, Manifest const& manifest) -> void;
         static auto flush_secrets(std::vector<PendingSecret>& secrets) -> std::expected<void, std::string>;
         static auto resolve_cache_root(config::Config const& manifest, config::ProxyProviderConfig const& spec)
             -> std::filesystem::path {
@@ -154,108 +168,131 @@ export namespace cli {
             std::vector<PendingSecret>* pending_secrets = nullptr) -> std::expected<void, std::string>;
         static auto load_entry(Entry& entry, config::Config const& manifest,
             std::filesystem::path const& base_dir, bool offline_fallback,
-            std::stop_token stop = {}, void* http_pool = nullptr, bool persist = true,
-            std::vector<PendingSecret>* pending_secrets = nullptr,
-            std::vector<PendingCacheWrite>* pending_caches = nullptr) -> std::expected<bool, std::string>;
+            run_detail::ConfigFetchStop stop = {}, void* http_pool = nullptr, bool persist = true,
+            std::vector<PendingSecret>* pending_secrets = nullptr) -> std::expected<bool, std::string>;
     public:
         class StagedReload {
             friend class ProxyProviderManager;
-            config::Config manifest_;
+            Manifest manifest_;
             std::filesystem::path base_dir_;
             std::vector<Entry> entries_;
             std::vector<PendingSecret> pending_secrets_;
-            std::vector<PendingCacheWrite> pending_caches_;
-            bool committed_ = false;
-            auto cleanup_uncommitted() noexcept -> void {
-                if (committed_) return;
-                for (auto& s : pending_secrets_) {
-                    if (!s.content.empty())
-                        crypto::cleanse({reinterpret_cast<std::uint8_t*>(s.content.data()), s.content.size()});
-                }
-                entries_.clear();
-                pending_secrets_.clear();
-                pending_caches_.clear();
-            }
+            std::optional<std::uint64_t> base_generation_;
         public:
             std::string expanded_kdl;
             StagedReload() = default;
             StagedReload(StagedReload const&) = delete;
             auto operator=(StagedReload const&) -> StagedReload& = delete;
-            StagedReload(StagedReload&& o) noexcept
-                : manifest_(std::move(o.manifest_)), base_dir_(std::move(o.base_dir_)), entries_(std::move(o.entries_)),
-                  pending_secrets_(std::move(o.pending_secrets_)), pending_caches_(std::move(o.pending_caches_)),
-                  committed_(std::exchange(o.committed_, true)), expanded_kdl(std::move(o.expanded_kdl)) {}
-            auto operator=(StagedReload&& o) noexcept -> StagedReload& {
-                if (this != &o) {
-                    cleanup_uncommitted();
-                    manifest_ = std::move(o.manifest_); base_dir_ = std::move(o.base_dir_);
-                    entries_ = std::move(o.entries_); pending_secrets_ = std::move(o.pending_secrets_);
-                    pending_caches_ = std::move(o.pending_caches_);
-                    committed_ = std::exchange(o.committed_, true);
-                    expanded_kdl = std::move(o.expanded_kdl);
-                }
+            StagedReload(StagedReload&&) noexcept = default;
+            auto operator=(StagedReload&& other) noexcept -> StagedReload& {
+                if (this == &other) return *this;
+                StagedReload old(std::move(*this));
+                manifest_ = std::move(other.manifest_);
+                base_dir_ = std::move(other.base_dir_);
+                entries_ = std::move(other.entries_);
+                pending_secrets_ = std::move(other.pending_secrets_);
+                base_generation_ = other.base_generation_;
+                expanded_kdl = std::move(other.expanded_kdl);
                 return *this;
             }
-            ~StagedReload() { cleanup_uncommitted(); }
+            ~StagedReload() {
+                for (auto& s : pending_secrets_)
+                    if (!s.content.empty())
+                        crypto::cleanse({reinterpret_cast<std::uint8_t*>(s.content.data()), s.content.size()});
+            }
+            auto expand_kdl(std::string_view raw) const -> std::expected<std::string,std::string> {
+                return ProxyProviderManager::expand(raw,entries_);
+            }
             [[nodiscard]] auto persist_secrets() -> std::expected<void, std::string> {
                 return ProxyProviderManager::flush_secrets(pending_secrets_);
             }
             [[nodiscard]] auto has_providers() const noexcept -> bool { return !entries_.empty(); }
             [[nodiscard]] auto summaries() const -> std::vector<ProviderSummary> {
-                std::vector<ProviderSummary> out;
-                out.reserve(entries_.size());
-                for (auto const& e : entries_)
-                    out.push_back({e.spec.name, e.spec.type, e.outbounds_kdl.size(), e.etag, e.userinfo, e.warnings});
-                return out;
+                return ProxyProviderManager::summarize(entries_);
             }
         };
 
+    private:
+        // The worker waits for the host's decision before touching the next
+        // candidate. Failed publication keeps the candidate for revalidation.
+        std::optional<StagedReload> pending_;
+        bool publishing_ = false;
+        std::mutex publish_mutex_;
+        auto snapshot() const -> StagedReload {
+            std::lock_guard lock(mutex_);
+            StagedReload result;
+            result.manifest_ = manifest_;
+            result.entries_ = entries_;
+            result.base_dir_ = base_dir_;
+            result.base_generation_ = generation_;
+            return result;
+        }
+        auto publish(StagedReload&& staged) -> bool {
+            std::lock_guard writer(publish_mutex_);
+            {
+                std::lock_guard lock(mutex_);
+                if (staged.base_generation_ && *staged.base_generation_ != generation_) return false;
+            }
+            flush_cache_writes(staged.entries_, staged.manifest_);
+            std::lock_guard lock(mutex_);
+            entries_.swap(staged.entries_);
+            manifest_.swap(staged.manifest_);
+            base_dir_.swap(staged.base_dir_);
+            ++generation_;
+            pending_.reset();
+            publishing_ = false;
+            updated_.store(false, std::memory_order_release);
+            return true;
+        }
+
+    public:
+        [[nodiscard]] auto take_refresh() -> std::optional<StagedReload> {
+            if (!updated_.load(std::memory_order_acquire)) return {};
+            std::lock_guard lock(mutex_);
+            if (!updated_.exchange(false, std::memory_order_acq_rel)) return {};
+            publishing_ = true;
+            return std::exchange(pending_, std::nullopt);
+        }
+        auto retry_refresh(StagedReload&& candidate) -> void {
+            {
+                std::lock_guard lock(mutex_);
+                if (candidate.base_generation_ != generation_) return;
+                pending_.emplace(std::move(candidate));
+                publishing_ = false;
+            }
+            loop_.notify();
+        }
         ~ProxyProviderManager() { stop(); }
         [[nodiscard]] auto prepare_candidate(std::string_view raw_kdl, std::string_view config_path,
-            bool offline_fallback = true, bool persist = true) const -> std::expected<StagedReload, std::string>;
+            bool offline_fallback = true, bool persist = true, run_detail::ConfigFetchStop stop = {}) const
+            -> std::expected<StagedReload, std::string>;
         [[nodiscard]] auto prepare_readonly(std::string_view raw_kdl, std::string_view config_path,
             bool offline_fallback = true) const -> std::expected<StagedReload, std::string> {
             return prepare_candidate(raw_kdl, config_path, offline_fallback, false);
         }
         auto commit_candidate(StagedReload&& staged) -> void {
-            staged.committed_ = true;
-            flush_cache_writes(staged.pending_caches_);
             bool now_empty = staged.entries_.empty();
-            {
-                std::lock_guard lock(mutex_);
-                manifest_ = std::move(staged.manifest_);
-                base_dir_ = std::move(staged.base_dir_);
-                entries_ = std::move(staged.entries_);
-                ++generation_;
-            }
+            if (!publish(std::move(staged))) return;
             if (now_empty) stop();
             else loop_.notify();
         }
         [[nodiscard]] auto prepare_initial(std::string_view raw_kdl, std::string_view config_path,
-            bool offline_fallback = true) -> std::expected<std::string, std::string> {
-            auto staged = prepare_candidate(raw_kdl, config_path, offline_fallback);
+            bool offline_fallback = true, run_detail::ConfigFetchStop stop = {}) -> std::expected<std::string, std::string> {
+            auto staged = prepare_candidate(raw_kdl, config_path, offline_fallback, true, stop);
             if (!staged) return std::unexpected(std::move(staged.error()));
+            if (stop.stop_requested()) return std::unexpected("proxy-provider load canceled");
             auto out = std::move(staged->expanded_kdl);
             commit_candidate(std::move(*staged));
             return out;
         }
         [[nodiscard]] auto expand_kdl(std::string_view raw_kdl) const -> std::expected<std::string, std::string> {
-            std::map<std::string, std::vector<std::pair<std::string, std::string>>> map;
-            {
-                std::lock_guard lock(mutex_);
-                if (entries_.empty()) return std::string(raw_kdl);
-                for (auto const& e : entries_) map.emplace(e.spec.name, e.outbounds_kdl);
-            }
-            return provider::expand_providers_in_kdl(raw_kdl, map);
+            return snapshot().expand_kdl(raw_kdl);
         }
-        [[nodiscard]] auto sync_once(bool offline_fallback = false) -> std::expected<bool, std::string>;
+        [[nodiscard]] auto sync_once(bool offline_fallback = false, run_detail::ConfigFetchStop stop = {})
+            -> std::expected<bool, std::string>;
         [[nodiscard]] auto summaries() const -> std::vector<ProviderSummary> {
             std::lock_guard lock(mutex_);
-            std::vector<ProviderSummary> out;
-            out.reserve(entries_.size());
-            for (auto const& e : entries_)
-                out.push_back({e.spec.name, e.spec.type, e.outbounds_kdl.size(), e.etag, e.userinfo, e.warnings});
-            return out;
+            return summarize(entries_);
         }
         [[nodiscard]] auto next_refresh_for(std::string_view name) const
             -> std::optional<std::chrono::steady_clock::time_point> {
@@ -273,7 +310,6 @@ export namespace cli {
                 return e.spec.type == config::ProxyProviderType::http;
             });
         }
-        [[nodiscard]] auto consume_updated() noexcept -> bool { return updated_.exchange(false, std::memory_order_acq_rel); }
         auto start_background(logging::Runtime& logs) -> void;
         auto stop() noexcept -> void {
             loop_.stop();

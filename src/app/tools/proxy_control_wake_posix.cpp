@@ -1,4 +1,5 @@
 module;
+#include <cerrno>
 #include <fcntl.h>
 #include <poll.h>
 #include <unistd.h>
@@ -12,11 +13,58 @@ import corosio;
 
 namespace cli::run_detail {
     namespace {
+        static_assert(std::atomic<int>::is_always_lock_free);
+        std::atomic<int> fetch_stop_writer{-1};
+
         struct ScopedFd {
             int fd = -1;
             ~ScopedFd() { if (fd >= 0) ::close(fd); }
             auto release() noexcept -> int { return std::exchange(fd, -1); }
         };
+    }
+
+    // Closing the sole writer wakes the reader with EOF. Exchanging ownership
+    // keeps repeated signals and shutdown from closing a recycled descriptor.
+    auto notify_fetch_stop_signal_safe() noexcept -> void {
+        int const saved_errno = errno;
+        if (int fd = fetch_stop_writer.exchange(-1, std::memory_order_acq_rel); fd >= 0)
+            (void)::close(fd);
+        errno = saved_errno;
+    }
+
+    auto SignalStopBridge::arm() noexcept -> bool {
+        if (reader_.joinable()) return true;
+        int fds[2]{-1, -1};
+        if (!cli::create_nonblock_cloexec_pipe(fds)) return false;
+        ScopedFd rd{fds[0]}, wr{fds[1]};
+        int flags = ::fcntl(rd.fd, F_GETFL, 0);
+        if (flags < 0 || ::fcntl(rd.fd, F_SETFL, flags & ~O_NONBLOCK) != 0) return false;
+        try {
+            reader_ = std::thread([fd = rd.fd] {
+                char byte;
+                while (::read(fd, &byte, 1) < 0 && errno == EINTR) {}
+                (void)::close(fd);
+                if (stopped.load(std::memory_order_acquire)) cli::request_proxy_stop();
+            });
+        } catch (...) { return false; }
+        (void)rd.release();
+        // Acquire a possible earlier signal's exchange before testing stopped.
+        // A signal racing after publication instead takes and closes our fd.
+        int expected = -1;
+        if (!fetch_stop_writer.compare_exchange_strong(expected, wr.fd, std::memory_order_acq_rel)) {
+            (void)::close(wr.release());
+            reader_.join();
+            return false;
+        }
+        (void)wr.release();
+        if (stopped.load(std::memory_order_acquire)) notify_fetch_stop_signal_safe();
+        return true;
+    }
+
+    SignalStopBridge::~SignalStopBridge() {
+        if (!reader_.joinable()) return;
+        notify_fetch_stop_signal_safe();
+        reader_.join();
     }
 
     auto ControlEventBridge::arm_one(std::size_t idx, int src_fd) -> void {

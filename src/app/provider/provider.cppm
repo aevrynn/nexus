@@ -21,8 +21,15 @@ export namespace provider {
         -> std::expected<std::pair<std::string, std::vector<std::string>>, std::string>;
     [[nodiscard, gnu::cold]] auto convert_config_to_nodes_json(std::string_view input, ConvertOptions const& opts)
         -> std::expected<std::pair<std::string, std::vector<std::string>>, std::string>;
-    [[nodiscard, gnu::cold]] auto expand_providers_in_kdl(
-        std::string_view raw_kdl,
-        std::map<std::string, std::vector<std::pair<std::string, std::string>>> const& provider_outbounds_kdl)
+    using ProviderKdlViews = std::map<std::string_view, std::span<std::pair<std::string, std::string> const>>;
+    [[nodiscard, gnu::cold]] auto expand_provider_views(std::string_view raw_kdl, ProviderKdlViews const& providers)
         -> std::expected<std::string, std::string>;
+    [[nodiscard, gnu::cold]] inline auto expand_providers_in_kdl(
+        std::string_view raw_kdl,
+        std::map<std::string, std::vector<std::pair<std::string, std::string>>> const& providers)
+        -> std::expected<std::string, std::string> {
+        ProviderKdlViews views;
+        for (auto const& [name, outbounds] : providers) views.emplace(name, outbounds);
+        return expand_provider_views(raw_kdl, views);
+    }
 }

@@ -68,20 +68,24 @@ export namespace cli {
     [[nodiscard]] auto read_config_source(std::string_view path,bool is_directory=false,
         std::string_view host_override_path={}) -> std::expected<std::string,std::string>;
 
+    struct RulesetValidator {
+        std::string etag;
+        std::optional<::state::Fingerprint> content;
+    };
     struct ManagedRulesetFetchResult {
         std::string body;
-        std::string etag;
+        RulesetValidator validator;
         bool unchanged = false;
         std::uint64_t fetched_at = 0;
     };
     struct FreshRulesetCacheHit {
         std::string body;
-        std::string etag;
+        RulesetValidator validator;
         std::uint64_t fetched_at = 0;
         std::uint64_t remaining_ms = 0;
     };
     using ManagedRulesetFetcher = std::expected<ManagedRulesetFetchResult,std::string> (*)(
-        config::Config const&,std::string_view,config::BlockRules const&,std::string_view,bool,std::stop_token,void*);
+        config::Config const&,std::string_view,config::BlockRules const&,RulesetValidator const&,bool,std::stop_token,void*);
     using ManagedRulesetCacheProbe = std::optional<FreshRulesetCacheHit> (*)(
         config::Config const&,std::string_view,config::BlockRules const&,std::uint64_t);
     using ManagedHttpPoolFactory = std::shared_ptr<void> (*)();
@@ -96,7 +100,7 @@ export namespace cli {
         config::BlockRules const& spec, std::uint64_t now_unix = current_unix_seconds())
         -> std::optional<FreshRulesetCacheHit>;
     [[nodiscard]] auto fetch_managed_ruleset(config::Config const& config,std::string_view config_source,
-        config::BlockRules const& spec,std::string_view previous_etag={},bool offline_fallback=true,
+        config::BlockRules const& spec,RulesetValidator const& previous={},bool offline_fallback=true,
         std::stop_token stop={},void* client_pool=nullptr) -> std::expected<ManagedRulesetFetchResult,std::string>;
 
     class RuleFileInput {

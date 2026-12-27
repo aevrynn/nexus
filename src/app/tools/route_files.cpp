@@ -77,13 +77,13 @@ namespace cli {
     }
 
     auto fetch_managed_ruleset(config::Config const& config,std::string_view config_source,
-        config::BlockRules const& spec,std::string_view previous_etag,bool offline_fallback,std::stop_token stop,void* client_pool)
+        config::BlockRules const& spec,RulesetValidator const& previous,bool offline_fallback,std::stop_token stop,void* client_pool)
         -> std::expected<ManagedRulesetFetchResult,std::string> {
         ensure_http_fetchers_registered();
         auto fn = g_managed_ruleset_fetcher.load(std::memory_order_acquire);
         if (!fn)
             return std::unexpected("remote rule-set requires the http-client build feature");
-        return fn(config,config_source,spec,previous_etag,offline_fallback,std::move(stop),client_pool);
+        return fn(config,config_source,spec,previous,offline_fallback,std::move(stop),client_pool);
     }
 
     auto set_working_directory(std::filesystem::path directory) -> void {

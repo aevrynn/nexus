@@ -57,6 +57,7 @@ export namespace cli::run_detail {
         cli::CertReloaderHub* cert_reloaders = nullptr;
         std::string system_secrets_id{};
         relay::SharedWorkerPool* shared_pool = nullptr;
+        ConfigFetchStop stop{};
     };
 
     struct ListenerReload {
@@ -93,13 +94,14 @@ export namespace cli::run_detail {
             std::span<SelectorChoice const> choices, bool provider_refresh = false,
             std::optional<config::ReloadIdentities> precomputed = {},
             std::vector<SelectorChoice>* pruned_out = nullptr,
-            RuntimeRouteModeController* route_mode = nullptr)
+            RuntimeRouteModeController* route_mode = nullptr, bool secrets_changed = false)
             -> std::expected<void, std::string> {
             (void)provider_refresh;
             auto [listeners, reload_config, dns_generation, dns_messages, route_snapshots, group_route_files,
                 group_health, snell_replay, network, reload_identity, log, reverse_cache, remote_rulesets, runtime_mode,
                 memory_shed, ssmapi_users, shared_io, tor_service, group_hooks, acme_credential, cert_reloaders,
-                system_secrets_id, shared_pool] = running;
+                system_secrets_id, shared_pool, stop] = running;
+            if (stop.stop_requested()) return std::unexpected("listener reload canceled");
             auto workers = reload_config->workers;
             if (!precomputed) {
                 auto parsed_ids = config::reload_identities(input);
@@ -133,12 +135,13 @@ export namespace cli::run_detail {
             });
             std::optional<OutboundGroupHealth> candidate_health;
             if (next_active_groups) {
-                auto rebuilt = group_health ? group_health->reconciled(*config) : OutboundGroupHealth::create(*config);
+                auto rebuilt = group_health ? group_health->reconciled(*config, *reload_config) : OutboundGroupHealth::create(*config);
                 if (!rebuilt) return std::unexpected(std::move(rebuilt.error()));
+                if (secrets_changed) rebuilt->invalidate_network();
                 candidate_health.emplace(std::move(*rebuilt));
             }
             RuleFileInput rule_input(path);
-            auto staged_remote = remote_rulesets.prepare_reload(*config, input, rule_input);
+            auto staged_remote = remote_rulesets.prepare_reload(*config, input, rule_input, stop);
             if (!staged_remote) return std::unexpected(std::move(staged_remote.error()));
             if (!system_secrets_id.empty()) {
                 auto next_msec = cli::system_endpoint_secrets_fingerprint(*config, &rule_input);
@@ -212,6 +215,7 @@ export namespace cli::run_detail {
             bool const need_traffic = traffic_stats || config->defaults.find_process ||
                 std::ranges::any_of(config->selectors, [](auto const& g) { return g.interrupt_exist_connections; });
             for (auto const& entry : config->inbounds) {
+                if (stop.stop_requested()) return std::unexpected("listener reload canceled");
                 auto server = (workers == 1 && shared_io) ? relay::Server::create_shared(*shared_io) : relay::Server::create();
                 if (!server) return std::unexpected(server.error().message());
                 if (workers > 1 && shared_pool) (*server)->set_shared_worker_pool(shared_pool);
@@ -292,7 +296,8 @@ export namespace cli::run_detail {
             retired->vpn_dns_generation = listener_generation;
             retired_tcp.reserve(retired_tcp.size() + 1);
             if (auto ts_ready = ts_staging.prepare_commit(); !ts_ready) return ts_ready;
-            if (stopped.load(std::memory_order_relaxed) || !candidate_udp->healthy() || (candidate.messages && !candidate.messages->healthy()) ||
+            if (stop.stop_requested() || stopped.load(std::memory_order_acquire) ||
+                !candidate_udp->healthy() || (candidate.messages && !candidate.messages->healthy()) ||
                 !std::ranges::all_of(candidate.listeners, [](auto const& item) { return item.server->healthy(); }))
                 return std::unexpected("TCP publication canceled");
             if (!tcp_admission->publish(next, [&]() noexcept {
@@ -356,6 +361,7 @@ export namespace cli::run_detail {
         bool traffic_stats, bool provider_refresh, bool update_outbound_names,
         std::vector<std::string>& route_outbound_names, RuntimeRouteModeController& route_mode,
         cli::SelectorState& selector_state, std::unique_ptr<UdpRuntime>& udp) -> std::expected<void, std::string> {
+        if (running.stop.stop_requested()) return std::unexpected("configuration reload canceled");
         if (auto init = listener_reload.ensure_identities(reload_source, running.identity,
                 &tun_live_reload.tun_live_identity, &tun_live_reload.identity_initialized); !init) return init;
         auto raw_ids = config::reload_identities(input);
@@ -374,7 +380,7 @@ export namespace cli::run_detail {
             if (running.system_secrets_id.empty()) return {};
             cli::RuleFileInput early_input(config_path);
             if (requested.dns && !requested.dns->rule_files.empty()) {
-                auto staged = running.remote_rulesets.prepare_reload(requested, input, early_input);
+                auto staged = running.remote_rulesets.prepare_reload(requested, input, early_input, running.stop);
                 if (!staged) return std::unexpected(std::move(staged.error()));
             }
             auto next_msec = cli::system_endpoint_secrets_fingerprint(requested, &early_input);
@@ -407,7 +413,7 @@ export namespace cli::run_detail {
         auto make_tun_rt = [&]() -> TunReloadRuntime {
             return {running.listeners, running.config, running.messages, running.routes, running.group_files,
                 running.group_health, running.identity, running.log, running.reverse_cache, running.remote_rulesets,
-                listener_reload.listener_generation, running.system_secrets_id, running.network};
+                listener_reload.listener_generation, running.system_secrets_id, running.network, running.stop};
         };
         if (listener_reload.tcp_admission) {
             if (key == running.identity && !secrets_changed && !udp->has_listeners()) {
@@ -445,7 +451,7 @@ export namespace cli::run_detail {
             pruned.clear();
             auto next_tun_live = ids.tun_live;
             auto r = listener_reload.apply(running, config_path, input, std::string(key), traffic_stats,
-                running.group_health.has_value(), udp, selector_state.choices(), provider_refresh, std::move(ids), &pruned, &route_mode);
+                running.group_health.has_value(), udp, selector_state.choices(), provider_refresh, std::move(ids), &pruned, &route_mode, secrets_changed);
             if (r) {
                 commit_pruned();
                 tun_live_reload.tun_live_identity = std::move(next_tun_live);

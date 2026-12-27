@@ -14,14 +14,10 @@ import platform.network_state;
 import platform.network_selection;
 import platform.socket_options;
 import rules;
-import rules.rule_input;
-import state.dns_cache;
-import state.ruleset_cache;
 import state.maintenance;
 import config;
 import cli.dns_transports;
-import dns.corosio_query;
-import dns.corosio_local;
+import dns.reverse;
 import dns.local_config;
 import cli.dns_message_runtime;
 import dns.message_program;
@@ -38,8 +34,6 @@ import cli.proxy_providers;
 import cli.proxy_services;
 import cli.cert_reloader;
 import cli.ruleset_watcher;
-import http.connect;
-import socks5;
 export import cli.proxy_run_state;
 export import cli.proxy_group_health;
 export import cli.proxy_outbound_probe;
@@ -55,12 +49,6 @@ export import cli.proxy_control_operations;
 export import cli.proxy_mode;
 export import cli.proxy_control;
 export import cli.proxy_http_control;
-export namespace cli {
-    inline auto request_proxy_stop() noexcept -> void { run_detail::stopped.store(true, std::memory_order_relaxed); run_detail::notify_proxy_control_wakeup(); }
-    inline auto request_proxy_reload() noexcept -> void { run_detail::reload_requested.store(true, std::memory_order_relaxed); run_detail::notify_proxy_control_wakeup(); }
-    inline auto request_proxy_network_change() noexcept -> void { run_detail::network_change_requested.store(true, std::memory_order_relaxed); run_detail::notify_proxy_control_wakeup(); }
-    inline auto reset_proxy_signals() noexcept -> void { run_detail::stopped.store(false, std::memory_order_relaxed); run_detail::reload_requested.store(false, std::memory_order_relaxed); run_detail::traffic_requested.store(false, std::memory_order_relaxed); run_detail::network_change_requested.store(false, std::memory_order_relaxed); }
-}
 using namespace cli::run_detail;
 export template<class UdpRuntime,class Hy2Runtime,class MasqueRuntime,class TuicRuntime,class TunRuntime>
 auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*ready)(void*) = nullptr, void* ctx = nullptr) -> int {
@@ -71,6 +59,15 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
     if (parsed_args->help) return 0;
     auto const& run_args = *parsed_args;
     bool traffic_stats = run_args.traffic_stats, config_is_dir = run_args.config_is_dir;
+    SignalGuard signal_guard;
+    if (install_signals) if (auto ok = signal_guard.install(true, traffic_stats); !ok) {
+        std::cerr << ok.error() << '\n';
+        return 1;
+    }
+    WinStopEventGuard win_stop;
+    ProxyRunStop run_stop;
+    auto const stop = run_stop.fetch_stop(install_signals);
+    utility::scope_exit stop_local_dns([]() noexcept { dns::stop_system_local_snapshots(); });
     unsigned workers = 1, host_parallelism = 1; std::optional<unsigned> workers_clamped_from;
     std::chrono::milliseconds shutdown_grace{}; logging::Runtime logs;
     std::unique_ptr<corosio::io_context> shared_io; std::unique_ptr<relay::SharedWorkerPool> shared_pool;
@@ -99,7 +96,8 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
     {
         auto input = cli::read_config_source(run_args.config_path, config_is_dir, run_args.host_override_path);
         if (!input) { std::cerr << "configuration: " << input.error() << '\n'; return 1; }
-        auto staged_init = proxy_providers.prepare_candidate(*input, run_args.config_path, true);
+        auto staged_init = proxy_providers.prepare_candidate(*input, run_args.config_path, true, true, stop);
+        if (stop.stop_requested() || win_stop.signaled()) return 0;
         if (!staged_init) { std::cerr << "configuration: " << staged_init.error() << '\n'; return 1; }
         initial_providers.emplace(std::move(*staged_init));
         reload_source = std::move(initial_providers->expanded_kdl);
@@ -140,7 +138,9 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
         }
         shutdown_grace=std::chrono::milliseconds(config->shutdown_grace_ms.value_or(0));
         cli::RuleFileInput rule_input(run_args.config_path);
-        if (auto fetched=remote_rulesets.fetch_initial(*config,reload_source,rule_input); !fetched) return log_failure(logs,logging::Domain::route,"remote rule-set failed",fetched.error());
+        auto fetched = remote_rulesets.fetch_initial(*config, reload_source, rule_input, stop);
+        if (stop.stop_requested() || win_stop.signaled()) return 0;
+        if (!fetched) return log_failure(logs,logging::Domain::route,"remote rule-set failed",fetched.error());
         if (config->dns) {
             if (auto loaded=load_dns_rules(*config->dns, rule_input, config->state); !loaded) return log_failure(logs,logging::Domain::core,"proxy configuration failed",loaded.error());
             if (config->dns->reverse_mapping) reverse_cache=make_reverse_cache(config->dns->cache_capacity);
@@ -266,10 +266,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
             masque.has_endpoints() || tun.has_endpoints() || openvpn_servers.endpoint_count() > 0 || system_endpoints.has_endpoints())
             reload_config.emplace(std::move(*config));
     }
-    SignalGuard signal_guard;
-    utility::scope_exit stop_local_dns([]() noexcept { dns::stop_system_local_snapshots(); });
-    if (install_signals) if (auto ok = signal_guard.install(true, traffic_stats); !ok)
-        return log_failure(logs, logging::Domain::core, ok.error());
+    if (stop.stop_requested() || win_stop.signaled()) return 0;
     ControlEventBridge control_wake;
     ProxyHost host{listeners,dns_messages,udp,hy2,masque,tuic,tun,listener_reload.retired_tcp,{},tun.owns_dns_listener(),{},shared_io.get(),&control_wake,&openvpn_servers,&system_endpoints,endpoint_server,
         control_http_config ? listener_reload.outbound_traffic.emplace().bind(route_outbound_names) : nullptr};
@@ -305,6 +302,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
         if (stopped.load(std::memory_order_relaxed)) return 0;
         return log_failure(logs,logging::Domain::proxy,"proxy startup failed",started.error());
     }
+    if (stop.stop_requested() || win_stop.signaled()) return 0;
     if (initial_providers) { proxy_providers.commit_candidate(std::move(*initial_providers)); initial_providers.reset(); }
     report_ready(logs,listeners,workers,traffic_stats,workers_clamped_from,host_parallelism);
     if (!remote_rulesets.has_remote() && !reload_source.empty()) {
@@ -319,8 +317,9 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
     if (reload_config && remote_rulesets.has_remote()) remote_rulesets.start_background(*reload_config,reload_source,logs);
     if (reload_config && route_snapshots) local_rulesets.start(*reload_config,run_args.config_path,&logs);
     if (proxy_providers.has_providers()) proxy_providers.start_background(logs);
-    bool provider_sync_trigger = false; std::optional<cli::ProxyProviderManager::StagedReload> staged_providers;
+    std::optional<cli::ProxyProviderManager::StagedReload> staged_providers;
     auto reload_routes=[&](std::string_view input,config::Config requested) -> std::expected<void,std::string> {
+        if (stop.stop_requested()) return std::unexpected("configuration reload canceled");
         auto checked = cli::run_detail::apply_selector_choices_safely(
             requested, selector_state.choices(), nullptr, nullptr, reload_config ? &*reload_config : nullptr);
         auto next_sec = cli::outbound_secrets_fingerprint(checked);
@@ -333,7 +332,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
         if (!masque_secrets_id.empty()) {
             cli::RuleFileInput pre_input(run_args.config_path);
             if (checked.dns && !checked.dns->rule_files.empty()) {
-                if (auto staged = remote_rulesets.prepare_reload(checked, input, pre_input); !staged)
+                if (auto staged = remote_rulesets.prepare_reload(checked, input, pre_input, stop); !staged)
                     return std::unexpected(std::move(staged.error()));
             }
             auto next_msec = cli::system_endpoint_secrets_fingerprint(checked, &pre_input);
@@ -349,10 +348,10 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
              group_health, snell_replay, network, reload_identity, logs, reverse_cache, remote_rulesets,
              route_mode.shared, host.memory_shed, ssmapi_users, shared_io.get(),
              host.tor_service ? &*host.tor_service : nullptr, group_hooks, acme_credential, &cert_reloaders,
-             masque_secrets_id, shared_pool.get()},
+             masque_secrets_id, shared_pool.get(), stop},
             run_args.config_path, input, std::move(requested), reload_source, staged_secrets, reload_unavailable,
             traffic_stats || control.active() || http_control.active() || need_interrupt_traffic,
-            provider_sync_trigger || proxy_providers.has_providers() || (staged_providers && staged_providers->has_providers()),
+            proxy_providers.has_providers() || (staged_providers && staged_providers->has_providers()),
             control.active() || http_control.active(), route_outbound_names, route_mode, selector_state, udp);
         if (!res) { openvpn_servers.rollback_reload(std::move(*staged_ovpn)); return res; }
         outbound_secrets_id = std::move(staged_secrets);
@@ -381,7 +380,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
     };
     auto manage=[&](cli::ControlRole role,std::span<std::string_view const> command,bool http_mode=false) -> std::expected<std::string,std::string> {
         if (command.front()=="log-level") return logs.control(role==cli::ControlRole::administrator,command.subspan(1));
-        if (command.front()=="logs") return role==cli::ControlRole::administrator ? logs.control_logs(command.subspan(1)) : std::unexpected("permission-denied");
+        if (command.front()=="logs") return role==cli::ControlRole::administrator ? logs.control_logs(command.subspan(1),http_mode) : std::unexpected("permission-denied");
         auto generation=listener_reload.tcp_admission ? std::optional(listener_reload.listener_generation) : std::nullopt;
         auto snapshot=network ? network->get() : nullptr;
         auto has_rtun = std::ranges::any_of(listeners, [](auto const& item) { return item.routed_tun; });
@@ -397,7 +396,7 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
                     if (masque_secrets_id.empty()) return false;
                     cli::RuleFileInput pre_input(run_args.config_path);
                     if (cfg.dns && !cfg.dns->rule_files.empty())
-                        if (auto staged = remote_rulesets.prepare_reload(cfg, expanded_kdl, pre_input); !staged) return std::unexpected(std::move(staged.error()));
+                        if (auto staged = remote_rulesets.prepare_reload(cfg, expanded_kdl, pre_input, stop); !staged) return std::unexpected(std::move(staged.error()));
                     auto next_msec = cli::system_endpoint_secrets_fingerprint(cfg, &pre_input);
                     if (!next_msec) return std::unexpected(std::move(next_msec.error()));
                     return *next_msec != masque_secrets_id;
@@ -415,8 +414,8 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
             bool(route_snapshots || listener_reload.tcp_admission),listener_reload.retired_tcp,host.reclaimed_traffic(),
             http_mode ? std::optional<functional::function_ref<ReloadOutcome()>>{preflight} : std::nullopt, http_mode, cur_health ? &*cur_health : nullptr, host.endpoint_server.get(), functional::function_ref<void()>{reset});
     };
-    WinStopEventGuard win_stop; std::vector<relay::GroupDialFailure> dial_failures;
-    if (ready && host.healthy()) ready(ctx);
+    std::vector<relay::GroupDialFailure> dial_failures;
+    if (ready && host.healthy() && !stop.stop_requested() && !win_stop.signaled()) ready(ctx);
     while (!stopped.load(std::memory_order_relaxed) && !win_stop.signaled() && host.healthy()) {
         refresh_network();
         handle_network_generation_change(listeners, dns_messages, tun, reverse_cache, group_health, outbound_prober, control_operations, network, network_reset, reload_config);
@@ -438,24 +437,25 @@ auto nexus_run_proxy(int argc, char** argv, bool install_signals = true, void (*
                 [&](std::span<std::string_view const> args) { return manage(cli::ControlRole::administrator, args, true); });
         }
         if (traffic_requested.exchange(false,std::memory_order_relaxed)) emit_traffic_snapshot(listeners, host.endpoint_server.get());
-        provider_sync_trigger = proxy_providers.consume_updated();
         bool sig_reload = reload_requested.exchange(false,std::memory_order_relaxed) || control_operations.pending();
-        if(sig_reload || remote_rulesets.consume_updated() || local_rulesets.consume_updated() || provider_sync_trigger) {
-            auto previous=listener_reload.listener_generation; staged_providers.reset();
+        if (!sig_reload) staged_providers = proxy_providers.take_refresh();
+        if(sig_reload || remote_rulesets.consume_updated() || local_rulesets.consume_updated() || staged_providers) {
+            auto previous=listener_reload.listener_generation;
             auto prep=[&](std::string_view raw) -> std::expected<std::string,std::string> {
-                if (!sig_reload) return proxy_providers.expand_kdl(raw);
-                auto st = proxy_providers.prepare_candidate(raw, run_args.config_path, true);
+                if (!sig_reload) return staged_providers ? staged_providers->expand_kdl(raw) : proxy_providers.expand_kdl(raw);
+                auto st = proxy_providers.prepare_candidate(raw, run_args.config_path, true, true, stop);
                 if (!st) return std::unexpected(std::move(st.error()));
-                staged_providers.emplace(std::move(*st)); return staged_providers->expanded_kdl;
+                staged_providers.emplace(std::move(*st)); return std::move(staged_providers->expanded_kdl);
             };
             bool has_rtun = std::ranges::any_of(listeners, [](auto const& item) { return item.routed_tun; });
             auto outcome=reload_logging_and_routes(logs,run_args.config_path,config_is_dir,previous,listener_reload.listener_generation,reload_routes,prep,run_args.host_override_path,reload_config ? &*reload_config : nullptr,bool(listener_reload.tcp_admission),has_rtun);
-            provider_sync_trigger = false; control_operations.finish_reload(outcome); (void)sync_health();
+            if (stop.stop_requested() || win_stop.signaled()) break;
+            control_operations.finish_reload(outcome); (void)sync_health();
             if (outcome.ok) {
                 if (staged_providers) proxy_providers.commit_candidate(std::move(*staged_providers));
                 if (proxy_providers.has_providers()) proxy_providers.start_background(logs);
                 if (reload_config) { remote_rulesets.start_background(*reload_config, reload_source, logs); if (route_snapshots) local_rulesets.start(*reload_config, run_args.config_path, &logs); }
-            }
+            } else if (!sig_reload && staged_providers) proxy_providers.retry_refresh(std::move(*staged_providers));
             staged_providers.reset();
             ::platform::reclaim_allocator_memory(true);
         }

@@ -1,6 +1,7 @@
 module cli.proxy_providers;
 import std;
 import blake3;
+import cli.proxy_run_state;
 import cli.route_files;
 import config;
 import crypto;
@@ -142,15 +143,15 @@ namespace cli {
         return res;
     }
 
-    auto write_provider_cache(std::filesystem::path const& cache_root, std::string_view name, std::string_view url,
-        ManagedProviderFetchResult const& res) -> std::expected<void, std::string> {
+    static auto store_provider_cache(std::filesystem::path const& cache_root, std::string_view name,
+        std::string_view url, std::string_view body, ManagedProviderFetchResult const& res) -> std::expected<void, std::string> {
         auto canon = canonical_provider_url(url);
         if (canon.empty()) return std::unexpected("provider cache requires resource URL");
         auto dir = cache_root / "providers";
         auto stem = provider_cache_stem(name, canon);
         if (auto ok = ensure_dir_0700(dir); !ok) return ok;
         if (auto ok = write_file_0600(dir / (stem + ".url"), canon); !ok) return ok;
-        if (auto ok = write_file_0600(dir / (stem + ".sub"), res.body); !ok) return ok;
+        if (auto ok = write_file_0600(dir / (stem + ".sub"), body); !ok) return ok;
         if (auto ok = write_file_0600(dir / (stem + ".etag"), res.etag); !ok) return ok;
         auto meta = std::format("fetched_at={}\nclient={}\nformat={}\n",
             res.fetched_at, res.http_client_sig, static_cast<unsigned>(res.format));
@@ -163,6 +164,21 @@ namespace cli {
             std::filesystem::remove(ui_p, ec);
         }
         return {};
+    }
+
+    auto write_provider_cache(std::filesystem::path const& root, std::string_view name, std::string_view url,
+        ManagedProviderFetchResult const& res) -> std::expected<void, std::string> {
+        return store_provider_cache(root, name, url, res.body, res);
+    }
+
+    auto ProxyProviderManager::flush_cache_writes(std::span<Entry> entries, Manifest const& manifest) -> void {
+        for (auto& e : entries) {
+            e.needs_apply = false;
+            if (!std::exchange(e.cache_dirty, false)) continue;
+            auto root = resolve_cache_root(*manifest, e.spec);
+            if (!root.empty()) (void)store_provider_cache(root, e.spec.name, e.spec.url, e.content->body,
+                {{}, e.etag, e.userinfo, false, e.fetched_at, e.client_sig, e.spec.format, false});
+        }
     }
 
     auto ProxyProviderManager::flush_secrets(std::vector<PendingSecret>& secrets) -> std::expected<void, std::string> {
@@ -233,42 +249,38 @@ namespace cli {
             return std::unexpected("proxy-provider '" + entry.spec.name + "' yielded no valid Nexus outbounds");
         if (pending_secrets) { for (auto& s : all_staged_secrets) pending_secrets->push_back(std::move(s)); }
         else if (persist) { if (auto ok = flush_secrets(all_staged_secrets); !ok) return std::unexpected(std::move(ok.error())); }
-        entry.body = std::move(next_body); entry.etag = std::move(next_etag);
-        entry.userinfo = next_ui; entry.outbounds_kdl = std::move(next_outbounds); entry.warnings = std::move(doc.warnings);
+        entry.content = std::make_shared<Content>(std::move(next_body), std::move(next_outbounds), std::move(doc.warnings));
+        entry.etag = std::move(next_etag); entry.userinfo = next_ui;
         entry.materialized_ca = std::move(fallback_ca); entry.materialized_sec_dir = std::move(sec_abs);
         return {};
     }
 
     auto ProxyProviderManager::load_entry(Entry& entry, config::Config const& manifest,
-        std::filesystem::path const& base_dir, bool offline_fallback, std::stop_token stop, void* http_pool,
-        bool persist, std::vector<PendingSecret>* pending_secrets,
-        std::vector<PendingCacheWrite>* pending_caches) -> std::expected<bool, std::string> {
+        std::filesystem::path const& base_dir, bool offline_fallback, run_detail::ConfigFetchStop stop, void* http_pool,
+        bool persist, std::vector<PendingSecret>* pending_secrets) -> std::expected<bool, std::string> {
         std::string next_body, next_etag = entry.etag, next_csig = entry.client_sig;
         std::optional<provider::SubscriptionUserinfo> next_ui = entry.userinfo;
         bool is_http = entry.spec.type == config::ProxyProviderType::http, from_cache = false;
         std::uint64_t next_ts = entry.fetched_at;
         auto next_steady = entry.fetched_steady;
         std::filesystem::file_time_type next_mtime = entry.file_mtime;
-        auto queue_cache = [&](std::string const& body, std::string const& etag,
-            std::optional<provider::SubscriptionUserinfo> const& ui, bool unchanged) {
-            if (!is_http || !persist || from_cache) return;
-            auto root = resolve_cache_root(manifest, entry.spec);
-            if (root.empty()) return;
-            ManagedProviderFetchResult res{body, etag, ui, unchanged, next_ts, next_csig, entry.spec.format, false};
-            if (pending_caches) pending_caches->push_back({std::move(root), entry.spec.name, entry.spec.url, std::move(res)});
-            else (void)write_provider_cache(root, entry.spec.name, entry.spec.url, res);
+        auto queue_cache = [&] {
+            if (is_http && persist && !from_cache) entry.cache_dirty = true;
         };
         if (!is_http) {
             std::filesystem::path src(entry.spec.path);
             if (src.is_relative()) src = base_dir / src;
             std::error_code ec;
             auto mtime = std::filesystem::last_write_time(src, ec);
-            if (!ec && !entry.body.empty() && mtime == entry.file_mtime) return false;
+            if (!ec && entry.content && mtime == entry.file_mtime) return false;
             auto content = ::rulefile::read_regular_file(src.string());
             if (!content) return std::unexpected("proxy-provider '" + entry.spec.name + "': " + content.error());
             next_body = std::move(*content); next_mtime = mtime;
         } else {
-            auto fetched = fetch_managed_provider(manifest, entry.spec, entry.etag, offline_fallback, std::move(stop), http_pool);
+            if (!stop.arm()) return std::unexpected("cannot register proxy-provider cancellation");
+            if (stop.stop_requested()) return std::unexpected("proxy-provider load canceled");
+            auto fetched = fetch_managed_provider(manifest, entry.spec, entry.etag, offline_fallback, stop.token, http_pool);
+            if (stop.stop_requested()) return std::unexpected("proxy-provider load canceled");
             if (!fetched) return std::unexpected("proxy-provider '" + entry.spec.name + "': " + fetched.error());
             from_cache = fetched->from_cache;
             next_ts = fetched->fetched_at ? fetched->fetched_at : cli::current_unix_seconds();
@@ -277,10 +289,10 @@ namespace cli {
             if (fetched->userinfo) next_ui = fetched->userinfo;
             if (fetched->unchanged) {
                 if (!fetched->etag.empty()) next_etag = fetched->etag;
-                if (!entry.body.empty()) {
+                if (entry.content) {
                     entry.fetched_at = next_ts; entry.fetched_steady = next_steady; entry.client_sig = next_csig;
                     entry.etag = next_etag; entry.userinfo = next_ui;
-                    queue_cache(entry.body, entry.etag, entry.userinfo, true);
+                    queue_cache();
                     return false;
                 }
             } else next_etag = fetched->etag;
@@ -289,23 +301,24 @@ namespace cli {
         auto [_, want_sec] = effective_secret_dir(entry.spec, manifest, base_dir);
         bool same_mat = entry.materialized_ca == effective_fallback_ca(entry.spec, manifest) &&
             entry.materialized_sec_dir == want_sec;
-        if (next_body == entry.body && !entry.outbounds_kdl.empty() && same_mat) {
+        if (entry.content && next_body == entry.content->body && same_mat) {
             if (is_http) { entry.fetched_at = next_ts; entry.fetched_steady = next_steady; entry.client_sig = next_csig; }
             else entry.file_mtime = next_mtime;
             entry.etag = next_etag; entry.userinfo = next_ui;
-            queue_cache(entry.body, entry.etag, entry.userinfo, false);
+            queue_cache();
             return false;
         }
         if (auto ok = materialize_entry(entry, manifest, base_dir, std::move(next_body), std::move(next_etag), next_ui,
                 persist, pending_secrets); !ok) return std::unexpected(std::move(ok.error()));
         if (is_http) { entry.fetched_at = next_ts; entry.fetched_steady = next_steady; entry.client_sig = next_csig; }
         else entry.file_mtime = next_mtime;
-        queue_cache(entry.body, entry.etag, entry.userinfo, false);
+        queue_cache();
         return true;
     }
 
     auto ProxyProviderManager::prepare_candidate(std::string_view raw_kdl, std::string_view config_path,
-        bool offline_fallback, bool persist) const -> std::expected<StagedReload, std::string> {
+        bool offline_fallback, bool persist, run_detail::ConfigFetchStop stop) const -> std::expected<StagedReload, std::string> {
+        if (stop.stop_requested()) return std::unexpected("proxy-provider load canceled");
         auto has_kdl_escape = [](std::string_view s) noexcept {
             for (std::size_t i = s.find('\\'); i != std::string_view::npos && i + 1 < s.size(); i = s.find('\\', i + 1)) {
                 auto c = static_cast<unsigned char>(s[i + 1]);
@@ -320,25 +333,26 @@ namespace cli {
         if (!manifest) return std::unexpected(manifest.error());
         StagedReload staged{};
         if (manifest->proxy_providers.empty()) { staged.expanded_kdl.assign(raw_kdl); return staged; }
-        staged.manifest_ = std::move(*manifest);
+        staged.manifest_ = std::make_shared<config::Config>(std::move(*manifest));
+        auto const& cfg = *staged.manifest_;
         std::vector<Entry> prior;
         { std::lock_guard lock(mutex_); prior = entries_; }
         auto bdir = base_directory_for(config_path);
         std::vector<Entry> next_entries;
-        next_entries.reserve(staged.manifest_.proxy_providers.size());
+        next_entries.reserve(cfg.proxy_providers.size());
         auto now = std::chrono::steady_clock::now();
         auto now_unix = cli::current_unix_seconds();
-        std::map<std::string, std::vector<std::pair<std::string, std::string>>> map;
-        for (auto const& spec : staged.manifest_.proxy_providers) {
+        for (auto const& spec : cfg.proxy_providers) {
+            if (stop.stop_requested()) return std::unexpected("proxy-provider load canceled");
             bool reused = false;
             if (spec.type == config::ProxyProviderType::http) {
                 auto canon = canonical_provider_url(spec.url);
-                auto csig = cli::http_client_signature(staged.manifest_, spec.http_client);
+                auto csig = cli::http_client_signature(cfg, spec.http_client);
                 auto pit = std::ranges::find_if(prior, [&](Entry const& e) { return e.spec.name == spec.name; });
                 if (pit != prior.end()) {
                     bool const same_fetch = pit->spec.type == config::ProxyProviderType::http &&
                         canonical_provider_url(pit->spec.url) == canon && pit->client_sig == csig &&
-                        pit->spec.format == spec.format && !pit->body.empty();
+                        pit->spec.format == spec.format && pit->content;
                     if (same_fetch) {
                         auto rem_unix = cli::compute_remaining_refresh_ms(pit->fetched_at, now_unix, spec.update_interval_ms);
                         auto steady_elapsed_ms = (pit->fetched_steady != std::chrono::steady_clock::time_point{})
@@ -350,30 +364,30 @@ namespace cli {
                                     static_cast<std::uint64_t>(spec.update_interval_ms) - static_cast<std::uint64_t>(steady_elapsed_ms));
                                 e.next_refresh = now + std::chrono::milliseconds(rem_ms);
                             }
-                            auto next_ca = effective_fallback_ca(spec, staged.manifest_);
-                            auto [_, next_sec] = effective_secret_dir(spec, staged.manifest_, bdir);
+                            auto next_ca = effective_fallback_ca(spec, cfg);
+                            auto [_, next_sec] = effective_secret_dir(spec, cfg, bdir);
                             if (pit->spec.filter != spec.filter || pit->spec.cache_dir != spec.cache_dir ||
-                                pit->materialized_ca != next_ca || pit->materialized_sec_dir != next_sec || e.outbounds_kdl.empty()) {
-                                if (auto ok = materialize_entry(e, staged.manifest_, bdir, pit->body, pit->etag, pit->userinfo,
+                                pit->materialized_ca != next_ca || pit->materialized_sec_dir != next_sec) {
+                                if (auto ok = materialize_entry(e, cfg, bdir, pit->content->body, pit->etag, pit->userinfo,
                                         persist, &staged.pending_secrets_); !ok) return std::unexpected(std::move(ok.error()));
                             }
-                            map.emplace(e.spec.name, e.outbounds_kdl); next_entries.push_back(std::move(e)); reused = true;
+                            next_entries.push_back(std::move(e)); reused = true;
                         }
                     }
                 } else if (prior.empty()) {
-                    auto cache_root = resolve_cache_root(staged.manifest_, spec);
+                    auto cache_root = resolve_cache_root(cfg, spec);
                     if (!cache_root.empty()) {
                         auto cached = read_provider_cache(cache_root, spec.name, spec.url);
                         if (cached && !cached->body.empty() && !cached->http_client_sig.empty() &&
                             cached->http_client_sig == csig && cached->format == spec.format) {
                             if (auto rem = cli::compute_remaining_refresh_ms(cached->fetched_at, now_unix, spec.update_interval_ms)) {
                                 Entry e{.spec = spec, .client_sig = csig, .fetched_at = cached->fetched_at};
-                                if (materialize_entry(e, staged.manifest_, bdir, std::move(cached->body),
+                                if (materialize_entry(e, cfg, bdir, std::move(cached->body),
                                         std::move(cached->etag), cached->userinfo, persist, &staged.pending_secrets_).has_value()) {
                                     auto elapsed_ms = static_cast<std::uint64_t>(spec.update_interval_ms) - *rem;
                                     e.fetched_steady = now - std::chrono::milliseconds(elapsed_ms);
                                     e.next_refresh = now + std::chrono::milliseconds(*rem);
-                                    map.emplace(e.spec.name, e.outbounds_kdl); next_entries.push_back(std::move(e)); reused = true;
+                                    next_entries.push_back(std::move(e)); reused = true;
                                 }
                             }
                         }
@@ -382,14 +396,15 @@ namespace cli {
             }
             if (reused) continue;
             Entry e{.spec = spec, .next_refresh = now + std::chrono::milliseconds(spec.update_interval_ms)};
-            if (auto ok = load_entry(e, staged.manifest_, bdir, offline_fallback, {}, nullptr, persist,
-                    &staged.pending_secrets_, &staged.pending_caches_); !ok) return std::unexpected(ok.error());
+            if (auto ok = load_entry(e, cfg, bdir, offline_fallback, stop, nullptr, persist,
+                    &staged.pending_secrets_); !ok) return std::unexpected(ok.error());
             e.next_refresh = (e.fetched_steady != std::chrono::steady_clock::time_point{} ? e.fetched_steady : now) +
                 std::chrono::milliseconds(spec.update_interval_ms);
-            map.emplace(e.spec.name, e.outbounds_kdl); next_entries.push_back(std::move(e));
+            next_entries.push_back(std::move(e));
         }
-        auto expanded = provider::expand_providers_in_kdl(raw_kdl, map);
+        auto expanded = expand(raw_kdl, next_entries);
         if (!expanded) return std::unexpected(std::move(expanded.error()));
+        if (stop.stop_requested()) return std::unexpected("proxy-provider load canceled");
         if (persist) {
             if (auto ok = staged.persist_secrets(); !ok) return std::unexpected(std::move(ok.error()));
         }
@@ -397,28 +412,22 @@ namespace cli {
         return staged;
     }
 
-    auto ProxyProviderManager::sync_once(bool offline_fallback) -> std::expected<bool, std::string> {
-        std::vector<Entry> snap; config::Config manifest_snap; std::filesystem::path bdir_snap; std::uint64_t gen_snap = 0;
-        { std::lock_guard lock(mutex_); snap = entries_; manifest_snap = manifest_; bdir_snap = base_dir_; gen_snap = generation_; }
-        std::vector<PendingSecret> pending_secrets;
-        std::vector<PendingCacheWrite> pending_caches;
+    auto ProxyProviderManager::sync_once(bool offline_fallback, run_detail::ConfigFetchStop stop) -> std::expected<bool, std::string> {
+        if (stop.stop_requested()) return std::unexpected("proxy-provider refresh canceled");
+        auto pending = snapshot();
         bool any = false;
-        for (auto& e : snap) {
-            auto changed = load_entry(e, manifest_snap, bdir_snap, offline_fallback, {}, nullptr, true, &pending_secrets, &pending_caches);
-            if (!changed) return std::unexpected(changed.error());
-            if (*changed) any = true;
+        for (auto& e : pending.entries_) {
+            if (stop.stop_requested()) return std::unexpected("proxy-provider refresh canceled");
+            auto changed = load_entry(e, *pending.manifest_, pending.base_dir_, offline_fallback, stop, nullptr, true,
+                &pending.pending_secrets_);
+            if (!changed) return std::unexpected(std::move(changed.error()));
+            any |= *changed;
             e.next_refresh = std::chrono::steady_clock::now() + std::chrono::milliseconds(e.spec.update_interval_ms);
         }
-        if (auto ok = flush_secrets(pending_secrets); !ok) return std::unexpected(std::move(ok.error()));
-        bool commit_ok = false;
-        {
-            std::lock_guard lock(mutex_);
-            if (generation_ == gen_snap) {
-                entries_ = std::move(snap);
-                commit_ok = true;
-            }
-        }
-        if (commit_ok) flush_cache_writes(pending_caches);
+        if (stop.stop_requested()) return std::unexpected("proxy-provider refresh canceled");
+        if (auto ok = pending.persist_secrets(); !ok) return std::unexpected(std::move(ok.error()));
+        if (stop.stop_requested()) return std::unexpected("proxy-provider refresh canceled");
+        if (publish(std::move(pending))) loop_.notify();
         return any;
     }
 
@@ -426,48 +435,58 @@ namespace cli {
         if (loop_.running() || !has_providers()) return;
         if (!http_pool_ && has_http_providers()) http_pool_ = cli::create_managed_http_pool();
         loop_.start([this, &logs](std::stop_token token) -> std::optional<coro::SchedulerClock::time_point> {
-            auto now = coro::SchedulerClock::now();
-            std::vector<std::pair<std::size_t, Entry>> due; config::Config manifest_snap; std::filesystem::path bdir_snap; std::uint64_t gen_snap = 0;
-            auto earliest = coro::SchedulerClock::time_point::max();
+            using Clock = coro::SchedulerClock;
+            auto now = Clock::now(), earliest = Clock::time_point::max();
+            StagedReload next;
             {
                 std::lock_guard lock(mutex_);
-                gen_snap = generation_; manifest_snap = manifest_; bdir_snap = base_dir_;
-                for (std::size_t i = 0; i < entries_.size(); ++i) {
-                    if (now >= entries_[i].next_refresh) due.emplace_back(i, entries_[i]);
-                    else if (entries_[i].next_refresh < earliest) earliest = entries_[i].next_refresh;
+                if (publishing_ || updated_.load(std::memory_order_relaxed)) return earliest;
+                auto const& source = pending_ ? pending_->entries_ : entries_;
+                for (auto const& e : source) earliest = std::min(earliest, e.next_refresh);
+                if (now < earliest) return earliest;
+                if (pending_) {
+                    next = std::move(*pending_);
+                    pending_.reset();
+                } else {
+                    next.manifest_ = manifest_;
+                    next.entries_ = entries_;
+                    next.base_dir_ = base_dir_;
+                    next.base_generation_ = generation_;
                 }
             }
-            bool any_changed = false;
-            for (auto& [idx, copy] : due) {
+            bool apply = false, revalidated = false;
+            earliest = Clock::time_point::max();
+            for (auto& e : next.entries_) {
                 if (token.stop_requested()) return std::nullopt;
-                std::vector<PendingCacheWrite> pending_caches;
-                auto res = load_entry(copy, manifest_snap, bdir_snap, false, token, http_pool_.get(), true, nullptr, &pending_caches);
-                if (token.stop_requested()) return std::nullopt;
-                auto next_at = coro::SchedulerClock::now() + std::chrono::milliseconds(copy.spec.update_interval_ms);
-                bool accepted = false;
-                {
-                    std::lock_guard lock(mutex_);
-                    if (generation_ == gen_snap && idx < entries_.size() && entries_[idx].spec.name == copy.spec.name) {
-                        entries_[idx].next_refresh = next_at;
-                        if (next_at < earliest) earliest = next_at;
-                        if (!res) {
-                            logs.emit(logging::Level::warn, logging::Domain::route, 104, {},
-                                "proxy-provider refresh failed: {}", logs.private_text(res.error()));
-                        } else {
-                            accepted = true;
-                            if (*res) {
-                                entries_[idx] = std::move(copy); entries_[idx].next_refresh = next_at; any_changed = true;
-                            } else {
-                                entries_[idx].etag = std::move(copy.etag); entries_[idx].userinfo = copy.userinfo;
-                                entries_[idx].fetched_at = copy.fetched_at; entries_[idx].fetched_steady = copy.fetched_steady;
-                            }
-                        }
+                if (now >= e.next_refresh) {
+                    auto res = load_entry(e, *next.manifest_, next.base_dir_, false, token, http_pool_.get());
+                    if (token.stop_requested()) return std::nullopt;
+                    e.next_refresh = Clock::now() + std::chrono::milliseconds(e.spec.update_interval_ms);
+                    if (!res) {
+                        logs.emit(logging::Level::warn, logging::Domain::route, 104, {},
+                            "proxy-provider refresh failed: {}", logs.private_text(res.error()));
+                    } else {
+                        // A 304 or unchanged file validates the downloaded version.
+                        // It does not imply that listeners ever accepted that version.
+                        e.needs_apply |= *res;
+                        revalidated |= e.needs_apply;
                     }
                 }
-                if (accepted) flush_cache_writes(pending_caches);
+                apply |= e.needs_apply;
+                earliest = std::min(earliest, e.next_refresh);
             }
-            if (any_changed) updated_.store(true, std::memory_order_release);
-            return earliest;
+            if (!apply) {
+                (void)publish(std::move(next));
+                return earliest;
+            }
+            {
+                std::lock_guard lock(mutex_);
+                if (next.base_generation_ != generation_) return earliest;
+                pending_.emplace(std::move(next));
+                updated_.store(revalidated, std::memory_order_release);
+            }
+            if (revalidated) run_detail::notify_proxy_control_wakeup();
+            return revalidated ? Clock::time_point::max() : earliest;
         });
     }
 }

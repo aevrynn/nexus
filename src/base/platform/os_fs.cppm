@@ -30,6 +30,7 @@ export namespace platform {
         ProcessStopEvent(ProcessStopEvent const&) = delete;
         auto operator=(ProcessStopEvent const&) -> ProcessStopEvent& = delete;
         [[nodiscard]] auto signaled() const noexcept -> bool;
+        [[nodiscard]] auto native_handle() const noexcept -> void* { return handle_; }
     };
 
     [[nodiscard]] auto ensure_private_directory(std::filesystem::path const& dir) -> std::expected<void, std::string>;

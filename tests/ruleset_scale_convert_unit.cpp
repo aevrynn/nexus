@@ -1,3 +1,4 @@
+#include "../include/nexus/core_c_api.h"
 import std;
 import cli.control;
 import cli.dns_message_runtime;
@@ -10,6 +11,7 @@ import cli.proxy_http_control;
 import cli.proxy_listener;
 import cli.proxy_listener_reload;
 import cli.proxy_providers;
+import cli.proxy_run_state;
 import cli.route_files;
 import cli.udp;
 import config;
@@ -22,7 +24,6 @@ import platform.network_state;
 import platform.socket_options;
 import relay;
 import rules;
-import rules.rule_input;
 import rules.convert_external;
 import rules.srs_payload;
 
@@ -242,10 +243,10 @@ namespace {
 
     std::atomic<int> g_mock_ruleset_fetches{0};
     auto mock_ruleset_fetcher(config::Config const&, std::string_view, config::BlockRules const& spec,
-        std::string_view, bool, std::stop_token, void*) -> std::expected<cli::ManagedRulesetFetchResult, std::string> {
+        cli::RulesetValidator const&, bool, std::stop_token, void*) -> std::expected<cli::ManagedRulesetFetchResult, std::string> {
         g_mock_ruleset_fetches.fetch_add(1, std::memory_order_relaxed);
-        if (spec.url == "https://mock.test/first.txt") return cli::ManagedRulesetFetchResult{"a.test\n", "e1", false};
-        if (spec.url == "https://mock.test/second.txt") return cli::ManagedRulesetFetchResult{"b.test\n", "e2", false};
+        if (spec.url == "https://mock.test/first.txt") return cli::ManagedRulesetFetchResult{"a.test\n", {"e1", {}}, false};
+        if (spec.url == "https://mock.test/second.txt") return cli::ManagedRulesetFetchResult{"b.test\n", {"e2", {}}, false};
         return std::unexpected("mock fetch failed for " + spec.url);
     }
 
@@ -302,6 +303,7 @@ namespace {
         std::cout << "  [PASS] R5 P2-4 hot-reloading changed remote DNS rule-set URL fetches and commits cleanly\n";
     }
 
+#include "support/config_fetch_stop.hpp"
     auto test_r5_p2_5_retired_generation_traffic_preserved() -> void {
         auto active_srv = relay::Server::create();
         auto retired_srv = relay::Server::create();
@@ -489,6 +491,7 @@ int main() {
         test_r5_p2_2_provider_refresh_process_options();
         test_r5_p2_3_hot_add_first_selector(tmp);
         test_r5_p2_4_remote_ruleset_url_change_reload(tmp);
+        test_config_fetch_stop(tmp);
         test_r5_p2_5_retired_generation_traffic_preserved();
     }
 

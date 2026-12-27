@@ -14,6 +14,7 @@ import capy;
 import corosio;
 import cli.control;
 import cli.proxy_control;
+import cli.proxy_control_wake;
 import cli.proxy_control_operations;
 import cli.proxy_dns_reload;
 import cli.proxy_group_health;
@@ -78,7 +79,7 @@ namespace {
         std::string expected_auth{"Bearer token-v1"};
         std::string auth_body{"trojan://pw-v1@198.51.100.1:443?sni=a.test#SG-1\n"};
         std::string filter_body{"trojan://pw-sg@198.51.100.10:443?sni=sg.test#SG-01\n"};
-        std::atomic<int> auth_401{0}, auth_200{0}, filter_hits{0}; std::jthread worker;
+        std::atomic<int> auth_401{0}, auth_200{0}, auth_304{0}, filter_hits{0}; std::jthread worker;
 
         static auto extract_header(std::string_view req, std::string_view lname) -> std::string {
             for (std::size_t pos = 0; pos < req.size();) {
@@ -113,7 +114,14 @@ namespace {
                     auto got = extract_header(req, "authorization"); std::string exp, body;
                     { std::lock_guard lk(mu); exp = expected_auth; body = auth_body; }
                     if (got != exp) { auth_401.fetch_add(1, std::memory_order_relaxed); resp = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"; }
-                    else { auth_200.fetch_add(1, std::memory_order_relaxed); resp = std::format("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.size(), body); }
+                    else if (body.contains("SG-3") && extract_header(req, "if-none-match") == "\"v3\"") {
+                        ++auth_304;
+                        resp = "HTTP/1.1 304 Not Modified\r\nETag: \"v3\"\r\nConnection: close\r\n\r\n";
+                    } else {
+                        ++auth_200;
+                        auto tag = body.contains("SG-3") ? "v3" : body.contains("SG-2") ? "v2" : "v1";
+                        resp = std::format("HTTP/1.1 200 OK\r\nETag: \"{}\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", tag, body.size()) + body;
+                    }
                 } else if (req.starts_with("GET /filter-sub ")) {
                     filter_hits.fetch_add(1, std::memory_order_relaxed); std::string body;
                     { std::lock_guard lk(mu); body = filter_body; }
@@ -194,59 +202,7 @@ routing { final "g"; })kdl";
             "Bug1: succeeding save publishes direct only after persistence succeeds");
     }
 
-    // Bug 2: Pooled HTTP client must rebuild when headers (e.g. Authorization) change on reload.
-    auto test_bug2_http_pool_authorization_rotation(TempDir const& tmp, AuditHttpsServer& srv,
-        std::filesystem::path const& cert) -> void {
-        auto cache_dir = tmp.path / "auth-cache";
-        auto cfg_path = (tmp.path / "auth.kdl").string();
-        auto make_kdl = [&](std::string_view auth_val, std::uint32_t interval_ms) {
-            return std::format(
-                "schema-version 1\nrole \"client\"\ncertificate {{ ca-file \"{}\" }}\n"
-                "dns {{ servers {{ local \"sys\" }}; final \"sys\"; }}\n"
-                "http-clients {{ sub-hc {{ outbound \"direct\"; domain-resolver \"sys\"; ca-file \"{}\"; "
-                "protocol \"http/1.1\"; timeout-ms 5000; header \"Authorization\" \"{}\"; }} }}\n"
-                "proxy-providers {{ http \"sub\" {{ url \"https://127.0.0.1:{}/auth-sub\"; "
-                "http-client \"sub-hc\"; format \"uri\"; update-interval-ms {}; cache-dir \"{}\"; }} }}\n"
-                "inbounds {{ inbound \"s\" type=\"socks5\" {{ listen \"127.0.0.1:1080\"; authentication \"none\"; }} }}\n"
-                "outbounds {{ direct; selector \"auto\" {{ use \"sub\"; }}; }}\nrouting {{ final \"auto\"; }}\n",
-                cert.string(), cert.string(), auth_val, srv.port, interval_ms, cache_dir.string());
-        };
-        auto k1 = make_kdl("Bearer token-v1", 1000), k2 = make_kdl("Bearer token-v2", 1000);
-        auto pool = cli::create_managed_http_pool();
-        auto m1 = config::parse_provider_manifest(k1), m2 = config::parse_provider_manifest(k2);
-        check(bool(m1) && bool(m2) && bool(pool), "Bug2 parse manifests & create pool");
-        if (m1 && m2 && pool) {
-            auto f1 = cli::fetch_managed_provider(*m1, m1->proxy_providers[0], "", false, {}, pool.get());
-            check(bool(f1), f1 ? "Bug2 pooled fetch v1" : f1.error());
-            { std::lock_guard lk(srv.mu); srv.expected_auth = "Bearer token-v2"; }
-            auto f2 = cli::fetch_managed_provider(*m2, m2->proxy_providers[0], "", false, {}, pool.get());
-            check(bool(f2) && srv.auth_401.load() == 0, f2 ? "Bug2 pooled fetch v2 sends new Authorization" : f2.error());
-        }
-        // End-to-end ProxyProviderManager background refresh across reload retaining http_pool_.
-        { std::lock_guard lk(srv.mu); srv.expected_auth = "Bearer token-v1"; }
-        srv.auth_401.store(0); srv.auth_200.store(0);
-        logging::Runtime logs; (void)logs.start({});
-        cli::ProxyProviderManager mgr;
-        auto init = mgr.prepare_initial(k1, cfg_path, false);
-        check(bool(init), init ? "Bug2 mgr initial v1" : init.error());
-        mgr.start_background(logs);
-        for (int i = 0; i < 60 && srv.auth_200.load() < 2; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        check(srv.auth_200.load() >= 2, "Bug2 background worker pooled v1 client");
-        { std::lock_guard lk(srv.mu); srv.expected_auth = "Bearer token-v2"; srv.auth_body = "trojan://pw-v2@198.51.100.2:443?sni=b.test#SG-2\n"; }
-        auto staged = mgr.prepare_candidate(k2, cfg_path, false);
-        check(bool(staged), staged ? "Bug2 prepare_candidate v2" : staged.error());
-        if (staged) mgr.commit_candidate(std::move(*staged));
-        int hits_after_commit = srv.auth_200.load(), err_before_bg = srv.auth_401.load();
-        { std::lock_guard lk(srv.mu); srv.auth_body = "trojan://pw-v3@198.51.100.3:443?sni=c.test#SG-3\n"; }
-        bool bg_updated = false;
-        for (int i = 0; i < 80; ++i) {
-            if (srv.auth_200.load() > hits_after_commit && mgr.consume_updated()) { bg_updated = true; break; }
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        }
-        mgr.stop(); logs.shutdown();
-        check(srv.auth_200.load() > hits_after_commit && srv.auth_401.load() == err_before_bg && bg_updated,
-            "Bug2: background refresh after reload sends rotated Authorization without 401");
-    }
+#include "support/provider_refresh.hpp"
 
     // Bug 3: team.a vs team-a must NEVER collide on credential files or HTTP cache stems.
     auto test_bug3_provider_name_credential_isolation(TempDir const& tmp, std::filesystem::path const& cert) -> void {

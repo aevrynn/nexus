@@ -29,6 +29,7 @@ export namespace cli::run_detail {
             same_state(a.state, b.state) &&
             same_ntp(a.ntp, b.ntp) &&
             a.services == b.services &&
+            std::ranges::is_permutation(a.certificate_providers, b.certificate_providers) &&
             a.direct_network == b.direct_network;
     }
 }

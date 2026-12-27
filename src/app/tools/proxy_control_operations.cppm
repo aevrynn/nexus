@@ -172,7 +172,8 @@ export namespace cli::run_detail {
             add("control");
         if (!same_state(running.state, candidate.state)) add("state");
         if (!same_ntp(running.ntp, candidate.ntp)) add("ntp");
-        if (running.services != candidate.services) add("services");
+        if (running.services != candidate.services ||
+            !std::ranges::is_permutation(running.certificate_providers, candidate.certificate_providers)) add("services");
         if (!system_endpoints_reload_compatible(running, candidate)) add("masque-endpoints");
         if (running.direct_network != candidate.direct_network) add("direct-network");
         if (running.shutdown_grace_ms != candidate.shutdown_grace_ms ||

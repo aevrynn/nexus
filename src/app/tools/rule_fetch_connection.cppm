@@ -83,8 +83,8 @@ export namespace http::detail {
                 if (!parsed || parsed->rcode) continue;
                 auto addresses = dns::response_addresses(*parsed);
                 if (!addresses) continue;
+                endpoints.reserve(endpoints.size() + addresses->size());
                 for (auto const& address : *addresses) {
-                    if (endpoints.size() == 64) break;
                     endpoints.push_back(endpoint(address.bytes, address.size == 16, target.port));
                 }
             }

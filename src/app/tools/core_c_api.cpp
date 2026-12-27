@@ -13,7 +13,6 @@ import platform.socket_options;
 import platform.tun_bridge;
 import platform.system_proxy;
 
-auto nexus_run(int argc, char** argv) -> int;
 auto nexus_run_embedded(int argc, char** argv, void (*ready)(void*), void* ctx) -> int;
 auto nexus_check(int argc, char** argv) -> int;
 
@@ -87,8 +86,11 @@ extern "C" {
 
     void nexus_core_request_stop(void) {
         try {
-            std::lock_guard lk(g_lifecycle_mu);
-            cli::request_proxy_stop();
+            std::unique_lock lk(g_lifecycle_mu);
+            auto target = cli::run_detail::ProxyRunStop::mark_stopping();
+            lk.unlock();
+            target.request_stop();
+            cli::run_detail::notify_proxy_control_wakeup();
         } catch (...) {}
     }
 

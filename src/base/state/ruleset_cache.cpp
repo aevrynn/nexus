@@ -121,9 +121,43 @@ namespace state {
         return RulesetLookup{index->epoch, {}};
     }
 
+    auto RulesetCache::epoch(this RulesetCache const& self) -> std::expected<std::uint64_t, StateError> {
+        auto lock = InstanceLock::open_rulesets(self.root_);
+        if (!lock) return std::unexpected(lock.error());
+        auto index = load_rulesets(*lock);
+        if (!index) return std::unexpected(index.error());
+        return index->epoch;
+    }
+
+    auto RulesetCache::revalidate(this RulesetCache const& self, RulesetKey const& key, std::uint64_t epoch,
+                                  Fingerprint const& content, std::string_view etag, std::uint64_t fetched_at,
+                                  std::uint64_t expires_at, std::string_view last_modified) -> std::expected<void, StateError> {
+        if (!valid_limits(self.limits_) || !valid_rule_key(key) || fetched_at > expires_at || etag.empty())
+            return std::unexpected(StateError{Stage::validate});
+        auto lock = InstanceLock::open_rulesets(self.root_);
+        if (!lock) return std::unexpected(lock.error());
+        auto index = load_rulesets(*lock);
+        if (!index) return std::unexpected(index.error());
+        if (index->epoch != epoch) return std::unexpected(StateError{Stage::stale_epoch});
+        auto row = std::ranges::find(index->rows, key, &RulesetRow::key);
+        if (row == index->rows.end() || row->metadata.content_blake3 != content || row->metadata.etag != etag ||
+            row->metadata.fetched_at > fetched_at) return std::unexpected(StateError{Stage::stale_epoch});
+        bool changed = !last_modified.empty() && last_modified != row->metadata.last_modified;
+        if (!changed && row->metadata.fetched_at == fetched_at && row->metadata.expires_at == expires_at) return {};
+        if (changed) {
+            if (last_modified.size() > 128) return std::unexpected(StateError{Stage::validate});
+            row->metadata.last_modified = last_modified;
+            if (!valid_rule_metadata(row->metadata)) return std::unexpected(StateError{Stage::validate});
+        }
+        row->metadata.fetched_at = fetched_at;
+        row->metadata.expires_at = expires_at;
+        std::rotate(row, row + 1, index->rows.end());
+        return save_rulesets(*lock, *index);
+    }
+
     auto RulesetCache::store(this RulesetCache const& self, RulesetKey const& key,
                             std::uint64_t epoch, RulesetMetadata metadata, std::string_view body)
-        -> std::expected<void, StateError> {
+        -> std::expected<Fingerprint, StateError> {
         if (!valid_limits(self.limits_) || !valid_rule_key(key) || body.empty())
             return std::unexpected(StateError{Stage::validate});
         if (body.size() > max_rule_blob || body.size() > self.limits_.max_bytes)
@@ -147,25 +181,26 @@ namespace state {
         changed |= trim(*index, self.limits_, &key, &metadata);
         if (changed) {
             auto saved = save_rulesets(*lock, *index);
-            if (!saved) return saved;
+            if (!saved) return std::unexpected(saved.error());
         }
         // Keep the incoming digest if already resident, including same-key
         // revalidation. The index refers to it only after blob verification.
         index->rows.push_back({key, std::move(metadata)});
         auto swept = sweep_rule_blobs(lock->directory(), index->rows);
-        if (!swept) return swept;
+        if (!swept) return std::unexpected(swept.error());
         auto const& incoming = index->rows.back().metadata;
         auto checked = read_rule_blob(lock->directory(), incoming);
         if (!checked) {
             if (!damaged(checked.error())) return std::unexpected(checked.error());
             if (checked.error().os != std::errc::no_such_file_or_directory) {
                 auto removed = remove_rule_blob(lock->directory(), incoming.content_blake3);
-                if (!removed) return removed;
+                if (!removed) return std::unexpected(removed.error());
             }
             auto written = write_rule_blob(lock->directory(), incoming.content_blake3, body);
-            if (!written) return written;
+            if (!written) return std::unexpected(written.error());
         }
-        return save_rulesets(*lock, *index);
+        if (auto saved = save_rulesets(*lock, *index); !saved) return std::unexpected(saved.error());
+        return incoming.content_blake3;
     }
 
     auto RulesetCache::discard(this RulesetCache const& self, RulesetKey const& key, std::uint64_t epoch,

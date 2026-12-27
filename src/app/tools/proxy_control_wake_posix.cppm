@@ -4,6 +4,15 @@ import std;
 import corosio;
 
 export namespace cli::run_detail {
+    // Only the CLI needs to relay asynchronous stop signals to a foreground fetch.
+    class SignalStopBridge {
+        std::thread reader_;
+    public:
+        ~SignalStopBridge();
+        [[nodiscard]] auto arm() noexcept -> bool;
+    };
+    auto notify_fetch_stop_signal_safe() noexcept -> void;
+
     class ControlEventBridge {
         struct Watcher {
             std::optional<corosio::posix_stream_descriptor> desc;

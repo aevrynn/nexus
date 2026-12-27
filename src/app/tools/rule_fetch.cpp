@@ -232,12 +232,16 @@ static auto fetch_once(int argc,char** argv,WatchState* watch=nullptr) -> int {
         metadata.response_target=url->target;
         metadata.fetched_at=now;
         metadata.expires_at=now+86400;
-        auto stored=options->cache->store(*key,cached.clear_epoch,std::move(metadata),body);
-        if (!stored) return cache_error(stored.error());
-        prewarm_srs_cache_sidecar(options->cache_root,*format,body,options->max_bytes.value_or(64ull*1024*1024));
         if (unchanged) {
+            auto refreshed=options->cache->revalidate(*key,cached.clear_epoch,metadata.content_blake3,
+                metadata.etag,metadata.fetched_at,metadata.expires_at,metadata.last_modified);
+            if (!refreshed) return cache_error(refreshed.error());
             auto published=::rulefile::read_regular_file(argv[5]);
             if (published && *published==body) return 0;
+        } else {
+            auto stored=options->cache->store(*key,cached.clear_epoch,std::move(metadata),body);
+            if (!stored) return cache_error(stored.error());
+            prewarm_srs_cache_sidecar(options->cache_root,*format,body,options->max_bytes.value_or(64ull*1024*1024));
         }
         return publish_rules(argv[5],body);
     };
@@ -314,12 +318,12 @@ auto nexus_rule_watch(int argc,char** argv) -> int {
 }
 
 namespace {
-    auto fetch_managed_ruleset_impl(config::Config const& config,std::string_view config_source,
-        config::BlockRules const& spec,std::string_view previous_etag,bool offline_fallback,
+    auto fetch_managed_ruleset_impl(config::Config const& config,std::string_view,
+        config::BlockRules const& spec,cli::RulesetValidator const& previous,bool offline_fallback,
         std::stop_token external_stop, void* client_pool)
         -> std::expected<cli::ManagedRulesetFetchResult,std::string> {
+        if (external_stop.stop_requested()) return std::unexpected("remote rule-set fetch canceled");
         auto url=parse_url(spec.url);
-        using Format=::rules::InputFormat;
         auto format = cli::rule_input_format(spec.format);
         if (!url) return std::unexpected("invalid remote rule-set HTTPS URL: "+spec.url);
         std::optional<std::array<std::uint8_t,32>> pin;
@@ -327,11 +331,14 @@ namespace {
             pin=parse_sha256(spec.sha256);
             if (!pin) return std::unexpected("invalid remote rule-set SHA-256 pin");
         }
-        auto cache_st = lookup_managed_ruleset_cache(config, *url, format, spec, pin);
+        // A live refresh must use the validator belonging to the installed
+        // body, even if a different process wrote a newer cache entry.
+        auto cache_st = lookup_managed_ruleset_cache(config, *url, format, spec, pin, offline_fallback);
         auto& cached = cache_st.cached;
-        std::string active_etag(!previous_etag.empty() ? std::string(previous_etag) :
-            (cached.hit ? cached.hit->metadata.etag : std::string{}));
-        auto clean_tag = entity_tag(active_etag);
+        auto active = previous;
+        if (cached.hit && previous.etag.empty())
+            active = {cached.hit->metadata.etag, cached.hit->metadata.content_blake3};
+        auto clean_tag = entity_tag(active.etag);
         std::string last_modified;
         auto extra_hdr = [&](std::string_view name, std::string_view value) {
             if (name == "last-modified" && value.size() <= 128 && http::valid_header_field_value(value))
@@ -339,42 +346,53 @@ namespace {
         };
         auto fetched = fetch_managed_with_redirects(
             client_pool, config, spec.http_client, *url, clean_tag, external_stop, "remote rule-set", extra_hdr);
+        if (external_stop.stop_requested()) return std::unexpected("remote rule-set fetch canceled");
         auto& result = fetched.response;
         auto& validator = fetched.validator;
         if (!result) {
             if (offline_fallback && cached.hit && offline_error(result.error()))
-                return cli::ManagedRulesetFetchResult{cached.hit->body, cached.hit->metadata.etag, true, cached.hit->metadata.fetched_at};
+                return cli::ManagedRulesetFetchResult{std::move(cached.hit->body),
+                    {std::move(cached.hit->metadata.etag),cached.hit->metadata.content_blake3},true,cached.hit->metadata.fetched_at};
             return std::unexpected(result.error());
         }
+        auto now = epoch_seconds();
+        auto interval_s = std::max<std::uint64_t>(1, (std::uint64_t{spec.update_interval_ms} + 999u) / 1000u);
         if (result->status == 304) {
             if (!fetched.conditional || validator.invalid || (validator.seen && entity_tag(validator.value) != clean_tag))
                 return std::unexpected("unexpected or mismatched HTTP 304 for remote rule-set");
-            std::string tag = (validator.seen && !validator.invalid) ? validator.value : active_etag;
-            auto now = epoch_seconds();
-            if (cached.hit) {
-                auto lm = last_modified.empty() ? std::string_view(cached.hit->metadata.last_modified) : std::string_view(last_modified);
-                now = store_managed_ruleset_cache(cache_st, config, format, spec, url->target, tag, lm, cached.hit->body);
-                return cli::ManagedRulesetFetchResult{cached.hit->body, std::move(tag), true, now};
-            }
-            return cli::ManagedRulesetFetchResult{{}, std::move(tag), true, now};
+            if (cache_st.key && active.content)
+                (void)cache_st.disk_cache->revalidate(*cache_st.key,cached.clear_epoch,*active.content,active.etag,now,now+interval_s,last_modified);
+            std::string body;
+            if (cached.hit && cached.hit->metadata.content_blake3 == active.content) body=std::move(cached.hit->body);
+            return cli::ManagedRulesetFetchResult{std::move(body), std::move(active), true, now};
         }
         if (auto ok = validate_download(result->body, format, pin); !ok) return std::unexpected(ok.error());
-        std::string tag = (validator.seen && !validator.invalid) ? validator.value : std::string{};
-        auto now = store_managed_ruleset_cache(cache_st, config, format, spec, url->target, tag, last_modified, result->body);
-        return cli::ManagedRulesetFetchResult{std::move(result->body), std::move(tag), false, now};
+        if (external_stop.stop_requested()) return std::unexpected("remote rule-set fetch canceled");
+        cli::RulesetValidator next;
+        if (validator.seen && !validator.invalid) next.etag=std::move(validator.value);
+        if (cache_st.key) {
+            ::state::RulesetMetadata meta{.etag=next.etag,.last_modified=std::move(last_modified),
+                .response_target=url->target,.fetched_at=now,.expires_at=now+interval_s};
+            if (auto stored=cache_st.disk_cache->store(*cache_st.key,cached.clear_epoch,std::move(meta),result->body)) {
+                next.content=*stored;
+                prewarm_srs_cache_sidecar(config.state->cache_directory,format,result->body,config.state->ruleset_cache_max_bytes);
+            }
+        }
+        return cli::ManagedRulesetFetchResult{std::move(result->body),std::move(next),false,now};
     }
 
     auto fetch_managed_provider_impl(config::Config const& config,
         config::ProxyProviderConfig const& spec, std::string_view previous_etag, bool offline_fallback,
         std::stop_token external_stop, void* client_pool)
         -> std::expected<cli::ManagedProviderFetchResult, std::string> {
+        if (external_stop.stop_requested()) return std::unexpected("proxy-provider fetch canceled");
         auto url = parse_url(spec.url);
         if (!url) return std::unexpected("invalid HTTPS provider URL: " + spec.url);
         auto csig = cli::http_client_signature(config, spec.http_client);
         std::filesystem::path cache_root = !spec.cache_dir.empty() ? std::filesystem::path(spec.cache_dir) :
             (config.state && !config.state->cache_directory.empty() ? std::filesystem::path(config.state->cache_directory) : std::filesystem::path{});
         std::optional<cli::ManagedProviderFetchResult> cached;
-        if (!cache_root.empty()) {
+        if (offline_fallback && !cache_root.empty()) {
             cached = cli::read_provider_cache(cache_root, spec.name, spec.url);
             if (cached && ((!cached->http_client_sig.empty() &&
                 (cached->http_client_sig != csig || cached->format != spec.format)) ||
@@ -392,10 +410,11 @@ namespace {
         };
         auto fetched = fetch_managed_with_redirects(
             client_pool, config, spec.http_client, *url, clean_tag, external_stop, "proxy-provider", extra_hdr);
+        if (external_stop.stop_requested()) return std::unexpected("proxy-provider fetch canceled");
         auto& result = fetched.response;
         auto& validator = fetched.validator;
         if (!result) {
-            if (offline_fallback && cached && offline_error(result.error())) { cached->from_cache = true; return *cached; }
+            if (offline_fallback && cached && offline_error(result.error())) { cached->from_cache = true; return std::move(*cached); }
             return std::unexpected(result.error());
         }
         auto now = epoch_seconds();
@@ -403,7 +422,7 @@ namespace {
             if (!fetched.conditional || validator.invalid || (validator.seen && entity_tag(validator.value) != clean_tag))
                 return std::unexpected("unexpected or mismatched HTTP 304 for proxy-provider");
             std::string tag = (validator.seen && !validator.invalid) ? validator.value : active_etag;
-            return cli::ManagedProviderFetchResult{cached ? cached->body : std::string{}, std::move(tag),
+            return cli::ManagedProviderFetchResult{cached && previous_etag.empty() ? std::move(cached->body) : std::string{}, std::move(tag),
                 userinfo ? userinfo : (cached ? cached->userinfo : std::nullopt), true, now, csig, spec.format, false};
         }
         if (result->body.empty()) return std::unexpected("empty HTTP 200 response for proxy-provider");

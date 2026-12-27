@@ -4,6 +4,7 @@ module;
 
 export module cli.proxy_run_state;
 import std;
+import cli.proxy_control_wake;
 import encoding.base64_key;
 import platform.os_fs;
 import utility;
@@ -46,7 +47,11 @@ export namespace cli::run_detail {
     }
 
     inline std::atomic<bool> stopped{false};
-    extern "C" inline auto handle_signal(int) -> void { stopped.store(true, std::memory_order_release); notify_proxy_wakeup(); }
+    extern "C" inline auto handle_signal(int) -> void {
+        stopped.store(true, std::memory_order_release);
+        notify_fetch_stop_signal_safe();
+        notify_proxy_wakeup();
+    }
 
     inline std::atomic<bool> reload_requested{false};
     extern "C" inline auto handle_reload(int) -> void { reload_requested.store(true, std::memory_order_release); notify_proxy_wakeup(); }
@@ -55,6 +60,47 @@ export namespace cli::run_detail {
     extern "C" inline auto handle_traffic(int) -> void { traffic_requested.store(true, std::memory_order_release); notify_proxy_wakeup(); }
 
     inline std::atomic<bool> network_change_requested{false};
+
+    // Borrowed on the host thread only. Background refreshes keep their own
+    // worker tokens and never need to install a process signal handler.
+    struct ConfigFetchStop {
+        std::stop_token token;
+        SignalStopBridge* signals = nullptr;
+        std::atomic<bool> const* stop_flag = nullptr;
+        ConfigFetchStop(std::stop_token stop = {}, SignalStopBridge* bridge = nullptr,
+            std::atomic<bool> const* flag = nullptr) noexcept
+            : token(std::move(stop)), signals(bridge), stop_flag(flag) {}
+        [[nodiscard]] auto stop_requested() const noexcept -> bool {
+            return token.stop_requested() || (stop_flag && stop_flag->load(std::memory_order_acquire));
+        }
+        [[nodiscard]] auto arm() const noexcept -> bool { return !signals || signals->arm(); }
+    };
+
+    class ProxyRunStop {
+        inline static std::stop_source active_{std::nostopstate};
+        std::stop_source source_;
+        SignalStopBridge signals_;
+    public:
+        ProxyRunStop() {
+            std::lock_guard lock(wake_cv_mutex());
+            active_ = source_;
+            if (stopped.load(std::memory_order_acquire)) source_.request_stop();
+        }
+        ~ProxyRunStop() {
+            std::lock_guard lock(wake_cv_mutex());
+            if (active_ == source_) active_ = std::stop_source{std::nostopstate};
+        }
+        [[nodiscard]] auto fetch_stop(bool install_signals) noexcept -> ConfigFetchStop {
+            return {source_.get_token(), install_signals ? &signals_ : nullptr, &stopped};
+        }
+        // Snapshot the active generation under the lifecycle lock. The
+        // caller releases it before invoking potentially reentrant callbacks.
+        [[nodiscard]] static auto mark_stopping() noexcept -> std::stop_source {
+            std::lock_guard lock(wake_cv_mutex());
+            stopped.store(true, std::memory_order_release);
+            return active_;
+        }
+    };
 
     inline auto wait_proxy_wakeup(std::chrono::milliseconds wait) noexcept -> void {
         if (wait <= std::chrono::milliseconds::zero()) return;
@@ -181,5 +227,26 @@ export namespace cli::run_detail {
             std::lock_guard lock(runtime_health_mutex());
             runtime_health_storage() = CoreComponentHealthState{};
         } catch (...) {}
+    }
+}
+
+export namespace cli {
+    inline auto request_proxy_stop() noexcept -> void {
+        run_detail::ProxyRunStop::mark_stopping().request_stop();
+        run_detail::notify_proxy_control_wakeup();
+    }
+    inline auto request_proxy_reload() noexcept -> void {
+        run_detail::reload_requested.store(true, std::memory_order_release);
+        run_detail::notify_proxy_control_wakeup();
+    }
+    inline auto request_proxy_network_change() noexcept -> void {
+        run_detail::network_change_requested.store(true, std::memory_order_release);
+        run_detail::notify_proxy_control_wakeup();
+    }
+    inline auto reset_proxy_signals() noexcept -> void {
+        run_detail::stopped.store(false, std::memory_order_relaxed);
+        run_detail::reload_requested.store(false, std::memory_order_relaxed);
+        run_detail::traffic_requested.store(false, std::memory_order_relaxed);
+        run_detail::network_change_requested.store(false, std::memory_order_relaxed);
     }
 }

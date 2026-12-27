@@ -164,9 +164,7 @@ namespace provider {
         return std::pair{std::move(json), std::move(doc.warnings)};
     }
 
-    auto expand_providers_in_kdl(
-        std::string_view raw_kdl,
-        std::map<std::string, std::vector<std::pair<std::string, std::string>>> const& provider_outbounds_kdl)
+    auto expand_provider_views(std::string_view raw_kdl,ProviderKdlViews const& provider_outbounds_kdl)
         -> std::expected<std::string, std::string> {
         auto doc = glaze::read_kdl_document(raw_kdl);
         if (!doc) return std::unexpected(glaze::format_error(doc.error(), raw_kdl));
@@ -224,7 +222,7 @@ namespace provider {
             if (count == 1 && !static_outbounds.contains(tag)) reserved_tags.insert(tag);
         }
 
-        std::map<std::string, std::vector<std::string>> provider_effective_tags;
+        std::map<std::string_view, std::vector<std::string>> provider_effective_tags;
         for (auto const& [pname, items] : provider_outbounds_kdl) {
             std::vector<std::string> eff_tags;
             eff_tags.reserve(items.size());

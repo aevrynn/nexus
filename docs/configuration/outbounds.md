@@ -328,6 +328,8 @@ Naive 和支持复用连接的 HTTP CONNECT 可用 `connection-rotation-interval
 | `update-interval-ms` | `1000..604800000`（1s..7d） | `3600000`（1h） | 定时拉取间隔。 |
 | `filter { ... }`（或直写子节点） | `include "<regex>"`（可重复）、`exclude "<regex>"`（可重复）、`tag-prefix "<str<=128B>"`、`detour "<tag>"`、`ca-file "<abs>"` | 空 | 正则限长 `1..4096` B（按 `\|` 自动拆分为 `<= 64` 段、每段 `<= 255` B）。 |
 
+自动刷新先检查订阅内容和展开后的配置，重载成功后再替换运行中的出站和订阅缓存。重载失败时原配置继续生效。下一次刷新即使收到 HTTP 304，也会重试尚未生效的变更。手动重载成功后，之前待重试的内容失效。
+
 ```kdl
 proxy-providers {
     http "airport" {
