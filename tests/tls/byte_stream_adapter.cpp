@@ -207,8 +207,33 @@ auto verify_credit() -> capy::task<bool> {
     co_return used.uploaded==4 && used.downloaded==6 && !used.unconfirmed;
 }
 
+auto adaptive_buffers() -> bool {
+    using Buffer=net::stream_relay::TransferBuffer;
+    if constexpr (Buffer::promoted_size<=Buffer::initial_size) return true;
+    Buffer buffer;
+    auto current=buffer.acquire();
+    if (current.size()!=Buffer::initial_size) return false;
+    unsigned streak=0;
+    auto feed=[&](std::size_t n) { current=buffer.adjust(current,n,streak); };
+    for (unsigned i=0;i<128;++i) feed(1024);
+    if (current.size()!=Buffer::initial_size) return false;
+    for (unsigned i=0;i<Buffer::grow_reads-1;++i) feed(16384);
+    feed(31);
+    if (current.size()!=Buffer::initial_size) return false;
+    for (unsigned pass=0;pass<2;++pass) {
+        for (unsigned i=0;i<Buffer::grow_reads;++i) feed(16384);
+        if (current.size()!=Buffer::promoted_size) return false;
+        for (unsigned i=0;i<Buffer::shrink_reads-1;++i) feed(512);
+        feed(16384);
+        if (current.size()!=Buffer::promoted_size) return false;
+        for (unsigned i=0;i<Buffer::shrink_reads;++i) feed(1);
+        if (current.size()!=Buffer::initial_size) return false;
+    }
+    return true;
+}
+
 auto verify_buffers(Fixture& f) -> capy::task<> {
-    f.ok=co_await verify_credit() &&
+    f.ok=adaptive_buffers() && co_await verify_credit() &&
          co_await net::stream_relay::transfer(GrowingRead<0>{}) &&
          co_await net::stream_relay::transfer(GrowingRead<8192>{}) &&
          co_await net::stream_relay::transfer(GrowingRead<20000>{});

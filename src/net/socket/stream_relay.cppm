@@ -58,10 +58,25 @@ export namespace net::stream_relay {
             if (!small_.acquire()) return {};
             return {small_.get(),small_.size};
         }
-        auto promote() noexcept -> std::span<std::uint8_t> {
-            if (!large_.acquire()) return {small_.get(),small_.size};
+        // Count complete TLS records as busy reads even though the staging
+        // buffer includes header space. Separate thresholds avoid oscillation.
+        static constexpr unsigned grow_reads=4, shrink_reads=8;
+        auto adjust(std::span<std::uint8_t> current,std::size_t size,unsigned& streak) noexcept
+            -> std::span<std::uint8_t> {
+            bool const large=current.size()>initial_size;
+            if (large ? size>4096 : size<16384) { streak=0; return current; }
+            if (++streak<(large ? shrink_reads : grow_reads)) return current;
+            streak=0;
+            // Acquire first. A failed replacement leaves the existing buffer
+            // valid and a later burst can try again.
+            if (large) {
+                if (!small_.acquire()) return current;
+                large_.reset();
+                return {small_.get(),initial_size};
+            }
+            if (!large_.acquire()) return current;
             small_.reset();
-            return {large_.get(),large_.size};
+            return {large_.get(),promoted_size};
         }
         ~TransferBuffer() noexcept = default;
     };
@@ -101,14 +116,13 @@ export namespace net::stream_relay {
                 if (Adapter::max_read_size) return std::size_t(Adapter::max_read_size);
             return std::numeric_limits<std::size_t>::max();
         }();
-        constexpr std::size_t promote_at=65536;
         constexpr bool can_grow=TransferBuffer::promoted_size>TransferBuffer::initial_size &&
             limit>TransferBuffer::initial_size;
         TransferBuffer buffer;
         auto buf=buffer.acquire();
         if (buf.empty()) { adapter.read_failed(); co_return false; }
         if (buf.size()>limit) buf=buf.first(limit);
-        std::size_t remaining=promote_at;
+        [[maybe_unused]] unsigned streak=0;
         constexpr bool accounts=requires(StreamCredit& c) {
             adapter.meters_output(); adapter.reserve_output(c,std::size_t{});
         };
@@ -116,13 +130,6 @@ export namespace net::stream_relay {
         bool try_nonblock_read=false;
         bool eof=false;
         while (!eof) {
-            if constexpr (can_grow) {
-                if (remaining==0) {
-                    buf=buffer.promote();
-                    if (buf.size()>limit) buf=buf.first(limit);
-                    remaining=std::numeric_limits<std::size_t>::max();
-                }
-            }
             std::size_t got=0;
             bool need_async_read=true;
             if constexpr (Adapter::socket_input) {
@@ -164,10 +171,6 @@ export namespace net::stream_relay {
                 if constexpr (Adapter::socket_input) try_nonblock_read=(got==buf.size());
             }
             adapter.after_read();
-            // Defer promotion until this borrowed chunk has been delivered.
-            if constexpr (can_grow) {
-                if (remaining<=promote_at) remaining-=std::min(got,remaining);
-            }
             auto pending=buf.first(got);
             [[maybe_unused]] bool metered=false;
             if constexpr (accounts) metered=adapter.meters_output();
@@ -230,6 +233,11 @@ export namespace net::stream_relay {
                     if constexpr (requires { adapter.delivered(written); }) adapter.delivered(written);
                 }
                 pending=pending.subspan(written);
+            }
+            // All writes (including partial and metered writes) have drained.
+            if constexpr (can_grow) if (!eof) {
+                buf=buffer.adjust(buf,got,streak);
+                if (buf.size()>limit) buf=buf.first(limit);
             }
         }
         if constexpr (Adapter::locked_output) {
