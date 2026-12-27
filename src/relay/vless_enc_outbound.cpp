@@ -251,10 +251,10 @@ namespace relay {
                 co_return relay_ ? co_await relay_->close_output() : false;
             }
             auto upload() -> capy::task<bool> {
-                co_return relay_ ? co_await relay_->upload({}, session_.traffic_delivery()) : false;
+                return relay_ ? relay_->upload({}, session_.traffic_delivery()) : Session::unavailable_transfer();
             }
             auto download() -> capy::task<bool> {
-                co_return relay_ ? co_await relay_->download({}, session_.traffic_delivery()) : false;
+                return relay_ ? relay_->download({}, session_.traffic_delivery()) : Session::unavailable_transfer();
             }
         };
     }

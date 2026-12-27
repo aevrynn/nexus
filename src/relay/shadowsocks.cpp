@@ -138,9 +138,9 @@ namespace relay {
                 if (!result) co_return std::unexpected("tunnel read failed");
                 co_return *result;
             }
-            auto close_output() -> capy::task<bool> { if (!relay_) co_return false; co_return co_await relay_->close_output(); }
-            auto upload() -> capy::task<bool> { if (!relay_) co_return false; co_return co_await relay_->upload(session_.traffic_delivery()); }
-            auto download() -> capy::task<bool> { if (!relay_) co_return false; co_return co_await relay_->download(session_.traffic_delivery()); }
+            auto close_output() -> capy::task<bool> { return relay_ ? relay_->close_output() : Session::unavailable_transfer(); }
+            auto upload() -> capy::task<bool> { return relay_ ? relay_->upload(session_.traffic_delivery()) : Session::unavailable_transfer(); }
+            auto download() -> capy::task<bool> { return relay_ ? relay_->download(session_.traffic_delivery()) : Session::unavailable_transfer(); }
         };
         template<bool Fast>
         class ShadowsocksTunnel {
@@ -271,9 +271,9 @@ namespace relay {
                 if (!result) co_return std::unexpected("tunnel read failed");
                 co_return *result;
             }
-            auto close_output() -> capy::task<bool> { if (!relay_) co_return false; co_return co_await relay_->close_output(); }
-            auto upload() -> capy::task<bool> { if (!relay_) co_return false; co_return co_await relay_->upload(session_.traffic_delivery()); }
-            auto download() -> capy::task<bool> { if (!relay_) co_return false; co_return co_await relay_->download(session_.traffic_delivery()); }
+            auto close_output() -> capy::task<bool> { return relay_ ? relay_->close_output() : Session::unavailable_transfer(); }
+            auto upload() -> capy::task<bool> { return relay_ ? relay_->upload(session_.traffic_delivery()) : Session::unavailable_transfer(); }
+            auto download() -> capy::task<bool> { return relay_ ? relay_->download(session_.traffic_delivery()) : Session::unavailable_transfer(); }
         };
     }
     auto make_shadowsocks_factory(std::string_view host,std::uint16_t port,std::span<std::uint8_t const> key,std::optional<std::size_t> bootstrap,bool udp_over_tcp,std::uint32_t timeout_ms,TcpSocketOptions tcp_options,bool fast_open,

@@ -208,14 +208,14 @@ namespace relay {
                 co_return co_await relay_->close_output();
             }
             auto upload() -> capy::task<bool> {
-                if (vision_relay_) co_return co_await vision_relay_->upload({}, session_.traffic_delivery());
-                if (!relay_) co_return false;
-                co_return co_await relay_->upload({}, session_.traffic_delivery());
+                if (vision_relay_) return vision_relay_->upload({}, session_.traffic_delivery());
+                if (!relay_) return Session::unavailable_transfer();
+                return relay_->upload({}, session_.traffic_delivery());
             }
             auto download() -> capy::task<bool> {
-                if (vision_relay_) co_return co_await vision_relay_->download({}, session_.traffic_delivery());
-                if (!relay_) co_return false;
-                co_return co_await relay_->download({}, session_.traffic_delivery());
+                if (vision_relay_) return vision_relay_->download({}, session_.traffic_delivery());
+                if (!relay_) return Session::unavailable_transfer();
+                return relay_->download({}, session_.traffic_delivery());
             }
         };
     }

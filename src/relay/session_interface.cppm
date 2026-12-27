@@ -226,6 +226,14 @@ namespace relay {
                 static_cast<Session*>(owner)->count_traffic(upstream, size);
             }};
         }
+        // The owner drains both directions before releasing this session or
+        // its transport. Share the touch callback type across all call sites.
+        template<class Stream>
+        auto byte_relay(Stream& stream,bool cancel_local) noexcept {
+            return net::ByteRelayAdapter{client,stream,[this] { touched=Clock::now(); },
+                                         cancel_local,traffic_delivery()};
+        }
+        static auto unavailable_transfer() -> capy::task<bool> { co_return false; }
         auto select_traffic_path(ConnectPath path) noexcept -> void {
             traffic.select_path(path);
         }

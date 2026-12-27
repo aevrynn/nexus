@@ -130,14 +130,12 @@ namespace relay::snell_detail {
         auto upload() -> capy::task<bool> {
             if (upload_started_ || !stream_) co_return false;
             upload_started_ = true;
-            co_return co_await net::stream_relay::upload(net::ByteRelayAdapter{
-                session_.client, *this, [this] { session_.touched = Clock::now(); }, local_, session_.traffic_delivery()});
+            co_return co_await net::stream_relay::upload(session_.byte_relay(*this, local_));
         }
         auto download() -> capy::task<bool> {
             if (download_started_ || !stream_) co_return false;
             download_started_ = true;
-            co_return co_await net::stream_relay::download(net::ByteRelayAdapter{
-                session_.client, *this, [this] { session_.touched = Clock::now(); }, local_, session_.traffic_delivery()});
+            co_return co_await net::stream_relay::download(session_.byte_relay(*this, local_));
         }
     };
 
@@ -439,7 +437,7 @@ namespace relay::snell_detail {
             auto& flag = up ? upload_started_ : download_started_;
             if (!ready_ || flag) co_return false;
             flag = true;
-            net::ByteRelayAdapter adapter{session_.client, *this, [this] { session_.touched = Clock::now(); }, local_, session_.traffic_delivery()};
+            auto adapter = session_.byte_relay(*this, local_);
             co_return co_await (up ? net::stream_relay::upload(std::move(adapter)) : net::stream_relay::download(std::move(adapter)));
         }
         auto upload() -> capy::task<bool> { return relay_dir(true); }

@@ -333,14 +333,12 @@ namespace relay::naive_out_detail {
         auto upload() -> capy::task<bool> {
             if (!ready_ || up_done_) co_return false;
             up_done_ = true;
-            co_return co_await net::stream_relay::upload(net::ByteRelayAdapter{
-                session_.client, *this, [this] { session_.touched = Clock::now(); }, relay_local_, session_.traffic_delivery()});
+            co_return co_await net::stream_relay::upload(session_.byte_relay(*this, relay_local_));
         }
         auto download() -> capy::task<bool> {
             if (!ready_ || down_done_) co_return false;
             down_done_ = true;
-            co_return co_await net::stream_relay::download(net::ByteRelayAdapter{
-                session_.client, *this, [this] { session_.touched = Clock::now(); }, relay_local_, session_.traffic_delivery()});
+            co_return co_await net::stream_relay::download(session_.byte_relay(*this, relay_local_));
         }
     };
 }

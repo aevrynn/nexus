@@ -155,14 +155,12 @@ namespace relay {
                 co_return co_await stream_->close_output();
             }
             auto upload() -> capy::task<bool> {
-                if (!ready_ || !stream_) co_return false;
-                co_return co_await net::stream_relay::upload(net::ByteRelayAdapter{
-                    session_.client, *stream_, [this] { session_.touched = Clock::now(); }, relay_local_, session_.traffic_delivery()});
+                if (!ready_ || !stream_) return Session::unavailable_transfer();
+                return net::stream_relay::upload(session_.byte_relay(*stream_, relay_local_));
             }
             auto download() -> capy::task<bool> {
-                if (!ready_ || !stream_) co_return false;
-                co_return co_await net::stream_relay::download(net::ByteRelayAdapter{
-                    session_.client, *stream_, [this] { session_.touched = Clock::now(); }, relay_local_, session_.traffic_delivery()});
+                if (!ready_ || !stream_) return Session::unavailable_transfer();
+                return net::stream_relay::download(session_.byte_relay(*stream_, relay_local_));
             }
         };
     }

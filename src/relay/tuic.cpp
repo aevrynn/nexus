@@ -387,8 +387,12 @@ namespace relay {
                 co_return n;
             }
             auto close_output() -> capy::task<bool> { co_return ready_ && channel_ && co_await channel_->close_output(); }
-            auto upload() -> capy::task<bool> { co_return ready_ && !canceled_ && channel_ && co_await net::stream_relay::upload(net::ByteRelayAdapter{session_.client, *channel_, [this] { session_.touched = Clock::now(); }, relay_local_, session_.traffic_delivery()}); }
-            auto download() -> capy::task<bool> { co_return ready_ && !canceled_ && channel_ && co_await net::stream_relay::download(net::ByteRelayAdapter{session_.client, *channel_, [this] { session_.touched = Clock::now(); }, relay_local_, session_.traffic_delivery()}); }
+            auto upload() -> capy::task<bool> {
+                return ready_ && !canceled_ && channel_ ? net::stream_relay::upload(session_.byte_relay(*channel_,relay_local_)) : Session::unavailable_transfer();
+            }
+            auto download() -> capy::task<bool> {
+                return ready_ && !canceled_ && channel_ ? net::stream_relay::download(session_.byte_relay(*channel_,relay_local_)) : Session::unavailable_transfer();
+            }
         };
     }
 

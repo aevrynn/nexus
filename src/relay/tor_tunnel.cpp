@@ -195,13 +195,11 @@ namespace relay {
             }
 
             auto upload() -> capy::task<bool> {
-                return net::stream_relay::upload(net::ByteRelayAdapter{session_.client, *this,
-                    [this] { session_.touched = Clock::now(); }, relay_local_, session_.traffic_delivery()});
+                return net::stream_relay::upload(session_.byte_relay(*this, relay_local_));
             }
 
             auto download() -> capy::task<bool> {
-                return net::stream_relay::download(net::ByteRelayAdapter{session_.client, *this,
-                    [this] { session_.touched = Clock::now(); }, relay_local_, session_.traffic_delivery()});
+                return net::stream_relay::download(session_.byte_relay(*this, relay_local_));
             }
 
             auto packet_transport() const noexcept -> net::PacketTransport { return {}; }

@@ -192,14 +192,12 @@ namespace relay::l3_detail {
             co_return true;
         }
         auto upload() -> capy::task<bool> {
-            if (!tcp_ || canceled_ || session_.closed) co_return false;
-            co_return co_await net::stream_relay::upload(
-                net::ByteRelayAdapter{session_.client, *this, [this] { session_.touched = Clock::now(); }, relay_local_, session_.traffic_delivery()});
+            if (!tcp_ || canceled_ || session_.closed) return Session::unavailable_transfer();
+            return net::stream_relay::upload(session_.byte_relay(*this, relay_local_));
         }
         auto download() -> capy::task<bool> {
-            if (!tcp_ || canceled_ || session_.closed) co_return false;
-            co_return co_await net::stream_relay::download(
-                net::ByteRelayAdapter{session_.client, *this, [this] { session_.touched = Clock::now(); }, relay_local_, session_.traffic_delivery()});
+            if (!tcp_ || canceled_ || session_.closed) return Session::unavailable_transfer();
+            return net::stream_relay::download(session_.byte_relay(*this, relay_local_));
         }
         auto packet_transport() const noexcept -> net::PacketTransport {
             return {net::PacketTransportKind::framed, {}, false};

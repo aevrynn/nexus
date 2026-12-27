@@ -402,16 +402,14 @@ namespace relay::mux_pool_detail {
             co_return co_await stream_.close_output();
         }
         auto upload() -> capy::task<bool> {
-            if (fallback_) co_return co_await fallback_->upload();
-            if (!ready_ || stop_.stop_requested()) co_return false;
-            co_return co_await net::stream_relay::upload(net::ByteRelayAdapter{
-                session_.client, *this, [this] { session_.touched = Clock::now(); }, relay_local_, session_.traffic_delivery()});
+            if (fallback_) return fallback_->upload();
+            if (!ready_ || stop_.stop_requested()) return Session::unavailable_transfer();
+            return net::stream_relay::upload(session_.byte_relay(*this, relay_local_));
         }
         auto download() -> capy::task<bool> {
-            if (fallback_) co_return co_await fallback_->download();
-            if (!ready_ || stop_.stop_requested()) co_return false;
-            co_return co_await net::stream_relay::download(net::ByteRelayAdapter{
-                session_.client, *this, [this] { session_.touched = Clock::now(); }, relay_local_, session_.traffic_delivery()});
+            if (fallback_) return fallback_->download();
+            if (!ready_ || stop_.stop_requested()) return Session::unavailable_transfer();
+            return net::stream_relay::download(session_.byte_relay(*this, relay_local_));
         }
     };
 

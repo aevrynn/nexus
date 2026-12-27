@@ -162,8 +162,8 @@ namespace relay {
                 co_return *result;
             }
             auto close_output() -> capy::task<bool> { co_return ready_ && co_await relay_->close_output(); }
-            auto upload() -> capy::task<bool> { co_return ready_ && co_await relay_->upload({}, session_.traffic_delivery()); }
-            auto download() -> capy::task<bool> { co_return ready_ && co_await relay_->download({}, session_.traffic_delivery()); }
+            auto upload() -> capy::task<bool> { return ready_ ? relay_->upload({}, session_.traffic_delivery()) : Session::unavailable_transfer(); }
+            auto download() -> capy::task<bool> { return ready_ ? relay_->download({}, session_.traffic_delivery()) : Session::unavailable_transfer(); }
         };
     }
 
