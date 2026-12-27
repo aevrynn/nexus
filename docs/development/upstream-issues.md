@@ -21,7 +21,7 @@
 
 ### mcpp 构建工具
 
-CI 和发布流程使用 [mcpp 2026.12.26.1](https://github.com/mcpp-community/mcpp/releases/tag/v2026.12.26.1)。本版修复了 [Windows 长路径下的临时文件提交](https://github.com/mcpp-community/mcpp/pull/1150) 和 [模块全局片段与行号指令的顺序](https://github.com/mcpp-community/mcpp/pull/1147)，并会重建被中断写入的缓存。旧版的 [Windows 盘符](https://github.com/mcpp-community/mcpp/issues/1115) 和 [可执行权限](https://github.com/mcpp-community/mcpp/issues/1113) 问题均已修复。
+CI 和发布流程使用 [mcpp 2026.12.27.2](https://github.com/mcpp-community/mcpp/releases/tag/v2026.12.27.2)，固定校验 OpenKal 包的 SHA-256。该版本修复了 `mcpp pack` 剥离符号后构建 ID 不一致的问题。此前的 [Windows 长路径](https://github.com/mcpp-community/mcpp/pull/1150)、[盘符](https://github.com/mcpp-community/mcpp/issues/1115) 和 [可执行权限](https://github.com/mcpp-community/mcpp/issues/1113) 问题均已修复。
 
 ## 二、Clang + MSVC ABI（Windows）编译器上游缺陷跟踪
 

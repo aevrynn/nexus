@@ -189,15 +189,19 @@ def check_portable_sources() -> None:
 
 def check_subproject_opt_profiles() -> None:
     expected_size = {"opt": "z", "lto": True, "strip": True}
-    expected_speed = {"opt": 3, "lto": True, "strip": True}
+    production = {"ndebug": True, "trim_paths": True}
+    expected_speed = {**production, "opt": 3, "lto": True, "strip": True}
     root_data = tomllib.loads((ROOT / "mcpp.toml").read_text(encoding="utf-8"))
     ws_profile = root_data.get("workspace", {}).get("profile", {})
     if ws_profile.get("release") != expected_size:
         raise SystemExit(f"mcpp.toml: unexpected [workspace.profile.release]: {ws_profile.get('release')!r}")
-    if ws_profile.get("size") != expected_size:
+    if ws_profile.get("size") != {**production, **expected_size}:
         raise SystemExit(f"mcpp.toml: unexpected [workspace.profile.size]: {ws_profile.get('size')!r}")
     if ws_profile.get("speed") != expected_speed:
         raise SystemExit(f"mcpp.toml: unexpected [workspace.profile.speed]: {ws_profile.get('speed')!r}")
+
+    if not production.items() <= ws_profile["pgo-gen"].items():
+        raise SystemExit("mcpp.toml: pgo-gen must use the release assertion and path settings")
 
     entrypoints = 0
     for path in sorted(ROOT.glob("mcpp/*/mcpp.toml")):
@@ -209,7 +213,7 @@ def check_subproject_opt_profiles() -> None:
         profile = data.get("profile", {})
         if profile.get("release") != expected_size:
             raise SystemExit(f"{manifest}: unexpected [profile.release]: {profile.get('release')!r}")
-        if profile.get("size") != expected_size:
+        if profile.get("size") != {**production, **expected_size}:
             raise SystemExit(f"{manifest}: unexpected [profile.size]: {profile.get('size')!r}")
         if profile.get("speed") != expected_speed:
             raise SystemExit(f"{manifest}: unexpected [profile.speed]: {profile.get('speed')!r}")

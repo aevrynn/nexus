@@ -357,16 +357,22 @@ lto = true
 strip = true
 
 [workspace.profile.size]
+ndebug = true
+trim_paths = true
 opt = "z"
 lto = true
 strip = true
 
 [workspace.profile.speed]
+ndebug = true
+trim_paths = true
 opt = 3
 lto = true
 strip = true
 
 [workspace.profile.pgo-gen]
+ndebug = true
+trim_paths = true
 opt = "z"
 lto = false
 strip = false

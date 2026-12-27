@@ -13,8 +13,8 @@ runs:
     - name: Install mcpp OpenKal bundle
       shell: bash
       env:
-        MCPP_VER: "2026.12.26.1"
-        MCPP_SHA256: "cf9021d968dfc663e2c8629e6f493e1a8ab35032a1a65911df4bfc1ed1170523"
+        MCPP_VER: "2026.12.27.2"
+        MCPP_SHA256: "1339b9a4bee6934aa07e3ac577a35e9e21fbc779a427eb3300c300efa6a9eef4"
       run: |
         set -euo pipefail
         archive="mcpp-${MCPP_VER}-openkal-bundle.tar.gz"
