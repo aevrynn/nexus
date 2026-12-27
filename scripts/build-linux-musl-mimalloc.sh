@@ -9,7 +9,7 @@ set -euo pipefail
 #
 # Options:
 #   --arch <x86_64|aarch64>        Target architecture (must match host in --container mode)
-#   --profile <dev|release|size|speed|pgo-gen> Build profile (default: release)
+#   --profile <dev|release>        Build profile (default: release, PGO requires release)
 #   --features <list>              Optional extra features (e.g. io-uring)
 #   --client-only                  Build minimal client-only profile (profile-client-only)
 #   --pgo                          2-stage PGO build (generate -> loopback train -> merge -> use)
@@ -108,14 +108,11 @@ case "$ARCH" in
     x86_64) DOCKER_PLATFORM="linux/amd64" ;;
     aarch64) DOCKER_PLATFORM="linux/arm64" ;;
 esac
-case "$PROFILE" in
-    dev|release|size|speed|pgo-gen) ;;
-    *) echo "error: unsupported --profile '$PROFILE' (expected dev, release, size, speed, or pgo-gen)" >&2; exit 2 ;;
+case "$PROFILE:$PGO_MODE" in
+    release:generate|pgo-gen:generate) PROFILE=pgo-gen ;;
+    release:*|dev:none) ;;
+    *) echo "error: use --profile release for PGO or --profile dev|release for a regular build" >&2; exit 2 ;;
 esac
-if [ "$PROFILE" = "pgo-gen" ] && [ "$PGO_MODE" != "generate" ]; then
-    echo "error: --profile pgo-gen is reserved for Stage 1 instrumentation (--pgo-generate); use --profile dev|release|size|speed" >&2
-    exit 2
-fi
 OUT_BIN="$(resolve_abs_path "$OUT_BIN")"
 if [ "$PGO_MODE" = "generate" ] || [ "$PGO_MODE" = "use" ]; then
     [ -n "$PGO_PATH" ] || { echo "error: --pgo-$PGO_MODE requires a non-empty path" >&2; exit 2; }

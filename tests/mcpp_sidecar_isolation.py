@@ -44,6 +44,14 @@ def profile_closure(root_pkg: dict, root_feature: str) -> set[str]:
     return seen
 
 
+def resolve_features(features: str) -> dict[str, dict]:
+    proc = subprocess.run(
+        ["mcpp", "why", "features", "--format", "json", "--offline", "--locked", "--features", features],
+        cwd=ROOT, check=True, capture_output=True, text=True,
+    )
+    return {pkg["package"]["name"]: pkg for pkg in json.loads(proc.stdout)["data"]["packages"]}
+
+
 def check_sidecar_features() -> None:
     for profile, required, expected_forbidden in (
         ("profile-sidecar", REQUIRED_SIDECAR, FORBIDDEN_SIDECAR),
@@ -51,19 +59,7 @@ def check_sidecar_features() -> None:
         ("profile-desktop-client", {"client-only", "control-http-json", "metrics-openmetrics", "trojan-client", "naive-client"},
          {"ktls", "io-uring", "control-http", "trojan", "naive", "masque-ip-server"}),
     ):
-        proc = subprocess.run(
-            ["mcpp", "why", "features", "--format", "json", "--offline", "--locked", "--features", profile],
-            cwd=ROOT, check=True, capture_output=True, text=True,
-        )
-        payload = json.loads(proc.stdout)
-        pkgs = payload.get("data", {}).get("packages", [])
-        root_pkg = next(
-            (pkg for pkg in pkgs if profile in pkg.get("features", {}).get("active", [])),
-            None,
-        )
-        if root_pkg is None:
-            raise SystemExit(f"{profile} isolation failed: nexus root package missing from mcpp why output")
-
+        root_pkg = resolve_features(profile)["nexus"]
         by_name = {item["name"]: item for item in root_pkg["features"]["list"]}
         default_features = {name for name, info in by_name.items() if info.get("default")}
         if default_features != {"io-uring"}:
@@ -188,38 +184,24 @@ def check_portable_sources() -> None:
 
 
 def check_subproject_opt_profiles() -> None:
-    expected_size = {"opt": "z", "lto": True, "strip": True}
-    production = {"ndebug": True, "trim_paths": True}
-    expected_speed = {**production, "opt": 3, "lto": True, "strip": True}
+    release = {"opt": "z", "lto": True, "strip": True}
+    training = {"opt": "z", "ndebug": True, "trim_paths": True, "lto": False, "strip": False}
     root_data = tomllib.loads((ROOT / "mcpp.toml").read_text(encoding="utf-8"))
-    ws_profile = root_data.get("workspace", {}).get("profile", {})
-    if ws_profile.get("release") != expected_size:
-        raise SystemExit(f"mcpp.toml: unexpected [workspace.profile.release]: {ws_profile.get('release')!r}")
-    if ws_profile.get("size") != {**production, **expected_size}:
-        raise SystemExit(f"mcpp.toml: unexpected [workspace.profile.size]: {ws_profile.get('size')!r}")
-    if ws_profile.get("speed") != expected_speed:
-        raise SystemExit(f"mcpp.toml: unexpected [workspace.profile.speed]: {ws_profile.get('speed')!r}")
+    profiles = {Path("mcpp.toml"): root_data["workspace"]["profile"]}
 
-    if not production.items() <= ws_profile["pgo-gen"].items():
-        raise SystemExit("mcpp.toml: pgo-gen must use the release assertion and path settings")
-
-    entrypoints = 0
     for path in sorted(ROOT.glob("mcpp/*/mcpp.toml")):
         data = tomllib.loads(path.read_text(encoding="utf-8"))
-        if "nexus" not in data.get("dependencies", {}):
-            continue
-        manifest = path.relative_to(ROOT)
-        entrypoints += 1
-        profile = data.get("profile", {})
-        if profile.get("release") != expected_size:
+        if "nexus" in data.get("dependencies", {}):
+            profiles[path.relative_to(ROOT)] = data.get("profile", {})
+
+    pgo_targets = {"linux-musl-mimalloc", "darwin-arm64", "windows-x64", "desktop-client"}
+    for manifest, profile in profiles.items():
+        if profile.get("release") != release:
             raise SystemExit(f"{manifest}: unexpected [profile.release]: {profile.get('release')!r}")
-        if profile.get("size") != {**production, **expected_size}:
-            raise SystemExit(f"{manifest}: unexpected [profile.size]: {profile.get('size')!r}")
-        if profile.get("speed") != expected_speed:
-            raise SystemExit(f"{manifest}: unexpected [profile.speed]: {profile.get('speed')!r}")
-        if "pgo-gen" in profile and profile["pgo-gen"] != ws_profile["pgo-gen"]:
-            raise SystemExit(f"{manifest}: [profile.pgo-gen] must match the workspace")
-    print(f"workspace & subproject optimization profiles ok ({entrypoints} entrypoints)")
+        needs_training = manifest.parent == Path(".") or manifest.parent.name in pgo_targets
+        if (needs_training or "pgo-gen" in profile) and profile.get("pgo-gen") != training:
+            raise SystemExit(f"{manifest}: unexpected [profile.pgo-gen]: {profile.get('pgo-gen')!r}")
+    print(f"workspace & subproject optimization profiles ok ({len(profiles) - 1} entrypoints)")
 
 
 def check_assignable_defines() -> None:
@@ -287,6 +269,22 @@ def check_layer2_proxy_isolation() -> None:
     print("Layer 2 proxy-free isolation ok (net-core, policy, tun, dns + net-core-consumer)")
 
 
+def check_compression_features() -> None:
+    compression = {"zlib", "brotli", "zstd"}
+    for features, expected in (
+        ("srs", {"zlib"}),
+        ("tls-certificate-compression", compression),
+        ("srs,tls-certificate-compression", compression),
+    ):
+        packages = resolve_features(features)
+        policy = set(packages["policy"]["features"]["active"])
+        if compression.intersection(packages) != expected or "zlib" not in policy:
+            raise SystemExit(f"{features}: incorrect compression dependencies or missing shared zlib")
+        if ("srs" in policy) != ("srs" in features.split(",")):
+            raise SystemExit(f"{features}: SRS must remain independently selectable")
+    print("shared zlib and optional certificate compression ok")
+
+
 def check_protocol_horizontal_isolation() -> None:
     cases = (
         ("masque-outbound", ("hysteria2",)),
@@ -297,17 +295,10 @@ def check_protocol_horizontal_isolation() -> None:
         ("xhttp-vless", ("masque", "hysteria2")),
     )
     for feature, forbidden_prefixes in cases:
-        proc = subprocess.run(
-            ["mcpp", "why", "features", "--format", "json", "--offline", "--locked", "--features", feature],
-            cwd=ROOT, check=True, capture_output=True, text=True,
-        )
-        payload = json.loads(proc.stdout)
-        pkgs = payload.get("data", {}).get("packages", [])
         leaked = []
-        for pkg in pkgs:
-            pkg_name = pkg.get("name", "")
-            for active in pkg.get("features", {}).get("active", []):
-                if any(active.startswith(prefix) for prefix in forbidden_prefixes):
+        for pkg_name, pkg in resolve_features(feature).items():
+            for active in pkg["features"]["active"]:
+                if active.startswith(forbidden_prefixes):
                     leaked.append(f"{pkg_name}/{active}")
         if leaked:
             raise SystemExit(f"horizontal protocol coupling under --features {feature}: {sorted(leaked)}")
@@ -318,6 +309,7 @@ if __name__ == "__main__":
     check_sidecar_features()
     check_assignable_defines()
     check_layer2_proxy_isolation()
+    check_compression_features()
     check_protocol_horizontal_isolation()
     check_subproject_opt_profiles()
     check_macos_toolchains()

@@ -19,9 +19,10 @@ io-uring = { defines = ["NEXUS_ENABLE_IO_URING"], sources = ["uring_buf_ring.cpp
 test-random = { defines = ["NEXUS_TEST_LINUX_RANDOM"] }
 
 [target.'cfg(os = "linux")'.feature-deps.io-uring]
-liburing = "=2.15.0"
+liburing = { version = "=2.15.0", embed = true }
 
 [build]
+c_standard = "gnu11"
 sources = [
     "process_owner.cppm", "linux_random.cppm", "platform_defaults.cppm",
     "socket_options.cppm", "byte_pool.cppm", "socket_fast_io.cppm", "os_socket.cppm", "socket_protect.cpp",

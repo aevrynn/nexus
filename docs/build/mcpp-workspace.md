@@ -9,26 +9,27 @@ Nexus 使用 `mcpp`（`>= 2026.12.20.1`）多包工作区统一组织全部 C++2
 
 ### 优化档位
 
-[根清单](../../mcpp.toml)为核心子包和 `3rdparty/mcpp-corosio` 统一选择优化档位。各平台的独立入口在 [`mcpp/`](../../mcpp) 下声明可用档位。默认发布构建使用 `-Oz` 和 LTO，PGO 由发布脚本单独启用。
+[根清单](../../mcpp.toml)为核心子包和 `3rdparty/mcpp-corosio` 统一选择优化档位。各平台的独立入口在 [`mcpp/`](../../mcpp) 下声明可用档位。Clang 发布构建使用 `-Oz` 和 Full LTO（`-flto`）。发布脚本默认启用两阶段 PGO。直接执行 `mcpp build --profile release` 不会启动训练。
 
 | 档位 | 编译与链接 | 用途 |
 | --- | --- | --- |
-| `release`、`size` | `-Oz`、LTO、去除调试符号 | 按体积优化 |
-| `speed` | `-O3`、LTO、去除调试符号 | 显式选择的吞吐对照 |
+| `release` | `-Oz`、LTO、去除调试符号 | 唯一发布档位 |
 | `pgo-gen` | `-Oz`、关闭 LTO、保留符号 | 采样用的中间构建 |
 | `dev` | `-O0`、开启调试信息 | 根工作区开发。`bmi_cutoff = "ignore-locations"` 可避免仅源码位置变化引起的下游重编 |
 | `ci` | `-O0` | 根工作区保留行号。`darwin-arm64` 和 `windows-x64` 入口关闭调试信息 |
 | `asan` | `-O1`、ASan、UBSan | 检查内存错误和未定义行为 |
 | `fuzz`、`fuzz-ci` | libFuzzer、ASan、UBSan | 前者使用 `-O1` 和完整调试信息，后者使用 `-O0` 和行号 |
 
-`speed`、`size` 和 `pgo-gen` 显式设置 `ndebug = true` 与 `trim_paths = true`，对齐 `release` 的断言和源码路径设置。比较优化级别或训练 PGO 时，三方依赖使用相同的发布断言配置。开发和测试档保留断言。
+`pgo-gen` 显式设置 `ndebug = true` 与 `trim_paths = true`，与 `release` 的默认值一致。两阶段的内核和随包编译的 C/C++ 依赖都使用 `-Oz` 和 `NDEBUG`。开发和测试档保留断言。
+
+PGO 插件按包传入编译参数。通过 `embed = true` 将第三方源码交给使用该插件的包编译，保留依赖的专用宏和编译参数。多个模块使用的依赖只编译一次。`policy` 为 SRS 和 TLS 证书压缩提供 zlib，`platform` 为缓冲环和 Corosio 提供 liburing。纯头文件库跳过索引中的占位源。汇编、标准库模块预编译和工具链提供的预编译库不参与源码插桩。
 
 Linux 的 LTO 链接还启用 LLVM `MergeFunctions`。LLVM 在生成机器码前合并等价函数，保留需要独立地址的入口，链接器随后执行 `--icf=safe`。静态 musl 包从根清单继承这些选项。对比体积时，保持目标架构、功能集、优化档位、剥离方式和 PGO 状态一致，核对实际链接命令和最终 ELF。
 
 [Unix 构建脚本](../../scripts/build-core-pgo.sh)和 [Windows 构建脚本](../../scripts/build-core-pgo.ps1)将 PGO 分成两步。
 
-1. 插桩采样时设置 `NEXUS_PGO_GENERATE`。`release` 和 `size` 临时切换到 `pgo-gen`，`speed` 保持原档位。回环训练生成 `.profraw`，由 `llvm-profdata` 合并为 `.profdata`。
-2. 最终构建使用请求的档位，通过 `NEXUS_PGO_USE` 读取合并后的剖面并启用 LTO。
+1. 训练时自动选择 `pgo-gen` 并设置 `NEXUS_PGO_GENERATE`。回环训练生成 `.profraw`，由 `llvm-profdata` 合并为 `.profdata`。
+2. 最终构建自动选择 `release`，通过 `NEXUS_PGO_USE` 读取合并后的剖面并启用 LTO。
 
 ### PGO 训练与核验
 

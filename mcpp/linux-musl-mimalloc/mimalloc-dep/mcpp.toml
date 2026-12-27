@@ -9,9 +9,13 @@ mcpp = ">=2026.12.20.1"
 [indices]
 default = { path = "../../../3rdparty/mcpp-index" }
 
+[build-dependencies]
+nexus-pgo-plugin = { path = "../../pgo-plugin", host-module = true }
+
 [dependencies]
-mimalloc = "=3.7.3"
+mimalloc = { version = "=3.7.3", embed = true }
 
 [build]
 dialect_cxxflags = ["-fstack-protector-strong"]
 sources = ["src/mimalloc_anchor.cpp"]
+ldflags = ["-lpthread", "-lrt"]

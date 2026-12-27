@@ -82,7 +82,7 @@ tls = { implies = ["memory-budget", "unified-stream", "finalmask"], sources = [
 http1-tls-client = { implies = ["tls"], sources = ["../http/corosio_https.cppm"] }
 tls-resumption-client = ["tls"]
 tls-resumption = { implies = ["tls-resumption-client"], sources = ["../tls/resumption/server_policy.cppm"] }
-tls-certificate-compression = { implies = ["tls"], defines = ["NEXUS_ENABLE_TLS_CERT_COMPRESSION"] }
+tls-certificate-compression = { implies = ["tls", "policy/zlib"], defines = ["NEXUS_ENABLE_TLS_CERT_COMPRESSION"] }
 ktls = { implies = ["tls"], defines = ["NEXUS_ENABLE_KTLS"], sources = ["../tls/ktls/ktls.cppm", "../tls/ktls/ktls.cpp", "../tls/ktls/ktls_stub.cpp", "!../tls/ktls/ktls_disabled.cppm"] }
 
 websocket = { implies = ["tls"], sources = ["../transport/websocket/handshake.cppm", "../transport/websocket/stream.cppm"] }
@@ -126,14 +126,15 @@ http3-client = { implies = ["http3-client-profile", "quic-shared-port", "quic-na
 
 [target.'cfg(os = "linux")'.feature-deps.io-uring]
 capy-corosio = { path = "../../../3rdparty/mcpp-corosio", features = ["io-uring"] }
+platform = { path = "../../base/platform", features = ["io-uring"] }
 
 [feature-deps.tls]
 crypto = { path = "../../base/crypto", features = ["ecdh", "hpke"] }
 
 [feature-deps.tls-certificate-compression]
 zlib = "=1.4.0"
-brotli = "=1.2.1"
-zstd = "=1.6.0"
+brotli = { version = "=1.2.1", embed = true }
+zstd = { version = "=1.6.0", embed = true }
 
 [feature-deps.quic-crypto]
 crypto = { path = "../../base/crypto" }

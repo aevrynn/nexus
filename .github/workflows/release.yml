@@ -153,7 +153,7 @@ jobs:
           elif [[ "$BINARY" == nexus-client ]]; then
             flags+=(--features android-sidecar)
           fi
-          bash scripts/build-linux-musl-mimalloc.sh --arch "$ARCH" --engine docker --profile pgo-gen \
+          bash scripts/build-linux-musl-mimalloc.sh --arch "$ARCH" --engine docker \
             --pgo-generate "$RUNNER_TEMP/profraw" --no-verify "${flags[@]}" --out "stage1/$BINARY"
       - uses: ./.github/actions/upload-build
         with:
@@ -191,7 +191,7 @@ jobs:
           mkdir -p dist-linux-bins
           flags=()
           if [[ "$BINARY" == nexus-client ]]; then flags+=(--client-only); fi
-          bash scripts/build-core-pgo.sh --target linux-musl --engine docker --arch x86_64 --profile release "${flags[@]}" --out "dist-linux-bins/$BINARY"
+          bash scripts/build-core-pgo.sh --target linux-musl --engine docker --arch x86_64 "${flags[@]}" --out "dist-linux-bins/$BINARY"
           "dist-linux-bins/$BINARY" --version --json | grep -q '"backend":"epoll"'
           if [[ "$BINARY" == nexus-client ]]; then
             dist-linux-bins/nexus-client --version --json | grep -q '"client-only"'
@@ -563,7 +563,7 @@ jobs:
           chmod +x "$NEXUS_PGO_STAGE1_DIR"/{nexus,nexus-client}
           mkdir -p dist-android-core
           bash scripts/build-core-pgo.sh \
-            --target linux-musl --engine docker --arch aarch64 --profile release \
+            --target linux-musl --engine docker --arch aarch64 \
             --client-only --no-io-uring --features android-sidecar --out dist-android-core/nexus-arm64
       - name: Upload Android arm64 core binary
         uses: ./.github/actions/upload-build

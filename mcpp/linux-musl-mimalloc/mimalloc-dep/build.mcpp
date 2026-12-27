@@ -1,0 +1,4 @@
+import mcpp;
+import nexus.mplugin.pgo;
+
+int main() { return nexus::mplugin::pgo::apply(); }

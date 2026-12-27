@@ -8,7 +8,7 @@ nexus-pgo-plugin = { path = "../../../mcpp/pgo-plugin", host-module = true }
 # Standalone rule compilation, NXMM mmap ruleset, SRS decoder, DNS policy,
 # and atomic rulefile I/O engine. Independent of proxy, config, and app layers.
 [dependencies]
-glaze-kdl = "=0.1.3"
+glaze-kdl = { version = "=0.1.3", embed = true, exclude = ["mcpp_generated/*.c"] }
 containers = { path = "../../base/containers" }
 crypto = { path = "../../base/crypto" }
 functional = { path = "../../base/functional" }
@@ -18,12 +18,15 @@ platform = { path = "../../base/platform" }
 
 [features]
 dns-response = { defines = ["NEXUS_DNS_RESPONSE"] }
-srs = { sources = ["srs_file.cppm", "srs_input_enabled.cpp", "!srs_input_disabled.cpp"] }
+zlib = []
+srs = { implies = ["zlib"], sources = ["srs_file.cppm", "srs_input_enabled.cpp", "!srs_input_disabled.cpp"] }
 
-[feature-deps.srs]
-zlib = "=1.4.0"
+# SRS and TLS certificate compression share one instrumented copy.
+[feature-deps.zlib]
+zlib = { version = "=1.4.0", embed = true }
 
 [build]
+c_standard = "gnu11"
 sources = [
     "../../../3rdparty/modules/glaze.cppm",
     "types.cppm", "rules.cppm", "mmap_ruleset.cppm", "mmap_ruleset.cpp", "rule_input.cppm", "rule_input.cpp", "convert_external.cppm", "convert_json.cpp", "convert_text.cpp", "srs_input_disabled.cpp", "srs_domain.cppm", "srs_payload.cppm", "domain_pattern.cppm", "regex.cppm", "any_index.cppm", "dns_policy_types.cppm", "dns_policy.cppm", "validate.cpp", "kdl.cpp", "kdl_predicate.cppm", "references.cpp", "beve.cpp", "beve_profile.cpp", "matcher.cpp", "matcher_eval.cpp", "program.cpp", "program_policy.cpp",

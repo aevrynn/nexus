@@ -19,14 +19,14 @@ Linux 发行版仅构建单一纯静态 `musl + mimalloc` 内核（零 glibc/lib
 
 ```bash
 # Linux x86_64 2-stage LLVM PGO 全量静态内核（默认含 io_uring + 运行期 epoll 自动回退）
-bash scripts/build-core-pgo.sh --target linux-musl --profile release --out target/linux-musl-mimalloc/nexus
+bash scripts/build-core-pgo.sh --target linux-musl --out target/linux-musl-mimalloc/nexus
 
 # Linux x86_64 2-stage LLVM PGO 精简 client-only 静态内核（供 nexus-desktop 内置）
-bash scripts/build-core-pgo.sh --target linux-musl --profile release --client-only --out target/linux-musl-mimalloc/nexus-client
+bash scripts/build-core-pgo.sh --target linux-musl --client-only --out target/linux-musl-mimalloc/nexus-client
 
 # 跨平台 macOS arm64 / Windows x64 2-stage LLVM PGO 构建（均保持 -Oz + LTO + PGO）
-bash scripts/build-core-pgo.sh --target darwin-arm64 --profile release --out target/darwin-arm64/nexus
-pwsh -File scripts/build-core-pgo.ps1 -Profile release -Out target/windows-x64/nexus.exe
+bash scripts/build-core-pgo.sh --target darwin-arm64 --out target/darwin-arm64/nexus
+pwsh -File scripts/build-core-pgo.ps1 -Out target/windows-x64/nexus.exe
 ```
 
 ---

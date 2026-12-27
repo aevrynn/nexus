@@ -29,20 +29,6 @@ opt = "z"
 lto = true
 strip = true
 
-[profile.size]
-ndebug = true
-trim_paths = true
-opt = "z"
-lto = true
-strip = true
-
-[profile.speed]
-ndebug = true
-trim_paths = true
-opt = 3
-lto = true
-strip = true
-
 [profile.ci]
 opt = 0
 debug = false

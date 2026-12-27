@@ -11,7 +11,6 @@ set -euo pipefail
 # Options:
 #   --target <auto|linux-musl|darwin-arm64> Target profile (default: auto from host OS)
 #   --arch <x86_64|aarch64|arm64>           Target architecture (Linux musl only)
-#   --profile <release|size|speed>          Build profile (default: release = -Oz + LTO)
 #   --features <list>                       Extra comma-separated mcpp features
 #   --client-only                           Build minimal client-only GUI sidecar core
 #   --no-io-uring                           Disable default io-uring feature on Linux musl
@@ -27,7 +26,6 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TARGET="auto"
 ARCH=""
-PROFILE="release"
 FEATURES=""
 CLIENT_ONLY=0
 IO_URING=1
@@ -61,8 +59,6 @@ while [ "$#" -gt 0 ]; do
         --target=*) TARGET="${1#*=}"; shift ;;
         --arch) ARCH="${2:?--arch requires a value}"; shift 2 ;;
         --arch=*) ARCH="${1#*=}"; shift ;;
-        --profile) PROFILE="${2:?--profile requires release|size|speed}"; shift 2 ;;
-        --profile=*) PROFILE="${1#*=}"; shift ;;
         --features) FEATURES="${2:?--features requires a list}"; shift 2 ;;
         --features=*) FEATURES="${1#*=}"; shift ;;
         --client-only) CLIENT_ONLY=1; shift ;;
@@ -79,7 +75,7 @@ while [ "$#" -gt 0 ]; do
         --no-verify) VERIFY=0; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         -h|--help)
-            sed -n '4,25p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '4,24p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *) echo "error: unknown argument: $1" >&2; exit 2 ;;
@@ -99,18 +95,12 @@ if [ "$TARGET" = "auto" ]; then
     esac
 fi
 
-case "$PROFILE" in
-    release|size|speed) ;;
-    *) echo "error: unsupported --profile '$PROFILE' (expected release, size, or speed)" >&2; exit 2 ;;
-esac
-
 if [ "$TARGET" = "linux-musl" ]; then
     LINUX_FEATURES="$FEATURES"
     if [ "$IO_URING" -eq 1 ] && [[ ",$LINUX_FEATURES," != *",io-uring,"* ]]; then
         LINUX_FEATURES="${LINUX_FEATURES:+$LINUX_FEATURES,}io-uring"
     fi
-    if [ -n "$PGO_GENERATE" ] && [ "$PROFILE" != "speed" ]; then PROFILE="pgo-gen"; fi
-    ARGS=(--profile "$PROFILE" --engine "$ENGINE")
+    ARGS=(--engine "$ENGINE")
     [ -n "$ARCH" ] && ARGS+=(--arch "$ARCH")
     [ -n "$LINUX_FEATURES" ] && ARGS+=(--features "$LINUX_FEATURES")
     [ "$CLIENT_ONLY" -eq 1 ] && ARGS+=(--client-only)
@@ -140,7 +130,11 @@ OUT_BIN="$(resolve_abs_path "$OUT_BIN")"
 if [ "$DRY_RUN" -eq 1 ]; then
     echo "Nexus macOS arm64 PGO build plan:"
     echo "  target:      darwin-arm64 (aarch64-macos)"
-    echo "  profile:     $PROFILE (-Oz + LTO when release/size)"
+    if [ -n "$PGO_GENERATE" ]; then
+        echo "  profile:     pgo-gen (-Oz)"
+    else
+        echo "  profile:     release (-Oz + LTO)"
+    fi
     echo "  client-only: $CLIENT_ONLY"
     echo "  pgo:         $USE_PGO (native build.mcpp NEXUS_PGO_GENERATE -> train -> llvm-profdata -> NEXUS_PGO_USE)"
     [ -z "$PGO_GENERATE" ] || echo "  generate:    $PGO_GENERATE (Stage 1 only)"
@@ -177,10 +171,8 @@ find_darwin_llvm_profdata() {
 build_darwin_stage() {
     local pkg_dir="$1" dest_bin="$2" pgo_mode="${3:-none}" pgo_path="${4:-}"
     local build_log="$WORK_DIR/mcpp-build-${pgo_mode}.log"
-    local stage_profile="$PROFILE"
-    if [ "$pgo_mode" = "generate" ] && { [ "$PROFILE" = "release" ] || [ "$PROFILE" = "size" ]; }; then
-        stage_profile="pgo-gen"
-    fi
+    local stage_profile=release
+    if [ "$pgo_mode" = "generate" ]; then stage_profile=pgo-gen; fi
     local mcpp_cmd=(mcpp)
     if [ "$OFFLINE" -eq 1 ]; then
         mcpp_cmd+=(--offline)
@@ -254,7 +246,7 @@ else
 
     python3 "$ROOT/scripts/pgo_profiles.py" "$PROFDATA_BIN" "$PROFRAW_DIR" "$MERGED_PROF"
 
-    echo "==> [macOS PGO 3/3] Building Stage 2 PGO-optimized binary ($PROFILE + LTO + PGO)..."
+    echo "==> [macOS PGO 3/3] Building release binary (-Oz + LTO + PGO)..."
     build_darwin_stage "$PKG_DIR" "$OUT_BIN" "use" "$MERGED_PROF"
 fi
 

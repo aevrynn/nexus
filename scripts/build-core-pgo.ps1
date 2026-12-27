@@ -9,8 +9,6 @@ PGO compiler/linker flags are injected natively by build.mcpp via NEXUS_PGO_GENE
   .\scripts\build-core-pgo.ps1 -ClientOnly -Out target\windows-x64\nexus-client.exe
 #>
 param(
-    [ValidateSet("release", "size", "speed")]
-    [string]$Profile = "release",
     [switch]$ClientOnly,
     [switch]$NoPgo,
     [string]$PgoGenerate = "",
@@ -39,7 +37,8 @@ if (-not $McppHome) {
 if ($DryRun) {
     Write-Host "Nexus Windows x64 PGO build plan:"
     Write-Host "  target:      x86_64-windows-msvc"
-    Write-Host "  profile:     $Profile (-Oz + LTO when release/size)"
+    $stageProfile = if ($PgoGenerate) { "pgo-gen" } else { "release (-Oz + LTO)" }
+    Write-Host "  profile:     $stageProfile"
     Write-Host "  client-only: $($ClientOnly.IsPresent)"
     Write-Host "  pgo:         $(-not $NoPgo.IsPresent) (native build.mcpp NEXUS_PGO_GENERATE -> train -> llvm-profdata -> NEXUS_PGO_USE)"
     if ($PgoGenerate) { Write-Host "  generate:    $PgoGenerate (Stage 1 only)" }
@@ -49,7 +48,7 @@ if ($DryRun) {
 }
 
 function Invoke-McppWindowsBuild([string]$PkgDir, [string]$DestExe, [string]$PgoMode, [string]$PgoPath, [string]$LogPath) {
-    $stageProfile = if ($PgoMode -eq "generate" -and ($Profile -eq "release" -or $Profile -eq "size")) { "pgo-gen" } else { $Profile }
+    $stageProfile = if ($PgoMode -eq "generate") { "pgo-gen" } else { "release" }
     # Keep completed objects for a crash retry. --cache=off clears the whole lineage.
     $buildArgs = @()
     if ($Offline) { $buildArgs += "--offline" }
@@ -131,7 +130,7 @@ try {
         & $py (Join-Path $RepoRoot "scripts\pgo_profiles.py") $profdataBin $profrawDir $mergedProf
         if ($LASTEXITCODE -ne 0) { throw "PGO profile verification failed with exit code $LASTEXITCODE" }
 
-        Write-Host "==> [Windows PGO 3/3] Building Stage 2 PGO-optimized nexus.exe ($Profile + LTO + PGO)..."
+        Write-Host "==> [Windows PGO 3/3] Building release nexus.exe (-Oz + LTO + PGO)..."
         Invoke-McppWindowsBuild $pkgDir $Out "use" $mergedProf (Join-Path $workRoot "mcpp-use.log")
     }
 

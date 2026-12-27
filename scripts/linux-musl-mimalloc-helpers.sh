@@ -222,11 +222,6 @@ run_pgo_pipeline() {
     [ "$CLIENT_ONLY" -eq 1 ] && common_args+=(--client-only)
     [ "$OFFLINE" -eq 1 ] && common_args+=(--offline)
 
-    local stage1_profile="$PROFILE"
-    if [ "$PROFILE" = "release" ] || [ "$PROFILE" = "size" ]; then
-        stage1_profile="pgo-gen"
-    fi
-
     local server="${NEXUS_PGO_SERVER:-}"
     if [ -n "${NEXUS_PGO_STAGE1_DIR:-}" ]; then
         # Both instrumented binaries come from the same workflow run and architecture.
@@ -236,8 +231,8 @@ run_pgo_pipeline() {
             stage1_bin="$NEXUS_PGO_STAGE1_DIR/nexus-client"
         fi
     else
-        echo "==> [PGO 1/3] Building instrumented Stage 1 binary ($stage1_profile) via build.mcpp..."
-        bash "$script_path" "${common_args[@]}" --profile "$stage1_profile" \
+        echo "==> [PGO 1/3] Building instrumented binary (pgo-gen) via build.mcpp..."
+        bash "$script_path" "${common_args[@]}" \
             --pgo-generate "$profraw_dir" --no-verify --out "$stage1_bin"
     fi
     echo "==> [PGO 2/3] Training on local TCP, UDP, DNS, TLS and QUIC traffic..."
@@ -256,8 +251,8 @@ run_pgo_pipeline() {
         python3 "$ROOT/scripts/pgo_profiles.py" "$profdata_bin" "$profraw_dir" "$merged_profdata"
     fi
 
-    echo "==> [PGO 3/3] Building Stage 2 PGO-optimized ($PROFILE + LTO) binary..."
-    local stage2_args=("${common_args[@]}" --profile "$PROFILE" --pgo-use "$merged_profdata" --out "$OUT_BIN")
+    echo "==> [PGO 3/3] Building release binary (-Oz + LTO + PGO)..."
+    local stage2_args=("${common_args[@]}" --pgo-use "$merged_profdata" --out "$OUT_BIN")
     [ "$VERIFY" -eq 0 ] && stage2_args+=(--no-verify)
     bash "$script_path" "${stage2_args[@]}"
 }
