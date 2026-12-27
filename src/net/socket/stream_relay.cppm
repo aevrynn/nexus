@@ -3,6 +3,7 @@ import std;
 import capy;
 import corosio;
 import platform.byte_pool;
+import net.principal_bytes;
 import platform.socket_fast_io;
 import platform.socket_options;
 
@@ -65,6 +66,29 @@ export namespace net::stream_relay {
         ~TransferBuffer() noexcept = default;
     };
 
+    // A reservation lives across the write. Only a temporary denial needs
+    // a coroutine and timer. A permanent denial leaves submit() empty.
+    class StreamCredit {
+        using Clock=std::chrono::steady_clock;
+        std::optional<PrincipalBytes::Reservation> held_;
+        auto attempt(PrincipalBytes const& budget,bool upstream,std::size_t size,Clock::time_point now)
+            -> std::optional<Clock::duration>;
+        auto retry(PrincipalBytes const& budget,bool upstream,std::size_t size,bool const& closed,
+                   Clock::duration delay) -> capy::task<>;
+    public:
+        auto reserve(PrincipalBytes const& budget,bool upstream,std::size_t size,bool const& closed)
+            -> std::optional<capy::task<>>;
+        auto submit() noexcept -> std::size_t {
+            if (!held_) return 0;
+            held_->submit();
+            return held_->size();
+        }
+        auto complete(std::size_t written) noexcept -> void {
+            held_->complete(written);
+            held_.reset();
+        }
+    };
+
     // Adapters describe a single direction. Socket operations expose partial
     // writes; framed streams expose complete writes. The owner drains the task.
     template<template<class> class Coroutine=capy::task,class Adapter>
@@ -85,6 +109,10 @@ export namespace net::stream_relay {
         if (buf.empty()) { adapter.read_failed(); co_return false; }
         if (buf.size()>limit) buf=buf.first(limit);
         std::size_t remaining=promote_at;
+        constexpr bool accounts=requires(StreamCredit& c) {
+            adapter.meters_output(); adapter.reserve_output(c,std::size_t{});
+        };
+        [[maybe_unused]] std::conditional_t<accounts,StreamCredit,std::monostate> credit;
         bool try_nonblock_read=false;
         bool eof=false;
         while (!eof) {
@@ -140,37 +168,11 @@ export namespace net::stream_relay {
             if constexpr (can_grow) {
                 if (remaining<=promote_at) remaining-=std::min(got,remaining);
             }
-            if constexpr (requires {adapter.meters_output(); adapter.reserve_output(std::size_t{});}) {
-                if (adapter.meters_output()) {
-                    auto pending=buf.first(got);
-                    while (!pending.empty()) {
-                        auto credit=co_await adapter.reserve_output(pending.size());
-                        if (!credit) co_return false;
-                        auto output=pending.first(credit->size());
-                        std::size_t written=output.size();
-                        credit->submit();
-                        if constexpr (Adapter::socket_output) {
-                            auto [error,n]=co_await adapter.write(output);
-                            written=n<=output.size() ? n : 0;
-                            credit->complete(written);
-                            if (written) adapter.delivered(written);
-                            if (adapter.invalid_write(error,n,output.size())) {
-                                adapter.write_failed(); co_return false;
-                            }
-                            adapter.after_write();
-                        } else {
-                            if (!co_await adapter.write(output)) co_return false;
-                            credit->complete(written);
-                            adapter.delivered(written);
-                        }
-                        pending=pending.subspan(written);
-                    }
-                    continue;
-                }
-            }
+            auto pending=buf.first(got);
+            [[maybe_unused]] bool metered=false;
+            if constexpr (accounts) metered=adapter.meters_output();
             if constexpr (Adapter::socket_output) {
-                auto pending=buf.first(got);
-                {
+                if (!metered) {
                     auto handle = platform::kInvalidSocketHandle;
                     if constexpr (requires { { adapter.output_handle() } -> std::convertible_to<std::uintptr_t>; })
                         handle = static_cast<std::uintptr_t>(adapter.output_handle());
@@ -197,24 +199,37 @@ export namespace net::stream_relay {
                         }
                     }
                 }
-                while (!pending.empty()) {
-                    auto [error,n]=co_await adapter.write(pending);
-                    if constexpr (requires { adapter.delivered(n); })
-                        if (n && n<=pending.size()) adapter.delivered(n);
-                    if (adapter.invalid_write(error,n,pending.size())) { adapter.write_failed(); co_return false; }
-                    adapter.after_write(); pending=pending.subspan(n);
-                }
-            } else if constexpr (Adapter::locked_output) {
+            }
+            if constexpr (Adapter::locked_output) {
                 auto [lock_error,guard]=co_await adapter.lock();
                 if (lock_error || adapter.canceled()) co_return false;
-                auto pending=buf.first(got);
-                auto sent=co_await adapter.send_locked(pending);
-                if (!sent) { adapter.cancel(); co_return false; }
+                if (!co_await adapter.send_locked(pending)) { adapter.cancel(); co_return false; }
                 if constexpr (requires { adapter.delivered(pending.size()); }) adapter.delivered(pending.size());
-            } else {
-                auto pending=buf.first(got);
-                if (!co_await adapter.write(pending)) co_return false;
-                if constexpr (requires { adapter.delivered(pending.size()); }) adapter.delivered(pending.size());
+            } else while (!pending.empty()) {
+                auto output=pending;
+                if constexpr (accounts) {
+                    if (metered) {
+                        if (auto wait=adapter.reserve_output(credit,pending.size())) co_await std::move(*wait);
+                        auto granted=credit.submit();
+                        if (!granted) co_return false;
+                        output=pending.first(granted);
+                    }
+                }
+                std::size_t written=output.size();
+                if constexpr (Adapter::socket_output) {
+                    auto [error,n]=co_await adapter.write(output);
+                    written=n<=output.size() ? n : 0;
+                    if constexpr (accounts) if (metered) credit.complete(written);
+                    if constexpr (requires { adapter.delivered(written); })
+                        if (written) adapter.delivered(written);
+                    if (adapter.invalid_write(error,n,output.size())) { adapter.write_failed(); co_return false; }
+                    adapter.after_write();
+                } else {
+                    if (!co_await adapter.write(output)) co_return false;
+                    if constexpr (accounts) if (metered) credit.complete(written);
+                    if constexpr (requires { adapter.delivered(written); }) adapter.delivered(written);
+                }
+                pending=pending.subspan(written);
             }
         }
         if constexpr (Adapter::locked_output) {
@@ -383,4 +398,40 @@ export namespace net {
         }
         auto cancel() noexcept -> void { transport_.cancel(); }
     };
+}
+
+module :private;
+
+namespace net::stream_relay {
+    auto StreamCredit::attempt(PrincipalBytes const& budget,bool upstream,std::size_t size,Clock::time_point now)
+        -> std::optional<Clock::duration> {
+        using namespace std::chrono_literals;
+        auto reserved=budget.reserve(upstream,size,false,now);
+        if (reserved) {
+            held_.emplace(std::move(*reserved));
+            return {};
+        }
+        auto const [reason,retry_at]=reserved.error();
+        if (reason!=PrincipalBytes::Denial::rate && reason!=PrincipalBytes::Denial::pending) return {};
+        return std::clamp(retry_at-now,Clock::duration(1ms),Clock::duration(100ms));
+    }
+
+    auto StreamCredit::reserve(PrincipalBytes const& budget,bool upstream,std::size_t size,bool const& closed)
+        -> std::optional<capy::task<>> {
+        if (!closed)
+            if (auto delay=attempt(budget,upstream,size,Clock::now()))
+                return retry(budget,upstream,size,closed,*delay);
+        return {};
+    }
+
+    auto StreamCredit::retry(PrincipalBytes const& budget,bool upstream,std::size_t size,bool const& closed,
+                             Clock::duration delay) -> capy::task<> {
+        while (!closed) {
+            auto [error]=co_await corosio::delay(delay);
+            if (error || closed) break;
+            auto next=attempt(budget,upstream,size,Clock::now());
+            if (!next) break;
+            delay=*next;
+        }
+    }
 }

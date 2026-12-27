@@ -204,23 +204,6 @@ namespace relay {
         return principal_lease.has_value();
     }
 
-    auto Session::reserve_principal_stream(bool upstream,std::size_t size)
-        -> capy::task<std::optional<PrincipalBytes::Reservation>> {
-        using namespace std::chrono_literals;
-        auto const& bytes=principal->bytes();
-        while (!closed) {
-            auto now=Clock::now();
-            auto credit=bytes.reserve(upstream,size,false,now);
-            if (credit) co_return std::move(*credit);
-            auto reason=credit.error().reason;
-            if (reason!=PrincipalBytes::Denial::rate && reason!=PrincipalBytes::Denial::pending) co_return std::nullopt;
-            auto wait=std::clamp(credit.error().retry-now,Clock::duration(1ms),Clock::duration(100ms));
-            auto [error]=co_await io::delay(wait);
-            if (error) break;
-        }
-        co_return std::nullopt;
-    }
-
     auto Session::reserve_principal_datagram(bool upstream,std::size_t size) -> std::optional<PrincipalBytes::Reservation> {
         if (!principal) return std::optional<PrincipalBytes::Reservation>(std::in_place);
         return principal->bytes().reserve_datagram(upstream,size,Clock::now());

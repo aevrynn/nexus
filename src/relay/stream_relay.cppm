@@ -51,8 +51,9 @@ export namespace relay::stream_relay {
         auto meters_output() const requires requires {session.meters_principal_bytes();} {
             return session.meters_principal_bytes();
         }
-        auto reserve_output(std::size_t size) requires requires {session.reserve_principal_stream(Upload,size);} {
-            return session.reserve_principal_stream(Upload,size);
+        auto reserve_output(net::stream_relay::StreamCredit& credit,std::size_t size)
+            requires requires {session.reserve_principal_stream(credit,Upload,size);} {
+            return session.reserve_principal_stream(credit,Upload,size);
         }
         auto close_now() requires (Upload && !Tunnel) { return !session.target.shutdown(corosio::shutdown_send); }
         auto close_output() requires (!Upload || Tunnel) {

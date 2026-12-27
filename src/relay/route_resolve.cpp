@@ -1,4 +1,5 @@
 module relay;
+import net.stream_relay;
 import :dns_internal;
 import std;
 import sniff.tcp;
@@ -351,25 +352,26 @@ namespace relay {
     auto write_principal_payload(Session& session,bool upstream,std::span<std::uint8_t const> pending)
         -> capy::task<bool> {
         auto& socket=upstream ? session.target : session.client;
+        net::stream_relay::StreamCredit credit;
         while (!pending.empty() && !session.closed) {
-            auto credit=co_await session.reserve_principal_stream(upstream,pending.size());
-            if (!credit) {session.close();co_return false;}
-            auto output=pending.first(credit->size());
+            if (auto wait=session.reserve_principal_stream(credit,upstream,pending.size())) co_await std::move(*wait);
+            auto granted=credit.submit();
+            if (!granted) {session.close();co_return false;}
+            auto output=pending.first(granted);
             std::size_t written=output.size();
-            credit->submit();
             if (upstream && session.tunnel) {
                 if (!co_await session.tunnel->send(output)) co_return false;
             } else {
                 auto [error,n]=co_await socket.write_some(capy::const_buffer(output.data(),output.size()));
                 if (n>output.size()) co_return false;
                 if (error || !n) {
-                    credit->complete(n);
+                    credit.complete(n);
                     if (n) session.count_traffic(upstream,n);
                     co_return false;
                 }
                 written=n;
             }
-            credit->complete(written);
+            credit.complete(written);
             session.count_traffic(upstream,written);
             session.touched=Clock::now();
             pending=pending.subspan(written);

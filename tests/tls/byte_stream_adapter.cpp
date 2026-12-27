@@ -1,5 +1,6 @@
 import std;
 import net.stream_relay;
+import net.principal_bytes;
 import capy;
 import corosio;
 import tls.client_handshake_io;
@@ -141,8 +142,74 @@ struct GrowingRead {
     auto close_now() -> bool { return !failed && written==100000; }
 };
 
+template<bool Socket>
+struct Metered {
+    static constexpr bool socket_input=false, socket_output=Socket, locked_output=false;
+    using Result=std::conditional_t<Socket,std::pair<std::error_code,std::size_t>,bool>;
+    net::PrincipalBytes& budget;
+    std::size_t& accepted;
+    bool fail=false,closed=false,read_once=false;
+    auto start() -> bool { return true; }
+    auto read(std::span<std::uint8_t> bytes) -> capy::task<std::optional<std::size_t>> {
+        if (std::exchange(read_once,true)) co_return 0;
+        std::iota(bytes.begin(),bytes.begin()+7,0);
+        co_return 7;
+    }
+    auto invalid_read(std::optional<std::size_t> n) -> bool { return !n; }
+    auto read_failed() -> void {}
+    auto after_read() -> void {}
+    auto meters_output() const -> bool { return budget.metered(); }
+    auto reserve_output(net::stream_relay::StreamCredit& credit,std::size_t n) {
+        return credit.reserve(budget,true,n,closed);
+    }
+    auto write(std::span<std::uint8_t> bytes) -> capy::task<Result> {
+        if constexpr (Socket) {
+            std::error_code ec;
+            if (fail || bytes.front()!=accepted) ec=std::make_error_code(std::errc::io_error);
+            co_return std::pair{ec,std::min<std::size_t>(bytes.size(),2)};
+        } else co_return !fail && bytes.front()==accepted;
+    }
+    auto invalid_write(std::error_code ec,std::size_t n,std::size_t size) -> bool { return ec || !n || n>size; }
+    auto delivered(std::size_t n) -> void { accepted+=n; }
+    auto after_write() -> void {}
+    auto write_failed() -> void {}
+    auto close_now() -> bool { return true; }
+};
+
+auto verify_credit() -> capy::task<bool> {
+    using namespace net::stream_relay;
+    using Clock=std::chrono::steady_clock;
+    for (bool socket : {false,true}) for (bool fail : {false,true}) for (auto limit : {5u,7u}) {
+        net::PrincipalBytes budget;
+        budget.publish({.quota=limit},Clock::now());
+        std::size_t accepted=0;
+        bool ok=socket ? co_await transfer(Metered<true>{budget,accepted,fail})
+                       : co_await transfer(Metered<false>{budget,accepted,fail});
+        auto used=budget.usage();
+        auto delivered=fail ? (socket ? 2u : 0u) : limit;
+        if (ok!=(!fail && limit==7) || accepted!=delivered || used.uploaded!=delivered ||
+            used.downloaded || used.unconfirmed!=(fail && !socket ? limit : 0)) co_return false;
+    }
+
+    net::PrincipalBytes budget;
+    budget.publish({.quota=10},Clock::now());
+    bool closed=false;
+    StreamCredit a,b;
+    if (a.reserve(budget,true,10,closed) || a.submit()!=10) co_return false;
+    auto blocked=b.reserve(budget,false,10,closed);
+    if (!blocked) co_return false;
+    a.complete(4);
+    co_await std::move(*blocked);
+    if (b.submit()!=6) co_return false;
+    b.complete(6);
+    if (a.reserve(budget,true,1,closed) || a.submit()) co_return false;
+    auto used=budget.usage();
+    co_return used.uploaded==4 && used.downloaded==6 && !used.unconfirmed;
+}
+
 auto verify_buffers(Fixture& f) -> capy::task<> {
-    f.ok=co_await net::stream_relay::transfer(GrowingRead<0>{}) &&
+    f.ok=co_await verify_credit() &&
+         co_await net::stream_relay::transfer(GrowingRead<0>{}) &&
          co_await net::stream_relay::transfer(GrowingRead<8192>{}) &&
          co_await net::stream_relay::transfer(GrowingRead<20000>{});
     f.done=true;

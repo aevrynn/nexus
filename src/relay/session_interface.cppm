@@ -84,7 +84,9 @@ namespace relay {
         [[nodiscard]] auto meters_principal_bytes() const noexcept -> bool {
             return principal && principal->bytes().metered();
         }
-        auto reserve_principal_stream(bool upstream, std::size_t size) -> capy::task<std::optional<PrincipalBytes::Reservation>>;
+        auto reserve_principal_stream(net::stream_relay::StreamCredit& credit,bool upstream,std::size_t size) {
+            return credit.reserve(principal->bytes(),upstream,size,closed);
+        }
         [[nodiscard]] auto reserve_principal_datagram(bool upstream, std::size_t size) -> std::optional<PrincipalBytes::Reservation>;
         std::optional<std::uint32_t> source_uid;
         std::optional<std::uint32_t> source_gid;
