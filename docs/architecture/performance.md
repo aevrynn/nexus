@@ -46,7 +46,9 @@ Linux 裸 TCP 直连路径在握手与已读前缀写完后进入零拷贝 `rela
   - 管道生命周期由 RAII `PipeLease` 管理：仅当管道内零残余字节（`remaining == 0`）且读写两端均无错误（`!dirty`）时才清洁归还池中复用，否则立即关闭销毁。
   - 遇到 `EAGAIN` 时直接通过 `tcp_socket::wait(read/write)`（Corosio 独立读写等待槽）挂起等待就绪；遇到 `EINVAL` / `ENOSYS` 等后端不支持错误时，经 `drain_splice_pipe` 无损排空管道内已读数据并回退常规缓冲转发。
 - **自适应让出阈值**：连续零拷贝转发达到单轮字节预算后，通过无定时器 `YieldToExecutor`（向当前执行器 `post` 续体）主动让出事件循环。低并发场景（当前 worker 活跃会话数 `<= 32`）让出阈值取 `8 × 256 KiB`（`2 MiB`）以兼顾单流大吞吐；高并发场景（`> 32`）取 `256 KiB`（`kYieldBurst`）以保障多流公平性与尾延迟。
-- **每 Worker `DirectBufferPool` 与 `128 KiB` 转发缓冲对齐**：默认非 iOS 构建下每个 worker 维护最多 `32` 块 `128 KiB`（`kBufferSize = 128 * 1024`，可通过 `NEXUS_RELAY_DIRECT_BUF_BYTES` / `NEXUS_RELAY_DIRECT_POOL_CAP` 调优；iOS 默认 `32 KiB` × `4`）堆缓冲租约（`kIdleTtl = 500 ms`），供非 splice 直连转发（`src/relay/session_direct_relay.cpp`）与 HTTP 转发大块载荷（`src/relay/http_forward.cpp`）复用；池满时无阻塞降级至 `16 KiB` 栈缓冲。通用流转发大块池 `net.stream_relay`（`src/net/socket/stream_relay.cppm`，默认 `4 × 128 KiB`，可通过 `NEXUS_STREAM_RELAY_LARGE_BYTES` / `NEXUS_STREAM_RELAY_POOL_CAP` 调优）与 Shadowsocks 2022 缓冲池 `PooledBuffer128K`（`src/protocols/proxy/shadowsocks/corosio_client.cppm`，默认 `16 × 128 KiB`，可通过 `NEXUS_SS2022_POOL_BUF_BYTES` / `NEXUS_SS2022_POOL_CAP` 调优）同步对齐至 `128 KiB` 单次 I/O 粒度，同时 Shadowsocks 稳态读写路径向底层传递 `Clock::time_point::max()` 以免除每帧定时器装卸并激活 `try_send_nonblock` / `try_recv_nonblock` 零挂起快路径（会话空闲超时仍由 worker 轮询统一接管）。
+- **每 Worker `DirectBufferPool` 与 `128 KiB` 转发缓冲对齐**：默认非 iOS 构建下每个 worker 维护最多 `32` 块 `128 KiB`（`kBufferSize = 128 * 1024`，可通过 `NEXUS_RELAY_DIRECT_BUF_BYTES` / `NEXUS_RELAY_DIRECT_POOL_CAP` 调优；iOS 默认 `32 KiB` × `4`）堆缓冲租约（`kIdleTtl = 500 ms`），供非 splice 直连转发（`src/relay/session_direct_relay.cpp`）与 HTTP 转发大块载荷（`src/relay/http_forward.cpp`）复用；池满时无阻塞降级至 `16 KiB` 栈缓冲。
+- 通用流转发从 16,640 字节的缓冲开始，仍受协议单次读取上限约束。连续四次读到至少 16 KiB 后才申请大块，连续八次读到不超过 4 KiB 后归还大块。只在写完当前数据后换缓冲，申请失败时继续使用原缓冲。`NEXUS_STREAM_RELAY_LARGE_BYTES` 和 `NEXUS_STREAM_RELAY_POOL_CAP` 控制每线程的大块池，默认 4 块 128 KiB，iOS 默认 2 块 32 KiB。
+- Shadowsocks 2022 的 `PooledBuffer128K` 默认缓存 16 块 128 KiB，容量由 `NEXUS_SS2022_POOL_BUF_BYTES` 和 `NEXUS_SS2022_POOL_CAP` 控制。稳态读写向底层传递 `Clock::time_point::max()`，省去逐帧定时器并启用 `try_send_nonblock` 和 `try_recv_nonblock`。工作线程统一检查会话空闲超时。
 
 ## 2. 事件驱动多 Worker QUIC 与零分配 UDP 路径
 
@@ -123,9 +125,11 @@ TLS 服务端证书链验签路径（`src/net/tls/certificate_trust.cpp`）基�
   - 通过 `utility::SharedString` 驻留重复的 `uuid_file` / `ca_file` 路径并在出站构建批次内复用文件读取；
   - 配置名称表使用 `containers::FlatStringMap`。gRPC、AnyTLS 与 DoH H2 池使用 `containers::FlatHashMap` 索引流或连接。MASQUE HTTP/3 通过 `net::OperationToken` 传递取消信号。重载时比较 BLAKE3 摘要，启动装配完成后释放原始重载文本。
 - **多路复用与 UDP 回包的内存占用**
+  - SMUX 和 H2Mux 在接收缓冲中直接去掉 sing-mux 的填充。启用填充时，解码器只保留未收完的头和剩余长度。前 16 块结束后直接交付普通数据，包括最后一块同一次读取带回的尾部字节。
   - SMUX 使用 `LruSlab` 分块保存流，表扩容时等待中的流地址保持稳定。只有显式释放才会移除流。SMUX 与 H2Mux 按流通知读写，环形队列排空就归还存储。每个工作线程共享一组空闲缓冲，64 B 到 32 KiB 的各个二次幂容量最多缓存一块，合计小于 64 KiB。更大的队列在排空时直接释放。
   - H2Mux 的单个写协程借用 nghttp2 的序列化结果，底层写入完成后才能请求下一段输出。收到 `END_STREAM` 发送回调时只记录流 ID，实际写入完成才通知半关闭的调用方。
   - 流式 UDP 直连回包在首次直连时启动。Linux 通过一个 epoll 描述符监听两个地址族，空闲等待期间归还 64 KiB 接收缓冲。XUDP 使用自己的读取器，只有普通分帧隧道需要额外的 16 KiB 读取缓冲。
+  - XUDP 连续读取帧、排空就绪回复。向 IP 地址发送时复用接纳帧时获取的锁，域名解析和等待重试前释放锁。SOCKS5 隧道回包槽被占用时等待空位通知，关闭关联或切换隧道也会唤醒等待方。
 - **每线程空闲池回收与 `mimalloc` 页面归还**（`src/base/platform/socket_protect.cpp`、`src/relay/server_runtime.cpp`、`src/app/tools/proxy_run.cppm`）：
   - `platform::register_thread_reclaim_hook` 提供零堆分配的 `thread_local` 回收钩子注册表，涵盖流转发缓冲池（`src/net/socket/stream_relay.cppm`）、数据报收发 Slab（`src/net/socket/datagram_driver.cppm`）、TLS 应用 I/O 缓冲池（`src/net/tls/corosio_application_io.cppm`）、Shadowsocks 流缓冲池（`src/protocols/proxy/shadowsocks/corosio_client.cppm`）、SOCKS5 UDP 回复 scratch（`src/protocols/proxy/socks5/udp_alias_relay.cpp`）及回退 splice 管道池（`src/relay/session_splice_linux.cpp`）。
   - Worker 常规轮询按 `500 ms` TTL 清理 `DirectBufferPool` 与 `SplicePipePool`；当活跃会话清零且本地空闲池排空持续 `250 ms`（空闲稳态），或处于启动阶段切换、网络切换及内存压力回收（`apply_memory_reclaim`）时，调用 `platform::reclaim_allocator_memory(true)` 依次触发全部线程局部回收钩子，并经弱 ELF 符号 `nexus_mimalloc_collect` 执行 `mi_collect(true)` 将空闲堆页归还操作系统。

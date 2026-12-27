@@ -4,6 +4,12 @@ All notable changes to Nexus are documented in this file.
 
 ## [0.1.0] - Unreleased (Release Candidate)
 
+### December 27 candidate update
+- Share TLS connection setup across transports and reuse the same multiplexing loops with and without padding. Release large stream buffers when traffic subsides.
+- Resume blocked UDP replies when the send slot becomes available. Reuse XUDP read and reply loops and keep reply authorization scoped to the active session.
+- Parse Tailscale control objects once, retaining duplicate and unknown field checks. Share DNS rule dependencies across views when checking for cycles.
+- Align assertions and source path handling across optimized core builds and PGO training. Pin mcpp 2026.12.27.2 in CI.
+
 ### December 26 candidate update
 - Run Linux strict TUN routing in the main process. Packaged systemd services verify and clean up policy state after abnormal exits. Maintain connections across same-path default route metric changes.
 - Load TUN route sets even when routing uses only a final outbound. Reject incomplete route expansions and support large Netlink route dumps.
