@@ -22,13 +22,14 @@ scope   = "private"
 
 [build]
 include_dirs = ["../../3rdparty/vendor/sqlite3"]
-defines = [
-    "SQLITE_ENABLE_FTS5",
-]
+# The desktop database uses ordinary tables, indexes and WAL. It does not
+# query SQLite's process-wide allocation counters.
+defines = ["SQLITE_DEFAULT_MEMSTATUS=0"]
 cflags = ["-w"]
 sources = ["src/sqlite3_amalgamation.c"]
 
 [target.'cfg(os = "linux")'.build]
+defines = ["HAVE_MALLOC_H=1", "HAVE_MALLOC_USABLE_SIZE=1"]
 ldflags = ["-lpthread", "-ldl", "-lm"]
 
 [target.'cfg(os = "macos")'.build]
