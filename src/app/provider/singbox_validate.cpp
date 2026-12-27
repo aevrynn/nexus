@@ -1,6 +1,7 @@
 // Strict rejection & migration diagnostics for deprecated sing-box v1.6-v1.15 fields.
 module provider;
 import std;
+import provider.kdl_escape;
 import :detail;
 
 namespace provider::detail {
@@ -246,7 +247,7 @@ namespace provider::detail {
         return {};
     }
 
-    auto emit_converted_routing_kdl(std::ostringstream& out, ParsedDocument& doc,
+    auto emit_converted_routing_kdl(kdl_emit::Writer& out, ParsedDocument& doc,
         std::set<std::string> const& valid_tags,
         std::unordered_map<std::string, std::string> const& name_to_tag,
         std::set<std::string> const& dns_server_tags,
@@ -287,7 +288,7 @@ namespace provider::detail {
             if (kind == "rule-set") {
                 if (!valid_rsets.contains(std::string(value))) return std::nullopt;
                 rule_rsets.insert(std::string(value));
-                return "rule-set " + kdl_escape(value);
+                return "rule-set " + kdl_quote_v2(value);
             }
             if (doc.detected_format == ProviderFormat::clash_yaml && kind == "geoip") {
                 if (lower_ascii(value) == "private") return std::string("ip-is-private #true");
@@ -304,7 +305,7 @@ namespace provider::detail {
                 std::ranges::all_of(value, [](unsigned char c) { return std::isdigit(c); }))
                 return std::string(kind) + " " + std::string(value);
             auto v = (kind == "network" || kind == "protocol") ? lower_ascii(value) : std::string(value);
-            return std::string(kind) + " " + kdl_escape(v);
+            return std::string(kind) + " " + kdl_quote_v2(v);
         };
         auto build_pred_groups = [&](std::vector<ParsedRulePredicate> const& preds,
                                      std::vector<std::vector<std::string>>& out_groups,
@@ -342,7 +343,7 @@ namespace provider::detail {
             bool invert = false;
             std::vector<std::vector<std::string>> groups;
         };
-        std::ostringstream rules_os;
+        kdl_emit::Writer rules_os;
         bool any_rule = false;
         for (auto const& r : doc.rules) {
             std::string act = r.action.empty() ? std::string("route") : r.action;
@@ -380,35 +381,35 @@ namespace provider::detail {
             used_rsets.insert(rule_rsets.begin(), rule_rsets.end());
 
             any_rule = true;
-            rules_os << "    - action=" << kdl_escape(act);
+            rules_os << "    - action=" << kdl_emit::Quoted(act);
             if ((act == "route" || act == "bypass") && !target.empty() && target != "block")
-                rules_os << " outbound=" << kdl_escape(target);
+                rules_os << " outbound=" << kdl_emit::Quoted(target);
             if (act == "reject") {
                 if (r.reject_method == "drop" || r.reject_method == "default")
-                    rules_os << " method=" << kdl_escape(r.reject_method);
+                    rules_os << " method=" << kdl_emit::Quoted(r.reject_method);
                 if (r.reject_no_drop) rules_os << " no-drop=#true";
             }
             if (act == "route" || act == "route-options" || act == "bypass") {
-                if (!r.override_address.empty()) rules_os << " override-address=" << kdl_escape(r.override_address);
+                if (!r.override_address.empty()) rules_os << " override-address=" << kdl_emit::Quoted(r.override_address);
                 if (r.override_port) rules_os << " override-port=" << r.override_port;
                 if (r.udp_timeout_ms >= 1000) rules_os << " udp-timeout-ms=" << r.udp_timeout_ms;
                 if (r.udp_disable_domain_unmapping) rules_os << " udp-disable-domain-unmapping=#true";
                 if (r.tls_record_fragment) rules_os << " tls-record-fragment=#true";
-                if (!r.fallback_delay.empty()) rules_os << " fallback-delay=" << kdl_escape(r.fallback_delay);
+                if (!r.fallback_delay.empty()) rules_os << " fallback-delay=" << kdl_emit::Quoted(r.fallback_delay);
                 if (r.connect_timeout_ms > 0) rules_os << " connect-timeout-ms=" << r.connect_timeout_ms;
             }
             if (act == "sniff") {
-                if (!r.sniffer.empty()) rules_os << " sniffer=" << kdl_escape(r.sniffer);
+                if (!r.sniffer.empty()) rules_os << " sniffer=" << kdl_emit::Quoted(r.sniffer);
                 if (r.sniff_timeout_ms > 0) rules_os << " sniff-timeout-ms=" << r.sniff_timeout_ms;
                 if (r.sniff_override_destination) rules_os << " override-destination=#true";
             }
             if (act == "resolve") {
-                if (!r.resolve_strategy.empty()) rules_os << " strategy=" << kdl_escape(r.resolve_strategy);
+                if (!r.resolve_strategy.empty()) rules_os << " strategy=" << kdl_emit::Quoted(r.resolve_strategy);
                 if (!r.resolve_server.empty() && dns_server_tags.contains(r.resolve_server))
-                    rules_os << " server=" << kdl_escape(r.resolve_server);
+                    rules_os << " server=" << kdl_emit::Quoted(r.resolve_server);
                 if (r.resolve_disable_cache) rules_os << " disable-cache=#true";
                 if (r.resolve_rewrite_ttl > 0) rules_os << " rewrite-ttl=" << r.resolve_rewrite_ttl;
-                if (!r.resolve_client_subnet.empty()) rules_os << " client-subnet=" << kdl_escape(r.resolve_client_subnet);
+                if (!r.resolve_client_subnet.empty()) rules_os << " client-subnet=" << kdl_emit::Quoted(r.resolve_client_subnet);
             }
             if (groups.empty() && branches.empty()) { rules_os << '\n'; continue; }
             rules_os << " {\n";
@@ -460,14 +461,14 @@ namespace provider::detail {
             for (auto const& tag : used_rsets) {
                 auto const& rs = *rset_by_tag.at(tag);
                 if (rs.source_type == "local") {
-                    out << "    " << kdl_escape(rs.tag) << " type=\"local\" path=" << kdl_escape(rs.path)
-                        << " format=" << kdl_escape(rs.format) << '\n';
+                    out << "    " << kdl_emit::Quoted(rs.tag) << " type=\"local\" path=" << kdl_emit::Quoted(rs.path)
+                        << " format=" << kdl_emit::Quoted(rs.format) << '\n';
                 } else {
-                    out << "    " << kdl_escape(rs.tag) << " type=\"remote\" url=" << kdl_escape(rs.url)
-                        << " format=" << kdl_escape(rs.format);
+                    out << "    " << kdl_emit::Quoted(rs.tag) << " type=\"remote\" url=" << kdl_emit::Quoted(rs.url)
+                        << " format=" << kdl_emit::Quoted(rs.format);
                     std::string hc = (!rs.http_client.empty() && http_client_tags.contains(rs.http_client))
                         ? rs.http_client : default_http_client;
-                    if (!hc.empty()) out << " http-client=" << kdl_escape(hc);
+                    if (!hc.empty()) out << " http-client=" << kdl_emit::Quoted(hc);
                     if (rs.update_interval_ms >= 1000 && rs.update_interval_ms <= 86400000)
                         out << " update-interval-ms=" << rs.update_interval_ms;
                     out << '\n';
@@ -475,8 +476,8 @@ namespace provider::detail {
             }
             out << "  }\n";
         }
-        out << "  final " << kdl_escape(def_out) << '\n';
-        if (any_rule) out << "  rules {\n" << rules_os.str() << "  }\n";
+        out << "  final " << kdl_emit::Quoted(def_out) << '\n';
+        if (any_rule) out << "  rules {\n" << rules_os.view() << "  }\n";
         out << "}\n";
     }
 }

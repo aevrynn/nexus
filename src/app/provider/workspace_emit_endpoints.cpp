@@ -1,6 +1,7 @@
 // Workspace v2 L3 endpoint KDL emission (WireGuard, Tailscale, OpenVPN, OpenConnect, MASQUE).
 module provider.workspace_compose;
 import std;
+import provider.kdl_escape;
 import encoding.base64;
 import encoding.hex;
 import platform.ip_address;
@@ -39,7 +40,7 @@ namespace provider::ws_detail {
             return std::nullopt;
         }
 
-        auto emit_ep_l3_opts(std::ostringstream& os, WorkspaceNodeExtra const& ex, std::string_view tag,
+        auto emit_ep_l3_opts(kdl_emit::Writer& os, WorkspaceNodeExtra const& ex, std::string_view tag,
                              std::uint16_t mtu, std::uint16_t min_mtu, std::uint16_t max_mtu,
                              bool allow_on_demand) -> std::expected<void, std::string> {
             return kdl_emit::emit_l3_common_block(os, {
@@ -55,7 +56,7 @@ namespace provider::ws_detail {
             }, tag);
         }
 
-        auto emit_ep_tls(ComposeContext& ctx, std::ostringstream& os, WorkspaceNode const& n,
+        auto emit_ep_tls(ComposeContext& ctx, kdl_emit::Writer& os, WorkspaceNode const& n,
                          std::string_view tag, bool allow_mtls, bool allow_ech, bool allow_rpk,
                          bool allow_frag, bool allow_tls12) -> std::expected<void, std::string> {
             auto const& t = n.tls;
@@ -138,9 +139,9 @@ namespace provider::ws_detail {
             ~RollbackGuard() { if (!ok) c.rollback_to(cp); }
         } guard{ctx, ctx.checkpoint()};
 
-        std::ostringstream os;
-        os << "  endpoint " << kdl_quote(tag) << " type=" << kdl_quote(ep_type) << " {\n";
-        if (auto dn = sanitize_display_label(display_name); !dn.empty()) os << "    display-name " << kdl_quote(dn) << '\n';
+        kdl_emit::Writer os;
+        os << "  endpoint " << kdl_emit::Quoted(tag) << " type=" << kdl_emit::Quoted(ep_type) << " {\n";
+        if (auto dn = sanitize_display_label(display_name); !dn.empty()) os << "    display-name " << kdl_emit::Quoted(dn) << '\n';
         auto const& ex = n.extra;
 
         if (ep_type == "wireguard") {
@@ -150,10 +151,10 @@ namespace provider::ws_detail {
             if (!priv) return std::unexpected(priv.error());
             bool multi_peer = ex.wg_peers.size() > 1 || (!ex.wg_peers.empty() && !ex.wg_peers[0].allowed_ips.empty());
             if (multi_peer) {
-                os << "    private-key-file " << kdl_quote(*priv) << '\n';
+                os << "    private-key-file " << kdl_emit::Quoted(*priv) << '\n';
                 if (ex.wg_listen_port > 0) os << "    listen-port " << ex.wg_listen_port << '\n';
                 for (auto const& addr : ex.wg_local_addresses)
-                    if (!addr.empty()) os << "    local-address " << kdl_quote(addr) << '\n';
+                    if (!addr.empty()) os << "    local-address " << kdl_emit::Quoted(addr) << '\n';
                 if (auto ok = emit_ep_l3_opts(os, ex, tag, ex.wg_mtu ? ex.wg_mtu : 1420, 68, 1500, detour.empty()); !ok)
                     return std::unexpected(ok.error());
                 os << "    peers {\n";
@@ -163,16 +164,16 @@ namespace provider::ws_detail {
                     ctx.note_protect_host(peer.server);
                     auto pub = ctx.write_hashed_secret("wg-pub", peer.public_key);
                     if (!pub) return std::unexpected(pub.error());
-                    os << "      peer {\n        server host=" << kdl_quote(peer.server) << " port=" << peer.port
-                       << "\n        peer-public-key-file " << kdl_quote(*pub) << '\n';
+                    os << "      peer {\n        server host=" << kdl_emit::Quoted(peer.server) << " port=" << peer.port
+                       << "\n        peer-public-key-file " << kdl_emit::Quoted(*pub) << '\n';
                     if (!peer.preshared_key.empty()) {
                         auto psk = ctx.write_hashed_secret("wg-psk", peer.preshared_key);
                         if (!psk) return std::unexpected(psk.error());
-                        os << "        preshared-key-file " << kdl_quote(*psk) << '\n';
+                        os << "        preshared-key-file " << kdl_emit::Quoted(*psk) << '\n';
                     }
                     if (!peer.allowed_ips.empty()) {
                         os << "        allowed-ips";
-                        for (auto const& cidr : peer.allowed_ips) if (!cidr.empty()) os << ' ' << kdl_quote(cidr);
+                        for (auto const& cidr : peer.allowed_ips) if (!cidr.empty()) os << ' ' << kdl_emit::Quoted(cidr);
                         os << '\n';
                     }
                     if (!peer.reserved.empty()) {
@@ -196,17 +197,17 @@ namespace provider::ws_detail {
                 ctx.note_protect_host(srv);
                 auto pub = ctx.write_hashed_secret("wg-pub", pubk);
                 if (!pub) return std::unexpected(pub.error());
-                os << "    server host=" << kdl_quote(srv) << " port=" << port << '\n';
-                os << "    private-key-file " << kdl_quote(*priv) << '\n';
-                os << "    peer-public-key-file " << kdl_quote(*pub) << '\n';
+                os << "    server host=" << kdl_emit::Quoted(srv) << " port=" << port << '\n';
+                os << "    private-key-file " << kdl_emit::Quoted(*priv) << '\n';
+                os << "    peer-public-key-file " << kdl_emit::Quoted(*pub) << '\n';
                 if (!pskv.empty()) {
                     auto psk = ctx.write_hashed_secret("wg-psk", pskv);
                     if (!psk) return std::unexpected(psk.error());
-                    os << "    preshared-key-file " << kdl_quote(*psk) << '\n';
+                    os << "    preshared-key-file " << kdl_emit::Quoted(*psk) << '\n';
                 }
                 if (ex.wg_listen_port > 0) os << "    listen-port " << ex.wg_listen_port << '\n';
                 for (auto const& addr : ex.wg_local_addresses)
-                    if (!addr.empty()) os << "    local-address " << kdl_quote(addr) << '\n';
+                    if (!addr.empty()) os << "    local-address " << kdl_emit::Quoted(addr) << '\n';
                 if (auto ok = emit_ep_l3_opts(os, ex, tag, ex.wg_mtu ? ex.wg_mtu : 1420, 68, 1500, detour.empty()); !ok)
                     return std::unexpected(ok.error());
                 if (!resv.empty()) {
@@ -219,7 +220,7 @@ namespace provider::ws_detail {
         } else if (ep_type == "tailscale") {
             if (!ex.ts_control_url.empty() &&
                 (ex.ts_control_url.starts_with("https://") || ex.ts_control_url.starts_with("http://"))) {
-                os << "    control-url " << kdl_quote(ex.ts_control_url) << '\n';
+                os << "    control-url " << kdl_emit::Quoted(ex.ts_control_url) << '\n';
                 auto rest = std::string_view(ex.ts_control_url).substr(ex.ts_control_url.find("://") + 3);
                 rest = rest.substr(0, rest.find('/'));
                 if (auto hp = platform::split_host_port(rest, false)) ctx.note_protect_host(hp->host);
@@ -229,29 +230,29 @@ namespace provider::ws_detail {
             if (!auth_key.empty()) {
                 auto af = ctx.write_hashed_secret("ts-authkey", auth_key);
                 if (!af) return std::unexpected(af.error());
-                os << "    auth-key-file " << kdl_quote(*af) << '\n';
+                os << "    auth-key-file " << kdl_emit::Quoted(*af) << '\n';
             }
             if (!ex.ts_state_dir.empty()) {
                 if (!is_host_absolute_path(ex.ts_state_dir))
                     return std::unexpected("tailscale state_dir must be absolute on " + std::string(tag));
-                os << "    state-dir " << kdl_quote(ex.ts_state_dir) << '\n';
+                os << "    state-dir " << kdl_emit::Quoted(ex.ts_state_dir) << '\n';
             }
-            if (!ex.ts_hostname.empty()) os << "    hostname " << kdl_quote(ex.ts_hostname) << '\n';
+            if (!ex.ts_hostname.empty()) os << "    hostname " << kdl_emit::Quoted(ex.ts_hostname) << '\n';
             if (ex.ts_ephemeral) os << "    ephemeral #true\n";
             if (ex.ts_accept_routes) os << "    accept-routes #true\n";
             if (!ex.ts_advertise_routes.empty()) {
                 os << "    advertise-routes";
-                for (auto const& r : ex.ts_advertise_routes) os << ' ' << kdl_quote(r);
+                for (auto const& r : ex.ts_advertise_routes) os << ' ' << kdl_emit::Quoted(r);
                 os << '\n';
             }
-            if (!ex.ts_exit_node.empty()) os << "    exit-node " << kdl_quote(ex.ts_exit_node) << '\n';
+            if (!ex.ts_exit_node.empty()) os << "    exit-node " << kdl_emit::Quoted(ex.ts_exit_node) << '\n';
             os << "    exit-node-allow-lan-access " << (ex.ts_exit_node_allow_lan ? "#true" : "#false") << '\n';
             if (!n.tls.ca_pem.empty()) {
                 auto cf = ctx.write_hashed_secret("ca", n.tls.ca_pem, ".pem");
                 if (!cf) return std::unexpected(cf.error());
-                os << "    ca-file " << kdl_quote(*cf) << '\n';
+                os << "    ca-file " << kdl_emit::Quoted(*cf) << '\n';
             } else if (!ctx.resolved_ca_file.empty()) {
-                os << "    ca-file " << kdl_quote(ctx.resolved_ca_file) << '\n';
+                os << "    ca-file " << kdl_emit::Quoted(ctx.resolved_ca_file) << '\n';
             }
             std::uint16_t ts_mtu = (ex.wg_mtu >= 1280 && ex.wg_mtu != 1420) ? ex.wg_mtu : 0;
             if (auto ok = emit_ep_l3_opts(os, ex, tag, ts_mtu, 1280, 1500, true); !ok)
@@ -265,9 +266,9 @@ namespace provider::ws_detail {
                 os << "    servers {\n";
                 for (auto const& r : remotes) {
                     ctx.note_protect_host(r.host);
-                    os << "      server host=" << kdl_quote(r.host) << " port=" << r.port;
+                    os << "      server host=" << kdl_emit::Quoted(r.host) << " port=" << r.port;
                     if (r.transport == "udp" || r.transport == "tcp")
-                        os << " transport=" << kdl_quote(r.transport);
+                        os << " transport=" << kdl_emit::Quoted(r.transport);
                     os << '\n';
                 }
                 os << "    }\n";
@@ -278,28 +279,28 @@ namespace provider::ws_detail {
                 if (host.empty() || port == 0)
                     return std::unexpected("OpenVPN client missing server or port on " + std::string(tag));
                 ctx.note_protect_host(host);
-                os << "    server host=" << kdl_quote(host) << " port=" << port;
+                os << "    server host=" << kdl_emit::Quoted(host) << " port=" << port;
                 if (remotes.size() == 1 && (remotes[0].transport == "udp" || remotes[0].transport == "tcp"))
-                    os << " transport=" << kdl_quote(remotes[0].transport);
+                    os << " transport=" << kdl_emit::Quoted(remotes[0].transport);
                 os << '\n';
             }
-            os << "    transport " << kdl_quote(eff_tr == "tcp" ? "tcp" : "udp") << '\n';
+            os << "    transport " << kdl_emit::Quoted(eff_tr == "tcp" ? "tcp" : "udp") << '\n';
             if (!ex.ovpn_data_ciphers.empty()) {
                 os << "    data-ciphers";
-                for (auto const& c : ex.ovpn_data_ciphers) os << ' ' << kdl_quote(c);
+                for (auto const& c : ex.ovpn_data_ciphers) os << ' ' << kdl_emit::Quoted(c);
                 os << '\n';
             } else if (!ex.ovpn_cipher.empty()) {
-                os << "    cipher " << kdl_quote(ex.ovpn_cipher) << '\n';
+                os << "    cipher " << kdl_emit::Quoted(ex.ovpn_cipher) << '\n';
             }
             if (auto ok = emit_ep_tls(ctx, os, n, tag, true, false, false, true, true); !ok)
                 return std::unexpected(ok.error());
             if (!ex.ovpn_static_key_pem.empty()) {
                 auto sk = ctx.write_hashed_secret("ovpn-key", ex.ovpn_static_key_pem, ".pem");
                 if (!sk) return std::unexpected(sk.error());
-                os << "    static-key-file " << kdl_quote(*sk) << '\n';
+                os << "    static-key-file " << kdl_emit::Quoted(*sk) << '\n';
                 auto mode = ex.ovpn_tls_auth_mode.empty() ? std::string_view("tls-crypt") : std::string_view(ex.ovpn_tls_auth_mode);
                 if (mode == "tls-auth" || mode == "tls-crypt" || mode == "tls-crypt-v2")
-                    os << "    tls-auth-mode " << kdl_quote(mode) << '\n';
+                    os << "    tls-auth-mode " << kdl_emit::Quoted(mode) << '\n';
                 if (ex.ovpn_key_direction && (*ex.ovpn_key_direction == -1 || *ex.ovpn_key_direction == 0 || *ex.ovpn_key_direction == 1))
                     os << "    key-direction " << *ex.ovpn_key_direction << '\n';
                 if (ex.ovpn_tls_auth_sha1) os << "    tls-auth-sha1 #true\n";
@@ -307,8 +308,8 @@ namespace provider::ws_detail {
             if (!n.username.empty() && !n.password.empty()) {
                 auto pf = ctx.write_hashed_secret("ovpn-pass", n.password);
                 if (!pf) return std::unexpected(pf.error());
-                os << "    authentication {\n      username " << kdl_quote(n.username)
-                   << "\n      password-file " << kdl_quote(*pf) << "\n    }\n";
+                os << "    authentication {\n      username " << kdl_emit::Quoted(n.username)
+                   << "\n      password-file " << kdl_emit::Quoted(*pf) << "\n    }\n";
             }
             if (ex.ovpn_keepalive_s > 0 && ex.ovpn_keepalive_s <= 3600) {
                 os << "    keepalive " << ex.ovpn_keepalive_s;
@@ -323,7 +324,7 @@ namespace provider::ws_detail {
                 auto act = lower_ascii(trim(pf.action));
                 if ((act != "accept" && act != "ignore" && act != "reject") || pf.prefix.empty())
                     return std::unexpected("OpenVPN pull-filter requires valid action and non-empty prefix on " + std::string(tag));
-                os << "    pull-filter " << kdl_quote(act) << ' ' << kdl_quote(pf.prefix) << '\n';
+                os << "    pull-filter " << kdl_emit::Quoted(act) << ' ' << kdl_emit::Quoted(pf.prefix) << '\n';
             }
             if (ex.ovpn_route_no_pull) os << "    route-no-pull #true\n";
             if (ex.ovpn_explicit_exit_notify >= 1 && ex.ovpn_explicit_exit_notify <= 10)
@@ -338,7 +339,7 @@ namespace provider::ws_detail {
             if (ex.oc_cookie.empty() && !has_up && !has_mtls)
                 return std::unexpected("OpenConnect requires cookie, username+password, or client cert on " + std::string(tag));
             ctx.note_protect_host(n.server);
-            os << "    server host=" << kdl_quote(n.server) << " port=" << n.port << '\n';
+            os << "    server host=" << kdl_emit::Quoted(n.server) << " port=" << n.port << '\n';
             if (auto ok = emit_ep_tls(ctx, os, n, tag, true, false, false, true, true); !ok)
                 return std::unexpected(ok.error());
             bool has_tok = (ex.oc_token_mode == "totp" || ex.oc_token_mode == "hotp") && !ex.oc_token_secret.empty();
@@ -347,62 +348,62 @@ namespace provider::ws_detail {
                 if (has_up) {
                     auto pf = ctx.write_hashed_secret("oc-pass", n.password);
                     if (!pf) return std::unexpected(pf.error());
-                    os << "      username " << kdl_quote(n.username) << "\n      password-file " << kdl_quote(*pf) << '\n';
+                    os << "      username " << kdl_emit::Quoted(n.username) << "\n      password-file " << kdl_emit::Quoted(*pf) << '\n';
                 }
-                if (!ex.oc_group.empty()) os << "      group " << kdl_quote(ex.oc_group) << '\n';
+                if (!ex.oc_group.empty()) os << "      group " << kdl_emit::Quoted(ex.oc_group) << '\n';
                 if (!ex.oc_cookie.empty()) {
                     auto cf = ctx.write_hashed_secret("oc-cookie", ex.oc_cookie);
                     if (!cf) return std::unexpected(cf.error());
-                    os << "      cookie-file " << kdl_quote(*cf) << '\n';
+                    os << "      cookie-file " << kdl_emit::Quoted(*cf) << '\n';
                 }
                 if (has_tok) {
                     auto tf = ctx.write_hashed_secret("oc-token", ex.oc_token_secret);
                     if (!tf) return std::unexpected(tf.error());
-                    os << "      token-mode " << kdl_quote(ex.oc_token_mode) << "\n      token-secret-file " << kdl_quote(*tf) << '\n';
+                    os << "      token-mode " << kdl_emit::Quoted(ex.oc_token_mode) << "\n      token-secret-file " << kdl_emit::Quoted(*tf) << '\n';
                 }
                 os << "    }\n";
             }
             if (!ex.oc_dtls) os << "    dtls #false\n";
-            if (!ex.oc_user_agent.empty()) os << "    user-agent " << kdl_quote(ex.oc_user_agent) << '\n';
+            if (!ex.oc_user_agent.empty()) os << "    user-agent " << kdl_emit::Quoted(ex.oc_user_agent) << '\n';
             if (auto ok = emit_ep_l3_opts(os, ex, tag, ex.oc_mtu, 576, 1500, true); !ok)
                 return std::unexpected(ok.error());
         } else if (ep_type == "masque-client") {
             if (n.server.empty() || n.port == 0)
                 return std::unexpected("MASQUE client missing server or port on " + std::string(tag));
             ctx.note_protect_host(n.server);
-            os << "    server host=" << kdl_quote(n.server) << " port=" << n.port << '\n';
+            os << "    server host=" << kdl_emit::Quoted(n.server) << " port=" << n.port << '\n';
             auto auth_h = !ex.masque_authority.empty() ? ex.masque_authority : (!n.tls.sni.empty() ? n.tls.sni : n.server);
-            os << "    authority " << kdl_quote(auth_h) << '\n';
+            os << "    authority " << kdl_emit::Quoted(auth_h) << '\n';
             if (ex.masque_version >= 1 && ex.masque_version <= 3) os << "    version " << unsigned(ex.masque_version) << '\n';
             if (ex.masque_disable_version_fallback) os << "    disable-version-fallback #true\n";
-            if (!ex.masque_path.empty()) os << "    path " << kdl_quote(kdl_emit::leading_slash_default(ex.masque_path)) << '\n';
+            if (!ex.masque_path.empty()) os << "    path " << kdl_emit::Quoted(kdl_emit::leading_slash_default(ex.masque_path)) << '\n';
             if (!n.username.empty() && !n.password.empty()) {
                 auto pf = ctx.write_hashed_secret("masque-pass", n.password);
                 if (!pf) return std::unexpected(pf.error());
-                os << "    authentication {\n      username " << kdl_quote(n.username)
-                   << "\n      password-file " << kdl_quote(*pf) << "\n    }\n";
+                os << "    authentication {\n      username " << kdl_emit::Quoted(n.username)
+                   << "\n      password-file " << kdl_emit::Quoted(*pf) << "\n    }\n";
             } else if (!n.password.empty()) {
                 auto bf = ctx.write_hashed_secret("masque-bearer", n.password);
                 if (!bf) return std::unexpected(bf.error());
-                os << "    authentication {\n      bearer-file " << kdl_quote(*bf) << "\n    }\n";
+                os << "    authentication {\n      bearer-file " << kdl_emit::Quoted(*bf) << "\n    }\n";
             }
             if (auto ok = emit_ep_tls(ctx, os, n, tag, false, true, true, false, false); !ok)
                 return std::unexpected(ok.error());
             for (auto const& la : ex.masque_local_addresses)
-                if (!la.empty()) os << "    local-address " << kdl_quote(la) << '\n';
+                if (!la.empty()) os << "    local-address " << kdl_emit::Quoted(la) << '\n';
             if (!ex.masque_advertise_routes.empty()) {
                 os << "    advertise-routes";
-                for (auto const& r : ex.masque_advertise_routes) os << ' ' << kdl_quote(r);
+                for (auto const& r : ex.masque_advertise_routes) os << ' ' << kdl_emit::Quoted(r);
                 os << '\n';
             }
             if (auto ok = emit_ep_l3_opts(os, ex, tag, ex.masque_mtu, 1280, 1500, true); !ok)
                 return std::unexpected(ok.error());
         }
 
-        if (!detour.empty()) os << "    detour " << kdl_quote(detour) << '\n';
+        if (!detour.empty()) os << "    detour " << kdl_emit::Quoted(detour) << '\n';
         else emit_physical_socket_opts(ctx, os, n.server, detour);
         os << "  }\n";
         guard.ok = true;
-        return os.str();
+        return std::move(os).finish();
     }
 }

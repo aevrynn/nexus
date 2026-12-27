@@ -51,14 +51,6 @@ export namespace cli {
             for (unsigned char c : raw) out.push_back((std::isalnum(c) || c == '-' || c == '_') ? static_cast<char>(c) : '-');
             return out.empty() ? std::string("provider") : out;
         }
-        [[nodiscard]] inline auto format_userinfo_file(provider::SubscriptionUserinfo const& u) -> std::string {
-            std::ostringstream os;
-            if (u.upload) os << "upload=" << *u.upload << "; ";
-            if (u.download) os << "download=" << *u.download << "; ";
-            if (u.total) os << "total=" << *u.total << "; ";
-            if (u.expire) os << "expire=" << *u.expire << ";";
-            return os.str();
-        }
         [[nodiscard]] inline auto effective_fallback_ca(config::ProxyProviderConfig const& spec, config::Config const& manifest) -> std::string {
             return !spec.filter.ca_file.empty() ? spec.filter.ca_file :
                 (manifest.certificate ? manifest.certificate->ca_file : std::string{});

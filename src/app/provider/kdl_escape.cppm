@@ -74,9 +74,7 @@ export namespace provider {
     // Emits a KDL 2.0 quoted string with strict UTF-8 validation and full escaping of quotes,
     // backslashes, control characters (U+0000..U+001F, U+007F, U+0085), line/paragraph separators
     // (U+2028, U+2029), BOM (U+FEFF), and directional bidi controls (U+200E..U+200F, U+202A..U+202E, U+2066..U+2069).
-    [[nodiscard]] inline auto kdl_quote_v2(std::string_view s) -> std::string {
-        std::string out;
-        out.reserve(s.size() + 2u);
+    inline auto append_kdl_quoted(std::string& out, std::string_view s) -> void {
         out.push_back('"');
         for (std::size_t i = 0; i < s.size();) {
             std::size_t const start = i;
@@ -100,6 +98,12 @@ export namespace provider {
             out.append(s.data() + start, i - start);
         }
         out.push_back('"');
+    }
+
+    [[nodiscard]] inline auto kdl_quote_v2(std::string_view s) -> std::string {
+        std::string out;
+        out.reserve(s.size() + 2u);
+        append_kdl_quoted(out, s);
         return out;
     }
 
@@ -137,4 +141,26 @@ export namespace provider {
         }
         return out;
     }
+}
+
+export namespace provider::kdl_emit {
+    // Borrow only for the duration of an insertion. Escape directly into the result.
+    struct Quoted { std::string_view text; };
+
+    class Writer {
+        std::string text_;
+    public:
+        [[nodiscard]] auto view() const noexcept -> std::string_view { return text_; }
+        auto operator<<(std::string_view s) -> Writer& { text_.append(s); return *this; }
+        auto operator<<(char c) -> Writer& { text_.push_back(c); return *this; }
+        auto operator<<(Quoted s) -> Writer& { append_kdl_quoted(text_, s.text); return *this; }
+        template<std::integral T>
+        auto operator<<(T value) -> Writer& {
+            char digits[std::numeric_limits<T>::digits10 + 3];
+            auto const end = std::to_chars(digits, digits + sizeof(digits), value).ptr;
+            text_.append(digits, static_cast<std::size_t>(end - digits));
+            return *this;
+        }
+        [[nodiscard]] auto finish() && -> std::string { return std::move(text_); }
+    };
 }

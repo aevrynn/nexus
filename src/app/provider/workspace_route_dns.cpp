@@ -2,6 +2,7 @@
 // & stable http-clients across schemes (honoring per-client ca_file & domain_resolver).
 module provider.workspace_compose;
 import std;
+import provider.kdl_escape;
 import rules;
 import platform.ip_address;
 import provider.secret_file;
@@ -9,7 +10,7 @@ import :detail;
 
 namespace provider::ws_detail {
     namespace {
-        auto emit_or_group(std::ostringstream& os, std::vector<std::string> const& lines, std::string_view ind = "      ") -> void {
+        auto emit_or_group(kdl_emit::Writer& os, std::vector<std::string> const& lines, std::string_view ind = "      ") -> void {
             if (lines.empty()) return;
             if (lines.size() == 1) { os << ind << lines.front() << '\n'; return; }
             os << ind << "or {\n";
@@ -29,9 +30,9 @@ namespace provider::ws_detail {
             auto t = lower_ascii(trim(raw_ip));
             if (t.empty()) return std::nullopt;
             if (t == "private" || t == "geoip:private") return std::string(priv_kw) + " #true";
-            if (t.contains('/')) return std::string(cidr_kw) + " " + kdl_quote(t);
+            if (t.contains('/')) return std::string(cidr_kw) + " " + kdl_quote_v2(t);
             if (auto parsed = platform::parse_ip_address(t))
-                return std::string(cidr_kw) + " " + kdl_quote(t + (parsed->size == 4 ? "/32" : "/128"));
+                return std::string(cidr_kw) + " " + kdl_quote_v2(t + (parsed->size == 4 ? "/32" : "/128"));
             return std::nullopt;
         }
 
@@ -42,7 +43,7 @@ namespace provider::ws_detail {
             if (t.contains('-') || t.contains(':')) {
                 std::string rng(t);
                 std::ranges::replace(rng, ':', '-');
-                return std::string(range_kw) + " " + kdl_quote(rng);
+                return std::string(range_kw) + " " + kdl_quote_v2(rng);
             }
             unsigned pv = 0;
             auto [e, ec] = std::from_chars(t.data(), t.data() + t.size(), pv);
@@ -78,7 +79,7 @@ namespace provider::ws_detail {
                                  : (k == "domain-regex" ? ("regexp:" + std::string(v)) : std::string(v))));
                 auto a = parse_domain_expr(expr);
                 if (!a) { err = "invalid domain predicate '" + std::string(v) + "'"; return false; }
-                atoms.push_back(a->kind + " " + kdl_quote(a->value));
+                atoms.push_back(a->kind + " " + kdl_quote_v2(a->value));
             } else if (k == "ip-cidr" || k == "ip-is-private") {
                 auto atom = (k == "ip-is-private") ? std::optional<std::string>("ip-is-private #true")
                                                    : format_ip_atom(v, "ip-cidr", "ip-is-private");
@@ -96,7 +97,7 @@ namespace provider::ws_detail {
                 if (it == ctx.asset_by_tag.end()) { err = "unknown rule-set '" + std::string(v) + "'"; return false; }
                 if (!valid_ruleset_asset(ctx, *it->second, false, why)) { err = "invalid rule-set '" + std::string(v) + "': " + why; return false; }
                 rule_rsets.insert(std::string(v));
-                atoms.push_back("rule-set " + kdl_quote(v));
+                atoms.push_back("rule-set " + kdl_quote_v2(v));
                 needs_ip_resolve = true;
             } else if (k == "port" || k == "port-range") {
                 auto atom = format_port_atom(v, "port", "port-range");
@@ -109,17 +110,17 @@ namespace provider::ws_detail {
             } else if (k == "network") {
                 auto ln = lower_ascii(v);
                 if (ln != "tcp" && ln != "udp") { err = "invalid network predicate '" + std::string(v) + "'"; return false; }
-                atoms.push_back("network " + kdl_quote(ln));
+                atoms.push_back("network " + kdl_quote_v2(ln));
             } else if (k == "protocol") {
                 auto lp = lower_ascii(v);
                 if (!rules::parse_protocol(lp)) { err = "invalid protocol predicate '" + std::string(v) + "'"; return false; }
-                atoms.push_back("protocol " + kdl_quote(lp));
+                atoms.push_back("protocol " + kdl_quote_v2(lp));
             } else if (k == "process-name" || k == "process-path") {
                 if (!is_desktop) { err = "desktop process predicate unavailable on platform '" + ctx.host.platform + "'"; return false; }
-                atoms.push_back(std::string(k) + " " + kdl_quote(v));
+                atoms.push_back(std::string(k) + " " + kdl_quote_v2(v));
             } else if (k == "package-name") {
                 if (!is_android) { err = "android package predicate unavailable on platform '" + ctx.host.platform + "'"; return false; }
-                atoms.push_back("package-name " + kdl_quote(v));
+                atoms.push_back("package-name " + kdl_quote_v2(v));
             } else {
                 err = "unsupported routing predicate '" + std::string(k) + "'";
                 return false;
@@ -196,7 +197,7 @@ namespace provider::ws_detail {
                 for (auto const& proc : r.desktop_process) {
                     auto tp = trim(proc);
                     if (tp.empty()) { out.error = "empty desktop_process entry"; return out; }
-                    g.push_back((is_host_absolute_path(tp) ? "process-path " : "process-name ") + kdl_quote(tp));
+                    g.push_back((is_host_absolute_path(tp) ? "process-path " : "process-name ") + kdl_quote_v2(tp));
                 }
                 push_grp(std::move(g));
             }
@@ -212,8 +213,8 @@ namespace provider::ws_detail {
     }
 
     auto emit_routing_and_dns(ComposeContext& ctx, WorkspaceRoutingScheme const& scheme,
-                              std::ostringstream& routing_out, std::ostringstream& dns_out,
-                              std::ostringstream& http_clients_out) -> std::expected<void, std::string> {
+                              kdl_emit::Writer& routing_out, kdl_emit::Writer& dns_out,
+                              kdl_emit::Writer& http_clients_out) -> std::expected<void, std::string> {
         bool is_desktop = ctx.host.platform.starts_with("desktop-");
         bool is_android = (ctx.host.platform == "android");
 
@@ -254,11 +255,11 @@ namespace provider::ws_detail {
         else global_target = "direct";
 
         std::set<std::string> ref_route_sets;
-        std::ostringstream rules_os;
+        kdl_emit::Writer rules_os;
         rules_os << "    - \"sniff\"\n";
         if (ctx.dns_emitted && any_inbound_udp_capable(ctx.host))
             rules_os << "    - action=\"hijack-dns\" {\n      or {\n        protocol \"dns\"\n        port 53\n      }\n    }\n";
-        rules_os << "    - \"route-mode\" \"direct\" to=\"direct\"\n    - \"route-mode\" \"global\" to=" << kdl_quote(global_target) << '\n';
+        rules_os << "    - \"route-mode\" \"direct\" to=\"direct\"\n    - \"route-mode\" \"global\" to=" << kdl_emit::Quoted(global_target) << '\n';
         auto ds = lower_ascii(scheme.domain_strategy);
         bool resolve_emitted = false;
         if (ctx.dns_emitted && ds == "ip-on-demand") { rules_os << "    - \"resolve\"\n"; resolve_emitted = true; }
@@ -289,7 +290,7 @@ namespace provider::ws_detail {
             }
             rules_os << "    -";
             if (target_tag == "block") rules_os << " action=\"reject\"";
-            else { rules_os << " to=" << kdl_quote(target_tag); if (r.tls_fragment) rules_os << " tls-record-fragment=#true"; }
+            else { rules_os << " to=" << kdl_emit::Quoted(target_tag); if (r.tls_fragment) rules_os << " tls-record-fragment=#true"; }
             rules_os << " {\n";
             auto emit_conj = [&](std::vector<std::vector<std::string>> const& gs, bool inv_c, std::string const& ind, bool wrap_and) {
                 if (inv_c) {
@@ -334,7 +335,7 @@ namespace provider::ws_detail {
                 if (auto it = ctx.asset_by_tag.find(rs_tag); it != ctx.asset_by_tag.end()) emit_ruleset_decl(ctx, routing_out, *it->second, false, route_has_remote);
             routing_out << "  }\n";
         }
-        routing_out << "  rules sniff-timeout-ms=300 unknown=\"skip\" udp=#true {\n" << rules_os.str() << "  }\n  final " << kdl_quote(resolved_default) << "\n}\n";
+        routing_out << "  rules sniff-timeout-ms=300 unknown=\"skip\" udp=#true {\n" << rules_os.view() << "  }\n  final " << kdl_emit::Quoted(resolved_default) << "\n}\n";
 
         // Stable http-clients {} preserving per-client ca_file & domain_resolver and validating explicit references
         // strictly against exact declared client names BEFORE generating implicit default for omitted references.
@@ -417,11 +418,11 @@ namespace provider::ws_detail {
                 default_hc = "ruleset-http";
             }
             http_clients_out << "http-clients {\n";
-            if (!default_hc.empty()) http_clients_out << "  default " << kdl_quote(default_hc) << '\n';
+            if (!default_hc.empty()) http_clients_out << "  default " << kdl_emit::Quoted(default_hc) << '\n';
             for (auto const& hc : resolved_clients) {
-                http_clients_out << "  " << kdl_quote(hc.tag) << " {\n    outbound " << kdl_quote(hc.outbound)
-                                 << "\n    domain-resolver " << kdl_quote(hc.domain_resolver) << '\n';
-                if (!hc.ca_file.empty()) http_clients_out << "    ca-file " << kdl_quote(hc.ca_file) << '\n';
+                http_clients_out << "  " << kdl_emit::Quoted(hc.tag) << " {\n    outbound " << kdl_emit::Quoted(hc.outbound)
+                                 << "\n    domain-resolver " << kdl_emit::Quoted(hc.domain_resolver) << '\n';
+                if (!hc.ca_file.empty()) http_clients_out << "    ca-file " << kdl_emit::Quoted(hc.ca_file) << '\n';
                 http_clients_out << "  }\n";
             }
             http_clients_out << "}\n";

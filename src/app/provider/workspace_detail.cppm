@@ -39,10 +39,6 @@ namespace provider::ws_detail {
         return !std::ranges::contains(kBad, std::string_view(l));
     }
 
-    inline auto kdl_quote(std::string_view s) -> std::string {
-        return kdl_quote_v2(s);
-    }
-
     inline auto sanitize_display_label(std::string_view s) -> std::string {
         std::string out;
         out.reserve(std::min<std::size_t>(s.size(), 512u));
@@ -363,15 +359,15 @@ namespace provider::ws_detail {
         -> std::expected<std::string, std::string>;
 
     // Implemented in workspace_host.cpp
-    auto emit_direct_and_block(ComposeContext& ctx, std::ostringstream& out) -> void;
+    auto emit_direct_and_block(ComposeContext& ctx, kdl_emit::Writer& out) -> void;
     auto emit_custom_outbound(ComposeContext& ctx, std::string_view raw_kdl, std::string_view tag,
                               std::string_view display_name, std::string_view detour)
         -> std::expected<std::string, std::string>;
     auto emit_group_outbound(WorkspaceGroup const& g, std::string_view tag,
                              std::vector<std::string> const& member_tags,
                              std::string_view selected_tag) -> std::string;
-    auto emit_host_header(ComposeContext const& ctx, std::ostringstream& out) -> void;
-    auto emit_host_inbounds(ComposeContext& ctx, std::ostringstream& out) -> std::expected<void, std::string>;
+    auto emit_host_header(ComposeContext const& ctx, kdl_emit::Writer& out) -> void;
+    auto emit_host_inbounds(ComposeContext& ctx, kdl_emit::Writer& out) -> std::expected<void, std::string>;
 
     // Implemented in workspace_raw_kdl.cpp
     auto validate_untrusted_raw_kdl(std::string_view raw_kdl) -> std::expected<void, std::string>;
@@ -421,30 +417,30 @@ namespace provider::ws_detail {
     auto parse_domain_expr(std::string_view raw) -> std::optional<DomainAtom>;
     auto prepare_workspace_http_client_tags(ComposeContext& ctx) -> std::expected<void, std::string>;
     auto valid_ruleset_asset(ComposeContext const& ctx, WorkspaceRuleSetAsset const& a, bool is_dns, std::string& why) -> bool;
-    auto emit_ruleset_decl(ComposeContext const& ctx, std::ostringstream& os, WorkspaceRuleSetAsset const& a,
+    auto emit_ruleset_decl(ComposeContext const& ctx, kdl_emit::Writer& os, WorkspaceRuleSetAsset const& a,
                            bool is_dns, bool& has_remote) -> void;
 
-    inline auto emit_physical_socket_opts(ComposeContext const& ctx, std::ostringstream& os,
+    inline auto emit_physical_socket_opts(ComposeContext const& ctx, kdl_emit::Writer& os,
                                           std::string_view server, std::string_view detour) -> void {
         if (!detour.empty() || (!server.empty() && is_loopback_host(server))) return;
         if (ctx.host.platform == "android") {
             if (!ctx.host.android.protect_socket_path.empty())
-                os << "    protect-path " << kdl_quote(ctx.host.android.protect_socket_path) << '\n';
+                os << "    protect-path " << kdl_emit::Quoted(ctx.host.android.protect_socket_path) << '\n';
         } else if (ctx.host.platform.starts_with("desktop-")) {
             if (!ctx.host.desktop.bind_interface.empty())
-                os << "    bind-interface " << kdl_quote(ctx.host.desktop.bind_interface) << '\n';
+                os << "    bind-interface " << kdl_emit::Quoted(ctx.host.desktop.bind_interface) << '\n';
             if (!ctx.host.desktop.inet4_bind_address.empty())
-                os << "    inet4-bind-address " << kdl_quote(ctx.host.desktop.inet4_bind_address) << '\n';
+                os << "    inet4-bind-address " << kdl_emit::Quoted(ctx.host.desktop.inet4_bind_address) << '\n';
             if (!ctx.host.desktop.inet6_bind_address.empty())
-                os << "    inet6-bind-address " << kdl_quote(ctx.host.desktop.inet6_bind_address) << '\n';
+                os << "    inet6-bind-address " << kdl_emit::Quoted(ctx.host.desktop.inet6_bind_address) << '\n';
         }
     }
 
     // Implemented in workspace_dns.cpp & workspace_route_dns.cpp
     auto emit_dns_block(ComposeContext& ctx, WorkspaceRoutingScheme const& scheme,
                         std::string_view resolved_default_tag,
-                        std::ostringstream& dns_out, bool& dns_has_remote) -> std::expected<void, std::string>;
+                        kdl_emit::Writer& dns_out, bool& dns_has_remote) -> std::expected<void, std::string>;
     auto emit_routing_and_dns(ComposeContext& ctx, WorkspaceRoutingScheme const& scheme,
-                              std::ostringstream& routing_out, std::ostringstream& dns_out,
-                              std::ostringstream& http_clients_out) -> std::expected<void, std::string>;
+                              kdl_emit::Writer& routing_out, kdl_emit::Writer& dns_out,
+                              kdl_emit::Writer& http_clients_out) -> std::expected<void, std::string>;
 }

@@ -1,6 +1,7 @@
 // Sandboxed raw_kdl --host-override AST validator/merger.
 module provider.workspace_compose;
 import std;
+import provider.kdl_escape;
 import config;
 import crypto;
 import encoding.base64;
@@ -171,7 +172,7 @@ namespace provider::ws_detail {
         auto const& h = ctx.host;
         // 1. workers
         if (!h.workers_spec.empty()) {
-            std::string w = "workers " + kdl_quote(h.workers_spec);
+            std::string w = "workers " + kdl_quote_v2(h.workers_spec);
             if (h.workers_max >= 1) w += " max=" + std::to_string(h.workers_max);
             upsert(w + "\n", "workers");
         } else if (h.workers >= 1) {
@@ -179,47 +180,47 @@ namespace provider::ws_detail {
         }
         // 2. certificate
         if (!h.ca_file.empty()) {
-            upsert("certificate {\n  ca-file " + kdl_quote(h.ca_file) + "\n}\n", "certificate");
+            upsert("certificate {\n  ca-file " + kdl_quote_v2(h.ca_file) + "\n}\n", "certificate");
         } else if (!ctx.resolved_ca_file.empty()) {
             upsert("certificate {\n  store \"system\"\n}\n", "certificate");
         }
         // 3. control
         if (!h.control_socket.empty() || !h.control_http_listen.empty()) {
             std::string c = "control";
-            if (!h.control_socket.empty()) c += " socket=" + kdl_quote(h.control_socket);
-            if (!h.control_http_listen.empty()) c += " http-listen=" + kdl_quote(h.control_http_listen) + " metrics=#true";
+            if (!h.control_socket.empty()) c += " socket=" + kdl_quote_v2(h.control_socket);
+            if (!h.control_http_listen.empty()) c += " http-listen=" + kdl_quote_v2(h.control_http_listen) + " metrics=#true";
             if (!h.control_bearer_file.empty() && !h.control_http_listen.empty())
-                c += " bearer-token-file=" + kdl_quote(h.control_bearer_file);
+                c += " bearer-token-file=" + kdl_quote_v2(h.control_bearer_file);
             upsert(c + "\n", "control");
         }
         // 4. state
         if ((!h.state_dir.empty() && is_host_absolute_path(h.state_dir)) || (!h.cache_dir.empty() && is_host_absolute_path(h.cache_dir))) {
             std::string s = "state {\n";
-            if (!h.state_dir.empty() && is_host_absolute_path(h.state_dir)) s += "  directory " + kdl_quote(h.state_dir) + "\n";
-            if (!h.cache_dir.empty() && is_host_absolute_path(h.cache_dir)) s += "  cache-directory " + kdl_quote(h.cache_dir) + "\n";
+            if (!h.state_dir.empty() && is_host_absolute_path(h.state_dir)) s += "  directory " + kdl_quote_v2(h.state_dir) + "\n";
+            if (!h.cache_dir.empty() && is_host_absolute_path(h.cache_dir)) s += "  cache-directory " + kdl_quote_v2(h.cache_dir) + "\n";
             upsert(s + "}\n", "state");
         }
         // 5. log
         if (!h.log_level.empty() || !h.log_file.empty()) {
             auto lvl = lower_ascii(h.log_level);
             if (lvl != "trace" && lvl != "debug" && lvl != "info" && lvl != "warn" && lvl != "error" && lvl != "off") lvl = "info";
-            std::string l = "log {\n  level " + kdl_quote(lvl) + "\n";
-            if (!h.log_file.empty() && is_host_absolute_path(h.log_file)) l += "  sink \"file\" path=" + kdl_quote(h.log_file) + "\n";
+            std::string l = "log {\n  level " + kdl_quote_v2(lvl) + "\n";
+            if (!h.log_file.empty() && is_host_absolute_path(h.log_file)) l += "  sink \"file\" path=" + kdl_quote_v2(h.log_file) + "\n";
             upsert(l + "}\n", "log");
         }
         // 6. optional dns override (must run BEFORE inbounds so ctx.fake_ip_active is accurate!)
         if (override_dns) {
-            std::ostringstream dns_os;
+            kdl_emit::Writer dns_os;
             bool dns_remote = false;
             WorkspaceRoutingScheme empty_scheme{.id = "raw", .default_target = "direct"};
             if (auto ok = emit_dns_block(ctx, empty_scheme, "direct", dns_os, dns_remote); !ok)
                 return std::unexpected(ok.error());
-            if (!dns_os.str().empty()) upsert(dns_os.str(), "dns");
+            if (!dns_os.view().empty()) upsert(dns_os.view(), "dns");
         }
         // 7. inbounds
-        std::ostringstream in_os;
+        kdl_emit::Writer in_os;
         if (auto ok = emit_host_inbounds(ctx, in_os); !ok) return std::unexpected(ok.error());
-        upsert(in_os.str(), "inbounds");
+        upsert(in_os.view(), "inbounds");
 
         auto written = glaze::write_kdl_document(*base_doc);
         if (!written) return std::unexpected("failed to serialize host-overridden raw_kdl");

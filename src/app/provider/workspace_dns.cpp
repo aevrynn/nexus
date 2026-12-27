@@ -1,6 +1,7 @@
 // Stage 4a: SimpleDNS v2 emission (0 dead toggles, no 240 cap, per-server TargetRef detours).
 module provider.workspace_compose;
 import std;
+import provider.kdl_escape;
 import config;
 import glaze;
 import platform.ip_address;
@@ -60,12 +61,12 @@ namespace provider::ws_detail {
             return is_valid_hostname(h);
         }
 
-        auto emit_dns_server_node(ComposeContext& ctx, std::ostringstream& os, std::string_view name,
+        auto emit_dns_server_node(ComposeContext& ctx, kdl_emit::Writer& os, std::string_view name,
                                   ParsedDnsServer srv, std::string_view detour, std::string_view bootstrap_name) -> void {
             if (srv.type == "local" || srv.type == "dhcp" || srv.type == "mdns") {
-                os << "    server " << kdl_quote(name) << " type=" << kdl_quote(srv.type);
+                os << "    server " << kdl_emit::Quoted(name) << " type=" << kdl_emit::Quoted(srv.type);
                 if (srv.type == "local" && ctx.host.platform == "android" && !ctx.host.android.dns_bridge_socket_path.empty())
-                    os << " bridge-socket=" << kdl_quote(ctx.host.android.dns_bridge_socket_path);
+                    os << " bridge-socket=" << kdl_emit::Quoted(ctx.host.android.dns_bridge_socket_path);
                 os << '\n';
                 return;
             }
@@ -77,16 +78,16 @@ namespace provider::ws_detail {
                     if (srv.path.empty()) srv.path = "/dns-query";
                 }
             }
-            os << "    server " << kdl_quote(name) << " type=" << kdl_quote(srv.type) << " host=" << kdl_quote(srv.host);
+            os << "    server " << kdl_emit::Quoted(name) << " type=" << kdl_emit::Quoted(srv.type) << " host=" << kdl_emit::Quoted(srv.host);
             if (srv.port != 0) os << " port=" << srv.port;
             if (srv.encrypted) {
-                os << " server-name=" << kdl_quote(srv.host);
-                if (!ctx.resolved_ca_file.empty()) os << " ca-file=" << kdl_quote(ctx.resolved_ca_file);
+                os << " server-name=" << kdl_emit::Quoted(srv.host);
+                if (!ctx.resolved_ca_file.empty()) os << " ca-file=" << kdl_emit::Quoted(ctx.resolved_ca_file);
                 if ((srv.type == "https" || srv.type == "https3") && !srv.path.empty())
-                    os << " path=" << kdl_quote(srv.path);
+                    os << " path=" << kdl_emit::Quoted(srv.path);
             }
-            if (!srv.is_ip && !bootstrap_name.empty()) os << " domain-resolver=" << kdl_quote(bootstrap_name);
-            if (!detour.empty()) os << " detour=" << kdl_quote(detour);
+            if (!srv.is_ip && !bootstrap_name.empty()) os << " domain-resolver=" << kdl_emit::Quoted(bootstrap_name);
+            if (!detour.empty()) os << " detour=" << kdl_emit::Quoted(detour);
             os << '\n';
         }
 
@@ -243,30 +244,30 @@ namespace provider::ws_detail {
         return true;
     }
 
-    auto emit_ruleset_decl(ComposeContext const& ctx, std::ostringstream& os, WorkspaceRuleSetAsset const& a,
+    auto emit_ruleset_decl(ComposeContext const& ctx, kdl_emit::Writer& os, WorkspaceRuleSetAsset const& a,
                            bool is_dns, bool& has_remote) -> void {
         auto fmt = lower_ascii(a.format);
         if (fmt.empty()) fmt = "nxmm";
         if (lower_ascii(a.source_type) == "remote") {
             has_remote = true;
-            os << "    " << kdl_quote(a.tag) << " type=\"remote\" url=" << kdl_quote(a.url) << " format=" << kdl_quote(fmt);
+            os << "    " << kdl_emit::Quoted(a.tag) << " type=\"remote\" url=" << kdl_emit::Quoted(a.url) << " format=" << kdl_emit::Quoted(fmt);
             if (!a.http_client.empty()) {
                 auto it = ctx.http_client_kdl_tag_by_raw.find(a.http_client);
                 if (it != ctx.http_client_kdl_tag_by_raw.end())
-                    os << " http-client=" << kdl_quote(it->second);
+                    os << " http-client=" << kdl_emit::Quoted(it->second);
             }
             (void)is_dns;
-            if (!a.sha256.empty()) os << " sha256=" << kdl_quote(a.sha256);
+            if (!a.sha256.empty()) os << " sha256=" << kdl_emit::Quoted(a.sha256);
             if (a.update_interval_ms >= 1000 && a.update_interval_ms <= 86400000) os << " update-interval-ms=" << a.update_interval_ms;
             os << '\n';
         } else {
-            os << "    " << kdl_quote(a.tag) << " type=\"local\" path=" << kdl_quote(a.path) << " format=" << kdl_quote(fmt) << '\n';
+            os << "    " << kdl_emit::Quoted(a.tag) << " type=\"local\" path=" << kdl_emit::Quoted(a.path) << " format=" << kdl_emit::Quoted(fmt) << '\n';
         }
     }
 
     auto emit_dns_block(ComposeContext& ctx, WorkspaceRoutingScheme const& scheme,
                         std::string_view resolved_default_tag,
-                        std::ostringstream& dns_out, bool& dns_has_remote) -> std::expected<void, std::string> {
+                        kdl_emit::Writer& dns_out, bool& dns_has_remote) -> std::expected<void, std::string> {
         bool is_android = (ctx.host.platform == "android");
         bool android_protect = is_android && !ctx.host.android.protect_socket_path.empty();
         std::set<std::string> ref_dns_sets;
@@ -283,7 +284,7 @@ namespace provider::ws_detail {
         }
 
         auto const& sd = ctx.ws.dns.simple;
-        std::ostringstream dns_servers_os, dns_rules_os;
+        kdl_emit::Writer dns_servers_os, dns_rules_os;
         std::unordered_set<std::string> used_server_names{"bootstrap", "static-hosts"};
         auto boot_srv = parse_dns_url(sd.bootstrap_dns.empty() ? std::string_view("223.5.5.5") : std::string_view(sd.bootstrap_dns));
         if (!boot_srv || !boot_srv->is_ip) boot_srv = ParsedDnsServer{.type = "udp", .host = "223.5.5.5", .port = 53, .is_ip = true};
@@ -292,14 +293,14 @@ namespace provider::ws_detail {
 
         std::vector<std::string> host_rules;
         if (!sd.hosts.empty() || sd.use_system_hosts) {
-            std::ostringstream hos;
+            kdl_emit::Writer hos;
             std::error_code ec;
             bool sys_hosts = sd.use_system_hosts && std::filesystem::is_regular_file("/etc/hosts", ec) && !ec;
             std::size_t entries = 0;
             auto push_hrule = [&](std::string const& hk) {
-                if (hk.starts_with("*.")) host_rules.push_back("domain-wildcard=" + kdl_quote(hk));
-                else if (hk.starts_with('.')) host_rules.push_back("domain-suffix=" + kdl_quote(hk.substr(1)));
-                else host_rules.push_back("domain=" + kdl_quote(hk));
+                if (hk.starts_with("*.")) host_rules.push_back("domain-wildcard=" + kdl_quote_v2(hk));
+                else if (hk.starts_with('.')) host_rules.push_back("domain-suffix=" + kdl_quote_v2(hk.substr(1)));
+                else host_rules.push_back("domain=" + kdl_quote_v2(hk));
             };
             for (auto const& [k, rv] : sd.hosts) {
                 auto hk = lower_ascii(trim(k));
@@ -319,17 +320,17 @@ namespace provider::ws_detail {
                 if (std::ranges::all_of(vals, [](auto v) { return platform::parse_ip_address(v).has_value(); })) {
                     std::string ips;
                     for (std::size_t i = 0; i < vals.size(); ++i) { if (i) ips.push_back(','); ips += vals[i]; }
-                    hos << "      entry host=" << kdl_quote(hk) << " ip=" << kdl_quote(ips) << '\n';
+                    hos << "      entry host=" << kdl_emit::Quoted(hk) << " ip=" << kdl_emit::Quoted(ips) << '\n';
                     push_hrule(hk); ++entries;
                 } else if (vals.size() == 1 && is_valid_hostname(vals.front())) {
-                    hos << "      entry host=" << kdl_quote(hk) << " cname=" << kdl_quote(vals.front()) << '\n';
+                    hos << "      entry host=" << kdl_emit::Quoted(hk) << " cname=" << kdl_emit::Quoted(vals.front()) << '\n';
                     push_hrule(hk); ++entries;
                 }
             }
             if (sys_hosts || entries > 0) {
                 ctx.emitted_dns_server_tags.insert("static-hosts");
                 dns_servers_os << "    server \"static-hosts\" type=\"hosts\"" << (sys_hosts ? " file=\"/etc/hosts\"" : "");
-                if (entries > 0) dns_servers_os << " {\n" << hos.str() << "    }\n"; else dns_servers_os << '\n';
+                if (entries > 0) dns_servers_os << " {\n" << hos.view() << "    }\n"; else dns_servers_os << '\n';
             }
         }
 
@@ -413,16 +414,16 @@ namespace provider::ws_detail {
                 if (!dns_listen_ep) dns_listen_ep = {"127.0.0.1", 1053};
                 auto v4 = coerce_fakeip_v4(sd.fake_ip_v4_pool, ctx.warnings);
                 auto v6 = validate_fakeip_v6(sd.fake_ip_v6_pool, ctx.warnings);
-                fakeip_line = "  fake-ip ipv4-pool=" + kdl_quote(v4);
-                if (!v6.empty()) fakeip_line += " ipv6-pool=" + kdl_quote(v6);
-                fakeip_line += " server=" + kdl_quote(ctx.remote_dns_primary) + "\n";
+                fakeip_line = "  fake-ip ipv4-pool=" + kdl_quote_v2(v4);
+                if (!v6.empty()) fakeip_line += " ipv6-pool=" + kdl_quote_v2(v6);
+                fakeip_line += " server=" + kdl_quote_v2(ctx.remote_dns_primary) + "\n";
                 ctx.fake_ip_active = true;
             }
         }
 
         std::size_t dns_rule_count = 0;
         for (auto const& hr : host_rules) { dns_rules_os << "    - " << hr << " to=\"static-hosts\"\n"; ++dns_rule_count; }
-        for (auto const& dom : ctx.protect_domains) { dns_rules_os << "    - domain=" << kdl_quote(dom) << " to=" << kdl_quote(ctx.direct_dns_primary) << '\n'; ++dns_rule_count; }
+        for (auto const& dom : ctx.protect_domains) { dns_rules_os << "    - domain=" << kdl_emit::Quoted(dom) << " to=" << kdl_emit::Quoted(ctx.direct_dns_primary) << '\n'; ++dns_rule_count; }
         if (sd.block_aaaa) { dns_rules_os << "    - query-type=\"AAAA\" action=\"reject\" reject-rcode=\"NOERROR\"\n"; ++dns_rule_count; }
         if (sd.block_svcb_https) {
             dns_rules_os << "    - query-type=\"SVCB\" action=\"reject\" reject-rcode=\"NOERROR\"\n"
@@ -431,7 +432,7 @@ namespace provider::ws_detail {
         }
         auto emit_dns_domain_and_rs = [&](std::vector<std::string> const& doms, std::vector<std::string> const& rsets, std::string const& tail) {
             for (auto const& d : doms) {
-                if (auto atom = parse_domain_expr(d)) { dns_rules_os << "    - " << atom->kind << '=' << kdl_quote(atom->value) << tail; ++dns_rule_count; }
+                if (auto atom = parse_domain_expr(d)) { dns_rules_os << "    - " << atom->kind << '=' << kdl_emit::Quoted(atom->value) << tail; ++dns_rule_count; }
             }
             for (auto const& rs : rsets) {
                 auto it = ctx.asset_by_tag.find(rs);
@@ -442,12 +443,12 @@ namespace provider::ws_detail {
                     continue;
                 }
                 ref_dns_sets.insert(rs);
-                dns_rules_os << "    - rule-set=" << kdl_quote(rs) << tail;
+                dns_rules_os << "    - rule-set=" << kdl_emit::Quoted(rs) << tail;
                 ++dns_rule_count;
             }
         };
         for (auto const& [stag, cs] : custom_active)
-            emit_dns_domain_and_rs(cs->domains, cs->rule_sets, " to=" + kdl_quote(stag) + "\n");
+            emit_dns_domain_and_rs(cs->domains, cs->rule_sets, " to=" + kdl_quote_v2(stag) + "\n");
         for (auto const& r : scheme.rules) {
             if (!r.enabled || r.target_missing || r.invert || !r.predicate_groups.empty() || !r.or_branches.empty()) continue;
             auto sc = lower_ascii(r.scope);
@@ -455,13 +456,13 @@ namespace provider::ws_detail {
             auto tgt = ctx.resolve_target_tag(r.target);
             if (tgt.empty()) continue;
             auto tail = (tgt == "block") ? std::string(" action=\"reject\" reject-rcode=\"NXDOMAIN\"\n")
-                                         : (" to=" + kdl_quote(tgt == "direct" ? ctx.direct_dns_primary : ctx.remote_dns_primary) + "\n");
+                                         : (" to=" + kdl_quote_v2(tgt == "direct" ? ctx.direct_dns_primary : ctx.remote_dns_primary) + "\n");
             emit_dns_domain_and_rs(r.domains, r.rule_sets, tail);
         }
 
         dns_out << "dns {\n";
-        if (dns_listen_ep) dns_out << "  listen host=" << kdl_quote(dns_listen_ep->first) << " port=" << dns_listen_ep->second << '\n';
-        dns_out << "  servers {\n" << dns_servers_os.str() << "  }\n";
+        if (dns_listen_ep) dns_out << "  listen host=" << kdl_emit::Quoted(dns_listen_ep->first) << " port=" << dns_listen_ep->second << '\n';
+        dns_out << "  servers {\n" << dns_servers_os.view() << "  }\n";
         if (!fakeip_line.empty()) dns_out << fakeip_line;
         if (!ref_dns_sets.empty()) {
             dns_out << "  rulesets {\n";
@@ -469,9 +470,9 @@ namespace provider::ws_detail {
                 if (auto it = ctx.asset_by_tag.find(rs_tag); it != ctx.asset_by_tag.end()) emit_ruleset_decl(ctx, dns_out, *it->second, true, dns_has_remote);
             dns_out << "  }\n";
         }
-        if (dns_rule_count > 0) dns_out << "  rules {\n" << dns_rules_os.str() << "  }\n";
-        dns_out << "  final " << kdl_quote(resolved_default_tag == "direct" ? ctx.direct_dns_primary : ctx.remote_dns_primary) << '\n';
-        dns_out << "  strategy " << kdl_quote(normalize_dns_strategy(sd.strategy)) << '\n';
+        if (dns_rule_count > 0) dns_out << "  rules {\n" << dns_rules_os.view() << "  }\n";
+        dns_out << "  final " << kdl_emit::Quoted(resolved_default_tag == "direct" ? ctx.direct_dns_primary : ctx.remote_dns_primary) << '\n';
+        dns_out << "  strategy " << kdl_emit::Quoted(normalize_dns_strategy(sd.strategy)) << '\n';
         if (sd.serve_stale_seconds > 0) dns_out << "  optimistic-cache-seconds " << sd.serve_stale_seconds << '\n';
         dns_out << "}\n";
         ctx.dns_emitted = true;

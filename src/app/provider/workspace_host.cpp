@@ -1,6 +1,7 @@
 // Memoized secret writer, prev-gen-safe secret GC, group/custom emitters & canonical HostConfig inbounds.
 module provider.workspace_compose;
 import std;
+import provider.kdl_escape;
 import glaze;
 import platform.ip_address;
 import provider.secret_file;
@@ -50,18 +51,18 @@ namespace provider::ws_detail {
         return path_str;
     }
 
-    auto emit_direct_and_block(ComposeContext& ctx, std::ostringstream& out) -> void {
+    auto emit_direct_and_block(ComposeContext& ctx, kdl_emit::Writer& out) -> void {
         out << "  outbound \"direct\" type=\"direct\" {\n";
         if (ctx.host.platform == "android") {
             if (!ctx.host.android.protect_socket_path.empty())
-                out << "    protect-path " << kdl_quote(ctx.host.android.protect_socket_path) << '\n';
+                out << "    protect-path " << kdl_emit::Quoted(ctx.host.android.protect_socket_path) << '\n';
         } else if (ctx.host.platform.starts_with("desktop-")) {
             if (!ctx.host.desktop.bind_interface.empty())
-                out << "    bind-interface " << kdl_quote(ctx.host.desktop.bind_interface) << '\n';
+                out << "    bind-interface " << kdl_emit::Quoted(ctx.host.desktop.bind_interface) << '\n';
             if (!ctx.host.desktop.inet4_bind_address.empty())
-                out << "    inet4-bind-address " << kdl_quote(ctx.host.desktop.inet4_bind_address) << '\n';
+                out << "    inet4-bind-address " << kdl_emit::Quoted(ctx.host.desktop.inet4_bind_address) << '\n';
             if (!ctx.host.desktop.inet6_bind_address.empty())
-                out << "    inet6-bind-address " << kdl_quote(ctx.host.desktop.inet6_bind_address) << '\n';
+                out << "    inet6-bind-address " << kdl_emit::Quoted(ctx.host.desktop.inet6_bind_address) << '\n';
         }
         out << "  }\n  outbound \"block\" type=\"block\"\n";
     }
@@ -118,20 +119,20 @@ namespace provider::ws_detail {
         auto mode = lower_ascii(g.mode);
         if (mode != "selector" && mode != "url-test" && mode != "fallback" && mode != "load-balance")
             mode = "selector";
-        std::ostringstream os;
-        os << "  outbound " << kdl_quote(tag) << " type=" << kdl_quote(mode) << " {\n";
-        if (auto dn = sanitize_display_label(g.name); !dn.empty()) os << "    display-name " << kdl_quote(dn) << '\n';
-        for (auto const& m : member_tags) os << "    member " << kdl_quote(m) << '\n';
+        kdl_emit::Writer os;
+        os << "  outbound " << kdl_emit::Quoted(tag) << " type=" << kdl_emit::Quoted(mode) << " {\n";
+        if (auto dn = sanitize_display_label(g.name); !dn.empty()) os << "    display-name " << kdl_emit::Quoted(dn) << '\n';
+        for (auto const& m : member_tags) os << "    member " << kdl_emit::Quoted(m) << '\n';
         if (mode == "selector" && !member_tags.empty()) {
             std::string_view sel = (!selected_tag.empty() && std::ranges::contains(member_tags, std::string(selected_tag)))
                 ? selected_tag : std::string_view(member_tags.front());
-            os << "    selected " << kdl_quote(sel) << '\n';
+            os << "    selected " << kdl_emit::Quoted(sel) << '\n';
         }
         if (mode == "url-test" || mode == "fallback" || mode == "load-balance") {
             auto url = g.probe.url.empty() ? std::string_view("https://www.gstatic.com/generate_204")
                                            : std::string_view(g.probe.url);
             if (url.starts_with("http://") || url.starts_with("https://")) {
-                os << "    probe-url " << kdl_quote(url) << '\n';
+                os << "    probe-url " << kdl_emit::Quoted(url) << '\n';
                 auto iv = std::clamp<std::uint32_t>(g.probe.interval_ms ? g.probe.interval_ms : 180000, 500, 3600000);
                 os << "    probe-interval-ms " << iv << '\n';
                 auto to = std::clamp<std::uint32_t>(g.probe.timeout_ms ? g.probe.timeout_ms : 5000, 100, 30000);
@@ -143,50 +144,50 @@ namespace provider::ws_detail {
                 if (mode == "url-test")
                     os << "    tolerance-ms " << std::clamp<std::uint32_t>(g.probe.tolerance_ms, 0, 10000) << '\n';
                 if (!g.probe.expected_status.empty())
-                    os << "    probe-expected-status " << kdl_quote(g.probe.expected_status) << '\n';
+                    os << "    probe-expected-status " << kdl_emit::Quoted(g.probe.expected_status) << '\n';
             }
         }
         if (g.interrupt_exist_connections) os << "    interrupt-exist-connections #true\n";
         os << "  }\n";
-        return os.str();
+        return std::move(os).finish();
     }
 
-    auto emit_host_header(ComposeContext const& ctx, std::ostringstream& out) -> void {
+    auto emit_host_header(ComposeContext const& ctx, kdl_emit::Writer& out) -> void {
         auto const& h = ctx.host;
         out << "schema-version 1\nrole \"client\"\n";
         if (!h.workers_spec.empty()) {
-            out << "workers " << kdl_quote(h.workers_spec);
+            out << "workers " << kdl_emit::Quoted(h.workers_spec);
             if (h.workers_max >= 1) out << " max=" << h.workers_max;
             out << '\n';
         } else if (h.workers >= 1) out << "workers " << h.workers << '\n';
-        if (!h.ca_file.empty()) out << "certificate {\n  ca-file " << kdl_quote(h.ca_file) << "\n}\n";
+        if (!h.ca_file.empty()) out << "certificate {\n  ca-file " << kdl_emit::Quoted(h.ca_file) << "\n}\n";
         else if (!ctx.resolved_ca_file.empty()) out << "certificate {\n  store \"system\"\n}\n";
         bool has_state = (!h.state_dir.empty() && is_host_absolute_path(h.state_dir)) ||
                          (!h.cache_dir.empty() && is_host_absolute_path(h.cache_dir));
         if (has_state) {
             out << "state {\n";
-            if (!h.state_dir.empty() && is_host_absolute_path(h.state_dir)) out << "  directory " << kdl_quote(h.state_dir) << '\n';
-            if (!h.cache_dir.empty() && is_host_absolute_path(h.cache_dir)) out << "  cache-directory " << kdl_quote(h.cache_dir) << '\n';
+            if (!h.state_dir.empty() && is_host_absolute_path(h.state_dir)) out << "  directory " << kdl_emit::Quoted(h.state_dir) << '\n';
+            if (!h.cache_dir.empty() && is_host_absolute_path(h.cache_dir)) out << "  cache-directory " << kdl_emit::Quoted(h.cache_dir) << '\n';
             out << "}\n";
         }
         if (!h.control_socket.empty() || !h.control_http_listen.empty()) {
             out << "control";
-            if (!h.control_socket.empty()) out << " socket=" << kdl_quote(h.control_socket);
-            if (!h.control_http_listen.empty()) out << " http-listen=" << kdl_quote(h.control_http_listen) << " metrics=#true";
+            if (!h.control_socket.empty()) out << " socket=" << kdl_emit::Quoted(h.control_socket);
+            if (!h.control_http_listen.empty()) out << " http-listen=" << kdl_emit::Quoted(h.control_http_listen) << " metrics=#true";
             if (!h.control_bearer_file.empty() && !h.control_http_listen.empty())
-                out << " bearer-token-file=" << kdl_quote(h.control_bearer_file);
+                out << " bearer-token-file=" << kdl_emit::Quoted(h.control_bearer_file);
             out << '\n';
         }
         auto lvl = lower_ascii(h.log_level);
         if (lvl != "trace" && lvl != "debug" && lvl != "info" && lvl != "warn" && lvl != "error" && lvl != "fatal" && lvl != "off") lvl = "info";
-        out << "log {\n  level " << kdl_quote(lvl) << '\n';
-        if (!h.log_file.empty() && is_host_absolute_path(h.log_file)) out << "  sink \"file\" path=" << kdl_quote(h.log_file) << '\n';
+        out << "log {\n  level " << kdl_emit::Quoted(lvl) << '\n';
+        if (!h.log_file.empty() && is_host_absolute_path(h.log_file)) out << "  sink \"file\" path=" << kdl_emit::Quoted(h.log_file) << '\n';
         out << "}\n";
     }
 
-    auto emit_host_inbounds(ComposeContext& ctx, std::ostringstream& out) -> std::expected<void, std::string> {
+    auto emit_host_inbounds(ComposeContext& ctx, kdl_emit::Writer& out) -> std::expected<void, std::string> {
         auto const& h = ctx.host;
-        std::ostringstream ins;
+        kdl_emit::Writer ins;
         std::size_t count = 0;
         auto emit_proxy_in = [&](std::string_view name, std::string_view proto_type, std::string_view spec,
                                  bool allow_lan_bind, std::string_view user, std::string_view pass,
@@ -203,14 +204,14 @@ namespace provider::ws_detail {
                 eff_host = (parsed_ip->size == 16) ? "::" : "0.0.0.0";
                 non_loopback = true;
             }
-            ins << "  inbound " << kdl_quote(name) << " type=" << kdl_quote(proto_type)
-                << " {\n    listen host=" << kdl_quote(eff_host) << " port=" << hp->port << '\n';
+            ins << "  inbound " << kdl_emit::Quoted(name) << " type=" << kdl_emit::Quoted(proto_type)
+                << " {\n    listen host=" << kdl_emit::Quoted(eff_host) << " port=" << hp->port << '\n';
             if (!user.empty() && !pass.empty() && (non_loopback || force_auth || name == "lan-in")) {
                 if (ctx.opts.secrets_dir.empty())
                     return std::unexpected("host inbound '" + std::string(name) + "' password authentication requires secrets_dir");
                 auto pf = ctx.write_hashed_secret("in-pass", pass);
                 if (!pf) return std::unexpected(pf.error());
-                ins << "    authentication \"password\" username=" << kdl_quote(user) << " password-file=" << kdl_quote(*pf) << '\n';
+                ins << "    authentication \"password\" username=" << kdl_emit::Quoted(user) << " password-file=" << kdl_emit::Quoted(*pf) << '\n';
             } else {
                 ins << "    authentication \"none\"\n";
             }
@@ -250,12 +251,12 @@ namespace provider::ws_detail {
                     return ok;
             } else if (tp == "tun") {
                 auto mtu = std::clamp<std::uint16_t>(in.mtu ? in.mtu : 1500, 68, 65535);
-                ins << "  inbound " << kdl_quote(tag) << " type=\"tun\" {\n";
-                if (!in.device_mode.empty()) ins << "    device-mode " << kdl_quote(in.device_mode) << '\n';
-                if (!in.interface_name.empty()) ins << "    interface-name " << kdl_quote(in.interface_name) << '\n';
+                ins << "  inbound " << kdl_emit::Quoted(tag) << " type=\"tun\" {\n";
+                if (!in.device_mode.empty()) ins << "    device-mode " << kdl_emit::Quoted(in.device_mode) << '\n';
+                if (!in.interface_name.empty()) ins << "    interface-name " << kdl_emit::Quoted(in.interface_name) << '\n';
                 ins << "    mtu " << mtu << '\n';
-                if (!in.inet4_address.empty()) ins << "    inet4-address " << kdl_quote(in.inet4_address) << '\n';
-                if (!in.inet6_address.empty()) ins << "    inet6-address " << kdl_quote(in.inet6_address) << '\n';
+                if (!in.inet4_address.empty()) ins << "    inet4-address " << kdl_emit::Quoted(in.inet4_address) << '\n';
+                if (!in.inet6_address.empty()) ins << "    inet6-address " << kdl_emit::Quoted(in.inet6_address) << '\n';
                 bool auto_r = in.auto_route || (is_linux && in.strict_route);
                 if (auto_r) ins << "    auto-route #true\n";
                 if (is_linux && in.strict_route) ins << "    strict-route #true\n";
@@ -270,13 +271,13 @@ namespace provider::ws_detail {
                     return std::unexpected("invalid TUN udp_filtering '" + in.udp_filtering + "' on " + tag);
                 if (ctx.fake_ip_active && (um.empty() || um == "endpoint-independent"))
                     um = "address-port-dependent";
-                if (!um.empty()) ins << "    udp-mapping " << kdl_quote(um) << '\n';
-                if (!uf.empty()) ins << "    udp-filtering " << kdl_quote(uf) << '\n';
+                if (!um.empty()) ins << "    udp-mapping " << kdl_emit::Quoted(um) << '\n';
+                if (!uf.empty()) ins << "    udp-filtering " << kdl_emit::Quoted(uf) << '\n';
                 if (is_linux ? in.strict_route : auto_r) {
                     if (in.route_exclude_private) ins << "    route-exclude-private #true\n";
                     for (auto const& ex : in.route_exclude)
                         if ((ex.contains(':') && !in.inet6_address.empty()) || (!ex.contains(':') && !in.inet4_address.empty()))
-                            ins << "    route-exclude " << kdl_quote(ex) << '\n';
+                            ins << "    route-exclude " << kdl_emit::Quoted(ex) << '\n';
                 }
                 ins << "  }\n";
                 ++count;
@@ -285,7 +286,7 @@ namespace provider::ws_detail {
             }
         }
         if (count == 0) return std::unexpected("host configuration enables no inbounds");
-        out << "inbounds {\n" << ins.str() << "}\n";
+        out << "inbounds {\n" << ins.view() << "}\n";
         return {};
     }
 }

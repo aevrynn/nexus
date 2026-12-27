@@ -101,10 +101,6 @@ namespace provider::detail {
         return out;
     }
 
-    inline auto kdl_escape(std::string_view s) -> std::string {
-        return kdl_quote_v2(s);
-    }
-
     inline auto normalize_reality_pbk(std::string_view pbk) -> std::optional<std::string> {
         if (pbk.size() == 64 && std::ranges::all_of(pbk, [](char c) { return hex_val(c) >= 0; }))
             return lower_ascii(pbk);
@@ -410,7 +406,7 @@ namespace provider::detail {
         SingboxTargetRegistry const& targets, bool allow_external_files = false) -> std::expected<void, std::string>;
     [[nodiscard]] auto parse_singbox_route(JsonVal const& route, ParsedDocument& doc,
         SingboxTargetRegistry const& targets) -> std::expected<void, std::string>;
-    auto emit_converted_routing_kdl(std::ostringstream& out, ParsedDocument& doc,
+    auto emit_converted_routing_kdl(kdl_emit::Writer& out, ParsedDocument& doc,
         std::set<std::string> const& valid_tags,
         std::unordered_map<std::string, std::string> const& name_to_tag,
         std::set<std::string> const& dns_server_tags,

@@ -1,6 +1,7 @@
 // Stage 2 & Stage 3: Secure outbound, group, and chain KDL emission for workspace compiler.
 module provider.workspace_compose;
 import std;
+import provider.kdl_escape;
 import encoding.base64;
 import encoding.hex;
 import glaze;
@@ -27,7 +28,7 @@ namespace provider::ws_detail {
             }};
         }
 
-        auto emit_tls(ComposeContext& ctx, std::ostringstream& os, WorkspaceNode const& n, std::string_view tag,
+        auto emit_tls(ComposeContext& ctx, kdl_emit::Writer& os, WorkspaceNode const& n, std::string_view tag,
                       bool allow_reality, bool allow_tls12, bool allow_kx, bool allow_ech, bool allow_fragment,
                       bool allow_rpk = false) -> std::expected<void, std::string> {
             auto const& t = n.tls;
@@ -72,7 +73,7 @@ namespace provider::ws_detail {
             return kdl_emit::emit_tls_block(os, params, make_ws_secret_sink(ctx), &ctx.warnings);
         }
 
-        auto emit_finalmask(ComposeContext& ctx, std::ostringstream& os, WorkspaceNodeExtra const& ex,
+        auto emit_finalmask(ComposeContext& ctx, kdl_emit::Writer& os, WorkspaceNodeExtra const& ex,
                             std::string_view tag, bool udp_only) -> std::expected<void, std::string> {
             auto fm = lower_ascii(trim(ex.finalmask_type));
             if (fm.empty() || fm == "none") return {};
@@ -82,27 +83,27 @@ namespace provider::ws_detail {
                     if (param.size() < 4) return std::unexpected("FinalMask salamander password must be >= 4 chars on " + std::string(tag));
                     auto pf = ctx.write_hashed_secret("fm-sal", param);
                     if (!pf) return std::unexpected(pf.error());
-                    os << "    finalmask {\n      udp {\n        salamander password-file=" << kdl_quote(*pf) << "\n      }\n    }\n";
+                    os << "    finalmask {\n      udp {\n        salamander password-file=" << kdl_emit::Quoted(*pf) << "\n      }\n    }\n";
                 } else if (fm == "dtls" || fm == "srtp" || fm == "utp" || fm == "wechat-video" || fm == "wireguard" || fm == "dns") {
-                    os << "    finalmask {\n      udp {\n        header type=" << kdl_quote(fm);
-                    if (fm == "dns" && !param.empty()) os << " domain=" << kdl_quote(param);
+                    os << "    finalmask {\n      udp {\n        header type=" << kdl_emit::Quoted(fm);
+                    if (fm == "dns" && !param.empty()) os << " domain=" << kdl_emit::Quoted(param);
                     os << "\n      }\n    }\n";
                 }
                 return {};
             }
             if (fm == "http") {
                 os << "    finalmask {\n      tcp {\n        header type=\"http\"";
-                if (!param.empty()) os << " host=" << kdl_quote(param);
+                if (!param.empty()) os << " host=" << kdl_emit::Quoted(param);
                 os << "\n      }\n    }\n";
             } else if (fm == "fragment") {
                 os << "    finalmask {\n      tcp {\n        fragment packets=\"tlshello\"";
-                if (!param.empty()) os << " length=" << kdl_quote(param);
+                if (!param.empty()) os << " length=" << kdl_emit::Quoted(param);
                 os << "\n      }\n    }\n";
             }
             return {};
         }
 
-        auto emit_transport(ComposeContext& ctx, std::ostringstream& os, WorkspaceTransport const& tr,
+        auto emit_transport(ComposeContext& ctx, kdl_emit::Writer& os, WorkspaceTransport const& tr,
                             std::string_view tag, bool allow_xhttp) -> void {
             kdl_emit::TransportBlockParams params{
                 .type = tr.type,
@@ -123,7 +124,7 @@ namespace provider::ws_detail {
             kdl_emit::emit_transport_block(os, params, allow_xhttp, &ctx.warnings, tag);
         }
 
-        auto emit_multiplex(std::ostringstream& os, WorkspaceMultiplex const& mux, std::string_view tag)
+        auto emit_multiplex(kdl_emit::Writer& os, WorkspaceMultiplex const& mux, std::string_view tag)
             -> std::expected<void, std::string> {
             return kdl_emit::emit_multiplex_block(os, {
                 .enabled = mux.enabled,
@@ -183,18 +184,18 @@ namespace provider::ws_detail {
         } guard{ctx, ctx.checkpoint()};
         ctx.note_protect_host(server);
 
-        std::ostringstream os;
+        kdl_emit::Writer os;
         std::string_view emit_proto = (proto == "tor") ? std::string_view("socks5") : std::string_view(proto);
-        os << "  outbound " << kdl_quote(tag) << " type=" << kdl_quote(emit_proto) << " {\n";
-        if (auto dn = sanitize_display_label(display_name); !dn.empty()) os << "    display-name " << kdl_quote(dn) << '\n';
-        os << "    server host=" << kdl_quote(server) << " port=" << port << '\n';
+        os << "  outbound " << kdl_emit::Quoted(tag) << " type=" << kdl_emit::Quoted(emit_proto) << " {\n";
+        if (auto dn = sanitize_display_label(display_name); !dn.empty()) os << "    display-name " << kdl_emit::Quoted(dn) << '\n';
+        os << "    server host=" << kdl_emit::Quoted(server) << " port=" << port << '\n';
 
         if (proto == "vless") {
             auto uuid = !n.password.empty() ? n.password : n.username;
             if (uuid.empty()) return std::unexpected("VLESS missing uuid on " + std::string(tag));
             auto uf = ctx.write_hashed_secret("vless-uuid", uuid);
             if (!uf) return std::unexpected(uf.error());
-            os << "    authentication {\n      uuid-file " << kdl_quote(*uf) << "\n    }\n";
+            os << "    authentication {\n      uuid-file " << kdl_emit::Quoted(*uf) << "\n    }\n";
             auto tr = lower_ascii(n.transport.type);
             if (tr == "tcp" || tr == "raw" || tr == "none") tr.clear();
             bool is_xhttp = (tr == "xhttp" || tr == "splithttp");
@@ -202,10 +203,10 @@ namespace provider::ws_detail {
             bool is_vision = (n.flow == "xtls-rprx-vision" && tr.empty());
             bool has_enc = !n.encryption.empty() && lower_ascii(n.encryption) != "none";
             if (is_vision) os << "    flow \"xtls-rprx-vision\"\n";
-            if (has_enc) os << "    encryption " << kdl_quote(n.encryption) << '\n';
+            if (has_enc) os << "    encryption " << kdl_emit::Quoted(n.encryption) << '\n';
             auto pe = lower_ascii(n.packet_encoding);
             if (!is_vision && !is_xhttp && tr != "grpc" && (pe == "xudp" || pe == "packetaddr" || pe == "fixed"))
-                os << "    packet-encoding " << kdl_quote(pe) << '\n';
+                os << "    packet-encoding " << kdl_emit::Quoted(pe) << '\n';
             bool allow_reality = !is_h3;
             if (n.tls.enabled || (!is_xhttp && !has_enc) || !n.tls.reality_public_key.empty() || is_h3) {
                 if (auto ok = emit_tls(ctx, os, n, tag, allow_reality,
@@ -221,7 +222,7 @@ namespace provider::ws_detail {
             if (n.password.empty()) return std::unexpected("missing password on " + std::string(tag));
             auto pf = ctx.write_hashed_secret("pass", n.password);
             if (!pf) return std::unexpected(pf.error());
-            os << "    authentication {\n      password-file " << kdl_quote(*pf) << "\n    }\n";
+            os << "    authentication {\n      password-file " << kdl_emit::Quoted(*pf) << "\n    }\n";
             if (auto ok = emit_tls(ctx, os, n, tag, false, true, true, true, true); !ok) return std::unexpected(ok.error());
             emit_transport(ctx, os, n.transport, tag, false);
             if (proto == "trojan") {
@@ -234,8 +235,8 @@ namespace provider::ws_detail {
             if (n.password.empty()) return std::unexpected("Shadowsocks missing key on " + std::string(tag));
             auto kf = ctx.write_hashed_secret("sskey", n.password);
             if (!kf) return std::unexpected(kf.error());
-            os << "    method " << kdl_quote(n.method) << '\n';
-            os << "    key-file " << kdl_quote(*kf) << '\n';
+            os << "    method " << kdl_emit::Quoted(n.method) << '\n';
+            os << "    key-file " << kdl_emit::Quoted(*kf) << '\n';
             auto pe = lower_ascii(n.packet_encoding);
             if (pe == "uot" || pe == "v2") os << "    udp-over-tcp \"v2\"\n";
             else if (pe == "native") os << "    udp-mode \"native\"\n";
@@ -244,7 +245,7 @@ namespace provider::ws_detail {
             if (n.password.empty()) return std::unexpected("Hysteria2 missing password on " + std::string(tag));
             auto pf = ctx.write_hashed_secret("hy2-pass", n.password);
             if (!pf) return std::unexpected(pf.error());
-            os << "    authentication {\n      password-file " << kdl_quote(*pf) << "\n    }\n";
+            os << "    authentication {\n      password-file " << kdl_emit::Quoted(*pf) << "\n    }\n";
             if (auto ok = emit_tls(ctx, os, n, tag, false, false, true, true, false); !ok) return std::unexpected(ok.error());
             auto const& ex = n.extra;
             bool need_quic = !ex.hy2_salamander_password.empty() || !ex.hy2_ports.empty() || ex.hy2_up_mbps > 0 || ex.hy2_down_mbps > 0;
@@ -253,10 +254,10 @@ namespace provider::ws_detail {
                 if (!ex.hy2_salamander_password.empty()) {
                     auto sf = ctx.write_hashed_secret("hy2-sal", ex.hy2_salamander_password);
                     if (!sf) return std::unexpected(sf.error());
-                    os << "      salamander-password-file " << kdl_quote(*sf) << '\n';
+                    os << "      salamander-password-file " << kdl_emit::Quoted(*sf) << '\n';
                 }
                 if (!ex.hy2_ports.empty()) {
-                    os << "      ports " << kdl_quote(ex.hy2_ports) << '\n';
+                    os << "      ports " << kdl_emit::Quoted(ex.hy2_ports) << '\n';
                     if (ex.hy2_hop_interval_ms >= 500 && ex.hy2_hop_interval_ms <= 86400000)
                         os << "      hop-interval-ms " << ex.hy2_hop_interval_ms << '\n';
                 }
@@ -273,10 +274,10 @@ namespace provider::ws_detail {
             if (!uf) return std::unexpected(uf.error());
             auto pf = ctx.write_hashed_secret("tuic-pass", n.password);
             if (!pf) return std::unexpected(pf.error());
-            os << "    authentication {\n      uuid-file " << kdl_quote(*uf) << "\n      password-file " << kdl_quote(*pf) << "\n    }\n";
+            os << "    authentication {\n      uuid-file " << kdl_emit::Quoted(*uf) << "\n      password-file " << kdl_emit::Quoted(*pf) << "\n    }\n";
             if (auto ok = emit_tls(ctx, os, n, tag, false, false, true, true, false); !ok) return std::unexpected(ok.error());
             auto cc = lower_ascii(n.extra.tuic_congestion_control);
-            if (cc == "bbr" || cc == "cubic" || cc == "reno") os << "    congestion-control " << kdl_quote(cc) << '\n';
+            if (cc == "bbr" || cc == "cubic" || cc == "reno") os << "    congestion-control " << kdl_emit::Quoted(cc) << '\n';
             os << "    udp-over-stream " << (n.extra.tuic_udp_over_stream ? "#true" : "#false") << '\n';
             if (auto ok = emit_finalmask(ctx, os, n.extra, tag, true); !ok) return std::unexpected(ok.error());
         } else if (proto == "snell") {
@@ -285,24 +286,24 @@ namespace provider::ws_detail {
             if (!kf) return std::unexpected(kf.error());
             int ver = (n.extra.snell_version == 6) ? 6 : 4;
             os << "    version " << ver << '\n';
-            os << "    psk-file " << kdl_quote(*kf) << '\n';
+            os << "    psk-file " << kdl_emit::Quoted(*kf) << '\n';
             if (ver == 6) {
                 if (!n.extra.snell_userkey.empty()) {
                     auto uk = ctx.write_hashed_secret("snell-user", n.extra.snell_userkey);
                     if (!uk) return std::unexpected(uk.error());
-                    os << "    user-file " << kdl_quote(*uk) << '\n';
+                    os << "    user-file " << kdl_emit::Quoted(*uk) << '\n';
                 }
                 auto mode = lower_ascii(n.extra.snell_mode);
                 if (mode == "default" || mode == "unshaped" || mode == "unsafe-raw")
-                    os << "    mode " << kdl_quote(mode) << '\n';
+                    os << "    mode " << kdl_emit::Quoted(mode) << '\n';
             } else {
                 auto obfs = lower_ascii(n.extra.snell_obfs);
                 if (obfs == "none" || obfs == "http" || obfs == "tls") {
-                    os << "    obfs-mode " << kdl_quote(obfs) << '\n';
+                    os << "    obfs-mode " << kdl_emit::Quoted(obfs) << '\n';
                     if ((obfs == "http" || obfs == "tls") && !n.extra.snell_obfs_host.empty())
-                        os << "    obfs-host " << kdl_quote(n.extra.snell_obfs_host) << '\n';
+                        os << "    obfs-host " << kdl_emit::Quoted(n.extra.snell_obfs_host) << '\n';
                     if (obfs == "http" && !n.extra.snell_obfs_uri.empty())
-                        os << "    obfs-uri " << kdl_quote(kdl_emit::leading_slash_default(n.extra.snell_obfs_uri)) << '\n';
+                        os << "    obfs-uri " << kdl_emit::Quoted(kdl_emit::leading_slash_default(n.extra.snell_obfs_uri)) << '\n';
                 }
             }
             if (auto ok = emit_multiplex(os, n.multiplex, tag); !ok) return std::unexpected(ok.error());
@@ -313,8 +314,8 @@ namespace provider::ws_detail {
             if (!pf) return std::unexpected(pf.error());
             auto np = lower_ascii(n.extra.naive_protocol);
             bool h3 = (np == "h3" || np == "quic");
-            os << "    protocol " << kdl_quote(h3 ? "h3" : "h2") << '\n';
-            os << "    authentication username=" << kdl_quote(n.username) << " password-file=" << kdl_quote(*pf) << '\n';
+            os << "    protocol " << kdl_emit::Quoted(h3 ? "h3" : "h2") << '\n';
+            os << "    authentication username=" << kdl_emit::Quoted(n.username) << " password-file=" << kdl_emit::Quoted(*pf) << '\n';
             if (auto ok = emit_tls(ctx, os, n, tag, false, !h3, true, true, !h3); !ok) return std::unexpected(ok.error());
             os << "    padding #true\n";
         } else if (proto == "ssh") {
@@ -325,44 +326,44 @@ namespace provider::ws_detail {
                 if (auto p = normalize_ssh_pin(raw)) pins.push_back(std::move(*p));
             if (pins.empty() || n.username.empty() || n.password.empty())
                 return std::unexpected("SSH requires user, credential and host_key_sha256 on " + std::string(tag));
-            os << "    user " << kdl_quote(n.username) << '\n';
+            os << "    user " << kdl_emit::Quoted(n.username) << '\n';
             os << "    host-key-sha256";
-            for (auto const& p : pins) os << ' ' << kdl_quote(p);
+            for (auto const& p : pins) os << ' ' << kdl_emit::Quoted(p);
             os << '\n';
             if (n.password.contains("-----BEGIN ")) {
                 auto kf = ctx.write_hashed_secret("ssh-key", n.password);
                 if (!kf) return std::unexpected(kf.error());
-                os << "    private-key-file " << kdl_quote(*kf) << '\n';
+                os << "    private-key-file " << kdl_emit::Quoted(*kf) << '\n';
                 if (!n.extra.ssh_private_key_passphrase.empty()) {
                     auto ppf = ctx.write_hashed_secret("ssh-passphrase", n.extra.ssh_private_key_passphrase);
                     if (!ppf) return std::unexpected(ppf.error());
-                    os << "    private-key-passphrase-file " << kdl_quote(*ppf) << '\n';
+                    os << "    private-key-passphrase-file " << kdl_emit::Quoted(*ppf) << '\n';
                 }
             } else {
                 auto pf = ctx.write_hashed_secret("ssh-pass", n.password);
                 if (!pf) return std::unexpected(pf.error());
-                os << "    password-file " << kdl_quote(*pf) << '\n';
+                os << "    password-file " << kdl_emit::Quoted(*pf) << '\n';
             }
             if (!n.extra.ssh_client_version.empty() && n.extra.ssh_client_version.starts_with("SSH-2.0-") &&
                 n.extra.ssh_client_version.size() <= 128 &&
                 std::ranges::all_of(n.extra.ssh_client_version, [](unsigned char c) { return c >= 0x20 && c <= 0x7e; }))
-                os << "    client-version " << kdl_quote(n.extra.ssh_client_version) << '\n';
+                os << "    client-version " << kdl_emit::Quoted(n.extra.ssh_client_version) << '\n';
             if (n.method == "chacha20-poly1305@openssh.com" || n.method == "aes256-gcm@openssh.com" ||
-                n.method == "aes128-gcm@openssh.com") os << "    cipher " << kdl_quote(n.method) << '\n';
+                n.method == "aes128-gcm@openssh.com") os << "    cipher " << kdl_emit::Quoted(n.method) << '\n';
         } else if (proto == "masque") {
             if (n.password.empty()) return std::unexpected("MASQUE requires bearer token on " + std::string(tag));
             auto bf = ctx.write_hashed_secret("masque-bearer", n.password);
             if (!bf) return std::unexpected(bf.error());
             std::string auth_host = !n.extra.masque_authority.empty() ? n.extra.masque_authority
                                                                       : (!n.tls.sni.empty() ? n.tls.sni : server);
-            os << "    authority " << kdl_quote(auth_host) << '\n';
-            os << "    authentication {\n      bearer-file " << kdl_quote(*bf) << "\n    }\n";
+            os << "    authority " << kdl_emit::Quoted(auth_host) << '\n';
+            os << "    authentication {\n      bearer-file " << kdl_emit::Quoted(*bf) << "\n    }\n";
             if (auto ok = emit_tls(ctx, os, n, tag, false, false, true, true, false, true); !ok) return std::unexpected(ok.error());
         } else if (proto == "socks5" || proto == "http-connect" || proto == "tor") {
             if (!n.username.empty() && !n.password.empty()) {
                 auto pf = ctx.write_hashed_secret("proxy-pass", n.password);
                 if (!pf) return std::unexpected(pf.error());
-                os << "    authentication username=" << kdl_quote(n.username) << " password-file=" << kdl_quote(*pf) << '\n';
+                os << "    authentication username=" << kdl_emit::Quoted(n.username) << " password-file=" << kdl_emit::Quoted(*pf) << '\n';
             }
             if (proto == "socks5" && detour.empty()) os << "    udp #true\n";
             if (proto == "http-connect" && n.tls.enabled) {
@@ -372,17 +373,17 @@ namespace provider::ws_detail {
             if (n.password.empty()) return std::unexpected("ShadowTLS missing password on " + std::string(tag));
             auto pf = ctx.write_hashed_secret("stls-pass", n.password);
             if (!pf) return std::unexpected(pf.error());
-            os << "    authentication {\n      password-file " << kdl_quote(*pf) << "\n    }\n";
+            os << "    authentication {\n      password-file " << kdl_emit::Quoted(*pf) << "\n    }\n";
             if (auto ok = emit_tls(ctx, os, n, tag, false, false, true, false, true); !ok) return std::unexpected(ok.error());
             os << "    strict-tls13 " << (n.extra.shadowtls_strict_tls13 ? "#true" : "#false") << '\n';
         } else {
             return std::unexpected("unsupported outbound protocol '" + proto + "' on " + std::string(tag));
         }
 
-        if (!detour.empty()) os << "    detour " << kdl_quote(detour) << '\n';
+        if (!detour.empty()) os << "    detour " << kdl_emit::Quoted(detour) << '\n';
         else emit_physical_socket_opts(ctx, os, server, detour);
         os << "  }\n";
         guard.ok = true;
-        return os.str();
+        return std::move(os).finish();
     }
 }

@@ -1,6 +1,7 @@
 // Standalone convert-config KDL assembly (DNS, http-clients, outbounds, endpoints, groups, routing).
 module provider;
 import std;
+import provider.kdl_escape;
 import platform.ip_address;
 import provider.secret_file;
 import :detail;
@@ -27,7 +28,7 @@ namespace provider {
                    fmt == "domain-list" || fmt == "ipcidr-list" || fmt == "classical" || fmt == "adguard";
         }
 
-        auto emit_dns_and_http_clients(std::ostringstream& out, ParsedDocument const& doc,
+        auto emit_dns_and_http_clients(kdl_emit::Writer& out, ParsedDocument const& doc,
                                        std::set<std::string> const& valid_tags,
                                        std::unordered_map<std::string, std::string> const& name_to_tag,
                                        std::set<std::string> const& non_manual_groups,
@@ -52,7 +53,7 @@ namespace provider {
                 if (ds.tag.empty() || dns_tags_out.contains(ds.tag)) continue;
                 auto t = lower_ascii(ds.type);
                 if (t == "local" || t == "dhcp" || t == "mdns") {
-                    dns_lines.push_back("    server " + kdl_escape(ds.tag) + " type=" + kdl_escape(t) + "\n");
+                    dns_lines.push_back("    server " + kdl_quote_v2(ds.tag) + " type=" + kdl_quote_v2(t) + "\n");
                     dns_tags_out.insert(ds.tag);
                     if (first_dns.empty()) first_dns = ds.tag;
                 } else if (t == "tailscale" || t == "openvpn" || t == "openconnect") {
@@ -62,13 +63,13 @@ namespace provider {
                          (t == "openvpn" && it->second == ProxyProtocol::openvpn_client) ||
                          (t == "openconnect" && it->second == ProxyProtocol::openconnect));
                     if (!match) continue;
-                    std::ostringstream l;
-                    l << "    server " << kdl_escape(ds.tag) << " type=" << kdl_escape(t)
-                      << " endpoint=" << kdl_escape(ds.endpoint_tag);
+                    kdl_emit::Writer l;
+                    l << "    server " << kdl_emit::Quoted(ds.tag) << " type=" << kdl_emit::Quoted(t)
+                      << " endpoint=" << kdl_emit::Quoted(ds.endpoint_tag);
                     if (ds.accept_default_resolvers) l << " accept-default-resolvers=#true";
                     if (ds.accept_search_domain) l << " accept-search-domain=#true";
                     l << '\n';
-                    dns_lines.push_back(l.str());
+                    dns_lines.push_back(std::move(l).finish());
                     dns_tags_out.insert(ds.tag);
                     if (first_dns.empty()) first_dns = ds.tag;
                 } else if (t == "udp" || t == "tcp" || t == "tls" || t == "https" || t == "quic" || t == "https3") {
@@ -85,21 +86,21 @@ namespace provider {
                             dr = ds.domain_resolver;
                         else { dr = "local"; need_local_fallback = true; }
                     }
-                    std::ostringstream l;
-                    l << "    server " << kdl_escape(ds.tag) << " type=" << kdl_escape(t) << " host=" << kdl_escape(ds.host);
+                    kdl_emit::Writer l;
+                    l << "    server " << kdl_emit::Quoted(ds.tag) << " type=" << kdl_emit::Quoted(t) << " host=" << kdl_emit::Quoted(ds.host);
                     if (ds.port > 0) l << " port=" << ds.port;
                     if (enc) {
-                        l << " server-name=" << kdl_escape(sni);
-                        if (!fallback_ca.empty()) l << " ca-file=" << kdl_escape(fallback_ca);
+                        l << " server-name=" << kdl_emit::Quoted(sni);
+                        if (!fallback_ca.empty()) l << " ca-file=" << kdl_emit::Quoted(fallback_ca);
                     }
-                    if ((t == "https" || t == "https3") && !ds.path.empty()) l << " path=" << kdl_escape(ds.path);
-                    if (!dr.empty()) l << " domain-resolver=" << kdl_escape(dr);
+                    if ((t == "https" || t == "https3") && !ds.path.empty()) l << " path=" << kdl_emit::Quoted(ds.path);
+                    if (!dr.empty()) l << " domain-resolver=" << kdl_emit::Quoted(dr);
                     auto dt = ds.detour_is_direct ? std::string("direct")
                                                   : resolve_tag(!ds.detour_raw.empty() ? ds.detour_raw : ds.detour);
                     if (!dt.empty() && dt != "block")
-                        l << " detour=" << kdl_escape(dt);
+                        l << " detour=" << kdl_emit::Quoted(dt);
                     l << '\n';
-                    dns_lines.push_back(l.str());
+                    dns_lines.push_back(std::move(l).finish());
                     dns_tags_out.insert(ds.tag);
                     if (first_dns.empty()) first_dns = ds.tag;
                 }
@@ -113,7 +114,7 @@ namespace provider {
             if (!dns_lines.empty()) {
                 out << "dns {\n  servers {\n";
                 for (auto const& l : dns_lines) out << l;
-                out << "  }\n  final " << kdl_escape(first_dns) << "\n}\n";
+                out << "  }\n  final " << kdl_emit::Quoted(first_dns) << "\n}\n";
             }
             if (dns_tags_out.empty()) return {};
             std::string boot_dr = dns_tags_out.contains(doc.default_domain_resolver) ? doc.default_domain_resolver : first_dns;
@@ -154,7 +155,7 @@ namespace provider {
             }
             if (!clients.empty()) {
                 out << "http-clients {\n";
-                if (!def_hc_out.empty()) out << "  default " << kdl_escape(def_hc_out) << '\n';
+                if (!def_hc_out.empty()) out << "  default " << kdl_emit::Quoted(def_hc_out) << '\n';
                 for (auto const& hc : clients) {
                     std::string ob = "direct";
                     if (hc.detour_is_direct) {
@@ -180,8 +181,8 @@ namespace provider {
                                                    hc.domain_resolver + "' is not a defined DNS server");
                         dr = hc.domain_resolver;
                     }
-                    out << "  " << kdl_escape(hc.tag) << " {\n    outbound " << kdl_escape(ob)
-                        << "\n    domain-resolver " << kdl_escape(dr) << '\n';
+                    out << "  " << kdl_emit::Quoted(hc.tag) << " {\n    outbound " << kdl_emit::Quoted(ob)
+                        << "\n    domain-resolver " << kdl_emit::Quoted(dr) << '\n';
                     std::string_view ca = fallback_ca;
                     if (!hc.ca_file.empty()) {
                         if (!allow_external_files)
@@ -190,7 +191,7 @@ namespace provider {
                             return std::unexpected("http-client '" + hc.tag + "' ca-file must be absolute: " + hc.ca_file);
                         ca = hc.ca_file;
                     }
-                    if (!ca.empty()) out << "    ca-file " << kdl_escape(ca) << '\n';
+                    if (!ca.empty()) out << "    ca-file " << kdl_emit::Quoted(ca) << '\n';
                     out << "  }\n";
                 }
                 out << "}\n";
@@ -296,9 +297,9 @@ namespace provider {
         if (any_insecure)
             doc.warnings.push_back("upstream skip-cert-verify/insecure was upgraded to verified TLS (specify --ca-file or trust system CAs)");
 
-        std::ostringstream out;
+        kdl_emit::Writer out;
         out << "schema-version 1\nrole \"client\"\n";
-        if (!fallback_ca.empty()) out << "certificate {\n  ca-file " << kdl_escape(fallback_ca) << "\n}\n";
+        if (!fallback_ca.empty()) out << "certificate {\n  ca-file " << kdl_emit::Quoted(fallback_ca) << "\n}\n";
         else if (system_ca_exists()) out << "certificate {\n  store \"system\"\n}\n";
 
         auto [in_host, in_port] = parse_listen_ep(opts.inbound_listen);
@@ -306,8 +307,8 @@ namespace provider {
         auto in_type = opts.inbound_type.empty() ? doc.inbound_type : opts.inbound_type;
         if (in_type != "socks5" && in_type != "http") in_type = "mixed";
         auto in_tag = doc.inbound_tag.empty() ? std::string("local-in") : doc.inbound_tag;
-        out << "inbounds {\n  inbound " << kdl_escape(in_tag) << " type=" << kdl_escape(in_type) << " {\n    listen host="
-            << kdl_escape(in_host) << " port=" << in_port << "\n    authentication \"none\"\n  }\n}\n";
+        out << "inbounds {\n  inbound " << kdl_emit::Quoted(in_tag) << " type=" << kdl_emit::Quoted(in_type) << " {\n    listen host="
+            << kdl_emit::Quoted(in_host) << " port=" << in_port << "\n    authentication \"none\"\n  }\n}\n";
 
         out << "outbounds {\n  direct \"direct\"\n  block \"block\"\n";
         std::vector<std::string> emitted_eps;
@@ -361,34 +362,34 @@ namespace provider {
             group_names.insert(g.name);
             if (g.type != "selector") non_manual_groups.insert(g.name);
             valid_tags.insert(g.name);
-            std::ostringstream go;
-            go << "  outbound " << kdl_escape(g.name) << " type=" << kdl_escape(g.type) << " {\n";
-            if (!g.display_name.empty()) go << "    display-name " << kdl_escape(g.display_name) << '\n';
+            kdl_emit::Writer go;
+            go << "  outbound " << kdl_emit::Quoted(g.name) << " type=" << kdl_emit::Quoted(g.type) << " {\n";
+            if (!g.display_name.empty()) go << "    display-name " << kdl_emit::Quoted(g.display_name) << '\n';
             if (!rg.members.empty()) {
                 go << "    members";
-                for (auto const& m : rg.members) go << ' ' << kdl_escape(m);
+                for (auto const& m : rg.members) go << ' ' << kdl_emit::Quoted(m);
                 go << '\n';
             }
-            for (auto const& u : g.use_providers) go << "    use " << kdl_escape(u) << '\n';
+            for (auto const& u : g.use_providers) go << "    use " << kdl_emit::Quoted(u) << '\n';
             if (g.type == "url-test" || g.type == "fallback" || g.type == "load-balance") {
-                if (!g.probe_url.empty()) go << "    probe-url " << kdl_escape(g.probe_url) << '\n';
+                if (!g.probe_url.empty()) go << "    probe-url " << kdl_emit::Quoted(g.probe_url) << '\n';
                 go << "    probe-interval-ms " << g.interval_ms << '\n';
                 if (g.has_timeout) go << "    probe-timeout-ms " << g.timeout_ms << '\n';
-                if (!g.expected_status.empty()) go << "    probe-expected-status " << kdl_escape(g.expected_status) << '\n';
+                if (!g.expected_status.empty()) go << "    probe-expected-status " << kdl_emit::Quoted(g.expected_status) << '\n';
                 if (g.type == "url-test") go << "    tolerance-ms " << g.tolerance_ms << '\n';
             }
             go << "  }\n";
-            group_kdl.push_back(go.str());
+            group_kdl.push_back(std::move(go).finish());
         }
         bool need_fallback_group = !emitted.empty() && (group_names.empty() || !opts.default_group.empty() ||
             std::ranges::any_of(emitted, [&](auto const& e) { return !referenced_outbounds.contains(e.first); }));
         std::string def_group = !opts.default_group.empty() ? sanitize_tag(opts.default_group, "proxy") : "proxy";
         if (need_fallback_group && !group_names.contains(def_group)) {
-            std::ostringstream go;
-            go << "  outbound " << kdl_escape(def_group) << " type=\"selector\" {\n    members";
-            for (auto const& [t, _] : emitted) go << ' ' << kdl_escape(t);
+            kdl_emit::Writer go;
+            go << "  outbound " << kdl_emit::Quoted(def_group) << " type=\"selector\" {\n    members";
+            for (auto const& [t, _] : emitted) go << ' ' << kdl_emit::Quoted(t);
             go << "\n  }\n";
-            group_kdl.push_back(go.str());
+            group_kdl.push_back(std::move(go).finish());
             group_names.insert(def_group);
             valid_tags.insert(def_group);
         }
@@ -445,6 +446,6 @@ namespace provider {
              (group_names.contains(def_group) ? def_group : (emitted.empty() ? "direct" : emitted.front().first)));
         emit_converted_routing_kdl(out, doc, valid_tags, name_to_tag, dns_server_tags,
                                    http_client_tags, default_http_client, def_out, def_block, opts.allow_external_files);
-        return std::pair{out.str(), std::move(doc.warnings)};
+        return std::pair{std::move(out).finish(), std::move(doc.warnings)};
     }
 }

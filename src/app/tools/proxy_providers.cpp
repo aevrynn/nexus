@@ -15,9 +15,24 @@ namespace cli {
         std::atomic<ManagedProviderFetcher> g_provider_fetcher{nullptr};
 
         using provider_detail::sanitize_key;
-        using provider_detail::format_userinfo_file;
         using provider_detail::effective_fallback_ca;
         using provider_detail::parse_provider_meta;
+
+        auto format_userinfo_file(provider::SubscriptionUserinfo const& u) -> std::string {
+            std::string out;
+            out.reserve(120);
+            auto append = [&](std::string_view key, std::optional<std::uint64_t> value, std::string_view suffix = "; ") {
+                if (!value) return;
+                char digits[20];
+                auto end = std::to_chars(digits, digits + sizeof(digits), *value).ptr;
+                out.append(key).append(digits, static_cast<std::size_t>(end - digits)).append(suffix);
+            };
+            append("upload=", u.upload);
+            append("download=", u.download);
+            append("total=", u.total);
+            append("expire=", u.expire, ";");
+            return out;
+        }
 
         auto ensure_dir_0700(std::filesystem::path const& dir) -> std::expected<void, std::string> {
             return platform::ensure_private_directory(dir);

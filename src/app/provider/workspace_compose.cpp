@@ -1,6 +1,7 @@
 // Single O(N) topological Workspace v2 compiler, deterministic safety fuse & strict JSON serializer.
 module provider.workspace_compose;
 import std;
+import provider.kdl_escape;
 import config;
 import glaze;
 import provider.types;
@@ -417,12 +418,12 @@ namespace provider {
         }
         if (active_scheme == &default_scheme && !ws.routing_schemes.empty()) active_scheme = &ws.routing_schemes.front();
 
-        std::ostringstream routing_os, dns_os, http_clients_os;
+        kdl_emit::Writer routing_os, dns_os, http_clients_os;
         if (auto ok = emit_routing_and_dns(ctx, *active_scheme, routing_os, dns_os, http_clients_os); !ok)
             return fail(ok.error());
 
         // 8. Assemble final KDL (deterministic outbounds order across all schemes!)
-        std::ostringstream full;
+        kdl_emit::Writer full;
         emit_host_header(ctx, full);
         if (auto ok = emit_host_inbounds(ctx, full); !ok) return fail(ok.error());
         full << "outbounds {\n";
@@ -436,8 +437,8 @@ namespace provider {
             for (auto const& k : emitted_ep_kdl) full << k;
             full << "}\n";
         }
-        full << dns_os.str() << http_clients_os.str() << routing_os.str();
-        std::string final_kdl = full.str();
+        full << dns_os.view() << http_clients_os.view() << routing_os.view();
+        std::string final_kdl = std::move(full).finish();
 
         // 9. Mandatory full in-memory validation via Core parser
         auto validated = config::parse_kdl(final_kdl);
