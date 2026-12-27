@@ -379,3 +379,5 @@ export namespace quic {
         }
     };
 }
+
+template class quic::Http3Client<corosio::udp_socket>;

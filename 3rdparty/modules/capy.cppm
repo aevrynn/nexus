@@ -21,7 +21,9 @@ module;
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <tuple>
 #include <type_traits>
+#include <vector>
 #include <utility>
 
 export module capy;
@@ -221,3 +223,14 @@ export namespace capy {
         [[nodiscard]] auto item() noexcept -> work_item { return work_item{this}; }
     };
 }
+
+// Emit the common join state machines once, before Clang splits each
+// coroutine into resume and destroy functions in the importing units.
+namespace capy::detail {
+    using JoinTask = task<results<>>;
+}
+template auto boost::capy::when_all(::capy::detail::JoinTask, ::capy::detail::JoinTask)
+    -> capy::task<capy::results<std::tuple<>, std::tuple<>>>;
+template auto boost::capy::when_all(::capy::detail::JoinTask, ::capy::detail::JoinTask, ::capy::detail::JoinTask)
+    -> capy::task<capy::results<std::tuple<>, std::tuple<>, std::tuple<>>>;
+template auto boost::capy::when_all(std::vector<::capy::detail::JoinTask>&&) -> capy::task<capy::results<>>;

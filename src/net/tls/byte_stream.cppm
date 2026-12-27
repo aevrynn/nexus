@@ -5,6 +5,7 @@ import tls.application_io;
 import tls.ktls;
 import capy;
 import corosio;
+import net.unified_stream;
 
 export namespace tls::detail {
     enum class ByteStreamError { state,io,protocol,timeout };
@@ -18,30 +19,30 @@ export namespace tls::detail {
         capy::async_mutex writer_;
         std::span<std::uint8_t const> prefetched_;
         bool failed_=false,reading_=false,eof_=false,released_read_=false;
-        auto fail(ByteStreamError error) -> std::unexpected<ByteStreamError> {
+        inline auto fail(ByteStreamError error) -> std::unexpected<ByteStreamError> {
             failed_=true; connection_.cancel(); return std::unexpected(error);
         }
     public:
-        explicit ByteStream(ApplicationConnection<Socket>& connection) : connection_(connection),reader_(connection) {}
+        inline explicit ByteStream(ApplicationConnection<Socket>& connection) : connection_(connection),reader_(connection) {}
         ByteStream(ByteStream const&)=delete;
         auto operator=(ByteStream const&) -> ByteStream& = delete;
-        auto prepend(std::span<std::uint8_t const> plaintext) noexcept -> bool {
+        inline auto prepend(std::span<std::uint8_t const> plaintext) noexcept -> bool {
             if (reading_ || failed_ || released_read_ || !prefetched_.empty()) return false;
             prefetched_=plaintext; return true;
         }
-        auto prepend_owned(std::vector<std::uint8_t>&& plaintext) -> bool {
+        inline auto prepend_owned(std::vector<std::uint8_t>&& plaintext) -> bool {
             if (reading_ || failed_ || released_read_ || !prefetched_.empty()) return false;
             return reader_.prepend_owned(std::move(plaintext));
         }
         // Explicitly hand out the sole read direction. Repeated inspection is
         // allowed while it is idle. The serialized write direction remains.
-        auto release_reader() noexcept -> ApplicationStreamReader<Socket>* {
+        inline auto release_reader() noexcept -> ApplicationStreamReader<Socket>* {
             if (reading_ || failed_ || !prefetched_.empty() || !reader_.idle()) return nullptr;
             released_read_=true; return &reader_;
         }
-        auto cancel() noexcept -> void { failed_=true; connection_.cancel(); }
-        [[nodiscard]] auto ktls_active() const noexcept -> bool { return connection_.ktls_active(); }
-        auto try_enable_ktls(ApplicationRole role = ApplicationRole::client) noexcept -> bool {
+        inline auto cancel() noexcept -> void { failed_=true; connection_.cancel(); }
+        [[nodiscard]] inline auto ktls_active() const noexcept -> bool { return connection_.ktls_active(); }
+        inline auto try_enable_ktls(ApplicationRole role = ApplicationRole::client) noexcept -> bool {
 #ifdef NEXUS_ENABLE_KTLS
             if (reading_ || failed_ || released_read_ || !prefetched_.empty() || reader_.pending_plaintext())
                 return false;
@@ -114,3 +115,8 @@ export namespace tls::detail {
         }
     };
 }
+
+// Keep one set of coroutine resume/destroy functions per concrete transport.
+template class tls::detail::ByteStream<corosio::tcp_socket>;
+template class tls::detail::ByteStream<net::UnifiedStreamSocket>;
+template class tls::detail::ByteStream<tls::detail::FastOpenSocket>;

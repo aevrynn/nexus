@@ -56,3 +56,5 @@ export namespace net {
         }
     };
 }
+
+template class net::SocketByteStream<corosio::tcp_socket>;

@@ -136,6 +136,9 @@ namespace {
         auto s1 = httpupgrade::Profile::server("cover.example", "/ws", {}, true, 2048, "Sec-WebSocket-Protocol");
         require(c1 && s1, "ws profile 1");
         run_ws_early_case("ws explicit early-data 2048 + late frames", *c1, *s1, med, "Sec-WebSocket-Protocol: ");
+        for (auto tail : {1u, 7u, 8u, 125u, 126u, 127u, 16384u, 16385u, 32771u})
+            run_ws_early_case("ws masked frame boundaries", *c1, *s1,
+                std::vector<std::uint8_t>(2048+tail,0xa5), "Sec-WebSocket-Protocol: ");
         auto c2 = httpupgrade::Profile::client("cover.example", "/tunnel?ed=2048", {}, true);
         auto s2 = httpupgrade::Profile::server("cover.example", "/tunnel", {}, true);
         require(c2 && s2 && c2->max_early_data() == 2048 && c2->path() == "/tunnel", "ws ?ed= profile");
