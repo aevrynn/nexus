@@ -5,19 +5,15 @@ import dns.message_wire;
 namespace dns {
     using namespace message_wire;
     auto negative_ttl(Response const& response, std::string_view name) -> std::optional<std::uint32_t> {
-        auto encoded=encode_name(name);
-        if (!encoded) return {};
-        std::size_t pos=0;
-        NameBoundaries boundaries;
-        auto canonical=name_at(*encoded,pos,boundaries);
-        if (!canonical) return {};
+        std::string canonical(name);
+        if (!canonicalize_name(canonical)) return {};
         std::optional<std::uint32_t> ttl;
         std::size_t closest=0;
         for (auto const& record : response.records) {
             if (record.section!=Section::authority || record.type!=6 || record.klass!=1) continue;
             auto const& zone=record.name;
-            if (zone!="." && *canonical!=zone &&
-                !(canonical->size()>zone.size() && canonical->ends_with(zone) && (*canonical)[canonical->size()-zone.size()-1]=='.')) continue;
+            if (zone!="." && canonical!=zone &&
+                !(canonical.size()>zone.size() && canonical.ends_with(zone) && canonical[canonical.size()-zone.size()-1]=='.')) continue;
             if (record.data_offset>response.wire.size() || record.data_length<20 ||
                 record.data_length>response.wire.size()-record.data_offset) continue;
             auto specificity=zone=="." ? 0 : zone.size();
@@ -42,22 +38,15 @@ namespace dns {
             if(!set_query_client_subnet(query,subnet) || !validate_response_ecs(query,*response))
                 return std::unexpected(MessageError::mismatch);
         }
-        auto encoded = encode_name(expected.name);
-        if (!encoded) return std::unexpected(encoded.error());
-        std::size_t offset = 0;
-        NameBoundaries expected_boundaries;
-        auto initial = name_at(*encoded, offset, expected_boundaries);
-        if (!initial) return std::unexpected(initial.error());
-        AddressAnswer result{std::move(*initial), {}, {}, {}};
-        std::vector<std::string> visited;
+        AddressAnswer result{expected.name, {}, {}, {}};
+        if (!canonicalize_name(result.canonical_name)) return std::unexpected(MessageError::invalid_name);
         auto add_ttl = [&](std::uint32_t ttl) {
             result.ttl = result.ttl ? std::min(*result.ttl, ttl) : ttl;
         };
         for (;;) {
-            if (std::ranges::find(visited, result.canonical_name) != visited.end())
+            if (std::ranges::contains(result.chain, result.canonical_name))
                 return std::unexpected(MessageError::alias_loop);
-            if (visited.size() == 16) return std::unexpected(MessageError::limit);
-            visited.push_back(result.canonical_name);
+            if (result.chain.size() == 16) return std::unexpected(MessageError::limit);
             result.chain.push_back(result.canonical_name);
             std::optional<std::string> alias;
             bool address_record = false;

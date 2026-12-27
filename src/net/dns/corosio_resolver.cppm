@@ -111,12 +111,11 @@ export namespace dns::detail {
                     if(!set_query_client_subnet(query,subnet_) || !validate_response_ecs(query,*response))
                         co_return std::unexpected(ResolveError::protocol);
                 }
-                auto save_negative_ttl = [&](std::string_view name) {
-                    auto value=negative_ttl(*response,name);
+                auto save_negative_ttl = [&](std::optional<std::uint32_t> value) {
                     if (value) {
                         if (ttl) *value=std::min(*value,*ttl);
                         auto elapsed=std::chrono::ceil<std::chrono::seconds>(Clock::now()-start).count();
-                        negative_ttl_=elapsed>=*value ? 0 : std::min<std::uint32_t>(*value-static_cast<std::uint32_t>(elapsed),600);
+                        negative_ttl_=elapsed>=*value ? 0 : *value-static_cast<std::uint32_t>(elapsed);
                     }
                 };
                 if (response->rcode!=0) {
@@ -130,7 +129,7 @@ export namespace dns::detail {
                             visited.push_back(name);
                         }
                         if (negative->ttl) ttl=ttl ? std::min(*ttl,*negative->ttl) : negative->ttl;
-                        save_negative_ttl(negative->canonical_name);
+                        save_negative_ttl(negative_ttl(*response,negative->canonical_name));
                     }
                     co_return std::unexpected(response->rcode==3 ? ResolveError::name_not_found :
                         response->rcode==2 ? ResolveError::server_failure :
@@ -157,11 +156,12 @@ export namespace dns::detail {
                     }
                     return true;
                 };
-                if (answer->addresses.empty() && answer->chain.size()>1 &&
-                    negative_ttl(*response,answer->canonical_name)) {
-                    if (!valid_negative_answer()) co_return std::unexpected(ResolveError::protocol);
-                    save_negative_ttl(answer->canonical_name);
-                    co_return std::unexpected(ResolveError::no_data);
+                if (answer->addresses.empty()) {
+                    if (auto soa=negative_ttl(*response,answer->canonical_name)) {
+                        if (!valid_negative_answer()) co_return std::unexpected(ResolveError::protocol);
+                        save_negative_ttl(soa);
+                        co_return std::unexpected(ResolveError::no_data);
+                    }
                 }
                 if (answer->addresses.empty() && answer->chain.size()==1) {
                     auto in_zone = [&](std::string const& zone) {
@@ -169,14 +169,11 @@ export namespace dns::detail {
                         return zone=="." || name==zone ||
                             (name.size()>zone.size() && name.ends_with(zone) && name[name.size()-zone.size()-1]=='.');
                     };
-                    bool soa=negative_ttl(*response,answer->canonical_name).has_value(), ns=false;
                     for (auto const& record : response->records) {
-                        if (record.section!=Section::authority || record.klass!=1 || !in_zone(record.name)) continue;
-                        ns |= record.type==2;
+                        if (record.section==Section::authority && record.klass==1 && record.type==2 && in_zone(record.name))
+                            co_return std::unexpected(ResolveError::referral);
                     }
-                    if (soa && !valid_negative_answer()) co_return std::unexpected(ResolveError::protocol);
-                    if (soa) save_negative_ttl(answer->canonical_name);
-                    co_return std::unexpected(soa ? ResolveError::no_data : ns ? ResolveError::referral : ResolveError::indeterminate);
+                    co_return std::unexpected(ResolveError::indeterminate);
                 }
                 if (!answer->addresses.empty()) {
                     answer->chain=std::move(visited);

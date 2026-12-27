@@ -1,6 +1,7 @@
 import std;
 import dns.message;
 import dns.corosio_query;
+import dns.corosio_resolver;
 import capy;
 import corosio;
 
@@ -154,9 +155,42 @@ auto receive_hook_test(bool uring) -> bool {
     return passed;
 }
 #endif
+// Use the same initial-response path as a selected DNS rule. No socket or
+// wall-clock wait is needed to cover both negative results and the old cap.
+auto negative_lifetimes(io::io_context& context,bool& passed) -> capy::task<> {
+    using Error=dns::detail::ResolveError;
+    auto no_retry=[]() -> std::expected<std::uint16_t,Error> {return std::unexpected(Error::state);};
+    dns::Question question{"WWW.Example.com.",1};
+    for (bool nxdomain:{false,true}) {
+        auto wire=*dns::make_query(0x1234,question);
+        wire[2]=0x81;
+        wire[3]=nxdomain ? 0x83 : 0x80;
+        wire[9]=1;
+        // example.com authority SOA, TTL 7200, MINIMUM 3600.
+        wire.insert(wire.end(),{0xc0,0x10,0,6,0,1,0,0,0x1c,0x20,0,24,0xc0,0x10,0xc0,0x10});
+        wire.insert(wire.end(),16,0);
+        wire.insert(wire.end(),{0,0,0x0e,0x10});
+        auto parsed=dns::parse_owned_response(std::move(wire),0x1234,question);
+        if (!parsed) co_return;
+        std::optional<dns::Response> first(std::move(*parsed));
+        dns::detail::AddressResolver resolver(context);
+        auto result=co_await resolver.resolve({io::ipv4_address::loopback(),53},question,
+            std::chrono::steady_clock::now()+2s,no_retry,&first);
+        auto ttl=resolver.negative_cache_ttl();
+        if (first || result || result.error()!=(nxdomain ? Error::name_not_found : Error::no_data) ||
+            !ttl || *ttl<=600 || *ttl>3600) co_return;
+    }
+    passed=true;
+}
+
 auto main() -> int {
     for (bool uring : {false, true}) {
         if (uring && !io::has_uring) continue;
+        auto context=io::make_io_context(uring);
+        bool passed=false;
+        capy::run_async(context.get_executor())(negative_lifetimes(context,passed));
+        (void)context.run();
+        if (!passed) return 4;
         if (!success(uring) || !timeout_test(uring,false) || !timeout_test(uring,true) ||
             !failure_test(uring,1,dns::detail::UdpError::truncated) ||
             !failure_test(uring,2,dns::detail::UdpError::response_limit)) return 1;
