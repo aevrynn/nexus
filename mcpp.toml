@@ -306,7 +306,7 @@ discover = [
     "tests/httpupgrade.cpp", "tests/httpupgrade_stream.cpp",
     "tests/grpc_message.cpp", "tests/grpc_headers.cpp",
     "tests/config_trojan.cpp", "tests/config_anytls.cpp", "tests/config_httpupgrade.cpp", "tests/config_grpc.cpp",
-    "tests/vless.cpp", "tests/vless_mux.cpp", "tests/xudp.cpp", "tests/http_connect.cpp",
+    "tests/vless.cpp", "tests/vless_mux.cpp", "tests/mux_buffers.cpp", "tests/xudp.cpp", "tests/http_connect.cpp",
     "tests/http_forward.cpp", "tests/http_response.cpp", "tests/http_request_state.cpp", "tests/http_header.cpp",
     "tests/dns_views_local_search_unit.cpp",
     "tests/dns_local_bridge_unit.cpp",

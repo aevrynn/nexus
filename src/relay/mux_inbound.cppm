@@ -65,18 +65,15 @@ namespace relay::mux_in {
 
     template<class Stream>
     auto read_stream_request(Stream& s, Clock::time_point deadline) -> capy::task<std::optional<mux::sing::StreamRequest>> {
-        std::array<std::uint8_t, 3> head{};
-        if (!co_await read_exact_deadline(s, head, deadline)) co_return std::nullopt;
-        std::array<std::uint8_t, 264> buf{};
-        std::ranges::copy(head, buf.begin());
+        std::array<std::uint8_t, 264> buf;
+        if (!co_await read_exact_deadline(s, std::span(buf).first(3), deadline)) co_return std::nullopt;
         std::size_t rest_len = 0, pos = 3;
-        if (head[2] == 1) rest_len = 6;
-        else if (head[2] == 4) rest_len = 18;
-        else if (head[2] == 3) {
-            std::array<std::uint8_t, 1> dlen{};
-            if (!co_await read_exact_deadline(s, dlen, deadline) || dlen[0] == 0) co_return std::nullopt;
-            buf[pos++] = dlen[0];
-            rest_len = static_cast<std::size_t>(dlen[0]) + 2;
+        if (buf[2] == 1) rest_len = 6;
+        else if (buf[2] == 4) rest_len = 18;
+        else if (buf[2] == 3) {
+            if (!co_await read_exact_deadline(s, std::span(buf).subspan(3,1), deadline) || !buf[3]) co_return std::nullopt;
+            pos = 4;
+            rest_len = static_cast<std::size_t>(buf[3]) + 2;
         } else {
             co_return std::nullopt;
         }
@@ -85,6 +82,16 @@ namespace relay::mux_in {
         if (!parsed || !*parsed) co_return std::nullopt;
         co_return (*parsed)->first;
     }
+
+    template<class Reader>
+    struct SingMuxReader {
+        Reader reader;
+        Session& parent;
+        auto read(std::span<std::uint8_t> out, std::optional<Clock::time_point> dl = {}) {
+            parent.touched = Clock::now();
+            return reader.read(out, dl);
+        }
+    };
 
     template<class VirtualStream>
     struct SingMuxServerStream {
@@ -95,9 +102,9 @@ namespace relay::mux_in {
         SingMuxServerStream(VirtualStream&& handle, Session& p)
             : stream(std::move(handle)), parent(p) {}
 
+        auto input() noexcept { return SingMuxReader{stream.reader(),parent}; }
         auto read(std::span<std::uint8_t> out, std::optional<Clock::time_point> dl = {}) {
-            parent.touched = Clock::now();
-            return stream.read(out, dl);
+            return input().read(out, dl);
         }
         auto send(std::span<std::uint8_t const> bytes, std::optional<Clock::time_point> = {}) -> capy::task<bool> {
             parent.touched = Clock::now();
@@ -169,7 +176,8 @@ namespace relay::mux_in {
         std::stop_callback stop_child(child.stop.get_token(), [&]() noexcept { incoming.cancel(); });
         if (child.closed) co_return;
 
-        auto req = co_await read_stream_request(incoming, child.handshake_deadline);
+        auto input = incoming.input();
+        auto req = co_await read_stream_request(input, child.handshake_deadline);
         if (!req || child.closed) co_return;
 
         if (req->udp) {
@@ -203,7 +211,7 @@ namespace relay::mux_in {
         child.begin_traffic(TrafficProtocol::vless, target.port);
 
         if (child.ordered_tcp) {
-            auto connected = co_await route_ordered_stream_tcp(child, context, target, &incoming, &sniff_mux_stream<decltype(incoming)>);
+            auto connected = co_await route_ordered_stream_tcp(child, context, target, &input, &sniff_mux_stream<decltype(input)>);
             if (!connected || child.closed) {
                 (void)co_await incoming.send_error("route or dial failed");
                 co_return;
@@ -218,69 +226,74 @@ namespace relay::mux_in {
         child.relaying = true;
         child.touched = Clock::now();
         (void)co_await capy::when_all(
-            stream_relay::direction(child, stream_relay::upload(child, incoming)),
+            stream_relay::direction(child, stream_relay::upload(child, input)),
             stream_relay::direction(child, stream_relay::download(child, incoming)));
     }
 
-    template<class MuxSession>
-    auto drive_mux_server(Session& parent, corosio::io_context& context, rules::RouteProgram const& policy,
-        MuxSession& mux) -> capy::task<> {
-        std::stop_callback stop_cb(parent.stop.get_token(), [&]() noexcept { mux.cancel(); });
-        if (parent.closed) co_return;
-        std::size_t active_children = 0;
-        capy::async_event child_done;
-        auto run_proto = [&]() -> capy::task<capy::results<>> {
-            auto res = co_await mux.run();
-            parent.close();
-            co_return res;
-        };
-        auto accept_loop = [&]() -> capy::task<capy::results<>> {
-            auto on_child_done = [&]() noexcept {
-                if (active_children > 0) --active_children;
-                child_done.set();
-            };
+    struct MuxChildren {
+        Session& parent;
+        corosio::io_context& context;
+        rules::RouteProgram const& policy;
+        std::size_t active = 0;
+        capy::async_event idle{};
+
+        auto child_done() noexcept -> void {
+            if (--active == 0) idle.set();
+        }
+
+        using Loop = capy::task<capy::results<>>;
+        template<class Streams>
+        auto accept(Streams& mux) -> Loop {
             while (!parent.closed) {
                 auto sid = co_await mux.accept_stream();
                 if (!sid) break;
                 // Own the accepted ID before any operation that can throw.
-                typename MuxSession::StreamHandle stream(mux, *sid);
-                ++active_children;
+                typename Streams::StreamHandle stream(mux, *sid);
+                ++active;
                 try {
                     capy::run_async(context.get_executor(),
-                        [on_child_done]() noexcept { on_child_done(); },
-                        [on_child_done](std::exception_ptr) noexcept { on_child_done(); })(
+                        [this]() noexcept { child_done(); },
+                        [this](std::exception_ptr) noexcept { child_done(); })(
                         serve_mux_child(parent, context, policy, std::move(stream)));
                 } catch (...) {
-                    on_child_done();
+                    child_done();
                 }
             }
             co_return capy::results<>{};
-        };
-        try {
-            (void)co_await capy::when_all(run_proto(), accept_loop());
-        } catch (...) {
-            mux.cancel();
         }
-        parent.close();
-        mux.cancel();
-        while (active_children > 0) {
-            child_done.clear();
-            if (active_children == 0) break;
-            auto [ec] = co_await child_done.wait();
-            if (ec && active_children > 0) co_await capy::yield_to_executor();
+
+        auto drain() -> capy::task<> {
+            // No further accepts. The last child signals once, even when the
+            // parent has already canceled the token inherited by this task.
+            idle.clear();
+            if (active) (void)co_await idle.wait();
         }
-    }
+
+        auto drive(Loop protocol, Loop accepting) -> capy::task<> {
+            // Both protocol drivers cancel the accept wait on every exit.
+            try {
+                (void)co_await capy::when_all(std::move(protocol), std::move(accepting));
+            } catch (...) {
+                parent.close();
+            }
+            if (!parent.closed) parent.close();
+            if (active) co_await capy::run(std::stop_token{})(drain());
+        }
+    };
 
     template<class Lower>
     auto run_mux_server(Session& parent, corosio::io_context& context, rules::RouteProgram const& policy,
         Lower& lower, std::uint8_t proto, std::uint32_t max_streams) -> capy::task<> {
-        std::uint32_t const effective_max = max_streams;
+        if (parent.closed) co_return;
+        MuxChildren children{parent, context, policy};
         if (proto == mux::sing::proto_h2mux) {
-            mux::h2mux::Session<Lower> mux(lower, false, mux::h2mux::Limits{.max_streams = effective_max});
-            co_await drive_mux_server(parent, context, policy, mux);
+            mux::h2mux::Session<Lower> mux(lower, false, mux::h2mux::Limits{.max_streams = max_streams});
+            std::stop_callback stop(parent.stop.get_token(), [&]() noexcept { mux.cancel(); });
+            co_await children.drive(mux.run(), children.accept<mux::h2mux::Streams>(mux));
         } else {
-            mux::smux::Session<Lower> mux(lower, false, mux::smux::version_2, mux::smux::Limits{.max_streams = effective_max});
-            co_await drive_mux_server(parent, context, policy, mux);
+            mux::smux::Session<Lower> mux(lower, false, mux::smux::version_2, mux::smux::Limits{.max_streams = max_streams});
+            std::stop_callback stop(parent.stop.get_token(), [&]() noexcept { mux.cancel(); });
+            co_await children.drive(mux.run(), children.accept(mux));
         }
     }
 }

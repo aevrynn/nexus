@@ -210,7 +210,19 @@ export namespace mux::sing {
     public:
         explicit PaddingStream(Lower& lower) noexcept : lower_(lower) {}
 
-        auto read(std::span<std::uint8_t> out) -> capy::task<std::expected<std::size_t, std::string>> {
+        using ReadTask=capy::task<std::expected<std::size_t, std::string>>;
+
+        auto read(std::span<std::uint8_t> out) -> ReadTask {
+            if constexpr (std::same_as<decltype(lower_.read(out)),ReadTask>) {
+                if (read_chunks_==first_paddings && !read_remaining_ && !padding_remaining_)
+                    return lower_.read(out);
+            }
+            return read_padded(out);
+        }
+
+    private:
+        auto read_padded(std::span<std::uint8_t> out) -> ReadTask {
+            if (out.empty()) co_return std::size_t{0};
             for (;;) {
                 if (read_remaining_ > 0) {
                     auto want = std::min(out.size(), read_remaining_);
@@ -227,7 +239,7 @@ export namespace mux::sing {
                     std::size_t got = 0;
                     while (got < hdr.size()) {
                         auto r = co_await lower_.read(std::span(hdr).subspan(got));
-                        if (!r) co_return std::unexpected(std::string("padded header read error"));
+                        if (!r || *r>hdr.size()-got) co_return std::unexpected(std::string("padded header read error"));
                         if (*r == 0) {
                             if (got == 0) co_return std::size_t{0};
                             co_return std::unexpected(std::string("truncated padded header"));
@@ -245,7 +257,7 @@ export namespace mux::sing {
             }
         }
 
-        auto send(std::span<std::uint8_t const> bytes) -> capy::task<bool> {
+        auto send_padded(std::span<std::uint8_t const> bytes) -> capy::task<bool> {
             while (!bytes.empty()) {
                 if (write_chunks_ < first_paddings) {
                     auto chunk = bytes.first(std::min<std::size_t>(bytes.size(), 65535));
@@ -261,7 +273,12 @@ export namespace mux::sing {
             co_return true;
         }
 
-        auto close_output() -> capy::task<bool> { co_return co_await lower_.close_output(); }
+    public:
+        auto send(std::span<std::uint8_t const> bytes) -> capy::task<bool> {
+            if (write_chunks_==first_paddings && !bytes.empty()) return lower_.send(bytes);
+            return send_padded(bytes);
+        }
+        auto close_output() { return lower_.close_output(); }
         auto cancel() noexcept -> void { lower_.cancel(); }
     };
 }

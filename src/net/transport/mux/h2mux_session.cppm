@@ -20,9 +20,8 @@ export namespace mux::h2mux {
         void* const lower_;
         void (*const cancel_lower_)(void*) noexcept;
         Limits limits_;
-        capy::async_event rx_ev_, tx_ev_, accept_ev_, write_ev_;
+        capy::async_event accept_ev_, write_ev_;
         Core core_;
-        std::uint64_t flushed_seq_ = 0;
         bool client_;
         bool closed_ = false, running_ = false;
 
@@ -82,24 +81,21 @@ export namespace mux::h2mux {
         template<class Lower>
         auto write_loop(Lower& lower) -> capy::task<capy::results<>> {
             PartGuard guard{*this};
-            constexpr std::size_t kBuf = 16384;
-            auto buf = std::make_unique_for_overwrite<std::uint8_t[]>(kBuf);
             while (!closed_) {
                 reclaim();
                 if (!core_.usable()) break;
-                auto const seq = ++core_.policy().send_seq;
-                auto out = core_.output(std::span<std::uint8_t>(buf.get(), kBuf));
+                // No other writer or native teardown can run until this loop exits.
+                auto out = core_.take_output();
                 if (!out) {
                     cancel();
                     co_return capy::results<>{std::make_error_code(std::errc::protocol_error)};
                 }
-                if (*out > 0) {
-                    if (!co_await lower.send(std::span<std::uint8_t const>(buf.get(), *out))) {
+                if (!out->empty()) {
+                    if (!co_await lower.send(*out)) {
                         cancel();
                         co_return capy::results<>{std::make_error_code(std::errc::io_error)};
                     }
-                    flushed_seq_ = seq;
-                    tx_ev_.set();
+                    core_.policy().flushed();
                     continue;
                 }
                 write_ev_.clear();
@@ -116,7 +112,7 @@ export namespace mux::h2mux {
             : lower_(std::addressof(lower)), cancel_lower_([](void* p) noexcept { static_cast<Lower*>(p)->cancel(); }),
               limits_(limits),
               core_(make_core_limits(limits), http2::detail::LocalAccounting(limits.library_bytes),
-                    client, limits, &rx_ev_, &tx_ev_, &accept_ev_, &write_ev_),
+                    client, limits, &accept_ev_, &write_ev_),
               client_(client) {
             auto started = core_.start(client ? http2::detail::Role::client : http2::detail::Role::server,
                                        make_core_limits(limits));
@@ -139,12 +135,10 @@ export namespace mux::h2mux {
                     core_.policy().mark_closed(*st);
                     if (!st->remote_end) st->failed = true;
                     st->tx.clear();
-                    st->tx_off = st->tx_bytes = 0;
+                    st->readable.set(); st->writable.set();
                 }
             }
             cancel_lower_(lower_);
-            rx_ev_.set();
-            tx_ev_.set();
             accept_ev_.set();
             write_ev_.set();
         }
@@ -216,15 +210,7 @@ export namespace mux::h2mux {
             for (;;) {
                 auto* st = core_.policy().find(id);
                 if (!st || st->released) co_return std::unexpected(std::string("h2mux stream closed"));
-                if (st->rx_off < st->rx.size()) {
-                    auto n = std::min(out.size(), st->rx.size() - st->rx_off);
-                    std::memcpy(out.data(), st->rx.data() + st->rx_off, n);
-                    st->rx_off += n;
-                    if (st->rx_off == st->rx.size()) {
-                        st->rx.clear();
-                        st->rx_off = 0;
-                        if (st->rx.capacity() > 65536) std::vector<std::uint8_t>{}.swap(st->rx);
-                    }
+                if (auto n = st->rx.read(out)) {
                     if (st->uncredited > 0 && core_.native() && !closed_) {
                         auto credit = std::min(n, st->uncredited);
                         auto rc = st->closed
@@ -239,17 +225,10 @@ export namespace mux::h2mux {
                 if (closed_) co_return std::unexpected(std::string("h2mux session closed"));
                 if (deadline && std::chrono::steady_clock::now() >= *deadline)
                     co_return std::unexpected(std::string("h2mux stream read timeout"));
-                rx_ev_.clear();
-                st = core_.policy().find(id);
-                if (!st || st->rx_off < st->rx.size() || st->failed || st->remote_end || st->closed || closed_) continue;
-                std::error_code ec;
-                if (deadline) {
-                    auto [e] = co_await corosio::timeout(rx_ev_.wait(), *deadline);
-                    ec = e;
-                } else {
-                    auto [e] = co_await rx_ev_.wait();
-                    ec = e;
-                }
+                // No executor handoff between the state check and arming the wait.
+                st->readable.clear();
+                auto [ec] = deadline ? co_await corosio::timeout(st->readable.wait(), *deadline)
+                                     : co_await st->readable.wait();
                 if (ec) co_return std::unexpected(std::string("h2mux stream read canceled"));
             }
         }
@@ -260,21 +239,15 @@ export namespace mux::h2mux {
                 auto* st = core_.policy().find(id);
                 if (closed_ || !core_.usable() || !st || st->released || st->failed || st->closed || st->local_end_req)
                     co_return false;
-                if (st->tx_bytes >= limits_.max_tx_queue) {
-                    tx_ev_.clear();
-                    st = core_.policy().find(id);
-                    if (closed_ || !st || st->failed || st->closed || st->local_end_req) co_return false;
-                    if (st->tx_bytes >= limits_.max_tx_queue) {
-                        auto [ec] = co_await tx_ev_.wait();
-                        if (ec || closed_) co_return false;
-                        continue;
-                    }
+                if (st->tx.size() >= limits_.max_tx_queue) {
+                    st->writable.clear();
+                    auto [ec] = co_await st->writable.wait();
+                    if (ec || closed_) co_return false;
+                    continue;
                 }
-                auto avail = limits_.max_tx_queue - st->tx_bytes;
-                auto n = std::min<std::size_t>({data.size(), avail, 32768});
-                try { st->tx.emplace_back(data.begin(), data.begin() + n); }
+                auto const n = std::min(data.size(),limits_.max_tx_queue-st->tx.size());
+                try { st->tx.append(data.first(n)); }
                 catch (...) { co_return false; }
-                st->tx_bytes += n;
                 if (st->deferred && core_.native()) {
                     if (h2::nghttp2_session_resume_data(core_.native(), id)) { cancel(); co_return false; }
                     st->deferred = false;
@@ -290,6 +263,7 @@ export namespace mux::h2mux {
             auto* st = core_.policy().find(id);
             if (closed_ || !core_.usable() || !st || st->released || st->failed || st->closed) co_return false;
             st->local_end_req = true;
+            st->writable.set();
             if (st->deferred && core_.native()) {
                 if (h2::nghttp2_session_resume_data(core_.native(), id)) { cancel(); co_return false; }
                 st->deferred = false;
@@ -297,12 +271,11 @@ export namespace mux::h2mux {
             write_ev_.set();
             while (!closed_) {
                 st = core_.policy().find(id);
-                if (!st || st->failed) co_return false;
-                if (st->local_end_sent && flushed_seq_ >= st->end_send_seq) co_return true;
-                if (st->closed) co_return !st->failed;
-                tx_ev_.clear();
-                if ((st->local_end_sent && flushed_seq_ >= st->end_send_seq) || st->closed || st->failed || closed_) continue;
-                auto [ec] = co_await tx_ev_.wait();
+                if (!st || st->failed || st->released) co_return false;
+                if (st->local_end_flushed) co_return true;
+                if (st->closed && core_.policy().flushing_end != id) co_return false;
+                st->writable.clear();
+                auto [ec] = co_await st->writable.wait();
                 if (ec) co_return false;
             }
             co_return false;
@@ -314,14 +287,13 @@ export namespace mux::h2mux {
             if (!st || st->released) return;
             core_.policy().mark_released(*st);
             st->tx.clear();
-            st->tx_off = st->tx_bytes = 0;
+            st->rx.clear();
+            st->readable.set(); st->writable.set();
             if (!st->closed && !closed_ && core_.usable() && core_.native()) {
                 (void)h2::nghttp2_submit_rst_stream(core_.native(), 0, id, h2::NGHTTP2_CANCEL);
                 write_ev_.set();
             }
             reclaim();
-            rx_ev_.set();
-            tx_ev_.set();
         }
     };
 

@@ -1,4 +1,3 @@
-// Wave 31 Track 31B unit tests: WebSocket Early Data, gRPC HTTP/2 Keepalive PING, and Multiplex h2mux.
 import std;
 import capy;
 import corosio;
@@ -420,20 +419,20 @@ namespace {
         require(client_ok.load() == num_streams && served.load() == num_streams,
                 proto == mux::sing::proto_h2mux ? "h2mux round-trip failed" : "smux auto-detect round-trip failed");
     }
-
     auto h2mux_dos_server(RawSockStream& sraw, io::io_context& ctx, std::size_t max_streams, std::atomic<int>& served) -> capy::task<> {
         mux::h2mux::Session<RawSockStream> srv(sraw, false, mux::h2mux::Limits{.max_streams = max_streams});
         co_await run_echo_server(srv, ctx, served);
     }
     auto h2mux_dos_client(RawSockStream& craw, std::size_t max_streams, bool& valid_ok) -> capy::task<> {
         using Core = http2::detail::SessionCore<mux::h2mux::detail::Policy>;
-        capy::async_event rx, tx, acc, wr;
         http2::detail::CoreLimits clim{262144, 65535, 32, 4096, 16, 4096, 4096, 64, 5000, 16384};
-        Core client(clim, http2::detail::LocalAccounting(4 * 1024 * 1024), true, mux::h2mux::Limits{}, &rx, &tx, &acc, &wr);
+        Core client(clim, http2::detail::LocalAccounting(4 * 1024 * 1024), true, mux::h2mux::Limits{}, nullptr, nullptr);
         require(client.start(http2::detail::Role::client, clim).has_value(), "raw h2 client start");
         auto flush_out = [&]() -> capy::task<> {
-            std::array<std::uint8_t, 16384> buf{};
-            for (;;) { auto n = client.output(buf); if (!n || *n == 0) break; require(co_await craw.send(std::span(buf).first(*n)), "raw h2 send"); }
+            for (auto chunk = client.take_output(); chunk && !chunk->empty(); chunk = client.take_output()) {
+                require(co_await craw.send(*chunk), "raw h2 send");
+                client.policy().flushed();
+            }
         };
         auto pump_rx = [&]() -> capy::task<> {
             std::array<std::uint8_t, 4096> buf{};
@@ -453,21 +452,22 @@ namespace {
         auto req = mux::sing::encode_stream_request({false, false, net::ProxyAddress{net::ProxyAddressFamily::ipv4, {127, 0, 0, 1}, 4, 9000}});
         require(req.has_value(), "encode req");
         req->insert(req->end(), {'o', 'k'});
-        raw->tx.push_back(std::move(*req)); raw->tx_bytes = raw->tx.front().size(); raw->local_end_req = true;
+        raw->tx.append(*req); raw->local_end_req = true;
         client.policy().streams.emplace(id, std::move(st));
         co_await flush_out();
         while (!raw->remote_end && !raw->failed) { co_await pump_rx(); co_await flush_out(); }
-        valid_ok = !raw->failed && raw->rx.size() == 3 && raw->rx[0] == 0 && raw->rx[1] == 'o' && raw->rx[2] == 'k';
+        std::array<std::uint8_t, 3> reply;
+        valid_ok = !raw->failed && raw->local_end_flushed && raw->rx.read(reply) == 3 && raw->rx.empty() && reply[0] == 0 && reply[1] == 'o' && reply[2] == 'k';
         craw.sock.close();
     }
     void test_h2mux_reclaim_order() {
-        mux::h2mux::detail::Policy policy(false, {}, nullptr, nullptr, nullptr, nullptr);
-        mux::h2mux::detail::StreamState a, b;
+        using namespace mux::h2mux::detail;
+        Policy policy(false, {}, nullptr, nullptr);
+        StreamState a, b;
         policy.track_stream_inserted(); policy.track_stream_inserted();
         policy.mark_closed(a); policy.mark_released(b);
         require(!policy.take_reclaimable() && policy.open_count()==0 && policy.active_user_streams()==1, "half-released streams survive");
-        policy.mark_released(a); policy.mark_closed(b);
-        policy.mark_closed(a); policy.mark_released(b);
+        policy.mark_released(a); policy.mark_closed(b); policy.mark_closed(a); policy.mark_released(b);
         require(policy.take_reclaimable()==&b && policy.take_reclaimable()==&a && !policy.take_reclaimable(), "reclaim once in either order");
         require(!policy.active_user_streams(), "no remaining stream leases");
     }

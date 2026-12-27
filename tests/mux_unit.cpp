@@ -146,7 +146,7 @@ namespace {
         PaddingStream<MemoryPipe> writer(pipe), reader(pipe);
         std::vector<std::uint8_t> expected, actual;
         bool io_ok = false;
-        capy::run_async(ctx.get_executor())([&]() -> capy::task<> {
+        auto roundtrip = [&]() -> capy::task<> {
             for (std::size_t i = 0; i < 20; ++i) {
                 std::vector<std::uint8_t> msg(32 + i * 3, static_cast<std::uint8_t>(0x20 + i));
                 if (!co_await writer.send(msg)) co_return;
@@ -162,7 +162,8 @@ namespace {
             io_ok = (pipe.writes.size() == 20 && expected == actual);
             for (std::size_t i = 0; i < first_paddings; ++i) io_ok = io_ok && pipe.writes[i].size() > 4 + (32 + i * 3);
             for (std::size_t i = first_paddings; i < 20; ++i) io_ok = io_ok && pipe.writes[i].size() == 32 + i * 3;
-        }());
+        };
+        capy::run_async(ctx.get_executor())(roundtrip());
         ctx.run_for(2s);
         require(io_ok, "20-chunk PaddingStream roundtrip");
     }
@@ -175,22 +176,10 @@ namespace {
         require(server.accept(1).has_value() && server.accept(3).has_value(), "server accept IDs");
         require(server.accept(0).error() == StreamError::invalid && server.accept(1).error() == StreamError::duplicate, "reject bad/dup ID");
 
-        for (std::size_t i = 0; i < 8; ++i) {
-            require(client.tx_window_available(1) == default_max_frame_size, "tx window step");
-            client.record_tx(1, default_max_frame_size);
-        }
-        require(client.tx_window_available(1) == 0 && client.on_upd(1, UpdPayload{131072, initial_peer_window}) &&
-                client.tx_window_available(1) == default_max_frame_size, "tx window exhausted & upd restore");
-
-        auto s5 = client.open();
-        require(s5 && *s5 == 5, "open stream 5");
-        client.record_tx(*s5, 0xFFFF'FF00u);
-        require(client.on_upd(*s5, UpdPayload{0xFFFF'FF00u, initial_peer_window}) &&
-                client.tx_window_available(*s5) == default_max_frame_size, "wraparound align");
-        client.record_tx(*s5, 300);
-        client.record_tx(*s5, initial_peer_window - 300);
-        require(client.tx_window_available(*s5) == 0 && client.on_upd(*s5, UpdPayload{44u, initial_peer_window}) &&
-                client.tx_window_available(*s5) == 300u, "uint32 wraparound arithmetic");
+        for (std::size_t i = 0; i < 8; ++i)
+            require(client.reserve_tx(1, default_max_frame_size) == default_max_frame_size, "reserve a frame");
+        require(client.reserve_tx(1, 1) == 0 && client.on_upd(1, {131072, initial_peer_window}) &&
+                client.reserve_tx(1, default_max_frame_size) == default_max_frame_size, "restore tx window");
 
         std::vector<std::uint8_t> chunk(32768, 0xAB);
         for (int i = 0; i < 4; ++i) require(server.push(1, chunk) == PushResult::queued, "push rx chunk");
@@ -228,11 +217,12 @@ namespace {
             cok = !ec;
             co_return capy::results<>{};
         };
-        capy::run_async(ctx.get_executor())([&]() -> capy::task<> {
+        auto connect_pair = [&]() -> capy::task<> {
             auto [err, a, c] = co_await capy::when_all(accept_fn(), connect_fn());
             (void)a; (void)c;
             done = !err;
-        }());
+        };
+        capy::run_async(ctx.get_executor())(connect_pair());
         ctx.restart();
         (void)ctx.run_for(3s);
         acc.close();
@@ -285,9 +275,10 @@ namespace {
             csess.cancel();
             co_return capy::results<>{};
         };
-        capy::run_async(ctx.get_executor())([&]() -> capy::task<> {
+        auto exchange = [&]() -> capy::task<> {
             (void)co_await capy::when_all(csess.run(), ssess.run(), client_job(), server_job());
-        }());
+        };
+        capy::run_async(ctx.get_executor())(exchange());
         ctx.restart();
         (void)ctx.run_for(5s);
         require(c_ok && s_ok && csess.drained() && ssess.drained(), "v2 >300KiB cmdUPD + drained");
@@ -342,9 +333,10 @@ namespace {
             csess.cancel();
             co_return capy::results<>{};
         };
-        capy::run_async(ctx.get_executor())([&]() -> capy::task<> {
+        auto exchange = [&]() -> capy::task<> {
             (void)co_await capy::when_all(csess.run(), ssess.run(), client_job(), server_job());
-        }());
+        };
+        capy::run_async(ctx.get_executor())(exchange());
         ctx.restart();
         (void)ctx.run_for(5s);
         require(c_ok && s_ok && csess.drained() && ssess.drained(), "v2 PaddingStream 20 msgs + drained");
@@ -391,7 +383,7 @@ namespace {
             csess.release_stream(*sid);
             co_return capy::results<>{};
         };
-        capy::run_async(ctx.get_executor())([&]() -> capy::task<> {
+        auto exchange = [&]() -> capy::task<> {
             auto run_clients = [&]() -> capy::task<capy::results<>> {
                 (void)co_await capy::when_all(client_worker(0), client_worker(1), client_worker(2), client_worker(3));
                 (void)co_await cl.close_output();
@@ -400,7 +392,8 @@ namespace {
             };
             (void)co_await capy::when_all(csess.run(), ssess.run(), run_clients(),
                 server_worker(), server_worker(), server_worker(), server_worker());
-        }());
+        };
+        capy::run_async(ctx.get_executor())(exchange());
         ctx.restart();
         (void)ctx.run_for(5s);
         require(c_done == 4 && s_done == 4 && ssess.protocol_version() == mux::smux::version_2 &&

@@ -3,6 +3,7 @@ export module mux.h2mux_policy;
 import std;
 import containers.flat_id_map;
 import capy;
+import mux.stream;
 import http2.headers;
 import http2.session_core;
 import nghttp2;
@@ -25,13 +26,11 @@ export namespace mux::h2mux {
             // the user have both finished, in either order.
             StreamState* reclaim_next = nullptr;
             std::int32_t id = 0;
-            std::vector<std::uint8_t> rx;
-            std::size_t rx_off = 0, uncredited = 0;
-            std::deque<std::vector<std::uint8_t>> tx;
-            std::size_t tx_off = 0, tx_bytes = 0;
-            std::uint64_t end_send_seq = 0;
+            mux::ByteQueue rx, tx;
+            capy::async_event readable, writable;
+            std::size_t uncredited = 0;
             bool response_ready = false, remote_end = false, local_end_req = false;
-            bool local_end_sent = false, closed = false, failed = false, deferred = false, released = false;
+            bool local_end_flushed = false, closed = false, failed = false, deferred = false, released = false;
         };
 
         struct Policy {
@@ -41,19 +40,18 @@ export namespace mux::h2mux {
             containers::FlatIdMap<std::int32_t, std::unique_ptr<StreamState>> streams;
             std::deque<std::int32_t> accepted;
             std::optional<int> failure_code;
-            std::uint64_t send_seq = 0;
+            // mem_send2 returns one serialized chunk. Keep its stream ID,
+            // never a pointer that could dangle across the transport await.
+            std::int32_t flushing_end = 0;
             std::size_t open_count_ = 0;
             std::size_t active_user_streams_ = 0;
             StreamState* reclaim_head_ = nullptr;
             bool draining = false;
-            capy::async_event* rx_ev = nullptr;
-            capy::async_event* tx_ev = nullptr;
             capy::async_event* accept_ev = nullptr;
             capy::async_event* write_ev = nullptr;
 
-            Policy(bool is_client, Limits lim, capy::async_event* rx, capy::async_event* tx,
-                   capy::async_event* acc, capy::async_event* wr) noexcept
-                : client(is_client), limits(lim), rx_ev(rx), tx_ev(tx), accept_ev(acc), write_ev(wr) {}
+            Policy(bool is_client, Limits lim, capy::async_event* acc, capy::async_event* wr) noexcept
+                : client(is_client), limits(lim), accept_ev(acc), write_ev(wr) {}
 
             static auto core_error(http2::detail::CoreError, int code = 0) noexcept -> int { return code ? code : -1; }
             auto core_fail(http2::detail::CoreError, int code = 0) noexcept -> int {
@@ -98,6 +96,7 @@ export namespace mux::h2mux {
             auto reject_headers(Core& core, std::int32_t id, http2::detail::CoreError) noexcept -> int {
                 if (auto* st = find(id)) {
                     st->failed = true;
+                    st->readable.set(); st->writable.set();
                     if (!client && !st->response_ready) mark_released(*st);
                 }
                 auto rc = h2::nghttp2_submit_rst_stream(core.native(), 0, id, h2::NGHTTP2_CANCEL);
@@ -133,10 +132,12 @@ export namespace mux::h2mux {
                     if (frame.goaway.error_code)
                         return core_fail(http2::detail::CoreError::http2, static_cast<int>(frame.goaway.error_code));
                     if (client) {
-                        for (auto& [id, st] : streams)
-                            if (st && id > frame.goaway.last_stream_id) st->failed = true;
-                        if (rx_ev) rx_ev->set();
-                        if (tx_ev) tx_ev->set();
+                        for (auto& [id, st] : streams) {
+                            if (!st || id <= frame.goaway.last_stream_id) continue;
+                            st->failed = true;
+                            st->readable.set();
+                            st->writable.set();
+                        }
                     }
                     return 0;
                 }
@@ -172,22 +173,22 @@ export namespace mux::h2mux {
                         if (!ok_status) {
                             st->failed = true;
                             auto rc = h2::nghttp2_submit_rst_stream(core.native(), 0, st->id, h2::NGHTTP2_CANCEL);
-                            if (rx_ev) rx_ev->set();
-                            if (tx_ev) tx_ev->set();
+                            st->readable.set();
+                            st->writable.set();
                             return rc ? core_fail(http2::detail::CoreError::http2, rc) : 0;
                         }
                         st->response_ready = true;
                         if (end) st->remote_end = true;
-                        if (rx_ev) rx_ev->set();
+                        st->readable.set();
                     } else if (end) {
                         st->remote_end = true;
-                        if (rx_ev) rx_ev->set();
+                        st->readable.set();
                     }
                     return 0;
                 }
                 if (frame.hd.type == h2::NGHTTP2_DATA && end) {
                     st->remote_end = true;
-                    if (rx_ev) rx_ev->set();
+                    st->readable.set();
                 }
                 return 0;
             }
@@ -196,13 +197,17 @@ export namespace mux::h2mux {
             auto sent(Core&, h2::nghttp2_frame const& frame) noexcept -> int {
                 if ((frame.hd.type == h2::NGHTTP2_DATA || frame.hd.type == h2::NGHTTP2_HEADERS) &&
                     (frame.hd.flags & h2::NGHTTP2_FLAG_END_STREAM)) {
-                    if (auto* st = find(frame.hd.stream_id)) {
-                        st->local_end_sent = true;
-                        st->end_send_seq = send_seq;
-                        if (tx_ev) tx_ev->set();
-                    }
+                    flushing_end = frame.hd.stream_id;
                 }
                 return 0;
+            }
+
+            auto flushed() noexcept -> void {
+                if (flushing_end == 0) return;
+                if (auto* st = find(std::exchange(flushing_end, 0))) {
+                    st->local_end_flushed = true;
+                    st->writable.set();
+                }
             }
 
             template<class Core>
@@ -212,16 +217,10 @@ export namespace mux::h2mux {
                     auto rc = h2::nghttp2_session_consume_connection(core.native(), bytes.size());
                     return rc ? core_fail(http2::detail::CoreError::http2, rc) : 0;
                 }
-                if (st->rx_off > 0 && (st->rx_off >= 65536 || st->rx_off == st->rx.size())) {
-                    auto rem = st->rx.size() - st->rx_off;
-                    if (rem > 0) std::memmove(st->rx.data(), st->rx.data() + st->rx_off, rem);
-                    st->rx.resize(rem);
-                    st->rx_off = 0;
-                }
-                try { st->rx.insert(st->rx.end(), bytes.begin(), bytes.end()); }
+                try { st->rx.append(bytes); }
                 catch (...) { return core_fail(http2::detail::CoreError::allocation, h2::NGHTTP2_ERR_NOMEM); }
                 st->uncredited += bytes.size();
-                if (rx_ev) rx_ev->set();
+                st->readable.set();
                 return 0;
             }
 
@@ -233,9 +232,8 @@ export namespace mux::h2mux {
                     if (!client && !st->response_ready) mark_released(*st);
                     if (code != h2::NGHTTP2_NO_ERROR) st->failed = true;
                     st->tx.clear();
-                    st->tx_off = st->tx_bytes = 0;
-                    if (rx_ev) rx_ev->set();
-                    if (tx_ev) tx_ev->set();
+                    st->readable.set();
+                    st->writable.set();
                 }
                 return 0;
             }
@@ -253,18 +251,9 @@ export namespace mux::h2mux {
                     st->deferred = true;
                     return h2::NGHTTP2_ERR_DEFERRED;
                 }
-                std::size_t copied = 0;
-                while (copied < length && !st->tx.empty()) {
-                    auto& front = st->tx.front();
-                    auto n = std::min(length - copied, front.size() - st->tx_off);
-                    std::memcpy(output + copied, front.data() + st->tx_off, n);
-                    copied += n;
-                    st->tx_off += n;
-                    st->tx_bytes -= n;
-                    if (st->tx_off == front.size()) { st->tx.pop_front(); st->tx_off = 0; }
-                }
+                auto const copied = st->tx.read({output,length});
                 if (st->tx.empty() && st->local_end_req) *flags |= h2::NGHTTP2_DATA_FLAG_EOF;
-                if (tx_ev) tx_ev->set();
+                if (copied) st->writable.set();
                 return static_cast<h2::nghttp2_ssize>(copied);
             }
         };

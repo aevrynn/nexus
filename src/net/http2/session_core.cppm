@@ -254,19 +254,31 @@ export namespace http2::detail {
             if (rc<0 && !failure()) policy_.core_fail(CoreError::http2,static_cast<int>(rc));
             if (failure()) return std::unexpected(*failure()); return static_cast<std::size_t>(rc);
         }
-        auto output(std::span<std::uint8_t> bytes) noexcept -> std::expected<std::size_t,Failure> {
+        // The view is valid until the next output call or native teardown.
+        // Only a single writer that owns the session through send may borrow it.
+        auto take_output() noexcept -> std::expected<std::span<std::uint8_t const>,Failure> {
             if (!usable() || !session_) return std::unexpected(failure().value_or(Policy::core_error(CoreError::state)));
-            if (bytes.empty()) return 0;
+            if (output_left_) return std::span(output_,std::exchange(output_left_,0));
             active_=true;
-            if (!output_left_) {
-                auto rc=h2::nghttp2_session_mem_send2(session_,&output_);
-                if (rc<0 && !failure()) policy_.core_fail(CoreError::http2,static_cast<int>(rc));
-                if (rc>=0) output_left_=static_cast<std::size_t>(rc);
-            }
+            auto rc=h2::nghttp2_session_mem_send2(session_,&output_);
             active_=false;
+            if (rc<0 && !failure()) policy_.core_fail(CoreError::http2,static_cast<int>(rc));
             if (failure()) return std::unexpected(*failure());
-            auto count=std::min(bytes.size(),output_left_);
-            if (count) { std::memcpy(bytes.data(),output_,count); output_+=count; output_left_-=count; }
+            return std::span(output_,static_cast<std::size_t>(rc));
+        }
+        auto output(std::span<std::uint8_t> bytes) noexcept -> std::expected<std::size_t,Failure> {
+            if (bytes.empty()) {
+                if (!usable() || !session_) return std::unexpected(failure().value_or(Policy::core_error(CoreError::state)));
+                return 0;
+            }
+            auto frame=take_output();
+            if (!frame) return std::unexpected(frame.error());
+            auto count=std::min(bytes.size(),frame->size());
+            if (count) {
+                std::memcpy(bytes.data(),frame->data(),count);
+                output_+=count;
+                output_left_=frame->size()-count;
+            }
             return count;
         }
     };

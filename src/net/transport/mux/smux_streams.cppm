@@ -1,12 +1,15 @@
 // Dynamic O(1) smux v2 stream table and sliding-window flow-control accounting.
 export module mux.smux_streams;
 import std;
+import capy;
 import containers.flat_hash_map;
+import containers.lru_slab;
+import mux.stream;
 import mux.smux_wire;
 
 export namespace mux::smux {
     enum class StreamError { closed, full, exhausted, invalid, duplicate, backpressure };
-    enum class PushResult { queued, discarded, backpressure };
+    enum class PushResult { queued, discarded, backpressure, too_large };
 
     struct Limits {
         std::size_t max_streams = 0; // 0 = unbounded (aligned with sing-box)
@@ -27,16 +30,17 @@ export namespace mux::smux {
 
     class StreamTable {
         struct Stream {
-            std::uint32_t id = 0;
-            std::deque<std::vector<std::uint8_t>> rx_queue;
-            std::size_t rx_buffered = 0, rx_offset = 0;
+            mux::ByteQueue rx;
+            capy::async_event readable, writable;
             bool remote_fin = false, local_fin = false;
             std::uint32_t rx_consumed = 0, rx_last_upd = 0;
             std::uint32_t rx_window = initial_peer_window;
             std::uint32_t tx_sent = 0, tx_peer_consumed = 0, tx_peer_window = initial_peer_window;
         };
 
-        containers::FlatHashMap<std::uint32_t, Stream> streams_;
+        // Slots keep suspended event waiters stable across table growth.
+        // There is no LRU eviction here. Only release() removes a stream.
+        containers::LruSlab<std::uint32_t, Stream, containers::FlatHash<std::uint32_t>, std::equal_to<>, 8> streams_;
         Limits limits_;
         bool client_;
         std::uint8_t version_;
@@ -48,15 +52,23 @@ export namespace mux::smux {
         auto find(this Self& self, std::uint32_t id) noexcept
             -> std::conditional_t<std::is_const_v<Self>, Stream const*, Stream*> {
             if (!id) return nullptr;
-            auto it = self.streams_.find(id);
-            return it == self.streams_.end() ? nullptr : &it->second;
+            auto slot = self.streams_.find_index(id);
+            return slot ? &self.streams_.slot_value(*slot) : nullptr;
+        }
+        auto insert(std::uint32_t id) -> std::expected<void, StreamError> {
+            auto const before=streams_.size();
+            auto slot=streams_.emplace(id);
+            if (!slot) return std::unexpected(StreamError::full);
+            if (before==streams_.size()) return std::unexpected(StreamError::duplicate);
+            streams_.slot_value(*slot).rx_window=static_cast<std::uint32_t>(limits_.per_stream_rx_bytes);
+            return {};
         }
     public:
         StreamTable(bool client, std::uint8_t version = version_2, Limits limits = {})
-            : limits_(limits), client_(client), version_(version), next_id_(client ? 1u : 2u) {
+            : streams_(limits.max_streams ? limits.max_streams : std::numeric_limits<std::size_t>::max()),
+              limits_(limits), client_(client), version_(version), next_id_(client ? 1u : 2u) {
             if (!limits.valid() || version != version_2)
                 throw std::invalid_argument("invalid smux stream limits");
-            streams_.reserve(limits_.max_streams > 0 ? std::min<std::size_t>(limits_.max_streams, 64) : 16);
         }
 
         StreamTable(StreamTable const&) = delete;
@@ -67,14 +79,8 @@ export namespace mux::smux {
         [[nodiscard]] auto open() -> std::expected<std::uint32_t, StreamError> {
             if (closed_) return std::unexpected(StreamError::closed);
             if (next_id_ > std::numeric_limits<std::uint32_t>::max()) return std::unexpected(StreamError::exhausted);
-            if (limits_.max_streams > 0 && streams_.size() >= limits_.max_streams) return std::unexpected(StreamError::full);
             auto id = static_cast<std::uint32_t>(next_id_);
-            auto [it, inserted] = streams_.try_emplace(id, Stream{
-                .id = id,
-                .rx_window = static_cast<std::uint32_t>(limits_.per_stream_rx_bytes),
-                .tx_peer_window = initial_peer_window,
-            });
-            if (!inserted) return std::unexpected(StreamError::duplicate);
+            if (auto added = insert(id); !added) return std::unexpected(added.error());
             next_id_ += 2;
             return id;
         }
@@ -83,33 +89,19 @@ export namespace mux::smux {
             if (closed_) return std::unexpected(StreamError::closed);
             bool const peer_parity_ok = client_ ? ((id & 1u) == 0u) : ((id & 1u) == 1u);
             if (!id || !peer_parity_ok) return std::unexpected(StreamError::invalid);
-            if (streams_.contains(id)) return std::unexpected(StreamError::duplicate);
-            if (limits_.max_streams > 0 && streams_.size() >= limits_.max_streams) return std::unexpected(StreamError::full);
-            streams_.try_emplace(id, Stream{
-                .id = id,
-                .rx_window = static_cast<std::uint32_t>(limits_.per_stream_rx_bytes),
-                .tx_peer_window = initial_peer_window,
-            });
-            return {};
+            return insert(id);
         }
 
         [[nodiscard]] auto push(std::uint32_t id, std::span<std::uint8_t const> payload) -> PushResult {
             auto* s = find(id);
             if (closed_ || !s || s->remote_fin || payload.empty()) return PushResult::discarded;
-            if (payload.size() > limits_.per_stream_rx_bytes ||
-                s->rx_buffered > limits_.per_stream_rx_bytes - payload.size() ||
-                payload.size() > limits_.total_rx_bytes ||
-                buffered_ > limits_.total_rx_bytes - payload.size())
-                return PushResult::backpressure;
-            auto const chunk_cap = std::max(limits_.max_frame_size, default_max_frame_size);
-            if (!s->rx_queue.empty() && s->rx_queue.back().size() <= chunk_cap &&
-                payload.size() <= chunk_cap - s->rx_queue.back().size()) {
-                s->rx_queue.back().insert(s->rx_queue.back().end(), payload.begin(), payload.end());
-            } else {
-                s->rx_queue.emplace_back(payload.begin(), payload.end());
-            }
-            s->rx_buffered += payload.size();
+            if (payload.size() > limits_.per_stream_rx_bytes) return PushResult::too_large;
+            if (s->rx.size() > limits_.per_stream_rx_bytes - payload.size() ||
+                buffered_ > limits_.total_rx_bytes - payload.size()) return PushResult::backpressure;
+            bool const wake = s->rx.empty();
+            s->rx.append(payload);
             buffered_ += payload.size();
+            if (wake) s->readable.set();
             return PushResult::queued;
         }
 
@@ -118,21 +110,13 @@ export namespace mux::smux {
             auto* s = find(id);
             if (!s) return std::unexpected(StreamError::invalid);
             if (out.empty()) return ReadOutcome{};
-            if (s->rx_queue.empty()) {
+            if (s->rx.empty()) {
                 if (closed_ && !s->remote_fin) return std::unexpected(StreamError::closed);
                 return s->remote_fin ? std::expected<ReadOutcome, StreamError>{ReadOutcome{0, std::nullopt}}
                                      : std::unexpected(StreamError::backpressure);
             }
-            auto& front = s->rx_queue.front();
-            auto count = std::min(out.size(), front.size() - s->rx_offset);
-            std::copy_n(front.begin() + s->rx_offset, count, out.begin());
-            s->rx_offset += count;
-            s->rx_buffered -= count;
+            auto count=s->rx.read(out.first(std::min(out.size(),limits_.max_frame_size)));
             buffered_ -= count;
-            if (s->rx_offset == front.size()) {
-                s->rx_queue.pop_front();
-                s->rx_offset = 0;
-            }
             s->rx_consumed = static_cast<std::uint32_t>(s->rx_consumed + count);
             std::optional<UpdPayload> upd;
             if (!s->remote_fin && !closed_) {
@@ -153,29 +137,34 @@ export namespace mux::smux {
             if (advance > inflight) return false;
             s->tx_peer_consumed = upd.consumed;
             s->tx_peer_window = upd.window;
+            if (inflight - advance < upd.window) s->writable.set();
             return true;
         }
 
-        [[nodiscard]] auto tx_window_available(std::uint32_t id) const noexcept -> std::size_t {
-            auto* s = find(id);
-            if (!s || closed_ || s->local_fin) return 0;
-            std::uint32_t inflight = s->tx_sent - s->tx_peer_consumed;
-            if (inflight >= s->tx_peer_window) return 0;
-            return std::min<std::size_t>(limits_.max_frame_size, s->tx_peer_window - inflight);
-        }
-
-        auto record_tx(std::uint32_t id, std::size_t n) noexcept -> void {
-            if (auto* s = find(id)) s->tx_sent = static_cast<std::uint32_t>(s->tx_sent + n);
+        // Check the window and reserve bytes with a single lookup. A zero
+        // reservation means wait for an update, nullopt means the stream ended.
+        [[nodiscard]] auto reserve_tx(std::uint32_t id, std::size_t requested) noexcept -> std::optional<std::size_t> {
+            auto* s=find(id);
+            if (!s || closed_ || s->local_fin) return std::nullopt;
+            auto const inflight=s->tx_sent-s->tx_peer_consumed;
+            if (inflight>=s->tx_peer_window) return 0;
+            auto n=std::min({requested,limits_.max_frame_size,std::size_t(s->tx_peer_window-inflight)});
+            s->tx_sent=static_cast<std::uint32_t>(s->tx_sent+n);
+            return n;
         }
 
         auto unrecord_tx(std::uint32_t id, std::size_t n) noexcept -> void {
-            if (auto* s = find(id)) s->tx_sent = static_cast<std::uint32_t>(s->tx_sent - n);
+            if (auto* s = find(id)) {
+                s->tx_sent = static_cast<std::uint32_t>(s->tx_sent - n);
+                s->writable.set();
+            }
         }
 
         auto finish_remote(std::uint32_t id) noexcept -> bool {
             auto* s = find(id);
             if (!s) return false;
             s->remote_fin = true;
+            s->readable.set();
             return true;
         }
 
@@ -183,6 +172,7 @@ export namespace mux::smux {
             auto* s = find(id);
             if (!s || s->local_fin) return false;
             s->local_fin = true;
+            s->writable.set();
             return true;
         }
 
@@ -193,24 +183,35 @@ export namespace mux::smux {
 
         [[nodiscard]] auto exists(std::uint32_t id) const noexcept -> bool { return find(id) != nullptr; }
 
+        // A single executor owns the table, including waiter registration.
+        // Erasing a slot cancels outstanding waits through async_event destruction.
+        auto readable(std::uint32_t id) noexcept -> capy::async_event* {
+            auto* s=find(id);
+            return s ? &s->readable : nullptr;
+        }
+        auto writable(std::uint32_t id) noexcept -> capy::async_event* {
+            auto* s=find(id);
+            return s ? &s->writable : nullptr;
+        }
+
         auto release(std::uint32_t id) noexcept -> bool {
-            auto it = streams_.find(id);
-            if (it == streams_.end()) return false;
-            buffered_ -= it->second.rx_buffered;
-            streams_.erase(it);
-            return true;
+            auto idx=streams_.find_index(id);
+            if (!idx) return false;
+            buffered_ -= streams_.slot_value(*idx).rx.size();
+            return streams_.erase(*idx);
         }
 
         auto close() noexcept -> void {
-            closed_ = true;
-            for (auto& [_, s] : streams_) {
+            if (std::exchange(closed_,true)) return;
+            streams_.for_each([&](std::uint32_t, std::uint32_t, Stream& s) {
                 s.local_fin = true;
                 if (!s.remote_fin) {
-                    buffered_ -= s.rx_buffered;
-                    s.rx_queue.clear();
-                    s.rx_buffered = s.rx_offset = 0;
+                    buffered_ -= s.rx.size();
+                    s.rx.clear();
                 }
-            }
+                s.readable.set();
+                s.writable.set();
+            });
         }
 
         [[nodiscard]] auto size() const noexcept -> std::size_t { return streams_.size(); }
