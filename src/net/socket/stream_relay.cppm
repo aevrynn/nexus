@@ -44,6 +44,27 @@ export namespace net::stream_relay {
         } else return *result;
     }
 
+    // Share the cold allocation and release paths across the adapters.
+    // Promotion happens only between writes and the next read.
+    class TransferBuffer {
+        PooledRelayBuffer<16640,16> small_;
+        PooledRelayBuffer<NEXUS_STREAM_RELAY_LARGE_BYTES,NEXUS_STREAM_RELAY_POOL_CAP> large_;
+    public:
+        static constexpr std::size_t initial_size=decltype(small_)::size;
+        static constexpr std::size_t promoted_size=decltype(large_)::size;
+
+        auto acquire() noexcept -> std::span<std::uint8_t> {
+            if (!small_.acquire()) return {};
+            return {small_.get(),small_.size};
+        }
+        auto promote() noexcept -> std::span<std::uint8_t> {
+            if (!large_.acquire()) return {small_.get(),small_.size};
+            small_.reset();
+            return {large_.get(),large_.size};
+        }
+        ~TransferBuffer() noexcept = default;
+    };
+
     // Adapters describe a single direction. Socket operations expose partial
     // writes; framed streams expose complete writes. The owner drains the task.
     template<template<class> class Coroutine=capy::task,class Adapter>
@@ -51,22 +72,28 @@ export namespace net::stream_relay {
         if constexpr (requires { adapter.delegates(); adapter.delegate(); })
             if (adapter.delegates()) co_return co_await adapter.delegate();
         if (!adapter.start()) co_return false;
-        PooledRelayBuffer<16640, 16> small_buf;
-        PooledRelayBuffer<NEXUS_STREAM_RELAY_LARGE_BYTES, NEXUS_STREAM_RELAY_POOL_CAP> large_buf;
-        if (!small_buf.acquire()) { adapter.read_failed(); co_return false; }
-        std::size_t total_bytes=0;
-        bool large_failed=false;
+        constexpr std::size_t limit=[]{
+            if constexpr (requires {Adapter::max_read_size;})
+                if (Adapter::max_read_size) return std::size_t(Adapter::max_read_size);
+            return std::numeric_limits<std::size_t>::max();
+        }();
+        constexpr std::size_t promote_at=65536;
+        constexpr bool can_grow=TransferBuffer::promoted_size>TransferBuffer::initial_size &&
+            limit>TransferBuffer::initial_size;
+        TransferBuffer buffer;
+        auto buf=buffer.acquire();
+        if (buf.empty()) { adapter.read_failed(); co_return false; }
+        if (buf.size()>limit) buf=buf.first(limit);
+        std::size_t remaining=promote_at;
         bool try_nonblock_read=false;
         bool eof=false;
         while (!eof) {
-            if (!large_buf && !large_failed && total_bytes>=65536) {
-                if (large_buf.acquire()) small_buf.reset();
-                else large_failed=true;
-            }
-            auto buf=large_buf ? std::span<std::uint8_t>(large_buf.get(),large_buf.size) : std::span<std::uint8_t>(small_buf.get(),small_buf.size);
-            if constexpr (requires { Adapter::max_read_size; }) {
-                if (Adapter::max_read_size && buf.size() > Adapter::max_read_size)
-                    buf = buf.first(Adapter::max_read_size);
+            if constexpr (can_grow) {
+                if (remaining==0) {
+                    buf=buffer.promote();
+                    if (buf.size()>limit) buf=buf.first(limit);
+                    remaining=std::numeric_limits<std::size_t>::max();
+                }
             }
             std::size_t got=0;
             bool need_async_read=true;
@@ -109,7 +136,10 @@ export namespace net::stream_relay {
                 if constexpr (Adapter::socket_input) try_nonblock_read=(got==buf.size());
             }
             adapter.after_read();
-            total_bytes+=got;
+            // Defer promotion until this borrowed chunk has been delivered.
+            if constexpr (can_grow) {
+                if (remaining<=promote_at) remaining-=std::min(got,remaining);
+            }
             if constexpr (requires {adapter.meters_output(); adapter.reserve_output(std::size_t{});}) {
                 if (adapter.meters_output()) {
                     auto pending=buf.first(got);

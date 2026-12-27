@@ -112,7 +112,49 @@ auto final_read(Fixture& f,std::size_t count) -> capy::task<> {
     f.done=true;
 }
 
+template<std::size_t Limit>
+struct GrowingRead {
+    static constexpr bool socket_input=false, socket_output=false, locked_output=false;
+    static constexpr std::size_t max_read_size=Limit;
+    std::size_t total=0,written=0;
+    bool failed=false;
+    auto start() -> bool { return true; }
+    auto read(std::span<std::uint8_t> bytes) -> capy::task<std::optional<std::size_t>> {
+        using Buffer=net::stream_relay::TransferBuffer;
+        auto expected=total<65536 ? Buffer::initial_size : std::max(Buffer::initial_size,Buffer::promoted_size);
+        if (bytes.size()!=(Limit ? std::min(Limit,expected) : expected) || written!=total) co_return std::nullopt;
+        if (total>=100000) co_return 0;
+        auto n=std::min<std::size_t>(bytes.size(),100000-total);
+        bytes.front()=static_cast<std::uint8_t>(total);
+        bytes[n-1]=42;
+        total+=n;
+        co_return n;
+    }
+    auto invalid_read(std::optional<std::size_t> n) -> bool { return !n; }
+    auto read_failed() -> void { failed=true; }
+    auto after_read() -> void {}
+    auto write(std::span<std::uint8_t> bytes) -> capy::task<bool> {
+        if (bytes.back()!=42 || (bytes.size()>1 && bytes.front()!=static_cast<std::uint8_t>(written))) co_return false;
+        written+=bytes.size();
+        co_return true;
+    }
+    auto close_now() -> bool { return !failed && written==100000; }
+};
+
+auto verify_buffers(Fixture& f) -> capy::task<> {
+    f.ok=co_await net::stream_relay::transfer(GrowingRead<0>{}) &&
+         co_await net::stream_relay::transfer(GrowingRead<8192>{}) &&
+         co_await net::stream_relay::transfer(GrowingRead<20000>{});
+    f.done=true;
+}
+
 auto run(bool uring) -> int {
+    {
+        Fixture f(uring);
+        capy::run_async(f.context.get_executor())(verify_buffers(f));
+        (void)f.context.run_for(2s);
+        if (!f.done || !f.ok) return 10;
+    }
     for (auto count : {0u,1u,1000000u}) {
         Fixture f(uring);
         capy::run_async(f.context.get_executor())(final_read(f,count));

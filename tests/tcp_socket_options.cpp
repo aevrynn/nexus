@@ -1,5 +1,6 @@
 import std;
 import net.tcp_connect;
+import net.tcp_fast_open;
 import config.listen_types;
 import relay;
 import relay.listener_options;
@@ -54,6 +55,89 @@ namespace {
         invalid=enabled; invalid.keepalive=false;
         if (platform::apply_tcp_options(-1,invalid)!=std::errc::invalid_argument) return false;
         return true;
+    }
+
+    auto test_fast_open_candidates(bool uring) -> bool {
+        auto context = io::make_io_context(uring);
+        bool passed = false;
+        auto exercise = [&]() -> capy::task<> {
+            using Clock = std::chrono::steady_clock;
+            io::tcp_socket socket(context);
+            std::array<std::uint8_t, 1> first{1};
+            std::vector<io::endpoint> endpoints;
+            for (std::uint16_t port = 1; port <= 24; ++port)
+                endpoints.emplace_back(port % 2 ? io::endpoint(io::ipv4_address::loopback(), port)
+                                                : io::endpoint(io::ipv6_address::loopback(), port));
+            // Two interfaces, opposite family order, no admitted endpoint.
+            // Even after spilling scratch storage, each callback runs once in input order.
+            platform::TcpSocketOptions options;
+            options.binding.network = std::make_shared<platform::network::InterfaceSelection>(
+                [](bool v6) noexcept -> platform::network::InterfaceCandidates {
+                    platform::network::InterfaceCandidates c{};
+                    c.indices.push_back(v6 ? 2u : 1u);
+                    c.tiers.push_back(v6 ? 0 : 1);
+                    return c;
+                });
+            std::size_t calls = 0;
+            bool ordered = true;
+            auto reject = [&](std::error_code ec, io::endpoint const& ep) {
+                ordered &= !ec && calls < endpoints.size() && ep == endpoints[calls];
+                ++calls;
+                return false;
+            };
+            auto none = co_await net::tcp_fast_open_candidates(socket, std::span(endpoints), reject,
+                first, Clock::time_point::max(), options);
+            if (!ordered || calls != endpoints.size() || none.result.error != std::errc::no_such_device_or_address ||
+                none.result.accepted || socket.is_open()) co_return;
+
+            // No interface available: propagate the prior admission error even
+            // for a noncontiguous range, without opening a physical socket.
+            options.binding.network = std::make_shared<platform::network::InterfaceSelection>(
+                [](bool) noexcept { return platform::network::InterfaceCandidates{}; });
+            calls = 0;
+            auto accept = [&](std::error_code ec, io::endpoint const& ep) {
+                ordered &= (calls ? ec == std::errc::network_unreachable : !ec) &&
+                    calls < endpoints.size() && ep == endpoints[calls];
+                ++calls;
+                return true;
+            };
+            auto down = co_await net::tcp_fast_open_candidates(socket,
+                std::list<io::endpoint>(endpoints.begin(), endpoints.end()), accept, first, Clock::time_point::max(), options);
+            if (!ordered || calls != endpoints.size() || down.result.error != std::errc::network_unreachable ||
+                down.result.accepted || socket.is_open()) co_return;
+
+            // Defer the entire v4 family. The first record must still be
+            // tried after the primary v6 pass, without a second admission.
+            auto memory = std::make_shared<platform::network::FallbackMemory>();
+            memory->mark_failed(1, std::chrono::duration_cast<std::chrono::milliseconds>(
+                Clock::now().time_since_epoch()).count(), false);
+            options.binding.network = std::make_shared<platform::network::InterfaceSelection>(
+                [memory](bool) noexcept {
+                    platform::network::InterfaceCandidates c{};
+                    c.indices.push_back(1);
+                    c.parallel_fallback = true;
+                    c.fallback_memory = memory;
+                    return c;
+                });
+            options.keepalive_idle_seconds = 0;
+            calls = 0;
+            auto select_v4 = [&](std::error_code, io::endpoint const& ep) { ++calls; return ep.is_v4(); };
+            auto deferred = co_await net::tcp_fast_open_candidates(socket, std::span(endpoints).first(2), select_v4,
+                first, Clock::time_point::max(), options);
+            if (calls != 2 || !deferred.preparation_failed || deferred.endpoint != endpoints.front() ||
+                deferred.result.accepted || socket.is_open()) co_return;
+
+            // A fatal preparation error must not admit the next candidate.
+            options.binding.network.reset();
+            calls = 0;
+            auto failed = co_await net::tcp_fast_open_candidates(socket, std::span(endpoints).first(2), accept,
+                first, Clock::time_point::max(), options);
+            passed = ordered && calls == 1 && failed.result.error == std::errc::invalid_argument &&
+                failed.preparation_failed && !failed.result.accepted && !socket.is_open();
+        };
+        capy::run_async(context.get_executor(), [] {}, [](std::exception_ptr) noexcept {})(exercise());
+        (void)context.run();
+        return passed;
     }
 
     auto test_listener_options(bool ipv6) -> bool {
@@ -198,6 +282,7 @@ namespace {
 auto main() -> int {
     for (bool uring:{false,true}) {
         if (uring && !io::has_uring) continue;
+        if (!test_fast_open_candidates(uring)) return 4;
         for (bool ipv6:{false,true}) if (!run(uring,ipv6)) return 1;
     }
     for (bool ipv6 : {false, true}) if (!test_listener_options(ipv6)) return 2;

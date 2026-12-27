@@ -23,7 +23,7 @@ export namespace net {
     // Single candidate. The caller retains socket and payload until return,
     // closes the socket on error, and sends only the unaccepted suffix on
     // success. An empty first write performs an ordinary connection.
-    [[nodiscard]] inline auto tcp_fast_open_first_write(corosio::tcp_socket& socket,
+    [[nodiscard]] auto tcp_fast_open_first_write(corosio::tcp_socket& socket,
         corosio::endpoint endpoint,std::span<std::uint8_t const> payload,
         std::chrono::steady_clock::time_point deadline,platform::TcpSocketOptions const& options={})
         -> capy::task<FastOpenResult> {
@@ -46,7 +46,7 @@ export namespace net {
         if(stop.stop_requested())co_return FastOpenResult{std::make_error_code(std::errc::operation_canceled)};
         if(Clock::now()>=deadline)co_return FastOpenResult{std::make_error_code(std::errc::timed_out)};
         auto sent=tfo_detail::send_fast_open(platform::to_socket_handle(socket.native_handle()),endpoint,payload);
-        if(sent.error)co_return FastOpenResult{sent.error,0,sent.unsupported};
+        if(sent.error)co_return FastOpenResult{sent.error,sent.accepted,sent.unsupported};
         auto [wait_error]=co_await corosio::timeout(socket.wait(corosio::wait_type::write),deadline);
         if(wait_error)co_return FastOpenResult{wait_error,sent.accepted};
         if(Clock::now()>=deadline)co_return FastOpenResult{std::make_error_code(std::errc::timed_out),sent.accepted};
@@ -59,150 +59,196 @@ export namespace net {
         bool preparation_failed=false;
         std::uint32_t interface_index=0;
     };
-    // Retry a new candidate only if the previous socket accepted no data.
-    // Unsupported TFO may use ordinary connect on that same candidate; the
-    // caller remains responsible for the complete first-write suffix.
-    template<std::ranges::input_range Range,class Condition>
-    [[nodiscard]] auto tcp_fast_open_candidates(corosio::tcp_socket& socket,Range endpoints,Condition condition,
-        std::span<std::uint8_t const> payload,std::chrono::steady_clock::time_point deadline,
-        platform::TcpSocketOptions const& options={}) -> capy::task<FastOpenCandidatesResult> {
-        std::vector<corosio::endpoint> ordered;
-        bool has_v4 = false, has_v6 = false;
-        for (auto&& item : endpoints) {
-            ordered.emplace_back(item);
-            if (ordered.back().is_v6()) has_v6 = true; else has_v4 = true;
-        }
-        bool const dual_stack = has_v4 && has_v6;
-        auto now_ms = []() noexcept {
-            return std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now().time_since_epoch()).count();
-        };
-        auto const plan_start_ms = now_ms();
-        auto plan = detail::plan_tcp_interfaces(options, has_v4, has_v6, plan_start_ms);
-        std::error_code last;
-        std::vector<std::int8_t> admitted(ordered.size(), -1);
-        std::size_t checked = 0;
-        auto admit = [&](std::size_t idx) -> bool {
-            while (checked <= idx) {
-                admitted[checked] = condition(std::as_const(last), std::as_const(ordered[checked])) ? 1 : 0;
-                ++checked;
+
+    namespace tfo_detail {
+        using Clock = std::chrono::steady_clock;
+        using Endpoints = std::span<corosio::endpoint const>;
+        using Admission = detail::CandidateScratch<bool,
+            detail::StaggeredRacer<corosio::tcp_socket, corosio::endpoint>::kMaxRacers>;
+
+        // The caller supplies endpoint order. Remember each family's last
+        // position so deadline selection never scans the remaining suffix.
+        struct Families {
+            std::size_t v4_end = 0, v6_end = 0;
+            explicit Families(Endpoints endpoints) noexcept {
+                for (std::size_t i = 0; i < endpoints.size(); ++i)
+                    (endpoints[i].is_v6() ? v6_end : v4_end) = i + 1;
             }
-            return admitted[idx] == 1;
+            auto dual_stack() const noexcept -> bool { return v4_end && v6_end; }
         };
-        if (plan.entries.empty()) {
-            for (std::size_t i = 0; i < ordered.size(); ++i)
-                if (admit(i)) last = std::make_error_code(std::errc::network_unreachable);
-            if (!last) last = std::make_error_code(std::errc::no_such_device_or_address);
-            co_return FastOpenCandidatesResult{{last}, {}};
+
+        [[nodiscard]] auto now_ms() noexcept -> std::int64_t {
+            return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
         }
-        auto compatible = [](detail::PlannedInterface const& iface, corosio::endpoint const& ep) noexcept {
-            return ep.is_v6() ? iface.supports_v6 : iface.supports_v4;
+
+        // The range and admission predicate stay in the caller's frame. One
+        // implementation owns interface sequencing for every predicate type.
+        class Attempts {
+            enum class Stage { primary, deferred, unbound, done };
+            corosio::tcp_socket& socket;
+            Endpoints endpoints;
+            std::span<std::uint8_t const> payload;
+            Clock::time_point deadline;
+            platform::TcpSocketOptions const& options;
+            Families families;
+            std::int64_t start_ms;
+            detail::InterfacePlan plan;
+            std::vector<std::pair<std::size_t, std::size_t>> deferred;
+            Stage stage = Stage::primary;
+            std::size_t iface_index = 0, cursor = 0;
+            bool failed_v4 = false, failed_v6 = false;
+            bool saw_bound_attempt = false, all_bound_eperm = true;
+
+            auto tracks_family(std::uint32_t index) const noexcept -> bool {
+                return plan.parallel_fallback && plan.fallback_memory && index != 0;
+            }
+            auto degraded(std::uint32_t index, bool v6) const noexcept -> bool {
+                return tracks_family(index) && plan.fallback_memory->is_degraded(index, start_ms, v6);
+            }
+            auto record_failures(std::uint32_t index, bool v4, bool v6) const noexcept -> void {
+                if (!(v4 || v6) || !tracks_family(index)) return;
+                auto const ts = now_ms();
+                if (v4) plan.fallback_memory->mark_failed(index, ts, false);
+                if (v6) plan.fallback_memory->mark_failed(index, ts, true);
+            }
+            auto attempt_deadline(std::size_t i) const noexcept -> Clock::time_point {
+                if (stage == Stage::unbound)
+                    return (families.dual_stack() && i + 1 < endpoints.size())
+                        ? std::min(deadline, Clock::now() + kHappyEyeballsFallbackDelay) : deadline;
+                if (stage == Stage::deferred)
+                    return cursor < deferred.size() ? std::min(deadline, Clock::now() +
+                        (plan.fallback_delay.count() > 0 ? plan.fallback_delay : kHappyEyeballsFallbackDelay)) : deadline;
+                auto const& iface = plan.entries[iface_index];
+                bool later = false, pending = !deferred.empty();
+                if (iface.supports_v4 && i + 1 < families.v4_end)
+                    (degraded(iface.index, false) ? pending : later) = true;
+                if (iface.supports_v6 && i + 1 < families.v6_end)
+                    (degraded(iface.index, true) ? pending : later) = true;
+                return detail::tcp_planned_deadline(deadline, plan, iface_index + 1 < plan.entries.size(),
+                    later, families.dual_stack(), pending);
+            }
+
+        public:
+            std::error_code last;
+            auto has_interfaces() const noexcept -> bool { return !plan.entries.empty(); }
+            Attempts(corosio::tcp_socket& s, Endpoints eps, std::span<std::uint8_t const> first,
+                Clock::time_point limit, platform::TcpSocketOptions const& opts)
+                : socket(s), endpoints(eps), payload(first), deadline(limit), options(opts), families(eps),
+                  start_ms(now_ms()), plan(detail::plan_tcp_interfaces(options, families.v4_end != 0, families.v6_end != 0, start_ms)) {}
+
+            auto next() -> std::optional<std::size_t> {
+                while (stage == Stage::primary && iface_index < plan.entries.size()) {
+                    auto const& iface = plan.entries[iface_index];
+                    while (cursor < endpoints.size()) {
+                        auto const i = cursor++;
+                        bool const v6 = endpoints[i].is_v6();
+                        if (!(v6 ? iface.supports_v6 : iface.supports_v4)) continue;
+                        if (!degraded(iface.index, v6)) return i;
+                        deferred.emplace_back(iface_index, i);
+                    }
+                    if (plan.entries.size() > 1) record_failures(iface.index, failed_v4, failed_v6);
+                    failed_v4 = failed_v6 = false;
+                    ++iface_index;
+                    cursor = 0;
+                }
+                if (stage == Stage::primary) stage = Stage::deferred;
+                if (stage == Stage::deferred) {
+                    if (cursor < deferred.size()) {
+                        auto [iface, i] = deferred[cursor++];
+                        iface_index = iface;
+                        return i;
+                    }
+                    stage = options.binding.network && plan.parallel_fallback && saw_bound_attempt && all_bound_eperm
+                        ? Stage::unbound : Stage::done;
+                    cursor = 0;
+                }
+                if (stage == Stage::unbound && cursor < endpoints.size()) return cursor++;
+                return {};
+            }
+
+            auto attempt(std::size_t i) -> capy::task<std::optional<FastOpenCandidatesResult>>;
         };
-        bool saw_bound_attempt = false, all_bound_eperm = true;
-        std::vector<std::pair<std::size_t, std::size_t>> deferred;
-        auto try_attempt = [&](detail::PlannedInterface const& iface, std::size_t ep_idx,
-            std::chrono::steady_clock::time_point stop, bool unbound) -> capy::task<std::optional<FastOpenCandidatesResult>> {
-            if (std::chrono::steady_clock::now() >= deadline)
+
+        auto Attempts::attempt(std::size_t i) -> capy::task<std::optional<FastOpenCandidatesResult>> {
+            if (Clock::now() >= deadline)
                 co_return FastOpenCandidatesResult{{std::make_error_code(std::errc::timed_out)}, {}};
-            corosio::endpoint endpoint = ordered[ep_idx];
+            auto const stop = attempt_deadline(i);
+            bool const unbound = stage == Stage::unbound;
+            auto const index = unbound ? std::uint32_t{0} : plan.entries[iface_index].index;
+            auto const& endpoint = endpoints[i];
             if (socket.is_open()) socket.close();
             platform::TcpSocketOptions selected;
-            auto const& settings = detail::tcp_interface_options(options, unbound ? std::uint32_t{0} : iface.index, selected);
-            if (!unbound && options.binding.network && iface.index != 0) saw_bound_attempt = true;
+            auto const& settings = detail::tcp_interface_options(options, index, selected);
+            bool const bound = options.binding.network && index != 0;
+            if (bound) saw_bound_attempt = true;
             auto result = co_await tcp_fast_open_first_write(socket, endpoint, payload, stop, settings);
-            if (result.unsupported) {
+            if (result.unsupported && !result.accepted) {
                 socket.close();
                 result = co_await tcp_fast_open_first_write(socket, endpoint, {}, stop, settings);
             }
             if (!result.error) {
-                if (!unbound && plan.fallback_memory && iface.index != 0)
-                    plan.fallback_memory->mark_healthy(iface.index, endpoint.is_v6());
+                if (plan.fallback_memory && index != 0) plan.fallback_memory->mark_healthy(index, endpoint.is_v6());
+                if (stage == Stage::primary)
+                    record_failures(index, endpoint.is_v6() && failed_v4, !endpoint.is_v6() && failed_v6);
                 co_return FastOpenCandidatesResult{result, endpoint, false, settings.binding.interface_index};
             }
             socket.close();
-            if (!unbound && options.binding.network && iface.index != 0 &&
-                result.error != std::errc::operation_not_permitted)
-                all_bound_eperm = false;
-            if (result.preparation_failed && !unbound && options.binding.network &&
-                platform::network::retry_interface_error(result.error)) {
-                last = result.error;
-                co_return std::nullopt;
-            }
-            if (result.preparation_failed || result.accepted || result.error == capy::cond::canceled ||
+            bool const retry_prep = result.preparation_failed && !unbound && options.binding.network &&
+                platform::network::retry_interface_error(result.error);
+            if (result.accepted || (result.preparation_failed && !retry_prep) || result.error == capy::cond::canceled ||
                 ((capy::is_timeout(result.error) || result.error == std::errc::timed_out) && stop == deadline))
                 co_return FastOpenCandidatesResult{result, endpoint, result.preparation_failed};
+            if (result.error != std::errc::operation_not_permitted) {
+                if (bound) all_bound_eperm = false;
+                if (stage == Stage::primary) (endpoint.is_v6() ? failed_v6 : failed_v4) = true;
+            }
             last = result.error;
             co_return std::nullopt;
+        }
+    }
+
+    // Retry only while no first-write bytes have been accepted. The caller
+    // owns borrowed ranges and payload until completion and writes the suffix.
+    template<std::ranges::input_range Range,class Condition>
+    [[nodiscard]] auto tcp_fast_open_candidates(corosio::tcp_socket& socket,Range endpoints,Condition condition,
+        std::span<std::uint8_t const> payload,std::chrono::steady_clock::time_point deadline,
+        platform::TcpSocketOptions const& options={}) -> capy::task<FastOpenCandidatesResult> {
+        std::vector<corosio::endpoint> storage;
+        tfo_detail::Endpoints ordered;
+        if constexpr (std::constructible_from<tfo_detail::Endpoints, Range&>) {
+            ordered = tfo_detail::Endpoints(endpoints);
+        } else {
+            if constexpr (std::ranges::sized_range<Range>) storage.reserve(std::ranges::size(endpoints));
+            for (auto&& item : endpoints) storage.emplace_back(item);
+            ordered = storage;
+        }
+        tfo_detail::Attempts attempts(socket, ordered, payload, deadline, options);
+        if (!attempts.has_interfaces()) {
+            for (auto const& ep : ordered)
+                if (condition(std::as_const(attempts.last), ep))
+                    attempts.last = std::make_error_code(std::errc::network_unreachable);
+            if (!attempts.last) attempts.last = std::make_error_code(std::errc::no_such_device_or_address);
+            co_return FastOpenCandidatesResult{{attempts.last}, {}};
+        }
+        tfo_detail::Admission admission;
+        auto* admitted = admission.prepare(ordered.size());
+        std::size_t checked = 0;
+        auto admit = [&](std::size_t idx) -> bool {
+            while (checked <= idx) {
+                admitted[checked] = static_cast<bool>(condition(std::as_const(attempts.last), ordered[checked]));
+                ++checked;
+            }
+            return admitted[idx];
         };
-        for (std::size_t iface_idx = 0; iface_idx < plan.entries.size(); ++iface_idx) {
-            auto const& iface = plan.entries[iface_idx];
-            bool const has_later_iface = iface_idx + 1 < plan.entries.size();
-            bool failed_v4 = false, failed_v6 = false;
-            bool non_eperm_v4 = false, non_eperm_v6 = false;
-            auto is_ep_degraded = [&](corosio::endpoint const& ep) noexcept {
-                return plan.parallel_fallback && plan.fallback_memory && iface.index != 0 &&
-                    plan.fallback_memory->is_degraded(iface.index, plan_start_ms, ep.is_v6());
-            };
-            for (std::size_t ep_idx = 0; ep_idx < ordered.size(); ++ep_idx) {
-                auto const& ep = ordered[ep_idx];
-                if (!compatible(iface, ep)) continue;
-                if (is_ep_degraded(ep)) {
-                    deferred.emplace_back(iface_idx, ep_idx);
-                    continue;
-                }
-                if (!admit(ep_idx)) continue;
-                bool has_later_ep = false;
-                bool has_deferred = !deferred.empty();
-                for (std::size_t j = ep_idx + 1; j < ordered.size(); ++j) {
-                    if (!compatible(iface, ordered[j])) continue;
-                    if (is_ep_degraded(ordered[j])) has_deferred = true;
-                    else has_later_ep = true;
-                    if (has_later_ep && has_deferred) break;
-                }
-                auto stop = detail::tcp_planned_deadline(deadline, plan, has_later_iface, has_later_ep, dual_stack, has_deferred);
-                if (auto done = co_await try_attempt(iface, ep_idx, stop, false)) {
-                    if (!done->result.error && plan.parallel_fallback && plan.fallback_memory && iface.index != 0) {
-                        auto const ts = now_ms();
-                        if (ep.is_v6() && failed_v4 && non_eperm_v4) plan.fallback_memory->mark_failed(iface.index, ts, false);
-                        if (!ep.is_v6() && failed_v6 && non_eperm_v6) plan.fallback_memory->mark_failed(iface.index, ts, true);
-                    }
-                    co_return std::move(*done);
-                }
-                if (ep.is_v6()) { failed_v6 = true; if (last != std::errc::operation_not_permitted) non_eperm_v6 = true; }
-                else { failed_v4 = true; if (last != std::errc::operation_not_permitted) non_eperm_v4 = true; }
-            }
-            if (plan.parallel_fallback && plan.fallback_memory && iface.index != 0 && plan.entries.size() > 1) {
-                auto const ts = now_ms();
-                if (failed_v4 && non_eperm_v4) plan.fallback_memory->mark_failed(iface.index, ts, false);
-                if (failed_v6 && non_eperm_v6) plan.fallback_memory->mark_failed(iface.index, ts, true);
-            }
+        while (auto i = attempts.next()) {
+            if (!admit(*i)) continue;
+            if (auto done = co_await attempts.attempt(*i)) co_return std::move(*done);
         }
-        for (std::size_t d = 0; d < deferred.size(); ++d) {
-            auto [iface_idx, ep_idx] = deferred[d];
-            if (!admit(ep_idx)) continue;
-            auto const& iface = plan.entries[iface_idx];
-            bool const has_more = d + 1 < deferred.size();
-            auto stop = has_more ? std::min(deadline, std::chrono::steady_clock::now() +
-                (plan.fallback_delay.count() > 0 ? plan.fallback_delay : kHappyEyeballsFallbackDelay)) : deadline;
-            if (auto done = co_await try_attempt(iface, ep_idx, stop, false))
-                co_return std::move(*done);
-        }
-        if (options.binding.network && plan.parallel_fallback && saw_bound_attempt && all_bound_eperm) {
-            detail::PlannedInterface unbound{};
-            for (std::size_t ep_idx = 0; ep_idx < ordered.size(); ++ep_idx) {
-                if (!admit(ep_idx)) continue;
-                auto stop = (dual_stack && ep_idx + 1 < ordered.size())
-                    ? std::min(deadline, std::chrono::steady_clock::now() + kHappyEyeballsFallbackDelay)
-                    : deadline;
-                if (auto done = co_await try_attempt(unbound, ep_idx, stop, true))
-                    co_return std::move(*done);
-            }
-        }
-        if (!last) {
+        if (!attempts.last) {
             for (std::size_t i = 0; i < ordered.size(); ++i)
-                if (admit(i)) { last = std::make_error_code(std::errc::network_unreachable); break; }
+                if (admit(i)) { attempts.last = std::make_error_code(std::errc::network_unreachable); break; }
         }
-        if (!last) last = std::make_error_code(std::errc::no_such_device_or_address);
-        co_return FastOpenCandidatesResult{{last}, {}};
+        if (!attempts.last) attempts.last = std::make_error_code(std::errc::no_such_device_or_address);
+        co_return FastOpenCandidatesResult{{attempts.last}, {}};
     }
 }

@@ -7,10 +7,15 @@ export namespace platform {
     template<std::size_t Size, std::size_t MaxCached = 32>
     class ThreadLocalBytePool {
         struct Pool {
-            std::vector<std::unique_ptr<std::uint8_t[]>> free;
-            static auto reclaim(void* p) noexcept -> void { static_cast<Pool*>(p)->free.clear(); }
-            Pool() {
-                free.reserve(MaxCached);
+            // Only the pointer cache is inline. The checked-out buffers remain
+            // unbounded and are returned to the pool of the releasing thread.
+            std::array<std::unique_ptr<std::uint8_t[]>, MaxCached> free;
+            std::size_t count = 0;
+            static auto reclaim(void* p) noexcept -> void {
+                auto& pool=*static_cast<Pool*>(p);
+                while (pool.count) pool.free[--pool.count].reset();
+            }
+            Pool() noexcept {
                 platform::register_thread_reclaim_hook(&reclaim, this);
             }
             ~Pool() { platform::unregister_thread_reclaim_hook(&reclaim, this); }
@@ -40,10 +45,9 @@ export namespace platform {
 
         auto acquire() noexcept -> bool {
             if (ptr_) return true;
-            auto& free = local_pool().free;
-            if (!free.empty()) {
-                ptr_ = std::move(free.back());
-                free.pop_back();
+            auto& pool = local_pool();
+            if (pool.count) {
+                ptr_ = std::move(pool.free[--pool.count]);
                 return true;
             }
             ptr_.reset(new (std::nothrow) std::uint8_t[Size]);
@@ -52,14 +56,9 @@ export namespace platform {
 
         auto reset() noexcept -> void {
             if (!ptr_) return;
-            auto& free = local_pool().free;
-            if (free.size() < MaxCached) {
-                try {
-                    free.push_back(std::move(ptr_));
-                    return;
-                } catch (...) {}
-            }
-            ptr_.reset();
+            auto& pool = local_pool();
+            if (pool.count < MaxCached) pool.free[pool.count++] = std::move(ptr_);
+            else ptr_.reset();
         }
 
         [[nodiscard]] auto get() const noexcept -> std::uint8_t* { return ptr_.get(); }
