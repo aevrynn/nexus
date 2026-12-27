@@ -81,15 +81,20 @@ namespace xudp {
         if (frame.has_data) word(frame.payload.size());
         return size;
     }
-    auto encode(Frame const& frame) -> std::expected<std::vector<std::uint8_t>,Status> {
+    auto encode_into(std::vector<std::uint8_t>& result,Frame const& frame) -> std::expected<void,Status> {
         std::array<std::uint8_t,max_header_size> storage;
         auto size=prepend_header(frame,storage);
         if (!size) return std::unexpected(size.error());
         auto header=std::span(storage).last(*size);
-        std::vector<std::uint8_t> result;
+        result.clear();
         result.reserve(*size+frame.payload.size());
         result.insert(result.end(),header.begin(),header.end());
         result.insert(result.end(),frame.payload.begin(),frame.payload.end());
+        return {};
+    }
+    auto encode(Frame const& frame) -> std::expected<std::vector<std::uint8_t>,Status> {
+        std::vector<std::uint8_t> result;
+        if (auto encoded=encode_into(result,frame); !encoded) return std::unexpected(encoded.error());
         return result;
     }
     auto Decoder::feed(std::span<std::uint8_t const> input) -> Result {

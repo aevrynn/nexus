@@ -34,6 +34,13 @@ int main() {
     }
     auto oldest=a; oldest.port=1000; auto newest=a; newest.port=1064;
     if (sessions.accepts(zero.token,oldest) || !sessions.accepts(zero.token,newest) || sessions.accepts(second.token,newest)) return 15;
+    // Refresh the original inline slot after eviction. The next replacement
+    // must evict the oldest overflow entry rather than that refreshed slot.
+    if (!sessions.sent(zero.token,newest)) return 18;
+    auto next=a; next.port=1065;
+    auto expired=a; expired.port=1001;
+    if (!sessions.sent(zero.token,next) || sessions.accepts(zero.token,expired) ||
+        !sessions.accepts(zero.token,newest) || !sessions.accepts(zero.token,next)) return 19;
     sessions.close();
     if (sessions.sent(zero.token,a) || sessions.accepts(second.token,b) || sessions.receive({2,x::Kind::end}).action!=x::ServerAction::closed) return 13;
     // Unbounded mode (limit=0) allows scaling beyond legacy 256 cap without cross-session auth eviction.

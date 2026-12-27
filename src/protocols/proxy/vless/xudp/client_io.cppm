@@ -23,7 +23,9 @@ export namespace xudp {
         Stream& stream_;
         ClientSessions sessions_;
         Decoder decoder_;
+        // The write lock spans encoding, transport completion and commit.
         capy::async_mutex mutex_;
+        std::vector<std::uint8_t> output_;
         std::array<std::uint8_t,16384> input_;
         std::size_t begin_=0,end_=0;
         bool closed_=false,reading_=false;
@@ -36,15 +38,10 @@ export namespace xudp {
             ClientIo& self; bool done = false;
             ~ReadGuard() { self.reading_ = false; if (!done) self.cancel(); }
         };
-        auto write_pending(PendingFrame pending) -> capy::task<bool> {
-            PendingGuard pg{*this, pending.token};
-            auto bytes=encode(pending.frame);
-            if (!bytes) co_return false;
-            bool written=co_await stream_.write(*bytes);
-            pg.finished=true;
-            auto committed=sessions_.finish(pending.token,written);
-            if (!written || !committed || closed_) { cancel(); co_return false; }
-            co_return true;
+        auto write_pending(PendingFrame const& pending) -> capy::task<bool> {
+            if (!encode_into(output_,pending.frame)) co_return false;
+            if (!co_await stream_.write(output_) || closed_) co_return false;
+            co_return sessions_.finish(pending.token,true).has_value();
         }
     public:
         ClientIo(Stream& stream,std::size_t max_sessions,std::size_t max_payload=65535)
@@ -64,9 +61,8 @@ export namespace xudp {
             auto pending=sessions_.open(target,payload,global_id); if (!pending) co_return std::unexpected(pending.error()==SessionError::exhausted ? ClientIoError::exhausted : ClientIoError::session);
             PendingGuard pg{*this, pending->token};
             auto id=pending->frame.session;
-            auto task=write_pending(*pending);
+            if (!co_await write_pending(*pending)) co_return std::unexpected(ClientIoError::transport);
             pg.finished=true;
-            if (!co_await std::move(task)) co_return std::unexpected(ClientIoError::transport);
             co_return id;
         }
         [[nodiscard]] auto send(std::uint16_t id,std::optional<Address> target,std::span<std::uint8_t const> payload)
@@ -75,9 +71,8 @@ export namespace xudp {
             if (error || closed_) co_return std::unexpected(ClientIoError::closed);
             auto pending=sessions_.send(id,target,payload); if (!pending) co_return std::unexpected(ClientIoError::session);
             PendingGuard pg{*this, pending->token};
-            auto task=write_pending(*pending);
+            if (!co_await write_pending(*pending)) co_return std::unexpected(ClientIoError::transport);
             pg.finished=true;
-            if (!co_await std::move(task)) co_return std::unexpected(ClientIoError::transport);
             co_return std::expected<void,ClientIoError>{};
         }
         [[nodiscard]] auto end(std::uint16_t id) -> capy::task<std::expected<void,ClientIoError>> {
@@ -85,9 +80,8 @@ export namespace xudp {
             if (error || closed_) co_return std::unexpected(ClientIoError::closed);
             auto pending=sessions_.end(id); if (!pending) co_return std::unexpected(ClientIoError::session);
             PendingGuard pg{*this, pending->token};
-            auto task=write_pending(*pending);
+            if (!co_await write_pending(*pending)) co_return std::unexpected(ClientIoError::transport);
             pg.finished=true;
-            if (!co_await std::move(task)) co_return std::unexpected(ClientIoError::transport);
             co_return std::expected<void,ClientIoError>{};
         }
         // The single reader can deliver a frame directly, including across
@@ -111,8 +105,8 @@ export namespace xudp {
                 auto const& frame=parsed.frame;
                 auto event=sessions_.receive(frame);
                 if (event.action==Incoming::unknown && frame.kind==Kind::data && frame.has_data) {
-                    auto close_frame=encode(Frame{frame.session,Kind::end});
-                    if (!close_frame || !co_await stream_.write(*close_frame)) co_return fail(ClientIoError::transport);
+                    if (!encode_into(output_,Frame{frame.session,Kind::end}) || !co_await stream_.write(output_))
+                        co_return fail(ClientIoError::transport);
                 }
                 if (event.action==Incoming::invalid) co_return fail(ClientIoError::protocol);
                 if (event.action==Incoming::datagram || event.action==Incoming::ended) { rg.done=true; co_return event; }

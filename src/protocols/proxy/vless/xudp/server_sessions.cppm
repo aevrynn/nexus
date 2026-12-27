@@ -21,20 +21,26 @@ export namespace xudp {
     // to every datagram, then calls sent only after successful delivery. Tokens
     // prevent delayed I/O from authorizing a reused local session ID. Only the
     // transport socket may migrate. Authorization is always local to this generation.
-    class ServerSessions {
-        struct Authorized { Address destination; std::uint64_t serial=0; };
+    template<class Peer>
+    class BasicServerSessions {
+        struct Authorized { Peer destination; std::uint64_t serial=0; };
         struct Entry {
             ServerToken token;
             Address initial;
-            std::vector<Authorized> authorized;
+            // The first successful destination stays inline. Direct relays
+            // need only a resolved IP and port, even for a domain request.
+            Authorized first{};
+            std::vector<Authorized> others;
             std::size_t recent=0;
-            auto lookup(Address const& address) noexcept -> Authorized* {
-                if (authorized.empty()) return nullptr;
-                if (authorized[recent].destination==address) return &authorized[recent];
-                for (std::size_t i=0;i<authorized.size();++i) {
-                    if (i==recent || authorized[i].destination!=address) continue;
+            auto lookup(Peer const& address) noexcept -> Authorized* {
+                if (!first.serial) return nullptr;
+                if (first.destination==address) return &first;
+                if (others.empty()) return nullptr;
+                if (others[recent].destination==address) return &others[recent];
+                for (std::size_t i=0;i<others.size();++i) {
+                    if (i==recent || others[i].destination!=address) continue;
                     recent=i;
-                    return &authorized[i];
+                    return &others[i];
                 }
                 return nullptr;
             }
@@ -49,12 +55,12 @@ export namespace xudp {
         }
     public:
         // 0 = full 16-bit XUDP wire session space (65536), allocated lazily on demand.
-        explicit ServerSessions(std::size_t limit)
+        explicit BasicServerSessions(std::size_t limit)
             : limit_(limit ? std::min(limit,std::size_t{65536}) : std::size_t{65536}) {
             entries_.reserve(std::min<std::size_t>(limit_,16));
         }
-        ServerSessions(ServerSessions const&)=delete;
-        auto operator=(ServerSessions const&) -> ServerSessions& = delete;
+        BasicServerSessions(BasicServerSessions const&)=delete;
+        auto operator=(BasicServerSessions const&) -> BasicServerSessions& = delete;
         [[nodiscard]] auto size() const noexcept -> std::size_t { return entries_.size(); }
         [[nodiscard]] auto receive(Frame const& frame) -> ServerEvent {
             ServerEvent result; result.error=frame.error;
@@ -66,7 +72,7 @@ export namespace xudp {
                 if (entry!=entries_.end()) { result.action=ServerAction::duplicate; return result; }
                 if (entries_.size()>=limit_ || generation_==std::numeric_limits<std::uint64_t>::max()) { result.action=ServerAction::limit; return result; }
                 ServerToken token{frame.session,++generation_};
-                entries_.emplace(frame.session, Entry{token,*frame.address,{}});
+                entries_.emplace(frame.session, Entry{token,*frame.address,{}, {}});
                 result.action=ServerAction::opened; result.token=token; result.destination=frame.address;
             } else {
                 if (entry==entries_.end()) { result.action=ServerAction::unknown; return result; }
@@ -78,22 +84,28 @@ export namespace xudp {
             }
             result.has_data=frame.has_data; result.payload=frame.payload; return result;
         }
-        [[nodiscard]] auto sent(ServerToken token,Address const& destination) noexcept -> bool {
+        [[nodiscard]] auto sent(ServerToken token,Peer const& destination) noexcept -> bool {
             if (closed_ || serial_==std::numeric_limits<std::uint64_t>::max()) return false;
             auto* entry=find_token(token);
             if (!entry) return false;
-            auto& auth=entry->authorized;
+            auto& first=entry->first;
+            if (!first.serial) { first={destination,++serial_}; return true; }
             if (auto* it=entry->lookup(destination)) { it->serial=++serial_; return true; }
-            if (auth.size()>=64) {
-                auto oldest=std::ranges::min_element(auth,[](auto const& a,auto const& b){return a.serial<b.serial;});
-                entry->recent=static_cast<std::size_t>(oldest-auth.begin());
-                *oldest={destination,++serial_};
+            auto& others=entry->others;
+            if (others.size()>=63) {
+                auto oldest=std::ranges::min_element(others,[](auto const& a,auto const& b){return a.serial<b.serial;});
+                if (first.serial<oldest->serial) first={destination,++serial_};
+                else {
+                    entry->recent=static_cast<std::size_t>(oldest-others.begin());
+                    *oldest={destination,++serial_};
+                }
                 return true;
             }
-            try { auth.push_back({destination,++serial_}); entry->recent=auth.size()-1; } catch (...) { return false; }
+            try { others.push_back({destination,++serial_}); entry->recent=others.size()-1; }
+            catch (...) { return false; }
             return true;
         }
-        [[nodiscard]] auto accepts(ServerToken token,Address const& source) noexcept -> bool {
+        [[nodiscard]] auto accepts(ServerToken token,Peer const& source) noexcept -> bool {
             if (closed_) return false;
             auto* entry=find_token(token);
             if (!entry) return false;
@@ -101,4 +113,5 @@ export namespace xudp {
         }
         auto close() noexcept -> void { closed_=true; entries_.clear(); }
     };
+    using ServerSessions=BasicServerSessions<Address>;
 }

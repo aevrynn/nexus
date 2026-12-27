@@ -127,6 +127,17 @@ auto drain_socket(int fd,std::size_t count) -> bool {
 template<class Backend> auto run(Backend backend) -> bool {
     io::io_context context(backend); x::Address a; a.length=4; a.port=53; a.bytes[0]=127; a.bytes[3]=1;
     Bytes payload{1,2,3}; Bytes input;
+    Bytes wire;
+    wire.reserve(1024);
+    auto* storage=wire.data();
+    for (auto frame:{x::Frame{1,x::Kind::open,true,false,a,{},payload},x::Frame{1,x::Kind::data,true,false,{},{},payload},x::Frame{1,x::Kind::end}}) {
+        auto encoded=x::encode(frame);
+        if (!encoded || !x::encode_into(wire,frame) || wire.data()!=storage || wire!=*encoded) return false;
+        auto parsed=x::parse(wire);
+        if (parsed.status!=x::Status::ready || parsed.consumed!=wire.size() || parsed.frame.kind!=frame.kind) return false;
+    }
+    auto saved=wire;
+    if (x::encode_into(wire,x::Frame{1,x::Kind::open}) || wire!=saved) return false;
     auto unauthorized=a; unauthorized.port=54;
     for (auto frame:{x::Frame{99,x::Kind::data,true,false,{}, {},payload},x::Frame{1,x::Kind::data,true,false,unauthorized, {},payload},x::Frame{1,x::Kind::data,true,false,{}, {},payload},x::Frame{2,x::Kind::end,false,true}}) {
         auto encoded=x::encode(frame); if (!encoded) return false; input.insert(input.end(),encoded->begin(),encoded->end());

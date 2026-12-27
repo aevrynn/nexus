@@ -11,29 +11,16 @@ import socks5.udp_tunnel_authorization;
 import uot;
 import xudp;
 import xudp.client_io;
+#ifdef NEXUS_ENABLE_VLESS
+import net.stream_datagrams;
+#endif
 import :types;
 import :tunnel_facade;
 import :session_interface;
 
 namespace relay::session_udp_detail {
 #ifdef NEXUS_ENABLE_VLESS
-    struct XudpStream {
-        pro::proxy<TunnelFacade>* tunnel = nullptr;
-        std::optional<Clock::time_point>* deadline = nullptr;
-        bool const* closed = nullptr;
-        auto write(std::span<std::uint8_t const> bytes) -> capy::task<bool> {
-            auto until = deadline && *deadline ? **deadline : Clock::time_point::max();
-            if ((closed && *closed) || Clock::now() >= until) { cancel(); co_return false; }
-            auto sent = co_await (*tunnel)->send(bytes);
-            // ClientIo commits reply authorization only after this returns.
-            if (!sent || (closed && *closed) || Clock::now() >= until) { cancel(); co_return false; }
-            co_return true;
-        }
-        auto read(std::span<std::uint8_t> bytes) -> capy::task<std::expected<std::size_t, std::string>> {
-            co_return co_await (*tunnel)->read(bytes);
-        }
-        auto cancel() noexcept -> void { if (tunnel && *tunnel) (*tunnel)->cancel(); }
-    };
+    using XudpStream=net::stream_datagrams::MultiplexStream<pro::proxy<TunnelFacade>>;
 #endif
 
     struct UotSlot {

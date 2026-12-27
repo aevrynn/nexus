@@ -85,7 +85,7 @@ export namespace relay::vless_mux {
     };
     template<class Session,class Server>
     auto read(Session& session,Server& mux) -> capy::task<capy::results<>> {
-        try {while (!session.closed) if (!co_await mux.read_one()) break;}
+        try {(void)co_await mux.read_until_closed(session.closed);}
         catch (...) {mux.cancel();throw;}
         mux.cancel();co_return capy::results<>{};
     }
@@ -100,7 +100,7 @@ export namespace relay::vless_mux {
                     if (!expired) {mux.cancel();co_return capy::results<>{};}
                     if (!*expired) break;
                 }
-                auto result=co_await mux.poll_one();if (!result) break;
+                auto result=co_await mux.poll_ready(300s,session.closed);if (!result) break;
                 if (*result) continue;
                 auto until=mux.next_expiry(300s);
                 if (until<=Clock::now()) continue;

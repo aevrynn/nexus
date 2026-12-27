@@ -34,6 +34,8 @@ export namespace xudp {
     // Right-align the header in the space directly before the borrowed payload.
     [[nodiscard]] auto prepend_header(Frame const&,std::span<std::uint8_t> space) noexcept
         -> std::expected<std::size_t,Status>;
+    // The output must not own the frame's borrowed payload.
+    [[nodiscard]] auto encode_into(std::vector<std::uint8_t>& output,Frame const&) -> std::expected<void,Status>;
     [[nodiscard]] auto encode(Frame const&) -> std::expected<std::vector<std::uint8_t>,Status>;
     class Decoder {
         std::vector<std::uint8_t> bytes_;

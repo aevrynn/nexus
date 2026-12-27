@@ -101,7 +101,7 @@ export namespace xudp {
         ::platform::SocketBinding const* binding_;
         std::optional<net::UdpEndpoint> source_;
         std::optional<std::string_view> auth_user_;
-        ServerSessions sessions_;
+        BasicServerSessions<net::UdpEndpoint> sessions_;
         std::vector<std::unique_ptr<Slot>> slots_;
         containers::FlatIdMap<std::uint16_t, std::size_t> slot_index_;
         std::size_t cursor_=0;
@@ -215,7 +215,7 @@ export namespace xudp {
             if (before!=slot->socket.native_handles())
                 first_dirty_=std::min(first_dirty_,slot_index_.find(token.id)->second);
             if (!written) return std::unexpected(ServerDirectFailure{written.error()});
-            if (!sessions_.sent(token,to_address(*selected))) { close(); return std::unexpected(ServerDirectFailure{ServerDirectError::authorization}); }
+            if (!sessions_.sent(token,*selected)) { close(); return std::unexpected(ServerDirectFailure{ServerDirectError::authorization}); }
             slot->delivered=true;
             touch(*slot,Clock::now());
             return {};
@@ -239,31 +239,23 @@ export namespace xudp {
             }
             for (std::size_t i=0;i<count;++i) {
                 auto index=(start+i)%slots_.size(); auto& slot=*slots_[index];
-                if (full_datagram_buffer) {
-                    auto packet=slot.socket.receive(buffer);
-                    if (!packet) return std::unexpected(ServerDirectFailure{packet.error()});
-                    if (!*packet) continue;
-                    auto metadata=**packet;
-                    cursor_=(index+1)%slots_.size();
-                    auto source=to_address(metadata.source);
-                    if (!metadata.valid || !sessions_.accepts(slot.token,source)) {
-                        if (dropped) *dropped=true; return std::optional<ServerDirectReply>{};
-                    }
-                    touch(slot,Clock::now());
-                    return std::optional{ServerDirectReply{slot.token,source,metadata.size}};
-                }
-                auto packet=slot.socket.peek(buffer); if (!packet) return std::unexpected(ServerDirectFailure{packet.error()});
+                auto packet=full_datagram_buffer ? slot.socket.receive(buffer) : slot.socket.peek(buffer);
+                if (!packet) return std::unexpected(ServerDirectFailure{packet.error()});
                 if (!*packet) continue;
-                auto metadata=**packet; auto consumed=slot.socket.consume();
-                if (!consumed) return std::unexpected(ServerDirectFailure{consumed.error()});
-                if (!*consumed) continue;
+                auto metadata=**packet;
+                if (!full_datagram_buffer) {
+                    auto consumed=slot.socket.consume();
+                    if (!consumed) return std::unexpected(ServerDirectFailure{consumed.error()});
+                    if (!*consumed) continue;
+                    metadata.valid=metadata.valid && **consumed==metadata.size;
+                }
                 cursor_=(index+1)%slots_.size();
-                auto source=to_address(metadata.source);
-                if (!metadata.valid || **consumed!=metadata.size || !sessions_.accepts(slot.token,source)) {
-                    if (dropped) *dropped=true; return std::optional<ServerDirectReply>{};
+                if (!metadata.valid || !sessions_.accepts(slot.token,metadata.source)) {
+                    if (dropped) *dropped=true;
+                    return std::optional<ServerDirectReply>{};
                 }
                 touch(slot,Clock::now());
-                return std::optional{ServerDirectReply{slot.token,source,metadata.size}};
+                return std::optional{ServerDirectReply{slot.token,to_address(metadata.source),metadata.size}};
             }
             return std::optional<ServerDirectReply>{};
         }

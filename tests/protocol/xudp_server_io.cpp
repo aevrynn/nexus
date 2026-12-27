@@ -23,7 +23,8 @@ struct Stream {
         std::copy_n(input.begin()+offset,n,buffer.begin()); offset+=n; co_return n;
     }
     auto write(std::span<std::uint8_t const> data) -> capy::task<bool> {
-        if (wait_write) { write_entered=true; (void)co_await write_gate.wait(); }
+        write_entered=true;
+        if (wait_write) (void)co_await write_gate.wait();
         if (canceled) co_return false; output.insert(output.end(),data.begin(),data.end()); co_return true;
     }
     auto cancel() noexcept -> void { canceled=true; write_gate.set(); }
@@ -47,20 +48,34 @@ auto execute(x::ServerIo<Stream,ActiveResolver>& server,Stream& stream,int fd,bo
         stream.output.clear();
         auto& peer=round==1 ? second : source;
         if (::sendto(fd,"reply",5,0,reinterpret_cast<sockaddr*>(&peer),round==1 ? second_length : length)!=5) co_return;
+        if (round==2 && ::sendto(fd,"again",5,0,reinterpret_cast<sockaddr*>(&peer),length)!=5) co_return;
 #if defined(__linux__)
         if (!co_await server.wait_activity(std::chrono::steady_clock::now()+5s)) co_return;
 #endif
-        auto result=co_await server.poll_one();
-        if (!result || !*result) co_return;
+        bool stop=false;
+        auto result=co_await (round==2 ? server.poll_ready(300s,stop) : server.poll_one());
+        if (!result || *result!=(round!=2)) co_return;
         auto parsed=x::parse(stream.output);
         if (parsed.status!=x::Status::ready || parsed.frame.session!=(round==1 ? 65535 : 1) || parsed.frame.kind!=x::Kind::data ||
             !std::ranges::equal(parsed.frame.payload,std::string_view("reply"))) co_return;
+        if (round==2) {
+            auto again=x::parse(std::span(stream.output).subspan(parsed.consumed));
+            if (again.status!=x::Status::ready || again.frame.session!=1 || again.frame.kind!=x::Kind::data ||
+                !std::ranges::equal(again.frame.payload,std::string_view("again"))) co_return;
+        }
     }
     auto consumed=stream.output.size();
-    if (!co_await server.read_one()) co_return;
-    if (!co_await server.read_one()) co_return;
+    // The end frame retires ID 1. The next unknown ID sends an end and
+    // stops the continuous reader, preserving the third buffered frame.
+    stream.write_entered=false;
+    if (!co_await server.read_until_closed(stream.write_entered) || !stream.write_entered) co_return;
     auto tail=x::parse(std::span(stream.output).subspan(consumed));
-    ok=tail.status==x::Status::ready && tail.frame.session==99 && tail.frame.kind==x::Kind::end;
+    if (tail.status!=x::Status::ready || tail.frame.session!=99 || tail.frame.kind!=x::Kind::end ||
+        consumed+tail.consumed!=stream.output.size()) co_return;
+    consumed=stream.output.size();
+    if (!co_await server.read_one()) co_return;
+    auto last=x::parse(std::span(stream.output).subspan(consumed));
+    ok=last.status==x::Status::ready && last.frame.session==100 && last.frame.kind==x::Kind::end;
 }
 auto run(int family,std::size_t chunk,bool domain) -> bool {
     int fd=::socket(family,SOCK_DGRAM|SOCK_CLOEXEC,0); if (fd<0) return false;
@@ -76,7 +91,8 @@ auto run(int family,std::size_t chunk,bool domain) -> bool {
     if (domain) { target.family=x::Family::domain; target.length=11; std::ranges::copy(std::string_view("example.org"),target.bytes.begin()); }
     Stream stream; stream.chunk=chunk; Bytes data{7,8};
     for (auto frame:{x::Frame{1,x::Kind::open,true,false,target,{},data},x::Frame{65535,x::Kind::open,true,false,target,{},data},
-                     x::Frame{1,x::Kind::end},x::Frame{99,x::Kind::data,true,false,{}, {},data}}) {
+                     x::Frame{1,x::Kind::end},x::Frame{99,x::Kind::data,true,false,{}, {},data},
+                     x::Frame{100,x::Kind::data,true,false,{}, {},data}}) {
         auto wire=x::encode(frame); if (!wire) return false; stream.input.insert(stream.input.end(),wire->begin(),wire->end());
     }
     auto policy=::rules::RouteProgram::compile_policy(std::span<::rules::ProgramRule const>{},0,3); if (!policy) return false;

@@ -62,7 +62,7 @@ export namespace xudp {
         auto notify_activity() noexcept -> void {
             activity_wait_.notify();
         }
-        std::array<std::uint8_t,16384> input_{};
+        std::array<std::uint8_t,16384> input_;
         // The write mutex keeps both header and datagram alive across suspension.
         std::array<std::uint8_t,max_header_size+65535> output_;
         auto wire_frame(Frame const& frame) noexcept -> std::span<std::uint8_t const> {
@@ -108,11 +108,15 @@ export namespace xudp {
             direct_.enable_handover(owner,user);
         }
         ~ServerIo() = default;
-        // Consumes exactly one frame; stream tail remains buffered. Resolving
-        // can suspend, so input and decoder storage stay valid until delivery finishes.
-        [[nodiscard]] auto read_one() -> capy::task<std::expected<void,ServerIoError>> {
+        // The single-frame API and the continuous driver leave any unread
+        // stream tail intact. The stop flag belongs to the session executor.
+        [[nodiscard]] auto read_one() { return read_frames(nullptr); }
+        [[nodiscard]] auto read_until_closed(bool& stop) { return read_frames(&stop); }
+    private:
+        auto read_frames(bool const* stop) -> capy::task<std::expected<void,ServerIoError>> {
             if (closed_) co_return std::unexpected(ServerIoError::closed);
             if (reading_) co_return std::unexpected(ServerIoError::state);
+            if (stop && *stop) co_return std::expected<void,ServerIoError>{};
             reading_=true; OpGuard og{*this, reading_};
             while (true) {
                 if (begin_==end_) {
@@ -124,23 +128,23 @@ export namespace xudp {
                 if (parsed.status==Status::incomplete && parsed.consumed) continue;
                 if (parsed.status!=Status::ready) co_return fail(ServerIoError::protocol);
                 auto const& frame=parsed.frame;
-                ServerEvent event;
-                {
-                    auto [error,guard]=co_await mutex_.scoped_lock();
-                    if (error || closed_) co_return fail(ServerIoError::closed);
-                    event=direct_.receive(frame);
-                    if (event.action==ServerAction::opened || event.action==ServerAction::ended) notify_activity();
-                    if (event.action==ServerAction::opened && !accounting_.opened(event.token,*event.destination)) {
-                        (void)direct_.receive(Frame{event.token.id,Kind::end});
-                        event.action=ServerAction::limit;
-                    }
-                    if (event.action==ServerAction::ended) accounting_.retired(event.token);
-                    if (event.action==ServerAction::duplicate || event.action==ServerAction::invalid || event.action==ServerAction::closed)
-                        co_return fail(ServerIoError::protocol);
-                    bool reject=event.action==ServerAction::limit || event.action==ServerAction::unsupported;
-                    bool unknown=event.action==ServerAction::unknown && frame.kind==Kind::data;
-                    if ((reject || unknown) && !co_await write_end(frame.session,reject)) co_return fail(ServerIoError::transport);
+                // Literal targets can be admitted and sent in one critical
+                // section. DNS and backpressure waits release the lock so a
+                // pending reply, close or expiry can still make progress.
+                auto [error,guard]=co_await mutex_.scoped_lock();
+                if (error || closed_) co_return fail(ServerIoError::closed);
+                auto event=direct_.receive(frame);
+                if (event.action==ServerAction::opened || event.action==ServerAction::ended) notify_activity();
+                if (event.action==ServerAction::opened && !accounting_.opened(event.token,*event.destination)) {
+                    (void)direct_.receive(Frame{event.token.id,Kind::end});
+                    event.action=ServerAction::limit;
                 }
+                if (event.action==ServerAction::ended) accounting_.retired(event.token);
+                if (event.action==ServerAction::duplicate || event.action==ServerAction::invalid || event.action==ServerAction::closed)
+                    co_return fail(ServerIoError::protocol);
+                bool reject=event.action==ServerAction::limit || event.action==ServerAction::unsupported;
+                bool unknown=event.action==ServerAction::unknown && frame.kind==Kind::data;
+                if ((reject || unknown) && !co_await write_end(frame.session,reject)) co_return fail(ServerIoError::transport);
                 if ((event.action==ServerAction::opened || event.action==ServerAction::datagram) && event.has_data) {
                     if (!event.destination) co_return fail(ServerIoError::protocol);
                     auto allowed=direct_.preflight(*event.destination);
@@ -149,7 +153,11 @@ export namespace xudp {
                     std::span<net::UdpEndpoint const> candidates;
                     if (allowed) {
                         if (event.destination->family==Family::domain) {
+                            guard={};
                             auto resolved=co_await resolver_.resolve(*event.destination);
+                            auto [ec,resumed]=co_await mutex_.scoped_lock();
+                            if (ec || closed_) co_return fail(ServerIoError::closed);
+                            guard=std::move(resumed);
                             if (resolved) {
                                 resolved_peers=std::move(*resolved);
                                 candidates=resolved_peers;
@@ -160,50 +168,47 @@ export namespace xudp {
                         }
                     }
                     bool sent=false,expired=false,denied=false;
-                    // Bound candidate work and retain the decoder's payload during
-                    // transient UDP backpressure. Never hold the write mutex
-                    // across the delay: replies and cancellation must progress.
                     unsigned retries=0;
                     for (auto candidate:candidates.first(std::min(candidates.size(),std::size_t{64}))) {
                         while (!closed_) {
                             bool retry=false;
-                            {
-                            auto [error,guard]=co_await mutex_.scoped_lock();
-                            if (error || closed_) co_return fail(ServerIoError::closed);
                             if (!direct_.contains(event.token)) { expired=true; break; }
-                            auto credit=reserve(true,event.payload.size());
-                            if (!credit) {denied=true;break;}
-                            auto result=direct_.send(event.token,*event.destination,candidate,event.payload);
-                            if (!activity_wait_.watching() || direct_.watches_dirty()) notify_activity();
-                            if (result) {
-                                credit->complete(event.payload.size());
-                                accounting_.delivered(event.token,true,event.payload.size());
-                                sent=true;
-                                break;
-                            }
-                            auto code=std::get_if<std::error_code>(&result.error());
-                            retry=code && (*code==std::errc::resource_unavailable_try_again || *code==std::errc::operation_would_block || *code==std::errc::interrupted);
+                            {
+                                auto credit=reserve(true,event.payload.size());
+                                if (!credit) {denied=true;break;}
+                                auto result=direct_.send(event.token,*event.destination,candidate,event.payload);
+                                if (!activity_wait_.watching() || direct_.watches_dirty()) notify_activity();
+                                if (result) {
+                                    credit->complete(event.payload.size());
+                                    accounting_.delivered(event.token,true,event.payload.size());
+                                    sent=true;
+                                    break;
+                                }
+                                auto code=std::get_if<std::error_code>(&result.error());
+                                retry=code && (*code==std::errc::resource_unavailable_try_again || *code==std::errc::operation_would_block || *code==std::errc::interrupted);
                             }
                             if (!retry || retries++>=100) break;
+                            guard={};
                             auto [delay_error]=co_await corosio::delay(std::chrono::milliseconds(5));
                             if (delay_error || closed_) co_return fail(ServerIoError::closed);
+                            auto [ec,resumed]=co_await mutex_.scoped_lock();
+                            if (ec || closed_) co_return fail(ServerIoError::closed);
+                            guard=std::move(resumed);
                         }
                         if (sent || expired || denied) break;
                     }
-                    if (!sent && !denied) {
-                        auto [error,guard]=co_await mutex_.scoped_lock();
-                        if (error || closed_) co_return fail(ServerIoError::closed);
-                        if (direct_.contains(event.token)) {
-                            (void)direct_.receive(Frame{event.token.id,Kind::end});
-                            accounting_.retired(event.token);
-                            if (!co_await write_end(event.token.id,true)) co_return fail(ServerIoError::transport);
-                        }
+                    if (!sent && !denied && direct_.contains(event.token)) {
+                        (void)direct_.receive(Frame{event.token.id,Kind::end});
+                        accounting_.retired(event.token);
+                        if (!co_await write_end(event.token.id,true)) co_return fail(ServerIoError::transport);
                     }
                 }
                 if (!decoder_.at_boundary() && !decoder_.consume()) co_return fail(ServerIoError::protocol);
+                if (stop && !*stop && !closed_) continue;
                 og.ok=true; co_return std::expected<void,ServerIoError>{};
             }
         }
+    public:
         // The owner schedules this periodically; one call removes at most one
         // idle session and serializes its end with all other stream writes.
         [[nodiscard]] auto expire_one(std::chrono::steady_clock::time_point now,std::chrono::steady_clock::duration idle)
@@ -223,47 +228,61 @@ export namespace xudp {
         // A true result means one datagram was consumed, including a rejected
         // source. The mutex covers poll and write so an end/reopen cannot pass
         // an old reply while a partial write is outstanding.
-        [[nodiscard]] auto poll_one() -> capy::task<std::expected<bool,ServerIoError>> {
+        [[nodiscard]] auto poll_one() { return poll_replies({},nullptr); }
+        // Drain immediately available replies in the same coroutine. Recheck
+        // the expiry deadline and release the mutex after every datagram.
+        [[nodiscard]] auto poll_ready(std::chrono::steady_clock::duration idle,bool& stop) {
+            return poll_replies(idle,&stop);
+        }
+    private:
+        auto poll_replies(std::chrono::steady_clock::duration idle,bool const* stop)
+            -> capy::task<std::expected<bool,ServerIoError>> {
             if (closed_) co_return std::unexpected(ServerIoError::closed);
             if (polling_) co_return std::unexpected(ServerIoError::state);
             polling_=true; OpGuard og{*this, polling_};
-            auto [error,guard]=co_await mutex_.scoped_lock();
-            if (error || closed_) co_return fail(ServerIoError::closed);
-            if (auto token=requested_close()) {
-                bool const live=direct_.contains(*token);
-                if (live) (void)direct_.receive(Frame{token->id,Kind::end});
-                accounting_.retired(*token);
-                if (live && !co_await write_end(token->id,false)) co_return fail(ServerIoError::transport);
-                og.ok=true; co_return true;
-            }
-            std::optional<std::uint16_t> ready;
-            if constexpr (detail::ServerActivityWait::kSupportsFdWatch) {
-                if (activity_wait_.watching() && direct_.multiple()) {
-                    sync_watches();
-                    // An incomplete watch set or epoll error needs a full poll.
-                    if (!direct_.watches_dirty()) {
-                        if (auto event=activity_wait_.ready()) {
-                            if (!*event) { og.ok=true; co_return false; }
-                            ready=*event;
+            do {
+                auto [error,guard]=co_await mutex_.scoped_lock();
+                if (error || closed_) co_return fail(ServerIoError::closed);
+                if (auto token=requested_close()) {
+                    bool const live=direct_.contains(*token);
+                    if (live) (void)direct_.receive(Frame{token->id,Kind::end});
+                    accounting_.retired(*token);
+                    if (live && !co_await write_end(token->id,false)) co_return fail(ServerIoError::transport);
+                    continue;
+                }
+                std::optional<std::uint16_t> ready;
+                if constexpr (detail::ServerActivityWait::kSupportsFdWatch) {
+                    if (activity_wait_.watching() && direct_.multiple()) {
+                        sync_watches();
+                        // An incomplete watch set or epoll error needs a full poll.
+                        if (!direct_.watches_dirty()) {
+                            if (auto event=activity_wait_.ready()) {
+                                if (!*event) { og.ok=true; co_return false; }
+                                ready=*event;
+                            }
                         }
                     }
                 }
-            }
-            auto payload=std::span(output_).subspan(max_header_size);
-            bool dropped=false; auto reply=direct_.poll(payload,&dropped,ready);
-            if (!reply) co_return fail(ServerIoError::transport);
-            if (!*reply) { og.ok=true; co_return dropped; }
-            auto const& packet=**reply;
-            auto credit=reserve(false,packet.size);
-            if (!credit) { og.ok=true; co_return true; }
-            auto wire=wire_frame(Frame{packet.token.id,Kind::data,true,false,packet.source,{},payload.first(packet.size)});
-            if (wire.empty()) co_return fail(ServerIoError::transport);
-            credit->submit();
-            if (!co_await stream_.write(wire)) co_return fail(ServerIoError::transport);
-            credit->complete(packet.size);
-            accounting_.delivered(packet.token,false,packet.size);
+                auto payload=std::span(output_).subspan(max_header_size);
+                bool dropped=false; auto reply=direct_.poll(payload,&dropped,ready);
+                if (!reply) co_return fail(ServerIoError::transport);
+                if (!*reply) {
+                    if (dropped) continue;
+                    og.ok=true; co_return false;
+                }
+                auto const& packet=**reply;
+                auto credit=reserve(false,packet.size);
+                if (!credit) continue;
+                auto wire=wire_frame(Frame{packet.token.id,Kind::data,true,false,packet.source,{},payload.first(packet.size)});
+                if (wire.empty()) co_return fail(ServerIoError::transport);
+                credit->submit();
+                if (!co_await stream_.write(wire)) co_return fail(ServerIoError::transport);
+                credit->complete(packet.size);
+                accounting_.delivered(packet.token,false,packet.size);
+            } while (stop && !*stop && !closed_ && next_expiry(idle)>std::chrono::steady_clock::now());
             og.ok=true; co_return true;
         }
+    public:
         [[nodiscard]] auto next_expiry(std::chrono::steady_clock::duration idle) const noexcept {
             if (auto oldest=direct_.oldest_activity()) return *oldest+idle;
             return std::chrono::steady_clock::now()+idle;
