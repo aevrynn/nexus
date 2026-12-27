@@ -230,21 +230,21 @@ namespace cli {
                 }
                 return false;
             };
-            std::vector<std::filesystem::path> files;
+            std::vector<std::string> files;
             for (auto const& entry : std::filesystem::directory_iterator(resolved,ec)) {
                 if (ec) return std::unexpected("cannot scan config directory: "+ec.message());
                 auto name=entry.path().filename().string();
                 if (!name.empty() && !name.starts_with('.') && name.ends_with(".kdl") && entry.is_regular_file(ec) && !ec) {
                     if (is_explicit_override(entry.path())) continue;
-                    files.push_back(entry.path());
+                    files.push_back(std::move(name));
                 }
             }
             if (files.empty()) return std::unexpected("config directory contains no .kdl files: "+std::string(path));
-            std::ranges::sort(files,[](auto const& a,auto const& b) { return a.filename().string()<b.filename().string(); });
+            std::ranges::sort(files);
             std::map<std::string,std::string> singletons, inbounds, outbounds;
-            for (auto const& file : files) {
-                auto fname=file.filename().string();
-                auto text=rulefile::read_regular_file(file.string(), std::numeric_limits<std::size_t>::max());
+            auto const directory=(resolved/"").string();
+            for (auto const& fname : files) {
+                auto text=rulefile::read_regular_file(directory+fname, std::numeric_limits<std::size_t>::max());
                 if (!text) return std::unexpected(fname+": "+text.error());
                 auto doc=glaze::read_kdl_document(*text);
                 if (!doc) return std::unexpected(fname+": invalid KDL syntax");
