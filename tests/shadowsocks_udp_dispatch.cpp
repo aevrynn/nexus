@@ -117,8 +117,7 @@ namespace {
 
     auto check_drain(int fd, sockaddr_in const& address) -> void {
         for (std::uint8_t n = 0; n < 33; ++n) send_to(fd, address, Bytes(n == 7 ? 4096 : n, n));
-        s::detail::ReadyDatagramDrainer drainer;
-        s::UdpRelay::ReceiveBuffer buffer;
+        using Drainer = s::detail::ReadyDatagramDrainer;
         std::stop_source cancel;
         unsigned count = 0;
         auto receive = [&](std::span<std::uint8_t const> payload, s::UdpPeer peer) {
@@ -132,12 +131,32 @@ namespace {
 #else
         constexpr unsigned budget = 16;
 #endif
-        require(drainer.drain(fd, buffer, cancel, receive) && count == budget, "bounded first drain");
+        require(Drainer::drain(fd, cancel, receive) && count == budget, "bounded first drain");
         cancel.request_stop();
-        require(drainer.drain(fd, buffer, cancel, receive) && count == budget, "canceled task leaves queue intact");
+        require(Drainer::drain(fd, cancel, receive) && count == budget, "canceled task leaves queue intact");
         std::stop_source next;
-        for (unsigned i = 0; i < 3; ++i) require(drainer.drain(fd, buffer, next, receive), "drain and would-block");
+        for (unsigned i = 0; i < 3; ++i) require(Drainer::drain(fd, next, receive), "drain and would-block");
         require(count == 33, "successor drains exactly once");
+
+        // Reentrant drains cannot overwrite a live packet. Idle listeners share
+        // scratch storage again after their callbacks have returned.
+        std::uintptr_t nested_storage=0;
+        send_to(fd,address,Bytes(4096,0x31));
+        auto outer = [&](std::span<std::uint8_t const> first,s::UdpPeer) {
+            send_to(fd,address,Bytes(4096,0x42));
+            require(Drainer::drain(fd,next,[&](std::span<std::uint8_t const> second,s::UdpPeer) {
+                require(second.size()==4096 && second.front()==0x42 && second.data()!=first.data(),"nested drain isolated");
+                nested_storage=reinterpret_cast<std::uintptr_t>(second.data());
+            }),"nested drain");
+            require(first.size()==4096 && first.front()==0x31 && first.back()==0x31,"outer packet retained");
+        };
+        require(Drainer::drain(fd,next,outer) && nested_storage,"nested callback executed");
+        send_to(fd,address,Bytes(16384,0x53));
+        bool reused=false;
+        require(Drainer::drain(fd,next,[&](std::span<std::uint8_t const> payload,s::UdpPeer) {
+            reused=payload.size()==16384 && payload.back()==0x53 &&
+                reinterpret_cast<std::uintptr_t>(payload.data())==nested_storage;
+        }) && reused,"subsequent drain reuses returned storage");
     }
 
     auto check_relay(int fd, s::UdpPeer target) -> void {

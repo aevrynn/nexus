@@ -1,17 +1,22 @@
 // Ready-only burst drain for non-Linux POSIX sockets. Windows uses async recv_from.
 export module ss_udp.receive_drain;
 import std;
+import platform.byte_pool;
 import platform.socket_fast_io;
 import shadowsocks.udp_dispatch;
 
 export namespace shadowsocks::detail {
-    class ReadyDatagramDrainer {
-    public:
+    struct ReadyDatagramDrainer {
         template<class OnDatagram>
-        [[nodiscard]] auto drain(std::uintptr_t handle,UdpRelay::ReceiveBuffer& buffer,
+        [[nodiscard]] static auto drain(std::uintptr_t handle,
             std::stop_source const& cancellation,OnDatagram&& on_datagram) -> bool {
+            if (cancellation.stop_requested()) return true;
+            constexpr auto capacity=std::tuple_size_v<UdpRelay::ReceiveBuffer>;
+            platform::ThreadLocalBytePool<capacity,1> storage;
+            if (!storage.acquire()) return false;
+            auto buffer=std::span(storage.get(),capacity);
             for (unsigned burst=0;burst<16 && !cancellation.stop_requested();++burst) {
-                auto res=platform::try_recvfrom_nonblock(handle,std::as_writable_bytes(std::span(buffer)));
+                auto res=platform::try_recvfrom_nonblock(handle,std::as_writable_bytes(buffer));
                 if (res.status==platform::FastIoStatus::would_block) break;
                 if (res.status!=platform::FastIoStatus::ok) return false;
                 auto const& peer=res.source;

@@ -1,36 +1,36 @@
 // Linux recvmmsg batch drain helper for Shadowsocks UDP listener receive.
 export module ss_udp.receive_drain;
 import std;
+import platform.byte_pool;
 import platform.socket_fast_io;
 import platform.udp_batch;
 import shadowsocks.udp_dispatch;
 
 export namespace shadowsocks::detail {
-    class ReadyDatagramDrainer {
-        static constexpr std::size_t kBatch=8;
-        struct Batch {
-            std::array<platform::UdpRecvSlot,kBatch> slots{};
-            std::array<UdpRelay::ReceiveBuffer,kBatch-1> extra;
-
-            Batch() noexcept {
-                for (std::size_t i=1;i<slots.size();++i) {
-                    slots[i].data=extra[i-1].data();
-                    slots[i].capacity=extra[i-1].size();
-                }
-            }
-        };
-        std::unique_ptr<Batch> batch_;
-    public:
+    struct ReadyDatagramDrainer {
         template<class OnDatagram>
-        [[nodiscard]] auto drain(std::uintptr_t handle,UdpRelay::ReceiveBuffer& buffer,
+        [[nodiscard]] static auto drain(std::uintptr_t handle,
             std::stop_source const& cancellation,OnDatagram&& on_datagram) -> bool {
-            // Keep the receive task's buffer as slot zero. Only kernel-written
-            // bytes are visible, so the extra slots need no zero fill.
-            if (!batch_) batch_.reset(new (std::nothrow) Batch);
-            platform::UdpRecvSlot single;
-            auto slots=batch_ ? std::span<platform::UdpRecvSlot>(batch_->slots) : std::span(&single,1);
-            slots.front().data=buffer.data();
-            slots.front().capacity=buffer.size();
+            if (cancellation.stop_requested()) return true;
+            constexpr auto capacity=std::tuple_size_v<UdpRelay::ReceiveBuffer>;
+            // Synchronous callbacks only. A nested dispatch gets a separate
+            // lease, and an idle socket never pins a batch across a wait.
+            constexpr std::size_t batch=8;
+            platform::ThreadLocalBytePool<capacity*batch,1> storage;
+            platform::ThreadLocalBytePool<capacity,1> fallback;
+            std::array<platform::UdpRecvSlot,batch> batch_slots;
+            auto slots=std::span<platform::UdpRecvSlot>(batch_slots);
+            if (storage.acquire()) {
+                for (std::size_t i=0;i<slots.size();++i) {
+                    slots[i].data=storage.get()+i*capacity;
+                    slots[i].capacity=capacity;
+                }
+            } else {
+                if (!fallback.acquire()) return false;
+                slots=slots.first(1);
+                slots.front().data=fallback.get();
+                slots.front().capacity=capacity;
+            }
             int const fd=static_cast<int>(handle);
             for (unsigned round=0;round<4 && !cancellation.stop_requested();++round) {
                 auto got=platform::recv_udp_batch(fd,slots);

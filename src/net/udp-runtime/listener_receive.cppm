@@ -66,11 +66,12 @@ export namespace shadowsocks::detail {
 
         template<class Listener>
         static auto receive(Listener& owner, std::size_t index) -> udp_capy::task<> {
-            UdpRelay::ReceiveBuffer buffer;
             auto const ready_only = platform::has_nonblock_udp_recvfrom();
             auto const route_key = owner.ingress_ ?
                 std::optional{UdpListenerIngress::make_endpoint_key(owner.endpoints_[index])} : std::nullopt;
-            ReadyDatagramDrainer drainer;
+            // Only IOCP requires a private destination across suspension.
+            std::unique_ptr<UdpRelay::ReceiveBuffer> buffer;
+            if (!ready_only) buffer=std::make_unique_for_overwrite<UdpRelay::ReceiveBuffer>();
             auto const& cancellation = owner.receive_stops_[index];
             while (!cancellation.stop_requested() && owner.ingress_ && owner.ingress_->generation() < owner.generation_) {
                 auto& event = owner.ingress_->generation_event();
@@ -87,7 +88,7 @@ export namespace shadowsocks::detail {
                     if (cancellation.stop_requested()) break;
                     if (error) { owner.stop(); break; }
                     auto const handle = platform::to_socket_handle(owner.sockets_[index]->native_handle());
-                    bool const ok = drainer.drain(handle, buffer, cancellation,
+                    bool const ok = ReadyDatagramDrainer::drain(handle, cancellation,
                         [&](std::span<std::uint8_t const> payload, UdpPeer const& source) {
                             if (route_key) owner.ingress_->route(*route_key, owner.generation_, payload, source);
                             else (void)handle_datagram(owner, index, payload, source, true);
@@ -100,7 +101,7 @@ export namespace shadowsocks::detail {
                 // datagram through the newest published generation.
                 udp_io::endpoint source;
                 auto [error, n] = co_await owner.sockets_[index]->recv_from(
-                    udp_capy::mutable_buffer(buffer.data(), buffer.size()), source);
+                    udp_capy::mutable_buffer(buffer->data(), buffer->size()), source);
                 if (error) {
                     if (!cancellation.stop_requested()) owner.stop();
                     break;
@@ -108,7 +109,7 @@ export namespace shadowsocks::detail {
                 if (!route_key && cancellation.stop_requested()) break;
                 auto remote = Listener::peer(source);
                 if (!remote || n > 65535) continue;
-                auto payload = std::span(buffer).first(n);
+                auto payload = std::span(*buffer).first(n);
                 if (route_key) owner.ingress_->route(*route_key,
                     std::max(owner.generation_, owner.ingress_->generation()), payload, *remote);
                 else (void)handle_datagram(owner, index, payload, *remote, true);
