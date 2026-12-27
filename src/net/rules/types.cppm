@@ -240,6 +240,8 @@ export namespace rules {
         std::optional<std::span<std::string const>> process_paths;
     };
 
+    using MappedRuleSets = std::map<std::string, std::shared_ptr<MmapMatcher const>, std::less<>>;
+
     struct ProgramRule {
         // With a mapped rule set, an optional single predicate is its AND guard.
         RuleSet predicates;
@@ -248,6 +250,8 @@ export namespace rules {
         std::shared_ptr<MmapMatcher const> mmap{};
         bool mmap_match_source = false;
         std::optional<std::size_t> source_index{};
+        // Bound rule-set leaves in logical predicates. Names are resolved only during compilation.
+        std::shared_ptr<MappedRuleSets const> mapped_sets{};
     };
 
     struct ProgramStep {

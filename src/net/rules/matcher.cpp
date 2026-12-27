@@ -13,7 +13,7 @@ namespace rules {
         constexpr unsigned af_inet6 = 6;
     }
 
-    auto normalize_matcher_set(RuleSet set, std::vector<BoundedRegex>& expressions) -> std::expected<RuleSet, Error>;
+    auto normalize_matcher_set(RuleSet set, std::vector<BoundedRegex>& expressions, std::size_t bindings) -> std::expected<RuleSet, Error>;
 
     Matcher::Matcher() = default;
     Matcher::Matcher(Matcher const&) = default;
@@ -105,9 +105,9 @@ namespace rules {
         return result;
     }
 
-    auto Matcher::compile_raw(RuleSet&& set) -> std::expected<Matcher, Error> {
+    auto Matcher::compile_raw(RuleSet&& set, std::span<std::uint32_t const> bindings) -> std::expected<Matcher, Error> {
         Matcher result;
-        auto normalized = normalize_matcher_set(std::move(set), result.regexes_);
+        auto normalized = normalize_matcher_set(std::move(set), result.regexes_, bindings.size());
         if (!normalized) return std::unexpected(std::move(normalized.error()));
         result.roots_.reserve(normalized->rules.size());
         std::size_t node_count = 0, text_bytes = 0;
@@ -143,6 +143,10 @@ namespace rules {
                     entry.text = std::string_view(cursor, rule.value.size());
                     cursor += rule.value.size();
                 }
+            } else if (rule.type == "rule-set") {
+                entry.kind = Kind::mapped_set;
+                entry.mapped_set = bindings.front();
+                bindings = bindings.subspan(1);
             } else if (rule.type == "domain-regex" || rule.type == "process-path-regex" || rule.type == "package-name-regex") {
                 entry.kind = rule.type == "domain-regex" ? Kind::domain_regex :
                     rule.type == "process-path-regex" ? Kind::process_path_regex : Kind::package_name_regex;
@@ -229,10 +233,21 @@ namespace rules {
                     std::numeric_limits<std::uint32_t>::max();
                 entry.children = {static_cast<std::uint32_t>(first), static_cast<std::uint32_t>(rule.children.size()), any_idx};
             }
+            switch (entry.kind) {
+            case Kind::source_ip: case Kind::source_port: case Kind::source_ip_accept_any:
+            case Kind::source_private: case Kind::source_cgnat: case Kind::source_interface:
+            case Kind::source_uid: case Kind::source_gid: case Kind::source_user:
+                result.needs_source_ = true;
+                break;
+            case Kind::auth_user: result.needs_auth_user_ = true; break;
+            case Kind::inbound: result.needs_inbound_ = true; break;
+            default: break;
+            }
             result.entries_[index] = std::move(entry);
             return index;
         };
         for (auto const& rule : normalized->rules) result.roots_.push_back(append(append, rule));
+        result.needs_source_ |= result.uses_process_;
         normalized->rules = {};
         return result;
     }

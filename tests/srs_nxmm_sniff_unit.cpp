@@ -269,18 +269,14 @@ namespace {
 
         auto make_cfg = [&](std::filesystem::path const& cdir) {
             return std::format(R"kdl(
-schema-version 1
-role "client"
-state {{ cache-directory "{}" }}
+schema-version 1; role "client"; state {{ cache-directory "{}"; }}
 inbounds {{
     inbound "socks" type="socks5" {{ listen host="127.0.0.1" port=1080; authentication "none"; }}
     inbound "tun0" type="tun" {{
         interface-name "utun9"
         inet4-address "172.19.0.1/30"
-        auto-route #true
-        strict-route #true
-        route-address-set "geo"
-        route-exclude-address-set "geo"
+        auto-route #true; strict-route #true
+        route-address-set "geo"; route-exclude-address-set "geo"
     }}
 }}
 outbounds {{
@@ -289,9 +285,7 @@ outbounds {{
 }}
 routing {{
     rulesets {{ "geo" path="{}" format="srs"; }}
-    rules sniff-timeout-ms=300 unknown="skip" udp=#true {{
-        - rule-set="geo" to="proxy"
-    }}
+    rules sniff-timeout-ms=300 unknown="skip" udp=#true {{ - rule-set="geo" to="proxy"; }}
     final "direct"
 }}
 )kdl", cdir.string(), srs_path.string());
@@ -327,8 +321,7 @@ routing {{
         }
 
         auto files2 = cli::load_route_files(*cfg, (tmp.path / "cfg.kdl").string());
-        check(bool(files2) && files2->ordered.size() == 1 && files2->ordered[0].mmap != nullptr, "second load hits sidecar .nxmm");
-
+        check(files2 && files2->ordered.size() == 1 && files2->ordered[0].mmap, "second load hits sidecar .nxmm");
         auto guarded = *cfg;
         auto& row = guarded.ordered_tcp->rules.front();
         row.set_index.reset();
@@ -342,12 +335,23 @@ routing {{
             auto prog = rules::RouteProgram::compile(loaded->ordered, 3);
             check(prog && prog->next({.explicit_domain="sub.geo.example", .ip="2001:db8::1"}).value().has_value(), "guard and set match");
             check(prog && !prog->next({.explicit_domain="sub.geo.example", .ip="192.0.2.1"}).value(), "guard rejected");
-            check(prog && prog->preflight(rules::ProgramInput{.ip="192.0.2.1"})->kind == rules::ProgramPreflightKind::exhausted,
-                  "definite guard miss overrides unknown domain");
-            check(prog && prog->preflight(rules::ProgramInput{.ip="2001:db8::1"})->kind == rules::ProgramPreflightKind::uncertain,
-                  "matching guard waits for missing domain");
+            auto state = [&](std::string_view ip) { return prog->preflight(rules::ProgramInput{.ip=ip})->kind; };
+            check(prog && state("192.0.2.1") == rules::ProgramPreflightKind::exhausted, "guard miss overrides unknown");
+            check(prog && state("2001:db8::1") == rules::ProgramPreflightKind::uncertain, "guard waits for missing domain");
         }
 
+        rules::Rule geo{"rule-set", "geo"};
+        row.predicates.rules = {{"or", {}, {geo, {"not", {}, {geo}}}}};
+        auto nested = cli::load_route_files(guarded, input);
+        check(nested && nested->ordered.size() == 1, "load nested SRS expression");
+        if (nested && nested->ordered.size() == 1) {
+            auto const& bound = nested->ordered.front();
+            check(bound.mapped_sets && bound.mapped_sets->size() == 1 && bound.mapped_sets->at("geo") == shared &&
+                  bound.predicates == row.predicates, "OR/NOT share original SRS mapping without expansion");
+            auto prog = rules::RouteProgram::compile(nested->ordered, 3);
+            check(prog && prog->preflight(rules::ProgramInput{.ip="192.0.2.1", .port=80})->kind ==
+                  rules::ProgramPreflightKind::uncertain, "mapped OR/NOT keeps missing domain unknown");
+        }
         auto bad_cache = tmp.path / "not_a_dir";
         { std::ofstream f(bad_cache); f << "blocker"; }
         if (auto cfg_ro = config::parse_kdl(make_cfg(bad_cache))) {

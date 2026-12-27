@@ -354,6 +354,79 @@ namespace {
         check(mm && again && mm->bytes() == *again, "mixed tables and fallback rules re-encode consistently");
     }
 
+    auto test_mapped_direction_and_nested_references() -> void {
+        using namespace rules;
+        RuleSet set{{{"and", {}, {{"port", "443"}, {"ip-cidr", "10.0.0.0/8"}}}}};
+        auto bytes = compile_nxmm(set);
+        check(bool(bytes), "compile nested NXMM CIDR");
+        if (!bytes) return;
+        auto flagged = compile_nxmm(set, true);
+        check(bool(flagged), "compile source-flagged logical NXMM");
+        if (!flagged) return;
+        auto flag_table = MmapMatcher::open_bytes(std::move(*flagged));
+        check(bool(flag_table), "open source-flagged logical NXMM");
+        if (!flag_table) return;
+        auto source = Matcher::compile_nxmm(std::make_shared<MmapMatcher const>(std::move(*flag_table)));
+        check(source && source->match({.ip="192.0.2.1", .port=443, .source_ip="10.1.2.3"}).value() == 0 &&
+              !source->match({.ip="10.1.2.3", .port=443, .source_ip="192.0.2.1"}).value(),
+              "NXMM header redirects compound CIDR without changing destination port");
+        auto decoded = parse_rule_input(*bytes, InputFormat::nxmm, true);
+        set.rules.front().children.back().type = "source-ip-cidr";
+        check(decoded && *decoded == set, "materialized NXMM redirects only CIDR operands");
+        auto opened = MmapMatcher::open_bytes(std::move(*bytes));
+        check(opened && !opened->has_ip() && opened->tail_beve_bytes(), "tail-only mapped table");
+        if (!opened) return;
+        auto table = std::make_shared<MmapMatcher const>(std::move(*opened));
+        std::vector<ProgramRule> rows{
+            {{}, {ProgramActionKind::route, 1}, DomainSource::explicit_target, table, true},
+            {{}, {ProgramActionKind::route, 2}, DomainSource::explicit_target, table, false}
+        };
+        check(!RouteProgram::compile_policy(rows, 0, 3), "tail-only source CIDR requires source metadata");
+        auto program = RouteProgram::compile_policy(rows, 0, 3, SourceMetadata::provided);
+        check(program && program->needs_source(), "tail-only CIDR advertises source requirements");
+        if (!program) return;
+        {
+            ZeroAllocScope guard("same NXMM in both directions does not allocate during matching");
+            auto src = program->next({.ip="192.0.2.1", .port=443, .source_ip="10.1.2.3"});
+            auto dst = program->next({.ip="10.1.2.3", .port=443, .source_ip="192.0.2.1"});
+            auto wait = program->preflight(ProgramInput{.ip="10.1.2.3", .port=443});
+            auto miss = program->preflight(ProgramInput{.ip="10.1.2.3", .port=80});
+            check(src && *src && (*src)->rule_index == 0, "source CIDR inside AND");
+            check(dst && *dst && (*dst)->rule_index == 1, "separate destination tail for the same mapping");
+            check(wait && wait->kind == ProgramPreflightKind::uncertain, "unknown source pauses preflight");
+            check(miss && miss->kind == ProgramPreflightKind::exhausted, "false port overrides unknown source");
+        }
+
+        auto bindings = std::make_shared<MappedRuleSets>();
+        bindings->emplace("local", table);
+        Rule leaf{"rule-set", "local"};
+        Rule excluded{"not", {}, {leaf}};
+        RuleSet predicate{{{"or", {}, {{"port", "80"}, {"and", {}, {excluded, excluded}}}}}};
+        rows[0] = ProgramRule{predicate, {ProgramActionKind::route, 1}};
+        check(!RouteProgram::compile(rows, 3) && !Matcher::compile(predicate), "unbound mapped leaf rejected");
+        rows[0].mapped_sets = bindings;
+        RuleSet loop{{{"and", {}, {leaf, {"rule-set", "loop"}}}}};
+        auto lookup = [&](std::string_view tag) -> RuleSet const* { return tag == "loop" ? &loop : nullptr; };
+        std::size_t budget = max_rules;
+        auto cyclic = expand_rule_sets(loop, lookup, budget, [&](std::string_view tag) { return bindings->contains(tag); });
+        check(!cyclic && cyclic.error().message.contains("cyclic") && budget == max_rules,
+              "retaining a sibling mapped leaf does not conceal a reference cycle");
+        auto const owners = table.use_count();
+        auto nested = RouteProgram::compile(rows, 3);
+        check(nested && table.use_count() == owners + 1, "nested and direct references share one compiled table");
+        if (!nested) return;
+        ZeroAllocScope guard("nested mapped references do not allocate during matching");
+        auto hit = nested->next({.ip="192.0.2.1", .port=443});
+        auto skip = nested->next({.ip="10.1.2.3", .port=443});
+        auto unknown = nested->preflight(ProgramInput{.port=443});
+        auto empty = nested->preflight(ProgramInput{.port=443, .candidates=std::span<ProgramAddress const>{}});
+        check(hit && *hit && (*hit)->rule_index == 0, "negated mapped miss matches");
+        check(skip && *skip && (*skip)->rule_index == 1, "negated mapped hit falls through");
+        check(unknown && unknown->kind == ProgramPreflightKind::uncertain, "NOT preserves an unknown destination");
+        check(empty && empty->kind == ProgramPreflightKind::step && empty->rule_index == 0,
+              "NOT treats known-empty candidate list as a definite miss of the CIDR");
+    }
+
     auto test_anti_dos_guards_preserved() -> void {
         using namespace rules;
 
@@ -404,6 +477,7 @@ namespace {
 int main() {
     TempDir tmp("nexus-scale-rules-nxmm");
     test_interval_merge();
+    test_mapped_direction_and_nested_references();
     test_nxmm_ownership_and_budget();
     test_nxmm_300k_zero_copy(tmp);
     test_unbounded_query_context();

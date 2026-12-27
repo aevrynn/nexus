@@ -33,7 +33,7 @@ export namespace rules {
             wifi_ssid, wifi_bssid, default_interface_ip, network_interface_ip,
             dns_server_address, dns_search_domain,
             query_type, protocol, client, tls_ech, dscp, source_mac, gateway_mac, route_mode,
-            all, any, negate
+            all, any, negate, mapped_set
         };
         struct IpPredicate { std::array<std::uint8_t, 16> address; unsigned prefix, family; };
         struct DnsServerAddrEntry { std::string server; IpPredicate ip; };
@@ -55,6 +55,7 @@ export namespace rules {
                 std::uint16_t query_type;
                 std::uint32_t source_uid;
                 std::uint32_t regex;
+                std::uint32_t mapped_set;
                 std::uint32_t dns_server_addr;
                 bool offered;
                 std::uint64_t dscp_mask;
@@ -88,7 +89,14 @@ export namespace rules {
             std::vector<std::uint32_t> domains, suffixes, remainder;
             std::shared_ptr<IpIntervals const> source;
         };
+        struct MappedSet {
+            std::shared_ptr<MmapMatcher const> table;
+            std::shared_ptr<Matcher const> tail;
+            bool match_source;
+        };
+        std::vector<MappedSet> mapped_sets_;
         bool uses_source_uid_ = false, uses_process_ = false, uses_dns_context_ = false;
+        bool needs_source_ = false, needs_auth_user_ = false, needs_inbound_ = false;
         std::vector<Entry> entries_;
         // Immutable after compilation. Both entries and sorted indexes borrow these bytes.
         std::shared_ptr<char const[]> text_arena_;
@@ -106,13 +114,17 @@ export namespace rules {
         [[nodiscard]] static auto parse_net_if_cidr(std::string_view value) noexcept -> NetworkInterfaceIp;
         [[nodiscard]] static auto prepare(MatchInput) -> std::expected<Prepared, Error>;
         [[nodiscard]] auto evaluate(std::size_t, Prepared const&) const noexcept -> Truth;
+        [[nodiscard]] auto eval_bound_set(std::uint32_t index, Prepared const& input) const noexcept -> Truth {
+            auto const& set = mapped_sets_[index];
+            return eval_mmap(*set.table, set.tail.get(), input, set.match_source);
+        }
         [[nodiscard]] auto eval_any_index(AnyIndex const&, Prepared const&) const noexcept -> Truth;
         [[nodiscard]] static auto eval_mmap(MmapMatcher const&, Matcher const*, Prepared const&, bool) noexcept -> Truth;
         [[nodiscard]] auto first_indexed_match(Prepared const&, std::size_t, std::size_t,
             std::uint8_t idx_mask = 0x0fu) const noexcept -> std::size_t;
         [[nodiscard]] auto first_match(Prepared const&) const noexcept -> std::optional<std::size_t>;
         [[nodiscard]] auto first_match(Prepared const&, std::size_t, std::size_t) const noexcept -> std::optional<std::size_t>;
-        [[nodiscard]] static auto compile_raw(RuleSet&& set) -> std::expected<Matcher, Error>;
+        [[nodiscard]] static auto compile_raw(RuleSet&& set, std::span<std::uint32_t const> bindings = {}) -> std::expected<Matcher, Error>;
         // One-based group offsets for the IPv4 and IPv6 prefix lengths.
         // Only the compiler needs this scratch space.
         using PrefixGroups = std::array<std::uint8_t, 33 + 129>;
@@ -175,9 +187,7 @@ export namespace rules {
             std::size_t first, last;
             ProgramAction action;
             DomainSource domain_source;
-            std::shared_ptr<MmapMatcher const> mmap{};
-            std::shared_ptr<Matcher const> mmap_tail{};
-            bool mmap_match_source = false;
+            std::uint32_t mapped_set = no_index;
             std::uint32_t unindexed_begin = 0, unindexed_end = 0;
             std::uint32_t local_any_index = no_index;
             std::uint32_t run_index = no_index;
@@ -201,9 +211,8 @@ export namespace rules {
         std::size_t default_outbound_ = 0;
         std::shared_ptr<OutboundDistribution const> distribution_;
         std::shared_ptr<RuntimeRouteMode const> mode_state_;
-        bool needs_source_ = false;
-        bool needs_auth_user_ = false;
         std::optional<std::string> inbound_;
+        auto compile_predicates(std::span<ProgramRule const>, std::size_t root_count) -> std::expected<void, Error>;
     public:
         [[nodiscard]] static auto compile(std::span<ProgramRule const>, std::size_t outbound_count)
             -> std::expected<RouteProgram, Error>;
@@ -265,8 +274,8 @@ export namespace rules {
         [[nodiscard]] auto uses_source_uid() const noexcept -> bool { return matcher_.uses_source_uid_; }
         [[nodiscard]] auto uses_process() const noexcept -> bool { return matcher_.uses_process_; }
         [[nodiscard]] auto uses_dns_context() const noexcept -> bool { return matcher_.uses_dns_context_; }
-        [[nodiscard]] auto needs_source() const noexcept -> bool { return needs_source_; }
-        [[nodiscard]] auto needs_auth_user() const noexcept -> bool { return needs_auth_user_; }
+        [[nodiscard]] auto needs_source() const noexcept -> bool { return matcher_.needs_source_; }
+        [[nodiscard]] auto needs_auth_user() const noexcept -> bool { return matcher_.needs_auth_user_; }
         [[nodiscard]] auto inbound() const noexcept -> std::optional<std::string_view> {
             if (inbound_) return *inbound_;
             return {};
@@ -306,7 +315,10 @@ export namespace rules {
 
     // The lookup borrows the loaded sets for compilation only.
     using RuleSetLookup = functional::function_ref<RuleSet const*(std::string_view)>;
-    [[nodiscard]] auto expand_rule_sets(RuleSet const&, RuleSetLookup, std::size_t& remaining) -> std::expected<RuleSet, Error>;
+    // A bound mapped leaf is retained verbatim instead of materializing its table.
+    using BindMappedSet = functional::function_ref<bool(std::string_view)>;
+    [[nodiscard]] auto expand_rule_sets(RuleSet const&, RuleSetLookup, std::size_t& remaining,
+        BindMappedSet bind = [](std::string_view) { return false; }) -> std::expected<RuleSet, Error>;
     [[nodiscard]] auto normalize_rule(Rule rule) -> std::expected<Rule, Error>;
     [[nodiscard]] auto normalize_set(RuleSet set) -> std::expected<RuleSet, Error>;
     [[nodiscard]] auto parse_kdl(std::string_view input) -> std::expected<RuleSet, Error>;
@@ -315,8 +327,8 @@ export namespace rules {
     [[nodiscard]] auto write_beve(RuleSet const& set) -> std::expected<std::string, Error>;
     [[nodiscard]] auto compile_nxmm(RuleSet set, bool ip_cidr_match_source = false,
         std::size_t max_bytes = max_input_bytes) -> std::expected<std::string, Error>;
-    [[nodiscard]] auto parse_nxmm(std::string_view input) -> std::expected<RuleSet, Error>;
-    [[nodiscard]] auto nxmm_to_ruleset(MmapMatcher const& matcher) -> std::expected<RuleSet, Error>;
+    [[nodiscard]] auto parse_nxmm(std::string_view input, bool match_source = false) -> std::expected<RuleSet, Error>;
+    [[nodiscard]] auto nxmm_to_ruleset(MmapMatcher const& matcher, bool match_source = false) -> std::expected<RuleSet, Error>;
 }
 
 export namespace policy {

@@ -10,7 +10,8 @@ export namespace rules {
     struct Error;
 
     class MmapMatcher {
-        friend auto parse_nxmm(std::string_view) -> std::expected<RuleSet, Error>;
+        friend class Matcher;
+        friend auto parse_nxmm(std::string_view, bool) -> std::expected<RuleSet, Error>;
         std::shared_ptr<void const> owner_;
         std::span<std::uint8_t const> buf_;
         std::uint32_t exact_count_ = 0, suffix_count_ = 0, v4_count_ = 0, v6_count_ = 0;
@@ -20,6 +21,7 @@ export namespace rules {
 
         [[nodiscard]] auto init_and_validate(std::size_t max_bytes, std::uint32_t max_rule_count) -> std::expected<void, std::string>;
         [[nodiscard]] auto read_span(std::size_t table_off, std::size_t idx) const noexcept -> std::string_view;
+        [[nodiscard]] auto match_normalized_domain(std::string_view name) const noexcept -> bool;
         [[nodiscard]] auto search_domains(std::size_t table_off, std::uint32_t count, std::string_view key) const noexcept -> bool;
         [[nodiscard]] auto search_v4(std::uint32_t ip) const noexcept -> bool;
         [[nodiscard]] auto search_v6(std::array<std::uint8_t, 16> const& ip) const noexcept -> bool;

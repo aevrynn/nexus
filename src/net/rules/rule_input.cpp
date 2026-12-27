@@ -12,7 +12,7 @@ namespace rules {
         case InputFormat::kdl: return parse_kdl(data);
         case InputFormat::beve: return parse_beve(data);
         case InputFormat::srs: return parse_srs_input(data,ip_cidr_match_source,lenient);
-        case InputFormat::nxmm: return parse_nxmm(data);
+        case InputFormat::nxmm: return parse_nxmm(data,ip_cidr_match_source);
         case InputFormat::json: return parse_json_ruleset(data,lenient);
         case InputFormat::domain_list: return parse_domain_list(data,lenient);
         case InputFormat::ipcidr_list: return parse_ipcidr_list(data,lenient);

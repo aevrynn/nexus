@@ -361,8 +361,8 @@ namespace rules {
             if (!input.input.query_type) return Truth::unknown;
             return *input.input.query_type == entry.query_type ? Truth::yes : Truth::no;
         case Kind::route_mode:
-            if (!input.input.route_mode) return Truth::unknown;
-            return *input.input.route_mode == entry.route_mode ? Truth::yes : Truth::no;
+            return !input.input.route_mode ? Truth::unknown : (*input.input.route_mode == entry.route_mode ? Truth::yes : Truth::no);
+        case Kind::mapped_set: return eval_bound_set(entry.mapped_set, input);
         case Kind::negate: {
             auto child = evaluate(children_[entry.children.first], input);
             return child == Truth::unknown ? child : child == Truth::yes ? Truth::no : Truth::yes;

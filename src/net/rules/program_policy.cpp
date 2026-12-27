@@ -59,49 +59,16 @@ namespace rules {
                 return std::unexpected(Error{ErrorCode::invalid_rule, "invalid inbound metadata"});
             bound_inbound = std::string(*inbound);
         }
-        bool needs_source = false, needs_auth = false;
-        auto scan_tree = [&](RuleSet const& set) -> std::expected<void, Error> {
-            bool ns = false, na = false, ni = false;
-            auto visit = [&](auto&& self, Rule const& node) -> void {
-                ns |= (node.type.starts_with("source-") && node.type != "source-mac") ||
-                    node.type == "process-name" || node.type == "process-path" ||
-                    node.type == "process-path-regex" || node.type == "package-name" ||
-                    node.type == "package-name-regex";
-                na |= node.type == "auth-user";
-                ni |= node.type == "inbound";
-                for (auto const& c : node.children) self(self, c);
-            };
-            for (auto const& n : set.rules) visit(visit, n);
-            if (source != SourceMetadata::provided && ns)
-                return std::unexpected(Error{ErrorCode::invalid_rule, "source metadata is not available in this routing context"});
-            if (auth != AuthMetadata::provided && na)
-                return std::unexpected(Error{ErrorCode::invalid_rule, "authenticated user metadata is not available"});
-            if (ni && !bound_inbound)
-                return std::unexpected(Error{ErrorCode::invalid_rule, "inbound metadata is not available"});
-            needs_source |= ns;
-            needs_auth |= na;
-            return {};
-        };
-        for (auto const& rule : rules) {
-            if (rule.mmap) {
-                bool match_src = rule.mmap_match_source || rule.mmap->ip_cidr_match_source();
-                if (source != SourceMetadata::provided && match_src && rule.mmap->has_ip())
-                    return std::unexpected(Error{ErrorCode::invalid_rule, "source metadata is not available in this routing context"});
-                needs_source |= match_src && rule.mmap->has_ip();
-                if (rule.mmap->tail_beve_bytes() > 0) {
-                    auto dec = parse_beve(rule.mmap->tail_beve());
-                    if (!dec) return std::unexpected(std::move(dec.error()));
-                    if (auto ok = scan_tree(*dec); !ok) return std::unexpected(std::move(ok.error()));
-                }
-            }
-            if (auto ok = scan_tree(rule.predicates); !ok) return std::unexpected(std::move(ok.error()));
-        }
         auto compiled = compile(rules, outbound_count);
         if (!compiled) return std::unexpected(std::move(compiled.error()));
+        if (source != SourceMetadata::provided && compiled->needs_source())
+            return std::unexpected(Error{ErrorCode::invalid_rule, "source metadata is not available in this routing context"});
+        if (auth != AuthMetadata::provided && compiled->needs_auth_user())
+            return std::unexpected(Error{ErrorCode::invalid_rule, "authenticated user metadata is not available"});
+        if (!bound_inbound && compiled->matcher_.needs_inbound_)
+            return std::unexpected(Error{ErrorCode::invalid_rule, "inbound metadata is not available"});
         compiled->default_outbound_ = default_outbound;
         compiled->inbound_ = std::move(bound_inbound);
-        compiled->needs_source_ = needs_source;
-        compiled->needs_auth_user_ = needs_auth;
         return compiled;
     }
 

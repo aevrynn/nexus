@@ -174,20 +174,24 @@ export namespace cli::nxmm_detail {
 
     struct TcpEligibility { bool ct = true, cf = true; };
 
-    [[nodiscard]] inline auto rule_tcp_eligibility(rules::Rule const& r) noexcept -> TcpEligibility {
+    using MappedEligibility = std::map<std::string_view, TcpEligibility, std::less<>>;
+    [[nodiscard]] inline auto rule_tcp_eligibility(rules::Rule const& r, MappedEligibility const& mapped) noexcept -> TcpEligibility {
+        if (r.type == "rule-set") {
+            if (auto it = mapped.find(r.value); it != mapped.end()) return it->second;
+        }
         if (r.type == "network") return r.value == "tcp" ? TcpEligibility{true, false} : TcpEligibility{false, true};
         if (r.type == "protocol")
             return config::routing_detail::udp_only_protocol(r.value)
                 ? TcpEligibility{false, true} : TcpEligibility{true, true};
         if (r.type == "not" && r.children.size() == 1) {
-            auto c = rule_tcp_eligibility(r.children[0]);
+            auto c = rule_tcp_eligibility(r.children[0], mapped);
             return {c.cf, c.ct};
         }
         if (r.type == "and" || r.type == "or") {
             bool const is_and = r.type == "and";
             TcpEligibility out{is_and, !is_and};
             for (auto const& ch : r.children) {
-                auto c = rule_tcp_eligibility(ch);
+                auto c = rule_tcp_eligibility(ch, mapped);
                 out = is_and ? TcpEligibility{out.ct && c.ct, out.cf || c.cf}
                              : TcpEligibility{out.ct || c.ct, out.cf && c.cf};
             }
@@ -196,15 +200,15 @@ export namespace cli::nxmm_detail {
         return {true, true};
     }
 
-    [[nodiscard]] inline auto ruleset_can_match_tcp(rules::RuleSet const& set, bool empty_matches_all) noexcept -> bool {
-        if (set.rules.empty()) return empty_matches_all;
+    [[nodiscard]] inline auto ruleset_tcp_eligibility(rules::RuleSet const& set, MappedEligibility const& mapped)
+        noexcept -> TcpEligibility {
         TcpEligibility out{false, true};
         for (auto const& r : set.rules) {
-            auto c = rule_tcp_eligibility(r);
+            auto c = rule_tcp_eligibility(r, mapped);
             out.ct |= c.ct;
             out.cf &= c.cf;
         }
-        return out.ct;
+        return out;
     }
 
     [[nodiscard]] inline auto mmap_can_match_tcp(rules::MmapMatcher const& mm) -> std::expected<bool, std::string> {
@@ -212,23 +216,23 @@ export namespace cli::nxmm_detail {
         if (mm.tail_beve_bytes() == 0) return false;
         auto tail = rules::parse_beve(mm.tail_beve());
         if (!tail) return std::unexpected(std::move(tail.error().message));
-        return ruleset_can_match_tcp(*tail, false);
+        return ruleset_tcp_eligibility(*tail, {}).ct;
     }
 
-    // Keep a single direct rule-set operand mapped. Other shapes, including
-    // nested references and disjunctions, use the full expression expander.
+    inline auto references_set(rules::Rule const& node) noexcept -> bool {
+        if (node.type == "rule-set") return true;
+        for (auto const& child : node.children) if (references_set(child)) return true;
+        return false;
+    }
+
+    // Preserve the direct instruction for a single operand with an optional guard.
     inline auto mapped_operand(rules::Rule const& root) noexcept -> rules::Rule const* {
         if (root.type == "rule-set" && root.children.empty()) return &root;
         if (root.type != "and" || !root.value.empty() || root.children.size() < 2) return nullptr;
-        auto references_set = [](auto& self, rules::Rule const& node) -> bool {
-            if (node.type == "rule-set") return true;
-            for (auto const& child : node.children) if (self(self, child)) return true;
-            return false;
-        };
         rules::Rule const* operand = nullptr;
         for (auto const& child : root.children) {
             if (child.type == "rule-set" && child.children.empty() && !operand) operand = &child;
-            else if (references_set(references_set, child)) return nullptr;
+            else if (references_set(child)) return nullptr;
         }
         return operand;
     }
@@ -266,7 +270,7 @@ export namespace cli::nxmm_detail {
             auto index = read_file(file, match_source);
             if (!index) return std::unexpected(std::move(index.error()));
             auto set = data_mmaps[*index]
-                ? rules::nxmm_to_ruleset(*data_mmaps[*index])
+                ? rules::nxmm_to_ruleset(*data_mmaps[*index], match_source)
                 : rules::parse_rule_input(data[*index], input_format_for(file.format), match_source);
             if (!set) return std::unexpected(std::move(set.error().message));
             if (set->rules.empty()) return std::unexpected("routing rule-set must not be empty");
@@ -299,6 +303,35 @@ export namespace cli::nxmm_detail {
         auto lookup = [&](std::string_view tag) -> rules::RuleSet const* {
             auto i = find_entry(tag);
             return i ? lookup_index(*i) : nullptr;
+        };
+        std::shared_ptr<rules::MappedRuleSets> mapped_sets;
+        MappedEligibility eligibility;
+        bool retained = false;
+        auto bind_mapped = [&](std::string_view tag) -> bool {
+            if (mapped_sets && mapped_sets->contains(tag)) { retained = true; return true; }
+            auto index = find_entry(tag);
+            if (!index || parsed_sets[*index]) return false;
+            auto mm = try_mmap(sets[*index].file);
+            if (!mm) { load_error = std::move(mm.error()); return false; }
+            if (!*mm) return false;
+            auto const& table = **mm;
+            // A table containing more named references is not a leaf. Expand
+            // that table as before so the full chain participates in cycle checks.
+            TcpEligibility tcp{table.has_ip() || table.has_domain(), true};
+            if (table.tail_beve_bytes()) {
+                auto tail = rules::parse_beve(table.tail_beve());
+                if (!tail) { load_error = std::move(tail.error().message); return false; }
+                if (std::ranges::any_of(tail->rules, references_set)) return false;
+                auto const branch = ruleset_tcp_eligibility(*tail, {});
+                tcp.ct |= branch.ct;
+                tcp.cf &= branch.cf;
+            }
+            used[*index] = 1;
+            if (!mapped_sets) mapped_sets = std::make_shared<rules::MappedRuleSets>();
+            mapped_sets->emplace(sets[*index].name, std::move(*mm));
+            eligibility.emplace(sets[*index].name, tcp);
+            retained = true;
+            return true;
         };
         if (config.ordered_tcp) ordered.reserve(config.ordered_tcp->rules.size());
         if (config.ordered_tcp) for (auto const& rule : config.ordered_tcp->rules) {
@@ -344,7 +377,7 @@ export namespace cli::nxmm_detail {
                 if (rule.fallback_delay_ms) {
                     auto tcp_ok = mmap_can_match_tcp(*direct_mmap);
                     if (!tcp_ok) return std::unexpected(std::move(tcp_ok.error()));
-                    if (!*tcp_ok || !ruleset_can_match_tcp(guard, true))
+                    if (!*tcp_ok || (!guard.rules.empty() && !ruleset_tcp_eligibility(guard, {}).ct))
                         return std::unexpected("fallback-delay is unsupported on non-TCP routing rules");
                 }
                 ordered.push_back({std::move(guard), std::move(action),
@@ -365,11 +398,14 @@ export namespace cli::nxmm_detail {
                 }
             }
             std::size_t budget = rules::max_rules;
-            auto predicates = rules::expand_rule_sets(*source, lookup, budget);
-            if (!predicates) return std::unexpected(load_error.value_or(predicates.error().message));
-            if (rule.fallback_delay_ms && !ruleset_can_match_tcp(*predicates, !rule.set_index && rule.predicates.rules.empty()))
+            retained = false;
+            auto predicates = rules::expand_rule_sets(*source, lookup, budget, bind_mapped);
+            if (load_error) return std::unexpected(std::move(*load_error));
+            if (!predicates) return std::unexpected(std::move(predicates.error().message));
+            if (rule.fallback_delay_ms && !predicates->rules.empty() && !ruleset_tcp_eligibility(*predicates, eligibility).ct)
                 return std::unexpected("fallback-delay is unsupported on non-TCP routing rules");
             ordered.push_back({std::move(*predicates), std::move(action), domain_source_for(rule.domain)});
+            if (retained) ordered.back().mapped_sets = mapped_sets;
         }
         for (auto const& in : config.inbounds) {
             if (!in.tun) continue;

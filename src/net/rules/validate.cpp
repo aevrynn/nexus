@@ -168,6 +168,7 @@ namespace rules {
         struct Normalization {
             std::size_t remaining=max_rules;
             std::vector<BoundedRegex>* programs=nullptr;
+            std::size_t bindings=0;
         };
         auto normalize(Rule rule,unsigned depth,Normalization& state) -> std::expected<Rule, Error> {
             if (depth>max_rule_depth || !state.remaining)
@@ -278,7 +279,10 @@ namespace rules {
                 std::from_chars(rule.value.data()+dash+1,rule.value.data()+rule.value.size(),last);
                 if (first>last) return invalid("invalid destination port range");
             } else if (rule.type=="rule-set") {
-                if (state.programs) return invalid("unbound rule-set reference");
+                if (state.programs) {
+                    if (!state.bindings) return invalid("unbound rule-set reference");
+                    --state.bindings;
+                }
                 if (rule.value.empty() || rule.value.size()>255 || rule.value.contains('\0'))
                     return invalid("invalid rule-set tag");
             } else if (rule.type=="dscp") {
@@ -333,13 +337,14 @@ namespace rules {
                 if (!normalized) return std::unexpected(std::move(normalized.error()));
                 entry=std::move(*normalized);
             }
+            if (state.bindings) return invalid("unused rule-set bindings");
             return set;
         }
     }
     auto normalize_set(RuleSet set) -> std::expected<RuleSet, Error> {
         return normalize_rules(std::move(set),{});
     }
-    auto normalize_matcher_set(RuleSet set,std::vector<BoundedRegex>& expressions) -> std::expected<RuleSet, Error> {
-        return normalize_rules(std::move(set),{.remaining=max_program_nodes,.programs=&expressions});
+    auto normalize_matcher_set(RuleSet set,std::vector<BoundedRegex>& expressions,std::size_t bindings) -> std::expected<RuleSet, Error> {
+        return normalize_rules(std::move(set),{.remaining=max_program_nodes,.programs=&expressions,.bindings=bindings});
     }
 }

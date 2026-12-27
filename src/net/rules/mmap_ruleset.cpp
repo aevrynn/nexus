@@ -282,7 +282,10 @@ namespace rules {
             char c = domain[i];
             lowered[i] = (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : c;
         }
-        std::string_view name(lowered.data(), domain.size());
+        return match_normalized_domain({lowered.data(), domain.size()});
+    }
+
+    auto MmapMatcher::match_normalized_domain(std::string_view name) const noexcept -> bool {
         if (exact_count_ && search_domains(exact_off_, exact_count_, name)) return true;
         if (suffix_count_) {
             for (;;) {
@@ -401,7 +404,10 @@ namespace rules {
         return out;
     }
 
-    auto nxmm_to_ruleset(MmapMatcher const& mm) -> std::expected<RuleSet, Error> {
+    auto decode_nxmm_tail(MmapMatcher const&, bool) -> std::expected<RuleSet, Error>;
+
+    auto nxmm_to_ruleset(MmapMatcher const& mm, bool match_source) -> std::expected<RuleSet, Error> {
+        match_source |= mm.ip_cidr_match_source();
         RuleSet set{{}, 2};
         std::uint64_t reserve_count = std::uint64_t(mm.exact_count()) + mm.suffix_count() + mm.v4_count() + mm.v6_count();
         set.rules.reserve(static_cast<std::size_t>(reserve_count));
@@ -411,16 +417,16 @@ namespace rules {
             set.rules.push_back({"domain-suffix", std::string(mm.suffix_at(i)), {}});
         for (std::uint32_t i = 0; i < mm.v4_count(); ++i) {
             auto [lo, hi] = mm.v4_at(i);
-            if (!append_v4_cidrs(lo, hi, mm.ip_cidr_match_source(), set.rules, max_rules))
+            if (!append_v4_cidrs(lo, hi, match_source, set.rules, max_rules))
                 return std::unexpected(Error{ErrorCode::limit, "NXMM IPv4 CIDR expansion exceeds rule limit"});
         }
         for (std::uint32_t i = 0; i < mm.v6_count(); ++i) {
             auto [lo, hi] = mm.v6_at(i);
-            if (!append_v6_cidrs(lo, hi, mm.ip_cidr_match_source(), set.rules, max_rules))
+            if (!append_v6_cidrs(lo, hi, match_source, set.rules, max_rules))
                 return std::unexpected(Error{ErrorCode::limit, "NXMM IPv6 CIDR expansion exceeds rule limit"});
         }
         if (mm.tail_beve_bytes() > 0) {
-            auto tail = parse_beve(mm.tail_beve());
+            auto tail = decode_nxmm_tail(mm, match_source);
             if (!tail) return std::unexpected(std::move(tail.error()));
             if (tail->rules.size() > max_rules || set.rules.size() > max_rules - tail->rules.size())
                 return std::unexpected(Error{ErrorCode::limit, "NXMM ruleset exceeds rule limit"});
@@ -429,20 +435,20 @@ namespace rules {
         return normalize_set(std::move(set));
     }
 
-    auto parse_nxmm(std::string_view input) -> std::expected<RuleSet, Error> {
+    auto parse_nxmm(std::string_view input, bool match_source) -> std::expected<RuleSet, Error> {
         // Only owned rules escape this call, so the input need not be copied.
         MmapMatcher mm;
         mm.buf_ = {reinterpret_cast<std::uint8_t const*>(input.data()), input.size()};
         if (auto ok = mm.init_and_validate(max_input_bytes, max_rules); !ok)
             return std::unexpected(Error{ErrorCode::schema, std::move(ok.error())});
-        return nxmm_to_ruleset(mm);
+        return nxmm_to_ruleset(mm, match_source);
     }
 
     auto Matcher::compile_nxmm(std::shared_ptr<MmapMatcher const> mmap, TailValidator validate_tail) -> std::expected<Matcher, Error> {
         if (!mmap) return std::unexpected(Error{ErrorCode::invalid_rule, "null mmap matcher"});
         Matcher out;
         if (mmap->tail_beve_bytes() > 0) {
-            auto tail = parse_beve(mmap->tail_beve());
+            auto tail = decode_nxmm_tail(*mmap, mmap->ip_cidr_match_source());
             if (!tail) return std::unexpected(std::move(tail.error()));
             if (!validate_tail(*tail)) return std::unexpected(Error{ErrorCode::invalid_rule, "unsupported mapped tail predicates"});
             auto compiled = Matcher::compile(std::move(*tail));
@@ -458,7 +464,8 @@ namespace rules {
         bool unknown = false;
         if (mmap.has_domain()) {
             if (input.input.domain) {
-                if (mmap.match_domain(*input.input.domain)) return Truth::yes;
+                if (input.domain_normalized ? mmap.match_normalized_domain(*input.input.domain) :
+                                              mmap.match_domain(*input.input.domain)) return Truth::yes;
             } else if (!input.domain_absent) {
                 unknown = true;
             }
